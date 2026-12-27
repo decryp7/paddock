@@ -2,6 +2,7 @@
 //! command and git's own words (ER-27), so a caller can turn it into "not measured" (ADR 0089) instead of an empty answer;
 //! [`git_text`] is the planner's lighter one (no answer on any failure) and [`state_dir`] finds the folder of a checkout's gate logs.
 
+use crate::git_ask;
 use paddock_ci_config::settings::PADDOCK_PREPUSH_STATE;
 use paddock_proc::{Limits, run_bounded};
 use std::borrow::Cow;
@@ -539,18 +540,52 @@ impl<'a> Git<'a> {
         Some(map)
     }
 
-    /// Whether `ancestor` is reachable from `of` (`git merge-base --is-ancestor`: exit 0 yes, 1 no, anything else an error).
-    pub fn is_ancestor(&self, ancestor: &str, of: &str) -> Result<bool, String> {
-        let args = ["merge-base", "--is-ancestor", ancestor, of];
-        self.starts.set(self.starts.get() + 1);
-        let parent: Vec<String> = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()).collect();
-        let out = run_bounded(self.command_for(&args, &parent), Limits::hang_guarded().max_output(1 << 16))
-            .map_err(|e| format!("git {} could not run: {e}", args.join(" ")))?;
-        match out.outcome {
-            paddock_proc::Outcome::Exited(st) if st.code() == Some(0) => Ok(true),
-            paddock_proc::Outcome::Exited(st) if st.code() == Some(1) => Ok(whole_no(&out).map(|()| false)?),
-            _ => Err(format!("git {}: {}", args.join(" "), crate::log_text::describe_output(&out))),
-        }
+    /// Asks one of the questions of [`git_ask`] with this reader.
+    fn asked<T>(&self, question: impl FnOnce(&mut git_ask::Run<'_>) -> Result<T, String>) -> Result<T, String> {
+        question(&mut |args: &[&str]| {
+            let out = self.exec(args)?;
+            git_ask::Said::of(&out).map_err(|cut| self.cut(args, &cut).to_string())
+        })
+    }
+
+    /// Whether `ancestor` is in the history of `of`.
+    pub fn is_ancestor(&self, ancestor: &str, of: &str) -> Result<git_ask::Ancestry, String> {
+        self.asked(|run| git_ask::ancestry(run, ancestor, of))
+    }
+
+    /// The id of the commit that `name` names, or `None` when this clone has none of that name.
+    pub fn commit_id(&self, name: &str) -> Result<Option<String>, String> {
+        self.asked(|run| git_ask::commit(run, name))
+    }
+
+    /// The id of the commit that `name` names, for a caller that cannot go on without it.
+    pub fn known_commit(&self, name: &str) -> Result<String, String> {
+        self.asked(|run| git_ask::known_commit(run, name))
+    }
+
+    /// The id of the object that `name` names (`<revision>:<path>`, a ref), or `None`.
+    pub fn object_id(&self, name: &str) -> Result<Option<String>, String> {
+        self.asked(|run| git_ask::id(run, name))
+    }
+
+    /// The best common commit of `a` and `b`, or `None` when they have none.
+    pub fn merge_base(&self, a: &str, b: &str) -> Result<Option<String>, String> {
+        self.asked(|run| git_ask::merge_base(run, a, b))
+    }
+
+    /// The branch that is checked out, or `None` for a detached HEAD.
+    pub fn branch(&self) -> Result<Option<String>, String> {
+        self.asked(git_ask::branch)
+    }
+
+    /// The value of the setting `key`, or `None` when nobody set it.
+    pub fn setting(&self, from: &[&str], key: &str) -> Result<Option<String>, String> {
+        self.asked(|run| git_ask::setting(run, from, key))
+    }
+
+    /// Whether git ignores `path`.
+    pub fn ignores(&self, path: &str) -> Result<bool, String> {
+        self.asked(|run| git_ask::ignores(run, path))
     }
 
     /// Whether this clone is shallow (its history is cut, so parents may be missing).

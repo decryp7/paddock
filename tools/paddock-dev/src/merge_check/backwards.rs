@@ -12,6 +12,7 @@
 
 use super::{Ctx, Finding, Kind};
 use crate::git::{Git, short};
+use crate::git_ask::Ancestry;
 use crate::git_diff::{DIFF_FLAGS, FileDiff, Hunk, parse, trivial};
 use crate::trailers;
 use std::collections::{HashMap, HashSet};
@@ -100,8 +101,8 @@ fn touched_by_branch(sides: &mut Option<BlobSides>, git: &Git, first: &str, base
 /// landed member merge, whose first parent is main's own line, is judged as it always was). No `origin/main` in this clone: not main.
 fn main_side(git: &Git, first: &str, second: &str) -> bool {
     git.text(&["rev-parse", "--verify", "--quiet", "origin/main^{commit}"]).is_ok()
-        && git.is_ancestor(second, "origin/main").unwrap_or(false)
-        && !git.is_ancestor(first, "origin/main").unwrap_or(true)
+        && git.is_ancestor(second, "origin/main").and_then(Ancestry::known).unwrap_or(false)
+        && !git.is_ancestor(first, "origin/main").and_then(Ancestry::known).unwrap_or(true)
 }
 
 /// Files where the result goes backwards against the first parent; `second` is the merged branch tip, `base` their merge base.

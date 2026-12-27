@@ -20,6 +20,7 @@ use super::reverted_base::{look, resolve};
 use super::sync_member::is_own;
 use super::tool_merge::{self, MergeMaker, Merged, MessageArg, Ran, Spec};
 use crate::git::{Git, short};
+use crate::git_ask::Ancestry;
 use crate::trailers;
 use paddock_cli::{CliError, Exit, Report};
 use paddock_proc::{Limits, run_bounded};
@@ -181,7 +182,11 @@ pub fn command(root: Option<&Path>, member: &str, base: &str) -> Result<Report, 
             ));
         }
     };
-    if !git.is_ancestor(&tip, &head).map_err(|e| step(e, "run `git log`"))? {
+    if !git
+        .is_ancestor(&tip, &head)
+        .and_then(Ancestry::known)
+        .map_err(|e| step(e, "run `git log`"))?
+    {
         undo("merge");
         return Err(step(
             "the result does not hold the branch's old tip, so a push would not be a fast-forward".into(),

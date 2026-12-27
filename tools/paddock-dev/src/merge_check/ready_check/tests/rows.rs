@@ -111,7 +111,7 @@ fn a_stale_local_branch_behind_origin_is_not_measured_origins_head_is_and_the_li
     git(d, &["checkout", "-q", "main"]);
     git(d, &["branch", "-f", "stale", &old]);
     // The shape: the local branch is an ancestor of origin's, its head conflicts with main and origin's does not.
-    assert!(crate::git::Git::new(d).is_ancestor(&old, &new).unwrap());
+    assert!(crate::git::Git::new(d).is_ancestor(&old, &new).unwrap().known().unwrap());
     let (report, _) = check(&r, &["stale"], &Fake(compiles), 1);
     assert_eq!(verdicts(&report), [("stale".to_string(), "ok".to_string())], "{}", report.text);
     assert_eq!(report.data["branches"][0]["sha"], json!(new));

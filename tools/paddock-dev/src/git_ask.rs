@@ -1,0 +1,275 @@
+//! The questions to git that can end in "no" or "none": git's words for them, and the reading of its answer. They stand only here.
+//!
+//! Git says no with exit 1. Every end but 0 and 1 is no answer: a damaged object, a folder that is no repository, a program that was
+//! ended. Here that is an error with git's words, never a "no".
+//!
+//! A question takes whoever starts git ([`Run`]): the ordinary reader ([`crate::git::Git`]), or a place with a login, a masking, a guard or a
+//! test seam of its own.
+
+/// How git ended by itself, and what it printed.
+#[derive(Debug, Clone, Default)]
+pub struct Said {
+    /// The exit code; `None` when a signal ended it.
+    pub code: Option<i32>,
+    /// Standard output.
+    pub out: String,
+    /// Standard error.
+    pub err: String,
+}
+
+impl Said {
+    /// What a git that came to its own end said; a "no" of which a part is missing is refused.
+    pub fn of(out: &paddock_proc::Output) -> Result<Said, paddock_proc::Cut> {
+        let (printed, err) = crate::git::answer(out)?;
+        let code = match out.outcome {
+            paddock_proc::Outcome::Exited(end) => end.code(),
+            _ => None,
+        };
+        Ok(Said { code, out: printed, err })
+    }
+}
+
+/// Starts git with the words it is given. `Err`: it could not be started, or did not come to its own end.
+pub type Run<'r> = dyn FnMut(&[&str]) -> Result<Said, String> + 'r;
+
+/// Whether one commit is in the history of another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
+pub enum Ancestry {
+    /// It is, or it is the same commit.
+    Yes,
+    /// It is not.
+    No,
+    /// This clone has no commit of this name, so git cannot say.
+    Missing(String),
+}
+
+impl Ancestry {
+    /// Yes or no, for a caller that cannot go on without the commit.
+    pub fn known(self) -> Result<bool, String> {
+        match self {
+            Ancestry::Yes => Ok(true),
+            Ancestry::No => Ok(false),
+            Ancestry::Missing(name) => Err(missing(&name)),
+        }
+    }
+}
+
+fn missing(name: &str) -> String {
+    format!("this clone has no commit {name} (run `git fetch origin`)")
+}
+
+/// Asks git `args`: exit 0 is yes and exit 1 no, both with what it printed.
+pub fn yes_no(run: &mut Run<'_>, args: &[&str]) -> Result<(bool, String), String> {
+    let said = run(args)?;
+    match said.code {
+        Some(code @ (0 | 1)) => Ok((code == 0, said.out)),
+        _ => Err(no_answer(args, &said)),
+    }
+}
+
+fn no_answer(args: &[&str], said: &Said) -> String {
+    let end = said.code.map_or_else(|| "a signal".to_string(), |code| format!("exit code {code}"));
+    let words = match said.err.trim() {
+        "" => "it printed nothing",
+        words => words,
+    };
+    format!("git {} ended with {end}: {words}", args.join(" "))
+}
+
+/// What git printed for `args`, `None` for its exit 1.
+fn found(run: &mut Run<'_>, args: &[&str]) -> Result<Option<String>, String> {
+    let (yes, out) = yes_no(run, args)?;
+    let value = out.trim();
+    if yes && value.is_empty() {
+        return Err(format!("git {} said yes and printed nothing", args.join(" ")));
+    }
+    Ok(yes.then(|| value.to_string()))
+}
+
+/// The id of the object that `name` (a ref, a revision, `<revision>:<path>`) names here, or `None` when nothing has this name. A full id
+/// is its own answer, there or not: ask for its kind ([`commit`], `<id>^{tree}`).
+pub fn id(run: &mut Run<'_>, name: &str) -> Result<Option<String>, String> {
+    if name.is_empty() || name.starts_with('-') {
+        return Err(format!("{name:?} is no name of an object"));
+    }
+    found(run, &["rev-parse", "--verify", "--quiet", name])
+}
+
+/// The id of the commit that `name` names here.
+pub fn commit(run: &mut Run<'_>, name: &str) -> Result<Option<String>, String> {
+    id(run, &format!("{name}^{{commit}}"))
+}
+
+/// The id of the commit that `name` names, for a caller that cannot go on without it.
+pub fn known_commit(run: &mut Run<'_>, name: &str) -> Result<String, String> {
+    commit(run, name)?.ok_or_else(|| missing(name))
+}
+
+/// Whether `old` is in the history of `new`.
+pub fn ancestry(run: &mut Run<'_>, old: &str, new: &str) -> Result<Ancestry, String> {
+    let args = ["merge-base", "--is-ancestor", old, new];
+    let said = run(&args)?;
+    match said.code {
+        Some(0) => return Ok(Ancestry::Yes),
+        Some(1) => return Ok(Ancestry::No),
+        _ => {}
+    }
+    // Git ends in the same way for a commit it does not have and for one it cannot read, so it is asked for each.
+    for name in [old, new] {
+        if commit(run, name)?.is_none() {
+            return Ok(Ancestry::Missing(name.to_string()));
+        }
+    }
+    Err(no_answer(&args, &said))
+}
+
+/// The best common commit of `a` and `b`, or `None` when their histories have none. A commit this clone lacks is an error.
+pub fn merge_base(run: &mut Run<'_>, a: &str, b: &str) -> Result<Option<String>, String> {
+    found(run, &["merge-base", a, b])
+}
+
+/// The branch that is checked out, without `refs/heads/`, or `None` for a detached HEAD.
+pub fn branch(run: &mut Run<'_>) -> Result<Option<String>, String> {
+    let head = found(run, &["symbolic-ref", "--quiet", "HEAD"])?;
+    Ok(head.map(|h| h.strip_prefix("refs/heads/").unwrap_or(&h).to_string()))
+}
+
+/// The value of the setting `key`, or `None` when nobody set it. `from` narrows where git looks (`--local`), empty for everywhere.
+pub fn setting(run: &mut Run<'_>, from: &[&str], key: &str) -> Result<Option<String>, String> {
+    let (set, value) = yes_no(run, &[&["config"], from, &["--get", key]].concat())?;
+    Ok(set.then(|| value.trim().to_string()))
+}
+
+/// Whether git ignores `path`, tracked or not.
+pub fn ignores(run: &mut Run<'_>, path: &str) -> Result<bool, String> {
+    yes_no(run, &["check-ignore", "--quiet", "--no-index", "--", path]).map(|(yes, _)| yes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::Git;
+
+    type Question = fn(&mut Run<'_>) -> Result<String, String>;
+
+    /// (name, question with its answer as text, that text for exit 0 and a printed "x", that text for exit 1).
+    const QUESTIONS: &[(&str, Question, &str, &str)] = &[
+        ("yes_no", |r| yes_no(r, &["any"]).map(|(yes, _)| said(yes)), "yes", "no"),
+        ("id", |r| id(r, "a").map(none), "x", "none"),
+        ("commit", |r| commit(r, "a").map(none), "x", "none"),
+        ("known_commit", |r| known_commit(r, "a"), "x", "error"),
+        ("ancestry", |r| ancestry(r, "a", "b").map(told), "yes", "no"),
+        ("merge_base", |r| merge_base(r, "a", "b").map(none), "x", "none"),
+        ("branch", |r| branch(r).map(none), "x", "none"),
+        ("setting", |r| setting(r, &["--local"], "a.b").map(none), "x", "none"),
+        ("ignores", |r| ignores(r, "a").map(said), "yes", "no"),
+    ];
+
+    fn said(yes: bool) -> String {
+        if yes { "yes" } else { "no" }.into()
+    }
+
+    fn none(found: Option<String>) -> String {
+        found.unwrap_or_else(|| "none".into())
+    }
+
+    fn told(a: Ancestry) -> String {
+        match a {
+            Ancestry::Yes => said(true),
+            Ancestry::No => said(false),
+            Ancestry::Missing(name) => format!("missing {name}"),
+        }
+    }
+
+    /// Only git's own no is a no: any other end is an error that holds git's words, for every question.
+    #[test]
+    fn every_question_reads_each_end_of_git_the_same_way() {
+        for (name, ask, for_0, for_1) in QUESTIONS {
+            for (code, want) in [
+                (Some(0), *for_0),
+                (Some(1), *for_1),
+                (Some(2), "error"),
+                (Some(128), "error"),
+                (None, "error"),
+            ] {
+                let got = ask(&mut |_: &[&str]| {
+                    Ok(Said {
+                        code,
+                        out: "x\n".into(),
+                        err: "fatal: bad object".into(),
+                    })
+                });
+                if want != "error" {
+                    assert_eq!(got.as_deref(), Ok(want), "{name} at {code:?}");
+                    continue;
+                }
+                let words = if code == Some(1) { "has no commit a" } else { "fatal: bad object" };
+                assert!(got.unwrap_err().contains(words), "{name} at {code:?}");
+            }
+            let not_started = ask(&mut |_: &[&str]| Err("cannot be run".into()));
+            assert_eq!(not_started, Err("cannot be run".into()), "{name}");
+        }
+        let mut silent = |_: &[&str]| {
+            Ok(Said {
+                code: Some(0),
+                ..Said::default()
+            })
+        };
+        assert!(id(&mut silent, "a").unwrap_err().contains("printed nothing"));
+        assert!(id(&mut silent, "--all").unwrap_err().contains("no name"));
+    }
+
+    /// The real git: what is there, what is not, what is damaged, and a folder that is no repository.
+    #[test]
+    fn the_real_git_tells_not_there_from_not_readable() {
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let git = Git::new(&repo);
+        let run = |args: &[&str]| git.text(args).unwrap().trim().to_string();
+        run(&["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join(".gitignore"), "out/\n").unwrap();
+        let blob = run(&["hash-object", "-w", ".gitignore"]);
+        run(&["update-index", "--add", "--cacheinfo", &format!("100644,{blob},f")]);
+        let tree = run(&["write-tree"]);
+        let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit-tree"];
+        let old = run(&[&who[..], &[&tree, "-m", "old"]].concat());
+        let new = run(&[&who[..], &[&tree, "-m", "new", "-p", &old]].concat());
+        run(&["update-ref", "refs/heads/main", &new]);
+        let absent = "a".repeat(40);
+
+        assert_eq!(git.is_ancestor(&old, "main"), Ok(Ancestry::Yes));
+        assert_eq!(git.is_ancestor("main", &old), Ok(Ancestry::No));
+        assert_eq!(git.is_ancestor(&absent, "main"), Ok(Ancestry::Missing(absent.clone())));
+        assert_eq!(git.is_ancestor("main", "gone"), Ok(Ancestry::Missing("gone".into())));
+        assert_eq!(git.commit_id("main"), Ok(Some(new.clone())));
+        assert_eq!(git.commit_id(&absent), Ok(None));
+        assert_eq!(git.object_id("main:f"), Ok(Some(blob)));
+        assert_eq!(git.object_id("main:gone"), Ok(None));
+        assert_eq!(git.merge_base(&old, "main"), Ok(Some(old.clone())));
+        assert_eq!(git.branch(), Ok(Some("main".into())));
+        assert_eq!(git.setting(&["--local"], "no.such"), Ok(None));
+        assert_eq!(git.setting(&["--local"], "core.bare"), Ok(Some("false".into())));
+        assert_eq!((git.ignores("out/x"), git.ignores("f")), (Ok(true), Ok(false)));
+        run(&["update-ref", "--no-deref", "HEAD", &new]);
+        assert_eq!(git.branch(), Ok(None));
+
+        // An object that can't be read is there.
+        let file = repo.join(".git/objects").join(&new[..2]).join(&new[2..]);
+        std::fs::rename(&file, d.path().join("whole")).unwrap();
+        std::fs::write(&file, "no object").unwrap();
+        for why in [git.commit_id(&new).unwrap_err(), git.is_ancestor(&old, &new).unwrap_err()] {
+            assert!(why.contains("exit code 128") && why.contains("header"), "{why}");
+        }
+
+        let git = Git::new(d.path());
+        for why in [
+            git.commit_id("main").unwrap_err(),
+            git.is_ancestor("a", "b").unwrap_err(),
+            git.branch().unwrap_err(),
+        ] {
+            assert!(why.contains("not a git repository"), "{why}");
+        }
+    }
+}

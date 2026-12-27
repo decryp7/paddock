@@ -94,6 +94,7 @@ pub mod gate_rows;
 pub mod gates;
 pub mod generators;
 pub mod git;
+pub mod git_ask;
 pub mod git_diff;
 pub mod git_env;
 pub mod hook;

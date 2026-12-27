@@ -19,6 +19,7 @@ use super::Request;
 use super::reverted_base::resolve;
 use super::tool_merge::{self, MergeMaker, Merged, MessageArg, Ran, Spec};
 use crate::git::{Git, short};
+use crate::git_ask::Ancestry;
 use crate::trailers;
 use paddock_cli::{CliError, Report};
 use paddock_proc::{Limits, run_bounded};
@@ -100,7 +101,11 @@ pub fn command_with(root: Option<&Path>, member: &str, opts: &Options, rows: &dy
                 CliError::usage(format!("--reland {given} is not a commit."))
                     .with_hint("Give the revert commit the train made of the member's merge (`./dev merge sync-member <train>` names it).")
             })?;
-            if !git.is_ancestor(&full, "HEAD").map_err(|e| step(e, "run `git status`"))? {
+            if !git
+                .is_ancestor(&full, "HEAD")
+                .and_then(Ancestry::known)
+                .map_err(|e| step(e, "run `git status`"))?
+            {
                 return Err(CliError::usage(format!("--reland {given} is not part of {train}."))
                     .with_hint("Give a revert commit that is on the train in HEAD."));
             }

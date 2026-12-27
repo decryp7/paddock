@@ -27,6 +27,7 @@ use super::reverted_base::live_for_member;
 use super::static_rows::{self, StaticGates};
 use super::trial_dispatch::{self, Dispatcher, Pusher};
 use crate::git::{Git, short};
+use crate::git_ask::Ancestry;
 use paddock_cli::{CliError, Report};
 use serde_json::json;
 use std::path::Path;
@@ -82,8 +83,8 @@ fn pre_merge_tip(git: &Git, train: &str, head: &str) -> Result<String, String> {
     for line in log.lines() {
         let ids: Vec<&str> = line.split_whitespace().collect();
         if let [_, first, second, ..] = ids.as_slice()
-            && git.is_ancestor(train, second)?
-            && !git.is_ancestor(train, first)?
+            && git.is_ancestor(train, second)?.known()?
+            && !git.is_ancestor(train, first)?.known()?
         {
             found = Some((*first).to_string());
         }
@@ -203,7 +204,11 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
         .map_err(|e| step(e.to_string(), "run it inside the member's worktree"))?;
     // After `git merge <train>` the train is in HEAD and `member..train` is empty: read from the train merge's first parent, the
     // member's pre-merge tip, and leave out what a later commit of HEAD already re-applied.
-    let (basis, after) = if git.is_ancestor(&train_tip, &head).map_err(|e| step(e, "run `git status`"))? {
+    let (basis, after) = if git
+        .is_ancestor(&train_tip, &head)
+        .and_then(Ancestry::known)
+        .map_err(|e| step(e, "run `git status`"))?
+    {
         (
             pre_merge_tip(&git, &train_tip, &head).map_err(|e| step(e, "run `git log --first-parent` to find the merge"))?,
             true,

@@ -583,7 +583,7 @@ pub fn resolve_ack(root: &Path, branch: Option<&str>, commit: Option<&str>) -> R
 /// Whether the fix commit `commit` is in the tree of `sha` (an ancestor of it) in the checkout at `root`. An error when the checkout cannot
 /// say (a commit it does not have).
 pub fn in_tree(root: &Path, commit: &str, sha: &str) -> Result<bool, String> {
-    crate::git::Git::new(root).is_ancestor(commit, sha)
+    crate::git::Git::new(root).is_ancestor(commit, sha)?.known()
 }
 
 /// Records `ack` as the fix of red job `job` of the red run `nightly` of `source` (merged with what is recorded, whatever run it was made

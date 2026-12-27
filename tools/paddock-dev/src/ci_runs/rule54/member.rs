@@ -69,7 +69,7 @@ pub fn chain(git: &Git, head: &str, bases: &[String]) -> Result<Vec<String>, Str
         let [_, _, second, ..] = ids.as_slice() else { break };
         let mut merged = false;
         for b in bases {
-            if git.is_ancestor(second, b)? {
+            if git.is_ancestor(second, b)?.known()? {
                 merged = true;
                 break;
             }
@@ -102,7 +102,7 @@ pub fn plan_base(git: &Git, own_tip: &str, bases: &[String]) -> Result<String, S
     for c in &found {
         let mut leads = true;
         for o in found.iter().filter(|o| *o != c) {
-            if !git.is_ancestor(o, c)? {
+            if !git.is_ancestor(o, c)?.known()? {
                 leads = false;
                 break;
             }

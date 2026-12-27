@@ -120,7 +120,7 @@ pub fn base_of(git: &Git, head: &str, target_name: &str) -> Result<Base, String>
             "the train has no re-merge commit of an earlier train and this clone has no origin/main to measure it from".into(),
         ));
     };
-    if git.is_ancestor(head, &main)? {
+    if git.is_ancestor(head, &main)?.known()? {
         return Ok(Base::NotATrain);
     }
     // Exit 1 of `merge-base` (no common commit) is an answer, not a failure.
@@ -161,7 +161,9 @@ pub fn overridden(problem: &str, reason: &str) -> String {
 /// The warning (or, when [`ENFORCED`], the error) for a member that lacks the train's base; `None` when it has it.
 pub fn problem(git: &Git, head: &str, member_commit: &str, train: &str, member: &str) -> Result<Option<String>, String> {
     match base_of(git, head, train)? {
-        Base::Commit { sha, line } if !git.is_ancestor(&sha, member_commit)? => Ok(Some(render(&sha, &line, train, member, ENFORCED))),
+        Base::Commit { sha, line } if !git.is_ancestor(&sha, member_commit)?.known()? => {
+            Ok(Some(render(&sha, &line, train, member, ENFORCED)))
+        }
         _ => Ok(None),
     }
 }
