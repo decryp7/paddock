@@ -8,6 +8,7 @@
 //! No list is NOT MEASURED for every Cargo.lock, never an older copy and never a second address behind the reader's back (ER-33).
 
 use super::Ran;
+use jiff::{SignedDuration, Timestamp};
 use paddock_ci_config::settings::{PADDOCK_ADVISORY_DB_URL, Settings};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -21,6 +22,10 @@ const BRANCH: &str = "main";
 /// The pauses between the tries; one try more than pauses.
 pub const PAUSES: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(10)];
 
+/// A list whose newest entry is older is not used. In the year before 28 December 2026 the list had 1,080 commits and its longest pause was 6.2 days, so
+/// eight days without one mean that the mirror stands still.
+pub const OLDEST: SignedDuration = SignedDuration::from_hours(8 * 24);
+
 /// Starts one git and says what it answered; the real one, or a test's that counts and fails.
 pub type Git<'a> = dyn Fn(&[&str]) -> Ran + 'a;
 
@@ -29,6 +34,8 @@ pub struct List {
     pub(super) copy: PathBuf,
     pub(super) address: String,
     pub(super) entries: usize,
+    /// When its newest commit was made: the list is at least that new.
+    pub(super) newest: Timestamp,
     pub(super) tries: usize,
     pub(super) _folder: tempfile::TempDir,
 }
@@ -56,9 +63,24 @@ impl List {
     /// The line a run prints about its list.
     pub fn line(&self) -> String {
         format!(
-            "audit: advisory list with {} entries from {} (try {})",
-            self.entries, self.address, self.tries
+            "audit: advisory list with {} entries from {} (newest of {}, try {})",
+            self.entries, self.address, self.newest, self.tries
         )
+    }
+
+    /// Refuses a list that is older than [`OLDEST`] at `now`.
+    fn fresh(self, now: Timestamp) -> Result<Self, String> {
+        let age = now.duration_since(self.newest);
+        if age <= OLDEST {
+            return Ok(self);
+        }
+        Err(format!(
+            "the advisory list from {} is {} days old (newest commit {}), more than {}. If it is a mirror, look whether it still updates; {SOURCE} is the original",
+            self.address,
+            age.as_hours() / 24,
+            self.newest,
+            OLDEST.as_hours() / 24
+        ))
     }
 }
 
@@ -90,8 +112,8 @@ pub fn settings_taken(count: Option<&str>) -> Result<usize, String> {
     }
 }
 
-/// Copies the list from `address` into a folder of its own below `under`.
-pub fn fetch(git: &Git<'_>, under: &Path, address: &str, pause: &dyn Fn(Duration)) -> Result<List, String> {
+/// Copies the list from `address` into a folder of its own below `under`. A list that is too old at `now` is refused.
+pub fn fetch(git: &Git<'_>, under: &Path, address: &str, now: Timestamp, pause: &dyn Fn(Duration)) -> Result<List, String> {
     let made = std::fs::create_dir_all(under).and_then(|()| tempfile::Builder::new().prefix("advisory-list-").tempdir_in(under));
     let folder = made.map_err(|e| format!("no folder for the advisory list can be made in {}: {e}", under.display()))?;
     let mut failed = String::new();
@@ -107,13 +129,16 @@ pub fn fetch(git: &Git<'_>, under: &Path, address: &str, pause: &dyn Fn(Duration
             if entries == 0 {
                 return Err(format!("the advisory list from {address} holds no entry (crates/*/*.md)"));
             }
-            return Ok(List {
+            let newest = newest(git, to)?;
+            return List {
                 copy,
                 address: address.to_string(),
                 entries,
+                newest,
                 tries,
                 _folder: folder,
-            });
+            }
+            .fresh(now);
         }
         failed = super::parse::last_lines(&ran.stderr);
         if let Some(d) = PAUSES.get(tries - 1) {
@@ -124,6 +149,14 @@ pub fn fetch(git: &Git<'_>, under: &Path, address: &str, pause: &dyn Fn(Duration
         "the advisory list could not be fetched from {address} in {} tries; git said: {failed}",
         PAUSES.len() + 1
     ))
+}
+
+/// When the newest commit of the copy was made.
+fn newest(git: &Git<'_>, copy: &str) -> Result<Timestamp, String> {
+    let ran = git(&["--git-dir", copy, "show", "-s", "--format=%cI", "HEAD"]);
+    let date = ran.stdout.trim();
+    date.parse()
+        .map_err(|e| format!("the date of the fetched advisory list can't be read ({date:?}: {e})"))
 }
 
 /// The entries of the copy: the files cargo-deny reads.

@@ -53,7 +53,7 @@ fn url(dir: &Path) -> String {
 fn no_pause(_: Duration) {}
 
 fn copy_of(list: &Path, under: &Path) -> Result<List, String> {
-    fetch(&super::git, under, &url(list), &no_pause)
+    fetch(&super::git, under, &url(list), super::now()?, &no_pause)
 }
 
 fn advisories_of(list: List) -> Advisories {
@@ -131,8 +131,9 @@ fn nine_lockfiles_are_one_fetch_and_each_cargo_deny_reads_that_copy() {
         "https://github.com/RustSec/advisory-db".to_string(),
     );
     assert!(seen.iter().all(|env| env.contains(&key) && env.contains(&value)), "{seen:?}");
-    let said = format!("audit: advisory list with 1 entries from {} (try 1)", url(list.path()));
-    assert_eq!(r.text.lines().next(), Some(said.as_str()));
+    let first = r.text.lines().next().unwrap();
+    let said = format!("audit: advisory list with 1 entries from {} (newest of 2", url(list.path()));
+    assert!(first.starts_with(&said) && first.ends_with("Z, try 1)"), "{first}");
 }
 
 #[test]
@@ -175,11 +176,12 @@ fn flaky(fail: usize, clones: &Cell<usize>) -> impl Fn(&[&str]) -> Ran + '_ {
 fn a_failed_try_is_followed_by_two_more_with_a_pause_before_each() {
     let list = list_with_a_hole_in(CRATE);
     let under = tempfile::tempdir().unwrap();
+    let now = super::now().unwrap();
     // (clones that fail, the try that works, pauses taken)
     for (fail, works, pauses) in [(0, Some(1), 0), (1, Some(2), 1), (2, Some(3), 2), (3, None, 2)] {
         let clones = Cell::new(0);
         let paused = RefCell::new(vec![]);
-        let got = fetch(&flaky(fail, &clones), under.path(), &url(list.path()), &|d| {
+        let got = fetch(&flaky(fail, &clones), under.path(), &url(list.path()), now, &|d| {
             paused.borrow_mut().push(d)
         });
         assert_eq!(*paused.borrow(), PAUSES[..pauses], "{fail} fail");
@@ -252,6 +254,31 @@ fn the_settings_that_git_has_already_stay() {
     let env = copy_of(list.path(), under.path()).unwrap().child_env(2).unwrap();
     assert!(env.iter().any(|(k, _)| k == "GIT_CONFIG_KEY_2"), "{env:?}");
     assert!(env.contains(&("GIT_CONFIG_COUNT".to_string(), "3".to_string())), "{env:?}");
+}
+
+#[test]
+fn a_list_older_than_eight_days_is_no_list() {
+    let source = list_with_a_hole_in(CRATE);
+    let under = tempfile::tempdir().unwrap();
+    let out = TestCommand::new("git")
+        .arg("-C")
+        .arg(source.path())
+        .args(["log", "-1", "--format=%ct"])
+        .output()
+        .unwrap();
+    let made: i64 = String::from_utf8(out.stdout).unwrap().trim().parse().unwrap();
+    let day = 24 * 60 * 60;
+    // The first: this machine's clock runs a day behind the server's.
+    for (after, used) in [(-day, true), (0, true), (8 * day, true), (8 * day + 1, false), (30 * day, false)] {
+        let now = jiff::Timestamp::from_second(made + after).unwrap();
+        // per-item: five ages, one clone each
+        let got = fetch(&super::git, under.path(), &url(source.path()), now, &no_pause);
+        assert_eq!(got.is_ok(), used, "{after} s after its newest commit");
+        if let Err(why) = got {
+            assert!(why.contains(&format!("is {} days old", after / day)), "{why}");
+            assert!(why.contains(&url(source.path())), "{why}");
+        }
+    }
 }
 
 /// The real cargo-deny reads our copy: it finds a hole that only this list knows, and nothing when the entry is for another crate. This

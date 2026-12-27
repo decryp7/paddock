@@ -237,6 +237,11 @@ fn git(args: &[&str]) -> Ran {
     said(run_bounded(cmd, Limits::hang_guarded().max_output(1 << 24)))
 }
 
+fn now() -> Result<jiff::Timestamp, String> {
+    jiff::Timestamp::try_from(paddock_env::clock::Clock::system_time(&paddock_env::clock::SystemClock))
+        .map_err(|e| format!("the clock of this machine can't be read: {e}"))
+}
+
 /// The advisory list for this run, from the address in the environment.
 fn fetch_list(root: &Path) -> Result<Advisories, String> {
     let address = list::address(&Settings::new(&ProcessVars))?;
@@ -244,7 +249,7 @@ fn fetch_list(root: &Path) -> Result<Advisories, String> {
     let under = root.join(BASE_DIR);
     let under = under.parent().unwrap_or(root);
     // clock: matter — a pause between two tries, so that the server gets time to come back.
-    let list = list::fetch(&git, under, &address, &|d| std::thread::sleep(d))?;
+    let list = list::fetch(&git, under, &address, now()?, &|d| std::thread::sleep(d))?;
     Ok(Advisories {
         env: list.child_env(taken)?,
         list,

@@ -309,6 +309,7 @@ fn advisories() -> Result<Advisories, String> {
             copy: folder.path().join("1.git"),
             address: list::SOURCE.into(),
             entries: 1,
+            newest: jiff::Timestamp::UNIX_EPOCH,
             tries: 1,
             _folder: folder,
         },
