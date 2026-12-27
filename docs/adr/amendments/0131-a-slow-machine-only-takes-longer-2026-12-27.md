@@ -6,7 +6,7 @@
   (amendment of roadmap 1821) for the programs of an abandoned phase.
 - Enforcing checks: the tests of `crates/paddock-proc/src/run_watch.rs`, `run.rs`, `gone.rs` and `tree.rs`, and of
   `tools/paddock-dev/src/ci_host/phase.rs`, `cleanup.rs`, `ci_tool.rs`, `git.rs`, `download.rs` and `worktree/owners.rs`. C201 (a gate) asks for the reason of every fixed
-  time that ends a wait in the tool and six crates (rule NEW-a-time-that-ends-a-wait-says-why).
+  time that ends a wait in the tool and six crates (rule 138).
 - Evidence head (ADR 0091), read 2026-12-27: `origin/main` = `c74b250a8dc998d6158d9141d0bb8bbbaf13d427`. No claim here is about released code.
 
 ## What changes
