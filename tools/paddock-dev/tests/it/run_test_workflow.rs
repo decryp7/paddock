@@ -223,12 +223,7 @@ const LEGS: [(&str, Option<&str>, &str, &str); 4] = [
 fn debriefs_tests_get_its_own_duckdb_display_and_browser_opt_in() {
     let doc = &YamlLoader::load_from_str(&workflow()).unwrap()[0];
     let job = &doc["jobs"]["run-test"];
-    for name in [
-        "PADDOCK_BROWSER_NO_SANDBOX",
-        "DEBRIEF_BROWSER_NO_SANDBOX",
-        "PADDOCK_REQUIRE_TEST_BROWSER",
-        "DEBRIEF_REQUIRE_TEST_BROWSER",
-    ] {
+    for name in ["PADDOCK_BROWSER_NO_SANDBOX", "DEBRIEF_BROWSER_NO_SANDBOX"] {
         assert_eq!(job["env"][name].as_str(), Some("1"), "{name}");
     }
     let steps = job["steps"].as_vec().unwrap();
@@ -267,7 +262,7 @@ fn debriefs_tests_get_its_own_duckdb_display_and_browser_opt_in() {
 fn not_measured_problems(text: &str) -> Vec<String> {
     let of = |step: &str| step_script(text, Some("run-test"), step).unwrap_or_default();
     let (tests, collect) = (of("Tests (stress)"), of("Collect the results"));
-    let file = "\"$RUNNER_TEMP/run-test-results/not-measured.jsonl\"";
+    let file = format!("\"$RUNNER_TEMP/run-test-results/{}\"", paddock_env::not_measured::FILE_NAME);
     let mut p = Vec::new();
     let named = tests.find(&format!("export {}={file}", paddock_env::not_measured::VAR));
     let made = tests.find(&format!(": > \"${}\"", paddock_env::not_measured::VAR));

@@ -494,27 +494,65 @@ fn a_test_that_could_not_look_is_named_and_the_run_is_not_green() {
         );
         read(&mut client(&mut f), 7, asked).unwrap()
     };
-    assert_eq!(
-        of(GREEN, "success", 2, None).verdict,
-        Verdict::Green,
-        "a run before 1784 left no file"
-    );
+    // A run before 1784 left no file: its green says what it is worth, in the text and in the data.
+    let r = of(GREEN, "success", 2, None);
+    let want = "this run did not ask which tests could not look; a test that could not look counts as passed here. Next: merge main into the \
+                branch and run it again";
+    assert_eq!(r.verdict, Verdict::Green);
+    assert!(r.text().contains(&format!("{want}\n")), "{}", r.text());
+    assert_eq!(r.data()["not_measured"]["unknown"], want);
+    assert!(!of(GREEN, "success", 2, Some("")).text().contains("counts as passed here"));
     assert_eq!(of(GREEN, "success", 2, Some("")).verdict, Verdict::Green, "nothing recorded");
     for conclusion in ["success", "failure"] {
-        let r = of(GREEN, conclusion, 2, Some(&record("tests::flips")));
+        // Said in both iterations, named once.
+        let r = of(GREEN, conclusion, 2, Some(&record("tests::flips").repeat(2)));
         let want = "1 passed, not measured: 1 tests (stressdemo tests::flips)";
         assert_eq!(r.verdict, Verdict::NotMeasured(want.into()), "{conclusion}");
         assert!(r.text().contains(want), "{}", r.text());
-        assert_eq!(r.data()["not_measured"]["tests"][0], "stressdemo tests::flips");
+        assert!(
+            r.text()
+                .contains("stressdemo tests::flips: 2 passed, 0 failed, 0 not run of 2\n  could not look: no browser\n"),
+            "{}",
+            r.text()
+        );
+        assert_eq!(r.text().matches("could not look: ").count(), 1);
+        assert_eq!(
+            r.data()["not_measured"],
+            json!({"tests": ["stressdemo tests::flips"], "reasons": ["no browser"], "unreadable_lines": 0})
+        );
     }
     assert!(matches!(
         of(GREEN, "success", 2, Some("half a li")).verdict,
         Verdict::NotMeasured(_)
     ));
-    assert_eq!(
-        of(RED, "failure", 3, Some(&record("tests::ok_one"))).verdict,
-        Verdict::Red,
-        "a failed test stays red"
+    let r = of(RED, "failure", 3, Some(&record("tests::ok_one")));
+    assert_eq!(r.verdict, Verdict::Red, "a failed test stays red");
+    assert!(
+        r.text()
+            .contains("stressdemo tests::ok_one: 3 passed, 0 failed, 0 not run of 3\n  could not look: no browser\n"),
+        "{}",
+        r.text()
+    );
+    // A cancelled job and a log that was cut keep their own reason beside it; a record of no known test is named too.
+    let cut: String = GREEN.lines().filter(|l| !l.contains("Summary")).map(|l| format!("{l}\n")).collect();
+    for (log, conclusion, own) in [
+        (GREEN, "cancelled", "was cancelled; 1 passed, not measured: 1 tests"),
+        (cut.as_str(), "failure", "no stress run summary"),
+    ] {
+        let r = of(log, conclusion, 2, Some(&record("tests::flips")));
+        let Verdict::NotMeasured(why) = &r.verdict else {
+            panic!("{:?}", r.verdict)
+        };
+        assert!(
+            why.contains(own) && why.ends_with("1 passed, not measured: 1 tests (stressdemo tests::flips)"),
+            "{why}"
+        );
+    }
+    let r = of(GREEN, "failure", 2, Some(&record("unnamed test")));
+    assert!(
+        r.text().contains("stressdemo unnamed test\n  could not look: no browser\n"),
+        "{}",
+        r.text()
     );
 }
 

@@ -87,9 +87,6 @@ jobs:
       # Root in the Linux container: Chromium needs the opt-in to start without its sandbox, as in ci.yml and debrief.yml (ignored when not root).
       PADDOCK_BROWSER_NO_SANDBOX: "1"
       DEBRIEF_BROWSER_NO_SANDBOX: "1"
-      # A browser test without its browser fails, as in ci.yml and debrief.yml, instead of passing unseen.
-      PADDOCK_REQUIRE_TEST_BROWSER: "1"
-      DEBRIEF_REQUIRE_TEST_BROWSER: "1"
     steps:
       # Linux: the whole tree in the container. Hosts: only the bootstrap folders as a partial clone; the kept-clone step below brings
       # the slot's own clone to this commit (conformance/ci/checkout-profiles.txt).

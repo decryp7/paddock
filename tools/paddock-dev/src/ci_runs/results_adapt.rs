@@ -212,7 +212,7 @@ pub fn collect(a: &CollectArgs) -> Result<Report, CliError> {
 /// `report` with what the tests could not look at (`paddock_env::not_measured`, the one reader). nextest counts such a test as passed; here it
 /// makes the run not measured. The tests step makes the file before the tests start, so a missing one is no "nothing was recorded" (ER-33).
 fn with_not_measured(mut report: Report, file: &std::path::Path) -> Report {
-    let why = match file.try_exists().and_then(|there| {
+    let (why, next) = match file.try_exists().and_then(|there| {
         if there {
             paddock_env::not_measured::read(file).map(Some)
         } else {
@@ -224,27 +224,36 @@ fn with_not_measured(mut report: Report, file: &std::path::Path) -> Report {
             return report;
         }
         Ok(Some(read)) => {
-            for r in &read.records {
+            // Each test once: a repeated test says the same in every iteration.
+            for r in super::run_test::one_each(&read) {
                 report.text.push_str(&format!(
                     "test-results: {} {}: {} (next: {})\n",
                     r.package, r.test, r.reason, r.next
                 ));
             }
-            read.summary()
+            let next = if read.records.is_empty() {
+                "run the tests again; a test was ended while it wrote its line"
+            } else {
+                "give the test what its reason above names, or run it where that exists"
+            };
+            (read.summary(), next)
         }
-        Ok(None) => format!(
-            "not measured: {} is gone, so which tests could not look is not known",
-            file.display()
+        Ok(None) => (
+            format!(
+                "not measured: {} is gone, so which tests could not look is not known",
+                file.display()
+            ),
+            "the tests step makes this file before the tests; read its log for what removed it, then run the tests again",
         ),
-        Err(e) => format!(
-            "not measured: {} could not be read ({e}), so which tests could not look is not known",
-            file.display()
+        Err(e) => (
+            format!(
+                "not measured: {} could not be read ({e}), so which tests could not look is not known",
+                file.display()
+            ),
+            "make the file readable for the user of this job, then run the tests again",
         ),
     };
-    report.text.push_str(&crate::log_text::error_line(
-        &format!("{why}."),
-        "give the test what its reason above names, or run it where that exists",
-    ));
+    report.text.push_str(&crate::log_text::error_line(&format!("{why}."), next));
     report.text.push('\n');
     report.with_exit(paddock_cli::Exit::NotMeasured)
 }
@@ -1280,10 +1289,25 @@ mod tests {
         use paddock_cli::Exit;
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("not-measured.jsonl");
-        let collect = |file: &std::path::Path| with_not_measured(Report::new(json!({}), String::new()), file);
+        // Through the command's own function, so that its call can't go.
+        let collect = |file: &std::path::Path| {
+            super::collect(&CollectArgs {
+                discover: tmp.path().join("workspace"),
+                build_folder: None,
+                to: tmp.path().join("out/junit.xml"),
+                expect_report: false,
+                not_measured: Some(file.to_path_buf()),
+            })
+            .unwrap()
+        };
+        std::fs::create_dir(tmp.path().join("workspace")).unwrap();
         // No file: the tests step makes one, so this one is lost.
         let r = collect(&file);
-        assert!(r.exit == Exit::NotMeasured && r.text.contains("is gone"), "{}", r.text);
+        assert!(
+            r.exit == Exit::NotMeasured && r.text.contains("is gone") && r.text.contains("what removed it"),
+            "{}",
+            r.text
+        );
         // Nothing recorded.
         std::fs::write(&file, "").unwrap();
         let r = collect(&file);
@@ -1296,6 +1320,8 @@ mod tests {
             next: "install it".into(),
             group: String::new(),
         };
+        // Said in both iterations, printed once.
+        paddock_env::not_measured::append(&file, &record).unwrap();
         paddock_env::not_measured::append(&file, &record).unwrap();
         let r = collect(&file);
         assert_eq!(r.exit, Exit::NotMeasured, "{}", r.text);
@@ -1305,11 +1331,21 @@ mod tests {
             "{}",
             r.text
         );
-        assert!(r.text.contains("no test browser (next: install it)"), "{}", r.text);
+        assert_eq!(r.text.matches("no test browser (next: install it)").count(), 1, "{}", r.text);
         // A line that nobody can read, and a file that cannot be read (a folder in its place).
         std::fs::write(&file, "half a li").unwrap();
-        assert_eq!(collect(&file).exit, Exit::NotMeasured);
-        assert_eq!(collect(tmp.path()).exit, Exit::NotMeasured);
+        let r = collect(&file);
+        assert!(
+            r.exit == Exit::NotMeasured && r.text.contains("while it wrote its line"),
+            "{}",
+            r.text
+        );
+        let r = collect(tmp.path());
+        assert!(
+            r.exit == Exit::NotMeasured && r.text.contains("could not be read") && r.text.contains("make the file readable"),
+            "{}",
+            r.text
+        );
     }
 
     /// The tests ran (`--expect-report`) and the log is there, but nothing fresh is: a warning, never a quiet notice; a report of another

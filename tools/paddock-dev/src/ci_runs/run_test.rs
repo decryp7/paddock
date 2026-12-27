@@ -47,7 +47,7 @@ pub const INPUTS: [&str; 5] = ["os", "workspace", "filter", "stress", "rehearsal
 pub const ARTIFACT: &str = "run-test-results";
 
 /// The entry of [`ARTIFACT`] in which a test that could not look says so (`paddock_env::not_measured`).
-pub const NOT_MEASURED: &str = "not-measured.jsonl";
+pub const NOT_MEASURED: &str = paddock_env::not_measured::FILE_NAME;
 
 /// How often the run is looked at while it runs: a poll interval, not a time limit (the one limit is --max).
 pub const POLL: Duration = Duration::from_secs(15);
@@ -518,13 +518,60 @@ pub struct RunReport {
     /// The tests the results file of the run (nextest's JUnit in [`ARTIFACT`], never the log text) shows ran, as `<binary id> <test>`;
     /// the reason when the file could not be read.
     pub ran: Result<Vec<String>, String>,
-    /// The tests that said they could not look ([`NOT_MEASURED`]); `None` when the run left no such file. The job is not green with one, so
-    /// this only words what it says.
-    pub not_measured: Option<paddock_env::not_measured::Read>,
+    /// The tests that said they could not look.
+    pub not_measured: CouldNotLook,
     /// What the proof step of a rehearsal printed, `None` when the job log does not hold it.
     pub release_path: Option<String>,
     /// The verdict.
     pub verdict: Verdict,
+}
+
+/// What a run says about its tests that could not look (roadmap 1784). nextest counts such a test as passed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CouldNotLook {
+    /// The tests were asked: what [`NOT_MEASURED`] holds.
+    Asked(paddock_env::not_measured::Read),
+    /// The run's results hold no such file: its workflow is from before roadmap 1784.
+    NotAsked,
+    /// The run's results could not be read: why.
+    Unknown(String),
+}
+
+impl CouldNotLook {
+    /// The records, one for each test: a repeated test says the same in every iteration.
+    fn tests(&self) -> Vec<&paddock_env::not_measured::Record> {
+        match self {
+            CouldNotLook::Asked(read) => one_each(read),
+            CouldNotLook::NotAsked | CouldNotLook::Unknown(_) => Vec::new(),
+        }
+    }
+
+    /// The line that says what a pass of this run is worth when nobody read which tests could not look; `None` when it was read.
+    fn unread(&self) -> Option<String> {
+        match self {
+            CouldNotLook::Asked(_) => None,
+            CouldNotLook::NotAsked => Some(
+                "this run did not ask which tests could not look; a test that could not look counts as passed here. Next: merge main into the \
+                 branch and run it again"
+                    .to_string(),
+            ),
+            CouldNotLook::Unknown(why) => Some(format!(
+                "which tests could not look is not known ({why}); a test that could not look counts as passed here. Next: read the job log, or run \
+                 it again"
+            )),
+        }
+    }
+}
+
+/// The first record of each test in `read`, in order.
+pub(crate) fn one_each(read: &paddock_env::not_measured::Read) -> Vec<&paddock_env::not_measured::Record> {
+    let mut seen = std::collections::BTreeSet::new();
+    read.records.iter().filter(|r| seen.insert((&r.package, &r.test))).collect()
+}
+
+/// Whether `record` is of the test `bin test` (nextest's binary id starts with the package).
+fn is_of(record: &paddock_env::not_measured::Record, bin: &str, test: &str) -> bool {
+    record.test == test && (record.package.is_empty() || bin.split("::").next() == Some(record.package.as_str()))
 }
 
 /// Where a run's per-test counts come from. The results file (nextest's JUnit) holds one case per test and iteration, written by nextest
@@ -681,7 +728,7 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             counts: Counts::Log("the run has not finished".to_string()),
             differences: Vec::new(),
             ran: Err("the run has not finished".to_string()),
-            not_measured: None,
+            not_measured: CouldNotLook::Unknown("the run has not finished".to_string()),
             release_path: None,
             verdict: Verdict::NotMeasured(format!("run {run} has not finished ({})", info.status)),
         });
@@ -707,7 +754,7 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             counts: Counts::Log("the run has no job that ran".to_string()),
             differences: Vec::new(),
             ran: Err("the run has no job that ran".to_string()),
-            not_measured: None,
+            not_measured: CouldNotLook::Unknown("the run has no job that ran".to_string()),
             release_path: None,
             verdict: Verdict::NotMeasured(format!("run {run} has no job that ran (conclusion {:?})", info.conclusion)),
         });
@@ -718,7 +765,9 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
     // The counts come from the results file when it is there, the log only as the fallback that names itself.
     let files = read_artifact(client, run);
     let results = files.as_ref().map_err(String::clone).and_then(|zip| results_of(zip, run));
-    let not_measured = files.as_ref().map_or(None, |zip| not_measured_of(zip));
+    let not_measured = files
+        .as_ref()
+        .map_or_else(|why| CouldNotLook::Unknown(why.clone()), |zip| not_measured_of(zip));
     let (counts, differences, gap) = match &results {
         Ok(r) => {
             let found = reconcile(&mut stress, r);
@@ -732,6 +781,8 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
     // A test's failure is the error, else what the step said.
     let job_error = job_failed
         .then(|| first_failure(&stress).unwrap_or_else(|| super::step_log::first_error(log.as_deref(), job.failed_spans.first())));
+    // Every test has all its passes: when the job failed, it failed for the tests that could not look (`ci test-results collect`).
+    let whole = job_failed && gap.is_none() && stress.summary.is_some() && every_one_passed(&stress, asked);
     let verdict = match (&log, &job.outcome) {
         (None, _) => Verdict::NotMeasured(format!("the log of job {} could not be read", job.id)),
         (_, JobOutcome::Cancelled) => Verdict::NotMeasured(format!("job {:?} was cancelled", job.name)),
@@ -755,7 +806,11 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
     };
     let verdict = match (verdict, &not_measured) {
         (Verdict::Red, _) => Verdict::Red,
-        (_, Some(n)) if !n.is_clean() => Verdict::NotMeasured(looked(&stress, n)),
+        // A job that was cut or cancelled keeps its own reason beside it.
+        (Verdict::NotMeasured(why), CouldNotLook::Asked(n)) if !n.is_clean() && !whole => {
+            Verdict::NotMeasured(format!("{why}; {}", looked(&stress, n)))
+        }
+        (_, CouldNotLook::Asked(n)) if !n.is_clean() => Verdict::NotMeasured(looked(&stress, n)),
         (v, _) => v,
     };
     Ok(RunReport {
@@ -827,21 +882,21 @@ fn read_artifact(client: &mut Client, run: u64) -> Result<Vec<u8>, String> {
         .ok_or_else(|| format!("the download of artifact {ARTIFACT} is gone (expired)"))
 }
 
-/// The tests that said they could not look, from the zip of [`ARTIFACT`]; `None` when it holds no readable [`NOT_MEASURED`] (a run before
-/// roadmap 1784, or a job that is red for that itself).
-fn not_measured_of(zip: &[u8]) -> Option<paddock_env::not_measured::Read> {
-    // conformance: dropped-error — only the words are lost: `ci test-results collect --not-measured` fails the job when the file is gone
-    let text = super::artifact::unzip_one(zip, NOT_MEASURED, super::results::MAX_FILE_BYTES).ok()?;
-    Some(paddock_env::not_measured::Read::of(&String::from_utf8_lossy(&text)))
+/// The tests that said they could not look, from the zip of [`ARTIFACT`].
+fn not_measured_of(zip: &[u8]) -> CouldNotLook {
+    match super::artifact::zip_names(zip) {
+        Ok(names) if !names.iter().any(|n| n == NOT_MEASURED) => CouldNotLook::NotAsked,
+        Ok(_) => match super::artifact::unzip_one(zip, NOT_MEASURED, super::results::MAX_FILE_BYTES) {
+            Ok(text) => CouldNotLook::Asked(paddock_env::not_measured::Read::of(&String::from_utf8_lossy(&text))),
+            Err(why) => CouldNotLook::Unknown(why),
+        },
+        Err(why) => CouldNotLook::Unknown(why),
+    }
 }
 
 /// `<n> passed, <m> not measured (<names>)`: nextest counts a test that could not look as passed, so its passes are taken off here.
 fn looked(stress: &StressLog, read: &paddock_env::not_measured::Read) -> String {
-    let blind = |bin: &str, test: &str| {
-        read.records
-            .iter()
-            .any(|r| r.test == test && (r.package.is_empty() || bin.split("::").next() == Some(r.package.as_str())))
-    };
+    let blind = |bin: &str, test: &str| read.records.iter().any(|r| is_of(r, bin, test));
     let passed = stress
         .tests
         .iter()
@@ -890,6 +945,7 @@ impl RunReport {
                 _ => "no job ran".to_string(),
             }
         );
+        let mut blind = self.not_measured.tests();
         for ((bin, test), r) in &self.stress.tests {
             t.push_str(&format!(
                 "{bin} {test}: {} passed, {} failed, {} not run of {}\n",
@@ -898,6 +954,13 @@ impl RunReport {
                 r.not_run(self.asked),
                 self.asked
             ));
+            blind.retain(|n| {
+                let here = is_of(n, bin, test);
+                if here {
+                    t.push_str(&format!("  could not look: {}\n", n.reason));
+                }
+                !here
+            });
             for f in &r.failures {
                 t.push_str(&format!(
                     "  {} in iteration {}/{}: {}\n",
@@ -907,6 +970,13 @@ impl RunReport {
                     f.error.as_deref().unwrap_or("first error not in the log; read the job log")
                 ));
             }
+        }
+        // A name that no line above has: a test that calls from a thread of its own.
+        for n in blind {
+            t.push_str(&format!("{} {}\n  could not look: {}\n", n.package, n.test, n.reason));
+        }
+        if let Some(line) = self.job.as_ref().and(self.not_measured.unread()) {
+            t.push_str(&format!("{line}\n"));
         }
         t.push_str(&match &self.counts {
             Counts::Results => format!("counts: the results file of artifact {ARTIFACT} (junit.xml)\n"),
@@ -969,7 +1039,14 @@ impl RunReport {
             "tests": tests,
             "counts": match &self.counts { Counts::Results => json!("results"), Counts::Log(why) => json!({"log": why}) },
             "count_differences": self.differences,
-            "not_measured": self.not_measured.as_ref().map(|n| json!({"tests": n.names(), "unreadable_lines": n.unreadable})),
+            "not_measured": match &self.not_measured {
+                CouldNotLook::Asked(n) => json!({
+                    "tests": n.names(),
+                    "reasons": self.not_measured.tests().iter().map(|r| r.reason.as_str()).collect::<Vec<_>>(),
+                    "unreadable_lines": n.unreadable,
+                }),
+                _ => json!({"unknown": self.not_measured.unread()}),
+            },
             "ran": match &self.ran { Ok(n) => json!(n), Err(e) => json!({"unreadable": e}) },
             "iterations": self.stress.summary.map(|s| json!({"done": s.done, "total": s.total, "passed": s.passed, "failed": s.failed})),
             "artifact": self.artifact.map(|a| if a { ARTIFACT } else { "" }),
