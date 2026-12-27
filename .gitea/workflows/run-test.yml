@@ -87,6 +87,9 @@ jobs:
       # Root in the Linux container: Chromium needs the opt-in to start without its sandbox, as in ci.yml and debrief.yml (ignored when not root).
       PADDOCK_BROWSER_NO_SANDBOX: "1"
       DEBRIEF_BROWSER_NO_SANDBOX: "1"
+      # A browser test without its browser fails, as in ci.yml and debrief.yml, instead of passing unseen.
+      PADDOCK_REQUIRE_TEST_BROWSER: "1"
+      DEBRIEF_REQUIRE_TEST_BROWSER: "1"
     steps:
       # Linux: the whole tree in the container. Hosts: only the bootstrap folders as a partial clone; the kept-clone step below brings
       # the slot's own clone to this commit (conformance/ci/checkout-profiles.txt).
@@ -217,6 +220,9 @@ jobs:
           echo "::notice::run-test: $STRESS iterations of $FILTER in $WORKSPACE on $RUNNER_OS at $(git rev-parse HEAD), build flags: ${args:-none}"
           # A report of an earlier run on this host must never be taken for this run's: remove it first.
           rm -f target/nextest/ci/junit.xml
+          # nextest counts a test that could not look as passed. It says so in this file, and `Collect the results` reads it.
+          export PADDOCK_NOT_MEASURED_FILE="$RUNNER_TEMP/run-test-results/not-measured.jsonl"
+          : > "$PADDOCK_NOT_MEASURED_FILE"
           set -o pipefail
           # Debrief's tests run on a virtual display, as in debrief.yml.
           wrap=(); case "$WORKSPACE:$RUNNER_OS" in apps/debrief:Linux) wrap=(xvfb-run -a);; esac
@@ -239,7 +245,8 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/run-test-results"
           "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci test-results collect --discover "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/$WORKSPACE" \
-            ${PADDOCK_BUILD_FOLDER:+--build-folder "$PADDOCK_BUILD_FOLDER"} ${TESTS_RAN:+--expect-report} --to "$RUNNER_TEMP/run-test-results/junit.xml"
+            ${PADDOCK_BUILD_FOLDER:+--build-folder "$PADDOCK_BUILD_FOLDER"} ${TESTS_RAN:+--expect-report} \
+            ${TESTS_RAN:+--not-measured "$RUNNER_TEMP/run-test-results/not-measured.jsonl"} --to "$RUNNER_TEMP/run-test-results/junit.xml"
 
       - id: save-results
         if: always()

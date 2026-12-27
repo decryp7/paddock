@@ -1,7 +1,7 @@
 // ci-runs-reader: the tests of `ci run-test`'s reader, over the fake Gitea
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
-use crate::ci_runs::testutil::{Fake, zip_of};
+use crate::ci_runs::testutil::{Fake, zip_of, zip_of_all};
 use serde_json::json;
 
 fn args(os: Os, ws: &str, filter: &str, stress: u32, git_ref: &str, max: &str) -> RunTestArgs {
@@ -472,6 +472,50 @@ fn a_cut_log_is_green_when_the_job_passed_and_the_results_file_has_every_iterati
     assert!(matches!(verdict("failure", 2, true), Verdict::NotMeasured(_)));
     assert!(matches!(verdict("success", 1, true), Verdict::NotMeasured(_)));
     assert!(matches!(verdict("success", 2, false), Verdict::NotMeasured(_)));
+}
+
+/// Roadmap 1784: nextest counts a test that could not look as passed. The answer names it, takes it off the passed ones and is not green,
+/// whatever the job ended with; a failed test stays red.
+#[test]
+fn a_test_that_could_not_look_is_named_and_the_run_is_not_green() {
+    let record =
+        |test: &str| format!("{{\"test\":\"{test}\",\"package\":\"stressdemo\",\"reason\":\"no browser\",\"next\":\"\",\"group\":\"\"}}\n");
+    let of = |log: &str, conclusion: &str, asked: u32, file: Option<&str>| {
+        let mut f = served(log, conclusion, true);
+        let cases: String = ["tests::flips", "tests::ok_one"]
+            .map(|t| format!(r#"<testcase classname="stressdemo" name="{t}" time="0.008"/>"#).repeat(asked as usize))
+            .concat();
+        let xml = format!(r#"<testsuites><testsuite name="stressdemo">{cases}</testsuite></testsuites>"#);
+        let mut entries = vec![("junit.xml", xml.as_bytes())];
+        entries.extend(file.map(|t| (NOT_MEASURED, t.as_bytes())));
+        f.zip(
+            "https://gitea.invalid/api/v1/repos/example/paddock/actions/artifacts/5/zip",
+            zip_of_all(&entries, true),
+        );
+        read(&mut client(&mut f), 7, asked).unwrap()
+    };
+    assert_eq!(
+        of(GREEN, "success", 2, None).verdict,
+        Verdict::Green,
+        "a run before 1784 left no file"
+    );
+    assert_eq!(of(GREEN, "success", 2, Some("")).verdict, Verdict::Green, "nothing recorded");
+    for conclusion in ["success", "failure"] {
+        let r = of(GREEN, conclusion, 2, Some(&record("tests::flips")));
+        let want = "1 passed, not measured: 1 tests (stressdemo tests::flips)";
+        assert_eq!(r.verdict, Verdict::NotMeasured(want.into()), "{conclusion}");
+        assert!(r.text().contains(want), "{}", r.text());
+        assert_eq!(r.data()["not_measured"]["tests"][0], "stressdemo tests::flips");
+    }
+    assert!(matches!(
+        of(GREEN, "success", 2, Some("half a li")).verdict,
+        Verdict::NotMeasured(_)
+    ));
+    assert_eq!(
+        of(RED, "failure", 3, Some(&record("tests::ok_one"))).verdict,
+        Verdict::Red,
+        "a failed test stays red"
+    );
 }
 
 /// A conclusion that says neither passed nor failed is no pass, however good the log looks (ER-33).

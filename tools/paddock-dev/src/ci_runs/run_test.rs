@@ -46,6 +46,9 @@ pub const INPUTS: [&str; 5] = ["os", "workspace", "filter", "stress", "rehearsal
 /// The artifact the workflow uploads: the nextest log and the JUnit report of the run.
 pub const ARTIFACT: &str = "run-test-results";
 
+/// The entry of [`ARTIFACT`] in which a test that could not look says so (`paddock_env::not_measured`).
+pub const NOT_MEASURED: &str = "not-measured.jsonl";
+
 /// How often the run is looked at while it runs: a poll interval, not a time limit (the one limit is --max).
 pub const POLL: Duration = Duration::from_secs(15);
 
@@ -515,6 +518,9 @@ pub struct RunReport {
     /// The tests the results file of the run (nextest's JUnit in [`ARTIFACT`], never the log text) shows ran, as `<binary id> <test>`;
     /// the reason when the file could not be read.
     pub ran: Result<Vec<String>, String>,
+    /// The tests that said they could not look ([`NOT_MEASURED`]); `None` when the run left no such file. The job is not green with one, so
+    /// this only words what it says.
+    pub not_measured: Option<paddock_env::not_measured::Read>,
     /// What the proof step of a rehearsal printed, `None` when the job log does not hold it.
     pub release_path: Option<String>,
     /// The verdict.
@@ -675,6 +681,7 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             counts: Counts::Log("the run has not finished".to_string()),
             differences: Vec::new(),
             ran: Err("the run has not finished".to_string()),
+            not_measured: None,
             release_path: None,
             verdict: Verdict::NotMeasured(format!("run {run} has not finished ({})", info.status)),
         });
@@ -700,6 +707,7 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             counts: Counts::Log("the run has no job that ran".to_string()),
             differences: Vec::new(),
             ran: Err("the run has no job that ran".to_string()),
+            not_measured: None,
             release_path: None,
             verdict: Verdict::NotMeasured(format!("run {run} has no job that ran (conclusion {:?})", info.conclusion)),
         });
@@ -708,7 +716,9 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
     let job_failed = job.outcome == JobOutcome::Failed;
     let mut stress = log.as_deref().map(read_stress).unwrap_or_default();
     // The counts come from the results file when it is there, the log only as the fallback that names itself.
-    let results = read_results(client, run);
+    let files = read_artifact(client, run);
+    let results = files.as_ref().map_err(String::clone).and_then(|zip| results_of(zip, run));
+    let not_measured = files.as_ref().map_or(None, |zip| not_measured_of(zip));
     let (counts, differences, gap) = match &results {
         Ok(r) => {
             let found = reconcile(&mut stress, r);
@@ -743,6 +753,11 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             (v, _) => v,
         },
     };
+    let verdict = match (verdict, &not_measured) {
+        (Verdict::Red, _) => Verdict::Red,
+        (_, Some(n)) if !n.is_clean() => Verdict::NotMeasured(looked(&stress, n)),
+        (v, _) => v,
+    };
     Ok(RunReport {
         run,
         job: Some(job.name.clone()),
@@ -755,6 +770,7 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
         counts,
         differences,
         ran,
+        not_measured,
         release_path: log.as_deref().and_then(release_path),
         verdict,
     })
@@ -794,7 +810,11 @@ fn without_stress_suffix(id: &str) -> String {
 /// The results of run `run`, by name: every test case of the JUnit in [`ARTIFACT`] with how it ended. Names are `<binary id> <test>`, the one
 /// name the log and the results share (`results_adapt`), without a stress suffix; a stress run lists a test once per iteration.
 pub fn read_results(client: &mut Client, run: u64) -> Result<Vec<(String, super::results::Outcome)>, String> {
-    use super::results::{Line, MAX_FILE_BYTES, Tool};
+    results_of(&read_artifact(client, run)?, run)
+}
+
+/// The zip of [`ARTIFACT`] of run `run`.
+fn read_artifact(client: &mut Client, run: u64) -> Result<Vec<u8>, String> {
     let list = client
         .run_artifacts(run, ARTIFACT)?
         .ok_or_else(|| format!("the server has no artifact list for run {run}"))?;
@@ -802,10 +822,37 @@ pub fn read_results(client: &mut Client, run: u64) -> Result<Vec<(String, super:
         .iter()
         .find(|a| a.name == ARTIFACT && !a.expired)
         .ok_or_else(|| format!("run {run} has no artifact {ARTIFACT}"))?;
-    let zip = client
-        .artifact_zip(a.id, MAX_FILE_BYTES)?
-        .ok_or_else(|| format!("the download of artifact {ARTIFACT} is gone (expired)"))?;
-    let xml = super::artifact::unzip_one(&zip, "junit.xml", MAX_FILE_BYTES).map_err(|e| format!("artifact {ARTIFACT}: {e}"))?;
+    client
+        .artifact_zip(a.id, super::results::MAX_FILE_BYTES)?
+        .ok_or_else(|| format!("the download of artifact {ARTIFACT} is gone (expired)"))
+}
+
+/// The tests that said they could not look, from the zip of [`ARTIFACT`]; `None` when it holds no readable [`NOT_MEASURED`] (a run before
+/// roadmap 1784, or a job that is red for that itself).
+fn not_measured_of(zip: &[u8]) -> Option<paddock_env::not_measured::Read> {
+    // conformance: dropped-error — only the words are lost: `ci test-results collect --not-measured` fails the job when the file is gone
+    let text = super::artifact::unzip_one(zip, NOT_MEASURED, super::results::MAX_FILE_BYTES).ok()?;
+    Some(paddock_env::not_measured::Read::of(&String::from_utf8_lossy(&text)))
+}
+
+/// `<n> passed, <m> not measured (<names>)`: nextest counts a test that could not look as passed, so its passes are taken off here.
+fn looked(stress: &StressLog, read: &paddock_env::not_measured::Read) -> String {
+    let blind = |bin: &str, test: &str| {
+        read.records
+            .iter()
+            .any(|r| r.test == test && (r.package.is_empty() || bin.split("::").next() == Some(r.package.as_str())))
+    };
+    let passed = stress
+        .tests
+        .iter()
+        .filter(|((bin, test), t)| t.passed > 0 && t.failed() == 0 && !blind(bin, test))
+        .count();
+    format!("{passed} passed, {}", read.summary())
+}
+
+fn results_of(zip: &[u8], run: u64) -> Result<Vec<(String, super::results::Outcome)>, String> {
+    use super::results::{Line, MAX_FILE_BYTES, Tool};
+    let xml = super::artifact::unzip_one(zip, "junit.xml", MAX_FILE_BYTES).map_err(|e| format!("artifact {ARTIFACT}: {e}"))?;
     let mut out = Vec::new();
     for line in super::results_adapt::adapt(Tool::Nextest, &String::from_utf8_lossy(&xml)) {
         match line {
@@ -922,6 +969,7 @@ impl RunReport {
             "tests": tests,
             "counts": match &self.counts { Counts::Results => json!("results"), Counts::Log(why) => json!({"log": why}) },
             "count_differences": self.differences,
+            "not_measured": self.not_measured.as_ref().map(|n| json!({"tests": n.names(), "unreadable_lines": n.unreadable})),
             "ran": match &self.ran { Ok(n) => json!(n), Err(e) => json!({"unreadable": e}) },
             "iterations": self.stress.summary.map(|s| json!({"done": s.done, "total": s.total, "passed": s.passed, "failed": s.failed})),
             "artifact": self.artifact.map(|a| if a { ARTIFACT } else { "" }),

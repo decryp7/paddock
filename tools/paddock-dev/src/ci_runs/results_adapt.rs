@@ -194,11 +194,59 @@ pub struct CollectArgs {
     /// The tests step ran, so a report must exist: finding none is a `::warning::` (the artifact lacks its counts), not a notice.
     #[arg(long)]
     pub expect_report: bool,
+    /// The file (`$PADDOCK_NOT_MEASURED_FILE` of the tests step) in which a test that could not look says so: a record in it, or a file that is
+    /// gone or unreadable, ends with exit 6 (not measured), so the job is not green.
+    #[arg(long)]
+    pub not_measured: Option<PathBuf>,
 }
 
 /// `dev ci test-results collect`, the runner's temp folder from `$RUNNER_TEMP`.
 pub fn collect(a: &CollectArgs) -> Result<Report, CliError> {
-    collect_with(a, std::env::var_os("RUNNER_TEMP").map(PathBuf::from).as_deref())
+    let report = collect_with(a, std::env::var_os("RUNNER_TEMP").map(PathBuf::from).as_deref())?;
+    Ok(match &a.not_measured {
+        Some(file) => with_not_measured(report, file),
+        None => report,
+    })
+}
+
+/// `report` with what the tests could not look at (`paddock_env::not_measured`, the one reader). nextest counts such a test as passed; here it
+/// makes the run not measured. The tests step makes the file before the tests start, so a missing one is no "nothing was recorded" (ER-33).
+fn with_not_measured(mut report: Report, file: &std::path::Path) -> Report {
+    let why = match file.try_exists().and_then(|there| {
+        if there {
+            paddock_env::not_measured::read(file).map(Some)
+        } else {
+            Ok(None)
+        }
+    }) {
+        Ok(Some(read)) if read.is_clean() => {
+            report.text.push_str("test-results: no test said that it could not look\n");
+            return report;
+        }
+        Ok(Some(read)) => {
+            for r in &read.records {
+                report.text.push_str(&format!(
+                    "test-results: {} {}: {} (next: {})\n",
+                    r.package, r.test, r.reason, r.next
+                ));
+            }
+            read.summary()
+        }
+        Ok(None) => format!(
+            "not measured: {} is gone, so which tests could not look is not known",
+            file.display()
+        ),
+        Err(e) => format!(
+            "not measured: {} could not be read ({e}), so which tests could not look is not known",
+            file.display()
+        ),
+    };
+    report.text.push_str(&crate::log_text::error_line(
+        &format!("{why}."),
+        "give the test what its reason above names, or run it where that exists",
+    ));
+    report.text.push('\n');
+    report.with_exit(paddock_cli::Exit::NotMeasured)
 }
 
 /// [`collect`] with the runner's temp folder given (the job's start marker is below it). Only a `junit.xml` newer than the marker is this
@@ -1186,6 +1234,7 @@ mod tests {
             build_folder: Some(bf.clone()),
             to: to.clone(),
             expect_report: true,
+            not_measured: None,
         };
         // An earlier job's report on the kept checkout is left out.
         let r = collect_with(&args, Some(&temp)).unwrap();
@@ -1225,6 +1274,44 @@ mod tests {
         );
     }
 
+    /// Roadmap 1784: nextest counts a test that could not look as passed, so the step that collects the results says so and is not green.
+    #[test]
+    fn a_test_that_could_not_look_ends_the_collect_step_as_not_measured() {
+        use paddock_cli::Exit;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("not-measured.jsonl");
+        let collect = |file: &std::path::Path| with_not_measured(Report::new(json!({}), String::new()), file);
+        // No file: the tests step makes one, so this one is lost.
+        let r = collect(&file);
+        assert!(r.exit == Exit::NotMeasured && r.text.contains("is gone"), "{}", r.text);
+        // Nothing recorded.
+        std::fs::write(&file, "").unwrap();
+        let r = collect(&file);
+        assert!(r.exit == Exit::Ok && !r.text.contains("::error::"), "{}", r.text);
+        // One test recorded itself.
+        let record = paddock_env::not_measured::Record {
+            test: "real_browser::a_page_opens".into(),
+            package: "chromium-driver".into(),
+            reason: "no test browser".into(),
+            next: "install it".into(),
+            group: String::new(),
+        };
+        paddock_env::not_measured::append(&file, &record).unwrap();
+        let r = collect(&file);
+        assert_eq!(r.exit, Exit::NotMeasured, "{}", r.text);
+        assert!(
+            r.text
+                .contains("::error::not measured: 1 tests (chromium-driver real_browser::a_page_opens)"),
+            "{}",
+            r.text
+        );
+        assert!(r.text.contains("no test browser (next: install it)"), "{}", r.text);
+        // A line that nobody can read, and a file that cannot be read (a folder in its place).
+        std::fs::write(&file, "half a li").unwrap();
+        assert_eq!(collect(&file).exit, Exit::NotMeasured);
+        assert_eq!(collect(tmp.path()).exit, Exit::NotMeasured);
+    }
+
     /// The tests ran (`--expect-report`) and the log is there, but nothing fresh is: a warning, never a quiet notice; a report of another
     /// run beside it (`junit-all-features.xml`, kept by `test-results keep`) is not this run's report and is not counted.
     #[test]
@@ -1246,6 +1333,7 @@ mod tests {
             build_folder: None,
             to: to.clone(),
             expect_report: true,
+            not_measured: None,
         };
         let r = collect_with(&args, Some(&temp)).unwrap();
         assert!(!to.try_exists().unwrap(), "a kept report is not the run's report");

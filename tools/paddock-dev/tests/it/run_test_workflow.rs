@@ -223,7 +223,12 @@ const LEGS: [(&str, Option<&str>, &str, &str); 4] = [
 fn debriefs_tests_get_its_own_duckdb_display_and_browser_opt_in() {
     let doc = &YamlLoader::load_from_str(&workflow()).unwrap()[0];
     let job = &doc["jobs"]["run-test"];
-    for name in ["PADDOCK_BROWSER_NO_SANDBOX", "DEBRIEF_BROWSER_NO_SANDBOX"] {
+    for name in [
+        "PADDOCK_BROWSER_NO_SANDBOX",
+        "DEBRIEF_BROWSER_NO_SANDBOX",
+        "PADDOCK_REQUIRE_TEST_BROWSER",
+        "DEBRIEF_REQUIRE_TEST_BROWSER",
+    ] {
         assert_eq!(job["env"][name].as_str(), Some("1"), "{name}");
     }
     let steps = job["steps"].as_vec().unwrap();
@@ -246,6 +251,50 @@ fn debriefs_tests_get_its_own_duckdb_display_and_browser_opt_in() {
         script.contains("apps/debrief:Linux) wrap=(xvfb-run -a)"),
         "a display, as in debrief.yml: {script}"
     );
+    assert!(
+        script.contains("-- ${wrap[@]+\"${wrap[@]}\"} cargo nextest run "),
+        "the display is around the tests: {script}"
+    );
+    assert_eq!(
+        steps[library]["env"]["ACTIONS_RUNTIME_TOKEN"].as_str(),
+        Some(""),
+        "the step that runs the branch's script does not see the job's token"
+    );
+}
+
+/// What is wrong with how the workflow asks which tests could not look (`paddock_env::not_measured`): the tests step makes the file empty and
+/// names it to the tests, and the step after it hands the same file to the one reader, whenever the tests ran.
+fn not_measured_problems(text: &str) -> Vec<String> {
+    let of = |step: &str| step_script(text, Some("run-test"), step).unwrap_or_default();
+    let (tests, collect) = (of("Tests (stress)"), of("Collect the results"));
+    let file = "\"$RUNNER_TEMP/run-test-results/not-measured.jsonl\"";
+    let mut p = Vec::new();
+    let named = tests.find(&format!("export {}={file}", paddock_env::not_measured::VAR));
+    let made = tests.find(&format!(": > \"${}\"", paddock_env::not_measured::VAR));
+    let run = tests.find("cargo nextest run");
+    if !(named.is_some() && named < made && made < run) {
+        p.push("the tests step does not name the file and empty it before the tests".into());
+    }
+    if !collect.contains(&format!("${{TESTS_RAN:+--not-measured {file}}}")) {
+        p.push("the step after the tests does not read the file".into());
+    }
+    p
+}
+
+#[test]
+fn a_test_that_could_not_look_is_asked_for_and_read() {
+    let w = workflow();
+    assert_eq!(not_measured_problems(&w), Vec::<String>::new());
+    for (what, broken) in [
+        (
+            "the name",
+            w.replace("export PADDOCK_NOT_MEASURED_FILE", "PADDOCK_NOT_MEASURED_FILE"),
+        ),
+        ("the empty file", w.replace(": > \"$PADDOCK_NOT_MEASURED_FILE\"", "")),
+        ("the reader", w.replace("--not-measured", "--not-read")),
+    ] {
+        assert_eq!(not_measured_problems(&broken).len(), 1, "without {what}");
+    }
 }
 
 /// Cargo flags that change what a test build compiles: only the contract's `nextestArgs` may carry them.
