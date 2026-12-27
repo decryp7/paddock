@@ -98,7 +98,7 @@ fn beside(from: &str, import: &str) -> Option<String> {
 fn files_the_tests_read() -> Vec<String> {
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
     let re = regex::Regex::new(r#"\b(?:repo_root|repo)\(\)\s*\.join\("([^"]+)"\)"#).unwrap();
-    let import = regex::Regex::new(r"(?m)^import .* from '(\.{1,2}/[^']+)';$").unwrap();
+    let import = regex::Regex::new(r"(?m)from '(\.{1,2}/[^']+)';$").unwrap();
     let mut out = std::collections::BTreeSet::new();
     for entry in std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it")).unwrap() {
         let path = entry.unwrap().path();
@@ -106,6 +106,17 @@ fn files_the_tests_read() -> Vec<String> {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();
+        // Written another way, a suite would not be seen below, and a change to it would plan no test.
+        if path.ends_with("conformance_js_cases.rs") {
+            let (all, seen) = (
+                text.matches("run_suite(&").count(),
+                text.matches("run_suite(&repo().join(\"").count(),
+            );
+            assert!(
+                all > 0 && all == seen,
+                "{all} calls of run_suite, {seen} of them written `run_suite(&repo().join(\"...\")`"
+            );
+        }
         for c in re.captures_iter(&text) {
             let rel = c[1].to_string();
             // `<literal>` stands in this file's own comment, and Windows can't even look for that name.
