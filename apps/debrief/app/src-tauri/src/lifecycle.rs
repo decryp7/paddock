@@ -1004,6 +1004,59 @@ mod tests {
         assert!(!ended, "the normal exit path owns the teardown");
     }
 
+    /// PROBE: one copy, of the variant that the variable names.
+    #[test]
+    fn probe_copy() {
+        let Ok(variant) = std::env::var("DEBRIEF_PROBE") else { return };
+        debrief_store_duck::probe::arm();
+        match variant.as_str() {
+            "store" => probe_store_alone(),
+            v => quitting(v),
+        }
+    }
+
+    #[test]
+    fn probe_crowd() {
+        debrief_store_duck::probe::crowd(
+            "lifecycle::tests::probe_copy",
+            &["as-it-is", "no-sleeping-job", "no-live-tail", "store"],
+        );
+    }
+
+    /// PROBE: the store of [`quitting`] and its threads, without the Tauri app.
+    fn probe_store_alone() {
+        use debrief_core::ports::{Ingest as _, Query as _, Tail as _};
+        debrief_store_duck::stop_store_threads_when_this_thread_ends();
+        let dir = crate::test_support::TempDir::new("quit-bounded");
+        let log = dir.0.join("a.log");
+        std::fs::write(&log, "2026-10-14 10:00:00 INFO first\n").unwrap();
+        let store = debrief_store_duck::DuckStore::create(
+            &crate::test_support::process_scratch_dir("test-stores"),
+            debrief_core::Profile::default_profile(),
+            debrief_core::PluginRegistry::new(),
+        )
+        .unwrap();
+        store.open(std::slice::from_ref(&log)).unwrap().wait().unwrap();
+        let _ = store.summary();
+        // The live tail and its follow-up loop: threads that nobody waits for.
+        for flush in [false, true] {
+            let (store, log) = (store.clone(), log.clone());
+            std::thread::Builder::new()
+                .name(if flush { "probe-flush" } else { "probe-tail" }.into())
+                .spawn(move || loop {
+                    let paths = if flush { vec![] } else { vec![log.clone()] };
+                    if store.append_tail(&paths).is_err() {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(if flush { 60 } else { 25 }));
+                })
+                .unwrap();
+        }
+        std::thread::spawn(|| std::thread::sleep(std::time::Duration::from_secs(30)));
+        std::fs::write(&log, "2026-10-14 10:00:00 INFO first\n2026-10-14 10:00:01 INFO second\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+
     /// Closing the last window and exiting finish in bounded time with a live tail whose batch waits for
     /// the workspace (an import holds it), a job whose stop never returns, and the tray present.
     #[test]
@@ -1012,6 +1065,10 @@ mod tests {
         ignore = "macOS creates the tray menu on the main thread only, and the test harness runs tests on worker threads; it runs on Linux and Windows CI"
     )]
     fn quitting_finishes_with_live_tail_jobs_and_the_tray() {
+        quitting("as-it-is");
+    }
+
+    fn quitting(variant: &str) {
         use crate::test_support::{block, test_app_with_commands, window, TempDir};
         use tauri::Manager;
         let dir = TempDir::new("quit-bounded");
@@ -1031,25 +1088,29 @@ mod tests {
         )
         .unwrap()
         .json();
-        block(crate::workspace_commands::set_live(app.handle().clone(), state.clone(), true, None)).unwrap();
+        if variant != "no-live-tail" {
+            block(crate::workspace_commands::set_live(app.handle().clone(), state.clone(), true, None)).unwrap();
+        }
         // Where the platform cannot hold a tray (Linux without GTK initialised, as under the mock runtime) Debrief
         // runs without one; the teardown must be bounded either way.
         crate::tray::create(app.handle());
-        let (entered, running) = std::sync::mpsc::channel();
-        let spec = crate::jobs::JobSpec::new(crate::jobs::JobKind::Export, "Never stops").window("main");
-        let controls = crate::jobs::Controls::cancel(|| std::thread::sleep(std::time::Duration::from_secs(30)));
-        crate::jobs::spawn(
-            app.handle(),
-            spec,
-            controls,
-            move |_ctx: &crate::jobs::JobCtx| -> Result<crate::jobs::Done<()>, String> {
-                let _ = entered.send(());
-                std::thread::sleep(std::time::Duration::from_secs(30));
-                Ok(crate::jobs::Done::new(()))
-            },
-        )
-        .unwrap();
-        paddock_testkit::recv("the job to be running", &running);
+        if variant != "no-sleeping-job" {
+            let (entered, running) = std::sync::mpsc::channel();
+            let spec = crate::jobs::JobSpec::new(crate::jobs::JobKind::Export, "Never stops").window("main");
+            let controls = crate::jobs::Controls::cancel(|| std::thread::sleep(std::time::Duration::from_secs(30)));
+            crate::jobs::spawn(
+                app.handle(),
+                spec,
+                controls,
+                move |_ctx: &crate::jobs::JobCtx| -> Result<crate::jobs::Done<()>, String> {
+                    let _ = entered.send(());
+                    std::thread::sleep(std::time::Duration::from_secs(30));
+                    Ok(crate::jobs::Done::new(()))
+                },
+            )
+            .unwrap();
+            paddock_testkit::recv("the job to be running", &running);
+        }
         std::fs::write(&log, "2026-10-14 10:00:00 INFO first\n2026-10-14 10:00:01 INFO second\n").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
         let started = std::time::Instant::now();

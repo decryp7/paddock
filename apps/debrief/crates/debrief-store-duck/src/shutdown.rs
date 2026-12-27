@@ -603,3 +603,89 @@ mod tests {
         );
     }
 }
+
+/// PROBE (measurement only, roadmap 1820): who crashes, and how many copies of one test do.
+pub mod probe {
+    use std::collections::BTreeMap;
+    use std::time::{Duration, Instant};
+
+    #[cfg(unix)]
+    extern "C" fn crashed(sig: libc::c_int) {
+        // A stack that can't be read ends here, not in a hang.
+        unsafe { libc::alarm(20) };
+        unsafe { libc::signal(sig, libc::SIG_DFL) };
+        let mut names = Vec::new();
+        if let Ok(all) = std::fs::read_dir("/proc/self/task") {
+            for t in all.flatten() {
+                names.push(
+                    std::fs::read_to_string(t.path().join("comm"))
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string(),
+                );
+            }
+        }
+        let me = std::fs::read_to_string("/proc/thread-self/comm").unwrap_or_default();
+        eprintln!(
+            "PROBE signal {sig} on thread {:?}, exit begun: {}; threads {names:?}",
+            me.trim(),
+            super::down()
+        );
+        eprintln!("PROBE stack\n{}", std::backtrace::Backtrace::force_capture());
+        unsafe { libc::raise(sig) };
+    }
+
+    pub fn arm() {
+        #[cfg(unix)]
+        for sig in [libc::SIGSEGV, libc::SIGBUS, libc::SIGABRT] {
+            unsafe { libc::signal(sig, crashed as *const () as libc::sighandler_t) };
+        }
+    }
+
+    /// Runs copies of the test `child` of this program, `VARIANTS` in turn, many at once, and counts how each ended.
+    pub fn crowd(child: &str, variants: &[&str]) {
+        let par = 2 * std::thread::available_parallelism().map_or(8, |n| n.get());
+        let dir = std::env::temp_dir().join(format!("debrief-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let counts = std::sync::Mutex::new(BTreeMap::<String, usize>::new());
+        let shown = std::sync::atomic::AtomicUsize::new(0);
+        let started = Instant::now();
+        std::thread::scope(|s| {
+            for _ in 0..par {
+                s.spawn(|| {
+                    while started.elapsed() < Duration::from_secs(660) {
+                        let n = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let variant = variants[n % variants.len()];
+                        let log = dir.join(format!("{n}.log"));
+                        let out = std::fs::File::create(&log).unwrap();
+                        let status = std::process::Command::new(std::env::current_exe().unwrap())
+                            .args(["--exact", child, "--nocapture"])
+                            .env("DEBRIEF_PROBE", variant)
+                            .stdin(std::process::Stdio::null())
+                            .stdout(out.try_clone().unwrap())
+                            .stderr(out)
+                            .status()
+                            .unwrap();
+                        *counts.lock().unwrap().entry(format!("{variant}: {status}")).or_default() += 1;
+                        if !status.success() && shown.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 12 {
+                            let text = std::fs::read_to_string(&log).unwrap_or_default();
+                            let from = text.find("PROBE signal").unwrap_or(text.len().saturating_sub(3000));
+                            let part: String = text
+                                .chars()
+                                .skip(text[..text.floor_char_boundary(from)].chars().count())
+                                .take(9000)
+                                .collect();
+                            println!("PROBE copy {n} ({variant}) ended with {status}\n{part}");
+                        }
+                        let _ = std::fs::remove_file(&log);
+                    }
+                });
+            }
+        });
+        let _ = std::fs::remove_dir(&dir);
+        for (how, n) in counts.into_inner().unwrap() {
+            println!("PROBE-COUNT {par} at once | {how} | {n}");
+        }
+    }
+}
