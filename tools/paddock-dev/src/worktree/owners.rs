@@ -421,12 +421,16 @@ mod tests {
                 let handles: Vec<_> = (0..6)
                     .map(|i| {
                         let (s, path) = (s.clone(), path.clone());
-                        sc.spawn(move || s.update(|m| m.claim(&path, &format!("agent-{i}"), "", "t")).unwrap())
+                        sc.spawn(move || s.update(|m| m.claim(&path, &format!("agent-{i}"), "", "t")))
                     })
                     .collect();
                 handles
                     .into_iter()
-                    .map(|h| h.join().unwrap())
+                    // The error is told by this thread: a panic in the other one says only that there was one.
+                    .map(|h| {
+                        let claimed = h.join().expect("the thread itself does not panic");
+                        claimed.unwrap_or_else(|why| panic!("round {round}: a claim failed: {why}"))
+                    })
                     .filter(|c| *c == Claim::Granted)
                     .count()
             });
