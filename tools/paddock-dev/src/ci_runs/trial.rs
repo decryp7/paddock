@@ -6,6 +6,7 @@
 //! plan is the branch's own change. It replaces the branch's one run (rule 50 (a)), so it adds none. The queue's git setup
 //! ([`GitTrain`]) is reused; `Train::build` is not (it needs a ledger pull request and writes a marker commit).
 
+use crate::git_ask::{ancestry, commit, known_commit};
 use crate::queue::real::{Child, GitTrain};
 use std::path::Path;
 
@@ -72,8 +73,7 @@ pub fn open_train(g: &GitTrain) -> Result<Option<String>, String> {
         ],
     )?;
     for name in listed.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let (ok, _) = g.ask(Child::Local, &["merge-base", "--is-ancestor", name, "origin/main"])?;
-        if !ok {
+        if !g.asked(Child::Local, |run| ancestry(run, name, "origin/main"))?.known()? {
             return Ok(Some(name.to_string()));
         }
     }
@@ -188,16 +188,8 @@ pub fn prepare_with(g: &GitTrain, t: &Trial) -> Result<Outcome, String> {
         Some(t) => t.to_string(),
         None => open_train(g)?.unwrap_or_else(|| "origin/main".to_string()),
     };
-    let target_sha = git(g, Child::Local, &["rev-parse", "--verify", &format!("{target}^{{commit}}")])?
-        .trim()
-        .to_string();
-    let branch_sha = git(
-        g,
-        Child::Local,
-        &["rev-parse", "--verify", &format!("refs/remotes/origin/{branch}^{{commit}}")],
-    )?
-    .trim()
-    .to_string();
+    let target_sha = g.asked(Child::Local, |run| known_commit(run, &target))?;
+    let branch_sha = g.asked(Child::Local, |run| known_commit(run, &format!("refs/remotes/origin/{branch}")))?;
     // Git's own merge, in memory: exit 1 is a conflict and lists the files.
     // This program as a child may start it (`tool_cache::self_exe`: its own hold, never a test program); none known: no driver, a loud conflict.
     let exe = crate::git::driver_exe();
@@ -229,12 +221,10 @@ pub fn prepare_with(g: &GitTrain, t: &Trial) -> Result<Outcome, String> {
     let mut relanded = Vec::new();
     let mut reverted = Vec::new();
     for r in relands {
-        let revert = git(g, Child::Local, &["rev-parse", "--verify", &format!("{r}^{{commit}}")])
-            .map_err(|e| format!("--reland {r} is not a commit of the clone: {e}"))?
-            .trim()
-            .to_string();
-        let (on_target, _) = g.ask(Child::Local, &["merge-base", "--is-ancestor", &revert, &target_sha])?;
-        if !on_target {
+        let revert = g
+            .asked(Child::Local, |run| known_commit(run, r))
+            .map_err(|e| format!("--reland {r}: {e}"))?;
+        if !g.asked(Child::Local, |run| ancestry(run, &revert, &target_sha))?.known()? {
             return Err(format!(
                 "--reland {r}: that commit is not part of {target}, so it is not a revert the trial's merge re-lands"
             ));
@@ -429,7 +419,11 @@ pub fn prune(g: &GitTrain, dry: bool) -> Result<Vec<Stale>, String> {
         // per-item: one `merge-base --is-ancestor` of a trial's second parent, which no bulk form answers (`for-each-ref --merged` tests
         // the ref's own tip); the loop is bounded by the live trial refs, which prune keeps to a handful.
         // The head the trial merged is its second parent: on main, the branch landed.
-        let (landed, _) = g.ask(Child::Local, &["merge-base", "--is-ancestor", &format!("{short}^2"), "origin/main"])?;
+        // A ref with one parent is no trial's merge, so nothing says what it trialed: it stays.
+        let landed = g.asked(Child::Local, |run| match commit(run, &format!("{short}^2"))? {
+            Some(head) => ancestry(run, &head, "origin/main")?.known(),
+            None => Ok(false),
+        })?;
         if landed {
             stale.push(Stale {
                 trial_ref: trial_ref.to_string(),
@@ -1185,7 +1179,7 @@ mod tests {
         std::fs::write(&object, "damaged").unwrap();
         let said = prepare(&g, "feat/f", None, &ok).unwrap_err();
         assert!(
-            said.contains("merge-tree") && said.contains("exit 128") && said.contains(&blob),
+            said.contains("merge-tree") && said.contains("exit code 128") && said.contains(&blob),
             "{said}"
         );
         assert_eq!(trial(), before, "nothing is deleted");

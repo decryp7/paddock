@@ -9,6 +9,7 @@
 //! - A roadmap that cannot be written never stops a worktree or a landing: it is said on standard error and the work goes on.
 
 use crate::git::Git;
+use crate::git_ask::Ancestry;
 use crate::worktree::REMOTE_MAIN;
 use crate::worktree::git::{Repo, git_at};
 use devkit_roadmap::{
@@ -317,10 +318,12 @@ pub fn after_drop(repo: &Repo, held: &Held, now: &Now, sight: &dyn Sight) -> Vec
     };
     let git = repo.git();
     let free = format!("`./dev roadmap edit {entry} --state next`");
-    match (
-        in_branch(&git, held, &format!("origin/{}", held.branch)),
-        in_branch(&git, held, REMOTE_MAIN),
-    ) {
+    let on_server = in_branch(&git, held, &format!("origin/{}", held.branch));
+    let (on_server, on_main) = match on_server.and_then(|there| Ok((there, in_branch(&git, held, REMOTE_MAIN)?))) {
+        Ok(seen) => seen,
+        Err(why) => return vec![goes_on("the drop", &CliError::failure(why))],
+    };
+    match (on_server, on_main) {
         (true, false) => {}
         (_, true) => {
             return vec![format!(
@@ -354,8 +357,9 @@ pub fn after_drop(repo: &Repo, held: &Held, now: &Now, sight: &dyn Sight) -> Vec
     }
 }
 
-fn in_branch(git: &Git<'_>, held: &Held, of: &str) -> bool {
-    git.succeeds(&["merge-base", "--is-ancestor", &held.head, of]).unwrap_or(false)
+/// Whether the branch `of` is there and holds the work.
+fn in_branch(git: &Git<'_>, held: &Held, of: &str) -> Result<bool, String> {
+    Ok(git.is_ancestor(&held.head, of)? == Ancestry::Yes)
 }
 
 /// The command that clears `entry`, with the ones that must come before it.

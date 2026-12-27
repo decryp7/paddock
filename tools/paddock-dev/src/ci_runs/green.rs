@@ -31,6 +31,8 @@ use super::client::{Client, RunInfo, TimedJob};
 use super::job_record::{self, Lost};
 use super::results;
 use super::verdict::{self, Earlier, Mode};
+use crate::git::Git;
+use crate::git_ask::Ancestry;
 use crate::job_outcome::JobOutcome;
 use crate::plan_since::workflow_file;
 use crate::run_scope::{ExpectedMap, lookup};
@@ -1365,8 +1367,8 @@ pub fn touched_since_base(
 pub trait LandingRepo {
     /// The candidate bases before `sha`, newest first.
     fn line(&self, sha: &str) -> Vec<String>;
-    /// Whether `base` is an ancestor of `sha`; `false` when git cannot say.
-    fn is_ancestor(&self, base: &str, sha: &str) -> bool;
+    /// Whether `base` is an ancestor of `sha`.
+    fn is_ancestor(&self, base: &str, sha: &str) -> Result<bool, String>;
     /// What `base..head` touched; `None` when it cannot be planned.
     fn plan(&self, base: &str, head: &str) -> Option<Touched>;
 }
@@ -1403,11 +1405,11 @@ pub fn touched_by_landing(client: &mut Client, runs: &Runs, repo: &dyn LandingRe
     let Some(Base { sha: base, run, .. }) = found.base.clone() else {
         return unbounded(format!("no commit of main below it is a base{}", refused(&found)));
     };
-    if !repo.is_ancestor(&base, sha) {
-        return unbounded(format!(
-            "main's commit {}, the base a landing takes, is not an ancestor of it",
-            crate::git::short(&base)
-        ));
+    let base_is = |what: &str| format!("main's commit {}, the base a landing takes, {what}", crate::git::short(&base));
+    match repo.is_ancestor(&base, sha) {
+        Ok(true) => {}
+        Ok(false) => return unbounded(base_is("is not an ancestor of it")),
+        Err(why) => return unbounded(base_is(&format!("may be no ancestor of it: {why}"))),
     }
     let Some(mut t) = repo.plan(&base, sha) else {
         return unbounded(format!(
@@ -1423,14 +1425,30 @@ pub fn touched_by_landing(client: &mut Client, runs: &Runs, repo: &dyn LandingRe
     Some(t)
 }
 
+/// What git said, or nothing after a warning: without it a base may be missed, and then more runs.
+fn or_more_runs<T>(said: Result<T, String>) -> Option<T> {
+    said.inspect_err(|why| {
+        crate::log_text::eline(&format!(
+            "::warning::the search for a base misses one answer of git, so more may run: {why}"
+        ));
+    })
+    .ok()
+}
+
+/// The commits that `git rev-list` prints for `args`.
+fn commits(root: &std::path::Path, args: &[&str]) -> Vec<String> {
+    let said = Git::new(root).text(&[&["rev-list"], args].concat()).map_err(String::from);
+    or_more_runs(said).map_or_else(Vec::new, |t| {
+        t.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+    })
+}
+
 /// The first-parent commits before `sha`, newest first, at most [`MAX_COMMITS`] (`git rev-list --first-parent`); empty when git cannot
 /// say (then no base is found: everything runs, the safe side).
 pub fn first_parent_before(root: &std::path::Path, sha: &str) -> Vec<String> {
-    let range = format!("{sha}^");
-    let n = MAX_COMMITS.to_string();
-    crate::git::git_text(root, &["rev-list", "--first-parent", "-n", &n, &range])
-        .map(|t| t.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
-        .unwrap_or_default()
+    // From `sha` itself: `sha^` is an error for the first commit of all.
+    let n = (MAX_COMMITS + 1).to_string();
+    commits(root, &["--first-parent", "-n", &n, sha]).into_iter().skip(1).collect()
 }
 
 /// The candidate bases of a push to main that moved it from `before` to `sha`, newest first: main's own first-parent line from `before`
@@ -1441,12 +1459,9 @@ pub fn first_parent_before(root: &std::path::Path, sha: &str) -> Vec<String> {
 /// push) it is [`first_parent_before`], whose base is only older: a wider diff, never a missed one.
 pub fn push_chain(root: &std::path::Path, sha: &str, before: Option<&str>) -> Vec<String> {
     let usable = before.filter(|b| b.len() == 40 && b.bytes().all(|c| c.is_ascii_hexdigit()) && b.bytes().any(|c| c != b'0') && *b != sha);
-    // Exit 0 of `merge-base --is-ancestor` is the only yes; exit 1 (no) and an unknown commit are both a failure here.
-    if let Some(b) = usable.filter(|b| crate::git::git_text(root, &["merge-base", "--is-ancestor", b, sha]).is_some()) {
+    if let Some(b) = usable.filter(|b| or_more_runs(Git::new(root).is_ancestor(b, sha)) == Some(Ancestry::Yes)) {
         let n = MAX_COMMITS.to_string();
-        let chain: Vec<String> = crate::git::git_text(root, &["rev-list", "--first-parent", "-n", &n, b])
-            .map(|t| t.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
-            .unwrap_or_default();
+        let chain = commits(root, &["--first-parent", "-n", &n, b]);
         if !chain.is_empty() {
             return chain;
         }
@@ -1464,18 +1479,10 @@ pub fn main_line(root: &std::path::Path, head: &str, include_head: bool, before:
     // in the walk (train r's push: 222 commits down, past 200, and the push took an older base than its landing run had). One
     // `rev-list` of hashes, about 30 ms for 10,000 commits; the candidates stay bounded by the tips (at most MAX_PAGES pages of runs)
     // and the first-parent line below.
-    let ancestors = |rev: &str| -> Vec<String> {
-        crate::git::git_text(root, &["rev-list", rev])
-            .map(|t| t.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
-            .unwrap_or_default()
-    };
-    let Some(head_sha) = crate::git::git_text(root, &["rev-parse", "--verify", "--quiet", &format!("{head}^{{commit}}")])
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-    else {
+    let Some(head_sha) = or_more_runs(Git::new(root).known_commit(head)) else {
         return Vec::new();
     };
-    let reach: BTreeSet<String> = ancestors(&head_sha).into_iter().collect();
+    let reach: BTreeSet<String> = commits(root, &[&head_sha]).into_iter().collect();
     let below = if include_head {
         let mut line = vec![head_sha.clone()];
         line.extend(first_parent_before(root, &head_sha));
@@ -1507,12 +1514,13 @@ pub fn push_before(env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
 /// and every path `base..head` changes is changed in `from..head` too (the planner plans from the changed paths). `false` whenever git
 /// cannot say: the push then runs its own.
 pub fn diff_covers(root: &std::path::Path, from: &str, base: &str, head: &str) -> bool {
-    if crate::git::git_text(root, &["merge-base", "--is-ancestor", from, base]).is_none() {
+    let git = Git::new(root);
+    if or_more_runs(git.is_ancestor(from, base)) != Some(Ancestry::Yes) {
         return false;
     }
     let paths = |a: &str| -> Option<BTreeSet<String>> {
-        crate::git::git_text(root, &["diff", "--name-only", "-z", "--no-renames", a, head])
-            .map(|t| t.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect())
+        let changed = git.paths(&["diff", "--name-only", "-z", "--no-renames", a, head]);
+        or_more_runs(changed.map_err(String::from)).map(|p| p.into_iter().collect())
     };
     match (paths(from), paths(base)) {
         (Some(wide), Some(push)) => push.is_subset(&wide),
@@ -1581,8 +1589,8 @@ impl LandingRepo for Checkout<'_> {
     fn line(&self, sha: &str) -> Vec<String> {
         candidate_line(self.root, sha, self.runs)
     }
-    fn is_ancestor(&self, base: &str, sha: &str) -> bool {
-        crate::git::git_text(self.root, &["merge-base", "--is-ancestor", base, sha]).is_some()
+    fn is_ancestor(&self, base: &str, sha: &str) -> Result<bool, String> {
+        Git::new(self.root).is_ancestor(base, sha)?.known()
     }
     fn plan(&self, base: &str, head: &str) -> Option<Touched> {
         plan_touched_range(self.root, base, head)

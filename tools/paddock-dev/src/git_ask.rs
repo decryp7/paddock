@@ -77,14 +77,15 @@ fn no_answer(args: &[&str], said: &Said) -> String {
     format!("git {} ended with {end}: {words}", args.join(" "))
 }
 
-/// What git printed for `args`, `None` for its exit 1.
+/// What git printed for `args`, `None` for its exit 1. A warning beside that exit is no "none": git ignores a ref whose file is damaged.
 fn found(run: &mut Run<'_>, args: &[&str]) -> Result<Option<String>, String> {
-    let (yes, out) = yes_no(run, args)?;
-    let value = out.trim();
-    if yes && value.is_empty() {
-        return Err(format!("git {} said yes and printed nothing", args.join(" ")));
+    let said = run(args)?;
+    match (said.code, said.out.trim()) {
+        (Some(0), "") => Err(format!("git {} said yes and printed nothing", args.join(" "))),
+        (Some(0), value) => Ok(Some(value.to_string())),
+        (Some(1), _) if said.err.trim().is_empty() => Ok(None),
+        _ => Err(no_answer(args, &said)),
     }
-    Ok(yes.then(|| value.to_string()))
 }
 
 /// The id of the object that `name` (a ref, a revision, `<revision>:<path>`) names here, or `None` when nothing has this name. A full id
@@ -197,7 +198,7 @@ mod tests {
                     Ok(Said {
                         code,
                         out: "x\n".into(),
-                        err: "fatal: bad object".into(),
+                        err: if code == Some(1) { "" } else { "fatal: bad object" }.into(),
                     })
                 });
                 if want != "error" {
@@ -217,6 +218,14 @@ mod tests {
             })
         };
         assert!(id(&mut silent, "a").unwrap_err().contains("printed nothing"));
+        let mut warned = |_: &[&str]| {
+            Ok(Said {
+                code: Some(1),
+                err: "warning: ignoring broken ref".into(),
+                ..Said::default()
+            })
+        };
+        assert!(id(&mut warned, "a").unwrap_err().contains("broken ref"));
         assert!(id(&mut silent, "--all").unwrap_err().contains("no name"));
     }
 
@@ -254,6 +263,9 @@ mod tests {
         assert_eq!((git.ignores("out/x"), git.ignores("f")), (Ok(true), Ok(false)));
         run(&["update-ref", "--no-deref", "HEAD", &new]);
         assert_eq!(git.branch(), Ok(None));
+
+        std::fs::write(repo.join(".git/refs/stash"), "").unwrap();
+        assert!(git.object_id("refs/stash").unwrap_err().contains("broken ref"));
 
         // An object that can't be read is there.
         let file = repo.join(".git/objects").join(&new[..2]).join(&new[2..]);

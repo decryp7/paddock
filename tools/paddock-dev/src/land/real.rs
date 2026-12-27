@@ -18,6 +18,7 @@ use super::{CiState, Due, Faults, Front, Gates, Held, Merge, Numbering, Ports, R
 use crate::ci_runs::client::Client;
 use crate::ci_runs::{dispatch_guards, rule54, verdict};
 use crate::ci_tool::build_limits;
+use crate::git_ask;
 use crate::input_hash;
 use crate::wait::CurlHttp;
 use paddock_env::{There, there};
@@ -503,17 +504,28 @@ impl Real {
 
     fn rev(&mut self, rev: &str) -> Result<String, String> {
         let root = self.root.clone();
-        let out = self.git_ok(
-            "rev-parse",
-            &root,
-            &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")],
-        )?;
-        let sha = out.lines().last().unwrap_or("").trim().to_string();
-        if sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-            Ok(sha)
-        } else {
-            Err(format!("{rev} did not resolve to a commit ({out:?})"))
-        }
+        self.asked("rev-parse", &root, |run| git_ask::known_commit(run, rev))
+    }
+
+    /// Asks one of the questions of [`git_ask`] in the checkout at `cwd`; `name` is the step's log.
+    fn asked<T>(&mut self, name: &str, cwd: &Path, question: impl FnOnce(&mut git_ask::Run<'_>) -> Result<T, String>) -> Result<T, String> {
+        question(&mut |args: &[&str]| {
+            let ran = self.git(name, cwd, args, build_limits())?;
+            // The log holds both streams, and each answer is one line: a warning of git stands before it.
+            let out = ran.whole()?.lines().last().unwrap_or_default().to_string();
+            Ok(git_ask::Said {
+                code: ran.code,
+                out,
+                err: ran.shown(),
+            })
+        })
+    }
+
+    /// The tree of the commit `head`.
+    fn tree(&mut self, head: &str) -> Result<String, String> {
+        let root = self.root.clone();
+        self.asked("head-tree", &root, |run| git_ask::id(run, &format!("{head}^{{tree}}")))?
+            .ok_or_else(|| format!("this clone has no commit {head}"))
     }
 
     fn client_token(&self) -> Result<String, String> {
@@ -555,18 +567,16 @@ impl Ports for Real {
     }
 
     fn head(&mut self, branch: &str) -> Result<String, String> {
-        self.rev(&format!("refs/remotes/origin/{branch}"))
-            .map_err(|e| format!("origin has no branch {branch} ({e}): push it first"))
+        let root = self.root.clone();
+        self.asked("rev-parse", &root, |run| {
+            git_ask::commit(run, &format!("refs/remotes/origin/{branch}"))
+        })?
+        .ok_or_else(|| format!("origin has no branch {branch}: push it first"))
     }
 
     fn holds(&mut self, head: &str, main: &str) -> Result<bool, String> {
         let root = self.root.clone();
-        let ran = self.git("is-ancestor", &root, &["merge-base", "--is-ancestor", main, head], build_limits())?;
-        match ran.code {
-            Some(0) => Ok(true),
-            Some(1) => Ok(false),
-            _ => Err(ran.why("git merge-base --is-ancestor")),
-        }
+        self.asked("is-ancestor", &root, |run| git_ask::ancestry(run, main, head))?.known()
     }
 
     fn merges_cleared(&mut self, head: &str, cleared: &str, main: &str, branch: &str) -> Result<bool, String> {
@@ -588,7 +598,7 @@ impl Ports for Real {
         // The answers the merge check gives this merge: asked through the one entry (`tool_merge::merge`) of a commit with the same parents
         // and tree and the message before any answer, as `merge_main` asked them (an answered finding is no finding).
         let spec = lands_merge_spec(branch, other);
-        let tree = self.git_ok("head-tree", &root, &["rev-parse", "--verify", &format!("{head}^{{tree}}")])?;
+        let tree = self.tree(head)?;
         let mut maker = crate::merge_check::tool_merge::TreeMaker {
             git: |args: &[&str]| {
                 let ran = self.git("answer-probe", &root, args, build_limits())?;
@@ -625,7 +635,7 @@ impl Ports for Real {
             };
         }
         let merged = ran.whole()?.lines().next().unwrap_or("").trim().to_string();
-        let tree = self.git_ok("head-tree", &root, &["rev-parse", "--verify", &format!("{head}^{{tree}}")])?;
+        let tree = self.tree(head)?;
         Ok(merged.len() == 40 && merged == tree)
     }
 
@@ -1457,8 +1467,7 @@ impl Ports for Real {
 
 /// Whether the worktree at `wt` has no merge in progress and no uncommitted change to a tracked file.
 fn left_clean(r: &mut Real, wt: &Path) -> Result<(), String> {
-    let ran = r.git("merge-head", wt, &["rev-parse", "-q", "--verify", "MERGE_HEAD"], build_limits())?;
-    if ran.code == Some(0) {
+    if r.asked("merge-head", wt, |run| git_ask::id(run, "MERGE_HEAD"))?.is_some() {
         return Err("a merge is still in progress (MERGE_HEAD is there)".into());
     }
     let status = r.git_ok("status-after-abort", wt, &["status", "--porcelain", "--untracked-files=no"])?;

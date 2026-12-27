@@ -14,7 +14,8 @@
 //! It never applies to `--files`, an explicit `--base`, `--only` or `--dry-run` runs.
 
 use super::PrePushArgs;
-use crate::git::git_text;
+use crate::git::{Git, git_text};
+use crate::git_ask::Ancestry;
 use crate::subject::GitRepo;
 use paddock_cli::outcome::Sha;
 use paddock_cli::{CheckId, Evidence as Proof, Exit, Outcome, Report, ToolVersion, UnixSeconds};
@@ -150,10 +151,6 @@ fn record_path(state: &Path, sha: &str) -> std::path::PathBuf {
     state.join("records").join(format!("{sha}.json"))
 }
 
-fn tree_of(root: &Path, sha: &str) -> Option<String> {
-    git_text(root, &["rev-parse", "--verify", "--quiet", &format!("{sha}^{{tree}}")]).map(|t| t.trim().to_string())
-}
-
 /// The tool's fixed row set as one string, stored in every record and compared when one is read.
 fn row_set() -> String {
     crate::gate_rows::row_set().join(",") + ","
@@ -270,10 +267,9 @@ fn read_one(root: &Path, state: &Path, sha: &str, need: Scope) -> Option<(String
 /// has a valid record of its own that covers `base` (at most `depth` more records).
 fn covers(root: &Path, state: &Path, from: &str, base: &str, depth: usize, need: Scope) -> Result<(), String> {
     let short = |s: &str| s[..s.len().min(12)].to_string();
-    let Some(base_sha) = commit_of(root, base) else {
-        return Err(format!("the push's base {base} is not a commit here"));
-    };
-    if git_text(root, &["merge-base", "--is-ancestor", from, &base_sha]).is_some() {
+    let git = Git::new(root);
+    let base_sha = git.known_commit(base).map_err(|e| format!("the push's base {base}: {e}"))?;
+    if git.is_ancestor(from, &base_sha)? == Ancestry::Yes {
         return Ok(());
     }
     let refused = format!(
@@ -290,10 +286,6 @@ fn covers(root: &Path, state: &Path, from: &str, base: &str, depth: usize, need:
         }
         None => Err(format!("{refused}, and {} has no valid pass record of its own", short(from))),
     }
-}
-
-fn commit_of(root: &Path, rev: &str) -> Option<String> {
-    git_text(root, &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")]).map(|t| t.trim().to_string())
 }
 
 /// Records that the gates passed on this sha: `{id, sha, tree, base, base_commit, gates, tool_version, time, evidence}`, where `base`
@@ -335,8 +327,11 @@ pub fn write_record_with(
     let Outcome::Clean(passed) = pass else {
         return Err("the run did not end in a pass, so there is nothing to record".into());
     };
-    let tree = tree_of(root, sha).ok_or_else(|| format!("the tree of {sha} cannot be read"))?;
-    let base_commit = commit_of(root, base).ok_or_else(|| format!("the base {base} is not a commit here"))?;
+    let git = Git::new(root);
+    let tree = git
+        .object_id(&format!("{sha}^{{tree}}"))?
+        .ok_or_else(|| format!("{sha} is not a commit here"))?;
+    let base_commit = git.known_commit(base).map_err(|e| format!("the base {base}: {e}"))?;
     let mut rec = json!({
         "id": format!("{}@{now}", &sha[..sha.len().min(12)]), "sha": sha, "tree": tree, "base": base, "base_commit": base_commit, "gates": gates, "gate_rows": row_set(), "scope": scope.word(),
         "tool_version": env!("CARGO_PKG_VERSION"), "time": now, "evidence": passed.evidence().to_json(),

@@ -254,7 +254,7 @@ fn own_deletion(git: &Git, target: &str, member: &str, base: &str, f: &Finding) 
     let (path, Some(added)) = (f.subject.as_str(), f.commit.as_deref()) else {
         return Ok(false);
     };
-    if !git.succeeds(&["merge-base", "--is-ancestor", added, base])? || is_revert(&git.text(&["show", "-s", "--format=%B", added])?) {
+    if !git.is_ancestor(added, base)?.known()? || is_revert(&git.text(&["show", "-s", "--format=%B", added])?) {
         return Ok(false);
     }
     if git

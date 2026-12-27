@@ -7,7 +7,9 @@
 //!
 //! It does not see `git push --no-verify`, nor a push with other hooks: `./dev ci dispatch` replaces its own `trial/...` branch that way.
 
-use super::main_guard::{MAIN_REF, is_ancestor, is_zero};
+use super::main_guard::{MAIN_REF, is_zero};
+use crate::git::Git;
+use crate::git_ask::Ancestry;
 use paddock_cli::Exit;
 use paddock_run::rules::push::Harm;
 use std::path::Path;
@@ -31,7 +33,7 @@ pub fn check(root: &Path, stdin: &str) -> Option<(Exit, String)> {
             // A tag names one commit for good.
             Harm::Force
         } else {
-            match is_ancestor(root, old, new) {
+            match Git::new(root).is_ancestor(old, new).and_then(Ancestry::known) {
                 Ok(true) => continue,
                 Ok(false) => Harm::Force,
                 Err(why) => {

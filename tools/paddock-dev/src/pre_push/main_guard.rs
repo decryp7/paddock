@@ -7,6 +7,8 @@
 
 use super::known::Lookups;
 use super::train_split::Landing;
+use crate::git::Git;
+use crate::git_ask::Ancestry;
 use paddock_cli::Exit;
 use std::path::Path;
 
@@ -16,21 +18,6 @@ pub const MAIN_REF: &str = "refs/heads/main";
 /// Whether `sha` is git's all-zero id (a new remote ref, or a delete when it is the local side).
 pub(super) fn is_zero(sha: &str) -> bool {
     !sha.is_empty() && sha.bytes().all(|b| b == b'0')
-}
-
-/// Whether `ancestor` is an ancestor of `descendant`: `Err` when git cannot say (a commit missing here).
-pub(super) fn is_ancestor(root: &Path, ancestor: &str, descendant: &str) -> Result<bool, String> {
-    let out = crate::git_env::git()
-        .arg("-C")
-        .arg(root)
-        .args(["merge-base", "--is-ancestor", ancestor, descendant])
-        .output()
-        .map_err(|e| format!("git could not be run: {e}"))?;
-    match out.status.code() {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        _ => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
-    }
 }
 
 /// The refusal for the pushed lines in `stdin`, or `None` when no push to main is in them or every one may land. The exit is
@@ -84,7 +71,7 @@ pub fn check(root: &Path, stdin: &str, look: &dyn Lookups) -> Option<(Exit, Stri
             return Some((Exit::Findings, format!("::error::pre-push: refused: {why}")));
         }
         if !is_zero(remote) {
-            match is_ancestor(root, remote, local) {
+            match Git::new(root).is_ancestor(remote, local).and_then(Ancestry::known) {
                 Ok(true) => {}
                 Ok(false) => {
                     return Some((

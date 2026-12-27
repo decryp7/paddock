@@ -318,18 +318,13 @@ fn in_worktree(worktree: &Path, output: &Path) -> Result<(), Stays> {
         return not("it is no output of cargo or npm");
     }
     let name = name.to_string_lossy().replace('\\', "/");
-    let ask = |args: &[&str]| {
-        let out = git_at(&tree).output(args);
-        out.map_err(|e| Stays::Kept(format!("git could not be asked about it ({e})")))
-    };
-    let tracked = ask(&["ls-files", "-z", "--", &name])?;
-    if !tracked.ok {
-        return Err(Stays::Kept("git could not say what it tracks in it".into()));
-    }
-    if !tracked.stdout.is_empty() {
+    let git = git_at(&tree);
+    let unknown = |why: String| Stays::Kept(format!("git could not say what it tracks or ignores in it ({why})"));
+    let tracked = git.text(&["ls-files", "-z", "--", &name]).map_err(|e| unknown(e.into()))?;
+    if !tracked.is_empty() {
         return not("git tracks files in it");
     }
-    if !ask(&["check-ignore", "--quiet", "--no-index", "--", &name])?.ok {
+    if !git.ignores(&name).map_err(unknown)? {
         return not("git does not ignore it");
     }
     Ok(())

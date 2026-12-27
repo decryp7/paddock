@@ -1850,6 +1850,8 @@ mod on_a_train {
             train,
             "the base is the train tip"
         );
+        let unread = plan_base(&Git::new(p), &member, &["origin/main".into(), "f".repeat(40)]);
+        assert!(unread.is_err(), "a base that git can't answer for is not left out: {unread:?}");
         assert!(required_of(p, &member, &train).is_empty(), "only the member's own change counts");
     }
 

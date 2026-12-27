@@ -103,8 +103,8 @@ enum Attach {
 
 impl Attach {
     fn find(git: &Git, branch: &str) -> Result<Attach, CliError> {
-        if let Ok(sha) = git.text(&["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}^{{commit}}")]) {
-            return Ok(Attach::Local(sha.trim().to_string()));
+        if let Some(sha) = git.commit_id(&format!("refs/heads/{branch}")).map_err(CliError::failure)? {
+            return Ok(Attach::Local(sha));
         }
         let refs = git
             .text(&["for-each-ref", "--format=%(refname:strip=2) %(objectname)", "refs/remotes"])
@@ -154,9 +154,8 @@ impl Attach {
             Attach::Remote(r, _) => Some(r.clone()),
             _ => {
                 let r = format!("origin/{branch}");
-                git.succeeds(&["rev-parse", "--verify", "--quiet", &format!("refs/remotes/{r}")])
-                    .unwrap_or(false)
-                    .then_some(r)
+                let there = git.object_id(&format!("refs/remotes/{r}")).map_err(CliError::failure)?;
+                there.map(|_| r)
             }
         };
         let vs_remote = match remote {
@@ -307,14 +306,10 @@ pub fn add_with(repo: &Repo, caller: &Caller, req: &AddRequest<'_>, ready: &dyn 
             ));
     }
     let git = repo.git();
-    let base_sha = git
-        .text(&["rev-parse", "--verify", "--quiet", &format!("{}^{{commit}}", req.base)])
-        .map_err(|e| {
-            CliError::usage(e.explain(&format!("The base `{}` is not a commit here.", req.base)))
-                .with_hint("Fetch it (`git fetch origin`) or name another base.")
-        })?
-        .trim()
-        .to_string();
+    let base_sha = git.commit_id(req.base).map_err(CliError::failure)?.ok_or_else(|| {
+        CliError::usage(format!("The base `{}` is not a commit here.", req.base))
+            .with_hint("Fetch it (`git fetch origin`) or name another base.")
+    })?;
     let attach = match req.branch {
         Some(b) => Attach::find(&git, b)?,
         None => Attach::New,

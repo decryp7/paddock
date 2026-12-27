@@ -1,7 +1,7 @@
 //! What a run of a check is about ([`Subject`]): the commit and its tree, or the working tree as it is now (repo layer: the push gate, the
 //! generator checks, the conformance host and `ci landing-held` all name their subject through it).
 
-use crate::git::git_text;
+use crate::git::Git;
 use paddock_cli::Subject;
 use paddock_cli::outcome::{LiveRepo, Sha, TreeId};
 use std::path::Path;
@@ -11,7 +11,13 @@ pub struct GitRepo<'a>(pub &'a Path);
 
 impl LiveRepo for GitRepo<'_> {
     fn tree_of(&self, sha: &Sha) -> Option<TreeId> {
-        git_text(self.0, &["rev-parse", "--verify", "--quiet", &format!("{}^{{tree}}", sha.as_str())]).map(|t| TreeId::new(t.trim()))
+        match Git::new(self.0).object_id(&format!("{}^{{tree}}", sha.as_str())) {
+            Ok(tree) => tree.map(TreeId::new),
+            Err(why) => {
+                crate::log_text::eline(&format!("::warning::the tree of {} is not known: {why}", sha.as_str()));
+                None
+            }
+        }
     }
 }
 

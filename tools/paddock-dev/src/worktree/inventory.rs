@@ -10,6 +10,8 @@ use super::note::{Note, format_utc, now_secs};
 use super::ops::{git_failure, owner_failure};
 use super::owners::{Entry, OwnerStore};
 use super::procs;
+use crate::git::Git;
+use crate::git_ask::Ancestry;
 use paddock_cli::{CliError, Report};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -18,7 +20,7 @@ use std::path::{Path, PathBuf};
 pub const STALE_LOCK_SECS: u64 = 7 * 24 * 3600;
 
 /// Whether the worktree's work is in the base.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Merged {
     /// Its commits are in the base.
     Yes,
@@ -26,18 +28,18 @@ pub enum Merged {
     No,
     /// Its branch is still at the commit it was made from.
     Empty,
-    /// Cannot tell (no base, or no branch history).
-    Unknown,
+    /// Not known, and why (no base, no branch history, a git that did not answer).
+    Unknown(String),
 }
 
 impl Merged {
     /// The word `list` prints.
-    pub fn word(self) -> &'static str {
+    pub fn word(&self) -> &'static str {
         match self {
             Merged::Yes => "yes",
             Merged::No => "no",
             Merged::Empty => "empty",
-            Merged::Unknown => "unknown",
+            Merged::Unknown(_) => "unknown",
         }
     }
 }
@@ -74,23 +76,23 @@ impl Row {
 
 fn merged_state(repo: &Repo, w: &WorktreeInfo, base: &str) -> Merged {
     let git = repo.git();
-    let base_ok = git
-        .succeeds(&["rev-parse", "--verify", "--quiet", &format!("{base}^{{commit}}")])
-        .unwrap_or(false);
-    if !base_ok || w.head.is_empty() {
-        return Merged::Unknown;
+    if w.head.is_empty() {
+        return Merged::Unknown("its HEAD is not known".into());
     }
-    if !git.succeeds(&["merge-base", "--is-ancestor", &w.head, base]).unwrap_or(false) {
-        return Merged::No;
+    match git.is_ancestor(&w.head, base).and_then(Ancestry::known) {
+        Ok(true) => {}
+        Ok(false) => return Merged::No,
+        Err(why) => return Merged::Unknown(why),
     }
     let Some(branch) = &w.branch else { return Merged::Yes };
     // A branch made from the base and never committed to is an ancestor of it too: tell it from a merged one by its first
     // reflog entry (the commit it was created at), as worktree.sh tells it by BASE_SHA.
-    let log = git
-        .text(&["reflog", "show", "--format=%H", &format!("refs/heads/{branch}")])
-        .unwrap_or_default();
+    let log = match git.text(&["reflog", "show", "--format=%H", &format!("refs/heads/{branch}")]) {
+        Ok(log) => log,
+        Err(e) => return Merged::Unknown(e.to_string()),
+    };
     match log.lines().last() {
-        None => Merged::Unknown,
+        None => Merged::Unknown(format!("the branch {branch} has no history")),
         Some(first) if first.trim() == w.head => Merged::Empty,
         Some(_) => Merged::Yes,
     }
@@ -260,13 +262,13 @@ fn keep_reason_in(r: &Row, base: &str, landed: bool, scratch: bool) -> Option<St
             return Some("its HEAD is not known".to_string());
         }
     } else {
-        match r.merged {
+        match &r.merged {
             _ if landed && scratch => {}
             Merged::Yes => {}
             Merged::No => return Some(format!("not merged into {base}")),
             Merged::Empty if landed => {}
             Merged::Empty => return Some("no commits yet".to_string()),
-            Merged::Unknown => return Some(format!("cannot tell whether it is merged into {base}")),
+            Merged::Unknown(why) => return Some(format!("cannot tell whether it is merged into {base}: {why}")),
         }
     }
     match r.dirty {
@@ -387,18 +389,13 @@ fn clean_scratch_branches(repo: &Repo, l: &Landed, dry_run: bool) -> (Vec<serde_
         }
     };
     let unpushed: std::collections::HashSet<&str> = unpushed.lines().map(str::trim).collect();
-    let stashes = git.text(&["stash", "list", "--format=%gs"]).unwrap_or_default();
+    let stashes = stashes(&git);
     // per-item: one `update-ref -d` per branch, each naming the tip read above so git refuses a branch that moved since.
     for (b, sha) in &found {
         let why = if unpushed.contains(sha.as_str()) {
             Some(format!("its tip {} is a commit on no remote branch", &sha[..sha.len().min(9)]))
-        } else if stashes
-            .lines()
-            .any(|s| s.starts_with(&format!("WIP on {b}:")) || s.starts_with(&format!("On {b}:")))
-        {
-            Some(format!("a stash names branch {b} (its work is in no commit)"))
         } else {
-            None
+            kept_by_a_stash(&stashes, b)
         };
         if let Some(why) = why {
             text.push_str(&format!("keep branch {b} ({why})\n"));
@@ -431,16 +428,19 @@ fn authorize_landed(repo: &Repo, base: &str, l: &Landed, rows: &[Row], caller: &
     let git = repo.git();
     // A train whose branch is gone was dropped by an earlier call of this command (it keeps the members that stayed): each
     // worktree's own tip must still be in the base, which `keep_reason` checks for every one of them.
-    let tip = ["refs/heads/", "refs/remotes/origin/"]
-        .iter()
-        .find_map(|p| {
-            git.text(&["rev-parse", "--verify", "--quiet", &format!("{p}{}^{{commit}}", l.train)])
-                .ok()
-        })
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty());
+    let unknown = |why: String| {
+        CliError::failure(format!(
+            "Whether the train {} is in {base} is not known: {why}. Nothing was dropped.",
+            l.train
+        ))
+        .with_hint("Fetch (`git fetch origin`), then run it again.")
+    };
+    let mut tip = git.commit_id(&format!("refs/heads/{}", l.train)).map_err(unknown)?;
+    if tip.is_none() {
+        tip = git.commit_id(&format!("refs/remotes/origin/{}", l.train)).map_err(unknown)?;
+    }
     if let Some(tip) = tip
-        && !git.succeeds(&["merge-base", "--is-ancestor", &tip, base]).unwrap_or(false)
+        && !git.is_ancestor(&tip, base).and_then(Ancestry::known).map_err(unknown)?
     {
         return Err(CliError::refused(format!(
             "The train {} (at {}) is not in {base} yet; nothing was dropped.",
@@ -463,12 +463,24 @@ fn authorize_landed(repo: &Repo, base: &str, l: &Landed, rows: &[Row], caller: &
     }
 }
 
-/// Whether a stash names `branch` (git writes `WIP on <branch>:` or `On <branch>:`): its work is in no commit, so the worktree stays.
-fn stash_names(repo: &Repo, branch: &str) -> bool {
-    let subjects = repo.git().text(&["stash", "list", "--format=%gs"]).unwrap_or_default();
-    subjects
-        .lines()
-        .any(|l| l.starts_with(&format!("WIP on {branch}:")) || l.starts_with(&format!("On {branch}:")))
+/// The subjects of all stashes, or why git could not list them.
+fn stashes(git: &Git<'_>) -> Result<String, String> {
+    // Asked first: `stash list` prints an empty list for a ref whose file is damaged.
+    match git.object_id("refs/stash")? {
+        Some(_) => git.text(&["stash", "list", "--format=%gs"]).map_err(String::from),
+        None => Ok(String::new()),
+    }
+}
+
+/// Why the stashes `listed` keep the worktree of `branch`: one names it (git writes `WIP on <branch>:` or `On <branch>:`), so its work is in
+/// no commit, or it is not known whether one does.
+fn kept_by_a_stash(listed: &Result<String, String>, branch: &str) -> Option<String> {
+    let names = |l: &str| l.starts_with(&format!("WIP on {branch}:")) || l.starts_with(&format!("On {branch}:"));
+    match listed {
+        Ok(subjects) if subjects.lines().any(names) => Some(format!("a stash names branch {branch} (its work is in no commit)")),
+        Ok(_) => None,
+        Err(why) => Some(format!("whether a stash holds its work is not known: {why}")),
+    }
 }
 
 /// `clean`: removes the worktrees [`keep_reason`] frees, with their merged branch. With `landed`, only the worktrees that landing
@@ -524,12 +536,7 @@ fn clean_rows(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, r
             // is the whole "pushed" test (HEAD is on some remote branch, user decision 380).
             None => match WorkState::of(Path::new(&k)) {
                 Ok(s) if s.unpushed > 0 => Some(format!("{} commit(s) on no remote branch", s.unpushed)),
-                Ok(_) => r
-                    .info
-                    .branch
-                    .as_deref()
-                    .filter(|b| stash_names(repo, b))
-                    .map(|b| format!("a stash names branch {b} (its work is in no commit)")),
+                Ok(_) => r.info.branch.as_deref().and_then(|b| kept_by_a_stash(&stashes(&repo.git()), b)),
                 Err(e) => Some(format!("its state is unknown: {}", e.stderr.trim())),
             },
         };
@@ -687,7 +694,7 @@ mod tests {
             ),
             (
                 Row {
-                    merged: Merged::Unknown,
+                    merged: Merged::Unknown("no base".into()),
                     ..row()
                 },
                 "cannot tell",
@@ -793,8 +800,11 @@ mod tests {
     /// Decision 357: a landing drops a scratch worktree that is not in the base, but nothing else that is not.
     #[test]
     fn a_scratch_worktree_goes_unmerged_but_still_stays_dirty_or_busy() {
-        for merged in [Merged::No, Merged::Unknown, Merged::Empty] {
-            let r = Row { merged, ..row() };
+        for merged in [Merged::No, Merged::Unknown("no base".into()), Merged::Empty] {
+            let r = Row {
+                merged: merged.clone(),
+                ..row()
+            };
             assert_eq!(keep_reason_in(&r, "origin/main", true, true), None);
             // Control: a member's own worktree that is not in the base stays (an empty one never did: decision 235).
             assert_eq!(

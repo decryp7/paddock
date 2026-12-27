@@ -2053,8 +2053,8 @@ impl LandingRepo for Landings {
         let at = self.line.iter().position(|s| s == sha).map_or(0, |i| i + 1);
         self.line[at..].to_vec()
     }
-    fn is_ancestor(&self, base: &str, _: &str) -> bool {
-        !self.foreign.iter().any(|s| s == base)
+    fn is_ancestor(&self, base: &str, _: &str) -> Result<bool, String> {
+        Ok(!self.foreign.iter().any(|s| s == base))
     }
     fn plan(&self, base: &str, head: &str) -> Option<Touched> {
         let range = (base.to_string(), head.to_string());

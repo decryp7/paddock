@@ -198,10 +198,8 @@ fn repo_proof(repo_dir: &Path, top: &Path) -> Result<(), Refusal> {
     if !status.trim().is_empty() {
         return Err(named("it holds uncommitted or untracked files"));
     }
-    let stash = git
-        .output(&["rev-parse", "--verify", "--quiet", "refs/stash"])
-        .map_err(|e| named(&git_fail(repo_dir, "a stash", e)))?;
-    if stash.ok {
+    let stash = git.object_id("refs/stash").map_err(|e| named(&git_fail(repo_dir, "a stash", e)))?;
+    if stash.is_some() {
         return Err(named("it holds a stash"));
     }
     let remotes = git

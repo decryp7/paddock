@@ -179,6 +179,16 @@ fn dirty_stashed_busy_and_unlanded_worktrees_are_kept_each_with_its_reason() {
 
     // Positive control (ER-33): the same worktrees go once what kept them is gone, so each check can see its signal.
     fx.git(&fx.primary, &["stash", "drop", "-q"]);
+    // A list of stashes that git can't read is not "no stash": a damaged ref, and one whose commit is gone.
+    let stash = fx.primary.join(".git/refs/stash");
+    for damaged in [String::new(), "1".repeat(40)] {
+        std::fs::write(&stash, damaged).unwrap();
+        let r = landing(&fx, "train", &["stashed"], &[]);
+        let why = reason(&r, &stashed);
+        assert!(why.contains("whether a stash holds its work is not known"), "{why}");
+        assert!(stashed.try_exists().unwrap());
+    }
+    std::fs::remove_file(&stash).unwrap();
     std::fs::remove_file(dirty.join("wip.txt")).unwrap();
     drop(_proc);
     let again = landing(&fx, "train", &["dirty", "stashed", "busy"], &[]);

@@ -12,7 +12,6 @@
 
 use super::{Ctx, Finding, Kind};
 use crate::git::{Git, short};
-use crate::git_ask::Ancestry;
 use crate::git_diff::{DIFF_FLAGS, FileDiff, Hunk, parse, trivial};
 use crate::trailers;
 use std::collections::{HashMap, HashSet};
@@ -99,10 +98,11 @@ fn touched_by_branch(sides: &mut Option<BlobSides>, git: &Git, first: &str, base
 
 /// Whether the merged-in side is main: the second parent is already in `origin/main` and the first is not (a branch taking main in; a
 /// landed member merge, whose first parent is main's own line, is judged as it always was). No `origin/main` in this clone: not main.
-fn main_side(git: &Git, first: &str, second: &str) -> bool {
-    git.text(&["rev-parse", "--verify", "--quiet", "origin/main^{commit}"]).is_ok()
-        && git.is_ancestor(second, "origin/main").and_then(Ancestry::known).unwrap_or(false)
-        && !git.is_ancestor(first, "origin/main").and_then(Ancestry::known).unwrap_or(true)
+fn main_side(git: &Git, first: &str, second: &str) -> Result<bool, String> {
+    if git.commit_id("origin/main")?.is_none() {
+        return Ok(false);
+    }
+    Ok(git.is_ancestor(second, "origin/main")?.known()? && !git.is_ancestor(first, "origin/main")?.known()?)
 }
 
 /// Files where the result goes backwards against the first parent; `second` is the merged branch tip, `base` their merge base.
@@ -153,11 +153,14 @@ pub fn check(cx: &Ctx, second: &str, base: &str, to_result: &[FileDiff]) -> Resu
         // Git's own answer: the merged-in side is main, the branch has not changed the file since the base, and the result is exactly
         // git's clean merge of the two. Then whatever the result drops is what main itself changed (a removal, or a block moved), and
         // nothing of the branch's is lost. A result that differs from git's merge (a bad resolution) is judged as before.
-        if cx.merged_cleanly(&file)
-            && !touched_by_branch(&mut sides, git, first, base, &file)?
-            && *is_main.get_or_insert_with(|| main_side(git, first, second))
-        {
-            continue;
+        if cx.merged_cleanly(&file) && !touched_by_branch(&mut sides, git, first, base, &file)? {
+            let from_main = match is_main {
+                Some(known) => known,
+                None => *is_main.insert(main_side(git, first, second)?),
+            };
+            if from_main {
+                continue;
+            }
         }
         // The stale-tree test: the branch's or the result's version of the file is one the first parent's history had before.
         let (second_ids, result_ids) = match &blobs {

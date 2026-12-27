@@ -15,6 +15,7 @@ use crate::ci_runs::client::Client;
 use crate::ci_runs::triage::{self, Status, Test};
 use crate::ci_runs::verdict::{self, Verdict};
 use crate::ci_runs::{dispatch, dispatch_guards, time};
+use crate::git_ask;
 use crate::http::Http;
 use crate::merge_check::tool_merge::{self, MergeMaker, Merged, MessageArg, Ran, TreeMaker};
 use crate::pr::gitea::{Api, Pull, approved_at};
@@ -503,22 +504,19 @@ impl GitTrain {
     }
 
     /// A question to git in the clone that exit 0 answers with yes and exit 1 with no (an ancestor, a merge without a conflict), and its
-    /// standard output. Any other end is no answer: the error says it in git's words.
+    /// standard output. Any other end is no answer ([`git_ask`]).
     pub fn ask(&self, kind: Child, args: &[&str]) -> Result<(bool, String), String> {
-        let out = self.ended(None, kind, args)?;
-        let (text, said) = crate::git::answer(&out)?;
-        let paddock_proc::Outcome::Exited(end) = out.outcome else {
-            return Err(format!("git {} was ended before it answered", args.join(" ")));
-        };
-        match end.code() {
-            Some(0 | 1) => Ok((end.success(), self.redact(&text))),
-            _ => Err(self.redact(&format!(
-                "git {} failed ({}): {}",
-                args.join(" "),
-                crate::log_text::describe_status(end),
-                said.trim()
-            ))),
-        }
+        self.asked(kind, |run| git_ask::yes_no(run, args))
+    }
+
+    /// Asks one of the questions of [`git_ask`] in the clone (the token redacted).
+    pub fn asked<T>(&self, kind: Child, question: impl FnOnce(&mut git_ask::Run<'_>) -> Result<T, String>) -> Result<T, String> {
+        question(&mut |args: &[&str]| {
+            let mut said = git_ask::Said::of(&self.ended(None, kind, args)?)?;
+            said.out = self.redact(&said.out);
+            Ok(said)
+        })
+        .map_err(|e| self.redact(&e))
     }
 
     fn ok(&self, args: &[&str]) -> Result<String, String> {
@@ -757,13 +755,9 @@ impl Train for GitTrain {
     }
 
     fn train_head(&mut self) -> Result<Option<String>, String> {
-        let (ok, out) = self.git(&[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("refs/remotes/origin/{TRAIN_BRANCH}^{{commit}}"),
-        ])?;
-        Ok(ok.then(|| out.trim().to_string()).filter(|s| !s.is_empty()))
+        self.asked(Child::Local, |run| {
+            git_ask::commit(run, &format!("refs/remotes/origin/{TRAIN_BRANCH}"))
+        })
     }
 
     fn marker(&mut self, head: &str) -> Result<Option<Marker>, String> {
@@ -771,11 +765,8 @@ impl Train for GitTrain {
     }
 
     fn contains(&mut self, ancestor: &str, descendant: &str) -> Result<bool, String> {
-        // `--is-ancestor` fails for an object that is missing or no commit as it does for one that is not an ancestor: both are
-        // "not contained", in one git child.
-        Ok(self
-            .git(&["merge-base", "--is-ancestor", "--end-of-options", ancestor, descendant])?
-            .0)
+        // A commit that is not here is not contained either.
+        Ok(self.asked(Child::Local, |run| git_ask::ancestry(run, ancestor, descendant))? == git_ask::Ancestry::Yes)
     }
 
     fn build(&mut self, main: &str, prs: &[Pull], marker: &Marker) -> Result<Built, String> {

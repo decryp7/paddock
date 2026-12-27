@@ -508,9 +508,8 @@ pub fn latest_weekly(client: &mut Client, now_ms: f64) -> Vec<(&'static str, Res
 /// Whether the commit `sha` of the checkout at `root` carries [`RULE_FILE`]. A commit the checkout does not have is an error (fetch).
 pub fn has_rule(root: &Path, sha: &str) -> Result<bool, String> {
     let git = crate::git::Git::new(root);
-    git.text(&["cat-file", "-e", &format!("{sha}^{{commit}}")])
-        .map_err(|e| format!("the checkout has no commit {} ({e}); run `git fetch origin`", short(sha)))?;
-    Ok(git.text(&["cat-file", "-e", &format!("{sha}:{RULE_FILE}")]).is_ok())
+    git.known_commit(sha)?;
+    Ok(git.object_id(&format!("{sha}:{RULE_FILE}"))?.is_some())
 }
 
 // ---- the recorded fixes ----
@@ -554,19 +553,13 @@ pub fn read_acks(state: &Path, source: &str) -> Result<BTreeMap<String, Ack>, St
 /// that say what to do.
 pub fn resolve_ack(root: &Path, branch: Option<&str>, commit: Option<&str>) -> Result<Ack, String> {
     let git = crate::git::Git::new(root);
-    let rev = |what: &str| {
-        git.text(&["rev-parse", "--verify", "--quiet", what])
-            .map(|t| t.trim().to_string())
-            .ok()
-            .filter(|t| !t.is_empty())
-    };
     let branch = branch.map(str::trim).filter(|b| !b.is_empty());
     let commit = commit.map(str::trim).filter(|c| !c.is_empty());
     let resolved = match (commit, branch) {
-        (Some(c), _) => rev(&format!("{c}^{{commit}}")).ok_or_else(|| {
+        (Some(c), _) => git.commit_id(c)?.ok_or_else(|| {
             format!("the commit {c} is not in this checkout: run `git fetch origin`, or give the full commit id of the fix")
         })?,
-        (None, Some(b)) => rev(&format!("refs/remotes/origin/{b}^{{commit}}")).ok_or_else(|| {
+        (None, Some(b)) => git.commit_id(&format!("refs/remotes/origin/{b}"))?.ok_or_else(|| {
             format!(
                 "the fix branch {b} has no pushed copy (refs/remotes/origin/{b} is missing): push it and run `git fetch origin`, or, when the fix has landed and its branch is gone, give its commit with --commit <sha>"
             )

@@ -391,6 +391,8 @@ fn nested_repositories_with_a_dirty_file_a_stash_or_no_remote_are_kept_and_a_cle
     let stash = build_with_clone(&fx, "nested-stash");
     std::fs::write(stash.join("inner/README.md"), "changed\n").unwrap();
     fx.git(&stash.join("inner"), &["stash", "push", "-q"]);
+    let damaged = build_with_clone(&fx, "nested-damaged-stash");
+    std::fs::write(damaged.join("inner/.git/refs/stash"), "").unwrap();
     let local = fx.root.join("nested-local");
     std::fs::create_dir_all(&local).unwrap();
     assert_eq!(
@@ -399,7 +401,7 @@ fn nested_repositories_with_a_dirty_file_a_stash_or_no_remote_are_kept_and_a_cle
         0
     );
     fx.git(&local, &["init", "-q"]);
-    for d in [&clean, &dirty, &stash, &local] {
+    for d in [&clean, &dirty, &stash, &damaged, &local] {
         let rec = d.join(".paddock-owner.toml");
         let t = std::fs::read_to_string(&rec).unwrap();
         let aged: Vec<String> = t
@@ -420,6 +422,8 @@ fn nested_repositories_with_a_dirty_file_a_stash_or_no_remote_are_kept_and_a_cle
     for kept in [&dirty, &stash, &local] {
         assert!(check(kept).is_err(), "{kept:?} must be kept");
     }
+    let why = check(&damaged).unwrap_err();
+    assert!(why.contains("git could not say whether"), "{why}");
 }
 
 #[test]

@@ -1742,8 +1742,8 @@ fn a_lockfile_landing_is_not_blocked_by_a_flaky_test_only_older_landings_reach()
         fn line(&self, sha: &str) -> Vec<String> {
             if sha == MAIN { Vec::new() } else { vec![MAIN.to_string()] }
         }
-        fn is_ancestor(&self, base: &str, _: &str) -> bool {
-            base == MAIN
+        fn is_ancestor(&self, base: &str, _: &str) -> Result<bool, String> {
+            Ok(base == MAIN)
         }
         fn plan(&self, base: &str, _: &str) -> Option<Touched> {
             assert_eq!(base, MAIN, "the only range the landing needs");
@@ -1901,8 +1901,8 @@ fn a_later_manual_run_of_the_landings_commit_does_not_hide_the_landing_run_from_
         fn line(&self, _: &str) -> Vec<String> {
             vec![self.main.clone()]
         }
-        fn is_ancestor(&self, base: &str, _: &str) -> bool {
-            base == self.main
+        fn is_ancestor(&self, base: &str, _: &str) -> Result<bool, String> {
+            Ok(base == self.main)
         }
         fn plan(&self, base: &str, _: &str) -> Option<Touched> {
             Some(Touched::from_plan(if base == self.main { &self.own } else { &self.wide }))

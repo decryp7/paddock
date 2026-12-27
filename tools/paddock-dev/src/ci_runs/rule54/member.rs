@@ -92,11 +92,8 @@ pub fn plan_base(git: &Git, own_tip: &str, bases: &[String]) -> Result<String, S
     let mut found: Vec<String> = Vec::new();
     for b in bases {
         // per-item: one merge-base per base ref (two at most: main and the train)
-        if let Ok(mb) = git.text(&["merge-base", own_tip, b]) {
-            let mb = mb.trim().to_string();
-            if !mb.is_empty() && !found.contains(&mb) {
-                found.push(mb);
-            }
+        if let Some(mb) = git.merge_base(own_tip, b)?.filter(|mb| !found.contains(mb)) {
+            found.push(mb);
         }
     }
     for c in &found {
@@ -143,8 +140,7 @@ type TreeFacts = (String, BTreeMap<String, Target>, BTreeSet<String>);
 
 fn tree_facts(git: &Git, head: &str) -> Result<TreeFacts, String> {
     let full = git
-        .text(&["rev-parse", "--verify", &format!("{head}^{{commit}}")])
-        .map(|t| t.trim().to_string())
+        .known_commit(head)
         .map_err(|e| format!("the member's head could not be read ({e})"))?;
     let src = AtRev { git, rev: full.clone() };
     let release = release_workflows_in_phase(&src).map_err(|e| format!("the release workflows could not be read ({e})"))?;
@@ -191,8 +187,7 @@ pub fn own_workflow_apps(root: &Path, head: &str, required: &BTreeSet<String>) -
 fn release_at(root: &Path, head: &str) -> Result<BTreeMap<String, Target>, String> {
     let git = Git::new(root);
     let full = git
-        .text(&["rev-parse", "--verify", &format!("{head}^{{commit}}")])
-        .map(|t| t.trim().to_string())
+        .known_commit(head)
         .map_err(|e| format!("the member's head could not be read ({e})"))?;
     release_workflows_in_phase(&AtRev { git: &git, rev: full })
 }

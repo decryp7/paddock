@@ -178,13 +178,7 @@ impl RepoGit {
 
 impl ledger::Git for RepoGit {
     fn remote_head(&self, branch: &str) -> Result<Option<String>, String> {
-        let (ok, out) = self.run(&[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("refs/remotes/origin/{branch}^{{commit}}"),
-        ])?;
-        Ok(ok.then(|| out.trim().to_string()).filter(|s| !s.is_empty()))
+        crate::git::Git::new(&self.root).commit_id(&format!("refs/remotes/origin/{branch}"))
     }
 
     fn commits(&self, base: &str, branch: &str) -> Result<Vec<(String, String)>, String> {
@@ -221,12 +215,11 @@ impl ledger::Git for RepoGit {
         if commit.starts_with('-') {
             return Ok(None);
         }
-        let (exists, _) = self.run(&["cat-file", "-e", &format!("{commit}^{{commit}}")])?;
-        if !exists {
+        let git = crate::git::Git::new(&self.root);
+        if git.commit_id(commit)?.is_none() {
             return Ok(None);
         }
-        let (ok, _) = self.run(&["merge-base", "--is-ancestor", commit, &format!("refs/remotes/origin/{base}")])?;
-        Ok(Some(ok))
+        git.is_ancestor(commit, &format!("refs/remotes/origin/{base}"))?.known().map(Some)
     }
 }
 
