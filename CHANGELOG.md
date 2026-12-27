@@ -11,6 +11,8 @@ Conventional Commits; one semver tag for the whole repo.
 - `./dev check --pre-push` in a worktree builds in the worktree's own recorded folders, the ones `./dev worktree build-dir` names. Before, it built in
   `target` inside the worktree, everything a second time beside the builder's. `target` folders that are there already stay until the clean-up takes them.
 - `./dev worktree build-dir` also takes a workspace's path: `tools/paddock-dev` is `paddock-dev`.
+- Nightly: `C100` and the five fuzz jobs fetch `./dev` instead of building it, and so does Debrief's licence job. The fuzz jobs use the nightly compiler
+  only for the fuzzing. A test finds a job that starts `./dev` without the key for it.
 
 ### Services: each answer says what is true (roadmap 1822)
 
