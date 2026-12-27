@@ -5,7 +5,7 @@
 
 use crate::ci_runs::client::ListedJob;
 use crate::ci_runs::logfind;
-use crate::ci_runs::step_log::{StepSpan, first_error, placed_error, step_lines};
+use crate::ci_runs::step_log::{FirstError, StepSpan, first_error, placed_error, step_lines};
 use crate::looked::Looked;
 use std::collections::BTreeSet;
 
@@ -53,17 +53,21 @@ impl Failure {
         let tests = [found.failed, found.vitest_failed, found.flaky];
         // A line that says only that a command, a build or a test run failed is the same for every fault.
         let general = [
-            "first error not found",
             "failed (exit ",
             "error: test run failed",
             "error: could not compile",
             // They do not say what the linker or the build script missed.
             "error: linking with ",
             "error: failed to run custom build command",
+            "npm error code #",
             "error: aborting due to",
             "error: process didn't exit successfully",
         ];
-        let first = || Some(without_numbers(&first_error(Some(log), step))).filter(|e| !general.iter().any(|g| e.starts_with(g)));
+        let first = || match first_error(Some(log), step) {
+            FirstError::Found(e) => Some(without_numbers(&e)).filter(|e| !general.iter().any(|g| e.starts_with(g))),
+            // Two steps that ended with the same line did not fail the same way because of it.
+            FirstError::NotFound(_) => None,
+        };
         Failure {
             tests: tests.into_iter().flatten().collect(),
             error: step.and_then(|s| placed(log, s)).or_else(first).unwrap_or_default(),
@@ -201,6 +205,22 @@ mod tests {
         // Not even with the same linker's line, which is the same whatever it missed.
         let linker = "error: linking with `cc` failed: exit status: 1";
         assert!(!of(linker).same(&of(linker)), "{:?}", of(linker));
+        // Nor two that end with the same line of cargo and name no error at all.
+        let last = |log: &str| {
+            let step = StepSpan {
+                name: "Gates".into(),
+                started: Some("2026-12-09T01:00:00Z".into()),
+                completed: Some("2026-12-09T01:00:09Z".into()),
+            };
+            Failure::of(
+                &format!("2026-12-09T01:00:02.0Z {log}\n2026-12-09T01:00:02.0Z ##[error]Process completed with exit code 1.\n"),
+                Some(&step),
+            )
+        };
+        let cargo = "warning: `x` (manifest) generated 1 warning";
+        assert_eq!(last(cargo), Failure::default());
+        assert_eq!(last("npm error code 1"), Failure::default());
+        assert!(!last(cargo).same(&last(cargo)));
         // The control: an error that says what is wrong is recognised.
         let what = "error[E0463]: can't find crate for `duckdb`";
         assert!(of(what).same(&of(what)));

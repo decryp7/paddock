@@ -430,7 +430,9 @@ impl Show<'_> {
         let mut out = Html::new();
         if errors.jobs.is_empty() {
             // says-none: the server gave the list of the jobs.
-            out.push(soft(Html::fixed("The server lists no failed job, though the run is red.")));
+            out.push(soft(Html::fixed(
+                "The server lists no failed job that ran something itself, though the run is red.",
+            )));
         }
         let jobs = errors
             .jobs

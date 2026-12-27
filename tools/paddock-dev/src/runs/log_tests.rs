@@ -1,7 +1,7 @@
 // ci-runs-reader: the tests serve an invented run through the one Gitea reader; no pass/fail verdict on a commit
 //! `runs log` on one invented run: a red job with a program record, a green one, a cancelled one and a skipped one.
 
-use super::log::{Follow, Landing, Stopped, errors, follow, landing, lines, machines_not_known, programs_of, red_jobs, warnings_of};
+use super::log::{Follow, Landing, Stopped, errors, follow, landing, lines, programs_of, red_jobs, warnings_of};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::job_record::{StepsArgs, WriteArgs, steps_for, write_for};
 use crate::ci_runs::testutil::{Fake, zip_of_all};
@@ -378,6 +378,47 @@ fn a_run_without_a_job_that_ran_is_not_called_good() {
     }
 }
 
+/// A job that only calls others passes and fails with them: it is none of the jobs that were read (run 12768).
+#[test]
+fn a_job_that_only_calls_others_is_in_no_count() {
+    let mut f = Fake::default();
+    let caller = |word: &str| {
+        let mut j = job(1, "Dyno", word, json!([]));
+        (j["runner_id"], j["runner_name"]) = (json!(0), json!(""));
+        j
+    };
+    let docs = job(2, "docs", "success", json!([step("Check", "success", "10:00:01", "10:00:30")]));
+    f.log(2, &log_of(&["fine", OVER]));
+    let only = "These jobs only call other jobs, which the run lists by their own names: Dyno";
+    for (word, says) in [
+        ("success", "not measured whether there is any failed job: no job was read."),
+        (
+            "failure",
+            "not measured whether there is any failed job: no job was read; not read: 1 (Dyno: it only calls other jobs, and has not passed).",
+        ),
+    ] {
+        serve(&mut f, word, &[caller(word), docs.clone()]);
+        let (value, text) = errors(&mut client(&mut f), RUN, &["Dyno".into()]).unwrap();
+        assert!(
+            text.starts_with("run 7: 0 of 0 jobs failed, 0 passed") && text.contains(&format!("\n{says}\n{only}\n")),
+            "{text}"
+        );
+        assert_eq!((&value["jobs"], &value["onlyCallOthers"]), (&json!(0), &json!(["Dyno"])));
+        let (value, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
+        assert!(
+            text.starts_with("run 7: 0 of 1 jobs failed, 1 passed") && !text.contains(only),
+            "{text}"
+        );
+        assert_eq!(value["jobs"], 1);
+    }
+    // The other one is read, and the red caller is still said: nobody knows here why it is red.
+    let text = errors(&mut client(&mut f), RUN, &[]).unwrap().1;
+    assert!(
+        text.contains("in the 1 job that was read; not read: 1 (Dyno: it only calls other jobs, and has not passed)."),
+        "{text}"
+    );
+}
+
 /// Each way to end that is no pass has its own word. The server knows only "failure" for the first two.
 #[test]
 fn a_job_that_could_not_look_and_one_with_an_unknown_end_are_not_called_failed() {
@@ -593,12 +634,6 @@ fn a_test_that_passed_at_its_second_try_is_named_with_what_it_said() {
     assert_eq!(value["failed"][0]["failedTests"], json!([]));
     let asked = |f: &Fake| f.requested().iter().any(|url| url.contains("job-record-docs"));
     assert!(asked(&f), "the control of the test below");
-    let red = red_jobs(&mut client(&mut f), RUN, &[], None).unwrap().red;
-    let [(lines, value)] = &machines_not_known(&red, "no answer")[..] else {
-        panic!()
-    };
-    assert_eq!(lines, &["how the machines were is not known: no answer"]);
-    assert_eq!(value["notKnown"], "no answer");
 }
 
 /// Every record of the run is read for the machines, which takes seconds, so only when a test failed.
@@ -611,9 +646,6 @@ fn without_a_failed_test_no_record_is_read_for_the_machines() {
         "{:?}",
         f.requested()
     );
-    // Nor is anything said of machines nobody asked about.
-    let red = red_jobs(&mut client(&mut f), RUN, &[], None).unwrap().red;
-    assert_eq!(machines_not_known(&red, "no answer"), [(Vec::new(), json!([]))]);
 }
 
 /// Run 12029: the view said "names neither a failed test nor an error" over a log that names two failed tests (24 of the 46 newest red runs
@@ -686,6 +718,15 @@ fn a_red_job_whose_log_names_no_cause_says_that_and_where_its_log_is() {
                 Read it: https://gitea.invalid/example/paddock/actions/runs/7/jobs/1\n";
     assert!(text.contains(want), "{text}");
     assert!(!of(&mut f, RED_LOG).contains("why it is red is not measured"));
+    // The last line is no reason either, and nobody looks for the same line in earlier runs.
+    let last = "2026-12-23T10:01:00.0000000Z warning: `x` (manifest) generated 1 warning\n2026-12-23T10:02:00.0000000Z ##[error]Process completed with exit code 101.\n";
+    earlier(&mut f, &[(5, "crate (linux)", last)]);
+    let text = of(&mut f, last);
+    let says = "\n  no error found; it ended with: warning: `x` (manifest) generated 1 warning (step \"Build\" exited with code 101)\n";
+    assert!(
+        text.contains(says) && text.contains(want) && !text.contains("SEEN BEFORE"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -722,7 +763,7 @@ fn the_programs_of_a_step_stand_under_it_by_name() {
         \x20 compile cache: 3 of 4 compiler calls answered\n\
         \x20 Build (compile): 1m11s, failed, exit 101; processor 1m05s, idle 1.5s, most memory 2.0 GiB\n\
         \x20   node-modules: 1 of 1 reused\n\
-        \x20   least memory free 3.0 GiB, least disk free 40.0 GiB (not measured in 1 of 2 readings); longest answer of the record's disk none after 12.0s (not measured in 1 of 2 readings); at most: programs 3, their threads 7, threads of the machine 900\n\
+        \x20   least memory free 3.0 GiB, least disk free 40.0 GiB (not measured in 1 of 2 readings); longest answer of the record's disk none after 12.0s (not measured in 1 of 2 readings); at most: programs 3, their threads 7 (not measured in 1 of 2 readings), threads of the machine 900\n\
         \x20   rustc x2, 1 failed: longest 1m11s, processor not measured: gone before a look, most memory 2.0 GiB\n\
         crate (windows)\n\
         \x20 not measured: it sent no record, and the server has no log of it\n";

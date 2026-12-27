@@ -53,7 +53,7 @@ pub use local::{LocalCommand, LocalFacts, local_file_of, read_local, write_comma
 use machine::Machine;
 pub(crate) use output::cut_by;
 use output::{Ends, Output, say_to};
-pub use output::{LogFile, Own, Target, say};
+pub use output::{LogFile, Own, Target, is_reason, say};
 use paddock_env::{There, there};
 use paddock_proc::{
     FailedStart, Leftover, Looker, Presence, ProcessId, RunState, Supervised, TreeRow, TreeTotals,
@@ -231,7 +231,7 @@ pub fn no_start(program: &str, e: &std::io::Error) -> (i32, String) {
         std::io::ErrorKind::NotFound => exit::NOT_FOUND,
         _ => exit::NOT_RUNNABLE,
     };
-    (code, format!("cannot run `{program}`: {e}"))
+    (code, format!("{}{program}`: {e}", output::CANNOT_RUN))
 }
 
 /// Leaves beside the records of the run `trace` that the step `step` has none, and why, so that whoever reads them sees "not measured"

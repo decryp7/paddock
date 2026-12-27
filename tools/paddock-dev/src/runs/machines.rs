@@ -8,7 +8,7 @@ use super::log::clock;
 use super::model::{Micros, human};
 use super::programs::{DiskAnswers, JobPrograms, StepView, disk_text, partly, size};
 use paddock_run::programs::{DiskAnswer, Hundredths, Sample};
-use paddock_run::room::{Limits, Seen, Why};
+use paddock_run::room::{Limits, Seen};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -66,8 +66,8 @@ struct Machine<'a> {
     gap: Option<Micros>,
     /// The time its readings are about, piece by piece.
     seen: Vec<(Micros, Micros)>,
-    /// When one of its steps began or somebody looked at it, over the whole run: the first of them, and every look.
-    began: Option<Micros>,
+    /// Over the whole run: from when to when each of its steps ran, and every look at it.
+    steps: Vec<(Micros, Micros)>,
     looks: Vec<Micros>,
     /// The readings that say that it was full, and those that say that it was not.
     full: usize,
@@ -92,7 +92,6 @@ enum Was {
 
 impl<'a> Machine<'a> {
     fn add(&mut self, step: &StepView, (from, to): (Micros, Micros)) {
-        self.began = Some(self.began.map_or(step.at, |b| b.min(step.at)));
         self.looks.extend(step.readings.iter().map(|(at, _)| *at));
         let mut before = step.at;
         let mut gap = 0;
@@ -116,6 +115,7 @@ impl<'a> Machine<'a> {
         if end >= from && before <= to {
             gap = gap.max(end - before);
         }
+        self.steps.push((step.at, step.end.as_ref().map_or(Micros::MAX, |_| end)));
         if end >= from && step.at <= to {
             self.under_way = true;
             self.cut |= step.lines_missing();
@@ -141,14 +141,12 @@ impl<'a> Machine<'a> {
             idle: busy.zip(step.cores).map(|(b, all)| 100.0 - f64::from(b.0) / all.max(1) as f64),
             memory_mb: free.map(|b| b >> 20),
         };
-        if let Some(why) = seen.full(&Limits::default()) {
+        if seen.full(&Limits::default()).is_some() {
             self.full += 1;
-            match why {
-                Why::Memory(_) => self.of.0 = true,
-                Why::Processor(_) => self.of.1 = true,
-                // They are about the wait's queue; a look at the machine never gives them.
-                Why::First | Why::Behind => {}
-            }
+            // It names one cause, so each is asked alone.
+            let alone = |idle, memory_mb| Seen { idle, memory_mb }.full(&Limits::default()).is_some();
+            self.of.0 |= alone(None, seen.memory_mb);
+            self.of.1 |= alone(seen.idle, None);
         } else if seen.idle.is_some() && seen.memory_mb.is_some() {
             self.not_full += 1;
         }
@@ -167,8 +165,10 @@ impl<'a> Machine<'a> {
     /// The longest time that touches `from` to `to` and in which no step of the machine had a reading, when it is [`GAP`] or more. A reading
     /// after it is only the middle of that time: something short in it can be missed.
     fn unseen(&self, (from, to): (Micros, Micros)) -> Option<Micros> {
-        // The begin of another step is no look; only before the first one there is nothing else to count from.
-        let mut looks: Vec<Micros> = self.looks.iter().copied().chain(self.began).collect();
+        // The begin of a step is no look while another one runs. When none does, there is nothing else to count from: a test runs in its step.
+        let alone = |begin: &Micros| !self.steps.iter().any(|(a, b)| a < begin && b >= begin);
+        let begins = self.steps.iter().map(|(begin, _)| *begin).filter(alone);
+        let mut looks: Vec<Micros> = self.looks.iter().copied().chain(begins).collect();
         looks.sort_unstable();
         let between = looks.windows(2).filter(|w| w[1] >= from && w[0] <= to).map(|w| w[1] - w[0]);
         between.max().filter(|gap| *gap >= GAP)
@@ -238,7 +238,7 @@ impl<'a> Machine<'a> {
             "waitedPercent": both(self.pressure), "memoryBytes": self.memory, "freeBytes": self.free.map(|(a, b)| json!([a, b])),
             "disk": self.disk.json(),
             "noReadingForMicros": self.gap, "fullReadings": self.full, "memoryFull": self.of.0, "processorsFull": self.of.1,
-            "recordNotWhole": self.cut, "readingsWithoutProcessors": self.without[0], "readingsWithoutMemory": self.without[2],
+            "recordNotWhole": self.cut, "readingsWithoutProcessors": self.without[0], "readingsWithoutPressure": self.without[1], "readingsWithoutMemory": self.without[2],
         })
     }
 }
@@ -379,7 +379,7 @@ fn side_by_side<'a>(all: &[JobOn<'a>], ran: (Micros, Micros)) -> (BTreeMap<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use paddock_run::programs::Unread;
+    use paddock_run::programs::{End, Judge, Left, Looks, Outcome, Unread, Used};
 
     const S: Micros = 1_000_000;
 
@@ -408,6 +408,32 @@ mod tests {
         step.cores = cores;
         step.readings = readings.iter().map(|(at, b, f)| (at * S, sample(*b, *f))).collect();
         step
+    }
+
+    /// The end of a step that ran `secs`.
+    fn ended(secs: u64) -> End {
+        End {
+            left: Left::Code(0),
+            outcome: Outcome::Ok,
+            duration_ms: secs * 1000,
+            used: Used {
+                cpu_ms: Err(Unread::NotOffered),
+                idle_ms: Err(Unread::NotOffered),
+                peak_bytes: Err(Unread::NotOffered),
+                read_bytes: Err(Unread::NotOffered),
+                written_bytes: Err(Unread::NotOffered),
+                output_bytes: Err(Unread::NotOffered),
+                longest_quiet_ms: Err(Unread::NotOffered),
+                last_sign: Err(Unread::NotOffered),
+            },
+            looks: Looks { taken: 1, not_measured: 0 },
+            judge: Judge {
+                found: Err(Unread::SwitchedOff),
+                due: 0,
+                looks: 0,
+                not_measured: 0,
+            },
+        }
     }
 
     fn record(steps: Vec<StepView>) -> JobPrograms {
@@ -558,6 +584,24 @@ mod tests {
         assert!(text.last().unwrap().contains("for 30.0s nobody looked at it"), "{text:?}");
     }
 
+    /// The last look was minutes ago because no step ran; the test's own step is looked at from its begin on.
+    #[test]
+    fn a_pause_before_the_step_of_the_test_is_no_time_that_nobody_looked() {
+        let calm = |at| (at, Some(300), Some(20));
+        let full = record(vec![step(Some(4), &[(300, Some(400), Some(20)), (320, Some(400), Some(20))])]);
+        let mut early = step(Some(16), &[calm(10)]);
+        early.end = Some(ended(11));
+        let mut own = step(Some(16), &[calm(310), calm(320)]);
+        own.at = 300 * S;
+        let own = record(vec![early, own]);
+        let all = [on("tests", "small", Ok(&own)), on("apps", "large", Ok(&full))];
+        let (text, _) = at_red(&all, "tests", &[red("parts a", 302, 315)]);
+        assert!(
+            text.last().unwrap().ends_with("but another one of this run was: large."),
+            "{text:?}"
+        );
+    }
+
     /// Which of the two was full: the numbers alone look like a mistake when 7 GiB are free.
     #[test]
     fn what_was_full_is_said() {
@@ -566,10 +610,13 @@ mod tests {
             (vec![memory], "full (memory) at 1 of 1 readings"),
             (vec![processors], "full (processors) at 1 of 1 readings"),
             (vec![memory, processors], "full (memory and processors) at 2 of 2 readings"),
+            (vec![(8, Some(1600), Some(7))], "full (memory and processors) at 1 of 1 readings"),
         ] {
             let own = record(vec![step(Some(16), &readings)]);
-            let (text, _) = at_red(&[on("tests", "small", Ok(&own))], "tests", &[red("parts a", 5, 15)]);
+            let (text, json) = at_red(&[on("tests", "small", Ok(&own))], "tests", &[red("parts a", 5, 15)]);
             assert!(text[1].contains(says), "{text:?}");
+            // None of these readings has it.
+            assert_eq!(json[0]["machines"][0]["readingsWithoutPressure"], readings.len(), "{json}");
         }
     }
 

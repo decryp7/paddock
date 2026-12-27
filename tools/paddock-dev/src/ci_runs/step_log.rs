@@ -12,12 +12,13 @@
 //! 2. the first error that a compiler or a linter gives with its place (`error: ..`, and below it ` --> src/a.rs:3:5`), with the place: cargo
 //!    goes on after it, and its last line can be a warning (run 12445);
 //! 3. the last rustc `error[E....]:` line;
-//! 4. the first line that begins with `error: ` and says more than that something failed (a linker's error or a build script's has no place);
+//! 4. the first line that says what failed: `error: ` with more than that something did (a linker's error or a build script's has no place),
+//!    `npm error `, or the launcher's reason ([`paddock_run::launch::is_reason`]);
 //! 5. the `failed (exit N): <command>` wrapper;
-//! 6. the last line of output before the runner's `##[error]Process completed with exit code N.` line, with the exit code
-//!    (of a PowerShell error its words, not the place below them). What the launcher says about the programs it ended is passed over, and a
-//!    warning is called one: `no error found; it ended with a warning: ..`;
-//! 7. nothing: `first error not found (step <name>)` (ER-33), never a line from another step.
+//! 6. the first other `error: ` line: `error: test run failed`.
+//!
+//! Any other line is never called the error (ER-33). A step without one of these is [`FirstError::NotFound`], with the last line before the
+//! runner's `##[error]Process completed with exit code N.` that says something, of a PowerShell error its words and not the place below them.
 
 use crate::log_text::plain;
 use crate::nextest_log::without_passing_output;
@@ -114,59 +115,58 @@ pub fn exit_line(lines: &[String]) -> Option<usize> {
     lines.iter().position(|l| annotation(l).is_some_and(|t| t.starts_with(RUNNER_EXIT)))
 }
 
-/// Whether `line` is an error of cargo or one of its tools that says what failed. These two say only that something did.
-fn plain_error(line: &str) -> bool {
-    line.strip_prefix("error: ")
-        .is_some_and(|said| !said.starts_with("could not compile ") && said != "test run failed")
+/// The first error of a failed step, or that its log names none. Only the first can be compared with another failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FirstError {
+    /// The line that says it.
+    Found(String),
+    /// No line of the step is known to be an error. The sentence says what there is instead.
+    NotFound(String),
 }
 
-/// The last thing a step said, in words: what the launcher says after the command is not among it, and a warning is no error.
-fn ended_with(body: &[String]) -> Option<String> {
-    // The lines of a warning, with those that belong to it: they are indented, or say how to help.
-    let mut within = false;
-    let warnings: Vec<bool> = body
-        .iter()
-        .map(|l| {
-            let more = l.trim().is_empty() || l.starts_with(' ') || l.starts_with("help: ") || l.starts_with("note: ") || l.contains(" | ");
-            within = l.starts_with("warning: ") || (within && more);
-            within
-        })
-        .collect();
-    let own = |at: &usize| !warnings[*at] && !body[*at].starts_with("launcher: ");
-    let warned = warnings.iter().rposition(|w| *w);
-    let warned = warned.and_then(|last| body[..=last].iter().rev().find_map(|l| l.strip_prefix("warning: ")));
-    let said: Vec<String> = (0..body.len()).filter(own).map(|at| body[at].clone()).collect();
-    let last = last_said(&said).map(|l| clip(l));
-    match (last, warned) {
-        (Some(last), None) => Some(last),
-        (Some(last), Some(_)) if last.starts_with("error: ") || !ends_in(&warnings, body) => Some(last),
-        (Some(last), Some(warning)) => Some(format!(
-            "no error found; it ended with a warning: {}, and before that: {last}",
-            clip(warning)
-        )),
-        (None, Some(warning)) => Some(format!("no error found; it ended with a warning: {}", clip(warning))),
-        // Only the launcher spoke.
-        (None, None) => last_said(body).map(|l| format!("no error found; it ended with: {}", clip(l))),
+impl std::fmt::Display for FirstError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (FirstError::Found(text) | FirstError::NotFound(text)) = self;
+        f.write_str(text)
     }
 }
 
-/// Whether the last line that is neither empty nor the launcher's is one of a warning.
-fn ends_in(warnings: &[bool], body: &[String]) -> bool {
-    let last = body.iter().rposition(|l| !l.trim().is_empty() && !l.starts_with("launcher: "));
-    last.is_some_and(|at| warnings[at])
+/// Whether `line` is an error that says what failed. cargo's and nextest's sums say only that something did.
+fn says_what_failed(line: &str) -> bool {
+    let more = |said: &str| !said.starts_with("could not compile ") && said != "test run failed";
+    line.strip_prefix("error: ").is_some_and(more) || line.starts_with("npm error ") || paddock_run::launch::is_reason(line)
 }
 
-/// The last line of `body`. PowerShell writes the words of an error, then `At <place>` and lines that begin with `+`: the words are taken.
+/// Whether a person can read something in `line`: no blank line, and no mark of the CI's format but a warning or a notice with words.
+fn says_something(line: &str) -> bool {
+    let line = line.trim();
+    let mark = line.strip_prefix("::").and_then(|m| m.split_once("::"));
+    match mark.or_else(|| line.strip_prefix("##[").and_then(|m| m.split_once(']'))) {
+        Some((name, said)) => ["warning", "notice"].iter().any(|n| name.starts_with(n)) && !said.trim().is_empty(),
+        None => !line.is_empty(),
+    }
+}
+
+/// What the script of the step printed: the runner shows the script itself and its settings before that.
+fn printed(body: &[String]) -> &[String] {
+    let script = body.iter().rposition(|l| l.starts_with("::group::Run "));
+    let end = script.and_then(|at| body[at..].iter().position(|l| l.starts_with("::endgroup::")).map(|n| at + n + 1));
+    &body[end.unwrap_or(0)..]
+}
+
+/// The last line of `body` that says something. PowerShell writes the words of an error, then `At <place>` and lines that begin with `+`: the
+/// words are taken.
 fn last_said(body: &[String]) -> Option<&String> {
-    let last = body.iter().rposition(|l| !l.trim().is_empty())?;
+    let last = body.iter().rposition(|l| says_something(l))?;
     let powershell = body[last].trim_start().starts_with("+ FullyQualifiedErrorId");
     let place = powershell.then(|| body[..last].iter().rposition(|l| l.starts_with("At ") && l.contains(" char:")));
     let words = place.flatten().and_then(|at| at.checked_sub(1));
     Some(&body[words.unwrap_or(last)])
 }
 
-/// The error of one step from its own lines, or `None` when they hold none.
-fn error_in(step: &str, lines: &[String]) -> Option<String> {
+/// The error of one step from its own lines; `None` when they hold neither an error nor the runner's line about its end.
+fn error_in(step: &str, lines: &[String]) -> Option<FirstError> {
+    let found = |text: String| Some(FirstError::Found(text));
     let exit = exit_line(lines);
     let body = &lines[..exit.unwrap_or(lines.len())];
     let own = |wrapper: bool| {
@@ -176,13 +176,13 @@ fn error_in(step: &str, lines: &[String]) -> Option<String> {
             .find(|t| t.trim_start().starts_with(WRAPPER) == wrapper)
     };
     if let Some(t) = own(false) {
-        return Some(clip(t));
+        return found(clip(t));
     }
     if let Some((error, place)) = placed_error(body) {
-        return Some(format!("{} at {}", clip(error), clip(place)));
+        return found(format!("{} at {}", clip(error), clip(place)));
     }
     if let Some(l) = body.iter().rev().find(|l| rustc_error(l)) {
-        return Some(clip(l));
+        return found(clip(l));
     }
     let code = exit.and_then(|at| lines[at].trim_start().trim_start_matches("##[error]").strip_prefix(RUNNER_EXIT));
     let code = code.map(|c| c.trim_end_matches('.'));
@@ -190,17 +190,20 @@ fn error_in(step: &str, lines: &[String]) -> Option<String> {
         Some(code) => format!("{said} (step {step:?} exited with code {code})"),
         None => said,
     };
-    if let Some(l) = body.iter().find(|l| plain_error(l)) {
-        return Some(with_code(clip(l)));
+    if let Some(l) = body.iter().find(|l| says_what_failed(l)) {
+        return found(with_code(clip(l)));
     }
     if let Some(t) = own(true) {
-        return Some(clip(t));
+        return found(clip(t));
+    }
+    if let Some(l) = body.iter().find(|l| l.starts_with("error: ")) {
+        return found(with_code(clip(l)));
     }
     let code = code?;
-    Some(match ended_with(body) {
-        Some(last) => with_code(last),
-        None => format!("step {step:?} exited with code {code} and printed nothing"),
-    })
+    Some(FirstError::NotFound(match last_said(printed(body)) {
+        Some(last) => with_code(format!("no error found; it ended with: {}", clip(last))),
+        None => format!("no error found: step {step:?} exited with code {code} and printed nothing"),
+    }))
 }
 
 /// Whether `step` failed because it could not look and says so: its script left with the tool's code for "not measured", and the step's own last
@@ -210,23 +213,28 @@ pub fn not_measured(log: &str, step: &StepSpan) -> bool {
     let Some(exit) = exit_line(&lines) else { return false };
     let code = format!("{RUNNER_EXIT}{}.", paddock_cli::Exit::NotMeasured as i32);
     annotation(&lines[exit]).is_some_and(|l| l.trim_end() == code)
-        && error_in(&step.name, &lines).is_some_and(|error| error.contains("not measured"))
+        && error_in(&step.name, &lines).is_some_and(|said| said.to_string().contains("not measured"))
 }
 
 /// The first error of a failed job: the error of its first failed step, read from that step's own lines of `log`
 /// (see the module's order). `step` is `None` when the job's step list names no failed step.
-pub fn first_error(log: Option<&str>, step: Option<&StepSpan>) -> String {
+pub fn first_error(log: Option<&str>, step: Option<&StepSpan>) -> FirstError {
     let Some(step) = step else {
-        return "first error not found (no failed step in the job's step list)".to_string();
+        return FirstError::NotFound("first error not found (no failed step in the job's step list)".into());
     };
     log.and_then(|l| step_lines(l, step))
         .and_then(|lines| error_in(&step.name, &lines))
-        .unwrap_or_else(|| format!("first error not found (step {:?})", step.name))
+        .unwrap_or_else(|| FirstError::NotFound(format!("first error not found (step {:?})", step.name)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The text of what the reader found.
+    fn first_error(log: Option<&str>, step: Option<&StepSpan>) -> String {
+        super::first_error(log, step).to_string()
+    }
 
     fn step(name: &str, from: &str, to: &str) -> StepSpan {
         StepSpan {
@@ -257,7 +265,7 @@ mod tests {
         let gates = step("App (fmt, clippy, advisories)", "2026-12-09T03:44:44Z", "2026-12-09T03:46:24Z");
         assert_eq!(
             first_error(Some(RUN_9969), Some(&gates)),
-            "advisories FAILED, bans ok, licenses ok, sources ok (step \"App (fmt, clippy, advisories)\" exited with code 1)"
+            "no error found; it ended with: advisories FAILED, bans ok, licenses ok, sources ok (step \"App (fmt, clippy, advisories)\" exited with code 1)"
         );
         // Positive control (ER-33): the step that did print that annotation gets it.
         let svg = step("Tests", "2026-12-09T03:38:00Z", "2026-12-09T03:38:30Z");
@@ -346,9 +354,9 @@ mod tests {
         assert_eq!(shown(&far), "error: something (step \"Clippy\" exited with code 101)");
     }
 
-    /// A linker's error and a build script's have no place. And where there is no error, the last line is not called one.
+    /// A linker's error, a build script's and npm's have no place.
     #[test]
-    fn an_error_without_a_place_is_found_and_a_warning_is_not_called_one() {
+    fn an_error_without_a_place_is_found() {
         let s = step("Build", "2026-12-09T01:00:00Z", "2026-12-09T01:00:09Z");
         let shown = |lines: &[&str]| {
             let exit = "##[error]Process completed with exit code 101.";
@@ -394,19 +402,67 @@ mod tests {
             shown(&[count, "warning: build failed, waiting for other jobs to finish..."]),
             format!("{count}{end}")
         );
-        assert_eq!(
-            shown(&[&warning[..], &["warning: `x` (manifest) generated 1 warning"]].concat()),
-            format!("no error found; it ended with a warning: `x` (manifest) generated 1 warning{end}")
-        );
-        assert_eq!(
-            shown(&[&["cannot open a.toml"][..], &warning].concat()),
-            format!("no error found; it ended with a warning: unused import: `a`, and before that: cannot open a.toml{end}")
-        );
-        assert_eq!(
-            shown(&[&warning[..], &["cannot open a.toml"]].concat()),
-            format!("cannot open a.toml{end}")
-        );
-        assert_eq!(shown(&[launcher]), format!("no error found; it ended with: {launcher}{end}"));
+        // Run 12769: the closing line of a step whose tests could not all look.
+        assert_eq!(shown(&[red, "::warning::not measured: 17 tests (a b)"]), format!("{red}{end}"));
+        let npm = ["npm error code ELIFECYCLE", "npm error path /a", "npm warn deprecated a@1: use b"];
+        assert_eq!(shown(&npm), format!("npm error code ELIFECYCLE{end}"));
+    }
+
+    /// Only a line that is known to be an error is called one. What else stands last is told as that.
+    #[test]
+    fn any_other_last_line_is_never_the_error() {
+        let s = step("Build", "2026-12-09T01:00:00Z", "2026-12-09T01:00:09Z");
+        let read = |lines: &[&str]| {
+            let exit = "##[error]Process completed with exit code 101.";
+            let all = lines.iter().chain([&exit]);
+            let log: String = all.map(|l| format!("2026-12-09T01:00:01.0Z {l}\n")).collect();
+            super::first_error(Some(&log), Some(&s))
+        };
+        let header = [
+            "::group::Run ../dev check",
+            "../dev check",
+            "shell: bash -e {0}",
+            "env:",
+            "  A: 1",
+            "::endgroup::",
+        ];
+        for (lines, last) in [
+            (
+                &["warning: `x` (manifest) generated 1 warning"][..],
+                "warning: `x` (manifest) generated 1 warning",
+            ),
+            (&["::warning::the cache is off", "::endgroup::", ""], "::warning::the cache is off"),
+            (
+                &["launcher: the step left 1 that is ended: ? (6906)"],
+                "launcher: the step left 1 that is ended: ? (6906)",
+            ),
+            // cargo's last lines, then those of the program it ran.
+            (
+                &[
+                    "warning: unused import: `a`",
+                    "    Finished `dev` profile",
+                    "  shop.toml: the key `a` is missing",
+                ],
+                "shop.toml: the key `a` is missing",
+            ),
+        ] {
+            let lines = [&header[..], lines].concat();
+            let want = format!("no error found; it ended with: {last} (step \"Build\" exited with code 101)");
+            assert_eq!(read(&lines), FirstError::NotFound(want), "{lines:?}");
+        }
+        // The script that the runner shows is nothing the step printed.
+        let none = "no error found: step \"Build\" exited with code 101 and printed nothing";
+        assert_eq!(read(&header), FirstError::NotFound(none.into()));
+        // Run 12423, and a step that hung: the launcher says why it ended.
+        let start = "launcher: cannot run `../dev`: %1 is not a valid Win32 application. (os error 193)";
+        let hung = "launcher: stuck? nothing printed, no processor time, nothing read or written for 900 s; the step is ended with everything it started";
+        for reason in [start, hung] {
+            let lines = [&header[..], &["   Compiling shop v0.1.0", reason, "::endgroup::"]].concat();
+            let FirstError::Found(said) = read(&lines) else {
+                panic!("{reason}")
+            };
+            assert!(said.starts_with(&reason[..100.min(reason.len())]), "{said}");
+        }
     }
 
     /// A step that could not look leaves with the tool's own code and says so. Each alone is another thing.
@@ -447,11 +503,14 @@ mod tests {
         let shown = |lines: &[&str]| first_error(Some(&log(lines)), Some(&s));
         assert_eq!(
             shown(&error),
-            "bash.exe : /usr/bin/bash: line 1: cygpath: command not found (step \"measure\" exited with code 1)"
+            "no error found; it ended with: bash.exe : /usr/bin/bash: line 1: cygpath: command not found (step \"measure\" exited with code 1)"
         );
         // Without the place nobody knows which line has the words; and a shell that prints its commands begins them with a `+` too.
-        assert!(shown(&error[4..]).starts_with("+ FullyQualifiedErrorId : NativeCommandError"));
-        assert!(shown(&["a", "+ cargo build", "##[error]Process completed with exit code 1."]).starts_with("+ cargo build"));
+        assert!(shown(&error[4..]).starts_with("no error found; it ended with: + FullyQualifiedErrorId : NativeCommandError"));
+        assert!(
+            shown(&["a", "+ cargo build", "##[error]Process completed with exit code 1."])
+                .starts_with("no error found; it ended with: + cargo build")
+        );
     }
 
     #[test]
@@ -464,12 +523,12 @@ mod tests {
                    2026-12-09T01:00:05.0Z ::error::post: something else\n";
         assert_eq!(
             first_error(Some(log), Some(&s)),
-            "a continuation line without a stamp (step \"Gates\" exited with code 3)"
+            "no error found; it ended with: a continuation line without a stamp (step \"Gates\" exited with code 3)"
         );
         let silent = "2026-12-09T01:00:02.0Z ##[error]Process completed with exit code 2.\n";
         assert_eq!(
             first_error(Some(silent), Some(&s)),
-            "step \"Gates\" exited with code 2 and printed nothing"
+            "no error found: step \"Gates\" exited with code 2 and printed nothing"
         );
     }
 

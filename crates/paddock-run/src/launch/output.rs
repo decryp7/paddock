@@ -53,6 +53,20 @@ pub trait Target: Send + Sync {
     }
 }
 
+/// What each line of the launcher begins with.
+const PREFIX: &str = "launcher: ";
+/// How the line begins that says that the command could not be started.
+pub(super) const CANNOT_RUN: &str = "cannot run `";
+/// How the line ends that says that the launcher ended the step because it hung.
+pub(super) const ENDED: &str = "; the step is ended with everything it started";
+
+/// Whether `line` is the launcher's and says why the step has no good end: its command could not be started, or it hung and was ended. Its other
+/// lines are about what a step left, printed or needed.
+pub fn is_reason(line: &str) -> bool {
+    line.strip_prefix(PREFIX)
+        .is_some_and(|said| said.starts_with(CANNOT_RUN) || said.ends_with(ENDED))
+}
+
 /// One line of the launcher's own in this process's errors. Where nobody reads it any more it is dropped.
 pub fn say(what: &str) {
     say_to(&Own, what);
@@ -64,7 +78,7 @@ pub(super) fn say_to(target: &dyn Target, what: &str) {
         clippy::let_underscore_must_use,
         reason = "the errors are the only place for a line of the launcher; where they are closed, nobody listens any more"
     )]
-    let _ = target.err(format!("launcher: {what}\n").as_bytes());
+    let _ = target.err(format!("{PREFIX}{what}\n").as_bytes());
 }
 
 /// This process's own output and errors.
@@ -420,6 +434,47 @@ impl Rest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the launcher wrote into its errors.
+    #[derive(Default)]
+    struct Heard(std::sync::Mutex<Vec<u8>>);
+
+    impl Target for Heard {
+        fn one_place(&self) -> bool {
+            true
+        }
+        fn out(&self, _: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn err(&self, piece: &[u8]) -> std::io::Result<()> {
+            self.0.lock().unwrap().extend_from_slice(piece);
+            Ok(())
+        }
+    }
+
+    /// A reader of a log takes these two for the error of the step, and no other line of the launcher.
+    #[test]
+    fn the_launchers_reasons_are_known_as_it_writes_them() {
+        use crate::launch::{Finding, no_start};
+        use crate::programs::Judged;
+        let hung = Finding {
+            what: Ok(Judged::Silence),
+            after: std::time::Duration::from_secs(900),
+        };
+        let (_, start) = no_start("../dev", &std::io::ErrorKind::NotFound.into());
+        for (what, reason) in [
+            (start, true),
+            (hung.text(true), true),
+            (hung.text(false), false),
+            ("the step left 1 that is ended: ? (6906)".into(), false),
+        ] {
+            let heard = Heard::default();
+            say_to(&heard, &what);
+            let line = String::from_utf8(heard.0.into_inner().unwrap()).unwrap();
+            assert_eq!(is_reason(line.trim_end()), reason, "{line}");
+            assert!(!is_reason(&what), "who wrote it is part of it: {what}");
+        }
+    }
 
     /// A step that was stopped hears the same stop again, passed on by a parent: what is left of its output still comes through.
     #[test]

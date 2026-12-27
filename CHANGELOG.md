@@ -31,9 +31,12 @@ Conventional Commits; one semver tag for the whole repo.
   is "not known whether every test could look". The first line also counts the jobs that passed. In `--json`, `failed` holds
   only jobs that failed; the others are in `notMeasuredOrNotKnown`, the tests in `tests`.
 - The first error of a failed step is the first error that a compiler or a linter gives with its place, and the place stands behind it (roadmap
-  1804); then the first line with `error: ` that says what failed, such as a linker's. Before, it was the step's last line, for example a warning
-  of cargo about something else. What the launcher says after the command is passed over, and where only a warning is left, the line says
-  "no error found; it ended with a warning: ..". Two errors of a linker or of a build script are not called the same failure.
+  1804); then the first line that says what failed: `error: `, such as a linker's, `npm error `, or the launcher's reason (it cannot run the
+  command, or the step hung and was ended). Before, it was the step's last line, for example a warning of cargo about something else. Any other
+  last line is no longer called the error: the view says "no error found; it ended with: ..", looks for no earlier run with the same line, and
+  the overview page shows it as not known. Two errors of a linker or of a build script are not called the same failure.
+- `./dev runs log <run> --errors` counts no job that only calls others (`onlyCallOthers` in `--json`): the jobs it calls are in the list
+  themselves. `--program` says for the least memory, the programs and the threads, too, how many readings do not have them.
 
 ### A program that can't be ended is named, and nobody waits for it without an end (roadmap 1814)
 

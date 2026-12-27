@@ -692,7 +692,7 @@ const FIRST_ERROR_SHAPES: &[FirstErrorShape] = &[
         name: "first-error-cargo-deny",
         run: 9969,
         job: "gates (version, icons, ui, app)",
-        error: "advisories FAILED, bans ok, licenses ok, sources ok (step \"App (fmt, clippy, tests on the mock runtime, advisories)\" exited with code 1)",
+        error: "no error found; it ended with: advisories FAILED, bans ok, licenses ok, sources ok (step \"App (fmt, clippy, tests on the mock runtime, advisories)\" exited with code 1)",
         trap: Some("no-such-drawio"),
         why: "shell-demo-release, rule 54 run on train bb's successor (2026-12-09): `cargo deny` failed on the yanked serde 1.0.229 and printed no annotation; the one line named a passing step's negative control (`svg-drift: draw.io ... no-such-drawio`, printed minutes before the failing step) instead",
     },
@@ -1633,7 +1633,7 @@ fn a_recorded_scheduled_run_with_only_its_plan_job_is_not_measured_by_the_fix_it
     assert!(why.contains("debrief.yml ran no test job"), "{why}");
 }
 
-/// The red jobs of run 10023 and the first error the reader gives each (its failing step's own line), written down from the run's jobs and
+/// The red jobs of run 10023 and what the reader says of the first error of each, written down from the run's jobs and
 /// logs: the escape monitor's token lacked a scope (403), a macOS paddock-dev test failed, WebKit's reference checks ended with exit 1
 /// after 437 passed, and `cargo deny` failed on an advisory in two jobs.
 const NIGHTLY_RED: &[(&str, &str)] = &[
@@ -1647,7 +1647,7 @@ const NIGHTLY_RED: &[(&str, &str)] = &[
     ),
     (
         "reference apps in WebKit (Linux)",
-        "437 passed (32.1m) (step \"Reference app checks in WebKit\" exited with code 1)",
+        "no error found; it ended with: 437 passed (32.1m) (step \"Reference app checks in WebKit\" exited with code 1)",
     ),
     (
         "crates (fmt, workspace hack, unused deps, coverage, deny)",
@@ -1655,7 +1655,7 @@ const NIGHTLY_RED: &[(&str, &str)] = &[
     ),
     (
         "quick checks (C99, audit, heavy tool)",
-        "advisories FAILED, bans ok, licenses ok, sources ok (step \"heavy tool, deny\" exited with code 1)",
+        "no error found; it ended with: advisories FAILED, bans ok, licenses ok, sources ok (step \"heavy tool, deny\" exited with code 1)",
     ),
 ];
 

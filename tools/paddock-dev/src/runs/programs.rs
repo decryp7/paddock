@@ -148,6 +148,8 @@ pub struct Tight {
     pub disk: Option<u64>,
     /// How many readings do not say it: while the disk does not answer, none does.
     pub without_disk: usize,
+    /// How many readings do not say the memory, the step's programs, their threads, and the threads of the machine.
+    pub without: [usize; 4],
     /// The most programs of the step at once.
     pub programs: Option<u64>,
     /// The most threads of the step at once.
@@ -228,10 +230,12 @@ impl Tight {
             let t = t.unwrap_or_default();
             let mut disk_answer = t.disk_answer;
             disk_answer.add(s.disk_answer);
+            let not = [&s.free_bytes, &s.step_programs, &s.step_threads, &s.all_threads].map(Result::is_err);
             Some(Tight {
                 memory: least(t.memory, s.free_bytes),
                 disk: least(t.disk, s.disk_free_bytes),
                 without_disk: t.without_disk + usize::from(s.disk_free_bytes.is_err()),
+                without: std::array::from_fn(|n| t.without[n] + usize::from(not[n])),
                 programs: most(t.programs, s.step_programs),
                 threads: most(t.threads, s.step_threads),
                 all_threads: most(t.all_threads, s.all_threads),
@@ -243,16 +247,21 @@ impl Tight {
     fn text(&self) -> String {
         let room = |b: Option<u64>| b.map_or_else(|| "not measured".into(), size);
         let count = |n: Option<u64>| n.map_or_else(|| "not measured".into(), |n| n.to_string());
+        let part = |n: usize| partly(self.without[n], self.disk_answer.readings);
         format!(
-            "least memory free {}, least disk free {}{}; longest answer of the record's disk {}{}; at most: programs {}, their threads {}, threads of the machine {}",
+            "least memory free {}{}, least disk free {}{}; longest answer of the record's disk {}{}; at most: programs {}{}, their threads {}{}, threads of the machine {}{}",
             room(self.memory),
+            part(0),
             room(self.disk),
             partly(self.without_disk, self.disk_answer.readings),
             self.disk_answer.longest.map_or_else(|| "not measured".into(), disk_text),
             self.disk_answer.gaps(),
             count(self.programs),
+            part(1),
             count(self.threads),
-            count(self.all_threads)
+            part(2),
+            count(self.all_threads),
+            part(3)
         )
     }
 }
@@ -617,7 +626,11 @@ impl JobPrograms {
                 "step": s.title, "kind": s.work, "atMicros": s.at, "notWhole": cut(&s.gaps).map(Gap::why),
                 "gaps": s.gaps.iter().map(Gap::why).collect::<Vec<_>>(), "facts": reused::lines(&s.facts),
                 "machine": s.tight().map(|m| json!({
-                    "leastFreeBytes": m.memory, "leastDiskFreeBytes": m.disk, "readingsWithoutDiskFree": m.without_disk, "mostPrograms": m.programs, "mostThreads": m.threads,
+                    "leastFreeBytes": m.memory, "leastDiskFreeBytes": m.disk, "readingsWithoutDiskFree": m.without_disk,
+                    "readingsWithout": {
+                        "freeBytes": m.without[0], "programs": m.without[1], "threads": m.without[2], "threadsOfTheMachine": m.without[3],
+                    },
+                    "mostPrograms": m.programs, "mostThreads": m.threads,
                     "mostThreadsOfTheMachine": m.all_threads, "disk": m.disk_answer.json(),
                 })),
                 "end": s.end.as_ref().map(|e| json!({

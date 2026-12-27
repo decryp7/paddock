@@ -99,6 +99,8 @@ pub(crate) struct Blinds {
 /// The tests that could not look, of all steps of a job's log. Only the step's own words count: behind the sum of its tests, or as the last
 /// words of a step that ran none and left as "not measured" (`ci run-test` collects in a step of its own). nextest shows what a failed test
 /// printed a second time behind the sum, so the place alone does not tell; [`Blinds::take`] asks for the lines that only the step writes.
+/// Its limit: a failed test that prints `::group::Run ` is shown again there, too, and ends the step for this reader. A closing line behind it is
+/// then not counted, and nothing says so.
 pub(crate) fn blinds(log: &str) -> Blinds {
     #[derive(PartialEq)]
     enum At {
