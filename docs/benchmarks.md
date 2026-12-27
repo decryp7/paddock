@@ -130,7 +130,12 @@ uses it, results in
 
   "Growth" is what the two new values add to the record, uncompressed. "Time under way" is the sum of these answers against the time of the steps: a
   test is one thread that mostly waits for the disk.
-- **Notes:** the processor time of a test on Linux and Windows is not measured: no record holds it. "Time under way" is not that share.
+- **Notes:** the processor time of a test of the disk on Linux and Windows is not measured: no record holds it, and no test in the repository measures
+  it. There is an upper bound: one thread does the test, so its processor time is never more than the time of the test. That time covers the whole
+  round: make the file, take its name away, write, flush and close. "Time under way" is not that bound, because a reading holds only the longest of
+  its tests, and up to three fit into it. If every test of a reading took as long as its longest, the tests of run 12822 took at most 1.2 to 2.5 %
+  of the time on Linux and 2.1 to 2.4 % on Windows. The bound leaves out what the system does for the flush in threads of its own, the question for
+  the free room, and the time after a step's last reading. It does not show that the share is below 1 % of one processor.
 
 ### 2026-12-26, `./dev check dropped-errors`, C202 by type (feat/c202-more-forms, roadmap 1780)
 
