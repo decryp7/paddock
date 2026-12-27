@@ -645,8 +645,6 @@ pub mod probe {
     /// Runs copies of the test `child` of this program, `VARIANTS` in turn, many at once, and counts how each ended.
     pub fn crowd(child: &str, variants: &[&str]) {
         let par = 2 * std::thread::available_parallelism().map_or(8, |n| n.get());
-        let dir = std::env::temp_dir().join(format!("debrief-probe-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
         let next = std::sync::atomic::AtomicUsize::new(0);
         let counts = std::sync::Mutex::new(BTreeMap::<String, usize>::new());
         let shown = std::sync::atomic::AtomicUsize::new(0);
@@ -657,19 +655,16 @@ pub mod probe {
                     while started.elapsed() < Duration::from_secs(660) {
                         let n = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         let variant = variants[n % variants.len()];
-                        let log = dir.join(format!("{n}.log"));
-                        let out = std::fs::File::create(&log).unwrap();
-                        let status = std::process::Command::new(std::env::current_exe().unwrap())
+                        let ended = debrief_core::process::quiet_command(std::env::current_exe().unwrap())
                             .args(["--exact", child, "--nocapture"])
                             .env("DEBRIEF_PROBE", variant)
                             .stdin(std::process::Stdio::null())
-                            .stdout(out.try_clone().unwrap())
-                            .stderr(out)
-                            .status()
+                            .output()
                             .unwrap();
+                        let status = ended.status;
                         *counts.lock().unwrap().entry(format!("{variant}: {status}")).or_default() += 1;
                         if !status.success() && shown.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 12 {
-                            let text = std::fs::read_to_string(&log).unwrap_or_default();
+                            let text = String::from_utf8_lossy(&ended.stderr);
                             let from = text.find("PROBE signal").unwrap_or(text.len().saturating_sub(3000));
                             let part: String = text
                                 .chars()
@@ -678,12 +673,10 @@ pub mod probe {
                                 .collect();
                             println!("PROBE copy {n} ({variant}) ended with {status}\n{part}");
                         }
-                        let _ = std::fs::remove_file(&log);
                     }
                 });
             }
         });
-        let _ = std::fs::remove_dir(&dir);
         for (how, n) in counts.into_inner().unwrap() {
             println!("PROBE-COUNT {par} at once | {how} | {n}");
         }

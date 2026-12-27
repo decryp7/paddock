@@ -1025,7 +1025,7 @@ mod tests {
 
     /// PROBE: the store of [`quitting`] and its threads, without the Tauri app.
     fn probe_store_alone() {
-        use debrief_core::ports::{Ingest as _, Query as _, Tail as _};
+        use debrief_core::ports::{Ingest as _, Query as _};
         debrief_store_duck::stop_store_threads_when_this_thread_ends();
         let dir = crate::test_support::TempDir::new("quit-bounded");
         let log = dir.0.join("a.log");
