@@ -56,6 +56,9 @@ macro_rules! sides {
     };
 }
 
+/// The longest wait, as `dev` gives it: no clock of a test decides.
+const MOST: &str = "3600";
+
 struct Lock {
     dir: tempfile::TempDir,
 }
@@ -97,7 +100,7 @@ impl Lock {
 
     /// A run that has the lock and keeps it until it is told to go on.
     fn holder(&self, side: &Option<PathBuf>, then: &str) -> TestChild {
-        let mut holder = self.run(side, "60", &format!("echo in; read -r go; {then}"));
+        let mut holder = self.run(side, MOST, &format!("echo in; read -r go; {then}"));
         let mut line = String::new();
         BufReader::new(holder.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
         assert_eq!(line.trim(), "in", "the first run gets the lock");
@@ -110,7 +113,7 @@ fn says_that_it_waits(waiter: &mut TestChild) -> Result<(), String> {
     let mut err = BufReader::new(waiter.stderr.as_mut().unwrap());
     let mut said = String::new();
     while err.read_line(&mut said).unwrap() > 0 {
-        if said.contains("another run is building it on this host; waiting for its build") {
+        if said.contains("another run is building it on this host; waiting for it") {
             return Ok(());
         }
     }
@@ -132,7 +135,7 @@ fn a_second_run_waits_until_the_first_one_is_done_and_the_exit_code_is_the_comma
     for (held_by, asked_by) in [(0, 1), (1, 0), (0, 0)] {
         let lock = Lock::new();
         let mut holder = lock.holder(&sides[held_by], "echo x >\"$DONE\"; exit 7");
-        let mut waiter = lock.run(&sides[asked_by], "60", "[ -e \"$DONE\" ] && echo after || echo beside");
+        let mut waiter = lock.run(&sides[asked_by], MOST, "[ -e \"$DONE\" ] && echo after || echo beside");
         if let Err(said) = says_that_it_waits(&mut waiter) {
             panic!("two runs had the lock at once (holder {held_by}, asked by {asked_by}): {said}");
         }
@@ -140,6 +143,7 @@ fn a_second_run_waits_until_the_first_one_is_done_and_the_exit_code_is_the_comma
         assert_eq!(end(holder).0, Some(7));
         let (code, out, err) = end(waiter);
         assert_eq!((code, out.as_str()), (Some(0), "after"), "{err}");
+        assert!(err.contains("dev: waited ") && err.contains(" s for the other run."), "{err}");
     }
 }
 
@@ -150,7 +154,7 @@ fn a_holder_that_was_killed_leaves_no_lock_behind() {
     let lock = Lock::new();
     // The parent of the command is the perl that holds the lock, a program of this test; 1 would mean that it is gone already.
     let mut holder = lock.holder(&sides[0], "[ \"$PPID\" -gt 1 ] && kill -9 \"$PPID\"; read -r go; echo x >\"$DONE\"");
-    let mut waiter = lock.run(&sides[1], "60", "[ -e \"$DONE\" ] && echo after || echo while-it-goes-on");
+    let mut waiter = lock.run(&sides[1], MOST, "[ -e \"$DONE\" ] && echo after || echo while-it-goes-on");
     says_that_it_waits(&mut waiter).unwrap();
     let mut told = holder.stdin.take().unwrap();
     told.write_all(b"go\n").unwrap();
@@ -177,13 +181,25 @@ fn a_lock_that_cannot_be_asked_for_ends_the_run_and_the_command_does_not_run() {
     let sides = sides!();
     let lock = Lock::new();
     std::fs::create_dir(lock.file()).unwrap();
-    let (code, out, err) = end(lock.run(&sides[0], "60", "echo in"));
+    let (code, out, err) = end(lock.run(&sides[0], MOST, "echo in"));
     assert_eq!(out, "", "{err}");
     assert_ne!(code, Some(0));
     assert!(
         err.contains("::error::./dev cannot open the lock") && err.contains("Next step:"),
         "{err}"
     );
+}
+
+/// An answer that is neither "yes" nor "another run holds it": here to a question that the system doesn't know. It is not waited out.
+#[test]
+fn another_error_than_held_ends_the_run_at_once() {
+    let sides = sides!();
+    let text = lock_text();
+    assert_eq!(text.matches("LOCK_EX | LOCK_NB").count(), 1);
+    let (code, out, err) = end(Lock::of(&text.replace("LOCK_EX | LOCK_NB", "LOCK_NB")).run(&sides[0], "0", "echo in"));
+    assert_eq!(out, "", "{err}");
+    assert!(![Some(0), Some(75)].contains(&code), "{code:?} {err}");
+    assert!(err.contains("::error::./dev cannot take the lock"), "{err}");
 }
 
 /// The same when Git's Unix layer refuses to make it a lock of the whole machine: a call that it does not know, in place of the real one.
@@ -193,7 +209,7 @@ fn a_lock_that_cannot_be_the_machines_ends_the_run() {
     let sides = sides!();
     let text = lock_text();
     assert_eq!(text.matches("0x99").count(), 1);
-    let (code, out, err) = end(Lock::of(&text.replace("0x99", "0x7777")).run(&sides[0], "60", "echo in"));
+    let (code, out, err) = end(Lock::of(&text.replace("0x99", "0x7777")).run(&sides[0], MOST, "echo in"));
     assert_eq!(out, "", "{err}");
     assert_ne!(code, Some(0));
     assert!(err.contains("a lock for the whole machine"), "{err}");

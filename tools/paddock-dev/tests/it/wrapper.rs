@@ -544,6 +544,25 @@ fn run_wrapper_args(
     )
 }
 
+/// Without a place for the lock nothing is built: a build beside another one is what the lock is there to stop.
+#[cfg(unix)]
+#[test]
+fn without_a_folder_for_the_build_lock_nothing_is_built() {
+    let f = Fixture::new();
+    let scratch = tempfile::tempdir().unwrap();
+    let rustc = fake_rustc(scratch.path(), "rustc", "1.90.0", "aaaa", "test-host");
+    let home = scratch.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(home.join("locks"), "a file in its place").unwrap();
+    let (code, _, err) = run_wrapper(&f, &home, &[("RUSTC", rustc)]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("::error::./dev cannot make the folder") && err.contains("Next step:"),
+        "{err}"
+    );
+    assert!(!home.join("bin").try_exists().unwrap(), "nothing was built: {err}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_cached_binary_that_does_not_run_is_replaced_and_a_good_one_is_used_as_it_is() {
@@ -1467,6 +1486,19 @@ fn two_wrappers_with_different_hashes_on_one_kept_mount_each_cache_their_own_bin
 #[cfg(unix)]
 #[test]
 fn two_wrappers_with_the_same_hash_on_one_kept_mount_build_it_once_and_both_run_it() {
+    two_wrappers(true);
+}
+
+/// Two tools of one compiler share a build folder. Cargo made the second build wait without a word, so its log said "built in 895 s" and nothing
+/// of the waiting (run 12774).
+#[cfg(unix)]
+#[test]
+fn a_build_that_waits_for_another_ones_folder_says_so() {
+    two_wrappers(false);
+}
+
+#[cfg(unix)]
+fn two_wrappers(one_hash: bool) {
     let f = Fixture::new();
     let scratch = tempfile::tempdir().unwrap();
     let (a, _) = rustcs(scratch.path());
@@ -1492,8 +1524,14 @@ fn two_wrappers_with_the_same_hash_on_one_kept_mount_build_it_once_and_both_run_
             .env("GITHUB_ACTIONS", "true")
             .env("PADDOCK_DEV_PACKAGES", "http://127.0.0.1:9/generic")
             .env("PADDOCK_DEV_HOME", mount.join("paddock-dev"))
-            .env("PADDOCK_DEV_TARGET_DIR", scratch.path().join(format!("target-{i}")))
+            .env(
+                "PADDOCK_DEV_TARGET_DIR",
+                scratch.path().join(if one_hash { format!("target-{i}") } else { "target".into() }),
+            )
             .env("BARRIER", &barrier);
+        if !one_hash && i == 1 {
+            cmd.env("RUSTFLAGS", "--cfg other");
+        }
         cmd.output_child()
     };
     let builds = || {
@@ -1509,13 +1547,10 @@ fn two_wrappers_with_the_same_hash_on_one_kept_mount_build_it_once_and_both_run_
         "the first build never started"
     );
     let second = start(1, Some(&said_b));
-    let waiting = || {
-        std::fs::read_to_string(&said_b)
-            .unwrap_or_default()
-            .contains("waiting for its build")
-    };
+    let waiting = || std::fs::read_to_string(&said_b).unwrap_or_default().contains("waiting for it");
     // The second wrapper either waits for the lock (it says so) or, without one, builds too.
     let settled = paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || waiting() || builds() >= 2);
+    let beside = builds();
     std::fs::write(barrier.join("go"), "").unwrap();
     let outs = [first.wait_with_output().unwrap(), second.wait_with_output().unwrap()];
     let said = std::fs::read_to_string(&said_b).unwrap_or_default();
@@ -1524,7 +1559,12 @@ fn two_wrappers_with_the_same_hash_on_one_kept_mount_build_it_once_and_both_run_
         assert_eq!(o.status.code(), Some(0), "{}{said}", String::from_utf8_lossy(&o.stderr));
         assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "built-by-shim");
     }
-    assert_eq!(builds(), 1, "one build of the hash on this host; the second wrapper said: {said}");
+    assert_eq!(beside, 1, "one build at a time; the second wrapper said: {said}");
+    assert_eq!(
+        builds(),
+        if one_hash { 1 } else { 2 },
+        "one build of a hash on this host; the second wrapper said: {said}"
+    );
     assert!(waiting(), "the second wrapper says it waits for the first one's build: {said}");
     assert_cached(&mount, &hash);
 }

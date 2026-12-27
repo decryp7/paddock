@@ -8,6 +8,7 @@ Conventional Commits; one semver tag for the whole repo.
 
 - `./dev`, Windows: the lock on building the tool holds for the whole machine, also between two copies of Git. Before, two CI jobs built the same tool at
   the same time, over 3 minutes in a landing that changes it. A lock that can't be asked for ends the run; it is never taken for a free one.
+- `./dev` says when a build waits for another one's folder, and for how long. Without a folder for the lock it builds nothing.
 - `./dev check --pre-push` in a worktree builds in the worktree's own recorded folders, the ones `./dev worktree build-dir` names. Before, it built in
   `target` inside the worktree, everything a second time beside the builder's. `target` folders that are there already stay until the clean-up takes them.
 - `./dev worktree build-dir` also takes a workspace's path: `tools/paddock-dev` is `paddock-dev`.

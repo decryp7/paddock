@@ -663,13 +663,52 @@ config_path() {
   if command -v cygpath > /dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi
 }
 
-# run_cargo_build <target dir> <hash> [extra cargo arguments]: the one cargo call of a self-build.
+# under_lock <file> <most seconds to wait> <what the holder does> <command>...: runs the command while this run alone, on the whole machine,
+# holds the lock of <file>. The lock is the kernel's, through the perl that macOS, Git for Windows and the CI image all have (macOS has no
+# flock(1)): it goes with its perl, so a crash never leaves it held, and the command does not inherit it. "Another holds it" is an answer and
+# is waited out; every other error ends here with its text, and the command does not run.
+# Windows: Git's Unix layer keeps such a lock in a list of its own installation, and each CI job may use its own copy of Git (action
+# git-private), so two jobs held "the" lock at once and built one tool twice (run 12351; measured in run 12361). `fcntl(..., 0x99, 1)`
+# (F_LCK_MANDATORY of Cygwin's fcntl.h) makes it a lock of Windows itself; "held" is then EBUSY. It is asked for again every half second:
+# that Cygwin's waiting form of this lock works is not measured. tests/it/dev_lock.rs runs this text.
+# shellcheck disable=SC2016 # perl's variables, not the shell's
+under_lock_pl='
+  my ($file, $most, $what) = (shift, shift, shift);
+  my $next = "Next step: look at the rights of the file and its folder, then run ./dev again.";
+  open(my $fh, "+>>", $file) or die "::error::./dev cannot open the lock $file: $!. $next\n";
+  if ($^O eq "msys" || $^O eq "cygwin") {
+    fcntl($fh, 0x99, 1) or die "::error::./dev cannot make $file a lock for the whole machine: $!. Next step: update Git for Windows, then run ./dev again.\n";
+  }
+  my $since;
+  until (flock($fh, LOCK_EX | LOCK_NB)) {
+    $!{EWOULDBLOCK} || $!{EAGAIN} || $!{EBUSY} or die "::error::./dev cannot take the lock $file: $!. $next\n";
+    print STDERR "dev: another run is $what on this host; waiting for it (lock $file, at most $most s).\n" unless defined $since;
+    $since = time unless defined $since;
+    if (time - $since >= $most) {
+      my $who = $^O eq "msys" || $^O eq "cygwin" ? "in PowerShell: Get-CimInstance Win32_Process | Where-Object Name -eq perl.exe | Select-Object ProcessId, CommandLine" : "lsof $file";
+      print STDERR "::error::./dev waited $most s for the lock $file. Next step: see which process holds it ($who), then run ./dev again.\n";
+      exit 75;
+    }
+    select(undef, undef, undef, 0.5);
+  }
+  print STDERR "dev: waited ", time - $since, " s for the other run.\n" if defined $since;
+  my $rc = system(@ARGV);
+  exit($rc == -1 ? 127 : ($rc & 127) ? 128 + ($rc & 127) : $rc >> 8);
+'
+under_lock() { perl -MFcntl=:flock -MErrno -e "$under_lock_pl" "$@"; }
+
+# run_cargo_build <target dir> <hash> [extra cargo arguments]: the one cargo call of a self-build. One at a time in a build folder: cargo waits
+# for its own lock on the folder without a word under --quiet (run 12774: 895 s, and nobody could say how much of it was waiting).
 run_cargo_build() {
   _rt=$1 _rh=$2
   shift 2
   # The build folder as cargo configuration, never CARGO_TARGET_DIR: sccache hashes every CARGO_* variable (lessons.md; src/cargo_target.rs).
   # A caller's own CARGO_TARGET_DIR is dropped, because the variable would outrank the configuration.
-  (cd "$tool" && unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR && PADDOCK_DEV_HASH="$_rh" cargo build --release --locked --quiet "$@" --config "build.target-dir='$(config_path "$_rt")'")
+  (
+    cd "$tool" && unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR && mkdir -p "$_rt" || exit 1
+    set -- env PADDOCK_DEV_HASH="$_rh" cargo build --release --locked --quiet "$@" --config "build.target-dir='$(config_path "$_rt")'"
+    if command -v perl >/dev/null 2>&1; then under_lock "$_rt/.paddock-dev.lock" 3600 "building paddock-dev in $_rt" "$@"; else "$@"; fi
+  )
 }
 
 # selfbuild_cache: in a CI job on a runner with the kept volume, the cold self-build compiles through a local-disk sccache in a folder of
@@ -975,38 +1014,6 @@ if [ -e "$cache/$name" ] && ! is_for_hash "$cache/$name"; then
   echo "dev: the cached tool binary $cache/$name does not run or is not for hash $hash; rebuilding it." >&2
   stale=1
 fi
-# under_lock <file> <most seconds to wait> <what the holder does> <command>...: runs the command while this run alone, on the whole machine,
-# holds the lock of <file>. The lock is the kernel's, through the perl that macOS, Git for Windows and the CI image all have (macOS has no
-# flock(1)): it goes with its perl, so a crash never leaves it held, and the command does not inherit it. "Another holds it" is an answer and
-# is waited out; every other error ends here with its text, and the command does not run.
-# Windows: Git's Unix layer keeps such a lock in a list of its own installation, and each CI job may use its own copy of Git (action
-# git-private), so two jobs held "the" lock at once and built one tool twice (run 12351; measured in run 12361). `fcntl(..., 0x99, 1)`
-# (F_LCK_MANDATORY of Cygwin's fcntl.h) makes it a lock of Windows itself; "held" is then EBUSY. It is asked for again every half second:
-# that Cygwin's waiting form of this lock works is not measured. tests/it/dev_lock.rs runs this text.
-# shellcheck disable=SC2016 # perl's variables, not the shell's
-under_lock_pl='
-  my ($file, $most, $what) = (shift, shift, shift);
-  my $next = "Next step: look at the rights of the file and its folder, then run ./dev again.";
-  open(my $fh, "+>>", $file) or die "::error::./dev cannot open the lock $file: $!. $next\n";
-  if ($^O eq "msys" || $^O eq "cygwin") {
-    fcntl($fh, 0x99, 1) or die "::error::./dev cannot make $file a lock for the whole machine: $!. Next step: update Git for Windows, then run ./dev again.\n";
-  }
-  my $since;
-  until (flock($fh, LOCK_EX | LOCK_NB)) {
-    $!{EWOULDBLOCK} || $!{EAGAIN} || $!{EBUSY} or die "::error::./dev cannot take the lock $file: $!. $next\n";
-    print STDERR "dev: another run is $what on this host; waiting for its build (lock $file, at most $most s).\n" unless defined $since;
-    $since = time unless defined $since;
-    if (time - $since >= $most) {
-      print STDERR "::error::./dev waited $most s for the lock $file. Next step: see which process holds it (lsof $file), then run ./dev again.\n";
-      exit 75;
-    }
-    select(undef, undef, undef, 0.5);
-  }
-  my $rc = system(@ARGV);
-  exit($rc == -1 ? 127 : ($rc & 127) ? 128 + ($rc & 127) : $rc >> 8);
-'
-under_lock() { perl -MFcntl=:flock -MErrno -e "$under_lock_pl" "$@"; }
-
 # One build of a hash at a time on a host (user, 2026-11-26): two jobs that need the same new hash built it at once (on 48 h of runs, 38
 # such pairs, about 144 runner-min). The lock files are in `<home>/locks`. This run starts itself again under the lock with
 # PADDOCK_DEV_BUILD_ONLY=1, which builds (or finds the binary another run published while this one waited) and ends without running it.
@@ -1014,7 +1021,11 @@ under_lock() { perl -MFcntl=:flock -MErrno -e "$under_lock_pl" "$@"; }
 # compiler changed during the build and the build under the lock published another hash. Without perl the build runs unlocked (cargo's own
 # folder lock still serialises one compiler's builds).
 if { [ -n "$stale" ] || [ ! -x "$cache/$name" ]; } && [ -z "${PADDOCK_DEV_BUILD_ONLY:-}" ] && [ -z "${PADDOCK_DEV_AFTER_LOCK:-}" ] \
-  && command -v perl >/dev/null 2>&1 && mkdir -p "$home/locks"; then
+  && command -v perl >/dev/null 2>&1; then
+  mkdir -p "$home/locks" || {
+    echo "::error::./dev cannot make the folder $home/locks for the lock on building paddock-dev, and it builds nothing without the lock. Next step: make $home writable or set PADDOCK_DEV_HOME to a folder you can write, then run ./dev again." >&2
+    exit 1
+  }
   # `env`, not a variable before the function: whether that lasts beyond the call differs between shells.
   under_lock "$home/locks/build-$binroot-$hash.lock" 3600 "building paddock-dev $hash" env PADDOCK_DEV_BUILD_ONLY=1 sh "$0" || exit $?
   PADDOCK_DEV_AFTER_LOCK=1 exec sh "$0" "$@"
