@@ -8,8 +8,12 @@ use std::path::Path;
 /// What cargo puts at the top of a folder it builds in.
 pub(super) const CARGO_MARKS: [&str; 2] = [".rustc_info.json", "CACHEDIR.TAG"];
 
+/// The lock of a build of the tool itself, in the folder it builds in (`dev`, `run_cargo_build`; a test holds the two names equal).
+const TOOL_BUILD_LOCK: &str = ".paddock-dev.lock";
+
 /// The other names cargo, nextest and our own tools put beside a mark (and the Finder's file).
-const BESIDE: [&str; 16] = [
+const BESIDE: [&str; 17] = [
+    TOOL_BUILD_LOCK,
     record::FILE,
     ".DS_Store",
     ".cargo-lock",
@@ -133,6 +137,13 @@ mod tests {
             ("t", &[".rustc_info.json", "debug/a", "tmp/x"], true),
             ("t", &["CACHEDIR.TAG", record::FILE, "nextest/x", "rustc-0ef1bc386059/x"], true),
             ("t", &[".rustc_info.json", "x86_64-pc-windows-msvc/debug/.fingerprint/x"], true),
+            // A folder in which `dev` built itself, and the folder of such folders.
+            ("t", &[".rustc_info.json", "release/.cargo-lock", ".paddock-dev.lock"], true),
+            (
+                "target",
+                &["rustc-0ef1bc386059/.rustc_info.json", "rustc-0ef1bc386059/.paddock-dev.lock"],
+                true,
+            ),
             ("t", &[".rustc_info.json", "ci-test/.cargo-lock"], true),
             // Seen in this machine's folders: cargo's `tmp` below another system, and a workspace folder nothing was built in.
             (
@@ -182,6 +193,12 @@ mod tests {
             }
             assert_eq!(made_again(&dir, false), Ok(*yes), "{name}: {files:?}");
         }
+    }
+
+    #[test]
+    fn the_lock_of_the_tools_build_has_the_name_that_dev_gives_it() {
+        let dev = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dev")).unwrap();
+        assert!(dev.contains(&format!("under_lock \"$_rt/{TOOL_BUILD_LOCK}\"")));
     }
 
     /// The owner record is the mark of a folder of ours, also when nothing else is left; it lets no foreign name in.
