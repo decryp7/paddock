@@ -802,7 +802,7 @@ mod tests {
         let pid_file = sc.dir.path().join("below.pid");
         let mark_file = sc.dir.path().join("hang-mark");
         paddock_testkit::StandIn::new(&bin, "sleeper")
-            .sleeps(Duration::from_secs(30))
+            .sleeps(crate::ci_host::phase::HUNG_TEST_HANG)
             .install()
             .unwrap();
         paddock_testkit::StandIn::new(&bin, "git")
@@ -815,7 +815,7 @@ mod tests {
                     .sleeps(Duration::from_millis(1500))
                     .spawns(&paddock_testkit::Spawn::new("sleeper").pid_file(&pid_file))
                     .writes(&mark_file, "hang")
-                    .sleeps(Duration::from_secs(30)),
+                    .sleeps(crate::ci_host::phase::HUNG_TEST_HANG),
             )
             .install()
             .unwrap();

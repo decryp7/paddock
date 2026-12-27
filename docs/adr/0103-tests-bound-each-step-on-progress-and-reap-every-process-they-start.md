@@ -358,6 +358,18 @@ command before the hang taking longer than the phase's own limit"); it is closed
 
 **Cost (ER-37).** About 0.4 agent-day, on the mark and `Held` this ADR already has; a virtual clock stays not chosen.
 
+## Amendment (Proposed, 27 December 2026, roadmap 1821): a slow end is no fault
+
+`Held::end_all` waited 10 s by the clock for the programs of an abandoned phase and then called them "still running". In run 12655 a program
+needed 13.7 s to end, and a test was red. The general limit of the hung-phase tests, 20 s, had the same fault: a slow machine could reach it.
+
+- The wait ends when the programs are known to have ended, by identity. It gives up only when no more of them have ended for
+  `paddock_proc::STALL` (5 minutes), counted look by look with `HangWatch`. The answer is then "not known whether it has ended", a warning as
+  before: it never turns a job red.
+- `HUNG_TEST_GENERAL_LIMIT` is `STALL` too, so 5 minutes where this record says 20 s. The stand-ins that hang sleep twice as long
+  (`HUNG_TEST_HANG`), so none ends by itself.
+- Unchanged: a phase's own limit in the product is still a clock (`kept-clone` 15 minutes, `stable-workspace` 5 minutes).
+
 ## Incident while building it
 
 On 2026-11-15 between 00:12:04 and 00:12:40 (+08), the red run of a test for the first version's marker minimum called

@@ -1927,7 +1927,7 @@ const KEPT_PHASES: [(&str, &str, &str); 7] = [
 ];
 
 /// The environment of a hung-phase test: the hanging phase's own limit (1 s), the clock mark its git writes, and a bounded general
-/// limit, which bounds every other phase and the hanging one until its mark (`HUNG_TEST_GENERAL_LIMIT`, with its measurement).
+/// limit, which bounds every other phase and the hanging one until its mark (`HUNG_TEST_GENERAL_LIMIT`).
 fn kept_hang_env(id: &'static str) -> Vec<(&'static str, String)> {
     vec![
         (id, "1".into()),
@@ -1974,7 +1974,9 @@ fn kept_phase_is_bounded_by_its_own_limit(id: &str) {
             .answers(Actions::new().execs(&Exec::program(&real)))
             .when(
                 &Case::new().args_text_contains(word),
-                Actions::new().writes(&fx.p("hang-mark"), "").sleeps(Duration::from_secs(30)),
+                Actions::new()
+                    .writes(&fx.p("hang-mark"), "")
+                    .sleeps(paddock_dev::ci_host::phase::HUNG_TEST_HANG),
             )
             .install()
             .unwrap();
@@ -2051,7 +2053,9 @@ fn kept_clone_a_phase_that_hangs_ends_in_one_warning_and_never_fails_the_job() {
             .answers(Actions::new().execs(&Exec::program(real.trim())))
             .when(
                 &Case::new().args_text_contains(" fetch "),
-                Actions::new().writes(&fx.p("hang-mark"), "").sleeps(Duration::from_secs(30)),
+                Actions::new()
+                    .writes(&fx.p("hang-mark"), "")
+                    .sleeps(paddock_dev::ci_host::phase::HUNG_TEST_HANG),
             )
             .install()
             .unwrap();

@@ -1253,7 +1253,7 @@ mod tests {
             .records_args()
             .sleeps(Duration::from_millis(1500))
             .writes(&mark, "hang")
-            .sleeps(Duration::from_secs(30))
+            .sleeps(crate::ci_host::phase::HUNG_TEST_HANG)
             .install()
             .unwrap();
         let flow = hang_flow(&bin, &mark);
@@ -1288,13 +1288,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        // A git that logs its call, writes the hang mark and sleeps (the stand-in records every call's arguments and stays for 30 s);
-        // the phase's 1 s counts from the mark, so the stand-in's start-up under load is not in it.
+        // A git that logs its call, writes the hang mark and sleeps (the stand-in records every call's arguments and stays until
+        // it is ended); the phase's 1 s counts from the mark, so the stand-in's start-up under load is not in it.
         let mark = dir.path().join("hang-mark");
         let git = paddock_testkit::StandIn::new(&bin, "git")
             .records_args()
             .writes(&mark, "hang")
-            .sleeps(Duration::from_secs(30))
+            .sleeps(crate::ci_host::phase::HUNG_TEST_HANG)
             .install()
             .unwrap();
         let flow = hang_flow(&bin, &mark);
@@ -1341,14 +1341,14 @@ mod tests {
     #[cfg(unix)]
     fn git_with_a_program_below(bin: &Path, pid_file: &Path, mark: &Path, delay: Duration) {
         paddock_testkit::StandIn::new(bin, "sleeper")
-            .sleeps(Duration::from_secs(30))
+            .sleeps(crate::ci_host::phase::HUNG_TEST_HANG)
             .install()
             .unwrap();
         paddock_testkit::StandIn::new(bin, "git")
             .sleeps(delay)
             .spawns(&paddock_testkit::Spawn::new("sleeper").pid_file(pid_file))
             .writes(mark, "hang")
-            .sleeps(Duration::from_secs(30))
+            .sleeps(crate::ci_host::phase::HUNG_TEST_HANG)
             .install()
             .unwrap();
     }
