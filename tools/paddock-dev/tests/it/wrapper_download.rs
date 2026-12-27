@@ -462,10 +462,40 @@ fn the_named_tool_is_used_and_not_the_one_of_this_checkout_also_with_uncommitted
     let (code, out, err) = s.run(&server, &env);
     assert_eq!((code, out.trim()), (0, "downloaded-binary"), "{err}");
     assert!(!s.built(), "{err}");
-    // From then on it is in the machine's cache: the store isn't asked again.
+    // From then on it is on the machine: the store isn't asked again.
     let before = server.requests().len();
     assert_eq!(s.run(&server, &env).0, 0);
     assert_eq!(server.requests().len(), before);
+}
+
+/// What a branch built and left in the shared cache says of itself that it has the hash. It is not main's: only the store gives that.
+#[test]
+fn a_tool_that_a_branch_left_in_the_cache_is_not_taken_for_mains() {
+    let s = setup();
+    let kept = |root: &str| s.scratch.path().join("home").join(root).join(MAINS).join("paddock-dev-test-host");
+    let somebodys = |path: &Path| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let tool = StandIn::new(Path::new(""), "paddock-dev")
+            .stdout("built-by-a-branch")
+            .when_args(&["self"], Actions::new().stdout(&format!("embedded {MAINS}")));
+        paddock_testkit::exe::write_program(path, tool.single_file_bytes().unwrap()).unwrap();
+    };
+    let env = [("PADDOCK_DEV_DOWNLOAD", "1"), ("PADDOCK_DEV_EXACT_HASH", MAINS)];
+    somebodys(&kept("bin"));
+    let (code, out, err) = s.run(&Server::start(vec![]), &env);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    // In the folder of main's tools as well: without the checksum that came with a download, and with one of another file.
+    let store = store_of_mains(&s, MAINS, None);
+    somebodys(&kept("bin-main"));
+    let (code, out, err) = s.run(&Server::start(vec![]), &env);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    let (code, out, err) = s.run(&store, &env);
+    assert_eq!((code, out.trim()), (0, "downloaded-binary"), "{err}");
+    somebodys(&kept("bin-main"));
+    let (code, out, err) = s.run(&store, &env);
+    assert_eq!((code, out.trim()), (0, "downloaded-binary"), "{err}");
+    assert!(err.contains("is not the file that main's store gave"), "{err}");
+    assert!(!s.built());
 }
 
 /// Every way the named tool can be missing or wrong ends the run: no build, no tool of the CI tier, no cached tool of another hash.

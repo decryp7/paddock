@@ -237,12 +237,29 @@ pub fn choose_tool(
     };
     match mains() {
         Ok(hash) => Ok(Tool::Mains(hash)),
-        Err(why) if crate::trailers::is_measurement(&req.git_ref) => Err(format!(
+        Err(why) if crate::trailers::measurement_refusal(&req.git_ref).is_some() => Err(format!(
             "{} is a measurement branch and runs only with main's tool. {why}",
             req.git_ref
         )),
         Err(why) => Ok(Tool::Own(why)),
     }
+}
+
+/// The next step when main's tool did the job's steps and no test started: the branch may need its own tool for them.
+fn own_tool_hint(tool: &Tool, git_ref: &str, report: &RunReport) -> Option<String> {
+    let started = report.stress.summary.is_some() || !report.stress.tests.is_empty();
+    if started || report.verdict == Verdict::Green || !matches!(tool, Tool::Mains(_)) {
+        return None;
+    }
+    let next = if crate::trailers::measurement_refusal(git_ref).is_some() {
+        "a measurement branch cannot use its own: write the proof as a test of the function, on a branch that leaves the actions as they are"
+    } else {
+        "run it again with --own-tool"
+    };
+    Some(format!(
+        "no test started, and the job's steps ran with main's tool. If the branch changed the tool together with an action, a register or a \
+         contract, {next}"
+    ))
 }
 
 /// Main's store of the tool below a server, as `dev` names it (`download_any`); a test holds the two equal.
@@ -348,7 +365,7 @@ fn refuse_own_tool(a: &RunTestArgs, git_ref: &str) -> Result<(), String> {
     } else {
         return Ok(());
     };
-    if !crate::trailers::is_measurement(git_ref) {
+    if crate::trailers::measurement_refusal(git_ref).is_none() {
         return Ok(());
     }
     Err(format!(
@@ -1343,10 +1360,16 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
     if let Verdict::NotMeasured(why) = &report.verdict {
         eprintln!("::error::run-test: run {run} is not measured: {why}. Next: read the job log it names");
     }
+    let own = own_tool_hint(&tool, &req.git_ref, &report);
+    let mut text = report.text();
+    if let Some(own) = &own {
+        text.push_str(&format!("\nnext: {own}"));
+    }
     let mut data = report.data();
+    data["next"] = json!(own);
     data["request"] = json!({
         "os": req.os.input(), "workspace": req.workspace, "filter": req.filter, "stress": req.stress,
         "rehearsal": req.rehearsal, "ref": req.git_ref, "tool": tool.to_string(),
     });
-    Ok(Report::new(data, report.text()).with_exit(report.verdict.exit()))
+    Ok(Report::new(data, text).with_exit(report.verdict.exit()))
 }

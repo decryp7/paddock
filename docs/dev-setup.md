@@ -417,7 +417,7 @@ organisations).
 |---|---|
 | `PADDOCK_DEV_PACKAGES` | the main store's base URL |
 | `PADDOCK_DEV_CI_PACKAGES` | the CI tier's base URL; unset: never read |
-| `PADDOCK_DEV_EXACT_HASH` | the hash of the one tool this job may run: from the cache or the main store, never built, else the run ends. `./dev ci run-test` sets it to main's tool in its job; a branch that needs its own there says `--own-tool` |
+| `PADDOCK_DEV_EXACT_HASH` | the hash of the one tool this job may run: from the main store, kept in `bin-main`, never built, else the run ends. `./dev ci run-test` sets it to main's tool in its job; a branch that needs its own there says `--own-tool` |
 | `DEV_TOOL_PUBLISH_TOKEN` (secret) | write token of the main store: only the upload step of `dev-tool.yml`'s `publish` job, which compiles and installs nothing |
 | `DEV_TOOL_CI_PUBLISH_TOKEN` (secret) | write token of the CI tier (a bot in `paddock-build-ci` only), the one publish step of the prebuild job |
 

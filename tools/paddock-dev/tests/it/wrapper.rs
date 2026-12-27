@@ -2788,6 +2788,69 @@ fn a_failed_setup_step_marks_the_job_aborted_and_says_so_and_a_good_one_leaves_i
     }
 }
 
+/// A measurement branch on a CI machine: whatever a step asks for, nothing of its tool is built or started, not even a pinned or cached one.
+/// The names are the ones that the rest of the tool refuses.
+#[cfg(unix)]
+#[test]
+fn a_measurement_branch_starts_no_tool_of_its_own_on_a_ci_machine() {
+    let tool = || built_tool("own tool", "{env:PADDOCK_DEV_HASH}");
+    let f = ci_checkout();
+    for (git_ref, refused) in [
+        ("refs/heads/measure/x", true),
+        ("refs/heads/trial/measure/x", true),
+        ("refs/heads/sync/measure/x/012345678", true),
+        ("refs/heads/fix/measure/x", false),
+        ("refs/heads/measured", false),
+        ("refs/heads/main", false),
+    ] {
+        assert_eq!(paddock_dev::trailers::measurement_refusal(git_ref).is_some(), refused, "{git_ref}");
+        let scratch = tempfile::tempdir().unwrap();
+        let (code, out, err) = run_ci(&f, scratch.path(), &["hello"], &[("GITHUB_REF", git_ref)], tool());
+        assert_eq!(
+            (code, out.trim()),
+            if refused { (3, "") } else { (0, "own tool") },
+            "{git_ref}: {err}"
+        );
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let pinned = scratch.path().join("pinned");
+    write_tool(
+        &pinned,
+        &StandIn::new(Path::new(""), "pinned").answers(Actions::new().stdout("own tool")),
+    );
+    for args in [
+        &["hello"][..],
+        &["ci", "step", "--name", "x", "--", "true"],
+        &["ci", "build-jobs"],
+        &["ci", "isolation", "acquire"],
+        &["ci", "job-record", "write"],
+        &["ci", "host-cleanup"],
+        &["--print-binary"],
+        &["--install-toolchain", "1.90.0"],
+    ] {
+        let env = [
+            ("GITHUB_REF", "refs/heads/measure/x"),
+            ("PADDOCK_DEV", pinned.to_str().unwrap()),
+            ("PADDOCK_CI_SLOT", "s1"),
+        ];
+        let (code, out, err) = run_ci(&f, scratch.path(), args, &env, tool());
+        assert_eq!((code, out.trim()), (3, ""), "{args:?}: {err}");
+        assert!(
+            err.contains("is a measurement branch") && err.contains("Next step: './dev ci run-test'"),
+            "{err}"
+        );
+    }
+    assert!(
+        github_env(scratch.path()).contains("PADDOCK_JOB_ABORTED=1"),
+        "no later step tests in this job"
+    );
+    // The step that always runs last: taking a slot was refused, so none is given back, and it adds no error of its own.
+    let env = [("GITHUB_REF", "refs/heads/measure/x")];
+    let (code, out, err) = run_ci(&f, scratch.path(), &["ci", "isolation", "release"], &env, tool());
+    assert_eq!((code, out.as_str()), (0, ""), "{err}");
+    assert!(err.contains("took no slot") && !err.contains("::error::"), "{err}");
+}
+
 /// The tool the job pinned runs a kit step as it is, with the job's compiler wrapper taken off it; a step that is no kit step still gets
 /// the tool of the sources. `isolation acquire` pins the tool (PADDOCK_DEV) for the step it runs.
 #[cfg(unix)]

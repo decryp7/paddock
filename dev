@@ -22,6 +22,28 @@ unset PADDOCK_DEV_RESTARTED
 # folder the hook runs in, or name another repository. The repository is the one this folder is in, for the wrapper and the tool.
 unset GIT_DIR GIT_WORK_TREE
 
+# A measurement branch (measure/*, and its trial) may lack the very guards that it measures, for a delete or the end of a program. On a CI
+# machine nothing of its own tool is built or started: only the one that PADDOCK_DEV_EXACT_HASH names, main's. Every step comes through
+# here, the ones that always run too. A slot is taken through here as well, so without main's tool none was taken and none is given back.
+# This stops a mistake, not a person: a branch brings its own workflow and its own copy of this script, the same commit under another name
+# is not recognised, and the tests of a run are the branch's code. The same names as trailers::measurement_refusal.
+if [ "${GITHUB_ACTIONS:-}" = true ] && [ -z "${PADDOCK_DEV_EXACT_HASH:-}" ]; then
+  _mb=${GITHUB_REF:-}
+  for _p in refs/heads/ trial/ sync/; do _mb=${_mb#"$_p"}; done
+  case $_mb in
+    measure/*)
+      if [ "${1:-} ${2:-} ${3:-}" = 'ci isolation release' ] && [ -z "${PADDOCK_CI_SLOT:-}" ]; then
+        echo "dev: this job took no slot, so there is none to give back. Why it did nothing stands in its first error above." >&2
+        exit 0
+      fi
+      echo "::error::./dev: $GITHUB_REF is a measurement branch: its own tool may lack a guard and is not started on a CI machine. Next step: './dev ci run-test' on your machine, which runs the tests here with main's tool." >&2
+      # As after a failed setup step: what runs in spite of a failure tests nothing in this job.
+      [ -z "${GITHUB_ENV:-}" ] || echo "PADDOCK_JOB_ABORTED=1" >> "$GITHUB_ENV" || true
+      exit 3
+      ;;
+  esac
+fi
+
 # The command rules judge what an agent types, not what this tool starts for it (crates/paddock-run/src/front/judge.rs). `run` starts the
 # caller's own command: that one is judged.
 case ${1:-} in run | throttle | heavy) ;; *) export DEVKIT_RULES_JUDGED=1 ;; esac
@@ -610,8 +632,10 @@ hash=$({ git -C "$root" ls-tree HEAD -- $inputs; printf '%s\n%s\n' "$compiler" "
 # shellcheck disable=SC2086
 dirty=$(git -C "$root" status --porcelain --untracked-files=all -- $inputs)
 
-# PADDOCK_DEV_EXACT_HASH: this job runs the tool of that hash and no other: from the tool cache, else from main's store, which only main's CI
-# writes; checked as every cached or downloaded tool is. Nothing is built, and a tool that cannot be had ends the run. `ci run-test` names
+# PADDOCK_DEV_EXACT_HASH: this job runs the tool of that hash and no other, and it comes from main's store, which only main's CI writes.
+# It is kept in a folder of its own, bin-main, that nothing but this download fills: in `bin` lie the tools that branches built too, and a
+# tool says of itself what hash it has. Each use compares it with the checksum that came with it. Nothing is built, and a tool that cannot
+# be had ends the run. `ci run-test` names
 # main's tool with it (run-test.yml), so a branch's change of the tool costs its run no build of a second one. Never in a release or a job
 # without a read token: they build their own (ADR 0022).
 exact=${PADDOCK_DEV_EXACT_HASH:-}
@@ -625,7 +649,7 @@ if [ -n "$exact" ]; then
     echo "::error::./dev: PADDOCK_DEV_EXACT_HASH names a tool to fetch, but this run builds its own from source (a release, a rehearsal, PADDOCK_DEV_FRESH=1, or no read token). Next step: unset one of the two." >&2
     exit 2
   fi
-  hash=$exact dirty=''
+  hash=$exact dirty='' binroot=bin-main
 fi
 
 # The inputs of the hash that are not the tracked files, one line, so a miss (a binary published under another hash) can be
@@ -662,6 +686,17 @@ if [ "${1:-}" = "--wrapper-hash" ]; then
 fi
 
 name="paddock-dev-$host$exe"
+
+# sum_of <file>: its SHA-256. Git for Windows' sha256sum writes a backslash before the digest when the path holds one: the digest is the hex
+# only (run 9497).
+sum_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    _sum=$(sha256sum "$1" | awk '{print $1}')
+    printf '%s\n' "${_sum#\\}"
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
 export PADDOCK_DEV_WRAPPER_HASH="$hash"
 
 # cargo puts a binary built for an explicit target under <target dir>/<triple>/, not release/.
@@ -910,13 +945,7 @@ download_prebuilt() {
     esac
   done
   _want=$(tr -d '\r' <"$_dl/$name.sha256" | awk '{print $1; exit}')
-  if command -v sha256sum >/dev/null 2>&1; then
-    # Git for Windows' sha256sum writes a backslash before the digest when the path holds one: the digest is the hex only (run 9497).
-    _got=$(sha256sum "$_dl/$name" | awk '{print $1}')
-    _got=${_got#\\}
-  else
-    _got=$(shasum -a 256 "$_dl/$name" | awk '{print $1}')
-  fi
+  _got=$(sum_of "$_dl/$name")
   if [ -z "$_want" ] || [ "$_want" != "$_got" ]; then
     echo "::warning::./dev: the $name downloaded from the $_tier has checksum ${_got:-unknown}, the published one says ${_want:-nothing}: the checksum does not match, so it is not used. Next: $_then." >&2
     rm -rf "$_dl"
@@ -928,7 +957,8 @@ download_prebuilt() {
     rm -rf "$_dl"
     return 1
   fi
-  if ! mv -f "$_dl/$name" "$cache/$name"; then
+  # A name with a dot in front: the clean-up takes the first plain file of an entry for its tool.
+  if { [ -n "$exact" ] && ! printf '%s\n' "$_got" >"$cache/.$name.sum"; } || ! mv -f "$_dl/$name" "$cache/$name"; then
     echo "::warning::./dev could not move the $name downloaded from the $_tier into $cache. Next: $_then." >&2
     rm -rf "$_dl"
     return 1
@@ -1034,7 +1064,10 @@ cache="$home/$binroot/$hash"
 # replaces it by an atomic rename, and a failed probe is no proof (a slow `--version` on a loaded machine), while another run may
 # have pinned this path (`--print-binary`) or be about to start it.
 stale=
-if [ -e "$cache/$name" ] && ! is_for_hash "$cache/$name"; then
+if [ -e "$cache/$name" ] && [ -n "$exact" ] && [ "$(sum_of "$cache/$name")" != "$(cat "$cache/.$name.sum" 2>/dev/null)" ]; then
+  echo "dev: the cached tool binary $cache/$name is not the file that main's store gave (its checksum differs or is missing); downloading it again." >&2
+  stale=1
+elif [ -e "$cache/$name" ] && ! is_for_hash "$cache/$name"; then
   echo "dev: the cached tool binary $cache/$name does not run or is not for hash $hash; rebuilding it." >&2
   stale=1
 fi

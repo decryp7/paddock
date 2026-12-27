@@ -78,6 +78,7 @@ fn a_run_uses_mains_tool_and_a_measurement_branch_never_another_one() {
     ];
     for (knows, main, store, why) in cases {
         let (fix, measure) = (choose("fix/x", knows, main, store), choose("measure/x", knows, main, store));
+        assert_eq!(choose("trial/measure/x", knows, main, store).is_ok(), measure.is_ok());
         match why {
             None => {
                 assert_eq!(fix, Ok(Tool::Mains("ab12".into())));
@@ -101,9 +102,11 @@ fn a_branch_may_ask_for_its_own_tool_and_a_measurement_branch_may_not() {
         a.rehearsal = flag == "--rehearsal";
         let got = choose_tool(&parse(&a).unwrap(), true, &nobody, &mut |_| panic!("the store was asked"));
         assert!(matches!(got, Ok(Tool::Own(_))), "{got:?}");
-        a.git_ref = "measure/x".into();
-        let e = parse(&a).unwrap_err();
-        assert!(e.contains(flag) && e.contains("write the proof as a test of the function"), "{e}");
+        for git_ref in ["measure/x", "refs/heads/trial/measure/x"] {
+            a.git_ref = git_ref.into();
+            let e = parse(&a).unwrap_err();
+            assert!(e.contains(flag) && e.contains("write the proof as a test of the function"), "{e}");
+        }
     }
 }
 
@@ -128,6 +131,22 @@ fn only_an_answer_of_the_store_says_whether_the_tool_is_there() {
             );
         }
     }
+}
+
+/// A branch whose actions need the branch's own tool sees a red run in which nothing started: it is told what may be the way.
+#[test]
+fn a_run_in_which_no_test_started_names_the_own_tool_as_a_way() {
+    let mut f = served(GREEN, "success", false);
+    let mut report = read(&mut client(&mut f), 7, 2).unwrap();
+    let mains = Tool::Mains("ab12".into());
+    report.verdict = Verdict::Red;
+    assert_eq!(own_tool_hint(&mains, "fix/x", &report), None, "its tests ran");
+    report.stress = StressLog::default();
+    let hint = own_tool_hint(&mains, "fix/x", &report).unwrap();
+    assert!(hint.contains("run it again with --own-tool"), "{hint}");
+    let hint = own_tool_hint(&mains, "measure/x", &report).unwrap();
+    assert!(hint.contains("a measurement branch cannot use its own"), "{hint}");
+    assert_eq!(own_tool_hint(&Tool::Own("why".into()), "fix/x", &report), None);
 }
 
 /// A store with one answer.

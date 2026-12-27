@@ -171,7 +171,7 @@ sites = ["tools/paddock-dev/src/ci_runs/fix_items.rs"]
 
 [[entry]]
 id = "dev-tool-cache"
-path = "<PADDOCK_DEV_HOME or ~/.paddock-dev>/{bin,bin-source,held,locks,tools}/"
+path = "<PADDOCK_DEV_HOME or ~/.paddock-dev>/{bin,bin-main,bin-source,held,locks,tools}/"
 shared_by = "every worktree and job of the user on this host"
 key = "the hash of the tool's inputs (and, for the build folder, the compiler): content, never a time"
 lock = "one kernel file lock per hash for the whole build (`./dev`, locks/build-<hash>.lock), an atomic rename to publish, and a hard link held by each run that starts a cached tool (tool_cache::hold)"
