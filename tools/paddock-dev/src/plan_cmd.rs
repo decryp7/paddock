@@ -308,7 +308,11 @@ fn is_partial_clone(root: &Path) -> Result<bool, String> {
 /// the other jobs use (`ci old-versions`, with the job's own token in that call's environment only) brings them, and a version that is
 /// still missing is one `::error::` line, never a plan over less than it reads (ER-33). A full clone, which has every blob, asks nothing.
 fn prefetch_old_versions(root: &Path, env: &dyn Fn(&str) -> Option<String>, base: &str) -> Result<(), CliError> {
-    if !is_partial_clone(root).map_err(|why| fail(format!("whether this clone has every file version is not known: {why}")))? {
+    if !is_partial_clone(root).map_err(|why| {
+        fail(format!(
+            "whether this clone has every file version is not known: {why}. Next: `git config --list` names what git cannot read"
+        ))
+    })? {
         return Ok(());
     }
     let mut vars: std::collections::HashMap<String, String> = crate::process_env::vars().collect();

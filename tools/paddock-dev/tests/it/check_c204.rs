@@ -18,6 +18,8 @@ fn c204_finds_each_question_however_it_is_written() {
         r#"let args = vec!["rev-parse", "--quiet", "--verify", name]"#,
         r#"cmd.args(["rev-parse", "--is-shallow-repository"])"#,
         r#"cmd.arg("symbolic-ref").arg("HEAD")"#,
+        r#"cmd.arg("-C").arg(dir).arg("rev-parse").arg("--verify").arg(name)"#,
+        r#"cmd.arg("config").arg("--get").arg(key).output()"#,
         r#"run(&[&["config", "--get-all"], from].concat())"#,
         r#"git(&["config", "--local", "--get", key])"#,
         r#"git(&["cat-file", "-e", &format!("{a}^{{commit}}")])"#,
@@ -33,6 +35,7 @@ fn c204_leaves_other_commands_other_words_and_tests_alone() {
     for command in [
         r#"git(&["rev-parse", "HEAD"])"#,
         r#"git(&["config", "a.b", "c"])"#,
+        r#"cmd.arg("rev-parse").arg("HEAD")"#,
         r#"git(&["cat-file", "-t", id])"#,
         r#"let (label, base) = ("merge-base", known)"#,
         r#"const READS: &[&str] = &["ls-tree", "merge-base"]"#,

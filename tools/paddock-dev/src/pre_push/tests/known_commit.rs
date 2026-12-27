@@ -1182,3 +1182,30 @@ fn graph_a_red_proof_is_checked_by_mains_tool_alone_and_goes_alone() {
     let said = super::super::proof_guard::check(&r, "", &|| Ok(())).unwrap();
     assert!(said.1.contains("is not known"), "{}", said.1);
 }
+
+/// A question the gate can't go on without stops the push with git's words and a next step.
+#[test]
+fn a_push_stops_when_git_cannot_say_what_it_brings() {
+    let (_d, r, _one, two) = repo();
+    let run = |base: Option<String>| {
+        let a = PrePushArgs {
+            root: Some(r.clone()),
+            base,
+            ..args()
+        };
+        let looks = fake(None, Err("no run"));
+        let gates = super::Fake::default();
+        let got = command_in(&a, &r, &push_line(&two), &looks, crate::local_sccache::Lazy::off(), Some(&gates));
+        got.map(|report| report.text).map_err(|e| format!("{e:?}"))
+    };
+    let stranger = git_text(&r, &["commit-tree", "HEAD^{tree}", "-m", "alone"]).unwrap();
+    let why = run(Some(stranger.trim().to_string())).unwrap_err();
+    assert!(why.contains("There is no merge base") && why.contains("git fetch origin"), "{why}");
+
+    std::fs::write(r.join(".git/index"), "no index").unwrap();
+    let why = run(Some("HEAD~1".into())).unwrap_err();
+    assert!(
+        why.contains("what the working tree changes") && why.contains("Run `git status`"),
+        "{why}"
+    );
+}

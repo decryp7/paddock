@@ -111,15 +111,17 @@ fn found_id(run: &mut Run<'_>, args: &[&str]) -> Result<Option<String>, String> 
 pub fn id(run: &mut Run<'_>, name: &str) -> Result<Option<String>, String> {
     names(&[name])?;
     let id = found_id(run, &["rev-parse", "--verify", "--quiet", name])?;
-    let reference = name.split(['^', '~', ':']).next().unwrap_or(name);
-    let reference = reference.split("@{").next().unwrap_or(reference);
-    if id.is_none() && reference.starts_with("refs/") {
+    // Of a parent or a path below a ref, "none" says nothing about the ref.
+    let reference = name.split_once("^{").map_or(name, |(reference, _)| reference);
+    let itself = !reference.contains(['^', '~', ':']) && !reference.contains("@{");
+    if id.is_none() && itself && reference.starts_with("refs/") {
         no_such_ref(run, reference)?;
     }
     Ok(id)
 }
 
 /// `Ok` when git lists no ref `reference`: `rev-parse` also says "none", without a word, for a ref whose file can't be read.
+/// For a ref in a folder that can't be opened both say nothing, so that one still reads as "none".
 fn no_such_ref(run: &mut Run<'_>, reference: &str) -> Result<(), String> {
     let args = ["for-each-ref", "--format=%(refname)", reference];
     let said = run(&args)?;
@@ -378,6 +380,8 @@ mod tests {
         assert_eq!(git.commit_id(&absent), Ok(None));
         assert_eq!(git.object_id("main:f"), Ok(Some(blob)));
         assert_eq!(git.object_id("main:gone"), Ok(None));
+        assert_eq!(git.object_id("refs/heads/main:gone"), Ok(None));
+        assert_eq!(git.commit_id("refs/heads/main~7"), Ok(None));
         assert_eq!(git.merge_base(&old, "main"), Ok(Some(old.clone())));
         assert_eq!(git.independent(&[&old, &new]), Ok(vec![new.clone()]));
         assert_eq!(git.is_shallow(), Ok(false));

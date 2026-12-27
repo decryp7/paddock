@@ -8,10 +8,11 @@
 //! - `merge-base`, `symbolic-ref` or `check-ignore`;
 //! - `rev-parse` with `--verify` or `--is-shallow-repository`, `config` with a `--get..`, and `cat-file` with `-e`.
 //!
-//! Options with a value before the command (`-C <dir>`, `-c <setting>`) are passed over.
+//! Options with a value before the command (`-C <dir>`, `-c <setting>`) are passed over, and `.arg(..).arg(..)` is read as one command.
 //!
-//! **Not seen, by design:** a command put together from variables, or with its option in another array; other commands whose failure is
-//! dropped (C202 reads those); other crates: `crates/paddock-run` asks one such question of its own, because it is below this tool.
+//! **Not seen, by design:** a command put together from variables, or with its option in another array or behind an `.args(..)`; other
+//! commands whose failure is dropped, such as `config --list`, `config <key>` or `rev-parse <name>` (nothing checks those here, a review looks
+//! there: C202 reads `crates/`); other crates: `crates/paddock-run` asks one such question of its own, because it is below this tool.
 //!
 //! One in, one out (PRINCIPLES): `Git::succeeds` and the product's use of `git_text`, which read each failure as a no, went with it.
 //! **Errors, blocking from day one** (ER-41), with no list of exceptions. Rust host only.
@@ -113,10 +114,21 @@ impl<'ast> Visit<'ast> for Walk {
     }
 
     fn visit_expr_method_call(&mut self, c: &'ast syn::ExprMethodCall) {
-        if c.method == "arg" {
-            self.words(c.args.iter());
+        if c.method != "arg" {
+            return syn::visit::visit_expr_method_call(self, c);
         }
-        syn::visit::visit_expr_method_call(self, c);
+        let mut chain: Vec<&syn::Expr> = c.args.iter().collect();
+        let mut start = &*c.receiver;
+        while let syn::Expr::MethodCall(before) = start
+            && before.method == "arg"
+        {
+            chain.extend(&before.args);
+            start = &before.receiver;
+        }
+        self.words(chain.iter().rev().copied());
+        for part in chain.into_iter().chain([start]) {
+            self.visit_expr(part);
+        }
     }
 
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
