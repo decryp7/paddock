@@ -21,7 +21,7 @@ pub const LIVES: &str = "PADDOCK_PROC_LIVES";
 pub const PRINTS: &str = "PADDOCK_PROC_PRINTS";
 /// Where a child writes its coverage: nowhere. Most tests end their child, and one that is ended while it writes at its own end leaves a cut
 /// file, which fails the measurement of all crates (runs 9011 and 12570). This file is left out of the measurement.
-const NO_PROFILE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
+pub const NO_PROFILE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 /// A child never outlives this, whatever the test did.
 const LIFETIME: Duration = Duration::from_secs(120);
 /// Prefix of the lines a child prints (libtest prints its own banner on the same stream).
@@ -104,6 +104,14 @@ impl Mode {
     }
 }
 
+/// What makes this test binary a child.
+pub const CHILD_ARGS: [&str; 4] = [
+    "--exact",
+    "testchild::helper_main",
+    "--nocapture",
+    "--test-threads=1",
+];
+
 /// A command that re-executes this test binary in `mode`.
 pub fn child(mode: Mode) -> Command {
     child_of(
@@ -115,12 +123,7 @@ pub fn child(mode: Mode) -> Command {
 /// A command that runs `exe` (a copy of this test binary, for tests that need a program in a folder of their own) in `mode`.
 pub fn child_of(exe: &std::path::Path, mode: Mode) -> Command {
     let mut c = crate::command(exe);
-    c.args([
-        "--exact",
-        "testchild::helper_main",
-        "--nocapture",
-        "--test-threads=1",
-    ]);
+    c.args(CHILD_ARGS);
     c.env(MODE, mode.name());
     c.env("LLVM_PROFILE_FILE", NO_PROFILE);
     c
@@ -143,7 +146,8 @@ pub fn with_ready_file(mode: Mode, ready: &std::path::Path) -> Command {
     c
 }
 
-/// A step whose programs each start the next one and end. It goes on until it is told to stop: only [`TOTAL`] links and 60 s end it before.
+/// A step whose programs each start the next one and end. The last of its [`LINKS`] stays and goes on adding points until it is told to stop,
+/// 60 s at most, so a chain that was missed is seen without many programs.
 pub struct Chain {
     /// Each link adds a point, the one that ends the chain by itself an `E`, and one that can't start the next an `X` with the reason.
     links: std::path::PathBuf,
@@ -151,8 +155,14 @@ pub struct Chain {
     until: u64,
 }
 
-/// The most links of one chain. On Linux a shell starts about 12,000 a second.
-const TOTAL: u32 = 200_000;
+/// The links of one chain. All chains of a test run together must stay under 10,000 starts, also when no end works: many starts broke
+/// macOS's program checker for the whole Mac (27 December 2026). A chain has one more program, the step itself or the last link.
+const LINKS: usize = 280;
+/// How many chains one test ends.
+const ROUNDS: usize = 10;
+/// The tests that call [`chains_end_whole`]. Each has a chain more, as its control.
+const CHAIN_TESTS: usize = 3;
+const _: () = assert!(CHAIN_TESTS * (ROUNDS + 1) * (LINKS + 2) < 10_000);
 
 impl Chain {
     fn new(dir: &std::path::Path, name: &str) -> Chain {
@@ -169,10 +179,11 @@ impl Chain {
     /// Tells `first` how the chain goes on, and gives it the piped output that closes when no link is left.
     pub fn give(&self, first: &mut Command) {
         first
+            .env(MODE, Mode::Chain.name())
             .env(READY_FILE, &self.links)
             .env(STOP, &self.stop)
             .env(UNTIL, self.until.to_string())
-            .env(LEFT, TOTAL.to_string())
+            .env(LEFT, LINKS.to_string())
             .stdout(std::process::Stdio::piped());
     }
 
@@ -187,8 +198,8 @@ impl Chain {
     }
 }
 
-/// Ends chains while they run, `rounds` times, and sees that nobody goes on once that is done. `start` starts one.
-pub fn chains_end_whole(rounds: usize, mut start: impl FnMut(&Chain) -> crate::Supervised) {
+/// Ends [`ROUNDS`] chains while they run, and sees that nobody goes on once that is done. `start` starts one.
+pub fn chains_end_whole(mut start: impl FnMut(&Chain) -> crate::Supervised) {
     // In a container nobody else may collect the links. They stay listed, and an end reads all of them before its first signal: with 12,000 it
     // took 6 s, and the chain was over by itself (run 12029).
     crate::own::become_child_subreaper();
@@ -222,7 +233,8 @@ pub fn chains_end_whole(rounds: usize, mut start: impl FnMut(&Chain) -> crate::S
         });
         goes_on()
     };
-    for round in 0..rounds {
+    let mut on_their_way = 0;
+    for round in 0..ROUNDS {
         let (chain, mut step, closed) = begin(&round.to_string());
         let (before, asked) = (chain.links(), std::time::Instant::now());
         let left = step.kill();
@@ -231,6 +243,7 @@ pub fn chains_end_whole(rounds: usize, mut start: impl FnMut(&Chain) -> crate::S
             "round {round}: the end took {took:?}, from {before} links to {}",
             chain.links()
         );
+        on_their_way += usize::from(chain.links() < LINKS as u64);
         let missed = on(&chain, &closed);
         std::fs::write(&chain.stop, "").unwrap();
         closed.join().unwrap().unwrap();
@@ -245,7 +258,7 @@ pub fn chains_end_whole(rounds: usize, mut start: impl FnMut(&Chain) -> crate::S
             "round {round}: over before its end, which shows nothing"
         );
     }
-    println!("{rounds} of {rounds} chains were cut on their way");
+    println!("{on_their_way} of {ROUNDS} chains were ended while they still started programs");
     // Positive control: a chain that nobody ends goes on until it is told to stop, and the same look sees it.
     let (chain, mut step, closed) = begin("control");
     assert!(on(&chain, &closed), "{:?}", chain.own_end());
@@ -254,6 +267,12 @@ pub fn chains_end_whole(rounds: usize, mut start: impl FnMut(&Chain) -> crate::S
     assert_eq!(end, "E");
     drop(step.kill());
     closed.join().unwrap().unwrap();
+    if on_their_way == 0 {
+        paddock_testkit::not_measured!(
+            "every chain had reached its last link before its end",
+            "give `testchild::LINKS` more links and `ROUNDS` fewer rounds"
+        );
+    }
 }
 
 /// Linux: collects the ended orphans of a group, which are this process's since it became their reaper. `own` are the group's leader and the
@@ -322,7 +341,7 @@ fn say(line: &str) {
 
 fn sleep_out() {
     let lives = std::env::var(LIVES).map_or(LIFETIME, |s| Duration::from_secs(s.parse().unwrap()));
-    // clock: matter — how long a program of the tests lives
+    // clock: matter — a program that its test forgets must end by itself
     let until = std::time::Instant::now() + lives;
     let step = match std::env::var_os(PRINTS) {
         Some(_) => Duration::from_millis(100),
@@ -351,7 +370,7 @@ pub fn lived_marker(ready: &std::path::Path) -> std::path::PathBuf {
 #[test]
 fn a_child_does_not_write_into_the_coverage_of_the_tests() {
     let told = |c: Command| {
-        // clock: matter — the guard of a test
+        // clock: matter — a test that hangs must end at last, and this one is red then
         let out = crate::run_bounded(c, crate::Limits::new(paddock_testkit::HANG_GUARD)).unwrap();
         let text = out.stdout().text().unwrap();
         let of_profile = |l: &&str| l.starts_with("LLVM_PROFILE_FILE=");
@@ -405,12 +424,14 @@ fn helper_main() {
         "chain" => {
             let number = |name| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
             let (left, until) = (number(LEFT).unwrap_or(0), number(UNTIL).unwrap_or(0));
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(u64::MAX, |d| d.as_secs());
-            let told = std::env::var_os(STOP)
-                .is_none_or(|f| std::path::Path::new(&f).try_exists().unwrap());
-            let over = left == 0 || now >= until || told;
+            let over = || {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(u64::MAX, |d| d.as_secs());
+                let told = std::env::var_os(STOP)
+                    .is_none_or(|f| std::path::Path::new(&f).try_exists().unwrap());
+                now >= until || told
+            };
             let mark = |text: &str| {
                 if let Some(links) = std::env::var_os(READY_FILE) {
                     let mut file = std::fs::File::options();
@@ -421,9 +442,18 @@ fn helper_main() {
                         .and_then(|mut f| f.write_all(text.as_bytes()));
                 }
             };
-            mark(if over { "E" } else { "." });
-            if !over && let Err(why) = child(Mode::Chain).env(LEFT, (left - 1).to_string()).spawn()
-            {
+            // The last link stays.
+            while left == 0 && !over() {
+                mark(".");
+                // pace: how often it says that it is there
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if over() {
+                mark("E");
+                return;
+            }
+            mark(".");
+            if let Err(why) = child(Mode::Chain).env(LEFT, (left - 1).to_string()).spawn() {
                 mark(&format!("X {why}"));
             }
         }
@@ -514,7 +544,7 @@ fn helper_main() {
 /// bound reads as "not gone", a false failure and never an action on another process; macOS and Linux hand out pids in sequence,
 /// so that needs the whole pid space to wrap within the hang guard.
 pub(crate) fn is_gone(pid: u32) -> bool {
-    // clock: matter — the guard of a test
+    // clock: matter — a test that hangs must end at last, and this one is red then
     let end_at = std::time::Instant::now() + paddock_testkit::HANG_GUARD;
     // conformance: pid-liveness — a test of the raw-pid answer itself or of a child this test owns
     while crate::presence(pid) != crate::Presence::Gone {

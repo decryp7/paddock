@@ -888,29 +888,29 @@ fn a_group_whose_number_another_process_has_is_not_signalled() {
     drop(s.kill());
 }
 
-/// Rounds of the chains below: one signal to the group missed a link in about one round of three on a Mac.
-const CHAIN_ROUNDS: usize = 20;
-
-/// One link as a fork of the one before, which is faster than a program. `dash` nests no function deeper than 1000, so every 500th link is
-/// a new shell; it also looks at the clock, which costs a program.
+/// One link as a fork of the one before, which is faster than a program (`dash` nests no function deeper than 1000). The last one becomes this
+/// test binary, which stays ([`Mode::Chain`](crate::testchild::Mode)).
 const LINK: &str = r#"
 end() { printf E >>"$PADDOCK_PROC_READY_FILE"; exit; }
 link() {
-    [ ! -e "$PADDOCK_PROC_STOP" ] && [ "$1" -gt 0 ] || end
+    [ ! -e "$PADDOCK_PROC_STOP" ] || end
+    [ "$1" -gt 0 ] || PADDOCK_PROC_LEFT=0 exec "$LAST" $LAST_ARGS
     printf . >>"$PADDOCK_PROC_READY_FILE"
-    if [ $(($1 % 500)) -ne 0 ]; then link $(($1 - 1)) &
-    elif [ "$(date +%s)" -lt "$PADDOCK_PROC_UNTIL" ]; then /bin/sh -c "$LINK" $(($1 - 1)) &
-    else end; fi
+    link $(($1 - 1)) &
 }
 link "$0""#;
 
 fn shell_chain(chain: &crate::testchild::Chain) -> Supervised {
     let mut cmd = crate::command("/bin/sh");
     chain.give(&mut cmd);
-    cmd.env("LINK", LINK).args([
-        "-c",
-        r#"/bin/sh -c "$LINK" "$PADDOCK_PROC_LEFT"; exec sleep 30"#,
-    ]);
+    cmd.env("LINK", LINK)
+        .env("LAST", std::env::current_exe().unwrap())
+        .env("LAST_ARGS", crate::testchild::CHILD_ARGS.join(" "))
+        .env("LLVM_PROFILE_FILE", crate::testchild::NO_PROFILE)
+        .args([
+            "-c",
+            r#"/bin/sh -c "$LINK" "$PADDOCK_PROC_LEFT"; exec sleep 30"#,
+        ]);
     Supervised::spawn(cmd).unwrap()
 }
 
@@ -956,7 +956,7 @@ fn the_last_end_of_a_guarded_group_says_who_is_left() {
 fn a_guarded_step_that_keeps_starting_programs_is_ended_whole() {
     enable_in_test_binary(ENTRY);
     let _acting = ActAsUser::here();
-    crate::testchild::chains_end_whole(CHAIN_ROUNDS, |chain| {
+    crate::testchild::chains_end_whole(|chain| {
         let step = shell_chain(chain);
         assert!(step.guard.is_some());
         step
@@ -965,7 +965,7 @@ fn a_guarded_step_that_keeps_starting_programs_is_ended_whole() {
 
 #[test]
 fn an_unguarded_step_that_keeps_starting_programs_is_ended_whole() {
-    crate::testchild::chains_end_whole(CHAIN_ROUNDS, |chain| {
+    crate::testchild::chains_end_whole(|chain| {
         let step = shell_chain(chain);
         assert!(step.guard.is_none());
         step

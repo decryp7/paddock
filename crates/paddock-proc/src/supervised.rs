@@ -1268,7 +1268,7 @@ mod tests {
     /// On every system (a job on Windows, a group elsewhere).
     #[test]
     fn a_chain_of_programs_ends_with_the_step_that_started_it() {
-        crate::testchild::chains_end_whole(10, |chain| {
+        crate::testchild::chains_end_whole(|chain| {
             let mut first = child(Mode::Chain);
             chain.give(&mut first);
             Supervised::spawn(first).unwrap()
