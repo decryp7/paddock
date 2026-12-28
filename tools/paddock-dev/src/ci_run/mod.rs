@@ -14,7 +14,7 @@
 //! What it adds (ER-27, ER-32, ER-33): every line is logged with its duration and how it ended (`ran:`, with the NTSTATUS in hex for
 //! a Windows crash code), a failure is one `::error::` line with the line, the folder and the next step, no line runs unbounded
 //! (`--max-secs`, a line's whole process tree is ended at the limit through `paddock_proc`), a phase that does not exist is an error,
-//! and a Ctrl+C or SIGTERM ends the running line's tree. The conformance project's `conformance` field becomes
+//! and a Ctrl+C or SIGTERM ends the running line's tree. At its end a phase names its tests that could not look ([`Ask`]). The conformance project's `conformance` field becomes
 //! `PADDOCK_CONFORMANCE_ARGS` (the JavaScript host's list) and `PADDOCK_CONFORMANCE_RUST_ARGS` (the Rust host's) for every line (the one copy of the check list). `E2E_INDEX` is derived from `E2E_SHARD` (`i/N`
 //! gives `i`; empty without a shard), as the end-to-end step did, and the download credential of `./dev` (`PADDOCK_DEV_TOKEN`) is not passed on. `export` in one line does not carry to the next (each line is its own shell, as before).
 
@@ -78,6 +78,12 @@ pub trait Records {
 /// Finds the recorder of the job an environment describes, for a checkout. `None`: its lines are not recorded.
 pub type FindRecords<'a> = &'a dyn Fn(&dyn Fn(&str) -> Option<String>, &Path) -> Option<Box<dyn Records>>;
 
+/// Tells the command of a line where its tests say that they could not look.
+pub type Tell<'a> = &'a dyn Fn(&mut std::process::Command);
+
+/// Runs a phase (its last argument), then says which of its tests could not look; the exit code is the phase's own (`ci_runs::step::asking`).
+pub type Ask<'a> = &'a dyn Fn(Work, &dyn Fn(&str) -> Option<String>, &mut dyn FnMut(Tell<'_>) -> i32) -> i32;
+
 /// What the lines of a phase run in.
 pub(crate) struct Job<'a> {
     /// The checkout.
@@ -88,6 +94,8 @@ pub(crate) struct Job<'a> {
     pub stop: &'a Arc<AtomicBool>,
     /// Who writes the lines down.
     pub recorder: Option<&'a dyn Records>,
+    /// Told to the command of each line.
+    pub tell: Tell<'a>,
 }
 
 /// One step of a phase.
@@ -155,10 +163,10 @@ pub fn find_root(start: &Path) -> Option<PathBuf> {
 }
 
 /// `dev ci run`: a CI step's contract (plain lines, `::error::` on failure, the failing line's exit code).
-pub fn run(args: &RunArgs, records: FindRecords<'_>, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+pub fn run(args: &RunArgs, records: FindRecords<'_>, ask: Ask<'_>, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let env: HashMap<String, String> = crate::process_env::vars().collect();
     let stop = crate::stop_signals::stop_flag();
-    run_with(args, &env, &stop, records, out, err)
+    run_with(args, &env, &stop, records, ask, out, err)
 }
 
 /// [`run`] with the environment and the stop flag given (tests).
@@ -167,6 +175,7 @@ pub fn run_with(
     env: &HashMap<String, String>,
     stop: &Arc<AtomicBool>,
     records: FindRecords<'_>,
+    ask: Ask<'_>,
     out: &mut dyn Write,
     _err: &mut dyn Write,
 ) -> i32 {
@@ -262,14 +271,18 @@ pub fn run_with(
         print_lines(&lines, out);
         return 0;
     }
-    let recorder = records(&|name| env.get(name).cloned(), &root);
-    let job = Job {
-        root: &root,
-        env: &child_env,
-        stop,
-        recorder: recorder.as_deref(),
-    };
-    execute(args, &job, &lines, out)
+    let get = |name: &str| env.get(name).cloned();
+    let recorder = records(&get, &root);
+    ask(args.kind, &get, &mut |tell| {
+        let job = Job {
+            root: &root,
+            env: &child_env,
+            stop,
+            recorder: recorder.as_deref(),
+            tell,
+        };
+        execute(args, &job, &lines, out)
+    })
 }
 
 /// The lines, one per line with the folder each runs in (`--list`).
@@ -285,7 +298,13 @@ pub(crate) fn print_lines(lines: &[Line], out: &mut dyn Write) {
 /// Runs the lines in order, each logged with its duration and end; the first failing line's exit code (`args.project` and `args.phase` name
 /// the run in its messages).
 pub(crate) fn execute(args: &RunArgs, job: &Job<'_>, lines: &[Line], out: &mut dyn Write) -> i32 {
-    let Job { root, env, stop, recorder } = *job;
+    let Job {
+        root,
+        env,
+        stop,
+        recorder,
+        tell,
+    } = *job;
     let started = Instant::now();
     let (mut ran, mut failed, mut first_code) = (0usize, 0usize, 0i32);
     let count = lines.iter().filter(|l| matches!(l, Line::Cmd { .. })).count();
@@ -334,6 +353,7 @@ pub(crate) fn execute(args: &RunArgs, job: &Job<'_>, lines: &[Line], out: &mut d
             env,
             max_secs: args.max_secs,
             stop,
+            tell,
         };
         let (code, how) = shell.run_line(&run_text, recorder, Title::given(Some(&title)), args.kind, out);
         ran += 1;
@@ -416,6 +436,7 @@ struct Shell<'a> {
     env: &'a HashMap<String, String>,
     max_secs: u64,
     stop: &'a Arc<AtomicBool>,
+    tell: Tell<'a>,
 }
 
 impl Shell<'_> {
@@ -424,7 +445,8 @@ impl Shell<'_> {
     fn run_line(&self, text: &str, recorder: Option<&dyn Records>, title: Title, work: Work, out: &mut dyn Write) -> (i32, String) {
         let _ = writeln!(out, "::group::{text}");
         let _ = out.flush();
-        let cmd = line_command(text, self.dir, self.env);
+        let mut cmd = line_command(text, self.dir, self.env);
+        (self.tell)(&mut cmd);
         let start = Instant::now();
         let program = cmd.get_program().to_string_lossy().into_owned();
         let step = Step {

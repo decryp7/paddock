@@ -177,6 +177,67 @@ fn a_step_names_the_tests_that_could_not_look_and_is_not_measured_when_all_must(
     }
 }
 
+/// `ci run` runs the coverage of `crates` in several lines (roadmap 1849). Whatever its caller says the phase is for, its tests that could not
+/// look are named, once at its end, and its exit code stays its own.
+#[test]
+fn a_phase_names_the_tests_that_could_not_look_and_keeps_its_code() {
+    let job = Job::new();
+    std::fs::create_dir(job.dir.path().join("temp")).unwrap();
+    std::fs::create_dir(job.repo().join("crates")).unwrap();
+    let blind = |test: &str| {
+        format!(
+            r#"printf '{{"test":"{test}","package":"parts","reason":"no gauge","next":"install one"}}\n' >> "$PADDOCK_NOT_MEASURED_FILE""#
+        )
+    };
+    let (a, b) = (blind("t::a"), blind("t::b"));
+    let both = [
+        "could not look: parts t::a: no gauge. Next: install one",
+        "could not look: parts t::b: no gauge. Next: install one",
+        "::warning::not measured: 2 tests (parts t::a, parts t::b); such a test counts as passed here",
+    ];
+    let gone = "::warning::not measured: which tests could not look is not known";
+    for (lines, want, said) in [
+        (vec!["true", "true"], 0, &[][..]),
+        (vec![&a, "true", &b], 0, &both[..]),
+        (vec![&a, &b, "exit 100", "true"], 100, &both[..]),
+        (vec![&a, r#"rm "$PADDOCK_NOT_MEASURED_FILE""#], 0, &[gone, "it is gone"][..]),
+        (
+            vec![r#"rm "$PADDOCK_NOT_MEASURED_FILE"; mkdir "$PADDOCK_NOT_MEASURED_FILE""#],
+            0,
+            &[gone][..],
+        ),
+        (vec![r#"echo torn >> "$PADDOCK_NOT_MEASURED_FILE""#], 0, &["1 line(s)"][..]),
+    ] {
+        let contract = serde_json::json!({ "coverage": lines }).to_string();
+        std::fs::write(job.repo().join("crates/paddock.ci.json"), contract).unwrap();
+        for (recorded, kind) in [(true, &["--kind", "test"][..]), (false, &["--kind", "test"]), (true, &[])] {
+            let mut run = job.ci(recorded);
+            run.args(["run", "crates", "coverage"]).args(kind);
+            let out = run.env_remove("PADDOCK_NOT_MEASURED_FILE").output().unwrap();
+            let err = text(&out.stderr);
+            assert_eq!(
+                out.status.code(),
+                Some(want),
+                "{lines:?} recorded {recorded}: {}{err}",
+                text(&out.stdout)
+            );
+            for line in said {
+                assert_eq!(err.matches(line).count(), 1, "{lines:?} recorded {recorded} {kind:?}: {err}");
+            }
+            assert_eq!(err.contains("not measured"), !said.is_empty(), "{lines:?}: {err}");
+        }
+    }
+    // Outside a job there is no folder for the file: a phase of tests says so, another has none to ask.
+    std::fs::write(job.repo().join("crates/paddock.ci.json"), r#"{"coverage":["true"]}"#).unwrap();
+    for (kind, said) in [("test", 1), ("check", 0)] {
+        let mut run = job.ci(false);
+        run.args(["run", "crates", "coverage", "--kind", kind]).env_remove("RUNNER_TEMP");
+        let out = run.env_remove("PADDOCK_NOT_MEASURED_FILE").output().unwrap();
+        let err = text(&out.stderr);
+        assert_eq!((out.status.code(), err.matches(gone).count()), (Some(0), said), "{kind}: {err}");
+    }
+}
+
 /// `run-test` names the file itself, and a later step of its job reads it.
 #[test]
 fn a_file_that_the_job_names_is_left_to_the_job() {

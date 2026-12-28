@@ -46,12 +46,16 @@ impl Repo {
                 NO_ROOM => Some(Box::new(NoRoom) as Box<dyn Records>),
                 _ => Some(Box::new(Stuck)),
             },
+            NOBODY_ASKS,
             &mut out,
             &mut Vec::new(),
         );
         (code, String::from_utf8(out).unwrap())
     }
 }
+
+/// Nobody asks the tests of these lines (`tests/it/ci_step.rs` does, with the real program).
+const NOBODY_ASKS: Ask<'static> = &|_, _, phase| phase(&|_| {});
 
 /// Who records these lines: [`NO_ROOM`] or [`Stuck`]; nobody when it is not set.
 const RECORDER: &str = "TEST_RECORDER";
@@ -333,7 +337,7 @@ fn a_set_stop_flag_ends_the_phase_before_the_next_line() {
     let env: HashMap<String, String> = crate::process_env::vars().collect();
     let stop = Arc::new(AtomicBool::new(true));
     let mut out = Vec::new();
-    let code = run_with(&args, &env, &stop, &|_, _| None, &mut out, &mut Vec::new());
+    let code = run_with(&args, &env, &stop, &|_, _| None, NOBODY_ASKS, &mut out, &mut Vec::new());
     assert_eq!(code, 130);
     assert!(!r.root().join("one").try_exists().unwrap());
 }
@@ -356,7 +360,7 @@ fn a_stop_ends_the_line_that_runs() {
     let (code, out) = std::thread::scope(|s| {
         let ran = s.spawn(|| {
             let mut out = Vec::new();
-            let code = run_with(&args, &env, &stop, &|_, _| None, &mut out, &mut Vec::new());
+            let code = run_with(&args, &env, &stop, &|_, _| None, NOBODY_ASKS, &mut out, &mut Vec::new());
             (code, String::from_utf8(out).unwrap())
         });
         paddock_testkit::wait::wait_until("the line runs", || r.root().join("one").try_exists().unwrap());

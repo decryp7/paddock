@@ -1637,6 +1637,23 @@ fn a_flaky_test_in_the_crates_coverage_step_is_graded_only_when_the_coverage_flo
     let items = fix_items(&o);
     assert_eq!(items.len(), 1);
     assert!(items[0].test.starts_with("paddock-ipc::it endings::"), "{items:?}");
+    // The step names its tests that could not look behind all this (roadmap 1849). They count as passed there, so neither answer changes.
+    let blind = "2026-11-24T17:53:45.0000000Z could not look: parts t::a: no gauge. Next: install one\n2026-11-24T17:53:45.0000000Z \
+                 ::warning::not measured: 1 tests (parts t::a); such a test counts as passed here\n";
+    for (log, lands) in [(CRATES_COVERAGE_FLAKY, false), (floored.as_str(), true)] {
+        let r = Run::train(9001, &c, "failure").failing_in(JOBS_9001, CRATES, &format!("{log}{blind}"));
+        let mut f = server(std::slice::from_ref(&r));
+        let o = grade(&mut f, &r, ipc_untouched());
+        assert_eq!(o.lands(), lands, "{o:?}");
+        if lands {
+            assert_eq!(fix_items(&o).len(), 1);
+        } else {
+            assert!(
+                matches!(&o.result, GradedResult::NotMeasured(why) if why.contains("coverage-gate")),
+                "{o:?}"
+            );
+        }
+    }
     // Positive control (ER-12, ER-33): the same log with the test failing both tries blocks, floor or not.
     let both = floored.replace("TRY 2 PASS", "TRY 2 FAIL").replace("FLKY-FL 2/2", "TRY 2 FAIL");
     assert_ne!(both, floored);

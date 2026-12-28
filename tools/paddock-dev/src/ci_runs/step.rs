@@ -5,7 +5,7 @@
 
 pub(crate) mod looks;
 
-use crate::ci_run::Records;
+use crate::ci_run::{Records, Tell};
 use crate::run_settings::Settings;
 use crate::stop_signals::Told;
 use clap::Args;
@@ -323,6 +323,31 @@ fn measured(files: Vec<(Asked, PathBuf)>, sum: impl Fn(&Path) -> Sum + Send + 's
 /// [`Recorder::here`] for `ci run`, which finds its checkout itself.
 pub fn records(get: &dyn Fn(&str) -> Option<String>, root: &Path) -> Option<Box<dyn Records>> {
     Some(Box::new(Recorder::here(get, Some(root), "the lines of ci run")?))
+}
+
+/// Runs `phase`, the lines of a `ci run`, and then prints which of its tests could not look, as [`run`] does it for one command; the exit code
+/// stays the phase's own. `phase` calls what it is given on the command of each line. Every phase of a CI job is asked, whatever its caller
+/// says it is for (roadmap 1849): one without tests says nothing. Outside a job only a phase of the kind test is.
+pub fn asking(kind: Work, get: &dyn Fn(&str) -> Option<String>, phase: &mut dyn FnMut(Tell<'_>) -> i32) -> i32 {
+    let in_job = var(get, "RUNNER_TEMP").is_ok();
+    let asked = StepArgs {
+        name: None,
+        kind: if in_job { Work::Test } else { kind },
+        made: Vec::new(),
+        must_look: false,
+        command: Vec::new(),
+    };
+    let looks = Looks::of(&asked, get).unwrap_or_else(|why| {
+        // It gives a code only to a step that must look.
+        looks::cannot_ask(&why, asked.must_look);
+        None
+    });
+    let code = phase(&|command| {
+        if let Some(looks) = &looks {
+            looks.tell(command);
+        }
+    });
+    looks.map_or(code, |looks| looks.after(code))
 }
 
 /// What no line of a record may hold: a step of a job is a process of its own, whose environment is the job's.
