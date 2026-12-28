@@ -109,11 +109,12 @@ jobs:
             for d in "$ci/$n"/*/deps "$ci/$n"/*/*/deps; do
               left=$((END - SECONDS)); [ "$left" -gt 5 ] || { say "FILL | $n | MISSING: the time of the job was up"; continue; }
               [ "$left" -lt 90 ] || left=90
-              { nice -n 10 timeout "$left" find "$d" -maxdepth 1 -type f -printf '%k\t%Ts\t%f\n' 2>/dev/null; echo "end	$?"; } | awk -F'\t' -v now="$now" -v n="$n${d#"$ci/$n"}" '
-                $1 == "end" { rc = $2; next }
+              { nice -n 10 timeout "$left" find "$d" -maxdepth 1 -type f -printf '%k\t%Ts\t%f\n' 2>&1; echo "end	$?"; } | awk -F'\t' -v now="$now" -v n="$n${d#"$ci/$n"}" '
+                /^find:/ { bad++; next }
+            $1 == "end" { rc = $2; next }
                 { e = $3; if (!sub(/^.*\./, ".", e)) e = "(none)"; s = $3; sub(/-[0-9a-f]{16}.*$/, "", s); s = s " " e
                   c[s]++; b[s] += $1; ce[e]++; be[e] += $1; a = int((now - $2) / 86400); g = a < 1 ? 1 : a < 3 ? 2 : a < 7 ? 3 : a < 14 ? 4 : 5; ag[g] += $1; all++; sum += $1 }
-                END { printf "%d\tFILL | %s | %d files | %.2f GiB%s\n", 4e9, n, all, sum / 1048576, (rc == 0 ? "" : " | NOT WHOLE, find ended with " rc)
+                END { printf "%d\tFILL | %s | %d files | %.2f GiB%s\n", 4e9, n, all, sum / 1048576, (rc == 0 ? "" : " | NOT WHOLE, find ended with " rc ", not known: " bad + 0)
                       printf "%d\tFILL | %s | by last write: under 1 day %.2f, 1-3 days %.2f, 3-7 days %.2f, 7-14 days %.2f, older %.2f GiB\n", 3e9, n, ag[1] / 1048576, ag[2] / 1048576, ag[3] / 1048576, ag[4] / 1048576, ag[5] / 1048576
                       for (e in ce) if (be[e] > 262144) printf "%d\tFILL | %s | kind %s | %d files | %.2f GiB\n", be[e] + 1e9, n, e, ce[e], be[e] / 1048576
                       for (s in c) if (b[s] > 262144) printf "%d\tFILL | %s | %s | %d files | %.2f GiB\n", b[s], n, s, c[s], b[s] / 1048576 }' | sort -rn | head -n 40 | cut -f 2- | lines
@@ -129,8 +130,8 @@ jobs:
           look 'account/AppData/Local/Temp' "$me/AppData/Local/Temp" 0 45
           for w in 'Docker disks:Docker/wsl' 'WSL disks:wsl' 'WSL disks in Packages:Packages'; do
             p=$me/AppData/Local/${w#*:}; [ -d "$p" ] || { say "VHDX | ${w%%:*} | place not there"; continue; }
-            { nice -n 10 timeout 30 find "$p" -maxdepth 4 -type f -iname '*.vhdx' -printf '%k\n' 2>/dev/null; echo "end $?"; } |
-              awk -v l="${w%%:*}" '$1 == "end" { rc = $2; next } { n++; s += $1 } END { printf "VHDX | %s | %d disks | %.2f GiB%s\n", l, n, s / 1048576, (rc == 0 ? "" : " | NOT WHOLE: find ended with " rc) }'
+            { nice -n 10 timeout 30 find "$p" -maxdepth 4 -type f -iname '*.vhdx' -printf '%k\n' 2>&1; echo "end $?"; } |
+              awk -v l="${w%%:*}" '/^find:/ { bad++; next } $1 == "end" { rc = $2; next } { n++; s += $1 } END { printf "VHDX | %s | %d disks | %.2f GiB%s\n", l, n, s / 1048576, (rc == 0 ? "" : " | NOT WHOLE: find ended with " rc ", not known: " bad + 0) }'
           done
           for d in /c/* /c/.[!.]*; do
             n=${d##*/}; case "$n" in Windows|Users|gitea-runner) continue;; esac
