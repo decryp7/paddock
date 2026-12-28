@@ -298,7 +298,8 @@ fn the_planner_treats_an_inactive_apps_rows_as_the_row_table_declares() {
     }]);
     let planned = plan_gates(&with_audit, &change(&["apps/dyno/crates/dyno-core/src/a.rs"]), &off);
     let mut checked = 0;
-    for k in ROWS.iter().filter(|k| k.per_workspace) {
+    // No app has the look for dropped errors.
+    for k in ROWS.iter().filter(|k| k.per_workspace && k.name != "dropped-errors") {
         let id = format!("{} apps/dyno", k.name);
         let ran = ids(&planned).contains(&id);
         let skipped = planned

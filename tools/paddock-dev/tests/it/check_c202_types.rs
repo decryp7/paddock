@@ -310,7 +310,7 @@ fn build_the_command_says_by_its_exit_what_it_found() {
         open.text
     );
     let broken = run("pub fn f() -> u8 { nothing }\n").unwrap_err();
-    assert_eq!(broken.exit, Exit::CheckBroken);
+    assert_eq!(broken.exit, Exit::NotMeasured);
     assert!(broken.message.contains("not measured"), "{}", broken.message);
     let right = format!("{HEAD}pub fn f(o: Option<u8>) -> u8 {{ o.unwrap_or(1) }}\n");
     assert_eq!(run(&right).unwrap().exit, Exit::Ok);
@@ -322,7 +322,7 @@ fn build_the_command_says_by_its_exit_what_it_found() {
         // Root reads it all the same (the containers of CI).
         if std::fs::read_dir(&locked).is_err() {
             let unread = run(&right).unwrap_err();
-            assert_eq!(unread.exit, Exit::CheckBroken);
+            assert_eq!(unread.exit, Exit::NotMeasured);
             assert!(unread.message.contains("locked"), "{}", unread.message);
         }
     }
@@ -348,7 +348,7 @@ fn build_a_clippy_that_finds_no_planted_place_is_not_measured() {
     let blind = "[build]\nrustflags = [\"--cap-lints\", \"allow\"]\n";
     std::fs::write(root.join("crates/.cargo/config.toml"), blind).unwrap();
     let out = command(Area::Crates, Some(root.clone()), Some(root.join("target")), false, &start).unwrap_err();
-    assert_eq!(out.exit, Exit::CheckBroken);
+    assert_eq!(out.exit, Exit::NotMeasured);
     assert!(out.message.contains("[2, 3, 4, 6] it found []"), "{}", out.message);
 }
 
@@ -412,6 +412,6 @@ fn the_option_tool_asks_for_the_tool() {
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.code() == Some(7) && said.contains(again), "{more:?}: {said}");
+        assert!(out.status.code() == Some(6) && said.contains(again), "{more:?}: {said}");
     }
 }

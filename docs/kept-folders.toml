@@ -55,7 +55,7 @@ sites = ["tools/paddock-dev/src/generators/run.rs"]
 
 [[entry]]
 id = "worktree-build"
-path = "<dev-targets>/<worktree key>-<workspace> (printed by `./dev worktree build-dir <workspace>`; with `--windows-lint` the folder `xwin` in it), and any folder directly in <dev-targets> that a `./dev run -- cargo ...` names as its build folder"
+path = "<dev-targets>/<worktree key>-<workspace> (printed by `./dev worktree build-dir <workspace>`; with `--windows-lint` the folder `xwin` in it; the look for dropped errors by type builds in `dropped-errors` in it), and any folder directly in <dev-targets> that a `./dev run -- cargo ...` names as its build folder"
 shared_by = "one worktree and one workspace of it (the folder an agent hands cargo as `--config build.target-dir`)"
 key = "the worktree (kept_folders::worktree_key: its folder name and a hash of its resolved path) and the workspace name"
 lock = "cargo's own build lock for one build; one agent builds in its worktree; rows of a push check that share a folder take turns through the push's folder lock"
@@ -127,14 +127,14 @@ sites = []
 
 [[entry]]
 id = "pre-push-targets"
-path = "<worktree root>/pre-push/targets/<workspace> (and <workspace>/xwin for the Windows lint)"
+path = "<worktree root>/pre-push/targets/<workspace> (and <workspace>/xwin for the Windows lint, <workspace>/dropped-errors for the look for dropped errors by type)"
 shared_by = "the push gate of every commit that is not a worktree's clean HEAD"
 key = "the workspace; such a push builds a throw-away checkout of the pushed commit, so its files are newer than any earlier build and cargo's mtime check always rebuilds them (the gen-check defect cannot occur)"
 lock = "one lock file per build folder (build-locks/), taken for the whole row, waited for outside the heavy slot (exec.rs lock_build_folder); cargo's own lock beneath it"
 owner = "./dev check --pre-push (pre_push/kept.rs)"
 cap = "20 GiB per folder (kept::CAP_GB, the CI host runners' cap_folder: incremental caches first, then the folder)"
 eviction = "after a gate run, at most once an hour: incremental folders not written for 3 days, then the cap; a folder a build holds is skipped and said"
-sites = ["tools/paddock-dev/src/pre_push/mod.rs", "tools/paddock-dev/src/pre_push/gates/clippy.rs"]
+sites = ["tools/paddock-dev/src/pre_push/mod.rs", "tools/paddock-dev/src/pre_push/gates/clippy.rs", "tools/paddock-dev/src/pre_push/gates/dropped_errors.rs"]
 
 [[entry]]
 id = "pre-push-trees"

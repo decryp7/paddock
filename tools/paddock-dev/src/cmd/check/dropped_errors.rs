@@ -7,7 +7,7 @@ use std::path::PathBuf;
 pub const ORDER: u32 = 65;
 
 /// C202 for the forms that need the types: Clippy finds `unwrap_or`, `unwrap_or_default`, `is_ok_and` and `map_or` on a `Result` in the shared
-/// crates, or with `--tool` in this tool, and C202 judges each place. It reads what this system builds. Exit 5 with a finding; exit 7, "not measured", when
+/// crates, or with `--tool` in this tool, and C202 judges each place. It reads what this system builds. Exit 5 with a finding; exit 6, "not measured", when
 /// Clippy could not look.
 #[derive(clap::Args)]
 pub(crate) struct Args {
@@ -37,7 +37,7 @@ pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
     let done = types::command(area, root, target_dir, windows, &types::start);
     // CI shows a line as an annotation only when `::error::` begins it.
     if let Err(e) = &done
-        && e.exit == Exit::CheckBroken
+        && e.exit == Exit::NotMeasured
     {
         let _ = writeln!(io.err, "::error::{}", e.message);
     }

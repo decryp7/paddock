@@ -12,6 +12,7 @@ const FULL: &[&str] = &[
     "commit-lint",
     "conformance",
     "conformance-tests",
+    "dropped-errors crates",
     "fmt crates",
     "gates-register",
     "keychain",

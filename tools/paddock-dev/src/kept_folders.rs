@@ -59,6 +59,9 @@ pub fn worktree_key(root: &Path) -> String {
 /// check and `build-dir` read the name here.
 pub const WINDOWS_LINT: &str = "xwin";
 
+/// The folder of the look for dropped errors inside a build folder: one of its own, because it runs Clippy with other lints than the push check.
+pub const DROPPED_ERRORS: &str = "dropped-errors";
+
 /// Makes `dir` (and its parents) and gives it the owner record of a build folder that serves `worktree`; an existing record is only
 /// touched (its last use moves), so the folder keeps its creation time and owner. One that cannot be read is left as it is, and `Err` says
 /// so: whose folder it is is not known.

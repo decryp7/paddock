@@ -12,6 +12,8 @@ Conventional Commits; one semver tag for the whole repo.
 - C202 also refuses `.flatten()` over the entries of a folder and `.is_ok()` or `.is_err()` of a look at the disk, in the shared crates as well. A
   conversion of text, such as `Regex::new` or `try_into`, passes.
 - `./dev check dropped-errors --tool` looks for the forms that need the types in the developer tool; CI runs it on every system.
+- The push check has a new row, `dropped-errors <workspace>`: this look, when Rust code of `crates/` or of the tool changed. When it can't look, it is
+  "not measured" and the push stops. Before, only CI asked. The command now ends with 6 instead of 7 when it can't look.
 - C201: a file that is shipped and whose name says test is red, because many checks leave such a file out. Three were renamed:
   `ci_setup_windows.rs`, `cmd/ci/setup_windows_tests_.rs` (the command keeps its name) and `merge_check/lost_test_check.rs`; `host_tests` is a folder now.
 - The variables of the setup tests, `PADDOCK_SETUP_*`, are declared in `paddock-ci-config`. No check had seen that they were not.

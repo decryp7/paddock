@@ -410,7 +410,7 @@ fn cargo_folder(workspace: &Path, start: Start<'_>) -> Result<PathBuf, String> {
 pub fn command(area: Area, root: Option<PathBuf>, target: Option<PathBuf>, windows: bool, start: Start<'_>) -> Result<Report, CliError> {
     let root = crate::repo_root::repo_root(root.as_deref())?;
     let not_measured = |why: String| {
-        CliError::new(Exit::CheckBroken, format!("C202 by type: not measured. {why}")).with_hint(match area {
+        CliError::new(Exit::NotMeasured, format!("C202 by type: not measured. {why}")).with_hint(match area {
             Area::Crates => "Repair the cause named above and run `./dev check dropped-errors` again: nobody has looked yet.",
             Area::Tool => "Repair the cause named above and run `./dev check dropped-errors --tool` again: nobody has looked yet.",
         })
@@ -421,7 +421,9 @@ pub fn command(area: Area, root: Option<PathBuf>, target: Option<PathBuf>, windo
     let target = match target {
         // Cargo starts in the folder of the workspace, where a relative path would mean another folder.
         Some(dir) => std::path::absolute(&dir).map_err(|why| not_measured(format!("{} is no path: {why}", dir.display())))?,
-        None => cargo_folder(&workspace, start).map_err(not_measured)?.join("dropped-errors"),
+        None => cargo_folder(&workspace, start)
+            .map_err(not_measured)?
+            .join(crate::kept_folders::DROPPED_ERRORS),
     };
     let clippy = Clippy {
         area,

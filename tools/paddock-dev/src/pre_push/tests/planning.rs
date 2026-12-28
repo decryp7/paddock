@@ -21,6 +21,37 @@ fn a_dyno_core_change_regenerates_the_wire_fixtures_and_others_skip_it() {
     );
 }
 
+/// The look for dropped errors by type runs for the shared crates and for the tool when their own code changed, and for the tool when a crate that it
+/// uses did. A child that could not look says exit 6, which is "not measured"; a red proof doesn't compile the branch's code at all.
+#[test]
+fn the_look_for_dropped_errors_runs_where_rust_code_changed() {
+    let (crates, tool) = ("dropped-errors crates", "dropped-errors tools/paddock-dev");
+    let both = json!({"packages": {"crates": ["paddock-proc"], "tools/paddock-dev": ["paddock-dev"]}});
+    let alone = json!({"packages": {"crates": ["paddock-proc"]}});
+    for (plan, file, want) in [
+        (&both, "crates/paddock-proc/src/lib.rs", vec![crates, tool]),
+        (&alone, "crates/paddock-proc/src/lib.rs", vec![crates]),
+        (&both, "tools/paddock-dev/src/lib.rs", vec![tool]),
+        (&both, "crates/README.md", vec![]),
+        (&both, "docs/x.md", vec![]),
+    ] {
+        let planned = plan_gates(plan, &change(&[file]), &facts());
+        let got: Vec<String> = ids(&planned).into_iter().filter(|i| i.starts_with("dropped-errors")).collect();
+        assert_eq!(got, want, "{file}");
+    }
+    let planned = plan_gates(&both, &change(&["crates/paddock-proc/src/lib.rs"]), &facts());
+    let rows: Vec<&Gate> = run_gates(&planned)
+        .into_iter()
+        .filter(|g| g.id.starts_with("dropped-errors"))
+        .collect();
+    assert_eq!(rows[0].args.join(" "), "check dropped-errors --target-dir /t/dropped-errors");
+    assert_eq!(rows[1].args.join(" "), "check dropped-errors --tool --target-dir /t/dropped-errors");
+    assert!(rows.iter().all(|g| g.heavy && g.child_builds && g.program == "/x/dev"));
+    for id in [crates, tool] {
+        assert!(!crate::gate_rows::runs_on_red_proof(id) && !crate::gate_rows::is_slow(id) && !crate::gate_rows::advisory_at_push(id));
+    }
+}
+
 /// C100 in the push gate (user, 2026-11-17): a new conformance check that no CI line runs landed unwired twice (four checks on
 /// 2026-11-12, C138 on 2026-11-17). The row runs on every push, as the conformance row does (ER-41; review: a hand list of C100's
 /// inputs missed apps/dyno/paddock.ci.json, so a change from `--only C13` to C57 was skipped and passed, ER-42).
@@ -339,7 +370,7 @@ fn a_change_to_a_lockfile_plans_the_generator_row_with_its_lockfile_and_notices_
 
 /// Exactly the `./dev` child that builds is marked as one ([`gates::Gate::child_builds`]), and it is no heavy row itself.
 #[test]
-fn the_golden_row_is_the_one_child_that_builds() {
+fn the_children_that_build_are_the_golden_row_and_the_look_for_dropped_errors() {
     let mut f = facts();
     f.goldens = Ok(vec!["ci-run-golden".into()]);
     let c = Change {
@@ -358,7 +389,8 @@ fn the_golden_row_is_the_one_child_that_builds() {
         .filter(|g| g.child_builds)
         .map(|g| (g.id.clone(), g.heavy))
         .collect();
-    assert_eq!(of, [("goldens".to_string(), false)]);
+    // The look gives its build no step of its own, so its row is the step.
+    assert_eq!(of, [("dropped-errors crates".to_string(), true), ("goldens".to_string(), false)]);
 }
 
 /// The shared-crate dependency guard runs when a manifest, a lockfile, the hack config or the pins file changed, with `./dev locks guard`

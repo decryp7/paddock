@@ -137,6 +137,26 @@ uses it, results in
   of the time on Linux and 2.1 to 2.4 % on Windows. The bound leaves out what the system does for the flush in threads of its own, the question for
   the free room, and the time after a step's last reading. It does not show that the share is below 1 % of one processor.
 
+### 2026-12-28, `./dev check dropped-errors` again after a change, for the push row (fix/no-lost-errors, roadmap 1835)
+
+- **Commit:** e978cda55c.
+- **Machine:** Mac mini M4 Pro, 14 cores.
+- **Load:** 27 to 58 from other work, and 34 to 202 while the jobs of a landing ran.
+- **Command:** `./dev check dropped-errors` and the same with `--tool`, each with a `--target-dir` of its own.
+- **Numbers** (seconds, single runs):
+
+  | Changed | Load | crates | tool |
+  |---|---|---|---|
+  | first run, new folder | 27 to 45 | 54 | 33 |
+  | nothing | 44 to 58 | 1 to 4 | 1 to 2 |
+  | a line in paddock-env | 32 to 36 | 3, 4 | 5 |
+  | a line in paddock-env | 161 to 194 | 23 | 60, 62 |
+  | a line in cargo-paddock-plugin | 34 | 3 | - |
+  | a line in cargo-paddock-plugin | 160 to 202 | 18, 29 | - |
+  | the tool's `lib.rs` touched | 51 to 55 | - | 7, 7, 15 |
+
+- **Notes:** the folders hold 1.2 GB (crates) and 0.7 GB (tool).
+
 ### 2026-12-26, `./dev check dropped-errors`, C202 by type (feat/c202-more-forms, roadmap 1780)
 
 - **Commit:** in CI d41e86747c (trial 12423, merged as 6c174bc5bd); on the Mac, with and without `--windows`, 43df922283.

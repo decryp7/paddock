@@ -165,6 +165,8 @@ pub const ROWS: &[RowKind] = &[
         inactive: Inactive::Runs,
         ..per_workspace("clippy-windows")
     },
+    // A landing stopped on it on 28 December 2026: only CI asked (roadmap 1835). Not `reads_only`: it compiles the tree.
+    per_workspace("dropped-errors"),
     RowKind {
         sync: Sync::Present,
         main_push: true,

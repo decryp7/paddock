@@ -10,6 +10,7 @@ mod audits;
 mod clippy;
 mod commit_lint;
 mod conformance;
+mod dropped_errors;
 mod goldens;
 mod job_model;
 mod locks_guard;
@@ -33,6 +34,7 @@ pub(super) use clippy::windows_skip_reason;
 use clippy::{host_clippy_row, inactive_windows_unreached, windows_clippy_row};
 use commit_lint::commit_lint;
 use conformance::{approval_stage_env, conformance, conformance_tests};
+use dropped_errors::dropped_errors;
 use goldens::goldens;
 use job_model::job_model;
 use locks_guard::locks_guard;
@@ -99,7 +101,7 @@ pub struct Gate {
     /// ([`crate::ci_run::job_env`]) less the secrets, not the [`crate::child_env::PASS`] list of the other rows.
     pub ci_env: bool,
     /// The row is a `./dev` child that builds (`gen check`): its exit 6 says that it did not look, and no such row starts after a red static
-    /// one. It is never [`Gate::heavy`] itself: the child gives each build its own step.
+    /// one. It is [`Gate::heavy`] itself only when the child doesn't give its build a step of its own (`dropped-errors`).
     pub child_builds: bool,
     /// The row runs nextest (`tests <ws>`, `overlap-tests <ws>`): the executor names a not-measured file for it
     /// ([`paddock_env::not_measured`]) and reads it after the run. A test that recorded itself there could not look: the row is
@@ -449,6 +451,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
         out.push(host_clippy_row(&ws, all_features, facts));
         out.push(windows_clippy_row(&ws, all_features, facts));
     }
+    out.extend(dropped_errors(plan, &own, facts));
     if workspaces(plan).is_empty() {
         out.push(skip::not_reached(
             &proof,
