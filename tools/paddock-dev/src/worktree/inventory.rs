@@ -1086,6 +1086,7 @@ mod tests {
             crate::kept_folders::record_owner(&kept, "dev:build", &wt).unwrap();
             let env = |k: &str| (k == crate::places::DEV_TARGETS_ENV).then(|| targets.to_str().unwrap().to_string());
             let said = if dropped {
+                repo.git().text(&["worktree", "lock", wt.to_str().unwrap()]).unwrap();
                 let me = Caller::resolve(Some("me"), None, &|_| None).unwrap();
                 claim(&repo, &me, &wt).unwrap();
                 let opts = DropOptions {
@@ -1097,8 +1098,12 @@ mod tests {
                 clean_in(&repo, "HEAD", false, None, &caller(), Ok(Vec::new()), &env).unwrap()
             };
             assert!(!wt.try_exists().unwrap(), "{}", said.text);
-            assert!(!kept.try_exists().unwrap(), "dropped {dropped}: {}", said.text);
             assert!(said.text.contains("-crates"), "{}", said.text);
+            // Without a list of the programs (Windows) nobody can tell whether one works in it: it stays, and the line says so.
+            match procs::process_folders() {
+                Ok(_) => assert!(!kept.try_exists().unwrap(), "dropped {dropped}: {}", said.text),
+                Err(why) => assert!(kept.try_exists().unwrap() && said.text.contains(&why), "{}\n{why}", said.text),
+            }
         }
     }
 
