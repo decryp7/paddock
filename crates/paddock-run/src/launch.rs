@@ -82,9 +82,11 @@ const LAST_LINES: Duration = Duration::from_secs(5);
 
 /// [`LAST_LINES`], or longer under test: a test reads the record right after the end, and on a machine that stands still the short wait is
 /// over first. One that starts the program asks for it by the variable, which only a build for tests reads; the tests of this crate, which run
-/// steps in their own process, always have it. A test about the short wait hands it to [`run_waiting`].
+/// steps in their own process, have it. A test about the short wait hands it to [`run_waiting`], or asks for it by `wait_as_a_person` when the
+/// step is started by other code.
 fn last_lines() -> Duration {
-    if cfg!(test) {
+    #[cfg(test)]
+    if !AS_A_PERSON.get() {
         return crate::disk::LONGEST;
     }
     static LINES: OnceLock<Duration> = OnceLock::new();
@@ -683,6 +685,8 @@ fn named(id: ProcessId) -> String {
 
 #[cfg(test)]
 thread_local! {
+    /// Whether the launcher on this thread waits for a record as long as a person does, and not as long as a test.
+    static AS_A_PERSON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// What the next [`end_all`] on this thread says: no test can make a program that the system does not end.
     static LEFTOVER: std::cell::Cell<Option<Leftover>> = const { std::cell::Cell::new(None) };
     /// Who is still there when the command of the next step on this thread has ended: no test can make a member of its group unreadable.
@@ -699,6 +703,12 @@ thread_local! {
     static STAYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Each look below a stopped command that the step on this thread took: when, and whether the command had ended.
     static LOOKS: std::cell::RefCell<Vec<(Instant, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// From now on the steps that this thread starts wait for their record as long as a person's do ([`LAST_LINES`]).
+#[cfg(all(test, unix))]
+pub(crate) fn wait_as_a_person() {
+    AS_A_PERSON.set(true);
 }
 
 /// Whether the programs below a stopped command are to be looked for again: each look reads every process of the machine, so it is taken
@@ -1383,6 +1393,7 @@ impl Watch {
         // Nobody measures files on a disk that is silent for the end.
         // conformance: dropped-error — it stays in `said`, and the match below says it
         if let Ok(None) = said {
+            // No test holds `self.lines` here: it matters only when the measuring and the disk together take longer than 65 s.
             // clock: matter — the same, with the time to measure what the step made
             said = answer.recv_timeout(self.lines + MADE_TIME);
         }
