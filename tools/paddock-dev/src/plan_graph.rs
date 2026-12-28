@@ -520,7 +520,7 @@ pub fn narrow_workspace_legs(
                 return l;
             }
             let before = l["test_filter"].as_str().unwrap_or("").to_string();
-            l["test_filter"] = json!(crate::host_test_plan::and_filters(&before, &nextest));
+            l["test_filter"] = json!(crate::host_tests::and_filters(&before, &nextest));
             if l["os"] != LINUX {
                 l["test_packages"] = json!(hosts.iter().cloned().collect::<Vec<_>>().join(" "));
             }

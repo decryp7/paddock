@@ -98,7 +98,7 @@ pub mod git_ask;
 pub mod git_diff;
 pub mod git_env;
 pub mod hook;
-pub mod host_test_plan;
+pub mod host_tests;
 pub mod http;
 pub mod input_hash;
 pub mod ipc_endpoints;

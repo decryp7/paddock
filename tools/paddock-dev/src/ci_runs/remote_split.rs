@@ -1,11 +1,11 @@
 //! The two halves of a `Split` gate row (user decision 481a, ER-52; docs/plans/remote-gate-rows.md): the Linux job runs every reached
 //! package, the Mac keeps only the packages whose tests behave differently per OS (the placement derived from the code,
-//! [`crate::host_test_plan`]). Pure: the reach and the placement are passed in.
+//! [`crate::host_tests`]). Pure: the reach and the placement are passed in.
 //!
 //! Fail closed (ER-33): a workspace with no placement (not scoped, or one that could not be read) keeps the whole row on the Mac, as it
 //! ran before, and sends nothing to the runner, because a half of an unknown split would let a package run nowhere.
 
-use crate::host_test_plan::{HostScope, and_filters};
+use crate::host_tests::{HostScope, and_filters};
 use crate::plan_ci::package_filterset;
 
 /// Where each half of one row runs, as nextest filtersets (empty: every test).

@@ -21,7 +21,7 @@
 //! shows both streams.
 
 use crate::git::Git;
-use crate::host_test_plan::HostTests;
+use crate::host_tests::HostTests;
 use crate::http::Http;
 use crate::plan::{Request, planned, planned_with_graph};
 use crate::plan_ci::{
@@ -594,7 +594,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         // OS-scoped tests: the packages and filterset of the app's macOS leg of its own workflow (debrief.yml's `rust tests (macOS)`), from
         // its `hostTests`; empty when it declares none, so the job tests everything as before. A rerun writes its own filter instead.
         if let Some(path) = env("GITHUB_OUTPUT") {
-            let host = crate::host_test_plan::read(
+            let host = crate::host_tests::read(
                 graph.config(app),
                 &format!("apps/{app}/paddock.ci.json"),
                 &graph.derived(&format!("apps/{app}")).map_err(|e| fail(e.to_string()))?,
@@ -905,12 +905,12 @@ pub(crate) const CRATES_CONTRACT: &str = "crates/paddock.ci.json";
 pub(crate) const PADDOCK_DEV_CONTRACT: &str = "tools/paddock-dev/paddock.ci.json";
 
 /// The `hostTests` of the contract at `path` (from the repository root); `None` when the file or the field is absent.
-pub(crate) fn read_host_tests(root: &Path, path: &str, derived: &crate::host_test_plan::Derived) -> Result<Option<HostTests>, String> {
+pub(crate) fn read_host_tests(root: &Path, path: &str, derived: &crate::host_tests::Derived) -> Result<Option<HostTests>, String> {
     let Ok(text) = std::fs::read_to_string(root.join(path)) else {
         return Ok(None);
     };
     let contract = crate::ci_run::contract::parse(path, &text)?;
-    crate::host_test_plan::read(&contract, path, derived)
+    crate::host_tests::read(&contract, path, derived)
 }
 
 /// The workflow file a run names (`ci.yml`), from this checkout; `None` for a name that is not a plain file name.

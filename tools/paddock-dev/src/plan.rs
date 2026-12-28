@@ -60,12 +60,12 @@ pub struct Placements {
     root: PathBuf,
     files: Vec<String>,
     /// By workspace folder: its contract's path, and the answer once it was asked for.
-    of: BTreeMap<String, (String, OnceLock<Result<crate::host_test_plan::Derived, String>>)>,
+    of: BTreeMap<String, (String, OnceLock<Result<crate::host_tests::Derived, String>>)>,
 }
 
 impl Placements {
     /// The placement of `workspace` is `derived` (a graph built by hand).
-    pub fn insert(&mut self, workspace: String, derived: crate::host_test_plan::Derived) {
+    pub fn insert(&mut self, workspace: String, derived: crate::host_tests::Derived) {
         let contract = format!("{workspace}/paddock.ci.json");
         self.of.insert(workspace, (contract, OnceLock::from(Ok(derived))));
     }
@@ -80,9 +80,9 @@ impl Placements {
         self.of.values().filter(|(_, cell)| cell.get().is_some()).count()
     }
 
-    fn of(&self, workspace: &str) -> Result<crate::host_test_plan::Derived, GraphError> {
+    fn of(&self, workspace: &str) -> Result<crate::host_tests::Derived, GraphError> {
         let Some((contract, cell)) = self.of.get(workspace) else {
-            return Ok(crate::host_test_plan::Derived::default());
+            return Ok(crate::host_tests::Derived::default());
         };
         cell.get_or_init(|| {
             let bulk = crate::os_placement::DiskBulk(self.root.clone());
@@ -124,7 +124,7 @@ impl RepoGraph {
     /// # Errors
     ///
     /// When it cannot be derived: the caller fails, it never takes fewer host tests than the code needs.
-    pub fn derived(&self, root: &str) -> Result<crate::host_test_plan::Derived, GraphError> {
+    pub fn derived(&self, root: &str) -> Result<crate::host_tests::Derived, GraphError> {
         self.host.of(root)
     }
 

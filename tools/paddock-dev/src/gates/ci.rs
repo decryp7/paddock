@@ -461,10 +461,10 @@ fn app_legs(app: &str, contract: &Json, webkit: bool) -> Result<Vec<BTreeMap<Str
     let flag = |b: bool| if b { "true" } else { "false" }.to_string();
     // A malformed `hostTests` is an error here as in `plan_ci::matrix`, never a silent "not scoped".
     // The gate binds the leg keys and the workflow wiring, not the package lists: the placement derived from the code is not read here.
-    let host = crate::host_test_plan::read(
+    let host = crate::host_tests::read(
         contract,
         &format!("apps/{app}/paddock.ci.json"),
-        &crate::host_test_plan::Derived::default(),
+        &crate::host_tests::Derived::default(),
     )?;
     let mut legs: Vec<BTreeMap<String, String>> = Vec::new();
     for os in oses {
