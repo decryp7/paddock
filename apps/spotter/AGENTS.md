@@ -6,7 +6,7 @@ adapters (`crates/spotter-sources`), the engine (`crates/spotter-engine`), the r
 Tauri 2 shell (`app/src-tauri`) and an Angular UI (`app/src`). It is part of the Paddock suite and is local only: no
 cloud, no telemetry. See README.md, `docs/adr/` and `docs/suite-lessons.md` (follow every lesson in it).
 
-<!-- paddock:block rules rev=4b0a7b88 -->
+<!-- paddock:block rules rev=2817ff90 -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -472,8 +472,9 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     rejects one that has none (ER-33, user, 2026-11-17).
 72. **No shipped Paddock process uses the macOS Keychain.** On macOS, no app, agent, helper, service or CLI that a release ships calls a Keychain
     item or keychain-file API, or runs a `security` subcommand that touches a keychain; its secrets live in owner-only files. Linking
-    `Security.framework` for TLS trust is allowed. C99 checks it (ADR 0057). *Why:* our builds are not signed with a lasting identity, so each
-    update loses silent access to its own items, and a blocked call waits with no time limit and no window.
+    `Security.framework` for TLS trust is allowed. C99 checks it (ADR 0057). It stays when the apps get a
+    signature of their own (user, 28 December 2026). *Why:* files work on every system, are built and tested, and one rule is simpler. Without a lasting
+    signature each update also loses silent access to its own items, and a blocked call waits with no time limit and no window.
 
 ### Design decisions (user, 2026-11-11; ER-37)
 76. **Measure a design against common practice before paying for it.** Before an ADR or design is accepted, it states how

@@ -8,7 +8,7 @@
   (installers before landing; its dispatches are the "branch runs" here), rule 71 / ER-33 (a check counts only if its
   probe has shown it can see the thing), rule 48 (benchmarks recorded), ER-27 (logs explain every failure). ADR 0022
   (`./dev`: "release and tag jobs bypass every cache", which the workflows do not implement, §2.4). ADR 0025 (job
-  isolation: slots, kept folders); its §8 "one job per Linux host" is superseded by ADR 0074 I7 and ADR 0080 (line 448): up
+  isolation: slots, kept folders); its §8 "one job per Linux host" does not hold any more (ADR 0111 and ADR 0080, "Consequences"; ADR 0074 is withdrawn, decision 917): up
   to four containers share `/sccache`. ADR 0080 (CI speed; its D4 shared cache service must not reach a tag run, D9). The
   kept-clone `fresh` input of `030ef0d8e` on `train/2026-11-09-3` (a first step, §2.5).
 - Number: free on every `origin` branch on 2026-11-10 (`git ls-tree` of every remote branch: no `008[1-9]` ADR).

@@ -474,8 +474,9 @@ every open origin branch), which replaces every citation and sets the rule field
     rejects one that has none (ER-33, user, 2026-11-17).
 72. **No shipped Paddock process uses the macOS Keychain.** On macOS, no app, agent, helper, service or CLI that a release ships calls a Keychain
     item or keychain-file API, or runs a `security` subcommand that touches a keychain; its secrets live in owner-only files. Linking
-    `Security.framework` for TLS trust is allowed. C99 checks it (ADR 0057). *Why:* our builds are not signed with a lasting identity, so each
-    update loses silent access to its own items, and a blocked call waits with no time limit and no window.
+    `Security.framework` for TLS trust is allowed. C99 checks it (ADR 0057). It stays when the apps get a
+    signature of their own (user, 28 December 2026). *Why:* files work on every system, are built and tested, and one rule is simpler. Without a lasting
+    signature each update also loses silent access to its own items, and a blocked call waits with no time limit and no window.
 
 ## Design decisions (user, 2026-11-11; ER-37)
 76. **Measure a design against common practice before paying for it.** Before an ADR or design is accepted, it states how

@@ -2,10 +2,13 @@
 
 - Status: Accepted (decided by the user, 28 December 2026: to main as accepted). The project's notes of 7 November 2026 record D1 to D4 as
   recommended and D5 as not tested. Brought to main unchanged from `d37b7f452c`, except for these lines. Proposed 2026-11-06.
-- State on 28 December 2026: built for Dyno and Pitwall, with check C99. Debrief, Pitcrew and Spotter have 16 waivers (`paddock.waivers.toml`).
-  No longer true below: the release check of §6 (the local test machines are gone, rule 101), the 11 waivers with end dates, and that a
-  self-signed certificate does not help: a trial of 9 November 2026 showed that one lasting certificate keeps access (ADR 0079, on the branch
-  `docs/adr-scrutineer`). Our apps are not signed that way today, so the rule holds.
+- State on 28 December 2026: built for Dyno and Pitwall, with check C99. Debrief, Pitcrew and Spotter have 15 waivers, and one is for a Dyno test
+  (`paddock.waivers.toml`). Three points of the text below no longer fit and are corrected here (decided by the user, 28 December 2026): the release check of §6 (the
+  local test machines are gone, rule 101); the 11 waivers with end dates (there are 16, without dates); and that a self-signed certificate does not help:
+  a trial of 9 November 2026 showed that one lasting certificate keeps access (ADR 0079, on the branch `docs/adr-scrutineer`).
+- Also decided by the user, 28 December 2026: the cases of §6 are the checklist for roadmap entry 1159, gone through by hand on the user's test machine before a
+  release. Spotter, Debrief and Pitcrew follow with their move to GPUI, and the waivers stay until then. "No Keychain" stays, also when the apps have a
+  signature of their own; only the reason changes: files work on every system, are built and tested, and one rule is simpler.
 - Date: 2026-11-06
 - Related: ER-21 / rule 40 (a recurring bug means a missing design rule), ER-33 (a release check counts only with a
   positive control), rule 10 (nothing long on the UI thread), rule 12 (the UI never times out a job), rule 23 (ad-hoc

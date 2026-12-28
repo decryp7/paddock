@@ -1,6 +1,6 @@
 # 42. One owner per shared harness, and smaller merge batches: a home branch per harness, size and age caps, CI once per tree
 
-- Status: Withdrawn (decision 917 of 22 December 2026): docs/harnesses.toml was never built, and one branch lands at a time (decision 709). The text below is history. Before: Accepted (2026-11-03), by the user, who approved this redesign on 2026-11-03 (ER-21 redesigns, item 6)
+- Status: Withdrawn (decision 917 of 22 December 2026): docs/harnesses.toml was never built, and one branch lands at a time (decision 709). **Except for §5, which holds** as [its amendment of 22 November 2026](amendments/0042-ci-verdict-reuse-2026-11-22.md) says: a commit is tested once, with one key (`test_cache/key.rs`). The rest is history. Before: Accepted (2026-11-03), by the user, who approved this redesign on 2026-11-03 (ER-21 redesigns, item 6)
   and decided its open points the same day (Decisions of the user), after the independent review approved it (round 1
   and a delta re-review, 2026-11-03).
 - Date: 2026-11-03

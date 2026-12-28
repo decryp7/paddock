@@ -8,7 +8,7 @@
   ER-28 (a cause is confirmed by measurement), ER-31 (release impact), ER-33 / rule 71 (a check counts only with a
   positive control), rule 53 and ADR 0033 (identity before acting).
 - Composes with: **ADR 0073** (no test double in a shipped build: a guarded adapter here *refuses*, it never swaps in a
-  fake inside a shipped binary), **ADR 0074** (declared hosts and machine leases: the host probe of §5 runs on the hosts
+  fake inside a shipped binary), **ADR 0074** (declared hosts and machine leases: withdrawn, decision 917, and the host probe of §5 was dropped too; it was to run on the hosts
   0074 declares; Part C there covers host *size*, this ADR covers host *services*), **ADR 0078** (one shared test scratch:
   the same run marker names the run's scratch root), **C14** (`conformance/src/hermetic.mjs`, HOME and TMPDIR in a
   scratch folder) and **C15** (no installed Chrome in test files).

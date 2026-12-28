@@ -2,9 +2,13 @@
 
 - Status: Accepted (decided by the user, 28 December 2026: to main as accepted). Revision 3 with Amendments 1 and 2. Brought to main unchanged
   from `cc59c905ac`, except for these lines.
-- State on 28 December 2026: built for Dyno and Pitwall; not for Pitcrew, Spotter and Debrief. No longer true below: the test suite of §9 (the
-  local test machines are gone, rule 101); "error level 2" (the include uses 40 to 45); "file version = app version" (`paddock-setup` has a
-  version of its own); the app's own installer steps, which [ADR 0059](0059-installer-glue-as-declarations.md) describes now.
+- State on 28 December 2026: built for Dyno and Pitwall; not for Pitcrew, Spotter and Debrief. Four points of the text below no longer fit and are
+  corrected here (decided by the user, 28 December 2026): the test suite of §9 (the local test machines are gone, rule 101); "error level 2" (the
+  include uses 40 to 45); "file version = app version" (`paddock-setup` has a version of its own); the app's own installer steps, which
+  [ADR 0059](0059-installer-glue-as-declarations.md) describes now.
+- Also decided by the user, 28 December 2026: the cases of §9 are the checklist for roadmap entry 1159, gone through by hand on the user's test machine before a
+  release. Spotter, Debrief and Pitcrew follow with their move to GPUI.
+- Proposed, not part of those answers: §7 and §8 say that check C91 fails the build. C91 exists, but no CI run starts it for the apps (`docs/gates.toml`).
 - History: proposed 2026-11-04. The user decided the direction on 2026-11-04: Dyno 1.1.0 on Windows installs per
   machine, to `C:\Program Files\Dyno`, for all users; start at login is always written per user (HKCU), even when the app runs
   elevated; the other apps follow on the same mechanism (rule 42 / ER-22); **no migration**: a per-user copy is uninstalled by

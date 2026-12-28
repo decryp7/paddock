@@ -1,6 +1,8 @@
 # 0102. A landing push takes the heavy slot first, and its budget counts run time
 
-Status: Withdrawn (decision 917 of 22 December 2026): `./dev` has no heavy slots any more (decisions 584, 696 and 700), and `./dev land` lands the branches. The text below is history. Before: accepted by the user on 2026-11-13 (the redesign was approved in the brief; this records it). Rules: ER-24, ER-12, ER-27,
+Status: Withdrawn (decision 917 of 22 December 2026) except for the parts below: `./dev` has no heavy slots any more (decisions 584, 696 and 700), and `./dev land` lands the branches.
+**What holds:** every row of a push has its own cap and no total is shared (amendment of 21 November 2026; rule 50, `pre_push/budget.rs`), the rows of one push run side by side
+(amendment of 26 November 2026), each push run has a log folder of its own (first amendment of 18 November 2026), and waiting never counts as run time. The rest is history. Before: accepted by the user on 2026-11-13 (the redesign was approved in the brief; this records it). Rules: ER-24, ER-12, ER-27,
 ER-33, ER-37.
 
 ## Problem
