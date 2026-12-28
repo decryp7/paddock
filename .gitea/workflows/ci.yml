@@ -768,7 +768,7 @@ jobs:
         run: ./dev ci run conformance paddock --kind check
 
       # ADR 0060, C100: every check the repository defines is run by a reachable CI line, or registered in docs/gates.toml with a
-      # reason, an owner and a review date. Rollback: `./dev gates check --warn`. The nightly has a job of its own (nightly.yml).
+      # reason and an owner. Rollback: `./dev gates check --warn`. The nightly has a job of its own (nightly.yml).
       - name: C100 (every check runs somewhere)
         working-directory: .
         env:

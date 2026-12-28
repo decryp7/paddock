@@ -1,6 +1,6 @@
 # 0134. A worktree is made ready in one step from one register of its prerequisites, and checks never prepare anything
 
-- Status: **Accepted 2026-12-04 (user, in chat: option B, decision 263)**. Before its number it was called `NEW-worktree-ready`, and code comments may still say so.
+- Status: **Accepted 2026-12-04 (user, in chat: option B, decision 263)**. Before its number it was called `NEW-worktree-ready`.
   Option B is built; see "As built".
 - Related: ADR [0091](0091-design-documents-pin-their-evidence.md), ADR [0096](0096-accepted-decisions-land-and-their-work-is-tracked.md),
   [docs/generators.toml](../generators.toml), [docs/kept-folders.toml](../kept-folders.toml), [docs/dev-setup.md](../dev-setup.md#shared-npm-cache-dev-deps);

@@ -9,7 +9,8 @@ Rules for a crate here:
 
 - Pure logic and thin adapters, no dependency on any app crate. Edition and licence come from `[workspace.package]`.
 - Library errors are typed, no `unwrap`/`expect` on user data or I/O, `cargo clippy -- -D warnings` clean,
-  >= 90% line coverage (a report-only 99% target for the security code listed in `tools/paddock-dev/src/coverage_gate.rs`).
+  and tests for 99% of the lines of each library, never below 90% (ADR 0050). The gate per library is not built yet: today `./dev coverage-gate`
+  holds all of `crates/` together to 90%, and reports a 99% target for the security code listed in `tools/paddock-dev/src/coverage_gate.rs`.
 - Native glue (code only a real desktop runs, that tests cannot reach by rule 7 or because Tauri does not let them build
   the value: a real tray icon, window effects, `RunEvent::ExitRequested`) lives in one small file per crate named
   `native.rs` under the adapter and is left out of the coverage job (`--ignore-filename-regex` in the `crates` job of

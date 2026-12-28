@@ -351,7 +351,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   (`reads_only` in `gate_rows.rs`: `secrets`, `fmt`, `lockfile`, `merge-check` and a few more); the others are named as not run. Clippy is among those, because it runs build scripts, and ours
   delete files. A new row is left out here until it is marked. A `measure/*` branch is pushed alone, and from a worktree that has one checked out nothing else is pushed. Without main's tool the push is refused with the next step.
   This protects against guards that were taken out, not against a tree made to attack: `cargo` still reads the branch's own `.cargo/config.toml` and `rust-toolchain.toml`, where an alias for `fmt` or a toolchain `path` can name a program.
-  **In CI too (proposed, 27 December 2026, roadmap 1778):** `dev` starts no tool of such a branch (or its trial) in a CI job, only main's published one, which `./dev ci run-test` names; `./dev ci dispatch` refuses it.
+  **In CI too (decided by the user, 28 December 2026, roadmap 1778):** `dev` starts no tool of such a branch (or its trial) in a CI job, only main's published one, which `./dev ci run-test` names; `./dev ci dispatch` refuses it.
   This stops a mistake, not a person: the branch brings its own workflow file and its own `dev`, and the tests of a run are always its code.
   Deleting a `measure/*` branch needs no tool of main. What nobody can recognise: a red proof in a worktree without a branch, pushed under another name. So give every red proof a `measure/` name, and run its tests on a CI machine (`./dev ci run-test`).
 - **Ownership.** [CODEOWNERS](CODEOWNERS) (Go regular expressions, Gitea's syntax) says who owns which paths; a brief
