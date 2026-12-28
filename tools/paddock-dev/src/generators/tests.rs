@@ -929,3 +929,15 @@ fn the_paths_changed_since_the_base_ignore_a_stale_main() {
         assert_eq!(changed_since(&s.clone, base).unwrap(), ["topic.txt"], "base {base}");
     }
 }
+
+#[test]
+fn a_registry_that_cannot_be_read_needs_nothing_and_says_why() {
+    let d = tempfile::tempdir().unwrap();
+    let needs = || needs_of(d.path(), &|| Ok(vec!["icons/a.svg".into()]));
+    assert_eq!(needs(), (Vec::new(), None), "control: none is there");
+    std::fs::create_dir_all(d.path().join(registry::PATH).parent().unwrap()).unwrap();
+    std::fs::write(d.path().join(registry::PATH), "version = ").unwrap();
+    let cause = load(d.path()).unwrap_err();
+    let (none, why) = needs();
+    assert!(none.is_empty() && why.unwrap().contains(&cause.to_string()));
+}

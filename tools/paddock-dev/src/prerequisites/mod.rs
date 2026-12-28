@@ -15,6 +15,7 @@
 //! never taken while holding a cache's per-key lock (ER-43): a setup takes those inside its own process. Stamps (the content key of
 //! the last good setup) live beside it. Commands inherit the caller's environment (ER-47); a machine tool is checked and named, never
 //! installed (ER-14); nothing is written outside the worktree or a cache that has its own entry (ER-51).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod before_rows;
 pub mod registry;
@@ -225,6 +226,7 @@ impl Host for Real<'_> {
     }
 
     fn stamp(&self, id: &str) -> Option<String> {
+        // conformance: dropped-error — without a stamp the setup counts as due and runs again
         std::fs::read_to_string(self.stamp_file(id)).ok().map(|t| t.trim().to_string())
     }
 
@@ -354,6 +356,7 @@ mod tests;
 /// have keys and no stamp): files an earlier commit's inputs made. Never runs a setup; a key that cannot be read counts as stale (ER-33).
 /// `land`'s slot switch removes these so `worktree ready` makes them again from the new commit instead of keeping them.
 pub fn stale_provides(root: &Path, reg: &Registry) -> Vec<String> {
+    // conformance: dropped-error — every one with keys then counts as stale and is made again
     let Ok(state) = state_dir(root) else {
         return reg
             .entries
@@ -373,6 +376,7 @@ pub fn stale_provides(root: &Path, reg: &Registry) -> Vec<String> {
         .filter(|e| !e.keys.is_empty())
         .filter(|e| {
             host.key_of(&e.keys)
+                // conformance: dropped-error — it then counts as stale and is made again
                 .ok()
                 .is_none_or(|k| host.stamp(&e.id).as_deref() != Some(k.as_str()))
         })

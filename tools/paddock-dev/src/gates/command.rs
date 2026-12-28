@@ -8,6 +8,7 @@ use super::{
 use crate::git::Git;
 use crate::repo_root::repo_root;
 use paddock_cli::{CliError, Report};
+use paddock_env::{There, there};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -70,20 +71,21 @@ pub fn check(a: &CheckArgs, dev_commands: std::collections::BTreeSet<String>, pr
     let sources = edge::load_sources(&root).map_err(CliError::failure)?;
     let planner = edge::planner(&root);
     let history = edge::register_history(&root, &a.base);
-    let register_text = std::fs::read_to_string(root.join("docs/gates.toml")).ok();
+    let register_text = register_text(&root)?;
     let base_register_text = edge::base_register(&root, &a.base);
     let new_entry_findings = edge::new_entry_findings(&root, register_text.as_deref(), base_register_text.as_deref());
-    // A clone git can't answer for counts as cut: its ratchet history is then not measured.
+    // conformance: dropped-error — a clone that git can't answer for counts as cut: its ratchet history is then not measured
     let shallow = Git::new(&root).is_shallow().unwrap_or(true);
     let input = evaluate::Input {
         tree: &tree,
         sources: &sources,
         conformance_list: edge::conformance_json(&root, "list"),
-        conformance_commands: edge::conformance_json(&root, "commands").ok(),
+        conformance_commands: edge::conformance_json(&root, "commands"),
         dev_commands,
         probes,
         register_text,
         base_register_text,
+        // conformance: dropped-error — `history_error` in the next line holds why, and `evaluate` has a finding for it
         history: history.clone().unwrap_or_default(),
         history_error: history.as_ref().err().cloned(),
         release_tag: a.release_tag.clone(),
@@ -148,10 +150,10 @@ pub fn list(
         tree: &tree,
         sources: &sources,
         conformance_list: edge::conformance_json(&root, "list"),
-        conformance_commands: None,
+        conformance_commands: Err("the list of the gates doesn't ask for them".into()),
         dev_commands,
         probes,
-        register_text: std::fs::read_to_string(root.join("docs/gates.toml")).ok(),
+        register_text: register_text(&root)?,
         base_register_text: edge::base_register(&root, base),
         history: Vec::new(),
         history_error: None,
@@ -164,6 +166,11 @@ pub fn list(
         new_entry_findings: Default::default(),
     };
     let out = evaluate::evaluate(&input);
+    for (file, why) in &out.unread {
+        crate::log_text::eline(&format!(
+            "::warning file={file}::gates list: {file} cannot be read, and nothing of it is listed: {why}"
+        ));
+    }
     let (reg, _) = register::parse(input.register_text.as_deref().unwrap_or(""));
     let rows: Vec<Value> = out
         .rows
@@ -182,6 +189,17 @@ pub fn list(
         .collect();
     let text = evaluate::summary(&out.rows);
     Ok(Report::new(json!({"checks": rows}), text))
+}
+
+/// The register of the checkout; `None` when there is none.
+fn register_text(root: &Path) -> Result<Option<String>, CliError> {
+    match there(std::fs::read_to_string(root.join("docs/gates.toml"))) {
+        There::Yes(text) => Ok(Some(text)),
+        There::No => Ok(None),
+        There::NotKnown(why) => Err(CliError::failure(format!(
+            "::error file=docs/gates.toml::the gate register cannot be read: {why}. Next step: make it readable, then run this again."
+        ))),
+    }
 }
 
 /// The `since` and `reason` of the register entry that covers `check` (`null` each when no entry does): a `not_gated`,
@@ -216,7 +234,7 @@ pub fn inputs() -> Result<Report, CliError> {
 /// `dev gates ratchet --release-tag <tag>`: the lint-adoption ratchets of the tag's app, nothing else of C100 (ER-31).
 pub fn ratchet(root: Option<&Path>, base: &str, tag: &str) -> Result<Report, CliError> {
     let root = repo_root(root)?;
-    let register = std::fs::read_to_string(root.join("docs/gates.toml")).ok();
+    let register = register_text(&root)?;
     let base_text = edge::base_register(&root, base);
     let refusals = super::register::release_refusals(register.as_deref(), base_text.as_deref(), tag);
     let mut text = String::new();
@@ -243,6 +261,32 @@ mod tests {
     use super::*;
     use crate::gates::checks::{Check, Kind, Needs, Scope};
     use crate::gates::register;
+
+    /// A register that is there and cannot be read is no register that is missing, which has no ratchet to hold.
+    #[test]
+    fn a_register_that_cannot_be_read_stops_the_command() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(register_text(d.path()).ok(), Some(None), "control: none is there");
+        std::fs::create_dir_all(d.path().join("docs/gates.toml")).unwrap();
+        assert!(Git::new(d.path()).text(&["init", "-q"]).is_ok());
+        for run in [
+            &(|root: &Path| ratchet(Some(root), "HEAD", "dyno-v1.0.0")) as &dyn Fn(&Path) -> Result<Report, CliError>,
+            &|root| {
+                let a = CheckArgs {
+                    base: "HEAD".into(),
+                    release_tag: None,
+                    warn: false,
+                    stage: paddock_approvals::Stage::Landing,
+                    root: Some(root.to_path_buf()),
+                };
+                super::check(&a, Default::default(), Vec::new())
+            },
+            &|root| list(Some(root), "HEAD", Default::default(), Vec::new()),
+        ] {
+            let e = run(d.path()).err().unwrap();
+            assert!(e.text().contains("the gate register cannot be read"), "{}", e.text());
+        }
+    }
 
     const REG: &str = r#"
 version = 1

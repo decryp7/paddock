@@ -73,6 +73,7 @@ fn packages(tree: &dyn Tree) -> Packages {
         if f.contains("node_modules/") {
             continue;
         }
+        // conformance: dropped-error — `checks::unread_packages` names it, and a script that is not known gates nothing
         let Some(j) = tree.read(f).and_then(|t| serde_json::from_str::<Json>(&t).ok()) else {
             continue;
         };
@@ -342,6 +343,7 @@ impl AppFacts {
     pub fn from_contracts(contracts: &BTreeMap<String, String>) -> AppFacts {
         let mut apps = BTreeMap::new();
         for (name, text) in contracts {
+            // conformance: dropped-error — the CI model reads the same contract and has a finding with the reason
             let Ok(j) = crate::ci_run::contract::parse_text(text) else {
                 continue;
             };
@@ -605,6 +607,7 @@ fn gate_npm(check: &Check, idx: &Index, tree: &dyn Tree, sat: &Option<BTreeSet<S
     } else {
         format!("{dir}/package.json")
     };
+    // conformance: dropped-error — `checks::unread_packages` names it, and the check is then gated by less, never by more
     let body = tree.read(&pkg).and_then(|t| serde_json::from_str::<Json>(&t).ok()).and_then(|j| {
         j.get("scripts")
             .and_then(|s| s.get(script))

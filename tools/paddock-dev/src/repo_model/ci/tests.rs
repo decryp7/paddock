@@ -426,6 +426,24 @@ fn a_caller_of_a_reusable_workflow_runs_its_app_only_when_the_callee_releases() 
     assert!(p.contains_key("conformance") && !p.contains_key("app:dyno"), "{p:?}");
 }
 
+/// Which projects a job runs is read from the model of its workflow; one that does not model fails, or the job would reach none.
+#[test]
+fn a_workflow_whose_declared_jobs_do_not_model_fails_the_adapter() {
+    let with = |projects: &[&str]| {
+        let mut a = adapter();
+        let projects = projects.iter().map(|p| p.to_string()).collect();
+        a.decl.job_projects = BTreeMap::from([("ui".to_string(), projects)]);
+        let m = MemoryRead::new().with(".gitea/workflows/ci.yml", "on: [push]\njobs:\n  ui:\n    steps: []\n");
+        build(&m.paths(), &m, &[Box::new(a) as Box<dyn Extractor>]).errors
+    };
+    assert!(with(&["ui"]).is_empty(), "control: a job with a project");
+    let errors = with(&[]);
+    assert!(
+        errors.len() == 1 && format!("{:?}", errors[0]).contains("its jobs do not model"),
+        "{errors:?}"
+    );
+}
+
 #[test]
 fn an_unreadable_workflow_or_action_fails_the_adapter_and_an_absent_one_is_skipped() {
     // Failing first (P1-5): `texts` dropped every unreadable file and the loops skipped it with `continue`.

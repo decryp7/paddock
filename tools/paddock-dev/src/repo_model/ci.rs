@@ -926,9 +926,12 @@ impl Extractor for CiExtractor {
                         projects: self.decl.job_projects.clone(),
                         ..Default::default()
                     };
-                    paddock_ci_config::jobs::model(text, &declared).ok()
+                    paddock_ci_config::jobs::model(text, &declared).map_err(|problems| {
+                        let lines: Vec<String> = problems.iter().map(|p| format!("line {}: {}", p.line, p.message)).collect();
+                        bad(f, format!("its jobs do not model: {}", lines.join("; ")))
+                    })
                 })
-                .flatten();
+                .transpose()?;
             for (job, body) in root.get("jobs").map(yaml::Node::entries).unwrap_or_default() {
                 let jid = job_id(f, job);
                 let (mut used, mut runs) = (BTreeSet::new(), BTreeSet::new());
@@ -1098,9 +1101,10 @@ impl Extractor for CiExtractor {
     }
 }
 
-/// The jobs of a workflow whose text changed between two revisions, or every job when the header (everything outside `jobs`) changed
+/// The jobs of a workflow whose text changed between two revisions, or `None`, every job, when the header (everything outside `jobs`) changed
 /// or either side cannot be read (fail closed). The model seeds these instead of the whole workflow (G5).
 pub fn changed_jobs(before: Option<&str>, after: Option<&str>) -> Option<Vec<String>> {
+    // conformance: dropped-error — `None` is every job
     let parse = |t: Option<&str>| t.map(yaml::parse).transpose().ok();
     let (b, a) = (parse(before)?, parse(after)?);
     let jobs = |n: &Option<yaml::Node>| -> BTreeMap<String, String> {

@@ -472,6 +472,7 @@ impl CodeExtractor {
 /// thread count). A worker that panicked is parsed again on this thread, so its panic surfaces here as it did before.
 fn parse_all(sources: &[(&String, String, &str)]) -> Vec<Parsed> {
     let workers = std::thread::available_parallelism()
+        // conformance: dropped-error — one worker does them all
         .map_or(1, std::num::NonZero::get)
         .min(crate::fan_out::one_per_item(sources.len()));
     let mut out: Vec<Option<Parsed>> = vec![None; sources.len()];
@@ -489,6 +490,7 @@ fn parse_all(sources: &[(&String, String, &str)]) -> Vec<Parsed> {
             })
             .collect();
         for h in handles {
+            // conformance: dropped-error — what this worker did not parse is parsed again below
             for (i, p) in h.join().unwrap_or_default() {
                 out[i] = Some(p);
             }

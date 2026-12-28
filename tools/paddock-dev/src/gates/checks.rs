@@ -215,6 +215,18 @@ pub fn script_checks(tree: &dyn Tree) -> Vec<Check> {
         .collect()
 }
 
+/// Every tracked `package.json` that is no JSON, with why: which scripts it has is not known, and the readers of this module, of the
+/// docs and of the gating find none in it.
+pub fn unread_packages(tree: &dyn Tree) -> Vec<(String, String)> {
+    let packages = tree
+        .files()
+        .iter()
+        .filter(|p| (p.as_str() == "package.json" || p.ends_with("/package.json")) && !ignored_path(p));
+    packages
+        .filter_map(|p| Some((p.clone(), serde_json::from_str::<Json>(&tree.read(p)?).err()?.to_string())))
+        .collect()
+}
+
 /// `check*`, `test*` and `lint*` scripts of every tracked `package.json`.
 pub fn npm_checks(tree: &dyn Tree) -> Vec<Check> {
     let mut out = Vec::new();
@@ -224,6 +236,7 @@ pub fn npm_checks(tree: &dyn Tree) -> Vec<Check> {
         .filter(|p| (p.as_str() == "package.json" || p.ends_with("/package.json")) && !ignored_path(p))
     {
         let Some(text) = tree.read(p) else { continue };
+        // conformance: dropped-error — `unread_packages` names it
         let Ok(json) = serde_json::from_str::<Json>(&text) else { continue };
         let dir = p.strip_suffix("/package.json").unwrap_or("root");
         if let Some(scripts) = json.get("scripts").and_then(Json::as_object) {

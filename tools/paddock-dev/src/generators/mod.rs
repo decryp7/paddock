@@ -16,6 +16,7 @@
 //! Outcomes follow ADR 0089: current (exit 0), stale (exit 5, an `::error::` with the regenerate command) and not measured
 //! (exit 6: a tool is missing, a required file is not on this tree, a timeout, the checkout is not the merge result). A check
 //! that did not look is never a pass.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod graph;
 pub mod registry;
@@ -324,11 +325,9 @@ pub fn needs_of(root: &Path, changed: &dyn Fn() -> Result<Vec<String>, String>) 
     if matches!(there(root.join(registry::PATH).metadata()), There::No) {
         return (Vec::new(), None);
     }
-    let Ok(reg) = load(root) else {
-        return (
-            Vec::new(),
-            Some("the generator registry cannot be read (run `./dev gen check` for the cause)".to_string()),
-        );
+    let reg = match load(root) {
+        Ok(reg) => reg,
+        Err(why) => return (Vec::new(), Some(format!("the generator registry cannot be read ({why})"))),
     };
     // Read only now: a tree with no registry costs no git start (ready-check's spawn budget counts them).
     let changed = match changed() {

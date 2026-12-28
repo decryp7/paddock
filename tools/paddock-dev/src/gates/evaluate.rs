@@ -12,10 +12,11 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The findings and warnings of the register's approvals at `stage` (`base` is the register at the merge base, if it could be read).
 fn approvals(register: &str, base: Option<&str>, stage: paddock_approvals::Stage, out: &mut Outcome) {
     use paddock_approvals::{Severity, Verdict};
-    // A register that cannot be read is already the `register` finding above.
+    // conformance: dropped-error — such a register is already the `register` finding of `evaluate`
     let Ok(now) = paddock_approvals::parse_gates(register) else {
         return;
     };
+    // conformance: dropped-error — without a base each entry counts as main's own, whose missing approval is an error at every stage
     let base = base.and_then(|t| paddock_approvals::parse_gates(t).ok());
     for j in paddock_approvals::judge_entries(&now, base.as_ref(), stage) {
         let (message, fix) = match &j.verdict {
@@ -84,7 +85,7 @@ pub struct Input<'a> {
     /// `paddock-conformance list --json`, or why it could not be read.
     pub conformance_list: Result<String, String>,
     /// `paddock-conformance commands --json` (a JSON array of subcommand names), if readable.
-    pub conformance_commands: Option<String>,
+    pub conformance_commands: Result<String, String>,
     /// The `./dev` command paths.
     pub dev_commands: BTreeSet<String>,
     /// `docs/gates.toml`, if it exists.
@@ -166,6 +167,8 @@ pub struct Outcome {
     pub rows: Vec<Row>,
     /// Register problems, kept apart for the summary.
     pub register_errors: usize,
+    /// The files of the tree that could not be read, each with why (each is a finding too).
+    pub unread: Vec<(String, String)>,
 }
 
 fn required(check: &Check, reg: &Register) -> Option<Level> {
@@ -224,11 +227,14 @@ fn step_entry_problem(id: &str, src: &Sources, model: &ci::CiModel) -> Option<(S
                 .map(|c| c.text)
                 .collect()
         });
-    let Ok(commands) = commands else {
-        return Some((
-            format!("[[report_only]] {id} names a step that no longer exists"),
-            "Remove the entry (the project or its phase is gone from its paddock.ci.json).",
-        ));
+    let commands = match commands {
+        Ok(commands) => commands,
+        Err(why) => {
+            return Some((
+                format!("[[report_only]] {id} names a step that is not found: {why}"),
+                "Remove the entry if the project or its phase is gone from its paddock.ci.json; else correct that file.",
+            ));
+        }
     };
     let origin = crate::ci_run::contract::repo_path_of(project);
     let statuses: Vec<ci::Status> = model
@@ -835,21 +841,26 @@ pub fn evaluate(input: &Input) -> Outcome {
         );
     }
     // Docs (§5).
-    let conformance_commands: Option<BTreeSet<String>> = input
-        .conformance_commands
-        .as_deref()
-        .and_then(|j| serde_json::from_str::<Vec<String>>(j).ok())
-        .map(|v| v.into_iter().collect());
-    if input.conformance_commands.is_none() {
-        finding(
-            &mut out,
-            Some("conformance/src/cli.mjs"),
-            None,
-            "docs",
-            "not measured: `paddock-conformance commands --json` could not be read, so the commands docs name are unchecked".into(),
-            "Run `node conformance/bin/paddock-conformance.mjs commands --json` and fix what it reports (node must be on PATH).",
-        );
-    }
+    let commands = match &input.conformance_commands {
+        Ok(json) => serde_json::from_str::<BTreeSet<String>>(json).map_err(|why| format!("it is no JSON list of names: {why}")),
+        Err(why) => Err(why.clone()),
+    };
+    let conformance_commands = match commands {
+        Ok(names) => Some(names),
+        Err(why) => {
+            finding(
+                &mut out,
+                Some("conformance/src/cli.mjs"),
+                None,
+                "docs",
+                format!(
+                    "not measured: `paddock-conformance commands --json` could not be read, so the commands docs name are unchecked: {why}"
+                ),
+                "Run `node conformance/bin/paddock-conformance.mjs commands --json` and fix what it reports (node must be on PATH).",
+            );
+            None
+        }
+    };
     let known = Known {
         tree: input.tree,
         check_ids: ids.iter().filter(|i| !i.contains(['/', ':'])).cloned().collect(),
@@ -864,6 +875,19 @@ pub fn evaluate(input: &Input) -> Outcome {
     };
     for p in docs::check_docs(input.tree, &reg, &known, &docs::default_kinds()) {
         finding(&mut out, Some(&p.path), Some(p.line), "docs", p.message, &p.fix);
+    }
+    // Last, after every read. What such a file holds is not known, and nothing was counted for it.
+    out.unread = input.tree.unread();
+    out.unread.extend(checks::unread_packages(input.tree));
+    for (file, why) in out.unread.clone() {
+        finding(
+            &mut out,
+            Some(&file),
+            None,
+            "unread",
+            format!("not measured: {file} cannot be read: {why}"),
+            "Correct the file, or make it readable.",
+        );
     }
     out
 }
@@ -938,7 +962,7 @@ mod tests {
             tree: &tree,
             sources: &sources,
             conformance_list: Ok(LIST.into()),
-            conformance_commands: Some(r#"["list","commands"]"#.into()),
+            conformance_commands: Ok(r#"["list","commands"]"#.into()),
             dev_commands: ["gates", "gates check"].iter().map(|s| s.to_string()).collect(),
             register_text: register.map(str::to_string),
             base_register_text: None,
@@ -994,7 +1018,7 @@ mod tests {
             tree: &tree,
             sources: &sources,
             conformance_list: Ok(LIST.into()),
-            conformance_commands: Some(r#"["list","commands"]"#.into()),
+            conformance_commands: Ok(r#"["list","commands"]"#.into()),
             dev_commands: ["gates", "gates check"].iter().map(|s| s.to_string()).collect(),
             register_text: Some(register.to_string()),
             base_register_text: None,
@@ -1030,7 +1054,7 @@ mod tests {
             tree: &tree,
             sources: &sources,
             conformance_list: Ok(list.into()),
-            conformance_commands: Some(r#"["list","commands"]"#.into()),
+            conformance_commands: Ok(r#"["list","commands"]"#.into()),
             dev_commands: ["gates", "gates check"].iter().map(|s| s.to_string()).collect(),
             register_text: Some(REG_HEAD.to_string()),
             base_register_text: None,
@@ -1053,6 +1077,89 @@ mod tests {
         assert!(!m.iter().any(|x| x.contains("C06")), "C06 is wired: {m:?}");
     }
 
+    /// What the check could not read is a finding with the reason, whatever the readers behind it make of the gap.
+    #[test]
+    fn what_cannot_be_read_is_a_finding() {
+        let found = |o: &Outcome, id: &str, words: &str| o.findings.iter().any(|f| f.id == id && f.message.contains(words));
+        let fine = run(Some(REG_HEAD), &[("ui/package.json", "{}")], &[("x", "{}")]);
+        for id in ["unread", "ci-model", "docs"] {
+            assert!(!found(&fine, id, ""), "control: {:?}", messages(&fine));
+        }
+        let o = run(Some(REG_HEAD), &[("ui/package.json", "{")], &[("x", "{")]);
+        assert!(found(&o, "unread", "ui/package.json cannot be read"), "{:?}", messages(&o));
+        assert!(found(&o, "ci-model", "apps/x/paddock.ci.json"), "{:?}", messages(&o));
+
+        /// A tree with one file that cannot be read.
+        struct Shut;
+        impl Tree for Shut {
+            fn files(&self) -> &[String] {
+                &[]
+            }
+            fn read(&self, _: &str) -> Option<String> {
+                None
+            }
+            fn unread(&self) -> Vec<(String, String)> {
+                vec![("AGENTS.md".into(), "Permission denied".into())]
+            }
+        }
+        let of = |commands: Result<String, String>| {
+            evaluate(&Input {
+                tree: &Shut,
+                sources: &Sources::default(),
+                conformance_list: Ok(LIST.into()),
+                conformance_commands: commands,
+                dev_commands: Default::default(),
+                register_text: Some(REG_HEAD.to_string()),
+                base_register_text: None,
+                history: Vec::new(),
+                release_tag: None,
+                planner: &AllMarks,
+                history_error: None,
+                warn: false,
+                shallow: false,
+                stage: paddock_approvals::Stage::Landing,
+                new_entry_findings: Default::default(),
+                probes: Vec::new(),
+            })
+        };
+        let o = of(Ok("[]".into()));
+        assert!(
+            found(&o, "unread", "AGENTS.md cannot be read: Permission denied") && !found(&o, "docs", ""),
+            "{:?}",
+            messages(&o)
+        );
+        assert!(found(&of(Err("no node".into())), "docs", "unchecked: no node"));
+        assert!(found(&of(Ok("no json".into())), "docs", "unchecked: it is no JSON list of names"));
+    }
+
+    /// `./dev ci run conformance` runs with the checks that its contract lists.
+    #[test]
+    fn a_contract_that_does_not_say_which_checks_run_is_a_finding() {
+        let ci =
+            "on:\n  pull_request:\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./dev ci run conformance paddock\n";
+        let of = |lists: &str| {
+            let mut sources = Sources::default();
+            sources.workflows.insert(".gitea/workflows/ci.yml".into(), ci.into());
+            let contract = format!(
+                r#"{{"paddock": ["node a.mjs $PADDOCK_CONFORMANCE_ARGS"], "conformance": {{"app": "paddock", "root": ".", "strict": [], {lists}}}}}"#
+            );
+            sources.root_contracts.insert("conformance".into(), contract);
+            ci::build(&sources).problems
+        };
+        assert_eq!(of(r#""only": ["C06"], "rust": ["C39"]"#), []);
+        let js = of(r#""rust": ["C39"]"#);
+        assert!(
+            js.iter().any(|(_, why)| why.starts_with("PADDOCK_CONFORMANCE_ARGS is not known")),
+            "{js:?}"
+        );
+        let rust = of(r#""only": ["C06"], "rust": []"#);
+        assert!(
+            rust.iter()
+                .any(|(_, why)| why.starts_with("PADDOCK_CONFORMANCE_RUST_ARGS is not known")),
+            "{rust:?}"
+        );
+    }
+
     #[test]
     fn a_report_only_test_step_is_registered_by_step_id_and_the_flip_is_enforced() {
         let step = |o: &Outcome| {
@@ -1072,7 +1179,10 @@ mod tests {
         let m = step(&run_step(&step_register(), none, Some(STEP_CONTRACT)));
         assert!(m.iter().any(|x| x.contains("no workflow runs")), "{m:?}");
         let m = step(&run_step(&step_register(), STEP_CI, Some(r#"{"tests": []}"#)));
-        assert!(m.iter().any(|x| x.contains("no longer exists")), "{m:?}");
+        assert!(m.iter().any(|x| x.contains("is not found: ")), "{m:?}");
+        // the contract cannot be read: the entry isn't stale
+        let m = step(&run_step(&step_register(), STEP_CI, Some("{")));
+        assert!(m.iter().any(|x| x.contains("is not found: not valid JSON")), "{m:?}");
         // a malformed id
         let bad = step_register().replace("step:tools/hooks", "step:tools");
         let m = messages(&run_step(&bad, STEP_CI, Some(STEP_CONTRACT)));
@@ -1089,7 +1199,7 @@ mod tests {
             tree: &tree,
             sources: &sources,
             conformance_list: Ok(LIST.into()),
-            conformance_commands: Some(r#"["list","commands"]"#.into()),
+            conformance_commands: Ok(r#"["list","commands"]"#.into()),
             dev_commands: ["gates", "gates check"].iter().map(|s| s.to_string()).collect(),
             register_text: Some(register.to_string()),
             base_register_text: base.map(str::to_string),

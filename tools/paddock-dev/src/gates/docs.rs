@@ -248,6 +248,7 @@ impl FactKind for ToolCommand {
                     });
                     let ok = pkg
                         .and_then(|f| known.tree.read(f))
+                        // conformance: dropped-error — the finding below then says that the script is not there
                         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
                         .is_some_and(|j| j.get("scripts").and_then(|s| s.get(script)).is_some());
                     if !ok {

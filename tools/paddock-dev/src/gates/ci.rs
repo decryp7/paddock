@@ -1152,11 +1152,17 @@ impl Walker<'_> {
                     let origin = crate::ci_run::contract::repo_path_of(&project);
                     let mut env = env.clone();
                     if project == "conformance"
-                        && let Some(a) = contract.and_then(|c| crate::ci_run::contract::conformance_args(c).ok())
+                        && let Some(c) = contract
                     {
-                        env.insert(PADDOCK_CONFORMANCE_ARGS.name.into(), a[1..].join(" "));
-                        if let Some(r) = contract.and_then(|c| crate::ci_run::contract::conformance_rust_args(c).ok()) {
-                            env.insert(PADDOCK_CONFORMANCE_RUST_ARGS.name.into(), r.join(" "));
+                        let js = crate::ci_run::contract::conformance_args(c).map(|a| a[1..].join(" "));
+                        let rust = crate::ci_run::contract::conformance_rust_args(c).map(|a| a.join(" "));
+                        for (name, args) in [(PADDOCK_CONFORMANCE_ARGS.name, js), (PADDOCK_CONFORMANCE_RUST_ARGS.name, rust)] {
+                            match args {
+                                Ok(args) => {
+                                    env.insert(name.into(), args);
+                                }
+                                Err(why) => self.problems.push((origin.clone(), format!("{name} is not known: {why}"))),
+                            }
                         }
                     }
                     for c in shell::commands(&list.join("\n"), Some(String::new())) {

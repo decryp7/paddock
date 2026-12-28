@@ -921,3 +921,13 @@ fn a_second_plan_on_a_graph_parses_only_the_files_that_changed() {
     assert_eq!(plan(&graph), edited);
     assert_ne!(again, edited);
 }
+
+/// A plan goes on with the name of a revision that git could not be asked about, and says so; the step that uses it then stops.
+#[test]
+fn a_commit_that_git_could_not_be_asked_about_is_not_one_it_does_not_know() {
+    let known = GitBulk::new(&repo_root(), None);
+    assert!(matches!(known.commit_of("HEAD"), Ok(Some(_))));
+    assert_eq!(known.commit_of("no-such-name"), Ok(None), "control");
+    let d = tempfile::tempdir().unwrap();
+    assert!(GitBulk::new(d.path(), None).commit_of("HEAD").is_err());
+}

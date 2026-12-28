@@ -2,7 +2,9 @@
 //! ([`crate::plan::RepoGraph`]) and the inputs file ([`crate::repo_inputs::load`], the one accessor); the file texts through one
 //! batched git reader ([`GitBulk`], `git cat-file --batch-command`, one process for every read). The model decides every plan (user
 //! decision 178, 2026-11-30: one planner; the rule tables and their `--compare` and `--replay` comparison are deleted).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+use crate::log_text::or_warn;
 use crate::plan::{RepoGraph, Request};
 use paddock_repo_graph::History;
 use paddock_repo_graph::model::extract::{BulkRead, ExtractError, Read};
@@ -121,9 +123,10 @@ impl GitBulk {
     }
 
     /// The full id of the commit `rev` names; `None` when git knows no such commit.
-    fn commit_of(&self, rev: &str) -> Option<String> {
+    fn commit_of(&self, rev: &str) -> Result<Option<String>, String> {
         let spec = format!("{rev}^{{commit}}");
-        self.reader.borrow_mut().info(&spec).ok().flatten().map(|i| i.oid)
+        let found = self.reader.borrow_mut().info(&spec).map_err(|e| e.to_string())?;
+        Ok(found.map(|i| i.oid))
     }
 
     /// The bytes of each `(rev, path)`, in order, through the one process.
@@ -288,10 +291,16 @@ pub struct World {
 
 /// `req` with its base and head as full commit ids, asked of git once: every later read, diff and search of the plan then names the
 /// same two commits, so a `HEAD` or a branch that moves while a plan is made cannot mix two trees in one answer. A name git does not
-/// know stays as it was given, and the step that uses it names it in its error.
+/// know, or could not be asked about, stays as it was given, and the step that uses it names it in its error.
 pub fn pinned(root: &Path, req: &Request) -> Request {
     let bulk = GitBulk::new(root, None);
-    let id = |rev: &str| bulk.commit_of(rev).unwrap_or_else(|| rev.to_string());
+    let id = |rev: &str| {
+        let asked = or_warn(
+            bulk.commit_of(rev),
+            &format!("plan: which commit {rev} is is not known, so the plan goes on with the name"),
+        );
+        asked.flatten().unwrap_or_else(|| rev.to_string())
+    };
     Request {
         files: req.files.clone(),
         all: req.all,

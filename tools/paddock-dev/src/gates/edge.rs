@@ -70,12 +70,15 @@ pub fn load_sources(root: &Path) -> Result<Sources, String> {
 use super::register::Version;
 use super::tree::Tree;
 use crate::input_hash::{Exec, Real};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// The tracked files of a checkout, read from disk on demand.
 pub struct GitTree {
     root: PathBuf,
     names: Vec<String>,
+    unread: RefCell<BTreeMap<String, String>>,
 }
 
 impl GitTree {
@@ -88,6 +91,7 @@ impl GitTree {
         Ok(GitTree {
             root: root.to_path_buf(),
             names,
+            unread: RefCell::default(),
         })
     }
 }
@@ -98,7 +102,18 @@ impl Tree for GitTree {
     }
 
     fn read(&self, path: &str) -> Option<String> {
-        fs::read_to_string(self.root.join(path)).ok()
+        match there(fs::read_to_string(self.root.join(path))) {
+            There::Yes(text) => Some(text),
+            There::No => None,
+            There::NotKnown(why) => {
+                self.unread.borrow_mut().insert(path.to_string(), why.to_string());
+                None
+            }
+        }
+    }
+
+    fn unread(&self) -> Vec<(String, String)> {
+        self.unread.borrow().iter().map(|(file, why)| (file.clone(), why.clone())).collect()
     }
 }
 
@@ -119,9 +134,10 @@ const MISSING_CONFORMANCE: &str = "::error::conformance/ is not in this checkout
 
 /// Whether git left folders out here. The folder that is missing is the finding, so without an answer it is told as well.
 fn sparse_checkout_on(root: &Path) -> bool {
-    std::env::var("GITHUB_ACTIONS").map_or(true, |v| v != "true")
+    crate::process_env::var("GITHUB_ACTIONS").as_deref() != Some("true")
         && Git::new(root)
             .setting(&[], "core.sparseCheckout")
+            // conformance: dropped-error — as above: it is told as well
             .map_or(true, |v| v.as_deref() == Some("true"))
 }
 
@@ -155,6 +171,7 @@ pub fn conformance_json(root: &Path, sub: &str) -> Result<String, String> {
 /// `js` (the JavaScript host's `list --json`) with the entries of `rust` whose id it lacks, in id order. Text that is not a JSON
 /// array is returned as it is: the reader names that problem.
 fn with_rust_checks(js: &str, rust: &serde_json::Value) -> String {
+    // conformance: dropped-error — the reader of the list says what is wrong with this text
     let Ok(serde_json::Value::Array(mut all)) = serde_json::from_str::<serde_json::Value>(js) else {
         return js.to_string();
     };
@@ -203,7 +220,7 @@ fn count_findings(root: &Path, id: &str) -> super::register::Count {
         .map(|s| s.to_string())
         .collect();
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let env = |n: &str| std::env::var(n).ok();
+    let env = |n: &str| crate::process_env::var(n);
     let code = crate::check::conformance::run(&argv, &mut out, &mut err, &env, false);
     let (out, err) = (
         String::from_utf8_lossy(&out).into_owned(),
@@ -265,12 +282,10 @@ pub fn parse_count(code: i32, out: &str, err: &str) -> super::register::Count {
     if !matches!(code, 0 | 1) {
         return Count::NotMeasured(format!("exit {code}: {}", first_line(err)));
     }
-    match serde_json::from_str::<serde_json::Value>(out.trim())
-        .ok()
-        .and_then(|v| v["findings"].as_array().map(Vec::len))
-    {
-        Some(n) => Count::Findings(n),
-        None => Count::NotMeasured("its --json report has no findings list".to_string()),
+    match serde_json::from_str::<serde_json::Value>(out.trim()).map(|v| v["findings"].as_array().map(Vec::len)) {
+        Ok(Some(n)) => Count::Findings(n),
+        Ok(None) => Count::NotMeasured("its --json report has no findings list".to_string()),
+        Err(why) => Count::NotMeasured(format!("its --json report is no JSON: {why}")),
     }
 }
 
@@ -442,6 +457,7 @@ impl super::gating::Planner for RustPlanner {
     fn marks(&self, file: &str) -> Option<std::collections::BTreeSet<String>> {
         match self.answers.borrow().as_ref()? {
             Ok(m) => m.get(file).cloned(),
+            // conformance: dropped-error — `failure` gives it to the caller, whose finding names it
             Err(_) => None,
         }
     }
@@ -492,6 +508,23 @@ mod tests {
     }
 
     #[test]
+    fn a_file_of_the_tree_that_cannot_be_read_is_remembered_with_the_reason() {
+        let d = tempfile::tempdir().unwrap();
+        let tree = GitTree {
+            root: d.path().to_path_buf(),
+            names: Vec::new(),
+            unread: Default::default(),
+        };
+        std::fs::create_dir(d.path().join("folder")).unwrap();
+        std::fs::write(d.path().join("bytes"), [0xff, 0xfe]).unwrap();
+        assert_eq!(tree.read("gone"), None);
+        assert!(tree.unread().is_empty(), "control: a missing one is no error");
+        assert_eq!((tree.read("folder"), tree.read("bytes")), (None, None));
+        let names: Vec<String> = tree.unread().into_iter().map(|(file, _)| file).collect();
+        assert_eq!(names, ["bytes", "folder"]);
+    }
+
+    #[test]
     fn a_hosts_report_is_counted_only_when_it_looked() {
         use crate::gates::register::Count;
         assert_eq!(parse_count(0, r#"{"findings":[]}"#, ""), Count::Findings(0));
@@ -502,7 +535,12 @@ mod tests {
                 "exit {code} did not look"
             );
         }
-        assert!(matches!(parse_count(0, "not json", ""), Count::NotMeasured(_)));
+        let of = |report: &str| match parse_count(0, report, "") {
+            Count::NotMeasured(why) => why,
+            other => panic!("{other:?}"),
+        };
+        assert!(of("not json").contains("is no JSON"));
+        assert!(of("{}").contains("no findings list"));
     }
 
     #[test]
