@@ -1,4 +1,4 @@
-use super::check::{Failed, Ground, Kept, Outcome, run as run_with};
+use super::check::{Failed, Found, Ground, Kept, Outcome, run as run_with};
 use super::config::{self, Config};
 use super::judge::{Item, Level, judge, worst};
 use super::read::{DiskUse, Memory, Reading};
@@ -15,7 +15,7 @@ fn reading(used: u8) -> Reading {
             used_percent: used,
             free_bytes: 100 * GIB,
         }),
-        cores: 14,
+        cores: Ok(14),
         load: Ok((2.0, 3.0)),
         idle_percent: Ok(80.0),
         memory: Ok(Memory {
@@ -60,7 +60,7 @@ fn load_warns_above_the_machine_limit_which_scales_with_the_cores() {
     assert_eq!(level_of(&r, &c, Item::Load), Level::Ok);
     r.load = Ok((25.0, 20.1));
     assert_eq!(level_of(&r, &c, Item::Load), Level::Warn);
-    r.cores = 7;
+    r.cores = Ok(7);
     r.load = Ok((1.0, 10.1));
     assert_eq!(level_of(&r, &c, Item::Load), Level::Warn);
     let set = Config {
@@ -128,6 +128,8 @@ struct Fake {
     reads: usize,
     /// Listing the kept folders fails with this.
     list_error: Option<String>,
+    /// What stands beside the kept folders and can't be looked at.
+    unread: Vec<String>,
 }
 
 impl Fake {
@@ -142,6 +144,7 @@ impl Fake {
             fail_read: None,
             reads: 0,
             list_error: None,
+            unread: Vec::new(),
         }
     }
     fn gone(&mut self, k: &Kept, what: &'static str, bytes: u64) -> Result<u64, Failed> {
@@ -161,14 +164,17 @@ impl Fake {
 }
 
 impl Ground for Fake {
-    fn kept(&mut self) -> Result<Vec<Kept>, String> {
+    fn kept(&mut self) -> Result<Found, String> {
         match &self.list_error {
             Some(e) => Err(e.clone()),
-            None => Ok(self.kept.clone()),
+            None => Ok(Found {
+                kept: self.kept.clone(),
+                unread: self.unread.clone(),
+            }),
         }
     }
-    fn size_of(&mut self, path: &Path) -> u64 {
-        // The folder name's digit is its size in GiB.
+    fn size_of(&mut self, path: &Path) -> Result<u64, String> {
+        // The folder name's digit is its size in GiB; one without a digit can't be read.
         let n: u64 = path
             .file_name()
             .unwrap()
@@ -177,8 +183,8 @@ impl Ground for Fake {
             .filter(char::is_ascii_digit)
             .collect::<String>()
             .parse()
-            .unwrap();
-        n * GIB
+            .map_err(|_| "shut".to_string())?;
+        Ok(n * GIB)
     }
     fn used_percent(&mut self) -> Result<u8, String> {
         self.reads += 1;
@@ -485,6 +491,11 @@ fn a_wrong_setting_makes_the_limits_not_known() {
         ),
         (&[], "load-warn = true\n", "load-warn = \"a boolean\" is not a number"),
         (&[("memory-low-mib", "lots")], "", "git config: memory-low-mib = \"lots\""),
+        (
+            &[("load-warn", "")],
+            "load-warn = 9\n",
+            "git config: load-warn = \"\" is not a number",
+        ),
         (&[], "disk-warn-percent = 90\n", "must satisfy"),
         (&[("disk-prune-to-percent", "90")], "", "must satisfy"),
     ] {
@@ -538,6 +549,12 @@ fn limits_that_git_could_not_say_are_not_known_and_nothing_is_pruned() {
     for (what, ran, known, pruned) in [
         ("nothing set: the defaults", ran(1, ""), true, true),
         ("a limit above the disk's use", ran(0, set), true, false),
+        (
+            "a setting without a value",
+            ran(0, &format!("{set}paddock.health.load-warn\n")),
+            false,
+            false,
+        ),
         ("a cut answer", ran(0, set).cut_stdout(), false, false),
         ("a cut `nothing`", ran(1, "").cut_stderr(), false, false),
         ("a time-out", ended, false, false),
@@ -587,7 +604,7 @@ fn a_limits_file_that_cannot_be_read_is_not_an_absent_one() {
 
 #[cfg(unix)]
 mod real {
-    use super::super::check::{Failed, Ground, Kept, run};
+    use super::super::check::{Failed, Found, Ground, Kept, run};
     use super::super::config::Config;
     use super::super::folders::{IN_USE_SECS, LOCK_FILES, RealGround, in_use_with};
     use super::super::judge::Level;
@@ -625,7 +642,7 @@ mod real {
     fn ground<'a>(env: &'a HashMap<String, String>, dt: &Path) -> RealGround<'a> {
         RealGround {
             env,
-            dev_targets: Some(dt.to_path_buf()),
+            dev_targets: Ok(Some(dt.to_path_buf())),
             now: now(),
             disk_path: dt.to_path_buf(),
             df: "df".into(),
@@ -637,7 +654,7 @@ mod real {
     }
 
     fn kept_of(g: &mut RealGround<'_>, dir: &Path) -> Kept {
-        g.kept().unwrap().into_iter().find(|k| k.path == dir).unwrap()
+        g.kept().unwrap().kept.into_iter().find(|k| k.path == dir).unwrap()
     }
 
     /// `prune` meets a folder with another volume in its incremental cache; everything stays, and the message says where the volume is.
@@ -687,11 +704,52 @@ mod real {
         std::fs::create_dir_all(dt.join("not-a-build/target")).unwrap();
         let env = HashMap::new();
         let mut g = ground(&env, &dt);
-        let mut kept = g.kept().unwrap();
+        let mut kept = g.kept().unwrap().kept;
         kept.sort_by(|a, b| a.path.cmp(&b.path));
         assert_eq!(kept.iter().map(|k| k.path.clone()).collect::<Vec<_>>(), [old.clone(), recent]);
         assert_eq!(kept.iter().map(|k| k.in_use).collect::<Vec<_>>(), [false, true]);
-        assert!(g.size_of(&old) >= 4096);
+        assert!(g.size_of(&old).unwrap() >= 4096);
+    }
+
+    /// A record that can't be read (a folder in its place, for root too) may be a build folder's: it is named, and the others are listed.
+    #[test]
+    fn a_folder_whose_record_cannot_be_read_is_named_beside_the_others() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dt = tmp.path().join("dev-targets");
+        let old = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
+        let bad = dt.join("bad-crates");
+        std::fs::create_dir_all(record::path_of(&bad)).unwrap();
+        assert!(record::read(&bad).is_err(), "the look fails here");
+        let env = HashMap::new();
+        let found = ground(&env, &dt).kept().unwrap();
+        assert_eq!(found.kept.iter().map(|k| &k.path).collect::<Vec<_>>(), [&old]);
+        let [said] = &found.unread[..] else { panic!("{:?}", found.unread) };
+        assert!(said.contains("bad-crates") && said.contains("delete the folder by hand"), "{said}");
+    }
+
+    /// A folder deep in the output that can't be listed may hold one more cache: what is known goes, and the rest is said.
+    #[test]
+    fn an_output_folder_that_cannot_be_listed_is_said_when_the_caches_go() {
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dt = tmp.path().join("dev-targets");
+        let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
+        let deep = dir.join("debug/build/x");
+        std::fs::create_dir_all(&deep).unwrap();
+        age(&dir, 10 * IN_USE_SECS);
+        let env = HashMap::new();
+        let mut g = ground(&env, &dt);
+        let k = kept_of(&mut g, &dir);
+        let shut = paddock_testkit::shut_folder(&deep, 0o000);
+        let r = g.remove_incremental(&k);
+        drop(shut);
+        let Err(Failed { freed, why }) = r else {
+            panic!("a folder that cannot be listed is said")
+        };
+        assert!(freed >= 4096 && why.contains("debug/build/x cannot be read"), "{freed}: {why}");
+        assert!(!dir.join("debug/incremental").try_exists().unwrap());
     }
 
     #[test]
@@ -705,7 +763,7 @@ mod real {
         ]
         .into();
         let s = super::super::setup(env, tmp.path(), None);
-        assert!(s.dev_targets.is_none(), "{:?}", s.dev_targets);
+        assert_eq!(s.dev_targets, Ok(None));
     }
 
     /// A whole folder goes the way the daily clean's do: cargo's lock files stay, and nothing is left below `tt`.
@@ -766,7 +824,7 @@ mod real {
         std::fs::create_dir_all(&dt).unwrap();
         let s = super::super::setup(HashMap::new(), tmp.path(), Some(&dt));
         let s = super::super::Setup {
-            dev_targets: Some(dt.clone()),
+            dev_targets: Ok(Some(dt.clone())),
             ..s
         };
         let dir = crate::disk::self_clean::lock_dir_of(&dt.join(crate::disk::config::INDEX_FILE));
@@ -976,14 +1034,17 @@ mod real {
             .collect()
         };
         let mine = env_for(&ci.join("target-app-app-s1"));
-        assert!(ground(&mine, tmp.path()).own().is_some(), "this slot's folder is the job's own");
+        assert!(
+            ground(&mine, tmp.path()).own().unwrap().is_some(),
+            "this slot's folder is the job's own"
+        );
         let theirs = env_for(&ci.join("target-app-app-s2"));
         assert!(
-            ground(&theirs, tmp.path()).own().is_none(),
+            ground(&theirs, tmp.path()).own().unwrap().is_none(),
             "another slot's folder belongs to a job that may be running"
         );
         let outside = env_for(&home);
-        assert!(ground(&outside, tmp.path()).own().is_none());
+        assert!(ground(&outside, tmp.path()).own().unwrap().is_none());
     }
 
     /// A ground over a real folder whose disk use is how many bytes the folder holds.
@@ -994,14 +1055,14 @@ mod real {
     }
 
     impl Ground for Sim<'_> {
-        fn kept(&mut self) -> Result<Vec<Kept>, String> {
+        fn kept(&mut self) -> Result<Found, String> {
             self.inner.kept()
         }
-        fn size_of(&mut self, p: &Path) -> u64 {
+        fn size_of(&mut self, p: &Path) -> Result<u64, String> {
             self.inner.size_of(p)
         }
         fn used_percent(&mut self) -> Result<u8, String> {
-            Ok((self.inner.size_of(&self.folder) * 100 / self.total) as u8)
+            Ok((self.inner.size_of(&self.folder)? * 100 / self.total) as u8)
         }
         fn remove_incremental(&mut self, k: &Kept) -> Result<u64, Failed> {
             self.inner.remove_incremental(k)
@@ -1038,7 +1099,7 @@ mod real {
         .collect();
         let inner = RealGround {
             env: &env,
-            dev_targets: None,
+            dev_targets: Ok(None),
             now: now(),
             disk_path: own.clone(),
             df: "df".into(),
@@ -1049,7 +1110,7 @@ mod real {
             folder: own.clone(),
         };
         assert!(
-            sim.inner.size_of(&own) * 100 / 250_000 >= 85,
+            sim.inner.size_of(&own).unwrap() * 100 / 250_000 >= 85,
             "the fixture is over the emergency level"
         );
         let o = run(&super::reading(90), &Ok(Config::default()), &mut sim, true, Some(Level::Warn));
@@ -1093,10 +1154,10 @@ mod schedule {
         let cmd = schedule::prune_command(std::path::Path::new("dev"), &repo);
         assert_eq!(cmd.get_current_dir(), Some(repo.as_path()), "started from the step's own folder");
         let from_repo = super::super::setup(HashMap::new(), cmd.get_current_dir().unwrap(), None);
-        assert_eq!(from_repo.dev_targets.as_deref(), Some(dt.as_path()), "derivable from there");
+        assert_eq!(from_repo.dev_targets, Ok(Some(dt.clone())), "derivable from there");
         let from_dt = super::super::setup(HashMap::new(), &dt, None);
         assert!(
-            from_dt.dev_targets.is_none(),
+            from_dt.dev_targets.is_err(),
             "not derivable from the dev-targets folder itself: {:?}",
             from_dt.dev_targets
         );
@@ -1245,6 +1306,84 @@ fn a_reading_that_could_not_be_read_is_never_a_figure_the_judge_can_pass() {
     let f = super::judge::judge(&r, &Config::default());
     for item in [Item::Disk, Item::Load, Item::Cpu, Item::Memory, Item::Swap, Item::OpenFiles] {
         assert_eq!(f.iter().find(|f| f.item == item).unwrap().level, Level::NotMeasured, "{item:?}");
+    }
+}
+
+/// The load is judged by a limit of the machine or by nothing: how many cores it has is not guessed.
+#[test]
+fn a_load_without_a_known_number_of_cores_is_judged_only_by_a_set_limit() {
+    let mut r = reading(40);
+    r.cores = Err("no answer".into());
+    let set = Config {
+        load_warn: Some(1.0),
+        ..Config::default()
+    };
+    for (c, level, says) in [
+        (Config::default(), Level::NotMeasured, "is not known: no answer"),
+        (set, Level::Warn, "the limit is 1.0"),
+    ] {
+        let f = judge(&r, &c).into_iter().find(|f| f.item == Item::Load).unwrap();
+        assert!(f.level == level && f.text.contains(says) && !f.text.contains("cores;"), "{f:?}");
+    }
+}
+
+/// What can't be looked at is said once, and the others are named and pruned all the same.
+#[test]
+fn a_folder_that_cannot_be_looked_at_is_said_and_keeps_no_other() {
+    let mut g = Fake::new(90, vec![kept("a-1", 10, false, false), kept("shut", 20, false, false)]);
+    g.unread = vec!["dt/b cannot be looked at".into()];
+    let o = run_with(&reading(90), &Ok(Config::default()), &mut g, true, Some(Level::Warn));
+    assert_eq!(o.biggest, [(PathBuf::from("dt").join("a-1"), GIB)]);
+    assert!(!g.removed.is_empty(), "{:?}", o.notes);
+    let said = |word: &str| o.notes.iter().filter(|n| n.contains(word)).count();
+    assert_eq!(
+        (said("dt/b cannot be looked at"), said("is not known (shut)")),
+        (1, 1),
+        "{:?}",
+        o.notes
+    );
+}
+
+#[test]
+fn the_list_of_kept_folders_says_whose_size_is_not_known() {
+    let of = |size: Result<u64, String>, name: &str| (size, PathBuf::from(name));
+    let said = super::kept_lines(
+        vec![of(Ok(GIB), "one"), of(Err("no right".into()), "two"), of(Ok(2 * GIB), "three")],
+        false,
+    );
+    let order: Vec<bool> = ["(3)", "two (no right)", "three", "one"]
+        .iter()
+        .zip(&said)
+        .map(|(w, l)| l.contains(w))
+        .collect();
+    assert_eq!(order, [true; 4], "{said:?}");
+    assert!(super::kept_lines(Vec::new(), false)[0].ends_with("none found"));
+    assert!(super::kept_lines(Vec::new(), true)[0].ends_with("none among those that could be looked at"));
+}
+
+/// No worktree root is set here, so the dev-targets folder is not known: the disk judged is named with the reason, and the full disk starts no
+/// prune, which is said too.
+#[cfg(unix)]
+#[test]
+fn a_dev_targets_folder_that_is_not_known_is_said() {
+    let tmp = tempfile::tempdir().unwrap();
+    let df = paddock_testkit::StandIn::new(tmp.path(), "df-full")
+        .answers(
+            paddock_testkit::Actions::new()
+                .stdout("Filesystem 1024-blocks Used Available Capacity Mounted on")
+                .stdout("/dev/x 3906000000 3600000000 306000000 93% /"),
+        )
+        .install()
+        .unwrap();
+    let df_var = paddock_ci_config::settings::PADDOCK_DF.name.to_string();
+    let env = HashMap::from([(df_var, df.program().display().to_string())]);
+    let (_, said) = super::on_heavy_step_as(tmp.path(), &env, false).unwrap();
+    let said = said.join("\n");
+    for says in [
+        "measured on the current folder",
+        "the prune is not started: The dev-targets folder cannot be derived",
+    ] {
+        assert!(said.contains(says), "{says}: {said}");
     }
 }
 

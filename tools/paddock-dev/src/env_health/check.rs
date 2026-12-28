@@ -39,13 +39,22 @@ pub struct Kept {
     pub in_use: bool,
 }
 
+/// The kept build folders, and a line for each thing beside them that could not be looked at: it may be one more.
+#[derive(Debug, Default)]
+pub struct Found {
+    /// The folders.
+    pub kept: Vec<Kept>,
+    /// What could not be looked at, and why.
+    pub unread: Vec<String>,
+}
+
 /// What pruning needs from the machine, so a test can give it a fake.
 pub trait Ground {
     /// The kept build folders this machine can name, without sizes.
     /// An error when they cannot be listed: "none found" and "could not look" are not the same answer (ER-33).
-    fn kept(&mut self) -> Result<Vec<Kept>, String>;
-    /// The bytes in a folder (the larger of allocated and apparent size).
-    fn size_of(&mut self, path: &Path) -> u64;
+    fn kept(&mut self) -> Result<Found, String>;
+    /// The bytes in a folder, or why that is not known.
+    fn size_of(&mut self, path: &Path) -> Result<u64, String>;
     /// How full the disk is now, percent.
     fn used_percent(&mut self) -> Result<u8, String>;
     /// Removes the `incremental` folders of a kept folder; the bytes freed.
@@ -119,8 +128,18 @@ pub fn run(reading: &Reading, limits: &Limits, ground: &mut dyn Ground, prune: b
     if name_from.is_some_and(|from| disk_level >= from) {
         // Sizes only now: walking a 22 GiB folder is not free, and an ok disk needs none.
         match ground.kept() {
-            Ok(kept) => {
-                let mut sized: Vec<(PathBuf, u64)> = kept.into_iter().map(|k| (k.path.clone(), ground.size_of(&k.path))).collect();
+            Ok(found) => {
+                out.notes.extend(found.unread);
+                let mut sized: Vec<(PathBuf, u64)> = Vec::new();
+                for k in found.kept {
+                    match ground.size_of(&k.path) {
+                        Ok(bytes) => sized.push((k.path, bytes)),
+                        Err(why) => out.notes.push(format!(
+                            "how much {} holds is not known ({why}), so it may be one of the biggest",
+                            k.path.display()
+                        )),
+                    }
+                }
                 sized.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
                 sized.truncate(NAMED);
                 out.biggest = sized;
@@ -148,7 +167,12 @@ enum Step {
 
 fn emergency_prune(c: &Config, ground: &mut dyn Ground, out: &mut Outcome) {
     let mut kept = match ground.kept() {
-        Ok(k) => k,
+        Ok(found) => {
+            // What was named with the biggest folders is not said again.
+            let new: Vec<String> = found.unread.into_iter().filter(|l| !out.notes.contains(l)).collect();
+            out.notes.extend(new);
+            found.kept
+        }
         Err(e) => {
             out.notes.push(format!(
                 "the kept build folders could not be listed ({e}): not measured, so nothing was pruned"

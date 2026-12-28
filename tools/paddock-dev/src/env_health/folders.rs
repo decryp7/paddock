@@ -15,14 +15,15 @@
 //! never through a link), and `tests/it/safe_remove_lint.rs`
 //! bans `remove_under` on a kept build folder from anywhere else.
 
-use super::check::{Failed, Ground, Kept};
-use crate::ci_host::prune::{incremental_folders, sizes};
+use super::check::{Failed, Found, Ground, Kept};
+use crate::ci_host::prune::incremental_folders;
 use crate::disk::record::{self, Kind};
 use crate::disk::state::{self, Context, State};
 use crate::safe_remove::away::{Going, Gone, beside_locks};
 use crate::safe_remove::leftover::{Stays, looked_through};
 use crate::safe_remove::remove_under;
 use paddock_env::held_lock::{HeldLock, Mode};
+use paddock_env::{There, there};
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
@@ -54,7 +55,7 @@ fn judge(k: &Kept, paths: &[&Path], now: u64, process_folders: &dyn Fn() -> Resu
     if !k.own {
         let way_out = || format!("; give this user the right to look at it, or delete {} by hand", k.path.display());
         let rec = record::read(&k.path)
-            .map_err(|e| format!("its owner record cannot be read ({e})"))?
+            .map_err(|e| format!("its owner record cannot be read ({e}){}", way_out()))?
             .ok_or("it has no owner record now")?;
         if rec.kind != Kind::Build {
             return Err("its owner record is no longer a build folder's".into());
@@ -93,8 +94,8 @@ fn judge(k: &Kept, paths: &[&Path], now: u64, process_folders: &dyn Fn() -> Resu
 pub struct RealGround<'a> {
     /// The process environment.
     pub env: &'a HashMap<String, String>,
-    /// The dev-targets folder, when it can be derived (and this is not a CI job).
-    pub dev_targets: Option<PathBuf>,
+    /// The dev-targets folder, or why it is not known; `None` in a CI job.
+    pub dev_targets: Result<Option<PathBuf>, String>,
     /// Now, seconds since the epoch.
     pub now: u64,
     /// The folder whose disk is judged, for the re-read.
@@ -112,55 +113,103 @@ impl RealGround<'_> {
             .map(PathBuf::from)
     }
 
-    /// The job's own kept folder: only one `ci isolation owns` accepts as this slot's.
-    pub fn own(&self) -> Option<Kept> {
-        let dir = self
-            .env
-            .get(paddock_ci_config::settings::PADDOCK_BUILD_FOLDER.name)
-            .filter(|d| !d.is_empty())?;
-        crate::ci_host::isolation(self.env, cfg!(windows), &["owns", dir, "target"]).ok()?;
-        let real = paddock_env::winpath::real(Path::new(dir)).ok()?;
-        Some(Kept {
-            root: real.parent()?.to_path_buf(),
+    /// The job's own kept folder: only one `ci isolation owns` accepts as this slot's. `None`: there is none, or another's stands there.
+    ///
+    /// # Errors
+    /// Whose it is could not be found out.
+    pub fn own(&self) -> Result<Option<Kept>, String> {
+        let named = self.env.get(paddock_ci_config::settings::PADDOCK_BUILD_FOLDER.name);
+        let Some(dir) = named.filter(|d| !d.is_empty()) else {
+            return Ok(None);
+        };
+        let not = |why: &dyn std::fmt::Display| format!("whether {dir} is this job's own build folder is not known: {why}");
+        match crate::ci_host::isolation(self.env, cfg!(windows), &["owns", dir, "target"]) {
+            Ok(_) => {}
+            // `owns` says no without a word.
+            Err(why) if why.is_empty() => return Ok(None),
+            Err(why) => return Err(not(&why)),
+        }
+        let real = match there(paddock_env::winpath::real(Path::new(dir))) {
+            There::Yes(real) => real,
+            There::No => return Ok(None),
+            There::NotKnown(why) => return Err(not(&why)),
+        };
+        Ok(real.parent().map(Path::to_path_buf).map(|root| Kept {
+            root,
             path: real,
             last_used: self.now,
             own: true,
             in_use: false,
+        }))
+    }
+
+    /// One entry of the dev-targets folder, when it is a build folder with a record.
+    fn build_folder(&self, dt: &Path, e: &std::fs::DirEntry) -> Result<Option<Kept>, String> {
+        let path = e.path();
+        match there(e.file_type()) {
+            There::Yes(t) if t.is_dir() => {}
+            There::Yes(_) | There::No => return Ok(None),
+            There::NotKnown(why) => return Err(format!("{} cannot be looked at ({why})", path.display())),
+        }
+        let record =
+            record::read(&path).map_err(|why| crate::kept_folders::not_known_whose(&path, &why, crate::kept_folders::Next::ByHand))?;
+        let Some(r) = record.filter(|r| r.kind == Kind::Build) else {
+            return Ok(None);
+        };
+        // Without the folder's own time the record's puts it in the order; `in_use` then refuses it and says why.
+        // conformance: dropped-error — `in_use` reads the time again before anything goes, and says this error there
+        let last = state::mtime(&path).map_or(r.last_used, |t| t.max(r.last_used));
+        Ok(Some(Kept {
+            root: dt.to_path_buf(),
+            path,
+            last_used: last,
+            own: false,
+            in_use: self.now.saturating_sub(last) < IN_USE_SECS,
+        }))
+    }
+
+    /// Removes one incremental cache of `k`; the bytes that went.
+    fn remove_cache(k: &Kept, cache: &Path, home: Option<&Path>) -> Result<u64, Failed> {
+        // Another volume in it would be emptied, so it is asked for right before.
+        let bytes = looked_through(cache)?;
+        let Err(e) = remove_under(&k.path, cache, home) else {
+            return Ok(bytes);
+        };
+        // Part of it may be gone: what is left is measured, and what went is reported with the error.
+        Err(match looked_through(cache) {
+            Ok(left) => Failed {
+                freed: bytes.saturating_sub(left),
+                why: e.to_string(),
+            },
+            Err(why) => format!("{e}. How much of it went is not known: {why}").into(),
         })
     }
 }
 
 impl Ground for RealGround<'_> {
-    fn kept(&mut self) -> Result<Vec<Kept>, String> {
-        let mut v: Vec<Kept> = self.own().into_iter().collect();
-        let Some(dt) = &self.dev_targets else { return Ok(v) };
-        let entries = std::fs::read_dir(dt).map_err(|e| format!("{} cannot be listed: {e}", dt.display()))?;
-        for e in entries {
-            let e = e.map_err(|e| format!("{} cannot be listed: {e}", dt.display()))?;
-            let path = e.path();
-            if !e.file_type().is_ok_and(|t| t.is_dir()) || v.iter().any(|k| k.path == path) {
-                continue;
-            }
-            if let Ok(Some(r)) = record::read(&path)
-                && r.kind == Kind::Build
-            {
-                // Without the folder's own time the record's puts it in the order; `in_use` then refuses it and says why.
-                let last = state::mtime(&path).map_or(r.last_used, |t| t.max(r.last_used));
-                v.push(Kept {
-                    root: dt.clone(),
-                    path,
-                    last_used: last,
-                    own: false,
-                    in_use: self.now.saturating_sub(last) < IN_USE_SECS,
-                });
+    fn kept(&mut self) -> Result<Found, String> {
+        let mut found = Found::default();
+        match self.own() {
+            Ok(own) => found.kept.extend(own),
+            Err(why) => found.unread.push(why),
+        }
+        let dt = match &self.dev_targets {
+            Ok(Some(dt)) => dt,
+            Ok(None) => return Ok(found),
+            Err(why) => return Err(why.clone()),
+        };
+        for e in crate::look::listing(dt).map_err(|e| format!("{} cannot be listed: {e}", dt.display()))? {
+            match self.build_folder(dt, &e) {
+                Ok(Some(k)) if found.kept.iter().all(|own| own.path != k.path) => found.kept.push(k),
+                Ok(_) => {}
+                Err(why) => found.unread.push(why),
             }
         }
-        Ok(v)
+        Ok(found)
     }
 
-    fn size_of(&mut self, path: &Path) -> u64 {
-        let (allocated, apparent) = sizes(path);
-        allocated.max(apparent)
+    fn size_of(&mut self, path: &Path) -> Result<u64, String> {
+        looked_through(path)
     }
 
     fn used_percent(&mut self) -> Result<u8, String> {
@@ -170,22 +219,26 @@ impl Ground for RealGround<'_> {
     fn remove_incremental(&mut self, k: &Kept) -> Result<u64, Failed> {
         let _idle = in_use(k, self.now)?;
         let home = self.home();
-        let mut freed = 0;
-        for f in incremental_folders(&k.path) {
-            // Another volume in it would be emptied, so it is asked for right before.
-            looked_through(&f).map_err(|why| Failed { freed, why })?;
-            let (a, b) = sizes(&f);
-            if let Err(e) = remove_under(&k.path, &f, home.as_deref()) {
-                // Part of it may be gone: what is left is measured, and what went is reported with the error.
-                let (a2, b2) = sizes(&f);
-                return Err(Failed {
-                    freed: freed + (a.max(b)).saturating_sub(a2.max(b2)),
-                    why: e.to_string(),
-                });
+        let (mut freed, mut left) = (0, Vec::new());
+        let (caches, unread) = incremental_folders(&k.path);
+        for cache in caches {
+            match Self::remove_cache(k, &cache, home.as_deref()) {
+                Ok(bytes) => freed += bytes,
+                Err(e) => {
+                    freed += e.freed;
+                    left.push(e.why);
+                }
             }
-            freed += a.max(b);
         }
-        Ok(freed)
+        left.extend(unread);
+        if left.is_empty() {
+            Ok(freed)
+        } else {
+            Err(Failed {
+                freed,
+                why: left.join("; "),
+            })
+        }
     }
 
     fn remove_folder(&mut self, k: &Kept) -> Result<u64, Failed> {

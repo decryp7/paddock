@@ -167,26 +167,32 @@ fn home_of(env: &HashMap<String, String>) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Every folder named `incremental` below `dir` (not looking inside one), never through a link.
-pub(crate) fn incremental_folders(dir: &Path) -> Vec<PathBuf> {
-    let mut found = Vec::new();
+/// Every folder named `incremental` below `dir` (not looking inside one), never through a link, and a line for each thing that could not be
+/// looked at: there may be one more in it.
+pub(crate) fn incremental_folders(dir: &Path) -> (Vec<PathBuf>, Vec<String>) {
+    let (mut found, mut unread) = (Vec::new(), Vec::new());
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&d) else { continue };
-        for e in entries.flatten() {
-            let Ok(t) = e.file_type() else { continue };
-            if !t.is_dir() {
-                continue;
+        let listed = crate::look::listing(&d).and_then(|all| {
+            all.into_iter()
+                .map(|e| Ok((e.file_type()?.is_dir(), e)))
+                .collect::<std::io::Result<Vec<_>>>()
+        });
+        match listed {
+            Ok(all) => {
+                for (_, e) in all.into_iter().filter(|(is_dir, _)| *is_dir) {
+                    if e.file_name() == "incremental" {
+                        found.push(e.path());
+                    } else {
+                        stack.push(e.path());
+                    }
+                }
             }
-            if e.file_name() == "incremental" {
-                found.push(e.path());
-            } else {
-                stack.push(e.path());
-            }
+            Err(e) => unread.push(format!("{} cannot be read ({e})", d.display())),
         }
     }
     found.sort();
-    found
+    (found, unread)
 }
 
 /// The cap itself: messages on `out`, `Err` only for a refusal of the guard.
@@ -200,7 +206,11 @@ pub fn cap_folder(env: &HashMap<String, String>, dir: &Path, max: u64, out: &mut
     let size = size_in_units(dir, kb);
     if size >= max {
         let _ = writeln!(out, "prune: {} is {size} (cap {max}); removing incremental caches", dir.display());
-        for f in incremental_folders(dir) {
+        let (caches, unread) = incremental_folders(dir);
+        for why in unread {
+            let _ = writeln!(out, "::warning::prune: {why}, so an incremental folder in it stays");
+        }
+        for f in caches {
             if let Err(e) = safe_remove::remove_under(dir, &f, home.as_deref()) {
                 let _ = writeln!(out, "::warning::prune: could not remove {}: {e}", f.display());
             }

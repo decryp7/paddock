@@ -41,7 +41,7 @@ pub struct Reading {
     /// The disk holding the folder that was asked about.
     pub disk: Result<DiskUse, String>,
     /// Logical cores.
-    pub cores: usize,
+    pub cores: Result<usize, String>,
     /// The 1- and 5-minute load average.
     pub load: Result<(f64, f64), String>,
     /// The share of CPU time that was idle, 0 to 100.
@@ -103,7 +103,7 @@ impl Machine for RealMachine<'_> {
         };
         Reading {
             disk,
-            cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
+            cores: std::thread::available_parallelism().map(|n| n.get()).map_err(|e| e.to_string()),
             load,
             idle_percent: idle,
             memory,

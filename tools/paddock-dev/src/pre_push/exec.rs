@@ -1159,8 +1159,8 @@ fn folder_bytes(dir: &Path) -> u64 {
 }
 
 /// Deletes all but the newest `keep` run folders under `root` (each push run has its own log folder): a folder at a time, by exact
-/// path, through the one guarded remover. Best effort: a folder that cannot be removed stays. So does one of which it cannot be read whether
-/// its run still goes on; that is said on the error output.
+/// path, through the one guarded remover. A folder that cannot be removed stays. So does one of which it cannot be read whether its run still
+/// goes on; both are said on the error output.
 pub fn prune_run_logs(root: &Path, keep: usize) {
     prune_run_logs_aged(root, &Retention::newest_only(keep));
 }
@@ -1258,7 +1258,12 @@ fn prune_run_logs_with(
                 continue;
             }
         }
-        let _ = crate::safe_remove::remove_under(root, d, None);
+        if let Err(e) = crate::safe_remove::remove_under(root, d, None) {
+            say(format!(
+                "{} cannot be removed ({e}), so what is left of it stays. Delete it by hand when no push and no landing runs",
+                d.display()
+            ));
+        }
     }
 }
 
@@ -2555,6 +2560,35 @@ mod tests {
             ("gone", Some("4242\n"), 6, false),
         ];
 
+        /// A run folder that can't be removed stays with its reason, and the next one goes.
+        #[cfg(unix)]
+        #[test]
+        fn a_run_folder_that_cannot_be_removed_is_named() {
+            if !paddock_testkit::file_rights_hold() {
+                paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+            }
+            let d = tempfile::tempdir().unwrap();
+            for name in ["a", "b", "newest"] {
+                std::fs::create_dir_all(d.path().join(name).join("in")).unwrap();
+                std::fs::write(d.path().join(name).join("in/log"), "x").unwrap();
+            }
+            let now = std::time::SystemTime::now();
+            for (name, days) in [("a", 30), ("b", 20)] {
+                paddock_testkit::file_time::set_folder_time(&d.path().join(name), now - Duration::from_secs(days * 24 * 3600));
+            }
+            let shut = paddock_testkit::shut_folder(&d.path().join("a/in"), 0o555);
+            let gone = |_: u32| paddock_proc::Presence::Gone;
+            let mut said = Vec::new();
+            let keep = Retention::newest_only(1);
+            prune_run_logs_with(d.path(), &keep, &|_, _| paddock_proc::Presence::Gone, &gone, false, now, &mut |l| {
+                said.push(l)
+            });
+            drop(shut);
+            assert!(said.len() == 1 && said[0].contains("cannot be removed"), "{said:?}");
+            let left = ["a/in/log", "b", "newest"].map(|p| d.path().join(p).try_exists().unwrap());
+            assert_eq!(left, [true, false, true]);
+        }
+
         /// A run that cannot say that it uses its folder (a file in the folder's place) hears why.
         #[test]
         fn a_run_folder_that_cannot_be_claimed_is_an_error() {
@@ -2567,6 +2601,8 @@ mod tests {
             );
             std::fs::write(d.path().join("file"), "x").unwrap();
             assert!(claim(&d.path().join("file")).is_err());
+            std::fs::create_dir_all(d.path().join("taken").join("owner")).unwrap();
+            assert!(claim(&d.path().join("taken")).is_err(), "a folder in the place of the owner file");
         }
 
         /// A log folder that cannot be listed (a file in its place) is named; one that is not there is no news.

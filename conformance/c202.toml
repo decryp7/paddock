@@ -28,7 +28,6 @@ not_held = [
     "deny_policy",
     "deps_cache",
     "download",
-    "env_health",
     "escape_ci",
     "gates",
     "generators",

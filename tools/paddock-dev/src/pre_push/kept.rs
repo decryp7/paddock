@@ -82,7 +82,11 @@ pub fn prune_one(env: &HashMap<String, String>, ws: &Path, now: SystemTime, cap:
     };
     let home = env.get("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
     let mut removed = 0usize;
-    for inc in prune::incremental_folders(ws) {
+    let (caches, unread) = prune::incremental_folders(ws);
+    for why in unread {
+        let _ = writeln!(out, "::warning::kept build folder: {why}, so an incremental folder in it stays");
+    }
+    for inc in caches {
         let Ok(crates) = std::fs::read_dir(&inc) else { continue };
         for c in crates.flatten() {
             let old = c

@@ -119,7 +119,7 @@ pub fn resolve(git: &HashMap<String, String>, file: Option<&str>) -> Limits {
     }
     let mut number = |key: &str| -> Option<f64> {
         let (text, from) = match (git.get(&format!("{SECTION}{key}")).map(|v| v.trim()), table.get(key)) {
-            (Some(v), _) if !v.is_empty() => (v.to_string(), "git config"),
+            (Some(v), _) => (v.to_string(), "git config"),
             (_, Some(toml::Value::String(s))) => (s.trim().to_string(), "health.toml"),
             (_, Some(toml::Value::Integer(n))) => (n.to_string(), "health.toml"),
             (_, Some(toml::Value::Float(n))) => (n.to_string(), "health.toml"),
@@ -168,6 +168,7 @@ pub fn from_git(cwd: &std::path::Path) -> Result<HashMap<String, String>, String
 /// What git answers when it is asked for them.
 pub fn git_values(run: &mut git_ask::Run<'_>) -> Result<HashMap<String, String>, String> {
     let text = git_ask::settings_like(run, &[], r"^paddock\.health\.")?;
-    let pairs = text.lines().filter_map(|l| l.split_once(' '));
+    // Git prints a setting without a value as its key alone.
+    let pairs = text.lines().map(|l| l.split_once(' ').unwrap_or((l, "")));
     Ok(pairs.map(|(k, v)| (k.to_ascii_lowercase(), v.to_string())).collect())
 }
