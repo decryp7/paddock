@@ -1,7 +1,7 @@
 == call 1
 Seen {
     code: 0,
-    stdout: "::warning::host-cleanup: skipped the process pattern 'fake[-_]engine': it is not anchored on a folder of this job ({tmp}, {build} or {slot})\n::warning::host-cleanup: skipped the process pattern 'chrome-{slot}': it is not anchored on a folder of this job ({tmp}, {build} or {slot})",
+    stdout: "::warning::host-cleanup: skipped the process pattern 'fake[-_]engine': it is not anchored on a folder of this job ({tmp}, {build} or {slot}). Programs of this job that it names may still run, and no check of this step looks for them. Next: look on the runner\n::warning::host-cleanup: skipped the process pattern 'chrome-{slot}': it is not anchored on a folder of this job ({tmp}, {build} or {slot}). Programs of this job that it names may still run, and no check of this step looks for them. Next: look on the runner",
     github_env: "",
     github_path: "",
     calls: "",

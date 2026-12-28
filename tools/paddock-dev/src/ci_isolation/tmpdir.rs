@@ -762,8 +762,8 @@ mod tests {
         );
     }
 
-    /// Without its socket file nobody can reach a compile cache server any more, so a folder whose socket cannot be looked at stays: in the
-    /// sweep with a warning, in the job's own `remove` as an error. A link to itself can be followed by nobody, root included.
+    /// Without its socket file nobody can reach a compile cache server any more, so a folder whose socket cannot be looked at stays, with
+    /// a warning in the sweep and in the job's own `remove`. A link to itself can be followed by nobody, root included.
     #[cfg(unix)]
     #[test]
     fn a_folder_whose_server_cannot_be_looked_for_stays() {
@@ -782,12 +782,12 @@ mod tests {
             ("PADDOCK_SOCKET_BASE", &base),
             ("RUNNER_TOOL_CACHE", &tools),
         ]);
-        for (mode, code) in [("sweep", 0), ("remove", 1)] {
-            let (ended, _, err) = go(&c, &["tmpdir", mode]);
+        for mode in ["sweep", "remove"] {
+            let (code, _, err) = go(&c, &["tmpdir", mode]);
             assert!(Path::new(&base).try_exists().unwrap(), "{mode}: {err}");
-            assert_eq!(ended, code, "{mode}: {err}");
+            assert_eq!(code, 0, "{mode} fails no job: {err}");
             assert!(
-                err.contains(&format!("{base} stays: whether a compile cache server")),
+                err.contains(&format!("::warning::job-tmpdir: {base} stays: whether a compile cache server")),
                 "{mode}: {err}"
             );
         }
@@ -838,7 +838,7 @@ mod tests {
             let (code, out, err) = go(&broken, &["tmpdir", mode]);
             assert_eq!(code, 0, "{mode} fails no job: {out}{err}");
             assert!(
-                out.contains(&format!("::warning::job-tmpdir: {base} stays: sccache could not be asked")),
+                err.contains(&format!("::warning::job-tmpdir: {base} stays: sccache could not be asked")),
                 "{mode}: {out}{err}"
             );
             assert!(Path::new(&base).try_exists().unwrap(), "{mode}");
@@ -871,7 +871,7 @@ mod tests {
         let (code, out, err) = go(&c, &["tmpdir", "sweep"]);
         assert_eq!(code, 0, "{out}{err}");
         assert!(
-            out.contains(&format!(
+            err.contains(&format!(
                 "::warning::job-tmpdir: {base} stays: whether {base} is a folder of this user is not known"
             )),
             "{out}{err}"
