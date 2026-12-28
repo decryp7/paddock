@@ -1,6 +1,6 @@
 # 0102. A landing push takes the heavy slot first, and its budget counts run time
 
-Status: accepted by the user on 2026-11-13 (the redesign was approved in the brief; this records it). Rules: ER-24, ER-12, ER-27,
+Status: Withdrawn (decision 917 of 22 December 2026): `./dev` has no heavy slots any more (decisions 584, 696 and 700), and `./dev land` lands the branches. The text below is history. Before: accepted by the user on 2026-11-13 (the redesign was approved in the brief; this records it). Rules: ER-24, ER-12, ER-27,
 ER-33, ER-37.
 
 ## Problem

@@ -1,10 +1,10 @@
-# NEW. A guard that decides one outcome from several rules is one pure decision over all of them, and every combination is tested
+# 0135. A guard that decides one outcome from several rules is one pure decision over all of them, and every combination is tested
 
 - Status: **Accepted** (user, 2026-12-03, in chat; user decision 233): D1 option B, D2 Stop wins in `Gate::wait`, D3 the Debrief log
   trigger keeps dropping matches during its cooldown. D5 is not decided here (coordinator). Proposed 2026-12-03, revision 2; user decision
   230 (2026-12-03, in chat) asked for this redesign ADR and declined the cheap option "one line in review briefs". Revision 1 (`03f9966ab`)
   was judged "not yet" by an independent review (relayed by the coordinator, 2026-12-03): one row was false, the instances mixed three
-  classes, and the proposed check was not measured; revision 2 fixes that. The number is assigned at landing (the `NEW-` rule of AGENTS.md).
+  classes, and the proposed check was not measured; revision 2 fixes that. Before its number it was called `NEW-guard-order`, and code comments may still say so.
   Work: WP-1 `fix/dyno-reread-decide`, WP-2 `fix/assistant-gate-stop-wins`, WP-3 `fix/debrief-logwatch-decide`, WP-4 `docs/rule-guard-decision`.
 - Related: Dyno ADR [0034](../../apps/dyno/docs/adr/0034-newer-only-state.md) (newer-only state; item 12 is the first instance, and its
   decision 3 is where the lost wake-ups below belong), Dyno ADR [0025](../../apps/dyno/docs/adr/0025-supervisor-state-machine.md) §4

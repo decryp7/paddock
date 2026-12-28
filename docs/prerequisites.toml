@@ -1,4 +1,4 @@
-# The register of worktree prerequisites (ADR NEW-worktree-ready, option B; user decision 263, 2026-12-04; ER-21, ER-22, ER-45, ER-51).
+# The register of worktree prerequisites (ADR 0134, option B; user decision 263, 2026-12-04; ER-21, ER-22, ER-45, ER-51).
 #
 # A fresh worktree lacks what only a hand-run step prepares on one machine, so a check reports NOT MEASURED on a tree that is fine
 # (five instances before this register: docs/lessons.md, "A fresh worktree lacks what the gates need"). Each prerequisite is declared

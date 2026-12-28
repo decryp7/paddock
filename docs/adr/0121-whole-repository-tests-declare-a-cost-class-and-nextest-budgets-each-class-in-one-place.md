@@ -3,6 +3,9 @@
 - Status: Accepted 2026-11-24 by the user (D1 (a) the name prefix, D2 (a) the tree class by measured cost, D3 (a) report-only first,
   blocking only in the step that records the first green CI run id; building approved the same day; ER-21). Amended 2026-11-24 by the
   user's rule "Test should run no matter the load" (D4 (b), the complete option): see the amendment at the end.
+- Correction (decided by the user, 28 December 2026: correct the text, do not build the checks). `./dev test-guard` (item 4 of the amendment) was never built: hangs are found as
+  ADR 0131 says, and every test has one guard of nextest, 60 seconds to a note and 15 minutes to a stop. The time tiers are gone (decisions 693,
+  699 and 707). The name prefixes `graph_` and `tree_`, their groups and `./dev ci test-cost` are built.
 - Date: 2026-11-24
 - Related: ER-12 (no limit raised without a measured cause next to it), ER-20 (cheaper or more parallel, measured), ER-21 (a recurring
   class gets a redesign), ER-28 (a cause is measured), ER-33 (a check needs a positive control), ER-37 (common practice and cost), ER-41

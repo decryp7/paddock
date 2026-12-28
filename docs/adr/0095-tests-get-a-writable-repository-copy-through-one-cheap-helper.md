@@ -1,6 +1,6 @@
 # 95. Tests get a writable repository copy through one cheap helper, and pay whole-repository setup once per run
 
-- Status: Accepted 2026-11-10 (user), all decisions as recommended. History: proposed 2026-11-10 at the user's request
+- Status: Withdrawn (decision 917 of 22 December 2026): `paddock_testkit::git_fixture::template` does this job (rule 102). The text below is history. Before: Accepted 2026-11-10 (user), all decisions as recommended. History: proposed 2026-11-10 at the user's request
   (ER-21: one class, nine red runs over three causes in the golden and graph tests, plus one slow CI step, each fixed
   one cause at a time), with the coordinator's input from the review of `origin/fix/golden-live-windows-timeout`;
   revision 2 (`2e5017b46`) answered the independent review of revision 1 (`55286a33f`, "changes"); the review approved

@@ -1,6 +1,6 @@
 # 86. A bug fix names its failing test, and a replay shows it failed without the fix
 
-- Status: Accepted 2026-11-10 (user), decisions as recommended (D1–D6). Revision 2, after review rounds 1–3. Drafted at the user's request of 2026-11-10 (ER-21 redesigns) as Part B of the ADR 0038
+- Status: Withdrawn (decision 917 of 22 December 2026): the replay command and the trailer check were never built. ER-11 stays: every bug fix starts with a failing test. The text below is history. Before: Accepted 2026-11-10 (user), decisions as recommended (D1–D6). Revision 2, after review rounds 1–3. Drafted at the user's request of 2026-11-10 (ER-21 redesigns) as Part B of the ADR 0038
   amendment of the same date; the independent review of that draft (`f0979961a`) asked for it to stand alone and for the
   changes listed in "Review answers".
 - Date: 2026-11-10

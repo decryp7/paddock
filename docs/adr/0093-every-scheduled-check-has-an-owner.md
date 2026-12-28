@@ -1,6 +1,8 @@
 # 93. Every scheduled CI check has an owner, and a red one cannot be ignored
 
-- Status: Accepted 2026-11-10 (user), all decisions as recommended (D14 (a)). **Cut 2026-11-11 (user): only the
+- Status: Withdrawn except for one amendment. The morning digest is dropped too (decided by the user, 28 December 2026); it was the last part kept. What holds: the amendment of
+  12 November 2026 below (a scheduled run ends early while a landing is in CI). A red night is held by `./dev ci landing-held`. Before: Accepted
+  2026-11-10 (user), all decisions as recommended (D14 (a)). **Cut 2026-11-11 (user): only the
   coordinator's morning digest of red night runs is kept; the sweep, the issues and the tag gate are dropped 2026-11-11
   (user), and so are the register section, waivers and the report-only period; the text below is history.** History: Proposed 2026-11-10, revision 4
   approved by the independent review at `6270bbbbe`. Drafted at the coordinator's request of 2026-11-10, asked for by the user under

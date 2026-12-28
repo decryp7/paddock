@@ -4511,7 +4511,7 @@ claim, ER-28). Results:
 - C187 over the live tree (tree open, file list, 3933 tracked `.rs` files read, 412 of them parsed with `syn` because they hold one of the five words): 0.72 s.
 - C181, the comparable `syn` check over the same files, in the same run: 0.96 s.
 - Added to a push: one more check in the conformance row, which already reads every `.rs` file for C174 to C181; the text prefilter keeps the parse to 10.5% of the files.
-No other check is removed. It is justified by the reproduced rows E1 to E3, E5 to E8, E10 and E11 of ADR NEW-owned-records, which no other check sees (PRINCIPLES, one in, one out).
+No other check is removed. It is justified by the reproduced rows E1 to E3, E5 to E8, E10 and E11 of ADR 0136, which no other check sees (PRINCIPLES, one in, one out).
 
 ## text-audits row and C189 per run (2026-12-05, feat/plan-text-audit-inputs, decision 270)
 What the new push and member-gate row costs, and what the completeness check costs. Method: `./dev check --pre-push --member-gate --files

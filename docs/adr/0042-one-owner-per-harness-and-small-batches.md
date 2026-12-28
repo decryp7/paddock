@@ -1,6 +1,6 @@
 # 42. One owner per shared harness, and smaller merge batches: a home branch per harness, size and age caps, CI once per tree
 
-- Status: Accepted (2026-11-03), by the user, who approved this redesign on 2026-11-03 (ER-21 redesigns, item 6)
+- Status: Withdrawn (decision 917 of 22 December 2026): docs/harnesses.toml was never built, and one branch lands at a time (decision 709). The text below is history. Before: Accepted (2026-11-03), by the user, who approved this redesign on 2026-11-03 (ER-21 redesigns, item 6)
   and decided its open points the same day (Decisions of the user), after the independent review approved it (round 1
   and a delta re-review, 2026-11-03).
 - Date: 2026-11-03
@@ -237,7 +237,7 @@ The user accepted the reviewer's recommendations on 2026-11-03. The delta re-rev
 
 ## Amendment (2026-11-08, accepted): the `vm-smoke` home built now, a shared probe kit, preconditions first, one `--only`, a cleanup registry and a harness lint
 
-- Status: **Accepted** (2026-11-08), after the independent review approved it (branch `docs/adr-vm-harness`, `345e9cfa6`); proposed the same day, ER-21 / rule 40. The user decided on 2026-11-08 to do all redesigns now; the
+- Status: Withdrawn with the record (decision 917 of 22 December 2026): the local test machines are gone (rule 101). Before: Accepted (2026-11-08), after the independent review approved it (branch `docs/adr-vm-harness`, `345e9cfa6`); proposed the same day, ER-21 / rule 40. The user decided on 2026-11-08 to do all redesigns now; the
   coordinator log lists "one VM harness + probe helper" among the foundation redesigns (log 1361). Revision 2 (same day)
   answers the independent review's round 1 (CHANGES NEEDED: four P1s, P2s). This amendment does not reopen §§1-6: it
   builds §1 and §2 for the `vm-smoke` harness first, adds a second pattern (probes that cannot see what they judge) with
