@@ -166,6 +166,27 @@ pub fn of_the_earlier_name<S: AsRef<str>>(typed: &[S]) -> (std::ops::Range<usize
     (0..at, at + usize::from(word(at) == Some("--")))
 }
 
+/// Whether a run line whose first words are `words` (none, or `front install <folder>`) may have `option` (`--stall`), with a value or without.
+pub fn knows_option(words: &[&str], option: &str) -> bool {
+    // Alone, with a value, or before a command: one of them is a whole line for every option there is.
+    let lines: [&[&str]; 4] = [
+        &[option],
+        &[option, "1"],
+        &[option, "1", "--", "true"],
+        &[option, "--", "true"],
+    ];
+    lines.iter().any(|rest| {
+        parse(
+            &[words, rest]
+                .concat()
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+        )
+        .is_ok()
+    })
+}
+
 /// Parses the arguments after the program's name. Err is the message to print (exit 64).
 pub fn parse(args: &[String]) -> Result<Cli, String> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();

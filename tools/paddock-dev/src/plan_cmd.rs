@@ -174,6 +174,9 @@ fn env_var(k: &str) -> Option<String> {
     crate::process_env::var(k)
 }
 
+/// The option that [`command`] answers itself, before `plan`'s own are read.
+pub(crate) const HASH: &str = "--hash";
+
 /// `dev plan`: `args` are the arguments after `plan`.
 pub fn command(args: &[String], root: Option<PathBuf>) -> Result<Report, CliError> {
     let root = crate::repo_root::repo_root(root.as_deref())?;
@@ -182,7 +185,7 @@ pub fn command(args: &[String], root: Option<PathBuf>) -> Result<Report, CliErro
     if let Some(line) = crate::gates::edge::sparse_problem(&root) {
         return Err(CliError::failure(line));
     }
-    if args.first().is_some_and(|a| a == "--hash") {
+    if args.first().is_some_and(|a| a == HASH) {
         return hash(&root, args.get(1).map(String::as_str));
     }
     let a = parse_args(args).map_err(fail)?;
