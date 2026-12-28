@@ -1052,21 +1052,25 @@ fn a_front_that_gets_no_helper_leaves_a_line_too() {
     }
     let r = rig();
     in_force(&r, "damaged");
-    let build = |before: &str| {
+    let build = |record: &str, before: &str| {
         let line = format!("{before}exec \"$F/cargo\" build");
         let mut c = in_a_shell(&r, "#!/bin/sh\necho real\n", &line);
-        let done = c.env("CLAUDE_CODE_CHILD_SESSION", "1").output().unwrap();
+        c.env("CLAUDE_CODE_CHILD_SESSION", "1")
+            .env("DEVKIT_RECORD", record);
+        let done = c.output().unwrap();
         assert_eq!(String::from_utf8_lossy(&done.stdout), "real\n");
         assert!(done.status.success());
     };
-    build("ulimit -u 1; ");
+    build("1", "ulimit -u 1; ");
     let said = not_on_record(&r);
     assert!(said.contains("no helper could be started"), "{said}");
-    // Nobody is left who could still write it.
+    // Nobody is left who could still write it; where nothing is recorded, nothing else is waited for.
     assert_eq!(unjudged(&r), 1);
+    build("0", "ulimit -u 1; ");
+    assert_eq!(unjudged(&r), 2);
     assert!(ended(&r).is_empty());
     // The control: with room for one it is on record.
-    build("");
+    build("1", "");
     assert_eq!(ends(&r, 1), [0]);
 }
 
@@ -1382,14 +1386,14 @@ fn a_line_of_the_helper_outlasts_a_slow_disk() {
     // As outside a test: with the long wait of a test nobody sees which one holds.
     c.env_remove("DEVKIT_RUN_DISK_WAIT");
     assert!(c.output().unwrap().status.success());
-    // clock: data — conformance: expiry-under-test — longer than the 2 s that a run waits for its disk
-    std::thread::sleep(Duration::from_secs(3));
+    let helper_ended = || leaked_in(r.w.dir.path()).is_empty();
+    // clock: data — conformance: expiry-under-test — longer than the 2 s that a run waits for its disk: the helper is still there then
+    let gave_up = paddock_testkit::wait::poll_until_within(Duration::from_secs(3), helper_ended);
+    assert!(!gave_up, "the helper gave up on its line");
     let mut file = std::fs::File::options();
     let file = file.read(true).write(true);
     let mut file = file.custom_flags(libc::O_NONBLOCK).open(&log).unwrap();
-    wait_until("the helper has ended", || {
-        leaked_in(r.w.dir.path()).is_empty()
-    });
+    wait_until("the helper has ended", helper_ended);
     let mut said = [0; 4096];
     let n = file.read(&mut said).expect("the helper has written");
     let said = String::from_utf8_lossy(&said[..n]);
