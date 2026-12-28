@@ -2,6 +2,7 @@
 
 mod due;
 mod judge;
+mod place;
 mod read;
 mod said;
 mod sign;

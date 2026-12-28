@@ -1,6 +1,8 @@
 //! The brakes: who is woken, when and how often. Whole days are played through, a look a minute, with the record written after each.
 
-use devkit_next::{CheckIn, Due, Finding, Judged, Kind, Maybe, NotKnown, Record, What, due};
+use devkit_next::{
+    CheckIn, Due, Finding, Judged, Kind, Maybe, NotKnown, Record, Unread, What, due,
+};
 
 /// Midnight at UTC+8.
 const NOW: i64 = 1_798_387_200;
@@ -356,7 +358,6 @@ fn a_damaged_record_is_no_empty_one_and_a_newer_one_is_not_called_damaged() {
         assert!(text.contains(from), "{text}");
         text.replacen(from, to, 1)
     };
-    let damaged = "the record is damaged";
     let begun = format!("\"begun\":{NOW}");
     let said = format!("\"said\":{}", NOW + 5 * MIN);
     let wakes = format!("\"wakes\":[{}]", NOW + 5 * MIN);
@@ -368,7 +369,7 @@ fn a_damaged_record_is_no_empty_one_and_a_newer_one_is_not_called_damaged() {
         "[]".into(),
         text[..text.len() - 2].into(),
         with(&begun, "\"begun\":true"),
-        with("\"format\":1", "\"format\":1,\"moon\":1"),
+        with("\"wakes\"", "\"moon\":1,\"wakes\""),
         with(&begun, &format!("{begun},\"moon\":1")),
         with(&begun, &format!("\"begun\":{lowest}")),
         with(&said, "\"said\":-1"),
@@ -376,11 +377,10 @@ fn a_damaged_record_is_no_empty_one_and_a_newer_one_is_not_called_damaged() {
         with(&checked, "\"checkedIn\":-1"),
     ];
     for text in bad {
-        assert_eq!(Record::parse(&text), Err(damaged), "{text}");
+        assert_eq!(Record::parse(&text), Err(Unread::Damaged), "{text}");
     }
     let newer = Record::parse(&with("\"format\":1", "\"format\":2,\"moon\":1"));
-    let why = newer.unwrap_err();
-    assert!(why.contains("another version"), "{why}");
+    assert_eq!(newer, Err(Unread::Other));
     let odd = paddock_testkit::never_panics(&paddock_testkit::corpus(text.as_bytes()), |t| {
         if let Ok(read) = Record::parse(&String::from_utf8_lossy(t)) {
             due(&look, Some(read), CheckIn::default(), NOW, NOW);

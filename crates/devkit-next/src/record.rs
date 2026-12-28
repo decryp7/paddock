@@ -2,10 +2,10 @@
 
 use crate::due::{AGAIN, Due};
 use crate::finding::{Finding, Judged};
+use crate::kept::{self, Unread};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-const FORMAT: u64 = 1;
 const DAY: i64 = 24 * 3_600;
 
 /// What was seen and said. Times are seconds since the Unix epoch. Only [`crate::due`] makes a new one, and whoever keeps it writes
@@ -13,7 +13,6 @@ const DAY: i64 = 24 * 3_600;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Record {
-    format: u64,
     /// By [`crate::Kind::key`].
     findings: BTreeMap<String, Note>,
     /// When somebody was woken for a finding, during the last day.
@@ -37,20 +36,13 @@ impl Record {
     ///
     /// # Errors
     /// It is damaged or of another version. Then nobody knows what was said; it is not an empty record.
-    pub fn parse(text: &str) -> Result<Record, &'static str> {
-        const DAMAGED: &str = "the record is damaged";
-        let read: serde_json::Value = serde_json::from_str(text).map_err(|_| DAMAGED)?;
-        match read["format"].as_u64() {
-            Some(FORMAT) => {}
-            Some(_) => return Err("another version of the devkit wrote the record"),
-            None => return Err(DAMAGED),
-        }
-        let read: Record = serde_json::from_value(read).map_err(|_| DAMAGED)?;
+    pub fn parse(text: &str) -> Result<Record, Unread> {
+        let read: Record = kept::read(text)?;
         let notes = read.findings.values();
         let of_notes = notes.flat_map(|n| [n.begun, n.said]);
         let mut times = of_notes.chain([read.checked_in]).flatten();
         if times.any(|at| at < 0) || read.wakes.iter().any(|at| *at < 0) {
-            return Err(DAMAGED);
+            return Err(Unread::Damaged);
         }
         Ok(read)
     }
@@ -60,11 +52,7 @@ impl Record {
     /// # Errors
     /// It can't become text. Then nothing may be said, because nobody could know of it later.
     pub fn render(&self) -> Result<String, String> {
-        let whole = Record {
-            format: FORMAT,
-            ..self.clone()
-        };
-        serde_json::to_string(&whole).map_err(|e| e.to_string())
+        kept::write(self)
     }
 
     /// The record after a look at `now`. A time after now becomes now: the clock was set back.
