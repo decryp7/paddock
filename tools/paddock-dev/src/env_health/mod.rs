@@ -378,7 +378,7 @@ fn prune_lock(s: &Setup) -> Result<crate::wait_lock::WaitLock, String> {
     let dir = crate::disk::self_clean::lock_dir_of(&dt.join(crate::disk::config::INDEX_FILE));
     crate::disk::self_clean::take_lock(&dir).map_err(|e| match e {
         crate::wait_lock::LockError::Held { pid, .. } => format!("another prune or clean holds the lock (pid {pid})"),
-        crate::wait_lock::LockError::NotKnown(why) => why,
+        crate::wait_lock::LockError::NotKnown(why) => crate::wait_lock::held_unread(&why),
         crate::wait_lock::LockError::Io(e) => format!("the lock cannot be taken: {e}"),
     })
 }

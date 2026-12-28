@@ -1623,8 +1623,10 @@ struct Queue<'q, 'p> {
     every: Duration,
     max: Duration,
     looked: Option<Duration>,
-    /// The signal that came meanwhile, and how it ended.
-    seen: Option<Poll>,
+    /// What ended the queueing: the signal, or the error of a look that no later look can better.
+    seen: Option<Result<Poll, String>>,
+    /// The failed looks since the last answer: how many, and the last error.
+    failed: Option<(u32, String)>,
 }
 
 impl Queue<'_, '_> {
@@ -1634,10 +1636,17 @@ impl Queue<'_, '_> {
         let due = now >= self.max || self.looked.is_none_or(|at| now.saturating_sub(at) >= self.every);
         if due && let Some(probe) = self.probe.as_mut() {
             self.looked = Some(now);
-            // conformance: dropped-error — it looks again later, and the wait itself says a look that failed
-            if let Ok(poll @ (Poll::Done(_) | Poll::Failed(_))) = probe.poll() {
-                self.seen = Some(poll);
-                return false;
+            match probe.poll() {
+                Ok(Poll::Pending(_) | Poll::Held(_)) => self.failed = None,
+                // Any other error is no end here: the running wait looks too, and it gives up on a server that stays silent.
+                Err(e) if !(probe.policy().permanent)(&e) => {
+                    let looks = self.failed.take().map_or(1, |(n, _)| n + 1);
+                    self.failed = Some((looks, e));
+                }
+                end => {
+                    self.seen = Some(end);
+                    return false;
+                }
             }
         }
         if now >= self.max {
@@ -1647,19 +1656,38 @@ impl Queue<'_, '_> {
         true
     }
 
+    /// What to add to a wait that gives up in the queue: its own looks that failed since the last answer, if there were some.
+    fn unread(&self) -> String {
+        match &self.failed {
+            Some((looks, error)) => format!("; this wait's own look failed ({looks} in a row): {error}"),
+            None => String::new(),
+        }
+    }
+
     /// The end that was seen while queueing, as the wait's own.
-    fn end(self, elapsed: Duration, behind: &str, log: &mut dyn Write) -> Option<Outcome> {
+    fn end(&mut self, elapsed: Duration, behind: &str, log: &mut dyn Write) -> Option<Outcome> {
         let said = |found: String| format!("{found} (seen while queued for {behind})");
-        let outcome = match self.seen? {
-            Poll::Done(found) => Outcome::Done {
+        let outcome = match self.seen.take()? {
+            Ok(Poll::Done(found)) => Outcome::Done {
                 detail: said(found),
                 elapsed,
             },
-            Poll::Failed(found) => Outcome::Failed {
+            Ok(Poll::Failed(found)) => Outcome::Failed {
                 detail: said(found),
                 elapsed,
             },
-            Poll::Pending(_) | Poll::Held(_) => return None,
+            // The report says it: this look, and those that failed before it.
+            Err(error) => {
+                return Some(Outcome::Broken {
+                    error: said(error),
+                    elapsed,
+                    failed_for: Duration::ZERO,
+                    held: Duration::ZERO,
+                    by_bound: false,
+                    looks: self.failed.as_ref().map_or(1, |(n, _)| n + 1),
+                });
+            }
+            Ok(Poll::Pending(_) | Poll::Held(_)) => return None,
         };
         let (how, detail) = match &outcome {
             Outcome::Failed { detail, .. } => ("ended", format!(", not well: {detail}")),
@@ -1705,7 +1733,10 @@ fn queue_for_target(
             Err(LockError::Held { pid, path }) => (pid, path),
             // This wait deletes nothing, so it needs no lock to be right: two waits only ask twice.
             Err(LockError::NotKnown(why) | LockError::Io(why)) => {
-                paddock_cli::note(log, &format!("::warning::wait: {why}; waiting without the lock."));
+                paddock_cli::note(
+                    log,
+                    &format!("::warning::wait: {why}; this wait goes on without the lock, so there is nothing to do."),
+                );
                 return Ok(None);
             }
         };
@@ -1722,7 +1753,7 @@ fn queue_for_target(
         });
         if !queue.pause(clock, crate::wait_lock::LOCK_LOOK) {
             let max = queue.max;
-            let last = format!("{who} still waited for {target}");
+            let last = format!("{who} still waited for {target}{}", queue.unread());
             return Err(queue
                 .end(clock.elapsed(), &format!("the wait of {who} on the same event"), log)
                 .unwrap_or(Outcome::TimedOut { last, max }));
@@ -1808,6 +1839,7 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
         max,
         looked: None,
         seen: None,
+        failed: None,
     };
     let slot = env.worktree.as_ref().map(|l| {
         let mut pause = |d: Duration| queue.pause(clock, d);
@@ -1855,8 +1887,9 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
                 |h| format!("pid {} (waiting for {})", h.id.pid(), h.target),
             );
             let msg = format!(
-                "::error::wait: gave up after {} (--max) waiting for this worktree's running wait, {who}, to end (ER-32).",
-                fmt_duration(max)
+                "::error::wait: gave up after {} (--max) waiting for this worktree's running wait, {who}, to end (ER-32){}.",
+                fmt_duration(max),
+                queue.unread()
             );
             // Not also written to the log: the error is printed once by the caller (one `::error::` line, not two).
             return Err(CliError::failure(msg).with_hint(format!(
@@ -1907,6 +1940,7 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
                 max,
                 looked: None,
                 seen: None,
+                failed: None,
             };
             match queue_for_target(locks, &target, queue, clock, log) {
                 Ok(lock) => lock,
@@ -3568,20 +3602,27 @@ mod tests {
         }
     }
 
-    /// The other wait was stopped with Ctrl-Z: it holds its lock and never ends. This one sees the run end by itself.
+    /// The other wait was stopped with Ctrl-Z: it holds its lock and never ends. This one sees the run end by itself, and a wait of its own
+    /// worktree that joined it gets the end too.
     #[test]
     fn a_watcher_that_never_ends_does_not_hold_a_wait() {
         let dir = tempfile::tempdir().unwrap();
         let _watcher = other_wait(dir.path(), CI_TARGET);
-        let mut clock = FakeClock::default();
-        let mut http = runs(&["in_progress", "in_progress", "success"]);
-        let (r, log) = run_beside(&CI_WAIT, &FakeFiles::default(), &mut http, dir.path(), "/wt/land-1", &mut clock);
-        let detail = r.unwrap().data["detail"].to_string();
-        assert!(
-            detail.contains("run 77 finished: success (seen while queued for the wait of pid 4242"),
-            "{detail}"
-        );
-        assert_eq!((clock.elapsed(), http.urls.len()), (OWN_LOOK * 2, 3), "{log}");
+        for (end, ok, shared) in [("success", true, "done"), ("failure", false, "failed")] {
+            let mut clock = FakeClock::default();
+            let mut http = runs(&["in_progress", "in_progress", end]);
+            let (r, log) = run_beside(&CI_WAIT, &FakeFiles::default(), &mut http, dir.path(), "/wt/land-1", &mut clock);
+            assert_eq!(r.is_ok(), ok, "{log}");
+            let detail = r.map_or_else(|e| e.message, |r| r.data["detail"].to_string());
+            let seen = format!("run 77 finished: {end} (seen while queued for the wait of pid 4242");
+            assert!(detail.contains(&seen), "{detail}");
+            assert_eq!((clock.elapsed(), http.urls.len()), (OWN_LOOK * 2, 3), "{log}");
+            let files = std::fs::read_dir(dir.path().join("worktrees")).unwrap().map(|f| f.unwrap().path());
+            let results: Vec<PathBuf> = files.filter(|p| p.extension().is_some_and(|e| e == "result")).collect();
+            let [result] = &results[..] else { panic!("{results:?}") };
+            let result = std::fs::read_to_string(result).unwrap();
+            assert!(result.contains(&format!("\n{shared}\n")) && result.contains(&seen), "{result}");
+        }
         // A run that goes on: the wait ends at its own `--max`, after a last look, and says who still waits.
         let mut http = runs(&["in_progress"]);
         let mut short = CI_WAIT;
@@ -3612,6 +3653,58 @@ mod tests {
         assert_eq!(r.unwrap().data["result"], "done", "{log}");
     }
 
+    /// The looks of a queued wait that fail are named when it gives up, and a run that isn't there ends it at once, as it ends any other wait.
+    #[test]
+    fn a_queued_wait_names_its_failed_looks_and_ends_on_a_run_that_is_not_there() {
+        let ask = |error: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let _watcher = other_wait(dir.path(), CI_TARGET);
+            let mut http = runs(&["in_progress"]);
+            http.answers[0] = Err(format!("curl exited with 22: The requested URL returned error: {error}"));
+            let mut clock = FakeClock::default();
+            let (r, _) = run_beside(&CI_WAIT, &FakeFiles::default(), &mut http, dir.path(), "/wt/land-1", &mut clock);
+            (r.unwrap_err().message, clock.elapsed(), http.urls.len())
+        };
+        let (said, after, looks) = ask("502");
+        assert_eq!((after, looks), (Duration::from_secs(7200), 61));
+        assert!(
+            said.contains("pid 4242 still waited") && said.contains("own look failed (61 in a row)") && said.contains("502"),
+            "{said}"
+        );
+        let (said, after, looks) = ask("404");
+        assert_eq!((after, looks), (Duration::ZERO, 1), "{said}");
+        assert!(
+            said.contains("the look failed (1 looks in a row)") && said.contains("404"),
+            "{said}"
+        );
+    }
+
+    /// A clock time is read, not asked for: a wait for it never queues behind another one.
+    #[test]
+    fn a_wait_until_a_time_takes_no_lock() {
+        let time = "2026-12-14T22:30:00Z";
+        let dir = tempfile::tempdir().unwrap();
+        let _other = other_wait(dir.path(), &format!("until:{time}"));
+        let mut clock = FakeClock {
+            wall: Some(WINDOW_END - 95),
+            ..FakeClock::default()
+        };
+        let argv = ["--until", time, "--max", "10m"];
+        let (r, log) = run_beside(
+            &argv,
+            &FakeFiles::default(),
+            &mut runs(&["success"]),
+            dir.path(),
+            "/wt/a",
+            &mut clock,
+        );
+        assert_eq!(r.unwrap().data["result"], "done", "{log}");
+        assert!(
+            !log.contains("already waits") && clock.elapsed() == Duration::from_secs(95),
+            "{log}"
+        );
+    }
+
     /// A lock file that can't be read: the wait says so and looks without the lock. It only asks the server twice then.
     #[test]
     fn a_target_lock_that_cannot_be_read_stops_no_wait() {
@@ -3629,7 +3722,7 @@ mod tests {
         );
         assert_eq!(r.unwrap().data["result"], "done", "{log}");
         assert!(
-            log.contains("::warning::wait: ") && log.contains("waiting without the lock"),
+            log.contains("::warning::wait: ") && log.contains("goes on without the lock") && !log.contains("delete it"),
             "{log}"
         );
         assert_eq!(std::fs::read(&file).unwrap(), b"\xff", "it stays");

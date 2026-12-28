@@ -233,7 +233,7 @@ pub fn lock_is_free(dir: &Path) -> Result<bool, String> {
     match take_lock(dir) {
         Ok(_) => Ok(true),
         Err(LockError::Held { .. }) => Ok(false),
-        Err(LockError::NotKnown(why)) => Err(why),
+        Err(LockError::NotKnown(why)) => Err(crate::wait_lock::held_unread(&why)),
         Err(LockError::Io(e)) => Err(format!("the lock cannot be taken: {e}")),
     }
 }
@@ -396,6 +396,7 @@ pub fn run_scheduled(
             return Ok(Report::new(serde_json::json!({"skipped": "lock held", "pid": pid}), msg));
         }
         Err(LockError::NotKnown(why)) => {
+            let why = crate::wait_lock::held_unread(&why);
             let msg = format!("::warning::disk clean (scheduled): nothing was cleaned: {why}.");
             note(&msg);
             return Ok(Report::new(serde_json::json!({"skipped": "lock not known", "why": why}), msg));

@@ -41,8 +41,8 @@ pub enum LockError {
         /// The lock file, for the hint.
         path: PathBuf,
     },
-    /// The lock file or its age cannot be read, so whether somebody holds it is not known: it counts as held. The text names the file, the cause and what
-    /// a person can do.
+    /// The lock file or its age cannot be read, so whether somebody holds it is not known: it counts as held. The text names the file and
+    /// the cause; [`held_unread`] adds what a person can do.
     NotKnown(String),
     /// The lock folder or file could not be written.
     Io(String),
@@ -110,6 +110,11 @@ fn let_go(path: &Path, mine: &str) -> Option<String> {
     }
 }
 
+/// What a caller that stops at a [`LockError::NotKnown`] says: the lock counts as held, and what a person can do.
+pub fn held_unread(why: &str) -> String {
+    format!("{why}, so it counts as held; when no `./dev wait` and no clean or prune runs, delete it and try again")
+}
+
 /// Takes the lock for `target`, or says who holds it.
 ///
 /// A stale lock (its process proven gone, or an empty file older than [`EMPTY_STALE`]) is taken over under a kernel lock on a
@@ -136,7 +141,7 @@ fn acquire_reading(locks: &Locks<'_>, target: &str, read: &dyn Fn(&Path) -> std:
             There::Yes(t) => Ok(Some(t)),
             There::No => Ok(None),
             There::NotKnown(e) => Err(LockError::NotKnown(format!(
-                "whether somebody holds the lock {} is not known, it cannot be read ({e}), so it counts as held; when no `./dev wait` and no clean or prune runs, delete it and try again",
+                "whether somebody holds the lock {} is not known, it cannot be read ({e})",
                 path.display()
             ))),
         }
@@ -683,7 +688,7 @@ mod tests {
             let Err(LockError::NotKnown(why)) = acquire_reading(&a, "t", &read) else {
                 panic!("look {fails_at}: it is not held");
             };
-            for part in [&*file.to_string_lossy(), "the disk is slow", "delete it and try again"] {
+            for part in [&*file.to_string_lossy(), "the disk is slow", "is not known"] {
                 assert!(why.contains(part), "{part}: {why}");
             }
             assert_eq!(std::fs::read_to_string(&file).unwrap(), "", "look {fails_at}: the file stays");
