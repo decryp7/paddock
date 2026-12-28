@@ -3057,7 +3057,7 @@ fn a_run_whose_lost_runner_cannot_be_looked_up_is_never_green_and_says_why() {
         change(&mut f);
         let mut c = Client::new(&mut f, "https://gitea.invalid", "example/paddock", "t");
         let run = c.run(10237).unwrap().unwrap();
-        let jobs = c.timed_jobs(10237).unwrap().unwrap();
+        let jobs = c.all_jobs(10237).unwrap().unwrap();
         take_notices();
         let result = read_failures(&mut c, &run, &jobs, &ExpectedMap::new(), &mut |_| None);
         (result, take_notices().join("\n"))

@@ -194,7 +194,7 @@ pub struct Facts {
     /// Workspace folders whose CI lints Windows too (`apps/<app>`, from `windowsClippy`); `crates` always does.
     pub windows_clippy: BTreeSet<String>,
     /// Pitwall's script tests (`scripts/ci/*.test.mjs`, relative to `apps/pitwall`): no shell expands a glob here.
-    pub pitwall_tests: Vec<String>,
+    pub pitwall_tests: Result<Vec<String>, String>,
     /// This program, for the checks `./dev` runs itself ([`crate::tool_cache::self_exe`]), or why it cannot be started again (a test
     /// program is never started as paddock-dev: its harness would run its tests again).
     pub dev_exe: Result<String, String>,
@@ -494,7 +494,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
         });
     } else if reaches_pitwall {
         let mut args = vec!["--test".to_string()];
-        args.extend(facts.pitwall_tests.iter().cloned());
+        args.extend(facts.pitwall_tests.iter().flatten().cloned());
         let mut g = gate(
             "pitwall-scripts".into(),
             "apps/pitwall",
@@ -504,14 +504,21 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
             "run `cd apps/pitwall && node --test scripts/ci/*.test.mjs` and fix the test it names".into(),
         );
         g.args = args;
-        out.push(if facts.pitwall_tests.is_empty() {
-            Planned::Broken {
-                id: "pitwall-scripts".into(),
-                cause: "apps/pitwall/scripts/ci has no *.test.mjs file".into(),
-                next: "restore the script tests or remove this gate from pre_push/gates/".into(),
-            }
-        } else {
-            Planned::Run(g)
+        let broken = |cause: String, next: &str| Planned::Broken {
+            id: "pitwall-scripts".into(),
+            cause,
+            next: next.into(),
+        };
+        out.push(match &facts.pitwall_tests {
+            Ok(tests) if tests.is_empty() => broken(
+                "apps/pitwall/scripts/ci has no *.test.mjs file".into(),
+                "restore the script tests or remove this gate from pre_push/gates/",
+            ),
+            Ok(_) => Planned::Run(g),
+            Err(why) => broken(
+                format!("which tests apps/pitwall/scripts/ci has is not known: {why}"),
+                "give this user the right to list that folder, then push again",
+            ),
         });
         let mut d = gate("pitwall-deny".into(), "apps/pitwall", "cargo", &[], 1, String::new());
         let scope = super::deny::scope(change, "apps/pitwall");

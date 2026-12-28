@@ -2352,20 +2352,19 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         }
     }
     let scripts = "apps/pitwall/scripts/ci";
-    let mut tests: Vec<String> = match there(crate::look::listing(&root.join(scripts))) {
-        There::Yes(entries) => entries
-            .iter()
-            .map(|e| e.file_name().to_string_lossy().to_string())
-            .filter(|n| n.ends_with(".test.mjs"))
-            .map(|n| format!("scripts/ci/{n}"))
-            .collect(),
-        There::No => Vec::new(),
-        There::NotKnown(e) => {
-            crate::log_text::eline(&format!("::warning::which tests {scripts} has is not known: {e}"));
-            Vec::new()
+    let tests = match there(crate::look::listing(&root.join(scripts))) {
+        There::Yes(entries) => {
+            let names = entries.iter().map(|e| e.file_name().to_string_lossy().to_string());
+            let mut tests: Vec<String> = names
+                .filter(|n| n.ends_with(".test.mjs"))
+                .map(|n| format!("scripts/ci/{n}"))
+                .collect();
+            tests.sort();
+            Ok(tests)
         }
+        There::No => Ok(Vec::new()),
+        There::NotKnown(e) => Err(e.to_string()),
     };
-    tests.sort();
     Facts {
         conformance: Some(ci),
         conformance_env: None,

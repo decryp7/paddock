@@ -188,7 +188,7 @@ pub fn command(a: &InstallArgs) -> Result<Report, CliError> {
             Ok(top) => PathBuf::from(top.trim()),
             Err(e) => {
                 let bare = Real.run("git", &["rev-parse", "--is-bare-repository"], &cwd, None);
-                // conformance: dropped-error — the first question's error is given back, and it is the same one
+                // conformance: dropped-error — whatever this one says, the first question's error is given back
                 if !bare.is_ok_and(|b| b.trim() == "true") {
                     return Err(e.with_hint("Run ./dev hooks install inside the Paddock repository."));
                 }

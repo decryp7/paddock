@@ -598,7 +598,7 @@ fn recorded_jobs() -> Vec<crate::ci_runs::client::TimedJob> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rule54/upload-timeout-installers");
     let mut fake = Fake::from_dir(&dir, "example/paddock");
     Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t")
-        .timed_jobs(9859)
+        .all_jobs(9859)
         .unwrap()
         .unwrap()
 }

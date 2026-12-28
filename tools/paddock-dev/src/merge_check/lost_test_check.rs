@@ -49,7 +49,7 @@ fn tally(git: &Git, rev: &str, strict: &BTreeSet<String>, lenient: &BTreeSet<Str
     for f in lenient.iter().filter(|f| !strict.contains(*f)) {
         let Some(bytes) = git.file_at(rev, f)? else { continue };
         let Ok(text) = String::from_utf8(bytes) else { continue };
-        // conformance: dropped-error — a fixture that is no source has no tests; a file of tests that does not parse is strict
+        // conformance: dropped-error — a fixture that is no source has no tests; a test that went into such a file is reported as lost
         if let Ok(names) = testnames::names(f, &text) {
             add(f, names);
         }

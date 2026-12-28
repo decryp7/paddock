@@ -128,8 +128,14 @@ fn the_cargo_rows_read_json_progress_and_name_their_build_folder() {
     for id in ["clippy crates", "clippy-windows crates"] {
         assert_eq!(get(id).progress, Progress::CargoJson, "{id}");
     }
-    assert_eq!(get("clippy crates").build_dir.as_deref(), Some("/kept/crates"));
-    assert_eq!(get("clippy-windows crates").build_dir.as_deref(), Some("/kept/crates/xwin"));
+    assert_eq!(
+        get("clippy crates").build_dir.as_deref(),
+        Some(format!("/kept{SEP}crates").as_str())
+    );
+    assert_eq!(
+        get("clippy-windows crates").build_dir.as_deref(),
+        Some(format!("/kept{SEP}crates/xwin").as_str())
+    );
     assert_eq!(get("conformance-tests").progress, Progress::Lines);
     assert_eq!(get("conformance-tests").build_dir, None);
 }
@@ -242,14 +248,20 @@ fn pitwalls_deny_needs_cargo_deny_and_an_empty_script_list_is_a_broken_check() {
     );
     assert!(matches!(nm(&verdicts(&rows)["pitwall-deny (licences, bans, sources)"]), Some((reason, _)) if reason.contains("cargo-deny")));
     let mut f = facts();
-    f.pitwall_tests.clear();
-    let planned = plan_gates(&plan(), &change(&["apps/pitwall/a.rs"]), &f);
-    assert!(
-        planned
-            .iter()
-            .any(|p| matches!(p, Planned::Broken { id, .. } if id == "pitwall-scripts"))
-    );
-    assert!(!ids(&planned).contains(&"pitwall-scripts".to_string()));
+    for (tests, says) in [
+        (Ok(vec![]), "has no *.test.mjs file"),
+        (Err("no right".to_string()), "is not known: no right"),
+    ] {
+        f.pitwall_tests = tests;
+        let planned = plan_gates(&plan(), &change(&["apps/pitwall/a.rs"]), &f);
+        assert!(
+            planned
+                .iter()
+                .any(|p| matches!(p, Planned::Broken { id, cause, .. } if id == "pitwall-scripts" && cause.contains(says))),
+            "{says}"
+        );
+        assert!(!ids(&planned).contains(&"pitwall-scripts".to_string()));
+    }
 }
 
 #[test]

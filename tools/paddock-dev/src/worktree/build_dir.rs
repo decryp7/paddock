@@ -68,10 +68,12 @@ pub fn folder(repo: &Repo, workspace: &str, env: &dyn Fn(&str) -> Option<String>
 ///
 /// Why a folder has none now.
 pub fn record_named(typed: &[String], worktree: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
-    match crate::places::dev_targets(worktree, env) {
+    let repo = Repo::discover(worktree).map_err(|why| why.to_string())?;
+    match crate::places::dev_targets_in(&repo, env) {
         Ok(targets) => record_named_in(typed, worktree, &targets),
-        // conformance: dropped-error — whoever needs the folder says that it is not known; without one there is none to record
-        Err(_) => Ok(()),
+        // No such folder is set up here, so no clean-up looks for one and no record is missed
+        Err(why) if why.exit == paddock_cli::Exit::Usage => Ok(()),
+        Err(why) => Err(why.message),
     }
 }
 
@@ -131,6 +133,21 @@ pub fn run(repo: &Repo, workspace: &str, windows_lint: bool, env: &dyn Fn(&str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without a dev-targets folder there is nothing to record. Where git cannot say whether there is one, the folder has no owner, and that
+    /// is an error.
+    #[test]
+    fn a_folder_goes_without_an_owner_only_where_no_clean_up_is_set_up() {
+        let d = tempfile::tempdir().unwrap();
+        let typed: Vec<String> = ["cargo", "build", "--target-dir", "x"].map(String::from).into();
+        let record = || record_named(&typed, d.path(), &|_| None);
+        crate::git::git_text(d.path(), &["init", "-q"]).unwrap();
+        // A root that this machine's own git settings name for every repository would be used.
+        crate::git::git_text(d.path(), &["config", "paddock.worktreeRoot", ""]).unwrap();
+        assert_eq!(record(), Ok(()));
+        std::fs::write(d.path().join(".git/config"), "[no").unwrap();
+        assert!(record().is_err());
+    }
 
     #[test]
     fn the_folder_carries_the_worktree_key_and_the_workspace() {

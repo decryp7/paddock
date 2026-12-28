@@ -374,15 +374,28 @@ pub fn run(git: &Git, merge: &Merge) -> Option<Step> {
     } else {
         who.branch.clone()
     };
+    let reported = || step.as_ref().map(|s| s.text.clone()).unwrap_or_default();
     let open = match own_open(git, target, member, &name, &who.relands) {
         Ok(open) => open,
-        // conformance: dropped-error — the report step above says what it could not read
-        Err(_) => return step,
+        Err(why) => {
+            let mut text = reported();
+            text.push(format!(
+                "::error::{}: whether it leaves reverted work of {name} out is NOT MEASURED: {why}. Next step: if a `Paddock-Reland` line of its \
+                 message names something else than a commit, make the merge again with the revert's commit there; otherwise run \
+                 `./dev merge check` again.",
+                merge.label
+            ));
+            return Some(Step {
+                text,
+                data: json!({"outcome": "not measured", "why": why}),
+                exit: Exit::NotMeasured,
+            });
+        }
     };
     if open.is_empty() {
         return step;
     }
-    let mut text = step.as_ref().map(|s| s.text.clone()).unwrap_or_default();
+    let mut text = reported();
     text.push(own_open_line(&merge.label, &name, &open));
     Some(Step {
         text,

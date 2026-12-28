@@ -20,6 +20,9 @@ mod shape_and_rows;
 mod static_first;
 mod worktrees;
 
+/// What stands between a folder and the one in it.
+const SEP: char = std::path::MAIN_SEPARATOR;
+
 fn plan() -> serde_json::Value {
     json!({
         "conformance": true,
@@ -43,7 +46,7 @@ fn facts() -> Facts {
         windows_clippy: BTreeSet::from(["apps/dyno".to_string(), "apps/pitwall".to_string()]),
         member_gate: true,
         builds: BuildsIn::Checkout,
-        pitwall_tests: vec!["scripts/ci/a.test.mjs".into()],
+        pitwall_tests: Ok(vec!["scripts/ci/a.test.mjs".into()]),
         dev_exe: Ok("/x/dev".into()),
         tree_exe: None,
         target_dir: Some("/t/".into()),
