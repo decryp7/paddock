@@ -1143,7 +1143,7 @@ mod tests {
                 .changed("git-private.cmd", "%RANDOM%%RANDOM%", "12345");
         waits.run().went_on_with(&small, "could not be opened in 5 minutes");
         assert!(others.try_exists().unwrap(), "the copy of the job that holds the lock is gone");
-        std::fs::remove_dir(&others).unwrap();
+        crate::safe_remove::delete_folder(&others).unwrap();
         assert!(
             std::fs::read_to_string(copy.join("used")).unwrap().starts_with("2020"),
             "nobody took the copy"
