@@ -6,13 +6,14 @@ use crate::record::Record;
 const MINUTE: i64 = 60;
 /// How long after a finding was said it is said again, as long as it stands there.
 pub(crate) const AGAIN: i64 = 120 * MINUTE;
-/// How many times a day somebody is woken for findings. Check-ins are counted apart: their own time is their brake.
-const A_DAY: usize = 20;
+/// The time between two wakings, of whatever kind. It is the only brake for all findings together, and it ends by the clock alone: a number
+/// for each day was used up by findings that come and go, and then nothing at all was said until the next day.
+const PAUSE: i64 = 15 * MINUTE;
 
 /// What is due now.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Due {
-    /// The findings to say.
+    /// The findings to say, the new ones first and then those that were said the longest time ago.
     pub findings: Vec<Finding>,
     /// Whether the time for a check-in has come.
     pub check_in: bool,
@@ -41,7 +42,7 @@ impl Default for CheckIn {
 }
 
 impl CheckIn {
-    /// Reads the setting: `off`, or a time from 5 minutes to 12 hours such as `45m` or `1h30m`.
+    /// Reads the setting: `off`, or a time from 15 minutes to 12 hours such as `45m` or `1h30m`. Two wakings are never closer than that.
     ///
     /// # Errors
     /// What is allowed.
@@ -49,9 +50,9 @@ impl CheckIn {
         if text.trim() == "off" {
             return Ok(CheckIn::Off);
         }
-        time(text, 5 * MINUTE)
+        time(text, PAUSE)
             .map(CheckIn::Every)
-            .ok_or("it can be a time from 5m to 12h, such as 45m, or off")
+            .ok_or("it can be a time from 15m to 12h, such as 45m, or off")
     }
 }
 
@@ -77,6 +78,8 @@ fn patience(kind: &Kind) -> i64 {
 /// Write the record at every look, and before the waking: a cut between the two then loses one waking and adds none. Whoever may not wake
 /// now, because a question is open, throws both away and asks again later.
 ///
+/// What falls into the pause after a waking is due when the pause is over, a check-in too.
+///
 /// Without a record nobody knows what was said already, so there is only the check-in, counted from the watcher's own beginning. A project
 /// that has none yet begins with [`Record::default`]; one that can't be read or written is `None`.
 pub fn due(
@@ -87,12 +90,15 @@ pub fn due(
     now: i64,
 ) -> (Due, Option<Record>) {
     let record = record.map(|r| r.seen(judged, now));
+    let woken = record.as_ref().and_then(Record::woken);
+    let rested = woken.is_none_or(|at| now - at >= PAUSE);
     let findings = match &record {
-        // Whoever is woken for one finding hears of everything that stands long enough. Else each would take wakings of its own, and a few
-        // that stand all day would use up the day for the others.
-        Some(record) if record.wakes() < A_DAY => {
+        // Whoever is woken for one finding hears of everything that stands long enough. Else each would take wakings of its own.
+        Some(record) if rested => {
             let waited = |f: &&Finding| waited(f, record, now);
-            let all: Vec<Finding> = judged.findings.iter().filter(waited).cloned().collect();
+            let mut all: Vec<Finding> = judged.findings.iter().filter(waited).cloned().collect();
+            // The text names only the first few, and the reason for the waking has to be among them.
+            all.sort_by_key(|f| said(f, record));
             let due = all.iter().any(|f| may_say(f, record, now));
             if due { all } else { Vec::new() }
         }
@@ -102,7 +108,7 @@ pub fn due(
         CheckIn::Off => false,
         CheckIn::Every(secs) => {
             let last = record.as_ref().and_then(Record::checked_in);
-            now - last.unwrap_or(began) >= secs
+            rested && now - last.unwrap_or(began) >= secs
         }
     };
     let due = Due { findings, check_in };
@@ -117,8 +123,12 @@ fn waited(finding: &Finding, record: &Record, now: i64) -> bool {
     begun.is_some_and(|at| now - at >= patience(&finding.kind))
 }
 
+/// When it was said last.
+fn said(finding: &Finding, record: &Record) -> Option<i64> {
+    record.note(finding).and_then(|n| n.said)
+}
+
 /// Whether it may be said once more.
 fn may_say(finding: &Finding, record: &Record, now: i64) -> bool {
-    let said = record.note(finding).and_then(|n| n.said);
-    said.is_none_or(|at| now - at >= AGAIN)
+    said(finding, record).is_none_or(|at| now - at >= AGAIN)
 }

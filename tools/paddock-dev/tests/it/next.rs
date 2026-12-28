@@ -93,7 +93,7 @@ fn a_project_without_a_server_is_judged_by_what_it_has() {
     git(&at, &["config", "devkit.checkin", "$(id)"]);
     let odd = ok(&at, &["next"]);
     assert!(
-        odd.contains("nothing checks in yet; it can be a time from 5m to 12h, such as 45m, or off.\n") && !odd.contains("$(id)"),
+        odd.contains("nothing checks in yet; it can be a time from 15m to 12h, such as 45m, or off.\n") && !odd.contains("$(id)"),
         "{odd}"
     );
     ok(&at, &["roadmap", "add", "Neap tides are an hour late", "--next"]);

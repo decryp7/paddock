@@ -6,8 +6,6 @@ use crate::kept::{self, Unread};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-const DAY: i64 = 24 * 3_600;
-
 /// What was seen and said. Times are seconds since the Unix epoch. Only [`crate::due`] makes a new one, and whoever keeps it writes
 /// [`Record::render`] whole or not at all.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,8 +13,8 @@ const DAY: i64 = 24 * 3_600;
 pub struct Record {
     /// By [`crate::Kind::key`].
     findings: BTreeMap<String, Note>,
-    /// When somebody was woken for a finding, during the last day.
-    wakes: Vec<i64>,
+    /// When somebody was woken last, for whatever reason.
+    woken: Option<i64>,
     /// The last check-in, or the first look.
     checked_in: Option<i64>,
 }
@@ -40,8 +38,8 @@ impl Record {
         let read: Record = kept::read(text)?;
         let notes = read.findings.values();
         let of_notes = notes.flat_map(|n| [n.begun, n.said]);
-        let mut times = of_notes.chain([read.checked_in]).flatten();
-        if times.any(|at| at < 0) || read.wakes.iter().any(|at| *at < 0) {
+        let mut times = of_notes.chain([read.checked_in, read.woken]).flatten();
+        if times.any(|at| at < 0) {
             return Err(Unread::Damaged);
         }
         Ok(read)
@@ -64,8 +62,8 @@ impl Record {
             note.begun = note.begun.map(|at| at.min(now));
             note.said = note.said.map(|at| at.min(now));
         }
-        self.wakes.iter_mut().for_each(|at| *at = (*at).min(now));
-        self.wakes.retain(|at| now - at < DAY);
+        // One after now would hold everything back; the clock was wrong then, or is now.
+        self.woken = self.woken.filter(|at| *at <= now);
         // Counted from the first look: each end of a turn starts a new watcher, whose own beginning is always new.
         self.checked_in = Some(self.checked_in.unwrap_or(now).min(now));
 
@@ -95,8 +93,8 @@ impl Record {
             let note = self.findings.entry(finding.kind.key()).or_default();
             note.said = Some(now);
         }
-        if !due.findings.is_empty() {
-            self.wakes.push(now);
+        if !due.is_empty() {
+            self.woken = Some(now);
         }
         if due.check_in {
             self.checked_in = Some(now);
@@ -108,9 +106,9 @@ impl Record {
         self.findings.get(&finding.kind.key())
     }
 
-    /// How often somebody was woken during the day before the last look.
-    pub(crate) fn wakes(&self) -> usize {
-        self.wakes.len()
+    /// When somebody was woken last.
+    pub(crate) fn woken(&self) -> Option<i64> {
+        self.woken
     }
 
     /// The last check-in, or the first look.

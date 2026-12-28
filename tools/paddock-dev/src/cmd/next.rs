@@ -148,7 +148,7 @@ mod tests {
         let own = std::fs::read_to_string(&file).unwrap();
         let default = Silence::default();
         let long = Silence::parse("45m").unwrap();
-        const TIME: &str = "it can be a time from 5m to 12h, such as 45m, or off";
+        const TIME: &str = "it can be a time from 15m to 12h, such as 45m, or off";
         let rows = [
             ("", default, vec![]),
             ("silence = 45m", long, vec![]),

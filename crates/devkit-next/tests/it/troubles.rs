@@ -152,10 +152,17 @@ const LOST: [(&str, Lose); 8] = [
     }),
 ];
 
-/// The minutes at which `key` is said during a day. It stands from minute `from` on; `trouble` changes the facts of each minute.
-fn day(kind: &Kind, from: i64, trouble: &dyn Fn(i64, &mut Facts)) -> Vec<i64> {
+/// Whether the finding of another entry stands in this minute: 20 to 60 minutes there, 20 to 60 gone, and each entry at its own times.
+fn comes_and_goes(entry: i64, minute: i64) -> bool {
+    let there = 20 + entry * 13 % 41;
+    let gone = 20 + entry * 29 % 41;
+    (minute + entry * 37) % (there + gone) < there
+}
+
+/// The minutes at which `key` is said during a day, and how often somebody is woken in all. It stands from minute `from` on; `trouble` changes the facts of each minute.
+fn day(kind: &Kind, from: i64, trouble: &dyn Fn(i64, &mut Facts)) -> (Vec<i64>, usize) {
     let mut record = Some(Record::default());
-    let mut said = Vec::new();
+    let (mut said, mut woken) = (Vec::new(), 0);
     for minute in 0..DAY {
         let mut facts = quiet();
         facts.now += minute * MIN;
@@ -165,20 +172,25 @@ fn day(kind: &Kind, from: i64, trouble: &dyn Fn(i64, &mut Facts)) -> Vec<i64> {
         trouble(minute, &mut facts);
         let (due, after) = due(&judge(&facts), record, CheckIn::Off, NOW, facts.now);
         record = after;
+        woken += usize::from(!due.is_empty());
         if due.findings.iter().any(|f| f.kind.key() == kind.key()) {
             said.push(minute);
         }
     }
-    said
+    (said, woken)
 }
 
 #[test]
 fn every_kind_is_said_within_a_set_time_whatever_the_trouble() {
     let mut shut = Vec::new();
     let mut days = 0;
+    let mut most = (0, String::new());
     let mut play = |kind: &Kind, from: i64, name: String, trouble: &dyn Fn(i64, &mut Facts)| {
         days += 1;
-        let said = day(kind, from, trouble);
+        let (said, woken) = day(kind, from, trouble);
+        if woken > most.0 {
+            most = (woken, format!("{}, {name}", kind.word()));
+        }
         let ends = [&[from][..], &said, &[DAY]].concat();
         let longest = ends.windows(2).map(|w| w[1] - w[0]).max().unwrap();
         if longest > SET {
@@ -213,6 +225,23 @@ fn every_kind_is_said_within_a_set_time_whatever_the_trouble() {
                 }
             });
         }
+        for others in [2, 3, 4, 6] {
+            for from in [0, 700] {
+                let name = format!("{others} others that come and go, from minute {from}");
+                play(&kind, from, name, &|minute, facts| {
+                    let here = (1..=others).filter(|n| comes_and_goes(*n, minute));
+                    let here = here.map(|n| red(70 + u32::try_from(n).unwrap(), 50));
+                    work(facts).active.extend(here);
+                });
+            }
+        }
+        for every in [10, 40] {
+            let name = format!("another entry with a new red run every {every} minutes");
+            play(&kind, 700, name, &|minute, facts| {
+                let run = u64::try_from(1_000 + minute / every).unwrap();
+                work(facts).active.push(red(71, run));
+            });
+        }
         play(&kind, 0, "busy 10 minutes in an hour".into(), &|m, f| {
             if m % 60 < 10 {
                 f.landing = Fact::Is(Landing::Runs(Some(vec!["work/7".into()])));
@@ -228,6 +257,9 @@ fn every_kind_is_said_within_a_set_time_whatever_the_trouble() {
         }
         last = Some(kind);
     }
-    assert_eq!((kinds, days), (7, 7 * 31));
+    assert_eq!((kinds, days), (7, 7 * 41));
     assert!(shut.is_empty(), "{} days:\n{}", shut.len(), shut.join("\n"));
+    // One in 15 minutes is the most that the pause lets through.
+    println!("the most in a day: {} wakings, {}", most.0, most.1);
+    assert!(most.0 <= 96, "{most:?}");
 }

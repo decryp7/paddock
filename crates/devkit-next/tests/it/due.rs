@@ -248,20 +248,66 @@ fn a_gap_in_the_reading_starts_no_new_wait() {
     assert_eq!(at(&said, "cleared 7"), [20]);
 }
 
-/// 20 in any 24 hours, over midnight too, and one waking with several findings is one.
+/// Of whatever kind the two are, and what fell into the pause comes right after it.
 #[test]
-fn a_day_has_a_limit() {
-    // Every half an hour two new runs are red.
-    let said = play(2 * DAY, |m| {
-        let run = u64::try_from(m / 30).unwrap();
-        judged(vec![red(7, run), red(8, run)])
+fn between_two_wakings_lie_15_minutes() {
+    // A new run is red every 10 minutes.
+    let runs = |m: i64| judged(vec![red(7, u64::try_from(m / 10).unwrap())]);
+    let said = play(2 * DAY, runs);
+    let minutes: Vec<i64> = said.iter().map(|s| s.0).collect();
+    assert_eq!(minutes, each(5, 20, 144));
+
+    // The check-in is due at 30, 5 minutes after a waking; then the runs of 35 to 55 wait for it.
+    let mut record = Some(Record::default());
+    let mut woken = Vec::new();
+    for minute in 0..60 {
+        let now = NOW + minute * MIN;
+        let (due, next) = due(&runs(minute), record, CheckIn::default(), NOW, now);
+        record = next;
+        if !due.is_empty() {
+            woken.push((minute, due.findings.len(), due.check_in));
+        }
+    }
+    assert_eq!(
+        woken,
+        [(5, 1, false), (25, 1, false), (40, 0, true), (55, 1, false)]
+    );
+}
+
+/// The text names only the first five.
+#[test]
+fn what_is_new_stands_first() {
+    let said = play(300, |m| {
+        let mut all: Vec<Finding> = (1..9).map(|entry| red(entry, 50)).collect();
+        all.extend(when(m >= 100, free()));
+        judged(all)
     });
-    let mut minutes: Vec<i64> = said.iter().map(|s| s.0).collect();
-    assert_eq!(minutes.len(), 80);
-    minutes.dedup();
-    let first: Vec<i64> = (0..20).map(|n| 5 + 30 * n).collect();
-    let second: Vec<i64> = first.iter().map(|m| m + DAY).collect();
-    assert_eq!(minutes, [first, second].concat());
+    let of = |minute: i64| -> Vec<&str> {
+        let now = said.iter().filter(|s| s.0 == minute);
+        now.map(|s| s.1.as_str()).collect()
+    };
+    let old = [
+        "red 1 50", "red 2 50", "red 3 50", "red 4 50", "red 5 50", "red 6 50", "red 7 50",
+        "red 8 50",
+    ];
+    assert_eq!(of(5), old);
+    assert_eq!(of(105), [&["free"][..], &old].concat());
+
+    // One that was said at another time than the others: the older saying stands first.
+    let mut record = Some(Record::default());
+    let mut last = Vec::new();
+    for minute in 0..=245 {
+        let mut all = when(!(110..245).contains(&minute), red(1, 50));
+        all.extend(when(minute >= 100, red(2, 50)));
+        all.insert(0, nightly());
+        let now = NOW + minute * MIN;
+        let (due, next) = due(&judged(all), record, CheckIn::Off, NOW, now);
+        record = next;
+        if !due.is_empty() {
+            last = keys(&due);
+        }
+    }
+    assert_eq!(last, ["nightly 90", "red 2 50"]);
 }
 
 /// A session that ends a turn every so many minutes, and so starts a new watcher each time, for 10 hours.
@@ -293,7 +339,7 @@ fn a_check_in_counts_from_the_last_one() {
     let rows = [
         ("too early", first(half), half, 30 * MIN - 1, false),
         ("in time", first(half), half, 30 * MIN, true),
-        ("another time", first(half), CheckIn::Every(300), 300, true),
+        ("another time", first(half), CheckIn::Every(900), 900, true),
         ("off", first(half), CheckIn::Off, HOUR, false),
         ("no record, new watcher", None, half, 30 * MIN - 1, false),
         ("no record, old watcher", None, half, 30 * MIN, true),
@@ -339,13 +385,12 @@ fn a_clock_that_was_set_back_heals_with_the_next_look() {
     let stands = |_| judged(vec![free()]);
     assert_eq!(set_back(1, DAY, stands, "free"), each(5, 120, 12), "seen");
     assert_eq!(set_back(6, DAY, stands, "free"), each(120, 120, 11), "said");
-    // The day's limit was reached: it holds for one more day, not for a month.
+    // Somebody was woken a month from now, for something else: that holds nothing back.
     let runs = |m: i64| match m {
-        ..0 => judged(vec![red(7, u64::try_from(1_000 + m / 10).unwrap())]),
+        ..0 => judged(vec![red(7, 50)]),
         _ => judged(vec![free()]),
     };
-    let next_day = each(DAY, 120, 12);
-    assert_eq!(set_back(300, 2 * DAY, runs, "free"), next_day);
+    assert_eq!(set_back(6, DAY, runs, "free"), each(5, 120, 12), "woken");
 
     let nothing = judged(vec![]);
     let half = CheckIn::default();
@@ -379,7 +424,7 @@ fn a_damaged_record_is_no_empty_one_and_a_newer_one_is_not_called_damaged() {
     };
     let begun = format!("\"begun\":{NOW}");
     let said = format!("\"said\":{}", NOW + 5 * MIN);
-    let wakes = format!("\"wakes\":[{}]", NOW + 5 * MIN);
+    let woken = format!("\"woken\":{}", NOW + 5 * MIN);
     let checked = format!("\"checkedIn\":{NOW}");
     let lowest = i64::MIN;
     let bad = [
@@ -388,11 +433,11 @@ fn a_damaged_record_is_no_empty_one_and_a_newer_one_is_not_called_damaged() {
         "[]".into(),
         text[..text.len() - 2].into(),
         with(&begun, "\"begun\":true"),
-        with("\"wakes\"", "\"moon\":1,\"wakes\""),
+        with("\"woken\"", "\"moon\":1,\"woken\""),
         with(&begun, &format!("{begun},\"moon\":1")),
         with(&begun, &format!("\"begun\":{lowest}")),
         with(&said, "\"said\":-1"),
-        with(&wakes, "\"wakes\":[-1]"),
+        with(&woken, "\"woken\":-1"),
         with(&checked, "\"checkedIn\":-1"),
     ];
     for text in bad {
@@ -420,7 +465,8 @@ fn the_record_does_not_grow() {
         let text = record.as_ref().unwrap().render().unwrap();
         most = most.max(text.matches("\"begun\"").count());
     }
-    assert_eq!(most, 13);
+    // One is said every 20 minutes, which is every second one.
+    assert_eq!(most, 7);
 }
 
 #[test]
@@ -428,7 +474,7 @@ fn the_time_of_the_check_in_is_a_setting() {
     let ok = [
         ("30m", CheckIn::Every(1_800)),
         (" 45m ", CheckIn::Every(2_700)),
-        ("5m", CheckIn::Every(300)),
+        ("15m", CheckIn::Every(900)),
         ("12h", CheckIn::Every(43_200)),
         ("1h30m", CheckIn::Every(5_400)),
         ("off", CheckIn::Off),
@@ -436,7 +482,7 @@ fn the_time_of_the_check_in_is_a_setting() {
     for (text, expected) in ok {
         assert_eq!(CheckIn::parse(text), Ok(expected), "{text}");
     }
-    for text in ["", "4m59s", "12h1s", "0", "never", "-30m", "half an hour"] {
+    for text in ["", "14m59s", "12h1s", "0", "never", "-30m", "half an hour"] {
         assert!(CheckIn::parse(text).is_err(), "{text}");
     }
 }

@@ -379,7 +379,7 @@ shared_by = "the watcher of `./dev next` and every session that may be watched, 
 key = "one folder per repository; place.json names the watched process by its number and start time"
 lock = "place.lock (paddock_proc::waiting_lock) for each change of place.json; watch.lock (paddock_proc::InstanceLock) for as long as a watcher may read and write record.json; the kernel frees both when their holder ends"
 owner = "tools/paddock-dev/src/next/folder.rs"
-cap = "place.json is under 1 KiB; record.json holds only the findings that stand or were said in the last 2 hours, and 20 wake-ups; a file over 1 MiB counts as damaged; one damaged file of each name is kept"
+cap = "place.json is under 1 KiB; record.json holds only the findings that stand or were said in the last 2 hours; a file over 1 MiB counts as damaged; one damaged file of each name is kept"
 eviction = "none: both files are replaced whole, each time in the same place; a newer damaged file replaces the older one, and a person removes the last one"
 
 [[entry]]
