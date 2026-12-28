@@ -78,7 +78,6 @@ not_held = [
     "test_cache",
     "test_cost",
     "test_features",
-    "tool_cache",
     "unresolved_new",
     "wait",
     "wait_lock",

@@ -342,10 +342,15 @@ fn wait_for_own_hold(pid: u32) {
     let env: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
     // clock: matter — the push goes on, and says that the run made no hold
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while crate::tool_cache::hold_of_pid(&env, pid).is_none() {
+    loop {
+        let why = match crate::tool_cache::hold_of_pid(&env, pid) {
+            Ok(Some(_)) => return,
+            Ok(None) => String::new(),
+            Err(why) => format!(" ({why})"),
+        };
         if std::time::Instant::now() >= deadline {
             eprintln!(
-                "::warning::the detached slow run {pid} made no hold of paddock-dev within 10 s; it may lose its binary when this push ends. Next step: read its log; run `./dev merge check --gates` to run the rows itself."
+                "::warning::no hold of paddock-dev by the detached slow run {pid} was seen within 10 s{why}; it may lose its binary when this push ends. Next step: read its log; run `./dev merge check --gates` to run the rows itself."
             );
             return;
         }
