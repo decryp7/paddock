@@ -20,6 +20,7 @@
 
 use crate::ci_tool::{NETWORK_ENV, Output, ToolCall};
 use clap::{Args, ValueEnum};
+use paddock_ci_config::settings::declared;
 use paddock_cli::{CliError, Exit, Report};
 use paddock_env::{There, there};
 use serde_json::json;
@@ -100,19 +101,19 @@ pub struct Variant {
 /// The three programs (all built with the cargo feature `test-seams`, S1 of the plan, never a shipped build): the plain one, the e2e one and the e2e one that looks newer (the downgrade refusal).
 pub const VARIANTS: [Variant; 3] = [
     Variant {
-        var: "PADDOCK_SETUP_EXE",
+        var: declared::PADDOCK_SETUP_EXE.name,
         file: "setup.exe",
         throwaway_key: false,
         version: INSTALLED_VERSION,
     },
     Variant {
-        var: "PADDOCK_SETUP_EXE_E2E",
+        var: declared::PADDOCK_SETUP_EXE_E2E.name,
         file: "setup-e2e.exe",
         throwaway_key: true,
         version: INSTALLED_VERSION,
     },
     Variant {
-        var: "PADDOCK_SETUP_EXE_E2E_NEWER",
+        var: declared::PADDOCK_SETUP_EXE_E2E_NEWER.name,
         file: "setup-e2e-newer.exe",
         throwaway_key: true,
         version: NEWER_VERSION,
@@ -123,11 +124,11 @@ pub const VARIANTS: [Variant; 3] = [
 /// loses any whitespace, as the release staging does.
 pub fn build_env(key: &str, version: &str) -> BTreeMap<String, String> {
     [
-        ("PADDOCK_SETUP_IDENTIFIER", IDENTIFIER.to_string()),
-        ("PADDOCK_SETUP_PRODUCT", PRODUCT.to_string()),
-        ("PADDOCK_SETUP_MAIN", MAIN.to_string()),
-        ("PADDOCK_SETUP_TEST_VERSION", version.to_string()),
-        ("PADDOCK_SETUP_UPDATE_KEY", key.split_whitespace().collect()),
+        (declared::PADDOCK_SETUP_IDENTIFIER.name, IDENTIFIER.to_string()),
+        (declared::PADDOCK_SETUP_PRODUCT.name, PRODUCT.to_string()),
+        (declared::PADDOCK_SETUP_MAIN.name, MAIN.to_string()),
+        (declared::PADDOCK_SETUP_TEST_VERSION.name, version.to_string()),
+        (declared::PADDOCK_SETUP_UPDATE_KEY.name, key.split_whitespace().collect()),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v))
@@ -381,7 +382,10 @@ fn prepare_inputs(machine: &dyn Machine, root: &Path, out: &Path) -> Result<BTre
         machine.copy(&built(&text, "paddock-setup", "bin")?, &dest)?;
         vars.insert(v.var.to_string(), dest.display().to_string());
     }
-    vars.insert("PADDOCK_SETUP_EXE_STOP".into(), vars["PADDOCK_SETUP_EXE"].clone());
+    vars.insert(
+        declared::PADDOCK_SETUP_EXE_STOP.name.into(),
+        vars[declared::PADDOCK_SETUP_EXE.name].clone(),
+    );
     let text = machine.cargo(
         &["build", "-p", "paddock-setup", "--example", "fake_installer", json],
         &BTreeMap::new(),
@@ -400,15 +404,15 @@ fn prepare_inputs(machine: &dyn Machine, root: &Path, out: &Path) -> Result<BTre
             PRODUCT.into(),
         ],
     )?;
-    vars.insert("PADDOCK_SETUP_E2E_INSTALLER".into(), installer.display().to_string());
+    vars.insert(declared::PADDOCK_SETUP_E2E_INSTALLER.name.into(), installer.display().to_string());
     for (var, file) in [
-        ("PADDOCK_SETUP_E2E_SIGNATURE", "signature.txt"),
-        ("PADDOCK_SETUP_E2E_SIGNATURE_9_9_8", "signature-9.9.8.txt"),
-        ("PADDOCK_SETUP_E2E_SIGNATURE_OTHER", "signature-other.txt"),
+        (declared::PADDOCK_SETUP_E2E_SIGNATURE.name, "signature.txt"),
+        (declared::PADDOCK_SETUP_E2E_SIGNATURE_9_9_8.name, "signature-9.9.8.txt"),
+        (declared::PADDOCK_SETUP_E2E_SIGNATURE_OTHER.name, "signature-other.txt"),
     ] {
         vars.insert(var.into(), keys.join(file).display().to_string());
     }
-    vars.insert("PADDOCK_SETUP_VM".into(), "1".into());
+    vars.insert(declared::PADDOCK_SETUP_VM.name.into(), "1".into());
     Ok(vars)
 }
 
