@@ -586,8 +586,13 @@ impl RunResult {
         for f in &self.findings {
             let level = if f.severity == Severity::Error { "::error" } else { "::warning" };
             out.push(format!(
-                "{level} file={},line={}::{} (rule {}) {} Fix: {}",
-                f.file, f.line, f.check, f.rule, f.message, f.fix
+                "{level} file={},line={}::{}{} {} Fix: {}",
+                f.file,
+                f.line,
+                f.check,
+                finding::in_rule(f.rule),
+                f.message,
+                f.fix
             ));
             out.push(format!(
                 "{:<5} {} {}  {}\n        fix: {}",

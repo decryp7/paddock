@@ -12,7 +12,8 @@
 #            the literal). Without symbols, any counted change to a matching file touches the member. Only non-test source
 #            files count (no tests, fixtures, manifests, lockfiles, docs or generated files).
 #
-# C58 checks this file: ids, files that exist, the form of delete_by, declared markers (rule 55 (e)). The check of a change
+# C58 checks this file: ids, files that exist, the form of delete_by, declared markers (rule 55 (e)). A copy whose owner's app has reached the tag
+# in its delete_by is a warning, not a tag block (user, 2026-11-11: this register is a to-do list). The check of a change
 # (ADR 0034 §3, follow-up WP-1) was never built (user decision 299). It would have said:
 #   - a change that touches one member of a mechanism touches every other copy and a built canonical, or waives a member
 #     in a commit that touches the mechanism:  Copies-waived: <mechanism-id> <member-path>: <reason>
@@ -20,8 +21,6 @@
 #   - an entry leaves the register only with its copy's files, or with:  Copies-removed: <mechanism-id> <path>: <reason>
 #   - a delete_by date moves only with:  Copies-date: <mechanism-id> <path>: <old> -> <new>: approved: <coordinator|user>: <reason>
 #     (rule 55(d); a move to a later release line needs approved: user)
-#   - a copy owned by an app whose tag `<app>-vX.Y.Z` reaches its delete_by version is a warning, not a tag block
-#     (user, 2026-11-11: this register is a to-do list).
 #
 # Seeded 2026-10-31 from the family survey (family-redesign-and-sharing-2026-10-31) and from the shared crates' own
 # "Taken from" / "Ported from" / "Extracted from" doc comments in crates/ and ui/, at origin/main c3404cdc7. Paths are

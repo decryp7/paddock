@@ -3,7 +3,7 @@
   {
    "check": "C186",
    "severity": "warn",
-   "rule": 62,
+   "rule": 0,
    "file": "conformance/c186-allow.json",
    "line": 1,
    "message": "the check cannot look: conformance/c186-allow.json has no `allow` array",

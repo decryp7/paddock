@@ -23,6 +23,11 @@ impl Severity {
     }
 }
 
+/// What the log says of the rule a finding belongs to: nothing for 0, a check of no rule of docs/rules.md.
+pub(super) fn in_rule(rule: u32) -> String {
+    if rule == 0 { String::new() } else { format!(" (rule {rule})") }
+}
+
 /// One finding of a check.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Finding {

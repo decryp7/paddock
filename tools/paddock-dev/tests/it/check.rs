@@ -1197,6 +1197,53 @@ fn the_shared_file_list_is_what_git_tracks_and_untracked_files_come_by_a_second_
     assert_eq!(named, vec![pair("u/c.rs", "tracked")], "a --files run reads the file it names");
 }
 
+/// Every check, as its id and rule number: the ones of this tool, and the ones that are still JavaScript.
+fn rule_numbers() -> Vec<(String, u32)> {
+    let mut all: Vec<(String, u32)> = registry().iter().map(|c| (c.id().to_string(), c.rule())).collect();
+    let rule = regex::Regex::new(r"\brule: (\d+)").unwrap();
+    for file in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/src/checks")).unwrap() {
+        let file = file.unwrap();
+        let name = file.file_name().into_string().unwrap();
+        let Some((id, _)) = name.split_once('-').filter(|(id, _)| id.starts_with('C')) else {
+            continue;
+        };
+        let text = std::fs::read_to_string(file.path()).unwrap();
+        all.extend(rule.captures_iter(&text).map(|c| (id.to_string(), c[1].parse().unwrap())));
+    }
+    all
+}
+
+/// Checks whose rule number stands for no rule of `rules` (0: the check belongs to none), and the rules that say "no check yet" and don't name a
+/// check that carries their number.
+fn wrong_rule_numbers(checks: &[(String, u32)], rules: &str) -> Vec<String> {
+    let rules = paddock_dev::rules_number::numbered(rules);
+    let named = |text: &str, id: &str| text.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == id);
+    let wrong = checks.iter().filter(|(_, n)| *n != 0).filter_map(|(id, n)| match rules.get(n) {
+        None => Some(format!("{id}: docs/rules.md has no rule {n}")),
+        Some(text) if text.contains("no check yet") && !named(text, id) => Some(format!(
+            "rule {n} says \"no check yet\" and does not name {id}, which has its number"
+        )),
+        Some(_) => None,
+    });
+    wrong.collect()
+}
+
+/// C201 printed "rule 852" (the number of a decision) and C186 "rule 62" (a rule of the playbook), and rule 49 said nothing of its two checks.
+#[test]
+fn every_rule_number_that_a_check_prints_is_a_rule_and_that_rule_knows_the_check() {
+    let sample = "1. **One.** text\n2. **Two.** Check: no check yet; C5 sees a part.\n";
+    let of = |all: &[(&str, u32)]| wrong_rule_numbers(&all.iter().map(|(id, n)| (id.to_string(), *n)).collect::<Vec<_>>(), sample);
+    assert_eq!(of(&[("C1", 1), ("C2", 0), ("C5", 2)]), Vec::<String>::new());
+    assert_eq!(of(&[("C201", 852), ("C6", 2)]).len(), 2, "the control");
+
+    let checks = rule_numbers();
+    assert!(checks.len() > 80, "only {} checks were read", checks.len());
+    let rules = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/rules.md")).unwrap();
+    assert!(paddock_dev::rules_number::numbered(&rules).len() > 80);
+    let wrong = wrong_rule_numbers(&checks, &rules);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A check whose title names its rule has that number in its rule field: C187 kept 0 after its rule got the number 105, and
 /// `./dev conformance --json` and every finding said "rule 0".
 #[test]

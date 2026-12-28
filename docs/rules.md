@@ -219,8 +219,8 @@ every open origin branch), which replaces every citation and sets the rule field
     with `vi.waitFor` for a lazily loaded dialog and fails when none opens; (b) an optional chain never performs a
     test's action (no `stack().at(-1)?.ref.close()`): a missing thing must fail the test; (c) a patch on a prototype is
     a `vi.spyOn`, put back by `restoreMocks` and by a global `afterEach(vi.restoreAllMocks)`, never an assignment,
-    `Object.defineProperty` or `Object.assign` on it. Once that branch lands, Debrief's ESLint (`no-restricted-syntax`
-    for specs) enforces (b) and (c); the other apps follow. *Why:* a fixed wait and a leaked patch each made a spec
+    `Object.defineProperty` or `Object.assign` on it. C71 and C154 check (a), and C154 that faked timers are put back; the lint that
+    was to check (b) and (c) went with the web tests (decision 938), so review does. *Why:* a fixed wait and a leaked patch each made a spec
     fail now and then, only in the full run
     ([lessons.md](lessons.md#test-isolation-debrief-2026-10-29)).
     (d) A wait or assertion over a set of elements requires the set to be non-empty, or names why empty is expected (an `every()`
@@ -462,7 +462,7 @@ every open origin branch), which replaces every citation and sets the rule field
     file, a delete-by tag has the form of its owner's release tags, and a file with the marker that a mechanism declares is its canonical
     or a registered copy. A reached delete-by tag is a warning, everything else an error. **What no check sees, the reviewer looks for:** a change
     that touches one copy and not the others (the check of ADR 0034 WP-1 for this was never built), a new copy without a marker or an
-    entry, and a delete-by date that moved without the user's approval. The two copies of the `reland-rule` mechanism,
+    entry (no mechanism declares a marker today, so that is every new copy), and a delete-by date that moved without the user's approval. The two copies of the `reland-rule` mechanism,
     `merge_check::reland` and `conformance/src/commit-lint.mjs`, are tested against one case file.
     *Why:* launchd's job report existed four times. The shared one already skipped nested blocks; Dyno's copy did not
     and replaced its healthy agent at every login (Dyno 1.0 blocker B4). The Windows network-sandbox fix of the browser

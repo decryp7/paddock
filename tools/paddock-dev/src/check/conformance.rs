@@ -147,7 +147,7 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
             let _ = writeln!(out, "{}", list_checks(&reg));
         } else {
             for c in &reg {
-                let _ = writeln!(out, "{}  rule {}  {}", c.id(), c.rule(), c.title());
+                let _ = writeln!(out, "{}{}  {}", c.id(), super::finding::in_rule(c.rule()), c.title());
             }
         }
         return 0;

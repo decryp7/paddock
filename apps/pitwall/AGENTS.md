@@ -5,7 +5,7 @@ Ollama compatible tool): a Rust core (`crates/pitwall-core`), the server (`crate
 Tauri 2 tray app (`app/src-tauri`) and an Angular UI (`app/src`). See README.md for what it does and `docs/adr/` for why
 it is built this way.
 
-<!-- paddock:block rules rev=e79bc1ff -->
+<!-- paddock:block rules rev=9ad2ddc5 -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -216,8 +216,8 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     with `vi.waitFor` for a lazily loaded dialog and fails when none opens; (b) an optional chain never performs a
     test's action (no `stack().at(-1)?.ref.close()`): a missing thing must fail the test; (c) a patch on a prototype is
     a `vi.spyOn`, put back by `restoreMocks` and by a global `afterEach(vi.restoreAllMocks)`, never an assignment,
-    `Object.defineProperty` or `Object.assign` on it. Once that branch lands, Debrief's ESLint (`no-restricted-syntax`
-    for specs) enforces (b) and (c); the other apps follow. *Why:* a fixed wait and a leaked patch each made a spec
+    `Object.defineProperty` or `Object.assign` on it. C71 and C154 check (a), and C154 that faked timers are put back; the lint that
+    was to check (b) and (c) went with the web tests (decision 938), so review does. *Why:* a fixed wait and a leaked patch each made a spec
     fail now and then, only in the full run
     ([lessons.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/lessons.md#test-isolation-debrief-2026-10-29)).
     (d) A wait or assertion over a set of elements requires the set to be non-empty, or names why empty is expected (an `every()`
@@ -459,7 +459,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     file, a delete-by tag has the form of its owner's release tags, and a file with the marker that a mechanism declares is its canonical
     or a registered copy. A reached delete-by tag is a warning, everything else an error. **What no check sees, the reviewer looks for:** a change
     that touches one copy and not the others (the check of ADR 0034 WP-1 for this was never built), a new copy without a marker or an
-    entry, and a delete-by date that moved without the user's approval. The two copies of the `reland-rule` mechanism,
+    entry (no mechanism declares a marker today, so that is every new copy), and a delete-by date that moved without the user's approval. The two copies of the `reland-rule` mechanism,
     `merge_check::reland` and `conformance/src/commit-lint.mjs`, are tested against one case file.
     *Why:* launchd's job report existed four times. The shared one already skipped nested blocks; Dyno's copy did not
     and replaced its healthy agent at every login (Dyno 1.0 blocker B4). The Windows network-sandbox fix of the browser
@@ -751,7 +751,7 @@ a kernel lock keyed by the worktree root, for the whole wait, freed by the kerne
 worktree never ends the running one and is never refused (user decision 738, 2026-12-18): for the same target it **joins** it, says so in one line naming it, and
 ends with its shared result (`<lock>.result`); for another target it waits for the lock first, saying so in one line naming the running waiter (pid, start time,
 target, `--max`, time left), and then runs. Both are bounded by the second wait's own `--max`, so there are never two unbounded waits (ER-32). A wait in another
-worktree is unaffected; a holder that is gone is taken over. An agent that needs two events waits on one at a time, or on one signal that covers both. *Why:* three agents ran several `./dev wait` processes at once on one worktree on 2026-12-04, which ER-32 forbids; the
+worktree is unaffected; when it waits for the same event, the later one joins the earlier one and both end with it. A holder that is gone is taken over. An agent that needs two events waits on one at a time, or on one signal that covers both. *Why:* three agents ran several `./dev wait` processes at once on one worktree on 2026-12-04, which ER-32 forbids; the
 existing guard was per target, so waits on different targets stacked ([lessons.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/lessons.md#stacked-dev-wait-processes-on-one-worktree-the-guard-was-per-target-2026-12-04-er-32-decision-260)).
 Status: in force.
 

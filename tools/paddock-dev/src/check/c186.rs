@@ -29,7 +29,8 @@ use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
 use regex::Regex;
 use std::sync::LazyLock;
 
-const RULE: u32 = 62;
+/// None of docs/rules.md: ER-62 is a rule of the playbook, and the title and the finding name it.
+const RULE: u32 = 0;
 
 /// The allow file: the server's sites.
 pub const ALLOW: &str = "conformance/c186-allow.json";

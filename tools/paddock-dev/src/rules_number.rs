@@ -62,8 +62,15 @@ fn placeholder() -> Regex {
     rx(r"(?m)^NEW-([a-z0-9]+(?:-[a-z0-9]+)*)\. \*\*")
 }
 
-fn numbered_rule() -> Regex {
-    rx(r"(?m)^(\d+)\. \*\*")
+/// The numbered rules of the rules file `text`: each number with its text, up to the next rule.
+pub fn numbered(text: &str) -> BTreeMap<u32, &str> {
+    let rule = rx(r"(?m)^(\d+)\. ");
+    let found: Vec<(u32, usize)> = rule
+        .captures_iter(text)
+        .filter_map(|c| Some((c[1].parse().ok()?, c.get(0)?.start())))
+        .collect();
+    let ends = found.iter().skip(1).map(|(_, at)| *at).chain([text.len()]);
+    found.iter().zip(ends).map(|((n, at), end)| (*n, &text[*at..end])).collect()
 }
 
 fn is_rust_check(path: &str) -> bool {
@@ -120,12 +127,7 @@ pub fn plan(files: &BTreeMap<String, String>, taken: &BTreeSet<u32>) -> Result<P
     if let Some(twice) = slugs.iter().find(|s| !seen.insert(s.as_str())) {
         return Err(format!("the placeholder NEW-{twice} is written twice in {RULES_FILE}"));
     }
-    let max = numbered_rule()
-        .captures_iter(rules)
-        .filter_map(|c| c[1].parse::<u32>().ok())
-        .chain(taken.iter().copied())
-        .max()
-        .unwrap_or(0);
+    let max = numbered(rules).into_keys().chain(taken.iter().copied()).max().unwrap_or(0);
     let numbered: Vec<Numbered> = slugs
         .iter()
         .zip(max + 1..)
@@ -218,16 +220,7 @@ pub fn taken_numbers(exec: &dyn Exec, root: &Path) -> Result<BTreeSet<u32>, Stri
             tips.len()
         ));
     }
-    let numbered = numbered_rule();
-    let taken: BTreeSet<u32> = texts
-        .values()
-        .flat_map(|t| {
-            numbered
-                .captures_iter(t)
-                .filter_map(|c| c[1].parse::<u32>().ok())
-                .collect::<Vec<_>>()
-        })
-        .collect();
+    let taken: BTreeSet<u32> = texts.values().flat_map(|t| numbered(t).into_keys()).collect();
     eprintln!(
         "rules number: read {RULES_FILE} of {} distinct branch tip(s) of {remote} ({} branch(es)) in {} ms: {} number(s) taken, highest {}",
         tips.len(),

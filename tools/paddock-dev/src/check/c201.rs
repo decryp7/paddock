@@ -53,8 +53,8 @@ use std::sync::LazyLock;
 mod built;
 mod product;
 
-/// The rule field: the clock rules of decision 852 (number given when the train lands).
-const RULE: u32 = 852;
+/// A wait ends when the thing ends (docs/rules.md, from decision 852).
+const RULE: u32 = 138;
 
 /// The config file, relative to the root.
 pub const CONFIG: &str = "conformance/c201.toml";

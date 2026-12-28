@@ -117,7 +117,7 @@ impl Check for C58 {
                     _ => (REGISTER.to_string(), line_of(&text, &p.mechanism)),
                 };
                 let fix = match p.kind {
-                    ProblemKind::DeleteByReached => "Delete the copy and its entry: the owner's app has reached the tag the entry named, or move the date with a `Copies-date:` trailer and the user's approval.",
+                    ProblemKind::DeleteByReached => "Delete the copy and its entry: the owner's app has reached the tag the entry named, or move the tag: a later release line needs the user's approval, with the reason in the commit body (rule 55 (d)).",
                     ProblemKind::UnregisteredCopy => "Register the copy under its mechanism (`[[mechanism.copy]]` with owner and delete_by), or use the canonical implementation instead of copying it (rule 55).",
                     _ => "Fix the entry in docs/known-copies.toml: an entry leaves the register with its copy's files, and a path names files that exist (rule 55).",
                 };
