@@ -1595,7 +1595,7 @@ jobs:
     env:
       # It publishes: its steps are not recorded.
       DEVKIT_RECORD: ''
-      # A release job: ./dev ci steps never download a stored tool binary here.
+      # A release job: the steps of `./dev ci` never download a stored tool binary here.
       PADDOCK_DEV_DOWNLOAD: "0"
     steps:
       - name: Browser tests removed
