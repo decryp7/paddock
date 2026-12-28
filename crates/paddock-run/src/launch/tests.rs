@@ -2398,6 +2398,8 @@ fn output_that_could_not_be_passed_on_is_said() {
 /// step's.
 #[test]
 fn a_long_measurement_is_no_silent_disk_and_no_time_of_the_step() {
+    // clock: data — the end may take twice this, which is longer than the longest time a runner's disk stood still (29.2 s, run 12825)
+    let lines = Duration::from_secs(15);
     let dir = tempfile::tempdir().unwrap();
     let mut record = plain_record(dir.path(), "one");
     let begun = Instant::now();
@@ -2409,7 +2411,7 @@ fn a_long_measurement_is_no_silent_disk_and_no_time_of_the_step() {
         let since = Instant::now();
         paddock_testkit::wait::wait_until("the limit of the end is over", || {
             // clock: data — the measuring has to outlast the limit of the end; a slow machine only makes it longer
-            since.elapsed() > LAST_LINES * 2
+            since.elapsed() > lines * 2
         });
         Vec::new()
     }));
@@ -2418,7 +2420,8 @@ fn a_long_measurement_is_no_silent_disk_and_no_time_of_the_step() {
         target: target.clone(),
         ..Step::new(me("nothing"), "cc", title("build"), Work::Test)
     };
-    let Ok(ended) = run(step, Some(record), &mut || None) else {
+    let ended = run_waiting(step, Some(record), &mut || None, lines);
+    let Ok(ended) = ended else {
         panic!("it did not run")
     };
     let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
@@ -2445,9 +2448,12 @@ fn why_the_end_was_not_written_is_what_was_seen() {
     assert!(late.starts_with("it was not written within 0 s"), "{late}");
 }
 
-/// A watcher that gave no answer once is waited for again only shortly, and what is said is what was seen.
-#[test]
-fn a_watcher_that_did_not_answer_is_waited_for_a_moment_more() {
+/// A step whose watcher is held in a look from before the command's end until `goes_on`, asked with when the command was let go and
+/// with whether the step is over. Its end waits as `lines` says. What was said of it, and its record.
+fn held_in_a_look(
+    lines: Duration,
+    goes_on: impl Fn(Instant, bool) -> bool + Send + Sync + 'static,
+) -> (Ended, String, Vec<StepRecord>) {
     let dir = tempfile::tempdir().unwrap();
     let test = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     test.set_nonblocking(true).unwrap();
@@ -2457,14 +2463,18 @@ fn a_watcher_that_did_not_answer_is_waited_for_a_moment_more() {
         .env(PRINTS, "");
     let mut record = plain_record(dir.path(), "one");
     let over = Arc::new(AtomicBool::new(false));
-    let lets_go = Arc::clone(&over);
+    let is_over = Arc::clone(&over);
+    let let_go_at = Arc::new(OnceLock::new());
+    let begins = Arc::clone(&let_go_at);
     let asks = Arc::new(AtomicU32::new(0));
     let asked = Arc::clone(&asks);
     record.listed = Arc::new(move |_| {
         // The name as typed is asked for by the launcher, before the step runs; the next one by the watcher, for the program it saw.
         if asks.fetch_add(1, Ordering::SeqCst) > 0 {
-            paddock_testkit::wait::wait_until("the step is over", || {
-                lets_go.load(Ordering::SeqCst)
+            paddock_testkit::wait::wait_until("the look goes on", || {
+                begins
+                    .get()
+                    .is_some_and(|at: &Instant| goes_on(*at, is_over.load(Ordering::SeqCst)))
             });
         }
         true
@@ -2478,19 +2488,115 @@ fn a_watcher_that_did_not_answer_is_waited_for_a_moment_more() {
     let mut its = None;
     let mut let_go = || {
         its = its.take().or_else(|| test.accept().ok().map(|(s, _)| s));
-        if asked.load(Ordering::SeqCst) > 1 {
+        if its.is_some() && asked.load(Ordering::SeqCst) > 1 {
+            let_go_at.get_or_init(Instant::now);
             its = None;
         }
         None
     };
-    let ended = run(step, Some(record), &mut let_go);
+    let ended = run_waiting(step, Some(record), &mut let_go, lines);
     over.store(true, Ordering::SeqCst);
     let Ok(ended) = ended else {
         panic!("it did not run")
     };
     let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+    // One that was given up is still written.
+    let all = if ended.silent {
+        Vec::new()
+    } else {
+        steps(dir.path(), "one")
+    };
+    (ended, said, all)
+}
+
+/// A watcher that gave no answer once is waited for again only shortly, and what is said is what was seen.
+#[test]
+fn a_watcher_that_did_not_answer_is_waited_for_a_moment_more() {
+    let (ended, said, _) = held_in_a_look(LAST_LINES, |_, over| over);
     let want = "its end was not written within 2 s (a slow disk or a busy machine)";
     assert!(ended.silent && said.contains(want), "{said}");
+}
+
+/// Whether a disk that is slow since `since` answers: after longer than the end of a person's step waits for its record.
+fn slow_disk_answers(since: Instant) -> bool {
+    // clock: data — how slow the disk is; a slow machine only makes it slower
+    since.elapsed() > LAST_LINES * 2 + AGAIN
+}
+
+/// The tests of this crate read a record right after the step's end, so there a slow disk only takes longer: in the last look.
+#[test]
+fn a_last_look_that_a_slow_disk_holds_up_is_waited_for() {
+    let (ended, said, all) =
+        held_in_a_look(last_lines(), |let_go_at, _| slow_disk_answers(let_go_at));
+    assert!(!ended.silent && said.is_empty(), "{said}");
+    assert!(all[0].whole(), "{:?}", all[0].why);
+}
+
+/// The same between the last look and the record's end.
+#[test]
+fn an_end_that_a_slow_disk_holds_up_is_waited_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut record = plain_record(dir.path(), "one");
+    record.key = Some(Box::new(|| {
+        let since = Instant::now();
+        paddock_testkit::wait::wait_until("the disk answers", || slow_disk_answers(since));
+        None
+    }));
+    let target = Arc::new(Errors::default());
+    let step = Step {
+        target: target.clone(),
+        ..Step::new(me("nothing"), "cc", title("build"), Work::Test)
+    };
+    let Ok(ended) = run(step, Some(record), &mut || None) else {
+        panic!("it did not run")
+    };
+    let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+    assert!(!ended.silent && said.is_empty(), "{said}");
+    let all = steps(dir.path(), "one");
+    assert!(all[0].whole(), "{:?}", all[0].why);
+}
+
+/// The same after what the step made was measured.
+#[test]
+fn a_slow_disk_after_the_measuring_is_waited_for() {
+    let target: Arc<dyn Target> = Arc::new(Errors::default());
+    let (_dir, _ends, mut watcher) = watcher(&target, None);
+    let (file, mut disk) = record::held_file();
+    watcher.writer = record::Writer::start(file).unwrap();
+    // More than the disk takes before somebody reads it, and less than may wait for it: the last wait is the only one.
+    let many = 600;
+    let one = || crate::programs::Made::File {
+        file: crate::programs::FileName::new("made").unwrap(),
+        bytes: Ok(1),
+        sha256: Err(Unread::Failed),
+    };
+    watcher.made = Some(Box::new(move |_| (0..many).map(|_| one()).collect()));
+    let end = Finish {
+        // Only what a good step made is measured.
+        end: End {
+            left: Left::Code(0),
+            outcome: Outcome::Ok,
+            ..good()
+        },
+        left: Vec::new(),
+        left_as: Outcome::Released,
+        still: Vec::new(),
+        totals: None,
+        facts: Vec::new(),
+    };
+    let (ask, asked) = channel();
+    let (say, answer) = channel();
+    let times = EndTimes::of(last_lines() * 2);
+    ask.send(Ask::Finish(Box::new(end), times, say)).unwrap();
+    let watches = std::thread::spawn(move || watcher.watch(&asked));
+    assert_eq!(paddock_testkit::wait::recv("the measuring", &answer), None);
+    let since = Instant::now();
+    paddock_testkit::wait::wait_until("the disk answers", || slow_disk_answers(since));
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut disk, &mut text).unwrap();
+    let end = paddock_testkit::wait::recv("the end", &answer);
+    assert_eq!(end, Some(Ok(())));
+    watches.join().unwrap();
 }
 
 /// The launcher's own loop fails while the step runs: the step's result is still the step's.
@@ -2595,7 +2701,8 @@ fn a_record_that_panics_or_stalls_once_the_command_runs_costs_it_nothing() {
             about: About::default(),
             made: None,
         };
-        let Ok(ended) = run(step, Some(record), &mut || None) else {
+        let ended = run_waiting(step, Some(record), &mut || None, LAST_LINES);
+        let Ok(ended) = ended else {
             panic!("{disk}: it did not run")
         };
         assert_eq!(ended.by, by, "{disk}");
