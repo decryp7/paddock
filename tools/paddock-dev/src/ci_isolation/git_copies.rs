@@ -1006,14 +1006,15 @@ mod tests {
         }
     }
 
-    /// The action as a job runs it, on a small Git first on PATH and in a runner folder with a space and an umlaut: a copy is made, the next job
+    /// The action as a job runs it, on a small Git first on PATH, whose folder has the signs that cmd reads, and in a runner folder with a space
+    /// and an umlaut: a copy is made, the next job
     /// finds it, a copy found whose bash no longer keeps its own `/tmp` is one warning and the job goes on with the installed Git (the control runs
     /// the script without that check and takes the broken copy), and a new copy that fails its check leaves nothing behind.
     #[cfg(windows)]
     #[test]
     fn the_action_makes_a_copy_finds_it_and_refuses_one_that_fails_its_check() {
         let d = tempfile::tempdir().unwrap();
-        let small = d.path().join("small");
+        let small = d.path().join("small (x86) & two");
         small_git(&installed_git(), &small);
         let kept = Start::of(d.path(), &small);
         let made = kept.run();

@@ -34,7 +34,8 @@ set "GP_BASH=%GP_ROOT%\usr\bin\bash.exe"
 
 set "GP_PART="
 set "GP_NAME="
-for /f "usebackq tokens=1,2" %%K in (`""%GP_BASH%" "%GP_SH%" key"`) do set "GP_NAME=%%K" & set "GP_STARTED=%%L"
+rem The doubled percent signs let the cmd that starts bash fill in the paths: here a bracket in one ("Program Files (x86)") would end the list.
+for /f "usebackq tokens=1,2" %%K in (`""%%GP_BASH%%" "%%GP_SH%%" key"`) do set "GP_NAME=%%K" & set "GP_STARTED=%%L"
 set "GP_WHY=the installed Git could not be read, so its copy has no name"
 if not defined GP_NAME goto installed
 
@@ -98,6 +99,6 @@ rem One warning and the installed Git. When its bash cannot do even that, no lat
 :installed
 "%GP_BASH%" "%GP_SH%" installed
 if "%ERRORLEVEL%"=="20" goto told
-echo ::error::git-private: the bash of the installed Git (%GP_ROOT%) does not run. Next step: repair Git for Windows on this runner.
+echo ::error::git-private: the bash of the installed Git ("%GP_ROOT%") does not run. Next step: repair Git for Windows on this runner.
 set "RC=1"
 exit /b 1
