@@ -9,66 +9,83 @@ use super::folders::{cmd_owns, going};
 use super::slotflow::Held;
 use super::table::{Kept, Unused};
 use super::{Ctx, Sinks};
+use crate::ci_host::build_folder::{began_file, used_line};
 use crate::disk::config::gib;
 use crate::env_health::folders::hold_locks;
 use crate::safe_remove::whole::delete_together;
-use devkit_build_sweep::unused::{Idle, Looked, look_and_note_day};
+use devkit_build_sweep::units::Units;
+use devkit_build_sweep::unused::{Idle, Looked};
 use paddock_ci_config::settings::PADDOCK_BUILD_FOLDER;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
-/// How long the look may take, and how long the sizes are added up. A folder of 13,000 units is read in seconds.
+/// How long the one reading of the folder may take, and how long the sizes are added up. A folder of 13,500 units took 6 s on the Mac.
 const LOOK: Duration = Duration::from_secs(60);
 
 /// How long units are deleted at the end of one job; the rest goes on the next day.
 const DELETE: Duration = Duration::from_secs(300);
 
-/// Deletes the units of this job's build folder that no job uses any more, or says how much that would be.
+/// Says what this job used of its build folder, and deletes the units that no job uses any more, or says how much that would be. The folder is
+/// read once for both.
 pub(super) fn sweep(ctx: &Ctx, kept: &Kept, home: &str, held: &Held, io: &mut Sinks<'_>) {
-    let line = kept.slot_layouts().find(|l| l.kind == "target");
     // A job that sets no marks (a release) can't say what it used.
     let marks = ctx.get(devkit_build_sweep::marks::VARIABLE.0);
-    let (Some(unused), Some(_), Some(folder)) = (line.and_then(|l| l.unused), marks, ctx.get(PADDOCK_BUILD_FOLDER.name)) else {
+    let (Some(_), Some(folder)) = (marks, ctx.get(PADDOCK_BUILD_FOLDER.name)) else {
         return;
     };
     let path = Path::new(folder);
     let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
-    let said = match cmd_owns(ctx, &[folder.to_string(), "target".to_string()]) {
-        Err(stop) if stop.text.is_empty() => Err("it is no kept build folder of this job's slot".to_string()),
-        Err(stop) => Err(stop.text),
-        Ok(()) => sweep_folder(path, unused, &going(Path::new(home), held.0)),
+    let stays = |why: &str| format!("job-isolation: build folder {name}: no unused build file goes: {why}");
+    if let Err(stop) = cmd_owns(ctx, &[folder.to_string(), "target".to_string()]) {
+        // It says no without a word.
+        let no = stop.text.is_empty().then_some("it is no kept build folder of this job's slot");
+        return io.say(stays(no.unwrap_or(&stop.text)));
+    }
+    // Taken before the folder is read, so that nobody builds between the look and the delete.
+    let no_build = hold_locks(path);
+    let units = match Units::read(path, LOOK) {
+        Ok(units) => units,
+        Err(why) => return io.say(stays(&format!("what is in it is not known: {why}"))),
     };
+    let began = began_file(ctx.get("RUNNER_TEMP"));
+    io.say(format!("job-isolation: {}", used_line(&name, &units, began.as_deref())));
+    let Some(unused) = kept.slot_layouts().find(|l| l.kind == "target").and_then(|l| l.unused) else {
+        return;
+    };
+    let said = no_build.and_then(|_locks| sweep_units(units, unused, &going(Path::new(home), held.0)));
     match said {
         Ok(Some(said)) => io.say(format!("job-isolation: build folder {name}: {said}")),
         Ok(None) => {}
-        Err(why) => io.say(format!("job-isolation: build folder {name}: no unused build file goes: {why}")),
+        Err(why) => io.say(stays(&why)),
     }
 }
 
-/// What a sweep of `folder` did, in words; `None` when it was swept today already.
-fn sweep_folder(folder: &Path, unused: Unused, going: &Path) -> Result<Option<String>, String> {
-    let _no_build = hold_locks(folder)?;
-    let Some(looked) = look_and_note_day(folder, unused.days, SystemTime::now(), LOOK)? else {
+/// What a sweep of a folder with these `units` did, in words; `None` when it was swept today already. The caller holds cargo's locks.
+fn sweep_units(units: Units, unused: Unused, going: &Path) -> Result<Option<String>, String> {
+    let Some(looked) = units.note_day_and_find_idle(unused.days, SystemTime::now())? else {
         return Ok(None);
     };
     let Looked { units, days, idle } = looked;
-    if days <= unused.days {
+    let from = |n: usize| days.get(n).map_or_else(|| "?".to_string(), |day| date(*day));
+    // Today doesn't count, and neither does the first day, up to which marks may be missing.
+    let needed = unused.days + 2;
+    if days.len() < needed {
         return Ok(Some(format!(
-            "days of use counted so far: {days}. On day {} the unused ones of its {units} units can go",
-            unused.days + 1
+            "it was used on {} day(s), counted from {}. After {} more such day(s) the unused ones of its {units} units can go",
+            days.len(),
+            from(0),
+            needed - days.len()
         )));
     }
-    if idle.is_empty() {
-        return Ok(Some(format!(
-            "each of its {units} units was used on one of the last {} days on which it was used",
-            unused.days
-        )));
-    }
-    let of = format!(
-        "{} of {units} units were used on none of the last {} days on which it was used",
-        idle.len(),
-        unused.days
+    let last = format!(
+        "the last {} days before today on which the folder was used, counted from {}",
+        unused.days,
+        from(days.len() - 1 - unused.days)
     );
+    if idle.is_empty() {
+        return Ok(Some(format!("each of its {units} units was used on one of {last}, or today")));
+    }
+    let of = format!("{} of {units} units were used on none of {last}, and not today", idle.len());
     if !unused.delete {
         let size = size(&idle, LOOK)?;
         return Ok(Some(format!(
@@ -96,6 +113,16 @@ fn sweep_folder(folder: &Path, unused: Unused, going: &Path) -> Result<Option<St
         said += &format!(", {} stay, the first because: {why}", stay.len());
     }
     Ok(Some(said))
+}
+
+/// A day as a date.
+fn date(day: u64) -> String {
+    let at = i64::try_from(day).ok().and_then(|day| day.checked_mul(24 * 3600));
+    match at.map(jiff::Timestamp::from_second) {
+        Some(Ok(at)) => at.strftime("%Y-%m-%d").to_string(),
+        // conformance: dropped-error — a number that is no date is shown as it is
+        Some(Err(_)) | None => format!("day {day} since 1970"),
+    }
 }
 
 /// The one place that deletes a unit.

@@ -403,9 +403,6 @@ fn job_end(env: &HashMap<String, String>, step: &mut Step, stop_server: bool) {
         crate::ci_build_jobs::host_reading()
     ));
     let growth = start_growth(step, GROWTH_LIMIT);
-    if let Some(line) = super::build_folder::used_line(step) {
-        step.say(line);
-    }
     let look = there(cgroup.metadata());
     if let There::NotKnown(e) = &look {
         step.say(format!(

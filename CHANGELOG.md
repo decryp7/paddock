@@ -15,10 +15,12 @@ Conventional Commits; one semver tag for the whole repo.
 
 ### Kept build folders: each job says which build files nobody uses any more (roadmap 1879)
 
-- At the end of a CI job on the Mac or the Windows PC its log says how many units of its build folder no job used on the last 3 days on which the folder
-  was used, and how much space they take. **Nothing is deleted yet:** `delete=off` in the line `target` of `conformance/ci/kept-folders.txt`.
+- At the end of a day's first CI job in a build folder on the Mac or the Windows PC, the log says how many units of the folder no job used on the last
+  3 days before today on which the folder was used, and how much space they take. Days on which nobody used the folder don't count. A folder that
+  nobody uses any more goes whole after 14 days, as before. **Nothing is deleted yet:** `delete=off` in the line `target` of `conformance/ci/kept-folders.txt`.
 - With `delete=on` these units go, each one whole and its fingerprint first, so a job that is ended half way leaves a folder that cargo can use.
 - No unit goes when the marks can't be trusted: no older unit was marked lately, or a new unit was built on one without a mark. The log says which.
+- The line on what the job used of its build folder stands at the end of the job now, because both come from one reading of the folder.
 
 ### Kept build folders: cargo marks what a build uses (roadmap 1714, part 2)
 

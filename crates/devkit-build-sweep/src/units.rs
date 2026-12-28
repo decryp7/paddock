@@ -5,7 +5,7 @@
 //! | | fingerprint | the rest of the unit |
 //! |---|---|---|
 //! | new | `build/<package>/<hash>/fingerprint/` | `build/<package>/<hash>/` |
-//! | old | `.fingerprint/<package>-<hash>/` | `deps/*-<hash>*`, `build/<package>-<hash>/` |
+//! | old | `.fingerprint/<package>-<hash>/` | `deps/*-<hash>*`, `examples/*-<hash>*`, `build/<package>-<hash>/` |
 //!
 //! In a fingerprint folder the time of `<kind>-<name>` says when the unit was last used ([`crate::marks`]), the file with `.json` behind the
 //! same name when it was built. The compiler's own store in `incremental/` has no marks: there the last write counts.
@@ -53,22 +53,43 @@ pub struct Count {
     pub built: usize,
 }
 
-/// Counts the units of the build folder `target`; `since` is when the job began to use it.
-///
-/// # Errors
-/// What could not be read, or that it took longer than `limit`: then no number is known.
-pub fn count(target: &Path, since: SystemTime, limit: Duration) -> Result<Count, String> {
-    let mut count = Count::default();
-    for unit in Walk::new(limit).units(target)? {
-        let Some(f) = unit.finished else { continue };
-        count.units += 1;
-        count.used += usize::from(f.marked >= since || f.built >= since);
-        count.built += usize::from(f.built >= since);
+/// All units of a build folder, read once for every question about them: a large folder takes seconds.
+#[derive(Debug)]
+pub struct Units {
+    pub(crate) target: PathBuf,
+    pub(crate) all: Vec<Unit>,
+    /// What is left of its time is there for the questions.
+    pub(crate) walk: Walk,
+}
+
+impl Units {
+    /// Reads the build folder `target`.
+    ///
+    /// # Errors
+    /// What could not be read, or that it took longer than `limit`: then nothing is known.
+    pub fn read(target: &Path, limit: Duration) -> Result<Units, String> {
+        let walk = Walk::new(limit);
+        Ok(Units {
+            target: target.to_path_buf(),
+            all: walk.units(target)?,
+            walk,
+        })
     }
-    Ok(count)
+
+    /// Counts them; `since` is when the job began to use the folder.
+    pub fn count(&self, since: SystemTime) -> Count {
+        let mut count = Count::default();
+        for f in self.all.iter().filter_map(|u| u.finished.as_ref()) {
+            count.units += 1;
+            count.used += usize::from(f.marked >= since || f.built >= since);
+            count.built += usize::from(f.built >= since);
+        }
+        count
+    }
 }
 
 /// One reading of a build folder, with its end.
+#[derive(Debug)]
 pub(crate) struct Walk {
     end: Instant,
     limit: Duration,
@@ -143,7 +164,7 @@ impl Walk {
     fn of_profile(&self, profile: &Path, found: &mut Vec<Unit>) -> Result<(), String> {
         let mut parts: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
         // The fingerprints first, so that they come first in each unit.
-        for folder in [".fingerprint", "deps", "build"] {
+        for folder in [".fingerprint", "deps", "examples", "build"] {
             for (entry, is_dir) in read(&profile.join(folder), |dir| self.entries(dir))? {
                 let name = entry.file_name();
                 // A name that is no text is none of cargo's.
@@ -281,14 +302,14 @@ mod tests {
             used: 3,
             built: 1,
         };
-        assert_eq!(count(d.path(), since, LIMIT).unwrap(), expected);
+        assert_eq!(Units::read(d.path(), LIMIT).unwrap().count(since), expected);
     }
 
     #[test]
     fn a_folder_that_was_never_built_in_has_no_units() {
         let d = tempfile::tempdir().unwrap();
-        let none = count(&d.path().join("none"), SystemTime::now(), LIMIT).unwrap();
-        assert_eq!(none, Count::default());
+        let none = Units::read(&d.path().join("none"), LIMIT).unwrap();
+        assert_eq!(none.count(SystemTime::now()), Count::default());
     }
 
     #[test]
@@ -296,7 +317,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let file = d.path().join("file");
         std::fs::write(&file, "x").unwrap();
-        let why = count(&file, SystemTime::now(), LIMIT).unwrap_err();
+        let why = Units::read(&file, LIMIT).unwrap_err();
         assert!(why.contains("cannot be read"), "{why}");
         let now = SystemTime::now();
         unit(
@@ -304,7 +325,7 @@ mod tests {
             now,
             now,
         );
-        let why = count(d.path(), now, Duration::ZERO).unwrap_err();
+        let why = Units::read(d.path(), Duration::ZERO).unwrap_err();
         assert!(why.contains("took longer than 0 s"), "{why}");
     }
 
@@ -327,11 +348,15 @@ mod tests {
             // conformance: layout-guess — this test makes the old layout by hand, to read it
             std::fs::write(debug.join("deps").join(file), "x").unwrap();
         }
+        std::fs::create_dir_all(debug.join("examples")).unwrap();
+        for file in ["show-0123456789abcdef.exe", "show.exe"] {
+            std::fs::write(debug.join("examples").join(file), "x").unwrap();
+        }
         std::fs::write(debug.join("a-b"), "a finished program").unwrap();
         let mut units = Walk::new(LIMIT).units(d.path()).unwrap();
         assert_eq!(units.len(), 1, "{units:?}");
         let places = units.remove(0).places;
-        assert_eq!(places.len(), 4, "{places:?}");
+        assert_eq!(places.len(), 5, "{places:?}");
         assert!(
             places[0].starts_with(debug.join(".fingerprint")),
             "{places:?}"

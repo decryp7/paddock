@@ -8,7 +8,7 @@
 //! each of those just before; one without a mark from that time shows a build without the switch. Then nothing goes, and the day doesn't
 //! count. It is the same in a folder in which nobody sets marks: there no day ever counts.
 
-use crate::units::{Unit, Walk};
+use crate::units::{Unit, Units, Walk};
 use paddock_env::write_atomic;
 use paddock_env::{There, there};
 use std::collections::{BTreeSet, HashMap};
@@ -69,51 +69,74 @@ impl Idle {
 pub struct Looked {
     /// How many units it holds, finished or not.
     pub units: usize,
-    /// On how many days it was used since the marks began, today's among them; at most one more than the days asked for.
-    pub days: usize,
+    /// The days on which it was used since the marks began, today last: days since 1 January 1970 (UTC). At most two more than the days
+    /// asked for: today, and the day before the counted ones.
+    pub days: Vec<u64>,
     /// Those that no build used on the last days.
     pub idle: Vec<Idle>,
 }
 
-/// Looks at the build folder `target`, writes down that it was used today, and says which units no build used on the last `unused` days on
-/// which the folder was used. `None` when today is written down already: a second look finds nothing more, and a large folder takes seconds.
-///
-/// # Errors
-/// Why no unit is known to be unused: something could not be read, or the latest builds set no marks. Then nothing may go.
-pub fn look_and_note_day(
-    target: &Path,
-    unused: usize,
-    now: SystemTime,
-    limit: Duration,
-) -> Result<Option<Looked>, String> {
-    if days_of(target)?.contains(&day(now)) {
-        return Ok(None);
-    }
-    let walk = Walk::new(limit);
-    let units = walk.units(target)?;
-    match marks(&walk, &units, now)? {
-        Marks::Set => {}
-        Marks::NoneSeen => {
-            return Err("no older unit has a mark of the last 12 hours, so whether cargo sets marks is not known".into());
+impl Units {
+    /// Writes down that the build folder was used today, and says which units no build used on the last `unused` days before today on which
+    /// the folder was used. Today itself doesn't count, because it isn't over. `None` when today is written down already: a second look finds
+    /// nothing more.
+    ///
+    /// # Errors
+    /// Why no unit is known to be unused: something could not be read, the latest builds set no marks, or a day in the list is later than
+    /// today. Then nothing may go.
+    pub fn note_day_and_find_idle(
+        self,
+        unused: usize,
+        now: SystemTime,
+    ) -> Result<Option<Looked>, String> {
+        let today = day(now);
+        let mut days = days_of(&self.target)?;
+        if days.contains(&today) {
+            return Ok(None);
         }
-        Marks::Missing(unit) => {
+        match marks(&self.walk, &self.all, now)? {
+            Marks::Set => {}
+            Marks::NoneSeen => {
+                return Err("whether cargo sets marks is not known: no unit has a mark of the last 12 hours".into());
+            }
+            Marks::OnlyNew => {
+                return Err("whether cargo sets marks is not known: each unit with a mark of the last 12 hours was itself built in that \
+                            time, and cargo writes the same file then. A job after that time can tell"
+                    .into());
+            }
+            Marks::Missing(unit) => {
+                return Err(format!(
+                    "a new unit was built on {}, which has no mark of that time: a build ran here without the switch, or cargo \
+                     sets no marks any more (crates/devkit-build-sweep/src/marks.rs, \"When a new cargo drops it\")",
+                    unit.display()
+                ));
+            }
+        }
+        let later = days.split_off(&today).len();
+        days.insert(today);
+        // One day more than is counted: a unit from before the first mark counts as used on it.
+        while days.len() > unused + 2 {
+            days.pop_first();
+        }
+        let lines: String = days.iter().map(|day| format!("{day}\n")).collect();
+        write_atomic(&self.target.join(DAYS), lines.as_bytes(), false)
+            .map_err(|why| format!("today cannot be written down: {why}"))?;
+        if later > 0 {
             return Err(format!(
-                "a new unit was built on {}, which has no mark of that time: a build ran here without the switch, or cargo \
-                 sets no marks any more (crates/devkit-build-sweep/src/marks.rs, \"When a new cargo drops it\")",
-                unit.display()
+                "{later} of the days in {DAYS} are later than today, so a clock was wrong. They are taken out, and the next day goes on without them"
             ));
         }
+        let units = self.all.len();
+        let idle = self
+            .all
+            .into_iter()
+            .filter(|u| idle_days(&days, today, day(u.used)) >= unused);
+        Ok(Some(Looked {
+            units,
+            idle: idle.map(Idle).collect(),
+            days: days.iter().copied().collect(),
+        }))
     }
-    let days = note_day(target, day(now), unused + 1)?;
-    let found = units.len();
-    let idle = units
-        .into_iter()
-        .filter(|u| idle_days(&days, day(u.used)) >= unused);
-    Ok(Some(Looked {
-        units: found,
-        days: days.len(),
-        idle: idle.map(Idle).collect(),
-    }))
 }
 
 /// Whether the latest builds marked what they used.
@@ -121,8 +144,10 @@ pub fn look_and_note_day(
 enum Marks {
     /// An older unit has a new mark, and nothing speaks against the marks.
     Set,
-    /// There is none, and nothing speaks against them either: everything was built again, or nothing.
+    /// No unit has a new mark, and nothing speaks against the marks: nothing was built.
     NoneSeen,
+    /// Only units that were built in the same time have a new mark. The build itself writes the marked file too, so that proves nothing.
+    OnlyNew,
     /// A build used the unit with this mark and set none.
     Missing(PathBuf),
 }
@@ -153,8 +178,13 @@ fn marks(walk: &Walk, units: &[Unit], now: SystemTime) -> Result<Marks, String> 
             }
         }
     }
-    let proof = finished().any(|f| !new(f.built) && new(f.marked));
-    Ok(if proof { Marks::Set } else { Marks::NoneSeen })
+    Ok(if finished().any(|f| !new(f.built) && new(f.marked)) {
+        Marks::Set
+    } else if finished().any(|f| new(f.built)) {
+        Marks::OnlyNew
+    } else {
+        Marks::NoneSeen
+    })
 }
 
 /// The fingerprints of the units that the one with the description `json` was built on, as cargo writes them into the marked file.
@@ -180,10 +210,12 @@ fn day(time: SystemTime) -> u64 {
         .map_or(0, |since| since.as_secs() / DAY.as_secs())
 }
 
-/// On how many of `days` a unit that was last used on `used` was not used.
-fn idle_days(days: &BTreeSet<u64>, used: u64) -> usize {
+/// On how many of `days` before `today` a unit that was last used on `used` was not used.
+fn idle_days(days: &BTreeSet<u64>, today: u64, used: u64) -> usize {
     let used = days.first().map_or(used, |first| used.max(*first));
-    days.iter().filter(|day| **day > used).count()
+    days.iter()
+        .filter(|day| **day > used && **day < today)
+        .count()
 }
 
 /// The days on which `target` was used, as far as they are written down.
@@ -203,19 +235,6 @@ fn days_of(target: &Path) -> Result<BTreeSet<u64>, String> {
         There::No => Ok(BTreeSet::new()),
         There::NotKnown(why) => Err(not(&why)),
     }
-}
-
-/// Adds `today` to the days of `target`, of which the newest `keep` stay.
-fn note_day(target: &Path, today: u64, keep: usize) -> Result<BTreeSet<u64>, String> {
-    let mut days = days_of(target)?;
-    days.insert(today);
-    while days.len() > keep {
-        days.pop_first();
-    }
-    let lines: String = days.iter().map(|day| format!("{day}\n")).collect();
-    write_atomic(&target.join(DAYS), lines.as_bytes(), false)
-        .map_err(|why| format!("today cannot be written down: {why}"))?;
-    Ok(days)
 }
 
 #[cfg(test)]
@@ -254,7 +273,7 @@ mod tests {
         }
 
         fn look(&self, today: u64) -> Result<Option<Looked>, String> {
-            look_and_note_day(self.path(), 3, on(today), LIMIT)
+            Units::read(self.path(), LIMIT)?.note_day_and_find_idle(3, on(today))
         }
 
         fn idle(&self, today: u64) -> Vec<String> {
@@ -275,21 +294,59 @@ mod tests {
     fn a_unit_goes_after_three_days_on_which_only_others_were_used() {
         let f = Folder::new();
         f.unit(2, 100);
-        // Day 200 is the first with marks, however old the unit is; 250 to 252 is after a long pause, which counts for nothing.
-        for today in [200, 201, 250] {
+        // Day 200 is the first with marks, however old the unit is; from 201 to 250 the folder stood still, which counts for nothing.
+        for today in [200, 201, 250, 251] {
             f.unit(1, today);
             assert_eq!(f.idle(today), [""; 0], "{today}");
         }
-        f.unit(1, 251);
-        f.unit(3, 201);
-        assert_eq!(f.idle(251), ["2"]);
         f.unit(1, 252);
-        assert_eq!(f.idle(252), ["2", "3"]);
+        f.unit(3, 201);
+        assert_eq!(f.idle(252), ["2"], "not used on 201, 250 and 251");
+        f.unit(1, 253);
+        assert_eq!(f.idle(253), ["2", "3"]);
         assert_eq!(
             std::fs::read_to_string(f.path().join(DAYS)).unwrap(),
-            "201\n250\n251\n252\n"
+            "201\n250\n251\n252\n253\n"
         );
-        assert!(f.look(252).unwrap().is_none(), "one look a day is enough");
+        assert!(f.look(253).unwrap().is_none(), "one look a day is enough");
+    }
+
+    /// Three days are three whole days: the day of the look isn't over.
+    #[test]
+    fn a_unit_used_late_in_the_evening_has_three_whole_days() {
+        let f = Folder::new();
+        std::fs::write(f.path().join(DAYS), "199\n200\n").unwrap();
+        let late = on(200) + 12 * HOUR - Duration::from_secs(60);
+        unit(&f.at(2), late, on(100));
+        for (today, gone) in [(201, 0), (202, 0), (203, 0), (204, 1)] {
+            let early = on(today) - 12 * HOUR + Duration::from_secs(300);
+            unit(&f.at(1), early, on(100));
+            let looked = Units::read(f.path(), LIMIT)
+                .unwrap()
+                .note_day_and_find_idle(3, early);
+            assert_eq!(looked.unwrap().unwrap().idle.len(), gone, "{today}");
+        }
+    }
+
+    /// A clock that was ahead left days that never pass. They would count as days without a use for ever.
+    #[test]
+    fn a_day_later_than_today_is_taken_out_and_nothing_goes_that_day() {
+        let f = Folder::new();
+        std::fs::write(f.path().join(DAYS), "196\n197\n198\n199\n5000\n5001\n").unwrap();
+        f.unit(1, 200);
+        f.unit(2, 100);
+        let why = f.look(200).unwrap_err();
+        assert!(
+            why.contains("2 of the days") && why.contains("later than today"),
+            "{why}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(f.path().join(DAYS)).unwrap(),
+            "196\n197\n198\n199\n200\n"
+        );
+        assert!(f.look(200).unwrap().is_none(), "nor later that day");
+        f.unit(1, 201);
+        assert_eq!(f.idle(201), ["2"]);
     }
 
     #[test]
@@ -299,9 +356,14 @@ mod tests {
         f.unit(1, 100);
         let why = f.look(200).unwrap_err();
         assert!(
-            why.contains("no older unit has a mark of the last 12 hours"),
+            why.contains("no unit has a mark of the last 12 hours"),
             "{why}"
         );
+        // One is marked, but it was built just now.
+        f.unit(1, 100);
+        unit(&f.at(3), on(200), on(200));
+        let why = f.look(200).unwrap_err();
+        assert!(why.contains("was itself built in that time"), "{why}");
         // Another one is marked, but not the one that a unit of today was built on.
         unit_on(&f.at(2), 22, &[], on(100), on(100));
         unit_on(&f.at(3), 33, &[22], on(200), on(200));
@@ -357,7 +419,7 @@ mod tests {
     fn a_unit_that_was_used_after_the_look_stays() {
         let idle = || {
             let f = Folder::new();
-            std::fs::write(f.path().join(DAYS), "197\n198\n199\n").unwrap();
+            std::fs::write(f.path().join(DAYS), "196\n197\n198\n199\n").unwrap();
             f.unit(1, 200);
             f.unit(2, 150);
             let mut idle = f.look(200).unwrap().unwrap().idle;
@@ -389,8 +451,9 @@ mod tests {
     fn the_days_without_a_use_are_counted_from_the_first_known_day() {
         let days = BTreeSet::from([10, 12, 15]);
         for (used, idle) in [(0, 2), (10, 2), (11, 2), (12, 1), (14, 1), (15, 0), (99, 0)] {
-            assert_eq!(idle_days(&days, used), idle, "{used}");
+            assert_eq!(idle_days(&days, 16, used), idle, "{used}");
         }
-        assert_eq!(idle_days(&BTreeSet::new(), 5), 0);
+        assert_eq!(idle_days(&days, 15, 0), 1, "today doesn't count");
+        assert_eq!(idle_days(&BTreeSet::new(), 5, 5), 0);
     }
 }

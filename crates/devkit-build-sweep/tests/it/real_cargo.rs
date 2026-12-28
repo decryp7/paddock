@@ -2,7 +2,7 @@
 //! marks have stopped or mean something else: see `marks.rs`, "When a new cargo drops it", before the pin moves.
 
 use devkit_build_sweep::marks::VARIABLE;
-use devkit_build_sweep::units::{self, Count};
+use devkit_build_sweep::units::{Count, Units};
 use devkit_build_sweep::unused::{self, Idle};
 use paddock_env::file_time::set_modified;
 use paddock_testkit::process::TestCommand;
@@ -204,7 +204,9 @@ fn build_and_mark(old_layout: bool) {
         "{units:?}"
     );
     // The job's log line says the same.
-    let said = units::count(&toy.root.join("target"), start, Duration::from_secs(60)).unwrap();
+    let said = Units::read(&toy.root.join("target"), Duration::from_secs(60))
+        .unwrap()
+        .count(start);
     assert_eq!(
         said,
         Count {
@@ -233,11 +235,13 @@ fn idle(toy: &Toy) -> Vec<Idle> {
     let now = SystemTime::now();
     let since = now.duration_since(SystemTime::UNIX_EPOCH).unwrap();
     let today = since.as_secs() / DAY.as_secs();
-    let days: String = (1..=3)
+    let days: String = (1..=4)
         .map(|before| format!("{}\n", today - before))
         .collect();
     std::fs::write(target.join(unused::DAYS), days).unwrap();
-    unused::look_and_note_day(&target, 3, now, Duration::from_secs(60))
+    Units::read(&target, Duration::from_secs(60))
+        .unwrap()
+        .note_day_and_find_idle(3, now)
         .unwrap()
         .unwrap()
         .idle

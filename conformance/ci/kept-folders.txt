@@ -12,8 +12,10 @@
 # scope `shared`: one folder for every job of the host, only for stores that are safe for concurrent writers (tool installs
 #   that land by an atomic rename).
 #
-# A `target` line may end in `unused-days=<n> delete=on|off`: a build file that no job used on the last <n> days on which its folder was
-#   used is deleted at the end of a job. With `delete=off` the job only says how much that would be.
+# A `target` line may end in `unused-days=<n> delete=on|off`: at the end of a job the build files go that no job used on the last <n> days
+#   before today on which their folder was used. With `delete=off` the job only says how much that would be. A day on which nobody used the
+#   folder doesn't count: in a folder that is used once a week, 3 days are three weeks. A folder that nobody uses any more loses nothing this
+#   way; it goes whole after 14 days without a job (PADDOCK_CI_ORPHAN_DAYS).
 #
 # A new cache is one line here; the actions ask `dev ci isolation path <kind> [<name>]` for its folder.
 target     target-{name}-{slot}       slot   unused-days=3 delete=off

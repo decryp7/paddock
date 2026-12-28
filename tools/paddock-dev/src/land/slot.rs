@@ -37,6 +37,8 @@ pub const MAX_SLOTS: usize = 8;
 pub const SETTING: &str = "paddock.landSlots";
 /// The size limit of one slot's build folders: 20 GiB, so 40 GiB for the two (user decision 788 follow-up; docs/kept-folders.toml, entry
 /// `land-slot-builds`). Measured 2026-12-20: one landing's gen-check folder 22.6 GiB, 13.2 GiB for another, its build folder 2 to 3 GiB.
+///
+/// It stays for the same reason as [`crate::pre_push::kept::CAP_GB`] (roadmap 1879).
 pub const BUILD_CAP_BYTES: u64 = 20 * (1 << 30);
 
 /// The slot count of this repository.
