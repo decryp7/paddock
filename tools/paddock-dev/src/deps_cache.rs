@@ -332,7 +332,7 @@ impl Cache {
         for e in read.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
             let Ok(meta) = e.metadata() else { continue };
-            if name.starts_with(".staging-") {
+            if name.starts_with(".staging-") || name.ends_with(crate::safe_remove::GOING) {
                 let old = meta
                     .modified()
                     .ok()

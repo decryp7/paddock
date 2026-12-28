@@ -262,7 +262,9 @@ fn evict(store: &Path, keep: &Path, limits: Limits, reads: &Reads<'_>, say: &mut
         // The time and the size of an entry; no size for a temp folder, `None` for what is not ours.
         let look = |e: &fs::DirEntry| -> std::io::Result<Option<(SystemTime, Option<u64>)>> {
             let name = e.file_name().to_string_lossy().into_owned();
-            let temp = name.starts_with(".tmp-") || name.starts_with(".gone-");
+            let temp = name.starts_with(".tmp-")
+                || name.starts_with(".gone-")
+                || (name.ends_with(safe_remove::GOING) && name.get(..40).is_some_and(is_hash));
             if !temp && !is_hash(&name) {
                 return Ok(None);
             }
@@ -621,6 +623,10 @@ mod tests {
             &store.join(format!(".tmp-{H2}-1")),
             SystemTime::now() - Duration::from_secs(2 * 24 * 3600),
         );
+        // What an eviction that was stopped left.
+        let rest = store.join(format!("{H3}.going"));
+        fs::create_dir(&rest).unwrap();
+        paddock_testkit::file_time::set_folder_time(&rest, SystemTime::now() - Duration::from_secs(2 * 24 * 3600));
         fs::create_dir(store.join(format!(".tmp-{H3}-1"))).unwrap();
         publish(&store, H2, &from, false, lim(), "o").unwrap();
         assert!(
@@ -631,6 +637,7 @@ mod tests {
             !store.join(format!(".tmp-{H2}-1")).try_exists().unwrap(),
             "a day-old temp folder goes"
         );
+        assert!(!rest.try_exists().unwrap(), "the rest of an eviction goes");
         assert!(
             store.join(format!(".tmp-{H3}-1")).try_exists().unwrap(),
             "a young temp folder stays"

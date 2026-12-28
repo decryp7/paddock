@@ -13,6 +13,13 @@ Conventional Commits; one semver tag for the whole repo.
   build folder under its name, and every later build in it failed. The slot's next sweep takes what a stopped one left.
 - `PADDOCK_CI_MIN_FREE_GB` is gone. A runner that sets it can drop the line; it changes nothing any more.
 
+### The developer tool: a folder that is deleted goes whole or stays whole (roadmap 1878)
+
+- A delete that was stopped half way left half a folder under its name, and the next reader took it for a whole one. Now a folder gets another name
+  first, its own with `.going` behind it, and is deleted there. The next removal of the same folder takes what a stopped one left.
+- On Windows a folder with an open file stays as it was, and the message says so. Before, its other files were gone.
+- The audit of the deletes lists each place that may still delete a folder where it is.
+
 ### Kept build folders: each job says which build files nobody uses any more (roadmap 1879)
 
 - At the end of a day's first CI job in a build folder on the Mac or the Windows PC, the log says how many units of the folder no job used on the last

@@ -149,6 +149,9 @@ pub fn keep_bounded(
     for dir in [kept.to_path_buf(), registry.clone()] {
         purged += ensure_real_dir(&dir)?;
     }
+    // What a clearing that was stopped left.
+    let rest = crate::safe_remove::going(&registry);
+    crate::safe_remove::remove_in_mount(mount, &rest, home).map_err(|e| format!("could not clear {} ({e})", rest.display()))?;
     let (crates, bytes) = measure(&registry, entries)?;
     let mut outcome = if crates > 0 { Outcome::Hit } else { Outcome::Miss };
     if bytes > cap {
