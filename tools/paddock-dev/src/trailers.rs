@@ -241,14 +241,39 @@ pub fn is_measurement(branch: &str) -> bool {
     MEASURE_PREFIX.strip_prefix("refs/heads/").is_some_and(|p| branch.starts_with(p))
 }
 
-/// Why `name` cannot land or join a train, when it is a measurement branch: it was pushed with the fast rows only (ER-33). `name` is a
-/// branch or ref as a person or a merge writes it: `measure/x`, `origin/measure/x`, `refs/heads/measure/x` or `sync/measure/x/<sha>`.
-pub fn measurement_refusal(name: &str) -> Option<String> {
+/// Branches for a job that runs once on a CI machine, with a workflow of its own. Such a branch is pushed and dispatched like any other, with its own
+/// tool, but it never lands, so it can't make a merge conflict (roadmap 1864).
+pub const JOB_PREFIX: &str = "refs/heads/job/";
+
+/// Whether `branch` (its own name) never lands by its name: a measurement or a job that runs once. It takes no place in building.
+pub fn never_lands(branch: &str) -> bool {
+    is_measurement(branch) || JOB_PREFIX.strip_prefix("refs/heads/").is_some_and(|p| branch.starts_with(p))
+}
+
+/// The branch that `name` means, as a person or a merge writes it: `x`, `origin/x`, `refs/heads/x`, `trial/x` or `sync/x/<sha>`.
+fn own_name(name: &str) -> &str {
     let mut rest = name;
     for lead in ["refs/heads/", "refs/remotes/", "origin/", "trial/", "sync/"] {
         rest = rest.strip_prefix(lead).unwrap_or(rest);
     }
-    is_measurement(rest).then(|| {
+    rest
+}
+
+/// Why `name` cannot land or join a train: it is a measurement branch or one for a job that runs once.
+pub fn landing_refusal(name: &str) -> Option<String> {
+    let job = || {
+        format!(
+            "{name} is a branch for a job that runs once (job/*) and never lands. \
+             Next step: put what is to land on a branch of another name."
+        )
+    };
+    measurement_refusal(name).or_else(|| never_lands(own_name(name)).then(job))
+}
+
+/// Why `name` is no branch to land or to run with its own tool, when it is a measurement branch: it was pushed with the fast rows only (ER-33) and
+/// may lack a guard. `name` as in [`own_name`].
+pub fn measurement_refusal(name: &str) -> Option<String> {
+    is_measurement(own_name(name)).then(|| {
         format!(
             "{name} is a measurement branch (measure/*): it was pushed with the quick checks only and never lands. \
              Next step: put the work on a branch of another name and push that, which runs its checks."
@@ -259,6 +284,20 @@ pub fn measurement_refusal(name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_job_that_runs_once_never_lands_and_is_no_measurement() {
+        for name in ["job/x", "origin/job/x", "refs/heads/job/x", "sync/job/x/abc123456"] {
+            let why = landing_refusal(name).unwrap_or_else(|| panic!("{name}"));
+            assert!(why.contains("never lands") && why.contains("Next step"), "{why}");
+            assert_eq!(measurement_refusal(name), None, "{name}: it may be dispatched");
+        }
+        assert!(landing_refusal("measure/x").is_some_and(|why| why.contains("measurement branch")));
+        assert!(never_lands("job/x") && never_lands("measure/x"));
+        for name in ["jobs/x", "job", "feat/job/x", "feat/x"] {
+            assert!(!never_lands(name) && landing_refusal(name).is_none(), "{name}");
+        }
+    }
 
     #[test]
     fn only_a_sync_name_that_is_not_member_slash_sha_is_flat() {

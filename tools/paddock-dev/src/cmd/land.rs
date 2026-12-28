@@ -49,7 +49,7 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
 
 /// A branch name `./dev land` takes: not main, no option, no range or odd character (git's own rules are checked when it is read).
 fn check_branch(b: &str) -> Result<(), CliError> {
-    if let Some(why) = crate::trailers::measurement_refusal(b) {
+    if let Some(why) = crate::trailers::landing_refusal(b) {
         return Err(CliError::usage(why));
     }
     let bad = b.is_empty()

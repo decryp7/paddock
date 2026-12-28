@@ -5,7 +5,7 @@ use crate::format;
 use crate::roadmap::{NOTE_MAX, Refusal, Roadmap, blank, counts, is_commit, numbers};
 use crate::settings::Limits;
 use crate::time::{Now, seconds};
-use crate::ways::{Stand, to_clear, to_next};
+use crate::ways::{Stand, to_clear, to_hand_back, to_next};
 use serde::Deserialize;
 use toml::value::Datetime;
 
@@ -220,16 +220,20 @@ impl Roadmap {
         }
         if !blank(how.urgent.as_ref()) {
             if let Some(other) = self
-                .open()
-                .iter()
-                .find(|e| e.id != id && e.urgent.is_some() && e.state.active())
+                .urgent_in(State::Building)
+                .into_iter()
+                .find(|e| e.id != id)
             {
                 return Err(Refusal::new(
                     format!(
-                        "{} is urgent already, and there is one urgent entry in all",
+                        "{} is in building as urgent already, and there is one such entry",
                         other.id
                     ),
-                    format!("Finish {} first.", other.id),
+                    format!(
+                        "Finish {} first, or hand it back with {}.",
+                        other.id,
+                        to_hand_back(other.id)
+                    ),
                 ));
             }
             entry.urgent = how.urgent;

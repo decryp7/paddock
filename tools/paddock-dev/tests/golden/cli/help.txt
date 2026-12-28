@@ -2139,7 +2139,7 @@ Options:
       --branch <BRANCH>  The branch of the work; without one the entry takes no place
       --json             Write exactly one JSON object to standard output (errors included)
       --owner <OWNER>    Who does it
-      --urgent <REASON>  Pass the limit, with the reason. There is one urgent entry in all
+      --urgent <REASON>  Pass the limit, with the reason. One entry in building may be urgent
   -h, --help             Print help
 
 === roadmap hand-back
@@ -2347,10 +2347,10 @@ Options:
           The pid of the long-lived agent process that owns the worktree; its identity (pid and start time) goes into the lock note, and once that process is gone `clean` may release the lock of pushed, clean work. Default: PADDOCK_SESSION_PID (`none` records no session), else the nearest `claude` ancestor of this command, else no session (such a lock is released only after 7 days)
 
       --entry <NUMBER>
-          The roadmap entry this work is (default: the one that names the branch, or a new one). Only where the repository has a roadmap (`./dev roadmap`): the start is refused, before anything is made, while the place in building is taken. A branch `measure/<name>` never lands: it takes no place and has no entry
+          The roadmap entry this work is (default: the one that names the branch, or a new one). Only where the repository has a roadmap (`./dev roadmap`): the start is refused, before anything is made, while the place in building is taken. A branch `measure/<name>`, or `job/<name>` for a job that runs once on a CI machine, never lands: it takes no place and has no entry
 
       --urgent <REASON>
-          Pass the roadmap's limit, with the reason. There is one urgent entry in all
+          Pass the roadmap's limit, with the reason. One entry in building may be urgent
 
       --repo <REPO>
           The repository (default: the current folder's)

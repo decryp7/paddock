@@ -160,12 +160,19 @@ impl Roadmap {
             .collect()
     }
 
+    /// The entries that pass the limit of `state`, each with its reason.
+    pub fn urgent_in(&self, state: State) -> Vec<&Entry> {
+        self.open
+            .iter()
+            .filter(|e| e.state == state && e.urgent.is_some())
+            .collect()
+    }
+
     /// The rules every entry must keep, over the whole roadmap: what breaks one, in the order of the files.
     pub fn check(&self, settings: &Settings) -> Vec<Fault> {
         let mut faults = Vec::new();
         let mut seen = BTreeSet::new();
         let ids: BTreeSet<u32> = self.all().map(|e| e.id).collect();
-        let mut urgent: Option<u32> = None;
         for e in self.all() {
             let mut fault = |why: String, next: &str| {
                 faults.push(Fault {
@@ -254,15 +261,6 @@ impl Roadmap {
                     "`ready` belongs to an entry in building".into(),
                     "Take it out.",
                 );
-            }
-            if e.urgent.is_some() && e.state.active() {
-                match urgent {
-                    Some(other) => fault(
-                        format!("{other} is urgent already, and there is one urgent entry in all"),
-                        "Take `urgent` out of one of them.",
-                    ),
-                    None => urgent = Some(e.id),
-                }
             }
         }
         if let Some(circle) = self.circle() {

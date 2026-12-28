@@ -66,6 +66,7 @@ const TO_NEXT: &str = "edit {id} --state next";
 const DONE: &str = "done {id} --evidence <proof>";
 const CLEARED: &str = "cleared {id} --head <commit> --review <file>";
 const BACK: &str = "back {id}";
+const HAND_BACK: &str = "hand-back {id}";
 
 impl Stand {
     /// The row of the table.
@@ -99,12 +100,12 @@ impl Stand {
             ),
             Stand::Building => row(
                 "its worktree is dropped after a push",
-                &["hand-back {id}", TO_NEXT],
+                &[HAND_BACK, TO_NEXT],
                 None,
             ),
             Stand::NoBranch => row(
                 "someone says that it is finished",
-                &[DONE, "hand-back {id}", TO_NEXT],
+                &[DONE, HAND_BACK, TO_NEXT],
                 None,
             ),
             Stand::Ready => row(
@@ -142,6 +143,11 @@ fn command(words: &str, id: u32) -> String {
 /// The command that puts `id` back among the wanted ones: from everywhere and past every limit.
 pub(crate) fn to_next(id: impl std::fmt::Display) -> String {
     format!("`roadmap {}`", TO_NEXT.replace("{id}", &id.to_string()))
+}
+
+/// The command that hands `id` back.
+pub(crate) fn to_hand_back(id: u32) -> String {
+    command(HAND_BACK, id)
 }
 
 /// The command that clears a commit of `id`.
