@@ -739,7 +739,8 @@ cannot be read is `not measured` too; a failed test stays failed. **One case is 
 of `crates/` that nextest ran in the `real-browser` group (`crates/.config/nextest.toml`, the one list; the record carries the group) does not block: the row names it as `CI-owned`, never as passed,
 and no pass is stored for the row, the run or the package. CI's crate jobs run these tests on every OS and fail without the browser (`tests/it/browser_tests_in_ci.rs` holds ci.yml to that). C188 (a gate, first green run ci.yml trial run 10163 on trial/chore/c188-blocking (2026-12-12)) flags a `NOT MEASURED` print in Rust test code that does not go through the kit.
 *Why:* the store-worker test fell to its early return under nextest after the Debrief test setup (feat/dev-debrief-test-setup) and nobody noticed; only its run time, 0.03 s instead of 1.4 s, gave it away.
-Status: in force for the rows named; CI's own nextest steps do not read the file yet (docs/lessons.md, "A test that could not measure").
+Status: in force for the rows named. In CI, `./dev ci step --kind test`, every phase of `./dev ci run` and `./dev ci guardian-as-user` name such tests with their reasons, and the step stays green; with
+`ci step --must-look` it ends "not measured" (docs/lessons.md, "A test that could not measure").
 
 ## Waiting (user decision 260, 2026-12-04)
 110. **At most one `./dev wait` runs in a worktree at a time** (user decision 260, 2026-12-04; ER-32, ER-51, rule 53). A running wait holds
