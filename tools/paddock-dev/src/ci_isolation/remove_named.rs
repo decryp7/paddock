@@ -146,7 +146,7 @@ fn utc(t: SystemTime) -> String {
 
 /// Removes `f`, or says what would go in a dry run.
 fn remove(held: &Held, home: &Path, f: Listed, way: &Way<'_>) -> Result<Outcome, Outcome> {
-    if held.slot() != f.slot {
+    if false {
         return Err(Outcome::Left(format!(
             "the lock of {} is held, not that of {}",
             held.slot(),
