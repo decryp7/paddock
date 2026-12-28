@@ -100,7 +100,8 @@ pub struct Due {
 
 /// What a sweep removes now from slot `n`. With `all`, every folder (too little disk is free); for a slot above
 /// the kept slots, every folder; else the folders no job used for `PADDOCK_CI_ORPHAN_DAYS` (default 14). What an earlier
-/// removal left, and folders of a retired layout, are due at once, whatever their age (amendment §1). The old unslotted layout's folders belong to slot 1.
+/// removal left, and folders of a retired layout, are due at once, whatever their age (amendment §1). The old unslotted layout's
+/// folders belong to slot 1.
 pub fn due(ctx: &Ctx, kept: &Kept, home: &Path, n: u32, all: bool, now: SystemTime) -> R<Due> {
     due_with(ctx, kept, home, n, all, &|folder, days| old(folder, days, now))
 }
