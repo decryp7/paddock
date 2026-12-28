@@ -17,7 +17,10 @@ export PATH=/usr/bin
 fstab_tag='no-usertemp-1'
 owner_name='paddock-git-owner'
 
-root=$(cygpath -u "$GP_ROOT") || exit 1
+# Whether this bash is the one of the Git at the Windows path $1. For its own Git `cygpath -u` says `/`, so "$x/cmd/git.exe" would be
+# `//cmd/git.exe`, a server on the network, and a walk of it would go through /proc. A step therefore names the files of its own Git as
+# /cmd/git.exe, /usr/bin and /etc, and only after this answer. (A path with a drive letter, `-m`, is not mapped: it is the real folder.)
+runs_in() { [ -n "$1" ] && [ -f /cmd/git.exe ] && [ -f /usr/bin/msys-2.0.dll ] && [ / -ef "$(cygpath -m "$1")" ]; }
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
@@ -37,9 +40,9 @@ stamp() { stat -c '%s|%Y' -- "$1"; }
 # Prints the key of the installed Git, and the time in milliseconds.
 key() {
   local ver dll exe cfg=none sum
-  ver=$("$root/cmd/git.exe" --version) && dll=$(stamp "$root/usr/bin/msys-2.0.dll") && exe=$(stamp "$root/cmd/git.exe") || return 1
+  runs_in "$GP_ROOT" && ver=$(/cmd/git.exe --version) && dll=$(stamp /usr/bin/msys-2.0.dll) && exe=$(stamp /cmd/git.exe) || return 1
   # The system settings and certificates of the installed Git are part of a copy, so a change there makes a new one.
-  if [ -e "$root/etc/gitconfig" ]; then cfg=$(stamp "$root/etc/gitconfig") || return 1; fi
+  if [ -e /etc/gitconfig ]; then cfg=$(stamp /etc/gitconfig) || return 1; fi
   sum=$(printf '%s' "$ver|$dll|$exe|$cfg|$fstab_tag" | sha256sum) || return 1
   echo "git-${sum:0:16} $(date +%s%3N)"
 }
@@ -61,10 +64,12 @@ make() {
     bad="$dst.broken-$(date +%Y%m%d%H%M%S)"
     mv -T -- "$dst" "$bad" || use_installed "the broken copy $GP_DST could not be set aside"
   fi
-  size=$(du -sk -- "$root") && size=${size%%[!0-9]*} && [ -n "$size" ] || use_installed 'the size of the installed Git could not be read'
+  runs_in "$GP_ROOT" || use_installed 'the bash that makes the copy is not the one of the installed Git'
+  # OPEN (roadmap 1863): the first try's `du` did not end; it was given `/`. One disk only (-x), until a run has shown the cause.
+  size=$(du -skx /) && size=${size%%[!0-9]*} && [ -n "$size" ] || use_installed 'the size of the installed Git could not be read'
   free=$(df -k --output=avail -- "$parent") && free=${free##*[!0-9]} && [ -n "$free" ] || use_installed 'the free space of the disk could not be read'
   [ "$free" -ge $((2 * size)) ] || use_installed "the disk has $((free / 1024)) MB free, a copy needs $((2 * size / 1024)) MB"
-  ver=$("$root/cmd/git.exe" --version) || use_installed 'the version of the installed Git could not be read'
+  ver=$(/cmd/git.exe --version) || use_installed 'the version of the installed Git could not be read'
   if ! mkdir -- "$part"; then
     # Not made by this run, so not this run's to remove.
     GP_PART=
@@ -77,23 +82,27 @@ make() {
   MSYS2_ARG_CONV_EXCL='*' "$(cygpath -u "$SYSTEMROOT")/System32/robocopy.exe" "$GP_ROOT" "$GP_PART" /E /MT:16 /R:1 /W:1 /NFL /NDL /NJH /NJS /NP > /dev/null || rc=$?
   # Below 8 are robocopy's kinds of success.
   [ "$rc" -lt 8 ] || use_installed "robocopy failed with code $rc"
-  # grep ends with 1 when no line is left, and that is fine here.
+  # grep ends with 1 when no line is left, and that is fine here; a file that it cannot read is 2.
   rc=0
-  grep -v usertemp -- "$root/etc/fstab" > "$part/etc/fstab" || rc=$?
+  grep -v usertemp /etc/fstab > "$part/etc/fstab" || rc=$?
   [ "$rc" -le 1 ] || use_installed 'the fstab of the copy could not be written'
   mkdir -p -- "$part/tmp" || use_installed 'the tmp folder of the copy could not be made'
   exit 10
 }
 
-# Run by the bash of the copy $1: its /tmp lies in it, and its git is the version it was made from.
+# Run by the bash of the copy at $1: it is that copy's, its /tmp lies in it, and its git is the version it was made from.
 passes() {
-  local copy ver
-  copy=$(cygpath -u "$1") && ver=$("$copy/cmd/git.exe" --version) || return 1
-  if [ ! /tmp -ef "$copy/tmp" ]; then
+  local ver
+  if ! runs_in "$1"; then
+    echo "git-private: this bash does not run from the copy $1"
+    return 1
+  fi
+  if [ ! /tmp -ef "$(cygpath -m "$1")/tmp" ]; then
     echo "git-private: /tmp of the copy $1 is '$(cygpath -w /tmp)'"
     return 1
   fi
-  if ! grep -qxF "git_version=$ver" -- "$copy/$owner_name"; then
+  ver=$(/cmd/git.exe --version) || return 1
+  if ! grep -qxF "git_version=$ver" "/$owner_name"; then
     echo "git-private: the git of the copy $1 says '$ver', not the version in its owner file"
     return 1
   fi
@@ -112,10 +121,10 @@ publish() {
 take() {
   passes "$GP_DST" || exit 3
   # Inside the lock: two jobs never write the file at once.
-  now > "$(cygpath -u "$GP_DST")/used" || exit 1
+  now > /used || exit 1
   printf '%s\n' "PADDOCK_GIT_PRIVATE=$GP_DST" >> "$(cygpath -u "$GITHUB_ENV")" || exit 1
   printf '%s\n' "$GP_DST\\bin" >> "$(cygpath -u "$GITHUB_PATH")" || exit 1
-  echo "git-private: $GP_HOW $GP_DST ($GP_SCOPE; $("$(cygpath -u "$GP_DST")/cmd/git.exe" --version)) in $(($(date +%s%3N) - GP_STARTED)) ms"
+  echo "git-private: $GP_HOW $GP_DST ($GP_SCOPE; $(/cmd/git.exe --version)) in $(($(date +%s%3N) - GP_STARTED)) ms"
 }
 
 case "${1:-}" in
