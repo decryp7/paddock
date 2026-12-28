@@ -5,8 +5,6 @@
 //! the claim on the branch that has deleted the file. What main no longer has was retired and can't be claimed.
 
 use crate::check_ids::{self, RefTaken};
-use crate::ci_runs::job_record::slug;
-use crate::ci_tool::quote;
 use crate::input_hash::{Exec, Real};
 use paddock_cli::{CliError, Report};
 use serde_json::json;
@@ -32,7 +30,8 @@ pub fn key_of_id(what: &str) -> Option<String> {
 pub fn key_of_path(path: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest: String = Sha256::digest(path.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
-    format!("{}-{digest}", slug(path)).trim_start_matches('-').to_string()
+    let readable: String = check_ids::slug(&path.replace('.', "-")).chars().take(80).collect();
+    format!("{readable}-{digest}").trim_start_matches('-').to_string()
 }
 
 /// The key of a repository-relative file: a check module goes by its id, any other file by its path.
@@ -234,8 +233,8 @@ pub fn guard(exec: &dyn Exec, root: &Path, range: &str) -> Result<Report, CliErr
         .iter()
         .map(|(k, p)| {
             format!(
-                "::error::port guard: {p} is deleted but {k} has no claim on origin ({CLAIM_REFS}/{k}). Run: ./dev port claim {}",
-                quote(p)
+                "::error::port guard: {p} is deleted but {k} has no claim on origin ({CLAIM_REFS}/{k}). Run: ./dev port claim '{}'",
+                p.replace('\'', r"'\''")
             )
         })
         .collect();
@@ -430,7 +429,7 @@ mod tests {
         .err()
         .unwrap();
         assert_eq!(e.exit, paddock_cli::Exit::Refused);
-        assert!(format!("{e:?}{e}").contains("Run: ./dev port claim scripts/old.mjs"));
+        assert!(format!("{e:?}{e}").contains("Run: ./dev port claim 'scripts/old.mjs'"));
         let ok = guard(
             &G {
                 deleted: del,

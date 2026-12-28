@@ -60,9 +60,7 @@ fn the_claim_that_the_guard_asks_for_works_on_the_branch_that_deleted_the_file()
         .to_string();
     for f in FILES {
         assert!(refused.contains(&format!("port guard: {f} is deleted")), "{f}: {refused}");
-        let quoted = format!("'{f}'");
-        let word = if f.contains(' ') { &quoted } else { f };
-        assert!(refused.contains(&format!("Run: ./dev port claim {word}")), "{f}: {refused}");
+        assert!(refused.contains(&format!("Run: ./dev port claim '{f}'")), "{f}: {refused}");
     }
     for f in FILES {
         claim(&Real, &work, f, "a", "2026-12-28").unwrap_or_else(|e| panic!("{f}: {e}"));
