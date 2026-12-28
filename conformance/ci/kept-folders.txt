@@ -14,7 +14,7 @@
 #
 # A `target` line may end in `unused-days=<n> delete=on|off`: at the end of a job the build files go that no job used on the last <n> days
 #   before today on which their folder was used. With `delete=off` the job only says how much that would be. A day on which nobody used the
-#   folder doesn't count: in a folder that is used once a week, 3 days are three weeks. A folder that nobody uses any more loses nothing this
+#   folder doesn't count: in a folder that is used once a week, a file goes in the fourth week after its last use. A folder that nobody uses any more loses nothing this
 #   way; it goes whole after 14 days without a job (PADDOCK_CI_ORPHAN_DAYS).
 #
 # A new cache is one line here; the actions ask `dev ci isolation path <kind> [<name>]` for its folder.

@@ -19,7 +19,7 @@ use paddock_ci_config::settings::PADDOCK_BUILD_FOLDER;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
-/// How long the one reading of the folder may take, and how long the sizes are added up. A folder of 13,500 units took 6 s on the Mac.
+/// How long the one reading of the folder may take, and how long the sizes are added up. A folder of 12,981 units took 1.4 s on the Mac (job 93492).
 const LOOK: Duration = Duration::from_secs(60);
 
 /// How long units are deleted at the end of one job; the rest goes on the next day.

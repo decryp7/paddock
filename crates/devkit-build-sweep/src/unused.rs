@@ -13,7 +13,7 @@ use paddock_env::write_atomic;
 use paddock_env::{There, there};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The file in a build folder with the days on which it was used: days since 1 January 1970 (UTC), one in a line.
 pub const DAYS: &str = ".devkit-used-days";
@@ -22,6 +22,9 @@ const DAY: Duration = Duration::from_secs(24 * 3600);
 
 /// No job takes longer than this, and no build: so long before a unit was built cargo may have looked at what it is built on.
 const RECENT: Duration = Duration::from_secs(12 * 3600);
+
+/// A time may lie this far ahead of now: clocks differ a little, and a mark can be set while the folder is read.
+const AHEAD: Duration = Duration::from_secs(3600);
 
 /// A unit that no build used on the given number of days.
 #[derive(Debug)]
@@ -153,7 +156,15 @@ enum Marks {
 }
 
 fn marks(walk: &Walk, units: &[Unit], now: SystemTime) -> Result<Marks, String> {
-    let new = |time: SystemTime| time + RECENT >= now;
+    // A time that lies ahead is from a wrong clock, and would prove the marks until that time has come.
+    let past = |time| {
+        if time <= now + AHEAD {
+            time
+        } else {
+            UNIX_EPOCH
+        }
+    };
+    let new = |time| past(time) + RECENT >= now;
     let finished = || units.iter().filter_map(|u| u.finished.as_ref());
     if finished().any(|f| new(f.built)) {
         let not = |path: &Path, why: &dyn std::fmt::Display| {
@@ -171,7 +182,7 @@ fn marks(walk: &Walk, units: &[Unit], now: SystemTime) -> Result<Marks, String> 
             for dep in deps(&text).map_err(|why| not(&json, &why))? {
                 // One that isn't there any more was built again since, for another set of settings.
                 if let Some(dep) = by_print.get(&dep)
-                    && dep.marked.max(dep.built) + RECENT < f.built
+                    && past(dep.marked).max(past(dep.built)) + RECENT < f.built
                 {
                     return Ok(Marks::Missing(dep.mark.clone()));
                 }
@@ -379,6 +390,13 @@ mod tests {
             why.contains("no unit has a mark of the last 12 hours"),
             "{why}"
         );
+        // One is marked, but at a time that has not come yet. An hour ahead is no wrong clock.
+        unit(&f.at(1), on(200) + 2 * HOUR, on(100));
+        let why = f.look(200).unwrap_err();
+        assert!(
+            why.contains("no unit has a mark of the last 12 hours"),
+            "{why}"
+        );
         // One is marked, but it was built just now.
         f.unit(1, 100);
         unit(&f.at(3), on(200), on(200));
@@ -396,6 +414,12 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(f.path().join(DAYS)).unwrap(),
             "1\n2\n3\n"
+        );
+        unit_on(&f.at(2), 22, &[], on(300), on(100));
+        assert!(
+            f.look(200)
+                .unwrap_err()
+                .contains("has no mark of that time")
         );
         // With its mark, also one from before midnight, all is well.
         unit_on(&f.at(2), 22, &[], on(200) - 11 * HOUR, on(100));
