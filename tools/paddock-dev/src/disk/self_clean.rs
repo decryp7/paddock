@@ -286,7 +286,8 @@ fn on_heavy_step_as(root: &Path, env: &std::collections::HashMap<String, String>
         return Outcome::Skipped(why);
     }
     let s = Settings::resolve_with(&CommonArgs::default(), &get, &|| {
-        crate::places::dev_targets(root, &get).map_err(|e| e.message.clone())
+        crate::places::dev_targets(crate::kept_names::For::Kept(crate::kept_names::Kept::DiskCleanSchedule), root, &get)
+            .map_err(|e| e.message.clone())
     });
     let index = match s.index_file() {
         Ok(index) => index.to_path_buf(),
@@ -385,7 +386,11 @@ pub fn run_scheduled(
 ) -> Result<paddock_cli::Report, paddock_cli::CliError> {
     use crate::wait_lock::LockError;
     use paddock_cli::{CliError, Report};
-    let s = Settings::resolve(&a.common, env);
+    let s = Settings::resolve(
+        crate::kept_names::For::Kept(crate::kept_names::Kept::DiskCleanSchedule),
+        &a.common,
+        env,
+    );
     super::clean::only_a_tests_folders(&s)?;
     let index = s.index_file()?.to_path_buf();
     let _lock = match take_lock(&lock_dir_of(&index)) {

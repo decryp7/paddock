@@ -33,6 +33,9 @@ pub const STALE: Duration = Duration::from_secs(3 * 24 * 3600);
 
 /// The cap of one kept folder, in GiB. The largest part that is not incremental state measured on 2026-11-19 was 6.7 GiB (Dyno:
 /// 17.8 GiB in all, 11.1 GiB incremental); 20 leaves about three times that, so the cap removes only runaway growth.
+///
+/// The CI jobs' folders lose what nobody uses instead (`ci_isolation/unused.rs`, roadmap 1879). Here the cap stays until that delete is
+/// switched on in CI: these folders need a lock for their whole use first.
 pub const CAP_GB: u64 = 20;
 
 /// The pass runs at most this often (the time of the last one is in [`STAMP`]): the folders grow by days, and a pass walks every

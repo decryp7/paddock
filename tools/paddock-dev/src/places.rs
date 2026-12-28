@@ -15,11 +15,13 @@
 //! program the user put there is trusted. It guards against mistakes, not against the user (the Windows test VM's guards: the
 //! user's own VMs must never be targeted by accident). On Windows `--pinned` is refused: nothing runs it there (its callers are
 //! the Mac host's VM scripts) and Windows has no fixed system folder to take git from.
-//! Each fails closed with the next step when it cannot be derived. The one other copy of the rule is the hooks'
+//! Each fails closed with the next step when it cannot be derived. Nothing is created here: the caller says what it asks for
+//! ([`For`]), and makes its folder itself. The one other copy of the rule is the hooks'
 //! `.claude/hooks/lib/paddockpaths.py` (hooks run before any binary is built; docs/known-copies.toml, `dev-places`;
 //! .claude/hooks/paddockpaths-parity.test.sh runs both on one table). The layout itself is described once, in docs/dev-setup.md.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+use crate::kept_names::For;
 use crate::worktree::git::Repo;
 use clap::Args;
 use paddock_ci_config::settings::{PADDOCK_DEV_TARGETS, PADDOCK_TRIAL_DIR, PADDOCK_VM_DATA, PADDOCK_VM_LOCK_ROOT, PADDOCK_WORKTREE_ROOT};
@@ -39,7 +41,7 @@ pub const TRIAL_DIR_ENV: &str = PADDOCK_TRIAL_DIR.name;
 /// The trial scratch folder (the tool's own clone and askpass program for trial refs): `--trial-dir`, then git config
 /// `paddock.trialDir`, then `PADDOCK_TRIAL_DIR`, then `<dev-targets>/trials` ([`dev_targets`]); the one resolver every command that
 /// pushes or prunes trial refs uses. Refused only when no source resolves.
-pub fn trial_dir(from: &Path, flag: Option<&Path>, env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, CliError> {
+pub fn trial_dir(purpose: For, from: &Path, flag: Option<&Path>, env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, CliError> {
     let not_known =
         |why: String| CliError::failure(format!("The folder for trials is not known: {why}.")).with_hint("Pass --trial-dir <folder>.");
     let config = match Repo::discover(from) {
@@ -56,12 +58,12 @@ pub fn trial_dir(from: &Path, flag: Option<&Path>, env: &dyn Fn(&str) -> Option<
         Err(_) => None,
     };
     trial_dir_of(flag, config, env(TRIAL_DIR_ENV), || {
-        dev_targets(from, env).map(|d| d.join("trials"))
+        dev_targets(purpose, from, env).map(|d| d.join("trials"))
     })
 }
 
 /// The pure rule of [`trial_dir`]: the first of the flag, the git config value and the variable that is set and not empty, else `default`.
-pub fn trial_dir_of(
+fn trial_dir_of(
     flag: Option<&Path>,
     config: Option<String>,
     env: Option<String>,
@@ -84,10 +86,10 @@ pub fn trial_dir_of(
     })
 }
 
-/// The dev-targets folder of the repository at `from` (see the module doc), or why it cannot be derived.
-pub fn dev_targets(from: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, CliError> {
+/// The dev-targets folder of the repository at `from`, for the `purpose` named (see the module doc), or why it cannot be derived.
+pub fn dev_targets(purpose: For, from: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, CliError> {
     match Repo::discover(from) {
-        Ok(repo) => dev_targets_in(&repo, env),
+        Ok(repo) => dev_targets_in(purpose, &repo, env),
         Err(outside) => dev_targets_of(
             set(env),
             env(PADDOCK_WORKTREE_ROOT.name).filter(|v| !v.is_empty()).map(PathBuf::from),
@@ -105,11 +107,11 @@ fn set(env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
 }
 
 /// [`dev_targets`] of the repository itself. A setting that cannot be read is an error, not one that is missing.
-pub fn dev_targets_in(repo: &Repo, env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, CliError> {
+pub fn dev_targets_in(purpose: For, repo: &Repo, env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, CliError> {
     let set = set(env);
     let root = match &set {
         Some(_) => None,
-        None => crate::worktree::ops::root_setting(repo, env)?,
+        None => crate::worktree::ops::root_setting(purpose, repo, env)?,
     };
     dev_targets_of(set, root)
 }
@@ -117,7 +119,7 @@ pub fn dev_targets_in(repo: &Repo, env: &dyn Fn(&str) -> Option<String>) -> Resu
 /// The dev-targets folder from the repository's own git config alone (`git config --local`; on Unix git runs with an empty
 /// environment and the fixed PATH of the module doc, whose `/usr/local/bin` and `/opt/homebrew/bin` the user can write to). No
 /// variable of `./dev places` moves it. For the guards of the Windows test VM, which run on the Mac host; refused on Windows.
-pub fn dev_targets_pinned(from: &Path) -> Result<PathBuf, CliError> {
+fn dev_targets_pinned(from: &Path) -> Result<PathBuf, CliError> {
     if let Some(why) = pinned_unsupported() {
         return Err(CliError::usage(why));
     }
@@ -163,7 +165,7 @@ fn pinned_worktree_root(_from: &Path) -> Result<Option<PathBuf>, CliError> {
 /// dev-targets folder is not known.
 pub fn local_tool(from: &Path, env: &dyn Fn(&str) -> Option<String>, name: &str, version: &str) -> Option<PathBuf> {
     let targets = crate::log_text::or_warn(
-        dev_targets(from, env),
+        dev_targets(For::Reading("a program that a person keeps there by hand"), from, env),
         &format!("whether {name} is kept on this machine is not known"),
     )?;
     let kept = targets.join("tools-local").join(format!("{name}-{version}"));
@@ -172,7 +174,7 @@ pub fn local_tool(from: &Path, env: &dyn Fn(&str) -> Option<String>, name: &str,
 
 /// The pure rule (the hooks' copy is `paddockpaths.dev_targets_of`, heavy's is `heavy::capture::dev_targets_of`): the named folder
 /// (absolute, not `/`, no `..`), else the parent of the worktree root (absolute, no `..`, and the parent is not `/`); a trailing `/` is dropped.
-pub fn dev_targets_of(set: Option<String>, worktree_root: Option<PathBuf>) -> Result<PathBuf, CliError> {
+fn dev_targets_of(set: Option<String>, worktree_root: Option<PathBuf>) -> Result<PathBuf, CliError> {
     let (path, from) = match (set, worktree_root) {
         (Some(v), _) => (PathBuf::from(trim_slash(v.trim())), DEV_TARGETS_ENV.to_string()),
         (None, Some(root)) => {
@@ -253,7 +255,11 @@ impl Layout {
     pub fn derive(from: &Path, env: &dyn Fn(&str) -> Option<String>, pinned: bool) -> Layout {
         let none = |_: &str| None;
         let env: &dyn Fn(&str) -> Option<String> = if pinned { &none } else { env };
-        let dev_targets = if pinned { dev_targets_pinned(from) } else { dev_targets(from, env) };
+        let dev_targets = if pinned {
+            dev_targets_pinned(from)
+        } else {
+            dev_targets(For::Reading("`./dev places` prints it"), from, env)
+        };
         let dev_disk = dev_targets.as_ref().map_err(clone_err).and_then(|d| dev_disk_of(d));
         let below = |var: &str, rel: &str| match env(var).filter(|v| !v.trim().is_empty()) {
             Some(v) => dev_targets_of(Some(v), None).map_err(|e| CliError::usage(format!("{var}: {}", e.text()))),
@@ -361,12 +367,12 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let trials = t.path().join("trials");
         let env = |k: &str| (k == TRIAL_DIR_ENV).then(|| trials.display().to_string());
-        assert_eq!(trial_dir(t.path(), None, &env).unwrap(), trials);
+        assert_eq!(trial_dir(For::Reading("a test"), t.path(), None, &env).unwrap(), trials);
         std::fs::write(t.path().join(".git"), "no git file").unwrap();
-        let why = trial_dir(t.path(), None, &env).unwrap_err().to_string();
+        let why = trial_dir(For::Reading("a test"), t.path(), None, &env).unwrap_err().to_string();
         assert!(why.contains("The folder for trials is not known"), "{why}");
         assert_eq!(
-            trial_dir(t.path(), Some(&trials), &env).unwrap(),
+            trial_dir(For::Reading("a test"), t.path(), Some(&trials), &env).unwrap(),
             trials,
             "the way out that it names"
         );
@@ -397,10 +403,10 @@ mod tests {
             common_dir: t.path().join("gone/.git"),
         };
         assert!(repo.git().setting(&[], "paddock.worktreeRoot").is_err(), "the look fails here");
-        let why = dev_targets_in(&repo, &|_| None).unwrap_err().to_string();
+        let why = dev_targets_in(For::Reading("a test"), &repo, &|_| None).unwrap_err().to_string();
         assert!(why.contains("The worktree root is not known"), "{why}");
         let named = |k: &str| (k == DEV_TARGETS_ENV).then(|| t.path().display().to_string());
-        assert_eq!(dev_targets_in(&repo, &named).unwrap(), t.path());
+        assert_eq!(dev_targets_in(For::Reading("a test"), &repo, &named).unwrap(), t.path());
     }
     use crate::worktree::git::git_at;
 
@@ -434,9 +440,12 @@ mod tests {
         let env = |k: &str| (k == DEV_TARGETS_ENV).then(|| dt.clone());
         let tmp = tempfile::tempdir().unwrap();
         let nowhere = tmp.path();
-        assert_eq!(trial_dir(nowhere, None, &env).unwrap(), PathBuf::from(&dt).join("trials"));
+        assert_eq!(
+            trial_dir(For::Reading("a test"), nowhere, None, &env).unwrap(),
+            PathBuf::from(&dt).join("trials")
+        );
         let none = |_: &str| None;
-        assert!(trial_dir(nowhere, None, &none).is_err());
+        assert!(trial_dir(For::Reading("a test"), nowhere, None, &none).is_err());
     }
 
     #[test]
@@ -473,12 +482,21 @@ mod tests {
         let git = git_at(d.path());
         git.text(&["init", "-q"]).unwrap();
         let none = |_: &str| None;
-        assert!(dev_targets(d.path(), &none).is_err(), "no worktree root set: refused");
+        assert!(
+            dev_targets(For::Reading("a test"), d.path(), &none).is_err(),
+            "no worktree root set: refused"
+        );
         git.text(&["config", "paddock.worktreeRoot", &abs("/srv/disk-a/dev-targets/wt")])
             .unwrap();
-        assert_eq!(dev_targets(d.path(), &none).unwrap(), PathBuf::from(abs("/srv/disk-a/dev-targets")));
+        assert_eq!(
+            dev_targets(For::Reading("a test"), d.path(), &none).unwrap(),
+            PathBuf::from(abs("/srv/disk-a/dev-targets"))
+        );
         let named = |k: &str| (k == DEV_TARGETS_ENV).then(|| abs("/srv/disk-b/dt"));
-        assert_eq!(dev_targets(d.path(), &named).unwrap(), PathBuf::from(abs("/srv/disk-b/dt")));
+        assert_eq!(
+            dev_targets(For::Reading("a test"), d.path(), &named).unwrap(),
+            PathBuf::from(abs("/srv/disk-b/dt"))
+        );
         let main = main_checkout(d.path()).unwrap();
         let real = |p: &Path| paddock_env::winpath::real(p).unwrap();
         assert_eq!(real(&main), real(d.path()));
@@ -488,7 +506,10 @@ mod tests {
     fn outside_a_repository_the_worktree_root_variable_still_works() {
         let d = tempfile::tempdir().unwrap();
         let env = |k: &str| (k == "PADDOCK_WORKTREE_ROOT").then(|| abs("/srv/disk-c/dev-targets/wt"));
-        assert_eq!(dev_targets(d.path(), &env).unwrap(), PathBuf::from(abs("/srv/disk-c/dev-targets")));
+        assert_eq!(
+            dev_targets(For::Reading("a test"), d.path(), &env).unwrap(),
+            PathBuf::from(abs("/srv/disk-c/dev-targets"))
+        );
         assert!(main_checkout(d.path()).is_err());
     }
 
@@ -523,7 +544,10 @@ mod tests {
         assert!(!Repo::is_primary(&linked).unwrap());
         assert!(Repo::is_primary(d.path()).is_err(), "no repository: not known");
         let none = |_: &str| None;
-        assert_eq!(dev_targets(&linked, &none).unwrap(), PathBuf::from(abs("/srv/disk-d/dev-targets")));
+        assert_eq!(
+            dev_targets(For::Reading("a test"), &linked, &none).unwrap(),
+            PathBuf::from(abs("/srv/disk-d/dev-targets"))
+        );
         // `--pinned` is for the Mac host's VM guards; on Windows it is refused (its own test below).
         #[cfg(not(windows))]
         assert_eq!(dev_targets_pinned(&linked).unwrap(), PathBuf::from(abs("/srv/disk-d/dev-targets")));

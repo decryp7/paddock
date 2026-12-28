@@ -10,7 +10,7 @@ use paddock_env::{There, there};
 use regex::Regex;
 use std::path::{Path, PathBuf};
 
-/// One line of `kept-folders.txt`: `<kind> <layout> <scope>`.
+/// One line of `kept-folders.txt`: `<kind> <layout> <scope> [unused-days=<n> delete=on|off]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
     /// The kind the actions ask for (`target`, `src`, ...).
@@ -19,6 +19,33 @@ pub struct Layout {
     pub layout: String,
     /// `slot` (one folder per job slot) or `shared`.
     pub scope: String,
+    /// What happens to the build files in it that no job uses any more; `None` where nobody looks for them.
+    pub unused: Option<Unused>,
+}
+
+/// When an unused build file goes: the fields `unused-days=<n>` and `delete=on|off` of a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unused {
+    /// After this many days on which the folder was used without it.
+    pub days: usize,
+    /// Off: the job only says what would go.
+    pub delete: bool,
+}
+
+impl Unused {
+    /// The fields behind the scope of a line; `None` when there are none.
+    fn parse(fields: &[&str]) -> Option<Option<Unused>> {
+        let [days, delete] = *fields else {
+            return fields.is_empty().then_some(None);
+        };
+        let days = days.strip_prefix("unused-days=")?.parse().ok().filter(|n| (1..=99).contains(n))?;
+        let delete = match delete {
+            "delete=on" => true,
+            "delete=off" => false,
+            _ => return None,
+        };
+        Some(Some(Unused { days, delete }))
+    }
 }
 
 impl Layout {
@@ -100,10 +127,17 @@ pub fn parse_kept(text: &str) -> Result<Kept, String> {
         }
         if fields.len() >= 3 {
             check(fields[1])?;
+            let unused = Unused::parse(&fields[3..]).ok_or_else(|| {
+                format!(
+                    "kept-folders.txt line {number}: '{}' behind the scope is not `unused-days=<1 to 99> delete=on|off`. Fix the line.",
+                    fields[3..].join(" ")
+                )
+            })?;
             kept.layouts.push(Layout {
                 kind: fields[0].to_string(),
                 layout: fields[1].to_string(),
                 scope: fields[2].to_string(),
+                unused,
             });
         }
     }
@@ -272,6 +306,7 @@ mod tests {
         assert_eq!(k.layouts[0].kind, "target");
         assert_eq!(k.layouts[0].layout, "target-{name}-{src}-{slot}");
         assert!(k.layouts[2].scope == "shared" && !k.layouts[2].is_slot());
+        assert!(k.layouts.iter().all(|l| l.unused.is_none()));
         assert_eq!(k.retired, ["target-{name}-{slot}"]);
     }
 
@@ -282,6 +317,29 @@ mod tests {
         let e = parse_kept("# retired: target-{name}-{os}-{slot} 2026-11-10\n").unwrap_err();
         assert!(e.contains("line 1") && e.contains("{os}"), "{e}");
         assert!(parse_kept("a {name} slot\n").is_ok());
+    }
+
+    /// What decides about a delete is read strictly: a word that is none of the known ones is refused, never taken for "off" or "on".
+    #[test]
+    fn when_unused_files_go_is_read_strictly() {
+        let read = |fields: &str| parse_kept(&format!("target target-{{name}}-{{slot}} slot {fields}\r\n")).map(|k| k.layouts[0].unused);
+        let unused = |days, delete| Ok(Some(Unused { days, delete }));
+        assert_eq!(read(""), Ok(None));
+        assert_eq!(read("unused-days=3 delete=off"), unused(3, false));
+        assert_eq!(read("unused-days=99 delete=on"), unused(99, true));
+        for wrong in [
+            "unused-days=3",
+            "delete=on",
+            "unused-days=0 delete=on",
+            "unused-days=100 delete=on",
+            "unused-days=3 delete=yes",
+            "delete=on unused-days=3",
+            "unused-days=3 delete=on more",
+            "unused-days=-1 delete=on",
+        ] {
+            let e = read(wrong).unwrap_err();
+            assert!(e.contains("line 1") && e.contains(wrong), "{e}");
+        }
     }
 
     #[test]

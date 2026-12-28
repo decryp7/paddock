@@ -56,7 +56,11 @@ fn execute(a: Args) -> Result<Report, CliError> {
     }
     let files = Files {
         runs: super::runs::config().runs_dir(),
-        landings: crate::git::state_dir(&repo.primary).join("land"),
+        landings: crate::git::state_dir(
+            crate::kept_names::For::Reading("how the landings ended, from their folders"),
+            &repo.primary,
+        )
+        .join("land"),
         ended: records::file_of(&repo.primary),
         flaky: fix_items::note_path(&repo.primary),
     };

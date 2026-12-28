@@ -137,7 +137,7 @@ pub fn status(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
 }
 
 /// A slot that no other job can take while its folders go: [`empty`] deletes nothing without one.
-struct Held(u32);
+pub(super) struct Held(pub(super) u32);
 
 impl Held {
     /// The idle slot of `dev ci slot idle-run`, which holds the slot's lock for as long as this process runs.
@@ -590,7 +590,11 @@ fn release_slot(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
             ok = false;
             io.say(format!("::error::job-isolation: the holder of {s} ended before the job did (killed with the job's processes?), so another job could have taken {s} meanwhile: this job's isolation was not guaranteed. See ADR 0025, \"Stalled holder\"."));
         }
-        Ok(true) => {}
+        Ok(true) => match ctx.kept() {
+            Ok(kept) => super::unused::sweep(ctx, &kept, &home, &Held(slot_number(&s)), io),
+            // The sweep below reads the table again and fails with this.
+            Err(stop) => io.say(&stop.text),
+        },
     }
     // Only this job's own holder: release honours only its token.
     let released = dev_tool(

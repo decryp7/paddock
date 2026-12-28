@@ -6,6 +6,7 @@ use super::note::{Note, check_owner, format_utc, now_secs};
 use super::owners::{Claim, OwnerError, OwnerMap, OwnerStore, same_path};
 use super::procs;
 use crate::git::{Git, GitError};
+use crate::kept_names::{For, Kept};
 use paddock_ci_config::settings::{PADDOCK_AGENT_ID, PADDOCK_AGENT_TYPE, PADDOCK_WORKTREE_ROOT};
 use paddock_cli::{CliError, Report};
 use paddock_env::{There, there};
@@ -228,16 +229,21 @@ pub fn check_name(name: &str) -> Result<(), CliError> {
 }
 
 /// Where the worktree root comes from: `--root`, then git config `paddock.worktreeRoot`, then `PADDOCK_WORKTREE_ROOT`.
-pub fn resolve_root(repo: &Repo, arg: Option<&Path>, env: &dyn Fn(&str) -> Option<String>) -> Result<std::path::PathBuf, CliError> {
+pub fn resolve_root(
+    purpose: For,
+    repo: &Repo,
+    arg: Option<&Path>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<std::path::PathBuf, CliError> {
     if let Some(r) = arg {
         return Ok(r.to_path_buf());
     }
-    root_setting(repo, env)?.ok_or_else(|| CliError::usage("No worktree root is set, so there is no safe place to make the worktree.")
+    root_setting(purpose, repo, env)?.ok_or_else(|| CliError::usage("No worktree root is set, so there is no safe place to make the worktree.")
         .with_hint("Pass --root <folder>, or run `git config paddock.worktreeRoot <folder>` once, or set PADDOCK_WORKTREE_ROOT (the folder is the machine's choice: put worktrees on the volume meant for them)."))
 }
 
 /// The worktree root as git's configuration names it, else the variable; `None` when neither does.
-pub fn root_setting(repo: &Repo, env: &dyn Fn(&str) -> Option<String>) -> Result<Option<PathBuf>, CliError> {
+pub fn root_setting(_purpose: For, repo: &Repo, env: &dyn Fn(&str) -> Option<String>) -> Result<Option<PathBuf>, CliError> {
     let set = repo.git().setting(&[], "paddock.worktreeRoot").map_err(|why| {
         CliError::failure(format!("The worktree root is not known: {why}."))
             .with_hint("Look at `git config --get paddock.worktreeRoot`, then run this again.")
@@ -839,7 +845,7 @@ fn repo_head(dir: &str) -> Result<String, GitError> {
 /// [`crate::kept_folders`]): removed, or with `plan` only counted. Returns the text for the report and the JSON of what was
 /// found. `env`: where the dev-targets folder is asked for. Never an error: the worktree is already gone, so a folder that stays is said, not failed (ER-27).
 pub(super) fn evict_kept(repo: &Repo, k: &str, plan: bool, env: &dyn Fn(&str) -> Option<String>) -> (String, serde_json::Value) {
-    let targets = match crate::places::dev_targets_in(repo, env) {
+    let targets = match crate::places::dev_targets_in(For::Kept(Kept::WorktreeBuild), repo, env) {
         Ok(t) => t,
         Err(e) => {
             return (
@@ -893,6 +899,11 @@ mod tests {
 mod root_tests {
     use super::*;
     use std::path::PathBuf;
+
+    /// The root as `worktree add` asks for it.
+    fn resolve_root(repo: &Repo, arg: Option<&Path>, env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, CliError> {
+        super::resolve_root(For::Kept(Kept::Worktrees), repo, arg, env)
+    }
 
     fn repo_with(config: Option<&str>) -> (tempfile::TempDir, Repo) {
         let d = tempfile::tempdir().unwrap();

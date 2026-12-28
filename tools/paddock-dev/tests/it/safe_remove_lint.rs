@@ -1,8 +1,9 @@
 //! The one deleting path (user decision 2026-11-12): code under `tools/` deletes folders through `paddock_dev::safe_remove`. This test
 //! finds every other delete of a folder, a worktree or a local branch ([`KINDS`]) in the Rust sources of `tools/` and fails unless
 //! the file is listed below with that kind, the number of calls and the reason: a guard that one way in asks and another doesn't was found three
-//! times (2026-12-24 and 25). A new call uses `safe_remove::remove`, or `delete_folder` for a folder the caller made itself: both ask whether
-//! this is a test run.
+//! times (2026-12-24 and 25). A new call uses `safe_remove::remove` or `remove_under`: they ask whether this is a test run, and a folder goes
+//! whole or stays whole. `delete_folder` deletes where the folder is, so half of it can stay under its name; that is right only for one that
+//! nobody but its maker reads, and each such call stands below with its reason (roadmap 1878).
 //!
 //! **Not covered,** so look yourself: single files (`remove_file`), `git clean` and `git reset`, a delete in a script or a program that is
 //! started (`rm`, `rmdir`), branches on the server (`push --delete`), and the crates in `crates/` that the tools use.
@@ -11,6 +12,7 @@
 use std::path::{Path, PathBuf};
 
 const FOLDER: &str = "a folder with all in it";
+const IN_PLACE: &str = "a folder where it is, so that half of it can stay under its name";
 const EMPTY: &str = "an empty folder";
 const WORKTREE: &str = "a worktree";
 const BRANCH: &str = "a branch";
@@ -18,6 +20,7 @@ const BRANCH: &str = "a branch";
 /// What a delete looks like in code without its white space, `.arg(a).arg(b)` read as `a, b`.
 const KINDS: &[(&str, &[&str])] = &[
     (FOLDER, &["remove_dir_all"]),
+    (IN_PLACE, &["delete_folder("]),
     (EMPTY, &["::remove_dir("]),
     (WORKTREE, &["\"worktree\",\"remove\""]),
     (BRANCH, &["\"update-ref\",\"-d\"", "\"branch\",\"-d\"", "\"branch\",\"-D\""]),
@@ -26,6 +29,34 @@ const KINDS: &[(&str, &[&str])] = &[
 /// (file below `tools/paddock-dev/src`, what it deletes, in how many calls, why).
 const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("safe_remove.rs", FOLDER, 1, "`delete_folder`, the one delete of a folder; it asks"),
+    ("safe_remove.rs", IN_PLACE, 1, "`delete_folder` itself"),
+    (
+        "safe_remove/guard.rs",
+        IN_PLACE,
+        5,
+        "under the name it was moved to, and a folder that can never be moved",
+    ),
+    ("safe_remove/whole.rs", IN_PLACE, 3, "in the place that folders were moved to"),
+    (
+        "ci_isolation/tmpdir.rs",
+        IN_PLACE,
+        2,
+        "a job's own temp folder; its owner file stays until it is gone, and each job's sweep goes by that",
+    ),
+    ("ci_isolation/git_copies.rs", IN_PLACE, 4, "unit tests' own temp folders"),
+    ("ci_setup_rust.rs", IN_PLACE, 1, "the download folder of this one process"),
+    ("ci_host/guardian_as_user.rs", IN_PLACE, 1, "the scratch folder of this one run"),
+    ("merge_check/hakari.rs", IN_PLACE, 1, "the scratch checkout of this one run"),
+    (
+        "pre_push/mod.rs",
+        IN_PLACE,
+        1,
+        "git's entry of the push gate's own throw-away worktree that is gone; the next push takes what stays",
+    ),
+    ("pre_push/tests/worktrees.rs", IN_PLACE, 2, "a unit test's own temp folders"),
+    ("wait_lock.rs", IN_PLACE, 1, "a unit test's own temp folder"),
+    ("worktree/inventory.rs", IN_PLACE, 2, "unit tests' own temp folders"),
+    ("hook/install.rs", IN_PLACE, 1, "a unit test's own temp folder"),
     (
         "safe_remove/guard.rs",
         EMPTY,
@@ -151,7 +182,7 @@ fn only_safe_remove_and_the_listed_callers_delete_folders_worktrees_and_branches
     let bad = unlisted(&sources);
     assert!(
         bad.is_empty(),
-        "{bad:#?}\nDelete through `safe_remove::remove`, or `safe_remove::delete_folder` for a folder the caller made. A listed call that is gone leaves ALLOWED."
+        "{bad:#?}\nDelete through `safe_remove::remove` or `safe_remove::remove_under`. A listed call that is gone leaves ALLOWED."
     );
     for (f, ..) in ALLOWED {
         assert!(sources.iter().any(|(s, _)| s.ends_with(f)), "{f} is listed and is not there");
@@ -163,6 +194,7 @@ fn only_safe_remove_and_the_listed_callers_delete_folders_worktrees_and_branches
 fn the_audit_sees_a_planted_delete_of_each_kind() {
     let planted = [
         "std::fs::remove_dir_all(p)",
+        "crate::safe_remove::delete_folder(p)",
         "f::remove_dir(p)",
         "git(&[\n    \"worktree\",\n    \"remove\",\n    p,\n])",
         "cmd.arg(\"worktree\")\n    .arg(\"remove\")",
@@ -180,7 +212,7 @@ fn the_audit_sees_a_planted_delete_of_each_kind() {
     }
     let mut sources = sources();
     let push = sources.iter_mut().find(|(f, _)| f.ends_with("src/pre_push/mod.rs")).unwrap();
-    push.1.push_str(planted[2]);
+    push.1.push_str(planted[3]);
     assert_eq!(unlisted(&sources).len(), 1, "a second call in a listed file");
 }
 

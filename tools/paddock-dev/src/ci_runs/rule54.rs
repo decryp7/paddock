@@ -1177,7 +1177,7 @@ pub fn landing_state(server: &str, repo: &str, root: &std::path::Path, tip: &str
         Err(e) => return record::Rule54State::NotHeld(format!("rule 54: the release workflows could not be read ({e})")),
     };
     let plan = crate::queue::real::run_planner(root, "origin/main", tip);
-    let state = crate::git::state_dir(root);
+    let state = crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), root);
     let between = |from: &str, to: &str| crate::queue::real::run_planner(root, from, to);
     let register = Register::read(&AtRev {
         git: &git,

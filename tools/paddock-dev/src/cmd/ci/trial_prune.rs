@@ -33,7 +33,12 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     use crate::queue::real::GitTrain;
     let token = token()?;
     let here = std::env::current_dir().map_err(|e| CliError::failure(format!("The current folder cannot be read: {e}.")))?;
-    let scratch = crate::places::trial_dir(&here, a.trial_dir.as_deref(), &|k| std::env::var(k).ok())?;
+    let scratch = crate::places::trial_dir(
+        crate::kept_names::For::Kept(crate::kept_names::Kept::TrialClone),
+        &here,
+        a.trial_dir.as_deref(),
+        &|k| std::env::var(k).ok(),
+    )?;
     let url = format!("{}/{}.git", a.server.trim_end_matches('/'), a.repo);
     let fail = |why: String| {
         CliError::failure(format!("::error::trial-prune: {why}")).with_hint("Check GITEA_TOKEN's write scope and the network.")

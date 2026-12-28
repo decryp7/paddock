@@ -4,7 +4,7 @@
 //!
 //! | question | build output | test leftover (`tt`) |
 //! |---|---|---|
-//! | ours? | only names cargo and npm use ([`super::made_again`]); inside a worktree git ignores it and tracks nothing in it | the owner record |
+//! | ours? | only names cargo and npm use ([`super::made_again`]), or the rest of a removal ([`super::GOING`]); inside a worktree git ignores it and tracks nothing in it | the owner record |
 //! | old? | nothing written for 7 days at any depth; for one inside a worktree: anywhere in the worktree | the same, in the folder |
 //! | in use? | no open file or current folder of a process in it or in its worktree, no lock, claim or `land` run on that worktree, no build that holds cargo's lock | the same, without cargo's lock |
 //! | a repository inside? | keeps it | keeps it when it has something outside: a server, a path, a worktree |
@@ -164,9 +164,10 @@ fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>, re
         Some(Ok(lanes::Hold::Taken(l))) => Some(l),
         Some(Ok(lanes::Hold::NotALane)) | None => None,
     };
-    let npm = real.file_name().is_some_and(|n| n == "node_modules");
+    // Nobody builds in either: npm has no lock, and no build knows the name of a rest.
+    let no_build = super::is_going(&real) || real.file_name().is_some_and(|n| n == "node_modules");
     let mut builds = CargoLocks::default();
-    if what != What::TestTmp && !npm {
+    if what != What::TestTmp && !no_build {
         builds = hold_locks(&real).map_err(kept)?;
         if real_run {
             builds.make_missing(&real).map_err(kept)?;
@@ -190,7 +191,7 @@ fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>, re
     // Nobody builds for a worktree that is gone. A folder without a record may be anybody's.
     // conformance: dropped-error — one that can't be looked at counts as there, and `in_use` below then keeps the folder and says why
     let gone = worktree.as_deref().is_some_and(|w| matches!(w.try_exists(), Ok(false)));
-    let whole = what == What::TestTmp || gone || npm;
+    let whole = what == What::TestTmp || gone || no_build;
     // What is there now; a file that comes later is not in it.
     let parts = if whole {
         vec![real.clone()]
@@ -285,11 +286,19 @@ fn ours(what: What<'_>, real: &Path, roots: &[PathBuf]) -> Result<Option<PathBuf
     if what == What::TestTmp {
         return match rec {
             Some(r) if r.owner == TEST_TMP_OWNER && under(TEST_TMP_CONTAINER) => Ok(link(r)),
+            None if super::is_going(real) && under(TEST_TMP_CONTAINER) => Ok(None),
             _ => not("it is no recorded folder of test temp folders"),
         };
     }
     let name = real.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
     let protected = name.starts_with('.') || PROTECTED.iter().any(|p| name == *p || name.starts_with(&format!("{p}-")));
+    // Only a removal of ours gives such a name, and it had asked whether the folder may go; cargo's marks and our record may be gone already.
+    if super::is_going(real) && rec.as_ref().is_none_or(|r| r.kind == Kind::Build) {
+        let gen_check = under(crate::kept_folders::GEN_CHECK_CONTAINER);
+        if gen_check || (under("") && !protected) {
+            return Ok(rec.and_then(link));
+        }
+    }
     let place = match &rec {
         Some(r) => r.kind == Kind::Build && (under("") || under(crate::kept_folders::GEN_CHECK_CONTAINER)),
         None => under("") && !protected,

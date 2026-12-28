@@ -1,7 +1,7 @@
 //! The gates of one push, as data: which of ER-9's fast gates the change reaches (the planner's answer) and the exact command of each.
 //! Pure: no process is started and no file is read here, so every verdict is tested with a plan and a list of files.
 //!
-//! Extension point for the per-commit gate (`./dev check --commits`, ADR 0038's 2026-11-08 amendment, X-3 in
+//! Extension point for the per-commit gate (ADR 0038's 2026-11-08 amendment, X-3 in
 //! docs/plans/ci-in-rust.md; it needs the user's yes and is not built): it calls [`plan_gates`] once per commit with that commit's
 //! files and no ranges, in a worktree of its own. Nothing in this file depends on the push as a whole.
 

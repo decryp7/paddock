@@ -105,7 +105,7 @@ pub fn write_end(ev: &mut Events, branch: &str, head: &str, first_commit_at: Opt
 
 /// The records file of the repository at `root`.
 pub fn file_of(root: &Path) -> std::path::PathBuf {
-    crate::git::state_dir(root).join("land-records.jsonl")
+    crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), root).join("land-records.jsonl")
 }
 
 /// A branch that landed, as its record says.

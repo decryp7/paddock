@@ -13,10 +13,9 @@
 //! - a folder shared by several worktrees is keyed by content or held under one lock for the whole use, as its entry says;
 //! - an entry with no size limit or no eviction says so in `gap`; the number of gaps only shrinks (`MAX_GAPS`, ER-46).
 //!
-//! The test in `kept_folders/tests.rs` (with `kept_folders/register_tests.rs`, test code only) scans the production code for the functions
-//! that derive such a root (`RUST_MARKERS`) and the scripts for the variables that name one (`TEXT_MARKERS`), and fails when a file does
-//! so that the register does not name, or names and no longer does (ER-42: a declared list read through its accessor, the code
-//! through the project's own lexer).
+//! Rust code can't get such a root from our functions without naming its entry ([`crate::kept_names`]). A folder that code puts together by hand
+//! from git's common folder is not seen (the entries `wait-locks` and `worktree-ready` are such). Scripts are found by the variables that name a root
+//! (`TEXT_MARKERS` in `kept_folders/register_tests.rs`).
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod lanes;
@@ -138,12 +137,13 @@ fn test_tmp_capped(worktree: &Path, env: &dyn Fn(&str) -> Option<String>, max_le
     if in_ci(env) {
         return Ok(None);
     }
-    let targets = crate::places::dev_targets(worktree, env).map_err(|e| {
-        format!(
-            "no dev-targets folder for the test temp folder: {e}; set {} or `git config paddock.worktreeRoot`",
-            crate::places::DEV_TARGETS_ENV
-        )
-    })?;
+    let targets =
+        crate::places::dev_targets(crate::kept_names::For::Kept(crate::kept_names::Kept::TestTmp), worktree, env).map_err(|e| {
+            format!(
+                "no dev-targets folder for the test temp folder: {e}; set {} or `git config paddock.worktreeRoot`",
+                crate::places::DEV_TARGETS_ENV
+            )
+        })?;
     // A worktree that a test made below such a folder is that test's: it keeps the folder it was given. 1,275 of the 1,286 folders in `tt`
     // were made by such worktrees (23 December 2026).
     let real = |p: &Path| paddock_env::winpath::real(p).unwrap_or_else(|_| p.to_path_buf());

@@ -182,8 +182,14 @@ impl RealGround<'_> {
         let Err(e) = remove_under(&k.path, cache, home) else {
             return Ok(bytes);
         };
-        // Part of it may be gone: what is left is measured, and what went is reported with the error.
-        Err(match looked_through(cache) {
+        // Part of it may be gone: what is left, here or under the name it goes by, is measured, and what went is reported with the error.
+        let left = looked_through(cache).and_then(|mut left| {
+            for rest in crate::safe_remove::rests(cache) {
+                left += looked_through(&rest)?;
+            }
+            Ok(left)
+        });
+        Err(match left {
             Ok(left) => Failed {
                 freed: bytes.saturating_sub(left),
                 why: e.to_string(),

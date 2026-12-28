@@ -136,8 +136,9 @@ pub fn declared() -> Result<Decl, String> {
 }
 
 impl Decl {
-    /// The prefix that claims `name`, if one does.
+    /// The prefix that claims `name`, if one does; also what a stopped removal left of such an entry.
     pub fn claim(&self, name: &str) -> Option<&Prefix> {
+        let name = crate::safe_remove::before_going(name);
         self.prefix.iter().find(|p| {
             name.strip_prefix(p.name.as_str()).is_some_and(|rest| match p.suffix {
                 Suffix::Any => !rest.is_empty(),
@@ -385,6 +386,10 @@ mod tests {
             "icons-AbCdEf",
         ] {
             assert!(d.claim(ours).is_some(), "{ours}");
+            for rest in crate::safe_remove::rests(std::path::Path::new(ours)) {
+                let rest = rest.to_str().unwrap();
+                assert_eq!(d.claim(rest).map(|p| &p.name), d.claim(ours).map(|p| &p.name), "{rest}");
+            }
         }
         for foreign in [
             "icons",
@@ -395,6 +400,9 @@ mod tests {
             "x9-fixture-",
             "paddock-",
             "publish-ab",
+            "publish-ab.going",
+            "icons-AbCdEf.4.going",
+            "icons-AbCdEf.2",
         ] {
             assert!(d.claim(foreign).is_none(), "{foreign}");
         }

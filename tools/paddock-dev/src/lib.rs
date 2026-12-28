@@ -104,6 +104,7 @@ pub mod input_hash;
 pub mod ipc_endpoints;
 pub mod job_outcome;
 pub mod js_value;
+pub mod kept_names;
 pub mod known_copies;
 pub mod land;
 pub mod land_hold;

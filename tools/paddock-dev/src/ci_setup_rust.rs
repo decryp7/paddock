@@ -1278,9 +1278,10 @@ impl Step<'_> {
         let mut removed = Vec::new();
         for name in legacy_mount_entries() {
             let path = root.join(&name);
-            if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+            if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_dir()) {
                 continue;
             }
+            // One that is gone counts as idle: it can have left a rest, which the removal takes.
             match legacy_is_idle(&path) {
                 Ok(true) => {}
                 Ok(false) => continue,
@@ -1952,6 +1953,27 @@ mod tests {
         assert!(dockerfile.contains(&format!("SCCACHE_VERSION={SCCACHE_VERSION}")));
         assert!(dockerfile.contains(pin_for("Linux", "x86_64").unwrap().sha256));
         assert!(dockerfile.contains(pin_for("Linux", "aarch64").unwrap().sha256));
+    }
+
+    /// Nobody makes such a folder again, so what a stopped removal left of one goes when the next job looks.
+    #[test]
+    fn the_rest_of_a_legacy_folder_goes_also_when_the_folder_is_gone() {
+        let d = crate::ci_host::canonical_tempdir();
+        let mount = d.path().join("ci/mount");
+        let (rest, lanes) = (mount.join("npm.going"), mount.join("lanes"));
+        std::fs::create_dir_all(rest.join("half")).unwrap();
+        std::fs::create_dir_all(&lanes).unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut step = Step {
+            ctx: crate::ci_isolation::testkit::ctx(&[]),
+            io: Sinks {
+                out: &mut out,
+                err: &mut err,
+            },
+        };
+        step.clean_legacy_mount(&mount.display().to_string());
+        assert!(!rest.try_exists().unwrap() && lanes.try_exists().unwrap());
+        assert!(out.is_empty() && err.is_empty());
     }
 
     /// An old folder goes only when it is known that no job touched it for a day.

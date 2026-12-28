@@ -73,7 +73,11 @@ fn the_second_tree_gets_a_clone_and_no_install_runs() {
     let (d, a, b) = trees();
     let c = cache(d.path());
     assert_eq!(c.fetch("node-modules-k", MARK, &a, || fake_install(&a)).unwrap(), Fetched::Built);
+    // An earlier install here was stopped while it deleted the folder.
+    let rest = b.join("node_modules.going");
+    std::fs::create_dir_all(rest.join("half")).unwrap();
     assert_eq!(c.fetch("node-modules-k", MARK, &b, never).unwrap(), Fetched::Hit);
+    assert!(!rest.try_exists().unwrap());
     assert!(
         paddock_testkit::path::is_file(b.join("node_modules/pkg/index.js"))
             && paddock_testkit::path::is_file(b.join("ui/node_modules/own/x.js"))
@@ -320,7 +324,8 @@ fn eviction_removes_the_least_recently_used_until_the_cap_holds() {
     assert!(d.path().join("cache/node-modules-old.lock").try_exists().unwrap());
 }
 
-/// One entry that stays is the oldest from then on: the next ones go all the same, and the fetch that stored its result ends well.
+/// What cannot be deleted still takes up room, so the next entry goes as well, and the fetch that stored its result ends well. Nobody finds
+/// the half entry under its name.
 #[cfg(unix)]
 #[test]
 fn eviction_passes_by_an_entry_that_cannot_be_removed() {
@@ -334,10 +339,16 @@ fn eviction_passes_by_an_entry_that_cannot_be_removed() {
     let at = |n: &str| d.path().join("cache").join(n);
     age(&at("node-modules-old"), 3000);
     age(&at("node-modules-mid"), 2000);
-    let _shut = paddock_testkit::shut_folder(&at("node-modules-old").join("payload"), 0o555);
+    let shut = paddock_testkit::shut_folder(&at("node-modules-old").join("payload"), 0o555);
     big_entry(&c, d.path(), "node-modules-new", 100);
     let there = |n: &str| at(n).try_exists().unwrap();
-    assert!(there("node-modules-old") && there("node-modules-new"));
+    let (rest, whole) = (there("node-modules-old.going/payload"), there("node-modules-old"));
+    if rest {
+        // Its rights come back by the path they were taken at.
+        std::fs::rename(at("node-modules-old.going"), at("node-modules-old")).unwrap();
+    }
+    drop(shut);
+    assert!(rest && !whole && there("node-modules-new"));
     assert!(!there("node-modules-mid"), "the next one goes instead");
 }
 
@@ -370,6 +381,36 @@ fn eviction_never_removes_the_entry_just_used_or_one_that_is_locked() {
     c.evict("node-modules-fresh").unwrap();
     assert!(!d.path().join("cache/node-modules-held").try_exists().unwrap(), "once free it goes");
     assert!(paddock_testkit::path::is_dir(d.path().join("cache/node-modules-fresh")));
+}
+
+#[test]
+fn eviction_takes_what_a_stopped_removal_left_a_day_later() {
+    let d = tempfile::tempdir().unwrap();
+    let c = cache(d.path());
+    big_entry(&c, d.path(), "node-modules-new", 10);
+    let [old, young] = ["node-modules-old.going", "node-modules-young.going"].map(|n| d.path().join("cache").join(n));
+    std::fs::create_dir_all(old.join("payload")).unwrap();
+    std::fs::create_dir_all(young.join("payload")).unwrap();
+    age(&old, 25 * 3600);
+    c.evict("node-modules-new").unwrap();
+    assert!(!old.try_exists().unwrap() && young.try_exists().unwrap());
+}
+
+/// Such a rest in a worktree must not look like somebody's work: `./dev worktree drop` would keep the worktree, a landing its slot. Git
+/// itself is asked, for every folder that `./dev deps` puts there.
+#[test]
+fn git_ignores_what_a_stopped_removal_leaves_in_a_worktree() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut roots: Vec<String> = UI_ROOTS.map(String::from).to_vec();
+    roots.extend(["node_modules", "ui/node_modules", "apps/dyno/app/node_modules"].map(String::from));
+    let rests: Vec<String> = roots
+        .iter()
+        .map(|r| format!("{}/", crate::safe_remove::going(Path::new(r)).to_string_lossy().replace('\\', "/")))
+        .collect();
+    let mut asked = vec!["check-ignore", "--no-index"];
+    asked.extend(rests.iter().map(String::as_str));
+    let said = crate::git::Git::new(&repo).text(&asked).unwrap();
+    assert_eq!(said.lines().collect::<Vec<_>>(), rests);
 }
 
 #[test]

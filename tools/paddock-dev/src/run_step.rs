@@ -75,7 +75,11 @@ pub fn around(cwd: &Path, env: &HashMap<String, String>) -> Around {
 /// [`around`] for a caller that has asked for the worktree already: `top` is what [`top`] answered, so its warning comes once.
 pub fn around_at(cwd: &Path, top: Option<PathBuf>, env: &HashMap<String, String>) -> Around {
     let get = |k: &str| env.get(k).cloned();
-    let dev_targets = crate::places::dev_targets(cwd, &get);
+    let dev_targets = crate::places::dev_targets(
+        crate::kept_names::For::Reading("handed to `run`, whose folders are the entries run-logs and run-state"),
+        cwd,
+        &get,
+    );
     // conformance: dropped-error — `run` then keeps its state and its logs in the user's own folder, and prints where
     let dev_targets = dev_targets.ok();
     let mut set = Vec::new();

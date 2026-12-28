@@ -384,7 +384,7 @@ fn remove_sockets(ctx: &Ctx, base: &str, io: &mut Sinks<'_>) -> R<()> {
         io.say(format!("::warning::job-tmpdir: {why}"));
         return Ok(());
     }
-    crate::safe_remove::delete_folder(Path::new(base)).map_err(|e| die(format!("cannot remove {base}: {e}")))
+    crate::safe_remove::delete_whole_folder(Path::new(base)).map_err(|e| die(format!("cannot remove {base}: {e}")))
 }
 
 /// The runner folder that `owner_file` names, when it is gone: then nobody needs `folder` any more. `None`: it is there, or no folder is
@@ -469,13 +469,23 @@ pub fn sweep(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
                 continue;
             }
         }
+        // What a delete that was stopped left. Its server was stopped before, and its owner file may be gone.
+        if crate::safe_remove::is_going(Path::new(&b)) {
+            match crate::safe_remove::delete_whole_folder(Path::new(&b)) {
+                Ok(()) => io.say(format!("job-tmpdir: removed {b} (the rest of a delete that was stopped)")),
+                // The job that deletes it was quicker.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => io.say(format!("::warning::job-tmpdir: cannot remove {b}: {e}")),
+            }
+            continue;
+        }
         let owner = match owner_that_is_gone(&b, &Path::new(&b).join(".owner")) {
             Ok(Some(owner)) => stop_sccache_in(ctx, &b).map(|()| owner),
             Ok(None) => continue,
             Err(why) => Err(why),
         };
         match owner {
-            Ok(owner) => match crate::safe_remove::delete_folder(Path::new(&b)) {
+            Ok(owner) => match crate::safe_remove::delete_whole_folder(Path::new(&b)) {
                 Ok(()) => io.say(format!("job-tmpdir: removed {b} (the job folder {owner} is gone)")),
                 Err(e) => io.say(format!("::warning::job-tmpdir: cannot remove {b}: {e}")),
             },
@@ -712,9 +722,13 @@ mod tests {
         std::fs::write(format!("{live}/.owner"), format!("{temp}\n")).unwrap();
         let no_owner = format!("{sockets}/pd-noowner1");
         std::fs::create_dir(&no_owner).unwrap();
+        // A delete was stopped after the owner file went.
+        let rest = format!("{sockets}/pd-stopped1.going");
+        std::fs::create_dir_all(format!("{rest}/half")).unwrap();
         let c = ctx(&[("RUNNER_OS", "Linux"), ("RUNNER_TEMP", &temp), ("PADDOCK_SOCKET_ROOT", &sockets)]);
         let (code, _, err) = go(&c, &["tmpdir", "sweep"]);
         assert_eq!(code, 0, "{err}");
+        assert!(!Path::new(&rest).try_exists().unwrap(), "{err}");
         assert!(
             !Path::new(&dead).try_exists().unwrap() && Path::new(&live).try_exists().unwrap() && Path::new(&no_owner).try_exists().unwrap()
         );

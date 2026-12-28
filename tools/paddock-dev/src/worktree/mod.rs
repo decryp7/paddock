@@ -251,7 +251,12 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
                 // The only profile: a full checkout, which `add` makes whenever no `--sparse` is given.
                 Profile::Gates => {}
             }
-            let root = ops::resolve_root(&repo, a.root.as_deref(), &env)?;
+            let root = ops::resolve_root(
+                crate::kept_names::For::Kept(crate::kept_names::Kept::Worktrees),
+                &repo,
+                a.root.as_deref(),
+                &env,
+            )?;
             let session = expiry::resolve_session(a.session_pid, &env)?;
             let branch = (!a.detach).then(|| a.branch.as_deref().unwrap_or(&a.name));
             // Here and not in `ops::add`, which review copies, the pool and `merge ready-check` use too.

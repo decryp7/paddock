@@ -52,7 +52,7 @@ pub fn folder(repo: &Repo, workspace: &str, env: &dyn Fn(&str) -> Option<String>
     check_name(workspace)?;
     let cwd = std::env::current_dir().map_err(|e| CliError::failure(format!("Cannot read the current folder: {e}.")))?;
     let worktree = worktree_of(repo, &cwd)?;
-    let targets = crate::places::dev_targets_in(repo, env)?;
+    let targets = crate::places::dev_targets_in(crate::kept_names::For::Kept(crate::kept_names::Kept::WorktreeBuild), repo, env)?;
     let dir = folder_for(&targets, &worktree, workspace);
     let owner = env(PADDOCK_AGENT_ID.name)
         .filter(|v| !v.is_empty())
@@ -70,7 +70,7 @@ pub fn folder(repo: &Repo, workspace: &str, env: &dyn Fn(&str) -> Option<String>
 pub fn record_named(typed: &[String], worktree: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
     let targets = Repo::discover(worktree)
         .map_err(super::ops::git_failure)
-        .and_then(|repo| crate::places::dev_targets_in(&repo, env));
+        .and_then(|repo| crate::places::dev_targets_in(crate::kept_names::For::Kept(crate::kept_names::Kept::WorktreeBuild), &repo, env));
     match targets {
         Ok(targets) => record_named_in(typed, worktree, &targets),
         // No such folder is set up here, so no clean-up looks for one and no record is missed

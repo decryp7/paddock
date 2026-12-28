@@ -54,7 +54,11 @@ pub fn match_worktree<'a>(name: &str, wts: &'a [Wt]) -> Option<&'a Wt> {
 
 /// Runs `adopt`.
 pub fn run(a: &AdoptArgs, env: &dyn Fn(&str) -> Option<String>) -> Result<Report, CliError> {
-    let s = Settings::resolve(&a.common, env);
+    let s = Settings::resolve(
+        crate::kept_names::For::NothingKept("it writes owner records into the build folders that are there"),
+        &a.common,
+        env,
+    );
     // Like scan, report and clean: no roots to adopt into is a refusal with the next step, never a quiet empty run.
     s.located_roots()?;
     let from = match &a.repo {

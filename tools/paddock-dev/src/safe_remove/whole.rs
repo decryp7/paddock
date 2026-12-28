@@ -8,12 +8,15 @@
 use super::{delete_folder, only_a_tests_own};
 use std::io::Error;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What a removal left.
 #[derive(Debug)]
 pub enum Left {
     /// The folder as it was, under its name.
     Whole(Error),
+    /// What makes it valid has gone, and at least this part is still under its name.
+    Part(PathBuf, Error),
     /// The rest of it, here. Nobody uses this name, and the next sweep of the place takes it.
     Rest(PathBuf, Error),
 }
@@ -22,6 +25,11 @@ impl std::fmt::Display for Left {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Left::Whole(why) => write!(f, "it could not be moved away and is as it was: {why}"),
+            Left::Part(at, why) => write!(
+                f,
+                "{} could not be moved away, but what makes it valid has gone, so a build makes it again: {why}",
+                at.display()
+            ),
             Left::Rest(at, why) => write!(f, "its rest is in {} and goes with the next sweep: {why}", at.display()),
         }
     }
@@ -35,19 +43,44 @@ impl std::fmt::Display for Left {
 /// # Errors
 /// What is left, and why.
 pub fn delete_whole(folder: &Path, going: &Path) -> Result<(), Left> {
-    let away = if folder.parent() == Some(going) {
-        folder.to_path_buf()
-    } else {
-        only_a_tests_own(folder).map_err(|why| Left::Whole(Error::other(why)))?;
-        let now = std::time::SystemTime::now();
-        let nanos = now.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let away = going.join(format!("{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(going)
-            .and_then(|()| std::fs::rename(folder, &away))
-            .map_err(Left::Whole)?;
-        away
-    };
-    delete_folder(&away).map_err(|why| Left::Rest(away, why))
+    if folder.parent() == Some(going) {
+        return delete_folder(folder).map_err(|why| Left::Rest(folder.to_path_buf(), why));
+    }
+    delete_together(&[folder.to_path_buf()], going)
+}
+
+/// [`delete_whole`] for a thing of several files and folders. The first one is what makes the others valid: it goes first, and as long as it
+/// can't be moved away, all of them stay.
+///
+/// # Errors
+/// What is left, and why.
+pub fn delete_together(parts: &[PathBuf], going: &Path) -> Result<(), Left> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    for part in parts {
+        only_a_tests_own(part).map_err(|why| Left::Whole(Error::other(why)))?;
+    }
+    let now = std::time::SystemTime::now();
+    let nanos = now.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let away = going.join(format!("{}-{nanos}-{n}", std::process::id()));
+    std::fs::create_dir_all(going)
+        .and_then(|()| std::fs::create_dir(&away))
+        .map_err(Left::Whole)?;
+    let mut stays = None;
+    for (n, part) in parts.iter().enumerate() {
+        match std::fs::rename(part, away.join(n.to_string())) {
+            Ok(()) => {}
+            Err(why) if n == 0 => {
+                return Err(Left::Whole(match delete_folder(&away) {
+                    Ok(()) => why,
+                    Err(also) => Error::other(format!("{why}; the empty folder {} stays too: {also}", away.display())),
+                }));
+            }
+            Err(why) => stays = Some(Left::Part(part.clone(), why)),
+        }
+    }
+    delete_folder(&away).map_err(|why| Left::Rest(away, why))?;
+    stays.map_or(Ok(()), Err)
 }
 
 /// What removals that stopped have left in `going`.
@@ -110,6 +143,26 @@ mod tests {
         assert!(folder.join("inside/a").try_exists().unwrap() && folder.join("open").try_exists().unwrap());
         drop(open);
         delete_whole(&folder, &going).unwrap();
+    }
+
+    #[test]
+    fn parts_go_together_and_all_stay_when_the_first_one_cannot_go() {
+        let (d, folder, going) = setup();
+        let file = d.path().join("file");
+        let parts = [folder.clone(), file.clone()];
+        std::fs::write(&file, "f").unwrap();
+        delete_together(&parts, &going).unwrap();
+        assert!(!folder.try_exists().unwrap() && !file.try_exists().unwrap() && leftovers(&going).unwrap().is_empty());
+        // The first one isn't there.
+        std::fs::write(&file, "f").unwrap();
+        assert!(matches!(delete_together(&parts, &going).unwrap_err(), Left::Whole(_)));
+        assert!(file.try_exists().unwrap() && leftovers(&going).unwrap().is_empty());
+        // The second one isn't there: what makes it valid goes, and it is named.
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let left = delete_together(&parts, &going).unwrap_err();
+        assert!(matches!(&left, Left::Part(at, _) if *at == file), "{left}");
+        assert!(!folder.try_exists().unwrap() && leftovers(&going).unwrap().is_empty());
     }
 
     #[test]

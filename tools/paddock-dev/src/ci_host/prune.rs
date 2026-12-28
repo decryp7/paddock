@@ -180,7 +180,7 @@ fn home_of(env: &HashMap<String, String>) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Every folder named `incremental` below `dir` (not looking inside one), never through a link, and a line for each thing that could not be
+/// Every folder named `incremental` below `dir`, and what a stopped removal left of one (not looking inside one), never through a link, and a line for each thing that could not be
 /// looked at: there may be one more in it.
 pub(crate) fn incremental_folders(dir: &Path) -> (Vec<PathBuf>, Vec<String>) {
     let (mut found, mut unread) = (Vec::new(), Vec::new());
@@ -194,7 +194,8 @@ pub(crate) fn incremental_folders(dir: &Path) -> (Vec<PathBuf>, Vec<String>) {
         match listed {
             Ok(all) => {
                 for (_, e) in all.into_iter().filter(|(is_dir, _)| *is_dir) {
-                    if e.file_name() == "incremental" {
+                    let name = e.file_name();
+                    if name == "incremental" || safe_remove::is_going(Path::new(&name)) {
                         found.push(e.path());
                     } else {
                         stack.push(e.path());
@@ -219,6 +220,17 @@ pub fn cap_folder(env: &HashMap<String, String>, dir: &Path, max: u64, out: &mut
             dir.display()
         )
     };
+    let parent = dir.parent().unwrap_or(Path::new(""));
+    // What a removal that was stopped left of it counts for nobody's cap, and nobody may make the folder again.
+    if let Err(e) = safe_remove::remove_rests(parent, dir, home.as_deref()) {
+        note(
+            out,
+            &format!(
+                "::warning::prune: whether an earlier removal left something beside {} is not known, or it stays: {e}",
+                dir.display()
+            ),
+        );
+    }
     match there(std::fs::symlink_metadata(dir)) {
         There::Yes(m) if m.is_dir() => {}
         There::Yes(_) | There::No => return Ok(()),
@@ -250,7 +262,6 @@ pub fn cap_folder(env: &HashMap<String, String>, dir: &Path, max: u64, out: &mut
     let (size, _) = size_in_units(dir, kb);
     if size >= max {
         note(out, &format!("prune: still {size}; removing {}", dir.display()));
-        let parent = dir.parent().unwrap_or(Path::new(""));
         safe_remove::remove_under(parent, dir, home.as_deref())?;
     }
     Ok(())
@@ -571,6 +582,23 @@ mod tests {
         let (_, out, _) = prune(&dir, "300");
         assert!(out.contains("prune: still ") && out.contains("; removing "), "{out}");
         assert!(!dir.try_exists().unwrap());
+    }
+
+    /// What a removal that was stopped left goes, also when the folder itself is small.
+    #[test]
+    fn the_rest_of_a_removal_that_was_stopped_goes_with_the_next_look() {
+        let (_d, dir) = scratch();
+        big(&dir, "debug/deps", 1);
+        let rest = safe_remove::going(&dir);
+        big(&rest, "debug/deps", 1);
+        big(&dir, "debug/incremental.going", 1);
+        assert_eq!(incremental_folders(&dir).0, [dir.join("debug/incremental.going")]);
+        assert_eq!(prune(&dir, "300").0, 0);
+        assert!(!rest.try_exists().unwrap() && dir.join("debug/deps/blob").try_exists().unwrap());
+        // The same when the folder itself is gone.
+        std::fs::rename(&dir, &rest).unwrap();
+        assert_eq!(prune(&dir, "300").0, 0);
+        assert!(!rest.try_exists().unwrap());
     }
 
     #[cfg(unix)]
@@ -924,7 +952,8 @@ mod tests {
     #[test]
     fn a_folder_that_cannot_be_looked_at_is_not_one_that_is_missing() {
         assert!(prune(Path::new("a\0b"), "1").1.contains("is not known, so it stays"));
-        assert_eq!(prune(Path::new("not-there"), "1").1, "");
+        let d = crate::ci_host::canonical_tempdir();
+        assert_eq!(prune(&d.path().join("ci/not-there"), "1").1, "");
         let (found, unread) = agent_candidates(Path::new("a\0b"), Path::new("not-there"), "debrief");
         assert!(found.is_empty() && !unread.is_empty(), "{unread:?}");
         let (found, unread) = agent_candidates(Path::new("not-there"), Path::new("not-there"), "debrief");

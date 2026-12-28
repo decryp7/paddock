@@ -125,7 +125,13 @@ fn push_with(root: &Path, url: &str, trial_dir: &Path, reference: &str, hold: &s
 /// The trial's scratch folder, through the one resolver `ci dispatch --trial` uses ([`crate::places::trial_dir`]): resolved here first
 /// so an unresolvable one is refused before anything is pushed, and handed to the dispatch child.
 pub fn trial_dir(root: &Path) -> Result<PathBuf, String> {
-    crate::places::trial_dir(root, None, &|k| std::env::var(k).ok()).map_err(|e| format!("{} {}", e.message, e.hint))
+    crate::places::trial_dir(
+        crate::kept_names::For::Kept(crate::kept_names::Kept::TrialClone),
+        root,
+        None,
+        &|k| std::env::var(k).ok(),
+    )
+    .map_err(|e| format!("{} {}", e.message, e.hint))
 }
 
 /// The real dispatcher (this tool, or `PADDOCK_SYNC_TRIAL_DISPATCH`: the tests' stand-in).

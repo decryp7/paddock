@@ -10,7 +10,7 @@
 pub mod boot;
 pub mod capture;
 mod cli;
-pub use cli::of_the_earlier_name;
+pub use cli::{knows_option, of_the_earlier_name};
 pub mod clock;
 pub mod config;
 mod disk;

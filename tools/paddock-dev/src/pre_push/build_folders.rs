@@ -49,7 +49,7 @@ pub fn of_tree(root: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Buil
         return Ok(BuildsIn::Checkout);
     }
     Ok(BuildsIn::Worktree {
-        dev_targets: crate::places::dev_targets(root, env)?,
+        dev_targets: crate::places::dev_targets(crate::kept_names::For::Kept(crate::kept_names::Kept::WorktreeBuild), root, env)?,
         worktree: root.to_path_buf(),
     })
 }

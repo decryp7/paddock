@@ -88,6 +88,9 @@ pub(crate) fn dev_command_paths() -> std::collections::BTreeSet<String> {
 }
 
 #[cfg(test)]
+mod named_commands_tests;
+
+#[cfg(test)]
 mod exit_tools_tests {
     use super::Cli;
     use crate::gates::shell::ExitTools;

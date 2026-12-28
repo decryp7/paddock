@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Records older than this are evicted by the local store (the lifecycle rule of the bucket, §4).
+/// Records older than this leave the local store when a new one is written (the bucket has a lifecycle rule for it, §4).
 pub const EVICT_AFTER: Duration = Duration::from_secs(30 * 24 * 3600);
 
 /// One passed target.
@@ -218,23 +218,42 @@ impl FsStore {
     /// Anything in the folder that is not a record file is left alone.
     pub fn evict(&self, now: u64, after: Duration) -> (usize, Vec<String>) {
         let (files, mut stay) = self.files();
-        let mut gone = 0;
+        let (gone, more) = Self::delete_old(files, now, after);
+        stay.extend(more);
+        (gone, stay)
+    }
+
+    pub(super) fn delete_old(files: Vec<RecordFile>, now: u64, after: Duration) -> (usize, Vec<String>) {
+        let (mut gone, mut stay) = (0, Vec::new());
         for f in files {
             if now.saturating_sub(f.written) <= after.as_secs() {
                 continue;
             }
             match std::fs::remove_file(&f.path) {
                 Ok(()) => gone += 1,
+                // Another process clears the store too.
+                Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
                 Err(why) => stay.push(format!("{}: {why}", f.path.display())),
             }
         }
         (gone, stay)
     }
 
-    /// Every record file below the schema folder, and what of it could not be read, each with why.
+    /// Every record file of every schema, and what could not be read, each with why.
     fn files(&self) -> (Vec<RecordFile>, Vec<String>) {
         let (mut files, mut unread) = (Vec::new(), Vec::new());
-        let mut todo = vec![self.dir.join(format!("v{SCHEMA}"))];
+        let schema = |e: &std::fs::DirEntry| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.strip_prefix('v').is_some_and(|n| n.parse::<u32>().is_ok())
+        };
+        let mut todo: Vec<PathBuf> = match there(crate::look::listing(&self.dir)) {
+            There::Yes(entries) => entries.iter().filter(|e| schema(e)).map(std::fs::DirEntry::path).collect(),
+            There::No => Vec::new(),
+            There::NotKnown(why) => {
+                unread.push(format!("{}: {why}", self.dir.display()));
+                Vec::new()
+            }
+        };
         while let Some(dir) = todo.pop() {
             let entries = match there(crate::look::listing(&dir)) {
                 There::Yes(entries) => entries,
@@ -273,11 +292,11 @@ impl FsStore {
 }
 
 /// A record file as the disk has it.
-struct RecordFile {
-    path: PathBuf,
-    bytes: u64,
+pub(super) struct RecordFile {
+    pub(super) path: PathBuf,
+    pub(super) bytes: u64,
     /// When it was written, Unix seconds.
-    written: u64,
+    pub(super) written: u64,
 }
 
 /// What a store holds.
@@ -325,8 +344,9 @@ impl Store for FsStore {
             .collect()
     }
 
+    /// The old records go here, where every new one comes in.
     fn put_many(&self, records: &[Record]) -> Vec<Result<(), StoreError>> {
-        records
+        let written = records
             .iter()
             .map(|r| {
                 let p = self.path(&r.target, &r.class, &r.key);
@@ -335,6 +355,20 @@ impl Store for FsStore {
                 paddock_env::write_atomic(&p, r.json().to_string().as_bytes(), false)
                     .map_err(|e| StoreError(format!("{} cannot be written: {e}", p.display())))
             })
-            .collect()
+            .collect();
+        let (gone, stay) = self.evict(crate::worktree::note::now_secs(), EVICT_AFTER);
+        if gone > 0 {
+            crate::log_text::eline(&format!(
+                "test-cache: {gone} record(s) older than {} days deleted",
+                EVICT_AFTER.as_secs() / 86400
+            ));
+        }
+        if let Some(why) = stay.first() {
+            crate::log_text::eline(&format!(
+                "::warning::test-cache: {} place(s) of the local store were not looked at or cleaned, the first: {why}. Next: give this user the right to it",
+                stay.len()
+            ));
+        }
+        written
     }
 }

@@ -23,9 +23,9 @@
 use super::Step;
 use crate::cargo_target::{REMAP_TABLE, REMAP_TARGET};
 use clap::Args as ClapArgs;
-use devkit_build_sweep::count::{Count, count};
+use devkit_build_sweep::units::{Count, Units};
 use paddock_ci_config::settings::sccache::release_run;
-use paddock_ci_config::settings::{EnvMap, PADDOCK_BUILD_FOLDER, PADDOCK_BUILD_FOLDER_KEPT};
+use paddock_ci_config::settings::{EnvMap, PADDOCK_BUILD_FOLDER_KEPT};
 use paddock_env::{Os, There, there, winpath};
 use std::collections::HashMap;
 use std::io::Write;
@@ -62,27 +62,19 @@ pub fn includes_ci_toml(config: &str) -> bool {
 }
 
 /// The file whose time says since when this job uses its kept build folder.
-fn began_file(step: &Step<'_>) -> Option<PathBuf> {
-    step.var("RUNNER_TEMP").map(|temp| Path::new(temp).join("build-folder-began"))
+pub(crate) fn began_file(temp: Option<&str>) -> Option<PathBuf> {
+    temp.map(|temp| Path::new(temp).join("build-folder-began"))
 }
 
-/// How long the units are counted at most: it is a line of the log, which no job waits for.
-const COUNT_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// What this job used of its kept build folder: a line for its log. `None` where cargo sets no marks (a container, a release).
-pub(super) fn used_line(step: &Step<'_>) -> Option<String> {
-    step.var(devkit_build_sweep::marks::VARIABLE.0)?;
-    let folder = PathBuf::from(step.var(PADDOCK_BUILD_FOLDER.name)?);
-    let began = || {
-        let file = began_file(step).ok_or("RUNNER_TEMP is not set, so when this job began to use it is not known")?;
-        let time = file.metadata().and_then(|m| m.modified());
-        time.map_err(|why| format!("when this job began to use it is not known: {}: {why}", file.display()))
+/// What this job used of its kept build folder `name`, for its log. `began` is the job's [`began_file`].
+pub(crate) fn used_line(name: &str, units: &Units, began: Option<&Path>) -> String {
+    let since = began.map(|file| (file, file.metadata().and_then(|m| m.modified())));
+    let why = match since {
+        Some((_, Ok(since))) => return said(name, &units.count(since)),
+        Some((file, Err(why))) => format!("{}: {why}", file.display()),
+        None => "RUNNER_TEMP is not set".to_string(),
     };
-    let name = folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy();
-    Some(match began().and_then(|since| count(&folder, since, COUNT_LIMIT)) {
-        Ok(count) => said(&name, &count),
-        Err(why) => format!("build folder {name}: what this job used of it is not measured: {why}"),
-    })
+    format!("build folder {name}: what this job used of it is not measured: when it began to use it is not known: {why}")
 }
 
 /// The line for `count`. A build mostly uses units of the builds before it, so a job that marked none of them says what that can mean.
@@ -226,7 +218,7 @@ pub fn run_with(
             return step.fail(e, "run this step in a runner job.");
         }
         // A missing file costs one line of the log, which then says so.
-        if let Some(file) = began_file(&step)
+        if let Some(file) = began_file(step.var("RUNNER_TEMP"))
             && let Err(why) = std::fs::write(&file, "")
         {
             step.warn(format!("{} cannot be written: {why}", file.display()));
@@ -336,45 +328,35 @@ mod tests {
         );
     }
 
-    /// The line of a job's log: the number, or why there is none; nothing where cargo sets no marks.
+    /// The line of a job's log: the number, or why there is none.
     #[test]
     fn a_job_says_what_it_used_of_its_kept_folder() {
         let d = tempfile::tempdir().unwrap();
         let folder = d.path().join("target-a-s1");
-        let line = |marks: bool| {
-            let mut env = HashMap::from([
-                ("PADDOCK_BUILD_FOLDER".to_string(), folder.display().to_string()),
-                ("RUNNER_TEMP".to_string(), d.path().display().to_string()),
-            ]);
-            if marks {
-                env.insert(devkit_build_sweep::marks::VARIABLE.0.into(), "nightly".into());
-            }
-            let mut out = Vec::new();
-            used_line(&Step {
-                env: &env,
-                out: &mut out,
-                windows: cfg!(windows),
-                name: "t",
-            })
+        let began = began_file(Some(d.path().to_str().unwrap())).unwrap();
+        let line = |began: Option<&Path>| {
+            let units = Units::read(&folder, std::time::Duration::from_secs(60)).unwrap();
+            used_line("target-a-s1", &units, began)
         };
-        assert_eq!(line(false), None);
-        let said = line(true).unwrap();
-        assert!(
-            said.contains("is not measured: when this job began to use it is not known"),
-            "{said}"
-        );
-        std::fs::write(d.path().join("build-folder-began"), "").unwrap();
+        for (file, says) in [(None, "RUNNER_TEMP is not set"), (Some(&*began), "build-folder-began")] {
+            let said = line(file);
+            assert!(
+                said.contains("is not measured: when it began to use it is not known") && said.contains(says),
+                "{said}"
+            );
+        }
+        std::fs::write(&began, "").unwrap();
         assert_eq!(
-            line(true).unwrap(),
+            line(Some(&began)),
             "build folder target-a-s1: 0 units, 0 used by this job, 0 of them built by it"
         );
-        let unit = folder.join("debug/build/a/01/fingerprint");
+        let unit = folder.join("debug/build/a/0123456789abcdef/fingerprint");
         std::fs::create_dir_all(&unit).unwrap();
         for file in ["lib-a", "lib-a.json"] {
             std::fs::write(unit.join(file), "x").unwrap();
         }
         assert_eq!(
-            line(true).unwrap(),
+            line(Some(&began)),
             "build folder target-a-s1: 1 units, 1 used by this job, 1 of them built by it"
         );
     }
@@ -387,39 +369,14 @@ mod tests {
         assert!(!none(5, 3, 2) && !none(5, 5, 0) && !none(2, 2, 2) && !none(0, 0, 0));
     }
 
-    /// The first step of a job and its last one, one after the other: what the first leaves is what the last one needs.
-    #[cfg(unix)]
+    /// The first step leaves the file that the last one asks for its time.
     #[test]
-    fn the_last_step_of_a_job_says_what_was_used_since_its_first() {
+    fn the_first_step_of_a_job_notes_when_it_began() {
         let (d, ws) = fixture(true);
         let temp = d.path().display().to_string();
-        let (code, out, written, _) = go_with(d.path(), &ws, "macOS", "dyno", "s1", &[("RUNNER_TEMP", &temp)]);
+        let (code, out, ..) = go_with(d.path(), &ws, "macOS", "dyno", "s1", &[("RUNNER_TEMP", &temp)]);
         assert_eq!(code, 0, "{out}");
-        let mut env: HashMap<String, String> = written
-            .lines()
-            .filter_map(|l| l.split_once('='))
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
-        let unit = Path::new(&env[PADDOCK_BUILD_FOLDER.name]).join("debug/build/a/01/fingerprint");
-        std::fs::create_dir_all(&unit).unwrap();
-        for file in ["lib-a", "lib-a.json"] {
-            std::fs::write(unit.join(file), "x").unwrap();
-        }
-        // The step only looks for sccache here: without a server of the job's own it starts none.
-        paddock_testkit::StandIn::new(d.path(), "sccache")
-            .answers(paddock_testkit::Actions::new().exit(1))
-            .install()
-            .unwrap();
-        env.extend([
-            ("PATH".to_string(), temp.clone()),
-            ("RUNNER_TEMP".to_string(), temp),
-            ("PADDOCK_CGROUP_DIR".to_string(), d.path().join("no-cgroup").display().to_string()),
-        ]);
-        let mut out = Vec::new();
-        assert_eq!(crate::ci_host::sccache_stats::run(&env, &mut out), 0);
-        let out = String::from_utf8(out).unwrap();
-        let line = "build folder target-dyno-s1: 1 units, 1 used by this job, 1 of them built by it\n";
-        assert!(out.contains(line), "{out}");
+        assert!(began_file(Some(&temp)).unwrap().try_exists().unwrap());
     }
 
     /// What is released or signed is built by a plain stable cargo.

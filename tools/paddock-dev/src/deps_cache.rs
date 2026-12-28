@@ -272,9 +272,7 @@ impl Cache {
         for rel in roots {
             // per-item: one clone per folder of the entry (at most a handful: the root and workspace node_modules, or ui/dist and css).
             let dest = tree.join(rel);
-            if dest.symlink_metadata().is_ok() {
-                remove_entry(tree, &dest)?;
-            }
+            remove_entry(tree, &dest)?;
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| format!("cannot make {}: {e}", parent.display()))?;
             }
@@ -325,21 +323,23 @@ impl Cache {
     }
 
     /// Removes the least recently used entries until the cache is within its cap; never `keep` and never an entry whose lock
-    /// another run holds. Staging folders older than a day (a killed run's) go too. One that cannot be removed is said and passed by.
+    /// another run holds. Staging folders older than a day (a killed run's) go too. One that cannot be deleted is said and passed by; its bytes still count.
     pub fn evict(&self, keep: &str) -> Result<(), String> {
         let mut entries: Vec<(SystemTime, u64, String)> = Vec::new();
         let read = std::fs::read_dir(&self.root).map_err(|e| format!("cannot read {}: {e}", self.root.display()))?;
         for e in read.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
             let Ok(meta) = e.metadata() else { continue };
-            if name.starts_with(".staging-") {
+            if name.starts_with(".staging-") || name.ends_with(crate::safe_remove::GOING) {
                 let old = meta
                     .modified()
                     .ok()
                     .and_then(|m| m.elapsed().ok())
                     .is_some_and(|age| age > Duration::from_secs(24 * 3600));
-                if old {
-                    let _ = remove_entry(&self.root, &e.path());
+                if old && let Err(why) = remove_entry(&self.root, &e.path()) {
+                    eprintln!(
+                        "::warning::deps: {name}, the rest of a run that was stopped, stays: {why}. Next: delete that folder by hand"
+                    );
                 }
             } else if meta.is_dir() {
                 let bytes = std::fs::read_to_string(e.path().join("entry.json"))
@@ -372,7 +372,9 @@ impl Cache {
                 continue; // someone is using it: not now
             };
             if let Err(why) = remove_entry(&self.root, &self.entry_dir(&name)) {
-                eprintln!("::warning::deps: the entry {name} is due for eviction and stays: {why}. Next: delete that folder by hand");
+                eprintln!(
+                    "::warning::deps: the entry {name} is due for eviction and could not be deleted: {why}. Next: delete that folder by hand"
+                );
                 continue;
             }
             // The lock file stays, empty: whoever waits for it has it open, and a new one could be locked beside it.
@@ -565,7 +567,9 @@ fn top_level(from: &Path) -> Result<PathBuf, CliError> {
 
 /// The cache of this machine: `<dev-targets>/cache/npm`, with the cap from [`CAP_ENV`] or [`DEFAULT_CAP_GIB`].
 fn cache_for(root: &Path) -> Result<Cache, CliError> {
-    let targets = crate::places::dev_targets(root, &|k| std::env::var(k).ok())?;
+    let targets = crate::places::dev_targets(crate::kept_names::For::Kept(crate::kept_names::Kept::DepsCache), root, &|k| {
+        std::env::var(k).ok()
+    })?;
     let cap = std::env::var(CAP_ENV)
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())

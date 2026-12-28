@@ -483,6 +483,16 @@ fn the_folders_of_run_stay_whatever_is_in_them() {
         check(What::Build, at, std::slice::from_ref(&root), &look)
     };
     assert!(asked(&root.join("somebodys")).is_ok());
+    // What a stopped removal left goes, whatever is still in it; the same under another name is somebody's.
+    let half = |name: &str| {
+        let at = root.join(name);
+        std::fs::create_dir_all(at.join("debug/x")).unwrap();
+        std::fs::write(at.join("notes"), "x").unwrap();
+        age(&at, 8);
+        check(What::Build, &at, std::slice::from_ref(&root), &look)
+    };
+    assert!(half("w-0123-crates.going").is_ok());
+    assert!(matches!(half("w-0123-crates"), Err(Stays::NotOurs(_))));
     let own: Vec<PathBuf> = around.state.into_iter().chain(around.runs).chain(around.earlier).collect();
     assert_eq!(own.len(), 3, "{own:?}");
     for at in own {

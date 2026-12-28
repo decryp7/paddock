@@ -130,7 +130,8 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   whole build and use, its owner, its size limit and its eviction). A folder made for one worktree carries the worktree in its name
   (`kept_folders::worktree_key`) and an owner record whose `link` names it, so `./dev worktree drop` and `clean` remove it with the
   worktree; a folder shared by several worktrees is keyed by content or held under one lock for the whole use. Code that derives a
-  new kept folder's root without an entry there fails the test in `tools/paddock-dev/src/kept_folders/tests.rs`.
+  new kept folder's root has to name its entry (`kept_names::For`), else it does not compile (a folder put together by hand from git's common folder is not seen); a script without an entry fails the test in
+  `tools/paddock-dev/src/kept_folders/tests.rs`.
 - **The disk cleans itself once a day (ER-62; roadmap 1116 and 1734).** The first heavy `./dev` step of the day starts
   `./dev disk clean --apply --scheduled` detached (nice 10, one lock, never waited for), however full the disk is; only main's tool starts it,
   never CI or a test run. It deletes only build output and test leftovers with nothing written for 7 days and nobody using them: our build
@@ -393,7 +394,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   `data-accent`, `data-density`. Any change is a CHANGELOG entry; no backward-compatibility shims before Paddock's v1.
 - Shared Rust crates have a pure core and a `tauri` feature for the adapter; typed errors, doc comments on public items,
   no `unwrap` on I/O or user data, bounded resources. Coverage: the goal is 99% of the lines per library, and no library below 90% (decided by the user, 28 December 2026, ADR 0050); not built yet: today one figure holds all of `crates/` to 90%, and security code has a report-only target of 99% (llvm-cov and `./dev coverage-gate` run in the nightly, a release's gates and a tag only, never on a train, a branch or a push to main: user 2026-11-26, ADR 0116 D4), components 100%.
-- Anchor every ignore rule (`/ui/dist/`, not `dist/`); `node_modules` (no trailing slash, so it also matches a symlink) is the one unanchored rule; conformance C57 fails on any tracked symlink.
+- Anchor every ignore rule (`/ui/dist/`, not `dist/`); `node_modules` (no trailing slash, so it also matches a symlink) and `*.going/` (the rest of a stopped delete) are the unanchored rules; conformance C57 fails on any tracked symlink.
 
 ## Testing and quality gates
 

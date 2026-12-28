@@ -67,11 +67,11 @@ use crate::git_ask::Ancestry;
 use crate::plan::{Request, planned_with_graph};
 use crate::run_step::ROW_CAP;
 use crate::safe_remove::leftover::{self, Look, Stays, What};
-use crate::worktree::git::Folder;
+use crate::worktree::git::{Folder, Repo};
 use clap::Args;
 use exec::{Kind, RealExec, Row, RunOpts, run_all_detailed};
 use gates::{Change, Facts};
-use paddock_ci_config::settings::{PADDOCK_ACCEPT_NOT_MEASURED, PADDOCK_GATE_WATCHDOG, PADDOCK_PREPUSH_WORKTREES, PADDOCK_WORKTREE_ROOT};
+use paddock_ci_config::settings::{PADDOCK_ACCEPT_NOT_MEASURED, PADDOCK_GATE_WATCHDOG, PADDOCK_PREPUSH_WORKTREES};
 use paddock_cli::{CliError, Exit, Report};
 use paddock_env::{There, there, winpath};
 use paddock_repo_graph::GitHistory;
@@ -357,19 +357,17 @@ fn sweep_stale(main: &Path, trees: &Path, builds: Builds, alive: &dyn Fn(u32, u6
 }
 
 /// The folder pre-push worktrees and kept build folders go under: `PADDOCK_PREPUSH_WORKTREES`, else a `pre-push` folder in the
-/// project's worktree root (the one `./dev worktree` uses: git config `paddock.worktreeRoot`, then `PADDOCK_WORKTREE_ROOT`). Never
+/// project's worktree root ([`crate::worktree::ops::root_setting`]). Never
 /// under the home folder (ER-14, as heavy.sh refuses a build folder there).
 fn work_base(main: &Path, env: &HashMap<String, String>) -> Result<PathBuf, CliError> {
     let base = if let Some(v) = env.get(PADDOCK_PREPUSH_WORKTREES.name).filter(|v| !v.is_empty()) {
         PathBuf::from(v)
-    } else if let Some(v) = Git::new(main)
-        .setting(&[], "paddock.worktreeRoot")
-        .map_err(|why| CliError::failure(format!("The folder for the pre-push worktrees is not known: {why}.")))?
-        .filter(|v| !v.is_empty())
-    {
-        PathBuf::from(v).join("pre-push")
-    } else if let Some(v) = env.get(PADDOCK_WORKTREE_ROOT.name).filter(|v| !v.is_empty()) {
-        PathBuf::from(v).join("pre-push")
+    } else if let Some(root) = crate::worktree::ops::root_setting(
+        crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushTargets),
+        &Repo::discover(main).map_err(|e| CliError::failure(format!("The folder for the pre-push worktrees is not known: {e}.")))?,
+        &|k| env.get(k).cloned(),
+    )? {
+        root.join("pre-push")
     } else {
         return Err(CliError::failure("There is no folder for the pre-push worktrees.").with_hint(
             "Set PADDOCK_PREPUSH_WORKTREES, or `git config paddock.worktreeRoot <folder>` once (the root `./dev worktree` uses).",
@@ -559,7 +557,14 @@ fn command_in(
     // A gate ref is accepted without a gate only while a slow run is under way for the very commit it carries (`slow_record::started`):
     // anything else that looks like one is the full gate, so the namespace is no way past the hook (fail closed, ER-33).
     let shape = match shape {
-        push_shape::Shape::Gate if !gate_push_started(&state_dir(root), stdin) => push_shape::Shape::Branch,
+        push_shape::Shape::Gate
+            if !gate_push_started(
+                &state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), root),
+                stdin,
+            ) =>
+        {
+            push_shape::Shape::Branch
+        }
         other => other,
     };
     let rule = shape.rule();
@@ -581,7 +586,7 @@ fn command_in(
     let env: HashMap<String, String> = crate::git_env::without(&paddock_env::vars().collect());
     let accept = accepted_ids(&args.accept_not_measured, &env);
     let stop = crate::stop_signals::stop_flag();
-    let state = state_dir(&root);
+    let state = state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), &root);
     let pushes = if args.refs_from_stdin {
         match parse_push(stdin) {
             Ok(p) => p,
@@ -1302,7 +1307,7 @@ fn reuse_for(
 fn say_growth(root: &Path, env: &dyn Fn(&str) -> Option<String>) {
     // Longer than a whole folder takes (0.5 s for 14 GiB, 2026-12-23), so that only a disk in trouble ends it.
     const LIMIT: Duration = Duration::from_secs(5);
-    let targets = crate::places::dev_targets(root, env);
+    let targets = crate::places::dev_targets(crate::kept_names::For::Reading("how much the build folders grew"), root, env);
     let Some(targets) = crate::log_text::or_warn(targets, "pre-push: how much the build folders grew is not known") else {
         return;
     };
@@ -1750,7 +1755,7 @@ fn nearest_base(
     // the remote nobody proved says nothing of the commits it holds; with the diff measured from it, rows the push is due to run were
     // skipped as "nothing changed" (bx's push). The nearest candidate with evidence wins; none: the merge base with `fallback`.
     let main_tip = or_further_back(git.commit_id(&format!("refs/remotes/{tracking_of}/main")), &mut notes).flatten();
-    let state = state_dir(root);
+    let state = state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), root);
     let mut unproven: Vec<String> = Vec::new();
     let mut chosen: Option<&Candidate> = None;
     for c in &cands {

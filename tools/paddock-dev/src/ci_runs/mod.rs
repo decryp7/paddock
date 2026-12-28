@@ -191,7 +191,7 @@ pub fn landing_nightly_hold(server: &str, repo: &str, root: &std::path::Path) ->
             nightly_hold::latest_for_hold(&mut client, &apps, (time::now_secs() as u64) * 1000)
         }
     };
-    let state = crate::git::state_dir(root);
+    let state = crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), root);
     nightly_hold::judge(
         latest,
         &mut |sha| nightly_hold::has_rule(root, sha),

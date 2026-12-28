@@ -471,7 +471,12 @@ fn trial_merge(
     token: &str,
 ) -> Result<(crate::queue::real::GitTrain, String, String), CliError> {
     use crate::queue::real::GitTrain;
-    let scratch = crate::places::trial_dir(root, a.trial_dir.as_deref(), &|k| std::env::var(k).ok())?;
+    let scratch = crate::places::trial_dir(
+        crate::kept_names::For::Kept(crate::kept_names::Kept::TrialClone),
+        root,
+        a.trial_dir.as_deref(),
+        &|k| std::env::var(k).ok(),
+    )?;
     let url = format!("{}/{}.git", a.server.trim_end_matches('/'), a.repo);
     let fail = |why: String| {
         eprintln!("::error::trial: {why}");

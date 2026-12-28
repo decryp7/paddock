@@ -151,6 +151,20 @@ reaches = ["project:paddock-dev"]
 adds = true
 
 [[input]]
+# The register of kept folders names each with a text that must stand there (ELSEWHERE in kept_folders/register_tests.rs).
+name = "kept-folder-makers"
+files = [".claude/hooks/recurring-guard.py", "scripts/run-latest.sh"]
+reaches = ["project:paddock-dev"]
+adds = true
+
+[[input]]
+# A test asks git whether it ignores what a stopped delete leaves in a worktree (deps_cache/tests.rs).
+name = "gitignore"
+files = ["/.gitignore"]
+reaches = ["project:paddock-dev"]
+adds = true
+
+[[input]]
 name = "generators-register"
 files = ["docs/generators.toml"]
 reaches = ["project:paddock-dev"]

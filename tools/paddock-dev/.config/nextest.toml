@@ -133,6 +133,7 @@ default-filter = '''
 | test(/::no_source_file_/)
 | (kind(lib) & test(/^repo_model::tests::graph_every_tracked_file_of_the_tree_has_an_owner/))
 | (kind(lib) & test(/^ci_setup_rust::tests::the_pins_are_the_ci_images$/))
+| (kind(lib) & test(/^cli::named_commands_tests::/))
 | (kind(lib) & test(/^ci_runs::results_adapt::tests::a_job_that_runs_nextest_more_than_once_/))
 '''
 # Every failure of the run is listed, as in the ci profile.

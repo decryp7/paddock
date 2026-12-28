@@ -39,7 +39,11 @@ use std::time::{Duration, Instant};
 pub use rest::REMOVING;
 
 // The root-and-link guard of the CI host steps (`remove_under`): any path under an explicit root, no owner record needed.
-pub use guard::{RemoveError, Rules, check_root, check_root_for, children, remove_in_mount, remove_under, strictly_under};
+pub(crate) use guard::delete_whole_folder;
+pub use guard::{
+    GOING, RemoveError, Rules, before_going, check_root, check_root_for, children, going, is_going, remove_in_mount, remove_rests,
+    remove_under, rests, strictly_under,
+};
 
 /// The longest the walk for nested repositories runs for one folder.
 pub const WALK_LIMIT: Duration = Duration::from_secs(300);
@@ -320,7 +324,7 @@ pub fn remove_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) ->
             eprintln!("{warning}");
         }
     } else {
-        delete_folder(path).map_err(|e| format!("it could not be removed: {e}"))?;
+        guard::delete_whole_folder(path).map_err(|e| format!("it could not be removed: {e}"))?;
     }
     Ok(Removed {
         path: path.to_path_buf(),
@@ -331,6 +335,9 @@ pub fn remove_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) ->
 /// The one `remove_dir_all` in the code of `tools/`: it asks [`only_a_tests_own`] itself, so no caller can forget to. The audit
 /// `tests/it/safe_remove_lint.rs` refuses another one, and names what it does not see (scripts, `git clean`, the shared crates). What the
 /// folder is, the caller has asked before.
+///
+/// It deletes where the folder is, so one that is stopped leaves half of it under its name. That is right only for a folder nobody else ever
+/// reads; the audit lists these callers. Everything else goes through [`remove_under`] or [`remove`].
 pub(crate) fn delete_folder(path: &Path) -> std::io::Result<()> {
     only_a_tests_own(path).map_err(std::io::Error::other)?;
     std::fs::remove_dir_all(path)

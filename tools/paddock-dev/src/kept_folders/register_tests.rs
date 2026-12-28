@@ -7,23 +7,122 @@ use std::path::Path;
 pub const REGISTER: &str = crate::registers::KEPT_FOLDERS;
 
 /// The most entries that may declare a gap (no size limit or no eviction). Lists only shrink: lower it when a gap is closed.
-pub const MAX_GAPS: usize = 2;
-
-/// Functions whose call in production Rust code derives a kept folder's root (read on the masked source, so a comment or a string
-/// never counts).
-pub const RUST_MARKERS: &[&str] = &[
-    "dev_targets(",
-    "dev_targets_in(",
-    "trial_dir(",
-    "state_dir(",
-    "resolve_root(",
-    "root_setting(",
-    "tool_cache::home(",
-    "with_target_dir(",
-];
+pub const MAX_GAPS: usize = 1;
 
 /// Words that name a kept folder's root in scripts and the `dev` wrapper (comment lines are skipped).
 pub const TEXT_MARKERS: &[&str] = &["PADDOCK_DEV_TARGET_DIR", "SCCACHE_DIR", "PADDOCK_DEV_HOME"];
+
+/// The entries that no Rust code of this tool names with `Kept`, because it doesn't ask one of its functions for their root: each with the file
+/// that makes the folder (or still clears it) and a text that stands there. It leaves the list with the folder.
+pub const ELSEWHERE: &[(&str, &str, &str)] = &[
+    // Hooks and scripts.
+    ("recurring-guard", ".claude/hooks/recurring-guard.py", "NAME = \"recurring-guard\""),
+    ("dev-self-build", "dev", "PADDOCK_DEV_TARGET_DIR"),
+    ("run-latest", "scripts/run-latest.sh", "$common/paddock/run-latest"),
+    (
+        "windows-git-copy",
+        "tools/paddock-dev/src/ci_isolation/git_copies.rs",
+        "\"paddock-git-owner\"",
+    ),
+    // In a git folder: git is asked for it.
+    ("worktree-ready", "tools/paddock-dev/src/prerequisites/mod.rs", "\"paddock-ready\""),
+    ("wait-locks", "tools/paddock-dev/src/wait_lock.rs", ".join(\"waits\")"),
+    // A CI runner's own folders, which its machine names.
+    ("sccache-lane", "tools/paddock-dev/src/ci_setup_rust.rs", "{mount}/sccache-{lane}"),
+    (
+        "cargo-downloads",
+        "tools/paddock-dev/src/ci_cargo_downloads.rs",
+        "kept.join(\"registry\")",
+    ),
+    (
+        "ci-runner-kept",
+        "tools/paddock-dev/src/ci_isolation/slotflow.rs",
+        ".join(\"slots\")",
+    ),
+    (
+        "ci-runner-going",
+        "tools/paddock-dev/src/ci_isolation/folders.rs",
+        ".join(\".going\")",
+    ),
+    // The library of `run`, which knows nothing of this register.
+    ("run-state", "tools/paddock-dev/src/run_step.rs", "below(\"run\")"),
+    ("run-logs", "crates/paddock-run/src/config.rs", ".join(\"runs\")"),
+    (
+        "command-rules",
+        "crates/paddock-run/src/rules/copy.rs",
+        "devkit/agent-commands.toml",
+    ),
+    (
+        "run-front",
+        "crates/paddock-run/src/front/install.rs",
+        "const COPY: &str = \"front-\"",
+    ),
+    // Beside another entry's folder; and one that nobody makes on purpose. That line can't turn red for its folder: the clean-up says the
+    // same of every build folder.
+    ("pre-push-trees", "tools/paddock-dev/src/pre_push/mod.rs", "base.join(\"trees\")"),
+    ("orphan-build-outputs", "tools/paddock-dev/src/disk/clean.rs", "What::Build"),
+];
+
+/// The names in `ids` (as `Kept` writes them and as the register does) whose folder nothing makes any more: no code of `sources` says `Kept::<name>`,
+/// the entry has no script, and [`ELSEWHERE`] doesn't show where it is; and the lines there that are not needed or not true.
+pub fn nobodys(register: &Register, ids: &[(String, &str)], elsewhere: &[(&str, &str, &str)], sources: &[(String, String)]) -> Vec<String> {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let used = |name: &str| {
+        let whole = format!("Kept::{name}");
+        let after = |(_, text): &(String, String)| text.split(&whole).skip(1).any(|rest| !rest.starts_with(word));
+        sources.iter().any(after)
+    };
+    let script = |id: &str| register.entries.iter().any(|e| e.id == id && !e.sites.is_empty());
+    let mut out = Vec::new();
+    for (name, id) in ids {
+        let line = elsewhere.iter().find(|(i, _, _)| i == id);
+        match (used(name) || script(id), line) {
+            (true, None) => {}
+            (true, Some(_)) => out.push(format!("`{id}` is named by the code: take its line out of ELSEWHERE")),
+            (false, None) => out.push(format!(
+                "nothing asks for the folder of `{id}` (`Kept::{name}`): if its code is gone, delete the entry and the name; else name it at the call, or add where it is made to ELSEWHERE"
+            )),
+            (false, Some((_, file, text))) if !sources.iter().any(|(f, t)| f == file && t.contains(text)) => out.push(format!(
+                "`{id}`: {file} holds no `{text}` any more: if the folder is gone, delete the entry, the name and this line of ELSEWHERE; else correct the line"
+            )),
+            (false, Some(_)) => {}
+        }
+    }
+    let known = |id: &&str| ids.iter().any(|(_, i)| i == id);
+    out.extend(
+        elsewhere
+            .iter()
+            .filter(|(id, _, _)| !known(id))
+            .map(|(id, _, _)| format!("ELSEWHERE names `{id}`, which is no entry")),
+    );
+    out
+}
+
+/// The production code of this tool, and the files of [`ELSEWHERE`]: path and text, without their test modules.
+pub fn sources(root: &Path) -> Vec<(String, String)> {
+    let mut files: Vec<String> = ELSEWHERE.iter().map(|(_, f, _)| f.to_string()).collect();
+    let mut left = vec![root.join("tools/paddock-dev/src")];
+    while let Some(dir) = left.pop() {
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let e = e.unwrap();
+            let p = e.path();
+            let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+            if e.file_type().unwrap().is_dir() {
+                left.push(p);
+            } else if rel.ends_with(".rs") && !paddock_repo_graph::model::os::is_test_file(&rel) {
+                files.push(rel);
+            }
+        }
+    }
+    files.sort();
+    files.dedup();
+    let read = |f: String| {
+        let text = std::fs::read_to_string(root.join(&f)).unwrap_or_else(|e| panic!("{f} cannot be read: {e}"));
+        let code = crate::check::lex::rust::production_lines(&text).join("\n");
+        (f, code)
+    };
+    files.into_iter().map(read).collect()
+}
 
 /// One declared kept folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,11 +147,11 @@ pub struct Entry {
     pub per_worktree: bool,
     /// Why the cap or the eviction is missing (empty when both exist).
     pub gap: String,
-    /// The files that derive the folder's root (repository-relative).
+    /// The scripts that derive the folder's root (repository-relative); Rust code names the entry itself ([`crate::kept_names`]).
     pub sites: Vec<String>,
 }
 
-/// A file that matches a marker without creating a kept folder (it derives, reads or tests one).
+/// A script that matches a marker without creating a kept folder (it derives, reads or tests one).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Derivation {
     /// The file.
@@ -163,16 +262,10 @@ impl Register {
     }
 }
 
-/// A scan of the source tree: the files that match a marker, repository-relative with `/`.
+/// A scan of the source tree: the scripts and the `dev` wrapper that name a marker, repository-relative with `/`.
 pub fn marker_files(root: &Path) -> Vec<String> {
     let mut found = Vec::new();
-    for top in [
-        "tools/paddock-dev/src",
-        "crates/paddock-run/src",
-        "scripts",
-        "tools",
-        "conformance/ci",
-    ] {
+    for top in ["scripts", "tools", "conformance/ci"] {
         walk(&root.join(top), root, &mut found);
     }
     let dev = root.join("dev");
@@ -205,28 +298,14 @@ fn walk(dir: &Path, root: &Path, found: &mut Vec<String>) {
         if paddock_repo_graph::model::os::is_test_file(&rel) || name.ends_with(".test.mjs") {
             continue;
         }
-        let Ok(source) = std::fs::read_to_string(&p) else { continue };
-        let hit = if name.ends_with(".rs") {
-            matches_rust(&source)
-        } else if name.ends_with(".sh") {
-            matches_text(&source)
-        } else {
-            false
-        };
-        if hit {
+        if !name.ends_with(".sh") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{} cannot be read: {e}", p.display()));
+        if matches_text(&source) {
             found.push(rel);
         }
     }
-}
-
-/// Whether production Rust code in `source` calls a marker function: the masked text of the lines outside `#[cfg(test)]` items.
-pub fn matches_rust(source: &str) -> bool {
-    let masked = crate::check::lex::rust::mask(source);
-    let production = crate::check::lex::rust::production_lines(source);
-    masked
-        .split('\n')
-        .zip(production.iter())
-        .any(|(m, p)| !p.is_empty() && RUST_MARKERS.iter().any(|k| m.contains(k)))
 }
 
 /// Whether a script names a marker outside its comment lines.
@@ -252,10 +331,28 @@ pub fn problems(register: &Register, found: &[String]) -> Vec<String> {
     for n in named {
         if !found.iter().any(|f| f == n) {
             out.push(format!(
-                "{REGISTER} names {n}, which no longer derives a kept folder's root by a call that RUST_MARKERS or TEXT_MARKERS names. \
-                 Look first whether it now makes that root by another call: then name that call there and leave the line; else remove the line"
+                "{REGISTER} names {n}, which no longer derives a kept folder's root by a name in TEXT_MARKERS. \
+                 Look first whether it now makes that root by another name: then add that name there and leave the line; else remove the line"
             ));
         }
     }
+    out
+}
+
+/// What the register has and the code does not name, and the other way round.
+pub fn unequal(register: &Register, code: &[&str]) -> Vec<String> {
+    let has = |id: &str| register.entries.iter().any(|e| e.id == id);
+    let named = |id: &str| code.contains(&id);
+    let mut out: Vec<String> = register
+        .entries
+        .iter()
+        .filter(|e| !named(&e.id))
+        .map(|e| format!("{REGISTER} has `{}`, and kept_names.rs (`kept!`) does not: add it there", e.id))
+        .collect();
+    out.extend(
+        code.iter()
+            .filter(|id| !has(id))
+            .map(|id| format!("kept_names.rs (`kept!`) names `{id}`, and {REGISTER} has no such entry: add the entry")),
+    );
     out
 }

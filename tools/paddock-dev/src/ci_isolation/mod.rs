@@ -20,7 +20,7 @@
 //!
 //! Parts: [`table`] (the data files, [`table::glob_of`], the retired-layout rule), [`home`] (the CI home and paths),
 //! [`folders`] (the folders of a slot, what is due), [`slotflow`] (acquire, release, status, the sweep), [`pattern`] (process
-//! patterns), [`tmpdir`] (the job's temp and socket folders).
+//! patterns), [`tmpdir`] (the job's temp and socket folders), `unused` (the build files that no job uses any more).
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod folders;
@@ -30,6 +30,7 @@ pub mod pattern;
 pub mod slotflow;
 pub mod table;
 pub mod tmpdir;
+mod unused;
 pub mod volume;
 
 use clap::Args;
