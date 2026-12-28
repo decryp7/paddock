@@ -18,6 +18,18 @@ Conventional Commits; one semver tag for the whole repo.
   `ci_setup_windows.rs`, `cmd/ci/setup_windows_tests_.rs` (the command keeps its name) and `merge_check/lost_test_check.rs`; `host_tests` is a folder now.
 - The variables of the setup tests, `PADDOCK_SETUP_*`, are declared in `paddock-ci-config`. No check had seen that they were not.
 
+### The developer tool: what deletes, ends or takes over says why it could not look (roadmap 1835, parts 2 and 3)
+
+- `./dev disk`, `./dev worktree`, `./dev health`, the tool cache and the steps of a CI job on its own machine stop taking "could not look" for an answer.
+  What would be deleted, ended or taken over stays, with the reason and a next step; one bad entry doesn't stop the others.
+- `./dev worktree clean` names a worktree that nobody can look into, and the commands that drop it when you know that no program works in it.
+- `./dev health` says when its limits, a folder's size or a record can't be read. It prunes nothing while the limits, the disk, the last start or a
+  running prune are not known.
+- `ci prune-build-folder` and `ci prune-folder` leave a folder alone when a part of it can't be read and what was read is under the cap.
+- `ci kept-clone` keeps a clone that it can't look at and builds from the work folder. Before, it made the clone again.
+- `ci isolation pattern` needs the CI home: without it nobody can tell whether the pattern would also end the holder of the job's slot.
+- `./dev` no longer hides what the tool says when it sweeps its holds or checks the hash of a tool that was downloaded or built.
+
 ### A CI step names its tests that could not look, and a push runs more of the source audits (roadmap 1849 and 1848)
 
 - `./dev ci run <project> <phase>` in a CI job now names each test that could not look, with its reason, as `./dev ci step --kind test` does. Such a
