@@ -147,13 +147,13 @@ Conventional Commits; one semver tag for the whole repo.
 - A new test file of `tests/it` that reads the repository, makes no folder and starts no program is refused until the profile has it. What this
   check does not see stands at `only_reads_the_tree`: an audit beside other tests, for example, still has to be named by hand.
 
-### The known hole in zbus 5 is repaired in our lock files, and accepted until RustSec's list says so (roadmap 1847)
+### The known hole in zbus 5 is repaired in our lock files (roadmap 1847 and 1887)
 
 - `zbus` 5.19.1 in every lock file that had 5.19.0 (`crates`, Debrief, Dyno and its fuzz tests, Pitcrew, Pitwall, Spotter, the Shell demo). On Linux, a message on
   D-Bus could cut a program off from it until the program restarted (RUSTSEC-2026-0724); nothing was read or changed.
-- `deny.toml` of these seven workspaces accepts RUSTSEC-2026-0724, by the user decision of 28 December 2026 (roadmap 1847), only until RustSec's list names 5.19.1
-  as repaired (advisory-db PR 3841). The entry then turns the audit red and is removed: `unused-ignored-advisory = "deny"`. Every other known hole, in zbus too,
-  still turns the audit red.
+- No `deny.toml` accepts a known hole. For one day those of these seven workspaces accepted RUSTSEC-2026-0724, because RustSec's list didn't name 5.19.1 as
+  repaired yet. It does since 29 December 2026: the entries turned the nightly's audit red, as planned, and are removed. `unused-ignored-advisory = "deny"` stays for
+  the next exception.
 - `field-offset` 0.3.8 in place of 0.3.6, which was withdrawn because safe code could keep a reference to memory that is gone. GTK uses it, only on Linux.
 - `./dev audit nightly` and `compare` name a finding that a `deny.toml` accepts, with its reason, as a warning. Before, they said nothing about it. An entry
   that is no longer needed is a finding that says to remove it. When cargo-deny counts notes that the audit can't match to an entry, the audit is not measured.
