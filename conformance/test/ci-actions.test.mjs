@@ -97,7 +97,7 @@ test('every action is a composite action with a name, a description and the READ
 });
 
 // An action that runs before any bash exists on the job (it is what makes Git's bash) uses `cmd`: the runner's execution policy refuses the
-// .ps1 a `powershell` step would be run from, so its step is a `cmd` one that starts PowerShell inline.
+// .ps1 a `powershell` step would be run from.
 const CMD_ACTIONS = new Set(['git-private']);
 
 test('every run step of an action names its shell; every script it runs exists; every input it reads is declared', () => {
@@ -576,7 +576,9 @@ test('no script sits between cargo and rustc: RUSTC_WRAPPER is sccache itself, w
     }
   };
   walk(ACTIONS);
-  assert.deepEqual(scripts, [], 'no cmd.exe script in the shared actions');
+  // git-private.cmd runs before any bash, starts no compiler and gets no long command line; Git checks a .cmd out with the CRLF that cmd's
+  // labels need, which the text of a `run:` step would not have.
+  assert.deepEqual(scripts, [join(ACTIONS, 'git-private', 'git-private.cmd')], 'no other cmd.exe script in the shared actions');
   const files = [...names.map((n) => join(ACTIONS, n, 'action.yml')), ...workflowFiles().map((f) => join(WORKFLOWS, f))];
   for (const f of files) {
     // sccache itself, the action's $WRAPPER, or an expression that picks sccache or nothing (`${{ ... && 'sccache' || '' }}`).
