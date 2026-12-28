@@ -24,6 +24,8 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
+# Inputs of others are read into types that hold only the fields we use (next/claude.rs).
+serde = { version = "1", features = ["derive"] }
 # Keep the key order of the JSON the planner prints (the recorded answers in tests/golden are in that order).
 serde_json = { version = "1", features = ["preserve_order"] }
 regex = "1"

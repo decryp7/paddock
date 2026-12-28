@@ -91,7 +91,7 @@ fn nothing_stands_still_is_said_only_when_everything_was_read() {
 fn a_line_says_what_since_when_and_what_to_do() {
     assert_eq!(
         said(&facts(vec![cleared(7, "work/7")])),
-        "STANDS STILL (1)\n  7 is cleared for 2 h and no landing runs. Next: land work/7@1a2b3c4"
+        "STANDS STILL (1)\n  entry 7 is cleared for 2 h and no landing runs. Next: land work/7@1a2b3c4"
     );
 }
 
@@ -128,7 +128,7 @@ fn what_hangs_on_an_unknown_helper_names_its_step_all_the_same() {
         said(&f),
         "Nothing is certain; 1 may stand still (5 facts read).\n\
          MAY STAND STILL (1)\n  \
-         7 has the red run 50 for 10 min, and nobody seems to work on it. Next: triage 50\n    \
+         entry 7 has the red run 50 for 10 min, and nobody seems to work on it. Next: triage 50\n    \
          Not certain: git doesn't answer; its folder isn't recorded\n\
          NOT KNOWN (1)\n  \
          whether a red nightly holds landings: the server doesn't answer. Look again with next"
@@ -172,9 +172,9 @@ fn every_kind_has_its_words_and_its_data() {
         said(&f),
         "STANDS STILL (5)\n  \
          the nightly 90 is red, 2 of its jobs have no fix recorded, and it holds 4. Next: file the jobs\n  \
-         no sign of work on 1 for 2 h, it is in building. Next: ask its builder, or give it to somebody; show 1\n  \
-         no sign of work on 2 for 2 h, it is in review. Next: ask its reviewer, or give it to somebody; show 2\n  \
-         3 changed after its review, and nobody seems to work on it. Next: a new review, then cleared 3\n  \
+         no sign of work on entry 1 for 2 h, it is in building. Next: ask its builder, or give it to somebody; show 1\n  \
+         no sign of work on entry 2 for 2 h, it is in review. Next: ask its reviewer, or give it to somebody; show 2\n  \
+         entry 3 changed after its review, and nobody seems to work on it. Next: a new review, then cleared 3\n  \
          building is free and 3 entries are ready to begin; 4 wait for the red nightly 90. Next: the roadmap"
     );
     let data = json(&judge(&f), NOW, &Without::parse("landing"), &Tool);
@@ -203,7 +203,8 @@ fn every_kind_has_its_words_and_its_data() {
         active: vec![stopped],
     });
     assert!(
-        said(&f).contains("the landing of 5 stopped 40 min ago, and nobody seems to work on it")
+        said(&f)
+            .contains("the landing of entry 5 stopped 40 min ago, and nobody seems to work on it")
     );
 }
 
@@ -258,8 +259,8 @@ fn a_wake_up_says_who_speaks_why_and_what_to_do() {
     assert_eq!(
         said(vec![odd, red(8)], true),
         whole(
-            "Reason: 7 is cleared for 2 h and no landing runs.\n\
-             Reason: 8 has the red run 50 for 10 min, and nobody seems to work on it.\n\
+            "Reason: entry 7 is cleared for 2 h and no landing runs.\n\
+             Reason: entry 8 has the red run 50 for 10 min, and nobody seems to work on it.\n\
              Reason: check-in, 90 minutes are over."
         )
     );

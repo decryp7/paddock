@@ -200,23 +200,26 @@ fn text(f: &Finding, now: i64) -> String {
             format!("the nightly {run} is red, {jobs} of its jobs have no fix recorded{held}")
         }
         Kind::Cleared { entry, .. } => {
-            format!("{entry} is cleared{} and no landing runs", age("for"))
+            format!("entry {entry} is cleared{} and no landing runs", age("for"))
         }
         Kind::Stopped { entry } => format!(
-            "the landing of {entry} stopped{}, and nobody seems to work on it",
+            "the landing of entry {entry} stopped{}, and nobody seems to work on it",
             f.since
                 .map_or(String::new(), |at| format!(" {} ago", length(now - at)))
         ),
         Kind::Changed { entry } => {
-            format!("{entry} changed after its review, and nobody seems to work on it")
+            format!("entry {entry} changed after its review, and nobody seems to work on it")
         }
         Kind::Red { entry, run } => format!(
-            "{entry} has the red run {run}{}, and nobody seems to work on it",
+            "entry {entry} has the red run {run}{}, and nobody seems to work on it",
             age("for")
         ),
         Kind::Idle { entry, review } => {
             let state = if *review { "review" } else { "building" };
-            format!("no sign of work on {entry}{}, it is in {state}", age("for"))
+            format!(
+                "no sign of work on entry {entry}{}, it is in {state}",
+                age("for")
+            )
         }
         Kind::Free { ready, held, by } => {
             let held = match by {

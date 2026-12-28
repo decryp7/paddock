@@ -4,10 +4,8 @@ use devkit_next::{Answer, Asker, Event, Fact, Pause, Place, Process, Unread, ste
 
 const NOW: i64 = 1_798_423_200;
 const WHY: &str = "lost";
-/// 10 s before now, in microseconds.
-const EARLIER: u64 = 1_798_423_190_000_000;
-/// A moment after that, still in the same second.
-const LATER: u64 = EARLIER + 400_000;
+const EARLIER: i64 = NOW - 10;
+const LATER: i64 = NOW - 9;
 
 const fn process(pid: u32) -> Process {
     Process {
@@ -22,7 +20,7 @@ fn asker(session: &str, pid: u32) -> Asker {
     Asker {
         session: session.into(),
         process: process(pid),
-        at: LATER,
+        at: Some(LATER),
         may: Fact::Is(true),
     }
 }
@@ -35,6 +33,7 @@ fn held() -> Place {
         last: EARLIER,
         watcher: Some(process(80)),
         paused: None,
+        failed: None,
         jobs: None,
     }
 }
@@ -96,6 +95,8 @@ fn who_gets_the_place() {
         ("gone, alone", gone(), ("neap", 8), alone(), Free),
         ("gone, asks", gone(), ("neap", 8), Event::Asked, Mine),
         ("gone, Esc", gone(), ("tide", 8), esc(), Free),
+        ("gone, failed", gone(), ("tide", 8), Event::Failed, Free),
+        ("another failed", runs(), ("neap", 8), Event::Failed, Others),
         ("new, with a helper", None, ("neap", 8), one(), Mine),
         ("new, alone", None, ("neap", 8), alone(), Free),
         (
@@ -138,6 +139,7 @@ fn who_gets_the_place() {
                 (session, who.process)
             );
             assert_eq!(after.since, if same { NOW - 900 } else { NOW }, "{name}");
+            assert!(same || after.last == LATER, "{name}");
         }
         // Who may not have a place gets none, whatever happens. Who has it keeps it.
         for (may, expected) in [
@@ -167,6 +169,7 @@ fn a_pause_lasts_until_a_turn_ends_normally() {
     let mut place = Some(held());
     let old = Some(process(80));
     let rows = [
+        (Event::Failed, old, None),
         (Event::Paused(Pause::Limit), old, Some(Pause::Limit)),
         (Event::Paused(Pause::Stopped), old, Some(Pause::Stopped)),
         (Event::Asked, old, Some(Pause::Stopped)),
@@ -178,6 +181,8 @@ fn a_pause_lasts_until_a_turn_ends_normally() {
         let now = place.as_ref().unwrap();
         assert_eq!((now.watcher, now.paused), (watcher, paused), "{event:?}");
         let turn = matches!(event, Event::TurnEnded { .. });
+        // Only the failed turn leaves its time, until one ends normally. A pause does not end with it.
+        assert_eq!(now.failed, (!turn).then_some(NOW), "{event:?}");
         assert_eq!(now.jobs, turn.then_some(2), "{event:?}");
     }
     // A new holder begins without a watcher of the old one.
@@ -226,7 +231,7 @@ fn an_older_event_changes_nothing() {
     let esc = || Event::Paused(Pause::Stopped);
     let turn = || ended(Fact::Is(1));
     let (limit, stopped) = (Some(Pause::Limit), Some(Pause::Stopped));
-    let month = LATER + 30 * 86_400 * 1_000_000;
+    let month = LATER + 30 * 86_400;
     // (what it is, when the last one happened, the event and when, the answer, the pause after it); before it there is the pause `Limit`
     let rows = [
         ("in time", EARLIER, turn(), LATER, Mine, None),
@@ -237,6 +242,22 @@ fn an_older_event_changes_nothing() {
             turn(),
             EARLIER,
             Overtaken,
+            limit,
+        ),
+        (
+            "the late error",
+            LATER,
+            Event::Failed,
+            EARLIER,
+            Overtaken,
+            limit,
+        ),
+        (
+            "the error in time",
+            EARLIER,
+            Event::Failed,
+            LATER,
+            Mine,
             limit,
         ),
         ("the late Esc", LATER, esc(), EARLIER, Overtaken, limit),
@@ -275,7 +296,16 @@ fn an_older_event_changes_nothing() {
             limit,
         ),
     ];
-    for (name, last, event, at, expected, paused) in rows {
+    let known = rows.map(|(name, last, event, at, expected, paused)| {
+        (name, last, event, Some(at), expected, paused)
+    });
+    // Nobody knows when it happened.
+    let unknown = [
+        ("some turn", LATER, turn(), None, Mine, None),
+        ("some Esc", LATER, esc(), None, Mine, stopped),
+        ("some error", LATER, Event::Failed, None, Mine, limit),
+    ];
+    for (name, last, event, at, expected, paused) in known.into_iter().chain(unknown) {
         let before = Place {
             last,
             paused: limit,
@@ -285,12 +315,15 @@ fn an_older_event_changes_nothing() {
             at,
             ..asker("tide", 7)
         };
-        let tells = matches!(event, Event::TurnEnded { .. } | Event::Paused(_));
+        let tells = matches!(
+            event,
+            Event::TurnEnded { .. } | Event::Paused(_) | Event::Failed
+        );
         let (after, answer) = step(Some(before.clone()), Fact::Is(true), &who, event, NOW);
         let after = after.unwrap();
         assert_eq!((answer, after.paused), (expected, paused), "{name}");
         if tells && answer == Mine {
-            assert_eq!(after.last, at, "{name}");
+            assert_eq!(after.last, at.unwrap_or(last), "{name}");
         } else {
             assert_eq!(after, before, "{name}");
         }
@@ -299,7 +332,7 @@ fn an_older_event_changes_nothing() {
     let here = |last, at, runs| {
         let before = Place { last, ..held() };
         let who = Asker {
-            at,
+            at: Some(at),
             ..asker("neap", 8)
         };
         step(Some(before), Fact::Is(runs), &who, Event::Here, NOW).1
@@ -315,6 +348,7 @@ fn an_older_event_changes_nothing() {
 fn the_written_form_of_the_place_is_fixed() {
     let place = Place {
         paused: Some(Pause::Stopped),
+        failed: Some(NOW),
         jobs: Some(2),
         ..held()
     };
@@ -322,7 +356,7 @@ fn the_written_form_of_the_place_is_fixed() {
         place.render().unwrap(),
         concat!(
             r#"{"format":1,"kept":{"session":"tide","process":{"pid":7,"started":1798000000000000},"since":1798422300,"#,
-            r#""last":1798423190000000,"watcher":{"pid":80,"started":1798000000000000},"paused":"stopped","jobs":2}}"#
+            r#""last":1798423190,"watcher":{"pid":80,"started":1798000000000000},"paused":"stopped","failed":1798423200,"jobs":2}}"#
         )
     );
 }

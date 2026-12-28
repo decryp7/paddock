@@ -55,7 +55,7 @@ fn a_new_change_in_the_checkout_is_somebody_at_work() {
     std::fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
     let silent = ok(&at, &["next"]);
     assert!(
-        silent.contains("STANDS STILL (1)\n  no sign of work on 1 for 2 h, it is in building"),
+        silent.contains("STANDS STILL (1)\n  no sign of work on entry 1 for 2 h, it is in building"),
         "{silent}"
     );
     git(&at, &["config", "devkit.silence", "1m"]);
@@ -125,7 +125,7 @@ fn what_cannot_be_read_is_named_and_a_look_writes_nothing() {
     let before = std::fs::read(&file).unwrap();
     let said = ok(&at, &["next"]);
     assert!(said.starts_with("STANDS STILL (1)"), "{said}");
-    assert!(said.contains("no sign of work on 1") && said.contains("NOT KNOWN"), "{said}");
+    assert!(said.contains("no sign of work on entry 1") && said.contains("NOT KNOWN"), "{said}");
     assert!(!said.contains("GITEA_TOKEN"), "the reason is kept for --why: {said}");
     let why = ok(&at, &["next", "--why"]);
     assert!(why.contains("foreign text") && why.contains("GITEA_TOKEN"), "{why}");

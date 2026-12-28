@@ -2,11 +2,12 @@
 //! "StopFailure input" and "Interrupt input", read on 29 December 2026, and the names of the fields in a real window on that day), and the list
 //! that `claude agents --json` prints.
 //!
-//! The inputs also hold the last answer, the texts of the tasks and of the scheduled jobs, and the place of the conversation. None of them is
-//! read, and an error names the field and never what stood in it.
+//! The inputs also hold the last answer, the texts of the tasks and of the scheduled jobs, and the place of the conversation; the list holds the
+//! titles and folders of every session. The types here have no field for any of that, so it is never kept, and an error says in our words
+//! what is wrong: the parser's words can repeat what stood there.
 
 use devkit_next::{Fact, Pause, Session, TurnEnd};
-use serde_json::Value;
+use serde::Deserialize;
 use std::path::Path;
 
 /// The kinds of task that are a helper at work while their status says so.
@@ -37,37 +38,69 @@ pub enum Happened {
     },
     /// Nobody may be woken now.
     Paused(Pause),
-    /// Something that changes nothing here: another error of the service, or a program that stopped the turn.
+    /// A turn ended with an error of the service, or a program stopped it. The harness runs no `Stop` then and ignores how this hook ends, so
+    /// no watcher can begin: whoever looks later has to hear of it.
+    Failed,
+    /// It happened to a helper inside the session.
     Nothing,
+}
+
+/// The fields that are read of every input.
+#[derive(Deserialize)]
+struct Input {
+    session_id: String,
+    hook_event_name: String,
+    /// Only a helper or a teammate inside the session has one.
+    agent_id: Option<String>,
+    error: Option<String>,
+    source: Option<String>,
+}
+
+/// The lists of a `Stop`, read apart: when they have another form, the turn still ended.
+#[derive(Deserialize)]
+struct Lists {
+    background_tasks: Option<Vec<Task>>,
+    session_crons: Option<Vec<Job>>,
+}
+
+#[derive(Deserialize)]
+struct Task {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    status: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Job {}
+
+/// Where the parser stopped, without its words.
+fn odd(what: &str, e: &serde_json::Error) -> String {
+    format!(
+        "{what} has another form than the one known here ({:?}, line {})",
+        e.classify(),
+        e.line()
+    )
 }
 
 /// Reads the input of the hooks `Stop`, `StopFailure` and `Interrupt`.
 ///
 /// # Errors
 /// What is missing or has another form.
-pub fn heard(input: &str) -> Result<Heard, String> {
-    let input: Value =
-        serde_json::from_str(input).map_err(|e| format!("the input is not JSON: {:?} at line {}", e.classify(), e.line()))?;
-    let session = input["session_id"].as_str().filter(|id| !id.is_empty());
-    let session = session.ok_or("`session_id` is not a text")?.to_string();
-    let what = match input["hook_event_name"].as_str() {
-        Some("Stop") => Happened::TurnEnded {
-            helpers: helpers(&input["background_tasks"]),
-            jobs: match input["session_crons"].as_array() {
-                Some(jobs) => Fact::Is(jobs.len()),
-                // says-none: the reason why it is not known.
-                None => Fact::NotKnown("the session gave no list of its scheduled jobs"),
-            },
-        },
-        // The harness goes on by itself after the limit; every other error may be over at the next look.
-        Some("StopFailure") => match input["error"].as_str().ok_or("`error` is not a text")? {
+pub fn heard(text: &str) -> Result<Heard, String> {
+    let input: Input = serde_json::from_str(text).map_err(|e| odd("the input", &e))?;
+    let session = Some(input.session_id).filter(|id| !id.is_empty()).ok_or("`session_id` is empty")?;
+    let what = match (input.hook_event_name.as_str(), input.agent_id) {
+        ("Stop" | "StopFailure" | "Interrupt", Some(_)) => Happened::Nothing,
+        ("Stop", None) => ended(text),
+        // The harness goes on by itself after the limit.
+        ("StopFailure", None) => match input.error.as_deref().ok_or("`error` is missing")? {
             "rate_limit" => Happened::Paused(Pause::Limit),
-            _ => Happened::Nothing,
+            _ => Happened::Failed,
         },
         // A pause ends with the next normal turn, and only a person who stopped this one is sure to begin another.
-        Some("Interrupt") => match input["source"].as_str() {
+        ("Interrupt", None) => match input.source.as_deref() {
             Some("user") => Happened::Paused(Pause::Stopped),
-            Some("session" | "system") => Happened::Nothing,
+            Some("session" | "system") => Happened::Failed,
             _ => return Err("`source` is not user, session or system".into()),
         },
         _ => return Err("`hook_event_name` is not Stop, StopFailure or Interrupt".into()),
@@ -75,17 +108,31 @@ pub fn heard(input: &str) -> Result<Heard, String> {
     Ok(Heard { session, what })
 }
 
-/// The list is missing when the harness could not reach it, and a kind of task that is new here may be a helper.
-fn helpers(tasks: &Value) -> Fact<usize> {
-    let Some(tasks) = tasks.as_array() else {
+/// The lists are missing when the harness could not reach them.
+fn ended(text: &str) -> Happened {
+    // conformance: dropped-error — both lists are said as not known; the parser's words could repeat what stands in them
+    let lists: Option<Lists> = serde_json::from_str(text).ok();
+    let (tasks, jobs) = lists.map_or((None, None), |l| (l.background_tasks, l.session_crons));
+    Happened::TurnEnded {
         // says-none: the reason why it is not known.
-        return Fact::NotKnown("the session gave no list of its tasks");
-    };
+        helpers: tasks.map_or(Fact::NotKnown("the session gave no list of its tasks that can be read"), |t| {
+            helpers(&t)
+        }),
+        // says-none: the reason why it is not known.
+        jobs: jobs.map_or(
+            Fact::NotKnown("the session gave no list of its scheduled jobs that can be read"),
+            |j| Fact::Is(j.len()),
+        ),
+    }
+}
+
+/// A kind of task that is new here may be a helper.
+fn helpers(tasks: &[Task]) -> Fact<usize> {
     let (mut count, mut unsure) = (0, None);
     for task in tasks {
-        match task["type"].as_str() {
+        match task.kind.as_deref() {
             Some(kind) if HELPERS.contains(&kind) => {
-                if task["status"] == AT_WORK {
+                if task.status.as_deref() == Some(AT_WORK) {
                     count += 1;
                 } else {
                     unsure = Some("a helper of the session has a status that nobody here knows");
@@ -103,28 +150,37 @@ fn helpers(tasks: &Value) -> Fact<usize> {
     }
 }
 
-/// What `claude agents --json` prints, or why there is nothing.
+/// A session in what `claude agents --json` prints. It is found by its process: one conversation can be open in two windows, and after
+/// `/clear` the same window has a new number.
 #[derive(Debug, Clone)]
-pub struct Sessions(Result<Vec<Value>, &'static str>);
+pub struct Window(Result<Row, &'static str>);
 
-impl Sessions {
-    /// Reads the list; `Err` when the harness gave none.
-    pub fn parse(list: Result<&str, &'static str>) -> Sessions {
-        Sessions(list.and_then(|text| match serde_json::from_str(text) {
-            Ok(Value::Array(list)) => Ok(list),
-            // conformance: dropped-error — it is said as not known; the parser's words could repeat what stands in the list
-            _ => Err("the list of the sessions can't be read"),
+/// The fields that are read. The session's own folder is the only text in it that a person chose.
+#[derive(Debug, Clone, Deserialize)]
+struct Row {
+    pid: Option<u32>,
+    kind: Option<String>,
+    cwd: Option<String>,
+    status: Option<String>,
+}
+
+impl Window {
+    /// Finds the one with the process `pid` in the list; `Err` when the harness gave none.
+    pub fn of(list: Result<&str, &'static str>, pid: u32) -> Window {
+        Window(list.and_then(|text| {
+            // The parser's words could repeat what stands in the list.
+            let all: Vec<Row> = serde_json::from_str(text).map_err(|_| "the list of the sessions can't be read")?;
+            let mut mine = all.into_iter().filter(|row| row.pid == Some(pid));
+            match (mine.next(), mine.next()) {
+                (Some(one), None) => Ok(one),
+                (Some(_), Some(_)) => Err("the session stands in the list of the sessions twice"),
+                (None, _) => Err("the session is not in the list of the sessions"),
+            }
         }))
     }
 
-    fn one(&self, session: &str) -> Result<&Value, &'static str> {
-        let list = self.0.as_ref().map_err(|why| *why)?;
-        let mine = list.iter().find(|s| s["sessionId"] == session);
-        mine.ok_or("the session is not in the list of the sessions")
-    }
-
-    fn status(&self, session: &str) -> Result<Status, &'static str> {
-        match self.one(session)?["status"].as_str() {
+    fn status(&self) -> Result<Status, &'static str> {
+        match self.0.as_ref().map_err(|why| *why)?.status.as_deref() {
             Some("idle") => Ok(Status::Idle),
             Some("busy") => Ok(Status::Busy),
             Some("waiting") => Ok(Status::Waiting),
@@ -132,27 +188,27 @@ impl Sessions {
         }
     }
 
-    /// Whether `session` may be woken now: not while a question or a permission is open in it. A busy one may, because the harness also says
-    /// `busy` while only helpers work.
-    pub fn may_wake(&self, session: &str) -> Fact<bool> {
-        match self.status(session) {
+    /// Whether it may be woken now: not while a question or a permission is open in it. A busy one may, because the harness also says `busy`
+    /// while only helpers work.
+    pub fn may_wake(&self) -> Fact<bool> {
+        match self.status() {
             Ok(Status::Idle | Status::Busy) => Fact::Is(true),
             Ok(Status::Waiting) => Fact::Is(false),
             Err(why) => Fact::NotKnown(why),
         }
     }
 
-    /// Whether `session` may be watched: a person sits before it, and it began in the project's main checkout, which `main` says of a folder.
-    pub fn may_be_watched(&self, session: &str, main: impl Fn(&Path) -> Fact<bool>) -> Fact<bool> {
-        let mine = match self.one(session) {
+    /// Whether it may be watched: a person sits before it, and it began in the project's main checkout, which `main` says of a folder.
+    pub fn may_be_watched(&self, main: impl Fn(&Path) -> Fact<bool>) -> Fact<bool> {
+        let mine = match &self.0 {
             Ok(mine) => mine,
             Err(why) => return Fact::NotKnown(why),
         };
-        match (mine["kind"].as_str(), mine["cwd"].as_str()) {
+        match (mine.kind.as_deref(), mine.cwd.as_deref()) {
             (Some("interactive"), Some(folder)) => main(Path::new(folder)),
             (Some("interactive"), None) => Fact::NotKnown("the list of the sessions doesn't say in which folder it works"),
-            (Some(_), _) => Fact::Is(false),
-            (None, _) => Fact::NotKnown("the list of the sessions doesn't say of which kind it is"),
+            (Some("background"), _) => Fact::Is(false),
+            _ => Fact::NotKnown("the session is of a kind that nobody here knows"),
         }
     }
 }
@@ -166,12 +222,10 @@ enum Status {
 
 /// A session, from what its last `Stop` said and what the list says now.
 pub struct Claude<'a> {
-    /// Its number.
-    pub session: &'a str,
     /// The end of its last turn.
     pub end: Fact<TurnEnd>,
-    /// The list of the sessions.
-    pub list: &'a Sessions,
+    /// Its row in the list.
+    pub window: &'a Window,
 }
 
 impl Session for Claude<'_> {
@@ -181,7 +235,7 @@ impl Session for Claude<'_> {
 
     /// `busy` also stands there while only helpers work, which is why this is asked only when there were none.
     fn turn_runs(&self) -> Fact<bool> {
-        match self.list.status(self.session) {
+        match self.window.status() {
             Ok(Status::Idle) => Fact::Is(false),
             Ok(Status::Busy | Status::Waiting) => Fact::Is(true),
             Err(why) => Fact::NotKnown(why),

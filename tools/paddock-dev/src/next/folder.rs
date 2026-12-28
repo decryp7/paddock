@@ -97,19 +97,21 @@ impl Folder {
         }
     }
 
-    /// Changes the place after `event` of `asker`. `say` hears whom it waits for.
+    /// Changes the place after `event` of `asker`. `say` hears whom it waits for, and `now` is asked when the wait is over: what others told
+    /// meanwhile did not happen in the future.
     ///
     /// # Errors
     /// The file or its lock can't be used. Then nothing has changed.
-    pub fn change(&self, asker: &Asker, event: Event, now: i64, say: &mut dyn FnMut(&str)) -> Result<Answer, String> {
+    pub fn change(&self, asker: &Asker, event: Event, now: &dyn Fn() -> i64, say: &mut dyn FnMut(&str)) -> Result<Answer, String> {
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("{} can't be made: {e}", self.dir.display()))?;
         let lock = self.dir.join("place.lock");
         let wait = LockWait::new(&lock, "`./dev next`");
         let wait = match event {
-            Event::TurnEnded { .. } | Event::Paused(_) => wait,
+            Event::TurnEnded { .. } | Event::Paused(_) | Event::Failed => wait,
             Event::Asked | Event::Here => wait.at_most(self.machine.person),
         };
         let _lock = wait.take(say).map_err(|e| e.to_string())?;
+        let mut useless = None;
         let before = match read(&self.dir.join(PLACE), Place::parse) {
             Found::Missing => None,
             Found::Is(place) => Some(place),
@@ -119,7 +121,7 @@ impl Folder {
                 ));
             }
             Found::Useless(why) => {
-                self.put_aside(PLACE, why)?;
+                useless = Some(why);
                 None
             }
             Found::NotKnown(why) => return Err(why),
@@ -133,9 +135,20 @@ impl Folder {
             }
             holder = runs((self.machine.presence)(process));
         }
-        let (after, answer) = step(before.clone(), holder, &asker, event, now);
+        let (after, answer) = step(before.clone(), holder, &asker, event, now());
         if let Some(after) = after.filter(|a| Some(a) != before.as_ref()) {
-            self.write(PLACE, &after.render()?)?;
+            let text = after.render()?;
+            // Only whoever gets the place may put the useless file aside, and it comes back when the new one can't be written.
+            if let Some(why) = useless {
+                self.put_aside(PLACE, why)?;
+            }
+            if let Err(why) = self.write(PLACE, &text) {
+                let back = useless.map_or(Ok(()), |u| std::fs::rename(self.beside(PLACE, u), self.dir.join(PLACE)));
+                return Err(match back {
+                    Ok(()) => why,
+                    Err(e) => format!("{why}, and the old one can't be put back: {e}"),
+                });
+            }
         }
         Ok(answer)
     }

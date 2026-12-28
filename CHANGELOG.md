@@ -8,7 +8,7 @@ Conventional Commits; one semver tag for the whole repo.
 
 - `./dev next` names what stands still and the next step of each: a cleared entry that nobody lands, a red nightly without a recorded fix and a free building place. A landing
   that stopped, a branch that changed after its review, a red run and begun work are named when the entry shows no sign of work: a command or a change in its checkout, a CI
-  run or a landing of it. After 15 minutes without one they stand under MAY STAND STILL, after 30, 60 in review (`git config devkit.silence 45m`), they stand still: "no sign of work on 7 for 42 min".
+  run or a landing of it. After 15 minutes without one they stand under MAY STAND STILL, after 30, 60 in review (`git config devkit.silence 45m`), they stand still: "no sign of work on entry 7 for 42 min".
 - It changes nothing in the roadmap, on the server or in a branch.
 - The record of a landing says at which step it stopped. One that only the red nightly turned away isn't a stopped landing.
 - What can't be read stands under NOT KNOWN and is never taken for an answer. `--why` prints what git or the server said, with secrets masked.

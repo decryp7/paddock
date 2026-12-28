@@ -5,9 +5,8 @@ use std::path::PathBuf;
 
 const NOW: i64 = 1_798_423_200;
 const MIN: i64 = 60;
-/// 10 s before now, in microseconds.
-const EARLIER: u64 = 1_798_423_190_000_000;
-const LATER: u64 = EARLIER + 400_000;
+const EARLIER: i64 = NOW - 10;
+const LATER: i64 = NOW - 9;
 
 const WHOLE: Machine = Machine {
     person: Duration::ZERO,
@@ -42,7 +41,7 @@ fn asker(session: &str, process: Process) -> Asker {
     Asker {
         session: session.into(),
         process,
-        at: LATER,
+        at: Some(LATER),
         may: Fact::Is(true),
     }
 }
@@ -56,6 +55,7 @@ fn held() -> Place {
         last: EARLIER,
         watcher: None,
         paused: Some(Pause::Limit),
+        failed: None,
         jobs: None,
     }
 }
@@ -69,7 +69,7 @@ fn turn() -> Event {
 }
 
 fn change(folder: &Folder, asker: &Asker, event: Event) -> Result<Answer, String> {
-    folder.change(asker, event, NOW, &mut |_| ())
+    folder.change(asker, event, &|| NOW, &mut |_| ())
 }
 
 fn may() -> Result<(), String> {
@@ -86,53 +86,60 @@ fn red() -> Judged {
 
 /// Each state of the file with each event. The holder is "tide" in this program; the other one is "neap" in another process.
 ///
-/// `M` the place is the asker's, `O` another's, `F` free, `-` overtaken, `?` not known, `!` an error, which has to say why. After anything but
-/// `M` the file is as it was before.
+/// `M` the place is the asker's, `O` another's, `F` free, `-` overtaken, `x` it may not, `?` not known, `!` an error, which has to say why. After
+/// anything but `M` the file is as it was before. Three times: the asker may be watched, may not, and nobody knows.
 #[test]
 fn every_event_in_every_state_of_the_file() {
     #[derive(Clone, Copy, PartialEq)]
     enum State {
         Missing,
-        Holds(&'static str, u64),
+        Holds(&'static str, i64),
         Text(&'static str, &'static str),
         Folder,
         Locked,
         Unwritable,
+        DamagedUnwritable,
         Unseen,
     }
     use State::*;
-    let month = LATER + 30 * 86_400 * 1_000_000;
-    // The events: the holder's turn ends, another's turn ends, the holder pauses, another asks, another wants it.
+    let month = LATER + 30 * 86_400;
+    // The events: the holder's turn ends, another's turn ends, the holder pauses, another asks, another wants it, the holder's turn fails.
     let rows = [
-        (Missing, "MMFMM"),
-        (Holds("in time", EARLIER), "MOMOM"),
-        (Holds("something later was told", LATER + 1), "-O-O-"),
-        (Holds("the clock was ahead", month), "MOMOM"),
-        (Text("damaged", "{"), "!!!!M"),
-        (Text("empty", ""), "!!!!M"),
-        (Text("older", r#"{"format":0}"#), "MMFMM"),
-        (Text("newer", r#"{"format":2}"#), "!!!!!"),
-        (Folder, "!!!!!"),
+        (Missing, ["MMFMMF", "xxFxxF", "??F??F"]),
+        (Holds("in time", EARLIER), ["MOMOMM", "MOMOxM", "MOMO?M"]),
+        (Holds("something later was told", LATER + 1), ["-O-O--"; 3]),
+        (Holds("the clock was ahead", month), ["MOMOMM", "MOMOxM", "MOMO?M"]),
+        (Text("damaged", "{"), ["!!!!M!", "!!!!x!", "!!!!?!"]),
+        (Text("empty", ""), ["!!!!M!", "!!!!x!", "!!!!?!"]),
+        (Text("older", r#"{"format":0}"#), ["MMFMMF", "xxFxxF", "??F??F"]),
+        (Text("newer", r#"{"format":2}"#), ["!!!!!!"; 3]),
+        (Folder, ["!!!!!!"; 3]),
         // The end of a turn and a pause wait until the lock is free.
-        (Locked, "MOM!!"),
-        (Unwritable, "!O!O!"),
-        (Unseen, "M?M?M"),
+        (Locked, ["MOM!!M"; 3]),
+        (Unwritable, ["!O!O!!", "!O!Ox!", "!O!O?!"]),
+        (DamagedUnwritable, ["!!!!!!", "!!!!x!", "!!!!?!"]),
+        (Unseen, ["M?M?MM", "M?M?xM", "M?M??M"]),
     ];
+    let may = [Fact::Is(true), Fact::Is(false), Fact::NotKnown("claude gave no list")];
+    let rows = rows
+        .iter()
+        .flat_map(|(state, columns)| may.iter().zip(columns).map(|(may, expected)| (*state, may, *expected)));
     let events = [
         ("tide", turn()),
         ("neap", turn()),
         ("tide", Event::Paused(Pause::Stopped)),
         ("neap", Event::Asked),
         ("neap", Event::Here),
+        ("tide", Event::Failed),
     ];
-    for (state, expected) in rows {
+    for (state, may, expected) in rows {
         for ((session, event), expected) in events.iter().zip(expected.chars()) {
             let dir = tempfile::tempdir().unwrap();
             let folder = folder_in(
                 &dir,
                 Machine {
                     presence: if state == Unseen { |_| Presence::Unknown } else { REAL.presence },
-                    write: if state == Unwritable {
+                    write: if matches!(state, Unwritable | DamagedUnwritable) {
                         |_, _| Err("full".into())
                     } else {
                         REAL.write
@@ -147,11 +154,13 @@ fn every_event_in_every_state_of_the_file() {
                 Folder => "a folder",
                 Locked => "locked",
                 Unwritable => "can't be written",
+                DamagedUnwritable => "damaged, and can't be written",
                 Unseen => "nobody knows whether the holder runs",
             };
             let before = match state {
                 Missing | Folder => None,
                 Text(_, text) => Some(text.to_string()),
+                DamagedUnwritable => Some("{".into()),
                 Holds(_, last) => Some(Place { last, ..held() }.render().unwrap()),
                 Locked | Unwritable | Unseen => Some(held().render().unwrap()),
             };
@@ -162,8 +171,11 @@ fn every_event_in_every_state_of_the_file() {
                 std::fs::create_dir(&file).unwrap();
             }
             let process = if *session == "tide" { me() } else { gone() };
-            let who = asker(session, process);
-            let what = format!("{name}: {session} {event:?}");
+            let who = Asker {
+                may: may.clone(),
+                ..asker(session, process)
+            };
+            let what = format!("{name}: {session} {event:?} {may:?}");
             let answer = if state == Locked {
                 let lock = folder.dir.join("place.lock");
                 let lock = LockWait::new(&lock, "a test").take(&mut |_| ()).unwrap();
@@ -172,7 +184,7 @@ fn every_event_in_every_state_of_the_file() {
                     let waits = s.spawn({
                         let (folder, who, event) = (&folder, &who, event.clone());
                         move || {
-                            let done = folder.change(who, event, NOW, &mut |said| tx.send(said.to_string()).unwrap());
+                            let done = folder.change(who, event, &|| NOW, &mut |said| tx.send(said.to_string()).unwrap());
                             drop(tx);
                             done
                         }
@@ -202,9 +214,7 @@ fn every_event_in_every_state_of_the_file() {
             if expected == 'M' {
                 let after = folder.place().unwrap().unwrap();
                 assert_eq!((after.session.as_str(), after.process), (*session, process), "{what}");
-            } else if let Some(before) = before
-                && name != "older"
-            {
+            } else if let Some(before) = before {
                 assert_eq!(std::fs::read_to_string(&file).unwrap(), before, "{what}");
             }
             let aside = matches!(name, "damaged" | "empty") && expected == 'M';
@@ -216,6 +226,36 @@ fn every_event_in_every_state_of_the_file() {
             assert_eq!(folder.aside(), Ok(expected), "{what}");
         }
     }
+}
+
+/// Whoever waits for the lock may read what happened after the wait began. That is no time in the future.
+#[test]
+fn the_time_is_read_when_the_wait_is_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = folder_in(&dir, WHOLE);
+    let lock = folder.dir.join("place.lock");
+    let lock = LockWait::new(&lock, "a test").take(&mut |_| ()).unwrap();
+    let now = std::sync::atomic::AtomicI64::new(NOW);
+    std::thread::scope(|s| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (folder, now) = (&folder, &now);
+        let late = s.spawn(move || {
+            let now = || now.load(std::sync::atomic::Ordering::SeqCst);
+            folder.change(&asker("tide", me()), turn(), &now, &mut |said| tx.send(said.to_string()).unwrap())
+        });
+        rx.recv().unwrap();
+        // Two minutes later the person pressed Esc, which is told first.
+        let paused = Place {
+            last: NOW + 2 * MIN,
+            paused: Some(Pause::Stopped),
+            ..held()
+        };
+        folder.write(PLACE, &paused.render().unwrap()).unwrap();
+        now.store(NOW + 3 * MIN, std::sync::atomic::Ordering::SeqCst);
+        drop(lock);
+        assert_eq!(late.join().unwrap(), Ok(Answer::Overtaken));
+        assert_eq!(folder.place(), Ok(Some(paused)));
+    });
 }
 
 /// The table asks for the presence through the folder, and this is what each answer means.
@@ -293,7 +333,8 @@ fn the_next_watcher_knows_what_was_said() {
     assert_eq!([said(&second, 6), said(&second, 124), said(&second, 125)], [false, false, true]);
 }
 
-/// Somebody asks whether the session may be woken only when something is due, and before it stands as said.
+/// Somebody asks whether the session may be woken only when something is due, and before it stands as said. What begins while a question is open
+/// is counted from then.
 #[test]
 fn what_may_not_be_said_now_is_due_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -305,7 +346,12 @@ fn what_may_not_be_said_now_is_due_again() {
             asked.set(asked.get() + 1);
             if open { Err("a question is open".to_string()) } else { Ok(()) }
         };
-        watch.look(&red(), CheckIn::Off, NOW, NOW + minute * MIN, &may).0
+        let mut judged = red();
+        if minute >= 6 {
+            let kind = Kind::Red { entry: 8, run: 51 };
+            judged.findings.push(Finding { kind, since: None });
+        }
+        watch.look(&judged, CheckIn::Off, NOW, NOW + minute * MIN, &may).0
     };
     assert_eq!((look(0, true), asked.get()), (Outcome::Nothing, 0));
     for minute in [5, 6, 7] {
@@ -314,8 +360,11 @@ fn what_may_not_be_said_now_is_due_again() {
         };
         assert_eq!((due.findings.len(), why.as_str()), (1, "a question is open"));
     }
-    assert!(matches!(look(8, false), Outcome::Say(_)));
-    assert_eq!((look(9, false), asked.get()), (Outcome::Nothing, 4));
+    let Outcome::Say(due) = look(11, false) else {
+        panic!("nothing is said");
+    };
+    assert_eq!(due.findings.len(), 2);
+    assert_eq!((look(12, false), asked.get()), (Outcome::Nothing, 4));
 }
 
 /// Without a record a finding could be said every minute, so only the check-in is left, and somebody hears why. One damage costs one waking.

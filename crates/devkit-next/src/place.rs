@@ -34,12 +34,15 @@ pub struct Place {
     pub process: Process,
     /// Since when, in seconds since the Unix epoch.
     pub since: i64,
-    /// When the last turn end or pause happened that the holder told, else when it took the place, in microseconds since the Unix epoch.
-    pub last: u64,
+    /// When the last turn end or pause happened that the holder told, else when it took the place, in seconds since the Unix epoch.
+    pub last: i64,
     /// The newest watcher. An older one ends when it sees another name here.
     pub watcher: Option<Process>,
     /// Set while nobody may be woken.
     pub paused: Option<Pause>,
+    /// When a turn ended with an error or was stopped by a program, in seconds since the Unix epoch, until one ends normally. The harness begins
+    /// no watcher at such an end.
+    pub failed: Option<i64>,
     /// How many jobs the session had scheduled for itself at the end of its last turn. They may wake it too.
     pub jobs: Option<usize>,
 }
@@ -69,8 +72,9 @@ pub struct Asker {
     pub session: String,
     /// Its process.
     pub process: Process,
-    /// When it happened, in microseconds since the Unix epoch. It is told later, and what happened after it can be told first.
-    pub at: u64,
+    /// When it happened, in seconds since the Unix epoch. It is told later, and what happened after it can be told first. `None`: nobody knows,
+    /// so it counts as told in time, and it makes nothing older than itself.
+    pub at: Option<i64>,
     /// Whether it may take a free place: only a session with a person before it, in the project's main checkout.
     pub may: Fact<bool>,
 }
@@ -89,6 +93,8 @@ pub enum Event {
     },
     /// Nobody may be woken now.
     Paused(Pause),
+    /// A turn of it ended with an error, or a program stopped it.
+    Failed,
     /// Somebody in it asked what stands still.
     Asked,
     /// It wants the place, also when another session has it.
@@ -114,6 +120,9 @@ pub enum Answer {
 
 /// The place after `event` of `asker`. `runs` says whether the process that holds the place still runs, and `now` is in seconds since the
 /// Unix epoch.
+///
+/// Known limit: what happens in a session that isn't watched is not kept. When the end of its first turn with a helper is told after the stop of
+/// the turn behind it, the session gets the place without that pause, until its next turn ends or is stopped.
 pub fn step(
     place: Option<Place>,
     runs: Fact<bool>,
@@ -127,7 +136,7 @@ pub fn step(
             // Whoever only asks hears whose it is, however late.
             let answer = match event {
                 Event::Asked | Event::Here => Answer::Mine,
-                Event::TurnEnded { .. } | Event::Paused(_) => Answer::Overtaken,
+                Event::TurnEnded { .. } | Event::Paused(_) | Event::Failed => Answer::Overtaken,
             };
             return (place, answer);
         }
@@ -142,21 +151,27 @@ pub fn step(
         session: String::new(),
         process: asker.process,
         since: now,
-        last: asker.at,
+        last: asker.at.unwrap_or(now),
         watcher: None,
         paused: None,
+        failed: None,
         jobs: None,
     });
     held.session.clone_from(&asker.session);
     match event {
         Event::TurnEnded { watcher, jobs, .. } => {
-            held.last = asker.at;
+            held.last = asker.at.unwrap_or(held.last);
             held.watcher = Some(watcher);
             held.jobs = jobs;
+            held.failed = None;
             held.paused = None;
         }
+        Event::Failed => {
+            held.last = asker.at.unwrap_or(held.last);
+            held.failed = Some(now);
+        }
         Event::Paused(why) => {
-            held.last = asker.at;
+            held.last = asker.at.unwrap_or(held.last);
             held.paused = Some(why);
         }
         Event::Asked | Event::Here => {}
@@ -164,11 +179,10 @@ pub fn step(
     (Some(held), Answer::Mine)
 }
 
-/// Whether the holder told something that happened later than this. A last time after now is none: the clock was wrong, and it would shut out
-/// everything until then.
+/// Whether the holder told something that happened later than this. In the same second the one that is told last holds. A last time after now
+/// is none: the clock was wrong, and it would shut out everything until then.
 fn overtaken(held: &Place, asker: &Asker, now: i64) -> bool {
-    let known = i64::try_from(held.last / 1_000_000).is_ok_and(|secs| secs <= now);
-    known && asker.at < held.last
+    held.last <= now && asker.at.is_some_and(|at| at < held.last)
 }
 
 /// Whether `asker` gets a place that isn't its own.
@@ -194,7 +208,7 @@ fn may_take(
     }
     let wants = match event {
         Event::Here | Event::Asked => Fact::Is(true),
-        Event::Paused(_) => Fact::Is(false),
+        Event::Paused(_) | Event::Failed => Fact::Is(false),
         // A new process goes on with the session, or the session leads somebody. A window that works alone doesn't take the place.
         Event::TurnEnded { .. } if place.is_some_and(|p| p.session == asker.session) => {
             Fact::Is(true)

@@ -17,6 +17,9 @@ const WAITS: &[&str] = &[
     "tools/paddock-dev/src/ci_runs/fix_items.rs",
     "tools/paddock-dev/src/deps_cache.rs",
     "tools/paddock-dev/src/land/real.rs",
+    "tools/paddock-dev/src/next/folder.rs",
+    // A test holds the lock as another program would.
+    "tools/paddock-dev/src/next/folder_tests.rs",
     "tools/paddock-dev/src/pre_push/exec.rs",
     "tools/paddock-dev/src/prerequisites/mod.rs",
     "tools/paddock-dev/src/queue/real.rs",
