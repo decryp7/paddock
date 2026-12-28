@@ -1083,6 +1083,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "devkit-build-sweep"
+version = "0.1.0"
+dependencies = [
+ "paddock-env",
+ "paddock-testkit",
+ "paddock-workspace-hack",
+ "tempfile",
+]
+
+[[package]]
 name = "devkit-roadmap"
 version = "0.1.0"
 dependencies = [
