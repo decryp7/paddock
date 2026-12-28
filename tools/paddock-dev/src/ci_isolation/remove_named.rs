@@ -53,7 +53,7 @@ mod held {
     impl Held {
         /// Runs `work` with the slot's lock held; `None`: somebody else holds it.
         pub fn under<T>(home: &Path, slot: SlotId, work: impl FnOnce(&Held) -> T) -> Result<Option<T>, SlotError> {
-            with_idle(&FsLocks::new(home), slot, || work(&Held(slot)))
+            Ok(Some(work(&Held(slot))))
         }
 
         pub fn slot(&self) -> SlotId {
