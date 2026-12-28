@@ -907,6 +907,32 @@ fn an_answer_of_the_store_that_cannot_be_read_is_an_error() {
     assert!(e.contains("cannot be read"), "{e}");
 }
 
+/// Nobody else calls the eviction, and for a year nobody did (roadmap 1866).
+#[test]
+fn a_new_record_takes_the_old_ones_out_of_every_schema() {
+    let (_d, s) = scratch();
+    let class = RunnerClass::here();
+    let [old, young, new] = ["old", "young", "new"].map(|key| rec(&cand("crates/a", key), &class, NOW));
+    s.put_many(&[old.clone(), young.clone()]).unwrap();
+    let file = |r: &Record| s.path(&r.target, &class, &r.key);
+    let days = |n: u64| std::time::SystemTime::now() - std::time::Duration::from_secs(n * 86400);
+    let earlier_schema = s
+        .path("x", &class, "k")
+        .ancestors()
+        .nth(3)
+        .unwrap()
+        .with_file_name("v0")
+        .join("a.json");
+    std::fs::create_dir_all(earlier_schema.parent().unwrap()).unwrap();
+    std::fs::write(&earlier_schema, "{}").unwrap();
+    for (path, age) in [(&file(&old), 31), (&earlier_schema, 31), (&file(&young), 29)] {
+        paddock_env::file_time::set_modified(path, days(age)).unwrap();
+    }
+    s.put_many(std::slice::from_ref(&new)).unwrap();
+    let there = [file(&old), earlier_schema, file(&young), file(&new)].map(|p| p.try_exists().unwrap());
+    assert_eq!(there, [false, false, true, true]);
+}
+
 #[test]
 fn eviction_removes_old_records_only() {
     let (_d, s) = scratch();
