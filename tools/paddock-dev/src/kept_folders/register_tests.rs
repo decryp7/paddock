@@ -13,9 +13,11 @@ pub const MAX_GAPS: usize = 2;
 /// never counts).
 pub const RUST_MARKERS: &[&str] = &[
     "dev_targets(",
+    "dev_targets_in(",
     "trial_dir(",
     "state_dir(",
     "resolve_root(",
+    "root_setting(",
     "tool_cache::home(",
     "with_target_dir(",
 ];
@@ -250,7 +252,8 @@ pub fn problems(register: &Register, found: &[String]) -> Vec<String> {
     for n in named {
         if !found.iter().any(|f| f == n) {
             out.push(format!(
-                "{REGISTER} names {n}, which no longer derives a kept folder's root: remove the line (lists only shrink, ER-46)"
+                "{REGISTER} names {n}, which no longer derives a kept folder's root by a call that RUST_MARKERS or TEXT_MARKERS names. \
+                 Look first whether it now makes that root by another call: then name that call there and leave the line; else remove the line"
             ));
         }
     }

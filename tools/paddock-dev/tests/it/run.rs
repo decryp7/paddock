@@ -153,6 +153,17 @@ fn typed_step(installed: bool) -> (String, String) {
     (std::fs::read_to_string(&order).unwrap(), said.into_owned())
 }
 
+/// A step in a repository that git cannot read runs, and what it goes without is said once.
+#[test]
+fn a_worktree_that_is_not_known_is_said_once() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join(".git"), "no git file").unwrap();
+    let step = tool(&d.path().join("bin"), "built");
+    let (code, _, err) = dev(d.path(), &d.path().join("dt"), &["run", "--", step.to_str().unwrap()]);
+    assert_eq!(code, 3, "{err}");
+    assert_eq!(err.matches("without the folders of its worktree").count(), 1, "{err}");
+}
+
 #[test]
 fn a_line_that_is_none_and_a_name_that_is_gone_say_what_to_type() {
     let d = tempfile::tempdir().unwrap();

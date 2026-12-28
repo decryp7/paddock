@@ -68,8 +68,10 @@ pub fn folder(repo: &Repo, workspace: &str, env: &dyn Fn(&str) -> Option<String>
 ///
 /// Why a folder has none now.
 pub fn record_named(typed: &[String], worktree: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
-    let repo = Repo::discover(worktree).map_err(|why| why.to_string())?;
-    match crate::places::dev_targets_in(&repo, env) {
+    let targets = Repo::discover(worktree)
+        .map_err(super::ops::git_failure)
+        .and_then(|repo| crate::places::dev_targets_in(&repo, env));
+    match targets {
         Ok(targets) => record_named_in(typed, worktree, &targets),
         // No such folder is set up here, so no clean-up looks for one and no record is missed
         Err(why) if why.exit == paddock_cli::Exit::Usage => Ok(()),
