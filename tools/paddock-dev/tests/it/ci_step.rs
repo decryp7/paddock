@@ -184,9 +184,10 @@ fn a_phase_names_the_tests_that_could_not_look_and_keeps_its_code() {
     let job = Job::new();
     std::fs::create_dir(job.dir.path().join("temp")).unwrap();
     std::fs::create_dir(job.repo().join("crates")).unwrap();
+    // A real test that nobody asks passes too.
     let blind = |test: &str| {
         format!(
-            r#"printf '{{"test":"{test}","package":"parts","reason":"no gauge","next":"install one"}}\n' >> "$PADDOCK_NOT_MEASURED_FILE""#
+            r#"printf '{{"test":"{test}","package":"parts","reason":"no gauge","next":"install one"}}\n' >> "${{PADDOCK_NOT_MEASURED_FILE:-/dev/null}}""#
         )
     };
     let (a, b) = (blind("t::a"), blind("t::b"));
