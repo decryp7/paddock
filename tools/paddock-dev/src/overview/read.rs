@@ -20,6 +20,7 @@ use crate::ci_runs::dispatch::{DISPATCH_ID, DispatchTag, RunKind};
 use crate::ci_runs::infra::Fault;
 use crate::ci_runs::step_log::FirstError;
 use crate::ci_runs::{fix_items, nightly_hold, role, tested};
+use crate::fan_out::held;
 use crate::git::Git;
 use crate::http::Http;
 use crate::job_outcome::JobOutcome;
@@ -120,7 +121,7 @@ struct Reached<'p> {
 impl Reached<'_> {
     /// How long the next request may take, or why there is none.
     fn time(&self) -> Asked<Duration> {
-        if let Some(why) = &*self.down.lock().unwrap_or_else(PoisonError::into_inner) {
+        if let Some(why) = &*held(self.down) {
             return Err(why.clone());
         }
         match TIME.saturating_sub((self.server.elapsed)()) {
@@ -240,7 +241,7 @@ fn each<T: Send>(items: impl IntoIterator<Item = u64>, answer: impl Fn(u64) -> T
             s.spawn(|| {
                 while let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let answer = answer(*item);
-                    out.lock().unwrap_or_else(PoisonError::into_inner).insert(*item, answer);
+                    held(&out).insert(*item, answer);
                 }
             });
         }

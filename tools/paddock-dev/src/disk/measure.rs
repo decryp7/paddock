@@ -1,6 +1,7 @@
 //! Sizes and the bounded worker pool: a folder's size on disk, measured with a time limit, and the folders measured in
 //! parallel (ER-20: a few threads for an SSD, never one thread per folder).
 
+use crate::fan_out::held;
 use paddock_env::{There, there};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -68,7 +69,7 @@ pub fn folder_size_on(dir: &Path, limit: Duration, threads: usize) -> Size {
             s.spawn(|| {
                 loop {
                     let next = {
-                        let mut w = walk.lock().unwrap_or_else(PoisonError::into_inner);
+                        let mut w = held(&walk);
                         loop {
                             if let Some(d) = w.todo.pop() {
                                 w.reading += 1;
@@ -82,7 +83,7 @@ pub fn folder_size_on(dir: &Path, limit: Duration, threads: usize) -> Size {
                     };
                     let Some(d) = next else { break };
                     let below = read_folder(&d, deadline, &seen, &total, &late, &unread);
-                    let mut w = walk.lock().unwrap_or_else(PoisonError::into_inner);
+                    let mut w = held(&walk);
                     w.reading -= 1;
                     if late.load(Ordering::Relaxed) {
                         w.todo.clear();
@@ -137,7 +138,7 @@ fn read_folder(
             below.push(entry.path());
         }
         if let Some(id) = link_id(&m)
-            && !seen.lock().unwrap_or_else(PoisonError::into_inner).insert(id)
+            && !held(seen).insert(id)
         {
             continue;
         }

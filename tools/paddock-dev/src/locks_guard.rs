@@ -18,6 +18,7 @@
 //! Metadata comes through [`Metadata`], so the parsing and the comparison are tested on fixtures and the real cargo only on path-only
 //! workspaces in a scratch folder (no registry).
 
+use crate::fan_out::held;
 use crate::locks::{Kind, Runner, Target, check_all, plan, program_for};
 use paddock_cli::{CliError, Exit, Report};
 use paddock_proc::{command, run_bounded};
@@ -367,7 +368,7 @@ pub fn measure(runner: &dyn Runner, meta: &dyn Metadata, root: &Path, tracked: &
                     let i = next.fetch_add(1, Ordering::SeqCst);
                     let Some(t) = cargo.get(i) else { break };
                     let r = meta.metadata(&root.join(&t.dir));
-                    results.lock().unwrap_or_else(|p| p.into_inner()).push((i, r));
+                    held(&results).push((i, r));
                 }
             });
         }

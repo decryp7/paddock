@@ -5,6 +5,7 @@
 //! content: commands, refs, shas, run ids and the tools' own error lines only.
 
 use super::Step;
+use crate::fan_out::held;
 use crate::runs::landing_events::BRANCH_OVER;
 use serde_json::{Map, Value, json};
 use std::io::Write;
@@ -182,7 +183,7 @@ impl Events {
 
     /// The shared state; a thread that panicked while writing leaves it usable (the lines are plain text).
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        held(&self.inner)
     }
 
     /// Opens `step` for `branch`: a start event and a console line.

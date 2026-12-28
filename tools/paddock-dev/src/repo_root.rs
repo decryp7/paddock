@@ -1,5 +1,6 @@
 //! The repository root a command works in: the folder it was given, else the top of the git checkout the current folder is in.
 //! One definition for every `--root` option (ER-22); it lives in the core layer because host, repo, ci and gates commands all use it.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::git::Git;
 use paddock_cli::CliError;
@@ -10,8 +11,18 @@ pub fn repo_root(given: Option<&Path>) -> Result<PathBuf, CliError> {
     if let Some(r) = given {
         return Ok(r.to_path_buf());
     }
-    let cwd = std::env::current_dir().map_err(|e| CliError::failure(format!("The current folder cannot be read: {e}.")))?;
-    repo_root_from(&cwd, None)
+    repo_root_from(&here()?, None)
+}
+
+/// The current folder.
+///
+/// # Errors
+/// It can't be read, or it is gone.
+pub fn here() -> Result<PathBuf, CliError> {
+    std::env::current_dir().map_err(|e| {
+        CliError::failure(format!("The current folder cannot be read: {e}."))
+            .with_hint("Change to a folder that is there and run it again.")
+    })
 }
 
 /// [`repo_root`] for a given current folder (the part a test can drive).

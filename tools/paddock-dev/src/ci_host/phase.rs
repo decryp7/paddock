@@ -9,11 +9,12 @@
 //! ended with the phase when it is abandoned. A file-system call that hangs is abandoned and the process ends with the step.
 
 use super::Step;
+use crate::fan_out::held;
 use paddock_env::{There, there};
 use paddock_proc::gone::{self, ThisMachine, wait_gone_on};
 use paddock_proc::{Leftover, OsSource, Presence, ProcessId, ProcessSource, Progress, STALL};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 /// The programs a phase runs, which its caller may have to give up on: a captured [`ToolCall`](crate::ci_tool::ToolCall)
@@ -104,7 +105,7 @@ impl Held {
     /// A program started: `id` is its identity, `None` when its start time could not be read.
     pub(crate) fn note(&self, id: Option<ProcessId>) {
         let ended_at_once = {
-            let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut s = held(&self.state);
             match id {
                 Some(id) if !s.closed => s.running.push(id),
                 Some(_) => {}
@@ -119,7 +120,7 @@ impl Held {
 
     /// Whether the phase was given up, so a program of it did not end by itself.
     pub(crate) fn given_up(&self) -> bool {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).closed
+        held(&self.state).closed
     }
 
     /// Ends every program noted so far and every one noted later; returns once they are gone, however long the machine takes for it. Those
@@ -132,7 +133,7 @@ impl Held {
     fn end_all_on(&self, on: &impl Machine, say: &mut dyn FnMut(&str)) -> EndedAll {
         let began = on.now();
         let (running, unidentified) = {
-            let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut s = held(&self.state);
             s.closed = true;
             (std::mem::take(&mut s.running), s.unidentified)
         };

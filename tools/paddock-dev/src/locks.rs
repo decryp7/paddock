@@ -6,6 +6,7 @@
 //! `verify`; `locks guard` uses it). `sync` runs only cargo, cargo-hakari and npm to regenerate
 //! them; a lockfile is never edited by hand (ER-40). The commands run through a [`Runner`], so the plan is tested without them.
 
+use crate::fan_out::held;
 use crate::release_isolation::pathfind::{extensions, find_program};
 use paddock_cli::{CliError, Exit, Report};
 use paddock_proc::{Limits, command, run_bounded};
@@ -228,7 +229,7 @@ pub fn check_all(runner: &dyn Runner, root: &Path, targets: &[Target]) -> Vec<St
                     let i = next.fetch_add(1, Ordering::SeqCst);
                     let Some(t) = targets.get(i) else { break };
                     if let Some(stale) = check_one(runner, root, t) {
-                        found.lock().unwrap_or_else(|p| p.into_inner()).push((i, stale));
+                        held(&found).push((i, stale));
                     }
                 }
             });

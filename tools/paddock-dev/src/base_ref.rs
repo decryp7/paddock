@@ -12,6 +12,7 @@
 //! and returned as written. One answer per clone and remote branch is kept for the process, so a run that reads the base many times asks the
 //! remote once.
 
+use crate::fan_out::held;
 use crate::git::Git;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -34,11 +35,11 @@ pub fn resolve(root: &Path, base_ref: &str) -> Result<String, String> {
     };
     refuse_a_service_under_test(&git, &remote);
     let key = (root.to_path_buf(), format!("{remote}/{branch}"));
-    if let Some(known) = ANSWERS.lock().unwrap_or_else(|p| p.into_inner()).get(&key) {
+    if let Some(known) = held(&ANSWERS).get(&key) {
         return known.clone();
     }
     let answer = ask_remote(root, &git, &remote, &branch);
-    ANSWERS.lock().unwrap_or_else(|p| p.into_inner()).insert(key, answer.clone());
+    held(&ANSWERS).insert(key, answer.clone());
     answer
 }
 
