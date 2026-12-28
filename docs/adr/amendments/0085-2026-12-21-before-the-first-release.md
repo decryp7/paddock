@@ -3,6 +3,8 @@
 - Status: Proposed (2026-12-21). Adds to the gating list of §8; branch `fix/ci-app-legs-token`.
 - Why: `tools/paddock-dev/tests/it/job_credentials.rs` names what it leaves open. A comment in a test reminds nobody when a tag is asked for.
 
+Neither of the two is built yet (note, 28 December 2026). They belong to the roadmap entries 1597 and 1696.
+
 The next tag of an app also needs, in this order:
 
 1. **The signing job** (decision 819 of 2026-12-20; §7 D7): the updater's key only in a job of its own that starts no built file. It closes the two lines

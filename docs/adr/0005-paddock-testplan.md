@@ -3,6 +3,8 @@
 - Status: proposed (2026-10-23)
 - Related: Sighter proposal section 7.2 and 7.3; Pacenotes requirements and tests plugins
 
+**State, 28 December 2026:** the crate is on `main` with its tests. No program uses it yet, because neither Sighter nor Pacenotes has code.
+
 ## Context
 
 Pacenotes drafts UI test cases from requirements; Sighter imports them, runs them, and returns results so Pacenotes can show
