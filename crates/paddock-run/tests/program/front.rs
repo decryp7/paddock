@@ -243,6 +243,23 @@ fn a_line_that_the_log_refuses_is_said() {
     assert_eq!(code, 7);
     let about = "no command rule judged this `cargo`";
     assert_eq!(said.contains(about), cfg!(windows), "{said}");
+    // On record it would be too, in a folder where a file stands.
+    let runs = f.w.path("no-folder");
+    std::fs::write(&runs, "").unwrap();
+    let recorded = [
+        AGENT,
+        no_log,
+        ("DEVKIT_RECORD", "1"),
+        ("DEVKIT_RUN_LOGS", runs.to_str().unwrap()),
+    ];
+    let (code, said) = lost(&recorded, "damaged");
+    assert_eq!(code, 7);
+    for about in [
+        about,
+        "the record of this `cargo` is missing or lacks its end (no run log: ",
+    ] {
+        assert_eq!(said.contains(about), cfg!(windows), "{about}: {said}");
+    }
     // The controls: a log that takes the line, and a command about which there is none.
     assert_eq!(lost(&[AGENT], RULES), (77, String::new()));
     assert_eq!(lost(&[no_log], RULES), (7, String::new()));

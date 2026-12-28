@@ -4,12 +4,12 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
-### The front of a typed command loses no line without a word (roadmap 1888)
+### The front of a typed command says which line about it is lost (roadmap 1888)
 
 - Windows: the front waits for the lines and the record that it writes beside a typed command when that command has ended, 5 s at most, and only when
-  they aren't written yet. It gave each of them 100 ms, some before the command started. With a writer held for 0.15 s or longer the line was lost
-  nearly every time, and with one held for a second the command's record too, both without a word. A nightly was red by such a lost line; its disk
-  was slow then. That this was the reason fits, but isn't proven.
+  they aren't written yet. The last second is for the line about a record that is late. It gave each of them 100 ms, some before the command
+  started. With a writer held for 0.15 s or longer the line was lost nearly every time, and with one held for a second the command's record too,
+  both without a word. A nightly was red by such a lost line; its disk was slow then. That this was the reason fits, but isn't proven.
 - A line that the troubleshooting log may lack is said on the screen, with the reason, for example "Access is denied". When it is the line about a
   missing record, the message says that a view of the records doesn't count it. On macOS and Linux this holds for a refused command; for the
   others the screen is the tool's by then. The process beside the command waits up to 30 s for the log there. It gave up after 2 s.

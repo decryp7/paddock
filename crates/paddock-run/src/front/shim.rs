@@ -8,6 +8,8 @@ use crate::boot::{self, env_get, to_errors};
 use crate::clock::SystemClock;
 use crate::exit;
 use crate::front::judge;
+#[cfg(not(unix))]
+use crate::front::lines::Until;
 use crate::front::lines::{self, Lines};
 use crate::front::project;
 use crate::front::record::{Beside, Ended, Gap, Typed};
@@ -243,15 +245,10 @@ fn cannot_run(cmd: &Command, why: &std::io::Error) -> String {
     format!("front: cannot run {real}: {why}. Next: check that the file is executable")
 }
 
-/// The moment until which a person may be made to wait for what is still to be written.
-fn at_most() -> Instant {
-    // clock: matter — a disk that does not answer must not hold a command that a person typed; what may be missing is said
-    Instant::now() + last_lines()
-}
-
-/// Waits for `lines`, and says which of them the log may lack.
+/// Waits for `lines` as long as a person may be made to wait, and says which of them the log may lack.
 fn settle(lines: Lines) {
-    lines.settle(at_most(), &tell);
+    // clock: matter — a disk that does not answer must not hold a command that a person typed; what may be missing is said
+    lines.settle(Instant::now() + last_lines(), &tell);
 }
 
 /// A line of the front itself on the command's errors.
@@ -472,7 +469,8 @@ fn recorded(
         how: Ok(code),
         took: begun.elapsed(),
     };
-    lines::after_the_tool(tool, (beside, end), gap, lines, at_most(), &tell);
+    let until = Until::after(last_lines());
+    lines::after_the_tool(tool, (beside, end), gap, lines, until, &tell);
     code
 }
 

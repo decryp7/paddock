@@ -6,6 +6,7 @@
 use crate::procutil::*;
 use paddock_testkit::TestCommand;
 use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -1050,16 +1051,19 @@ fn a_front_that_gets_no_helper_leaves_a_line_too() {
         );
     }
     let r = rig();
+    in_force(&r, "damaged");
     let build = |before: &str| {
         let line = format!("{before}exec \"$F/cargo\" build");
-        let done = in_a_shell(&r, "#!/bin/sh\necho real\n", &line);
-        let done = { done }.output().unwrap();
+        let mut c = in_a_shell(&r, "#!/bin/sh\necho real\n", &line);
+        let done = c.env("CLAUDE_CODE_CHILD_SESSION", "1").output().unwrap();
         assert_eq!(String::from_utf8_lossy(&done.stdout), "real\n");
         assert!(done.status.success());
     };
     build("ulimit -u 1; ");
     let said = not_on_record(&r);
     assert!(said.contains("no helper could be started"), "{said}");
+    // Nobody is left who could still write it.
+    assert_eq!(unjudged(&r), 1);
     assert!(ended(&r).is_empty());
     // The control: with room for one it is on record.
     build("");
@@ -1349,11 +1353,50 @@ fn a_command_that_no_rule_could_judge_keeps_its_record() {
     );
     assert!(out.contains("real-cargo test"), "{out}");
     assert_eq!(ends(&r, 1), [0]);
-    wait_until("the log says that no rule judged it", || {
-        let logs = below(&r.w.root().join("logs"));
-        let said = "no command rule judged a typed command";
-        logs.iter().any(|(_, text)| text.contains(said))
+    wait_until("the log says that no rule judged it", || unjudged(&r) == 1);
+}
+
+/// How many lines of the troubleshooting log say that no rule judged a typed command.
+fn unjudged(r: &Rig) -> usize {
+    let logs = below(&r.w.root().join("logs"));
+    let said = |text: &str| {
+        text.matches("no command rule judged a typed command")
+            .count()
+    };
+    logs.iter().map(|(_, text)| said(text)).sum()
+}
+
+/// Nobody waits for the helper, so its line has more time than the short wait of a run: the disk answers only after that.
+#[test]
+fn a_line_of_the_helper_outlasts_a_slow_disk() {
+    let r = rig();
+    in_force(&r, "damaged");
+    let log = r.w.path("slow");
+    let made = paddock_proc::command("mkfifo").arg(&log).status();
+    assert!(made.unwrap().success());
+    let agent = [
+        ("DEVKIT_RUN_LOG_FILE", log.to_str().unwrap()),
+        ("CLAUDE_CODE_CHILD_SESSION", "1"),
+    ];
+    let mut c = r.command(&["test"], &agent);
+    // As outside a test: with the long wait of a test nobody sees which one holds.
+    c.env_remove("DEVKIT_RUN_DISK_WAIT");
+    assert!(c.output().unwrap().status.success());
+    // clock: data — conformance: expiry-under-test — longer than the 2 s that a run waits for its disk
+    std::thread::sleep(Duration::from_secs(3));
+    let mut file = std::fs::File::options();
+    let file = file.read(true).write(true);
+    let mut file = file.custom_flags(libc::O_NONBLOCK).open(&log).unwrap();
+    wait_until("the helper has ended", || {
+        leaked_in(r.w.dir.path()).is_empty()
     });
+    let mut said = [0; 4096];
+    let n = file.read(&mut said).expect("the helper has written");
+    let said = String::from_utf8_lossy(&said[..n]);
+    assert!(
+        said.contains("no command rule judged a typed command"),
+        "{said}"
+    );
 }
 
 /// With no standard output nobody hears the refusal, so the exit code says it.

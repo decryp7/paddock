@@ -91,9 +91,16 @@ pub struct Beside {
 pub(super) fn on_its_thread<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Receiver<Result<T, String>> {
+    on(std::thread::Builder::new().name(THREAD.into()), work)
+}
+
+/// [`on_its_thread`], on `thread`.
+fn on<T: Send + 'static>(
+    thread: std::thread::Builder,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Receiver<Result<T, String>> {
     let (say, done) = channel();
     let not_started = say.clone();
-    let thread = std::thread::Builder::new().name(THREAD.into());
     // Whoever does not wait for the answer any more has said so.
     let started = thread.spawn(move || paddock_env::nobody_waits(say.send(Ok(work()))));
     if let Err(why) = started {
@@ -234,6 +241,18 @@ impl Typed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No system gives a thread a stack of an exbibyte.
+    #[test]
+    fn work_that_gets_no_thread_says_so_at_once() {
+        let thread = std::thread::Builder::new().stack_size(1 << 60);
+        let until = Instant::now() + paddock_testkit::HANG_GUARD;
+        let why = answer(&on(thread, || ()), until).unwrap_err();
+        assert!(
+            why.starts_with("the system gave no thread for it: "),
+            "{why}"
+        );
+    }
 
     #[test]
     fn of_git_the_subcommand_is_all_that_is_kept() {

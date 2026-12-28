@@ -7,6 +7,8 @@
 use crate::front::record::{Beside, Ended};
 use crate::front::record::{Gap, answer, on_its_thread};
 use std::sync::mpsc::Receiver;
+#[cfg(any(not(unix), test))]
+use std::time::Duration;
 use std::time::Instant;
 
 /// Lines on their way into the log. [`Lines::settle`] asks what became of them.
@@ -50,27 +52,48 @@ impl Lines {
 pub fn about(tool: &str, gap: &Gap) -> String {
     match gap {
         Gap::Missing(why) => format!(
-            "this `{tool}` is not on record ({why}), and a view of the records then does not count it as missing"
+            "the record of this `{tool}` is missing or lacks its end ({why}), and a view of the records then does not count that"
         ),
         Gap::NoCode(why) => format!("this `{tool}` is on record without its exit code ({why})"),
     }
 }
 
-/// The end of a front that waited for its tool: until `until`, the record, a line about its gap and the other `lines` have their time, all
-/// together. `gap` writes that line.
+/// Until when a front that waited for its tool waits for what it writes.
+#[cfg(any(not(unix), test))]
+pub struct Until {
+    /// For the record. What is left after it is for the line about a record that is late: a log that answers gets it.
+    record: Instant,
+    /// For everything.
+    all: Instant,
+}
+
+#[cfg(any(not(unix), test))]
+impl Until {
+    /// `limit` from now on, a fifth of it kept for the line about the record.
+    pub fn after(limit: Duration) -> Until {
+        let now = Instant::now();
+        Until {
+            record: now + limit * 4 / 5,
+            all: now + limit,
+        }
+    }
+}
+
+/// The end of a front that waited for its tool: `until` says how long the record, a line about its gap and the other `lines` are waited for.
+/// `gap` writes that line.
 #[cfg(any(not(unix), test))]
 pub fn after_the_tool(
     tool: &str,
     (record, end): (Beside, Ended),
     gap: impl FnOnce(&Gap) -> Result<(), String> + Send + 'static,
     mut lines: Lines,
-    until: Instant,
+    until: Until,
     say: &dyn Fn(&str),
 ) {
-    if let Err(why) = record.finish(end, until) {
+    if let Err(why) = record.finish(end, until.record) {
         lines.add(about(tool, &why), move || gap(&why));
     }
-    lines.settle(until, say);
+    lines.settle(until.all, say);
 }
 
 #[cfg(test)]
@@ -114,10 +137,14 @@ mod tests {
     /// command's record and `gap` the line about it.
     fn end(line: Option<When>, record: When, gap: When) -> (Vec<&'static str>, Vec<String>) {
         let gives_up = |when| matches!(when, JustAfter | Never);
-        let limit = if line.is_some_and(gives_up) || gives_up(record) {
-            Duration::ZERO
-        } else {
-            paddock_testkit::HANG_GUARD
+        let limit = |none| match none {
+            true => Instant::now(),
+            false => Instant::now() + paddock_testkit::HANG_GUARD,
+        };
+        let line_gives_up = line.is_some_and(gives_up);
+        let until = Until {
+            record: limit(line_gives_up || gives_up(record)),
+            all: limit(line_gives_up),
         };
         let log = Arc::new(Mutex::new(Vec::new()));
         let keep = |what| {
@@ -155,7 +182,7 @@ mod tests {
             (beside, ended),
             move |_| write(gap, &channel().1, kept),
             lines,
-            Instant::now() + limit,
+            until,
             &|line| said.lock().unwrap().push(line.to_string()),
         );
         for (when, go, what) in [
@@ -197,35 +224,44 @@ mod tests {
         ] {
             let (kept, mut said) = end(Some(when), AtOnce, AtOnce);
             // With no time left the record can be late too. Its rows are in the next test.
-            said.retain(|line| !line.contains("not on record"));
+            said.retain(|line| !line.contains("the record of"));
             assert_eq!(kept.contains(&"no rule"), in_the_log, "{when:?}");
             assert_eq!(said, says, "{when:?}");
         }
     }
 
-    /// A record that is missing is counted by a view, because a line about it is in the log. When that line is lost too, it is said.
+    /// A record that is missing or late is counted by a view, because a line about it is in the log: that line has time of its own. When it is
+    /// lost too, that is said.
     #[test]
     fn a_record_that_is_lost_is_in_the_log_or_said() {
         let lost = |record, gap| {
             vec![format!(
-                "front: the troubleshooting log may lack a line: this `cargo` is not on record ({record}), and a view of the records then does not count it as missing. The reason: {gap}"
+                "front: the troubleshooting log may lack a line: the record of this `cargo` is missing or lacks its end ({record}), and a view of the records then does not count that. The reason: {gap}"
             )]
         };
         for (record, gap, in_the_log, says) in [
             (AtOnce, AtOnce, vec!["record"], vec![]),
             (JustBefore, AtOnce, vec!["record"], vec![]),
+            (JustAfter, AtOnce, vec!["gap", "record"], vec![]),
             (JustAfter, Refused, vec!["record"], lost(LATE, NO)),
+            (Never, AtOnce, vec!["gap"], vec![]),
             (Never, Refused, vec![], lost(LATE, NO)),
             (Refused, AtOnce, vec!["gap"], vec![]),
             (Refused, Refused, vec![], lost(NO, NO)),
         ] {
             let (kept, said) = end(None, record, gap);
             assert_eq!(kept, in_the_log, "{record:?}, {gap:?}");
-            // With no time left, the line about the gap can be asked for before it has its answer.
-            let (late, no) = (format!("reason: {LATE}"), format!("reason: {NO}"));
-            let said: Vec<_> = said.iter().map(|l| l.replace(&late, &no)).collect();
             assert_eq!(said, says, "{record:?}, {gap:?}");
         }
+    }
+
+    /// The line about a late record has a part of the time, and all of it together is what the front was given.
+    #[test]
+    fn a_late_record_leaves_time_for_the_line_about_it() {
+        let limit = paddock_testkit::HANG_GUARD;
+        let until = Until::after(limit);
+        assert_eq!(until.all - until.record, limit / 5);
+        assert!(until.record > Instant::now());
     }
 
     /// A writer that fails is no slow disk.
