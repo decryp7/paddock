@@ -385,7 +385,7 @@ the real WebView2 (§3.4).
 spec that visits every surface and calls `expectLayoutClean` at each stop. **C89** enumerates the surfaces and fails when
 the tour misses one:
 - the routes of the app's router;
-- the dialogs of its manifest (as ADR 0037's C68 does);
+- the dialogs of its manifest (as ADR 0037 planned with C68, which was never built);
 - the shell panes (notifications, jobs, channels, and any pane a shell part contributes);
 - every Settings page, from the settings section registry (rule 44's registry);
 - every tray popover (ADR 0037 §4's `Tray` carries them);

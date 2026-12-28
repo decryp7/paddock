@@ -93,7 +93,7 @@ honest choices are to stop reading it, or to read it without UI and ask the user
 
 ## Decision
 
-### 1. The rule (proposed rule 72)
+### 1. The rule (rule 72)
 
 > **No shipped Paddock process uses the macOS Keychain.** On macOS, no app, agent, helper, service or CLI that a
 > release ships calls a Keychain item or keychain-file API, or runs a `security` subcommand that touches a keychain;
