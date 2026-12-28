@@ -362,7 +362,7 @@ pub fn asking(kind: Work, get: &dyn Fn(&str) -> Option<String>, phase: &mut dyn 
 
 /// What no line of a record may hold: a step of a job is a process of its own, whose environment is the job's.
 fn secrets() -> Secrets {
-    Secrets::of(paddock_env::vars())
+    Secrets::of_process()
 }
 
 /// What the job's environment says of the run: its commit, and what it is for when nobody said so (a landing, a trial, the nightly).

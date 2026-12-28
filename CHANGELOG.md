@@ -11,6 +11,8 @@ Conventional Commits; one semver tag for the whole repo.
 - The input hash of the tool stops when a config file of cargo can't be read, and it holds a variable that isn't valid Unicode in its escaped form.
   Both were left out, so the hash was that of other settings.
 - A pass record that can't be read is still no pass, and the push says so.
+- A secret in the environment that isn't valid Unicode is hidden in the logs too (`paddock-run`: `Secrets::of_process`). Before, it was left out of the
+  list of what to hide, and nothing said so.
 - An app whose `paddock.ci.json` can't be read gets its Windows lint in the push check. It was passed over.
 - The sweep of leftover worktrees of a push names each one it can't look at, leaves it and goes on with the others.
 - `./dev setup` sets the rights of the key file again when it can't tell who may read it.

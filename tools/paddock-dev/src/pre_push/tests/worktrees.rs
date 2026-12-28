@@ -556,14 +556,13 @@ fn the_sweep_names_what_it_cannot_look_at_and_goes_on() {
         paddock_testkit::not_measured!("this user may pass over the rights of a folder", "run it as another user");
     }
     let runs = Runs::new();
-    let trees: Vec<PathBuf> = (0..2)
-        .map(|_| {
-            let (run, _) = runs.start(NEAR);
-            let tree = run.path.clone();
-            std::mem::forget(run);
-            tree
-        })
-        .collect();
+    let (run, _) = runs.start(NEAR);
+    // By hand: two of one process would have one name.
+    let trees = [run.path.clone(), runs.trees().join("pp-1-1-abc")];
+    std::mem::forget(run);
+    runs.built(trees[1].clone());
+    let p = trees[1].to_string_lossy().to_string();
+    crate::git::git_text(&runs.main(), &["worktree", "add", "-q", "--detach", "--lock", &p, "HEAD"]).unwrap();
     let there = |n: usize| trees[n].try_exists().unwrap();
     let sweep = || sweep_stale(&runs.main(), &runs.trees(), NEAR, &|_, _| false);
     let entries = runs.main().join(".git/worktrees");

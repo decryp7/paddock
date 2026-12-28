@@ -73,7 +73,7 @@ fn execute(a: Args) -> Result<Report, CliError> {
             elapsed: &|| begun.elapsed(),
         },
         crate::roadmap::now()?,
-        crate::process_env::vars(),
+        std::env::vars_os(),
     ));
     let page = page(&facts);
     super::roadmap::write_page(&file, OVERVIEW_MARK, &page.html)?;

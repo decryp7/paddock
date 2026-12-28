@@ -116,7 +116,7 @@ fn plan(switched_off: bool, nested: bool, records: &dyn Fn() -> bool) -> Plan {
 
 /// `text` without the secrets this machine knows.
 fn hidden(text: &str) -> String {
-    Secrets::of(paddock_env::vars()).own(text).to_string()
+    Secrets::of_process().own(text).to_string()
 }
 
 /// Runs the shim for `tool` (called as `argv0`) with `args`: the exit code to leave with.

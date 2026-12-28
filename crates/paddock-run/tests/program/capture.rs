@@ -5,7 +5,7 @@
 use crate::procutil::*;
 use paddock_proc::ProcessId;
 use paddock_run::exit;
-use paddock_testkit::{Actions, Spawn, StandIn};
+use paddock_testkit::{Actions, Spawn, StandIn, TestCommand};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -402,4 +402,30 @@ fn a_run_removes_the_old_days_of_the_troubleshooting_log() {
     w.release();
     assert_eq!(finish(hold).0, 0);
     assert!(new.try_exists().unwrap() && other.try_exists().unwrap());
+}
+
+/// A secret that is not Unicode, which no reader of the environment as text sees, is hidden in the log all the same.
+#[test]
+fn a_known_value_that_is_not_unicode_is_in_no_log() {
+    use std::os::unix::ffi::OsStringExt;
+    let w = World::new();
+    let start = ["quiet", "Harbour", "72"].concat();
+    let odd = std::ffi::OsString::from_vec([start.as_bytes(), b"\xff\xfe9"].concat());
+    let mut c = TestCommand::new(BIN);
+    base_env(&mut c, &w);
+    c.envs(env(&w)).env("NAS_PASSWORD", &odd).args([
+        "ag",
+        "--",
+        "sh",
+        "-c",
+        "echo \"it is $NAS_PASSWORD!\"",
+    ]);
+    let out = c.output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let [log] = &run_logs(&w, "ag")[..] else {
+        panic!("one log")
+    };
+    let log = w.read(log);
+    assert!(log.contains("it is ***!"), "{log}");
+    assert!(!log.contains(&start), "{log}");
 }
