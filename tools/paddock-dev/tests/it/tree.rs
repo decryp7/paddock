@@ -1240,8 +1240,9 @@ fn whole_tree_class_clauses() -> Vec<String> {
 #[test]
 fn graph_a_landing_run_adds_the_whole_tree_class_to_the_real_plan_of_a_docs_line_a_scss_file_and_an_app_file() {
     // (a) one line in docs/, (b) one .scss in ui/, (c) one app's .ts (shapes like run 11113's change): none reaches paddock-dev itself.
+    // docs/rules.md does: a test reads the numbers of its rules.
     for f in [
-        "docs/rules.md",
+        "docs/ci-schedules.md",
         "ui/projects/paddock-ui/scss/_tokens.scss",
         "apps/spotter/app/src/test-setup.ts",
     ] {

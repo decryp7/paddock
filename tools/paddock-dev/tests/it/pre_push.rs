@@ -38,6 +38,12 @@ fn dev_targets_of(path: &str) -> String {
 }
 
 fn dev(path: &str, args: &[&str]) -> (i32, String, String) {
+    dev_in(path, args, None)
+}
+
+/// [`dev`], where `folder` is the build folder that the caller names. Without one it depends on the checkout: a worktree has its own, and the
+/// main checkout, as CI's, names none.
+fn dev_in(path: &str, args: &[&str], folder: Option<&Path>) -> (i32, String, String) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let out = crate::dev_bin::command()
         .args(["check", "--pre-push", "--base", "HEAD", "--files", CHANGE])
@@ -49,6 +55,7 @@ fn dev(path: &str, args: &[&str]) -> (i32, String, String) {
         // must not depend on the build folder the agent that runs it exports.
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_TARGET_DIR")
+        .envs(folder.map(|dir| ("CARGO_TARGET_DIR", dir)))
         // What `run` keeps goes into the test's own folder.
         .env("PADDOCK_DEV_TARGETS", dev_targets_of(path))
         // Its own state folder (logs, history, build-folder locks): the repository's is shared by every worktree and held by real gates,
@@ -85,8 +92,10 @@ fn tree_the_dry_run_lists_the_gates_ci_runs_for_a_crates_change_and_why_others_a
     ] {
         assert!(out.contains(want), "{want} missing:\n{out}");
     }
+    let clippy = out.lines().find(|l| l.contains("cargo clippy ")).unwrap_or_else(|| panic!("{out}"));
+    // A worktree's own build folder stands in between ([`dev_in`]).
     assert!(
-        out.contains("cargo clippy --workspace --all-targets --all-features --locked -- -D warnings"),
+        clippy.ends_with(" --workspace --all-targets --all-features --locked -- -D warnings"),
         "{out}"
     );
 }
@@ -206,6 +215,10 @@ fn listed(name: &str) -> bool {
         "DEVKIT_RUN_HELD",
         "ENGINEERING_RULES",
         "CARGO_BUILD_JOBS",
+        // The build folder that a test names itself.
+        "CARGO_TARGET_DIR",
+        // What marks the used files of a kept build folder.
+        devkit_build_sweep::marks::VARIABLE.0,
         "PWD",
         "OLDPWD",
         "SHLVL",
@@ -235,7 +248,8 @@ fn tree_a_run_never_sees_the_machines_environment_or_takes_a_real_slot() {
     env.set("PADDOCK_ENV_CANARY", "1");
     let envlog = d.path().join("envlog");
     let path = fake_bin(d.path(), Actions::new().appends_with(&envlog.display().to_string(), "{environ}\n"));
-    let (code, out, err) = dev(&path, &["--only", "fmt,clippy"]);
+    // With a build folder, so that a lint also gets what goes with one, on every checkout.
+    let (code, out, err) = dev_in(&path, &["--only", "fmt,clippy"], Some(&d.path().join("target")));
     // Not vacuous: fmt and clippy ran (the fake cargo logged their environment), and the compile went through this program's own `run`.
     assert_eq!(code, 0, "{err}{out}");
     assert!(out.contains("ok            clippy crates"), "{out}");
@@ -244,6 +258,8 @@ fn tree_a_run_never_sees_the_machines_environment_or_takes_a_real_slot() {
         seen.lines().any(|l| l.starts_with("PATH=")),
         "the logged environment is empty or cut: {seen:?}"
     );
+    let marks = devkit_build_sweep::marks::VARIABLE.0;
+    assert!(seen.lines().any(|l| l.starts_with(marks)), "no lint had a build folder: {seen}");
     assert!(
         !marker.try_exists().unwrap(),
         "the machine's heavy.sh ran (exit {code}): {err}{out}"
