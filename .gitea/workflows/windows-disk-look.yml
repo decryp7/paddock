@@ -87,7 +87,7 @@ jobs:
           ci=$me/.paddock-ci
           [ -z "${PADDOCK_CI_HOME:-}" ] || ci=$(cygpath -u "$PADDOCK_CI_HOME")
           # The second look: what run 12878 had no time for, the unknown and the large first.
-          for n in dev imt-cov-target symbols Temp nonexistent-paddock-test ProgramData '$Recycle.Bin' Python314 inetpub; do look "C:/$n" "/c/$n" 4 45; done
+          for n in imt-cov-target symbols Temp nonexistent-paddock-test ProgramData '$Recycle.Bin' Python314 inetpub dev; do look "C:/$n" "/c/$n" 4 45; done
           look 'account/AppData/Local/Temp' "$me/AppData/Local/Temp" 3 40
           look 'C:/Program Files' '/c/Program Files' 4 60
           look 'C:/Program Files (x86)' '/c/Program Files (x86)' 4 60
