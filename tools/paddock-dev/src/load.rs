@@ -361,7 +361,9 @@ pub fn command(a: &LoadArgs) -> Result<Report, CliError> {
     let s = settings_of(a, cores)?;
     let roots = disks_of(a, &|| {
         let cwd = std::env::current_dir().map_err(|e| CliError::failure(format!("cannot read the current folder: {e}.")))?;
-        crate::places::dev_targets(&cwd, &|k| std::env::var(k).ok())
+        crate::places::dev_targets(crate::kept_names::For::Reading("the free space of its disk"), &cwd, &|k| {
+            std::env::var(k).ok()
+        })
     })?;
     let ci = if a.no_ci {
         CiQueue::Skipped

@@ -14,6 +14,7 @@
 //! replaced by an atomic rename.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+use crate::kept_names::{For, Kept};
 use crate::look::listing;
 use paddock_ci_config::settings::PADDOCK_DEV_HOME;
 use paddock_cli::note;
@@ -24,8 +25,8 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The cache folder: `PADDOCK_DEV_HOME`, else `~/.paddock-dev` (what `./dev` uses).
-pub fn home(env: &HashMap<String, String>) -> Result<PathBuf, String> {
+/// The cache folder, for the `purpose` named: `PADDOCK_DEV_HOME`, else `~/.paddock-dev` (what `./dev` uses).
+pub fn home(_purpose: For, env: &HashMap<String, String>) -> Result<PathBuf, String> {
     match (env.get(PADDOCK_DEV_HOME.name), env.get("HOME")) {
         (Some(h), _) if !h.is_empty() => Ok(PathBuf::from(h)),
         (_, Some(h)) if !h.is_empty() => Ok(Path::new(h).join(".paddock-dev")),
@@ -92,7 +93,7 @@ pub fn hold(tool: &str, bin: &Path, env: &HashMap<String, String>) -> Result<Hel
 
 /// [`hold`] without the message: paddock-dev's hold of itself happens on every run and would say it every time.
 fn link(tool: &str, bin: &Path, env: &HashMap<String, String>) -> Result<Held, String> {
-    let home = home(env)?;
+    let home = home(For::Kept(Kept::DevToolCache), env)?;
     let held = home.join("held");
     std::fs::create_dir_all(&held)
         .map_err(|e| format!("cannot hold {tool}: cannot make {}: {e}. Next: make it writable", held.display()))?;
@@ -410,7 +411,9 @@ fn sweep_with(
 /// to evict). One line, `swept <removed> <unverified> <foreign>`, that the wrapper reads into its single summary.
 pub fn sweep_command() -> Result<paddock_cli::Report, paddock_cli::CliError> {
     let env: HashMap<String, String> = crate::process_env::vars().collect();
-    let dir = home(&env).map_err(paddock_cli::CliError::failure)?.join("held");
+    let dir = home(For::Kept(Kept::DevToolCache), &env)
+        .map_err(paddock_cli::CliError::failure)?
+        .join("held");
     let r = sweep_holds(&dir);
     Ok(paddock_cli::Report::new(
         serde_json::json!({"removed": r.removed, "live": r.live, "unverified": r.unverified, "foreign": r.foreign, "why": r.why}),
@@ -441,7 +444,7 @@ pub fn hold_self(env: &HashMap<String, String>) -> Option<&'static Path> {
                 }
             };
             // conformance: dropped-error — neither variable is set, and then `dev` can start no program from the cache
-            let home = home(env).ok()?;
+            let home = home(For::Kept(Kept::DevToolCache), env).ok()?;
             let cached = FOLDERS.iter().any(|b| me.starts_with(home.join(b)));
             if !cached {
                 return None;
@@ -461,7 +464,7 @@ pub fn hold_self(env: &HashMap<String, String>) -> Option<&'static Path> {
 /// The hold the process `pid` made of paddock-dev ([`hold_self`]), if it has made one: `held/<entry>/paddock-dev-<pid>-*`. `Err`: why that is
 /// not known.
 pub fn hold_of_pid(env: &HashMap<String, String>, pid: u32) -> Result<Option<PathBuf>, String> {
-    let held = home(env)?.join("held");
+    let held = home(For::Kept(Kept::DevToolCache), env)?.join("held");
     let list = |dir: &Path| match there(listing(dir)) {
         There::Yes(entries) => Ok(entries),
         There::No => Ok(Vec::new()),
@@ -525,7 +528,7 @@ pub fn of_main(root: &Path) -> Result<(PathBuf, String), String> {
         return self_exe().map(|p| (p, hash)).map_err(|e| e.to_string());
     }
     let envmap: HashMap<String, String> = crate::process_env::vars().collect();
-    cached(&home(&envmap)?, &hash).map(|p| (p, hash))
+    cached(&home(For::Kept(Kept::DevToolCache), &envmap)?, &hash).map(|p| (p, hash))
 }
 
 /// The tool of `hash` in the cache `home`.

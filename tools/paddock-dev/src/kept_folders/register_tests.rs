@@ -9,19 +9,6 @@ pub const REGISTER: &str = crate::registers::KEPT_FOLDERS;
 /// The most entries that may declare a gap (no size limit or no eviction). Lists only shrink: lower it when a gap is closed.
 pub const MAX_GAPS: usize = 2;
 
-/// Functions whose call in production Rust code derives a kept folder's root (read on the masked source, so a comment or a string
-/// never counts).
-pub const RUST_MARKERS: &[&str] = &[
-    "dev_targets(",
-    "dev_targets_in(",
-    "trial_dir(",
-    "state_dir(",
-    "resolve_root(",
-    "root_setting(",
-    "tool_cache::home(",
-    "with_target_dir(",
-];
-
 /// Words that name a kept folder's root in scripts and the `dev` wrapper (comment lines are skipped).
 pub const TEXT_MARKERS: &[&str] = &["PADDOCK_DEV_TARGET_DIR", "SCCACHE_DIR", "PADDOCK_DEV_HOME"];
 
@@ -48,11 +35,11 @@ pub struct Entry {
     pub per_worktree: bool,
     /// Why the cap or the eviction is missing (empty when both exist).
     pub gap: String,
-    /// The files that derive the folder's root (repository-relative).
+    /// The scripts that derive the folder's root (repository-relative); Rust code names the entry itself ([`crate::kept_names`]).
     pub sites: Vec<String>,
 }
 
-/// A file that matches a marker without creating a kept folder (it derives, reads or tests one).
+/// A script that matches a marker without creating a kept folder (it derives, reads or tests one).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Derivation {
     /// The file.
@@ -163,16 +150,10 @@ impl Register {
     }
 }
 
-/// A scan of the source tree: the files that match a marker, repository-relative with `/`.
+/// A scan of the source tree: the scripts and the `dev` wrapper that name a marker, repository-relative with `/`.
 pub fn marker_files(root: &Path) -> Vec<String> {
     let mut found = Vec::new();
-    for top in [
-        "tools/paddock-dev/src",
-        "crates/paddock-run/src",
-        "scripts",
-        "tools",
-        "conformance/ci",
-    ] {
+    for top in ["scripts", "tools", "conformance/ci"] {
         walk(&root.join(top), root, &mut found);
     }
     let dev = root.join("dev");
@@ -205,28 +186,14 @@ fn walk(dir: &Path, root: &Path, found: &mut Vec<String>) {
         if paddock_repo_graph::model::os::is_test_file(&rel) || name.ends_with(".test.mjs") {
             continue;
         }
-        let Ok(source) = std::fs::read_to_string(&p) else { continue };
-        let hit = if name.ends_with(".rs") {
-            matches_rust(&source)
-        } else if name.ends_with(".sh") {
-            matches_text(&source)
-        } else {
-            false
-        };
-        if hit {
+        if !name.ends_with(".sh") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{} cannot be read: {e}", p.display()));
+        if matches_text(&source) {
             found.push(rel);
         }
     }
-}
-
-/// Whether production Rust code in `source` calls a marker function: the masked text of the lines outside `#[cfg(test)]` items.
-pub fn matches_rust(source: &str) -> bool {
-    let masked = crate::check::lex::rust::mask(source);
-    let production = crate::check::lex::rust::production_lines(source);
-    masked
-        .split('\n')
-        .zip(production.iter())
-        .any(|(m, p)| !p.is_empty() && RUST_MARKERS.iter().any(|k| m.contains(k)))
 }
 
 /// Whether a script names a marker outside its comment lines.
@@ -252,10 +219,28 @@ pub fn problems(register: &Register, found: &[String]) -> Vec<String> {
     for n in named {
         if !found.iter().any(|f| f == n) {
             out.push(format!(
-                "{REGISTER} names {n}, which no longer derives a kept folder's root by a call that RUST_MARKERS or TEXT_MARKERS names. \
-                 Look first whether it now makes that root by another call: then name that call there and leave the line; else remove the line"
+                "{REGISTER} names {n}, which no longer derives a kept folder's root by a name in TEXT_MARKERS. \
+                 Look first whether it now makes that root by another name: then add that name there and leave the line; else remove the line"
             ));
         }
     }
+    out
+}
+
+/// What the register has and the code does not name, and the other way round.
+pub fn unequal(register: &Register, code: &[&str]) -> Vec<String> {
+    let has = |id: &str| register.entries.iter().any(|e| e.id == id);
+    let named = |id: &str| code.contains(&id);
+    let mut out: Vec<String> = register
+        .entries
+        .iter()
+        .filter(|e| !named(&e.id))
+        .map(|e| format!("{REGISTER} has `{}`, and kept_names.rs (`kept!`) does not: add it there", e.id))
+        .collect();
+    out.extend(
+        code.iter()
+            .filter(|id| !has(id))
+            .map(|id| format!("kept_names.rs (`kept!`) names `{id}`, and {REGISTER} has no such entry: add the entry")),
+    );
     out
 }

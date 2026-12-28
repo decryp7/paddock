@@ -106,7 +106,12 @@ impl Settings {
     pub fn resolve(args: &CommonArgs, env: &dyn Fn(&str) -> Option<String>) -> Settings {
         let derive = || {
             let cwd = std::env::current_dir().map_err(|e| format!("the current folder cannot be read: {e}"))?;
-            crate::places::dev_targets(&cwd, env).map_err(|e| format!("{e:?}"))
+            crate::places::dev_targets(
+                crate::kept_names::For::NothingKept("`./dev disk` looks at every folder there and cleans by the register"),
+                &cwd,
+                env,
+            )
+            .map_err(|e| format!("{e:?}"))
         };
         Settings::resolve_with(args, env, &derive)
     }

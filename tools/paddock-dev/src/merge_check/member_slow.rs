@@ -52,7 +52,10 @@ impl Look for Real {
         let git = Git::new(root);
         match chain(&git, head, bases) {
             Err(e) => Reuse::NotHeld(format!("the member's history could not be read ({e})")),
-            Ok(shas) => reuse_of(&state_dir(root), &shas),
+            Ok(shas) => reuse_of(
+                &state_dir(crate::kept_names::For::Reading("the records of finished checks"), root),
+                &shas,
+            ),
         }
     }
 }

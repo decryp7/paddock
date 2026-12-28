@@ -96,7 +96,7 @@ fn now() -> u64 {
 /// The local store's folder: `test-cache` beside the gate rows' records in the pre-push state folder
 /// ([`crate::git::state_dir`], the one definition of where they live).
 pub fn store_dir(root: &Path) -> PathBuf {
-    crate::git::state_dir(root).join("test-cache")
+    crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), root).join("test-cache")
 }
 
 /// The packages of `workspace` as targets, from the planner's Cargo graph.

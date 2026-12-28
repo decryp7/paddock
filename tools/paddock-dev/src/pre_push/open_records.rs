@@ -28,7 +28,7 @@ impl Lookups for NoLookups {
 
 /// The id of the pre-push record of `head` against `base`, when it has a green one.
 pub fn pass_record(root: &Path, head: &str, base: &str) -> Option<String> {
-    let state = crate::git::state_dir(root);
+    let state = crate::git::state_dir(crate::kept_names::For::Reading("the pass records, for `./dev branches open`"), root);
     let (found, _) = known::find(root, &state, None, std::slice::from_ref(&head.to_string()), &[base], &NoLookups);
     found?.first().map(|e| e.id())
 }

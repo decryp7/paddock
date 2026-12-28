@@ -567,7 +567,9 @@ fn top_level(from: &Path) -> Result<PathBuf, CliError> {
 
 /// The cache of this machine: `<dev-targets>/cache/npm`, with the cap from [`CAP_ENV`] or [`DEFAULT_CAP_GIB`].
 fn cache_for(root: &Path) -> Result<Cache, CliError> {
-    let targets = crate::places::dev_targets(root, &|k| std::env::var(k).ok())?;
+    let targets = crate::places::dev_targets(crate::kept_names::For::Kept(crate::kept_names::Kept::DepsCache), root, &|k| {
+        std::env::var(k).ok()
+    })?;
     let cap = std::env::var(CAP_ENV)
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())

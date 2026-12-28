@@ -100,7 +100,11 @@ pub fn control(root: &Path, env: &HashMap<String, String>) -> Result<String, Str
     // The kept program belongs to this repository; the control's own has no folder for it.
     let mut env = env.clone();
     let get = |k: &str| env.get(k).cloned();
-    let kept = crate::places::dev_targets(root, &get);
+    let kept = crate::places::dev_targets(
+        crate::kept_names::For::Reading("tells the search in the control's own repository where this repository's kept gitleaks is"),
+        root,
+        &get,
+    );
     if let Some(kept) = crate::log_text::or_warn(kept, "secrets: where this machine keeps its programs is not known") {
         env.insert(crate::places::DEV_TARGETS_ENV.into(), kept.display().to_string());
     }

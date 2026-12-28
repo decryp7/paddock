@@ -35,7 +35,7 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
 /// The folder of the landing runs' kept files, when this folder is inside a repository.
 pub(super) fn land_dir() -> Option<PathBuf> {
     let root = crate::ci_runs::find_root(&std::env::current_dir().ok()?)?;
-    Some(crate::git::state_dir(&root).join("land"))
+    Some(crate::git::state_dir(crate::kept_names::For::Reading("finds the landing that waited for a run"), &root).join("land"))
 }
 
 fn execute(a: &Args) -> Result<Report, CliError> {

@@ -8,7 +8,7 @@ use std::path::Path;
 fn a_found_secret_fails_the_command_and_a_search_that_did_not_look_says_so() {
     let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let get = |k: &str| std::env::var(k).ok();
-    let kept = paddock_dev::places::dev_targets(&real, &get);
+    let kept = paddock_dev::places::dev_targets(paddock_dev::kept_names::For::Reading("a test"), &real, &get);
     let on_path = get("PATH").and_then(|path| {
         let extensions = paddock_dev::pathfind::extensions(get("PATHEXT").as_deref());
         let found = paddock_dev::pathfind::find_program(&path, "gitleaks", cfg!(windows), &extensions)?;

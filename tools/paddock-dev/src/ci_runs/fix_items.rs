@@ -120,7 +120,9 @@ pub const NOTE_CAP_BYTES: usize = 256 * 1024;
 /// The one file the fix items of a landing are noted in, outside every worktree: below the repository's shared state folder
 /// ([`crate::git::state_dir`]), so a landing worktree is left clean and the next fix branch finds the note whichever worktree it works in.
 pub fn note_path(root: &Path) -> std::path::PathBuf {
-    crate::git::state_dir(root).join("fix-notes").join("fix-items.md")
+    crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::LandFixNotes), root)
+        .join("fix-notes")
+        .join("fix-items.md")
 }
 
 /// The first line of a note file that was cut: what is missing is said where it is missing.

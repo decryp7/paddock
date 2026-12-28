@@ -100,7 +100,13 @@ pub fn setup(env: HashMap<String, String>, cwd: &Path, path: Option<&Path>) -> S
     // A CI job names only its own kept folder: walking the dev-targets folder is a developer machine's business (as `self_clean`).
     let dev_targets = match crate::disk::self_clean::in_ci(&get) {
         true => Ok(None),
-        false => crate::places::dev_targets(cwd, &get).map(Some).map_err(|e| e.to_string()),
+        false => crate::places::dev_targets(
+            crate::kept_names::For::Kept(crate::kept_names::Kept::HealthPruneSchedule),
+            cwd,
+            &get,
+        )
+        .map(Some)
+        .map_err(|e| e.to_string()),
     };
     let mut disk_note = None;
     let disk_path = path

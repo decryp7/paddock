@@ -6,6 +6,7 @@ use super::note::{Note, check_owner, format_utc, now_secs};
 use super::owners::{Claim, OwnerError, OwnerMap, OwnerStore, same_path};
 use super::procs;
 use crate::git::{Git, GitError};
+use crate::kept_names::{For, Kept};
 use paddock_ci_config::settings::{PADDOCK_AGENT_ID, PADDOCK_AGENT_TYPE, PADDOCK_WORKTREE_ROOT};
 use paddock_cli::{CliError, Report};
 use paddock_env::{There, there};
@@ -228,16 +229,21 @@ pub fn check_name(name: &str) -> Result<(), CliError> {
 }
 
 /// Where the worktree root comes from: `--root`, then git config `paddock.worktreeRoot`, then `PADDOCK_WORKTREE_ROOT`.
-pub fn resolve_root(repo: &Repo, arg: Option<&Path>, env: &dyn Fn(&str) -> Option<String>) -> Result<std::path::PathBuf, CliError> {
+pub fn resolve_root(
+    purpose: For,
+    repo: &Repo,
+    arg: Option<&Path>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<std::path::PathBuf, CliError> {
     if let Some(r) = arg {
         return Ok(r.to_path_buf());
     }
-    root_setting(repo, env)?.ok_or_else(|| CliError::usage("No worktree root is set, so there is no safe place to make the worktree.")
+    root_setting(purpose, repo, env)?.ok_or_else(|| CliError::usage("No worktree root is set, so there is no safe place to make the worktree.")
         .with_hint("Pass --root <folder>, or run `git config paddock.worktreeRoot <folder>` once, or set PADDOCK_WORKTREE_ROOT (the folder is the machine's choice: put worktrees on the volume meant for them)."))
 }
 
 /// The worktree root as git's configuration names it, else the variable; `None` when neither does.
-pub fn root_setting(repo: &Repo, env: &dyn Fn(&str) -> Option<String>) -> Result<Option<PathBuf>, CliError> {
+pub fn root_setting(_purpose: For, repo: &Repo, env: &dyn Fn(&str) -> Option<String>) -> Result<Option<PathBuf>, CliError> {
     let set = repo.git().setting(&[], "paddock.worktreeRoot").map_err(|why| {
         CliError::failure(format!("The worktree root is not known: {why}."))
             .with_hint("Look at `git config --get paddock.worktreeRoot`, then run this again.")
@@ -833,7 +839,7 @@ fn repo_head(dir: &str) -> Result<String, GitError> {
 /// [`crate::kept_folders`]): removed, or with `plan` only counted. Returns the text for the report and the JSON of what was
 /// found. Never an error: the worktree is already gone, so a folder that stays is said, not failed (ER-27).
 pub(super) fn evict_kept(repo: &Repo, k: &str, plan: bool) -> (String, serde_json::Value) {
-    let targets = match crate::places::dev_targets_in(repo, &crate::process_env::var) {
+    let targets = match crate::places::dev_targets_in(For::Kept(Kept::WorktreeBuild), repo, &crate::process_env::var) {
         Ok(t) => t,
         Err(e) => {
             return (
@@ -906,27 +912,33 @@ mod root_tests {
     #[test]
     fn the_flag_beats_git_config_and_the_environment() {
         let (_d, repo) = repo_with(Some("/cfg"));
-        let got = resolve_root(&repo, Some(Path::new("/flag")), &env_with(Some("/env"))).unwrap();
+        let got = resolve_root(For::Kept(Kept::Worktrees), &repo, Some(Path::new("/flag")), &env_with(Some("/env"))).unwrap();
         assert_eq!(got, PathBuf::from("/flag"));
     }
 
     #[test]
     fn git_config_beats_the_environment() {
         let (_d, repo) = repo_with(Some("/cfg"));
-        assert_eq!(resolve_root(&repo, None, &env_with(Some("/env"))).unwrap(), PathBuf::from("/cfg"));
+        assert_eq!(
+            resolve_root(For::Kept(Kept::Worktrees), &repo, None, &env_with(Some("/env"))).unwrap(),
+            PathBuf::from("/cfg")
+        );
     }
 
     #[test]
     fn the_environment_is_used_when_git_config_is_unset_and_empty_is_ignored() {
         let (_d, repo) = repo_with(None);
-        assert_eq!(resolve_root(&repo, None, &env_with(Some("/env"))).unwrap(), PathBuf::from("/env"));
-        assert!(resolve_root(&repo, None, &env_with(Some(""))).is_err());
+        assert_eq!(
+            resolve_root(For::Kept(Kept::Worktrees), &repo, None, &env_with(Some("/env"))).unwrap(),
+            PathBuf::from("/env")
+        );
+        assert!(resolve_root(For::Kept(Kept::Worktrees), &repo, None, &env_with(Some(""))).is_err());
     }
 
     #[test]
     fn with_nothing_set_it_refuses_and_names_no_machine_path() {
         let (_d, repo) = repo_with(None);
-        let err = resolve_root(&repo, None, &env_with(None)).unwrap_err();
+        let err = resolve_root(For::Kept(Kept::Worktrees), &repo, None, &env_with(None)).unwrap_err();
         assert!(err.text().contains("No worktree root") && !err.text().contains("/Volumes/"));
     }
 

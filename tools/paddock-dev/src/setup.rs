@@ -11,7 +11,7 @@
 //!    keys are asked for once (no echo, or two lines on stdin with `--keys-from-stdin`) only when the file holds none. It is written
 //!    with mode 0600 through a private temporary file and a rename. A key is never in the repository, a log or this output.
 //! 3. **The worktree root** (`git config --local paddock.worktreeRoot <dev-targets>/wt`): detected, or set from `--dev-targets` or a
-//!    prompt, after the folder is checked to exist and to be writable.
+//!    prompt, after the folder is checked to exist and to be writable (with one probe file, removed at once). It keeps no folder.
 //! 4. **Git hooks**: `./dev hooks install`.
 //! 5. **Verification**: the S3 probe (the one the local sccache uses), `./dev disk check` and `./dev load`.
 //!

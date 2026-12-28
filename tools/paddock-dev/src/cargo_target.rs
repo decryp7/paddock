@@ -75,7 +75,8 @@ pub fn takes_config(args: &[String]) -> bool {
 }
 
 /// `args` (of a cargo call, without the program) with the build folder passed as configuration, once: arguments that already
-/// name `build.target-dir` are left as they are, and so is a call [`takes_config`] refuses.
+/// name `build.target-dir` are left as they are, and so is a call [`takes_config`] refuses. It picks no
+/// folder: whoever calls it has asked for one ([`crate::kept_names::For`]).
 pub fn with_target_dir(args: &[String], dir: &str) -> Vec<String> {
     let Some(at) = subcommand_end(args).filter(|_| !names_target_dir(args)) else {
         return args.to_vec();

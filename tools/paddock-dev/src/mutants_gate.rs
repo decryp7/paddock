@@ -1054,7 +1054,7 @@ pub fn parse_shard(text: &str) -> Result<(u32, u32), String> {
 /// The scratch parent: the dev-targets folder's `mutants` where there is one (a developer's machine), else the job's own temp folder (CI has
 /// no worktree root: `RUNNER_TEMP`, which the runner makes for this job and removes after it).
 fn scratch_parent(root: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, CliError> {
-    match crate::places::dev_targets(root, env) {
+    match crate::places::dev_targets(crate::kept_names::For::Kept(crate::kept_names::Kept::MutantsScratch), root, env) {
         Ok(targets) => Ok(targets.join("mutants")),
         Err(e) => match env("RUNNER_TEMP").filter(|t| !t.is_empty()) {
             Some(t) => Ok(PathBuf::from(t).join("mutants")),

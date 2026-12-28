@@ -548,7 +548,13 @@ impl Real {
     /// The worktree root, through the worktree tool's own resolver (`paddock.worktreeRoot`, then its setting).
     fn worktree_root(&mut self) -> Result<PathBuf, String> {
         let repo = crate::worktree::git::Repo::discover(&self.root).map_err(|e| format!("the repository cannot be found: {e}"))?;
-        crate::worktree::ops::resolve_root(&repo, None, &crate::process_env::var).map_err(|e| e.text().to_string())
+        crate::worktree::ops::resolve_root(
+            crate::kept_names::For::Kept(crate::kept_names::Kept::LandSlotBuilds),
+            &repo,
+            None,
+            &crate::process_env::var,
+        )
+        .map_err(|e| e.text().to_string())
     }
 }
 
@@ -854,7 +860,7 @@ impl Ports for Real {
 
     fn pass_record(&mut self, head: &str, main: &str) -> Result<Option<String>, String> {
         let root = self.root.clone();
-        let state = crate::git::state_dir(&root);
+        let state = crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), &root);
         let Some(reuse) = crate::pre_push::known::reusable_rows(&root, &state, head, main, crate::pre_push::known::Scope::Land) else {
             return Ok(None);
         };
@@ -1503,7 +1509,9 @@ pub const RETENTION: crate::pre_push::exec::Retention = crate::pre_push::exec::R
 
 /// Where a run's step logs and events go: `<state>/land/<run id>/`.
 pub fn run_folder(root: &Path, id: &str) -> PathBuf {
-    crate::git::state_dir(root).join("land").join(id)
+    crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), root)
+        .join("land")
+        .join(id)
 }
 
 /// Claims this run's folder (its owner file holds this process's pid, so no prune takes it while it runs) and prunes the folders beyond
@@ -2372,7 +2380,7 @@ a7\trefs/heads/main
         git_in(dir, &["add", "tools/paddock-dev/src/x.rs"]);
         git_in(dir, &["commit", "-q", "-m", "feat: the tool changes"]);
         let tool_head = git_in(dir, &["rev-parse", "HEAD"]);
-        let state = crate::git::state_dir(dir);
+        let state = crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), dir);
         let pass = |sha: &str| {
             paddock_cli::measure(
                 paddock_cli::CheckId::new("pre-push"),

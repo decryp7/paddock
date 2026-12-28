@@ -697,10 +697,16 @@ pub fn command(a: &SvgDriftArgs) -> Result<Report, CliError> {
         .clone()
         .or_else(|| std::env::var("DRAWIO").ok().filter(|v| !v.is_empty()))
         .unwrap_or_else(|| "drawio".to_string());
-    let tmp = std::env::var("SVG_DRIFT_TMP")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .map_or_else(|| crate::git::state_dir(&root).join("svg-drift"), PathBuf::from);
+    let tmp = std::env::var("SVG_DRIFT_TMP").ok().filter(|v| !v.is_empty()).map_or_else(
+        || {
+            crate::git::state_dir(
+                crate::kept_names::For::NothingKept("one tempfile folder per run, removed on every exit; `SVG_DRIFT_TMP` replaces it"),
+                &root,
+            )
+            .join("svg-drift")
+        },
+        PathBuf::from,
+    );
     let settings = Settings {
         root,
         drawio,

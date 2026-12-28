@@ -286,7 +286,8 @@ fn on_heavy_step_as(root: &Path, env: &std::collections::HashMap<String, String>
         return Outcome::Skipped(why);
     }
     let s = Settings::resolve_with(&CommonArgs::default(), &get, &|| {
-        crate::places::dev_targets(root, &get).map_err(|e| e.message.clone())
+        crate::places::dev_targets(crate::kept_names::For::Kept(crate::kept_names::Kept::DiskCleanSchedule), root, &get)
+            .map_err(|e| e.message.clone())
     });
     let index = match s.index_file() {
         Ok(index) => index.to_path_buf(),

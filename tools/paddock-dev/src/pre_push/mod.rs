@@ -559,7 +559,14 @@ fn command_in(
     // A gate ref is accepted without a gate only while a slow run is under way for the very commit it carries (`slow_record::started`):
     // anything else that looks like one is the full gate, so the namespace is no way past the hook (fail closed, ER-33).
     let shape = match shape {
-        push_shape::Shape::Gate if !gate_push_started(&state_dir(root), stdin) => push_shape::Shape::Branch,
+        push_shape::Shape::Gate
+            if !gate_push_started(
+                &state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), root),
+                stdin,
+            ) =>
+        {
+            push_shape::Shape::Branch
+        }
         other => other,
     };
     let rule = shape.rule();
@@ -581,7 +588,7 @@ fn command_in(
     let env: HashMap<String, String> = crate::git_env::without(&paddock_env::vars().collect());
     let accept = accepted_ids(&args.accept_not_measured, &env);
     let stop = crate::stop_signals::stop_flag();
-    let state = state_dir(&root);
+    let state = state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), &root);
     let pushes = if args.refs_from_stdin {
         match parse_push(stdin) {
             Ok(p) => p,
@@ -1302,7 +1309,7 @@ fn reuse_for(
 fn say_growth(root: &Path, env: &dyn Fn(&str) -> Option<String>) {
     // Longer than a whole folder takes (0.5 s for 14 GiB, 2026-12-23), so that only a disk in trouble ends it.
     const LIMIT: Duration = Duration::from_secs(5);
-    let targets = crate::places::dev_targets(root, env);
+    let targets = crate::places::dev_targets(crate::kept_names::For::Reading("how much the build folders grew"), root, env);
     let Some(targets) = crate::log_text::or_warn(targets, "pre-push: how much the build folders grew is not known") else {
         return;
     };
@@ -1750,7 +1757,7 @@ fn nearest_base(
     // the remote nobody proved says nothing of the commits it holds; with the diff measured from it, rows the push is due to run were
     // skipped as "nothing changed" (bx's push). The nearest candidate with evidence wins; none: the merge base with `fallback`.
     let main_tip = or_further_back(git.commit_id(&format!("refs/remotes/{tracking_of}/main")), &mut notes).flatten();
-    let state = state_dir(root);
+    let state = state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), root);
     let mut unproven: Vec<String> = Vec::new();
     let mut chosen: Option<&Candidate> = None;
     for c in &cands {

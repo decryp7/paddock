@@ -25,6 +25,7 @@ mod probe;
 
 use crate::ci_setup_rust::{SCCACHE_VERSION, pin_for, sha256_file};
 use crate::ci_tool::{NETWORK_ENV, Output, ToolCall, tail};
+use crate::kept_names::{For, Kept};
 use crate::sccache_answer::{self, Answer, cache_mode};
 use crate::tool_cache;
 use listener::{listener_command, listener_has_children, listener_pid};
@@ -175,7 +176,10 @@ pub fn cache_dir(env: &HashMap<String, String>) -> Result<String, String> {
     match env.get("SCCACHE_DIR").filter(|d| !d.is_empty()) {
         Some(d) if names_our_shim(env) => Ok(crate::ci_setup_rust::plain_of(d).to_string()),
         Some(d) => Ok(d.clone()),
-        None => Ok(tool_cache::home(env)?.join("sccache").display().to_string()),
+        None => Ok(tool_cache::home(For::Kept(Kept::SccacheLocal), env)?
+            .join("sccache")
+            .display()
+            .to_string()),
     }
 }
 
@@ -189,7 +193,7 @@ pub fn cache_size(env: &HashMap<String, String>) -> String {
 
 /// Where the pinned binary lives: `<tool cache>/tools/sccache/<version>/sccache`.
 pub fn install_path(env: &HashMap<String, String>) -> Result<PathBuf, String> {
-    Ok(tool_cache::home(env)?
+    Ok(tool_cache::home(For::Kept(Kept::SccacheLauncher), env)?
         .join("tools")
         .join("sccache")
         .join(SCCACHE_VERSION)
@@ -565,12 +569,15 @@ pub fn read_creds(env: &HashMap<String, String>) -> Result<Creds, String> {
     Ok(if from_file.status() == "configured" { from_file } else { from_env })
 }
 
+/// Why most callers here ask for the tool cache.
+const TELLS_OURS: For = For::Reading("whether a running server is a program of ours");
+
 /// The folder the server runs in, uses as its temporary folder and writes its error log in: `<tool cache>/sccache-run`, tool-owned and
 /// never deleted by a job. A server that inherits the starter's `TMPDIR` (a job's or an agent's scratch folder) outlives it, and every
 /// later build fails once that folder is gone (measured in review of 872ab6743). It is short on purpose: macOS caps a socket path at
 /// 104 bytes and a long `PADDOCK_DEV_HOME` below the old `tools/sccache/<version>/run` could pass it.
 pub fn run_folder(env: &HashMap<String, String>) -> Result<PathBuf, String> {
-    Ok(tool_cache::home(env)?.join("sccache-run"))
+    Ok(tool_cache::home(For::Kept(Kept::SccacheRun), env)?.join("sccache-run"))
 }
 
 /// Where the server writes its errors (`SCCACHE_ERROR_LOG`), named in every warning (ER-27).
@@ -1167,7 +1174,13 @@ pub fn say_machine_config(env: &HashMap<String, String>, ready: &Ready) {
 pub fn machine_config_root(env: &HashMap<String, String>) -> Option<PathBuf> {
     let get = |k: &str| env.get(k).cloned();
     let repo = crate::worktree::git::Repo::discover(&std::env::current_dir().ok()?).ok()?;
-    crate::worktree::ops::resolve_root(&repo, None, &get).ok()
+    crate::worktree::ops::resolve_root(
+        For::NothingKept("the machine file with the compiler wrapper, one small file that each start writes again"),
+        &repo,
+        None,
+        &get,
+    )
+    .ok()
 }
 
 /// A gate's path (`Install::Never`) writes nothing (ER-45): a missing or stale shim is a reason with its next step.
@@ -1599,7 +1612,7 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         // The release the server runs, from the program the listener runs: another one than this tool pins gets one warning too.
         if !started_here
             && let Ok(port_n) = server_port(env).parse::<u16>()
-            && let Ok(home) = tool_cache::home(env)
+            && let Ok(home) = tool_cache::home(TELLS_OURS, env)
             && let Some(running) = (look.program_of)(port_n).and_then(|c| program_version(&c, &home.join("tools").join("sccache")))
             && running != SCCACHE_VERSION
         {
@@ -1611,7 +1624,9 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         // A server that runs our own pinned binary is ours whatever its stats say (an older tool started it with other settings and no
         // stamp: the stats cannot tell that from somebody else's sccache with a local disk). Idle, it is stopped and started with these
         // settings; busy, a gate path or a newer setup, it is used as it is, a build is never left uncached for it (user decision 634).
-        let tools = tool_cache::home(env).map(|h| h.join("tools").join("sccache")).unwrap_or_default();
+        let tools = tool_cache::home(TELLS_OURS, env)
+            .map(|h| h.join("tools").join("sccache"))
+            .unwrap_or_default();
         let port = server_port(env).parse::<u16>().ok();
         let ours_by_program = !backend.matches_stats(&stats)
             && !keeps_chain
@@ -1718,7 +1733,7 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
 /// The program of a running server of this tool's home when it is not the pinned `bin` (another release): it is asked with its own client.
 fn other_release_running(env: &HashMap<String, String>, look: &Look<'_>, bin: &Path) -> Option<PathBuf> {
     let port_n = server_port(env).parse::<u16>().ok()?;
-    let home = tool_cache::home(env).ok()?;
+    let home = tool_cache::home(TELLS_OURS, env).ok()?;
     (look.program_of)(port_n)
         .and_then(|c| program_path(&c, &home.join("tools").join("sccache")))
         .filter(|p| p != bin)
@@ -1905,7 +1920,7 @@ fn after_start(
     stopped: Option<&Stopped>,
 ) -> Result<Vec<String>, String> {
     let port = server_port(env);
-    let tools = tool_cache::home(env)?.join("tools").join("sccache");
+    let tools = tool_cache::home(TELLS_OURS, env)?.join("tools").join("sccache");
     let port_n: u16 = port.parse().map_err(|_| format!("`{port}` is not a port"))?;
     let program = (look.program_of)(port_n);
     match program.as_deref().and_then(|c| program_version(c, &tools)) {
@@ -2006,7 +2021,7 @@ fn restart_with_setup(
     let mut stopped: Option<Stopped> = None;
     if listening(env) {
         let port_n: u16 = port.parse().map_err(|_| format!("`{port}` is not a port"))?;
-        let tools = tool_cache::home(env)?.join("tools").join("sccache");
+        let tools = tool_cache::home(TELLS_OURS, env)?.join("tools").join("sccache");
         if !port_n_is_ours(look, port_n, &tools) {
             return Err(format!(
                 "the server on port {port} is not ours (it does not run a sccache binary of this tool's home); it is not touched"

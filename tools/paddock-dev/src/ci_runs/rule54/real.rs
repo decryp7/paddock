@@ -315,13 +315,18 @@ pub fn run(
 ) -> Result<Report, CliError> {
     let token = super::super::token_from(crate::process_env::var("GITEA_TOKEN"))
         .map_err(|e| e.with_hint("The dispatch needs a token that can write Actions and push the throwaway ref."))?;
-    let scratch = crate::places::trial_dir(root, a.trial_dir.as_deref(), &crate::process_env::var)?;
+    let scratch = crate::places::trial_dir(
+        crate::kept_names::For::Kept(crate::kept_names::Kept::TrialClone),
+        root,
+        a.trial_dir.as_deref(),
+        &crate::process_env::var,
+    )?;
     let url = format!("{}/{}.git", a.server.trim_end_matches('/'), a.repo);
     let fail = |why: String| {
         eprintln!("::error::rule54: {why}");
         CliError::failure(why).with_hint("Check GITEA_TOKEN's write scope, that the train is pushed to origin, and the network.")
     };
-    let state = crate::git::state_dir(root);
+    let state = crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), root);
     // One lock per tip for the whole run (ER-51): a second run on this tip is refused, and the record has one writer.
     let _held = super::record::lock(&state, tip).map_err(fail)?;
     let apps: Vec<String> = targets.iter().map(|t| t.app.clone()).collect();

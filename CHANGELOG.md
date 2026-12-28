@@ -13,6 +13,13 @@ Conventional Commits; one semver tag for the whole repo.
   build folder under its name, and every later build in it failed. The slot's next sweep takes what a stopped one left.
 - `PADDOCK_CI_MIN_FREE_GB` is gone. A runner that sets it can drop the line; it changes nothing any more.
 
+### The developer tool: code can't pick the place of a kept folder without saying which one it is (roadmap 1866)
+
+- Whoever asks for the root of our kept folders names the entry of `docs/kept-folders.toml`, or why it needs none. Before, a test searched the code for the
+  names of these functions, so a second name for one of them went unseen. The lists of source files in the register are gone.
+- The register has a new entry, `sccache-run`: the folder in which the local compile cache server runs. Nobody had declared it.
+- The local records of the test cache go after 30 days, those of earlier versions too. Before, only a command that nobody ran deleted them.
+
 ### The developer tool: a folder that is deleted goes whole or stays whole (roadmap 1878)
 
 - A delete that was stopped half way left half a folder under its name, and the next reader took it for a whole one. Now a folder gets another name

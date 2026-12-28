@@ -470,7 +470,7 @@ mod tests {
             let mut env: HashMap<String, String> = paddock_env::vars().collect();
             let action = std::fs::read_to_string(real.join(ACTION)).unwrap();
             let get = |k: &str| env.get(k).cloned();
-            if let Ok(dt) = crate::places::dev_targets(&real, &get) {
+            if let Ok(dt) = crate::places::dev_targets(crate::kept_names::For::Reading("a test hands it to its sample"), &real, &get) {
                 env.insert(crate::places::DEV_TARGETS_ENV.into(), dt.display().to_string());
             }
             let mut sample = Sample {

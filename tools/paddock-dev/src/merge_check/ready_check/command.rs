@@ -39,7 +39,11 @@ pub fn command(root: Option<&Path>, opts: &Options) -> Result<Report, CliError> 
     // The dev-targets folder through its one resolver: where the lanes' kept build folders are found to be capped. Unknown: only the
     // folders inside the lanes are capped, and the run says so.
     let repo_root = crate::repo_root::repo_root(root)?;
-    let dev_targets = match crate::places::dev_targets(&repo_root, &|n| std::env::var(n).ok()) {
+    let dev_targets = match crate::places::dev_targets(
+        crate::kept_names::For::Kept(crate::kept_names::Kept::ReadyCheckLaneBuilds),
+        &repo_root,
+        &|n| std::env::var(n).ok(),
+    ) {
         Ok(d) => Some(d),
         Err(e) => {
             say(&format!(
@@ -142,8 +146,13 @@ pub(super) fn run_with(
     let root = crate::repo_root::repo_root(root)?;
     let step = |why: String, next: &str| CliError::failure(format!("::error::merge ready-check: {why}. Next step: {next}"));
     let repo = Repo::discover(&root).map_err(|e| step(e.to_string(), "run it inside the repository"))?;
-    let worktrees = ops::resolve_root(&repo, None, &|n| std::env::var(n).ok())
-        .map_err(|e| step(e.message, "set the worktree root (`git config paddock.worktreeRoot <folder>`)"))?;
+    let worktrees = ops::resolve_root(
+        crate::kept_names::For::Kept(crate::kept_names::Kept::Worktrees),
+        &repo,
+        None,
+        &|n| std::env::var(n).ok(),
+    )
+    .map_err(|e| step(e.message, "set the worktree root (`git config paddock.worktreeRoot <folder>`)"))?;
     let shared = Git::new(&root);
     let base_sha = shared
         .known_commit(base)

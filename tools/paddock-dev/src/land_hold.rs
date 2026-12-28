@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 /// The lock file of the repository at `root`.
 pub fn lock_path(root: &Path) -> PathBuf {
-    crate::git::state_dir(root).join("land.lock")
+    crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::LandLock), root).join("land.lock")
 }
 
 /// The landing that holds the lock: dropping it (or the process ending) frees it.
