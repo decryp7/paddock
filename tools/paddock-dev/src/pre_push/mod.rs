@@ -1976,7 +1976,7 @@ fn dry_run(planned: &[gates::Planned]) -> Report {
     Report::new(json!({ "dry_run": true, "gates": data }), text)
 }
 
-/// How many warnings of one row a push shows: its table has some thirty rows, and the log holds them all.
+/// A row with more warnings than this shows only how many there are: in 404 pushes the row `conformance` had the same old ones each time.
 const WARNINGS_OF_A_ROW: usize = 5;
 
 /// The table, one line per row, then what CI runs that this gate does not, and the exit code (see the module doc). A failure's line
@@ -2063,16 +2063,18 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
             text.push_str(&format!("  {}\n", flaky::line(o)));
         }
         // What the row's command warned about. Several rows say the same of the machine: that is shown at the first of them.
-        let fresh: Vec<&String> = v.warnings.iter().filter(|w| warned.insert(w.as_str())).collect();
-        let mut warnings: Vec<String> = fresh
-            .iter()
-            .take(WARNINGS_OF_A_ROW)
-            .map(|w| w.chars().take(400).collect())
-            .collect();
-        if fresh.len() > WARNINGS_OF_A_ROW {
-            let log = v.log.as_deref().unwrap_or("its log");
-            warnings.push(format!("and {} more warnings in {log}", fresh.len() - WARNINGS_OF_A_ROW));
-        }
+        let warnings: Vec<String> = if v.warnings.len() > WARNINGS_OF_A_ROW {
+            vec![format!(
+                "{} warnings in {}",
+                v.warnings.len(),
+                v.log.as_deref().unwrap_or("its log")
+            )]
+        } else {
+            // It can quote text of the branch.
+            let plain = |c: char| if c.is_control() { ' ' } else { c };
+            let fresh = v.warnings.iter().filter(|w| warned.insert(w.as_str()));
+            fresh.map(|w| w.chars().take(400).map(plain).collect()).collect()
+        };
         for w in &warnings {
             text.push_str(&format!("  {w}\n"));
         }

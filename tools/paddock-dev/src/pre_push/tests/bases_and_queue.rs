@@ -562,36 +562,35 @@ fn a_gate_ref_push_has_its_own_message_and_is_accepted_only_while_a_slow_run_is_
     assert!(reservation.text.contains("reservations"));
 }
 
-/// A push shows what its green rows warned about: at most five lines for each row, and what several rows say alike only once.
+/// A push shows what its green rows warned about: up to five lines for a row, only their number above that, and what several rows say alike
+/// once.
 #[test]
-fn the_table_shows_the_warnings_of_a_green_row_bounded_and_each_once() {
+fn the_table_shows_the_warnings_of_a_green_row_or_how_many_there_are() {
     let row = |warnings: Vec<String>| {
         let mut r = Row::remote_pass("fmt crates", &test_subject(), 1, 1.0);
         r.warnings = warnings;
         r.log = Some("/logs/one.log".into());
         r
     };
-    let many: Vec<String> = (0..7).map(|n| format!("::warning::number {n}")).collect();
-    let rows = [
-        ("fmt crates".to_string(), row(many)),
-        (
-            "fmt ui".to_string(),
-            row(vec!["::warning::number 0".into(), "::warning::its own".into()]),
-        ),
-    ];
-    let report = render("h", &rows);
-    let lines: Vec<&str> = report.text.lines().filter(|l| l.contains("warning")).map(str::trim).collect();
-    assert_eq!(
-        lines,
-        [
-            "::warning::number 0",
-            "::warning::number 1",
-            "::warning::number 2",
-            "::warning::number 3",
-            "::warning::number 4",
-            "and 2 more warnings in /logs/one.log",
-            "::warning::its own",
-        ]
-    );
-    assert_eq!(report.json()["gates"][1]["warnings"], json!(["::warning::its own"]));
+    let shown = |rows: Vec<Vec<String>>| {
+        let rows: Vec<(String, Row)> = rows.into_iter().map(|w| ("fmt crates".to_string(), row(w))).collect();
+        let report = render("h", &rows);
+        let lines: Vec<String> = report
+            .text
+            .lines()
+            .filter(|l| l.contains("warning"))
+            .map(|l| l.trim().to_string())
+            .collect();
+        (lines, report.json()["gates"].clone())
+    };
+    let of = |n: usize| (0..n).map(|n| format!("::warning::number {n}")).collect::<Vec<_>>();
+    assert_eq!(shown(vec![of(1)]).0, of(1));
+    assert_eq!(shown(vec![of(5)]).0, of(5));
+    let (lines, gates) = shown(vec![of(6), of(1)]);
+    assert_eq!(lines, ["6 warnings in /logs/one.log", "::warning::number 0"]);
+    assert_eq!(gates[0]["warnings"], json!(["6 warnings in /logs/one.log"]));
+    assert_eq!(shown(vec![of(1), of(2)]).0, of(2));
+    // What a branch wrote can't move the cursor or colour what follows.
+    let (lines, _) = shown(vec![vec!["::warning::a\u{1b}[2Jb\u{7}".into()]]);
+    assert_eq!(lines, ["::warning::a [2Jb"]);
 }
