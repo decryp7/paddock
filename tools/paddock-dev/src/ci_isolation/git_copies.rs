@@ -1,10 +1,10 @@
 //! The clean-up of the private copies of Git that `.gitea/actions/git-private` makes on a Windows runner (ADR 0138;
-//! nightly 11848). The action (PowerShell) computes the key, makes the copy and writes its owner file; this module never computes a key and
+//! nightly 11848). The action (cmd and bash) computes the key, makes the copy and writes its owner file; this module never computes a key and
 //! only reads owner files. A folder without a valid owner file is never touched, and the owner file itself is never removed apart from
 //! the whole copy.
 //!
-//! Owner file `paddock-git-owner` (the one declaration of the format; the writer is the marked lines of git-private.ps1, and a Windows
-//! test reads a file that those lines really wrote): line 1 `paddock-git-copy 1`, then `key=<folder name>` and more `key=value` lines.
+//! Owner file `paddock-git-owner` (the one declaration of the format; the writer is git-private.sh, and a Windows
+//! test reads a file that it really wrote): line 1 `paddock-git-copy 1`, then `key=<folder name>` and more `key=value` lines.
 //!
 //! Two jobs: (1) a copy that is not this job's (`PADDOCK_GIT_PRIVATE`), last used more than `UNUSED_DAYS` ago and that can be renamed
 //! (Windows refuses while a program runs in it) is removed, under the copy's lock, which the action holds while it takes a copy; an
@@ -167,8 +167,8 @@ fn lock_name(name: &str) -> String {
     format!("{}.lock", split_name(name).map_or(name, |(key, _)| key))
 }
 
-/// The action's lock (git-private.ps1 opens it with no sharing, so this open fails while a job holds it, and a job waits while it is
-/// held here); `None` while it is held. The script runs on Windows only, so other systems have nobody to share with. `Err`: whether a job holds it
+/// The action's lock (git-private.cmd keeps it open for writing, so this open without sharing fails while a job holds it, and a job waits
+/// while it is held here); `None` while it is held. The script runs on Windows only, so other systems have nobody to share with. `Err`: whether a job holds it
 /// is not known.
 fn try_lock(path: &Path) -> Result<Option<std::fs::File>, String> {
     let mut o = std::fs::File::options();
@@ -550,17 +550,6 @@ mod tests {
     }
 
     #[test]
-    fn the_owner_file_is_written_before_the_copy() {
-        let ps1 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.gitea/actions/git-private/git-private.ps1");
-        let text = std::fs::read_to_string(&ps1).unwrap();
-        let at = |needle: &str| text.find(needle).unwrap_or_else(|| panic!("{needle} is missing"));
-        assert!(
-            at("# owner-end") < at("robocopy $root"),
-            "a copy that is cut off must already be known as ours"
-        );
-    }
-
-    #[test]
     fn the_last_use_comes_from_text() {
         let (used, owner) = ("2026-01-02T00:00:00.1234567Z\r\n", "x\nmade_utc=2025-01-02T00:00:00.0000000Z\n");
         let time = |t: &str| SystemTime::from(t.parse::<jiff::Timestamp>().unwrap());
@@ -760,73 +749,42 @@ mod tests {
         assert!(!stale.try_exists().unwrap(), "{err}");
     }
 
-    /// The action's own lines (between the `owner-begin` and `owner-end` marks of git-private.ps1) write a file that this module reads.
-    #[test]
-    fn the_marked_lines_of_the_action_exist_and_write_a_file_the_reader_accepts() {
-        let ps1 = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../.gitea/actions/git-private/git-private.ps1"
-        ))
-        .unwrap();
-        let (_, rest) = ps1.split_once("# owner-begin").expect("owner-begin mark");
-        let (lines, _) = rest.split_once("# owner-end").expect("owner-end mark");
-        let lines = lines.split_once('\n').map(|x| x.1).unwrap_or("");
-        assert!(lines.contains("paddock-git-copy 1") && lines.contains("key=$name"), "{lines}");
-        #[cfg(windows)]
-        {
-            let d = tempfile::tempdir().unwrap();
-            let script = format!(
-                "$ErrorActionPreference='Stop'; $part='{}'; $ownerName='{OWNER_FILE}'; $name='git-0123456789abcdef'; $ver='git version 2.55.0.windows.2'; $root='C:\\x'\n{lines}",
-                d.path().display()
-            );
-            let out = paddock_proc::command("powershell")
-                .args(["-NoProfile", "-Command", "Invoke-Expression $env:PS1"])
-                .env("PS1", script)
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-            assert_eq!(owner_key(d.path()).unwrap().as_deref(), Some("git-0123456789abcdef"));
-        }
-    }
-
-    /// The lines of git-private.ps1 between `# <mark>-begin` and `# <mark>-end`.
-    fn marked_lines(mark: &str) -> String {
-        let ps1 = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../.gitea/actions/git-private/git-private.ps1"
-        ))
-        .unwrap();
-        let (_, rest) = ps1.split_once(&format!("# {mark}-begin")).expect("begin mark");
-        let (lines, _) = rest.split_once(&format!("# {mark}-end")).expect("end mark");
-        lines.split_once('\n').map(|x| x.1).unwrap_or("").to_string()
-    }
+    /// The folder of the action `git-private`.
+    const ACTION: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.gitea/actions/git-private");
 
     #[test]
-    fn the_marked_fstab_lines_of_the_action_take_the_usertemp_line_out() {
-        let lines = marked_lines("fstab");
+    fn the_owner_file_is_written_before_the_copy_and_the_usertemp_line_goes() {
+        let text = std::fs::read_to_string(Path::new(ACTION).join("git-private.sh")).unwrap();
+        let at = |needle: &str| text.find(needle).unwrap_or_else(|| panic!("{needle} is missing"));
         assert!(
-            lines.contains("$_ -notmatch 'usertemp'") && lines.contains("WriteAllLines($fstab"),
-            "{lines}"
+            at("> \"$part/$owner_name\"") < at("robocopy.exe\""),
+            "a copy that is cut off must already be known as ours"
         );
+        assert!(text.contains(&format!("'{OWNER_HEADER}' \"key=$GP_NAME\"")) && text.contains(&format!("owner_name='{OWNER_FILE}'")));
+        assert!(at("grep -v usertemp") < at("exit 10"), "before the copy is checked");
     }
 
     /// Nightly 11848 and its fix, on the real Git bash: a bash of job A runs with TMP on A's folder, the folder goes when A ends, and the
-    /// next bash of the same Git starts. Two small copies of this Git stand for the Git of the jobs, each with a mount table of its own, so
-    /// nothing else on the machine is touched: with the installed `usertemp` line the next bash warns (the fault, the control), after the
-    /// action's own fstab lines it is quiet and its /tmp is the folder inside the copy.
+    /// next bash of the same Git starts. A small Git and the copy that the action makes of it stand for the Git of the jobs, each with a mount
+    /// table of its own, so nothing else on the machine is touched: with the installed `usertemp` line the next bash warns (the fault, the
+    /// control), with the action's copy it is quiet and its /tmp is the folder inside the copy.
     #[cfg(windows)]
     #[test]
     fn a_bash_of_a_copy_keeps_its_tmp_when_the_first_bashs_temp_folder_goes() {
-        let faulty = run_the_two_jobs(false);
+        let d = tempfile::tempdir().unwrap();
+        let small = d.path().join("small");
+        small_git(&installed_git(), &small);
+        let (faulty, _) = lost_tmp(d.path(), &small, true, || ());
         println!("with the usertemp line: {faulty:?}");
         assert!(
             faulty.0.contains("could not find /tmp"),
             "the control did not show the fault: {faulty:?}"
         );
-        let fixed = run_the_two_jobs(true);
-        println!("after the action's fstab lines: {fixed:?}");
+        let copy = Start::of(d.path(), &small).run().copy();
+        let (fixed, _) = lost_tmp(d.path(), &copy, false, || ());
+        println!("the action's copy: {fixed:?}");
         assert!(!fixed.0.contains("could not find /tmp"), "{fixed:?}");
-        assert!(fixed.1.ends_with("\\tmp") && fixed.1.contains("copy"), "{fixed:?}");
+        assert!(fixed.1.ends_with("\\tmp") && fixed.1.contains("paddock-git"), "{fixed:?}");
     }
 
     /// The Git these tests run under.
@@ -842,17 +800,35 @@ mod tests {
     #[cfg(windows)]
     const FSTAB: &str = "none / cygdrive binary,posix=0,noacl,user 0 0\nnone /tmp usertemp binary,posix=0,noacl 0 0\n";
 
-    /// A small Git that the action takes for an installed one: bash and cygpath, `cmd\git.exe` with the program it starts, their DLLs
-    /// and the installed fstab.
+    /// The programs that git-private.sh starts, and bash.
+    #[cfg(windows)]
+    const PROGRAMS: [&str; 12] = [
+        "bash.exe",
+        "cygpath.exe",
+        "date.exe",
+        "df.exe",
+        "du.exe",
+        "grep.exe",
+        "mkdir.exe",
+        "mv.exe",
+        "rm.exe",
+        "sha256sum.exe",
+        "sleep.exe",
+        "stat.exe",
+    ];
+
+    /// A small Git that the action takes for an installed one: bash and the programs of its script, `cmd\git.exe` with the program it starts,
+    /// their DLLs and the installed fstab.
     #[cfg(windows)]
     fn small_git(installed: &Path, at: &Path) {
         for (folder, programs) in [
-            ("usr\\bin", &["bash.exe", "cygpath.exe"][..]),
+            ("usr\\bin", &PROGRAMS[..]),
             ("mingw64\\bin", &["git.exe"][..]),
             ("cmd", &["git.exe"][..]),
         ] {
             std::fs::create_dir_all(at.join(folder)).unwrap();
-            for e in std::fs::read_dir(installed.join(folder)).unwrap().flatten() {
+            for e in std::fs::read_dir(installed.join(folder)).unwrap() {
+                let e = e.unwrap();
                 let name = e.file_name().to_string_lossy().to_lowercase();
                 if name.ends_with(".dll") || programs.contains(&name.as_str()) {
                     std::fs::copy(e.path(), at.join(folder).join(&name)).unwrap();
@@ -863,36 +839,19 @@ mod tests {
         std::fs::write(at.join("etc\\fstab"), FSTAB).unwrap();
     }
 
-    /// A holder bash (job A) with TMP on a folder, that folder removed, then a second bash (job B): B's stderr and its `/tmp`.
+    /// A holder bash (job A) of the Git at `git` with TMP on a folder, that folder removed, then a second bash (job B): B's stderr and its
+    /// `/tmp`, and what `meanwhile` gave while the table was in that state. `usertemp`: whether the first bash's `/tmp` must be that folder.
     #[cfg(windows)]
-    fn run_the_two_jobs(with_the_action: bool) -> (String, String) {
+    fn lost_tmp<T>(d: &Path, git: &Path, usertemp: bool, meanwhile: impl FnOnce() -> T) -> ((String, String), T) {
         use std::io::{BufRead, Write};
         use std::process::Stdio;
 
-        let installed = installed_git();
-        let d = tempfile::tempdir().unwrap();
-        let copy = d.path().join("copy");
-        small_git(&installed, &copy);
-        std::fs::create_dir_all(copy.join("tmp")).unwrap();
-        if with_the_action {
-            let script = format!(
-                "$ErrorActionPreference='Stop'; $part='{}'\n{}",
-                copy.display(),
-                marked_lines("fstab")
-            );
-            let out = paddock_proc::command("powershell")
-                .args(["-NoProfile", "-Command", "Invoke-Expression $env:PS1"])
-                .env("PS1", script)
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        }
-        let short = d.path().join("job-a-tmp");
+        let short = d.join("job-a-tmp");
         std::fs::create_dir(&short).unwrap();
         let bash = |tmp: &Path, script: &str| {
-            let mut c = paddock_proc::command(copy.join("usr\\bin\\bash.exe"));
+            let mut c = paddock_proc::command(git.join("usr\\bin\\bash.exe"));
             c.args(["-c", script])
-                .current_dir(d.path())
+                .current_dir(d)
                 .env("TMP", tmp)
                 .env("TEMP", tmp)
                 .env_remove("TMPDIR");
@@ -911,105 +870,275 @@ mod tests {
         assert!(alive, "the holder is not alive");
         assert_eq!(
             seen.trim().ends_with("job-a-tmp"),
-            !with_the_action,
+            usertemp,
             "the holder's table is not the expected one: {seen}"
         );
-        crate::safe_remove::remove_under(d.path(), &short, None).unwrap();
-        let other = d.path().join("job-b-tmp");
-        std::fs::create_dir(&other).unwrap();
+        crate::safe_remove::remove_under(d, &short, None).unwrap();
+        let other = d.join("job-b-tmp");
+        std::fs::create_dir_all(&other).unwrap();
         let out = bash(&other, "/usr/bin/cygpath -w /tmp").output().unwrap();
+        let got = meanwhile();
         holder.stdin.take().unwrap().write_all(b"\n").unwrap();
         holder.wait().unwrap();
-        (
-            String::from_utf8_lossy(&out.stderr).trim().to_string(),
-            String::from_utf8_lossy(&out.stdout).trim().to_string(),
-        )
+        let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
+        ((text(&out.stderr), text(&out.stdout)), got)
     }
 
-    /// The action's script as the action runs it, on a small Git first on PATH: a copy is made, the next job finds it, a copy found whose
-    /// bash no longer keeps its own `/tmp` is one warning and the job goes on with the installed Git (the control runs the script without
-    /// that check and takes the broken copy), and a new copy that fails its check leaves nothing behind.
+    /// One job's start: the action's step as the runner runs it.
     #[cfg(windows)]
-    #[test]
-    fn the_action_makes_a_copy_finds_it_and_refuses_one_that_fails_its_check() {
-        let ps1 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.gitea/actions/git-private/git-private.ps1");
-        let text = std::fs::read_to_string(&ps1).unwrap();
-        let d = tempfile::tempdir().unwrap();
-        let installed = installed_git();
-        let small = d.path().join("small");
-        small_git(&installed, &small);
-        // One job start of the runner folder `runner` with the Git at `git`: what the script said, and what it gave the later steps.
-        let job = |runner: &str, git: &Path, script: &Path, n: u32| {
-            let temp = d.path().join(runner).join("work\\0123456789abcdef\\tmp");
-            std::fs::create_dir_all(&temp).unwrap();
-            let (path, env) = (d.path().join(format!("path-{n}")), d.path().join(format!("env-{n}")));
-            let before = std::env::var_os("PATH").unwrap_or_default();
-            let first = std::iter::once(git.join("cmd")).chain(std::env::split_paths(&before));
-            let out = paddock_proc::command("powershell")
-                .args([
-                    "-NoProfile",
-                    "-Command",
-                    "Invoke-Expression ([IO.File]::ReadAllText($env:GIT_PRIVATE_PS))",
-                ])
-                .env("PATH", std::env::join_paths(first).unwrap())
-                .env("GIT_PRIVATE_PS", script)
-                .env("PADDOCK_GIT_SCOPE", "kept")
-                .env("RUNNER_TEMP", &temp)
+    struct Start<'a> {
+        d: &'a Path,
+        /// First on PATH; `None`: no Git on PATH.
+        git: Option<&'a Path>,
+        /// The runner's folder below `d`.
+        runner: &'a str,
+        scope: &'a str,
+        action: PathBuf,
+    }
+
+    /// What it said, and what it gave the later steps.
+    #[cfg(windows)]
+    #[derive(Debug)]
+    struct Started {
+        ok: bool,
+        said: String,
+        env: String,
+        path: String,
+    }
+
+    #[cfg(windows)]
+    impl Started {
+        /// The private copy that the later steps use.
+        fn copy(&self) -> PathBuf {
+            let folder = self.env.lines().find_map(|l| l.strip_prefix("PADDOCK_GIT_PRIVATE="));
+            let folder = PathBuf::from(folder.unwrap_or_else(|| panic!("no private copy: {self:?}")));
+            assert_eq!(self.path.trim(), folder.join("bin").display().to_string(), "{self:?}");
+            assert!(self.ok, "{self:?}");
+            folder
+        }
+
+        /// It went on with the Git at `git`, with one warning that holds `why`.
+        fn went_on_with(&self, git: &Path, why: &str) {
+            assert!(self.ok && self.env.is_empty(), "{self:?}");
+            assert_eq!(self.path.trim(), git.join("bin").display().to_string(), "{self:?}");
+            assert_eq!(self.said.matches("::warning::").count(), 1, "{self:?}");
+            assert!(self.said.contains(why), "{why}: {self:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    impl<'a> Start<'a> {
+        fn of(d: &'a Path, git: &'a Path) -> Self {
+            Start {
+                d,
+                git: Some(git),
+                runner: "läufer eins",
+                scope: "kept",
+                action: PathBuf::from(ACTION),
+            }
+        }
+
+        fn temp(&self) -> PathBuf {
+            self.d.join(self.runner).join("work\\0123456789abcdef\\tmp")
+        }
+
+        /// The folder of the copies.
+        fn copies(&self) -> PathBuf {
+            self.d.join(self.runner).join("paddock-git")
+        }
+
+        /// The action with one text of one of its files changed.
+        fn changed(mut self, file: &str, from: &str, to: &str) -> Self {
+            let at = tempfile::tempdir_in(self.d).unwrap().keep();
+            for name in ["git-private.cmd", "git-private.sh"] {
+                let text = std::fs::read_to_string(self.action.join(name)).unwrap();
+                assert!(name != file || text.contains(from), "{from} is not in {name}");
+                let text = if name == file { text.replace(from, to) } else { text };
+                std::fs::write(at.join(name), text).unwrap();
+            }
+            self.action = at;
+            self
+        }
+
+        fn run(&self) -> Started {
+            std::fs::create_dir_all(self.temp()).unwrap();
+            let files = tempfile::tempdir_in(self.d).unwrap();
+            let (path, env) = (files.path().join("path"), files.path().join("env"));
+            // The runner writes the step's line into a file and calls it.
+            let step = files.path().join("step.cmd");
+            std::fs::write(
+                &step,
+                format!("@echo off\r\ncall \"{}/git-private.cmd\"\r\n", self.action.display()),
+            )
+            .unwrap();
+            let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+            let first = self.git.map(|g| g.join("cmd"));
+            let out = paddock_proc::command(system.join("cmd.exe"))
+                .args(["/D", "/E:ON", "/V:OFF", "/C"])
+                .arg(&step)
+                .env("PATH", std::env::join_paths(first.into_iter().chain([system])).unwrap())
+                .env("PADDOCK_GIT_SCOPE", self.scope)
+                .env("RUNNER_TEMP", self.temp())
                 .env("GITHUB_PATH", &path)
                 .env("GITHUB_ENV", &env)
                 .output()
                 .unwrap();
-            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-            println!("job {n}: {said}");
-            assert!(out.status.success(), "{said}");
-            let read = |f: PathBuf| std::fs::read_to_string(f).unwrap_or_default();
-            (said, read(env), read(path))
-        };
-        let (said, env, path) = job("runner", &small, &ps1, 1);
-        assert!(said.contains("git-private: made "), "{said}");
-        let copy = PathBuf::from(
-            env.lines()
-                .find_map(|l| l.strip_prefix("PADDOCK_GIT_PRIVATE="))
-                .expect("a private copy"),
-        );
-        assert!(path.trim().ends_with("\\bin") && path.contains("paddock-git"), "{path}");
+            let read = |f: PathBuf| match there(std::fs::read_to_string(f)) {
+                There::Yes(text) => text,
+                There::No => String::new(),
+                There::NotKnown(e) => panic!("{e}"),
+            };
+            let started = Started {
+                ok: out.status.success(),
+                said: format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
+                env: read(env),
+                path: read(path),
+            };
+            println!("{started:?}");
+            started
+        }
+
+        /// The names in the folder of the copies that are folders.
+        fn folders(&self) -> Vec<String> {
+            let listed = std::fs::read_dir(self.copies()).unwrap().map(Result::unwrap);
+            let folders = listed.filter(|e| paddock_testkit::path::is_dir(e.path()));
+            folders.map(|e| e.file_name().to_string_lossy().into_owned()).collect()
+        }
+    }
+
+    /// The action as a job runs it, on a small Git first on PATH and in a runner folder with a space and an umlaut: a copy is made, the next job
+    /// finds it, a copy found whose bash no longer keeps its own `/tmp` is one warning and the job goes on with the installed Git (the control runs
+    /// the script without that check and takes the broken copy), and a new copy that fails its check leaves nothing behind.
+    #[cfg(windows)]
+    #[test]
+    fn the_action_makes_a_copy_finds_it_and_refuses_one_that_fails_its_check() {
+        let d = tempfile::tempdir().unwrap();
+        let small = d.path().join("small");
+        small_git(&installed_git(), &small);
+        let kept = Start::of(d.path(), &small);
+        let made = kept.run();
+        assert!(made.said.contains("git-private: made "), "{made:?}");
+        let copy = made.copy();
+        assert!(copy.starts_with(kept.copies()), "{copy:?}");
         let owner = std::fs::read_to_string(copy.join(OWNER_FILE)).unwrap();
-        assert!(
-            owner_key(&copy).unwrap().is_some() && owner.contains("small"),
-            "made from the small Git: {owner}"
+        assert_eq!(
+            owner_key(&copy).unwrap().as_deref(),
+            copy.file_name().and_then(|n| n.to_str()),
+            "{owner}"
         );
         assert!(
-            last_use(std::fs::read_to_string(copy.join("used")).ok().as_deref(), None).is_some()
-                && paddock_testkit::path::is_dir(copy.join("tmp"))
+            split_name(&owner_key(&copy).unwrap().unwrap()).is_some_and(|(_, rest)| rest.is_empty()),
+            "{owner}"
         );
-        let (said, _, _) = job("runner", &small, &ps1, 2);
-        assert!(said.contains("git-private: found "), "{said}");
+        assert!(owner.contains(&format!("installed={}\n", small.display())), "{owner}");
+        assert!(last_use(None, Some(&owner)).is_some(), "{owner}");
+        assert!(last_use(std::fs::read_to_string(copy.join("used")).ok().as_deref(), None).is_some());
+        assert!(!std::fs::read_to_string(copy.join("etc\\fstab")).unwrap().contains("usertemp"));
+        assert_eq!(kept.folders().len(), 1, "no unfinished copy stays");
+        long_unused(&copy);
+        let found = kept.run();
+        assert!(found.said.contains("git-private: found "), "{found:?}");
+        assert_eq!(found.copy(), copy);
+        assert!(
+            !std::fs::read_to_string(copy.join("used")).unwrap().starts_with("2020"),
+            "the day of this job"
+        );
+
         // Broken after it was made: the usertemp line is back, so its bash's /tmp is the job's TMP again.
         std::fs::write(copy.join("etc\\fstab"), FSTAB).unwrap();
-        let (said, env, _) = job("runner", &small, &ps1, 3);
-        assert!(said.contains("::warning::") && said.contains("did not pass its check"), "{said}");
-        assert!(!env.contains("PADDOCK_GIT_PRIVATE="), "{env}");
-        let without = d.path().join("without-the-check.ps1");
-        assert!(text.contains("Assert-Copy $dst"), "the check at the job's start");
-        std::fs::write(&without, text.replace("Assert-Copy $dst", "")).unwrap();
-        let (said, env, _) = job("runner", &small, &without, 4);
-        assert!(
-            env.contains("PADDOCK_GIT_PRIVATE="),
-            "the control: without the check the broken copy is taken: {said}"
+        kept.run().went_on_with(&small, "did not pass its check");
+        let without = Start::of(d.path(), &small).changed("git-private.sh", "passes \"$GP_DST\" || exit 3", ":");
+        assert_eq!(
+            without.run().copy(),
+            copy,
+            "the control: without the check the broken copy is taken"
         );
+
+        // Without its owner file it is set aside, and a new one is made.
+        std::fs::remove_file(copy.join(OWNER_FILE)).unwrap();
+        let again = kept.run();
+        assert!(again.said.contains("git-private: made "), "{again:?}");
+        assert_eq!(again.copy(), copy);
+        assert_eq!(kept.folders().iter().filter(|n| is_leftover(n)).count(), 1, "{:?}", kept.folders());
+
         // A new copy that cannot pass (its /tmp is mounted elsewhere) is removed again.
         std::fs::write(small.join("etc\\fstab"), "C:/Windows /tmp ntfs binary,posix=0,noacl 0 0\n").unwrap();
-        let (said, env, _) = job("second", &small, &ps1, 5);
+        let second = Start {
+            runner: "second",
+            ..Start::of(d.path(), &small)
+        };
+        second.run().went_on_with(&small, "did not pass its check");
+        assert!(second.folders().is_empty(), "a failed copy is left behind: {:?}", second.folders());
+    }
+
+    /// The first bash of a job is the installed one, and its `/tmp` may be gone already: that is the fault the copy is made against.
+    #[cfg(windows)]
+    #[test]
+    fn the_action_makes_a_copy_while_the_installed_git_has_lost_its_tmp() {
+        let d = tempfile::tempdir().unwrap();
+        let small = d.path().join("small");
+        small_git(&installed_git(), &small);
+        let own = Start {
+            scope: "job",
+            ..Start::of(d.path(), &small)
+        };
+        let (faulty, started) = lost_tmp(d.path(), &small, true, || own.run());
+        assert!(faulty.0.contains("could not find /tmp"), "the fault was not there: {faulty:?}");
+        assert!(started.said.contains("git-private: made "), "{started:?}");
         assert!(
-            said.contains("did not pass its check") && !env.contains("PADDOCK_GIT_PRIVATE="),
-            "{said}"
+            started.copy().starts_with(own.temp()),
+            "a job of its own keeps its copy in its own folder"
         );
-        let left: Vec<_> = std::fs::read_dir(d.path().join("second\\paddock-git"))
-            .unwrap()
-            .flatten()
-            .filter(|e| paddock_testkit::path::is_dir(e.path()))
-            .collect();
-        assert!(left.is_empty(), "a failed copy is left behind: {left:?}");
+    }
+
+    /// What keeps a job from a copy is one warning, and nothing stays behind.
+    #[cfg(windows)]
+    #[test]
+    fn the_action_goes_on_with_the_installed_git_when_it_can_make_no_copy() {
+        let d = tempfile::tempdir().unwrap();
+        let small = d.path().join("small");
+        small_git(&installed_git(), &small);
+        let start = || Start::of(d.path(), &small);
+
+        let full = start().changed("git-private.sh", "2 * size", "2000000000 * size");
+        full.run().went_on_with(&small, "MB free, a copy needs");
+        assert!(full.folders().is_empty());
+        let failed = start().changed("git-private.sh", "/E /MT:16", "/no-such-option");
+        failed.run().went_on_with(&small, "robocopy failed with code 16");
+        assert!(failed.folders().is_empty(), "{:?}", failed.folders());
+
+        // The clean-up holds the lock: no step runs meanwhile, and the job waits only its time.
+        let copy = start().run().copy();
+        let lock = copy.with_extension("lock");
+        long_unused(&copy);
+        let held = try_lock(&lock).unwrap().expect("free after a job's start");
+        let waits = start().changed("git-private.cmd", "%TRY% lss 300", "%TRY% lss 2");
+        waits.run().went_on_with(&small, "could not be opened in 5 minutes");
+        assert!(
+            std::fs::read_to_string(copy.join("used")).unwrap().starts_with("2020"),
+            "nobody took the copy"
+        );
+        drop(held);
+        assert_eq!(waits.run().copy(), copy);
+    }
+
+    /// No Git at all is red, with the next step.
+    #[cfg(windows)]
+    #[test]
+    fn the_action_is_red_without_an_installed_git() {
+        let d = tempfile::tempdir().unwrap();
+        let none = Start {
+            git: None,
+            ..Start::of(d.path(), d.path())
+        };
+        let said = none
+            .changed("git-private.cmd", "SOFTWARE\\GitForWindows", "SOFTWARE\\NoSuchGit")
+            .run();
+        assert!(!said.ok && said.path.is_empty(), "{said:?}");
+        assert!(
+            said.said.contains("::error::") && said.said.contains("Next step: install Git"),
+            "{said:?}"
+        );
     }
 
     /// A folder stands in the lock's place: nobody can open that for writing, and it says nothing about a job.

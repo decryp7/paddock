@@ -21,6 +21,9 @@ prints `could not find /tmp, please create!` (nightly 11848; runs 11070 and 1186
    (`git-<key>.part-*`, `.broken-*`, `.removing-*`). The key is computed by the action only, from the Git version, `msys-2.0.dll`,
    `git.exe`, `etc\gitconfig` and the fstab edit.
 
+5. The action is a `cmd` file and a bash script. `cmd` finds Git, holds the lock and starts each step; the bash of a copy is started by
+   `cmd`, never by the installed bash. No PowerShell: the runner's execution policy refuses script files, and nothing of ours goes round it.
+
 ## What the kept copy is trusted for
 
 A job of any branch can write into the kept copy, and a later job on `main` runs it: the check at a job's start looks at `/tmp` and the
@@ -56,4 +59,5 @@ with such a secret uses `scope: job`. Do not point a release job at the kept cop
 - `conformance/src/util/windows-bash.mjs` and its Rust port: every Windows job uses the action before its first bash step, and no
   workflow names Git's folder.
 - `conformance/test/ci-actions.test.mjs`: a release, signing or publishing job uses `scope: job`.
+- `removed_names` (paddock-dev): no text of the repository names a way round the execution policy.
 - `ci_isolation::git_copies` tests: the fault and the fix on a real Git bash (Windows), the clean-up, the owner file.
