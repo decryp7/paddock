@@ -50,6 +50,7 @@ use text_audits::text_audits;
 use unresolved_imports::unresolved_imports;
 pub use whole_tree::{COST_CLASS_WORKSPACES, WHOLE_TREE_INPUTS};
 
+use super::build_folders::BuildsIn;
 use super::skip::{self, NotHere, NotReachedWhat, ReachProof, SkipReason, Untouched};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -200,9 +201,8 @@ pub struct Facts {
     pub tree_exe: Option<String>,
     /// The run is the member gate of `./dev merge check --gates` (`--member-gate`): the repository-wide audits run too.
     pub member_gate: bool,
-    /// A kept build folder per workspace (`<it>/<workspace>`), used when the caller sets no `CARGO_TARGET_DIR`: the throw-away
-    /// worktree of a pushed commit must not hold the builds (they would start cold every run).
-    pub kept_targets: Option<String>,
+    /// Where each workspace builds when the caller sets no `CARGO_TARGET_DIR`.
+    pub builds: BuildsIn,
     /// The caller's `CARGO_TARGET_DIR`: the Windows lint gets `<it>/xwin` (ADR 0021 §3).
     pub target_dir: Option<String>,
     /// The apps whose own build checks this run leaves out ([`crate::active_apps`]: the apps `docs/ci-active-apps.toml` does not
@@ -336,11 +336,6 @@ pub(crate) fn gate(id: String, cwd: &str, program: &str, args: &[&str], rank: u8
     }
 }
 
-/// A workspace folder as one folder name: `apps/dyno` is `apps-dyno`.
-fn slug(ws: &str) -> String {
-    ws.replace('/', "-")
-}
-
 fn strs(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
 }
@@ -376,14 +371,18 @@ pub fn own_workspaces(plan: &Value, files: &[String]) -> std::collections::BTree
         .collect()
 }
 
-/// The cargo build folder a workspace's host (or, with `suffix`, xwin) row builds in, as the rows are told it: the caller's
-/// `CARGO_TARGET_DIR`, else the kept folder of the workspace, else cargo's own `<workspace>/target`.
+/// The build folder that a workspace's rows hand to cargo: the caller's `CARGO_TARGET_DIR`, else the one of [`Facts::builds`]. `None`: cargo's
+/// own is meant, and nothing is handed over.
+fn named_build_dir(facts: &Facts, ws: &str) -> Option<String> {
+    match &facts.target_dir {
+        Some(dir) => Some(dir.trim_end_matches('/').to_string()),
+        None => facts.builds.folder(ws).map(|d| d.to_string_lossy().into_owned()),
+    }
+}
+
+/// The cargo build folder a workspace's host (or, with `suffix`, xwin) row builds in: [`named_build_dir`], else cargo's own `<workspace>/target`.
 fn build_dir(facts: &Facts, ws: &str, suffix: Option<&str>) -> String {
-    let base = match (&facts.target_dir, &facts.kept_targets) {
-        (Some(dir), _) => dir.trim_end_matches('/').to_string(),
-        (None, Some(k)) => format!("{}/{}", k.trim_end_matches('/'), slug(ws)),
-        (None, None) => format!("{ws}/target"),
-    };
+    let base = named_build_dir(facts, ws).unwrap_or_else(|| format!("{ws}/target"));
     match suffix {
         Some(s) => format!("{base}/{s}"),
         None => base,

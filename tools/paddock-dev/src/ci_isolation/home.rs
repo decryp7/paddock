@@ -140,18 +140,34 @@ pub fn source_key_of(root: &str, windows: bool) -> String {
     hex[..10].to_string()
 }
 
-/// The owner record `./dev disk` reads: made once (kind `slot`, owner `ci:<run>/<job>`), later only touched. Failures are ignored.
-fn record_owner(ctx: &Ctx, dir: &Path) {
-    use crate::disk::record::{Kind, Record, read, touch, write};
-    if matches!(read(dir), Ok(Some(_))) {
-        touch(dir);
-        return;
+/// The owner record `./dev disk` reads: made once (kind `slot`, owner `ci:<run>/<job>`), later only touched. One that cannot be read is left
+/// as it is. A failure is told, never fatal: the folder's place names its slot, and the job works without the record.
+fn record_owner(ctx: &Ctx, dir: &Path, io: &mut Sinks<'_>) {
+    use crate::disk::record::{Kind, Record, path_of, read, touch, write};
+    match read(dir) {
+        Ok(None) => {}
+        Ok(Some(_)) => {
+            touch(dir);
+            return;
+        }
+        Err(e) => {
+            return io.say(format!(
+                "::warning::job-isolation: the owner record of {} is unreadable ({e}) and stays as it is. Next step: repair it, or delete {} and the next job writes a new one",
+                dir.display(),
+                path_of(dir).display()
+            ));
+        }
     }
     let job = |k: &str| ctx.get(k).unwrap_or("").to_string();
     let mut r = Record::new(Kind::Slot, &format!("ci:{}/{}", job("GITHUB_RUN_ID"), job("GITHUB_JOB")));
     r.branch = job("GITHUB_REF_NAME");
     r.head = job("GITHUB_SHA");
-    let _ = write(dir, &r);
+    if let Err(e) = write(dir, &r) {
+        io.say(format!(
+            "::warning::job-isolation: {} has no owner record ({e}). Next step: check the folder's permissions",
+            dir.display()
+        ));
+    }
 }
 
 /// Sets a folder's time stamp to now (the orphan sweep removes only folders no job asked for in the last days). A failure is printed
@@ -252,7 +268,7 @@ pub fn cmd_path(ctx: &Ctx, args: &[String], io: &mut Sinks<'_>) -> R<()> {
         })?;
     }
     touch(&target);
-    record_owner(ctx, &target);
+    record_owner(ctx, &target, io);
     io.value(format!("{home}/{rel}"));
     Ok(())
 }
@@ -373,6 +389,38 @@ mod tests {
         assert_eq!(code, 1, "{err}");
         assert!(err.contains("is there is not known"), "{err}");
         assert!(ci.join("target-x").try_exists().unwrap());
+    }
+
+    /// An owner record that cannot be read (a damaged one, so on every system) says that somebody owns the folder: it stays, and the job goes on.
+    #[test]
+    fn an_owner_record_that_cannot_be_read_is_not_replaced() {
+        let d = tempfile::tempdir().unwrap();
+        let (tables, ci) = (d.path().join("tables"), d.path().join("ci"));
+        std::fs::create_dir(&tables).unwrap();
+        std::fs::write(tables.join("kept-folders.txt"), "src src/{name}-{slot} slot\n").unwrap();
+        let folder = ci.join("src/x-s1");
+        std::fs::create_dir_all(&folder).unwrap();
+        let record = crate::disk::record::path_of(&folder);
+        std::fs::write(&record, "= = =").unwrap();
+        let mut c = ctx(&[
+            ("PADDOCK_CI_HOME", ci.to_str().unwrap()),
+            ("PADDOCK_CI_SLOT", "s1"),
+            ("RUNNER_OS", "macOS"),
+        ]);
+        c.tables = tables;
+        let (code, _, err) = go(&c, &["path", "src", "x"]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), "= = =");
+        // One annotation is one line, so the next step stands in the same one.
+        assert!(
+            err.lines()
+                .any(|l| l.starts_with("::warning::") && l.contains("is unreadable") && l.contains("Next step")),
+            "{err}"
+        );
+        // The control: without one, the job writes its own.
+        let (code, p, err) = go(&c, &["path", "src", "y"]);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert!(matches!(crate::disk::record::read(Path::new(p.trim())), Ok(Some(_))));
     }
 
     /// ADR 0107 D1: a kept target folder made here has cargo's `CACHEDIR.TAG`, as one cargo makes itself has; without it the test kit

@@ -544,6 +544,25 @@ fn run_wrapper_args(
     )
 }
 
+/// Without a place for the lock nothing is built: a build beside another one is what the lock is there to stop.
+#[cfg(unix)]
+#[test]
+fn without_a_folder_for_the_build_lock_nothing_is_built() {
+    let f = Fixture::new();
+    let scratch = tempfile::tempdir().unwrap();
+    let rustc = fake_rustc(scratch.path(), "rustc", "1.90.0", "aaaa", "test-host");
+    let home = scratch.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(home.join("locks"), "a file in its place").unwrap();
+    let (code, _, err) = run_wrapper(&f, &home, &[("RUSTC", rustc)]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("::error::./dev cannot make the folder") && err.contains("Next step:"),
+        "{err}"
+    );
+    assert!(!home.join("bin").try_exists().unwrap(), "nothing was built: {err}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_cached_binary_that_does_not_run_is_replaced_and_a_good_one_is_used_as_it_is() {
@@ -892,6 +911,64 @@ fn ensure_toolchain_succeeds_when_the_compiler_runs_after_the_install() {
         "{}",
         String::from_utf8_lossy(&second.stderr)
     );
+}
+
+/// Windows' way, here through a stand-in `uname`: the install runs under the lock of the machine, a failure comes through with one error, and
+/// no record is left that somebody would have to judge.
+#[cfg(unix)]
+#[test]
+fn on_windows_the_toolchain_is_installed_under_the_machines_lock() {
+    const LOCK: [&str; 1] = [".paddock-install-1.90.0.machine-lock"];
+    let windows = |shims: &Path| {
+        StandIn::new(shims, "uname")
+            .stdout("MINGW64_NT-10.0")
+            .install()
+            .map(|_| ())
+            .unwrap()
+    };
+    let files = |f: &Fixture| {
+        let mut names: Vec<_> = std::fs::read_dir(f.cargo_home.path().join("rustup"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let ensure = |f: &Fixture, shims: &Path| {
+        let out = TestCommand::new("sh")
+            .arg(f.root().join("dev"))
+            .arg("--ensure-toolchain")
+            .current_dir(f.root())
+            .path_first(shims)
+            .env("CARGO_HOME", f.cargo_home.path())
+            .env("RUSTUP_HOME", f.cargo_home.path().join("rustup"))
+            .output()
+            .unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    for (how, want, errors) in [(Rustup::InstallsOk, 0, 0), (Rustup::Fails, 2, 2)] {
+        let f = Fixture::new();
+        let (shims, log) = rustup_without_toolchain(&f, how);
+        windows(&shims);
+        let (code, err) = ensure(&f, &shims);
+        assert_eq!((code, err.matches("::error::").count()), (Some(want), errors), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(log).unwrap().matches("toolchain install").count(),
+            1,
+            "{err}"
+        );
+        assert_eq!(files(&f), LOCK, "{err}");
+    }
+    for (how, want) in [(Rustup::InstallsOk, 0), (Rustup::Fails, 1)] {
+        let f = Fixture::new();
+        let (shims, _) = rustup_without_toolchain(&f, how);
+        windows(&shims);
+        let out = install_toolchain(&f, &shims, &["1.90.0", "clippy", ""]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(want), "{err}");
+        assert_eq!(err.matches("::error::").count(), want as usize, "{err}");
+        assert_eq!(files(&f), LOCK, "{err}");
+    }
 }
 
 /// A rustup whose install leaves the toolchain broken in the way `what` names, as the Windows runner's 1.100.0 after two jobs
@@ -1467,6 +1544,19 @@ fn two_wrappers_with_different_hashes_on_one_kept_mount_each_cache_their_own_bin
 #[cfg(unix)]
 #[test]
 fn two_wrappers_with_the_same_hash_on_one_kept_mount_build_it_once_and_both_run_it() {
+    two_wrappers(true);
+}
+
+/// Two tools of one compiler share a build folder. Cargo made the second build wait without a word, so its log said "built in 895 s" and nothing
+/// of the waiting (run 12774).
+#[cfg(unix)]
+#[test]
+fn a_build_that_waits_for_another_ones_folder_says_so() {
+    two_wrappers(false);
+}
+
+#[cfg(unix)]
+fn two_wrappers(one_hash: bool) {
     let f = Fixture::new();
     let scratch = tempfile::tempdir().unwrap();
     let (a, _) = rustcs(scratch.path());
@@ -1492,8 +1582,14 @@ fn two_wrappers_with_the_same_hash_on_one_kept_mount_build_it_once_and_both_run_
             .env("GITHUB_ACTIONS", "true")
             .env("PADDOCK_DEV_PACKAGES", "http://127.0.0.1:9/generic")
             .env("PADDOCK_DEV_HOME", mount.join("paddock-dev"))
-            .env("PADDOCK_DEV_TARGET_DIR", scratch.path().join(format!("target-{i}")))
+            .env(
+                "PADDOCK_DEV_TARGET_DIR",
+                scratch.path().join(if one_hash { format!("target-{i}") } else { "target".into() }),
+            )
             .env("BARRIER", &barrier);
+        if !one_hash && i == 1 {
+            cmd.env("RUSTFLAGS", "--cfg other");
+        }
         cmd.output_child()
     };
     let builds = || {
@@ -1509,13 +1605,10 @@ fn two_wrappers_with_the_same_hash_on_one_kept_mount_build_it_once_and_both_run_
         "the first build never started"
     );
     let second = start(1, Some(&said_b));
-    let waiting = || {
-        std::fs::read_to_string(&said_b)
-            .unwrap_or_default()
-            .contains("waiting for its build")
-    };
+    let waiting = || std::fs::read_to_string(&said_b).unwrap_or_default().contains("waiting for it");
     // The second wrapper either waits for the lock (it says so) or, without one, builds too.
     let settled = paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || waiting() || builds() >= 2);
+    let beside = builds();
     std::fs::write(barrier.join("go"), "").unwrap();
     let outs = [first.wait_with_output().unwrap(), second.wait_with_output().unwrap()];
     let said = std::fs::read_to_string(&said_b).unwrap_or_default();
@@ -1524,7 +1617,12 @@ fn two_wrappers_with_the_same_hash_on_one_kept_mount_build_it_once_and_both_run_
         assert_eq!(o.status.code(), Some(0), "{}{said}", String::from_utf8_lossy(&o.stderr));
         assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "built-by-shim");
     }
-    assert_eq!(builds(), 1, "one build of the hash on this host; the second wrapper said: {said}");
+    assert_eq!(beside, 1, "one build at a time; the second wrapper said: {said}");
+    assert_eq!(
+        builds(),
+        if one_hash { 1 } else { 2 },
+        "one build of a hash on this host; the second wrapper said: {said}"
+    );
     assert!(waiting(), "the second wrapper says it waits for the first one's build: {said}");
     assert_cached(&mount, &hash);
 }
@@ -2746,6 +2844,69 @@ fn a_failed_setup_step_marks_the_job_aborted_and_says_so_and_a_good_one_leaves_i
         assert_eq!(code, 0, "{args:?}: {err}");
         assert!(!github_env(scratch.path()).contains("PADDOCK_JOB_ABORTED"), "{args:?}");
     }
+}
+
+/// A measurement branch on a CI machine: whatever a step asks for, nothing of its tool is built or started, not even a pinned or cached one.
+/// The names are the ones that the rest of the tool refuses.
+#[cfg(unix)]
+#[test]
+fn a_measurement_branch_starts_no_tool_of_its_own_on_a_ci_machine() {
+    let tool = || built_tool("own tool", "{env:PADDOCK_DEV_HASH}");
+    let f = ci_checkout();
+    for (git_ref, refused) in [
+        ("refs/heads/measure/x", true),
+        ("refs/heads/trial/measure/x", true),
+        ("refs/heads/sync/measure/x/012345678", true),
+        ("refs/heads/fix/measure/x", false),
+        ("refs/heads/measured", false),
+        ("refs/heads/main", false),
+    ] {
+        assert_eq!(paddock_dev::trailers::measurement_refusal(git_ref).is_some(), refused, "{git_ref}");
+        let scratch = tempfile::tempdir().unwrap();
+        let (code, out, err) = run_ci(&f, scratch.path(), &["hello"], &[("GITHUB_REF", git_ref)], tool());
+        assert_eq!(
+            (code, out.trim()),
+            if refused { (3, "") } else { (0, "own tool") },
+            "{git_ref}: {err}"
+        );
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let pinned = scratch.path().join("pinned");
+    write_tool(
+        &pinned,
+        &StandIn::new(Path::new(""), "pinned").answers(Actions::new().stdout("own tool")),
+    );
+    for args in [
+        &["hello"][..],
+        &["ci", "step", "--name", "x", "--", "true"],
+        &["ci", "build-jobs"],
+        &["ci", "isolation", "acquire"],
+        &["ci", "job-record", "write"],
+        &["ci", "host-cleanup"],
+        &["--print-binary"],
+        &["--install-toolchain", "1.90.0"],
+    ] {
+        let env = [
+            ("GITHUB_REF", "refs/heads/measure/x"),
+            ("PADDOCK_DEV", pinned.to_str().unwrap()),
+            ("PADDOCK_CI_SLOT", "s1"),
+        ];
+        let (code, out, err) = run_ci(&f, scratch.path(), args, &env, tool());
+        assert_eq!((code, out.trim()), (3, ""), "{args:?}: {err}");
+        assert!(
+            err.contains("is a measurement branch") && err.contains("Next step: './dev ci run-test'"),
+            "{err}"
+        );
+    }
+    assert!(
+        github_env(scratch.path()).contains("PADDOCK_JOB_ABORTED=1"),
+        "no later step tests in this job"
+    );
+    // The step that always runs last: taking a slot was refused, so none is given back, and it adds no error of its own.
+    let env = [("GITHUB_REF", "refs/heads/measure/x")];
+    let (code, out, err) = run_ci(&f, scratch.path(), &["ci", "isolation", "release"], &env, tool());
+    assert_eq!((code, out.as_str()), (0, ""), "{err}");
+    assert!(err.contains("took no slot") && !err.contains("::error::"), "{err}");
 }
 
 /// The tool the job pinned runs a kit step as it is, with the job's compiler wrapper taken off it; a step that is no kit step still gets

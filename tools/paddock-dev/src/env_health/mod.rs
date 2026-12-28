@@ -345,6 +345,7 @@ fn prune_lock(s: &Setup) -> Result<crate::wait_lock::WaitLock, String> {
     let dir = crate::disk::self_clean::lock_dir_of(&dt.join(crate::disk::config::INDEX_FILE));
     crate::disk::self_clean::take_lock(&dir).map_err(|e| match e {
         crate::wait_lock::LockError::Held { pid, .. } => format!("another prune or clean holds the lock (pid {pid})"),
+        crate::wait_lock::LockError::NotKnown(why) => why,
         crate::wait_lock::LockError::Io(e) => format!("the lock cannot be taken: {e}"),
     })
 }
@@ -408,8 +409,14 @@ fn on_heavy_step_as(root: &Path, env: &HashMap<String, String>, test_run: bool) 
             said.push(format!(
                 "health: the disk is at the emergency level; no new prune is started ({why})."
             ));
-        } else if !dir.is_some_and(|d| crate::disk::self_clean::lock_is_free(&d)) {
-            said.push("health: the disk is at the emergency level; a prune or clean is already running.".into());
+        } else if let Some(busy) = dir.and_then(|d| match crate::disk::self_clean::lock_is_free(&d) {
+            Ok(true) => None,
+            Ok(false) => Some("health: the disk is at the emergency level; a prune or clean is already running.".to_string()),
+            Err(why) => Some(format!(
+                "::warning::health: the disk is at the emergency level; the prune is not started: {why}."
+            )),
+        }) {
+            said.push(busy);
         } else if let Err(not) = crate::disk::self_clean::landed(root) {
             said.push(format!(
                 "::warning::health: the disk is at the emergency level; the prune is not started: {not}."

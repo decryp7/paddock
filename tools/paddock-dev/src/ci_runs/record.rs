@@ -128,6 +128,19 @@ fn placeholder_url_hosts(line: &str) -> String {
     .into_owned()
 }
 
+/// Whether the line `at` of `lines` is an error that a compiler gives with its place, that place, or what stands between the two
+/// ([`super::step_log::placed_error`]).
+fn of_placed_error(lines: &[&str], at: usize) -> bool {
+    let lines: Vec<String> = lines.iter().map(|l| plain(l)).collect();
+    // per-item: three starts at most, in memory
+    (0..=at).any(|from| {
+        let three = &lines[from..lines.len().min(from + 3)];
+        let starts = three.first().is_some_and(|l| l.trim_start().starts_with("error"));
+        let place = three.iter().position(|l| l.trim_start().starts_with("--> "));
+        starts && super::step_log::placed_error(three).is_some() && place.is_some_and(|p| at <= from + p)
+    })
+}
+
 /// The lines of a job log that the nextest reader needs (`Job:` key, `Starting`, a test's end, `Summary`, errors, the line before a runner exit line), and the
 /// stress reader of `ci run-test` ([`super::run_test::read_stress`]: a test's pass in a stress iteration, `PASS [..] [i/N]`, and a panic with its
 /// message, the next line that is not empty), scrubbed as the
@@ -184,6 +197,8 @@ pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
             || keep.is_match(&plain(l))
             || crate::nextest_log::is_problem_line(&plain(l))
             || crate::ci_runs::logfind::reads(&plain(l))
+            || crate::ci_runs::step::looks::reads(&plain(l))
+            || of_placed_error(&lines[i.saturating_sub(2)..lines.len().min(i + 3)], i.min(2))
             || crate::ci_runs::infra::reads_checkout_lost(&plain(l))
             || plain(l).contains(crate::ci_runs::gate_job::MARKER)
         {

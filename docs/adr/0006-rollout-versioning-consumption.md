@@ -1,6 +1,6 @@
 # 6. Rollout order, crate versioning and how apps consume the crates
 
-- Status: proposed (2026-10-23)
+- Status: Overtaken by ADR 0014, one repository for everything (user, 28 December 2026). Proposed 2026-10-23.
 - Related: ADRs 0001 to 0005; `crates/README.md` (current rules: git tags, one repo tag)
 
 ## Decision

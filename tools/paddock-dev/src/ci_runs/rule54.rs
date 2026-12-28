@@ -672,7 +672,7 @@ pub fn read_run(client: &mut Client, run: u64) -> Result<RunRead, String> {
             flaky,
             sole_nextest: sole_nextest(&j.failed_steps, log.as_deref()),
             error: {
-                let error = note.unwrap_or_else(|| first_error(log.as_deref(), j.failed_spans.first()));
+                let error = note.unwrap_or_else(|| first_error(log.as_deref(), j.failed_spans.first()).to_string());
                 match &fault {
                     Fault::RunnerNotKnown(_) => format!("{error}; {fault}"),
                     _ => error,

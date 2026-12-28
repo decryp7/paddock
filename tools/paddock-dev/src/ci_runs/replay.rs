@@ -692,7 +692,7 @@ const FIRST_ERROR_SHAPES: &[FirstErrorShape] = &[
         name: "first-error-cargo-deny",
         run: 9969,
         job: "gates (version, icons, ui, app)",
-        error: "advisories FAILED, bans ok, licenses ok, sources ok (step \"App (fmt, clippy, tests on the mock runtime, advisories)\" exited with code 1)",
+        error: "no error found; it ended with: advisories FAILED, bans ok, licenses ok, sources ok (step \"App (fmt, clippy, tests on the mock runtime, advisories)\" exited with code 1)",
         trap: Some("no-such-drawio"),
         why: "shell-demo-release, rule 54 run on train bb's successor (2026-12-09): `cargo deny` failed on the yanked serde 1.0.229 and printed no annotation; the one line named a passing step's negative control (`svg-drift: draw.io ... no-such-drawio`, printed minutes before the failing step) instead",
     },
@@ -711,6 +711,14 @@ const FIRST_ERROR_SHAPES: &[FirstErrorShape] = &[
         error: "error: test run failed (step \"Tests (stress)\" exited with code 100)",
         trap: Some("libduckdb are not ready"),
         why: "one of 4364 tests failed, and a passed test had printed an `::error::` (2026-12-25): nextest shows the output of passed tests in this workflow, and the runner writes such a line without its indent, so it looked like the step's own",
+    },
+    FirstErrorShape {
+        name: "first-error-lint",
+        run: 12445,
+        job: "crate (ubuntu-latest)",
+        error: "error: use of a disallowed method `paddock_proc::runstate::run_state` at paddock-proc/src/supervised.rs:1301:20",
+        trap: Some("generated 1 warning"),
+        why: "Clippy forbade a call, twice; cargo ended with a warning about its workspace, and that last line was shown as the error (2026-12-26, roadmap 1804)",
     },
 ];
 
@@ -1029,6 +1037,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
                 RUN_TEST_MASKED_SHAPE,
                 RUN_TEST_RED_SHAPE,
                 RUN_TEST_BLIND_SHAPE,
+                GREEN_BLIND_SHAPE,
             ]
             .map(str::to_string),
         )
@@ -1371,7 +1380,9 @@ fn a_recorded_red_stress_run_is_read_whole_by_the_reader_of_a_plain_run_too() {
 
 /// Run 12634 (Linux, 20 tests): nextest passed all of them, but two could not look, because root may read every folder. Before roadmap 1784
 /// such a run was green.
-const RUN_TEST_BLIND_SHAPE: &str = "run-test-could-not-look";
+pub(crate) const RUN_TEST_BLIND_SHAPE: &str = "run-test-could-not-look";
+/// Run 12730: a landing's green run in which 17 tests of three jobs could not look. `runs log --errors` reads it (`runs::log_tests`).
+pub(crate) const GREEN_BLIND_SHAPE: &str = "green-could-not-look";
 
 #[test]
 fn a_recorded_run_with_two_tests_that_could_not_look_names_them_and_is_not_green() {
@@ -1622,7 +1633,7 @@ fn a_recorded_scheduled_run_with_only_its_plan_job_is_not_measured_by_the_fix_it
     assert!(why.contains("debrief.yml ran no test job"), "{why}");
 }
 
-/// The red jobs of run 10023 and the first error the reader gives each (its failing step's own line), written down from the run's jobs and
+/// The red jobs of run 10023 and what the reader says of the first error of each, written down from the run's jobs and
 /// logs: the escape monitor's token lacked a scope (403), a macOS paddock-dev test failed, WebKit's reference checks ended with exit 1
 /// after 437 passed, and `cargo deny` failed on an advisory in two jobs.
 const NIGHTLY_RED: &[(&str, &str)] = &[
@@ -1636,7 +1647,7 @@ const NIGHTLY_RED: &[(&str, &str)] = &[
     ),
     (
         "reference apps in WebKit (Linux)",
-        "437 passed (32.1m) (step \"Reference app checks in WebKit\" exited with code 1)",
+        "no error found; it ended with: 437 passed (32.1m) (step \"Reference app checks in WebKit\" exited with code 1)",
     ),
     (
         "crates (fmt, workspace hack, unused deps, coverage, deny)",
@@ -1644,7 +1655,7 @@ const NIGHTLY_RED: &[(&str, &str)] = &[
     ),
     (
         "quick checks (C99, audit, heavy tool)",
-        "advisories FAILED, bans ok, licenses ok, sources ok (step \"heavy tool, deny\" exited with code 1)",
+        "no error found; it ended with: advisories FAILED, bans ok, licenses ok, sources ok (step \"heavy tool, deny\" exited with code 1)",
     ),
 ];
 

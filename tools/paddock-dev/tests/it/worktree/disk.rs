@@ -271,6 +271,42 @@ fn a_worktree_an_agent_still_owns_is_live_even_when_unlocked() {
     assert_eq!(state_of(&r, &p), "live");
 }
 
+/// An owner record that cannot be read is not replaced, on the worktree and on its build folder: both are named, and the others are recorded. The
+/// step that the text names works: without the damaged record, adopt writes one.
+#[test]
+fn adopt_names_a_record_it_cannot_read_and_goes_on() {
+    let fx = Fixture::new();
+    let [bad, good] = ["raw-bad", "raw-good"].map(|n| {
+        let at = fx.wt.join(n);
+        fx.git(&fx.primary, &["worktree", "add", "-q", "-b", n, s(&at), "origin/main"]);
+        at
+    });
+    let build = fx.root.join("raw-good-target");
+    std::fs::create_dir_all(&build).unwrap();
+    for dir in [&bad, &build] {
+        std::fs::write(dir.join(".paddock-owner.toml"), "= = =").unwrap();
+    }
+
+    let r = disk(&fx, &["adopt"]);
+    assert_eq!(r.code, 0, "{} {}", r.json, r.err);
+    assert_eq!(written(&r), [s(&good).to_string()]);
+    for dir in [&bad, &build] {
+        assert_eq!(std::fs::read_to_string(dir.join(".paddock-owner.toml")).unwrap(), "= = =");
+        std::fs::remove_file(dir.join(".paddock-owner.toml")).unwrap();
+    }
+    let mut again = written(&disk(&fx, &["adopt"]));
+    again.sort();
+    let mut both = [s(&bad).to_string(), s(&build).to_string()];
+    both.sort();
+    assert_eq!(again, both);
+}
+
+/// The folders that an `adopt` gave a record.
+fn written(r: &Run) -> Vec<String> {
+    let list = r.json["written"].as_array().unwrap();
+    list.iter().map(|w| w["path"].as_str().unwrap().to_string()).collect()
+}
+
 #[test]
 fn adopt_records_existing_worktrees_and_build_folders_named_after_them_and_leaves_the_rest_orphans() {
     let fx = Fixture::new();

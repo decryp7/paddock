@@ -1209,3 +1209,63 @@ fn a_push_stops_when_git_cannot_say_what_it_brings() {
         "{why}"
     );
 }
+
+/// A push of a worktree's clean HEAD builds in the worktree's own folder, which goes with it (roadmap 1783). It built in `target` inside the
+/// worktree, everything a second time beside the builder's.
+#[test]
+fn graph_a_push_from_a_worktree_builds_in_the_worktrees_own_recorded_folder() {
+    let (d, r, _one, two) = repo();
+    let targets = d.path().join("dev-targets");
+    // The run that started this test names the machine's own folder.
+    let mut env = paddock_testkit::env_lock();
+    env.set(crate::places::DEV_TARGETS_ENV, &targets);
+    env.remove("CARGO_TARGET_DIR");
+    let wt = targets.join("wt").join("one");
+    let git = |at: &Path, a: &[&str]| git_text(at, a).unwrap_or_else(|| panic!("git {a:?}"));
+    git(&r, &["worktree", "add", "-q", "-b", "feat/x", &wt.to_string_lossy(), &two]);
+    std::fs::create_dir_all(wt.join("crates/a/src")).unwrap();
+    std::fs::write(wt.join("crates/Cargo.toml"), "[workspace]\nmembers = [\"a\"]\nresolver = \"3\"\n").unwrap();
+    std::fs::write(
+        wt.join("crates/a/Cargo.toml"),
+        "[package]\nname = \"a\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        wt.join("crates/Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"a\"\nversion = \"0.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(wt.join("crates/a/src/lib.rs"), "").unwrap();
+    git(&wt, &["add", "crates"]);
+    git(&wt, &["commit", "-q", "-m", "three"]);
+    let three = git(&wt, &["rev-parse", "HEAD"]).trim().to_string();
+    let run = |dry_run: bool| {
+        let a = PrePushArgs {
+            root: Some(wt.clone()),
+            dry_run,
+            ..args()
+        };
+        command_in(
+            &a,
+            &wt,
+            &push_line(&three),
+            &fake(Some(""), Ok(1)),
+            crate::local_sccache::Lazy::off(),
+            Some(&standin_dev()),
+        )
+        .unwrap()
+    };
+    let own = crate::worktree::build_dir::folder_for(&targets, &wt, "crates");
+    let listed = run(true);
+    let clippy = listed.data["gates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"] == "clippy crates")
+        .expect("the row is due");
+    assert!(clippy["command"].as_str().unwrap().contains(&*own.to_string_lossy()), "{clippy}");
+    assert!(!own.try_exists().unwrap(), "a list makes nothing");
+    run(false);
+    let record = crate::disk::record::read(&own).unwrap().expect("the folder has an owner record");
+    assert_eq!(record.link, crate::worktree::git::key(&wt), "so it goes with the worktree");
+}

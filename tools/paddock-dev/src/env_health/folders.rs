@@ -52,13 +52,15 @@ pub fn in_use_with(k: &Kept, now: u64, process_folders: &dyn Fn() -> Result<Vec<
 /// The questions of [`in_use_with`] beside cargo's locks; `paths`: where the folder's content is.
 fn judge(k: &Kept, paths: &[&Path], now: u64, process_folders: &dyn Fn() -> Result<Vec<PathBuf>, String>) -> Result<(), String> {
     if !k.own {
+        let way_out = || format!("; give this user the right to look at it, or delete {} by hand", k.path.display());
         let rec = record::read(&k.path)
             .map_err(|e| format!("its owner record cannot be read ({e})"))?
             .ok_or("it has no owner record now")?;
         if rec.kind != Kind::Build {
             return Err("its owner record is no longer a build folder's".into());
         }
-        let last_used = rec.last_used.max(state::mtime(&k.path));
+        let written = state::mtime(&k.path).map_err(|e| format!("when it was last written to cannot be read ({e}){}", way_out()))?;
+        let last_used = rec.last_used.max(written);
         if now.saturating_sub(last_used) < IN_USE_SECS {
             return Err(format!("it was used {} s ago", now.saturating_sub(last_used)));
         }
@@ -76,10 +78,7 @@ fn judge(k: &Kept, paths: &[&Path], now: u64, process_folders: &dyn Fn() -> Resu
             return Err("the worktree it serves is live (locked, owned, a train, used lately, or a process is inside it)".into());
         }
         if let Some(why) = seen.unread {
-            return Err(format!(
-                "{why}; give this user the right to look at it, or delete {} by hand",
-                k.path.display()
-            ));
+            return Err(format!("{why}{}", way_out()));
         }
         // A worktree the record names that is there, but whose git state could not be read, is not known to be idle (ER-33): without this
         // a failing git would classify it as work with nothing to lose.
@@ -145,7 +144,8 @@ impl Ground for RealGround<'_> {
             if let Ok(Some(r)) = record::read(&path)
                 && r.kind == Kind::Build
             {
-                let last = r.last_used.max(state::mtime(&path));
+                // Without the folder's own time the record's puts it in the order; `in_use` then refuses it and says why.
+                let last = state::mtime(&path).map_or(r.last_used, |t| t.max(r.last_used));
                 v.push(Kept {
                     root: dt.clone(),
                     path,

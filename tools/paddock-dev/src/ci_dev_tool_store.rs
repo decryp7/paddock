@@ -13,7 +13,8 @@
 //!    `./dev self hash` still verifies it for its hash, so a damaged entry costs a rebuild, never a wrong binary;
 //!  - size limit: an entry over [`MAX_ENTRY_BYTES`] is refused; the store keeps at most [`MAX_ENTRIES`] entries and [`MAX_BYTES`];
 //!  - eviction: after a publish, the least recently used entries beyond those limits go (a reader marks the entry it used with
-//!    `touch`), never the entry just written, and only folders named by a hash or this command's own temp names.
+//!    `touch`), never the entry just written, and only folders named by a hash or this command's own temp names. One whose time or size
+//!    cannot be read stays, is named in a warning and is not counted, so the store then holds more than it knows.
 //!
 //! The reader is `conformance/ci/dev-tool-cache.sh store-restore` (shell, because it runs before any `./dev` exists). Both read the
 //! one layout above. Nothing here fails the job: a store that cannot be written is one `::warning::` and the Actions cache stays
@@ -217,27 +218,75 @@ pub fn publish(store: &Path, hash: &str, from: &Path, replace: bool, limits: Lim
         format!("cannot put the entry {} in place: {e}", entry.display())
     })?;
     rm(store, &gone);
-    Ok(Published::Written(evict(store, &entry, limits)))
+    let reads = Reads {
+        when: &|m| m.modified(),
+        size: &size_of,
+    };
+    Ok(Published::Written(evict(store, &entry, limits, &reads, &mut |line| {
+        eprintln!("::warning::dev-tool-store: {line}")
+    })))
 }
 
-/// Removes what the limits and the temp rule say, oldest use first, never `keep`; returns the evicted names.
-fn evict(store: &Path, keep: &Path, limits: Limits) -> Vec<String> {
-    let Ok(rd) = fs::read_dir(store) else { return Vec::new() };
-    let mut entries: Vec<(SystemTime, String, u64)> = Vec::new();
-    for e in rd.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        let Ok(m) = e.metadata() else { continue };
-        if !m.is_dir() {
-            continue;
+/// How the eviction reads the time of an entry's last use and its size (a test's own ones fail).
+struct Reads<'a> {
+    when: &'a dyn Fn(&fs::Metadata) -> std::io::Result<SystemTime>,
+    size: &'a dyn Fn(&Path) -> std::io::Result<u64>,
+}
+
+/// Removes what the limits and the temp rule say, oldest use first, never `keep`; returns the evicted names. What cannot be read is neither
+/// old nor small: it stays, `say` names it, and the others go as if it were not there.
+fn evict(store: &Path, keep: &Path, limits: Limits, reads: &Reads<'_>, say: &mut dyn FnMut(String)) -> Vec<String> {
+    const NEXT: &str = "Next step: give the runner's user the right to read it, or delete it by hand";
+    let rd = match fs::read_dir(store) {
+        Ok(rd) => rd,
+        Err(e) => {
+            say(format!(
+                "{} cannot be listed ({e}), so its size is not known and nothing in it is evicted. {NEXT}",
+                store.display()
+            ));
+            return Vec::new();
         }
-        let when = m.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-        if name.starts_with(".tmp-") || name.starts_with(".gone-") {
-            // A temp folder of a writer that is gone (this command is the only writer, under the lock, so none is live).
-            if SystemTime::now().duration_since(when).is_ok_and(|age| age >= STALE_TEMP) {
-                rm(store, &e.path());
+    };
+    let mut entries: Vec<(SystemTime, String, u64)> = Vec::new();
+    let mut unread = 0usize;
+    for e in rd {
+        // The time and the size of an entry; no size for a temp folder, `None` for what is not ours.
+        let look = |e: &fs::DirEntry| -> std::io::Result<Option<(SystemTime, Option<u64>)>> {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let temp = name.starts_with(".tmp-") || name.starts_with(".gone-");
+            if !temp && !is_hash(&name) {
+                return Ok(None);
             }
-        } else if is_hash(&name) {
-            entries.push((when, name, size_of(&e.path()).unwrap_or(0)));
+            let m = e.metadata()?;
+            if !m.is_dir() {
+                return Ok(None);
+            }
+            let size = if temp { None } else { Some((reads.size)(&e.path())?) };
+            Ok(Some(((reads.when)(&m)?, size)))
+        };
+        let (path, seen) = match &e {
+            Ok(e) => (e.path(), look(e)),
+            Err(why) => (store.to_path_buf(), Err(std::io::Error::new(why.kind(), why.to_string()))),
+        };
+        match there(seen) {
+            There::Yes(None) | There::No => {}
+            // A temp folder of a writer that is gone (this command is the only writer, under the lock, so none is live).
+            There::Yes(Some((when, None))) => {
+                if SystemTime::now().duration_since(when).is_ok_and(|age| age >= STALE_TEMP) {
+                    rm(store, &path);
+                }
+            }
+            There::Yes(Some((when, Some(size)))) => {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                entries.push((when, name, size));
+            }
+            There::NotKnown(why) => {
+                unread += 1;
+                say(format!(
+                    "something of {} cannot be read ({why}), so it stays. {NEXT}",
+                    path.display()
+                ));
+            }
         }
     }
     entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
@@ -252,6 +301,14 @@ fn evict(store: &Path, keep: &Path, limits: Limits) -> Vec<String> {
             bytes -= size;
             evicted.push(name);
         }
+    }
+    if unread > 0 {
+        say(format!(
+            "{} holds at least {bytes} bytes: {unread} thing(s) in it cannot be read and are not counted, so it may be over its limits of {} entries and {} bytes",
+            store.display(),
+            limits.entries,
+            limits.bytes
+        ));
     }
     evicted
 }
@@ -440,6 +497,72 @@ mod tests {
         let from2 = tool(t.path(), b"binary");
         publish(&store, H1, &from2, false, roomy, "o").unwrap();
         assert!(store.join(H1).try_exists().unwrap() && store.join(H2).try_exists().unwrap() && store.join(H3).try_exists().unwrap());
+    }
+
+    /// What cannot be read is neither the oldest nor of no size: it stays and is named, it does not count, and the readable entry beyond the limit
+    /// goes as before. The readers are the test's own, so they fail on every system and for root too.
+    #[test]
+    fn an_entry_whose_time_or_size_cannot_be_read_stays_and_the_others_go() {
+        let t = tempfile::tempdir().unwrap();
+        let store = t.path().join("tools");
+        let temp = format!(".tmp-{H2}-1");
+        let make = |name: &str, hours: u64| {
+            fs::create_dir_all(store.join(name)).unwrap();
+            fs::write(store.join(name).join("tool"), b"binary").unwrap();
+            let when = SystemTime::now() - Duration::from_secs(hours * 3600);
+            paddock_testkit::file_time::set_folder_time(&store.join(name), when);
+            fs::metadata(store.join(name)).unwrap().modified().unwrap()
+        };
+        let one = Limits { entries: 1, ..lim() };
+        let slow = || std::io::Error::other("the disk is slow");
+        // H3 is the one just written, H2 the oldest.
+        for what in ["time", "size", "nothing"] {
+            make(H3, 0);
+            make(H1, 2);
+            let (of_h2, of_temp) = (make(H2, 90), make(&temp, 50));
+            let reads = Reads {
+                when: &|m| match m.modified()? {
+                    t if what == "time" && (t == of_h2 || t == of_temp) => Err(slow()),
+                    t => Ok(t),
+                },
+                size: &|p| match what == "size" && p.ends_with(H2) {
+                    true => Err(slow()),
+                    false => size_of(p),
+                },
+            };
+            let mut said = Vec::new();
+            let mut gone = evict(&store, &store.join(H3), one, &reads, &mut |l| said.push(l));
+            gone.sort();
+            let named = |n: &str| {
+                said.iter()
+                    .any(|l| l.contains(n) && l.contains("the disk is slow") && l.contains("Next step"))
+            };
+            assert_eq!((named(H2), named(&temp)), (what != "nothing", what == "time"), "{what}: {said:?}");
+            assert_eq!(gone, if what == "nothing" { vec![H1, H2] } else { vec![H1] }, "{what}");
+            assert_eq!(store.join(H2).try_exists().unwrap(), what != "nothing", "{what}");
+            assert_eq!(store.join(&temp).try_exists().unwrap(), what == "time", "{what}");
+            let count = match what {
+                "time" => "holds at least 6 bytes: 2 thing(s)",
+                "size" => "not counted, so it may be over its limits of 1 entries and",
+                _ => "",
+            };
+            assert!(said.last().map_or(count.is_empty(), |l| l.contains(count)), "{what}: {said:?}");
+        }
+    }
+
+    /// A store that cannot be listed (a file in its place, on every system) is not an empty one.
+    #[test]
+    fn a_store_that_cannot_be_listed_is_named() {
+        let t = tempfile::tempdir().unwrap();
+        let store = t.path().join("tools");
+        fs::write(&store, "x").unwrap();
+        let reads = Reads {
+            when: &|m| m.modified(),
+            size: &size_of,
+        };
+        let mut said = Vec::new();
+        assert!(evict(&store, &store.join(H1), lim(), &reads, &mut |l| said.push(l)).is_empty());
+        assert!(said.len() == 1 && said[0].contains("cannot be listed"), "{said:?}");
     }
 
     #[test]

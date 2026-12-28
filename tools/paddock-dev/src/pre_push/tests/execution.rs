@@ -114,7 +114,7 @@ fn the_cargo_rows_read_json_progress_and_name_their_build_folder() {
     use crate::pre_push::progress::Progress;
     let mut f = facts();
     f.target_dir = None;
-    f.kept_targets = Some("/kept".into());
+    f.builds = BuildsIn::Shared("/kept".into());
     let planned = plan_gates(&plan(), &change(&["crates/a.rs"]), &f);
     let get = |id: &str| {
         planned

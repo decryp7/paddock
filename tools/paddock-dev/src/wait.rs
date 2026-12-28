@@ -1759,6 +1759,11 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
                 path.display()
             )));
         }
+        Some(Err(crate::wait_lock::LockError::NotKnown(why))) => {
+            let msg = format!("wait: {why}.");
+            let _ = writeln!(log, "::error::{msg}");
+            return Err(CliError::failure(msg));
+        }
         Some(Err(crate::wait_lock::LockError::Io(e))) => {
             let _ = writeln!(log, "wait: no waiter lock ({e}); waiting without one");
             None
@@ -3389,6 +3394,18 @@ mod tests {
         );
         assert_eq!(log.matches("::error::").count(), 1, "{log}");
         drop(held);
+        // A lock file that is no text: the wait does not start, and says once what to do.
+        let file = dir.path().join(crate::wait_lock::file_name(&key));
+        std::fs::write(&file, b"\xff").unwrap();
+        let (r, log) = go_with(Some(Locks {
+            dir: dir.path().into(),
+            me: mine,
+            presence: &running,
+        }));
+        let e = r.unwrap_err();
+        assert!(e.message.contains("delete it and try again"), "{}", e.message);
+        assert_eq!(format!("{log}{}", e.message).matches("::error::").count(), 1, "{log}");
+        std::fs::remove_file(&file).unwrap();
         let (r, _) = go_with(Some(Locks {
             dir: dir.path().into(),
             me: mine,

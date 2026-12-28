@@ -1,6 +1,6 @@
 # Amendment to ADR 0118 (2026-12-22): one launcher records every program, and visibility comes first
 
-- Status: Proposed (decision 908 of 2026-12-22). Changed 2026-12-23, still Proposed: the contract of the record, the limits of ADR 0131, and one
+- Status: Accepted (user, 28 December 2026; decision 908 of 2026-12-22). Changed 2026-12-23 (written after decision 908; its exact format was not put to the user point by point): the contract of the record, the limits of ADR 0131, and one
   branch with one landing (decisions 921, 928 and 929). Changed 2026-12-26: what is built, and no test watcher (decision 1744 of 25 December
   2026).
 - Amends: ADR [0118](../0118-one-record-per-ci-job-written-by-one-wrapper-and-read-by-one-accessor.md) sections 1, 2, 4 and 5 (storage, the wrapper's
@@ -202,7 +202,7 @@ stays out, `stall.rs` and `history.rs` stay, and the rest lands. The estimate wi
 |---|---|---|
 | 0112 | log fields, masking, view in time order; its tee and log bundle are replaced | the job as a fixture, its ledger and clean-up, the log schema |
 | 0055 (branch, Proposed) | stable event names; a missing end means "did not end"; readers never guess. `EventId` in the landing's events becomes `SpanId` | the app half, written anew when an app is active; it is not brought to review |
-| 0131 (Proposed, on main with this change) | the definition of progress and its limits | everything; its limits changed on 2026-12-23, with their measurement there |
+| 0131 (accepted 28 December 2026, on main with this change) | the definition of progress and its limits | everything; its limits changed on 2026-12-23, with their measurement there |
 | 0119 | the job's `Scope` around every command and the list of ended processes (WP-13), changed for a step that succeeds | everything else: held starts, lifetimes, the ban on others |
 
 ## Common practice (ER-37)
@@ -213,6 +213,6 @@ left out: one user, private code. Judging by CPU and I/O goes beyond them, becau
 
 ## Open
 
-- The limits of ADR 0131 (30 and 15 minutes) are Proposed. The recorder measures the longest silence of every step; the limit of a step comes down with that number. A single test
+- The limits of ADR 0131 (30 and 15 minutes) are accepted since 28 December 2026. The recorder measures the longest silence of every step; the limit of a step comes down with that number. A single test
   has nextest's 15 minutes of time (decision 1744).
 - The CI bucket `ci-records` and its keys can be removed by the user; no code on main reads or writes it.

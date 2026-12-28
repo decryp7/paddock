@@ -1,6 +1,6 @@
 # 62. No release depends on a live third-party download: one inventory of build inputs, pinned by hash, served from our own private store, and a check over every fetch
 
-- Status: Accepted 2026-11-08: user-approved redesign, independent review; decisions D1–D9 pending the user. (ER-21;
+- Status: Accepted 2026-11-08: user-approved redesign, independent review; decisions D1–D9 stay open: written anew with the new installer builder (user, 28 December 2026). (ER-21;
   user decision 2026-11-08 "do all redesigns now". Revision 2 answered the first review, revision 3 the re-review; see
   "Revision 2" and "Revision 3".)
 - Landed on main 2026-12-16 (ADR 0096: an accepted text lands on main), copied unchanged from `local docs/adr-build-inputs` at `020b5bbd7550014226de412c7d32d6256780f72c` (ADR 0091 evidence head); the evidence heads below are those of the text's own date.

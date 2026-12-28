@@ -198,7 +198,12 @@ impl Target for Passed {
         false
     }
     fn cut(&self) -> Option<String> {
-        self.cut.get().cloned().or_else(|| self.on.cut())
+        let log = || self.log.as_ref().and_then(|l| l.cut());
+        self.cut
+            .get()
+            .cloned()
+            .or_else(|| self.on.cut())
+            .or_else(log)
     }
     fn held(&self) -> Duration {
         self.log.as_ref().map_or(Duration::ZERO, |l| l.held())
@@ -289,6 +294,50 @@ mod tests {
                 assert_eq!(to(one).cut().is_some(), said, "{why:?}, errors: {errors}");
             }
         }
+    }
+
+    /// The run log is a copy of the output too: when its disk takes no more, the step hears of it.
+    #[test]
+    fn why_the_run_log_did_not_get_all_of_it_is_told() {
+        struct Everything;
+        impl Target for Everything {
+            fn out(&self, _: &[u8]) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn err(&self, _: &[u8]) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn one_place(&self) -> bool {
+                false
+            }
+        }
+        struct Full;
+        impl std::io::Write for Full {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::StorageFull.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let passed = |log: RunLog| Passed {
+            on: Arc::new(Everything),
+            log: Some(Arc::new(log)),
+            tail: None,
+            cut: OnceLock::new(),
+        };
+        let full = passed(RunLog::over("x".into(), true, Full, Secrets::default()).unwrap());
+        assert_eq!(full.cut(), None, "nothing has been written yet");
+        full.out(b"a line\n").unwrap();
+        let why = paddock_testkit::wait::wait_for("the disk has refused it", || full.cut());
+        assert_eq!(
+            why,
+            std::io::Error::from(std::io::ErrorKind::StorageFull).to_string()
+        );
+        let sink = std::io::sink();
+        let well = passed(RunLog::over("x".into(), true, sink, Secrets::default()).unwrap());
+        well.out(b"a line\n").unwrap();
+        assert_eq!(well.cut(), None);
     }
 
     /// The secret stands across the beginning of what is shown, and across the beginning of what is kept at all.

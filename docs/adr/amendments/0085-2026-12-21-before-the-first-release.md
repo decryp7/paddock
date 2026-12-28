@@ -1,7 +1,9 @@
 # Amendment to ADR 0085 (2026-12-21): two more things before the first release
 
-- Status: Proposed (2026-12-21). Adds to the gating list of §8; branch `fix/ci-app-legs-token`.
+- Status: Accepted (user, 28 December 2026). Proposed 2026-12-21. Adds to the gating list of §8; branch `fix/ci-app-legs-token`.
 - Why: `tools/paddock-dev/tests/it/job_credentials.rs` names what it leaves open. A comment in a test reminds nobody when a tag is asked for.
+
+Neither of the two is built yet (note, 28 December 2026). They belong to the roadmap entries 1597 and 1696.
 
 The next tag of an app also needs, in this order:
 
