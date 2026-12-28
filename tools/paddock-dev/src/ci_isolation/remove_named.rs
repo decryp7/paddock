@@ -158,7 +158,7 @@ fn remove(held: &Held, home: &Path, f: Listed, way: &Way<'_>) -> Result<Outcome,
     let Some(from) = old.map_or_else(|| place(home, f.name), |old| Ok(Some(old)))? else {
         return Ok(Outcome::NotThere);
     };
-    let made = older_than_the_yes(&from, way)?;
+    let made = (way.made)(&from).unwrap_or(SystemTime::UNIX_EPOCH);
     let Some(delete) = way.delete else {
         return Ok(Outcome::WouldGo(from, made));
     };
