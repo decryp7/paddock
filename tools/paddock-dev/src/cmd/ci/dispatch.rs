@@ -65,6 +65,10 @@ pub(crate) struct Args {
     /// reader of a run's role). Only a branch: not main, not a tag, not a trial.
     #[arg(long, conflicts_with = "trial")]
     landing: bool,
+    /// With `--landing`: the commit of main that the branch was made ready for (what `./dev land` sends; default: main on origin now). A
+    /// branch to which `./dev land` would still add a commit gets no run: that run would test a commit that never lands.
+    #[arg(long, value_name = "COMMIT", requires = "landing")]
+    main: Option<String>,
     /// Override of the failed-first guard (ER-10, on any branch since user decision 759): dispatch a full run although the branch's last
     /// full run is red and no failed-only round is green on the head. The reason is logged.
     #[arg(long, value_name = "REASON")]
@@ -73,6 +77,24 @@ pub(crate) struct Args {
 
 pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
     Flow::Report(execute(&args))
+}
+
+/// Refuses a landing's run on a branch to which `./dev land` would still add a commit ([`crate::land::still`]).
+fn lands_as_it_is(root: &std::path::Path, git_ref: &str, main: Option<&str>) -> Result<(), CliError> {
+    let branch = git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref);
+    match crate::land::still::still_to_add(root, branch, main) {
+        Ok(to_add) if to_add.is_empty() => Ok(()),
+        Ok(to_add) => Err(CliError::refused(format!(
+            "not dispatched: `./dev land` would still add to {branch}: {}. Another commit lands then, and this run would count for nothing.",
+            to_add.join("; ")
+        ))
+        .with_hint(format!("Run `./dev land {branch}`: it adds that and starts the run itself."))),
+        Err(why) => Err(CliError::new(
+            paddock_cli::Exit::NotMeasured,
+            format!("not dispatched: whether `./dev land` would still add a commit to {branch} is not known: {why}."),
+        )
+        .with_hint("Repair what the message names, then dispatch again.")),
+    }
 }
 
 /// `ci dispatch`: waits while a run shares the workflow's single-machine runner class, then dispatches.
@@ -109,6 +131,9 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     // It runs after the arguments are parsed: bad arguments are refused at once, wherever the tool runs (run 8208).
     if a.landing && crate::ci_runs::role::of_dispatch(&git_ref, true) != crate::ci_runs::role::Role::Landing {
         return Err(CliError::usage(format!("--landing needs a branch; `{git_ref}` is not one a landing can run on.")).with_hint(hint));
+    }
+    if a.landing {
+        lands_as_it_is(&root, &git_ref, a.main.as_deref())?;
     }
     let waits = a.trial.is_some() || !crate::ci_runs::role::of_dispatch(&git_ref, a.landing).goes_first();
     let wait_for_trains = || -> Result<(), CliError> {

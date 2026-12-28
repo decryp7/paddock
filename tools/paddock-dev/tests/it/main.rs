@@ -63,6 +63,7 @@ mod check_test_code;
 mod check_test_filters;
 mod check_units;
 mod check_util;
+mod ci_dispatch_landing;
 mod ci_isolation;
 mod ci_isolation_windows;
 mod ci_step;

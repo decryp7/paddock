@@ -1197,6 +1197,7 @@ Options:
       --server <SERVER>       The Gitea server [default: https://dev.decryptology.net]
       --root <ROOT>           The checkout whose `.gitea/workflows` is read (default: the folder containing .git, found from the current folder)
       --landing               Declare the run a landing (what `./dev land` sends): the dispatch token says so (`<nonce>.<kind>.landing`), and the run then writes test-cache records, publishes the tool, switches on the apps its plan reaches and goes first (`ci_runs::role`, the one reader of a run's role). Only a branch: not main, not a tag, not a trial
+      --main <COMMIT>         With `--landing`: the commit of main that the branch was made ready for (what `./dev land` sends; default: main on origin now). A branch to which `./dev land` would still add a commit gets no run: that run would test a commit that never lands
       --full-anyway <REASON>  Override of the failed-first guard (ER-10, on any branch since user decision 759): dispatch a full run although the branch's last full run is red and no failed-only round is green on the head. The reason is logged
   -h, --help                  Print help
 

@@ -307,11 +307,16 @@ pub fn format_rust(root: &Path, plan: &Plan) -> Result<(), String> {
     }
 }
 
+/// The `NEW-<slug>` placeholders of the rules file `text`, in its order.
+pub fn placeholders(text: &str) -> Vec<String> {
+    placeholder().captures_iter(text).map(|c| format!("NEW-{}", &c[1])).collect()
+}
+
 /// Whether the rules file of the tree at `root` holds a `NEW-<slug>` placeholder: the one question that decides whether numbering reads
 /// the remote at all ([`number_tree`] asks it of the same text), for a caller that must take a lock only then.
 pub fn has_placeholder(root: &Path) -> Result<bool, String> {
     match std::fs::read_to_string(root.join(RULES_FILE)) {
-        Ok(t) => Ok(placeholder().is_match(&t)),
+        Ok(t) => Ok(!placeholders(&t).is_empty()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(format!("{RULES_FILE}: {e}")),
     }

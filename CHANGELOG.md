@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The developer tool: small repairs (roadmap 1867, 1877, 1881, 1869, 1875, 1871, 1872, 1870)
+
+- `./dev land` starts the CI run of a branch that holds main and needs no commit first, and runs the push check beside it. A red push check cancels that run.
+- `./dev ci dispatch --landing` starts no run while `./dev land` would still add a commit to the branch, and names the commit.
+
 ### CI runners: idle job slots are emptied before a job is refused for the disk (roadmap 1714, part 1)
 
 - A CI job on the Mac or the Windows PC empties idle slots as soon as less disk is free than a job needs (`PADDOCK_DISK_REFUSE_GIB`, 50 GiB). It did so

@@ -82,6 +82,8 @@ struct Fake {
     budgets: Vec<Duration>,
     faults: VecDeque<Faults>,
     dispatch: Result<u64, String>,
+    /// What the server answers to a cancel.
+    cancel: Result<String, String>,
     /// The red run a failed-only round would rerun (decision 759), when one is due.
     round_due: Option<Due>,
     /// Whether the head differs from the red run's commit only by merges of main.
@@ -153,6 +155,7 @@ impl Default for Fake {
             budgets: Vec::new(),
             faults: VecDeque::new(),
             dispatch: Ok(9),
+            cancel: Ok("run 9: cancel sent".into()),
             round_due: None,
             only_main: false,
             tools: Vec::new(),
@@ -308,6 +311,10 @@ impl Ports for Fake {
     fn dispatch(&mut self, branch: &str, _: &str) -> Result<u64, String> {
         self.log(format!("dispatch {branch}"));
         self.dispatch.clone()
+    }
+    fn cancel(&mut self, run: u64) -> Result<String, String> {
+        self.log(format!("cancel {run}"));
+        self.cancel.clone()
     }
     fn wait_budget(&self) -> Duration {
         self.wait_total
@@ -1332,19 +1339,157 @@ fn each_step_names_the_tools_it_ran_in_its_end_event() {
 fn both_the_full_run_and_the_failed_only_round_dispatch_as_a_landing() {
     // Without `--landing` the run's token carries no role: it writes no test-cache records, publishes no tool, switches no app on and
     // yields to nobody (the five train-only mechanisms, ER-21). A change that drops the flag from either dispatch fails here.
-    let full = dispatch_args("ci/x", "2h", None);
-    let round = dispatch_args("ci/x", "2h", Some(10950));
+    let full = dispatch_args("ci/x", Some(MAIN), "2h", None);
+    let round = dispatch_args("ci/x", Some(MAIN), "2h", Some(10950));
     for (what, args) in [("the full run", &full), ("the failed-only round", &round)] {
         assert!(args.iter().any(|a| a == "--landing"), "{what}: {args:?}");
         assert_eq!(&args[..3], ["ci", "dispatch", "ci.yml"], "{what}");
         let at = args.iter().position(|a| a == "--ref").unwrap();
         assert_eq!(args[at + 1], "ci/x", "{what}");
+        let at = args.iter().position(|a| a == "--main").unwrap();
+        assert_eq!(args[at + 1], MAIN, "{what}");
         let at = args.iter().position(|a| a == "--max").unwrap();
         assert_eq!(args[at + 1], "2h", "{what}");
     }
     assert!(!full.iter().any(|a| a == "--input"), "{full:?}");
     let at = round.iter().position(|a| a == "--input").unwrap();
     assert_eq!(round[at + 1], "since_run=10950");
+}
+
+// ---- The run beside the push check (roadmap 1881) ----
+
+/// A branch that holds main, whose head has no pass record; `ci` is what each look at its runs finds.
+fn unchecked(ci: &[CiState]) -> Fake {
+    Fake {
+        record: None,
+        ci: ci.iter().cloned().collect(),
+        ..Fake::default()
+    }
+}
+
+fn no_run() -> CiState {
+    CiState::NoRun("no run".into())
+}
+
+fn place(f: &Fake, call: &str) -> usize {
+    let at = f.calls.iter().position(|c| c == call);
+    at.unwrap_or_else(|| panic!("{call} is missing: {:?}", f.calls))
+}
+
+#[test]
+fn the_run_of_a_head_that_origin_has_starts_before_its_push_check_and_both_must_be_green() {
+    let mut f = unchecked(&[no_run(), CiState::Running { run: 9 }, CiState::Green { run: 9 }]);
+    let e = land(&mut f);
+    assert!(matches!(&e, Ended::Landed { run: 9, .. }), "{e:?}");
+    assert!(
+        place(&f, "release-growth a b") < place(&f, "dispatch fix/x"),
+        "land's commits come first"
+    );
+    assert!(place(&f, "dispatch fix/x") < place(&f, "push-check") && place(&f, "push-check") < place(&f, "wait 9"));
+    assert!(place(&f, "waited 9") < place(&f, "push-main b"));
+    assert_eq!(f.calls.iter().filter(|c| c.starts_with("dispatch")).count(), 1);
+    assert!(
+        !f.calls.iter().any(|c| c.starts_with("push-branch") || c.starts_with("cancel")),
+        "{:?}",
+        f.calls
+    );
+
+    // The run is red: main stays.
+    let mut f = unchecked(&[
+        no_run(),
+        CiState::Red {
+            run: 9,
+            reason: "a job".into(),
+        },
+    ]);
+    f.faults = VecDeque::from([Faults::Real {
+        job: "crates".into(),
+        error: "a test".into(),
+        url: "u".into(),
+    }]);
+    let e = land(&mut f);
+    assert_eq!(stopped_at(&e), Some((Step::Verdict, StopKind::Red)), "{e:?}");
+    assert!(has(&f, "push-check") && f.pushed.is_none());
+}
+
+#[test]
+fn a_red_push_check_cancels_the_run_that_the_landing_started_and_main_stays() {
+    let mut f = unchecked(&[no_run()]);
+    f.push_check = Err("fmt".into());
+    let e = land(&mut f);
+    let Ended::Stopped {
+        step: Step::PushCheck,
+        kind: StopKind::Red,
+        why,
+        ..
+    } = &e
+    else {
+        panic!("{e:?}")
+    };
+    assert!(why.contains("fmt") && why.contains("run 9: cancel sent"), "{why}");
+    assert!(place(&f, "push-check") < place(&f, "cancel 9") && f.pushed.is_none());
+    assert!(!has(&f, "wait 9"));
+
+    // The cancel can't be sent: the stop is still the push check's, and says that the run may go on and how to end it.
+    let mut f = unchecked(&[no_run()]);
+    (f.push_check, f.cancel) = (Err("fmt".into()), Err("the server does not answer".into()));
+    let e = land(&mut f);
+    let Ended::Stopped {
+        step: Step::PushCheck,
+        kind: StopKind::Red,
+        why,
+        next,
+        ..
+    } = &e
+    else {
+        panic!("{e:?}")
+    };
+    assert!(why.contains("may still go on") && why.contains("does not answer"), "{why}");
+    assert!(next.contains("./dev ci cancel 9"), "{next}");
+}
+
+#[test]
+fn a_run_that_somebody_started_is_used_and_never_cancelled() {
+    let by_hand = [CiState::Running { run: 5 }, CiState::Running { run: 5 }, CiState::Green { run: 5 }];
+    let mut f = unchecked(&by_hand);
+    let e = land(&mut f);
+    assert!(matches!(&e, Ended::Landed { run: 5, .. }), "{e:?}");
+    assert!(place(&f, "push-check") < place(&f, "wait 5"));
+
+    let mut red = unchecked(&by_hand);
+    red.push_check = Err("fmt".into());
+    assert_eq!(stopped_at(&land(&mut red)), Some((Step::PushCheck, StopKind::Red)));
+    for f in [&f, &red] {
+        assert!(
+            !f.calls.iter().any(|c| c.starts_with("dispatch") || c.starts_with("cancel")),
+            "{:?}",
+            f.calls
+        );
+    }
+}
+
+/// Main moves while the run and the push check go: the branch gets the new main, a check and a run of its own.
+#[test]
+fn a_main_that_moved_meanwhile_is_merged_and_the_run_beside_the_check_does_not_count() {
+    let mut f = unchecked(&[no_run(), CiState::Green { run: 9 }, no_run(), CiState::Green { run: 9 }]);
+    f.mains = VecDeque::from([MAIN.to_string(), MAIN2.to_string()]);
+    let e = land(&mut f);
+    assert!(matches!(&e, Ended::Landed { sha, merged: true, .. } if sha == MERGED), "{e:?}");
+    assert_eq!(f.calls.iter().filter(|c| c.starts_with("dispatch")).count(), 2, "{:?}", f.calls);
+    assert_eq!(f.pushed.as_deref(), Some(MERGED));
+}
+
+#[test]
+fn a_failed_only_round_that_is_due_waits_for_the_push_check() {
+    let mut f = unchecked(&[no_run(), no_run(), CiState::Green { run: 9 }]);
+    f.round_due = Some(Due {
+        run: 3,
+        head: MAIN2.into(),
+    });
+    let e = land(&mut f);
+    assert!(matches!(&e, Ended::Landed { run: 9, .. }), "{e:?}");
+    assert!(place(&f, "push-check") < place(&f, "round fix/x since 3"));
+    assert!(place(&f, "round fix/x since 3") < place(&f, "dispatch fix/x"));
 }
 
 // ---- Overlap (decision 788 a) and the slim push check (decision 788 b) ----

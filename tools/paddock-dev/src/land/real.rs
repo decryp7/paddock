@@ -51,6 +51,8 @@ pub struct Real {
     front: Option<PathBuf>,
     /// The landing worktree of the branch being landed.
     worktree: Option<PathBuf>,
+    /// Main as the last [`Ports::fetch`] found it: what the branch is made ready for when its run is dispatched.
+    on_main: Option<String>,
     seq: u32,
     /// The log of the last child, named in its error.
     last_log: Option<PathBuf>,
@@ -306,6 +308,7 @@ impl Real {
             tool,
             front,
             worktree: None,
+            on_main: None,
             slot: None,
             notes: Vec::new(),
             seq: 0,
@@ -568,7 +571,9 @@ impl Ports for Real {
         let root = self.root.clone();
         let _remote = self.remote_lock()?;
         self.git_ok("fetch", &root, &["fetch", "--quiet", "origin"])?;
-        self.rev("refs/remotes/origin/main")
+        let main = self.rev("refs/remotes/origin/main")?;
+        self.on_main = Some(main.clone());
+        Ok(main)
     }
 
     fn head(&mut self, branch: &str) -> Result<String, String> {
@@ -1049,7 +1054,7 @@ impl Ports for Real {
         }
         let wt = self.wt()?.to_path_buf();
         let max = crate::wait::fmt_duration(self.max);
-        let args = super::dispatch_args(branch, &max, None);
+        let args = super::dispatch_args(branch, self.on_main.as_deref(), &max, None);
         let ran = self.own(
             "dispatch",
             &wt,
@@ -1061,6 +1066,12 @@ impl Ports for Real {
             eprintln!("land: {line}");
         }
         run_of(&ran, "ci dispatch")
+    }
+
+    fn cancel(&mut self, run: u64) -> Result<String, String> {
+        let token = self.client_token()?;
+        let sent = crate::ci_runs::cancel::cancel_run(&mut CurlHttp, &self.server, &self.repo, &token, run)?;
+        Ok(sent.line())
     }
 
     fn wait_budget(&self) -> Duration {
@@ -1132,7 +1143,7 @@ impl Ports for Real {
         }
         let wt = self.wt()?.to_path_buf();
         let max = crate::wait::fmt_duration(self.max);
-        let args = super::dispatch_args(branch, &max, Some(since));
+        let args = super::dispatch_args(branch, self.on_main.as_deref(), &max, Some(since));
         let ran = self.own("round", &wt, &args.iter().map(String::as_str).collect::<Vec<_>>(), self.at_most())?;
         run_of(&ran, "ci dispatch (failed-only round)")
     }
