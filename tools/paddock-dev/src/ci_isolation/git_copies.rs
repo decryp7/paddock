@@ -761,7 +761,7 @@ mod tests {
             "a copy that is cut off must already be known as ours"
         );
         assert!(text.contains(&format!("'{OWNER_HEADER}' \"key=$GP_NAME\"")) && text.contains(&format!("owner_name='{OWNER_FILE}'")));
-        assert!(at("grep -v usertemp") < at("exit 10"), "before the copy is checked");
+        assert!(at("sed /usertemp/d") < at("exit 10"), "before the copy is checked");
     }
 
     /// Nightly 11848 and its fix, on the real Git bash: a bash of job A runs with TMP on A's folder, the folder goes when A ends, and the
@@ -802,7 +802,7 @@ mod tests {
 
     /// The programs that git-private.sh starts, and bash.
     #[cfg(windows)]
-    const PROGRAMS: [&str; 11] = [
+    const PROGRAMS: [&str; 12] = [
         "bash.exe",
         "cygpath.exe",
         "date.exe",
@@ -811,6 +811,7 @@ mod tests {
         "mkdir.exe",
         "mv.exe",
         "rm.exe",
+        "sed.exe",
         "sha256sum.exe",
         "sleep.exe",
         "stat.exe",
@@ -1106,6 +1107,10 @@ mod tests {
         let failed = start().changed("git-private.sh", "/E /MT:16", "/no-such-option");
         failed.run().went_on_with(&small, "robocopy failed with code 16");
         assert!(failed.folders().is_empty(), "{:?}", failed.folders());
+
+        let unwritten = start().changed("git-private.sh", "> \"$part/etc/fstab\"", "> \"$part/no-folder/fstab\"");
+        unwritten.run().went_on_with(&small, "the fstab of the copy could not be written");
+        assert!(unwritten.folders().is_empty(), "{:?}", unwritten.folders());
 
         // Another job makes the folder of the copies in the same moment: this job's own `mkdir` fails, and it goes on.
         let second = start().changed(

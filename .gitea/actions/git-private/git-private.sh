@@ -83,10 +83,7 @@ make() {
   MSYS2_ARG_CONV_EXCL='*' "$(cygpath -u "$SYSTEMROOT")/System32/robocopy.exe" "$GP_ROOT" "$GP_PART" /E /MT:16 /R:1 /W:1 /NFL /NDL /NJH /NJS /NP > /dev/null || rc=$?
   # Below 8 are robocopy's kinds of success.
   [ "$rc" -lt 8 ] || use_installed "robocopy failed with code $rc"
-  # grep ends with 1 when no line is left, and that is fine here; a file that it cannot read is 2.
-  rc=0
-  grep -v usertemp /etc/fstab > "$part/etc/fstab" || rc=$?
-  [ "$rc" -le 1 ] || use_installed 'the fstab of the copy could not be written'
+  sed /usertemp/d /etc/fstab > "$part/etc/fstab" || use_installed 'the fstab of the copy could not be written'
   mkdir -p -- "$part/tmp" || use_installed 'the tmp folder of the copy could not be made'
   exit 10
 }
