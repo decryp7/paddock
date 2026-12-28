@@ -4,6 +4,7 @@
 use aho_corasick::AhoCorasick;
 use paddock_env::secret_names::is_secret_name;
 use paddock_env::{There, there};
+use std::ffi::OsString;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
@@ -121,27 +122,36 @@ impl std::fmt::Debug for Secrets {
 impl Secrets {
     /// The secrets among `vars`. The path of something that exists is none (`SSH_AUTH_SOCK`): it says where, not what. Where nobody can tell
     /// whether it exists, the value stays hidden.
-    pub fn of(vars: impl IntoIterator<Item = (String, String)>) -> Secrets {
-        let mut out: Vec<Vec<u8>> = vars
-            .into_iter()
-            .filter(|(name, value)| {
-                let path = Path::new(value);
-                let place =
-                    || path.is_absolute() && matches!(there(path.metadata()), There::Yes(_));
-                is_secret_name(name) && !place()
-            })
-            .flat_map(|(_, value)| {
-                value
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| l.len() >= SHORTEST)
-                    .map(|l| l.as_bytes().to_vec())
-                    .collect::<Vec<_>>()
-            })
-            .collect();
+    ///
+    /// A value that is not Unicode counts twice: with its own bytes, as a program prints it, and with the replacement characters that stand in
+    /// a text for what is none.
+    pub fn of<N: Into<OsString>, V: Into<OsString>>(
+        vars: impl IntoIterator<Item = (N, V)>,
+    ) -> Secrets {
+        let mut out: Vec<Vec<u8>> = Vec::new();
+        for (name, value) in vars {
+            let (name, value): (OsString, OsString) = (name.into(), value.into());
+            let path = Path::new(&value);
+            let place = || path.is_absolute() && matches!(there(path.metadata()), There::Yes(_));
+            if !is_secret_name(&name.to_string_lossy()) || place() {
+                continue;
+            }
+            let text = value.to_string_lossy();
+            out.extend(text.lines().map(|l| l.trim().as_bytes().to_vec()));
+            if value.to_str().is_none() {
+                let lines = value.as_encoded_bytes().split(|b| *b == b'\n');
+                out.extend(lines.map(|l| l.trim_ascii().to_vec()));
+            }
+        }
+        out.retain(|l| l.len() >= SHORTEST);
         out.sort();
         out.dedup();
         Secrets::known(&out)
+    }
+
+    /// The secrets in the environment of this process. `paddock_env::vars` would leave out one that is not Unicode, and nothing would hide it.
+    pub fn of_process() -> Secrets {
+        Secrets::of(std::env::vars_os())
     }
 
     fn known(values: &[Vec<u8>]) -> Secrets {
@@ -189,7 +199,8 @@ impl Secrets {
     pub fn hide(&self, text: &str) -> String {
         let mut out = Vec::with_capacity(text.len());
         hide_into(text.as_bytes(), &self.found(text.as_bytes()), &mut out);
-        // Lossless: what is cut out begins and ends where a character does.
+        // What is cut out begins and ends where a character does, but for a secret that is not Unicode: what is left of its first and last one is
+        // then a replacement character.
         String::from_utf8_lossy(&out).into_owned()
     }
 }
@@ -309,6 +320,27 @@ mod tests {
         // One byte at a time, and as the last thing said, without a line break.
         let bytes: Vec<&[u8]> = text.trim_end().as_bytes().chunks(1).collect();
         assert_eq!(through(&bytes), "user bob *** ok\nnext\n");
+    }
+
+    #[test]
+    fn a_secret_that_is_not_unicode_is_hidden_as_bytes_and_as_text() {
+        #[cfg(unix)]
+        let odd: OsString =
+            std::os::unix::ffi::OsStringExt::from_vec([value().as_bytes(), b"\xff\xfe9"].concat());
+        #[cfg(windows)]
+        let odd: OsString = {
+            let wide: Vec<u16> = value().encode_utf16().chain([0xD800, 0x39]).collect();
+            std::os::windows::ffi::OsStringExt::from_wide(&wide)
+        };
+        let secrets = Secrets::of([(OsString::from("NAS_PASSWORD"), odd.clone())]);
+        let text = format!("it is {}!", odd.to_string_lossy());
+        assert_eq!(secrets.hide(&text), "it is ***!");
+        let (mut mask, mut out) = (StreamMask::default(), Vec::new());
+        for part in [&b"it is "[..], odd.as_encoded_bytes(), b"!"] {
+            mask.feed(&secrets, part, &mut out);
+        }
+        mask.rest(&secrets, &mut out);
+        assert_eq!(out, b"it is ***!\n");
     }
 
     #[test]

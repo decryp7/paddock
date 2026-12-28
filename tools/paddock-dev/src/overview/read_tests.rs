@@ -244,7 +244,13 @@ impl World {
             elapsed: &|| Duration::ZERO,
         };
         let now = Now::read(&paddock_env::clock::SystemClock).unwrap();
-        Place::new(Repo::discover(&self.root).unwrap(), self.files.clone(), server, now, vars)
+        Place::new(
+            Repo::discover(&self.root).unwrap(),
+            self.files.clone(),
+            server,
+            now,
+            vars.into_iter().map(|(name, value)| (name.into(), value.into())),
+        )
     }
 
     fn log(&self, stamp: &str) -> RunLog {

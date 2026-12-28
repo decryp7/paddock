@@ -222,7 +222,8 @@ fn search(
         .cwd(root)
         .run(env, &mut log);
     let said = std::fs::read(&driver_log).map_err(|e| format!("what the merge drivers said could not be read: {e}"))?;
-    let secrets = Secrets::of(env.iter().map(|(k, v)| (k.clone(), v.clone())));
+    // What this process knows too: the merge drivers see it, and `env` holds no value that is not Unicode.
+    let secrets = Secrets::of(std::env::vars_os().chain(env.iter().map(|(k, v)| (k.into(), v.into()))));
     let (lines, whole) = driver_words(&String::from_utf8_lossy(&said), &secrets);
     words.extend(lines);
     let found = judge(&ran, std::fs::read_to_string(&report).map_err(|e| e.to_string()))?;
@@ -665,7 +666,7 @@ mod tests {
         let silent = look(driver_env(&exe, &log));
         assert!(silent.success && silent.stderr.is_empty(), "{silent:?}");
         assert!(silent.stdout.as_ref().unwrap().contains("+typed by hand"), "{silent:?}");
-        let (said, whole) = driver_words(&std::fs::read_to_string(&log).unwrap(), &Secrets::of([]));
+        let (said, whole) = driver_words(&std::fs::read_to_string(&log).unwrap(), &Secrets::default());
         assert_eq!(whole, Ok(()));
         assert_eq!(said, ["gitleaks: merge driver lists notes.md, exit 1: lists-driver: 1 conflict(s)"]);
     }
@@ -754,7 +755,7 @@ mod tests {
     /// The shell of the driver is stopped itself, so no end stands in the file: what git showed of that merge is not known.
     #[test]
     fn a_driver_that_was_stopped_leaves_the_search_not_measured() {
-        let secrets = Secrets::of([]);
+        let secrets = Secrets::default();
         let one = format!("{DRIVER_START}lists a b.md\nhalf\n");
         let stopped = (
             vec!["::warning::check secrets: the merge driver lists a b.md was stopped before its end: half".to_string()],

@@ -79,11 +79,17 @@ fn self_hash_prints_one_object_with_the_hash_and_the_compiler() {
             .env(name, &odd)
             .output()
             .unwrap();
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        (serde_json::from_slice::<Value>(&out.stdout).unwrap(), said)
     };
-    let flags = with("RUSTFLAGS");
+    let (flags, _) = with("RUSTFLAGS");
     assert!(flags["ok"] == true && flags["hash"] != v["hash"], "{flags}");
-    assert_eq!(with("RUSTC")["ok"], false);
+    assert_eq!(with("RUSTC").0["ok"], false);
+    let (_, said) = with("CARGO_HOME");
+    assert!(
+        said.contains("CARGO_HOME is not valid Unicode") && said.contains("is not found"),
+        "{said}"
+    );
 }
 
 #[test]

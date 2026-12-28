@@ -41,6 +41,7 @@ use paddock_run::safe::Safe;
 use paddock_run::timefmt::stamp_text;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -182,8 +183,14 @@ struct Written {
 
 impl<'a> Place<'a> {
     /// The place, with the values of `vars` whose name says secret, and the token, hidden in every text.
-    pub fn new(repo: Repo, files: Files, server: CiServer<'a>, now: Now, vars: impl IntoIterator<Item = (String, String)>) -> Place<'a> {
-        let own = server.token.iter().map(|t| ("GITEA_TOKEN".to_string(), t.clone()));
+    pub fn new(
+        repo: Repo,
+        files: Files,
+        server: CiServer<'a>,
+        now: Now,
+        vars: impl IntoIterator<Item = (OsString, OsString)>,
+    ) -> Place<'a> {
+        let own = server.token.iter().map(|t| ("GITEA_TOKEN".into(), t.into()));
         let secrets = Secrets::of(vars.into_iter().chain(own.collect::<Vec<_>>()));
         Place {
             repo,

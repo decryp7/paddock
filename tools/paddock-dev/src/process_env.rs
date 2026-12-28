@@ -30,9 +30,19 @@ fn whole(text: std::ffi::OsString) -> String {
     text.into_string().unwrap_or_else(|raw| format!("{raw:?}"))
 }
 
-/// The variable `name` for a hash: `None` only when it is not set.
+/// The variable `name` for a hash: `None` only when it is not set. For one that is not Unicode a line on standard error says that a file or a
+/// folder it names is not found.
 pub fn env_text(name: &str) -> Option<String> {
-    std::env::var_os(name).map(whole)
+    let value = std::env::var_os(name)?;
+    if value.to_str().is_none() {
+        paddock_cli::note(
+            &mut std::io::stderr().lock(),
+            &format!(
+                "warning: the value of the environment variable {name} is not valid Unicode: the hash holds it in its escaped form, and what it names is not found"
+            ),
+        );
+    }
+    Some(whole(value))
 }
 
 /// This process's whole environment for a hash. [`vars`] is for whoever reads a setting.

@@ -162,7 +162,7 @@ pub fn named(argv: &[OsString]) -> Option<i32> {
 pub fn words(args: &[OsString]) -> Result<Vec<String>, i32> {
     let text = |(n, a): (usize, &OsString)| {
         a.to_str().map(String::from).ok_or_else(|| {
-            let a = Secrets::of(paddock_env::vars()).own(&a.to_string_lossy());
+            let a = Secrets::of_process().own(&a.to_string_lossy());
             eprintln!(
                 "run: argument {} is not valid text (`{a}`), so it cannot be passed on unchanged. Next: give the file another name",
                 n + 1
@@ -601,7 +601,7 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
     let parsed = match cli::parse(args) {
         Ok(c) => c,
         Err(e) => {
-            let secrets = Secrets::of(paddock_env::vars());
+            let secrets = Secrets::of_process();
             eprintln!("run: {}\n{usage}", secrets.own(&e));
             announce(
                 crate::runner::ci(&env_get),
@@ -725,10 +725,8 @@ pub fn job(job: Job<'_>, around: &Around, env: &HashMap<String, String>, stop: S
         row,
     } = job;
     // What this process knows is hidden too: a command may print it.
-    let own = env
-        .iter()
-        .map(|(name, value)| (name.clone(), value.clone()));
-    let secrets = Secrets::of(paddock_env::vars().chain(own));
+    let own = env.iter().map(|(name, value)| (name.into(), value.into()));
+    let secrets = Secrets::of(std::env::vars_os().chain(own));
     let env = |name: &str| env.get(name).filter(|v| !v.is_empty()).cloned();
     let (mut cfg, warnings) = boot::config_of(around, &env, secrets);
     // A program that runs several at once has one standard input for all of them.

@@ -30,7 +30,7 @@ pub(crate) fn here() -> PathBuf {
 /// The settings of this run from the environment and the machine's settings file, with what the program around it knows, and what is wrong
 /// with them.
 pub fn config(around: &Around) -> (Config, Vec<String>) {
-    config_of(around, &env_get, Secrets::of(paddock_env::vars()))
+    config_of(around, &env_get, Secrets::of_process())
 }
 
 /// [`config`] of the environment `get`, whose secrets are `secrets`. All that a run knows of its environment is read here, once.
