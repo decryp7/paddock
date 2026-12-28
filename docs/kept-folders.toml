@@ -421,7 +421,7 @@ shared_by = "every job of one Windows runner that is not a release, signing or p
 key = "the Git version, the size and time of msys-2.0.dll and git.exe, and the tag of the fstab edit; computed only by .gitea/actions/git-private/git-private.sh"
 lock = "<folder name>.lock, opened exclusively while a copy is made and checked (Windows frees it when the process ends; a job waits 5 minutes, then goes on with the installed Git and one warning); a published copy is never changed apart from its `used` file and its `tmp`"
 owner = ".gitea/actions/git-private (owner file paddock-git-owner); cleaned by ./dev ci isolation tmpdir sweep (ci_isolation/git_copies.rs)"
-cap = "one copy of 404 MB (9,574 files) per Git version in use; a copy is made only when the disk has twice its size free"
+cap = "one copy of 404 MB (9,574 files) per Git version in use; a copy is made only when the disk has 1 GB free"
 eviction = "a copy of another key, not used for 2 days, is removed when it can be renamed (Windows refuses while a program runs in it); entries of the job's copy's tmp older than 7 days go, the folder stays; only folders with the owner file are touched"
 sites = []
 

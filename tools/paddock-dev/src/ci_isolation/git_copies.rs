@@ -802,12 +802,11 @@ mod tests {
 
     /// The programs that git-private.sh starts, and bash.
     #[cfg(windows)]
-    const PROGRAMS: [&str; 12] = [
+    const PROGRAMS: [&str; 11] = [
         "bash.exe",
         "cygpath.exe",
         "date.exe",
         "df.exe",
-        "du.exe",
         "grep.exe",
         "mkdir.exe",
         "mv.exe",
@@ -1101,7 +1100,7 @@ mod tests {
         small_git(&installed_git(), &small);
         let start = || Start::of(d.path(), &small);
 
-        let full = start().changed("git-private.sh", "2 * size", "2000000000 * size");
+        let full = start().changed("git-private.sh", "needs_mb=1024", "needs_mb=2000000000");
         full.run().went_on_with(&small, "MB free, a copy needs");
         assert!(full.folders().is_empty());
         let failed = start().changed("git-private.sh", "/E /MT:16", "/no-such-option");

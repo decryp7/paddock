@@ -16,6 +16,9 @@ export PATH=/usr/bin
 # Change it when the edit of the fstab changes: it is part of the key.
 fstab_tag='no-usertemp-1'
 owner_name='paddock-git-owner'
+# The free space a copy needs: 1 GB. A copy is 404 MB (9,574 files, measured on the runner), and the disk must not be full after it. A fixed
+# number, not the measured size: a walk of the own Git is a walk of `/`, and it doesn't end in a useful time (run 12987).
+needs_mb=1024
 
 # Whether this bash is the one of the Git at the Windows path $1. For its own Git `cygpath -u` says `/`, so "$x/cmd/git.exe" would be
 # `//cmd/git.exe`, a server on the network, and a walk of it would go through /proc. A step therefore names the files of its own Git as
@@ -56,7 +59,7 @@ is_whole() {
 
 # Under the lock: the copy is there (0), or an unfinished one is ready for its check (10).
 make() {
-  local parent dst part ver size free rc=0 bad
+  local parent dst part ver free rc=0 bad
   parent=$(cygpath -u "$GP_PARENT") && dst=$(cygpath -u "$GP_DST") && part=$(cygpath -u "$GP_PART") || exit 1
   if [ -e "$dst" ]; then
     is_whole "$dst" && exit 0
@@ -65,10 +68,8 @@ make() {
     mv -T -- "$dst" "$bad" || use_installed "the broken copy $GP_DST could not be set aside"
   fi
   runs_in "$GP_ROOT" || use_installed 'the bash that makes the copy is not the one of the installed Git'
-  # OPEN (roadmap 1863): the first try's `du` did not end; it was given `/`. One disk only (-x), until a run has shown the cause.
-  size=$(du -skx /) && size=${size%%[!0-9]*} && [ -n "$size" ] || use_installed 'the size of the installed Git could not be read'
   free=$(df -k --output=avail -- "$parent") && free=${free##*[!0-9]} && [ -n "$free" ] || use_installed 'the free space of the disk could not be read'
-  [ "$free" -ge $((2 * size)) ] || use_installed "the disk has $((free / 1024)) MB free, a copy needs $((2 * size / 1024)) MB"
+  [ "$free" -ge $((needs_mb * 1024)) ] || use_installed "the disk has $((free / 1024)) MB free, a copy needs $needs_mb MB"
   ver=$(/cmd/git.exe --version) || use_installed 'the version of the installed Git could not be read'
   if ! mkdir -- "$part"; then
     # Not made by this run, so not this run's to remove.
