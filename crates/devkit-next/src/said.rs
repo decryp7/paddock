@@ -29,6 +29,8 @@ pub fn page(judged: &Judged, now: i64, without: &Without, steps: &dyn Steps) -> 
     if judged.findings.is_empty() {
         lines.push(if judged.not_known.is_empty() {
             format!("Nothing stands still ({} facts read).", judged.read)
+        } else if judged.read == 0 {
+            "Nothing could be read.".into()
         } else {
             format!(
                 "Nothing stands still in what could be read ({} facts). The rest is below.",
@@ -65,7 +67,8 @@ pub fn page(judged: &Judged, now: i64, without: &Without, steps: &dyn Steps) -> 
 pub fn json(judged: &Judged, now: i64, without: &Without, steps: &dyn Steps) -> Value {
     let finding = |f: &Finding| {
         object!({
-            "kind": word(&f.kind),
+            "kind": f.kind.word(),
+            "key": f.kind.key(),
             "entries": entries(&f.kind),
             "run": run(&f.kind),
             "since": f.since,
@@ -92,18 +95,6 @@ pub fn json(judged: &Judged, now: i64, without: &Without, steps: &dyn Steps) -> 
         "leftOut": without.words(),
         "unknownWords": without.unknown,
     })
-}
-
-fn word(kind: &Kind) -> &'static str {
-    match kind {
-        Kind::Nightly { .. } => "nightly",
-        Kind::Cleared { .. } => "cleared",
-        Kind::Stopped { .. } => "stopped",
-        Kind::Changed { .. } => "changed",
-        Kind::Red { .. } => "red",
-        Kind::Idle { .. } => "idle",
-        Kind::Free { .. } => "free",
-    }
 }
 
 fn entries(kind: &Kind) -> Vec<u32> {

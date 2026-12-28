@@ -67,6 +67,36 @@ pub enum Kind {
     },
 }
 
+impl Kind {
+    /// Its name.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Kind::Nightly { .. } => "nightly",
+            Kind::Cleared { .. } => "cleared",
+            Kind::Stopped { .. } => "stopped",
+            Kind::Changed { .. } => "changed",
+            Kind::Red { .. } => "red",
+            Kind::Idle { .. } => "idle",
+            Kind::Free { .. } => "free",
+        }
+    }
+
+    /// Two findings are the same when their keys are: the kind with its entry or run. How many jobs or entries there are, and which ones wait,
+    /// can change without a new finding. Whoever remembers findings compares this and nothing else.
+    pub fn key(&self) -> String {
+        let word = self.word();
+        match self {
+            Kind::Nightly { run, .. } => format!("{word} {run}"),
+            Kind::Red { entry, run } => format!("{word} {entry} {run}"),
+            Kind::Cleared { entry, .. }
+            | Kind::Stopped { entry }
+            | Kind::Changed { entry }
+            | Kind::Idle { entry, .. } => format!("{word} {entry}"),
+            Kind::Free { .. } => word.into(),
+        }
+    }
+}
+
 /// Something nobody can say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotKnown {
@@ -170,22 +200,22 @@ pub fn judge(facts: &Facts) -> Judged {
         let kind = Kind::Nightly { run, jobs, holds };
         out.findings.insert(0, Finding { kind, since: None });
     }
-    // Building, review and landing go on side by side, so a free place is one also while a landing runs. Something that could land
-    // comes first; what the nightly holds can't.
-    let known = cleared().all(|(_, c)| c.holds.not_known().is_none());
+    // Building, review and landing go on side by side, so a free place is one also while a landing runs. Only something that can land now
+    // comes first, and that was said above.
+    let known =
+        cleared().all(|(_, c)| c.holds.not_known().is_none() && c.stopped.not_known().is_none());
+    let lands = |f: &Finding| matches!(f.kind, Kind::Cleared { .. });
+    let place = work.free && work.ready > 0 && !out.findings.iter().any(lands);
     if let (true, true, Some(by), None) = (
-        work.free && work.ready > 0,
+        place,
         known,
         held_by(&facts.nightly),
         facts.landing.not_known(),
     ) {
-        let waits = by.is_none() && !held.is_empty() && facts.landing == Fact::Is(Landing::None);
-        if !waits {
-            let held = if by.is_some() { held } else { Vec::new() };
-            let ready = work.ready;
-            let kind = Kind::Free { ready, held, by };
-            out.findings.push(Finding { kind, since: None });
-        }
+        let held = if by.is_some() { held } else { Vec::new() };
+        let ready = work.ready;
+        let kind = Kind::Free { ready, held, by };
+        out.findings.push(Finding { kind, since: None });
     }
     out
 }
@@ -203,8 +233,8 @@ fn entry(facts: &Facts, e: &Active, out: &mut Judged) {
         out.look(&c.holds, What::Clearance, Some(entry));
         out.look(&c.stopped, What::Stopped, Some(entry));
     }
-    let free = facts.landing == Fact::Is(Landing::None) && held_by(&facts.nightly) == Some(None);
-    let holds = |c: &&Clearance| c.holds == Fact::Is(true) && free;
+    let holds = |c: &&Clearance| c.holds == Fact::Is(true) && held_by(&facts.nightly) == Some(None);
+    let free = facts.landing == Fact::Is(Landing::None);
     // What needs a repair waits for whoever makes it, so these are said only when nobody works on the entry.
     let repair = if let Some(Some(red)) = e.red.is() {
         let run = red.run;
@@ -228,11 +258,11 @@ fn entry(facts: &Facts, e: &Active, out: &mut Judged) {
         }
     } else if let Some(c) = cleared
         .filter(holds)
-        .filter(|c| c.stopped.is() == Some(&None))
+        .filter(|c| free && c.stopped.is() == Some(&None))
     {
         let kind = Kind::Cleared {
             entry,
-            branch: e.branch.clone(),
+            branch: c.branch.clone(),
             commit: c.commit.clone(),
         };
         out.findings.push(Finding {
@@ -242,10 +272,12 @@ fn entry(facts: &Facts, e: &Active, out: &mut Judged) {
     }
 }
 
-/// Whether somebody works on `e`: a helper of the session, a command in its checkout or a landing of it. "Nobody" needs every answer.
+/// Whether somebody works on `e`: a helper of the session, a command in one of its checkouts or a landing of it. "Nobody" needs every answer.
 fn works(facts: &Facts, e: &Active) -> Result<bool, &'static str> {
     let landing = match &facts.landing {
-        Fact::Is(Landing::Runs(Some(branches))) => Fact::Is(branches.contains(&e.branch)),
+        Fact::Is(Landing::Runs(Some(branches))) => {
+            Fact::Is(branches.iter().any(|b| e.branches.contains(b)))
+        }
         Fact::Is(Landing::Runs(None)) => Fact::NotKnown("a landing runs and doesn't say of what"),
         Fact::Is(Landing::None) => Fact::Is(false),
         Fact::NotKnown(why) => Fact::NotKnown(why),

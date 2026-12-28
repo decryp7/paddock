@@ -5,7 +5,10 @@ use devkit_roadmap::{Cleared, Entry, Kind, Roadmap, Settings, State};
 
 const AT: &str = "2026-12-28T10:00:00+08:00";
 
-struct Seen(fn(&str) -> Fact<bool>);
+/// The answers of `holds`, and those of `red` and `command`, by branch.
+struct Seen(Ask, Ask);
+
+type Ask = fn(&str) -> Fact<bool>;
 
 impl Eyes for Seen {
     fn landing(&self) -> Fact<Landing> {
@@ -21,11 +24,19 @@ impl Eyes for Seen {
     fn stopped(&self, _: &str, since: i64) -> Fact<Option<i64>> {
         Fact::Is(Some(since + 1))
     }
-    fn red(&self, _: &str) -> Fact<Option<RedRun>> {
-        Fact::HasNone
+    fn red(&self, branch: &str) -> Fact<Option<RedRun>> {
+        let red = RedRun {
+            run: 50,
+            since: None,
+        };
+        match (self.1)(branch) {
+            Fact::Is(is) => Fact::Is(is.then_some(red)),
+            Fact::NotKnown(why) => Fact::NotKnown(why),
+            Fact::HasNone => Fact::HasNone,
+        }
     }
-    fn command(&self, _: &str) -> Fact<bool> {
-        Fact::Is(false)
+    fn command(&self, branch: &str) -> Fact<bool> {
+        (self.1)(branch)
     }
     fn helpers(&self) -> Fact<usize> {
         Fact::NotKnown("only a turn's end tells it")
@@ -53,10 +64,17 @@ fn entry(id: u32, state: State) -> Entry {
     e
 }
 
-fn read(entries: Vec<Entry>, holds: fn(&str) -> Fact<bool>) -> Facts {
+fn read(entries: Vec<Entry>, holds: Ask) -> Facts {
+    read_with(
+        entries,
+        Settings::default(),
+        Seen(holds, |_| Fact::Is(false)),
+    )
+}
+
+fn read_with(entries: Vec<Entry>, settings: Settings, eyes: Seen) -> Facts {
     let map = Roadmap::new(entries, Vec::new());
-    let settings = Settings::default();
-    Facts::read(0, Fact::Is((&map, &settings)), &Seen(holds))
+    Facts::read(Fact::Is((&map, &settings)), &eyes)
 }
 
 #[test]
@@ -116,34 +134,77 @@ fn the_roadmap_says_who_has_begun_what_and_what_could_begin() {
     assert!(!taken.work.is().unwrap().free);
 }
 
-/// One branch at the cleared commit is enough. "It moved on" needs an answer for each.
+/// The place is free by the project's own limit.
 #[test]
-fn of_several_branches_one_that_holds_counts_and_one_that_is_not_known_is_not_older() {
-    let two = || {
-        vec![Entry {
-            branch: vec!["a".into(), "b".into()],
-            ..entry(1, State::Landing)
-        }]
+fn a_second_entry_may_be_built_where_the_limit_is_two() {
+    let mut settings = Settings::default();
+    settings.limits.building = 2;
+    let eyes = || Seen(|_| Fact::Is(true), |_| Fact::Is(false));
+    let one = || vec![entry(1, State::Building)];
+    let two = || vec![entry(1, State::Building), entry(2, State::Building)];
+    let free = |entries| {
+        let f = read_with(entries, settings.clone(), eyes());
+        f.work.is().unwrap().free
     };
-    type Row = (fn(&str) -> Fact<bool>, &'static str, Fact<bool>);
-    let rows: [Row; 3] = [
-        (|b| Fact::Is(b == "b"), "b", Fact::Is(true)),
+    assert!(free(one()) && !free(two()));
+}
+
+/// Of the branches `a` and `b`: a "yes" of one is enough, a "no" needs both.
+#[test]
+fn every_branch_of_an_entry_is_asked() {
+    let rows: [(Ask, Fact<bool>); 5] = [
+        (|b| Fact::Is(b == "b"), Fact::Is(true)),
+        (
+            |b| match b {
+                "a" => Fact::NotKnown("lost"),
+                _ => Fact::Is(true),
+            },
+            Fact::Is(true),
+        ),
         (
             |b| match b {
                 "a" => Fact::Is(false),
                 _ => Fact::NotKnown("lost"),
             },
-            "b",
             Fact::NotKnown("lost"),
         ),
-        (|_| Fact::Is(false), "a", Fact::Is(false)),
+        (|_| Fact::Is(false), Fact::Is(false)),
+        (|_| Fact::HasNone, Fact::HasNone),
     ];
-    for (eyes, branch, holds) in rows {
-        let f = read(two(), eyes);
+    for (ask, answer) in rows {
+        let both = Entry {
+            branch: vec!["a".into(), "b".into()],
+            ..entry(1, State::Landing)
+        };
+        let f = read_with(vec![both], Settings::default(), Seen(ask, ask));
         let active = &f.work.is().unwrap().active[0];
+        assert_eq!(active.branches, ["a", "b"]);
         let Stage::Cleared(c) = &active.stage else {
             panic!("{active:?}");
         };
-        assert_eq!((active.branch.as_str(), &c.holds), (branch, &holds));
+        assert_eq!((&active.command, &c.holds), (&answer, &answer));
+        let red = match &active.red {
+            Fact::Is(run) => Fact::Is(run.is_some()),
+            Fact::NotKnown(why) => Fact::NotKnown(why),
+            Fact::HasNone => Fact::HasNone,
+        };
+        assert_eq!(red, answer);
+        if answer == Fact::Is(true) {
+            assert_eq!(c.branch, "b", "the branch that is at the commit");
+        }
     }
+}
+
+/// A day alone could stand for a moment before or after a stopped landing.
+#[test]
+fn a_clearance_without_a_time_of_day_knows_no_stopped_landing() {
+    let mut day = entry(1, State::Landing);
+    if let Some(cleared) = &mut day.cleared {
+        cleared.at = "2026-12-28".parse().unwrap();
+    }
+    let f = read(vec![day], |_| Fact::Is(true));
+    let Stage::Cleared(c) = &f.work.is().unwrap().active[0].stage else {
+        panic!("{f:?}");
+    };
+    assert!(c.stopped.not_known().is_some(), "{c:?}");
 }

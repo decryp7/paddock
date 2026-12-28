@@ -36,8 +36,9 @@ const NOW: i64 = 1_000_000;
 fn cleared(id: u32, branch: &str) -> Active {
     Active {
         id,
-        branch: branch.into(),
+        branches: vec![branch.into()],
         stage: Stage::Cleared(Clearance {
+            branch: branch.into(),
             commit: "1a2b3c4".into(),
             holds: Fact::Is(true),
             stopped: Fact::Is(None),
@@ -50,7 +51,6 @@ fn cleared(id: u32, branch: &str) -> Active {
 
 fn facts(active: Vec<Active>) -> Facts {
     Facts {
-        now: NOW,
         work: Fact::Is(Work {
             free: false,
             ready: 3,
@@ -77,6 +77,9 @@ fn nothing_stands_still_is_said_only_when_everything_was_read() {
          NOT KNOWN (1)\n  \
          whether a red nightly holds landings: the server doesn't answer. Look again with next"
     );
+    f.work = Fact::NotKnown("the file is damaged");
+    f.landing = Fact::NotKnown("the lock is damaged");
+    assert!(said(&f).starts_with("Nothing could be read.\nNOT KNOWN (3)\n"));
 }
 
 #[test]
@@ -132,6 +135,7 @@ fn every_kind_has_its_words_and_its_data() {
         },
         Active {
             stage: Stage::Cleared(Clearance {
+                branch: "work/3".into(),
                 commit: "1a2b3c4".into(),
                 holds: Fact::Is(false),
                 stopped: Fact::Is(None),
@@ -158,12 +162,16 @@ fn every_kind_has_its_words_and_its_data() {
     let all = data["standsStill"].as_array().unwrap();
     let kinds: Vec<&str> = all.iter().map(|f| f["kind"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["nightly", "idle", "idle", "changed", "free"]);
-    assert_eq!(all[0]["run"], 90);
+    assert_eq!(
+        (&all[0]["run"], &all[0]["key"]),
+        (&90.into(), &"nightly 90".into())
+    );
     assert_eq!(all[4]["entries"][0], 4);
     assert_eq!(data["leftOut"][0], "landing");
     f.nightly = Fact::Is(Nightly::Clear);
     let stopped = Active {
         stage: Stage::Cleared(Clearance {
+            branch: "work/5".into(),
             commit: "1a2b3c4".into(),
             holds: Fact::Is(true),
             stopped: Fact::Is(Some(NOW - 2_400)),

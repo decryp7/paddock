@@ -77,15 +77,13 @@ pub trait Eyes {
     fn red(&self, branch: &str) -> Fact<Option<RedRun>>;
     /// Whether a command runs, or waits with an end, in the checkout of `branch`.
     fn command(&self, branch: &str) -> Fact<bool>;
-    /// How many helpers work in the session that asks.
+    /// How many helpers work in the session that asks. One whose last sign of life is older than the limit doesn't count.
     fn helpers(&self) -> Fact<usize>;
 }
 
 /// Everything that is judged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facts {
-    /// The moment, in seconds since the Unix epoch.
-    pub now: i64,
     /// What the roadmap says.
     pub work: Fact<Work>,
     /// Whether a landing runs.
@@ -112,15 +110,15 @@ pub struct Work {
 pub struct Active {
     /// Its number.
     pub id: u32,
-    /// Its branch: the cleared one, else its first.
-    pub branch: String,
+    /// Its branches.
+    pub branches: Vec<String>,
     /// How far it is.
     pub stage: Stage,
     /// When it got there, in seconds since the Unix epoch.
     pub since: Option<i64>,
-    /// The red run on its branch.
+    /// The red run on one of its branches.
     pub red: Fact<Option<RedRun>>,
-    /// Whether a command runs in its checkout.
+    /// Whether a command runs in the checkout of one of them.
     pub command: Fact<bool>,
 }
 
@@ -138,6 +136,8 @@ pub enum Stage {
 /// A review's clearance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Clearance {
+    /// The branch that is at the commit, else one that could be.
+    pub branch: String,
     /// The commit.
     pub commit: String,
     /// Whether it still holds; `false`: the branch moved on.
@@ -148,9 +148,8 @@ pub struct Clearance {
 
 impl Facts {
     /// Asks `eyes` about the work in `map`. A roadmap that could not be read is a reason instead.
-    pub fn read(now: i64, map: Fact<(&Roadmap, &Settings)>, eyes: &dyn Eyes) -> Facts {
+    pub fn read(map: Fact<(&Roadmap, &Settings)>, eyes: &dyn Eyes) -> Facts {
         Facts {
-            now,
             work: match map {
                 Fact::Is((map, settings)) => Fact::Is(Work::read(map, settings, eyes)),
                 Fact::NotKnown(why) => Fact::NotKnown(why),
@@ -179,45 +178,57 @@ impl Work {
     }
 }
 
+/// The answers for several branches as one: a "yes" of one is enough, a "no" needs each. The branch is the one that decided.
+fn join<T>(
+    branches: &[String],
+    ask: impl Fn(&str) -> Fact<T>,
+    yes: impl Fn(&T) -> bool,
+) -> Option<(&String, Fact<T>)> {
+    let mut answers: Vec<_> = branches.iter().map(|b| (b, ask(b))).collect();
+    let decides = answers
+        .iter()
+        .position(|(_, a)| a.is().is_some_and(&yes))
+        .or_else(|| answers.iter().position(|(_, a)| a.not_known().is_some()))
+        .unwrap_or(0);
+    (decides < answers.len()).then(|| answers.swap_remove(decides))
+}
+
 impl Active {
     /// `None` for an entry that nobody has begun, and for one without a branch: nothing can be seen of it.
     fn read(map: &Roadmap, e: &Entry, eyes: &dyn Eyes) -> Option<Active> {
-        let first = e.branch.first()?;
         let since = e.moved.as_ref().and_then(devkit_roadmap::moment);
-        let (branch, stage, since) = match map.stand(e) {
-            Stand::Building => (first, Stage::Building, since),
-            Stand::Review => (first, Stage::Review, since),
+        let (stage, since) = match map.stand(e) {
+            Stand::Building => (Stage::Building, since),
+            Stand::Review => (Stage::Review, since),
             Stand::Landing => {
                 let cleared = e.cleared.as_ref()?;
+                let commit = cleared.head.clone();
+                let (branch, holds) = join(&e.branch, |b| eyes.holds(b, &commit), |holds| *holds)?;
                 let at = devkit_roadmap::moment(&cleared.at);
-                let answers: Vec<_> = e
-                    .branch
-                    .iter()
-                    .map(|b| (b, eyes.holds(b, &cleared.head)))
-                    .collect();
-                // One that holds is enough; "older" needs an answer for each.
-                let (branch, holds) = answers
-                    .iter()
-                    .find(|(_, h)| *h == Fact::Is(true))
-                    .or_else(|| answers.iter().find(|(_, h)| h.is().is_none()))
-                    .or_else(|| answers.first())?;
-                let stopped = eyes.stopped(branch, at.unwrap_or(i64::MIN));
-                let stage = Stage::Cleared(Clearance {
-                    commit: cleared.head.clone(),
-                    holds: holds.clone(),
+                let stopped = match at {
+                    Some(at) => eyes.stopped(branch, at),
+                    None => Fact::NotKnown("the clearance has no time of day"),
+                };
+                let branch = branch.clone();
+                let clearance = Clearance {
+                    branch,
+                    commit,
+                    holds,
                     stopped,
-                });
-                (*branch, stage, at)
+                };
+                (Stage::Cleared(clearance), at)
             }
             _ => return None,
         };
+        let (_, red) = join(&e.branch, |b| eyes.red(b), Option::is_some)?;
+        let (_, command) = join(&e.branch, |b| eyes.command(b), |runs| *runs)?;
         Some(Active {
             id: e.id,
-            branch: branch.clone(),
+            branches: e.branch.clone(),
             stage,
             since,
-            red: eyes.red(branch),
-            command: eyes.command(branch),
+            red,
+            command,
         })
     }
 }

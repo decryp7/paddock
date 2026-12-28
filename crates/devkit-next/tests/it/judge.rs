@@ -12,7 +12,7 @@ const WHY: &str = "nobody answered";
 fn active(id: u32, stage: Stage) -> Active {
     Active {
         id,
-        branch: format!("work/{id}"),
+        branches: vec![format!("work/{id}"), format!("more/{id}")],
         stage,
         since: Some(TEN - 7_800),
         red: Fact::Is(None),
@@ -24,6 +24,7 @@ fn cleared(id: u32) -> Active {
     active(
         id,
         Stage::Cleared(Clearance {
+            branch: format!("work/{id}"),
             commit: "1a2b3c4".into(),
             holds: Fact::Is(true),
             stopped: Fact::Is(None),
@@ -42,7 +43,6 @@ fn but(mut e: Active, change: impl FnOnce(&mut Clearance)) -> Active {
 /// Everything is known, nothing runs and the building place is taken.
 fn facts(active: Vec<Active>) -> Facts {
     Facts {
-        now: TEN,
         work: Fact::Is(Work {
             free: false,
             ready: 250,
@@ -294,6 +294,7 @@ fn a_landing_of_the_entry_is_somebody_at_work() {
         })
     };
     assert_eq!(kinds(&landing(Some("work/7"))), []);
+    assert_eq!(kinds(&landing(Some("more/7"))), [], "its other branch");
     assert_eq!(
         kinds(&landing(Some("work/8"))),
         [Kind::Red { entry: 7, run: 50 }]
@@ -301,6 +302,51 @@ fn a_landing_of_the_entry_is_somebody_at_work() {
     let unnamed = judge(&landing(None));
     assert_eq!(unnamed.findings, []);
     assert!(matches!(unnamed.not_known[0].what, What::Work(_)));
+}
+
+/// The repair of a stopped landing doesn't have to wait for another one.
+#[test]
+fn a_stopped_landing_is_said_beside_another_landing() {
+    let entry = but(cleared(7), |c| c.stopped = Fact::Is(Some(TEN - 60)));
+    let other = Landing::Runs(Some(vec!["work/8".into()]));
+    let beside = with(facts(vec![entry]), |f| f.landing = Fact::Is(other));
+    assert_eq!(kinds(&beside), [Kind::Stopped { entry: 7 }]);
+}
+
+/// Whoever remembers what was said compares keys: a count that moves is no news.
+#[test]
+fn the_same_finding_keeps_its_key() {
+    let place = |ready, held: &[u32]| Kind::Free {
+        ready,
+        held: held.to_vec(),
+        by: Some(90),
+    };
+    assert_eq!(place(250, &[7]).key(), place(251, &[7, 8]).key());
+    let night = |run, jobs, holds: &[u32]| Kind::Nightly {
+        run,
+        jobs,
+        holds: holds.to_vec(),
+    };
+    assert_eq!(night(90, 1, &[]).key(), night(90, 2, &[7]).key());
+    let red = |entry, run| Kind::Red { entry, run };
+    let all = [
+        place(1, &[]),
+        night(90, 1, &[]),
+        night(91, 1, &[]),
+        red(7, 50),
+        red(7, 51),
+        red(8, 50),
+        lies(7),
+        lies(8),
+        Kind::Stopped { entry: 7 },
+        Kind::Changed { entry: 7 },
+        Kind::Idle {
+            entry: 7,
+            review: true,
+        },
+    ];
+    let keys: std::collections::BTreeSet<String> = all.iter().map(Kind::key).collect();
+    assert_eq!(keys.len(), all.len(), "{keys:?}");
 }
 
 #[test]
@@ -311,6 +357,14 @@ fn a_free_place_is_said_beside_a_landing_and_not_before_work_that_can_land() {
             held,
             by,
         }]
+    };
+    let stopped = || but(cleared(7), |c| c.stopped = Fact::Is(Some(TEN - 60)));
+    let red = || Active {
+        red: Fact::Is(Some(RedRun {
+            run: 50,
+            since: None,
+        })),
+        ..cleared(7)
     };
     let runs = |f: &mut Facts| f.landing = Fact::Is(Landing::Runs(Some(vec!["work/7".into()])));
     let one = || free(facts(vec![cleared(7)]));
@@ -361,6 +415,26 @@ fn a_free_place_is_said_beside_a_landing_and_not_before_work_that_can_land() {
             [vec![Kind::Changed { entry: 7 }], place(vec![], None)].concat(),
             vec![],
         ),
+        (
+            "somebody repairs what can't land",
+            with(free(facts(vec![stopped()])), |f| f.helpers = Fact::Is(1)),
+            place(vec![], None),
+            vec![],
+        ),
+        (
+            "somebody repairs its red run",
+            with(free(facts(vec![red()])), |f| f.helpers = Fact::Is(1)),
+            place(vec![], None),
+            vec![],
+        ),
+        (
+            "how the last landing ended is not known",
+            free(facts(vec![but(cleared(7), |c| {
+                c.stopped = Fact::NotKnown(WHY)
+            })])),
+            vec![],
+            vec![What::Stopped],
+        ),
         ("the place is taken", facts(vec![]), vec![], vec![]),
         (
             "nothing is ready",
@@ -388,7 +462,6 @@ fn a_roadmap_that_cannot_be_read_is_not_an_empty_one() {
         landing: Fact::NotKnown(WHY),
         nightly: Fact::NotKnown(WHY),
         helpers: Fact::NotKnown(WHY),
-        ..facts(vec![])
     };
     assert_eq!(judge(&nothing).read, 0);
 }
