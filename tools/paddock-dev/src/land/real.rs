@@ -1612,6 +1612,28 @@ mod tests {
         r
     }
 
+    /// What the tool is really started with: the main that the branch was made ready for in both, and the red run in a failed-only round.
+    #[cfg(unix)]
+    #[test]
+    fn the_two_starts_of_a_run_hand_the_tool_their_main_and_the_red_run() {
+        let d = tempfile::tempdir().unwrap();
+        let mut p = ports_at(d.path(), &d.path().join("logs"));
+        p.tool = d.path().join("tool");
+        let asked = d.path().join("asked");
+        let text = format!("#!/bin/sh\necho \"$*\" >> '{}'\necho 'run 7'\n", asked.display());
+        paddock_testkit::exe::write_program(&p.tool, text).unwrap();
+        p.on_main = Some("abc1234".into());
+        assert_eq!(p.dispatch("fix/x", "head"), Ok(7));
+        assert_eq!(p.dispatch_round("fix/x", "head", 41), Ok(7));
+        let start = "ci dispatch ci.yml --ref fix/x --landing --main abc1234";
+        let said = std::fs::read_to_string(&asked).unwrap();
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(
+            lines,
+            [format!("{start} --max 2m"), format!("{start} --input since_run=41 --max 2m")]
+        );
+    }
+
     #[test]
     fn warnings_that_cannot_be_read_are_said_and_stop_no_landing() {
         let failed = warnings_shown(7, Err("the server did not answer in 20 s".into()));
