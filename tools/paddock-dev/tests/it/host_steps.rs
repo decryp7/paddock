@@ -1844,9 +1844,12 @@ fn kept_clone_names_the_place_where_a_lock_may_stay() {
     std::fs::create_dir(fx.p(git).join("closed")).unwrap();
     kept_commit(&fx, "crates/a/lib.rs", "two", "two");
     fresh_job(&fx);
-    let _shut = paddock_testkit::shut_folder(&fx.p(git).join("closed"), 0o000);
+    let shut = paddock_testkit::shut_folder(&fx.p(git).join("closed"), 0o000);
     let seen = run_one(&fx, &step, true);
+    drop(shut);
     assert!(seen.stdout.contains("a git lock may stay: "), "{}", seen.stdout);
+    // The old clone was renamed before it was deleted, and nothing of it stays on the machine.
+    fx.dir.close().unwrap();
 }
 
 /// What a profile leaves out has to be known, and that it is left out: a folder stands in the place of the first file, a file in the place of

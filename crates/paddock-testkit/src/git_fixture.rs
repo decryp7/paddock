@@ -706,31 +706,26 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_eviction_that_cannot_delete_leaves_no_ready_template_under_the_old_name() {
-        use std::os::unix::fs::PermissionsExt;
         let root = crate::tempdir();
         let old = template_in(root.path(), "evict", "one", |b, _| {
             std::fs::create_dir(b.join("sub")).unwrap();
             std::fs::write(b.join("sub/a"), "1").unwrap();
         });
         // A folder that cannot be emptied stands for the delete that stopped halfway.
-        std::fs::set_permissions(old.join("sub"), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let shut = crate::shut_folder(&old.join("sub"), 0o500);
         let made = std::panic::catch_unwind(|| {
             template_in(root.path(), "evict", "two", |b, _| {
                 std::fs::write(b.join("a"), "2").unwrap()
             })
         });
         let there = old.try_exists().unwrap();
-        // per-item: a permission put back, not a process start
-        for e in std::fs::read_dir(root.path()).unwrap().flatten() {
-            for sub in [e.path().join("sub"), e.path().join("evicted/sub")] {
-                let _ = std::fs::set_permissions(sub, std::fs::Permissions::from_mode(0o700));
-            }
-        }
+        drop(shut);
         made.unwrap();
         assert!(
             !there,
             "the old name holds nothing, not a part of a template"
         );
+        root.close().unwrap();
     }
 
     #[test]
