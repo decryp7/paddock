@@ -315,7 +315,7 @@ pub fn remove_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) ->
         let repo = Repo::discover(path).map_err(|e| format!("its repository cannot be found ({e})"))?;
         let k = key(path);
         let _lane = crate::worktree::pool::remove(&repo, &k, None).map_err(|e| e.0)?;
-        if let Some(warning) = forget_owner(&repo.common_dir, &k) {
+        if let Some(warning) = OwnerStore::open(&repo.common_dir).forget(&k) {
             eprintln!("{warning}");
         }
     } else {
@@ -373,14 +373,6 @@ pub(crate) fn only_a_tests_own(path: &Path) -> Result<(), Refusal> {
         return Ok(());
     }
     Err(format!("{} is outside the temp folder, and this is a test run", path.display()))
-}
-
-/// Drops the removed worktree's entry from the owner map. A map that cannot be updated leaves a stale entry behind, which
-/// is returned as the `::warning::` line to print (the removal itself already happened).
-fn forget_owner(common_dir: &Path, key: &str) -> Option<String> {
-    OwnerStore::open(common_dir).update(|m| m.remove(key)).err().map(|e| {
-        format!("::warning::the worktree {key} was removed but its owner-map entry could not be dropped ({e}); `./dev worktree list` shows it until the map is repaired")
-    })
 }
 
 #[cfg(test)]
@@ -630,10 +622,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let not_a_folder = d.path().join("file");
         std::fs::write(&not_a_folder, b"x").unwrap();
-        let w = forget_owner(&not_a_folder, "/some/worktree").expect("a warning");
+        let w = OwnerStore::open(&not_a_folder).forget("/some/worktree").expect("a warning");
         assert!(w.starts_with("::warning::"), "{w}");
         assert!(w.contains("/some/worktree"), "{w}");
-        assert!(forget_owner(d.path(), "/some/worktree").is_none());
+        assert!(OwnerStore::open(d.path()).forget("/some/worktree").is_none());
     }
 
     /// Lines of a source file's TEST code (its `#[cfg(test)]` items, read item by item) that call the real process scan: `real_process_folders`, or

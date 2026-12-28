@@ -57,11 +57,18 @@ pub fn any_inside(folders: &[PathBuf], dir: &Path) -> bool {
 #[cfg(target_os = "linux")]
 mod imp {
     use super::no_unread_person;
+    use paddock_env::{There, there};
     use std::io::ErrorKind;
     use std::path::{Path, PathBuf};
 
+    /// `/proc` answers so for a process that has ended meanwhile, and for one of the kernel's, which has no folder.
+    fn ended(e: &std::io::Error) -> bool {
+        const NO_SUCH_PROCESS: i32 = 3;
+        e.kind() == ErrorKind::NotFound || e.raw_os_error() == Some(NO_SUCH_PROCESS)
+    }
+
     /// Every process, given to `look`; one it may not read must be no other person's.
-    fn each(mut look: impl FnMut(&Path) -> std::io::Result<()>) -> Result<(), String> {
+    pub(super) fn each(mut look: impl FnMut(&Path) -> std::io::Result<()>) -> Result<(), String> {
         use std::os::unix::fs::MetadataExt;
         let unread = |e: std::io::Error| format!("cannot read /proc: {e}");
         let mut denied = Vec::new();
@@ -70,11 +77,17 @@ mod imp {
             let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else {
                 continue;
             };
-            // Any other error is a process that ended meanwhile, or one of the kernel's.
-            if look(&e.path()).is_err_and(|e| e.kind() == ErrorKind::PermissionDenied)
-                && let Ok(m) = e.metadata()
-            {
-                denied.push((pid, m.uid()));
+            let cannot = |why: std::io::Error| format!("process {pid} cannot be looked at ({why})");
+            match look(&e.path()) {
+                Ok(()) => {}
+                Err(why) if ended(&why) => {}
+                Err(why) if why.kind() == ErrorKind::PermissionDenied => match e.metadata() {
+                    Ok(m) => denied.push((pid, m.uid())),
+                    Err(why) if ended(&why) => {}
+                    Err(why) => return Err(cannot(why)),
+                },
+                // For example no more files may be opened: then nothing is known of the others either.
+                Err(why) => return Err(cannot(why)),
             }
         }
         no_unread_person(denied, paddock_proc::effective_uid())
@@ -96,13 +109,16 @@ mod imp {
             if p == me {
                 return Ok(());
             }
-            out.extend(std::fs::read_link(p.join("exe")).ok());
             out.push(std::fs::read_link(p.join("cwd"))?);
-            out.extend(
-                std::fs::read_dir(p.join("fd"))?
-                    .flatten()
-                    .filter_map(|f| std::fs::read_link(f.path()).ok()),
-            );
+            out.push(std::fs::read_link(p.join("exe"))?);
+            for file in std::fs::read_dir(p.join("fd"))? {
+                match there(file.and_then(|f| std::fs::read_link(f.path()))) {
+                    There::Yes(open) => out.push(open),
+                    // Closed meanwhile.
+                    There::No => {}
+                    There::NotKnown(e) => return Err(e),
+                }
+            }
             Ok(())
         })?;
         Ok(out)
@@ -136,7 +152,8 @@ fn paths_of(lsof: &str, ps: &str, me: u32) -> Result<Vec<PathBuf>, String> {
     let mut unread = Vec::new();
     for line in ps.lines().filter(|l| !l.trim().is_empty()) {
         let mut words = line.split_whitespace();
-        let (Some(Ok(pid)), Some(uid)) = (words.next().map(str::parse::<u32>), words.next()) else {
+        let pid = words.next().and_then(|pid| pid.parse::<u32>().ok());
+        let (Some(pid), Some(uid)) = (pid, words.next()) else {
             return Err(format!("ps printed a line that is no process: `{line}`"));
         };
         // `ps` writes nobody's -2 so, which is no person.
@@ -314,6 +331,18 @@ mod tests {
         }
         // No list at all is no answer either, whatever the exit code: `paths_of` says so.
         assert!(paths_of("", "10 501\n", 501).is_err());
+    }
+
+    /// A process that ended is left out; any other failed look, such as "too many open files", says nothing about who uses a folder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_that_cannot_be_looked_at_is_not_one_that_ended() {
+        const ESRCH: i32 = 3;
+        const EMFILE: i32 = 24;
+        for (error, known) in [(ESRCH, true), (EMFILE, false)] {
+            let got = imp::each(|_| Err(std::io::Error::from_raw_os_error(error)));
+            assert_eq!(got.is_ok(), known, "{error}: {got:?}");
+        }
     }
 
     /// Regression (CI run 10472, job 74022): the scan's `lsof` was ended by a 60 s clock on a loaded Mac runner.

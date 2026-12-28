@@ -82,5 +82,4 @@ not_held = [
     "unresolved_new",
     "wait",
     "wait_lock",
-    "worktree",
 ]

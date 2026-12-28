@@ -59,10 +59,10 @@ pub struct Row {
     pub lock_age: Option<u64>,
     /// Merged into the base.
     pub merged: Merged,
-    /// Uncommitted or untracked files (`None`: the folder is missing, or git could not tell).
-    pub dirty: Option<bool>,
-    /// A process has its current folder inside (`None`: not known here).
-    pub in_use: Option<bool>,
+    /// Uncommitted or untracked files (`Err`: why that is not known).
+    pub dirty: Result<bool, String>,
+    /// A process has its current folder inside (`Err`: why that is not known here).
+    pub in_use: Result<bool, String>,
     /// For a locked worktree: whether its owner's session still exists ([`super::expiry`]); `None` when it is not locked.
     pub life: Option<Life>,
 }
@@ -103,7 +103,7 @@ pub fn rows(repo: &Repo, base: &str, with_in_use: bool) -> Result<Vec<Row>, CliE
     rows_with(repo, base, with_in_use.then(procs::process_folders))
 }
 
-/// [`rows`] with the process list given (`None`: not looked at, so `in_use` is `None`): the one reader the removal functions and their
+/// [`rows`] with the process list given (`None`: not looked at, so `in_use` is not known): the one reader the removal functions and their
 /// tests share, so a test can state what the machine's process list says instead of depending on the system (ER-62).
 fn rows_with(repo: &Repo, base: &str, folders: Option<Result<Vec<PathBuf>, String>>) -> Result<Vec<Row>, CliError> {
     let list = worktrees(repo).map_err(git_failure)?;
@@ -115,16 +115,18 @@ fn rows_with(repo: &Repo, base: &str, folders: Option<Result<Vec<PathBuf>, Strin
         let note = w.locked.as_deref().and_then(Note::parse);
         // Elsewhere git would answer for a repository above it, or fail.
         let dirty = if w.folder != Folder::There {
-            None
+            Err("its checkout is not there".to_string())
         } else {
             git_at(Path::new(&w.path))
                 .text(&["status", "--porcelain"])
-                .ok()
                 .map(|s| !s.trim().is_empty())
+                .map_err(|e| e.to_string())
         };
         let in_use = match &folders {
-            Some(Ok(f)) if w.folder != Folder::Gone => Some(procs::any_inside(f, &PathBuf::from(&w.path))),
-            _ => None,
+            None => Err("nobody asked".to_string()),
+            Some(_) if w.folder == Folder::Gone => Err("its folder is missing".to_string()),
+            Some(Err(why)) => Err(why.clone()),
+            Some(Ok(f)) => Ok(procs::any_inside(f, &PathBuf::from(&w.path))),
         };
         let lock_age = note.as_ref().and_then(|n| n.created).map(|c| now.saturating_sub(c));
         // per-item: one process look (and, for an old free-text lock, one git call) per locked worktree; the owners differ per row.
@@ -160,9 +162,12 @@ fn row_json(r: &Row) -> Value {
         "lock_age_secs": r.lock_age,
         "stale_lock": r.lock_age.is_some_and(|a| a > STALE_LOCK_SECS),
         "merged": r.merged.word(),
-        "dirty": r.dirty,
-        "unread": if let Folder::NotKnown(why) = &r.info.folder { Some(why) } else { None },
-        "in_use": r.in_use,
+        "dirty": r.dirty.as_ref().ok(),
+        "unread": match (&r.info.folder, &r.dirty, &r.in_use) {
+            (Folder::NotKnown(why), ..) | (Folder::There, Err(why), _) | (Folder::There, _, Err(why)) => Some(why),
+            _ => None,
+        },
+        "in_use": r.in_use.as_ref().ok(),
         // What `git worktree prune` would forget.
         "prunable": matches!(r.info.folder, Folder::Gone | Folder::NoGit),
     })
@@ -174,11 +179,14 @@ pub fn list(repo: &Repo, base: &str) -> Result<Report, CliError> {
     let mut text = String::new();
     for r in &rows {
         let state = match r.dirty {
-            Some(true) => "dirty",
-            Some(false) => "clean",
-            None if r.info.folder == Folder::Gone => "missing",
-            None if r.info.folder == Folder::NoGit => "no-.git",
-            None => "state?",
+            Ok(true) => "dirty",
+            Ok(false) => "clean",
+            // conformance: dropped-error — one word in a table; `clean` says why, and so does `unread` in the JSON
+            Err(_) => match r.info.folder {
+                Folder::Gone => "missing",
+                Folder::NoGit => "no-.git",
+                _ => "state?",
+            },
         };
         let lock = match (&r.info.locked, &r.note) {
             (None, _) => "unlocked".to_string(),
@@ -188,9 +196,10 @@ pub fn list(repo: &Repo, base: &str) -> Result<Report, CliError> {
         let agent = r.owner.as_ref().map_or("-", |e| e.agent_id.as_str());
         let age = r.lock_age.map_or("-".to_string(), |a| format!("{}d", a / 86_400));
         let use_ = match r.in_use {
-            Some(true) => "in-use",
-            Some(false) => "idle",
-            None => "use?",
+            Ok(true) => "in-use",
+            Ok(false) => "idle",
+            // conformance: dropped-error — as above
+            Err(_) => "use?",
         };
         text.push_str(&format!(
             "{}{}  {}  {}  agent {}  age {}  merged {}  {}  {}\n",
@@ -271,15 +280,21 @@ fn keep_reason_in(r: &Row, base: &str, landed: bool, scratch: bool) -> Option<St
             Merged::Unknown(why) => return Some(format!("cannot tell whether it is merged into {base}: {why}")),
         }
     }
-    match r.dirty {
-        Some(false) => {}
-        Some(true) => return Some("uncommitted changes".to_string()),
-        None => return Some("whether it has uncommitted changes is not known: `git status` failed in it".to_string()),
+    match &r.dirty {
+        Ok(false) => {}
+        Ok(true) => return Some("uncommitted changes".to_string()),
+        Err(why) => {
+            return Some(format!(
+                "whether it has uncommitted changes is not known: {why}; run `git status` in it"
+            ));
+        }
     }
-    match r.in_use {
-        Some(false) => None,
-        Some(true) => Some("a process has its current folder inside".to_string()),
-        None => Some("whether a process uses it is not known here".to_string()),
+    match &r.in_use {
+        Ok(false) => None,
+        Ok(true) => Some("a process has its current folder inside".to_string()),
+        Err(why) => Some(format!(
+            "whether a process uses it is not known here ({why}); when you know that none does, remove it with `git worktree remove`"
+        )),
     }
 }
 
@@ -529,7 +544,9 @@ fn clean_rows(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, r
         let why = match keep_reason_in(r, base, landed.is_some(), scratch) {
             Some(w) if w == "uncommitted changes" => Some(match WorkState::of(Path::new(&k)) {
                 Ok(s) if !s.uncommitted().is_empty() => format!("uncommitted changes ({})", s.uncommitted()),
-                _ => w,
+                Ok(_) => w,
+                // conformance: dropped-error — it stays either way, and only the names of the files are missing
+                Err(_) => w,
             }),
             Some(w) => Some(w),
             // Merged into the base is not pushed when the base is a local branch: a commit no remote has stays. For a released lock this
@@ -567,7 +584,7 @@ fn clean_rows(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, r
                 continue;
             }
         };
-        let _ = store.update(|m| m.remove(&k));
+        let owner_note = store.forget(&k).map_or(String::new(), |why| format!("\n{why}"));
         let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, false);
         let mut branch_note = String::new();
         if let Some(b) = &r.info.branch {
@@ -583,7 +600,7 @@ fn clean_rows(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, r
             _ => None,
         };
         text.push_str(&format!(
-            "removed {k}{branch_note}{}{kept_text}\n",
+            "removed {k}{branch_note}{}{owner_note}{kept_text}\n",
             released.as_ref().map_or(String::new(), |w| format!(" (lock released: {w})"))
         ));
         removed.push(json!({"path": k, "branch": r.info.branch, "evicted": kept_data, "lock_released": released}));
@@ -623,8 +640,8 @@ mod tests {
             owner: None,
             lock_age: None,
             merged: Merged::Yes,
-            dirty: Some(false),
-            in_use: Some(false),
+            dirty: Ok(false),
+            in_use: Ok(false),
             life: None,
         }
     }
@@ -636,20 +653,16 @@ mod tests {
 
     #[test]
     fn where_other_processes_cannot_be_read_everything_is_kept() {
-        // The Windows branch: `process_folders` is an error there, so `in_use` is `None` for every row.
-        let r = Row { in_use: None, ..row() };
-        assert!(keep_reason(&r, "origin/main", false).unwrap().contains("not known here"));
+        // The Windows branch: `process_folders` is an error there, so `in_use` is not known for every row.
+        let r = Row {
+            in_use: Err("no list".into()),
+            ..row()
+        };
+        assert!(keep_reason(&r, "origin/main", false).unwrap().contains("not known here (no list)"));
         assert!(
-            keep_reason(
-                &Row {
-                    in_use: Some(true),
-                    ..row()
-                },
-                "origin/main",
-                false
-            )
-            .unwrap()
-            .contains("current folder")
+            keep_reason(&Row { in_use: Ok(true), ..row() }, "origin/main", false)
+                .unwrap()
+                .contains("current folder")
         );
     }
 
@@ -699,17 +712,17 @@ mod tests {
                 },
                 "cannot tell",
             ),
+            (Row { dirty: Ok(true), ..row() }, "uncommitted"),
             (
                 Row {
-                    dirty: Some(true),
+                    dirty: Err("git said no".into()),
                     ..row()
                 },
-                "uncommitted",
+                "uncommitted changes is not known: git said no",
             ),
-            (Row { dirty: None, ..row() }, "uncommitted changes is not known"),
             (
                 Row {
-                    dirty: None,
+                    dirty: Err("git said no".into()),
                     info: WorktreeInfo {
                         folder: Folder::NotKnown("no rights".into()),
                         ..row().info
@@ -720,7 +733,7 @@ mod tests {
             ),
             (
                 Row {
-                    dirty: None,
+                    dirty: Err("git said no".into()),
                     info: WorktreeInfo {
                         folder: Folder::NoGit,
                         ..row().info
@@ -815,14 +828,11 @@ mod tests {
         }
         let dirty = Row {
             merged: Merged::No,
-            dirty: Some(true),
+            dirty: Ok(true),
             ..row()
         };
         assert!(keep_reason_in(&dirty, "origin/main", true, true).unwrap().contains("uncommitted"));
-        let busy = Row {
-            in_use: Some(true),
-            ..row()
-        };
+        let busy = Row { in_use: Ok(true), ..row() };
         assert!(keep_reason_in(&busy, "origin/main", true, true).unwrap().contains("current folder"));
         assert!(
             keep_reason_in(
@@ -880,20 +890,8 @@ mod tests {
                 },
                 "not merged",
             ),
-            (
-                Row {
-                    dirty: Some(true),
-                    ..row()
-                },
-                "uncommitted",
-            ),
-            (
-                Row {
-                    in_use: Some(true),
-                    ..row()
-                },
-                "current folder",
-            ),
+            (Row { dirty: Ok(true), ..row() }, "uncommitted"),
+            (Row { in_use: Ok(true), ..row() }, "current folder"),
             (Row { primary: true, ..row() }, "primary"),
         ] {
             assert!(keep_reason(&r, "origin/main", true).unwrap().contains(want), "{want}");
@@ -988,6 +986,21 @@ mod tests {
         assert!(
             clean.contains("is there is not known") && !format!("{list}{clean}").contains("missing"),
             "{list}{clean}"
+        );
+    }
+
+    /// The owner list breaks after `clean` has read it: the worktree goes, and the line says that its entry stays.
+    #[test]
+    fn an_owner_entry_that_cannot_be_dropped_is_said() {
+        let (_d, repo, wt) = repo_with_worktree("other");
+        let rows = rows_with(&repo, "HEAD", Some(Ok(Vec::new()))).unwrap();
+        std::fs::write(repo.common_dir.join("paddock-worktree-owners.json"), "{").unwrap();
+        assert!(OwnerStore::open(&repo.common_dir).read().is_err(), "the look fails here");
+        let text = clean_rows(&repo, "HEAD", false, None, &rows).unwrap().text;
+        assert!(!wt.try_exists().unwrap());
+        assert!(
+            text.contains("removed ") && text.contains("its owner-map entry could not be dropped"),
+            "{text}"
         );
     }
 

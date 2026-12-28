@@ -261,6 +261,13 @@ impl OwnerStore {
         OwnerMap::from_json(&v).map_err(|why| OwnerError::Corrupt(path, why))
     }
 
+    /// Forgets the removed worktree `key`. The removal has happened, so a map that can't be updated is the `::warning::` line to print.
+    pub fn forget(&self, key: &str) -> Option<String> {
+        self.update(|m| m.remove(key)).err().map(|e| {
+            format!("::warning::the worktree {key} was removed but its owner-map entry could not be dropped ({e}); `./dev worktree list` shows it until the map is repaired")
+        })
+    }
+
     /// Read, change and write the map under the exclusive lock. The file is written only when `f` changed the map.
     pub fn update<T>(&self, f: impl FnOnce(&mut OwnerMap) -> T) -> Result<T, OwnerError> {
         self.update_as("update", f)

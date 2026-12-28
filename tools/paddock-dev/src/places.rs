@@ -77,14 +77,26 @@ pub fn trial_dir_of(
 
 /// The dev-targets folder of the repository at `from` (see the module doc), or why it cannot be derived.
 pub fn dev_targets(from: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, CliError> {
-    let set = env(DEV_TARGETS_ENV).filter(|v| !v.trim().is_empty());
-    let root = if set.is_some() {
-        None
-    } else {
-        match Repo::discover(from) {
-            Ok(repo) => crate::worktree::ops::resolve_root(&repo, None, env).ok(),
-            Err(_) => env(PADDOCK_WORKTREE_ROOT.name).filter(|v| !v.is_empty()).map(PathBuf::from),
-        }
+    match Repo::discover(from) {
+        Ok(repo) => dev_targets_in(&repo, env),
+        Err(_) => dev_targets_of(
+            set(env),
+            env(PADDOCK_WORKTREE_ROOT.name).filter(|v| !v.is_empty()).map(PathBuf::from),
+        ),
+    }
+}
+
+/// What [`DEV_TARGETS_ENV`] names.
+fn set(env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    env(DEV_TARGETS_ENV).filter(|v| !v.trim().is_empty())
+}
+
+/// [`dev_targets`] of the repository itself. A setting that cannot be read is an error, not one that is missing.
+pub fn dev_targets_in(repo: &Repo, env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, CliError> {
+    let set = set(env);
+    let root = match &set {
+        Some(_) => None,
+        None => crate::worktree::ops::root_setting(repo, env)?,
     };
     dev_targets_of(set, root)
 }
@@ -340,6 +352,21 @@ mod tests {
             .unwrap();
         assert!(made.status.success());
         assert_eq!(pinned_worktree_root(t.path()).unwrap(), None);
+    }
+
+    /// The same for the folder of the builds: a setting that git cannot read is not a missing one. The variable goes before both.
+    #[test]
+    fn a_root_that_git_cannot_read_is_said_and_not_taken_for_a_missing_one() {
+        let t = tempfile::tempdir().unwrap();
+        let repo = Repo {
+            primary: t.path().join("gone"),
+            common_dir: t.path().join("gone/.git"),
+        };
+        assert!(repo.git().setting(&[], "paddock.worktreeRoot").is_err(), "the look fails here");
+        let why = dev_targets_in(&repo, &|_| None).unwrap_err().to_string();
+        assert!(why.contains("The worktree root is not known"), "{why}");
+        let named = |k: &str| (k == DEV_TARGETS_ENV).then(|| t.path().display().to_string());
+        assert_eq!(dev_targets_in(&repo, &named).unwrap(), t.path());
     }
     use crate::worktree::git::git_at;
 

@@ -90,6 +90,7 @@ pub fn lock_life(w: &WorktreeInfo, now: u64) -> Option<Life> {
     let head_age = if lock_age.is_none() && w.folder == Folder::There {
         git_at(std::path::Path::new(&w.path))
             .text(&["log", "-1", "--format=%ct", "HEAD"])
+            // conformance: dropped-error — without an age the lock holds, and `Life::describe` says that its age is not known
             .ok()
             .and_then(|t| t.trim().parse::<u64>().ok())
             .map(|c| now.saturating_sub(c))

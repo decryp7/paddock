@@ -12,6 +12,7 @@
 //!
 //! The engine reads no Paddock path: the base ref is the default of
 //! `--base`, so it can move to a generic tool (RT plan, "Generic code stays generic").
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 /// The remote branch `main` may only trail: what "merged" means by default.
 pub const REMOTE_MAIN: &str = "origin/main";
@@ -29,6 +30,7 @@ pub mod owners;
 pub mod pool;
 pub mod procs;
 
+use crate::process_env::var as env;
 use clap::{Args, Subcommand};
 use paddock_cli::{CliError, Report};
 use std::path::PathBuf;
@@ -210,10 +212,6 @@ pub struct ReadyCmdArgs {
     ready: crate::prerequisites::ReadyArgs,
     #[command(flatten)]
     common: Common,
-}
-
-fn env(name: &str) -> Option<String> {
-    std::env::var(name).ok()
 }
 
 fn repo_of(repo: Option<&PathBuf>) -> Result<git::Repo, CliError> {

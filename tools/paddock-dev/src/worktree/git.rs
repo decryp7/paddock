@@ -192,6 +192,7 @@ pub fn canonical(p: &Path) -> PathBuf {
     let mut rest: Vec<std::ffi::OsString> = Vec::new();
     let mut cur = p.to_path_buf();
     loop {
+        // conformance: dropped-error — what can't be resolved keeps its name, so it matches no entry and is nobody's to take
         if let Ok(mut out) = paddock_env::winpath::real_verbatim(&cur) {
             for part in rest.iter().rev() {
                 out.push(part);

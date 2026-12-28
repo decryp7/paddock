@@ -6,7 +6,7 @@
 //! so [`crate::kept_folders::evict_for_worktree`] removes it with the worktree (ER-51, ER-22: no second mechanism).
 
 use super::git::{Repo, git_at, key};
-use super::ops::{check_name, dev_targets, git_failure};
+use super::ops::{check_name, git_failure};
 use paddock_ci_config::settings::PADDOCK_AGENT_ID;
 use paddock_cli::{CliError, Report};
 use paddock_env::{There, there};
@@ -52,7 +52,7 @@ pub fn folder(repo: &Repo, workspace: &str, env: &dyn Fn(&str) -> Option<String>
     check_name(workspace)?;
     let cwd = std::env::current_dir().map_err(|e| CliError::failure(format!("Cannot read the current folder: {e}.")))?;
     let worktree = worktree_of(repo, &cwd)?;
-    let targets = dev_targets(repo, env)?;
+    let targets = crate::places::dev_targets_in(repo, env)?;
     let dir = folder_for(&targets, &worktree, workspace);
     let owner = env(PADDOCK_AGENT_ID.name)
         .filter(|v| !v.is_empty())
@@ -70,7 +70,7 @@ pub fn folder(repo: &Repo, workspace: &str, env: &dyn Fn(&str) -> Option<String>
 pub fn record_named(typed: &[String], worktree: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
     match crate::places::dev_targets(worktree, env) {
         Ok(targets) => record_named_in(typed, worktree, &targets),
-        // Whoever needs the folder says that it is not known.
+        // conformance: dropped-error — whoever needs the folder says that it is not known; without one there is none to record
         Err(_) => Ok(()),
     }
 }
@@ -104,9 +104,12 @@ fn own_build_folder(dir: &Path, dev_targets: &Path) -> Result<Option<PathBuf>, S
     let there_is = folder
         .try_exists()
         .map_err(|e| format!("whether {} is new is not known ({e})", folder.display()))?;
-    // A tag that cannot be read proves nothing: then the folder has another owner.
-    let is_cargos = |d: &Path| std::fs::read_to_string(d.join("CACHEDIR.TAG")).is_ok_and(|t| t.contains("created by cargo"));
-    let ours = !there_is || is_cargos(folder) || is_cargos(dir);
+    let is_cargos = |d: &Path| match there(std::fs::read_to_string(d.join("CACHEDIR.TAG"))) {
+        There::Yes(tag) => Ok(tag.contains("created by cargo")),
+        There::No => Ok(false),
+        There::NotKnown(e) => Err(format!("whether cargo made {} is not known ({e})", d.display())),
+    };
+    let ours = !there_is || is_cargos(folder)? || is_cargos(dir)?;
     Ok(ours.then(|| folder.to_path_buf()))
 }
 
@@ -146,6 +149,10 @@ mod tests {
         assert!(own_build_folder(&d.path().join("new"), d.path()).unwrap().is_some());
         let why = own_build_folder(&d.path().join("a\0b"), d.path()).unwrap_err();
         assert!(why.contains("is new is not known"), "{why}");
+        // Nor is one whose tag cannot be read (a folder in its place) somebody else's.
+        std::fs::create_dir_all(d.path().join("old/CACHEDIR.TAG")).unwrap();
+        let why = own_build_folder(&d.path().join("old"), d.path()).unwrap_err();
+        assert!(why.contains("whether cargo made"), "{why}");
     }
 
     /// A build folder that somebody names by hand gets a record; a folder with another owner, or none that cargo knows, never does: a record
