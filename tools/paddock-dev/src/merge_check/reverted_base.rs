@@ -328,11 +328,14 @@ fn find(git: &Git, target: &str, member: &str) -> Result<Found, String> {
 pub(super) fn own_open(git: &Git, target: &str, member: &str, member_name: &str, named: &[String]) -> Result<Vec<LiveRevert>, String> {
     let mut open = Vec::new();
     for r in look(git, target, member)?.0 {
-        if !super::sync_member::is_own(&r.3, member_name)
-            || named
-                .iter()
-                .any(|n| resolve(git, n).ok().flatten().as_deref() == Some(r.1.as_str()))
-        {
+        if !super::sync_member::is_own(&r.3, member_name) {
+            continue;
+        }
+        let mut carried = false;
+        for n in named {
+            carried |= resolve(git, n)?.as_deref() == Some(r.1.as_str());
+        }
+        if carried {
             continue;
         }
         if !reapplied(git, &r.1, target, member)? {
@@ -373,7 +376,8 @@ pub fn run(git: &Git, merge: &Merge) -> Option<Step> {
     };
     let open = match own_open(git, target, member, &name, &who.relands) {
         Ok(open) => open,
-        Err(_) => return step, // the report step above already says what it could not read
+        // conformance: dropped-error — the report step above says what it could not read
+        Err(_) => return step,
     };
     if open.is_empty() {
         return step;

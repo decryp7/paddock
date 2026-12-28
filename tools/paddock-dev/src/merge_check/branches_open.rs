@@ -105,7 +105,8 @@ fn open_among(src: &dyn Source, all: &[Listed], base: &str, now: u64, with_trial
             }
         }
     }
-    let owners = owners(&src.worktrees().unwrap_or_default());
+    let worktrees = crate::log_text::or_warn(src.worktrees(), "who owns these branches is not known").unwrap_or_default();
+    let owners = owners(&worktrees);
     let mut out = Vec::new();
     for b in all.iter().filter(|b| !b.never_lands() && !in_train.contains(&b.name)) {
         // per-item: the record is one small file of this head (and a trial lookup is one request, only with --trials)

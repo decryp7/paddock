@@ -232,7 +232,6 @@ pub(super) fn read_earlier(client: &mut Client, run: &RunInfo) -> Earlier {
                         // A job the start check stopped has a failed step and no record that says otherwise: the one table says which
                         // shapes a passed rerun settles, and every shape of it but a state mismatch is read here (a failing record above stays red).
                         None => {
-                            let mut unread = String::new();
                             if let Some(what) = super::infra::rerun_accepts(j, log)
                                 && what != super::infra::STATE_MISMATCH_WHAT
                             {
@@ -242,11 +241,16 @@ pub(super) fn read_earlier(client: &mut Client, run: &RunInfo) -> Earlier {
                                         continue;
                                     }
                                     Ok(false) => {}
-                                    Err(e) => unread = format!("; the deciding attempt cannot be read: {e}"),
+                                    Err(e) => {
+                                        return Earlier::Unknown(format!(
+                                            "attempt {n}: job {:?}: {what}; whether its rerun passed is not known, the deciding attempt cannot be read: {e}",
+                                            j.name
+                                        ));
+                                    }
                                 }
                             }
                             let why = steps.err().unwrap_or_else(|| "its log shows a failure".into());
-                            return was(&format!(" ({why}{unread})"));
+                            return was(&format!(" ({why})"));
                         }
                     }
                 }
@@ -1938,6 +1942,12 @@ mod tests {
             deciding(&mut f, later.clone());
             assert!(!matches!(ask(&mut f), Verdict::Green { .. }), "{later}");
         }
+        // Nor is it red when the server does not say how that attempt ended.
+        let mut f = rerun_of_ui(start_check_job(11), Some(Ok(START_CHECK_LOG)));
+        f.error(&format!("{API}/runs/5/jobs?limit=50&page=1"), "curl exited with 22: 500");
+        let run = RunInfo::from_json(&rerun(main_push(5, "success"), 2));
+        let got = read_earlier(&mut Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "t"), &run);
+        assert!(matches!(&got, Earlier::Unknown(why) if why.contains("500")), "{got:?}");
     }
 
     /// The same for the audit that did not reach its server (roadmap 1815). Its result record says "failure", which is true and not in the way.

@@ -77,6 +77,7 @@ pub fn results_service_seen(env: &HashMap<String, String>) -> Seen {
             Ok(Ok(code)) if code > 0 => Seen::Failed(format!(
                 "the results service answered HTTP {code}, not its 400 for an empty request"
             )),
+            // conformance: dropped-error — what is no number is no answer, and curl's own last line says why
             _ => Seen::Failed(format!(
                 "the results service did not answer from this job: {}",
                 out.stderr().shown().trim().lines().last().unwrap_or("no answer")
@@ -119,6 +120,6 @@ impl World for Real {
                 ));
             }
         };
-        own_network_seen(Some(container), std::fs::read_to_string("/proc/net/dev").ok().as_deref())
+        own_network_seen(Some(container), crate::look::text(Path::new("/proc/net/dev")).as_deref())
     }
 }

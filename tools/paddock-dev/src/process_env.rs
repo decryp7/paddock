@@ -24,6 +24,22 @@ fn text_or(value: Option<std::ffi::OsString>, skipped: impl FnOnce()) -> Option<
     text
 }
 
+/// A name or a value as a hash holds it: one that is not Unicode stands there in its escaped form. Left out, it would give the hash of an
+/// environment without it.
+fn whole(text: std::ffi::OsString) -> String {
+    text.into_string().unwrap_or_else(|raw| format!("{raw:?}"))
+}
+
+/// The variable `name` for a hash: `None` only when it is not set.
+pub fn env_text(name: &str) -> Option<String> {
+    std::env::var_os(name).map(whole)
+}
+
+/// This process's whole environment for a hash. [`vars`] is for whoever reads a setting.
+pub fn env_pairs() -> Vec<(String, String)> {
+    std::env::vars_os().map(|(name, value)| (whole(name), whole(value))).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -47,5 +63,12 @@ mod tests {
         assert_eq!(said.get(), 0, "one that is not set needs no word");
         assert_eq!(read(Some(not_unicode())), None);
         assert_eq!(said.get(), 1);
+    }
+
+    #[test]
+    fn a_value_that_is_no_text_stands_in_a_hash_in_its_escaped_form() {
+        assert_eq!(whole("plain".into()), "plain");
+        let odd = whole(not_unicode());
+        assert!(!odd.is_empty() && odd != "BD", "{odd}");
     }
 }

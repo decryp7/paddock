@@ -6,6 +6,7 @@
 //! is the compiler cargo will use. The `./dev` wrapper computes the same value in shell (`./dev --wrapper-hash`); a test
 //! runs both on one repository. When an input has uncommitted changes (`git status --porcelain --untracked-files=all`), the
 //! hash cannot describe the files and the wrapper builds.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_ci_config::settings::PADDOCK_DEV_WRAPPER_HASH;
 use paddock_cli::{CliError, Report};
@@ -199,7 +200,7 @@ pub fn config_files(root: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<Pa
 fn configs_from(start: &Path, root: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
     let tool = root.join("tools/paddock-dev");
     let mut out: Vec<PathBuf> = Vec::new();
-    let mut add = |p: PathBuf| {
+    let add = |out: &mut Vec<PathBuf>, p: PathBuf| {
         // One that cannot be looked at is an input all the same: reading it says why.
         let may_be = match there(p.metadata()) {
             There::Yes(m) => m.is_file(),
@@ -212,26 +213,33 @@ fn configs_from(start: &Path, root: &Path, env: &dyn Fn(&str) -> Option<String>)
     };
     for dir in start.ancestors() {
         let cargo = dir.join(".cargo");
-        add(cargo.join("config.toml"));
-        add(cargo.join("config"));
+        add(&mut out, cargo.join("config.toml"));
+        add(&mut out, cargo.join("config"));
         if dir == tool {
-            let mut others: Vec<_> = std::fs::read_dir(&cargo)
-                .into_iter()
-                .flatten()
-                .flatten()
+            let listed = match there(crate::look::listing(&cargo)) {
+                There::Yes(entries) => entries,
+                There::No => Vec::new(),
+                // The folder stands for what is in it: reading it says why.
+                There::NotKnown(_) => {
+                    out.push(cargo.clone());
+                    Vec::new()
+                }
+            };
+            let mut others: Vec<_> = listed
+                .iter()
                 .map(|e| e.file_name())
                 .filter(|n| n.to_string_lossy().ends_with(".toml") && n != "config.toml")
                 .collect();
             others.sort();
-            others.into_iter().for_each(|n| add(cargo.join(n)));
+            others.into_iter().for_each(|n| add(&mut out, cargo.join(n)));
         }
     }
     let cargo_home = env("CARGO_HOME")
         .map(PathBuf::from)
         .or_else(|| env("HOME").or_else(|| env("USERPROFILE")).map(|h| PathBuf::from(h).join(".cargo")));
     if let Some(home) = cargo_home {
-        add(home.join("config.toml"));
-        add(home.join("config"));
+        add(&mut out, home.join("config.toml"));
+        add(&mut out, home.join("config"));
     }
     out
 }
@@ -352,6 +360,24 @@ pub struct InputHash {
     pub inputs: Vec<String>,
 }
 
+/// The texts of cargo's config files. One that can't be read is an error: a hash without it would be that of other settings.
+fn texts_of(files: &[PathBuf]) -> Result<Vec<String>, CliError> {
+    let mut texts = Vec::new();
+    for file in files {
+        match there(std::fs::read_to_string(file)) {
+            There::Yes(text) => texts.push(text),
+            There::No => {}
+            There::NotKnown(e) => {
+                return Err(
+                    CliError::failure(format!("cargo reads {}, and it cannot be read here: {e}.", file.display()))
+                        .with_hint("Repair the file or give this user the right to read it, then run it again."),
+                );
+            }
+        }
+    }
+    Ok(texts)
+}
+
 /// The toolchain half of every hash this module builds: the `commit-hash:` and `release:` lines of the `rustc` cargo will use, run in
 /// `cwd`, and [`flag_lines`] (the hashed environment variables and a digest of each cargo config). The tool's own hash and the
 /// repository model's node hashes (ADR 0117 §5) share it.
@@ -362,10 +388,7 @@ pub fn toolchain(
     root: &Path,
     cwd: &Path,
 ) -> Result<(String, String), CliError> {
-    let configs: Vec<String> = config_files(root, env)
-        .iter()
-        .filter_map(|p| std::fs::read_to_string(p).ok())
-        .collect();
+    let configs = texts_of(&config_files(root, env))?;
     toolchain_of(exec, env, vars, root, &configs, None, cwd)
 }
 
@@ -436,7 +459,7 @@ fn toolchain_at(
     }
     if let Some(above) = root.parent() {
         let machine = configs_from(above, root, env);
-        configs.extend(machine.iter().filter_map(|p| std::fs::read_to_string(p).ok()));
+        configs.extend(texts_of(&machine)?);
     }
 
     // The variable outranks the file, in the commit's own checkout too.
@@ -530,13 +553,12 @@ pub fn compute_at(
 
 /// `dev self hash`.
 pub fn command() -> Result<Report, CliError> {
-    // An unreadable current folder is an empty path: git then runs in the folder it inherited.
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let env = |k: &str| std::env::var(k).ok();
+    let cwd = crate::repo_root::here()?;
+    let env = crate::process_env::env_text;
     let root = Real
         .run("git", &["rev-parse", "--show-toplevel"], &cwd, None)
         .map_err(|e| e.with_hint("Run ./dev inside the Paddock repository."))?;
-    let vars: Vec<(String, String)> = crate::process_env::vars().collect();
+    let vars = crate::process_env::env_pairs();
     let h = compute(&Real, &env, &vars, Path::new(root.trim()))?;
     let wrapper = env(PADDOCK_DEV_WRAPPER_HASH.name);
     let text = format!(
@@ -752,6 +774,33 @@ mod tests {
         );
         let via_home = |k: &str| (k == "HOME").then(|| d.path().display().to_string());
         assert_eq!(config_files(&root, &via_home).len(), 4);
+    }
+
+    /// Cargo reads the file or the folder, so a hash without it would be that of other settings.
+    #[test]
+    fn a_config_of_cargo_that_cannot_be_read_is_an_error_and_one_that_is_not_there_is_none() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("tools/paddock-dev/.cargo/config.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"\xff").unwrap();
+        let none = |_: &str| None;
+        let why = texts_of(&config_files(d.path(), &none)).unwrap_err();
+        assert!(
+            why.message.contains("config.toml") && why.message.contains("cannot be read"),
+            "{why}"
+        );
+        std::fs::write(&file, "a").unwrap();
+        assert_eq!(texts_of(&[file, d.path().join("none")]).unwrap(), ["a"]);
+        #[cfg(unix)]
+        {
+            if !paddock_testkit::file_rights_hold() {
+                paddock_testkit::not_measured!("this user may pass over the rights of a folder", "run it as another user");
+            }
+            let folder = d.path().join("tools/paddock-dev/.cargo");
+            let _rights = paddock_testkit::shut_folder(&folder, 0o300);
+            let why = texts_of(&config_files(d.path(), &none)).unwrap_err();
+            assert!(why.message.contains("tools/paddock-dev/.cargo, and it cannot be read"), "{why}");
+        }
     }
 
     /// Scripted programs: answers by program and first argument, and records the stdin of `hash-object`.

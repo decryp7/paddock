@@ -233,4 +233,13 @@ fn a_tracked_file_that_cannot_be_read_stops_the_numbering() {
     std::os::unix::fs::symlink(&doc, &doc).unwrap();
     let why = read_tree(d.path()).unwrap_err();
     assert!(why.contains("AGENTS.md cannot be read"), "{why}");
+    // One that is there, and this user may not read it.
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+    }
+    std::fs::remove_file(&doc).unwrap();
+    std::fs::write(&doc, "rule NEW-alpha").unwrap();
+    std::fs::set_permissions(&doc, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    let why = read_tree(d.path()).unwrap_err();
+    assert!(why.contains("AGENTS.md cannot be read"), "{why}");
 }

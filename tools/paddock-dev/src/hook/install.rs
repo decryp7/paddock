@@ -140,17 +140,18 @@ impl InstallArgs {
 /// installed binary's stamp carries this binary's input hash. What a second `./dev setup` reads to say "already set" instead of
 /// installing again (an install rewrites the stamp's time).
 pub fn is_installed(exec: &dyn Exec, root: &Path) -> bool {
-    let Ok(common) = exec.run("git", &["rev-parse", "--path-format=absolute", "--git-common-dir"], root, None) else {
-        return false;
-    };
-    let Ok(hooks) = hooks_dir(exec, root) else {
+    let not_known = "whether the hooks are installed is not known, so it counts as no";
+    let folders = exec
+        .run("git", &["rev-parse", "--path-format=absolute", "--git-common-dir"], root, None)
+        .and_then(|common| Ok((common, hooks_dir(exec, root)?)));
+    let Some((common, hooks)) = crate::log_text::or_warn(folders, not_known) else {
         return false;
     };
     let dir = PathBuf::from(common.trim()).join("paddock").join("hooks");
-    let stamp = std::fs::read_to_string(dir.join(STAMP_NAME))
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    let stamp = crate::look::text(&dir.join(STAMP_NAME))
+        .and_then(|t| crate::log_text::or_warn(serde_json::from_str::<serde_json::Value>(&t), not_known));
     // What cannot be looked at is not known to be installed: it is installed again, which says why it cannot.
+    // conformance: dropped-error — as the line above says
     matches!(PrePush::of(&hooks.join("pre-push")), Ok(PrePush::Ours))
         && matches!(there(dir.join(BIN_NAME).metadata()), There::Yes(m) if m.is_file())
         && stamp.is_some_and(|s| EMBEDDED.is_some_and(|h| s["hash"].as_str() == Some(h)))
@@ -179,20 +180,20 @@ pub fn is_from(root: &Path, base: &str) -> Result<(), String> {
 
 /// `dev hooks install`.
 pub fn command(a: &InstallArgs) -> Result<Report, CliError> {
-    let cwd = std::env::current_dir().unwrap_or_default();
+    let cwd = crate::repo_root::here()?;
     let root = match &a.root {
         Some(r) => r.clone(),
         // A bare repository has no top level: its own folder is the root then (the shim and the binary live in it).
         None => match Real.run("git", &["rev-parse", "--show-toplevel"], &cwd, None) {
             Ok(top) => PathBuf::from(top.trim()),
-            Err(_)
-                if Real
-                    .run("git", &["rev-parse", "--is-bare-repository"], &cwd, None)
-                    .is_ok_and(|b| b.trim() == "true") =>
-            {
+            Err(e) => {
+                let bare = Real.run("git", &["rev-parse", "--is-bare-repository"], &cwd, None);
+                // conformance: dropped-error — the first question's error is given back, and it is the same one
+                if !bare.is_ok_and(|b| b.trim() == "true") {
+                    return Err(e.with_hint("Run ./dev hooks install inside the Paddock repository."));
+                }
                 cwd.clone()
             }
-            Err(e) => return Err(e.with_hint("Run ./dev hooks install inside the Paddock repository.")),
         },
     };
     let exe = std::env::current_exe()
@@ -239,8 +240,8 @@ fn check_origin(exec: &dyn Exec, root: &Path, base: &str) -> Result<Origin, CliE
 
 /// The input hash of the tool at `rev`.
 pub fn expected_hash(exec: &dyn Exec, root: &Path, rev: &str) -> Result<String, CliError> {
-    let env = |k: &str| std::env::var(k).ok();
-    let vars: Vec<(String, String)> = crate::process_env::vars().collect();
+    let env = crate::process_env::env_text;
+    let vars = crate::process_env::env_pairs();
     Ok(input_hash::compute_at(exec, &env, &vars, root, "tools/paddock-dev", rev)?.hash)
 }
 
@@ -282,10 +283,17 @@ fn hooks_dir(exec: &dyn Exec, root: &Path) -> Result<PathBuf, CliError> {
     Ok(PathBuf::from(out.trim()))
 }
 
-/// A `::warning::` line when the installed pre-push hook is not this tool's, `None` when it is (or when git cannot say: a person's
-/// run of the gate must not fail over its own warning). The push gate (`./dev check --pre-push`) prints it for a person's run.
+/// A `::warning::` line when the installed pre-push hook is not this tool's, `None` when it is. It fails nothing: a person's
+/// run of the gate goes on. The push gate (`./dev check --pre-push`) prints it for a person's run.
 pub fn pre_push_warning(exec: &dyn Exec, root: &Path) -> Option<String> {
-    let dir = hooks_dir(exec, root).ok()?;
+    let dir = match hooks_dir(exec, root) {
+        Ok(dir) => dir,
+        Err(e) => {
+            return Some(format!(
+                "::warning::pre-push: whether git's pre-push hook is Paddock's is not known: {e}"
+            ));
+        }
+    };
     let why = match PrePush::of(&dir.join("pre-push")) {
         Ok(PrePush::Ours) => return None,
         Ok(PrePush::Missing) => "there is none, so a push runs no gate".to_string(),
@@ -301,10 +309,11 @@ pub fn pre_push_warning(exec: &dyn Exec, root: &Path) -> Option<String> {
 
 /// What the tracked shim looks like in the checkout `install` ran in.
 fn shim_state(root: &Path) -> &'static str {
-    match std::fs::read_to_string(root.join(SHIM_PATH)) {
-        Err(_) => "missing",
-        Ok(t) if t == SHIM => "current",
-        Ok(_) => "differs",
+    match there(std::fs::read_to_string(root.join(SHIM_PATH))) {
+        There::Yes(t) if t == SHIM => "current",
+        There::Yes(_) => "differs",
+        There::No => "missing",
+        There::NotKnown(_) => "cannot be read",
     }
 }
 
@@ -375,8 +384,7 @@ pub fn install(exec: &dyn Exec, root: &Path, exe: &Path, origin: &Origin) -> Res
         "installed_unix": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
     });
     let stamp_path = dir.join(STAMP_NAME);
-    let mut text = serde_json::to_string_pretty(&stamp).unwrap_or_default();
-    text.push('\n');
+    let text = format!("{stamp:#}\n");
     place_bytes(text.as_bytes(), &stamp_path, false).map_err(|e| fail(&format!("{} could not be written", stamp_path.display()), e))?;
 
     for (key, value) in [LESSONS_DRIVER, APPEND_DRIVER, LISTS_DRIVER].into_iter().chain(RERERE) {
@@ -408,6 +416,9 @@ pub fn install(exec: &dyn Exec, root: &Path, exe: &Path, origin: &Origin) -> Res
         "current" => format!("shim      {SHIM_PATH} is current"),
         "differs" => format!(
             "shim      warning: {SHIM_PATH} differs from this binary's shim. The tracked file wins: update it through a change (the text is in src/hook/claude-pre-tool-use.sh)."
+        ),
+        "cannot be read" => format!(
+            "shim      warning: {SHIM_PATH} cannot be read here, so whether it is current is not known. Look at it with `git status`, and give this user the right to read it."
         ),
         _ => format!(
             "shim      warning: {SHIM_PATH} is missing in this checkout (a sparse checkout without tools? git sparse-checkout add tools). Claude Code's hook needs it."
@@ -724,6 +735,17 @@ mod tests {
         assert_eq!(differs.data["shim_state"], "differs");
         assert!(differs.text.contains("warning"), "{}", differs.text);
         assert_eq!(std::fs::read_to_string(&shim).unwrap(), "a different shim text\n");
+        // a folder in its place: not known, never "missing"
+        std::fs::remove_file(&shim).unwrap();
+        std::fs::create_dir(&shim).unwrap();
+        let unread = install(&f.exec, &f.root, &f.exe, &Origin::Local).unwrap();
+        assert_eq!(unread.data["shim_state"], "cannot be read");
+        assert!(
+            unread.text.contains("is not known") && !unread.text.contains("is missing"),
+            "{}",
+            unread.text
+        );
+        crate::safe_remove::delete_folder(&shim).unwrap();
         // same: quiet
         std::fs::write(&shim, SHIM).unwrap();
         let same = install(&f.exec, &f.root, &f.exe, &Origin::Local).unwrap();
@@ -1399,5 +1421,19 @@ mod tests {
         assert!(pre_push_warning(&f.exec, &f.root).unwrap().contains("another program's"));
         std::fs::write(hooks.join("pre-push"), PRE_PUSH).unwrap();
         assert_eq!(pre_push_warning(&f.exec, &f.root), None);
+    }
+
+    /// Where git keeps its hooks is not known: that is said, never taken for "ours".
+    #[test]
+    fn hooks_that_cannot_be_looked_for_are_said_and_not_taken_for_ours() {
+        struct NoGit;
+        impl Exec for NoGit {
+            fn run(&self, _: &str, _: &[&str], _: &Path, _: Option<&[u8]>) -> Result<String, CliError> {
+                Err(CliError::failure("git said no"))
+            }
+        }
+        let said = pre_push_warning(&NoGit, Path::new(".")).unwrap();
+        assert!(said.contains("is not known") && said.contains("git said no"), "{said}");
+        assert!(!is_installed(&NoGit, Path::new(".")));
     }
 }

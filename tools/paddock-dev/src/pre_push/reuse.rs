@@ -48,11 +48,13 @@
 
 use super::exec::Row;
 use super::gates::Gate;
+use crate::fan_out::held;
 use crate::gate_rows::{Reads, reads_of};
 use crate::git::Git;
 use crate::input_hash::is_hashed_var;
 use crate::input_hash::{digest, hex};
 use paddock_ci_config::settings::{PADDOCK_BASE_REF, PADDOCK_NO_REUSE};
+use paddock_env::{There, there};
 use paddock_repo_graph::Graph;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -249,6 +251,7 @@ impl Reused {
     pub fn time(&self) -> String {
         i64::try_from(self.at)
             .ok()
+            // conformance: dropped-error — a time that no calendar has is shown as the number it is
             .and_then(|s| jiff::Timestamp::from_second(s).ok())
             .map_or_else(|| format!("unix {}", self.at), |t| t.to_string())
     }
@@ -278,7 +281,8 @@ impl Record {
 
     /// The record out of its file text, when it is a green record for exactly this key and row.
     pub fn parse(text: &str, key: &str, row: &str) -> Option<Record> {
-        let v: Value = serde_json::from_str(text).ok()?;
+        let read = serde_json::from_str(text);
+        let v: Value = crate::log_text::or_warn(read, &format!("pre-push: the last green result of {row} is not known, so it runs"))?;
         let ok = v["schema"] == json!(SCHEMA) && v["key"] == json!(key) && v["row"] == json!(row) && v["verdict"] == json!("clean");
         ok.then(|| Record {
             row: row.to_string(),
@@ -398,7 +402,7 @@ impl Reuse {
 
     fn probe(&self, cmdline: &[String]) -> Result<String, String> {
         let name = cmdline.join(" ");
-        if let Some(r) = self.probes.lock().ok().and_then(|m| m.get(&name).cloned()) {
+        if let Some(r) = held(&self.probes).get(&name).cloned() {
             return r;
         }
         // The probe's child sees what the row's child sees: the run's variables through the gates' named policy, never this
@@ -413,9 +417,7 @@ impl Reuse {
             Ok(o) => Err(format!("`{name}` exited with an error: {}", o.stderr.trim())),
             Err(e) => Err(format!("`{name}` could not run: {e}")),
         };
-        if let Ok(mut m) = self.probes.lock() {
-            m.insert(name, r.clone());
-        }
+        held(&self.probes).insert(name, r.clone());
         r
     }
 
@@ -541,10 +543,7 @@ impl Reuse {
                 return Lookup::Miss(None);
             }
         };
-        match std::fs::read_to_string(self.path_of(&prep.key))
-            .ok()
-            .and_then(|t| Record::parse(&t, &prep.key, &g.id))
-        {
+        match crate::look::text(&self.path_of(&prep.key)).and_then(|t| Record::parse(&t, &prep.key, &g.id)) {
             Some(rec) => Lookup::Hit(rec.green),
             None => Lookup::Miss(Some(prep)),
         }
@@ -579,24 +578,44 @@ impl Reuse {
 /// Evicts by age and count from `store`; the temporary files of crashed writers (`.<name>.<pid>.<n>.tmp`, from
 /// [`paddock_env::write_atomic`]) go with the old ones. Returns how many files went.
 pub fn evict(store: &Path, now: std::time::SystemTime, max_age: Duration, keep: usize) -> usize {
-    let Ok(rd) = std::fs::read_dir(store) else { return 0 };
-    let mut files: Vec<(std::time::SystemTime, PathBuf)> = rd
-        .flatten()
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-        .filter(|(_, p)| {
-            p.extension().is_some_and(|x| x == "json")
-                || p.file_name().is_some_and(|n| {
-                    let n = n.to_string_lossy();
-                    n.starts_with('.') && n.ends_with(".tmp")
-                })
-        })
-        .collect();
+    let stays = |path: &Path, why: &std::io::Error| {
+        crate::log_text::eline(&format!(
+            "::warning::pre-push: {} stays in the store of green results: {why}",
+            path.display()
+        ));
+    };
+    let entries = match there(crate::look::listing(store)) {
+        There::Yes(entries) => entries,
+        There::No => return 0,
+        There::NotKnown(e) => {
+            stays(store, &e);
+            return 0;
+        }
+    };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for e in entries {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if !name.ends_with(".json") && !(name.starts_with('.') && name.ends_with(".tmp")) {
+            continue;
+        }
+        match there(e.metadata().and_then(|m| m.modified())) {
+            There::Yes(time) => files.push((time, e.path())),
+            There::No => {}
+            There::NotKnown(why) => stays(&e.path(), &why),
+        }
+    }
     files.sort_by_key(|(m, _)| std::cmp::Reverse(*m));
     let mut gone = 0;
     for (i, (m, p)) in files.iter().enumerate() {
         let old = now.duration_since(*m).is_ok_and(|d| d > max_age);
-        if (old || i >= keep) && std::fs::remove_file(p).is_ok() {
-            gone += 1;
+        if !old && i < keep {
+            continue;
+        }
+        match there(std::fs::remove_file(p)) {
+            There::Yes(()) => gone += 1,
+            There::No => {}
+            There::NotKnown(why) => stays(p, &why),
         }
     }
     gone

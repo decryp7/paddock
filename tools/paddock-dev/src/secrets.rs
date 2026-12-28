@@ -3,6 +3,7 @@
 //! machine without it has not looked (exit 6); nothing is downloaded here.
 //!
 //! CI searches the whole tree and the branch's commits. A push searches the commits, also what a merge commit adds itself.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::ci_tool::{Ran, ToolCall};
 use paddock_cli::{CliError, Exit, Report};
@@ -125,7 +126,7 @@ pub fn judge(ran: &Result<Ran, String>, report: Result<String, String>) -> Resul
 /// <https://git-scm.com/docs/api-trace2>). gitleaks says nothing about a git that died, and an empty answer looks clean. Its count of commits
 /// does not tell either: it leaves out those without a change of text.
 fn git_ended(events: &str) -> Result<(), String> {
-    // A line that was cut off counts as not there: without a start or an end the answer is "not read".
+    // conformance: dropped-error — a line that was cut off counts as not there: without a start or an end the answer is "not read"
     let events: Vec<Value> = events.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let is_log = |e: &&Value| e["event"] == "start" && e["argv"].as_array().is_some_and(|words| words.iter().any(|w| w == "log"));
     let log = events.iter().find(is_log).ok_or("gitleaks started no git that reads the commits")?;

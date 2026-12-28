@@ -18,6 +18,7 @@
 //! Report-only until `--enforce` is given (ER-41): the workflows pass it when the repository variable `PADDOCK_AUDIT_ENFORCE`
 //! is `1`, which is set after the first green run of each job. The tools are `cargo deny` (every Cargo.lock that has a Cargo.toml
 //! and a deny.toml beside it) and `npm audit` (every package-lock.json).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod judge;
 pub mod list;
@@ -211,8 +212,8 @@ impl Runner for Real {
         };
         let mut cmd = proc_command(program_for(
             program,
-            &std::env::var("PATH").unwrap_or_default(),
-            std::env::var("PATHEXT").ok().as_deref(),
+            &crate::process_env::var("PATH").unwrap_or_default(),
+            crate::process_env::var("PATHEXT").as_deref(),
             cfg!(windows),
         ));
         cmd.current_dir(dir)
@@ -514,15 +515,16 @@ impl Base for GitBase {
         let input = wanted.iter().flat_map(|p| p.bytes().chain(std::iter::once(0))).collect::<Vec<u8>>();
         let prefix = format!("--prefix={}/", work.display());
         self.git_with(&["checkout-index", &prefix, "-z", "--stdin"], &index, Some(input))?;
-        let _ = std::fs::remove_file(&index);
+        crate::look::done_with(&index);
         Ok(work)
     }
 
     fn release(&self) {
         let work = self.work();
         if let Some(parent) = work.parent() {
-            // The folder is ours and under the ignored build folder; a failure to remove it only leaves a stale copy for the next run.
-            let _ = crate::safe_remove::remove_under(parent, &work, None);
+            // The folder is ours and under the ignored build folder.
+            let removed = crate::safe_remove::remove_under(parent, &work, None);
+            crate::log_text::or_warn(removed, &format!("{} stays until the next run", work.display()));
         }
     }
 }

@@ -19,6 +19,7 @@ use crate::git_ask::Ancestry;
 use crate::subject::GitRepo;
 use paddock_cli::outcome::Sha;
 use paddock_cli::{CheckId, Evidence as Proof, Exit, Outcome, Report, ToolVersion, UnixSeconds};
+use paddock_env::{There, there};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -163,27 +164,31 @@ pub const MAX_CHAIN: usize = 8;
 /// about this commit and adopts against the tree the repository has now (`Evidence::adopt`, ADR 0089 amendment), and it was measured
 /// from `base` or an older commit ([`covers`]). `Err` says why not, for the trail.
 fn read_record(root: &Path, state: &Path, sha: &str, base: &str, need: Scope) -> Result<Evidence, String> {
-    if let Some(v) = std::fs::read_to_string(record_path(state, sha))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        && v["gate_rows"].as_str() != Some(row_set().as_str())
-    {
-        return Err("the pass record was made with another set of push-gate rows than this tool has (a row was added since)".into());
-    }
-    let (id, outcome, from, _) = read_one(root, state, sha, need)
+    let one = read_one(root, state, sha, need)?
         .ok_or("no valid pass record that covers the rows this push runs (a record of the land set covers only a developer's push)")?;
-    covers(root, state, &from, base, MAX_CHAIN, need)?;
-    let scope = std::fs::read_to_string(record_path(state, sha))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| Scope::of_record(&v))
-        .unwrap_or(Scope::Full);
-    Ok(Evidence::Record { id, outcome, scope })
+    covers(root, state, &one.from, base, MAX_CHAIN, need)?;
+    Ok(Evidence::Record {
+        id: one.id,
+        outcome: one.outcome,
+        scope: one.scope,
+    })
+}
+
+/// The answer, or `None` and why a record is not used: what it would have proven is then run or looked for elsewhere.
+fn or_unused<T>(sha: &str, answer: Result<T, String>) -> Option<T> {
+    let say = |why: &String| {
+        crate::log_text::eline(&format!(
+            "pre-push: the pass record of {} is not used: {why}",
+            crate::git::short(sha)
+        ))
+    };
+    // conformance: dropped-error — said in the line before
+    answer.inspect_err(say).ok()
 }
 
 /// Whether `sha` has a valid pass record (the push gate passed on it): evidence a later push may be measured from.
 pub fn has_record(root: &Path, state: &Path, sha: &str) -> bool {
-    read_one(root, state, sha, Scope::Full).is_some()
+    or_unused(sha, read_one(root, state, sha, Scope::Full)).flatten().is_some()
 }
 
 /// What a landing record lets a push to main skip: the record's id, the rows it lists as passed, the generator ids its `goldens` row
@@ -204,6 +209,7 @@ impl Reusable {
     pub fn rows_for(&self, due: &Result<Vec<String>, String>) -> Vec<String> {
         let goldens_hold = match (due, &self.generators) {
             (Ok(due), Some(ran)) => due.iter().all(|g| ran.contains(g)),
+            // conformance: dropped-error — the row runs then and says it
             _ => false,
         };
         self.rows
@@ -217,49 +223,61 @@ impl Reusable {
 /// The rows a pass record of at least `need` passed on this exact commit, measured from `base` or older (see [`Reusable`]). A push to
 /// main does not run them again (ER-8); `None` when there is no such record, and the push runs its rows.
 pub fn reusable_rows(root: &Path, state: &Path, sha: &str, base: &str, need: Scope) -> Option<Reusable> {
-    let (id, _, from, rows) = read_one(root, state, sha, need)?;
-    covers(root, state, &from, base, MAX_CHAIN, need).ok()?;
+    let one = or_unused(sha, read_one(root, state, sha, need))??;
+    or_unused(sha, covers(root, state, &one.from, base, MAX_CHAIN, need))?;
     Some(Reusable {
-        id,
-        rows,
-        generators: record_generators(state, sha),
+        id: one.id,
+        rows: one.rows,
+        generators: one.generators,
     })
 }
 
-/// The generator ids the record of `sha` says its `goldens` row checked (`goldens_ids`); `None` when it names none.
-fn record_generators(state: &Path, sha: &str) -> Option<Vec<String>> {
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(record_path(state, sha)).ok()?).ok()?;
-    Some(
-        v["goldens_ids"]
-            .as_array()?
-            .iter()
-            .filter_map(|g| g.as_str().map(String::from))
-            .collect(),
-    )
+/// One pass record, adopted.
+struct Adopted {
+    id: String,
+    outcome: Outcome,
+    scope: Scope,
+    /// The commit it was measured from.
+    from: String,
+    /// The rows it passed.
+    rows: Vec<String>,
+    /// The generator ids its `goldens` row checked (`goldens_ids`); `None` when it names none.
+    generators: Option<Vec<String>>,
 }
 
-/// One record of at least `need`, adopted: its id, outcome, base commit and passed rows.
-fn read_one(root: &Path, state: &Path, sha: &str, need: Scope) -> Option<(String, Outcome, String, Vec<String>)> {
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(record_path(state, sha)).ok()?).ok()?;
-    if v["sha"] != sha {
-        return None;
-    }
-    if !Scope::of_record(&v)?.covers(need) {
-        return None;
-    }
-    let from = v["base_commit"].as_str()?.to_string();
-    let gates: Vec<String> = v["gates"].as_array()?.iter().filter_map(|g| g.as_str().map(String::from)).collect();
+/// The record of `sha`, when it is one of at least `need` and proves this commit. `Err` says why one that is there cannot be used.
+fn read_one(root: &Path, state: &Path, sha: &str, need: Scope) -> Result<Option<Adopted>, String> {
+    let path = record_path(state, sha);
+    let unread = |e: &dyn std::fmt::Display| format!("the pass record {} cannot be read: {e}", path.display());
+    let v: Value = match there(std::fs::read_to_string(&path)) {
+        There::Yes(text) => serde_json::from_str(&text).map_err(|e| unread(&e))?,
+        There::No => return Ok(None),
+        There::NotKnown(e) => return Err(unread(&e)),
+    };
     // A record made with another set of rows says nothing about a row added since (ER-33).
     if v["gate_rows"].as_str() != Some(row_set().as_str()) {
-        return None;
+        return Err("the pass record was made with another set of push-gate rows than this tool has (a row was added since)".into());
     }
-    let proof = Proof::from_json(v.get("evidence")?).ok()?;
-    if !matches!(proof.subject(), paddock_cli::Subject::Commit { sha: s, .. } if s.as_str() == sha) {
-        return None;
+    let evidence = v.get("evidence").ok_or_else(|| unread(&"it holds no evidence"))?;
+    let proof = Proof::from_json(evidence).map_err(|e| unread(&e))?;
+    let texts = |of: &Value| -> Option<Vec<String>> { Some(of.as_array()?.iter().filter_map(|g| g.as_str().map(String::from)).collect()) };
+    let of_it = matches!(proof.subject(), paddock_cli::Subject::Commit { sha: s, .. } if s.as_str() == sha);
+    let (Some(scope), Some(from), Some(rows)) = (Scope::of_record(&v), v["base_commit"].as_str(), texts(&v["gates"])) else {
+        return Ok(None);
+    };
+    if v["sha"] != sha || !of_it || !scope.covers(need) {
+        return Ok(None);
     }
     match Proof::adopt(proof, &GitRepo(root)) {
-        outcome @ Outcome::KnownCommit(_) => Some((v["id"].as_str().unwrap_or_default().to_string(), outcome, from, gates)),
-        _ => None,
+        outcome @ Outcome::KnownCommit(_) => Ok(Some(Adopted {
+            id: v["id"].as_str().unwrap_or_default().to_string(),
+            outcome,
+            scope,
+            from: from.to_string(),
+            rows,
+            generators: texts(&v["goldens_ids"]),
+        })),
+        _ => Ok(None),
     }
 }
 
@@ -280,10 +298,8 @@ fn covers(root: &Path, state: &Path, from: &str, base: &str, depth: usize, need:
     if depth == 0 {
         return Err(format!("{refused} (and the chain of records is longer than {MAX_CHAIN})"));
     }
-    match read_one(root, state, from, need) {
-        Some((_, _, next, _)) => {
-            covers(root, state, &next, base, depth - 1, need).map_err(|e| format!("{refused}; through its own record: {e}"))
-        }
+    match read_one(root, state, from, need).map_err(|e| format!("{refused}; its own record: {e}"))? {
+        Some(own) => covers(root, state, &own.from, base, depth - 1, need).map_err(|e| format!("{refused}; through its own record: {e}")),
         None => Err(format!("{refused}, and {} has no valid pass record of its own", short(from))),
     }
 }

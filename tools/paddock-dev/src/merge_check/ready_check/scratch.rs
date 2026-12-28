@@ -121,9 +121,7 @@ impl Lane {
 pub fn cap_builds_of(path: &Path, cap: u64, dev_targets: Option<&Path>) -> Vec<String> {
     // The cap in KiB (the prune unit setting set to `kb`) and the home folder the removal guard refuses.
     let mut env: HashMap<String, String> = HashMap::from([(PADDOCK_PRUNE_UNIT.name.to_string(), "kb".to_string())]);
-    if let Ok(home) = std::env::var("HOME") {
-        env.insert("HOME".to_string(), home);
-    }
+    env.extend(crate::process_env::var("HOME").map(|home| ("HOME".to_string(), home)));
     let mut said = Vec::new();
     let of = |found: crate::kept_folders::Folders, said: &mut Vec<String>| {
         said.extend(found.unread.iter().map(|(p, why)| {

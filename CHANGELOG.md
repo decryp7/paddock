@@ -4,6 +4,20 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The developer tool: the push and merge checks say what they could not read (roadmap 1865, part 5)
+
+- The push check, the merge check, the secrets search, the audits, the hooks and the setup print a warning with the reason for each thing they could
+  not read and go on without. Before, it counted as something that isn't there.
+- The input hash of the tool stops when a config file of cargo can't be read, and it holds a variable that isn't valid Unicode in its escaped form.
+  Both were left out, so the hash was that of other settings.
+- A pass record that can't be read is still no pass, and the push says so.
+- An app whose `paddock.ci.json` can't be read gets its Windows lint in the push check. It was passed over.
+- The sweep of leftover worktrees of a push names each one it can't look at, leaves it and goes on with the others.
+- `./dev setup` sets the rights of the key file again when it can't tell who may read it.
+- `./dev merge check` stops looking for lost tests when git can't read a file of tests. It counted as a file without tests.
+- A landing's slot stays shut while it holds a file that git neither tracks nor ignores, also when nobody could list its files before the wait for CI.
+- `./dev ci verdict` says "not measured" when the server doesn't say how the rerun of a job ended that the start check had stopped. It said red.
+
 ### The developer tool: the run readers and the landing say what they could not read (roadmap 1865, part 4)
 
 - `./dev ci`, `./dev land` and `./dev wait` print a warning with the reason for each thing they could not read and go on without. Before, a run,

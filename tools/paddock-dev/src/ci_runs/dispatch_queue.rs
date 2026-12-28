@@ -222,7 +222,7 @@ impl Queue {
             match HeldLock::try_lock(file, Mode::Exclusive) {
                 Ok(Some(_held)) => {
                     // Nobody holds it: its holder ended. We hold the lock now, so no one else acts on this file.
-                    remove_ticket(&path);
+                    crate::look::done_with(&path);
                     scan.taken_over.push(seen);
                 }
                 Ok(None) => scan.live.push(seen),
@@ -271,20 +271,10 @@ impl Ticket {
     }
 }
 
-/// Removes the file of a ticket whose lock this process holds. One that stays names nobody once the lock is free: the next scan takes it over.
-fn remove_ticket(path: &Path) {
-    if let There::NotKnown(e) = there(std::fs::remove_file(path)) {
-        crate::log_text::eline(&format!(
-            "::warning::dispatch: the ticket {} could not be removed: {e}; the next dispatch tries again",
-            path.display()
-        ));
-    }
-}
-
 impl Drop for Ticket {
     fn drop(&mut self) {
         if !self.kept {
-            remove_ticket(&self.path);
+            crate::look::done_with(&self.path);
         }
     }
 }

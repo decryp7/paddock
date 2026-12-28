@@ -36,7 +36,6 @@ use crate::http::Http;
 use crate::land_hold::Landing;
 use crate::wait::{Clock, MAX_LIMIT, MIN_INTERVAL, Outcome, Poll, Probe, SystemClock, fmt_duration, parse_duration, wait_for};
 use paddock_ci_config::jobs::{MatrixValues, runner_jobs, triggers};
-use paddock_env::{There, there};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -799,15 +798,7 @@ pub fn declares_dispatch_id(workflow: &str, read: ReadWorkflow<'_>) -> bool {
 /// The text of the workflow file `name` of the checkout at `root`, for a [`ReadWorkflow`]. One that cannot be read counts as missing, and a
 /// warning says why.
 pub fn workflow_text(root: &std::path::Path, name: &str) -> Option<String> {
-    let path = root.join(".gitea/workflows").join(name);
-    match there(std::fs::read_to_string(&path)) {
-        There::Yes(text) => Some(text),
-        There::No => None,
-        There::NotKnown(e) => {
-            crate::log_text::eline(&format!("::warning::{} cannot be read: {e}", path.display()));
-            None
-        }
-    }
+    crate::look::text(&root.join(".gitea/workflows").join(name))
 }
 
 /// Whether `workflow` declares the `workflow_dispatch` input `input`. One whose triggers cannot be read counts as taking none, and a warning

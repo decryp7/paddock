@@ -1167,7 +1167,7 @@ mod tests {
         let odd = serde_json::json!({"total_count": 120, "jobs": [{"id": 77, "run_id": 1}]});
         let e = ask(&mut listed(120).with(&page(2), odd)).unwrap_err();
         assert!(e.contains("77") && e.contains("no time"), "{e}");
-        // In the middle of a page, where no look for the window's ends reads it.
+        // In the middle of a page too.
         let mut f = listed(120);
         let mut body = f.get_json(&page(2), "t").unwrap();
         body["jobs"][20] = serde_json::json!({"id": 78, "run_id": 1});

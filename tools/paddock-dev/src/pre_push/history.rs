@@ -8,8 +8,8 @@
 //! caller falls back to the fixed gap. The limit can tighten the fallback, never loosen it ([`limit_from`]). Pure: records in, a
 //! duration out; the file is read and appended by [`History`].
 
+use paddock_env::{There, there};
 use serde_json::{Value, json};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -118,22 +118,19 @@ impl History {
         self.path.with_file_name(name)
     }
 
-    /// Adds one record. Best effort: a history that cannot be written only means the next step has less to go on.
+    /// Adds one record. A history that cannot be written only means the next step has less to go on, so that is a warning.
     pub fn append(&self, r: &StepRecord) {
-        let Ok(line) = serde_json::to_string(&r.to_json()) else { return };
-        if let Some(dir) = self.path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        // A file past its size becomes the older one (best effort: two pushes rotating at once lose at most one old file).
-        if std::fs::metadata(&self.path).is_ok_and(|m| m.len() >= self.max_bytes) {
-            let _ = std::fs::rename(&self.path, self.older());
+        // A file past its size becomes the older one (two pushes rotating at once lose at most one old file).
+        let rotated = match there(std::fs::metadata(&self.path)) {
+            There::Yes(m) if m.len() >= self.max_bytes => std::fs::rename(&self.path, self.older()),
+            There::Yes(_) | There::No => Ok(()),
+            There::NotKnown(e) => Err(e),
+        };
+        if let There::NotKnown(e) = there(rotated) {
+            crate::log_text::eline(&format!("::warning::pre-push: {} grows past its size: {e}", self.path.display()));
         }
         // One write of a short line in append mode: concurrent pushes do not interleave inside a line.
-        let _ = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-            .and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()));
+        crate::log_text::keep(&self.path, r.to_json());
     }
 
     /// The newest records (a line that does not parse is skipped: the file may hold an older shape).
@@ -141,14 +138,15 @@ impl History {
         // The older file first, then the current one: the newest records are the last.
         let text = format!(
             "{}{}",
-            std::fs::read_to_string(self.older()).unwrap_or_default(),
-            std::fs::read_to_string(&self.path).unwrap_or_default()
+            crate::look::text(&self.older()).unwrap_or_default(),
+            crate::look::text(&self.path).unwrap_or_default()
         );
         let lines: Vec<&str> = text.lines().collect();
         let from = lines.len().saturating_sub(READ_LINES);
         // skip-ok: samples for a hang limit, not a verdict; a torn or older-shape line only thins them and `limit_from` has a fallback.
         lines[from..]
             .iter()
+            // conformance: dropped-error — as said above, such a line only thins the samples
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .filter_map(|v| StepRecord::from_json(&v))
             .collect()
@@ -256,5 +254,14 @@ mod tests {
         std::io::Write::write_all(&mut f, b"not json\n").unwrap();
         assert_eq!(h.records().len(), MIN_SAMPLES);
         assert_eq!(h.limit("clippy", "crates", false, FALLBACK), Some(Duration::from_secs(120)));
+    }
+
+    /// Neither a history that cannot be read nor one that cannot be written stops the caller.
+    #[test]
+    fn a_history_that_cannot_be_read_or_written_holds_no_records() {
+        let d = tempfile::tempdir().unwrap();
+        let h = History::new(d.path());
+        h.append(&rec("clippy", "crates", false, true, 1.0));
+        assert!(h.records().is_empty());
     }
 }

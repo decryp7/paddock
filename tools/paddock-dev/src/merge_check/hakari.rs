@@ -68,7 +68,8 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = crate::safe_remove::delete_folder(&self.0);
+        let removed = crate::safe_remove::delete_folder(&self.0);
+        crate::log_text::or_warn(removed, &format!("the scratch folder {} stays", self.0.display()));
     }
 }
 
