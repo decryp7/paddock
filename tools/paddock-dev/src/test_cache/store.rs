@@ -348,9 +348,7 @@ impl Store for FsStore {
                     .map_err(|e| StoreError(format!("{} cannot be written: {e}", p.display())))
             })
             .collect();
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-        // A clock before 1970 makes nothing old.
-        let (gone, stay) = self.evict(now.map_or(0, |d| d.as_secs()), EVICT_AFTER);
+        let (gone, stay) = self.evict(crate::worktree::note::now_secs(), EVICT_AFTER);
         if gone > 0 {
             crate::log_text::eline(&format!(
                 "test-cache: {gone} record(s) older than {} days deleted",
