@@ -317,7 +317,11 @@ fn a_disk_that_cannot_be_measured_is_said_so_and_empties_no_slot() {
     std::fs::create_dir_all(&idle).unwrap();
     let acq = h.run(
         &["acquire"],
-        &[("PADDOCK_DF", "/usr/bin/false"), ("PADDOCK_DISK_REFUSE_GIB", "50")],
+        &[
+            ("PADDOCK_DF", "/usr/bin/false"),
+            ("PADDOCK_DISK_REFUSE_GIB", "50"),
+            ("PADDOCK_CI_KEEP_SLOTS", "3"),
+        ],
         false,
     );
     assert!(acq.status.success(), "{}", text(&acq.stderr));
