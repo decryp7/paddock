@@ -1680,13 +1680,21 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
                 ),
                 crate::wait_lock::Said::Waiting(h) => format!(
                     "wait: waiting for this worktree's running wait to end first: {} (ER-32: one wait at a time)",
-                    h.map_or_else(
-                        || "another wait that has just started (its description is not readable yet)".to_string(),
-                        |h| describe_holder(h, l.now_unix)
+                    describe_holder(h, l.now_unix)
+                ),
+                crate::wait_lock::Said::WaitingForSomebody(unread) => format!(
+                    "wait: waiting for this worktree's running wait to end first; which one it is, is not known: {} (ER-32: one wait at a time)",
+                    unread.map_or_else(
+                        || "it has not said so".to_string(),
+                        |why| format!("what it wrote about itself can't be read ({why})")
                     )
                 ),
                 crate::wait_lock::Said::OldEvent(h) => format!(
                     "wait: the joined wait (pid {}) ended on an event from before this wait began, so it is no answer to this wait; this wait looks itself",
+                    h.id.pid()
+                ),
+                crate::wait_lock::Said::ResultUnread(h, why) => format!(
+                    "wait: the joined wait (pid {}) ended, but its result can't be read ({why}); this wait looks itself",
                     h.id.pid()
                 ),
                 crate::wait_lock::Said::NothingShared(h) => format!(

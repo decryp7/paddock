@@ -18,7 +18,10 @@
 //!
 //! The folder lives beside the lane's sccache folder, never inside it: sccache's LRU evicts any file below `SCCACHE_DIR` (ADR 0111,
 //! earlier instance 4). It is cleared whole when it is over [`CAP_BYTES`] at the start of a job; Cargo fetches again what it needs.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+use crate::look::listing;
+use paddock_env::{There, there};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -146,7 +149,7 @@ pub fn keep_bounded(
     for dir in [kept.to_path_buf(), registry.clone()] {
         purged += ensure_real_dir(&dir)?;
     }
-    let (crates, bytes) = measure(&registry);
+    let (crates, bytes) = measure(&registry, entries)?;
     let mut outcome = if crates > 0 { Outcome::Hit } else { Outcome::Miss };
     if bytes > cap {
         crate::safe_remove::remove_in_mount(mount, &registry, home).map_err(|e| format!("could not clear {} ({e})", registry.display()))?;
@@ -163,10 +166,15 @@ pub fn keep_bounded(
     for name in KEPT {
         let own = jobs_registry.join(name);
         // Refused before anything is copied or linked: a file where a folder or a link belongs is not ours to remove.
-        if std::fs::symlink_metadata(&own).is_ok_and(|m| !m.is_dir() && !m.file_type().is_symlink()) {
+        let there_is = match there(std::fs::symlink_metadata(&own)) {
+            There::Yes(m) => Some(m.file_type()),
+            There::No => None,
+            There::NotKnown(e) => return Err(cannot_read(&own)(e)),
+        };
+        if there_is.is_some_and(|t| !t.is_dir() && !t.is_symlink()) {
             return Err(format!("{} is a file, not a folder or a link", own.display()));
         }
-        if std::fs::symlink_metadata(&own).is_ok_and(|m| m.is_dir()) {
+        if there_is.is_some_and(|t| t.is_dir()) {
             let mut budget = ENTRY_BUDGET;
             adopted += adopt(&own, &registry.join(name), &mut budget)
                 .map_err(|e| format!("cannot copy {} into {}: {e}", own.display(), registry.join(name).display()))?;
@@ -190,6 +198,11 @@ pub fn keep_bounded(
     })
 }
 
+/// The sentence for something that can't be read.
+fn cannot_read(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
+    move |why| format!("cannot read {}: {why}", path.display())
+}
+
 /// Makes `dir` a real folder: a link or a file at its place is removed (the link itself, never what it points to). Returns how many
 /// entries it removed (0 or 1).
 fn ensure_real_dir(dir: &Path) -> Result<u64, String> {
@@ -200,7 +213,7 @@ fn ensure_real_dir(dir: &Path) -> Result<u64, String> {
             1
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
-        Err(e) => return Err(format!("cannot read {}: {e}", dir.display())),
+        Err(e) => return Err(cannot_read(dir)(e)),
     };
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     Ok(removed)
@@ -215,15 +228,12 @@ pub fn purge_non_regular(dir: &Path) -> Result<u64, String> {
     let mut budget = ENTRY_BUDGET;
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
-        for e in std::fs::read_dir(&d)
-            .map_err(|e| format!("cannot read {}: {e}", d.display()))?
-            .flatten()
-        {
+        for e in listing(&d).map_err(cannot_read(&d))? {
             if budget == 0 {
                 return Err(format!("{} holds more than {ENTRY_BUDGET} entries", dir.display()));
             }
             budget -= 1;
-            let kind = e.file_type().map_err(|err| format!("cannot read {}: {err}", e.path().display()))?;
+            let kind = e.file_type().map_err(cannot_read(&e.path()))?;
             if kind.is_dir() {
                 stack.push(e.path());
             } else if !kind.is_file() {
@@ -248,36 +258,38 @@ const LOCK_DEPTH: u32 = 8;
 
 /// Reads every `Cargo.lock` below `workspace` (bounded) and returns the checksums they name and how many lockfiles were read. A lockfile
 /// that does not parse is skipped, so the crates only it names count as unnamed (removed): never trusted for want of a reader.
-pub fn lock_checksums(workspace: &Path) -> (Checksums, usize) {
+///
+/// # Errors
+/// Not everything could be looked at, so which crates the lockfiles name is not known, and [`keep`] must not remove any of them.
+pub fn lock_checksums(workspace: &Path) -> Result<(Checksums, usize), String> {
+    lock_checksums_bounded(workspace, ENTRY_BUDGET)
+}
+
+/// [`lock_checksums`] with its own bound on the entries read (a test makes it small).
+fn lock_checksums_bounded(workspace: &Path, entries: u32) -> Result<(Checksums, usize), String> {
     let mut out: Checksums = HashMap::new();
     let mut files = 0;
-    let mut budget = ENTRY_BUDGET;
+    let mut budget = entries;
     let mut stack: Vec<(PathBuf, u32)> = vec![(workspace.to_path_buf(), 0)];
     while let Some((dir, depth)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        for e in rd.flatten() {
+        for e in listing(&dir).map_err(cannot_read(&dir))? {
             if budget == 0 {
-                return (out, files);
+                return Err(format!("{} holds more than {entries} entries", workspace.display()));
             }
             budget -= 1;
-            let Ok(kind) = e.file_type() else { continue };
+            let kind = e.file_type().map_err(cannot_read(&e.path()))?;
             let name = e.file_name();
             if kind.is_dir() {
                 if depth < LOCK_DEPTH && !SKIPPED.iter().any(|s| name == *s) {
                     stack.push((e.path(), depth + 1));
                 }
-            } else if kind.is_file()
-                && name == "Cargo.lock"
-                && std::fs::read_to_string(e.path())
-                    .ok()
-                    .and_then(|t| parse_lock(&t, &mut out))
-                    .is_some()
-            {
-                files += 1;
+            } else if kind.is_file() && name == "Cargo.lock" {
+                let text = std::fs::read(e.path()).map_err(cannot_read(&e.path()))?;
+                files += usize::from(parse_lock(&String::from_utf8_lossy(&text), &mut out).is_some());
             }
         }
     }
-    (out, files)
+    Ok((out, files))
 }
 
 /// Adds the registry packages of one lockfile's text to `out`; `None` when the text is not a lockfile.
@@ -327,19 +339,18 @@ pub fn verify_crates_bounded(cache: &Path, expected: &Checksums, entries: u32) -
         ..Verified::default()
     };
     let mut budget = entries;
-    let registries = std::fs::read_dir(cache).map_err(|e| format!("cannot read {}: {e}", cache.display()))?;
-    for registry in registries.flatten() {
-        if !registry.file_type().is_ok_and(|k| k.is_dir()) {
+    for registry in listing(cache).map_err(cannot_read(cache))? {
+        let registry = registry.path();
+        if !std::fs::symlink_metadata(&registry).map_err(cannot_read(&registry))?.is_dir() {
             continue;
         }
-        let Ok(files) = std::fs::read_dir(registry.path()) else { continue };
-        for f in files.flatten() {
+        for f in listing(&registry).map_err(cannot_read(&registry))? {
             let path = f.path();
             if budget == 0 {
                 return Err(format!("{} holds more than {entries} entries", cache.display()));
             }
             budget -= 1;
-            if !f.file_type().is_ok_and(|k| k.is_file()) || path.extension().is_none_or(|x| x != "crate") {
+            if !f.file_type().map_err(cannot_read(&path))?.is_file() || path.extension().is_none_or(|x| x != "crate") {
                 continue;
             }
             let file_name = f.file_name().to_string_lossy().to_string();
@@ -350,7 +361,7 @@ pub fn verify_crates_bounded(cache: &Path, expected: &Checksums, entries: u32) -
                     v.unnamed += 1;
                 }
                 Some(sums) => {
-                    let sum = crate::ci_setup_rust::sha256_file(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+                    let sum = crate::ci_setup_rust::sha256_file(&path).map_err(cannot_read(&path))?;
                     if sums.contains(&sum) {
                         v.ok += 1;
                     } else {
@@ -369,7 +380,7 @@ pub fn verify_crates_bounded(cache: &Path, expected: &Checksums, entries: u32) -
 fn link(link: &Path, target: &Path, cargo_home: &Path, home: Option<&Path>) -> Result<(), String> {
     match std::fs::symlink_metadata(link) {
         Ok(m) if m.file_type().is_symlink() => {
-            if std::fs::read_link(link).is_ok_and(|t| t == target) {
+            if std::fs::read_link(link).map_err(cannot_read(link))? == target {
                 return Ok(());
             }
             std::fs::remove_file(link).map_err(|e| format!("cannot replace the link {}: {e}", link.display()))?;
@@ -380,7 +391,7 @@ fn link(link: &Path, target: &Path, cargo_home: &Path, home: Option<&Path>) -> R
         }
         Ok(_) => return Err(format!("{} is a file, not a folder or a link", link.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("cannot read {}: {e}", link.display())),
+        Err(e) => return Err(cannot_read(link)(e)),
     }
     symlink(target, link).map_err(|e| format!("cannot link {} to {}: {e}", link.display(), target.display()))
 }
@@ -390,16 +401,22 @@ fn link(link: &Path, target: &Path, cargo_home: &Path, home: Option<&Path>) -> R
 fn adopt(from: &Path, to: &Path, budget: &mut u32) -> std::io::Result<u64> {
     std::fs::create_dir_all(to)?;
     let mut crates = 0;
-    for e in std::fs::read_dir(from)?.flatten() {
+    for e in listing(from)? {
+        // The caller removes `from` afterwards, so a part of it is not enough.
         if *budget == 0 {
-            break;
+            return Err(std::io::Error::other(format!("it holds more than {ENTRY_BUDGET} entries")));
         }
         *budget -= 1;
         let (src, dst) = (e.path(), to.join(e.file_name()));
         let kind = e.file_type()?;
         if kind.is_dir() {
             crates += adopt(&src, &dst, budget)?;
-        } else if kind.is_file() && std::fs::symlink_metadata(&dst).is_err() {
+        } else if kind.is_file() {
+            match there(std::fs::symlink_metadata(&dst)) {
+                There::Yes(_) => continue,
+                There::No => {}
+                There::NotKnown(why) => return Err(why),
+            }
             let part = dst.with_extension("adopting");
             std::fs::copy(&src, &part)?;
             std::fs::rename(&part, &dst)?;
@@ -422,19 +439,19 @@ fn symlink(_target: &Path, _link: &Path) -> std::io::Result<()> {
 }
 
 /// `(.crate files in registry/cache, bytes of everything below registry)`; links are never followed and the walk is bounded.
-fn measure(registry: &Path) -> (u64, u64) {
-    let mut budget = ENTRY_BUDGET;
+/// A part of it would read as a small folder, and one that is over its cap would stay: so it is the whole size or an error.
+fn measure(registry: &Path, entries: u32) -> Result<(u64, u64), String> {
+    let mut budget = entries;
     let mut crates = 0;
     let mut bytes = 0;
     let mut stack: Vec<PathBuf> = vec![registry.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        for e in rd.flatten() {
+        for e in listing(&dir).map_err(cannot_read(&dir))? {
             if budget == 0 {
-                return (crates, bytes);
+                return Err(format!("{} holds more than {entries} entries", registry.display()));
             }
             budget -= 1;
-            let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
+            let m = std::fs::symlink_metadata(e.path()).map_err(cannot_read(&e.path()))?;
             if m.is_dir() {
                 stack.push(e.path());
             } else if m.is_file() {
@@ -445,7 +462,7 @@ fn measure(registry: &Path) -> (u64, u64) {
             }
         }
     }
-    (crates, bytes)
+    Ok((crates, bytes))
 }
 
 #[cfg(test)]
@@ -716,6 +733,56 @@ mod tests {
         ));
     }
 
+    /// The crates that only an unread lockfile names would be deleted as if nothing named them.
+    #[test]
+    fn which_crates_are_named_is_not_known_when_a_part_of_the_checkout_was_not_read() {
+        let d = tempfile::tempdir().unwrap();
+        let read = |entries| lock_checksums_bounded(d.path(), entries).map(|(_, files)| files);
+        for app in ["a", "b"] {
+            std::fs::create_dir(d.path().join(app)).unwrap();
+            std::fs::write(d.path().join(app).join("Cargo.lock"), "version = 4\n").unwrap();
+        }
+        assert_eq!(read(4), Ok(2));
+        assert!(read(3).unwrap_err().contains("more than 3 entries"));
+        // A lockfile that was read and is none names nothing.
+        std::fs::write(d.path().join("a/Cargo.lock"), [0xff, 0xfe]).unwrap();
+        assert_eq!(read(9), Ok(1));
+        assert!(lock_checksums(&d.path().join("a/Cargo.lock")).is_err(), "a file is no checkout");
+        #[cfg(unix)]
+        {
+            let _shut = paddock_testkit::shut_folder(&d.path().join("b"), 0o000);
+            if paddock_testkit::file_rights_hold() {
+                assert!(read(9).unwrap_err().contains("cannot read"));
+            } else {
+                paddock_testkit::not_measured!("root reads the shut folder", "run this test as a normal user");
+            }
+        }
+    }
+
+    /// A folder over its cap that can't be measured whole would read as a small one and stay.
+    #[test]
+    #[cfg(unix)]
+    fn a_kept_folder_that_cannot_be_measured_or_checked_whole_is_an_error() {
+        let (_d, _mount, kept, _cargo_home) = setup();
+        let cache = kept.join("cache");
+        put(&cache.join("x/a-1.0.0.crate"), 10);
+        put(&cache.join("y/b-1.0.0.crate"), 10);
+        assert_eq!(measure(&kept, 5), Ok((2, 20)));
+        assert!(measure(&kept, 4).is_err());
+        assert!(measure(&cache.join("x/a-1.0.0.crate"), 9).is_err(), "a file is no folder");
+        let _shut = paddock_testkit::shut_folder(&cache.join("x"), 0o000);
+        if paddock_testkit::file_rights_hold() {
+            assert!(measure(&kept, 9).is_err());
+            assert!(verify_crates(&cache, &Checksums::new()).is_err());
+            assert!(
+                paddock_testkit::path::is_file(cache.join("y/b-1.0.0.crate")),
+                "nothing goes before everything is looked at"
+            );
+        } else {
+            paddock_testkit::not_measured!("root reads the shut folder", "run this test as a normal user");
+        }
+    }
+
     #[test]
     fn the_hashes_come_from_every_lockfile_below_the_workspace_and_only_from_registry_packages() {
         let d = tempfile::tempdir().unwrap();
@@ -731,7 +798,7 @@ mod tests {
         std::fs::write(ws.join("apps/a/Cargo.lock"), lock("bb")).unwrap();
         std::fs::write(ws.join("node_modules/pkg/Cargo.lock"), lock("cc")).unwrap();
         std::fs::write(ws.join("apps/Cargo.lock"), "this is not toml [[").unwrap();
-        let (sums, files) = lock_checksums(ws);
+        let (sums, files) = lock_checksums(ws).unwrap();
         assert_eq!(files, 2, "the unparsable one and the one below node_modules are not read");
         assert_eq!(sums.len(), 1, "{sums:?}");
         let mut got: Vec<_> = sums["serde-1.0.0.crate"].iter().cloned().collect();

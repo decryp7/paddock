@@ -1112,23 +1112,20 @@ impl Step<'_> {
         let mut child =
             spawn_s3_guard(&exe, &s3.endpoint, &log).map_err(|e| off(format!("the timeout guard could not be started: {e}")))?;
         let line = crate::slots::first_line(&mut child, GUARD_START);
-        let port = line
-            .as_deref()
-            .and_then(|l| l.trim().strip_prefix("PORT "))
-            .and_then(|p| p.trim().parse::<u16>().ok());
+        let port = line.and_then(|l| match l.trim().strip_prefix("PORT ").map(|p| p.trim().parse::<u16>()) {
+            Some(Ok(port)) => Ok(port),
+            _ if l.is_empty() => Err("ended without naming its port".to_string()),
+            _ => Err(format!("named no port but said {:?}", l.trim())),
+        });
         match port {
-            Some(port) => {
+            Ok(port) => {
                 // The guard lives on by itself; reap nothing, wait for nothing.
                 drop(child);
                 Ok(GuardStarted { port, log })
             }
-            None => {
-                let _ = child.kill();
-                let _ = child.wait();
-                Err(off(format!(
-                    "the timeout guard did not report its port within {} s",
-                    GUARD_START.as_secs()
-                )))
+            Err(why) => {
+                let left = crate::slots::stop(&mut child).map_or_else(|e| format!(", and {e}"), |()| String::new());
+                Err(off(format!("the timeout guard {why}{left}")))
             }
         }
     }
@@ -1215,9 +1212,14 @@ impl Step<'_> {
         let workspace = self
             .path_var("GITHUB_WORKSPACE")
             .map(PathBuf::from)
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_default();
-        let (expected, lockfiles) = crate::ci_cargo_downloads::lock_checksums(&workspace);
+            .map_or_else(std::env::current_dir, Ok);
+        let read = workspace
+            .map_err(|why| format!("GITHUB_WORKSPACE is not set and the current folder is not known: {why}"))
+            .and_then(|w| crate::ci_cargo_downloads::lock_checksums(&w).map(|found| (w, found)));
+        let (workspace, (expected, lockfiles)) = match read {
+            Ok(found) => found,
+            Err(why) => return self.downloads_not_kept(lane, &format!("which crates the lockfiles name is not known: {why}")),
+        };
         self.say(format!(
             "cargo-downloads: {} crate hashes from {lockfiles} Cargo.lock file(s) below {}",
             expected.len(),
@@ -1247,13 +1249,16 @@ impl Step<'_> {
                 self.say(report.line(lane, &dir));
                 self.summary_line(&report.summary(lane));
             }
-            Err(why) => {
-                self.say(format!(
-                    "::warning::cargo-downloads: not measured ({why}); this job downloads into the container."
-                ));
-                self.summary_line(&format!("- cargo downloads (lane {lane}): NOT kept ({why})"));
-            }
+            Err(why) => self.downloads_not_kept(lane, &why),
         }
+    }
+
+    /// Says why this job uses no kept crates.
+    fn downloads_not_kept(&mut self, lane: &str, why: &str) {
+        self.say(format!(
+            "::warning::cargo-downloads: not measured ({why}); this job downloads into the container."
+        ));
+        self.summary_line(&format!("- cargo downloads (lane {lane}): NOT kept ({why})"));
     }
 
     /// One line for the job summary (`$GITHUB_STEP_SUMMARY`), where a notice alone would scroll away; a missing file is not an error.

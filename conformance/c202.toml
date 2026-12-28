@@ -8,8 +8,6 @@ not_held = [
     "check_ids",
     "ci_build_env",
     "ci_build_jobs",
-    "ci_cargo_downloads",
-    "ci_dev_tool_store",
     "ci_dyno_linux_units",
     "ci_host",
     "ci_isolation",
@@ -69,7 +67,6 @@ not_held = [
     "runs",
     "secrets",
     "setup",
-    "slots",
     "start_check",
     "stop_signals",
     "subject",
@@ -79,5 +76,4 @@ not_held = [
     "test_features",
     "unresolved_new",
     "wait",
-    "wait_lock",
 ]
