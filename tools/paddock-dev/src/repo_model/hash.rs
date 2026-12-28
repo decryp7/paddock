@@ -575,10 +575,9 @@ mod tests {
         let script = format!("println!(\"cargo:rerun-if-env-changed={NAME}\");");
         std::fs::write(tmp.path().join("crates/a/build.rs"), script).unwrap();
         let hash = |value: Option<&[u8]>| {
-            let mut own = paddock_testkit::process::TestCommand::new(std::env::current_exe().unwrap());
-            own.args(["--exact", "--nocapture"])
-                .arg("repo_model::hash::tests::a_variable_that_is_not_unicode_changes_the_hash_of_a_checkout")
-                .env(ROOT, tmp.path());
+            let me = "repo_model::hash::tests::a_variable_that_is_not_unicode_changes_the_hash_of_a_checkout";
+            let mut own = paddock_testkit::TestCommand::new("/bin/sh");
+            own.args(["-c", &crate::test_sleeper::this_test_alone(me)]).env(ROOT, tmp.path());
             if let Some(value) = value {
                 own.env(NAME, std::ffi::OsString::from_vec(value.to_vec()));
             }
