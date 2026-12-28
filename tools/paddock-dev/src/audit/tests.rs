@@ -119,6 +119,10 @@ fn a_finding_deny_toml_accepts_passes_and_is_named_with_its_reason() {
     let nightly = Verdict::nightly("cargo crates/Cargo.lock", &head);
     let landing = Verdict::compare("cargo crates/Cargo.lock", &head, &mut || panic!("nothing to compare"));
     for (v, mode) in [(nightly, Mode::Nightly), (landing, Mode::Compare)] {
+        // As `judge_all` collects it, one lockfile after the other.
+        let mut all = Verdict::default();
+        all.merge(v);
+        let v = all;
         assert!(v.clean(), "{v:?}");
         let text = lines(&v, mode, true);
         assert_eq!(text.len(), 1, "{text:?}");
@@ -140,7 +144,8 @@ fn a_finding_deny_toml_accepts_passes_and_is_named_with_its_reason() {
 fn an_accepted_finding_hides_no_other_advisory_of_the_same_crate_or_another() {
     let same_crate = zbus_as("error", "RUSTSEC-2027-0001");
     let other_crate = same_crate.replace("zbus", "time");
-    let v = Verdict::nightly("s", &deny_lines(&[IGNORED, ZBUS, &same_crate, &other_crate], 2));
+    let only_a_note = zbus_as("note", "RUSTSEC-2027-0002");
+    let v = Verdict::nightly("s", &deny_lines(&[IGNORED, ZBUS, &same_crate, &other_crate, &only_a_note], 2));
     let new: Vec<_> = v.new.iter().map(|f| (f.id.as_str(), f.package.as_str())).collect();
     assert_eq!(new, [("RUSTSEC-2027-0001", "zbus"), ("RUSTSEC-2027-0001", "time")]);
     assert_eq!((v.accepted.len(), exit_of(&v, true)), (1, Exit::Findings.code()));
