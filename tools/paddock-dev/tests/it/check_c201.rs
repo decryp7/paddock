@@ -91,7 +91,7 @@ fn c201_asks_shipped_code_for_the_reason_of_a_time() {
 /// with a fixed time put into it, the check sees it.
 #[test]
 fn live_c201_reads_a_shipped_file_whose_name_says_tests() {
-    let real = include_str!("../../src/ci_setup_windows_tests.rs");
+    let real = include_str!("../../src/ci_setup_windows.rs");
     let planted = format!("fn planted() {{\n    rx.recv_timeout(LIMIT);\n}}\n{real}");
     let tree = tree_of(&[
         ("conformance/c201.toml", "areas = [\"nothing/\"]\nproduct_areas = [\"tool/\"]\n"),

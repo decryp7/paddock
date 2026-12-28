@@ -694,7 +694,7 @@ impl Check for C201 {
                     "hang_guard = [\"HANG_GUARD\"]\nproduct_areas = [\"crates/a/\"]\n",
                 ),
                 ("crates/a/src/wait.rs", "fn w() {\n    rx.recv_timeout(LIMIT);\n}\n"),
-                // Shipped, whatever its name says (as `ci_setup_windows_tests.rs`), beside one that only tests have.
+                // Shipped, whatever its name says, beside one that only tests have.
                 ("crates/a/src/lib.rs", "pub mod setup_tests;\n#[cfg(test)]\nmod kind;\n"),
                 ("crates/a/src/setup_tests.rs", "fn w() {\n    rx.recv_timeout(LIMIT);\n}\n"),
                 ("crates/a/src/kind.rs", "fn w() {\n    rx.recv_timeout(LIMIT);\n}\n"),

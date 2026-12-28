@@ -6,7 +6,7 @@
 //! `process.platform`, an OS-behaviour dependency, and the import edge from a host module to the module it calls). A package or module
 //! with a mark runs on the Windows and macOS legs, one without runs on Linux only, so "OS code that nobody listed" cannot happen any
 //! more. What is declared are the exceptions (`hostTests.add`, `skip`, `only` of `crates/paddock.ci.json`,
-//! `apps/<app>/paddock.ci.json`, `tools/paddock-dev/paddock.ci.json`, read through [`crate::host_tests`], ER-42), each with a reason,
+//! `apps/<app>/paddock.ci.json`, `tools/paddock-dev/paddock.ci.json`, read through [`crate::host_test_plan`], ER-42), each with a reason,
 //! and this check reports where an exception contradicts the code:
 //!
 //! 1. **bad-contract**: a `hostTests` the reader refuses (an unknown key, an exception without a reason).
@@ -36,7 +36,7 @@ use super::finding::Finding;
 use super::growth_approval::{self, Standing};
 use super::record::Precondition;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
-use crate::host_tests::{Derived, Exception, Exceptions, resolved_covers};
+use crate::host_test_plan::{Derived, Exception, Exceptions, resolved_covers};
 use crate::os_placement::{self, Placement, RustcLex};
 use paddock_approvals::{OsRemovals, Severity, Verdict, parse_os_removals};
 use paddock_repo_graph::model::extract::BulkRead;
@@ -507,7 +507,7 @@ impl Check for C155 {
                         &contract,
                         1,
                         format!("[bad-contract] {e}"),
-                        "Fix `hostTests` (docs/research/2026-11-22-os-scoped-tests.md; the shape is in tools/paddock-dev/src/host_tests.rs).",
+                        "Fix `hostTests` (docs/research/2026-11-22-os-scoped-tests.md; the shape is in tools/paddock-dev/src/host_test_plan.rs).",
                     ));
                     continue;
                 }

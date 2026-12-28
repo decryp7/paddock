@@ -1,4 +1,4 @@
-use crate::ci_setup_windows_tests;
+use crate::ci_setup_windows;
 use crate::cmd::{Flow, Io};
 /// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
 #[allow(dead_code)]
@@ -10,10 +10,10 @@ pub const ORDER: u32 = 100;
 #[derive(clap::Args)]
 pub(crate) struct Args {
     #[command(flatten)]
-    inner: ci_setup_windows_tests::SetupWindowsTestsArgs,
+    inner: ci_setup_windows::SetupWindowsTestsArgs,
 }
 
 pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
     let a = args.inner;
-    Flow::Report(ci_setup_windows_tests::command(&a))
+    Flow::Report(ci_setup_windows::command(&a))
 }

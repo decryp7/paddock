@@ -3,7 +3,7 @@
 # Windows VM that was removed on 2026-11-24 and ran nowhere since. They make folders under %ProgramFiles% and values under HKLM, so they
 # need an administrator, and the Windows runner (a service outside any login session, ER-60) is a filtered administrator at Medium integrity (run 9884).
 # User decisions 312 and 313: the tests move off Program Files and HKLM in stages (docs/plans/setup-vm-tests-unelevated.md); stage 1 runs the five that need none.
-# `./dev ci setup-windows-tests` (tools/paddock-dev/src/ci_setup_windows_tests.rs) never runs on anything but a Gitea Actions job (ER-14) and prints which elevated
+# `./dev ci setup-windows-tests` (tools/paddock-dev/src/ci_setup_windows.rs) never runs on anything but a Gitea Actions job (ER-14) and prints which elevated
 # properties are not measured (ER-33).
 #
 #   nightly.yml        every night, as a job of the nightly (it is part of the green night)

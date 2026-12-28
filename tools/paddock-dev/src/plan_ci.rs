@@ -3,7 +3,7 @@
 //! `chooseBase`, `ciOutputs`, `summary`, `commitLintRange`, `parseArgs` and `ci`); the rules that decide which projects a change
 //! reaches are in [`crate::plan`].
 
-use crate::host_tests::{HostTests, and_filters};
+use crate::host_test_plan::{HostTests, and_filters};
 use crate::plan::RepoGraph;
 use paddock_repo_graph::join_normalized;
 use serde_json::{Map, Value, json};
@@ -293,7 +293,7 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
             package_filter(plan, graph, &cargo_dir, &format!("app:{name}"), opts.narrow)
         };
         // hostTests (OS-scoped tests): what each Windows and macOS leg of this app tests; none declared, every test on every OS.
-        let host = crate::host_tests::read(
+        let host = crate::host_test_plan::read(
             app,
             &format!("apps/{name}/paddock.ci.json"),
             &graph.derived(&format!("apps/{name}")).map_err(|e| e.to_string())?,
@@ -1045,7 +1045,7 @@ mod tests {
         // The placement the code gives (two packages with OS marks); the contract holds only the exceptions.
         with.host.insert(
             "apps/x".into(),
-            crate::host_tests::Derived {
+            crate::host_test_plan::Derived {
                 packages: ["x-b".to_string(), "x-a".to_string()].into(),
                 known_packages: ["x-a".to_string(), "x-b".to_string(), "x-m".to_string(), "x-l".to_string()].into(),
                 ..Default::default()
@@ -1078,7 +1078,7 @@ mod tests {
             )],
             Graph::new(),
         );
-        none.host.insert("apps/x".into(), crate::host_tests::Derived::default());
+        none.host.insert("apps/x".into(), crate::host_test_plan::Derived::default());
         let legs = matrix(&plan(&["x"], json!({"x": ["rust"]}), json!({})), &none, MatrixOpts::default()).unwrap();
         let rows: Vec<Vec<Value>> = legs.iter().map(|l| row(l, &["os", "host_packages"])).collect();
         assert_eq!(

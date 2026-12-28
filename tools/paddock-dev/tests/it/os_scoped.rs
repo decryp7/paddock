@@ -5,7 +5,7 @@
 //! it is new (ER-46) or contradicts the code (ER-33). The Linux leg is never scoped: what leaves a host leg still runs there.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_dev::check::{RunOptions, registry, run_checks};
-use paddock_dev::host_tests::{LINUX, read};
+use paddock_dev::host_test_plan::{LINUX, read};
 use paddock_dev::os_placement::{DiskBulk, derive, workspaces};
 use serde_json::Value;
 use std::path::{Path, PathBuf};

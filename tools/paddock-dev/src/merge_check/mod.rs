@@ -5,7 +5,7 @@
 //! 1. files that go backwards against the first parent ([`backwards`], the port): a stale tree brought an old blob back
 //!    (b48df1818), or the merge changed a file the branch never touched; answered by `Reverted: <path>: <reason>`;
 //! 2. hunks a parent added since the merge base that the result lacks ([`hunks`]); answered by `Hunks-dropped: <path>: <reason>`;
-//! 3. tests a parent has that the result lacks, three-way ([`lost_tests`]); answered by `Tests-removed: <name>: <reason>`;
+//! 3. tests a parent has that the result lacks, three-way ([`lost_test_check`]); answered by `Tests-removed: <name>: <reason>`;
 //! 4. files taken whole from one parent although the other changed them too ([`whole_file`]); answered by `Hunks-dropped`;
 //!    and lines the target removed since the merge base that the result brings back ([`readded`], decision 408: a merge driver
 //!    that kept a section the target reverted); answered by `Reverted: <path>: <reason>`;
@@ -47,7 +47,7 @@ pub mod generator_step;
 mod hakari;
 mod hunks;
 pub mod join_rows;
-mod lost_tests;
+mod lost_test_check;
 mod many;
 pub mod member;
 pub mod member_commit;
@@ -326,7 +326,7 @@ fn run(git: &Git, merge: &Merge) -> Result<Vec<Finding>, String> {
             out.extend(backwards::check(&cx, parent, base, &diffs[0])?);
         }
         out.extend(hunks::check(&cx, i, base, &diffs[i])?);
-        out.extend(lost_tests::check(&cx, i, base, &diffs[i])?);
+        out.extend(lost_test_check::check(&cx, i, base, &diffs[i])?);
     }
     // Not a merge's own loss but a result that no longer generates: every merged branch can be right and the sum stale.
     match hakari::check(git, tree, &result_blobs, &hakari_program()) {

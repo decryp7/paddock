@@ -244,7 +244,7 @@
      "file": "apps/x/paddock.ci.json",
      "line": 1,
      "message": "[bad-contract] apps/x/paddock.ci.json: unknown `hostTests.packages` (the placement is derived from the code; known: add, skip, only)",
-     "fix": "Fix `hostTests` (docs/research/2026-11-22-os-scoped-tests.md; the shape is in tools/paddock-dev/src/host_tests.rs)."
+     "fix": "Fix `hostTests` (docs/research/2026-11-22-os-scoped-tests.md; the shape is in tools/paddock-dev/src/host_test_plan.rs)."
     },
     {
      "check": "C155",
@@ -253,7 +253,7 @@
      "file": "apps/y/paddock.ci.json",
      "line": 1,
      "message": "[bad-contract] apps/y/paddock.ci.json: `hostTests.add`[0]: `a` needs a `reason` of at least 8 characters (why this exception, not the derived placement)",
-     "fix": "Fix `hostTests` (docs/research/2026-11-22-os-scoped-tests.md; the shape is in tools/paddock-dev/src/host_tests.rs)."
+     "fix": "Fix `hostTests` (docs/research/2026-11-22-os-scoped-tests.md; the shape is in tools/paddock-dev/src/host_test_plan.rs)."
     },
     {
      "check": "C155",

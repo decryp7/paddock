@@ -47,7 +47,7 @@ mod s3_guard;
 mod schedule_skip;
 mod scope;
 mod setup_rust;
-mod setup_windows_tests;
+mod setup_windows_tests_;
 mod slot;
 mod step;
 mod test_cache;

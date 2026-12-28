@@ -1,6 +1,6 @@
 //! OS placement derived from the code (ADR 0117 §7, WP-6): which packages and modules of a workspace hold code that behaves
 //! differently per operating system, read through the repository graph's `os` edges ([`paddock_repo_graph::model::os`]) with rustc's own
-//! lexer ([`crate::check::lex::rust`]). The planner ([`crate::host_tests::read`]) and the conformance check C155 both read the
+//! lexer ([`crate::check::lex::rust`]). The planner ([`crate::host_test_plan::read`]) and the conformance check C155 both read the
 //! placement here, so they cannot disagree about what the code says (ER-22).
 //!
 //! The unit is a workspace: `crates`, `apps/<app>` or a one-crate workspace such as `tools/paddock-dev`, whose tests are selected by
@@ -8,7 +8,7 @@
 
 use crate::check::lex::blank_ranges;
 use crate::check::lex::rust::{comment_ranges, mask, without_test_items};
-use crate::host_tests::Derived;
+use crate::host_test_plan::Derived;
 use paddock_repo_graph::model::extract::{BulkRead, build};
 use paddock_repo_graph::model::nodes::Model;
 use paddock_repo_graph::model::os::{OsExtractor, RustLex, Signal, WINDOWS_MARK, marks, non_member, select_os};

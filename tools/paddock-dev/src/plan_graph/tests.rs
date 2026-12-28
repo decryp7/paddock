@@ -23,7 +23,7 @@ fn graph() -> RepoGraph {
     let mut host = crate::plan::Placements::default();
     host.insert(
         "apps/x".to_string(),
-        crate::host_tests::Derived {
+        crate::host_test_plan::Derived {
             packages: ["x-host".to_string()].into(),
             ..Default::default()
         },
@@ -246,7 +246,7 @@ fn the_workspace_legs_run_the_selected_tests_and_a_selection_without_rust_tests_
     let mut g = graph();
     g.host.insert(
         "crates".into(),
-        crate::host_tests::Derived {
+        crate::host_test_plan::Derived {
             packages: ["paddock-proc".to_string()].into(),
             ..Default::default()
         },

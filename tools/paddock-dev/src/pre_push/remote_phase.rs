@@ -14,7 +14,7 @@ use crate::ci_runs::remote_driver::Outcome;
 use crate::ci_runs::remote_log;
 use crate::ci_runs::remote_rows::{Plan, Verdict};
 use crate::ci_runs::remote_split::{Halves, halves};
-use crate::host_tests::HostScope;
+use crate::host_test_plan::HostScope;
 use paddock_cli::Subject;
 
 /// One row split between the runner and the Mac.

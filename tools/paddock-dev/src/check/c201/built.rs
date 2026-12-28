@@ -1,4 +1,4 @@
-//! Which files hold only tests, by how they are built and never by their name: `ci_setup_windows_tests.rs` is shipped code.
+//! Which files hold only tests, by how they are built and never by their name.
 //!
 //! A file holds only tests when it lies in the `tests/` folder of a crate, or when a module of a test build declares it: `#[cfg(test)]
 //! mod x;`, or any `mod x;` in a file that itself holds only tests. A file whose declaration isn't found (a list that `build.rs` writes, a
