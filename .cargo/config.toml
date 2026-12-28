@@ -23,6 +23,12 @@ rustflags = ["-C", "target-feature=+crt-static"]
 [env]
 DEVKIT_FACTS_FILE = { value = "", force = true }
 
+# Cargo marks each unit that a build uses, so that build output nobody uses can go (roadmap 1714). A stable cargo passes over this table unless
+# the variable in crates/devkit-build-sweep/src/marks.rs is set, and only a build in a kept folder sets it, never a release. That file has the
+# reasons, what else the variable changes, and the way back.
+[unstable]
+mtime-on-use = true
+
 # The Gitea cargo registry the shared crates are published to (`publish = ["decryp7"]`; no token needed to read). It is
 # defined here, once, because cargo reads configuration from the current folder upwards, not from the manifest: every
 # workspace that uses a shared crate by path (crates/, apps/<app>/...) needs it, as the crates' manifests name it

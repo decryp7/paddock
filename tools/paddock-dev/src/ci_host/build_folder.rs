@@ -23,7 +23,8 @@
 use super::Step;
 use crate::cargo_target::{REMAP_TABLE, REMAP_TARGET};
 use clap::Args as ClapArgs;
-use paddock_ci_config::settings::PADDOCK_BUILD_FOLDER_KEPT;
+use paddock_ci_config::settings::sccache::release_run;
+use paddock_ci_config::settings::{EnvMap, PADDOCK_BUILD_FOLDER_KEPT};
 use paddock_env::{Os, There, there, winpath};
 use std::collections::HashMap;
 use std::io::Write;
@@ -180,6 +181,13 @@ pub fn run_with(
     {
         return step.fail(e, "run this step in a runner job.");
     }
+    // Cargo marks what this job uses of the folder, so that the rest can go one day. Not in a release, which a plain cargo builds.
+    if os != "Linux" && release_run(&EnvMap(env)).is_none() {
+        let (name, value) = devkit_build_sweep::marks::VARIABLE;
+        if let Err(e) = step.append_to("GITHUB_ENV", &format!("{name}={value}")) {
+            return step.fail(e, "run this step in a runner job.");
+        }
+    }
     step.say(format!("build folder: {dir}"));
     0
 }
@@ -211,6 +219,10 @@ mod tests {
     }
 
     fn go(d: &Path, ws: &Path, os: &str, name: &str, slot: &str) -> (i32, String, String, Option<String>) {
+        go_with(d, ws, os, name, slot, &[])
+    }
+
+    fn go_with(d: &Path, ws: &Path, os: &str, name: &str, slot: &str, more: &[(&str, &str)]) -> (i32, String, String, Option<String>) {
         let mut env: HashMap<String, String> = [
             ("RUNNER_OS", os.to_string()),
             ("HOME", d.join("home").display().to_string()),
@@ -219,6 +231,7 @@ mod tests {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
         .collect();
+        env.extend(more.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         if !slot.is_empty() {
             env.insert("PADDOCK_CI_SLOT".into(), slot.into());
         }
@@ -264,8 +277,11 @@ mod tests {
         );
         assert_eq!(
             env,
-            format!("PADDOCK_BUILD_FOLDER={kept}\n{}=1\n", PADDOCK_BUILD_FOLDER_KEPT.name),
-            "a kept folder says so: incremental builds pay there"
+            format!(
+                "PADDOCK_BUILD_FOLDER={kept}\n{}=1\n__CARGO_TEST_CHANNEL_OVERRIDE_DO_NOT_USE_THIS=nightly\n",
+                PADDOCK_BUILD_FOLDER_KEPT.name
+            ),
+            "a kept folder says so: incremental builds pay there, and cargo marks what it uses"
         );
         assert!(paddock_testkit::path::is_dir(Path::new(&kept)));
         assert_eq!(out, format!("build folder: {kept}\n"));
@@ -274,6 +290,24 @@ mod tests {
             env2.contains("/.paddock-ci/target-spotter-rust-s2\n"),
             "a concurrent job builds in its own slot: {env2}"
         );
+    }
+
+    /// What is released or signed is built by a plain stable cargo.
+    #[test]
+    fn a_release_in_a_kept_folder_does_not_open_cargos_unstable_options() {
+        let (d, ws) = fixture(true);
+        for release in [
+            ("GITHUB_REF", "refs/tags/dyno-v1.0.0"),
+            ("PADDOCK_TAG_REHEARSAL", "1"),
+            ("PADDOCK_DEV_DOWNLOAD", "0"),
+        ] {
+            let (code, out, env, _) = go_with(d.path(), &ws, "macOS", "dyno", "s1", &[release]);
+            assert_eq!(code, 0, "{out}");
+            assert!(
+                env.contains(PADDOCK_BUILD_FOLDER_KEPT.name) && !env.contains("__CARGO"),
+                "{release:?}: {env}"
+            );
+        }
     }
 
     #[test]

@@ -11,6 +11,13 @@ Conventional Commits; one semver tag for the whole repo.
   would get the same slot again at every rerun, with the space still in it. A refusal says what was emptied and which slots are held.
 - `PADDOCK_CI_MIN_FREE_GB` is gone. A runner that sets it can drop the line; it changes nothing any more.
 
+### Kept build folders: cargo marks what a build uses (roadmap 1714, part 2)
+
+- In a build folder that is kept (the CI jobs on the Mac and the Windows PC, the push check) cargo sets the time of each unit that a build uses, with
+  its own option `mtime-on-use`. So build output that nobody uses any more can be told from the rest. Nothing is removed yet.
+- The option is unstable, so cargo reads it only with a variable that these builds set. Tags, rehearsals and release jobs build without it. The
+  reasons, all that the variable changes and the way back are in `crates/devkit-build-sweep/src/marks.rs`.
+
 ### The developer tool: the push and merge checks say what they could not read (roadmap 1865, part 5)
 
 - The push check, the merge check, the secrets search, the audits, the hooks and the setup print a warning with the reason for each thing they could

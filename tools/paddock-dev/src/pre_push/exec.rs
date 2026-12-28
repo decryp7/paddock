@@ -1070,6 +1070,9 @@ impl RealExec {
         let hands_folder = gate.env.iter().any(|(k, _)| k == crate::ci_run::GATE_TARGET_DIR);
         if hands_folder || (crate::cargo_target::is_cargo(&gate.program) && crate::cargo_target::names_target_dir(&gate.args)) {
             call = call.without("CARGO_TARGET_DIR").without("CARGO_BUILD_TARGET_DIR");
+            // The folder is kept: cargo marks what the row uses of it, so that the rest can go one day.
+            let (marks, on) = devkit_build_sweep::marks::VARIABLE;
+            call = call.env(marks, on);
             if gate.heavy {
                 // No cache for this build: the worktree's own cargo configuration names the shim, which would use a server that got no
                 // answer (decision 815 of 2026-12-20), so the shim is told.
@@ -2529,6 +2532,9 @@ mod tests {
             s.heavy = true;
             let sh = ex.call(&s).child_env(&ex.env);
             assert!(sh.iter().all(|(k, _)| k != "RUSTC_WRAPPER"), "{sh:?}");
+            // In the kept folder of a row cargo marks what the row uses.
+            let marks = |env: &[(String, String)]| env.iter().any(|(k, _)| k == devkit_build_sweep::marks::VARIABLE.0);
+            assert!(marks(&plain) && marks(&wrapped) && !marks(&sh));
         }
 
         /// A long push's log folder is never pruned under it: a folder whose owner (the pid that made it, with the time of the record)
