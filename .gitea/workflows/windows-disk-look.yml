@@ -1,0 +1,265 @@
+# Lists what fills the disk of the Windows runner, by folder and size. It only reads. This branch (chore/windows-disk-look) never lands.
+# Started by hand: `./dev ci dispatch windows-disk-look.yml --ref chore/windows-disk-look --max 10m`.
+name: windows-disk-look
+# A run dispatched through ./dev ci dispatch shows its dispatch_id in its title, so the tool finds that exact run (guard A6, ER-51).
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      dispatch_id:
+        description: "Set by ./dev ci dispatch: the token it finds this run by (shown in the run's title). Leave empty."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  look:
+    name: look at the disk (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      # No checkout, no ./dev and no secret: one read-only script.
+      - name: Look at the disk
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Only looks: it opens folders to list them and changes nothing. Its only files are the compiler's, in this job's own temp folder.
+          if (-not $env:RUNNER_TEMP -or -not ([IO.Path]::GetFullPath($env:RUNNER_TEMP)).StartsWith('C:\gitea-runner\', [StringComparison]::OrdinalIgnoreCase)) {
+            [Console]::Out.WriteLine('::error::this job has no temp folder of its own below the runner folder, so the compiler would write elsewhere: nothing was looked at'); exit 1
+          }
+          $env:TEMP = $env:RUNNER_TEMP; $env:TMP = $env:RUNNER_TEMP
+          (Get-Process -Id $PID).PriorityClass = 'BelowNormal'
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Collections.Generic;
+          using System.Runtime.InteropServices;
+          using System.Text.RegularExpressions;
+          using Microsoft.Win32.SafeHandles;
+          public class Node {
+            public string Name = ""; public long Files, Dirs, Alloc, Len, Dup, Unread, Links, Cloud, Newest; public bool Cut, Missing;
+            public string Error;
+            public long[] Age = new long[5];
+            public SortedDictionary<string, Node> Kids = new SortedDictionary<string, Node>(StringComparer.OrdinalIgnoreCase);
+            public Dictionary<string, long[]> Groups;
+            public void Add(Node o) {
+              Files += o.Files; Dirs += o.Dirs; Alloc += o.Alloc; Len += o.Len; Dup += o.Dup; Unread += o.Unread; Links += o.Links; Cloud += o.Cloud;
+              if (o.Newest > Newest) Newest = o.Newest; if (o.Cut) Cut = true;
+              for (int i = 0; i < 5; i++) Age[i] += o.Age[i];
+            }
+          }
+          public static class Look {
+            [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+            static extern SafeFileHandle CreateFileW(string n, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr t);
+            [DllImport("kernel32.dll", SetLastError = true)]
+            static extern bool GetFileInformationByHandleEx(SafeFileHandle h, int cls, IntPtr buf, uint size);
+            const int Size = 1 << 20;
+            public static DateTime Deadline;
+            static long now = DateTime.UtcNow.ToFileTimeUtc();
+            static Dictionary<string, Node> known = new Dictionary<string, Node>(StringComparer.OrdinalIgnoreCase);
+            static HashSet<long> ids = new HashSet<long>();
+            static Regex hash = new Regex("-[0-9a-f]{16}.*$");
+            // One folder at a time. The whole listing of a folder is read before its subfolders are entered, so one buffer is enough.
+            static IntPtr buf = Marshal.AllocHGlobal(Size);
+            static readonly long Day = TimeSpan.TicksPerDay;
+            public static Node Walk(string path, int keep, bool group) { return Walk(path, keep, group ? new Dictionary<string, long[]>() : null, 0); }
+            static Node Walk(string path, int keep, Dictionary<string, long[]> groups, int depth) {
+              Node k;
+              if (known.TryGetValue(path, out k)) return k;
+              Node n = new Node(); n.Name = path.Substring(path.LastIndexOf('\\') + 1); n.Groups = groups;
+              if (DateTime.UtcNow > Deadline) { n.Cut = true; return n; }
+              List<string> subs = new List<string>();
+              string kind = n.Name.ToLowerInvariant();
+              bool grouped = groups != null && (kind == "deps" || kind == "incremental" || kind == "build");
+              using (SafeFileHandle h = CreateFileW("\\\\?\\" + path + (path.EndsWith(":") ? "\\" : ""), 1, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
+                if (h.IsInvalid) {
+                  int e = Marshal.GetLastWin32Error(); n.Error = "error " + e;
+                  if (depth == 0 && (e == 2 || e == 3)) n.Missing = true; else n.Unread = 1;
+                  return n;
+                }
+                while (true) {
+                  if (!GetFileInformationByHandleEx(h, 10, buf, Size)) {
+                    int e = Marshal.GetLastWin32Error();
+                    if (e != 18) { n.Unread++; n.Error = "error " + e; }
+                    break;
+                  }
+                  long at = buf.ToInt64();
+                  while (true) {
+                    IntPtr p = new IntPtr(at);
+                    int next = Marshal.ReadInt32(p, 0);
+                    int attr = Marshal.ReadInt32(p, 56);
+                    string name = Marshal.PtrToStringUni(new IntPtr(at + 104), Marshal.ReadInt32(p, 60) / 2);
+                    bool dir = (attr & 0x10) != 0, link = (attr & 0x400) != 0;
+                    if (name != "." && name != "..") {
+                      if (dir && link) n.Links++;
+                      else if (dir) subs.Add(name);
+                      else {
+                        long len = Marshal.ReadInt64(p, 40), alloc = Marshal.ReadInt64(p, 48), w = Marshal.ReadInt64(p, 24), id = Marshal.ReadInt64(p, 96);
+                        n.Files++; n.Len += len;
+                        if ((attr & 0x400000) != 0) n.Cloud++;
+                        if (w > n.Newest && w <= now) n.Newest = w;
+                        if (!ids.Add(id)) n.Dup += alloc;
+                        else {
+                          n.Alloc += alloc;
+                          long d = (now - w) / Day;
+                          n.Age[d < 1 ? 0 : d < 3 ? 1 : d < 7 ? 2 : d < 14 ? 3 : 4] += alloc;
+                          if (grouped) {
+                            int dot = name.LastIndexOf('.'); string ext = dot > 0 ? name.Substring(dot) : "(none)";
+                            Group(groups, kind + " " + hash.Replace(name, "") + " " + ext, alloc); Group(groups, "ALL " + kind + " " + ext, alloc);
+                          }
+                        }
+                      }
+                    }
+                    if (next == 0) break;
+                    at += next;
+                  }
+                }
+              }
+              foreach (string s in subs) {
+                Node c = Walk(path + "\\" + s, keep - 1, grouped ? null : groups, depth + 1);
+                n.Dirs++; n.Add(c);
+                if (kind != "deps" && grouped) Group(groups, kind + " " + hash.Replace(s, ""), c.Alloc);
+                if (keep > 0) n.Kids[s] = c;
+              }
+              return n;
+            }
+            static void Group(Dictionary<string, long[]> g, string key, long bytes) {
+              long[] v; if (!g.TryGetValue(key, out v)) { v = new long[2]; g[key] = v; }
+              v[0]++; v[1] += bytes;
+            }
+            // A new count of files seen, so that a file with two names counts once below one root. The result is kept: a later walk that comes by takes it.
+            public static Node Root(string path, int keep, bool group) { ids.Clear(); Node n = Walk(path, keep, group); if (!n.Cut) known[path] = n; return n; }
+          }
+          '@
+          $start = [DateTime]::UtcNow
+          [Look]::Deadline = $start.AddMinutes(12)
+          $user = $env:USERPROFILE
+          $hide = @(@($env:USERNAME, (Split-Path $user -Leaf)) + @([IO.Directory]::GetDirectories('C:\Users') | ForEach-Object { Split-Path $_ -Leaf }) |
+            Where-Object { $_ -and $_ -notin 'Public', 'Default', 'All Users', 'Default User' } | Select-Object -Unique | Sort-Object Length -Descending)
+          function Say([string]$t) { foreach ($h in $hide) { $t = $t -ireplace [regex]::Escape($h), '<account>' }; [Console]::Out.WriteLine($t) }
+          function Gib([long]$b) { '{0:N2}' -f ($b / 1GB) }
+          function Row($n, [string]$label) {
+            if ($n.Missing) { Say ('LOOK | {0} | not there' -f $label); return }
+            $w = if ($n.Newest) { [DateTime]::FromFileTimeUtc($n.Newest).ToString('yyyy-MM-dd HH:mm') } else { '-' }
+            $x = ''
+            if ($n.Dup) { $x += ' second-names=' + (Gib $n.Dup) }
+            if ($n.Unread) { $x += ' UNREAD-folders=' + $n.Unread }
+            if ($n.Error) { $x += ' (' + $n.Error + ')' }
+            if ($n.Links) { $x += ' links-not-followed=' + $n.Links }
+            if ($n.Cloud) { $x += ' cloud-files=' + $n.Cloud }
+            if ($n.Cut) { $x += ' NOT FINISHED: time was up, the size is a part' }
+            Say ('LOOK | {0} | {1} GiB | {2} files | newest {3}{4}' -f $label, (Gib $n.Alloc), $n.Files, $w, $x)
+          }
+          function Ages($n, [string]$label) {
+            Say ('AGE | {0} | <1d {1} | 1-3d {2} | 3-7d {3} | 7-14d {4} | >14d {5}' -f $label, (Gib $n.Age[0]), (Gib $n.Age[1]), (Gib $n.Age[2]), (Gib $n.Age[3]), (Gib $n.Age[4]))
+          }
+          function Kids($n, [string]$label, [long]$least) {
+            $rest = 0; $count = 0
+            foreach ($c in ($n.Kids.Values | Sort-Object Alloc -Descending)) { if ($c.Alloc -ge $least) { Row $c ($label + '\' + $c.Name) } else { $rest += $c.Alloc; $count++ } }
+            if ($count) { Say ('LOOK | {0}\({1} smaller ones) | {2} GiB' -f $label, $count, (Gib $rest)) }
+          }
+          function Took([string]$t) { Say ('TIME | {0} | {1:N0} s' -f $t, ([DateTime]::UtcNow - $start).TotalSeconds) }
+
+          $global:failed = 0
+          function Part([string]$name, [scriptblock]$what) {
+            try { & $what } catch { $global:failed++; Say ('FAILED | {0} | {1} | line {2}' -f $name, $_.Exception.GetType().Name, $_.InvocationInfo.ScriptLineNumber) }
+            Took $name
+          }
+
+          $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          $d = New-Object IO.DriveInfo 'C'
+          Say ('DISK | size {0} | used {1} | free {2} GiB | {3} | administrator: {4}' -f (Gib $d.TotalSize), (Gib ($d.TotalSize - $d.TotalFreeSpace)), (Gib $d.TotalFreeSpace), $d.DriveFormat, $admin)
+          foreach ($v in 'PADDOCK_CI_HOME', 'PADDOCK_CI_SLOTS', 'PADDOCK_CI_KEEP_SLOTS', 'PADDOCK_CI_ORPHAN_DAYS', 'PADDOCK_CI_MIN_FREE_GB') {
+            $x = [Environment]::GetEnvironmentVariable($v); Say ('SET | {0} | {1}' -f $v, $(if ($x) { $x } else { 'not set' }))
+          }
+
+          Part 'our folders' {
+          # 2. Our folders. The build folders one by one, so that each has its own list of what fills it.
+          $ci = if ($env:PADDOCK_CI_HOME) { $env:PADDOCK_CI_HOME.Replace('/', '\').TrimEnd('\') } else { "$user\.paddock-ci" }
+          $targets = @()
+          foreach ($t in [IO.Directory]::GetDirectories($ci, 'target*')) { $targets += [Look]::Root($t, 3, $true) }
+          Took 'build folders'
+          $home2 = [Look]::Root($ci, 2, $false)
+          Row $home2 '.paddock-ci'
+          foreach ($c in ($home2.Kids.Values | Sort-Object Alloc -Descending)) {
+            $own = [IO.Directory]::GetLastWriteTimeUtc("$ci\$($c.Name)").ToString('yyyy-MM-dd HH:mm')
+            Row $c ".paddock-ci\$($c.Name)"; Say ('OWN | .paddock-ci\{0} | folder time {1}' -f $c.Name, $own)
+            Kids $c ".paddock-ci\$($c.Name)" 100MB
+          }
+          $n = 0
+          foreach ($t in ($targets | Sort-Object Alloc -Descending)) {
+            Ages $t $t.Name
+            $n++; $top = if ($n -le 3) { 40 } else { 8 }
+            foreach ($a in ($t.Kids.Values | Sort-Object Alloc -Descending)) {
+              if ($n -le 3) { foreach ($b in $a.Kids.Values) { Kids $b "$($t.Name)\$($a.Name)\$($b.Name)" 1GB; if ($b.Alloc -gt 1GB) { Ages $b "$($t.Name)\$($a.Name)\$($b.Name)" } } }
+            }
+            foreach ($g in ($t.Groups.GetEnumerator() | Sort-Object { $_.Value[1] } -Descending | Select-Object -First $top)) {
+              Say ('FILL | {0} | {1} | {2} entries | {3} GiB' -f $t.Name, $g.Key, $g.Value[0], (Gib $g.Value[1]))
+            }
+          }
+          $r = [Look]::Root('C:\gitea-runner', 2, $false)
+          Row $r 'C:\gitea-runner'
+          foreach ($c in ($r.Kids.Values | Sort-Object Alloc -Descending)) { Row $c "C:\gitea-runner\$($c.Name)"; Kids $c "C:\gitea-runner\$($c.Name)" 100MB }
+
+          }
+          Part 'places of Windows' {
+          # 3. What Windows can give back: sizes only.
+          $local = "$user\AppData\Local"
+          foreach ($p in 'C:\Windows\Temp', 'C:\Windows\SoftwareDistribution\Download', 'C:\$Recycle.Bin') { Row ([Look]::Root($p, 0, $false)) $p }
+          Row ([Look]::Root("$local\Temp", 0, $false)) 'account\AppData\Local\Temp'
+          $disks = [ordered]@{
+            'Docker disks' = @("$local\Docker\wsl", 'C:\ProgramData\DockerDesktop')
+            'WSL disks' = @("$local\wsl")
+            'Hyper-V disks' = @('C:\ProgramData\Microsoft\Windows\Virtual Hard Disks', 'C:\Users\Public\Documents\Hyper-V\Virtual hard disks')
+          }
+          if ([IO.Directory]::Exists("$local\Packages")) { foreach ($p in [IO.Directory]::GetDirectories("$local\Packages")) { if ([IO.File]::Exists("$p\LocalState\ext4.vhdx")) { $disks['WSL disks'] += "$p\LocalState" } } }
+          foreach ($k in $disks.Keys) {
+            $count = 0; $sum = 0; $not = 0; $seen = 0
+            foreach ($p in $disks[$k]) {
+              if (-not [IO.Directory]::Exists($p)) { continue }
+              $seen++
+              try { foreach ($f in [IO.Directory]::GetFiles($p, '*.vhdx', 'AllDirectories')) { $count++; $sum += (New-Object IO.FileInfo $f).Length } } catch { $not++ }
+            }
+            Say ('VHDX | {0} | {1} of {2} places there | {3} disks | {4} GiB | places not read: {5}' -f $k, $seen, @($disks[$k]).Count, $count, (Gib $sum), $not)
+          }
+
+          }
+          Part 'account' {
+          # 1. The first level of the disk, and of the account only the agreed parts.
+          $tools = '.cargo', '.rustup', '.nuget', '.paddock-ci', '.paddock-dev', '.gradle', '.m2', '.docker', '.vscode', '.vscode-insiders', '.cursor', '.cache', '.npm', '.dotnet', '.ollama', '.lmstudio', '.claude', '.codex', '.gem', '.android', '.bun', '.deno', '.pyenv', '.conda', '.local', '.config', '.templateengine'
+          $private = 'Documents', 'Desktop', 'Pictures', 'Downloads', 'Videos', 'Music'
+          $rest = New-Object Node; $restDirs = 0; $u = New-Object Node; $u.Name = 'account'
+          foreach ($i in (New-Object IO.DirectoryInfo $user).GetDirectories()) {
+            if (($i.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { $u.Links++; continue }
+            $p = $i.FullName; $leaf = $i.Name
+            $c = [Look]::Root($p, 1, $false); $u.Add($c)
+            if ($leaf -in $tools -or $leaf -in $private) { Row $c "account\$leaf" }
+            elseif ($leaf -eq 'AppData') { Row $c 'account\AppData'; foreach ($x in $c.Kids.Values) { Row $x "account\AppData\$($x.Name)" } }
+            else { $rest.Add($c); $restDirs++ }
+          }
+          Row $rest "account\($restDirs other folders)"
+          Row $u 'account, all folders'
+          }
+          Part 'the whole disk' {
+          $sum = 0
+          foreach ($i in (New-Object IO.DirectoryInfo 'C:\').GetDirectories()) {
+            $p = $i.FullName; $leaf = $i.Name
+            if (($i.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { Say "LOOK | C:\$leaf | a link, not followed"; continue }
+            $c = [Look]::Root($p, 0, $false); $sum += $c.Alloc; Row $c "C:\$leaf"
+          }
+          $files = 0
+          foreach ($f in (New-Object IO.DirectoryInfo 'C:\').GetFiles()) {
+            $files += $f.Length
+            if ($f.Name -in 'pagefile.sys', 'hiberfil.sys', 'swapfile.sys') { Say ('LOOK | C:\{0} | {1} GiB' -f $f.Name, (Gib $f.Length)) }
+          }
+          Say ('LOOK | C:\ (all files of the first level) | {0} GiB' -f (Gib $files))
+          $e = New-Object IO.DriveInfo 'C'
+          Say ('DISK | at the end: used {0} | free {1} GiB | seen {2} GiB | not accounted for {3} GiB' -f (Gib ($e.TotalSize - $e.TotalFreeSpace)), (Gib $e.TotalFreeSpace), (Gib ($sum + $files)), (Gib ($e.TotalSize - $e.TotalFreeSpace - $sum - $files)))
+          }
+          if ($global:failed) { exit 1 }
