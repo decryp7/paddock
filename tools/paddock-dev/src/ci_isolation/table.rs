@@ -372,6 +372,6 @@ mod tests {
         assert!(expand_dirs(Path::new("a\0b"), "sccache-s1", &mut unread).is_empty());
         assert_eq!(unread.len(), 1, "{unread:?}");
         let mut unread = Vec::new();
-        assert!(expand_dirs(Path::new("/nonexistent"), "src/*-s1", &mut unread).is_empty() && unread.is_empty());
+        assert!(expand_dirs(Path::new("not-there"), "src/*-s1", &mut unread).is_empty() && unread.is_empty());
     }
 }

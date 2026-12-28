@@ -866,10 +866,10 @@ mod tests {
     #[test]
     fn a_folder_that_cannot_be_looked_at_is_not_one_that_is_missing() {
         assert!(prune(Path::new("a\0b"), "1").1.contains("is not known, so it stays"));
-        assert_eq!(prune(Path::new("/nonexistent"), "1").1, "");
-        let (found, unread) = agent_candidates(Path::new("a\0b"), Path::new("/nonexistent"), "debrief");
+        assert_eq!(prune(Path::new("not-there"), "1").1, "");
+        let (found, unread) = agent_candidates(Path::new("a\0b"), Path::new("not-there"), "debrief");
         assert!(found.is_empty() && !unread.is_empty(), "{unread:?}");
-        let (found, unread) = agent_candidates(Path::new("/nonexistent"), Path::new("/nonexistent"), "debrief");
+        let (found, unread) = agent_candidates(Path::new("not-there"), Path::new("not-there"), "debrief");
         assert!(found.is_empty() && unread.is_empty(), "{unread:?}");
     }
 }

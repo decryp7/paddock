@@ -304,7 +304,7 @@ pub(crate) mod testkit {
         Ctx::new(
             pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             tables,
-            Ok(PathBuf::from("/nonexistent/paddock-dev")),
+            Ok(PathBuf::from("not-there/paddock-dev")),
         )
     }
 
