@@ -1248,7 +1248,7 @@ pub fn since_run(
     let ended = run["conclusion"].as_str().unwrap_or(status);
     if failed == 0 && matches!(ended, "failure" | "cancelled") {
         return Err(format!(
-            "run {id} ended with {ended}, and its list of {all} jobs names none that failed, so what to rerun is not known. Next step: look at the run on the server, and start a full run"
+            "run {id} ended with {ended}, and its list of {all} jobs names none that failed, so what to rerun is not known. Next step: look at the run on the server, and start a full one with `./dev ci dispatch {file} --ref <branch> --max 2h --full-anyway \"<reason>\"`"
         ));
     }
     let started = std::time::Instant::now();
