@@ -131,7 +131,7 @@ pub fn keep(mount: &Path, kept: &Path, cargo_home: &Path, cap: u64, home: Option
     keep_bounded(mount, kept, cargo_home, cap, home, expected, ENTRY_BUDGET)
 }
 
-/// [`keep`] with its own bound on the entries the check reads (a test makes it small to make the check fail).
+/// [`keep`] with its own bound on the entries read (a test makes it small to make that fail).
 pub fn keep_bounded(
     mount: &Path,
     kept: &Path,
@@ -175,7 +175,7 @@ pub fn keep_bounded(
             return Err(format!("{} is a file, not a folder or a link", own.display()));
         }
         if there_is.is_some_and(|t| t.is_dir()) {
-            let mut budget = ENTRY_BUDGET;
+            let mut budget = entries;
             adopted += adopt(&own, &registry.join(name), &mut budget)
                 .map_err(|e| format!("cannot copy {} into {}: {e}", own.display(), registry.join(name).display()))?;
         }
@@ -404,7 +404,7 @@ fn adopt(from: &Path, to: &Path, budget: &mut u32) -> std::io::Result<u64> {
     for e in listing(from)? {
         // The caller removes `from` afterwards, so a part of it is not enough.
         if *budget == 0 {
-            return Err(std::io::Error::other(format!("it holds more than {ENTRY_BUDGET} entries")));
+            return Err(std::io::Error::other("it holds more entries than are looked at"));
         }
         *budget -= 1;
         let (src, dst) = (e.path(), to.join(e.file_name()));
@@ -746,6 +746,38 @@ mod tests {
         assert!(paddock_testkit::path::is_file(
             cargo_home.join("registry/cache/index.crates.io-x/mine-1.0.0.crate")
         ));
+    }
+
+    /// The job's own folder is removed once it is copied, so half a copy is none.
+    #[test]
+    #[cfg(unix)]
+    fn a_jobs_own_folder_that_was_not_copied_whole_stays() {
+        let (_d, mount, kept, cargo_home) = setup();
+        let own = cargo_home.join("registry/cache/index.crates.io-x");
+        let crates = [("a-1.0.0.crate", 5), ("b-1.0.0.crate", 5)];
+        for (name, bytes) in crates {
+            put(&own.join(name), bytes);
+        }
+        let e = keep_bounded(&mount, &kept, &cargo_home, CAP_BYTES, None, &named(&crates), 2).unwrap_err();
+        assert!(e.contains("cannot copy") && e.contains("more entries than are looked at"), "{e}");
+        for (name, _) in crates {
+            assert!(paddock_testkit::path::is_file(own.join(name)), "{name}");
+        }
+    }
+
+    /// Whether something of the job stands where the link belongs can't be told: nothing is put there.
+    #[test]
+    #[cfg(unix)]
+    fn a_jobs_registry_that_cannot_be_looked_at_is_not_an_empty_one() {
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+        }
+        let (_d, mount, kept, cargo_home) = setup();
+        let registry = cargo_home.join("registry");
+        std::fs::create_dir_all(&registry).unwrap();
+        let _shut = paddock_testkit::shut_folder(&registry, 0o600);
+        let e = keep_bounded(&mount, &kept, &cargo_home, CAP_BYTES, None, &named(&[]), 9).unwrap_err();
+        assert!(e.contains("cannot read") && e.contains("registry"), "{e}");
     }
 
     /// The crates that only an unread lockfile names would be deleted as if nothing named them.

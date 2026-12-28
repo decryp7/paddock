@@ -252,6 +252,18 @@ mod tests {
         assert!(Life::Gone.releasable() && !Life::Alive.releasable());
     }
 
+    /// Nobody can look at the worktree (a name with a zero byte), or git can't say whose it is: what belongs to it stays. One that is gone
+    /// holds nothing.
+    #[test]
+    fn a_worktree_of_which_nobody_can_say_whether_it_is_held_holds() {
+        let d = tempfile::tempdir().unwrap();
+        let why = held_reason(std::path::Path::new("a\0b"), &[]).unwrap();
+        assert!(why.contains("whether its worktree is there is not known"), "{why}");
+        let why = held_reason(d.path(), &[]).unwrap();
+        assert!(why.contains("its worktree's repository cannot be read"), "{why}");
+        assert_eq!(held_reason(&d.path().join("gone"), &[]), None);
+    }
+
     #[test]
     fn the_session_is_asked_by_identity_not_by_pid() {
         let n = note(Some(id(7)));

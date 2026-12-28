@@ -1528,6 +1528,13 @@ mod tests {
         drop(shut);
         assert!(link.symlink_metadata().is_ok());
 
+        // Its names can be read, and nothing about them.
+        let shut = paddock_testkit::shut_folder(&angular, 0o600);
+        let why = flow.clean().unwrap_err();
+        assert!(why.contains("is not known") && why.contains(".angular/cache"), "{why}");
+        assert_eq!(cleans(), 0);
+        drop(shut);
+
         // The link is known but stays: no clean either.
         let shut = paddock_testkit::shut_folder(&angular, 0o500);
         assert!(flow.clean().unwrap_err().contains("could not remove the link"));
@@ -1555,6 +1562,11 @@ mod tests {
         flow.sha = "c0".into();
         git(Actions::new());
         flow.verify().unwrap();
+        // Nothing can look at a path with a zero byte in it.
+        let excludes = std::mem::replace(&mut flow.excludes, vec!["a\0b".into()]);
+        let why = flow.verify().unwrap_err();
+        assert!(why.contains("the excluded path") && why.contains("is not measured"), "{why}");
+        flow.excludes = excludes;
         git(Actions::new().exit(3));
         let why = flow.verify().unwrap_err();
         assert!(why.contains("could not be read") && why.contains('3'), "{why}");

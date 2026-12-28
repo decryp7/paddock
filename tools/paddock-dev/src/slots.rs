@@ -923,6 +923,25 @@ mod tests {
         assert!(err.text().contains("cannot be created") && err.text().contains("--root"));
     }
 
+    /// A lock file that can't be looked at (a link to itself) is not one that is gone.
+    #[cfg(unix)]
+    #[test]
+    fn the_end_of_a_job_says_when_its_lock_file_cannot_be_looked_at() {
+        let d = tempfile::tempdir().unwrap();
+        let file = FsLocks::new(d.path()).lock_file("s1".parse().unwrap());
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let args = || CheckArgs {
+            slot: "s1".into(),
+            root: d.path().to_path_buf(),
+            lock: None,
+            token: None,
+        };
+        assert!(check(&args()).unwrap_err().message.contains("is gone"));
+        std::os::unix::fs::symlink(&file, &file).unwrap();
+        let why = check(&args()).unwrap_err().message;
+        assert!(why.contains("still holds slot s1 is not known"), "{why}");
+    }
+
     #[test]
     fn slot_errors_map_to_exit_kinds() {
         assert_eq!(failure(SlotError::Invalid("x".into())).exit, paddock_cli::Exit::Usage);

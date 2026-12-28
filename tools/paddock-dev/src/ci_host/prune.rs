@@ -880,8 +880,44 @@ mod tests {
         assert_eq!(code, 0);
         assert!(out.contains("is not known, so it stays") && out.contains("secret"), "{out}");
         assert!(dir.join("debug/blob").try_exists().unwrap());
+        // Over the cap with what was read: the caches go, and the part that may hold one more is named.
+        let (_, out, _) = prune(&dir, "50");
+        assert!(
+            out.contains("secret") && out.contains("so an incremental folder in it stays"),
+            "{out}"
+        );
         drop(shut);
-        assert_eq!(prune(&dir, "10000").1, "");
+    }
+
+    /// The places where agents' build folders lie: one that can't be looked at is named, and so is a size that is only a part.
+    #[cfg(unix)]
+    #[test]
+    fn agents_build_folders_that_cannot_be_read_whole_are_named() {
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+        }
+        let d = crate::ci_host::canonical_tempdir();
+        let build = d.path().join(".debrief-target");
+        std::fs::create_dir_all(build.join("secret")).unwrap();
+        let a = AgentArgs {
+            app: "debrief".into(),
+            repo: Some(d.path().join("none")),
+            keep: Vec::new(),
+            remove: false,
+        };
+        let env = HashMap::from([("HOME".to_string(), d.path().display().to_string())]);
+        let said = |shut: &Path, mode| {
+            let shut = paddock_testkit::shut_folder(shut, mode);
+            let (mut o, mut e) = (Vec::new(), Vec::new());
+            assert_eq!(run_agent(&env, &a, &mut o, &mut e), 0);
+            drop(shut);
+            String::from_utf8(e).unwrap()
+        };
+        let part = said(&build.join("secret"), 0o000);
+        assert!(part.contains(".debrief-target holds more than shown"), "{part}");
+        // The names in the home folder can be read, and nothing about them.
+        let none = said(d.path(), 0o600);
+        assert!(none.contains(".debrief-target cannot be read"), "{none}");
     }
 
     /// Nothing can look at a path with a zero byte in it.

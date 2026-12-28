@@ -606,6 +606,30 @@ mod tests {
             claim(|| looks.next().unwrap(), || Ok(Some(()))),
             Claim::NotKnown("it cannot be read".into())
         );
+        assert_eq!(
+            claim::<()>(
+                || Err("no".to_string()),
+                || panic!("no lock is taken for a copy that may be in use")
+            ),
+            Claim::NotKnown("no".into())
+        );
+    }
+
+    /// A file stands where the folder belongs.
+    #[cfg(unix)]
+    #[test]
+    fn a_tmp_folder_that_cannot_be_listed_is_named() {
+        let d = tempfile::tempdir().unwrap();
+        let (r, temp) = runner(d.path());
+        let mine = copy(&r, "git-3333", true);
+        let tmp = mine.join("tmp");
+        crate::safe_remove::delete_folder(&tmp).unwrap();
+        std::fs::write(&tmp, "").unwrap();
+        let said = run(&temp, Some(&mine));
+        assert!(
+            said.contains(&format!("::warning::git-private: nothing in {} is cleaned", tmp.display())),
+            "{said}"
+        );
     }
 
     /// The files say when a copy was used last. One that can't be read keeps the copy, and a person hears it. A folder stands in its place,
@@ -658,16 +682,21 @@ mod tests {
         let mine = copy(&r, "git-3333", true);
         let entry = mine.join("tmp/entry");
         std::fs::create_dir(&entry).unwrap();
-        let _shut = [left.join("tmp"), entry.clone()].map(|p| paddock_testkit::shut_folder(&p, 0o000));
+        // The names in this one can be read, and nothing about them.
+        let names = mine.join("tmp/names");
+        std::fs::create_dir(&names).unwrap();
+        std::fs::write(names.join("x"), "").unwrap();
+        let _shut = [(left.join("tmp"), 0o000), (entry.clone(), 0o000), (names.clone(), 0o600)]
+            .map(|(p, mode)| paddock_testkit::shut_folder(&p, mode));
         if std::fs::read_dir(&entry).is_ok() {
             paddock_testkit::not_measured!("this user may pass over the rights of a file or folder", "run it as another user");
         }
         let said = run_at(&temp, Some(&mine), SystemTime::now() + DAY * 30);
         assert!(left.try_exists().unwrap() && entry.try_exists().unwrap(), "{said}");
-        for kept in [&left, &entry] {
+        for kept in [&left, &entry, &names] {
             assert!(said.contains(&format!("kept {}: ", kept.display())), "{said}");
         }
-        assert_eq!(said.matches("cannot be read").count(), 2, "{said}");
+        assert_eq!(said.matches("cannot be read").count(), 3, "{said}");
     }
 
     #[cfg(windows)]

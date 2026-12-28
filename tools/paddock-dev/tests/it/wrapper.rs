@@ -2281,7 +2281,17 @@ fn many_held_tools_make_one_summary_line_with_the_sweep_counts() {
         .unwrap();
     }
     let rustc = fake_rustc(scratch.path(), "rustc", "1.90.0", "aaaa", "test-host");
-    let tool = built_tool("built", "{env:PADDOCK_DEV_HASH}").when_args(&["self", "sweep-holds"], Actions::new().stdout("swept 7 2 3"));
+    let tool = built_tool("built", "{env:PADDOCK_DEV_HASH}")
+        .when_args(
+            &["self", "hash"],
+            Actions::new()
+                .stderr("a word of self hash")
+                .stdout("embedded {env:PADDOCK_DEV_HASH}"),
+        )
+        .when_args(
+            &["self", "sweep-holds"],
+            Actions::new().stderr("::warning::a hold stays").stdout("swept 7 2 3"),
+        );
     let (code, _, err) = run_wrapper_with_cargo(&f, &home, &[("RUSTC", rustc)], |c| {
         building(c, cargo_builds(BUILD_FOLDER, Actions::new(), &tool))
     });
@@ -2295,6 +2305,10 @@ fn many_held_tools_make_one_summary_line_with_the_sweep_counts() {
         "{err}"
     );
     assert!(!err.contains("a run holds it"), "no line per kept tool: {err}");
+    assert!(
+        err.contains("a word of self hash") && err.contains("::warning::a hold stays"),
+        "what the tool itself says is shown: {err}"
+    );
 }
 
 #[cfg(unix)]

@@ -161,6 +161,10 @@ fn matching(table: Vec<Proc>, re: &Regex, own: u32) -> Vec<Proc> {
     table.into_iter().filter(|p| p.id.pid() != own && re.is_match(&p.cmd)).collect()
 }
 
+/// What a pattern that is skipped leaves.
+const MAY_RUN: &str =
+    "Programs of this job that it names may still run, and no check of this step looks for them. Next: look on the runner";
+
 /// The command over the real machine.
 pub fn run(env: &HashMap<String, String>, windows: bool, args: &Args, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let cwd = std::env::current_dir();
@@ -233,14 +237,14 @@ pub fn run_with(
                     }
                 }
                 Err(e) => step.warn(format!(
-                    "skipped the process pattern '{p}': it is not a valid regular expression ({e})"
+                    "skipped the process pattern '{p}': it is not a valid regular expression ({e}). {MAY_RUN}"
                 )),
             },
             // It says no without a word.
             Err(why) if why.is_empty() => step.warn(format!(
-                "skipped the process pattern '{p}': it is not anchored on a folder of this job ({{tmp}}, {{build}} or {{slot}})"
+                "skipped the process pattern '{p}': it is not anchored on a folder of this job ({{tmp}}, {{build}} or {{slot}}). {MAY_RUN}"
             )),
-            Err(why) => step.warn(format!("skipped the process pattern '{p}': {why}")),
+            Err(why) => step.warn(format!("skipped the process pattern '{p}': {why}. {MAY_RUN}")),
         }
     }
     // The leak check: what this job started and the clean-up could not end.
@@ -493,7 +497,7 @@ mod tests {
             "{{slot}} must follow a kept folder's name: {out}"
         );
         assert!(
-            out.contains("skipped the process pattern 'fake[-_]engine': it is not anchored"),
+            out.contains("skipped the process pattern 'fake[-_]engine': it is not anchored") && out.contains(MAY_RUN),
             "an unscoped pattern could kill another job's processes: {out}"
         );
         assert!(!out.contains("still running"), "{out}");
@@ -507,7 +511,7 @@ mod tests {
         let fake = Fake::new(&["  43 /Users/u/test-browser-pitwall-s2/chrome"]);
         let (code, out, _) = go(&sc, &args("pitwall", &["[/\\\\]test-browser-pitwall-{slot}"]), &fake);
         assert!(
-            code == 0 && out.contains("skipped the process pattern") && out.contains("holds no slot"),
+            code == 0 && out.contains("skipped the process pattern") && out.contains("holds no slot") && out.contains(MAY_RUN),
             "{out}"
         );
         assert!(fake.ended.borrow().is_empty());
@@ -619,6 +623,35 @@ mod tests {
         assert!(
             target.join("release/blob").try_exists().unwrap(),
             "only dist and debug of the target folder"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_temp_folder_that_cannot_be_looked_at_stays_and_is_named() {
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+        }
+        let sc = scene();
+        std::fs::create_dir(sc.tmp.join("pitwall-abc")).unwrap();
+        // The names in it can be read, and nothing about them.
+        let shut = paddock_testkit::shut_folder(&sc.tmp, 0o600);
+        let (code, out, _) = go(&sc, &args("pitwall", &[]), &Fake::new(&[]));
+        drop(shut);
+        assert_eq!(code, 0);
+        assert!(out.contains("pitwall-abc stays: it cannot be looked at"), "{out}");
+        assert!(sc.tmp.join("pitwall-abc").try_exists().unwrap());
+    }
+
+    #[test]
+    fn a_job_temp_folder_that_cannot_be_looked_at_is_not_a_missing_one() {
+        let mut sc = scene();
+        sc.env.insert("PADDOCK_JOB_TEMP".into(), "a\0b".into());
+        let (code, out, _) = go(&sc, &args("pitwall", &[]), &Fake::new(&[]));
+        assert_eq!(code, 0);
+        assert!(
+            out.contains("cannot be looked at") && out.contains("are left to the runner"),
+            "{out}"
         );
     }
 

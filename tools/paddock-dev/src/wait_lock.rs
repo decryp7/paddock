@@ -722,6 +722,37 @@ mod tests {
         assert!(std::fs::read_to_string(&file).unwrap().starts_with("10 "), "the fresh lock stays");
     }
 
+    /// The holder is gone and its file can't be removed: that is said with the reason, and the lock is not taken.
+    #[test]
+    fn a_stale_lock_that_cannot_be_removed_is_not_taken_and_says_why() {
+        let d = tempfile::tempdir().unwrap();
+        let gone = |_: ProcessId| Presence::Gone;
+        let locks = Locks {
+            dir: d.path().into(),
+            me: me(20),
+            presence: &gone,
+        };
+        let file = d.path().join(file_name("t"));
+        std::fs::write(&file, "10 1\nt\n").unwrap();
+        // After the last look a folder takes its place, which no removal of a file takes away.
+        let looks = std::cell::Cell::new(0);
+        let read = |p: &Path| {
+            looks.set(looks.get() + 1);
+            let text = std::fs::read_to_string(p);
+            if looks.get() == 2 {
+                std::fs::remove_file(p)?;
+                std::fs::create_dir(p)?;
+            }
+            text
+        };
+        let taken = acquire_reading(&locks, "t", &read);
+        assert!(
+            matches!(&taken, Err(LockError::Io(why)) if why.contains("is gone, but the file can't be removed")),
+            "{taken:?}"
+        );
+        assert_eq!(looks.get(), 2);
+    }
+
     /// A lock that its holder lets go before the first look is free.
     #[test]
     fn a_lock_that_is_gone_at_the_first_look_is_free() {

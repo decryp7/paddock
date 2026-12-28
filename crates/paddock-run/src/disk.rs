@@ -12,7 +12,7 @@ use std::time::Duration;
 /// How long one write is waited for, unless a test says otherwise.
 pub(crate) const MOMENT: Duration = Duration::from_secs(2);
 /// The longest wait that a test can ask for.
-const LONGEST: Duration = Duration::from_secs(60);
+pub(crate) const LONGEST: Duration = Duration::from_secs(60);
 /// By which a test that starts the program makes the wait longer: it reads a file right after the end, and on a machine that is held up the
 /// short wait is over first. Only a build for tests reads it, so set by hand it changes nothing.
 pub(crate) const WAIT_VAR: &str = "DEVKIT_RUN_DISK_WAIT";

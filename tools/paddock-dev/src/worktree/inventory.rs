@@ -1103,6 +1103,17 @@ mod tests {
         );
     }
 
+    /// Git answered when the list was made and can't any more right before the removal.
+    #[test]
+    fn a_worktree_whose_commits_cannot_be_asked_about_before_the_removal_stays() {
+        let (_d, repo, wt) = repo_with_worktree("other");
+        let rows = rows_with(&repo, "HEAD", Some(Ok(Vec::new()))).unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: nowhere\n").unwrap();
+        let text = clean_rows(&repo, "HEAD", false, None, &rows).unwrap().text;
+        assert!(wt.try_exists().unwrap());
+        assert!(text.contains("keep ") && text.contains("its state is unknown"), "{text}");
+    }
+
     /// The same with lost rights, on the worktree itself (git then calls it prunable, for it cannot see the `.git` in it) and on the folder
     /// around it.
     #[cfg(unix)]

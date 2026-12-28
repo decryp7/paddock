@@ -46,12 +46,19 @@ pub fn in_use(k: &Kept, now: u64) -> Result<Idle, String> {
 /// job's own, and an `Err` answer means busy.
 pub fn in_use_with(k: &Kept, now: u64, process_folders: &dyn Fn() -> Result<Vec<PathBuf>, String>) -> Result<Idle, String> {
     let locks = hold_locks(&k.path)?;
-    judge(k, &[&k.path], now, process_folders)?;
+    judge(k, &[&k.path], now, state::mtime(&k.path), process_folders)?;
     Ok(Idle { locks })
 }
 
-/// The questions of [`in_use_with`] beside cargo's locks; `paths`: where the folder's content is.
-fn judge(k: &Kept, paths: &[&Path], now: u64, process_folders: &dyn Fn() -> Result<Vec<PathBuf>, String>) -> Result<(), String> {
+/// The questions of [`in_use_with`] beside cargo's locks; `paths`: where the folder's content is; `written`: when the folder was last
+/// written to.
+pub(super) fn judge(
+    k: &Kept,
+    paths: &[&Path],
+    now: u64,
+    written: std::io::Result<u64>,
+    process_folders: &dyn Fn() -> Result<Vec<PathBuf>, String>,
+) -> Result<(), String> {
     if !k.own {
         let way_out = || format!("; give this user the right to look at it, or delete {} by hand", k.path.display());
         let rec = record::read(&k.path)
@@ -60,7 +67,7 @@ fn judge(k: &Kept, paths: &[&Path], now: u64, process_folders: &dyn Fn() -> Resu
         if rec.kind != Kind::Build {
             return Err("its owner record is no longer a build folder's".into());
         }
-        let written = state::mtime(&k.path).map_err(|e| format!("when it was last written to cannot be read ({e}){}", way_out()))?;
+        let written = written.map_err(|e| format!("when it was last written to cannot be read ({e}){}", way_out()))?;
         let last_used = rec.last_used.max(written);
         if now.saturating_sub(last_used) < IN_USE_SECS {
             return Err(format!("it was used {} s ago", now.saturating_sub(last_used)));
@@ -259,7 +266,7 @@ impl Ground for RealGround<'_> {
             parts,
             locks: idle.locks,
             lane: None,
-            free: &|paths| judge(k, paths, self.now, &crate::worktree::procs::process_folders),
+            free: &|paths| judge(k, paths, self.now, state::mtime(&k.path), &crate::worktree::procs::process_folders),
             step: &|_| {},
         };
         match going.remove() {

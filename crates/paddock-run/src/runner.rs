@@ -1143,6 +1143,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_disk_that_was_silent_for_the_record_is_not_waited_for_as_long_again() {
+        crate::launch::wait_as_a_person();
         let mut held = held_run_in(crate::launch::faults::STALLS);
         held.h.cfg.record = true;
         let over = run_into(

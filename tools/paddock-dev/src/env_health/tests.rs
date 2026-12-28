@@ -727,7 +727,6 @@ mod real {
         assert!(said.contains("bad-crates") && said.contains("delete the folder by hand"), "{said}");
     }
 
-    /// A folder deep in the output that can't be listed may hold one more cache: what is known goes, and the rest is said.
     /// Whose the job's own folder is can't be asked with a name that nobody can look at. The others are listed all the same.
     #[test]
     fn a_job_folder_that_nobody_can_look_at_is_named_beside_the_others() {
@@ -751,6 +750,7 @@ mod real {
         );
     }
 
+    /// A folder deep in the output that can't be listed may hold one more cache: what is known goes, and the rest is said.
     #[test]
     fn an_output_folder_that_cannot_be_listed_is_said_when_the_caches_go() {
         if !paddock_testkit::file_rights_hold() {
@@ -1002,6 +1002,60 @@ mod real {
         let inside = dir.join("debug");
         let e = in_use_with(&k, g.now, &|| Ok(vec![inside.clone()])).err().unwrap();
         assert!(e.contains("a process is inside"), "{e}");
+    }
+
+    /// The record was there when the folder was listed, and can't be read right before the delete.
+    #[test]
+    fn a_folder_whose_record_cannot_be_read_any_more_is_not_idle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dt = tmp.path().join("dev-targets");
+        let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
+        let env = HashMap::new();
+        let mut g = ground(&env, &dt);
+        let k = kept_of(&mut g, &dir);
+        std::fs::write(record::path_of(&dir), "= = =").unwrap();
+        let e = super::super::folders::judge(&k, &[&dir], g.now, Ok(0), &no_processes).unwrap_err();
+        assert!(e.contains("its owner record cannot be read"), "{e}");
+    }
+
+    /// Without its lock a build could start in the folder unseen while it goes.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_in_which_cargos_lock_cannot_be_made_stays() {
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dt = tmp.path().join("dev-targets");
+        let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
+        std::fs::remove_file(dir.join("debug").join(LOCK_FILES[2])).unwrap();
+        age(&dir, 10 * IN_USE_SECS);
+        let shut = paddock_testkit::shut_folder(&dir.join("debug"), 0o555);
+        let env = HashMap::new();
+        let mut g = ground(&env, &dt);
+        let k = kept_of(&mut g, &dir);
+        let r = g.remove_folder(&k);
+        drop(shut);
+        let e = r.unwrap_err();
+        assert!(
+            e.why.contains(LOCK_FILES[2]) && e.why.contains("cannot be opened") && e.freed == 0,
+            "{e:?}"
+        );
+        assert!(dir.join("debug/keep.rlib").try_exists().unwrap());
+    }
+
+    #[test]
+    fn a_folder_whose_last_write_cannot_be_read_is_not_idle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dt = tmp.path().join("dev-targets");
+        let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
+        let env = HashMap::new();
+        let mut g = ground(&env, &dt);
+        let k = kept_of(&mut g, &dir);
+        let asked = |written| super::super::folders::judge(&k, &[&dir], g.now, written, &no_processes);
+        assert_eq!(asked(Ok(0)), Ok(()), "the same folder with a time is idle");
+        let e = asked(Err(std::io::Error::other("no time here"))).unwrap_err();
+        assert!(e.contains("last written to cannot be read") && e.contains("no time here"), "{e}");
     }
 
     fn git(dir: &Path, args: &[&str]) {
