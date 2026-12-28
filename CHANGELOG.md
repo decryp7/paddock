@@ -977,7 +977,7 @@ Conventional Commits; one semver tag for the whole repo.
 - New `paddock_jobs::SingleFlight<P, S>` and `Answer`: one lock holds the start of a loop, a request that meets a running loop (kept, newest
   payload `P` wins) and the decision to end or to run once more, so a request cannot arrive between the loop's last look and its end.
   `ask` starts or remembers; `ask_with(request, rule)` takes a pure rule over the state `S` and `running` (a rule that refuses comes before the
-  one that remembers, in one hold: ADR NEW-guard-order); `end` / `end_with` decide the end; `abandon` frees the guard when the loop's thread did
+  one that remembers, in one hold: ADR 0135); `end` / `end_with` decide the end; `abandon` frees the guard when the loop's thread did
   not start. Tests: every order of requests and pass boundaries, with the two-step end as a positive control.
 
 ### `paddock-proc` (Windows): a process that ended while a handle to it is open is `Gone` (ER-21; nightly 9578, CI run 11747)

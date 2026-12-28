@@ -813,7 +813,7 @@ The R-packages keep their numbers. New generic packages are **G0 to G12**. "Stat
 | R14 | npm glue | Paddock | – | 1 |
 | R15 | generate the dialog command contract from Rust with ts-rs (reduced 2026-11-01 from 2.5: the UI lints and the analysis check are in R19, so they are not counted twice) | Paddock | – | 1.5 |
 | R16 | clean-up, plus deleting engineering-playbook's replaced scripts and templates after the overlap | – | – | 1 |
-| G13 to G26, R17, R18 | **Adopted 2026-10-31 by reference** from [the features research note](../research/2026-10-dev-tooling-features.md) (its table of work packages, 23.0 agent-days; the note's priorities and dependencies stand): hooks through `heavy` (G13), `ci triage` (G14), worktree hooks (G15), `doctor` (G16), dispatch guard (G17), secret scan with betterleaks v1 (G18), tool version range (G19), flake ledger (G20), stall dump (G21), worktree finish (G22), MCP mode (G23), timing trends (G24), per-agent ledger (G25), gate stamps (G26), `./dev check --pre-push` (R17), release bump (R18) | mixed | – | 23.0 |
+| G13 to G26, R17, R18 | **Adopted 2026-10-31 by reference** from the features research note (`docs/research/2026-10-dev-tooling-features.md` on the branch `origin/ci/publish-tools`, `c62f11366c`, not on main; its table of work packages, 23.0 agent-days; the note's priorities and dependencies stand): hooks through `heavy` (G13), `ci triage` (G14), worktree hooks (G15), `doctor` (G16), dispatch guard (G17), secret scan with betterleaks v1 (G18), tool version range (G19), flake ledger (G20), stall dump (G21), worktree finish (G22), MCP mode (G23), timing trends (G24), per-agent ledger (G25), gate stamps (G26), `./dev check --pre-push` (R17), release bump (R18) | mixed | – | 23.0 |
 | R19 | UI-side tooling in Rust (rows 71, 72, 75, 94): dialog-command analysis (the contract generated from Rust with ts-rs and checked by `oxc` source analysis in `./dev check`; no type checker is needed once generated), the UI source lints as `./dev check` rules, Sass (`grass`) and `tsc`/stamp glue as `./dev ui build`, the shipped i18n CLI as `./dev i18n` (the npm bin entries are removed; no backward compatibility before v1) | Paddock | – | 10 |
 | R20 | setup and image tooling (rows 76, 77, 95): `./dev setup` per OS replaces the bootstrap scripts, `devkit image verify`, and the minimal rustup shim (exception c) with its test | Paddock | – | 3 |
 | R21 | Debrief `xtask`s (rows 86, 89, 90, 92): sample log generator, font subsetting, AI eval cases, research harnesses and figure generator | Paddock | – | 8 |
@@ -889,7 +889,7 @@ Decided (user, 2026-10-31), on this amendment, the first three as recommended:
    platform is not reused, and there is no sandbox (G.4).
 
 Decided (user, 2026-10-31), from the features research note
-([2026-10-dev-tooling-features.md](../research/2026-10-dev-tooling-features.md)) and the same session:
+(`docs/research/2026-10-dev-tooling-features.md` on the branch `origin/ci/publish-tools`, `c62f11366c`, not on main) and the same session:
 
 4. **Secret scanner: betterleaks v1** (MIT, maintained by gitleaks' authors; gitleaks gets security patches only), offline,
    pinned through `devkit fetch` (G18).
@@ -1200,7 +1200,7 @@ runs "until the release-path lane" (G.7's guard), and the plan's WP-1 text that 
 
 ## Sources
 
-- Features research note: [2026-10-dev-tooling-features.md](../research/2026-10-dev-tooling-features.md)
+- Features research note: `docs/research/2026-10-dev-tooling-features.md` on the branch `origin/ci/publish-tools`, `c62f11366c`, not on main
 - Research notes: [Nx, Turborepo or our own scripts](../research/2026-10-nx-vs-scripts.md);
   [Rust tooling inventory and measurements](../research/2026-10-rust-tooling-inventory.md)
 - cargo xtask pattern: <https://github.com/matklad/cargo-xtask> (read)

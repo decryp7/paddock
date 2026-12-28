@@ -4,7 +4,7 @@ Sighter finds UI elements by sight: a recorder, a labelling and training studio,
 query. The stack follows the Paddock family: a Rust core, a Tauri 2 shell and an Angular UI. **No product code exists
 yet**; the design is `docs/proposal.md` (open questions pending). Read it and `docs/suite-lessons.md` before building.
 
-<!-- paddock:block rules rev=2817ff90 -->
+<!-- paddock:block rules rev=e79bc1ff -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -454,11 +454,12 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     (d) A copy whose delete-by tag is reached is reported as a warning; it no longer blocks a tag (user, 2026-11-11: the
     register is a to-do list). A delete-by date moves to a later release line (a higher major or minor version) only
     with the user's approval, with the reason in the commit body.
-    (e) No check enforces it (the copies check of ADR 0034 WP-1 was never built and left the gate register on 2026-12-07, user
-    decision 299). What reads the register: the shape test `conformance/test/known-copies-register.test.mjs` (no repeated
-    mechanism id) and the `reland-rule` mechanism, whose two copies, `merge_check::reland` and `conformance/src/commit-lint.mjs`,
-    are tested against one case file. A register-only change is docs-only and gets no CI run (rule 50), so the reviewer and the
-    steward check the register by hand before it lands and before a tag.
+    (e) C58 checks the register, not a change: no mechanism id is there twice, every path of a built canonical and every copy still has a
+    file, a delete-by tag has the form of its owner's release tags, and a file with the marker that a mechanism declares is its canonical
+    or a registered copy. A reached delete-by tag is a warning, everything else an error. **What no check sees, the reviewer looks for:** a change
+    that touches one copy and not the others (the check of ADR 0034 WP-1 for this was never built), a new copy without a marker or an
+    entry, and a delete-by date that moved without the user's approval. The two copies of the `reland-rule` mechanism,
+    `merge_check::reland` and `conformance/src/commit-lint.mjs`, are tested against one case file.
     *Why:* launchd's job report existed four times. The shared one already skipped nested blocks; Dyno's copy did not
     and replaced its healthy agent at every login (Dyno 1.0 blocker B4). The Windows network-sandbox fix of the browser
     driver sat in the one copy no app used, and the EBADF fix had to be made in two IPC endpoints.

@@ -4,7 +4,7 @@
   D1-D7 wording: decision 187 (2026-11-30: design one shared owned-record mechanism), 189 and 190 (2026-11-30: scope is everything, 14 to 18 agent-days),
   191 (2026-11-30, in chat: this third revision, full scope kept) and 411 (2026-12-14: the mechanism goes into the foundation, counted in the decision 409 bar);
   the decision log records on 189 that "D1-D7 wording not individually approved". Until the user words a decision otherwise, the coordinator's D-choices below stand as the plan, not as separate user answers. History: Proposed 2026-12-01. Revisions 1 (`b1b56f31b`) and 2 (`d1cc2c258`)
-  failed independent review because they were argued from code nobody ran and used shared primitives by name. Before its number it was called `NEW-owned-records`, and code comments may still say so.
+  failed independent review because they were argued from code nobody ran and used shared primitives by name. Before its number it was called `NEW-owned-records`.
 - Landed on main 2026-12-16 (ADR 0096: an accepted text lands on main), copied from `origin/docs/adr-owned-records` at `55850e022812e409b7c2d846e137ca9d3dbc5232` (ADR 0091 evidence head); the evidence heads below are those of the text's own date.
 - Related: ADR [0033](0033-processes-by-identity-never-by-a-bare-pid.md), [0092](0092-trust-bearing-files-are-created-owner-only-through-one-shared-type.md),
   [0119](0119-every-process-is-held-by-its-handle-and-ends-with-its-scope.md); rules 53, 55; ER-11, ER-21, ER-33, ER-37, ER-38, ER-44, ER-51.

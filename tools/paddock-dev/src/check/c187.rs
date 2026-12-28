@@ -47,8 +47,7 @@ use paddock_repo_graph::model::os::is_test_file;
 use proc_macro2::{TokenStream, TokenTree};
 use syn::visit::Visit;
 
-/// The rule field: still 0, although the rule has its number (105) by now; the message names the rule.
-const RULE: u32 = 0;
+const RULE: u32 = 105;
 
 /// Calls that delete state.
 pub const DELETES: [&str; 3] = [concat!("remove_dir", "_all"), "remove_file", "safe_remove"];
