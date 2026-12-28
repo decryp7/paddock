@@ -402,5 +402,6 @@ impl Steps for Commands {
 }
 
 pub mod claude;
+pub mod folder;
 #[cfg(test)]
 mod tests;

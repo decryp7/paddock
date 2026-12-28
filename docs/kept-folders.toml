@@ -373,6 +373,16 @@ cap = "two files of a few bytes"
 eviction = "none: the files stay on purpose, the kernel lock is the state; the `.info` text is rewritten by the next landing"
 
 [[entry]]
+id = "next-watch"
+path = "<git common dir>/paddock-pre-push/next/ (place.json, record.json, place.lock with its .holder note, watch.lock, and a damaged file put aside as <name>.damaged); PADDOCK_PREPUSH_STATE in a test"
+shared_by = "the watcher of `./dev next` and every session that may be watched, by design: one place and one record per repository"
+key = "one folder per repository; place.json names the watched process by its number and start time"
+lock = "place.lock (paddock_proc::waiting_lock) for each change of place.json; watch.lock (paddock_proc::InstanceLock) for as long as a watcher may read and write record.json; the kernel frees both when their holder ends"
+owner = "tools/paddock-dev/src/next/folder.rs"
+cap = "place.json is under 1 KiB; record.json holds only the findings that stand or were said in the last 2 hours, and 20 wake-ups; a file over 1 MiB counts as damaged; one damaged file of each name is kept"
+eviction = "none: both files are replaced whole, each time in the same place; a newer damaged file replaces the older one, and a person removes the last one"
+
+[[entry]]
 id = "run-latest"
 path = "<git common dir>/paddock/run-latest/<folder with / as _>/<tree id>/ (one export of a repository folder at origin/main); the lock file <folder>.flock, the fetch stamp and run-latest.log beside them"
 shared_by = "every caller of the launcher from every worktree of the repository, by design (agent hooks, git hooks, CI steps run the same latest script)"

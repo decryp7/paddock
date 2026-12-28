@@ -73,6 +73,7 @@ kept! {
     CommandRules "command-rules",
     RunFront "run-front",
     LandLock "land-lock",
+    NextWatch "next-watch",
     RunLatest "run-latest",
     RunLatestLauncher "run-latest-launcher",
     WindowsGitCopy "windows-git-copy",
