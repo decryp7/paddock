@@ -300,6 +300,7 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
                     kept_in: a.kept_in.as_deref(),
                     dry_run: a.dry_run,
                 },
+                &env,
             )?;
             let Some(held) = held.filter(|_| !a.dry_run) else {
                 return Ok(report);
@@ -311,7 +312,7 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
         WorktreeCommand::List(a) => inventory::list(&repo, &a.base),
         WorktreeCommand::Clean(a) => {
             let landed = a.landed.map(|train| inventory::Landed { train, members: a.members });
-            inventory::clean(&repo, &a.base, a.dry_run, landed.as_ref(), &caller)
+            inventory::clean(&repo, &a.base, a.dry_run, landed.as_ref(), &caller, &env)
         }
         WorktreeCommand::BuildDir(a) => build_dir::run(&repo, &a.workspace, a.windows_lint, &env),
         WorktreeCommand::Ready(a) => crate::prerequisites::command(&repo, &a.ready),

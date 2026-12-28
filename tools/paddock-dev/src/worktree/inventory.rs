@@ -501,9 +501,16 @@ fn kept_by_a_stash(listed: &Result<String, String>, branch: &str) -> Option<Stri
 
 /// `clean`: removes the worktrees [`keep_reason`] frees, with their merged branch. With `landed`, only the worktrees that landing
 /// names are looked at, and a lock does not keep them (git still unlocks and removes without `--force`, and puts the lock back
-/// when it refuses).
-pub fn clean(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, caller: &super::ops::Caller) -> Result<Report, CliError> {
-    clean_in(repo, base, dry_run, landed, caller, procs::process_folders())
+/// when it refuses). `env`: where the folder of the kept build folders is asked for.
+pub fn clean(
+    repo: &Repo,
+    base: &str,
+    dry_run: bool,
+    landed: Option<&Landed>,
+    caller: &super::ops::Caller,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Report, CliError> {
+    clean_in(repo, base, dry_run, landed, caller, procs::process_folders(), env)
 }
 
 /// [`clean`] with the process list given. Where it is an error (Windows: no list exists) every worktree is kept, by design.
@@ -514,15 +521,23 @@ fn clean_in(
     landed: Option<&Landed>,
     caller: &super::ops::Caller,
     folders: Result<Vec<PathBuf>, String>,
+    env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Report, CliError> {
     let rows = rows_with(repo, base, Some(folders))?;
     if let Some(l) = landed {
         authorize_landed(repo, base, l, &rows, caller)?;
     }
-    clean_rows(repo, base, dry_run, landed, &rows)
+    clean_rows(repo, base, dry_run, landed, &rows, env)
 }
 
-fn clean_rows(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, rows: &[Row]) -> Result<Report, CliError> {
+fn clean_rows(
+    repo: &Repo,
+    base: &str,
+    dry_run: bool,
+    landed: Option<&Landed>,
+    rows: &[Row],
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Report, CliError> {
     let store = OwnerStore::open(&repo.common_dir);
     let (mut removed, mut kept) = (Vec::new(), Vec::new());
     let mut text = String::new();
@@ -564,7 +579,7 @@ fn clean_rows(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, r
             continue;
         }
         if dry_run {
-            let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, true, &crate::process_env::var);
+            let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, true, env);
             let released = r.life.filter(|l| landed.is_none() && l.releasable()).map(Life::describe);
             text.push_str(&format!(
                 "would remove {k}{}{}{kept_text}\n",
@@ -586,7 +601,7 @@ fn clean_rows(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, r
             }
         };
         let owner_note = store.forget(&k).map_or(String::new(), |why| format!("\n{why}"));
-        let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, false, &crate::process_env::var);
+        let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, false, env);
         let mut branch_note = String::new();
         if let Some(b) = &r.info.branch {
             // The tip is an ancestor of the base, or (a sync scratch branch) a remote has it, so no commit is lost; naming the
@@ -953,7 +968,9 @@ mod tests {
     #[cfg(unix)]
     fn said_of_the_worktree(repo: &Repo) -> (Folder, String, String) {
         let folder = worktrees(repo).unwrap()[1].folder.clone();
-        let text = clean_in(repo, "HEAD", false, None, &caller(), Ok(Vec::new())).unwrap().text;
+        let text = clean_in(repo, "HEAD", false, None, &caller(), Ok(Vec::new()), &|_| None)
+            .unwrap()
+            .text;
         (folder, list(repo, "HEAD").unwrap().text, text)
     }
 
@@ -1016,6 +1033,7 @@ mod tests {
                         kept_in: None,
                         dry_run: false,
                     },
+                    &env,
                 ),
                 _ => panic!("nobody has tried `{step}`"),
             };
@@ -1046,7 +1064,7 @@ mod tests {
                     repo.git().text(&["worktree", "unlock", k]).unwrap();
                 }
                 let folders = if list { Ok(Vec::new()) } else { Err("no list".to_string()) };
-                let text = clean_in(&repo, "HEAD", false, None, &caller(), folders).unwrap().text;
+                let text = clean_in(&repo, "HEAD", false, None, &caller(), folders, &|_| None).unwrap().text;
                 assert_eq!(wt.try_exists().unwrap(), !list, "locked {locked}, claimed {claimed}: {text}");
                 if !list {
                     assert!(text.contains("(no list)") && !text.contains("worktree remove"), "{text}");
@@ -1081,7 +1099,9 @@ mod tests {
         std::fs::create_dir(&index).unwrap();
         let rows = rows_with(&repo, "HEAD", Some(Ok(Vec::new()))).unwrap();
         assert!(rows[1].dirty.is_err(), "{:?}", rows[1].dirty);
-        let text = clean_in(&repo, "HEAD", false, None, &caller(), Ok(Vec::new())).unwrap().text;
+        let text = clean_in(&repo, "HEAD", false, None, &caller(), Ok(Vec::new()), &|_| None)
+            .unwrap()
+            .text;
         assert!(
             wt.try_exists().unwrap() && text.contains("uncommitted changes is not known"),
             "{text}"
@@ -1095,7 +1115,7 @@ mod tests {
         let rows = rows_with(&repo, "HEAD", Some(Ok(Vec::new()))).unwrap();
         std::fs::write(repo.common_dir.join("paddock-worktree-owners.json"), "{").unwrap();
         assert!(OwnerStore::open(&repo.common_dir).read().is_err(), "the look fails here");
-        let text = clean_rows(&repo, "HEAD", false, None, &rows).unwrap().text;
+        let text = clean_rows(&repo, "HEAD", false, None, &rows, &|_| None).unwrap().text;
         assert!(!wt.try_exists().unwrap());
         assert!(
             text.contains("removed ") && text.contains("its owner-map entry could not be dropped"),
@@ -1109,7 +1129,7 @@ mod tests {
         let (_d, repo, wt) = repo_with_worktree("other");
         let rows = rows_with(&repo, "HEAD", Some(Ok(Vec::new()))).unwrap();
         std::fs::write(wt.join(".git"), "gitdir: nowhere\n").unwrap();
-        let text = clean_rows(&repo, "HEAD", false, None, &rows).unwrap().text;
+        let text = clean_rows(&repo, "HEAD", false, None, &rows, &|_| None).unwrap().text;
         assert!(wt.try_exists().unwrap());
         assert!(text.contains("keep ") && text.contains("its state is unknown"), "{text}");
     }
@@ -1184,7 +1204,7 @@ mod tests {
         let lock = crate::kept_folders::lanes::land_lock_path(&repo, 1);
         std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
         let held = hold(lock);
-        let clean_free = |repo: &Repo| clean_in(repo, "HEAD", false, None, &caller(), Ok(Vec::new())).unwrap();
+        let clean_free = |repo: &Repo| clean_in(repo, "HEAD", false, None, &caller(), Ok(Vec::new()), &|_| None).unwrap();
         let report = clean_free(&repo);
         assert!(wt.try_exists().unwrap(), "a held slot stays: {}", report.text);
         drop(held);
@@ -1213,7 +1233,7 @@ mod tests {
         );
         // the control: a worktree of another name is removed by `clean`
         let (_d3, repo3, wt3) = repo_with_worktree("other");
-        let report = clean_in(&repo3, "HEAD", false, None, &caller(), Ok(Vec::new())).unwrap();
+        let report = clean_in(&repo3, "HEAD", false, None, &caller(), Ok(Vec::new()), &|_| None).unwrap();
         assert!(
             !wt3.try_exists().unwrap(),
             "the control: an idle merged worktree of another name goes: {}",

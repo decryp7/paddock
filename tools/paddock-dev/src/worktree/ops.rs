@@ -698,8 +698,14 @@ fn not_in_use(k: &str, folders: Result<Vec<PathBuf>, String>) -> Result<(), CliE
 /// and uncommitted changes; always forgets the owner entry of what it removes.
 ///
 /// `--kept-in <bundle>` ([`super::kept_in`]) lets commits no remote has go when the bundle holds the worktree's HEAD; everything else
-/// still refuses. `--dry-run` runs every check and removes nothing.
-pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -> Result<Report, CliError> {
+/// still refuses. `--dry-run` runs every check and removes nothing. `env`: where the folder of the kept build folders is asked for.
+pub fn drop_own(
+    repo: &Repo,
+    caller: &Caller,
+    path: &Path,
+    opts: &DropOptions,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Report, CliError> {
     // The bundle is read before the owner map is locked: fetching a big one must not hold up a claim. The worktree may move on meanwhile,
     // so the HEAD it covered is compared again inside the lock.
     let covered = match opts.kept_in {
@@ -794,7 +800,7 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -
             Ok((k, Some(held)))
         })
         .map_err(owner_failure)??;
-    let (note, evicted) = evict_kept(repo, &k, opts.dry_run, &crate::process_env::var);
+    let (note, evicted) = evict_kept(repo, &k, opts.dry_run, env);
     let kept_in = covered.as_ref().map(|c| {
         json!({
             "bundle": c.bundle.display().to_string(), "head": c.head, "heads": c.heads, "commits": c.commits, "covered": c.listed,
