@@ -591,12 +591,12 @@ mod tests {
     }
 
     /// A writer to a disk of its own, and the two streams of a command that say three times what the buffer holds. Gives what is on the
-    /// disk, what the log says it lost and how long the streams were held.
+    /// disk, what the log says it lost and how long the streams were held. `meanwhile` can ask whether they have said everything.
     fn much_output(
         fails: bool,
         // clock: data — the bound the caller chose, handed on
         stuck: Duration,
-        meanwhile: impl FnOnce(&Shared, std::sync::mpsc::Sender<()>),
+        meanwhile: impl FnOnce(&Shared, &dyn Fn() -> bool, std::sync::mpsc::Sender<()>),
     ) -> (String, Lost, (Duration, u32), u64) {
         let shared = Arc::new(Shared::default());
         let to = Arc::new(Mutex::new(Vec::new()));
@@ -620,7 +620,8 @@ mod tests {
                 }
             })
         });
-        meanwhile(&shared, go);
+        let all_said = || streams.iter().all(|s| s.is_finished());
+        meanwhile(&shared, &all_said, go);
         streams.into_iter().for_each(|s| s.join().unwrap());
         shared.add(Piece::End("the end\n".into()));
         let lost = shared.finished(STUCK);
@@ -640,7 +641,7 @@ mod tests {
     /// Both streams wait, neither for the other, and the disk gets every byte.
     #[test]
     fn a_disk_that_is_behind_holds_the_output_and_loses_none() {
-        let (text, lost, held, all) = much_output(false, STUCK, |shared, go| {
+        let (text, lost, held, all) = much_output(false, STUCK, |shared, _, go| {
             until_held(shared);
             // From here on it takes everything.
             drop(go);
@@ -660,11 +661,10 @@ mod tests {
         for fails in [false, true] {
             let stuck = Duration::from_millis(50);
             // clock: expires — a disk that takes nothing
-            let (text, lost, held, all) = much_output(fails, stuck, |shared, go| {
-                paddock_testkit::wait::wait_until("the streams have given up", || {
-                    let q = shared.lock();
-                    q.lost.bytes >= 2 * (BUFFER as u64) - 1_000_000
-                });
+            let (text, lost, held, all) = much_output(fails, stuck, |shared, all_said, go| {
+                // To the last line: one that comes when the disk takes again may rightly wait again, and the log leaves it out with the
+                // gap before it, because its beginning may be missing.
+                paddock_testkit::wait::wait_until("the streams have given up", all_said);
                 // clock: expires — a disk that takes nothing
                 let end = shared.finished(Duration::from_millis(1));
                 assert!(end.why.is_some_and(|w| w.contains("took nothing")));
@@ -705,7 +705,7 @@ mod tests {
     fn a_stop_lets_go_of_the_output_and_of_the_end() {
         let never = Duration::from_secs(50);
         // clock: absence — a stream waits out a stuck disk although the run is stopped
-        let (_, lost, ..) = much_output(false, never, |shared, go| {
+        let (_, lost, ..) = much_output(false, never, |shared, _, go| {
             until_held(shared);
             shared.lock().let_go = Some(Instant::now());
             shared.moved.notify_all();
