@@ -8,7 +8,7 @@ use crate::env_health::folders::LOCK_FILES;
 use crate::kept_folders::lanes;
 use crate::worktree::git::Repo;
 use paddock_env::held_lock::{HeldLock, Mode};
-use paddock_testkit::git_fixture::{LF_CONFIG, copy_tree, template};
+use paddock_testkit::git_fixture::{REPO_CONFIG, copy_tree, template};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 #[cfg(unix)]
@@ -38,7 +38,7 @@ fn world(name: &str) -> World {
         let config = std::fs::read_to_string(build.join(".git/config")).unwrap();
         std::fs::write(
             build.join(".git/config"),
-            config + LF_CONFIG + "[user]\n\tname = t\n\temail = t@example.invalid\n",
+            config + REPO_CONFIG + "[user]\n\tname = t\n\temail = t@example.invalid\n",
         )
         .unwrap();
         put(&build.join(".gitignore"), "target/\nnode_modules\n.paddock-owner.toml\n");

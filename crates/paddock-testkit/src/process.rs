@@ -101,7 +101,7 @@ const FIXED: &[(&str, &str)] = &[
 ];
 
 /// The private global git config: no background maintenance or gc, a test identity, every folder trusted (see the module), and LF
-/// checkouts whatever the machine's git converts to (ER-61; [`crate::git_fixture::LF_CONFIG`] for the repositories a fixture makes).
+/// checkouts whatever the machine's git converts to (ER-61; [`crate::git_fixture::REPO_CONFIG`] for the repositories a fixture makes).
 /// A fixture that names its own file in `GIT_CONFIG_GLOBAL` hides this one, so it starts its file with this text: without it each
 /// `git commit` leaves a background maintenance behind that holds the folder it ran in.
 pub const GITCONFIG: &str = "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[user]\n\tname = Paddock Test\n\temail = test@example.invalid\n[safe]\n\tdirectory = *\n[core]\n\tautocrlf = false\n\teol = lf\n";

@@ -53,7 +53,7 @@ fn commit(mark: u32, on: &str, from: Option<u32>, at: i64, said: &str, files: &[
 fn make(dir: &Path, stream: &str) {
     git(dir, &["init", "-q", "-b", "main"], "");
     let mut config = std::fs::read_to_string(dir.join(".git/config")).unwrap();
-    config.push_str(paddock_testkit::git_fixture::LF_CONFIG);
+    config.push_str(paddock_testkit::git_fixture::REPO_CONFIG);
     config.push_str("[user]\n\tname = Ann Tide\n\temail = ann@example.invalid\n");
     std::fs::write(dir.join(".git/config"), config).unwrap();
     git(dir, &["fast-import", "--quiet"], stream);
