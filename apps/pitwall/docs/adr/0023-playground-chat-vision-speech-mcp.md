@@ -67,6 +67,9 @@ Shared changes, each a real gap:
 Logic stays in Rust: the loop, approvals, limits, capability checks, image handling and transcription requests. Angular shows
 what the engine reports and sends the user's choices.
 
+(Changed 28 December 2026: this record says what the chat can do. How its window is made follows the plan for GPUI (roadmap 934), so what is said
+here about Angular and `ui/` doesn't bind the new window.)
+
 The host lives in the **app** process (`pitwall-app`), not in `pitwall-server`. The server keeps its proof that a request
 handler cannot open a connection (ADR 0001), other programs' API requests never reach MCP, the service (LocalSystem on
 Windows) never talks to a user's apps, and approvals have a window to appear in. API clients get no hosted tools in 1.1: the
@@ -511,7 +514,7 @@ Done in this revision, from revision 1's "Not finished" list:
 Found in this revision: Decision 7 step 3 (the pasted key in the OS store) met the Keychain finding on ad-hoc macOS builds;
 the user chose an owner-only file on macOS (2026-11-07), in line with ADR 0057.
 
-Still to do: an independent review of this ADR before it is Accepted.
+Still to do: an independent review of this ADR, before the building goes on (changed 28 December 2026).
 
 ## Revision 3 (2026-11-07)
 

@@ -93,6 +93,9 @@ the reader of `docs/runs.toml` refuses `mode = "end"` until then. In CI only sil
 keeps the 15 minutes of time that C114 gives it. The launcher records the longest silence of every step; a value comes down with that
 number beside it.
 
+**The number for a CI step is 30 minutes,** in place of the 5 of decision 699. Its source is question D1 of 28 December 2026
+(`decision-records-for-the-user-2026-12-28.md`, in the review folder, not in git), which offered both numbers.
+
 ## Alternatives
 
 | Option | Cost | Why not |

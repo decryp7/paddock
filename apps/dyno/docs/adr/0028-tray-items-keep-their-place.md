@@ -93,6 +93,9 @@ level on, and count image sets per tick in the log.
 
 ## To verify [V] (VMs, after the coordinator's go)
 
+Note, 28 December 2026: no result of these checks was ever recorded, except the finding on macOS 26 below. So a claim marked [V] is still not
+proven. The parts that Tauri and its tray crate do here change with the move to GPUI (roadmap 934); what the person sees stays the aim.
+
 - macOS: reorder, quit, start; change the layout; read `defaults read` for the keys above before and after removal; upgrade from 1.0.
 - Windows 11: pin and reorder, quit, start, update; run a second `dyno.exe` from another folder; kill and start; restart Explorer.
 - Linux: smoke test that the icons appear.

@@ -8,7 +8,7 @@
 ## What stays
 
 The main store, `paddock-build-inputs/generic/paddock-dev/<hash>/`, is **written only by `main`** (`dev-tool.yml`, from source, in a
-fresh folder, with `DEV_TOOL_PUBLISH_TOKEN`, a token no other workflow holds). No train or branch job can write it. A binary never
+fresh folder, with `DEV_TOOL_PUBLISH_TOKEN`, a token no other workflow holds). No landing or branch job can write it. A binary never
 moves from another tier into it, and `dev-tool.yml` builds `main`'s binary from source even when the CI tier holds the same hash.
 
 ## What is added
@@ -17,10 +17,10 @@ moves from another tier into it, and `dev-tool.yml` builds `main`'s binary from 
 |---|---|---|
 | Source build (`bin-source/<hash>`) | the job itself | release and tag jobs only |
 | Main store (`paddock-build-inputs`) | `main` only | every job that may download |
-| CI tier (`paddock-build-ci/generic/paddock-dev/<hash>/`, same layout) | the `dev-tool-prebuild` job of a `train/*` run, with `DEV_TOOL_CI_PUBLISH_TOKEN` (a bot that is a member of that organisation only) | the launcher on a non-`main` ref, after the main store (`PADDOCK_DEV_CI_PACKAGES`) |
+| CI tier (`paddock-build-ci/generic/paddock-dev/<hash>/`, same layout) | the `dev-tool-prebuild` job of a landing run, with `DEV_TOOL_CI_PUBLISH_TOKEN` (a bot that is a member of that organisation only) | the launcher on a non-`main` ref, after the main store (`PADDOCK_DEV_CI_PACKAGES`) |
 
 The CI tier holds the same trust as the host runners' shared tool folder and the Linux runner store, which already hold binaries built
-from train and branch refs. Entries are write once; the reader keeps the checks it has (the `.sha256` matches, the binary reports
+from landing and branch runs. Entries are write once; the reader keeps the checks it has (the `.sha256` matches, the binary reports
 `embedded <hash>`). A job on `main`, `dev-tool.yml` and every job with `PADDOCK_DEV_DOWNLOAD=0` never reads it. The package's cleanup
 rule keeps the 25 most recent versions and removes versions older than 7 days (set by the user, 2026-11-29).
 
