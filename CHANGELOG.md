@@ -9,6 +9,8 @@ Conventional Commits; one semver tag for the whole repo.
 - A CI job on the Mac or the Windows PC empties idle slots as soon as less disk is free than a job needs (`PADDOCK_DISK_REFUSE_GIB`, 50 GiB). It did so
   only below 30 GB, so with 30 to 50 GiB free every job was refused and nothing went. When that isn't enough, the job empties its own slot too: it
   would get the same slot again at every rerun, with the space still in it. A refusal says what was emptied and which slots are held.
+- A swept folder goes whole or stays whole: it is renamed into `<ci home>/.going/<slot>` and deleted there. A sweep that was stopped half way left half a
+  build folder under its name, and every later build in it failed. The slot's next sweep takes what a stopped one left.
 - `PADDOCK_CI_MIN_FREE_GB` is gone. A runner that sets it can drop the line; it changes nothing any more.
 
 ### Kept build folders: cargo marks what a build uses (roadmap 1714, part 2)

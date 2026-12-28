@@ -2,7 +2,7 @@
 //! and the sweep of idle slots that runs under `dev ci slot idle-run`. Slots are held by `dev ci slot` (paddock-slots); this module
 //! runs it as the script did (`PADDOCK_DEV ci slot ...`), so the same fake can stand in for it in tests.
 
-use super::folders::{due, max_slots as folders_max_slots};
+use super::folders::{due, going, max_slots as folders_max_slots};
 use super::home::{ci_home, is_linux, job_temp, native, slot_number, valid_slot};
 use super::table::Kept;
 use super::{Ctx, R, Sinks, Stop, tmpdir};
@@ -167,13 +167,13 @@ pub fn sweep_slot(ctx: &Ctx, mode: Option<&str>, io: &mut Sinks<'_>) -> R<()> {
     empty(ctx, &ctx.kept()?, &ci_home(ctx)?, &held, mode == Some("all"), io)
 }
 
-/// Removes what `due` lists for the slot `held`.
+/// Removes what `due` lists for the slot `held`, each folder whole or not at all.
 fn empty(ctx: &Ctx, kept: &Kept, home: &str, held: &Held, all: bool, io: &mut Sinks<'_>) -> R<()> {
     let due = due(ctx, kept, Path::new(home), held.0, all, SystemTime::now())?;
     say_unread(due.unread, io);
     for (f, why) in due.folders {
         let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-        match crate::safe_remove::delete_folder(&f) {
+        match crate::safe_remove::whole::delete_whole(&f, &going(Path::new(home), held.0)) {
             Ok(()) => io.say(format!("job-isolation: removed {name} ({why})")),
             Err(e) => io.say(format!("::warning::job-isolation: could not remove {} ({why}): {e}", f.display())),
         }
@@ -417,7 +417,7 @@ pub fn acquire(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
         give_back(ctx, &slot, &token, io);
         // `./dev disk clean`, which the refusal names, takes no slot.
         io.say(if emptied {
-            "job-isolation: every idle slot and this job's own were emptied first, and that was not enough; `./dev disk clean` takes nothing of a slot. The slots now:"
+            "job-isolation: the idle slots and this job's own were emptied as far as possible first; what stayed is named above; `./dev disk clean` takes nothing of a slot. The slots now:"
         } else {
             "job-isolation: whatever was emptied for this job is named above; `./dev disk clean` takes nothing of a slot. The slots now:"
         });
@@ -430,7 +430,7 @@ pub fn acquire(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
 
 /// Below `floor`, the level at which `./dev disk check` refuses, the slots' folders go first: those of the idle slots and, when that was not
 /// enough, those of this job's own slot `(slot, token)`. The job has built nothing yet, and the next one of its kind gets the same slot: with
-/// the space left in it, that job would be refused as well. Whether both have been emptied.
+/// the space left in it, that job would be refused as well. Whether both have been emptied, as far as that was possible.
 fn make_room(ctx: &Ctx, kept: &Kept, home: &str, (slot, token): (&str, &str), floor: u64, io: &mut Sinks<'_>) -> R<bool> {
     // Whether less than `floor` is free; `None`, and said, when that is not known.
     let low = |stays: &str, io: &mut Sinks<'_>| match free_bytes(ctx, home) {

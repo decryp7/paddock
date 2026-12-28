@@ -418,6 +418,31 @@ fn a_job_empties_its_own_slot_when_the_idle_ones_were_not_enough() {
     }
 }
 
+/// A sweep deletes a folder in a place of its slot, never under its own name: half a build folder would fail every later build. What a removal
+/// that stopped has left there goes with the slot's next sweep.
+#[test]
+fn a_swept_folder_goes_whole_or_stays_whole() {
+    let d = tempfile::tempdir().unwrap();
+    let h = Host::new(d.path(), "target target-{name}-{slot} slot\n");
+    let (folder, going) = (h.ci.join("target-app-s2"), h.ci.join(".going/s2"));
+    std::fs::create_dir_all(folder.join("inside")).unwrap();
+    std::fs::create_dir_all(going.parent().unwrap()).unwrap();
+    std::fs::write(&going, "a file in the way, so nothing can be moved there").unwrap();
+    let sweep = || {
+        let out = h.run(&["sweep-slot", "all"], &[("PADDOCK_CI_IDLE_SLOT", "s2")], false);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        text(&out.stderr)
+    };
+    let said = sweep();
+    assert!(said.contains("could not remove") && said.contains("is as it was"), "{said}");
+    assert!(folder.join("inside").try_exists().unwrap(), "{said}");
+    std::fs::remove_file(&going).unwrap();
+    std::fs::create_dir_all(going.join("1-1/inside")).unwrap();
+    let said = sweep();
+    assert!(said.contains("removed 1-1 (the rest of a removal that stopped)"), "{said}");
+    assert!(!folder.try_exists().unwrap() && !going.join("1-1").try_exists().unwrap(), "{said}");
+}
+
 /// `./dev disk clean` takes no slot, so the refusal itself says what has gone, who holds the rest and what a person can do.
 #[test]
 fn a_refused_job_says_what_was_emptied_and_which_slots_are_held() {
@@ -439,7 +464,7 @@ fn a_refused_job_says_what_was_emptied_and_which_slots_are_held() {
     let e = text(&acq.stderr);
     assert_eq!(acq.status.code(), Some(1), "{e}");
     for part in [
-        "every idle slot and this job's own were emptied first",
+        "the idle slots and this job's own were emptied as far as possible first",
         "s1 busy: job folder",
         "s2 free",
         "Free disk on this machine, then run the job again",

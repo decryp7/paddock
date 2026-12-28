@@ -26,6 +26,7 @@ mod guard;
 pub mod leftover;
 mod made_again;
 mod rest;
+pub mod whole;
 
 use crate::disk::record;
 use crate::worktree::git::{Repo, git_at, key, worktrees};

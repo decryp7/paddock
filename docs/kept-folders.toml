@@ -336,6 +336,17 @@ eviction = "the slot sweep at each job's start and end (sweep_slot): folders unu
 sites = []
 
 [[entry]]
+id = "ci-runner-going"
+path = "<ci home>/.going/s<n> (folders of a slot while they are deleted)"
+shared_by = "the sweeps of one slot, one at a time"
+key = "the slot (sN), then process and time"
+lock = "the slot's lock, held for the whole sweep"
+owner = "the slot's sweep (ci_isolation/slotflow.rs empty, safe_remove/whole.rs)"
+cap = "the folders that one sweep deletes"
+eviction = "the sweep that moved it deletes it at once; what a stopped one left goes first in the slot's next sweep, at each job's start and end"
+sites = []
+
+[[entry]]
 id = "script-build-outputs"
 path = "apps/<app>/src-tauri/target, <repo>/target (tools/bootstrap.sh)"
 shared_by = "the one checkout the script runs in"
