@@ -997,7 +997,7 @@ mod tests {
             stale.try_exists().unwrap() && said.contains("whether a job uses it is not known"),
             "{said}"
         );
-        std::fs::remove_dir(&lock).unwrap();
+        crate::safe_remove::delete_folder(&lock).unwrap();
         let said = run(&temp, None);
         assert!(!stale.try_exists().unwrap(), "{said}");
     }

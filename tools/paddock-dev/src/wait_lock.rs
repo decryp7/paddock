@@ -952,7 +952,7 @@ mod tests {
             "{stays}"
         );
         // The controls: nothing written yet, and a file of another wait.
-        std::fs::remove_dir(&first.info).unwrap();
+        crate::safe_remove::delete_folder(&first.info).unwrap();
         let (_, said) = waiting(&wt(d.path(), "/w/one", 11, &running), "t", &mut |_| false);
         assert_eq!(said, ["waiting for somebody: None"]);
         std::fs::write(&first.info, "another wait's").unwrap();
