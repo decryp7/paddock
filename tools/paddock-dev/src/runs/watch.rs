@@ -12,7 +12,7 @@ use paddock_proc::ProcessId;
 use paddock_run::capture::{Found, record_of, running};
 use paddock_run::front::coverage::Coverage;
 use paddock_run::launch::{LocalFacts, read_local};
-use paddock_run::programs::read::{RunRecord, file_bytes};
+use paddock_run::programs::read::{RunRecord, Untaken, file_bytes};
 use paddock_run::programs::{Event, Line};
 use paddock_run::timefmt::parse_rfc3339_micros;
 use serde_json::{Value, json};
@@ -207,11 +207,9 @@ fn of(f: &Found) -> (Local, Option<ProcessId>) {
             Ok(text) => {
                 let damaged;
                 (root, out.programs, damaged) = alive(&text);
-                if damaged > 0 {
-                    out.missing.push(format!(
-                        "{damaged} lines of {name} cannot be read: the programs below it may be others"
-                    ));
-                }
+                let said = damaged.text(&name);
+                out.missing
+                    .extend(said.map(|s| format!("{s}: the programs below it may be others")));
             }
         }
     }
@@ -220,14 +218,19 @@ fn of(f: &Found) -> (Local, Option<ProcessId>) {
 
 /// The command's process and the programs that have started and not ended, of a record that is still being written; and how many of its lines
 /// cannot be read.
-fn alive(record: &str) -> (Option<ProcessId>, BTreeMap<String, usize>, usize) {
-    let (mut root, mut open, mut damaged) = (None, HashMap::new(), 0);
+fn alive(record: &str) -> (Option<ProcessId>, BTreeMap<String, usize>, Untaken) {
+    let (mut root, mut open, mut damaged) = (None, HashMap::new(), Untaken::default());
     for text in record.split_inclusive('\n') {
         let whole = text.strip_suffix('\n');
-        let Ok(line) = Line::parse(whole.unwrap_or(text).as_bytes()) else {
-            // The last line can be half written: it has no end yet.
-            damaged += usize::from(whole.is_some());
-            continue;
+        let line = match Line::parse(whole.unwrap_or(text).as_bytes()) {
+            Ok(line) => line,
+            Err(why) => {
+                // The last line can be half written: it has no end yet.
+                if whole.is_some() {
+                    damaged.add(&why);
+                }
+                continue;
+            }
         };
         match line.event {
             Event::StepStart(s, ..) => root = Some(s.process),

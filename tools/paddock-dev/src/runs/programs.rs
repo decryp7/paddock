@@ -8,7 +8,7 @@ use crate::ci_runs::artifact::{unzip_one, zip_names};
 use crate::ci_runs::job_record::{JobRecord, MAX_RECORD_BYTES, RECORD_FILE};
 use paddock_cli::outcome::Measured;
 use paddock_run::programs::read::{Gap, RunRecord};
-use paddock_run::programs::{About, End, Event, Fact, Id, Left, MAX_BYTES, Outcome, Reading, Sample, Span, Unread, Version};
+use paddock_run::programs::{About, DiskAnswer, End, Event, Fact, Id, Left, MAX_BYTES, Outcome, Reading, Sample, Span, Unread, Version};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -99,8 +99,12 @@ pub struct StepView {
     pub facts: Vec<Fact>,
     /// What of its record is not there.
     gaps: Vec<Gap>,
-    /// The machine while it ran; `None` when the step was over before the first reading.
-    pub machine: Option<Tight>,
+    /// The machine while it ran, reading by reading; none when the step was over before the first one.
+    pub readings: Vec<(Micros, Sample)>,
+    /// The processors of the machine, and its memory in bytes; `None` when the record does not say.
+    pub cores: Option<u64>,
+    /// See `cores`.
+    pub memory: Option<u64>,
 }
 
 #[cfg(test)]
@@ -115,8 +119,23 @@ impl StepView {
             groups: Vec::new(),
             facts,
             gaps: Vec::new(),
-            machine: None,
+            readings: Vec::new(),
+            cores: None,
+            memory: None,
         }
+    }
+
+    /// The writer left a line out.
+    pub(super) fn lose_a_line(&mut self) {
+        self.gaps.push(Gap::Dropped(1));
+    }
+}
+
+#[cfg(test)]
+impl JobPrograms {
+    /// Nothing of a step is here.
+    pub(super) fn lose_a_step(&mut self) {
+        self.unrecorded.push(Gap::Unrecorded("a step".into()));
     }
 }
 
@@ -127,12 +146,80 @@ pub struct Tight {
     pub memory: Option<u64>,
     /// The least room on the disk of the step's folder.
     pub disk: Option<u64>,
+    /// How many readings do not say it: while the disk does not answer, none does.
+    pub without_disk: usize,
+    /// How many readings do not say the memory, the step's programs, their threads, and the threads of the machine.
+    pub without: [usize; 4],
     /// The most programs of the step at once.
     pub programs: Option<u64>,
     /// The most threads of the step at once.
     pub threads: Option<u64>,
     /// The most threads of the whole machine at once.
     pub all_threads: Option<u64>,
+    /// The longest the disk of the record needed for a small file.
+    pub disk_answer: DiskAnswers,
+}
+
+/// ` (not measured in 119 of 120 readings)` behind a number that only some readings have. Empty when all have it, or none: then there is no
+/// number.
+pub(super) fn partly(without: usize, readings: usize) -> String {
+    if without == 0 || without == readings {
+        return String::new();
+    }
+    format!(" (not measured in {without} of {readings} readings)")
+}
+
+/// The longest answer of the record's disk in some readings, and how many of them have none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DiskAnswers {
+    /// The longest, or the one that has not come for the longest time.
+    pub longest: Option<DiskAnswer>,
+    readings: usize,
+    without: usize,
+}
+
+impl DiskAnswers {
+    pub(super) fn add(&mut self, answer: Reading<DiskAnswer>) {
+        self.readings += 1;
+        self.without += usize::from(answer.is_err());
+        // conformance: dropped-error — a reading without an answer is counted above, and the line and the JSON say how many there are
+        self.longest = self.longest.into_iter().chain(answer.ok()).max_by_key(|a| disk_micros(*a));
+    }
+
+    /// ` (not measured in 119 of 120 readings)`; empty when every reading has one, or none: then the caller says "not measured".
+    pub(super) fn gaps(&self) -> String {
+        partly(self.without, self.readings)
+    }
+
+    /// Its keys for a program.
+    pub(super) fn json(&self) -> Value {
+        json!({
+            "longestDiskAnswerMicros": self.longest.map(disk_micros),
+            "diskAnswered": self.longest.map(|a| matches!(a, DiskAnswer::After(_))),
+            "readings": self.readings, "readingsWithoutDiskAnswer": self.without,
+        })
+    }
+}
+
+/// How long the disk took to answer: `12 s`, or that it has not yet.
+pub(super) fn disk_text(answer: DiskAnswer) -> String {
+    let long = |micros: u64| match micros / 1000 {
+        0 => "under 1 ms".into(),
+        ms @ 1..100 => format!("{ms} ms"),
+        ms => time(ms),
+    };
+    match answer {
+        DiskAnswer::After(micros) => long(micros),
+        // says-none: the reading itself says that a test of the disk was open
+        DiskAnswer::NotYet(micros) => format!("none after {}", long(micros)),
+    }
+}
+
+/// The time of an answer, or the time without one.
+pub(super) fn disk_micros(answer: DiskAnswer) -> u64 {
+    match answer {
+        DiskAnswer::After(micros) | DiskAnswer::NotYet(micros) => micros,
+    }
 }
 
 impl Tight {
@@ -141,12 +228,18 @@ impl Tight {
         let most = |a: Option<u64>, b: Reading<u64>| a.max(b.ok());
         samples.fold(None, |t, s| {
             let t = t.unwrap_or_default();
+            let mut disk_answer = t.disk_answer;
+            disk_answer.add(s.disk_answer);
+            let not = [&s.free_bytes, &s.step_programs, &s.step_threads, &s.all_threads].map(Result::is_err);
             Some(Tight {
                 memory: least(t.memory, s.free_bytes),
                 disk: least(t.disk, s.disk_free_bytes),
+                without_disk: t.without_disk + usize::from(s.disk_free_bytes.is_err()),
+                without: std::array::from_fn(|n| t.without[n] + usize::from(not[n])),
                 programs: most(t.programs, s.step_programs),
                 threads: most(t.threads, s.step_threads),
                 all_threads: most(t.all_threads, s.all_threads),
+                disk_answer,
             })
         })
     }
@@ -154,13 +247,21 @@ impl Tight {
     fn text(&self) -> String {
         let room = |b: Option<u64>| b.map_or_else(|| "not measured".into(), size);
         let count = |n: Option<u64>| n.map_or_else(|| "not measured".into(), |n| n.to_string());
+        let part = |n: usize| partly(self.without[n], self.disk_answer.readings);
         format!(
-            "least memory free {}, least disk free {}; at most: programs {}, their threads {}, threads of the machine {}",
+            "least memory free {}{}, least disk free {}{}; longest answer of the record's disk {}{}; at most: programs {}{}, their threads {}{}, threads of the machine {}{}",
             room(self.memory),
+            part(0),
             room(self.disk),
+            partly(self.without_disk, self.disk_answer.readings),
+            self.disk_answer.longest.map_or_else(|| "not measured".into(), disk_text),
+            self.disk_answer.gaps(),
             count(self.programs),
+            part(1),
             count(self.threads),
-            count(self.all_threads)
+            part(2),
+            count(self.all_threads),
+            part(3)
         )
     }
 }
@@ -241,8 +342,8 @@ pub fn view(run: &RunRecord) -> JobPrograms {
         .iter()
         .filter_map(|s| {
             let place = s.place()?;
-            let (at, work) = s.lines.iter().find_map(|l| match &l.event {
-                Event::StepStart(_, work, _) => Some((l.at, work.word())),
+            let (at, work, host) = s.lines.iter().find_map(|l| match &l.event {
+                Event::StepStart(_, work, about) => Some((l.at, work.word(), about.host.as_ref())),
                 _ => None,
             })?;
             let end: Option<End> = s.lines.iter().find_map(|l| match &l.event {
@@ -262,7 +363,7 @@ pub fn view(run: &RunRecord) -> JobPrograms {
             Some(StepView {
                 title: place.step.as_str().into(),
                 work: work.into(),
-                at: Micros::try_from(at).unwrap_or(Micros::MAX),
+                at: micros(at),
                 end,
                 groups,
                 facts: s
@@ -274,10 +375,18 @@ pub fn view(run: &RunRecord) -> JobPrograms {
                     })
                     .collect(),
                 gaps,
-                machine: Tight::of(s.lines.iter().filter_map(|l| match &l.event {
-                    Event::Sample(sample) => Some(sample),
-                    _ => None,
-                })),
+                readings: s
+                    .lines
+                    .iter()
+                    .filter_map(|l| match &l.event {
+                        Event::Sample(sample) => Some((micros(l.at), *sample)),
+                        _ => None,
+                    })
+                    .collect(),
+                // conformance: dropped-error — `None` says that the machine did not tell
+                cores: host.and_then(|h| h.cores.ok()),
+                // conformance: dropped-error — as above
+                memory: host.and_then(|h| h.memory_bytes.ok()),
             })
         })
         .collect();
@@ -299,6 +408,10 @@ pub fn view(run: &RunRecord) -> JobPrograms {
         out_of_memory: None,
         memory_unread: None,
     }
+}
+
+fn micros(at: u64) -> Micros {
+    Micros::try_from(at).unwrap_or(Micros::MAX)
 }
 
 pub(super) fn time(ms: u64) -> String {
@@ -339,6 +452,21 @@ pub fn ending(end: &End) -> String {
 }
 
 impl StepView {
+    /// Whether every line of its record is here.
+    pub(super) fn whole(&self) -> bool {
+        self.gaps.is_empty()
+    }
+
+    /// Whether lines of its record are missing: a reading can be among them.
+    pub(super) fn lines_missing(&self) -> bool {
+        self.gaps.iter().any(|g| !matches!(g, Gap::EndUnread))
+    }
+
+    /// The tightest its machine was; `None` when the step was over before the first reading.
+    fn tight(&self) -> Option<Tight> {
+        Tight::of(self.readings.iter().map(|(_, s)| s))
+    }
+
     /// How long it took.
     pub fn took(&self) -> Measured<u64> {
         match &self.end {
@@ -423,6 +551,11 @@ impl JobPrograms {
         self.unrecorded.iter().chain(self.steps.iter().flat_map(|s| &s.gaps))
     }
 
+    /// Whether a step or a file of it is not here at all.
+    pub(super) fn lacks_a_step(&self) -> bool {
+        !self.unrecorded.is_empty()
+    }
+
     /// Whether all of the job's steps are here, each with all of its record. A sum over the steps of a job that is not whole leaves out
     /// work without a word.
     pub fn whole(&self) -> bool {
@@ -454,7 +587,7 @@ impl JobPrograms {
                 out.push(format!("  its programs are not measured, {}", gap.why()));
             }
             out.extend(reused::lines(&s.facts).into_iter().map(|l| format!("  {l}")));
-            out.extend(s.machine.iter().map(|m| format!("  {}", m.text())));
+            out.extend(s.tight().iter().map(|m| format!("  {}", m.text())));
             out.extend(s.groups.iter().map(|g| format!("  {}", g.text())));
             // What else is missing, each in its line.
             for gap in &s.gaps {
@@ -492,9 +625,13 @@ impl JobPrograms {
             "steps": self.steps.iter().map(|s| json!({
                 "step": s.title, "kind": s.work, "atMicros": s.at, "notWhole": cut(&s.gaps).map(Gap::why),
                 "gaps": s.gaps.iter().map(Gap::why).collect::<Vec<_>>(), "facts": reused::lines(&s.facts),
-                "machine": s.machine.map(|m| json!({
-                    "leastFreeBytes": m.memory, "leastDiskFreeBytes": m.disk, "mostPrograms": m.programs, "mostThreads": m.threads,
-                    "mostThreadsOfTheMachine": m.all_threads,
+                "machine": s.tight().map(|m| json!({
+                    "leastFreeBytes": m.memory, "leastDiskFreeBytes": m.disk, "readingsWithoutDiskFree": m.without_disk,
+                    "readingsWithout": {
+                        "freeBytes": m.without[0], "programs": m.without[1], "threads": m.without[2], "threadsOfTheMachine": m.without[3],
+                    },
+                    "mostPrograms": m.programs, "mostThreads": m.threads,
+                    "mostThreadsOfTheMachine": m.all_threads, "disk": m.disk_answer.json(),
                 })),
                 "end": s.end.as_ref().map(|e| json!({
                     "outcome": e.outcome.word(), "durationMs": e.duration_ms, "cpuMs": e.used.cpu_ms.ok(), "idleMs": e.used.idle_ms.ok(),

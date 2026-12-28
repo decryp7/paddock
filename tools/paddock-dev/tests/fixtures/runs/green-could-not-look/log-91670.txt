@@ -1,0 +1,60 @@
+2026-12-27T09:13:13.6770243Z Job: crate
+2026-12-27T09:13:17.0541544Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-27T09:13:29.3970182Z ::group::Run ./.gitea/actions/git-private
+2026-12-27T09:13:29.5531211Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-27T09:13:29.5875708Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-27T09:13:29.6114561Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-27T09:13:29.7891953Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-27T09:13:31.3822206Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "afd0ff344ad5b5740d2fddbdd8ca74c53072b8f3"
+2026-12-27T09:13:31.7808992Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-afd0ff344ad5b5740d2fddbdd8ca74c53072b8f3"
+2026-12-27T09:13:32.7361652Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-afd0ff344ad5b5740d2fddbdd8ca74c53072b8f3"
+2026-12-27T09:13:32.9863289Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../dev" ci build-jobs "$SPLIT"
+2026-12-27T09:13:33.4502733Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-27T09:13:33.4648754Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-27T09:13:33.6025762Z ::group::Run ./.gitea/actions/build-folder
+2026-12-27T09:13:33.6171168Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-folder/../../../dev" ci build-folder "$WORKSPACE" "$NAME"
+2026-12-27T09:13:33.8659071Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-folder/../../../dev" health check || echo "::warning::health did not run (exit $?); it never fails a job."
+2026-12-27T09:13:34.0717241Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-27T09:13:34.0804012Z ::group::Run set -euo pipefail
+2026-12-27T09:13:34.1947098Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-27T09:13:34.2334611Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev" ci build-jobs
+2026-12-27T09:13:34.5159645Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-27T09:13:34.8847791Z ::group::Run if [ -n "${PADDOCK_DEV:-}" ]; then DEVCMD=("$PADDOCK_DEV"); else DEVCMD=(bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev"); fi
+2026-12-27T09:13:35.9213375Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3): the
+2026-12-27T09:13:38.5152107Z ::group::Run rustc --version && cargo --version
+2026-12-27T09:13:38.6164144Z ::group::Run ./.gitea/actions/host-tools
+2026-12-27T09:13:38.6251695Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/host-tools/../../../dev" ci host-tools
+2026-12-27T09:13:38.8772383Z ::group::Run # A member run that reaches none of the host packages has nothing to test on this host (the plan says so, never an empty list).
+2026-12-27T09:15:05.2926903Z [32;1m    Starting[0m [1m3455[0m tests across [1m50[0m binaries
+2026-12-27T09:16:44.4695509Z [32;1m     Summary[0m [  99.177s] [1m3455[0m tests run: [1m3455[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-27T09:16:44.5117548Z could not look: paddock-chromium launch::pure_tests::settings_that_cannot_be_read_are_not_replaced: this user (root) reads what nobody may read. Next: make the test's precondition true (it is named above) and run the test again
+2026-12-27T09:16:44.5117962Z could not look: paddock-run capture::find::tests::a_log_that_cannot_be_read_is_named_and_is_there_again_when_it_can: this user (root) reads what nobody may read. Next: make the test's precondition true (it is named above) and run the test again
+2026-12-27T09:16:44.5118020Z could not look: paddock-run front::install::tests::a_folder_that_cannot_be_listed_is_said: this user may read every folder. Next: run it as another user than root. Next: make the test's precondition true (it is named above) and run the test again
+2026-12-27T09:16:44.5118069Z could not look: paddock-run front::install::tests::a_name_that_cannot_be_looked_at_is_not_free: this user may read every folder. Next: run it as another user than root. Next: make the test's precondition true (it is named above) and run the test again
+2026-12-27T09:16:44.5118111Z could not look: paddock-run leak::a_killed_test_leaves_no_run_and_no_command_behind: the guard of a step's programs does not run as root. Next: run this test as another user
+2026-12-27T09:16:44.5118158Z could not look: paddock-run shim::a_front_that_gets_no_helper_leaves_a_line_too: root is under no limit of processes. Next: make the test's precondition true (it is named above) and run the test again
+2026-12-27T09:16:44.5118198Z could not look: paddock-service login::legacy_plist::tests::a_file_that_may_not_be_read_is_an_error_and_not_somebody_elses: this user may read every file, so none can be made unreadable. Next: Run it as a user without administrator rights.
+2026-12-27T09:16:44.5118253Z could not look: paddock-startup lifecycle::tests::a_crash_marker_that_could_not_be_read_is_kept_aside_and_asked_about_once: this user may read every file. Next: run it as another user than root
+2026-12-27T09:16:44.5118328Z could not look: paddock-storage category::tests::a_folder_whose_files_cannot_be_looked_at_is_kept: this user (root) reads what nobody may read. Next: make the test's precondition true (it is named above) and run the test again
+2026-12-27T09:16:44.5118372Z could not look: paddock-storage guard::tests::an_item_with_a_part_that_cannot_be_read_stays: this user (root) reads what nobody may read. Next: make the test's precondition true (it is named above) and run the test again
+2026-12-27T09:16:44.5118414Z could not look: paddock-storage storage::tests::a_row_with_a_part_that_cannot_be_read_says_so_and_a_clear_leaves_that_part: this user (root) reads what nobody may read. Next: make the test's precondition true (it is named above) and run the test again
+2026-12-27T09:16:44.5118476Z could not look: paddock-storage storage::tests::what_the_preview_could_not_read_is_not_deleted_when_it_can_be_read_later: this user (root) reads what nobody may read. Next: make the test's precondition true (it is named above) and run the test again
+2026-12-27T09:16:44.5118512Z could not look: paddock-storage tree::tests::a_tree_that_could_not_be_read_whole_says_so: this user (root) reads what nobody may read. Next: make the test's precondition true (it is named above) and run the test again
+2026-12-27T09:16:44.5118544Z could not look: paddock-storage walk::tests::a_link_that_stays_is_told_with_its_own_reason: this user (root) deletes in a folder nobody may write to. Next: make the test's precondition true (it is named above) and run the test again
+2026-12-27T09:16:44.5118584Z could not look: paddock-storage walk::tests::what_cannot_be_read_makes_the_size_a_lower_bound: this user (root) reads what nobody may read. Next: make the test's precondition true (it is named above) and run the test again
+2026-12-27T09:16:44.5118802Z ::warning::not measured: 15 tests (paddock-chromium launch::pure_tests::settings_that_cannot_be_read_are_not_replaced, paddock-run capture::find::tests::a_log_that_cannot_be_read_is_named_and_is_there_again_when_it_can, paddock-run front::install::tests::a_folder_that_cannot_be_listed_is_said, paddock-run front::install::tests::a_name_that_cannot_be_looked_at_is_not_free, paddock-run leak::a_killed_test_leaves_no_run_and_no_command_behind, paddock-run shim::a_front_that_gets_no_helper_leaves_a_line_too, paddock-service login::legacy_plist::tests::a_file_that_may_not_be_read_is_an_error_and_not_somebody_elses, paddock-startup lifecycle::tests::a_crash_marker_that_could_not_be_read_is_kept_aside_and_asked_about_once, paddock-storage category::tests::a_folder_whose_files_cannot_be_looked_at_is_kept, paddock-storage guard::tests::an_item_with_a_part_that_cannot_be_read_stays, paddock-storage storage::tests::a_row_with_a_part_that_cannot_be_read_says_so_and_a_clear_leaves_that_part, paddock-storage storage::tests::what_the_preview_could_not_read_is_not_deleted_when_it_can_be_read_later, paddock-storage tree::tests::a_tree_that_could_not_be_read_whole_says_so, paddock-storage walk::tests::a_link_that_stays_is_told_with_its_own_reason, paddock-storage walk::tests::what_cannot_be_read_makes_the_size_a_lower_bound); such a test counts as passed here
+2026-12-27T09:16:44.6099038Z ::group::Run "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci test-cache selfcheck --shared
+2026-12-27T09:16:45.3090337Z ::group::Run [ -s "$RUNNER_TEMP/nextest-crates.log" ] || { echo "::notice::test-cache: no nextest output to record"; exit 0; }
+2026-12-27T09:16:52.6995572Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-27T09:16:52.7168036Z ::group::Run # Without sccache there are no statistics, so no tool is fetched or built for it.
+2026-12-27T09:16:53.1214787Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2026-12-27T09:16:53.5829455Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-27T09:16:53.5983084Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-27T09:16:53.7962448Z ::group::Run ./.gitea/actions/job-record
+2026-12-27T09:16:53.8598112Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-27T09:16:54.2699275Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-27T09:16:54.9206538Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-27T09:16:55.3158392Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-27T09:16:56.7602006Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-27T09:16:56.7603953Z Cleaning up container for job crate (ubuntu-latest, 2/3)
+2026-12-27T09:16:58.7193150Z Job succeeded

@@ -6314,3 +6314,23 @@ where the worktree was gone and nothing would ever come back to the folder.
 
 **Enforced by:** `state::mtime` and `LockError::NotKnown`, which a caller has to answer, and a test for each of the seven faults. Nothing finds a new one;
 what is still open is in roadmap 1835.
+
+## A view said "not full" of a time that nobody had looked at (2026-12-28, roadmap 1830; ER-21, ER-33)
+
+**What happened.** `./dev runs log <run> --errors` got sentences about the machines, the disk and the tests that could not look. Two reviews found the
+same fault in them several times: a number or a sentence was right about what had been read, and silent about what had not. Four examples: the disk's
+longest answer without the readings that had none; "not full at any of its readings" across 21 seconds without a reading (run 12655); a machine
+whose record was cut and looked calm; a closing line that a test had printed and that counted as the step's own.
+
+**What we learned.**
+- For every sentence a view prints, write down what it says when the reading is missing, cut, late or partly there. Do it before the first review.
+- Beside a smallest or largest value stands how many readings did not have one.
+- A place in a log does not prove who wrote a line: nextest prints the output of a failed test again, behind its sum. Ask for something that only the
+  writer can print.
+- Call a line an error only when it is known as one. A list of lines to pass over is never complete: the last line of a step was taken for its error
+  again inside the repair of that very fault.
+- A view that shows the first lines of something says how many more there are. In run 12822 a check named eight places, the view showed two, and two
+  were passed on as all of them.
+
+**Enforced by:** `FirstError`, which keeps an error apart from "no error found", and tests of these sentences in
+`tools/paddock-dev/src/runs/` (`machines.rs`, `programs.rs`, `log_tests.rs`) and in `ci_runs/step/looks.rs`. No check finds a new sentence that leaves it out.

@@ -13,6 +13,7 @@
 //! | nobody reads the output any more | the pipe closes, and the command ends or goes on as if it wrote there itself |
 //! | the step's own log file takes no more | the log ends there and says why ([`LogFile::fault`]); the step goes on |
 //! | the disk is slow or full | the record stops; the end of the step waits a few seconds for it at most |
+//! | the disk does not answer the test of its speed (`launch/disk.rs`) | nobody waits for that test, nor for the free room of the disk: neither the readings nor a stop nor the step's end; not tried: the system itself may keep this process until the disk answers |
 //! | the launcher's own loop fails | it waits for the command and passes its result on |
 //! | the launcher is told to stop | it passes the signal on and gives the command and the programs below it the same time to end; then it ends what still runs, by identity and wherever it went, one started during the stop included but not one whose parent ends before the next look (every 50 ms and a look's own time), and gives the step's result; after a second it says what it waits for, and a signal after that line ends the wait (one before it is the first one again, passed on by a parent as well) |
 //! | the launcher is killed | the step's programs are ended (the job object on Windows, [`paddock_proc::guardian`] on Unix, not as root) |
@@ -25,6 +26,7 @@
 //! 0.1 s; a slower one comes every ten seconds. A look is as long as the tree is large. The record is written on a thread of its own.
 
 mod builds;
+mod disk;
 mod judge;
 mod local;
 mod machine;
@@ -37,10 +39,11 @@ use crate::exit;
 use crate::hang::{HangWatch, Verdict};
 use crate::mask::Secrets;
 use crate::programs::{
-    About, AnswerWord, End, Event, FACTS_FILE_VAR, Fact, Id, Judge, Left, Line, Looks, MAX_BYTES,
-    Made, Outcome, PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse, Service, Span,
-    Start, StillRuns, Title, Unread, Used, Work, file_of, read,
+    About, AnswerWord, Cut, End, Event, FACTS_FILE_VAR, Fact, Id, Judge, Left, Line, Looks,
+    MAX_BYTES, Made, Outcome, PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse,
+    Service, Span, Start, StillRuns, Title, Unread, Used, Work, file_of, read,
 };
+use disk::Disk;
 pub use judge::{Finding, Limits};
 use judge::{Since, Wait};
 use local::Local;
@@ -50,7 +53,7 @@ pub use local::{LocalCommand, LocalFacts, local_file_of, read_local, write_comma
 use machine::Machine;
 pub(crate) use output::cut_by;
 use output::{Ends, Output, say_to};
-pub use output::{LogFile, Own, Target, say};
+pub use output::{LogFile, Own, Target, is_reason, say};
 use paddock_env::{There, there};
 use paddock_proc::{
     FailedStart, Leftover, Looker, Presence, ProcessId, RunState, Supervised, TreeRow, TreeTotals,
@@ -228,7 +231,7 @@ pub fn no_start(program: &str, e: &std::io::Error) -> (i32, String) {
         std::io::ErrorKind::NotFound => exit::NOT_FOUND,
         _ => exit::NOT_RUNNABLE,
     };
-    (code, format!("cannot run `{program}`: {e}"))
+    (code, format!("{}{program}`: {e}", output::CANNOT_RUN))
 }
 
 /// Leaves beside the records of the run `trace` that the step `step` has none, and why, so that whoever reads them sees "not measured"
@@ -462,7 +465,8 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
             "the system did not say whether the command had ended: {why}"
         ));
     }
-    if let Some(why) = output.cut() {
+    let lost = output.cut();
+    if let Some(why) = &lost {
         tell(&format!(
             "a part of what this step printed is lost, and its own result says nothing of it: {why}"
         ));
@@ -479,6 +483,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         facts.extend(Service::waited_for(LOG, target.held(), AnswerWord::Ok).map(Fact::Service));
         let (fact, still) = recorded_of(leftover);
         facts.extend(fact);
+        facts.extend(cut_of(lost.is_some(), held.is_some()).map(Fact::Cut));
         let end = Finish {
             end: end_of(status, by, took),
             left,
@@ -523,6 +528,15 @@ const LOG: &str = "run-log";
 /// Somebody held the pipe of the step's output when the launcher stopped reading it. On Windows that can also be a helper whose own output is
 /// closed: it inherits the command's output with the other handles.
 const HELD_OPEN: &str = "The step's output was still held open when the step was over, so its last lines may be missing here";
+
+/// What the record says of the output that is not there: a loss that is known counts more than one that may be.
+fn cut_of(lost: bool, held: bool) -> Option<Cut> {
+    match (lost, held) {
+        (true, _) => Some(Cut::Lost),
+        (false, true) => Some(Cut::MayMissLast),
+        (false, false) => None,
+    }
+}
 
 /// Ends the step's tree and what it left outside of it (`left`), and says who still runs.
 fn end_all(child: &mut Supervised, left: &[ProcessId]) -> Leftover {
@@ -1164,7 +1178,62 @@ enum Ask {
     Last(Sender<Last>),
     /// Write the end.
     /// Answered with nothing when the end is told and what the step made is measured, and then with the record's end.
-    Finish(Box<Finish>, Sender<Option<Result<(), String>>>),
+    Finish(Box<Finish>, EndTimes, Sender<Option<Result<(), String>>>),
+}
+
+/// Until when the watcher waits for one thing at the step's end, and how long that is from the launcher's question on.
+#[derive(Debug, Clone, Copy)]
+struct Until {
+    at: Instant,
+    most: Duration,
+}
+
+impl Until {
+    /// How long that still is.
+    fn left(self) -> Duration {
+        self.at.saturating_duration_since(Instant::now())
+    }
+
+    /// What comes through `from` by then.
+    fn recv<T>(self, from: &Receiver<T>) -> Result<T, RecvTimeoutError> {
+        // clock: matter — what is written about a step that is over goes without it; what comes too late is said
+        from.recv_timeout(self.left())
+    }
+}
+
+/// The watcher's waits at the step's end, one after the other. They share the time that the launcher waits for the answer: what one of them
+/// does not need is there for the next, and the last one is over before the launcher stops waiting.
+#[derive(Debug, Clone, Copy)]
+struct EndTimes {
+    /// For the key of the step's result.
+    key: Until,
+    /// For room for the facts of its tools.
+    facts: Until,
+    /// For the step's own file of what else was busy.
+    local: Until,
+    /// For the record's last line.
+    record: Until,
+}
+
+impl EndTimes {
+    /// For a launcher that waits for `most` from now on.
+    fn of(most: Duration) -> EndTimes {
+        // clock: matter — what is written about a step that is over; what comes too late is said
+        EndTimes::from(Instant::now(), most)
+    }
+
+    fn from(now: Instant, most: Duration) -> EndTimes {
+        let turn = |tenths: u32| Until {
+            at: now + most * tenths / 10,
+            most: most * tenths / 10,
+        };
+        EndTimes {
+            key: turn(3),
+            facts: turn(5),
+            local: turn(6),
+            record: turn(9),
+        }
+    }
 }
 
 /// The last look at a step.
@@ -1199,7 +1268,7 @@ struct Watch {
 fn late(what: &str, most: Duration) -> String {
     format!(
         "{what} within {} s (a slow disk or a busy machine)",
-        most.as_secs_f64()
+        (most.as_secs_f64() * 10.0).round() / 10.0
     )
 }
 
@@ -1266,8 +1335,8 @@ impl Watch {
         let (say, answer) = channel();
         let ask = self.ask.lock().unwrap_or_else(PoisonError::into_inner);
         // One that is gone gives no answer, and that is said below.
-        paddock_env::nobody_waits(ask.send(Ask::Finish(Box::new(end), say)));
         let most = if silent { AGAIN } else { LAST_LINES * 2 };
+        paddock_env::nobody_waits(ask.send(Ask::Finish(Box::new(end), EndTimes::of(most), say)));
         // clock: matter — the record must not hold the step's end; what is missing is said
         let mut said = answer.recv_timeout(most);
         // Nobody measures files on a disk that is silent for the end.
@@ -1380,7 +1449,14 @@ impl Watcher {
             &program_name,
         )
         .judged_by(self.judge);
-        let mut machine = Machine::new(self.folder.clone());
+        let mut machine = Machine::new();
+        // Beside the record, in the folder of this run.
+        let test = format!("disk-{}.tmp", self.place.span.as_str());
+        let disk = Disk::start(
+            self.facts.with_file_name(test),
+            self.folder.clone(),
+            self.sample,
+        );
         let mut sampled = Instant::now();
         let mut looked = Instant::now();
         let mut wait = Wait::NONE;
@@ -1399,12 +1475,12 @@ impl Watcher {
                     // No look any more: the launcher now ends what the step left, and a look would see its doing. When the launcher is gone,
                     // nobody asks for the end, and the record stays without one.
                     match asked.recv() {
-                        Ok(Ask::Finish(end, say)) => break (end, say),
+                        Ok(Ask::Finish(end, times, say)) => break (end, times, say),
                         // conformance: dropped-error — the launcher is gone: nobody asks for the end, and the record stays without one
                         Ok(Ask::Last(_)) | Err(_) => return,
                     }
                 }
-                Ok(Ask::Finish(end, say)) => break (end, say),
+                Ok(Ask::Finish(end, times, say)) => break (end, times, say),
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             let begun = Instant::now();
@@ -1412,7 +1488,7 @@ impl Watcher {
             // clock: matter — how often the machine is measured; it ends nothing
             if sampled.elapsed() >= self.sample {
                 sampled = Instant::now();
-                let sample = machine.sample(tree.cpu_micros(), tree.counts());
+                let sample = machine.sample(tree.cpu_micros(), tree.counts(), disk.read());
                 self.line(SystemClock.now_micros(), Event::Sample(sample));
             }
             if let Some(local) = &mut self.local {
@@ -1420,9 +1496,13 @@ impl Watcher {
             }
             wait = Wait::after(begun.elapsed());
         };
-        let (end, say) = finish;
+        let (end, times, say) = finish;
+        if let Some(why) = disk.end() {
+            let what = "how long the disk takes to answer is not known for a part of this step";
+            say_to(&*self.printed.target, &format!("{what}: {why}"));
+        }
         // clock: matter — a fact for the record, which goes without it
-        match key.map(|k| k.recv_timeout(LAST_LINES / 2)) {
+        match key.map(|k| times.key.recv(&k)) {
             Some(Ok(Some(key))) => {
                 self.line(SystemClock.now_micros(), Event::Fact(Fact::Reuse(key)));
             }
@@ -1430,14 +1510,14 @@ impl Watcher {
             None | Some(Ok(None)) => {}
             Some(Err(why)) => self.missing(&match why {
                 RecvTimeoutError::Timeout => {
-                    late("the key of its result was not worked out", LAST_LINES / 2)
+                    late("the key of its result was not worked out", times.key.most)
                 }
                 RecvTimeoutError::Disconnected => {
                     "the key of its result was not worked out: its thread stopped".into()
                 }
             }),
         }
-        self.take_facts();
+        self.take_facts(times.facts.at);
         for fact in &end.facts {
             self.line(SystemClock.now_micros(), Event::Fact(fact.clone()));
         }
@@ -1462,8 +1542,8 @@ impl Watcher {
         };
         let (step, said) = tree.finish(at, output, end.totals, &end.end, &rest);
         self.write(said);
-        if let Some(why) = self.local.as_ref().and_then(Local::fault) {
-            let what = "a line is not in this step's own file of what else was busy";
+        if let Some(why) = self.local.take().and_then(|l| l.end(times.local.left())) {
+            let what = "lines are missing from this step's own file of what else was busy";
             say_to(&*self.printed.target, &format!("{what}: {why}"));
         }
         let last = Line {
@@ -1473,6 +1553,7 @@ impl Watcher {
         };
         // The end first: what the step made can take long to measure, and a launcher that is ended meanwhile has said how the step ended.
         self.writer.line(&last);
+        let mut most = times.record.left();
         if let Some(made) = self.made.take().filter(|_| end.end.outcome == Outcome::Ok) {
             paddock_env::nobody_waits(say.send(None));
             // clock: matter — numbers for the record, which goes without those that come later
@@ -1485,8 +1566,10 @@ impl Watcher {
                 };
                 self.writer.fact(&line, until);
             }
+            // The launcher's time began anew with the answer above.
+            most = LAST_LINES;
         }
-        paddock_env::nobody_waits(say.send(Some(self.writer.close(last, LAST_LINES))));
+        paddock_env::nobody_waits(say.send(Some(self.writer.close(last, most))));
     }
 
     /// One look; `ended`: the command runs no more.
@@ -1553,7 +1636,8 @@ impl Watcher {
     }
 
     /// The facts of the step's tools, and their file away.
-    fn take_facts(&mut self) {
+    /// Waits for room for them, until `until`.
+    fn take_facts(&mut self, until: Instant) {
         let mut bytes = Vec::new();
         let most = u64::try_from(MAX_BYTES)
             .unwrap_or(u64::MAX)
@@ -1576,8 +1660,6 @@ impl Watcher {
         }
         let facts = read::read_facts(&bytes);
         self.writer.lost(facts.lost);
-        // clock: matter — facts for the record; one that comes later is counted as left out
-        let until = Instant::now() + LAST_LINES;
         for f in facts.facts {
             let line = f.at_place(self.place.clone());
             self.writer.fact(&line, until);

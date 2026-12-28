@@ -1,0 +1,32 @@
+2026-12-27T09:11:17.1299097Z Job: quick
+2026-12-27T09:11:19.1956576Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-27T09:11:36.8916206Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-27T09:11:36.9060748Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-27T09:11:36.9199326Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-27T09:11:37.0309926Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-27T09:11:38.0239728Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "afd0ff344ad5b5740d2fddbdd8ca74c53072b8f3"
+2026-12-27T09:11:38.3097956Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-afd0ff344ad5b5740d2fddbdd8ca74c53072b8f3"
+2026-12-27T09:11:38.8606907Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-afd0ff344ad5b5740d2fddbdd8ca74c53072b8f3"
+2026-12-27T09:11:38.9953477Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../dev" ci build-jobs "$SPLIT"
+2026-12-27T09:11:39.3401144Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-27T09:11:39.3609020Z ::group::Run set -euo pipefail
+2026-12-27T09:11:41.3976729Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-27T09:11:41.4563136Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev" ci build-jobs
+2026-12-27T09:11:41.7190999Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-27T09:11:41.9667051Z ::group::Run if [ -n "${PADDOCK_DEV:-}" ]; then DEVCMD=("$PADDOCK_DEV"); else DEVCMD=(bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev"); fi
+2026-12-27T09:11:42.2990503Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3): the
+2026-12-27T09:11:51.9031557Z ::group::Run ./.gitea/actions/old-versions
+2026-12-27T09:11:51.9129654Z ::group::Run "${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "$BASE"
+2026-12-27T09:11:53.2784032Z ::group::Run ./.gitea/actions/keychain
+2026-12-27T09:11:53.2899987Z ::group::Run set -euo pipefail
+2026-12-27T09:12:16.1427622Z ::group::Run enforce=()
+2026-12-27T09:12:30.3643491Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-27T09:12:30.3917780Z ::group::Run # Without sccache there are no statistics, so no tool is fetched or built for it.
+2026-12-27T09:12:30.7947791Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2026-12-27T09:12:31.0458484Z ::group::Run ./.gitea/actions/job-record
+2026-12-27T09:12:31.0611776Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-27T09:12:31.3658745Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-27T09:12:31.9624100Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-27T09:12:32.5354103Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-27T09:12:32.5355756Z Cleaning up container for job quick checks (C99, audit)
+2026-12-27T09:12:35.0376317Z Job succeeded

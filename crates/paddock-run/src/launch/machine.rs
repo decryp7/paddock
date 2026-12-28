@@ -1,8 +1,7 @@
 //! The machine at one moment, for a line `sample`.
 
 use crate::machine::{LoadSource, SysLoad};
-use crate::programs::{Host, Hundredths, Reading, Sample, Unread, Version};
-use std::path::PathBuf;
+use crate::programs::{DiskAnswer, Host, Hundredths, Reading, Sample, Unread, Version};
 use std::time::Instant;
 
 /// Reads the machine again and again; each sample is about the time since the one before.
@@ -10,8 +9,6 @@ pub(super) struct Machine {
     load: SysLoad,
     cores: Option<u32>,
     before: Counts,
-    /// The step's folder.
-    folder: PathBuf,
 }
 
 /// The machine, as `step.start` names it.
@@ -55,20 +52,21 @@ impl Counts {
 }
 
 impl Machine {
-    pub fn new(folder: PathBuf) -> Machine {
+    pub fn new() -> Machine {
         Machine {
             load: SysLoad::default(),
             cores: cores(),
             before: Counts::now(0),
-            folder,
         }
     }
 
-    /// The sample since the last one; `step` is what the step's programs have used so far, `programs` and `threads` how many of them run now.
+    /// The sample since the last one; `step` is what the step's programs have used so far, `programs` and `threads` how many of them run now,
+    /// the last two what [`super::disk::Disk::read`] says: nothing here asks a disk.
     pub fn sample(
         &mut self,
         step: u64,
         (programs, threads): (Reading<u64>, Reading<u64>),
+        (disk_answer, disk_free_bytes): (Reading<DiskAnswer>, Reading<u64>),
     ) -> Sample {
         let before = std::mem::replace(&mut self.before, Counts::now(step));
         let now = &self.before;
@@ -97,13 +95,12 @@ impl Machine {
                 (_, Err(why)) | (Err(why), _) => Err(why),
             },
             other_cores: busy.map(|b| hundredths(b - own)),
-            disk_free_bytes: crate::machine::disk_bytes(&self.folder)
-                .map(|(free, _)| free)
-                .map_err(|_| Unread::Failed),
+            disk_free_bytes,
             step_programs: programs,
             step_threads: threads,
             all_programs: all.0.ok_or(Unread::NotOffered),
             all_threads: all.1.ok_or(Unread::NotOffered),
+            disk_answer,
         }
     }
 }
@@ -190,15 +187,19 @@ mod tests {
     /// Whatever this machine can say lies within what it has.
     #[test]
     fn a_sample_is_within_the_machine() {
-        let mut m = Machine::new(std::env::temp_dir());
+        let mut m = Machine::new();
         let s = paddock_testkit::wait::wait_for("the processors' first reading", || {
-            Some(m.sample(0, (Ok(2), Err(Unread::Failed)))).filter(|s| s.cores_busy.is_ok())
+            let disk = (Err(Unread::NoLook), Ok(5));
+            Some(m.sample(0, (Ok(2), Err(Unread::Failed)), disk)).filter(|s| s.cores_busy.is_ok())
         });
         let most = Hundredths(cores().unwrap() * 100);
         assert!(s.cores_busy.is_ok_and(|b| b <= most), "{s:?}");
         assert_eq!(s.other_cores, s.cores_busy, "the step used nothing");
         assert!(s.free_bytes.is_ok_and(|b| b > 0), "{s:?}");
-        assert!(s.disk_free_bytes.is_ok_and(|b| b > 0), "{s:?}");
+        assert_eq!(
+            (s.disk_answer, s.disk_free_bytes),
+            (Err(Unread::NoLook), Ok(5))
+        );
         assert_eq!(
             (s.step_programs, s.step_threads),
             (Ok(2), Err(Unread::Failed))

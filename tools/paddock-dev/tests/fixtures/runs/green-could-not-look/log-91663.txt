@@ -1,0 +1,14 @@
+2026-12-27T09:36:14.4793045Z Job: dev-tool-prebuild
+2026-12-27T09:36:14.8279790Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-27T09:36:44.2377938Z ::group::Run ./.gitea/actions/git-private
+2026-12-27T09:36:44.2418185Z ::group::Run powershell -NoProfile -Command "Invoke-Expression ([IO.File]::ReadAllText($env:GIT_PRIVATE_PS))"
+2026-12-27T09:37:01.3946259Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-27T09:37:01.4064509Z ::group::Run bash "C:\gitea-runner\work\6d555dc0a6d77a12\hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-27T09:37:01.7294924Z ::group::Run # Finds, downloads or builds ./dev for this tree's hash with the step the legs' `build-jobs` action runs (`./dev ci build-jobs`:
+2026-12-27T09:37:05.8956969Z ::group::Run ./dev ci role
+2026-12-27T09:37:07.5948551Z ::group::Run bash conformance/ci/dev-tool-publish.sh --ci-tier "$(./dev --print-binary)"
+2026-12-27T09:37:13.0615131Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-27T09:37:13.0657888Z ::group::Run bash "C:\gitea-runner\work\6d555dc0a6d77a12\hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-27T09:37:16.4051586Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-27T09:37:16.4053237Z Cleaning up container for job dev-tool-prebuild (windows-latest)
+2026-12-27T09:37:24.5320780Z Job succeeded

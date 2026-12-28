@@ -174,6 +174,13 @@ fn ended(line: &str) -> Option<Ended> {
     })
 }
 
+/// The try of a test that `line` (ANSI codes removed) says has failed: the test as `binary test`, and the seconds it took when they are there.
+pub fn failed_try(line: &str) -> Option<(String, Option<f64>)> {
+    let e = ended(line).filter(|e| e.last == Last::Failed)?;
+    let ((binary, test), _) = e.test;
+    Some((format!("{binary} {test}"), e.secs))
+}
+
 /// The last status line of each test of a log, by iteration.
 fn last_lines(log: &str) -> BTreeMap<(TestId, u32), Last> {
     let ends = log.lines().filter_map(|l| ended(&plain(l)));
@@ -194,6 +201,24 @@ pub fn is_problem_line(line: &str) -> bool {
 /// Whether nextest itself wrote `line` (ANSI codes removed): the end of a test or the sum of a run. What a test printed is over there.
 pub fn is_own_line(line: &str) -> bool {
     is_status_line(line) || SUMMARY.is_match(line) || STRESS_SUMMARY.is_match(line)
+}
+
+/// Where a run of nextest begins or ends in a log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bound {
+    /// `Starting N tests across ..`
+    Begins,
+    /// The sum of the whole run.
+    Ends,
+}
+
+/// What `line` (ANSI codes removed) bounds, when nextest itself wrote it: what a test printed stands four places further in.
+pub fn bound(line: &str) -> Option<Bound> {
+    if line.starts_with("    Starting ") && STARTING.is_match(line) {
+        return Some(Bound::Begins);
+    }
+    let sum = line.starts_with("     Summary [") && (SUMMARY.is_match(line) || STRESS_SUMMARY.is_match(line));
+    sum.then_some(Bound::Ends)
 }
 
 /// `lines` (ANSI codes removed) without what passed tests printed: a control's error is no error of the step. All of it goes that stands
