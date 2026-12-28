@@ -63,7 +63,8 @@ jobs:
             unread=$(printf '%s\n' "$raw" | grep -c '^du:')
             OUT=$(printf '%s\n' "$raw" | grep -v '^du:')
             if [ "$rc" = 124 ]; then
-              TOTAL=$(printf '%s\n' "$OUT" | awk -F'\t' -v p="$p/" 'index($2, p) == 1 && substr($2, length(p) + 1) !~ /\// { s += $1 } END { printf "%d", s }')
+              # What du had finished, at any level: from the end, each folder that has no finished folder above it.
+              TOTAL=$(printf '%s\n' "$OUT" | tac | awk -F'\t' '{ q = $2; while (sub(/\/[^\/]*$/, "", q) && q != "") if (q in done) next; done[$2] = 1; s += $1 } END { printf "%d", s }')
               note=" | NOT WHOLE: at least this much, stopped after $cap s"
             elif [ "$rc" -gt 1 ]; then note=" | NOT KNOWN: du ended with $rc"
             else TOTAL=$(printf '%s\n' "$OUT" | tail -n 1 | cut -f 1); [[ "$TOTAL" =~ ^[0-9]+$ ]] || { TOTAL=0; note=' | NOT KNOWN: du gave no size'; }; fi
@@ -80,71 +81,40 @@ jobs:
           for v in PADDOCK_CI_HOME PADDOCK_CI_SLOTS PADDOCK_CI_KEEP_SLOTS PADDOCK_CI_ORPHAN_DAYS PADDOCK_CI_MIN_FREE_GB PADDOCK_DISK_REFUSE_GIB; do say "SET | $v | ${!v:-not set}"; done
           j='/c/Documents and Settings'; safe=1
           if [ -L "$j" ]; then say "JUNCTION | C:/Documents and Settings is a link for this bash, du says $(du -s -x -k -- "$j" 2>&1 | cut -f 1) KiB: junctions are not followed"
-          elif [ -e "$j" ]; then safe=''; say "JUNCTION | C:/Documents and Settings is NOT a link for this bash: only our own folders are looked at, and their sizes may count something twice"
+          elif [ -e "$j" ]; then safe=''; say "JUNCTION | C:/Documents and Settings is NOT a link for this bash: nothing was looked at"; exit 0
           else say 'JUNCTION | not known: no junction to try it on'; fi
 
           ci=$me/.paddock-ci
           [ -z "${PADDOCK_CI_HOME:-}" ] || ci=$(cygpath -u "$PADDOCK_CI_HOME")
-          find "$ci" /c/gitea-runner -mindepth 1 -maxdepth 1 -type d -printf 'TIME | %f | last use or change %TY-%Tm-%Td %TH:%TM\n' 2>&1 | lines
-          sizes=''
-          for t in "$ci"/target-paddock-crate-s3 "$ci"/target*; do
-            [ -d "$t" ] || continue
-            n=${t##*/}; case "$sizes" in *"	$n
-          "*) continue;; esac
-            look "$n" "$t" 3 170
-            sizes+="$TOTAL	$n
-          "
-            below "$n" "$t" 1
-            for q in "$t"/*/; do
-              q=${q%/}; k=$(printf '%s\n' "$OUT" | awk -F'\t' -v q="$q" '$2 == q { print $1 }')
-              [ "${k:-0}" -lt 1048576 ] || below "$n/${q##*/}" "$q" 0.5
-            done
-            printf '%s\n' "$OUT" | awk -F'\t' -v n="$n" '
-              match($2, /\/(incremental|build)\/[^\/]+$/) { s = substr($2, RSTART + 1); k = s; sub(/\/.*/, "", k); sub(/-[0-9a-z]+$/, "", s); c[s]++; b[s] += $1; ck[k]++; bk[k] += $1 }
-              END { for (k in ck) printf "%d\tFILL | %s | all of %s | %d folders | %.2f GiB\n", bk[k] + 1e9, n, k, ck[k], bk[k] / 1048576
-                    for (s in c) if (b[s] > 524288) printf "%d\tFILL | %s | %s | %d folders | %.2f GiB\n", b[s], n, s, c[s], b[s] / 1048576 }' | sort -rn | head -n 20 | cut -f 2- | lines
+          # The second look: what run 12878 had no time for, the unknown and the large first.
+          for n in dev imt-cov-target symbols Temp nonexistent-paddock-test ProgramData '$Recycle.Bin' Python314 inetpub; do look "C:/$n" "/c/$n" 4 45; done
+          look 'account/AppData/Local/Temp' "$me/AppData/Local/Temp" 3 40
+          look 'C:/Program Files' '/c/Program Files' 4 60
+          look 'C:/Program Files (x86)' '/c/Program Files (x86)' 4 60
+          for n in Downloads Videos Documents Desktop Pictures; do look "account/$n" "$me/$n" 3 20; done
+          look 'account/AppData' "$me/AppData" 4 90; below 'account/AppData' "$me/AppData" 0
+          for n in .rustup .cargo .cache .paddock-dev .nuget .vscode; do look "account/$n" "$me/$n" 2 20; done
+          say "CLOCK | not ours done after $SECONDS s"
+          # How many versions of each file cargo keeps: names only, which needs no look at each file.
+          for n in target-paddock-crate-s3 target-paddock-crate-s1 target-dyno-app-s1; do
+            { ls -U "$ci/$n/debug/deps" 2>&1; echo "end $?"; } | awk -v n="$n" '
+              /^ls:/ { bad++; next } $1 == "end" { rc = $2; next }
+              { all++; s = $0; e = $0; if (!sub(/^.*\./, ".", e)) e = "(none)"; sub(/-[0-9a-f]{16}.*$/, "", s); c[s " " e]++; ce[e]++ }
+              END { printf "%d\tNAMES | %s | %d files%s\n", 2e9, n, all, (rc == 0 ? "" : " | NOT WHOLE, ls ended with " rc ", not known: " bad + 0)
+                    for (e in ce) if (ce[e] > 200) printf "%d\tNAMES | %s | kind %s | %d files\n", ce[e] + 1e9, n, e, ce[e]
+                    for (s in c) if (s ~ /\.(exe|rlib|pdb)$/) printf "%d\tNAMES | %s | %s | %d versions\n", c[s], n, s, c[s] }' | sort -rn | head -n 25 | cut -f 2- | lines
           done
-          now=$(date +%s)
-          for n in $(printf '%s' "$sizes" | sort -rn | head -n 3 | cut -f 2); do
-            for d in "$ci/$n"/*/deps "$ci/$n"/*/*/deps; do
-              left=$((END - SECONDS)); [ "$left" -gt 5 ] || { say "FILL | $n | MISSING: the time of the job was up"; continue; }
-              [ "$left" -lt 90 ] || left=90
-              { nice -n 10 timeout "$left" find "$d" -maxdepth 1 -type f -printf '%k\t%Ts\t%f\n' 2>&1; echo "end	$?"; } | awk -F'\t' -v now="$now" -v n="$n${d#"$ci/$n"}" '
-                /^find:/ { bad++; next }
-            $1 == "end" { rc = $2; next }
-                { e = $3; if (!sub(/^.*\./, ".", e)) e = "(none)"; s = $3; sub(/-[0-9a-f]{16}.*$/, "", s); s = s " " e
-                  c[s]++; b[s] += $1; ce[e]++; be[e] += $1; a = int((now - $2) / 86400); g = a < 1 ? 1 : a < 3 ? 2 : a < 7 ? 3 : a < 14 ? 4 : 5; ag[g] += $1; all++; sum += $1 }
-                END { printf "%d\tFILL | %s | %d files | %.2f GiB%s\n", 4e9, n, all, sum / 1048576, (rc == 0 ? "" : " | NOT WHOLE, find ended with " rc ", not known: " bad + 0)
-                      printf "%d\tFILL | %s | by last write: under 1 day %.2f, 1-3 days %.2f, 3-7 days %.2f, 7-14 days %.2f, older %.2f GiB\n", 3e9, n, ag[1] / 1048576, ag[2] / 1048576, ag[3] / 1048576, ag[4] / 1048576, ag[5] / 1048576
-                      for (e in ce) if (be[e] > 262144) printf "%d\tFILL | %s | kind %s | %d files | %.2f GiB\n", be[e] + 1e9, n, e, ce[e], be[e] / 1048576
-                      for (s in c) if (b[s] > 262144) printf "%d\tFILL | %s | %s | %d files | %.2f GiB\n", b[s], n, s, c[s], b[s] / 1048576 }' | sort -rn | head -n 40 | cut -f 2- | lines
-            done
-          done
-          for d in "$ci"/*/; do d=${d%/}; case "${d##*/}" in target*) continue;; esac; look ".paddock-ci/${d##*/}" "$d" 1 45; below ".paddock-ci/${d##*/}" "$d" 0.25; done
-          for d in /c/gitea-runner/*/; do d=${d%/}; look "C:/gitea-runner/${d##*/}" "$d" 1 45; below "C:/gitea-runner/${d##*/}" "$d" 0.25; done
-          say "CLOCK | our folders done after $SECONDS s"
-          [ -n "$safe" ] || exit 0
-
-          look 'C:/Windows/Temp' /c/Windows/Temp 0 30
-          look 'C:/Windows/SoftwareDistribution/Download' /c/Windows/SoftwareDistribution/Download 0 30
-          look 'account/AppData/Local/Temp' "$me/AppData/Local/Temp" 0 45
-          for w in 'Docker disks:Docker/wsl' 'WSL disks:wsl' 'WSL disks in Packages:Packages'; do
-            p=$me/AppData/Local/${w#*:}; [ -d "$p" ] || { say "VHDX | ${w%%:*} | place not there"; continue; }
-            { nice -n 10 timeout 30 find "$p" -maxdepth 4 -type f -iname '*.vhdx' -printf '%k\n' 2>&1; echo "end $?"; } |
-              awk -v l="${w%%:*}" '/^find:/ { bad++; next } $1 == "end" { rc = $2; next } { n++; s += $1 } END { printf "VHDX | %s | %d disks | %.2f GiB%s\n", l, n, s / 1048576, (rc == 0 ? "" : " | NOT WHOLE: find ended with " rc ", not known: " bad + 0) }'
-          done
-          for d in /c/* /c/.[!.]*; do
-            n=${d##*/}; case "$n" in Windows|Users|gitea-runner) continue;; esac
-            [ -d "$d" ] || continue
-            look "C:/$n" "$d" 0 60
-          done
-          look 'account/AppData' "$me/AppData" 1 120; below 'account/AppData' "$me/AppData" 0
-          for n in .cargo .rustup .nuget .paddock-dev .gradle .m2 .docker .vscode .cursor .cache .npm .dotnet .ollama .lmstudio .claude .codex .android .bun .local; do
-            [ ! -d "$me/$n" ] || look "account/$n" "$me/$n" 0 30
-          done
-          for n in Downloads Documents Desktop Pictures Videos Music; do [ ! -d "$me/$n" ] || look "account/$n" "$me/$n" 0 30; done
-          look 'C:/Windows' /c/Windows 0 120
-          say 'LEFT OUT | the rest of the account (cloud folders among it: looking might fetch their files), other accounts, page file, hibernate file'
+          n=target-paddock-crate-s3; left=$((END - SECONDS)); [ "$left" -lt 150 ] || left=150
+          { nice -n 10 timeout "$left" find "$ci/$n/debug/deps" -maxdepth 1 -type f \( -name '*.exe' -o -name '*.pdb' -o -name '*.rlib' -o -name '*.lib' \) -printf '%k\t%Ts\t%f\n' 2>&1; echo "end	$?"; } | awk -F'\t' -v now="$(date +%s)" -v n="$n" '
+            /^find:/ { bad++; next } $1 == "end" { rc = $2; next }
+            { e = $3; sub(/^.*\./, ".", e); c[e]++; b[e] += $1; all++; sum += $1; a = int((now - $2) / 86400); g = a < 1 ? 1 : a < 3 ? 2 : a < 7 ? 3 : 4; ag[g] += $1 }
+            END { printf "FILL | %s | programs and libraries: %d files, %.2f GiB%s\n", n, all, sum / 1048576, (rc == 0 ? "" : " | NOT WHOLE, find ended with " rc ", not known: " bad + 0)
+                  printf "FILL | %s | by last write: under 1 day %.2f, 1-3 days %.2f, 3-7 days %.2f, older %.2f GiB\n", n, ag[1] / 1048576, ag[2] / 1048576, ag[3] / 1048576, ag[4] / 1048576
+                  for (e in c) printf "FILL | %s | kind %s | %d files | %.2f GiB\n", n, e, c[e], b[e] / 1048576 }' | lines
+          for d in /c/gitea-runner/paddock-git /c/gitea-runner/git-private /c/gitea-runner/tmp /c/gitea-runner/cache "$ci"/sccache-s1 "$ci"/sccache-s1-s3 "$ci"/npm-s1 "$ci"/tools "$ci"/src "$ci"/node-modules "$ci"/angular; do look "${d##*/}" "$d" 2 25; done
+          for d in "$ci"/target-run-test-s* "$ci"/target-shell-demo-s* "$ci"/target-workbench-demo-s* "$ci"/target-*-bundle-s*; do look "${d##*/}" "$d" 3 40; done
+          look 'C:/Windows/Temp' /c/Windows/Temp 2 20
+          look 'C:/Windows/SoftwareDistribution/Download' /c/Windows/SoftwareDistribution/Download 2 20
           df -k /c | awk 'NR == 2 { printf "DISK | at the end: used %.1f | free %.1f GiB\n", $3 / 1048576, $4 / 1048576 }'
           say "CLOCK | done after $SECONDS s"
           exit 0
