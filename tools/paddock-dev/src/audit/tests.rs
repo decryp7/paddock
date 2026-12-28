@@ -104,7 +104,12 @@ const ZBUS: &str = r#"{"fields":{"advisory":{"id":"RUSTSEC-2026-0724","package":
 const UNNEEDED: &str = r#"{"fields":{"code":"advisory-not-detected","labels":[{"column":11,"line":12,"message":"no crate matched advisory criteria","span":"RUSTSEC-2026-0724"},{"column":41,"line":12,"message":"ignore reason","span":"until Tauri is removed"}],"message":"advisory was not encountered","severity":"error"},"type":"diagnostic"}"#;
 
 fn deny_lines(diagnostics: &[&str], errors: u32) -> Measure {
-    let summary = format!(r#"{{"fields":{{"advisories":{{"errors":{errors},"helps":0,"notes":2,"warnings":0}}}},"type":"summary"}}"#);
+    let notes = diagnostics.iter().filter(|d| d.contains(r#""severity":"note""#)).count();
+    deny_counted(diagnostics, errors, notes)
+}
+
+fn deny_counted(diagnostics: &[&str], errors: u32, notes: usize) -> Measure {
+    let summary = format!(r#"{{"fields":{{"advisories":{{"errors":{errors},"helps":0,"notes":{notes},"warnings":0}}}},"type":"summary"}}"#);
     parse_deny("cargo crates/Cargo.lock", &format!("{}\n{summary}", diagnostics.join("\n")))
 }
 
@@ -144,8 +149,7 @@ fn a_finding_deny_toml_accepts_passes_and_is_named_with_its_reason() {
 fn an_accepted_finding_hides_no_other_advisory_of_the_same_crate_or_another() {
     let same_crate = zbus_as("error", "RUSTSEC-2027-0001");
     let other_crate = same_crate.replace("zbus", "time");
-    let only_a_note = zbus_as("note", "RUSTSEC-2027-0002");
-    let v = Verdict::nightly("s", &deny_lines(&[IGNORED, ZBUS, &same_crate, &other_crate, &only_a_note], 2));
+    let v = Verdict::nightly("s", &deny_lines(&[IGNORED, ZBUS, &same_crate, &other_crate], 2));
     let new: Vec<_> = v.new.iter().map(|f| (f.id.as_str(), f.package.as_str())).collect();
     assert_eq!(new, [("RUSTSEC-2027-0001", "zbus"), ("RUSTSEC-2027-0001", "time")]);
     assert_eq!((v.accepted.len(), exit_of(&v, true)), (1, Exit::Findings.code()));
@@ -177,9 +181,36 @@ fn an_entry_that_is_no_longer_needed_is_a_finding_that_says_to_remove_it() {
 #[test]
 fn an_entry_whose_finding_was_not_printed_is_not_measured() {
     let nameless = IGNORED.replace(r#""span":"RUSTSEC-2026-0724""#, r#""span":null"#);
-    for said in [vec![IGNORED], vec![nameless.as_str(), ZBUS]] {
+    let renamed = IGNORED.replace("advisory-ignored", "another-code");
+    let other_note = zbus_as("note", "RUSTSEC-2027-0002");
+    for said in [
+        vec![IGNORED],
+        vec![nameless.as_str(), ZBUS],
+        // A later cargo-deny that calls the entry otherwise.
+        vec![renamed.as_str(), ZBUS],
+        // One note has an entry, the other has none.
+        vec![IGNORED, ZBUS, other_note.as_str()],
+    ] {
         assert!(matches!(deny_lines(&said, 0), Measure::NotMeasured(_)), "{said:?}");
     }
+    // It counts notes and prints none, as at its default log level.
+    assert!(matches!(deny_counted(&[], 0, 2), Measure::NotMeasured(_)));
+    assert_eq!(deny_counted(&[], 0, 0), Measure::Found(vec![]));
+    // Positive control: with every entry and its finding printed, the same reader measures.
+    let second = IGNORED
+        .replace("RUSTSEC-2026-0724", "RUSTSEC-2027-0002")
+        .replace("until Tauri", "another reason");
+    let Measure::Found(both) = deny_lines(&[IGNORED, &second, ZBUS, &other_note], 0) else {
+        panic!("measured")
+    };
+    let reasons: Vec<_> = both.iter().map(|f| (f.id.as_str(), &f.entry)).collect();
+    assert_eq!(
+        reasons,
+        [
+            ("RUSTSEC-2026-0724", &Entry::Accepts("until Tauri is removed".into())),
+            ("RUSTSEC-2027-0002", &Entry::Accepts("another reason is removed".into())),
+        ]
+    );
 }
 
 /// cargo-deny prints an accepted finding only at the log level `info`.

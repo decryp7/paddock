@@ -167,6 +167,7 @@ pub fn parse_deny(source: &str, text: &str) -> Measure {
     let mut entries: BTreeMap<String, String> = BTreeMap::new();
     let mut notes: Vec<Finding> = Vec::new();
     let mut summary_errors: Option<u64> = None;
+    let mut summary_notes: Option<u64> = None;
     let mut last_error_log = String::new();
     for line in text.lines().filter(|l| l.trim_start().starts_with('{')) {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
@@ -177,6 +178,7 @@ pub fn parse_deny(source: &str, text: &str) -> Measure {
         match v.get("type").and_then(Value::as_str) {
             Some("summary") => {
                 summary_errors = fields.and_then(|f| f.pointer("/advisories/errors")).and_then(Value::as_u64);
+                summary_notes = fields.and_then(|f| f.pointer("/advisories/notes")).and_then(Value::as_u64);
             }
             Some("log") if fields.and_then(|f| f.get("level")).and_then(Value::as_str) == Some("ERROR") => {
                 last_error_log = fields
@@ -261,16 +263,26 @@ pub fn parse_deny(source: &str, text: &str) -> Measure {
             Measure::NotMeasured(format!("cargo deny counted {n} advisory errors but printed no advisory diagnostic").into())
         }
         Some(_) => {
-            for (id, reason) in entries {
-                let accepted = notes.iter().filter(|f| f.id == id).cloned();
-                let before = found.len();
-                found.extend(accepted.map(|f| Finding {
+            // cargo-deny prints an advisory as a note only when an entry accepts it, and counts its notes even when it doesn't print them.
+            if entries.is_empty() && summary_notes != Some(0) {
+                let counted = summary_notes.map_or("an unknown number of".to_string(), |n| n.to_string());
+                return Measure::NotMeasured(
+                    format!("cargo deny counted {counted} notes but named no `ignore` entry they belong to").into(),
+                );
+            }
+            if let Some(id) = entries.keys().find(|id| !notes.iter().any(|f| f.id == **id)) {
+                return Measure::NotMeasured(format!("cargo deny accepted {id} but did not print what it hits").into());
+            }
+            for f in notes {
+                let Some(reason) = entries.get(&f.id) else {
+                    return Measure::NotMeasured(
+                        format!("cargo deny printed {} as a note but named no `ignore` entry for it", f.id).into(),
+                    );
+                };
+                found.push(Finding {
                     entry: Entry::Accepts(reason.clone()),
                     ..f
-                }));
-                if found.len() == before {
-                    return Measure::NotMeasured(format!("cargo deny accepted {id} but did not print what it hits").into());
-                }
+                });
             }
             Measure::Found(found)
         }

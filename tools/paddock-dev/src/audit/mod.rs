@@ -6,8 +6,11 @@
 //! - `nightly`: does main have a finding? Every one is an `::error::` that names the advisory, the dependency path and the decision
 //!   step (an exception with a reason and no date, which the user approves, or a fix).
 //! - `compare`: does this change add one? The merge base's lockfiles are audited with the same tools ([`GitBase`]), and a finding
-//!   main has too is a `::warning::` (decided there). Only a finding the change adds fails. No list of accepted findings exists
-//!   (ER-46): main's own result is the reference, measured again each time.
+//!   main has too is a `::warning::` (decided there). Only a finding the change adds fails. Main's own result
+//!   is the reference, measured again each time.
+//!
+//! What is accepted stands in `ignore` of a deny.toml (cargo) and in scripts/npm-audit-allow.json (npm), and grows only with the user's approval
+//! (ER-46). Each run names every finding that they accept.
 //!
 //! The list of known holes is fetched once for the whole run ([`list`]).
 //!

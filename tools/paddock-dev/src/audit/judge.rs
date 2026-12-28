@@ -1,6 +1,6 @@
 //! What a change adds: the pure part of the audit. A finding the merge base has too was decided there, so it only warns; a finding
-//! the change introduces fails; a run that did not look is not measured and never counts as a pass (ER-33). No list of accepted
-//! findings is kept: main's findings are measured again on the merge base's lockfiles each time, so no list can grow silently (ER-46).
+//! the change introduces fails; a run that did not look is not measured and never counts as a pass (ER-33). Main's findings
+//! are measured again on the merge base's lockfiles each time. A finding that an exception accepts warns too, and is named in every run (ER-46).
 
 use super::allow::Exception;
 use super::parse::{Entry, Finding, Fix, Measure, Unmeasured};
