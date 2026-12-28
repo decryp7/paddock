@@ -1559,6 +1559,30 @@ mod tests {
     }
 
     #[test]
+    fn the_red_jobs_behind_the_first_page_of_a_run_are_compared_too() {
+        let r = triage_with(skipped(), 9021, None);
+        let of = |job: &str| -> Vec<String> {
+            let rows = r.rows.iter().filter(|x| x.job == job);
+            rows.map(|x| format!("{} {:?}", x.test.label(), x.status)).collect()
+        };
+        // It passed at its second try, which this test's settings count as failed; in 8226 the job was green.
+        assert_eq!(
+            of("app spotter (windows-latest)"),
+            [
+                "spotter-render::real_browser closing_quits_the_browser_by_itself_before_any_kill FlakyThisRun { also_on_baseline: Ok(false) }"
+            ]
+        );
+        // Both failed twice, and the job was green in 8226.
+        assert_eq!(
+            of("paddock-dev (windows-latest)"),
+            [
+                "paddock-dev::it plan_graph_ci::the_plan_job_log_and_outputs_under_the_graph_planner New",
+                "paddock-dev::it repo_graph_net::graph_train_replay_has_no_unlisted_narrowing New"
+            ]
+        );
+    }
+
+    #[test]
     fn a_job_no_main_run_ran_is_unknown_with_the_reason_never_new() {
         let mut f = skipped();
         let runs = f.take_runs().into_iter().filter(|r| r["id"] != 8226).collect();

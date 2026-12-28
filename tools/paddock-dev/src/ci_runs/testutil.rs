@@ -5,9 +5,6 @@ use crate::http::Http;
 use serde_json::Value;
 use std::collections::HashMap;
 
-/// The recordings that hold the first 50 jobs only, from before the recorder read every page: they are served as a run of 50 jobs.
-const CUT: [&str; 4] = ["8226", "9021", "9103", "10023"];
-
 /// Recorded replies: JSON by URL, job logs by job id, and job logs that fail.
 #[derive(Default)]
 pub struct Fake {
@@ -20,7 +17,7 @@ pub struct Fake {
 }
 
 impl Fake {
-    /// The replies recorded in a folder: `runs-1.json` (page 1 of the run list), `run-<id>.json` (one run), `jobs-<run>.json` (page 1 of a run's jobs) and
+    /// The replies recorded in a folder: `runs-1.json` (page 1 of the run list), `run-<id>.json` (one run), `jobs-<run>.json` (every job of a run) and
     /// `log-<job>.txt`, `runners.json` (the server's runners), `attempt-<run>-<n>.json` (the jobs of an earlier attempt) and `commit-<sha>.json` (a commit's parents), for `repo` on
     /// `https://gitea.invalid`. Anything else is a 404.
     pub fn from_dir(dir: &std::path::Path, repo: &str) -> Fake {
@@ -44,11 +41,10 @@ impl Fake {
                     serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap(),
                 );
             } else if let Some(id) = n.strip_prefix("jobs-").and_then(|r| r.strip_suffix(".json")) {
-                let mut recorded: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-                if CUT.contains(&id) {
-                    recorded["total_count"] = recorded["jobs"].as_array().unwrap().len().into();
-                }
-                f.jobs(&format!("{api}/runs/{id}"), &recorded);
+                f.jobs(
+                    &format!("{api}/runs/{id}"),
+                    &serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap(),
+                );
             } else if let Some((run, attempt)) = n
                 .strip_prefix("attempt-")
                 .and_then(|r| r.strip_suffix(".json"))

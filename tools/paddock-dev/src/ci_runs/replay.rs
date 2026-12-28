@@ -1672,7 +1672,8 @@ fn a_recorded_scheduled_run_with_only_its_plan_job_is_not_measured_by_the_fix_it
 
 /// The red jobs of run 10023 and what the reader says of the first error of each, written down from the run's jobs and
 /// logs: the escape monitor's token lacked a scope (403), a macOS paddock-dev test failed, WebKit's reference checks ended with exit 1
-/// after 437 passed, and `cargo deny` failed on an advisory in two jobs.
+/// after 437 passed, and `cargo deny` failed on an advisory in two jobs. The other nine are red too (a test of the rerun's quiet window in two jobs, a test
+/// that passed at its second try and counts as failed, `cargo deny` in six apps); the reader names them and says that it read the logs of the first five only.
 const NIGHTLY_RED: &[(&str, &str)] = &[
     (
         "escapes (did a plan drop a target that fails tonight?)",
@@ -1694,7 +1695,17 @@ const NIGHTLY_RED: &[(&str, &str)] = &[
         "quick checks (C99, audit, heavy tool)",
         "no error found; it ended with: advisories FAILED, bans ok, licenses ok, sources ok (step \"heavy tool, deny\" exited with code 1)",
     ),
+    ("paddock-dev (ubuntu-latest, 1/3)", LOG_NOT_READ),
+    ("paddock-dev (windows-latest)", LOG_NOT_READ),
+    ("crate (windows-latest)", LOG_NOT_READ),
+    ("app shell-demo (ubuntu-latest)", LOG_NOT_READ),
+    ("app workbench-demo (ubuntu-latest)", LOG_NOT_READ),
+    ("app dyno (ubuntu-latest)", LOG_NOT_READ),
+    ("app pitcrew (ubuntu-latest)", LOG_NOT_READ),
+    ("app pitwall (ubuntu-latest)", LOG_NOT_READ),
+    ("app spotter (ubuntu-latest)", LOG_NOT_READ),
 ];
+const LOG_NOT_READ: &str = "its log was not read (only the first 5 failed jobs are)";
 
 #[test]
 fn a_recorded_red_prints_the_error_of_its_failed_step_and_no_other_line() {

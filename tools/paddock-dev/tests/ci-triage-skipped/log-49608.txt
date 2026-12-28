@@ -1,0 +1,69 @@
+2026-11-24T21:43:08.0324554Z Job: paddock-dev
+2026-11-24T21:43:08.3364674Z ::group::Run actions/checkout@v4
+2026-11-24T21:43:22.9948460Z ::group::Run if not exist "%25ProgramFiles%25\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
+2026-11-24T21:43:23.1095537Z ::group::Run ./.gitea/actions/build-jobs
+2026-11-24T21:43:23.1160685Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-11-24T21:43:23.1612650Z ::group::Run bash "C:\gitea-runner\work\685c56f5a4accd9a\hostexecutor/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-11-24T21:43:28.4281381Z ::group::Run ./.gitea/actions/job-isolation
+2026-11-24T21:43:28.4313197Z ::group::Run bash "C:\gitea-runner\work\685c56f5a4accd9a\hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-11-24T21:43:35.1671379Z ::group::Run ./.gitea/actions/kept-clone
+2026-11-24T21:43:35.1690078Z ::group::Run bash "C:\gitea-runner\work\685c56f5a4accd9a\hostexecutor/.gitea/actions/kept-clone/../../../conformance/ci/kit.sh" host kept-clone "$NAME" "$PROFILE" "$FRESH"
+2026-11-24T21:43:41.8640501Z ::group::Run ./.gitea/actions/build-folder
+2026-11-24T21:43:41.8666098Z ::group::Run bash "C:\gitea-runner\work\685c56f5a4accd9a\hostexecutor/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host build-folder "$WORKSPACE" "$NAME"
+2026-11-24T21:43:43.1159577Z ::group::Run ./.gitea/actions/setup-rust
+2026-11-24T21:43:43.1199266Z ::group::Run set -euo pipefail
+2026-11-24T21:43:50.8302146Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-11-24T21:43:50.8397893Z ::group::Run if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "C:\gitea-runner\work\685c56f5a4accd9a\hostexecutor/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+2026-11-24T21:43:50.9189882Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-11-24T21:43:52.9463952Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-11-24T21:43:53.0172653Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-11-24T21:43:57.1159351Z ::group::Run ./.gitea/actions/host-tools
+2026-11-24T21:43:57.1186497Z ::group::Run bash "C:\gitea-runner\work\685c56f5a4accd9a\hostexecutor/.gitea/actions/host-tools/../../../conformance/ci/kit.sh" host host-tools
+2026-11-24T21:43:58.2471306Z ::group::Run cargo metadata --locked --format-version 1 > /dev/null || {
+2026-11-24T21:44:00.2734462Z ::group::Run cargo fmt --check
+2026-11-24T21:44:03.7593845Z ::group::Run cargo clippy --all-targets --locked -- -D warnings
+2026-11-24T21:44:51.2067742Z ::group::Run for t in heavy; do
+2026-11-24T21:44:52.5941761Z ::group::Run # The plan's selection has no test of this workspace (its gates still run above): nothing to test, said, never a filter that selects none.
+2026-11-24T21:46:48.2295341Z [32;1m    Starting[0m [1m2022[0m tests across [1m3[0m binaries ([1m111[0m tests [33;1mskipped[0m via [1mprofile.ci.default-filter[0m)
+2026-11-24T21:58:07.4782811Z [35;1m  TRY 1 FAIL[0m [   7.718s] (─────────) [35;1mpaddock-dev::it[0m [36mplan_graph_ci[0m[36m::[0m[34;1mthe_plan_job_log_and_outputs_under_the_graph_planner[0m
+2026-11-24T21:58:07.4786061Z     [0m[31;1mthread 'plan_graph_ci::the_plan_job_log_and_outputs_under_the_graph_planner' (18616) panicked at tests\it\plan_graph_ci.rs:39:5:[0m
+2026-11-24T21:58:07.4786061Z     [31;1mthe fixture's app job[0m
+2026-11-24T21:58:13.2779762Z [31;1m  TRY 2 FAIL[0m [   5.797s] (1951/2022) [35;1mpaddock-dev::it[0m [36mplan_graph_ci[0m[36m::[0m[34;1mthe_plan_job_log_and_outputs_under_the_graph_planner[0m
+2026-11-24T21:58:13.2779762Z     [0m[31;1mthread 'plan_graph_ci::the_plan_job_log_and_outputs_under_the_graph_planner' (15172) panicked at tests\it\plan_graph_ci.rs:39:5:[0m
+2026-11-24T21:58:13.2779762Z     [31;1mthe fixture's app job[0m
+2026-11-24T21:59:25.4850874Z [35;1m  TRY 1 FAIL[0m [  21.523s] (─────────) [35;1mpaddock-dev::it[0m [36mrepo_graph_net[0m[36m::[0m[34;1mgraph_train_replay_has_no_unlisted_narrowing[0m
+2026-11-24T21:59:25.4858041Z     [0m[31;1mthread 'repo_graph_net::graph_train_replay_has_no_unlisted_narrowing' (16996) panicked at tests\it\repo_graph_net.rs:233:5:[0m
+2026-11-24T21:59:25.4858041Z     [31;1mthe range holds the member commits of trains 15 to 20, not 0[0m
+2026-11-24T21:59:42.3425706Z [31;1m  TRY 2 FAIL[0m [  16.848s] (1990/2022) [35;1mpaddock-dev::it[0m [36mrepo_graph_net[0m[36m::[0m[34;1mgraph_train_replay_has_no_unlisted_narrowing[0m
+2026-11-24T21:59:42.3427009Z     [0m[31;1mthread 'repo_graph_net::graph_train_replay_has_no_unlisted_narrowing' (13332) panicked at tests\it\repo_graph_net.rs:233:5:[0m
+2026-11-24T21:59:42.3427009Z     [31;1mthe range holds the member commits of trains 15 to 20, not 0[0m
+2026-11-24T22:02:07.3594044Z [31;1m     Summary[0m [ 919.119s] [1m2022[0m tests run: [1m2020[0m [32;1mpassed[0m ([1m5[0m [33;1mslow[0m, [1m1[0m [33;1mleaky[0m), [1m2[0m [31;1mfailed[0m, [1m111[0m [33;1mskipped[0m
+2026-11-24T22:02:07.3594044Z [31;1m  TRY 2 FAIL[0m [   5.797s] (1951/2022) [35;1mpaddock-dev::it[0m [36mplan_graph_ci[0m[36m::[0m[34;1mthe_plan_job_log_and_outputs_under_the_graph_planner[0m
+2026-11-24T22:02:07.3594044Z     [0m[31;1mthread 'plan_graph_ci::the_plan_job_log_and_outputs_under_the_graph_planner' (15172) panicked at tests\it\plan_graph_ci.rs:39:5:[0m
+2026-11-24T22:02:07.3594044Z     [31;1mthe fixture's app job[0m
+2026-11-24T22:02:07.3594044Z [31;1m  TRY 2 FAIL[0m [  16.848s] (1990/2022) [35;1mpaddock-dev::it[0m [36mrepo_graph_net[0m[36m::[0m[34;1mgraph_train_replay_has_no_unlisted_narrowing[0m
+2026-11-24T22:02:07.3600711Z     [0m[31;1mthread 'repo_graph_net::graph_train_replay_has_no_unlisted_narrowing' (13332) panicked at tests\it\repo_graph_net.rs:233:5:[0m
+2026-11-24T22:02:07.3600711Z     [31;1mthe range holds the member commits of trains 15 to 20, not 0[0m
+2026-11-24T22:02:07.3947155Z [31;1merror[0m: test run failed
+2026-11-24T22:02:07.4211939Z ##[error]Process completed with exit code 100.
+2026-11-24T22:02:07.4242348Z ::group::Run ./dev ci test-cost --wall-asserts --report "$RUNNER_TEMP/test-cost-9021-1.jsonl"
+2026-11-24T22:02:10.2646948Z ::group::Run ./.gitea/actions/prune-build-folder
+2026-11-24T22:02:10.2680015Z ::group::Run bash "C:\gitea-runner\work\685c56f5a4accd9a\hostexecutor/.gitea/actions/prune-build-folder/../../../conformance/ci/kit.sh" host prune-build-folder "$MAX_GB" "$DROP_BUNDLES" || echo "::warning::prune-build-folder did not run (exit $?); it never fails a job."
+2026-11-24T22:02:12.2686306Z ::group::Run ./.gitea/actions/sccache-stats
+2026-11-24T22:02:12.2715966Z ::group::Run bash "C:\gitea-runner\work\685c56f5a4accd9a\hostexecutor/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-11-24T22:02:13.2953618Z ::group::Run ./.gitea/actions/job-isolation
+2026-11-24T22:02:13.2970311Z ::group::Run bash "C:\gitea-runner\work\685c56f5a4accd9a\hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-11-24T22:02:14.9654803Z Success - Post ./.gitea/actions/job-isolation
+2026-11-24T22:02:14.9693008Z Success - Post ./.gitea/actions/sccache-stats
+2026-11-24T22:02:14.9725313Z Success - Post ./.gitea/actions/prune-build-folder
+2026-11-24T22:02:14.9764361Z Success - Post ./.gitea/actions/host-tools
+2026-11-24T22:02:14.9809321Z Success - Post ./dev tool cache
+2026-11-24T22:02:14.9827942Z Success - Post ./.gitea/actions/setup-rust
+2026-11-24T22:02:14.9865223Z Success - Post ./.gitea/actions/build-folder
+2026-11-24T22:02:14.9897887Z Success - Post ./.gitea/actions/kept-clone
+2026-11-24T22:02:14.9942262Z Success - Post ./.gitea/actions/job-isolation
+2026-11-24T22:02:14.9996584Z Success - Post ./dev tool cache
+2026-11-24T22:02:15.0017676Z Success - Post ./.gitea/actions/build-jobs
+2026-11-24T22:02:18.5293572Z Success - Post actions/checkout@v4
+2026-11-24T22:02:18.5672507Z Cleaning up container for job paddock-dev (windows-latest)
+2026-11-24T22:02:19.6920213Z Job failed

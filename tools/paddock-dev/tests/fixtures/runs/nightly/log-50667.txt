@@ -1,0 +1,49 @@
+2026-11-25T21:35:58.2774389Z Job: app
+2026-11-25T21:35:58.6847883Z ::group::Run actions/checkout@v4
+2026-11-25T21:36:23.8952717Z ::group::Run if not exist "%25ProgramFiles%25\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
+2026-11-25T21:36:23.9595132Z ::group::Run ./.gitea/actions/build-jobs
+2026-11-25T21:36:23.9636370Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-11-25T21:36:23.9860506Z ::group::Run bash "C:\gitea-runner\work\2975a5eac7ca174e\hostexecutor/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-11-25T21:36:28.0343160Z ::group::Run ./.gitea/actions/job-isolation
+2026-11-25T21:36:28.0376981Z ::group::Run bash "C:\gitea-runner\work\2975a5eac7ca174e\hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-11-25T21:36:32.1167382Z ::group::Run ./.gitea/actions/kept-clone
+2026-11-25T21:36:32.1190227Z ::group::Run bash "C:\gitea-runner\work\2975a5eac7ca174e\hostexecutor/.gitea/actions/kept-clone/../../../conformance/ci/kit.sh" host kept-clone "$NAME" "$PROFILE" "$FRESH"
+2026-11-25T21:37:30.2563801Z ::group::Run ./.gitea/actions/build-folder
+2026-11-25T21:37:30.2621788Z ::group::Run bash "C:\gitea-runner\work\2975a5eac7ca174e\hostexecutor/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host build-folder "$WORKSPACE" "$NAME"
+2026-11-25T21:37:32.9862898Z ::group::Run ./.gitea/actions/setup-rust
+2026-11-25T21:37:32.9905390Z ::group::Run set -euo pipefail
+2026-11-25T21:37:43.9846006Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-11-25T21:37:43.9966804Z ::group::Run if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "C:\gitea-runner\work\2975a5eac7ca174e\hostexecutor/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+2026-11-25T21:37:44.1360783Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-11-25T21:37:48.0667121Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-11-25T21:37:48.1625157Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-11-25T21:37:53.1836083Z ::group::Run ./.gitea/actions/host-tools
+2026-11-25T21:37:53.1897542Z ::group::Run bash "C:\gitea-runner\work\2975a5eac7ca174e\hostexecutor/.gitea/actions/host-tools/../../../conformance/ci/kit.sh" host host-tools
+2026-11-25T21:37:55.1828199Z ::group::Run ./.gitea/actions/app-gates
+2026-11-25T21:37:55.2044753Z ::group::Run set -uo pipefail
+2026-11-25T21:39:09.6412403Z [32;1m    Starting[0m [1m442[0m tests across [1m10[0m binaries
+2026-11-25T21:39:28.6961766Z [32;1m     Summary[0m [  19.052s] [1m442[0m tests run: [1m442[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-11-25T21:39:28.9703531Z ::group::Run ./.gitea/actions/host-cleanup
+2026-11-25T21:39:28.9760447Z ::group::Run args=(--id "$APP_ID")
+2026-11-25T21:39:31.8171808Z ::group::Run ./.gitea/actions/prune-build-folder
+2026-11-25T21:39:31.8242072Z ::group::Run bash "C:\gitea-runner\work\2975a5eac7ca174e\hostexecutor/.gitea/actions/prune-build-folder/../../../conformance/ci/kit.sh" host prune-build-folder "$MAX_GB" "$DROP_BUNDLES" || echo "::warning::prune-build-folder did not run (exit $?); it never fails a job."
+2026-11-25T21:39:58.0083840Z ::group::Run ./.gitea/actions/sccache-stats
+2026-11-25T21:39:58.0108035Z ::group::Run bash "C:\gitea-runner\work\2975a5eac7ca174e\hostexecutor/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-11-25T21:39:59.6957157Z ::group::Run ./.gitea/actions/job-isolation
+2026-11-25T21:39:59.6990959Z ::group::Run bash "C:\gitea-runner\work\2975a5eac7ca174e\hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-11-25T21:40:02.3843845Z Success - Post ./.gitea/actions/job-isolation
+2026-11-25T21:40:02.3876592Z Success - Post ./.gitea/actions/sccache-stats
+2026-11-25T21:40:02.3920207Z Success - Post ./.gitea/actions/prune-build-folder
+2026-11-25T21:40:02.3964970Z Success - Post ./.gitea/actions/host-cleanup
+2026-11-25T21:40:02.4004324Z Success - Post ./.gitea/actions/app-gates
+2026-11-25T21:40:02.4055690Z Success - Post ./.gitea/actions/host-tools
+2026-11-25T21:40:02.4123896Z Success - Post ./dev tool cache
+2026-11-25T21:40:02.4158569Z Success - Post ./.gitea/actions/setup-rust
+2026-11-25T21:40:02.4192834Z Success - Post ./.gitea/actions/build-folder
+2026-11-25T21:40:02.4231119Z Success - Post ./.gitea/actions/kept-clone
+2026-11-25T21:40:02.4283466Z Success - Post ./.gitea/actions/job-isolation
+2026-11-25T21:40:02.4368768Z Success - Post ./dev tool cache
+2026-11-25T21:40:02.4402180Z Success - Post ./.gitea/actions/build-jobs
+2026-11-25T21:40:09.4348433Z Success - Post actions/checkout@v4
+2026-11-25T21:40:09.4389874Z Cleaning up container for job app pitcrew (windows-latest)
+2026-11-25T21:40:16.9950175Z Job succeeded

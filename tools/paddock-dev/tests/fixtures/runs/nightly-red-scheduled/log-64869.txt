@@ -1,0 +1,53 @@
+2026-12-09T21:18:37.5466737Z Job: paddock-dev
+2026-12-09T21:18:37.5734034Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-09T21:18:55.8869815Z ::group::Run if not exist "%25ProgramFiles%25\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
+2026-12-09T21:18:56.0518318Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-09T21:18:56.0665471Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-09T21:18:56.1460572Z ::group::Run bash "C:\gitea-runner\work\1c1f833fa6c04918\hostexecutor/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-09T21:19:00.6159548Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-09T21:19:00.6191837Z ::group::Run bash "C:\gitea-runner\work\1c1f833fa6c04918\hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-09T21:19:04.6858582Z ::group::Run ./.gitea/actions/kept-clone
+2026-12-09T21:19:04.6874991Z ::group::Run bash "C:\gitea-runner\work\1c1f833fa6c04918\hostexecutor/.gitea/actions/kept-clone/../../../conformance/ci/kit.sh" host kept-clone "$NAME" "$PROFILE" "$FRESH"
+2026-12-09T21:21:01.3286015Z ::group::Run ./.gitea/actions/build-folder
+2026-12-09T21:21:01.3312550Z ::group::Run bash "C:\gitea-runner\work\1c1f833fa6c04918\hostexecutor/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host build-folder "$WORKSPACE" "$NAME"
+2026-12-09T21:21:02.4624502Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-09T21:21:02.4646517Z ::group::Run set -euo pipefail
+2026-12-09T21:21:11.0920268Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-09T21:21:11.1233620Z ::group::Run if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "C:\gitea-runner\work\1c1f833fa6c04918\hostexecutor/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+2026-12-09T21:21:11.2584704Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-09T21:21:14.4157956Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-09T21:21:14.5256972Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-09T21:21:18.8771733Z ::group::Run ./.gitea/actions/host-tools
+2026-12-09T21:21:18.8804256Z ::group::Run bash "C:\gitea-runner\work\1c1f833fa6c04918\hostexecutor/.gitea/actions/host-tools/../../../conformance/ci/kit.sh" host host-tools
+2026-12-09T21:21:20.6135474Z ::group::Run cargo metadata --locked --format-version 1 > /dev/null || {
+2026-12-09T21:21:22.6560580Z ::group::Run cargo fmt --check
+2026-12-09T21:21:29.7860146Z ::group::Run cargo clippy --all-targets --locked -- -D warnings
+2026-12-09T21:22:29.4848691Z ::group::Run for t in throttle; do
+2026-12-09T21:22:30.2075536Z ::group::Run # The plan's selection has no test of this workspace (its gates still run above): nothing to test, said, never a filter that selects none.
+2026-12-09T21:24:19.5647787Z [32;1m    Starting[0m [1m3114[0m tests across [1m3[0m binaries ([1m113[0m tests [33;1mskipped[0m via [1mprofile.ci.default-filter[0m)
+2026-12-09T21:24:58.8204810Z [35;1m  TRY 1 FAIL[0m [   0.075s] (─────────) [35;1mpaddock-dev[0m [36mci_runs::rule54::tests[0m[36m::[0m[34;1mthe_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only[0m
+2026-12-09T21:24:58.8212222Z     [0m[31;1mthread 'ci_runs::rule54::tests::the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only' (7820) panicked at src\ci_runs\rule54\tests.rs:829:31:[0m
+2026-12-09T21:24:58.8212222Z     [31;1mcalled `Result::unwrap()` on an `Err` value: "not rerun: it is 21:24 UTC, inside the nightly's quiet window 20:30 to 22:30 UTC: nothing starts now; run it again after 22:30 UTC"[0m
+2026-12-09T21:24:58.8677099Z [31;1m  TRY 2 FAIL[0m [   0.045s] ( 717/3114) [35;1mpaddock-dev[0m [36mci_runs::rule54::tests[0m[36m::[0m[34;1mthe_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only[0m
+2026-12-09T21:24:58.8677099Z     [0m[31;1mthread 'ci_runs::rule54::tests::the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only' (9744) panicked at src\ci_runs\rule54\tests.rs:829:31:[0m
+2026-12-09T21:24:58.8677099Z     [31;1mcalled `Result::unwrap()` on an `Err` value: "not rerun: it is 21:24 UTC, inside the nightly's quiet window 20:30 to 22:30 UTC: nothing starts now; run it again after 22:30 UTC"[0m
+2026-12-09T21:53:45.8406871Z [31;1m     Summary[0m [1766.283s] [1m3114[0m tests run: [1m3113[0m [32;1mpassed[0m ([1m11[0m [33;1mslow[0m, [1m1[0m [33;1mleaky[0m), [1m1[0m [31;1mfailed[0m, [1m113[0m [33;1mskipped[0m
+2026-12-09T21:53:45.8406871Z [31;1m  TRY 2 FAIL[0m [   0.045s] ( 717/3114) [35;1mpaddock-dev[0m [36mci_runs::rule54::tests[0m[36m::[0m[34;1mthe_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only[0m
+2026-12-09T21:53:45.8406871Z     [0m[31;1mthread 'ci_runs::rule54::tests::the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only' (9744) panicked at src\ci_runs\rule54\tests.rs:829:31:[0m
+2026-12-09T21:53:45.8406871Z     [31;1mcalled `Result::unwrap()` on an `Err` value: "not rerun: it is 21:24 UTC, inside the nightly's quiet window 20:30 to 22:30 UTC: nothing starts now; run it again after 22:30 UTC"[0m
+2026-12-09T21:53:45.9045536Z [31;1merror[0m: test run failed
+2026-12-09T21:53:45.9342747Z ##[error]Process completed with exit code 100.
+2026-12-09T21:53:45.9363493Z ::group::Run [ -s "$RUNNER_TEMP/nextest-paddock-dev.log" ] || { echo "::notice::test-cache: no nextest output to record"; exit 0; }
+2026-12-09T21:53:58.4307717Z ::group::Run ./dev ci test-cost --wall-asserts --report "$RUNNER_TEMP/test-cost-10023-1.jsonl"
+2026-12-09T21:54:02.7977153Z ::group::Run ./.gitea/actions/prune-build-folder
+2026-12-09T21:54:02.8013820Z ::group::Run bash "C:\gitea-runner\work\1c1f833fa6c04918\hostexecutor/.gitea/actions/prune-build-folder/../../../conformance/ci/kit.sh" host prune-build-folder "$MAX_GB" "$DROP_BUNDLES" || echo "::warning::prune-build-folder did not run (exit $?); it never fails a job."
+2026-12-09T21:54:06.7984413Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-09T21:54:06.8010518Z ::group::Run bash "C:\gitea-runner\work\1c1f833fa6c04918\hostexecutor/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-09T21:54:08.0104308Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-09T21:54:08.0123326Z ::group::Run bash "C:\gitea-runner\work\1c1f833fa6c04918\hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-09T21:54:09.5849424Z ::group::Run ./.gitea/actions/job-record
+2026-12-09T21:54:09.5873692Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-09T21:54:11.3936054Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-09T21:54:15.8822813Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-09T21:54:15.8828899Z Cleaning up container for job paddock-dev (windows-latest)
+2026-12-09T21:54:18.2429809Z Job failed

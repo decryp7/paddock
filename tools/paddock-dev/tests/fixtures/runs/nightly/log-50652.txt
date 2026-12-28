@@ -1,0 +1,60 @@
+2026-11-25T21:07:05.3443834Z Job: bundle
+2026-11-25T21:07:06.2568843Z ::group::Run if [ "$PADDOCK_REF" != "$SHA" ]; then
+2026-11-25T21:07:06.3428756Z ::group::Run actions/checkout@v4
+2026-11-25T21:07:15.3139842Z ::group::Run ./.gitea/actions/build-jobs
+2026-11-25T21:07:15.3244765Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-11-25T21:07:15.3370734Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-11-25T21:07:15.4421808Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-11-25T21:07:15.6094407Z ::group::Run ./.gitea/actions/job-isolation
+2026-11-25T21:07:15.6195333Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-11-25T21:07:15.7778556Z ::group::Run ./.gitea/actions/build-folder
+2026-11-25T21:07:15.7927429Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host build-folder "$WORKSPACE" "$NAME"
+2026-11-25T21:07:15.9447290Z ::group::Run ./.gitea/actions/setup-rust
+2026-11-25T21:07:15.9552042Z ::group::Run set -euo pipefail
+2026-11-25T21:07:16.1079884Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-11-25T21:07:16.1183675Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-11-25T21:07:16.2490542Z ::group::Run if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "/workspace/example/paddock/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+2026-11-25T21:07:16.3291389Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-11-25T21:07:16.4636097Z ::group::Run set -euo pipefail
+2026-11-25T21:07:17.1217805Z ::group::Run set -euo pipefail
+2026-11-25T21:07:17.2329342Z ::group::Run ./.gitea/actions/node-caches
+2026-11-25T21:07:17.2624440Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-11-25T21:07:17.2750549Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-11-25T21:07:17.3780630Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/node-caches/../../../conformance/ci/kit.sh" host node-caches "$ANGULAR_DIR" "$NAME"
+2026-11-25T21:07:17.4877237Z ::group::Run echo "version=$(node --version 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
+2026-11-25T21:07:17.6395741Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-11-25T21:07:19.2243050Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-11-25T21:07:19.5857820Z ::group::Run # One reader of the cache steps' outputs (ADR 0115): exact, partial or miss from cache-hit and cache-matched-key. The save is
+2026-11-25T21:07:19.7029994Z ::group::Run ./.gitea/actions/build-env
+2026-11-25T21:07:19.7168085Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/build-env/../../../conformance/ci/kit.sh" build-env
+2026-11-25T21:07:19.8959788Z ::group::Run ./.gitea/actions/tauri-bundle
+2026-11-25T21:07:19.9109060Z ::group::Run set -euo pipefail
+2026-11-25T21:07:20.0247530Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-11-25T21:07:20.7192898Z ::group::Run ./.gitea/actions/cache-report
+2026-11-25T21:07:20.7329735Z ::group::Run r="/workspace/example/paddock/.gitea/actions/cache-report/../../../conformance/ci/cache-report.sh"
+2026-11-25T21:07:20.8408369Z ::group::Run args=(--app-dir "$APP_DIR" --root "${ROOT:-$APP_DIR}")
+2026-11-25T21:14:49.4987393Z ::group::Run ./.gitea/actions/sccache-stats
+2026-11-25T21:14:49.5165017Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-11-25T21:14:49.7595873Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2026-11-25T21:14:49.9039561Z ::group::Run actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5
+2026-11-25T21:15:01.3488463Z ::group::Run ./.gitea/actions/job-isolation
+2026-11-25T21:15:01.3787514Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-11-25T21:15:01.7469219Z Success - Post ./.gitea/actions/job-isolation
+2026-11-25T21:15:01.8402858Z Success - Post ./.gitea/actions/sccache-stats
+2026-11-25T21:15:01.9093516Z Success - Post ./.gitea/actions/cache-report
+2026-11-25T21:15:02.2047717Z Success - Post actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-11-25T21:15:02.2449507Z Success - Post ./.gitea/actions/tauri-bundle
+2026-11-25T21:15:02.3120764Z Success - Post ./.gitea/actions/build-env
+2026-11-25T21:15:03.0126047Z Success - Post Angular build cache
+2026-11-25T21:15:03.2367162Z Success - Post npm download cache
+2026-11-25T21:15:03.2721630Z Success - Post ./dev tool cache
+2026-11-25T21:15:03.2999247Z Success - Post ./.gitea/actions/node-caches
+2026-11-25T21:15:03.3392079Z Success - Post ./dev tool cache
+2026-11-25T21:15:03.3686618Z Success - Post ./.gitea/actions/setup-rust
+2026-11-25T21:15:03.4014807Z Success - Post ./.gitea/actions/build-folder
+2026-11-25T21:15:03.4369197Z Success - Post ./.gitea/actions/job-isolation
+2026-11-25T21:15:03.4820590Z Success - Post ./dev tool cache
+2026-11-25T21:15:03.5109782Z Success - Post ./.gitea/actions/build-jobs
+2026-11-25T21:15:03.7431818Z Success - Post actions/checkout@v4
+2026-11-25T21:15:03.9257774Z Cleaning up container for job bundle (ubuntu-latest)
+2026-11-25T21:15:04.9523009Z Job succeeded

@@ -3,8 +3,8 @@
 //!
 //! A recording is kept in git for good, and the API's answers carry people and machines: full names, e-mail addresses, avatar
 //! links, logins and runner host names. [`scrub`] replaces them with invented values before anything is written, and conformance
-//! C110 fails any fixture that still holds one. The recorder writes, per run, `run-<id>.json`, `jobs-<id>.json` (the first page of
-//! jobs) and `log-<job>.txt` for each job that ran (only the lines the readers need, see [`trim_log`]: the plan job's scope line, the
+//! C110 fails any fixture that still holds one. The recorder writes, per run, `run-<id>.json`, `jobs-<id>.json` (every
+//! job) and `log-<job>.txt` for each job that ran (only the lines the readers need, see [`trim_log`]: the plan job's scope line, the
 //! nextest and Playwright result lines), `attempt-<run>-<n>.json` for each earlier attempt of a rerun run, `commit-<sha>.json` (the
 //! parents only) for the head of a `trial/` run, and one `runs-1.json` listing the recorded runs, which is the layout of
 //! [`Fake::from_dir`](super::testutil::Fake::from_dir). `--name <shape>` records into `tests/fixtures/runs/<shape>/`, the shapes the

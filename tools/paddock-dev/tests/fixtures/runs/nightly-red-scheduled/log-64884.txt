@@ -1,0 +1,400 @@
+2026-12-09T21:39:27.6468052Z Job: app
+2026-12-09T21:39:31.7492550Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-09T21:39:41.7268435Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-09T21:39:41.7356365Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-09T21:39:41.7456693Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-09T21:39:41.8126814Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-09T21:39:42.3569267Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "af4f35d479b43027078074cc3db27c33c92f480e"
+2026-12-09T21:39:42.4484339Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-af4f35d479b43027078074cc3db27c33c92f480e"
+2026-12-09T21:39:42.7517863Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-af4f35d479b43027078074cc3db27c33c92f480e"
+2026-12-09T21:39:42.8630181Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-09T21:39:43.1875640Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-09T21:39:43.1975069Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-09T21:39:43.3809038Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-09T21:39:43.3927792Z ::group::Run set -euo pipefail
+2026-12-09T21:39:43.5382396Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-09T21:39:43.5695538Z ::group::Run if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "/workspace/example/paddock/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+2026-12-09T21:39:43.6251334Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-09T21:39:43.7787534Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-09T21:39:43.9572709Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-09T21:39:44.6222945Z ::group::Run ./.gitea/actions/node-caches
+2026-12-09T21:39:44.6351893Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-09T21:39:44.6764555Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/node-caches/../../../conformance/ci/kit.sh" host node-caches "$ANGULAR_DIR" "$NAME"
+2026-12-09T21:39:44.9362863Z ::group::Run echo "version=$(node --version 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
+2026-12-09T21:39:45.1169362Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-09T21:39:46.8643221Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-09T21:39:47.7868568Z ::group::Run # One reader of the cache steps' outputs (ADR 0115): exact, partial or miss from cache-hit and cache-matched-key. The save is
+2026-12-09T21:39:47.9136732Z ::group::Run npm ci
+2026-12-09T21:40:37.2013470Z ::group::Run ./.gitea/actions/app-gates
+2026-12-09T21:40:37.2125472Z ::group::Run ./dev ci run "$APP" prepare
+2026-12-09T21:40:45.5010959Z ::group::Run ./dev ci run "$APP" checks
+2026-12-09T21:42:01.2039446Z [32;1m    Starting[0m [1m10[0m tests across [1m1[0m binary
+2026-12-09T21:42:05.0054617Z [32;1m     Summary[0m [   3.802s] [1m10[0m tests run: [1m10[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-09T21:42:05.0521424Z ::group::Run taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32
+2026-12-09T21:42:05.1160182Z ::group::Run bail() {
+2026-12-09T21:42:06.3133994Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/app-gates/../../../scripts/notices.sh" "$APP" --check
+2026-12-09T21:42:51.4299428Z ::group::Run ./dev ci run "$APP" rustChecks
+2026-12-09T21:45:42.1710098Z [32;1m    Starting[0m [1m13[0m tests across [1m1[0m binary
+2026-12-09T21:45:43.0551436Z [32;1m     Summary[0m [   0.884s] [1m13[0m tests run: [1m13[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-09T21:45:43.1375939Z ::group::Run set -uo pipefail
+2026-12-09T21:50:18.8520255Z [32;1m    Starting[0m [1m3040[0m tests across [1m70[0m binaries ([1m16[0m tests [33;1mskipped[0m)
+2026-12-09T21:51:52.0320241Z [32;1m     Summary[0m [  93.179s] [1m3040[0m tests run: [1m3040[0m [32;1mpassed[0m, [1m16[0m [33;1mskipped[0m
+2026-12-09T21:51:53.5894480Z ::error::failed (exit 1): cargo deny --all-features --workspace check
+2026-12-09T21:51:53.5907524Z ::endgroup::
+2026-12-09T21:51:53.6239925Z ##[error]Process completed with exit code 1.
+2026-12-09T21:51:53.6365699Z ::group::Run ./dev ci run "$APP" ui
+2026-12-09T21:53:04.2043017Z [1m[30m[46m RUN [49m[39m[22m [36mv5.0.5 [39m[90m/workspace/example/paddock/apps/dyno/app[39m
+2026-12-09T21:53:15.1205682Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/issues/issues-page.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 7486[2mms[22m[39m
+2026-12-09T21:53:17.2117216Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/disk-map/disk-map-page.spec.ts [2m([22m[2m43 tests[22m[2m)[22m[33m 9603[2mms[22m[39m
+2026-12-09T21:53:17.8602717Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/settings-page.spec.ts [2m([22m[2m19 tests[22m[2m)[22m[33m 9791[2mms[22m[39m
+2026-12-09T21:53:21.4804358Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/processes/processes-page-actions.spec.ts [2m([22m[2m13 tests[22m[2m)[22m[33m 6094[2mms[22m[39m
+2026-12-09T21:53:22.6434324Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/network/network-page.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[33m 5179[2mms[22m[39m
+2026-12-09T21:53:22.7741571Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/extras/extras-page.spec.ts [2m([22m[2m21 tests[22m[2m)[22m[33m 15027[2mms[22m[39m
+2026-12-09T21:53:22.9226661Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/widget-choosers.spec.ts [2m([22m[2m22 tests[22m[2m)[22m[33m 4970[2mms[22m[39m
+2026-12-09T21:53:25.6292837Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/lists/lists-page.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[33m 2796[2mms[22m[39m
+2026-12-09T21:53:25.8433593Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/processes/processes-page.spec.ts [2m([22m[2m14 tests[22m[2m)[22m[33m 4293[2mms[22m[39m
+2026-12-09T21:53:25.9348069Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/recorder/recorder-page.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 3022[2mms[22m[39m
+2026-12-09T21:53:26.4216136Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/counters/counters-page.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 3384[2mms[22m[39m
+2026-12-09T21:53:27.6772150Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/alarms/alarms-page.spec.ts [2m([22m[2m34 tests[22m[2m)[22m[33m 19951[2mms[22m[39m
+2026-12-09T21:53:27.8700484Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/helper-card.spec.ts [2m([22m[2m17 tests[22m[2m)[22m[33m 1389[2mms[22m[39m
+2026-12-09T21:53:27.9371720Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/map/map-page.spec.ts [2m([22m[2m16 tests[22m[2m)[22m[33m 1850[2mms[22m[39m
+2026-12-09T21:53:28.0536270Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/reports/reports-page.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 2106[2mms[22m[39m
+2026-12-09T21:53:28.2441515Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/health/health-page.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 2507[2mms[22m[39m
+2026-12-09T21:53:29.3112455Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/throttling/throttling-page.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 1559[2mms[22m[39m
+2026-12-09T21:53:29.4638452Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/tray/tray.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 1327[2mms[22m[39m
+2026-12-09T21:53:29.8354212Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/widgets/widgets-ui.spec.ts [2m([22m[2m22 tests[22m[2m)[22m[33m 1727[2mms[22m[39m
+2026-12-09T21:53:29.9029629Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/power/schedule-tab.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 1718[2mms[22m[39m
+2026-12-09T21:53:30.2474162Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/power/power-page.spec.ts [2m([22m[2m14 tests[22m[2m)[22m[33m 1669[2mms[22m[39m
+2026-12-09T21:53:30.5820186Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/processes/process-details.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 1040[2mms[22m[39m
+2026-12-09T21:53:30.8451268Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/dashboard/dashboard-cards.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[33m 929[2mms[22m[39m
+2026-12-09T21:53:31.0425311Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/power/wake-devices.spec.ts [2m([22m[2m13 tests[22m[2m)[22m[33m 1635[2mms[22m[39m
+2026-12-09T21:53:31.3681047Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/power/sleep-tab.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[33m 1389[2mms[22m[39m
+2026-12-09T21:53:31.5760404Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/chart.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 653[2mms[22m[39m
+2026-12-09T21:53:31.6024221Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/alarms/rule-dialog.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[33m 1251[2mms[22m[39m
+2026-12-09T21:53:31.9366879Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/processes/process-dialogs.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[33m 791[2mms[22m[39m
+2026-12-09T21:53:31.9385390Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shell/dialogs.spec.ts [2m([22m[2m15 tests[22m[2m)[22m[33m 1112[2mms[22m[39m
+2026-12-09T21:53:32.2342158Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/tool-card.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[33m 562[2mms[22m[39m
+2026-12-09T21:53:32.3031794Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/firewall/firewall-page.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 855[2mms[22m[39m
+2026-12-09T21:53:32.3319122Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/lookup/lookup-dialogs.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 679[2mms[22m[39m
+2026-12-09T21:53:32.5330246Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/power/energy-tab.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[33m 504[2mms[22m[39m
+2026-12-09T21:53:32.5477798Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock-backend.spec.ts [2m([22m[2m75 tests[22m[2m)[22m[33m 536[2mms[22m[39m
+2026-12-09T21:53:32.7427382Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/disk-map.store.spec.ts [2m([22m[2m40 tests[22m[2m)[22m[33m 318[2mms[22m[39m
+2026-12-09T21:53:32.8052859Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/why-slow/why-slow-page.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 465[2mms[22m[39m
+2026-12-09T21:53:32.8310798Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/metric-readings.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 233[2mms[22m[39m
+2026-12-09T21:53:32.8359645Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/inventory/inventory-page.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[33m 382[2mms[22m[39m
+2026-12-09T21:53:32.9275333Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/inventory/hardware-components.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[33m 324[2mms[22m[39m
+2026-12-09T21:53:33.0209205Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/tray-availability.store.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 167[2mms[22m[39m
+2026-12-09T21:53:33.0479316Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shell/navigate.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 160[2mms[22m[39m
+2026-12-09T21:53:33.1147970Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/settings-dialog-commands.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 300[2mms[22m[39m
+2026-12-09T21:53:33.1333450Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/recorder/timeline-panel.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 230[2mms[22m[39m
+2026-12-09T21:53:33.2359582Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/tool.store.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 132[2mms[22m[39m
+2026-12-09T21:53:33.2460758Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/lifespan/lifespan-page.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 207[2mms[22m[39m
+2026-12-09T21:53:33.2568725Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/recorder.store.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 166[2mms[22m[39m
+2026-12-09T21:53:33.3965268Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/extras.store.spec.ts [2m([22m[2m21 tests[22m[2m)[22m[32m 194[2mms[22m[39m
+2026-12-09T21:53:33.3981632Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/time-field.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 179[2mms[22m[39m
+2026-12-09T21:53:33.4734179Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock/disk-map.spec.ts [2m([22m[2m24 tests[22m[2m)[22m[32m 114[2mms[22m[39m
+2026-12-09T21:53:33.4753026Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/counters.store.spec.ts [2m([22m[2m16 tests[22m[2m)[22m[32m 163[2mms[22m[39m
+2026-12-09T21:53:33.5737561Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/processes.store.spec.ts [2m([22m[2m21 tests[22m[2m)[22m[32m 96[2mms[22m[39m
+2026-12-09T21:53:33.5796075Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shell/contributions.spec.ts [2m([22m[2m13 tests[22m[2m)[22m[32m 108[2mms[22m[39m
+2026-12-09T21:53:33.5814405Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/history.store.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 117[2mms[22m[39m
+2026-12-09T21:53:33.5991898Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/bench.store.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 64[2mms[22m[39m
+2026-12-09T21:53:33.6431457Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/helper.store.spec.ts [2m([22m[2m18 tests[22m[2m)[22m[32m 104[2mms[22m[39m
+2026-12-09T21:53:33.7146196Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/full-text-tip.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 75[2mms[22m[39m
+2026-12-09T21:53:33.7181165Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/issues.store.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 70[2mms[22m[39m
+2026-12-09T21:53:33.7671185Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/no-ui-timeouts.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 124[2mms[22m[39m
+2026-12-09T21:53:33.7868531Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/async-state.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 123[2mms[22m[39m
+2026-12-09T21:53:33.8145883Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/dashboard/normal-card.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 86[2mms[22m[39m
+2026-12-09T21:53:33.8918035Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock/widgets.spec.ts [2m([22m[2m18 tests[22m[2m)[22m[32m 57[2mms[22m[39m
+2026-12-09T21:53:33.9041586Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/dashboard/cpu-tile.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 107[2mms[22m[39m
+2026-12-09T21:53:33.9212776Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/wol.store.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 79[2mms[22m[39m
+2026-12-09T21:53:33.9223407Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock-consistency.spec.ts [2m([22m[2m14 tests[22m[2m)[22m[32m 126[2mms[22m[39m
+2026-12-09T21:53:33.9881222Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/reading-source.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 109[2mms[22m[39m
+2026-12-09T21:53:34.0056817Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shell/tray-hint.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 54[2mms[22m[39m
+2026-12-09T21:53:34.0225198Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/map/map-geometry.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 42[2mms[22m[39m
+2026-12-09T21:53:34.0425996Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/alarms.store.spec.ts [2m([22m[2m15 tests[22m[2m)[22m[32m 69[2mms[22m[39m
+2026-12-09T21:53:34.1157454Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/processes/process-rows.spec.ts [2m([22m[2m40 tests[22m[2m)[22m[32m 74[2mms[22m[39m
+2026-12-09T21:53:34.1257225Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/live.store.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 75[2mms[22m[39m
+2026-12-09T21:53:34.1372941Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/widget-layouts.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 58[2mms[22m[39m
+2026-12-09T21:53:34.1403452Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/network.store.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 45[2mms[22m[39m
+2026-12-09T21:53:34.1695136Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/settings.store.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[32m 48[2mms[22m[39m
+2026-12-09T21:53:34.2422288Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/widgets/grid-backend.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 31[2mms[22m[39m
+2026-12-09T21:53:34.2441103Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/dashboard/tile.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 28[2mms[22m[39m
+2026-12-09T21:53:34.2578192Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/diagnostics/diagnostics-page.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 55[2mms[22m[39m
+2026-12-09T21:53:34.2750647Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/tauri-backend.spec.ts [2m([22m[2m76 tests[22m[2m)[22m[32m 38[2mms[22m[39m
+2026-12-09T21:53:34.3030590Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/lookup.store.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 62[2mms[22m[39m
+2026-12-09T21:53:34.3902131Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/health.store.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 43[2mms[22m[39m
+2026-12-09T21:53:34.4012279Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/tree-actions.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 40[2mms[22m[39m
+2026-12-09T21:53:34.4025183Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/reports.store.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 66[2mms[22m[39m
+2026-12-09T21:53:34.4056755Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/hardware.stores.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 36[2mms[22m[39m
+2026-12-09T21:53:34.4168273Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/lists/online-data.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 32[2mms[22m[39m
+2026-12-09T21:53:34.4845863Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/cpu/cpu-options.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 28[2mms[22m[39m
+2026-12-09T21:53:34.5088731Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/disk-map/disk-map-model.spec.ts [2m([22m[2m20 tests[22m[2m)[22m[32m 20[2mms[22m[39m
+2026-12-09T21:53:34.5213136Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/wakes.store.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 37[2mms[22m[39m
+2026-12-09T21:53:34.5284772Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/diagnosis.store.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 32[2mms[22m[39m
+2026-12-09T21:53:34.5359853Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/tokens.spec.ts [2m([22m[2m106 tests[22m[2m)[22m[32m 23[2mms[22m[39m
+2026-12-09T21:53:34.5715932Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/power.store.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 25[2mms[22m[39m
+2026-12-09T21:53:34.5762048Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/table-heights.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 10[2mms[22m[39m
+2026-12-09T21:53:34.5973769Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/format.spec.ts [2m([22m[2m28 tests[22m[2m)[22m[32m 16[2mms[22m[39m
+2026-12-09T21:53:34.5996053Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/scroll-to-section.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 14[2mms[22m[39m
+2026-12-09T21:53:34.6256538Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shell/engines.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 19[2mms[22m[39m
+2026-12-09T21:53:34.6600524Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/dashboard/history-options.spec.ts [2m([22m[2m19 tests[22m[2m)[22m[32m 11[2mms[22m[39m
+2026-12-09T21:53:34.6618855Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/alerts.store.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 19[2mms[22m[39m
+2026-12-09T21:53:34.6709553Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/view-prefs.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 15[2mms[22m[39m
+2026-12-09T21:53:34.6778060Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/activity.store.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 16[2mms[22m[39m
+2026-12-09T21:53:34.7018158Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock/processes.spec.ts [2m([22m[2m14 tests[22m[2m)[22m[32m 16[2mms[22m[39m
+2026-12-09T21:53:34.7301958Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/inventory/package-geometry.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 7[2mms[22m[39m
+2026-12-09T21:53:34.7422956Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/counters/counters-model.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 8[2mms[22m[39m
+2026-12-09T21:53:34.7506236Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/widget-choices.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 11[2mms[22m[39m
+2026-12-09T21:53:34.7746780Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/notifier.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 8[2mms[22m[39m
+2026-12-09T21:53:34.7859905Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/benchmarks/bench-model.spec.ts [2m([22m[2m23 tests[22m[2m)[22m[32m 11[2mms[22m[39m
+2026-12-09T21:53:34.8070264Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/network/network-model.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[32m 7[2mms[22m[39m
+2026-12-09T21:53:34.8163627Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/inventory/slot-model.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 9[2mms[22m[39m
+2026-12-09T21:53:34.8243142Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/widget-icons.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-09T21:53:34.8449833Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/alarms/alarms-model.spec.ts [2m([22m[2m16 tests[22m[2m)[22m[32m 8[2mms[22m[39m
+2026-12-09T21:53:34.8693115Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/extras/extras-model.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 8[2mms[22m[39m
+2026-12-09T21:53:34.8712337Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock/hardware.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-09T21:53:34.8827172Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shell/accent.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 5[2mms[22m[39m
+2026-12-09T21:53:34.8917686Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/power/power-model.spec.ts [2m([22m[2m14 tests[22m[2m)[22m[32m 6[2mms[22m[39m
+2026-12-09T21:53:34.9111115Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/quit.store.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 10[2mms[22m[39m
+2026-12-09T21:53:34.9316639Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/inventory/dimm-geometry.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 6[2mms[22m[39m
+2026-12-09T21:53:34.9323706Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/power/energy-model.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 5[2mms[22m[39m
+2026-12-09T21:53:34.9404958Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/throttling/throttling-model.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-12-09T21:53:34.9492798Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock/counters.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-12-09T21:53:34.9765031Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/platform.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 5[2mms[22m[39m
+2026-12-09T21:53:34.9912718Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock/noise.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 5[2mms[22m[39m
+2026-12-09T21:53:34.9958902Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/inventory/hardware-adapter.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-12-09T21:53:35.0170183Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/issues/issues-model.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 6[2mms[22m[39m
+2026-12-09T21:53:35.0183403Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/widgets/dashboard-states.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-09T21:53:35.0410188Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/recorder/recorder-options.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 11[2mms[22m[39m
+2026-12-09T21:53:35.0542255Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/heat.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-12-09T21:53:35.0609138Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock/os.spec.ts [2m([22m[2m17 tests[22m[2m)[22m[32m 6[2mms[22m[39m
+2026-12-09T21:53:35.0820333Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/reports/reports-model.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-12-09T21:53:35.0885215Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/now.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 8[2mms[22m[39m
+2026-12-09T21:53:35.0976696Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/power/schedule-model.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 5[2mms[22m[39m
+2026-12-09T21:53:35.1045538Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/dashboard/normal-model.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-12-09T21:53:35.1236431Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/extras/maintenance-model.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-12-09T21:53:35.1462367Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/axis.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-09T21:53:35.1542846Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/helper-model.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-12-09T21:53:35.1609647Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/extras/files-model.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 5[2mms[22m[39m
+2026-12-09T21:53:35.1674807Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/tool-model.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:53:35.1799733Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/why-slow/why-slow-model.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-09T21:53:35.2037224Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock/lookups.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:53:35.2154786Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/lists/lists-model.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-09T21:53:35.2238398Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/jobs.contract.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-09T21:53:35.2329644Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/power/wol-model.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:53:35.2473188Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/power.contract.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-09T21:53:35.2663160Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/rebase-draft.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-09T21:53:35.2748228Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/wol.contract.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:53:35.2828176Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/volume-state.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-09T21:53:35.2929349Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/command-error.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:53:35.3062987Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/lifespan/lifespan-model.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-12-09T21:53:35.3202829Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/color.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-09T21:53:35.3253998Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/tray/widgets/popover-meta.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:53:35.3328202Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/cpu/core-layout.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:53:35.3451116Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/disk-map.contract.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:53:35.3572297Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock/number-support-golden.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-09T21:53:35.3767977Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/dashboard/events-feed.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:53:35.3768840Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/labels.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:53:35.3815448Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/startup.contract.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-09T21:53:35.4007483Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/measured.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:53:35.4126902Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/space-refresh.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:53:35.4346002Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/inventory/device-geometry.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-09T21:53:35.4412382Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/widgets/counter-reading.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:53:35.4445866Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/widgets/series.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:53:35.4533627Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/wake.contract.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:53:35.4700664Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/counters.contract.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:53:35.4982250Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/tray-host.contract.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-09T21:53:35.5061481Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/ip-lookup-presets.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:53:35.5124282Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/read-via.contract.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-09T21:53:35.5204914Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock/style-support-golden.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-09T21:53:35.5278629Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/widgets/option-label.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-09T21:53:35.5612773Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shell/menu-mode.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:53:35.5702110Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/extras.contract.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:53:35.5792048Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/tray/popover-shortcuts.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:53:35.5804933Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/health.contract.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:53:37.5409072Z [2m Test Files [22m [1m[32m168 passed[39m[22m[90m (168)[39m
+2026-12-09T21:53:45.2159562Z [1m[30m[46m RUN [49m[39m[22m [36mv5.0.5 [39m[90m/workspace/example/paddock/apps/dyno/app[39m
+2026-12-09T21:53:53.7872285Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/settings-page.spec.ts [2m([22m[2m19 tests[22m[2m)[22m[33m 4953[2mms[22m[39m
+2026-12-09T21:53:53.9071179Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/issues/issues-page.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 5308[2mms[22m[39m
+2026-12-09T21:53:54.8168457Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/disk-map/disk-map-page.spec.ts [2m([22m[2m43 tests[22m[2m)[22m[33m 6233[2mms[22m[39m
+2026-12-09T21:53:56.9616894Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/processes/processes-page-actions.spec.ts [2m([22m[2m13 tests[22m[2m)[22m[33m 2984[2mms[22m[39m
+2026-12-09T21:53:57.0875071Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/network/network-page.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[33m 3104[2mms[22m[39m
+2026-12-09T21:53:57.6502470Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/widget-choosers.spec.ts [2m([22m[2m22 tests[22m[2m)[22m[33m 2759[2mms[22m[39m
+2026-12-09T21:53:58.8750183Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/processes/processes-page.spec.ts [2m([22m[2m14 tests[22m[2m)[22m[33m 1896[2mms[22m[39m
+2026-12-09T21:53:59.3272301Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/counters/counters-page.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 2130[2mms[22m[39m
+2026-12-09T21:54:00.0324276Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/recorder/recorder-page.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 2315[2mms[22m[39m
+2026-12-09T21:54:01.0278453Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/extras/extras-page.spec.ts [2m([22m[2m21 tests[22m[2m)[22m[33m 12365[2mms[22m[39m
+2026-12-09T21:54:01.3204066Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/health/health-page.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 1952[2mms[22m[39m
+2026-12-09T21:54:01.3628963Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/lists/lists-page.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[33m 2443[2mms[22m[39m
+2026-12-09T21:54:01.6284236Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/reports/reports-page.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 1567[2mms[22m[39m
+2026-12-09T21:54:02.1143035Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/power/schedule-tab.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 675[2mms[22m[39m
+2026-12-09T21:54:02.3646378Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/widgets/widgets-ui.spec.ts [2m([22m[2m22 tests[22m[2m)[22m[33m 745[2mms[22m[39m
+2026-12-09T21:54:02.4240884Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/power/power-page.spec.ts [2m([22m[2m14 tests[22m[2m)[22m[33m 638[2mms[22m[39m
+2026-12-09T21:54:02.6553632Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/map/map-page.spec.ts [2m([22m[2m16 tests[22m[2m)[22m[33m 1576[2mms[22m[39m
+2026-12-09T21:54:02.6882888Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/power/wake-devices.spec.ts [2m([22m[2m13 tests[22m[2m)[22m[33m 556[2mms[22m[39m
+2026-12-09T21:54:02.8860312Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/power/sleep-tab.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[33m 449[2mms[22m[39m
+2026-12-09T21:54:03.4826303Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/alarms/rule-dialog.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[33m 557[2mms[22m[39m
+2026-12-09T21:54:03.5336813Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/tray/tray.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 818[2mms[22m[39m
+2026-12-09T21:54:03.5666194Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/throttling/throttling-page.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 1160[2mms[22m[39m
+2026-12-09T21:54:03.9542143Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/helper-card.spec.ts [2m([22m[2m17 tests[22m[2m)[22m[33m 1282[2mms[22m[39m
+2026-12-09T21:54:04.1128381Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/alarms/alarms-page.spec.ts [2m([22m[2m34 tests[22m[2m)[22m[33m 15458[2mms[22m[39m
+2026-12-09T21:54:04.1744444Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shell/dialogs.spec.ts [2m([22m[2m15 tests[22m[2m)[22m[33m 545[2mms[22m[39m
+2026-12-09T21:54:04.2888226Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/processes/process-details.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 737[2mms[22m[39m
+2026-12-09T21:54:04.3606484Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/dashboard/dashboard-cards.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[33m 755[2mms[22m[39m
+2026-12-09T21:54:04.5509714Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/firewall/firewall-page.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 560[2mms[22m[39m
+2026-12-09T21:54:04.6294286Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/lookup/lookup-dialogs.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 439[2mms[22m[39m
+2026-12-09T21:54:04.7259028Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/processes/process-dialogs.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[33m 583[2mms[22m[39m
+2026-12-09T21:54:04.8538681Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/tool-card.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[33m 480[2mms[22m[39m
+2026-12-09T21:54:04.8875456Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/power/energy-tab.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 244[2mms[22m[39m
+2026-12-09T21:54:04.8965555Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/chart.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 595[2mms[22m[39m
+2026-12-09T21:54:04.9129765Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock-backend.spec.ts [2m([22m[2m75 tests[22m[2m)[22m[33m 334[2mms[22m[39m
+2026-12-09T21:54:05.0557783Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/why-slow/why-slow-page.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 277[2mms[22m[39m
+2026-12-09T21:54:05.1333440Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/inventory/hardware-components.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[32m 155[2mms[22m[39m
+2026-12-09T21:54:05.1481544Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/disk-map.store.spec.ts [2m([22m[2m40 tests[22m[2m)[22m[32m 226[2mms[22m[39m
+2026-12-09T21:54:05.1772529Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/inventory/inventory-page.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 190[2mms[22m[39m
+2026-12-09T21:54:05.1892161Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/settings-dialog-commands.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 208[2mms[22m[39m
+2026-12-09T21:54:05.2694938Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/recorder/timeline-panel.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 123[2mms[22m[39m
+2026-12-09T21:54:05.2788650Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/time-field.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 80[2mms[22m[39m
+2026-12-09T21:54:05.3011678Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/lifespan/lifespan-page.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 121[2mms[22m[39m
+2026-12-09T21:54:05.3046310Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/metric-readings.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 227[2mms[22m[39m
+2026-12-09T21:54:05.3158542Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/extras.store.spec.ts [2m([22m[2m21 tests[22m[2m)[22m[32m 121[2mms[22m[39m
+2026-12-09T21:54:05.3934903Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/counters.store.spec.ts [2m([22m[2m16 tests[22m[2m)[22m[32m 76[2mms[22m[39m
+2026-12-09T21:54:05.4040502Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/recorder.store.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 97[2mms[22m[39m
+2026-12-09T21:54:05.4397553Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/tray-availability.store.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 161[2mms[22m[39m
+2026-12-09T21:54:05.4506681Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/tool.store.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 122[2mms[22m[39m
+2026-12-09T21:54:05.4637653Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/no-ui-timeouts.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 49[2mms[22m[39m
+2026-12-09T21:54:05.4770396Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shell/navigate.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 158[2mms[22m[39m
+2026-12-09T21:54:05.4805259Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock-consistency.spec.ts [2m([22m[2m14 tests[22m[2m)[22m[32m 73[2mms[22m[39m
+2026-12-09T21:54:05.5142520Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/async-state.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 51[2mms[22m[39m
+2026-12-09T21:54:05.5427424Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/reading-source.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 53[2mms[22m[39m
+2026-12-09T21:54:05.5459432Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/history.store.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 84[2mms[22m[39m
+2026-12-09T21:54:05.5891052Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/dashboard/cpu-tile.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 60[2mms[22m[39m
+2026-12-09T21:54:05.6395946Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/processes.store.spec.ts [2m([22m[2m21 tests[22m[2m)[22m[32m 64[2mms[22m[39m
+2026-12-09T21:54:05.6518958Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/helper.store.spec.ts [2m([22m[2m18 tests[22m[2m)[22m[32m 86[2mms[22m[39m
+2026-12-09T21:54:05.6707902Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/dashboard/normal-card.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 50[2mms[22m[39m
+2026-12-09T21:54:05.6952782Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/wol.store.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 39[2mms[22m[39m
+2026-12-09T21:54:05.7093419Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/full-text-tip.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 36[2mms[22m[39m
+2026-12-09T21:54:05.7123976Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/live.store.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 30[2mms[22m[39m
+2026-12-09T21:54:05.7167001Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shell/contributions.spec.ts [2m([22m[2m13 tests[22m[2m)[22m[32m 77[2mms[22m[39m
+2026-12-09T21:54:05.7351443Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/processes/process-rows.spec.ts [2m([22m[2m40 tests[22m[2m)[22m[32m 22[2mms[22m[39m
+2026-12-09T21:54:05.7406108Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock/disk-map.spec.ts [2m([22m[2m24 tests[22m[2m)[22m[32m 69[2mms[22m[39m
+2026-12-09T21:54:05.7564418Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/reports.store.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 24[2mms[22m[39m
+2026-12-09T21:54:05.7714972Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/issues.store.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 44[2mms[22m[39m
+2026-12-09T21:54:05.7716709Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/alarms.store.spec.ts [2m([22m[2m15 tests[22m[2m)[22m[32m 36[2mms[22m[39m
+2026-12-09T21:54:05.7935475Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/lookup.store.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 35[2mms[22m[39m
+2026-12-09T21:54:05.8073461Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/widget-layouts.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 33[2mms[22m[39m
+2026-12-09T21:54:05.8132109Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/bench.store.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 53[2mms[22m[39m
+2026-12-09T21:54:05.8190626Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/diagnostics/diagnostics-page.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 25[2mms[22m[39m
+2026-12-09T21:54:05.8367242Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock/widgets.spec.ts [2m([22m[2m18 tests[22m[2m)[22m[32m 46[2mms[22m[39m
+2026-12-09T21:54:05.8508305Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/network.store.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 25[2mms[22m[39m
+2026-12-09T21:54:05.8577786Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shell/tray-hint.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 54[2mms[22m[39m
+2026-12-09T21:54:05.8579407Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/settings.store.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[32m 27[2mms[22m[39m
+2026-12-09T21:54:05.8603825Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/health.store.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 19[2mms[22m[39m
+2026-12-09T21:54:05.8842761Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/tree-actions.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 19[2mms[22m[39m
+2026-12-09T21:54:05.8915014Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/map/map-geometry.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 41[2mms[22m[39m
+2026-12-09T21:54:05.8998262Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/wakes.store.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 19[2mms[22m[39m
+2026-12-09T21:54:05.9000193Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/hardware.stores.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 18[2mms[22m[39m
+2026-12-09T21:54:05.9140553Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/diagnosis.store.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 18[2mms[22m[39m
+2026-12-09T21:54:05.9196423Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/tauri-backend.spec.ts [2m([22m[2m76 tests[22m[2m)[22m[32m 32[2mms[22m[39m
+2026-12-09T21:54:05.9363310Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/lists/online-data.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 20[2mms[22m[39m
+2026-12-09T21:54:05.9365008Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/dashboard/tile.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 21[2mms[22m[39m
+2026-12-09T21:54:05.9485932Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/widgets/grid-backend.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 28[2mms[22m[39m
+2026-12-09T21:54:05.9556666Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/power.store.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 17[2mms[22m[39m
+2026-12-09T21:54:05.9600313Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/cpu/cpu-options.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 24[2mms[22m[39m
+2026-12-09T21:54:05.9722065Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/disk-map/disk-map-model.spec.ts [2m([22m[2m20 tests[22m[2m)[22m[32m 10[2mms[22m[39m
+2026-12-09T21:54:05.9749139Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/tokens.spec.ts [2m([22m[2m106 tests[22m[2m)[22m[32m 9[2mms[22m[39m
+2026-12-09T21:54:05.9842187Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/alerts.store.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 10[2mms[22m[39m
+2026-12-09T21:54:05.9912850Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock/processes.spec.ts [2m([22m[2m14 tests[22m[2m)[22m[32m 8[2mms[22m[39m
+2026-12-09T21:54:05.9967474Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shell/engines.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 17[2mms[22m[39m
+2026-12-09T21:54:06.0034435Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/activity.store.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 11[2mms[22m[39m
+2026-12-09T21:54:06.0088682Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/format.spec.ts [2m([22m[2m28 tests[22m[2m)[22m[32m 13[2mms[22m[39m
+2026-12-09T21:54:06.0152344Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/view-prefs.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 10[2mms[22m[39m
+2026-12-09T21:54:06.0170722Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/scroll-to-section.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 12[2mms[22m[39m
+2026-12-09T21:54:06.0423285Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/dashboard/history-options.spec.ts [2m([22m[2m19 tests[22m[2m)[22m[32m 7[2mms[22m[39m
+2026-12-09T21:54:06.0462105Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/benchmarks/bench-model.spec.ts [2m([22m[2m23 tests[22m[2m)[22m[32m 10[2mms[22m[39m
+2026-12-09T21:54:06.0527644Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/quit.store.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 6[2mms[22m[39m
+2026-12-09T21:54:06.0538545Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/recorder/recorder-options.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 7[2mms[22m[39m
+2026-12-09T21:54:06.0576351Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/widget-choices.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 9[2mms[22m[39m
+2026-12-09T21:54:06.0754910Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/table-heights.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 10[2mms[22m[39m
+2026-12-09T21:54:06.0816640Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/inventory/slot-model.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 6[2mms[22m[39m
+2026-12-09T21:54:06.0892795Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/alarms/alarms-model.spec.ts [2m([22m[2m16 tests[22m[2m)[22m[32m 5[2mms[22m[39m
+2026-12-09T21:54:06.0912226Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/extras/extras-model.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-12-09T21:54:06.0932318Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/notifier.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 5[2mms[22m[39m
+2026-12-09T21:54:06.1007912Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/counters/counters-model.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-12-09T21:54:06.1052366Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/now.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-12-09T21:54:06.1103965Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/network/network-model.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-09T21:54:06.1160189Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/inventory/package-geometry.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 6[2mms[22m[39m
+2026-12-09T21:54:06.1230132Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/power/power-model.spec.ts [2m([22m[2m14 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-12-09T21:54:06.1236749Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/inventory/dimm-geometry.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.1238538Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock/os.spec.ts [2m([22m[2m17 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-09T21:54:06.1321131Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/issues/issues-model.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-12-09T21:54:06.1387837Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock/noise.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-12-09T21:54:06.1417035Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/power/schedule-model.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-12-09T21:54:06.1421209Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shell/accent.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-12-09T21:54:06.1424771Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/platform.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-09T21:54:06.1518366Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/power/energy-model.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-12-09T21:54:06.1568763Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/extras/files-model.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-09T21:54:06.1587350Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/extras/maintenance-model.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.1594143Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/helper-model.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.1618137Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock/counters.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-09T21:54:06.1695826Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/reports/reports-model.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.1712550Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/lifespan/lifespan-model.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.1752585Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/heat.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.1797295Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/inventory/hardware-adapter.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-09T21:54:06.1815044Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/dashboard/normal-model.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.1842901Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/throttling/throttling-model.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.1901940Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/lists/lists-model.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.1913168Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/widgets/dashboard-states.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.1964200Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/why-slow/why-slow-model.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.1966352Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/state/rebase-draft.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-09T21:54:06.2004497Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/volume-state.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.2053240Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/read-via.contract.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-09T21:54:06.2053664Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/axis.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.2163458Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/color.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.2163749Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/widget-icons.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.2199038Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/jobs.contract.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-12-09T21:54:06.2217966Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock/style-support-golden.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-09T21:54:06.2222454Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock/hardware.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-09T21:54:06.2367578Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/power/wol-model.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.2391000Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/power.contract.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-09T21:54:06.2435741Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/cpu/core-layout.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.2488678Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/widgets/series.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.2584077Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock/lookups.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-09T21:54:06.2605165Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/health.contract.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-09T21:54:06.2629373Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/command-error.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.2711536Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shell/menu-mode.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-09T21:54:06.2726882Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/wol.contract.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.2747528Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/shared/labels.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.2834576Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/measured.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.2926785Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/dashboard/events-feed.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.2990499Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/ip-lookup-presets.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-09T21:54:06.3015741Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/disk-map.contract.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.3020511Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/widgets/counter-reading.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-09T21:54:06.3034628Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/counters.contract.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-09T21:54:06.3109321Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/tool-model.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-09T21:54:06.3123894Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/extras.contract.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-09T21:54:06.3204138Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/wake.contract.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.3215113Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/settings/space-refresh.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.3219072Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/tray/widgets/popover-meta.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-09T21:54:06.3316769Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/tray/popover-shortcuts.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-09T21:54:06.3373834Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/mock/number-support-golden.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-09T21:54:06.3410801Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/tray-host.contract.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-09T21:54:06.3420137Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/inventory/device-geometry.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-09T21:54:06.3434373Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/features/widgets/option-label.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-09T21:54:06.3464950Z  [32m✓[39m [30m[43m dyno-app [49m[39m src/app/core/startup.contract.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-09T21:54:06.3528195Z [2m Test Files [22m [1m[32m168 passed[39m[22m[90m (168)[39m
+2026-12-09T21:54:06.5351781Z ci run dyno ui: 8 command(s), 0 failed, 132.8 s
+2026-12-09T21:54:06.5899988Z ##[error]Process completed with exit code 1.
+2026-12-09T21:54:06.5963901Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-09T21:54:06.8010633Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-09T21:54:06.8097655Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-09T21:54:07.0033055Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2026-12-09T21:54:07.1896218Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-09T21:54:07.2000499Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-09T21:54:07.3202617Z ::group::Run ./.gitea/actions/job-record
+2026-12-09T21:54:07.3312615Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-09T21:54:07.4744674Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-09T21:54:09.0821725Z Success - Post ./.gitea/actions/node-caches
+2026-12-09T21:54:09.2853748Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-09T21:54:09.4479129Z Cleaning up container for job app dyno (ubuntu-latest)
+2026-12-09T21:54:10.7679136Z Job failed
