@@ -9,7 +9,8 @@
 //! by a user it runs the tests directly. nextest runs each test in a process of its own, because the tests share no guardian: the
 //! guardian is one per process, and a test that ends it (or kills an owner) must not take other tests' keepers with it (CI run 9011;
 //! the sharing of one libtest process broke these tests three times). Each failure prints one `::error::` line with the command, its
-//! exit code and the next step (ER-27); the job summary says what ran.
+//! exit code and the next step (ER-27); the job summary says what ran. The tests that could not look are named when the tests have ended,
+//! failed or not. A stop from outside, such as a cancelled job, ends this step at once: then nobody reads which tests could not look.
 //!
 //! Everything that starts a program, asks who runs it or changes an owner sits behind [`Machine`], so the root path (which a test cannot
 //! take: it would need `sudo`) is tested with a fake that records the command lines. Both programs compile or test as long as

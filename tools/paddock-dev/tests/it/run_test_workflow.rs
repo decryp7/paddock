@@ -314,8 +314,8 @@ fn paddock_devs_tests_must_look_on_linux_and_windows_and_get_what_they_need() {
     }
 }
 
-/// Everywhere paddock-dev's tests and those of the shared crates run without root's right to pass over file rights. Whether the system then
-/// refuses is for the tests to find out (`paddock_testkit::file_rights_hold`).
+/// In these four places paddock-dev's tests and those of the shared crates run without root's right to pass over file rights. Whether the
+/// system then refuses is for the tests to find out (`paddock_testkit::file_rights_hold`).
 #[test]
 fn the_tests_of_a_lost_right_can_look_in_every_place() {
     let ci = |job: &str, step: &str| step_script(&read_real(".gitea/workflows/ci.yml"), Some(job), step).unwrap();
