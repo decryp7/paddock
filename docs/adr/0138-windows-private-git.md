@@ -1,6 +1,8 @@
 # 0138. Windows CI jobs use a private copy of the installed Git
 
 - Status: **Accepted** (user, 28 December 2026). Proposed 2026-12-24. Before its number it was called `NEW-windows-private-git`, and code comments may still say so.
+  Amendment proposed 28 December 2026: [0138-cmd-and-bash-instead-of-powershell-2026-12-28](amendments/0138-cmd-and-bash-instead-of-powershell-2026-12-28.md)
+  (roadmap 1863).
 - Related: ADR [0025](0025-ci-job-isolation.md) (job isolation); ER-14, ER-21, ER-51, ER-62.
 - Evidence (ADR 0091): `origin/main` = `401337b061`; the measurements are runs 11859 to 11864 on measure branches made from it.
 
@@ -20,9 +22,6 @@ prints `could not find /tmp, please create!` (nightly 11848; runs 11070 and 1186
 4. The clean-up (`ci_isolation/git_copies.rs`) touches only folders with our owner file, and unfinished copies known by their name
    (`git-<key>.part-*`, `.broken-*`, `.removing-*`). The key is computed by the action only, from the Git version, `msys-2.0.dll`,
    `git.exe`, `etc\gitconfig` and the fstab edit.
-
-5. The action is a `cmd` file and a bash script. `cmd` finds Git, holds the lock and starts each step; the bash of a copy is started by
-   `cmd`, never by the installed bash. No PowerShell: the runner's execution policy refuses script files, and nothing of ours goes round it.
 
 ## What the kept copy is trusted for
 
@@ -59,5 +58,4 @@ with such a secret uses `scope: job`. Do not point a release job at the kept cop
 - `conformance/src/util/windows-bash.mjs` and its Rust port: every Windows job uses the action before its first bash step, and no
   workflow names Git's folder.
 - `conformance/test/ci-actions.test.mjs`: a release, signing or publishing job uses `scope: job`.
-- `removed_names` (paddock-dev): no text of the repository names a way round the execution policy.
 - `ci_isolation::git_copies` tests: the fault and the fix on a real Git bash (Windows), the clean-up, the owner file.

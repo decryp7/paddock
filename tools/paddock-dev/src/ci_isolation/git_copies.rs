@@ -1141,6 +1141,52 @@ mod tests {
         );
     }
 
+    /// A copy of ours that stands first on PATH (a step before this one put it there) is not the installed Git.
+    #[cfg(windows)]
+    #[test]
+    fn the_action_never_copies_a_copy() {
+        let d = tempfile::tempdir().unwrap();
+        let small = d.path().join("small");
+        small_git(&installed_git(), &small);
+        let copy = Start::of(d.path(), &small).run().copy();
+        let second = Start::of(d.path(), &copy).changed("git-private.cmd", "SOFTWARE\\GitForWindows", "SOFTWARE\\NoSuchGit");
+        let said = second.run();
+        assert!(!said.ok && said.said.contains("Git for Windows is not installed"), "{said:?}");
+    }
+
+    /// Each step names its own Git's files by `/`, so it first asks whether its bash is the one of the Git it was told.
+    #[cfg(windows)]
+    #[test]
+    fn a_step_in_the_bash_of_another_git_does_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let (small, other) = (d.path().join("small"), d.path().join("other"));
+        small_git(&installed_git(), &small);
+        std::fs::create_dir(&other).unwrap();
+        let part = other.join("git-0123456789abcdef.part-1");
+        let step = |name: &str| {
+            let out = paddock_proc::command(small.join("usr\\bin\\bash.exe"))
+                .arg(PathBuf::from(ACTION).join("git-private.sh"))
+                .arg(name)
+                .env("GP_ROOT", &other)
+                .env("GP_PARENT", &other)
+                .env("GP_NAME", "git-0123456789abcdef")
+                .env("GP_DST", other.join("git-0123456789abcdef"))
+                .env("GP_PART", &part)
+                .env("GITHUB_PATH", d.path().join("path"))
+                .output()
+                .unwrap();
+            println!("{name}: {out:?}");
+            (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+        assert_eq!(step("key"), (Some(1), String::new()));
+        let (code, said) = step("make");
+        assert!(code == Some(20) && said.contains("is not the one of the installed Git"), "{said}");
+        assert!(!part.try_exists().unwrap());
+        std::fs::create_dir(&part).unwrap();
+        let (code, said) = step("check");
+        assert!(code == Some(1) && said.contains("does not run from the copy"), "{said}");
+    }
+
     /// A folder stands in the lock's place: nobody can open that for writing, and it says nothing about a job.
     #[test]
     fn a_copy_whose_lock_cannot_be_opened_stays_with_the_reason() {

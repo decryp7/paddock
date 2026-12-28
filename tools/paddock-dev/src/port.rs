@@ -26,7 +26,8 @@ pub fn key_of_id(what: &str) -> Option<String> {
 
 /// The key of a path as text: a readable part of lower-case letters, digits and `-`, then a digest of the whole path. So git takes it as
 /// the last part of a ref whatever the path holds (a leading dot, `..`, `.lock`, `@{`, a blank, an umlaut), and no two paths share one.
-/// Keys of before (the path with `-` for `/`) are not read: on 28 December 2026 the server had two, and nobody was porting either file.
+/// Keys of before (the path with `-` for `/`) are not read. On 28 December 2026 the server had two; whoever continues such a port claims its
+/// file again.
 pub fn key_of_path(path: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest: String = Sha256::digest(path.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
