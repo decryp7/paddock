@@ -95,7 +95,7 @@ pub fn check_limited(path: &Path, roots: &[PathBuf], processes: ProcessFolders, 
 }
 
 /// The home folder as the environment names it, when it does.
-fn home_dir() -> Option<PathBuf> {
+pub(crate) fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)

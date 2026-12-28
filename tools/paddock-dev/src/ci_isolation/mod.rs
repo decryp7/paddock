@@ -26,6 +26,7 @@ pub mod folders;
 pub mod git_copies;
 pub mod home;
 pub mod pattern;
+pub mod remove_named;
 pub mod slotflow;
 pub mod table;
 pub mod tmpdir;
@@ -175,7 +176,7 @@ impl Sinks<'_> {
     }
 }
 
-const USAGE: &str = "usage: dev ci isolation acquire|release|status|slots|path <kind> [<name>] [--source <dir>]|temp|owns <folder> [<kind>]|source-key <dir>|port <name>|pattern <regex>|sweep-slot [all]|tmpdir setup|remove|sweep";
+const USAGE: &str = "usage: dev ci isolation acquire|release|status|slots|path <kind> [<name>] [--source <dir>]|temp|owns <folder> [<kind>]|source-key <dir>|port <name>|pattern <regex>|sweep-slot [all]|remove-named <name>...|tmpdir setup|remove|sweep";
 
 /// The tables folder: the flag, `PADDOCK_CI_TABLES`, else `conformance/ci` of the repository above the current folder.
 pub fn find_tables(flag: Option<PathBuf>, env: &HashMap<String, String>, cwd: &std::path::Path) -> PathBuf {
@@ -221,6 +222,7 @@ fn run_command(ctx: &Ctx, args: &[String], io: &mut Sinks<'_>) -> R<()> {
             Ok(())
         }
         Some("sweep-slot") => slotflow::sweep_slot(ctx, rest.first().map(String::as_str), io),
+        Some("remove-named") => remove_named::command(ctx, rest, io),
         Some("path") => home::cmd_path(ctx, rest, io),
         Some("source-key") => {
             let dir = rest.first().ok_or_else(|| Stop::die("usage: dev ci isolation source-key <dir>"))?;
