@@ -1004,6 +1004,20 @@ mod real {
         assert!(e.contains("a process is inside"), "{e}");
     }
 
+    #[test]
+    fn a_folder_whose_last_write_cannot_be_read_is_not_idle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dt = tmp.path().join("dev-targets");
+        let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
+        let env = HashMap::new();
+        let mut g = ground(&env, &dt);
+        let k = kept_of(&mut g, &dir);
+        let asked = |written| super::super::folders::judge(&k, &[&dir], g.now, written, &no_processes);
+        assert_eq!(asked(Ok(0)), Ok(()), "the same folder with a time is idle");
+        let e = asked(Err(std::io::Error::other("no time here"))).unwrap_err();
+        assert!(e.contains("last written to cannot be read") && e.contains("no time here"), "{e}");
+    }
+
     fn git(dir: &Path, args: &[&str]) {
         let mut cmd = crate::git_env::git();
         cmd.arg("-C")

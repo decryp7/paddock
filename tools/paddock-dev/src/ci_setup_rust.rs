@@ -1470,6 +1470,32 @@ fn dir_writable(dir: &Path) -> bool {
 mod tests {
     use super::*;
 
+    /// Without the lockfiles every kept crate would look like one that nothing names, and those are removed.
+    #[test]
+    fn the_kept_crates_stay_when_the_lockfiles_cannot_be_read() {
+        let d = tempfile::tempdir().unwrap();
+        let at = |p: &str| d.path().join(p).display().to_string();
+        let mount = at("sccache");
+        let lane = crate::ci_cargo_downloads::lane_cargo_dir(&mount, "l1");
+        let kept = Path::new(&lane).join("registry/cache/index.crates.io-x/a-1.0.0.crate");
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        std::fs::write(&kept, "a").unwrap();
+        // A file is no checkout.
+        std::fs::write(at("checkout"), "").unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        Step {
+            ctx: crate::ci_isolation::testkit::ctx(&[("CARGO_HOME", &at("cargo")), ("GITHUB_WORKSPACE", &at("checkout"))]),
+            io: Sinks {
+                out: &mut out,
+                err: &mut err,
+            },
+        }
+        .keep_cargo_downloads(&mount, "l1");
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("which crates the lockfiles name is not known: cannot read"), "{out}");
+        assert!(paddock_testkit::path::is_file(&kept));
+    }
+
     /// The guard serves until the job ends, so it must not hold what the step that started it was given (review N1): the step has the
     /// download token, the runner's token and the store's keys, and any process of the same user can read a live one's environment.
     #[test]

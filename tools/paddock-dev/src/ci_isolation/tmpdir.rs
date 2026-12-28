@@ -37,37 +37,16 @@ fn internal_root(ctx: &Ctx) -> String {
     r.trim_end_matches('/').to_string()
 }
 
-/// The user id of this process (`id -u`: no `unsafe` needed).
-#[cfg(unix)]
-fn my_uid() -> Result<u32, String> {
-    static UID: std::sync::OnceLock<Result<u32, String>> = std::sync::OnceLock::new();
-    let asked = || {
-        let out = paddock_proc::command("id")
-            .arg("-u")
-            .output()
-            .map_err(|why| format!("`id -u` could not be started: {why}"))?;
-        if !out.status.success() {
-            let why = String::from_utf8_lossy(&out.stderr);
-            return Err(format!("`id -u` failed ({}): {}", out.status, why.trim()));
-        }
-        let said = String::from_utf8_lossy(&out.stdout);
-        said.trim()
-            .parse()
-            .map_err(|why| format!("`id -u` said {:?}, which is no user ({why})", said.trim()))
-    };
-    UID.get_or_init(asked).clone()
-}
-
-fn owned_by_me(meta: &std::fs::Metadata) -> Result<bool, String> {
+fn owned_by_me(meta: &std::fs::Metadata) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        Ok(my_uid()? == meta.uid())
+        paddock_env::current_uid() == meta.uid()
     }
     #[cfg(not(unix))]
     {
         let _ = meta;
-        Ok(true)
+        true
     }
 }
 
@@ -81,11 +60,10 @@ fn ours(ctx: &Ctx, b: &str) -> Result<bool, String> {
     if !named {
         return Ok(false);
     }
-    let told = |why: String| format!("whether {b} is a folder of this user is not known: {why}");
     match there(std::fs::symlink_metadata(b)) {
-        There::Yes(meta) => Ok(meta.is_dir() && owned_by_me(&meta).map_err(told)?),
+        There::Yes(meta) => Ok(meta.is_dir() && owned_by_me(&meta)),
         There::No => Ok(false),
-        There::NotKnown(why) => Err(told(why.to_string())),
+        There::NotKnown(why) => Err(format!("whether {b} is a folder of this user is not known: {why}")),
     }
 }
 
@@ -261,9 +239,9 @@ pub fn setup(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
 }
 
 /// Stops the sccache server that listens on the socket a job left in its socket folder (`paddock-sccache.sock`, user decision 677), before the
-/// folder is deleted: a server whose socket is gone keeps running and cannot be reached again. Best effort and bounded; the pinned copy of the
-/// tool cache first, else the one on `PATH`. A folder without that file has nothing to stop. `Err`: whether it has one is not known, so the
-/// folder has to stay.
+/// folder is deleted: a server whose socket is gone keeps running and cannot be reached again. Bounded; the pinned copy of the tool cache
+/// first, else the one on `PATH`. A folder without that file has nothing to stop. `Err`: a server may still run on it, so the folder has to
+/// stay.
 fn stop_sccache_in(ctx: &Ctx, folder: &str) -> Result<(), String> {
     let socket = Path::new(folder).join(crate::sccache_endpoint::SOCKET_FILE);
     match there(socket.metadata()) {
@@ -307,13 +285,15 @@ fn stop_sccache_in(ctx: &Ctx, folder: &str) -> Result<(), String> {
     let mut cmd = paddock_proc::command(pinned.as_deref().unwrap_or(Path::new("sccache")));
     cmd.arg("--stop-server").env(crate::sccache_endpoint::SOCKET_ENV, &socket);
     // How it ended says nothing: it fails too when the server has ended already, which is the usual case.
-    if let Err(why) = paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded()) {
-        eprintln!(
-            "::warning::job-tmpdir: whether a compile cache server still runs on {} is not known, sccache could not be asked to stop it ({why}). Next step: look for `sccache` on the runner and end it by hand",
+    match paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded()) {
+        Ok(_) => Ok(()),
+        Err(why) => Err(format!(
+            "{folder} stays: sccache could not be asked to stop the compile cache server that may still run on {} ({why}), and nothing else \
+             reaches that server. Next step: if no `sccache` runs on the runner any more, delete the folder by hand; until then each job's sweep \
+             tries again and says this",
             socket.display()
-        );
+        )),
     }
-    Ok(())
 }
 
 /// That `folder` stays because whether `what` could not be found out, and what to do next.
@@ -377,14 +357,14 @@ pub fn remove(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     } else {
         Ok(())
     };
-    let sockets = remove_sockets(ctx, base);
+    let sockets = remove_sockets(ctx, base, io);
     if let (Err(e), Err(_)) = (&sockets, &internal) {
         io.say(&e.text);
     }
     internal.and(sockets)
 }
 
-fn remove_sockets(ctx: &Ctx, base: &str) -> R<()> {
+fn remove_sockets(ctx: &Ctx, base: &str, io: &mut Sinks<'_>) -> R<()> {
     if base.is_empty() {
         return Ok(());
     }
@@ -399,7 +379,11 @@ fn remove_sockets(ctx: &Ctx, base: &str) -> R<()> {
             socket_root(ctx)
         )));
     }
-    stop_sccache_in(ctx, base).map_err(die)?;
+    // Not a fault of the code under test; the sweeps of the later jobs try again.
+    if let Err(why) = stop_sccache_in(ctx, base) {
+        io.say(format!("::warning::job-tmpdir: {why}"));
+        return Ok(());
+    }
     crate::safe_remove::delete_folder(Path::new(base)).map_err(|e| die(format!("cannot remove {base}: {e}")))
 }
 
@@ -824,6 +808,76 @@ mod tests {
             .install()
             .unwrap();
         (tools.display().to_string(), calls)
+    }
+
+    /// The folder holds the only address of the server, so it stays while nobody could ask that server to stop.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_stays_while_its_server_could_not_be_asked_to_stop_and_the_next_sweep_takes_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (temp, _env_file, sockets) = job(d.path());
+        let base = format!("{sockets}/pd-killedjb");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::write(format!("{base}/.owner"), format!("{}\n", d.path().join("long-gone").display())).unwrap();
+        std::fs::write(format!("{base}/{}", crate::sccache_endpoint::SOCKET_FILE), "").unwrap();
+        // A file without the right to run.
+        let broken = d.path().join("broken/sccache/1");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::write(broken.join("sccache"), "").unwrap();
+        let with = |tools: &str| {
+            ctx(&[
+                ("RUNNER_OS", "Linux"),
+                ("RUNNER_TEMP", &temp),
+                ("PADDOCK_SOCKET_ROOT", &sockets),
+                ("PADDOCK_SOCKET_BASE", &base),
+                ("RUNNER_TOOL_CACHE", tools),
+            ])
+        };
+        let broken = with(&d.path().join("broken").display().to_string());
+        for mode in ["remove", "sweep", "sweep"] {
+            let (code, out, err) = go(&broken, &["tmpdir", mode]);
+            assert_eq!(code, 0, "{mode} fails no job: {out}{err}");
+            assert!(
+                out.contains(&format!("::warning::job-tmpdir: {base} stays: sccache could not be asked")),
+                "{mode}: {out}{err}"
+            );
+            assert!(Path::new(&base).try_exists().unwrap(), "{mode}");
+        }
+        let (tools, _calls) = fake_sccache(d.path());
+        assert_eq!(go(&with(&tools), &["tmpdir", "sweep"]).0, 0);
+        assert!(!Path::new(&base).try_exists().unwrap());
+    }
+
+    /// Whose folder it is can't be told: it stays, and the sweep names it.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_of_which_nobody_can_say_whose_it_is_stays_and_is_named() {
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+        }
+        let d = tempfile::tempdir().unwrap();
+        let (temp, _env_file, sockets) = job(d.path());
+        let base = format!("{sockets}/pd-killedjb");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::write(format!("{base}/.owner"), format!("{}\n", d.path().join("long-gone").display())).unwrap();
+        let c = ctx(&[
+            ("RUNNER_OS", "Linux"),
+            ("RUNNER_TEMP", &temp),
+            ("PADDOCK_SOCKET_ROOT", &sockets),
+            ("PADDOCK_SOCKET_BASE", &base),
+        ]);
+        let shut = paddock_testkit::shut_folder(Path::new(&sockets), 0o600);
+        assert!(ours(&c, &base).unwrap_err().contains("is not known"));
+        let (code, out, err) = go(&c, &["tmpdir", "sweep"]);
+        assert_eq!(code, 0, "{out}{err}");
+        assert!(
+            out.contains(&format!(
+                "::warning::job-tmpdir: {base} stays: whether {base} is a folder of this user is not known"
+            )),
+            "{out}{err}"
+        );
+        drop(shut);
+        assert!(Path::new(&base).try_exists().unwrap());
     }
 
     #[cfg(unix)]

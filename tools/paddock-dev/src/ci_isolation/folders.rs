@@ -96,6 +96,11 @@ pub struct Due {
 /// the kept slots, every folder; else the folders no job used for `PADDOCK_CI_ORPHAN_DAYS` (default 14). Folders of a retired
 /// layout are due at once, whatever their age (amendment §1). The old unslotted layout's folders belong to slot 1.
 pub fn due(ctx: &Ctx, kept: &Kept, home: &Path, n: u32, all: bool, now: SystemTime) -> R<Due> {
+    due_with(ctx, kept, home, n, all, &|folder, days| old(folder, days, now))
+}
+
+/// [`due`] with the look at a folder's age given (a test gives its own).
+fn due_with(ctx: &Ctx, kept: &Kept, home: &Path, n: u32, all: bool, old: &dyn Fn(&Path, u64) -> std::io::Result<bool>) -> R<Due> {
     let keep = keep_slots(ctx)?;
     let days = ctx.digits(PADDOCK_CI_ORPHAN_DAYS.name).unwrap_or(14);
     let mut unread = Vec::new();
@@ -118,7 +123,7 @@ pub fn due(ctx: &Ctx, kept: &Kept, home: &Path, n: u32, all: bool, now: SystemTi
         } else if n > keep {
             format!("slot s{n} is above the {keep} kept slots")
         } else {
-            match there(old(&f, days, now)) {
+            match there(old(&f, days)) {
                 There::Yes(true) => format!("no job used it for {days} days"),
                 There::Yes(false) | There::No => continue,
                 There::NotKnown(why) => {
@@ -373,6 +378,31 @@ mod tests {
         assert!(due.folders.is_empty() && !due.unread.is_empty(), "{due:?}");
         assert!(
             due.unread.is_sorted() && due.unread.windows(2).all(|two| two[0] != two[1]),
+            "{due:?}"
+        );
+    }
+
+    #[test]
+    fn a_folder_whose_time_cannot_be_read_stays_and_is_named() {
+        let d = tempfile::tempdir().unwrap();
+        make(d.path(), &["target-a-0123456789-s1", "target-b-0123456789-s1"]);
+        let shut = d.path().join("target-a-0123456789-s1");
+        let due = due_with(&ctx(&[]), &kept(), d.path(), 1, false, &|f, _| {
+            if f == shut {
+                Err(std::io::Error::other("no time here"))
+            } else {
+                Ok(true)
+            }
+        })
+        .unwrap();
+        // The other one goes: one that can't be read stops nothing else.
+        assert_eq!(
+            due.folders.iter().map(|(f, _)| f.clone()).collect::<Vec<_>>(),
+            [d.path().join("target-b-0123456789-s1")]
+        );
+        assert_eq!(due.unread.len(), 1, "{due:?}");
+        assert!(
+            due.unread[0].contains("target-a-0123456789-s1 stays") && due.unread[0].contains("no time here"),
             "{due:?}"
         );
     }
