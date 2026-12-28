@@ -354,6 +354,8 @@ pub(crate) fn only_a_tests_own(path: &Path) -> Result<(), Refusal> {
                 break;
             }
             There::No => {}
+            // It lies below a file, so it is not there either.
+            There::NotKnown(e) if e.kind() == std::io::ErrorKind::NotADirectory => {}
             There::NotKnown(e) => {
                 return Err(format!(
                     "where {} really is is not known ({e}), and this is a test run, which deletes only below the temp folder",
@@ -500,6 +502,12 @@ mod tests {
         assert!(
             only_a_tests_own(&d.path().join("not-made/x")).is_ok(),
             "one that isn't there is no danger"
+        );
+        std::fs::write(d.path().join("file"), "").unwrap();
+        assert_eq!(
+            only_a_tests_own(&d.path().join("file/not/x")),
+            Ok(()),
+            "nothing is there below a file either"
         );
         let why = only_a_tests_own(&d.path().join("a\0b/x")).unwrap_err();
         assert!(why.contains("is not known"), "{why}");
