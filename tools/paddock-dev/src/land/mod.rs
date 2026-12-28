@@ -1008,11 +1008,14 @@ fn land_inner(
         merged_any |= !holds;
         mine.push(head.clone());
         let started = if unchecked {
-            let started = start_beside(ports, ev, branch, &head)?;
+            let beside = start_beside(ports, ev, branch, &head)?;
             if let Err(red) = push_check(ports, ev, branch, &head) {
-                return Err(cancel_started(ports, ev, branch, started, red));
+                return Err(cancel_started(ports, ev, branch, beside, red));
             }
-            started
+            match beside {
+                Beside::Ours(run) => Some(run),
+                Beside::Theirs(_) | Beside::Nobody => None,
+            }
         } else {
             None
         };
@@ -1401,29 +1404,52 @@ fn recorded(ports: &mut dyn Ports, ev: &mut Events, main: &str, head: &str) -> R
     Ok(record.is_some())
 }
 
-/// Starts the counting run of `head`, which origin has already, before its push check: the run it started, or `None` when there is nothing to
-/// start now. A run of the head that somebody else started is used as it is. After a red full run the failed-only round comes first, and the
+/// The run of a head that goes beside its push check.
+#[derive(Clone, Copy)]
+enum Beside {
+    /// None.
+    Nobody,
+    /// The run that this landing has started.
+    Ours(u64),
+    /// A run that somebody else has started, or an earlier landing that was ended.
+    Theirs(u64),
+}
+
+/// Starts the counting run of `head`, which origin has already, before its push check, when there is something to start now. A run of the head that somebody else started is used as it is. After a red full run the failed-only round comes first, and the
 /// landing waits for it, so that round and the run come after the push check.
-fn start_beside(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<Option<u64>, Stop> {
+fn start_beside(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<Beside, Stop> {
     let why = match verdict(ports, ev, branch, head)? {
         CiState::NoRun(why) => why,
         CiState::Running { run } => {
             ev.note(&format!("run {run} of {} goes already: the push check runs beside it", short(head)));
-            return Ok(None);
+            return Ok(Beside::Theirs(run));
         }
         // The step after the push check judges these.
-        CiState::Green { .. } | CiState::Red { .. } | CiState::NotMeasured(_) => return Ok(None),
+        CiState::Green { .. } | CiState::Red { .. } | CiState::NotMeasured(_) => return Ok(Beside::Nobody),
     };
     if round_due(ports, ev, branch, head)?.is_some() {
         ev.note("the failed-only round comes first, after the push check");
-        return Ok(None);
+        return Ok(Beside::Nobody);
     }
-    dispatch_full(ports, ev, branch, head, &format!("{why}; the push check runs beside it")).map(Some)
+    dispatch_full(ports, ev, branch, head, &format!("{why}; the push check runs beside it")).map(Beside::Ours)
 }
 
-/// The stop of a red push check, after the cancel of the run that this landing has `started`. A run of somebody else goes on.
-fn cancel_started(ports: &mut dyn Ports, ev: &mut Events, branch: &str, started: Option<u64>, red: Stop) -> Stop {
-    let Some(run) = started else { return red };
+/// The stop of a red push check, which says what became of the run beside it: the one that this landing has started is cancelled, any other
+/// is left alone and named.
+fn cancel_started(ports: &mut dyn Ports, ev: &mut Events, branch: &str, beside: Beside, red: Stop) -> Stop {
+    let run = match beside {
+        Beside::Nobody => return red,
+        Beside::Theirs(run) => {
+            return Stop {
+                why: format!(
+                    "{}\nrun {run} was going when the push check began, and this landing did not start it, so it is left alone. If it still runs and nobody needs it: `./dev ci cancel {run}`",
+                    red.why
+                ),
+                ..red
+            };
+        }
+        Beside::Ours(run) => run,
+    };
     let cancelled = traced(
         ports,
         ev,
@@ -1859,7 +1885,10 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
                     return Err(stop(
                         Step::Verdict,
                         StopKind::NotMeasured,
-                        format!("run {run} was dispatched and waited on, but the reader still finds no counting run: {why}"),
+                        format!(
+                            "this landing has started run {run}, and the reader finds no counting run of {}: {why}",
+                            short(head)
+                        ),
                         format!("read run {run} by hand; do not dispatch again"),
                     ));
                 }
@@ -2189,7 +2218,7 @@ pub fn plan_one(ports: &mut dyn Ports, ev: &mut Events, branch: &str, place: usi
                         "verdict: none ({why}); the last full run {} is red: a failed-only round (since_run={}) first, then one full ci.yml run",
                         due.run, due.run
                     ),
-                    Ok(None) => format!("verdict: none ({why}): dispatch one full ci.yml run, run the push check beside it, and wait"),
+                    Ok(None) => format!("verdict: none ({why}): dispatch one full ci.yml run and wait; the push check runs beside it, or before it when land adds a commit"),
                     Err(e) => format!("verdict: none ({why}); whether a failed-only round comes first is not known: {e}"),
                 },
                 CiState::NotMeasured(why) => format!("verdict: not measured ({why})"),

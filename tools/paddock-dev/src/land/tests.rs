@@ -1458,7 +1458,10 @@ fn a_run_that_somebody_started_is_used_and_never_cancelled() {
 
     let mut red = unchecked(&by_hand);
     red.push_check = Err("fmt".into());
-    assert_eq!(stopped_at(&land(&mut red)), Some((Step::PushCheck, StopKind::Red)));
+    let e = land(&mut red);
+    assert_eq!(stopped_at(&e), Some((Step::PushCheck, StopKind::Red)));
+    let Ended::Stopped { why, .. } = &e else { panic!("{e:?}") };
+    assert!(why.contains("fmt") && why.contains("`./dev ci cancel 5`"), "{why}");
     for f in [&f, &red] {
         assert!(
             !f.calls.iter().any(|c| c.starts_with("dispatch") || c.starts_with("cancel")),
@@ -1466,6 +1469,17 @@ fn a_run_that_somebody_started_is_used_and_never_cancelled() {
             f.calls
         );
     }
+}
+
+/// The run that was started beside the push check is the only one, also when the reader doesn't find it afterwards.
+#[test]
+fn a_run_that_the_reader_does_not_find_is_not_started_again() {
+    let mut f = unchecked(&[no_run(), no_run()]);
+    let e = land(&mut f);
+    assert_eq!(stopped_at(&e), Some((Step::Verdict, StopKind::NotMeasured)), "{e:?}");
+    let Ended::Stopped { why, .. } = &e else { panic!("{e:?}") };
+    assert!(why.contains("has started run 9"), "{why}");
+    assert_eq!(f.calls.iter().filter(|c| c.starts_with("dispatch")).count(), 1, "{:?}", f.calls);
 }
 
 /// Main moves while the run and the push check go: the branch gets the new main, a check and a run of its own.

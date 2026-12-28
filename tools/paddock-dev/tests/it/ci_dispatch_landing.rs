@@ -11,7 +11,7 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 /// The exit code and all that it printed. The server's name resolves nowhere, and the clone has no workflow, so nothing is ever dispatched.
-fn dispatch(dir: &Path, workflow: &str, branch: &str) -> (Option<i32>, String) {
+fn dispatch(dir: &Path, workflow: &str, branch: &str, more: &[&str]) -> (Option<i32>, String) {
     let server = "http://gitea.invalid";
     let out = crate::dev_bin::command()
         .args([
@@ -26,6 +26,7 @@ fn dispatch(dir: &Path, workflow: &str, branch: &str) -> (Option<i32>, String) {
             "--server",
             server,
         ])
+        .args(more)
         .current_dir(dir)
         .env("GITEA_TOKEN", "none")
         .output()
@@ -47,20 +48,24 @@ fn a_run_that_would_count_for_nothing_is_refused_with_the_command_that_starts_th
     git(&clone, &["branch", "fix/ready"]);
     git(&clone, &["push", "-q", "origin", "--all"]);
 
-    let (code, said) = dispatch(&clone, "ci.yml", "fix/behind");
+    let (code, said) = dispatch(&clone, "ci.yml", "fix/behind", &[]);
     assert_eq!(code, Some(4), "{said}");
     assert!(
         said.contains("a merge of main") && said.contains("Run `./dev land fix/behind`"),
         "{said}"
     );
     // Not on origin: not known, and that is no yes.
-    let (code, said) = dispatch(&clone, "ci.yml", "fix/nowhere");
+    let (code, said) = dispatch(&clone, "ci.yml", "fix/nowhere", &[]);
     assert_eq!(code, Some(6), "{said}");
     assert!(said.contains("is not known: origin has no refs/heads/fix/nowhere"), "{said}");
     // A branch that lands as it is goes on to the next question, which is the workflow (this clone has none).
-    let (_, said) = dispatch(&clone, "other.yml", "fix/ready");
-    assert!(
-        said.contains("other.yml") && !said.contains("would still add") && !said.contains("is not known"),
-        "{said}"
-    );
+    // So does one that was made ready for a main that has moved since: that is what `./dev land` asks with `--main`.
+    let older = ["--main", "main~1"];
+    for (branch, more) in [("fix/ready", &[][..]), ("fix/behind", &older[..])] {
+        let (_, said) = dispatch(&clone, "other.yml", branch, more);
+        assert!(
+            said.contains("other.yml") && !said.contains("would still add") && !said.contains("is not known"),
+            "{branch}: {said}"
+        );
+    }
 }

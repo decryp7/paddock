@@ -327,6 +327,11 @@ impl Real {
         self
     }
 
+    /// The call that starts a run of this landing, or with `since` its failed-only round: both name the main that the branch was made ready for.
+    fn landing_run(&self, branch: &str, since: Option<u64>) -> Vec<String> {
+        super::dispatch_args(branch, self.on_main.as_deref(), &crate::wait::fmt_duration(self.max), since)
+    }
+
     /// The one repository-wide lock of what reads or updates the remote's refs from this repository: the fetch of the landing thread and
     /// the remote read of the numbering in the preparation thread (and any other landing of this repository) take turns, so neither is
     /// refused with "cannot lock ref" by the other's ref update. Held for the whole step.
@@ -1053,8 +1058,7 @@ impl Ports for Real {
             s.record_untracked();
         }
         let wt = self.wt()?.to_path_buf();
-        let max = crate::wait::fmt_duration(self.max);
-        let args = super::dispatch_args(branch, self.on_main.as_deref(), &max, None);
+        let args = self.landing_run(branch, None);
         let ran = self.own(
             "dispatch",
             &wt,
@@ -1142,8 +1146,7 @@ impl Ports for Real {
             s.record_untracked();
         }
         let wt = self.wt()?.to_path_buf();
-        let max = crate::wait::fmt_duration(self.max);
-        let args = super::dispatch_args(branch, self.on_main.as_deref(), &max, Some(since));
+        let args = self.landing_run(branch, Some(since));
         let ran = self.own("round", &wt, &args.iter().map(String::as_str).collect::<Vec<_>>(), self.at_most())?;
         run_of(&ran, "ci dispatch (failed-only round)")
     }
@@ -2080,6 +2083,20 @@ mod tests {
         git_in(dir, &["push", "-q", "origin", "fix/other"]);
         git_in(dir, &["checkout", "-q", "main"]);
         (d, origin)
+    }
+
+    /// Both runs of a landing name the main it fetched: `ci dispatch --landing` judges by that one whether land would still add a commit.
+    #[test]
+    fn the_run_and_the_failed_only_round_name_the_main_that_was_fetched() {
+        let (d, _origin) = repo_with_origin();
+        let logs = tempfile::tempdir().unwrap();
+        let mut p = ports_at(d.path(), logs.path());
+        let main = p.fetch().unwrap();
+        for since in [None, Some(7)] {
+            let args = p.landing_run("fix/x", since);
+            let at = args.iter().position(|a| a == "--main").expect("--main");
+            assert_eq!(args[at + 1], main, "{args:?}");
+        }
     }
 
     /// The nightly ran on main, so its red jobs are sorted with main's apps, not with those of the tree that is about to land.

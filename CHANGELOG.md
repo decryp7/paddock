@@ -8,7 +8,8 @@ Conventional Commits; one semver tag for the whole repo.
 
 - A `./dev wait` for an event that another worktree waits for joins that wait and ends with the event. It was refused, and `./dev land`, which waits
   with the same command, stopped its landing. A wait that queues names its own looks that failed, and a run that doesn't exist ends it at once.
-- `./dev land` starts the CI run of a branch that holds main and needs no commit first, and runs the push check beside it. A red push check cancels that run.
+- `./dev land` starts the CI run of a branch that holds main and needs no commit first, and runs the push check beside it. A red push check cancels that run,
+  and says how it ended when it was over already. A run that this landing did not start is left alone and named.
 - `./dev ci dispatch --landing` starts no run while `./dev land` would still add a commit to the branch, and names the commit.
 - A branch that repairs a source file that can't be read on main can be pushed. `./dev check unresolved` refused it.
 - C201 and C186 print the right rule number: C201 printed the number of a decision, C186 one of the playbook. A check that belongs to no rule prints none.

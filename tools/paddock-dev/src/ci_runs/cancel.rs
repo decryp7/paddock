@@ -1,4 +1,4 @@
-// ci-runs-reader: reads one run by id only to find its own cancel_url; it gives no pass/fail verdict (`ci cancel`)
+// ci-runs-reader: reads one run by id to find its own cancel_url, and names how a finished one ended; it gives no pass/fail verdict (`ci cancel`)
 //! `ci cancel <run-id>`: stops one CI run by the handle `./dev ci dispatch` printed (`run <id>`), never "the newest run" (ER-51).
 //!
 //! The run is read (`GET .../actions/runs/<id>`), its own `cancel_url` is checked (same server, `.../actions/runs/<id>/cancel`, the id
@@ -18,12 +18,12 @@ pub enum Cancelled {
         /// The run.
         run: u64,
     },
-    /// The run had already finished (`status` says): nothing was sent.
+    /// The run had already finished: nothing was sent.
     AlreadyFinished {
         /// The run.
         run: u64,
-        /// Its status.
-        status: String,
+        /// How it ended, in the server's word; empty when the server doesn't say.
+        conclusion: String,
     },
 }
 
@@ -34,7 +34,16 @@ impl Cancelled {
             Cancelled::Sent { run } => {
                 format!("run {run}: cancel sent; the run reads as \"cancelled: not measured\" (it proves nothing, ER-33)")
             }
-            Cancelled::AlreadyFinished { run, status } => format!("run {run}: already finished ({status}); nothing was cancelled"),
+            Cancelled::AlreadyFinished { run, conclusion } => {
+                let ended = match conclusion.as_str() {
+                    "success" => "it is green",
+                    "failure" => "it failed",
+                    "cancelled" => "it was cancelled",
+                    "" => "how it ended is not known",
+                    other => &format!("it ended as \"{other}\""),
+                };
+                format!("run {run}: already finished ({ended}); nothing was cancelled")
+            }
         }
     }
 }
@@ -60,7 +69,10 @@ pub fn cancel_run(http: &mut dyn Http, server: &str, repo: &str, token: &str, id
     let status = run["status"].as_str().unwrap_or("").to_string();
     let url = own_cancel_url(&run, &api, id)?;
     if matches!(status.as_str(), "completed" | "success" | "failure" | "cancelled" | "skipped") {
-        return Ok(Cancelled::AlreadyFinished { run: id, status });
+        // A finished run reads as "completed" with its end in `conclusion`; in the older form the status itself is the end.
+        let older = if status == "completed" { "" } else { &status };
+        let conclusion = run["conclusion"].as_str().filter(|c| !c.is_empty()).unwrap_or(older).to_string();
+        return Ok(Cancelled::AlreadyFinished { run: id, conclusion });
     }
     http.post_json(&url, token, &serde_json::json!({}))?;
     Ok(Cancelled::Sent { run: id })
@@ -135,13 +147,23 @@ mod tests {
 
     #[test]
     fn a_finished_run_gets_no_post() {
-        for status in ["completed", "success", "failure", "cancelled"] {
+        for (status, conclusion, said) in [
+            ("completed", json!("success"), "(it is green)"),
+            ("completed", json!("failure"), "(it failed)"),
+            ("completed", json!("cancelled"), "(it was cancelled)"),
+            ("completed", json!("skipped"), "(it ended as \"skipped\")"),
+            ("completed", Value::Null, "(how it ended is not known)"),
+            ("success", Value::Null, "(it is green)"),
+            ("failure", json!(""), "(it failed)"),
+        ] {
             let mut http = Stub {
                 run: run(9071, status, &format!("{API}/runs/9071/cancel")),
                 ..Stub::default()
             };
+            http.run["conclusion"] = conclusion;
             let got = cancel_run(&mut http, "https://gitea.invalid", "example/paddock", "t", 9071).expect("read");
             assert!(matches!(got, Cancelled::AlreadyFinished { .. }), "{status}");
+            assert!(got.line().contains(said), "{}", got.line());
             assert!(http.posts.is_empty(), "{status}");
         }
     }
