@@ -83,10 +83,21 @@ const LAST_LINES: Duration = Duration::from_secs(5);
 /// [`LAST_LINES`], or as long as a test asks for: it reads the record right after the end, and on a machine that stands still the short wait is
 /// over first. Only a build for tests reads the variable.
 fn last_lines() -> Duration {
-    let asked = crate::boot::env_get(crate::disk::WAIT_VAR);
-    // A test that asks for something that is no time gets the usual wait, and `Config` warns of it.
-    crate::disk::wait(cfg!(feature = "test-support"), asked.as_deref())
-        .map_or(LAST_LINES, |asked| asked.max(LAST_LINES))
+    static LINES: OnceLock<Duration> = OnceLock::new();
+    *LINES.get_or_init(|| {
+        let asked = crate::boot::env_get(crate::disk::WAIT_VAR);
+        match crate::disk::wait(cfg!(feature = "test-support"), asked.as_deref()) {
+            Ok(asked) => asked.max(LAST_LINES),
+            Err(why) => {
+                // Not every program that runs steps reads the settings, which say it too.
+                say(&format!(
+                    "{}: {why}; the usual wait for a step's record applies",
+                    crate::disk::WAIT_VAR
+                ));
+                LAST_LINES
+            }
+        }
+    })
 }
 /// How long a disk that was silent before is waited for again.
 const AGAIN: Duration = Duration::from_secs(2);

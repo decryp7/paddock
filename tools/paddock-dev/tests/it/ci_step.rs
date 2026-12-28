@@ -154,6 +154,17 @@ fn a_record_whose_disk_is_slow_is_whole_and_nothing_is_said() {
     assert_eq!(end_of(&job.steps()[0]), (Left::Code(3), Outcome::Failed));
 }
 
+/// A test that asks for a wait that is no time is told so, once, and gets the usual one.
+#[test]
+fn a_wait_for_the_record_that_is_no_time_is_said() {
+    let job = Job::new();
+    let mut step = job.step(true, &["--", "bash", "-c", "exit 3"]);
+    let out = step.env("DEVKIT_RUN_DISK_WAIT", "soon").output().unwrap();
+    let said = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{said}");
+    assert_eq!(said.matches("the usual wait for a step's record applies").count(), 1, "{said}");
+}
+
 /// A crash is a 32-bit code there; a launcher that kept the low byte would make some of them a success.
 #[cfg(windows)]
 #[test]
