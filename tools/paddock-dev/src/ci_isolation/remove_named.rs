@@ -733,7 +733,8 @@ mod tests {
             if closed == S3 {
                 real(&made.home, &made.home.join(S3_AWAY)).unwrap();
             }
-            let at = made.home.join(closed);
+            // Without the `.`: a closed folder can't be opened again through a path that leads into it.
+            let at: PathBuf = made.home.join(closed).components().collect();
             let mode = |m| std::fs::set_permissions(&at, std::fs::Permissions::from_mode(m)).unwrap();
             mode(0o000);
             let refused = std::fs::read_dir(&at).is_err();
