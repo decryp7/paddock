@@ -115,7 +115,12 @@ fn downloaded_tool(hash: &str) -> StandIn {
     StandIn::new(Path::new(""), "paddock-dev")
         .stdout("downloaded-binary")
         .when_args(&["--version"], Actions::new().stdout("0"))
-        .when_args(&["self"], Actions::new().stdout(&format!("embedded {hash}")))
+        .when_args(
+            &["self"],
+            Actions::new()
+                .stderr("a word of the downloaded tool")
+                .stdout(&format!("embedded {hash}")),
+        )
 }
 
 fn sha256_of(bytes: &[u8], scratch: &Path) -> String {
@@ -594,6 +599,12 @@ fn a_named_tool_that_cannot_be_had_ends_the_run_and_nothing_is_built() {
             "{err}"
         );
         assert!(!s.built(), "{want}: {err}");
+        let asked = want == "is not for hash";
+        assert_eq!(
+            err.contains("a word of the downloaded tool"),
+            asked,
+            "what the tool itself says is shown: {err}"
+        );
     }
     assert_eq!(ci.requests(), Vec::<String>::new());
 }

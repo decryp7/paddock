@@ -727,7 +727,6 @@ mod real {
         assert!(said.contains("bad-crates") && said.contains("delete the folder by hand"), "{said}");
     }
 
-    /// A folder deep in the output that can't be listed may hold one more cache: what is known goes, and the rest is said.
     /// Whose the job's own folder is can't be asked with a name that nobody can look at. The others are listed all the same.
     #[test]
     fn a_job_folder_that_nobody_can_look_at_is_named_beside_the_others() {
@@ -751,6 +750,7 @@ mod real {
         );
     }
 
+    /// A folder deep in the output that can't be listed may hold one more cache: what is known goes, and the rest is said.
     #[test]
     fn an_output_folder_that_cannot_be_listed_is_said_when_the_caches_go() {
         if !paddock_testkit::file_rights_hold() {
