@@ -42,6 +42,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// How often a wait that queues behind another wait on the same CI run asks the server itself. The other wait looks for both, so this only
+/// bounds the harm of one that was stopped (Ctrl-Z) and never ends.
+pub const OWN_LOOK: Duration = Duration::from_secs(120);
 /// How often the phase line "still waiting" is written.
 pub const REPORT_EVERY: Duration = Duration::from_secs(30);
 /// Polls in a row that may fail (an unreachable server, an unreadable file) before the wait gives up.
@@ -1503,7 +1506,7 @@ pub struct Env<'a> {
     pub process: &'a dyn Fn(u32) -> Option<ProcessId>,
     /// A look at a pid, asked only when `process` finds no identity: only a proven `Gone` is "not running".
     pub look: &'a dyn Fn(u32) -> Presence,
-    /// Where the one-waiter-per-target locks are (`None`: outside a repository, no lock is taken).
+    /// Where the locks of one wait per target are, for all worktrees (`None`: outside a repository, no lock is taken).
     pub locks: Option<crate::wait_lock::Locks<'a>>,
     /// Where the one-wait-per-worktree lock is (`None`: outside a repository, no lock is taken).
     pub worktree: Option<crate::wait_lock::WorktreeLocks<'a>>,
@@ -1612,6 +1615,121 @@ fn describe_holder(h: &crate::wait_lock::Holder, now_unix: u64) -> String {
     )
 }
 
+/// What a wait does while it queues behind another wait: it looks for its own signal and sleeps, never past its own `--max`.
+struct Queue<'q, 'p> {
+    /// The probe that was made when the command started; `None`: this wait can't look yet.
+    probe: &'q mut Option<Box<dyn Probe + 'p>>,
+    /// The least time between two looks.
+    every: Duration,
+    max: Duration,
+    looked: Option<Duration>,
+    /// The signal that came meanwhile, and how it ended.
+    seen: Option<Poll>,
+}
+
+impl Queue<'_, '_> {
+    /// One pause; `false` ends the queueing: the signal came, or `--max` passed (after a last look).
+    fn pause(&mut self, clock: &mut dyn Clock, d: Duration) -> bool {
+        let now = clock.elapsed();
+        let due = now >= self.max || self.looked.is_none_or(|at| now.saturating_sub(at) >= self.every);
+        if due && let Some(probe) = self.probe.as_mut() {
+            self.looked = Some(now);
+            // conformance: dropped-error — it looks again later, and the wait itself says a look that failed
+            if let Ok(poll @ (Poll::Done(_) | Poll::Failed(_))) = probe.poll() {
+                self.seen = Some(poll);
+                return false;
+            }
+        }
+        if now >= self.max {
+            return false;
+        }
+        clock.sleep(d.min(self.max - now));
+        true
+    }
+
+    /// The end that was seen while queueing, as the wait's own.
+    fn end(self, elapsed: Duration, behind: &str, log: &mut dyn Write) -> Option<Outcome> {
+        let said = |found: String| format!("{found} (seen while queued for {behind})");
+        let outcome = match self.seen? {
+            Poll::Done(found) => Outcome::Done {
+                detail: said(found),
+                elapsed,
+            },
+            Poll::Failed(found) => Outcome::Failed {
+                detail: said(found),
+                elapsed,
+            },
+            Poll::Pending(_) | Poll::Held(_) => return None,
+        };
+        let (how, detail) = match &outcome {
+            Outcome::Failed { detail, .. } => ("ended", format!(", not well: {detail}")),
+            Outcome::Done { detail, .. } => ("done", format!(": {detail}")),
+            _ => return None,
+        };
+        paddock_cli::note(log, &format!("wait: {how} after {}{detail}", fmt_duration(elapsed)));
+        Some(outcome)
+    }
+}
+
+/// Leaves how this wait ended for the waits of its worktree that joined it (user decision 738); only an event that ended is shared.
+fn share(lock: Option<&crate::wait_lock::WorktreeLock>, outcome: &Outcome, position: Option<u64>, log: &mut dyn Write) {
+    let Some(lock) = lock else { return };
+    let (ok, detail, position) = match outcome {
+        Outcome::Done { detail, .. } => (true, detail, position),
+        Outcome::Failed { detail, .. } => (false, detail, None),
+        Outcome::TimedOut { .. } | Outcome::Broken { .. } => return,
+    };
+    let detail = detail.clone();
+    if let Err(e) = lock.share(&crate::wait_lock::Shared { ok, detail, position }) {
+        paddock_cli::note(
+            log,
+            &format!("wait: the result was not shared with joined waits ({e}); they look themselves"),
+        );
+    }
+}
+
+/// Queues behind another wait on `target`, of any worktree. It looks for both; when it ends, this wait looks itself and sees the same. So nobody
+/// who watches ends another wait. `None`: no lock could be taken, and this wait goes on without one (said in the log). `Err`: this wait ended in the queue.
+fn queue_for_target(
+    locks: &crate::wait_lock::Locks<'_>,
+    target: &str,
+    mut queue: Queue<'_, '_>,
+    clock: &mut dyn Clock,
+    log: &mut dyn Write,
+) -> Result<Option<crate::wait_lock::WaitLock>, Outcome> {
+    use crate::wait_lock::LockError;
+    let mut behind: Option<String> = None;
+    loop {
+        let (pid, path) = match crate::wait_lock::acquire(locks, target) {
+            Ok(lock) => return Ok(Some(lock)),
+            Err(LockError::Held { pid, path }) => (pid, path),
+            // This wait deletes nothing, so it needs no lock to be right: two waits only ask twice.
+            Err(LockError::NotKnown(why) | LockError::Io(why)) => {
+                paddock_cli::note(log, &format!("::warning::wait: {why}; waiting without the lock."));
+                return Ok(None);
+            }
+        };
+        let who = behind.get_or_insert_with(|| {
+            let who = if pid == 0 { "another wait".into() } else { format!("pid {pid}") };
+            paddock_cli::note(
+                log,
+                &format!(
+                    "wait: {who} already waits for {target}; this wait joins it and ends with the same event (ER-32: one looks for both; lock file {})",
+                    path.display()
+                ),
+            );
+            who
+        });
+        if !queue.pause(clock, crate::wait_lock::LOCK_LOOK) {
+            let max = queue.max;
+            let last = format!("{who} still waited for {target}");
+            return Err(queue
+                .end(clock.elapsed(), &format!("the wait of {who} on the same event"), log)
+                .unwrap_or(Outcome::TimedOut { last, max }));
+        }
+    }
+}
+
 /// The command with its outside world passed in.
 pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut dyn Write) -> Result<Report, CliError> {
     if args.plock.is_some() {
@@ -1634,7 +1752,7 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
     }
     .max(MIN_INTERVAL);
 
-    // One waiter per target (ER-32): a second one exits at once with the first one's pid.
+    // One waiter per target (ER-32): a second one queues behind the first ([`queue_for_target`]).
     // `--include-past` is part of the key: a wait that counts old lines is another wait than one that does not.
     let past = if args.include_past { " include-past" } else { "" };
     let target = if let Some(p) = args.pid {
@@ -1673,8 +1791,6 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
     if let Some(path) = &args.run {
         early = Some(Box::new(RunEndProbe::new(env.files, path.clone())));
     }
-    // The signal that comes while this wait queues ends it as done (looked at in every pause of the queue, bounded by --max).
-    let mut seen_while_queued: Option<String> = None;
     // Where a line wait began reading: a joined wait's holder may have seen its event before this wait began (a service that said "ready"
     // and was restarted since); such a result is no answer to this wait, which then looks itself.
     let began_at = early.as_ref().and_then(|p| p.started_at());
@@ -1685,22 +1801,16 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
     // One waiter per worktree (ER-32): held for the whole wait, released on every way out (`_worktree` drops, the kernel frees it on a signal).
     // A second wait never ends the running one and is never refused (user decision 738): for the same target it joins it and shares its
     // result; for another target it waits for the lock first. Either is bounded by this wait's own --max.
+    // The signal that comes while this wait queues ends it (looked at in every pause of the queue).
+    let mut queue = Queue {
+        probe: &mut early,
+        every: Duration::ZERO,
+        max,
+        looked: None,
+        seen: None,
+    };
     let slot = env.worktree.as_ref().map(|l| {
-        let mut pause = |d: Duration| {
-            if let Some(probe) = early.as_mut()
-                // conformance: dropped-error — it looks again in the next pause, and the wait itself says a look that failed
-                && let Ok(Poll::Done(detail)) = probe.poll()
-            {
-                seen_while_queued = Some(detail);
-                return false;
-            }
-            let now = clock.elapsed();
-            if now >= max {
-                return false;
-            }
-            clock.sleep(d.min(max - now));
-            true
-        };
+        let mut pause = |d: Duration| queue.pause(clock, d);
         // Said at once: the line is the start event of the waiting (ER-27), read while it goes on.
         crate::wait_lock::acquire_worktree_waiting(l, &target, max.as_secs(), &accepts, &mut pause, &mut |s| {
             let line = match s {
@@ -1735,11 +1845,8 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
             paddock_cli::note(log, &line);
         })
     });
-    if let Some(found) = seen_while_queued {
-        let elapsed = clock.elapsed();
-        let detail = format!("{found} (seen while queued for this worktree's running wait)");
-        paddock_cli::note(log, &format!("wait: done after {}: {detail}", fmt_duration(elapsed)));
-        return finish(kind_of(args), (Outcome::Done { detail, elapsed }, String::new()), log);
+    if let Some(outcome) = queue.end(clock.elapsed(), "this worktree's running wait", log) {
+        return finish(kind_of(args), (outcome, String::new()), log);
     }
     let _worktree = match slot {
         Some(Err(crate::wait_lock::WaitingError::GaveUp { holder, path })) => {
@@ -1778,36 +1885,38 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
         Some(Ok(crate::wait_lock::Slot::Taken { lock, .. })) => Some(lock),
         None => None,
     };
-    let _lock = match env
-        .locks
-        .as_ref()
-        .filter(|_| !target.is_empty())
-        .map(|l| crate::wait_lock::acquire(l, &target))
-    {
-        Some(Err(crate::wait_lock::LockError::Held { pid, path })) => {
-            let who = if pid == 0 {
-                "another waiter".to_string()
-            } else {
-                format!("pid {pid}")
-            };
-            let msg = format!("::error::wait: {who} already waits for {target}; a second waiter on one event is refused (ER-32).");
-            paddock_cli::note(log, &msg);
-            return Err(CliError::failure(msg).with_hint(format!(
-                "Next: let {who} finish (it ends at its own --max), or stop it, then run `./dev wait` again; never start a second waiter. Lock file: {} (delete it only if {who} is gone).",
-                path.display()
-            )));
-        }
-        Some(Err(crate::wait_lock::LockError::NotKnown(why))) => {
-            let msg = format!("wait: {why}.");
-            paddock_cli::note(log, &format!("::error::{msg}"));
-            return Err(CliError::failure(msg));
-        }
-        Some(Err(crate::wait_lock::LockError::Io(e))) => {
-            paddock_cli::note(log, &format!("wait: no waiter lock ({e}); waiting without one"));
-            None
-        }
-        Some(Ok(l)) => Some(l),
+    if let Some(run) = args.ci_run {
+        let token = (env.var)("GITEA_TOKEN")
+            .filter(|t| !t.trim().is_empty())
+            .ok_or_else(|| usage("GITEA_TOKEN is not set; --ci-run needs it to ask the Gitea API (run `source ~/.zshenv`).".into()))?;
+        early = Some(Box::new(CiRunProbe::new(
+            env.http,
+            &args.server,
+            &args.repo,
+            run,
+            token.trim().to_string(),
+        )));
+    }
+    // One wait per event in the whole repository (ER-32). A clock time is read, not asked for: two waits for it disturb nobody.
+    let _lock = match env.locks.as_ref().filter(|_| !target.is_empty() && args.until.is_none()) {
         None => None,
+        Some(locks) => {
+            let queue = Queue {
+                probe: &mut early,
+                every: if args.ci_run.is_some() { OWN_LOOK } else { Duration::ZERO },
+                max,
+                looked: None,
+                seen: None,
+            };
+            match queue_for_target(locks, &target, queue, clock, log) {
+                Ok(lock) => lock,
+                Err(outcome) => {
+                    share(_worktree.as_ref(), &outcome, early.as_ref().and_then(|p| p.matched_end()), log);
+                    let next = early.as_ref().map_or_else(String::new, |p| p.next_step());
+                    return finish(kind_of(args), (outcome, next), log);
+                }
+            }
+        }
     };
     let mut health = env.health;
     let kind;
@@ -1843,13 +1952,14 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
             ));
         };
         run_probe(&mut *probe, &mut health, clock, max, interval, log)
-    } else if let Some(run) = args.ci_run {
+    } else if args.ci_run.is_some() {
         kind = "ci-run";
-        let token = (env.var)("GITEA_TOKEN")
-            .filter(|t| !t.trim().is_empty())
-            .ok_or_else(|| usage("GITEA_TOKEN is not set; --ci-run needs it to ask the Gitea API (run `source ~/.zshenv`).".into()))?;
-        let mut probe = CiRunProbe::new(env.http, &args.server, &args.repo, run, token.trim().to_string());
-        run_probe(&mut probe, &mut health, clock, max, interval, log)
+        let Some(mut probe) = early.take() else {
+            return Err(CliError::failure(
+                "the CI probe was not made before the wait (a bug of this command).",
+            ));
+        };
+        run_probe(&mut *probe, &mut health, clock, max, interval, log)
     } else if let Some(text) = &args.until {
         kind = "until";
         let ms = crate::rfc3339::parse_ms(text).ok_or_else(|| {
@@ -1866,30 +1976,7 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
         ));
     };
     let (outcome, next) = outcome?;
-    // The waits that joined this one share its result (user decision 738); only an event that ended is shared.
-    if let Some(l) = &_worktree {
-        let shared = match &outcome {
-            Outcome::Done { detail, .. } => Some(crate::wait_lock::Shared {
-                ok: true,
-                detail: detail.clone(),
-                position: matched_end,
-            }),
-            Outcome::Failed { detail, .. } => Some(crate::wait_lock::Shared {
-                ok: false,
-                detail: detail.clone(),
-                position: None,
-            }),
-            Outcome::TimedOut { .. } | Outcome::Broken { .. } => None,
-        };
-        if let Some(r) = shared
-            && let Err(e) = l.share(&r)
-        {
-            paddock_cli::note(
-                log,
-                &format!("wait: the result was not shared with joined waits ({e}); they look themselves"),
-            );
-        }
-    }
+    share(_worktree.as_ref(), &outcome, matched_end, log);
     finish(kind, (outcome, next), log)
 }
 
@@ -3380,140 +3467,199 @@ mod tests {
         assert!(!log.contains("s3cr3t") && !e.text().contains("s3cr3t"));
     }
 
-    #[test]
-    fn a_second_waiter_on_the_same_target_exits_with_the_first_ones_pid_and_the_lock_is_released_on_exit() {
-        use crate::wait_lock::{Locks, acquire};
+    /// A wait in a worktree of its own (`root`), beside the waits of other worktrees whose locks are in the same `dir`.
+    fn run_beside(
+        argv: &[&str],
+        files: &dyn Files,
+        http: &mut FakeHttp,
+        dir: &Path,
+        root: &str,
+        clock: &mut dyn Clock,
+    ) -> (Result<Report, CliError>, String) {
+        use crate::wait_lock::{Locks, WorktreeLocks};
         use paddock_proc::StartTime;
-        let dir = tempfile::tempdir().unwrap();
+        let me = ProcessId::new(5, StartTime::from_micros(9));
         let running = |_: ProcessId| Presence::Running;
-        let other = ProcessId::new(4242, StartTime::from_micros(7));
-        let first = Locks {
-            dir: dir.path().into(),
-            me: other,
-            presence: &running,
+        let env = Env {
+            var: &|name| (name == "GITEA_TOKEN").then(|| "tok".to_string()),
+            files,
+            http,
+            alive: Box::new(|_| Presence::Running),
+            process: &|_| None,
+            look: &|_| Presence::Running,
+            locks: Some(Locks {
+                dir: dir.into(),
+                me,
+                presence: &running,
+            }),
+            worktree: Some(WorktreeLocks {
+                dir: dir.into(),
+                root: PathBuf::from(root),
+                me,
+                now_unix: 1_100,
+                owner: String::new(),
+                presence: &running,
+            }),
+            health: None,
         };
-        // The key names the absolute spelling of the file (`C:\l` on Windows, where `/l` has no drive).
-        let key = format!("file:{} line:ready include-past", absolute(Path::new("l")));
-        let held = acquire(&first, &key).unwrap();
-        let files = FakeFiles::default();
-        files.put("l", "ready\n");
-        let a = args(&["--file", "l", "--line", "ready", "--include-past", "--max", "5s"]);
-        let go_with = |locks: Option<Locks<'_>>| {
-            let var = |_: &str| None;
-            let process = |_: u32| None;
-            let mut http = FakeHttp {
-                answers: vec![],
-                urls: vec![],
-            };
-            let env = Env {
-                var: &var,
-                files: &files,
-                http: &mut http,
-                alive: Box::new(|_| Presence::Running),
-                process: &process,
-                look: &|_| Presence::Running,
-                locks,
-                worktree: None,
-                health: None,
-            };
-            let mut log = Vec::new();
-            let r = run_with(&a, env, &mut FakeClock::default(), &mut log);
-            (r, String::from_utf8(log).unwrap())
-        };
-        let mine = ProcessId::new(5, StartTime::from_micros(9));
-        let (r, log) = go_with(Some(Locks {
-            dir: dir.path().into(),
-            me: mine,
-            presence: &running,
-        }));
-        let e = r.unwrap_err();
-        assert!(e.message.contains(&format!("pid 4242 already waits for {key}")), "{}", e.message);
-        assert!(
-            e.hint.contains("Next:") && e.hint.contains(".lock"),
-            "the hint names the lock file: {}",
-            e.hint
-        );
-        assert_eq!(log.matches("::error::").count(), 1, "{log}");
-        drop(held);
-        // A lock file that is no text: the wait does not start, and says once what to do.
-        let file = dir.path().join(crate::wait_lock::file_name(&key));
-        std::fs::write(&file, b"\xff").unwrap();
-        let (r, log) = go_with(Some(Locks {
-            dir: dir.path().into(),
-            me: mine,
-            presence: &running,
-        }));
-        let e = r.unwrap_err();
-        assert!(e.message.contains("delete it and try again"), "{}", e.message);
-        assert_eq!(format!("{log}{}", e.message).matches("::error::").count(), 1, "{log}");
-        std::fs::remove_file(&file).unwrap();
-        let (r, _) = go_with(Some(Locks {
-            dir: dir.path().into(),
-            me: mine,
-            presence: &running,
-        }));
-        assert_eq!(r.unwrap().data["result"], "done");
-        assert_eq!(
-            std::fs::read_dir(dir.path()).unwrap().count(),
-            0,
-            "the lock is released when the wait ends"
-        );
+        let mut log = Vec::new();
+        let r = run_with(&args(argv), env, clock, &mut log);
+        (r, String::from_utf8(log).unwrap())
     }
 
-    #[test]
-    fn waits_on_another_line_or_another_file_are_other_targets_and_take_their_own_locks() {
+    /// The running wait of another worktree (pid 4242) on `target`.
+    fn other_wait(dir: &Path, target: &str) -> crate::wait_lock::WaitLock {
         use crate::wait_lock::{Locks, acquire};
         use paddock_proc::StartTime;
-        let dir = tempfile::tempdir().unwrap();
         let running = |_: ProcessId| Presence::Running;
-        let first = Locks {
-            dir: dir.path().into(),
+        let locks = Locks {
+            dir: dir.into(),
             me: ProcessId::new(4242, StartTime::from_micros(7)),
             presence: &running,
         };
-        let _held = acquire(&first, &format!("file:{} line:ready include-past", absolute(Path::new("l")))).unwrap();
+        acquire(&locks, target).unwrap()
+    }
+
+    fn runs(statuses: &[&str]) -> FakeHttp {
+        let of = |s: &&str| match *s {
+            "in_progress" => Ok(json!({"status": "in_progress"})),
+            end => Ok(json!({"status": "completed", "conclusion": end})),
+        };
+        FakeHttp {
+            answers: statuses.iter().map(of).collect(),
+            urls: vec![],
+        }
+    }
+
+    const CI_WAIT: [&str; 8] = ["--ci-run", "77", "--server", "https://ci.example", "--repo", "o/r", "--max", "2h"];
+    const CI_TARGET: &str = "ci-run:https://ci.example/o/r/77";
+
+    /// 28 December 2026: a landing stopped because an agent in another worktree watched its CI run. `./dev land` waits with this command and reads
+    /// "run <id> finished:" in what it prints.
+    #[test]
+    fn a_wait_on_a_ci_run_that_another_worktree_watches_joins_it_and_ends_with_the_run() {
+        for (end, ok) in [("success", true), ("failure", false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut watcher = Some(other_wait(dir.path(), CI_TARGET));
+            // The run ends after 40 s, and the other wait with it.
+            let mut sleeps = 0;
+            let mut clock = HookClock {
+                inner: FakeClock::default(),
+                on_sleep: &mut || {
+                    sleeps += 1;
+                    if sleeps == 8 {
+                        watcher = None;
+                    }
+                },
+            };
+            let mut http = runs(&["in_progress", end]);
+            let (r, log) = run_beside(&CI_WAIT, &FakeFiles::default(), &mut http, dir.path(), "/wt/land-1", &mut clock);
+            assert_eq!(r.is_ok(), ok, "{log}");
+            let said = format!("{log}{}", r.map_or_else(|e| e.message, |r| r.text));
+            assert!(said.contains(&format!("run 77 finished: {end}")), "{said}");
+            assert!(
+                log.contains(&format!("pid 4242 already waits for {CI_TARGET}; this wait joins it")),
+                "{log}"
+            );
+            assert_eq!(log.matches("already waits").count(), 1, "said once: {log}");
+            assert_eq!(clock.elapsed(), Duration::from_secs(40), "it ends as soon as the other one does");
+            assert_eq!(http.urls.len(), 2, "one look at the start and one at the end");
+            assert!(!dir.path().join(crate::wait_lock::file_name(CI_TARGET)).try_exists().unwrap());
+        }
+    }
+
+    /// The other wait was stopped with Ctrl-Z: it holds its lock and never ends. This one sees the run end by itself.
+    #[test]
+    fn a_watcher_that_never_ends_does_not_hold_a_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let _watcher = other_wait(dir.path(), CI_TARGET);
+        let mut clock = FakeClock::default();
+        let mut http = runs(&["in_progress", "in_progress", "success"]);
+        let (r, log) = run_beside(&CI_WAIT, &FakeFiles::default(), &mut http, dir.path(), "/wt/land-1", &mut clock);
+        let detail = r.unwrap().data["detail"].to_string();
+        assert!(
+            detail.contains("run 77 finished: success (seen while queued for the wait of pid 4242"),
+            "{detail}"
+        );
+        assert_eq!((clock.elapsed(), http.urls.len()), (OWN_LOOK * 2, 3), "{log}");
+        // A run that goes on: the wait ends at its own `--max`, after a last look, and says who still waits.
+        let mut http = runs(&["in_progress"]);
+        let mut short = CI_WAIT;
+        short[7] = "90s";
+        let mut clock = FakeClock::default();
+        let (r, _) = run_beside(&short, &FakeFiles::default(), &mut http, dir.path(), "/wt/land-1", &mut clock);
+        let e = r.unwrap_err();
+        assert!(
+            e.message.contains("gave up after 1m30s (--max)") && e.message.contains("pid 4242 still waited"),
+            "{}",
+            e.message
+        );
+        assert_eq!((clock.elapsed(), http.urls.len()), (Duration::from_secs(90), 2));
+    }
+
+    /// The server does not answer the look of a wait that queues: that is no end, and no error of the queue.
+    #[test]
+    fn a_failed_look_in_the_queue_ends_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut watcher = Some(other_wait(dir.path(), CI_TARGET));
+        let mut clock = HookClock {
+            inner: FakeClock::default(),
+            on_sleep: &mut || watcher = None,
+        };
+        let mut http = runs(&["in_progress", "success"]);
+        http.answers[0] = Err("curl exited with 22: The requested URL returned error: 502".into());
+        let (r, log) = run_beside(&CI_WAIT, &FakeFiles::default(), &mut http, dir.path(), "/wt/land-1", &mut clock);
+        assert_eq!(r.unwrap().data["result"], "done", "{log}");
+    }
+
+    /// A lock file that can't be read: the wait says so and looks without the lock. It only asks the server twice then.
+    #[test]
+    fn a_target_lock_that_cannot_be_read_stops_no_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(crate::wait_lock::file_name(CI_TARGET));
+        std::fs::write(&file, b"\xff").unwrap();
+        let mut http = runs(&["success"]);
+        let (r, log) = run_beside(
+            &CI_WAIT,
+            &FakeFiles::default(),
+            &mut http,
+            dir.path(),
+            "/wt/a",
+            &mut FakeClock::default(),
+        );
+        assert_eq!(r.unwrap().data["result"], "done", "{log}");
+        assert!(
+            log.contains("::warning::wait: ") && log.contains("waiting without the lock"),
+            "{log}"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), b"\xff", "it stays");
+    }
+
+    /// Waits on another line, or on another file, are other targets: neither queues.
+    #[test]
+    fn waits_on_another_line_or_another_file_are_other_targets_and_take_their_own_locks() {
+        let dir = tempfile::tempdir().unwrap();
+        let _held = other_wait(dir.path(), &format!("file:{} line:ready include-past", absolute(Path::new("l"))));
         let files = FakeFiles::default();
         files.put("l", "ready\ngo\n");
         files.put("m", "ready\n");
-        let try_wait = |argv: &[&str]| {
-            let a = args(argv);
-            let var = |_: &str| None;
-            let process = |_: u32| None;
-            let mut http = FakeHttp {
-                answers: vec![],
-                urls: vec![],
-            };
-            let env = Env {
-                var: &var,
-                files: &files,
-                http: &mut http,
-                alive: Box::new(|_| Presence::Running),
-                process: &process,
-                look: &|_| Presence::Running,
-                locks: Some(Locks {
-                    dir: dir.path().into(),
-                    me: ProcessId::new(5, StartTime::from_micros(9)),
-                    presence: &running,
-                }),
-                worktree: None,
-                health: None,
-            };
-            run_with(&a, env, &mut FakeClock::default(), &mut Vec::new())
+        let try_wait = |file: &str, line: &str| {
+            let argv = ["--file", file, "--line", line, "--include-past", "--max", "5s"];
+            let (r, log) = run_beside(
+                &argv,
+                &files,
+                &mut runs(&["success"]),
+                dir.path(),
+                "/wt/a",
+                &mut FakeClock::default(),
+            );
+            assert_eq!(r.unwrap().data["result"], "done", "{log}");
+            log.contains("already waits")
         };
-        let same = try_wait(&["--file", "l", "--line", "ready", "--include-past", "--max", "5s"]);
-        assert!(same.unwrap_err().message.contains("already waits"));
-        let other_line = try_wait(&["--file", "l", "--line", "go", "--include-past", "--max", "5s"]);
-        assert_eq!(
-            other_line.unwrap().data["result"],
-            "done",
-            "another line of the same file is another wait"
-        );
-        let other_file = try_wait(&["--file", "m", "--line", "ready", "--include-past", "--max", "5s"]);
-        assert_eq!(
-            other_file.unwrap().data["result"],
-            "done",
-            "another file (another worktree's) is another wait"
-        );
+        // The line is there: the wait that queues sees it itself.
+        assert!(try_wait("l", "ready"));
+        assert!(!try_wait("l", "go"), "another line of the same file is another wait");
+        assert!(!try_wait("m", "ready"), "another file (another worktree's) is another wait");
     }
 
     /// Runs `argv` with only the worktree lock faked: `root` and `me` say which worktree and which waiter.

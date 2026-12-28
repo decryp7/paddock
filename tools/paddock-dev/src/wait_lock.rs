@@ -1,8 +1,8 @@
 //! One waiter per target for `dev wait` (ER-32's second instance: stacked waiters on one event held the machine's load).
 //!
 //! A waiter takes a small lock file per target under `<git-common-dir>/paddock/waits/`, holding its pid and start time. A
-//! second waiter on the same target exits at once with the first one's pid and the next step. The file is removed when the
-//! waiter ends; a file whose process is proven gone (pid and start time, rule 53) is taken over. A holder that cannot be
+//! second waiter on the same target, of any worktree, queues behind the first and ends with the same event (`wait.rs`,
+//! `queue_for_target`). The file is removed when the waiter ends; a file whose process is proven gone (pid and start time, rule 53) is taken over. A holder that cannot be
 //! looked at counts as running, so a lock is never taken from a process that might still wait. The takeover itself is guarded
 //! by a kernel lock on a second file (rule 105 (2)), never by that file's existence or age.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]

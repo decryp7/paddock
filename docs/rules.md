@@ -754,7 +754,7 @@ a kernel lock keyed by the worktree root, for the whole wait, freed by the kerne
 worktree never ends the running one and is never refused (user decision 738, 2026-12-18): for the same target it **joins** it, says so in one line naming it, and
 ends with its shared result (`<lock>.result`); for another target it waits for the lock first, saying so in one line naming the running waiter (pid, start time,
 target, `--max`, time left), and then runs. Both are bounded by the second wait's own `--max`, so there are never two unbounded waits (ER-32). A wait in another
-worktree is unaffected; a holder that is gone is taken over. An agent that needs two events waits on one at a time, or on one signal that covers both. *Why:* three agents ran several `./dev wait` processes at once on one worktree on 2026-12-04, which ER-32 forbids; the
+worktree is unaffected; when it waits for the same event, the later one joins the earlier one and both end with it. A holder that is gone is taken over. An agent that needs two events waits on one at a time, or on one signal that covers both. *Why:* three agents ran several `./dev wait` processes at once on one worktree on 2026-12-04, which ER-32 forbids; the
 existing guard was per target, so waits on different targets stacked ([lessons.md](lessons.md#stacked-dev-wait-processes-on-one-worktree-the-guard-was-per-target-2026-12-04-er-32-decision-260)).
 Status: in force.
 
