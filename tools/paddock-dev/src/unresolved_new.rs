@@ -6,7 +6,8 @@
 //! The row reads the planner's own model ([`crate::repo_model::build_world_in_part`], the answer `./dev plan --explain` uses; no second reader)
 //! at the range's merge base and at its tip, and compares their unresolved references. A reference the tip has and the base has not is
 //! red, with its file, line, the import and the next step; one main already has does not block. No compile, no test: the model is
-//! built from git's objects. A side that cannot be read is not measured (exit 6), never a pass.
+//! built from git's objects. A side that cannot be read is not measured (exit 6), never a pass. One exception (roadmap 1869): a file that the
+//! merge base could not read and that the range changes. Else no branch could repair it; the tip must be whole, and a warning names the file.
 
 use crate::input_hash::{Exec, Real};
 use crate::plan::read_graph;
@@ -116,6 +117,45 @@ pub fn holes(errors: Vec<ExtractError>, at_tip: &dyn Fn(&str) -> Result<bool, St
     errors.into_iter().filter_map(counts).collect()
 }
 
+/// What the model of one revision says: its unresolved references and the files its readers could not read ([`holes`]).
+#[derive(Debug, Clone, Default)]
+pub struct Read {
+    /// The unresolved references of what could be read.
+    pub unresolved: Vec<Unresolved>,
+    /// The files that could not be read.
+    pub holes: Vec<ExtractError>,
+}
+
+/// The merge base as a side.
+struct Base {
+    known: Vec<Unresolved>,
+    /// The files that the range changes, when it changes every file that could not be read on the base; with the warning about them.
+    repaired: Option<(Vec<String>, String)>,
+}
+
+/// The merge base as a side. Files that could not be read there make it not measured, unless the range changes all of them, and so do they when
+/// `changed` is not known. A reader that fails gives nothing of its other files either, so then only the changed files can be compared.
+fn base_side(read: Read, changed: &dyn Fn() -> Result<Vec<String>, String>) -> Result<Base, String> {
+    let Some(hole) = crate::repo_model::hole(&read.holes) else {
+        return Ok(Base {
+            known: read.unresolved,
+            repaired: None,
+        });
+    };
+    let changed = changed().map_err(|why| format!("{hole}; whether the range changes that file is not known: {why}"))?;
+    if !read.holes.iter().all(|e| changed.contains(&e.file)) {
+        return Err(hole);
+    }
+    let warning = format!(
+        "::warning::unresolved-imports: on the merge base {hole}. The range changes what could not be read there, so the check goes on with the \
+         files that the range changes; references in other files are not compared."
+    );
+    Ok(Base {
+        known: read.unresolved,
+        repaired: Some((changed, warning)),
+    })
+}
+
 /// Whether the tree of `rev` has `file`; `Err`: git's own words.
 fn in_tree(root: &Path, rev: &str, file: &str) -> Result<bool, String> {
     let listed = Real.run("git", &["ls-tree", "--name-only", rev, "--", file], root, None);
@@ -182,27 +222,45 @@ fn world_unresolved(
     graph: &crate::plan::RepoGraph,
     rev: &str,
     at_tip: &dyn Fn(&str) -> Result<bool, String>,
-) -> Result<Vec<Unresolved>, String> {
+) -> Result<Read, String> {
     let world = crate::repo_model::build_world_in_part(root, history, graph, Some(rev))?;
-    side_of(
-        &holes(world.errors, at_tip),
-        world.model.unresolved().into_iter().cloned().collect(),
-    )
+    Ok(Read {
+        unresolved: world.model.unresolved().into_iter().cloned().collect(),
+        holes: holes(world.errors, at_tip),
+    })
 }
 
 /// The check over the checkout at `root`: the range's merge base and tip, the files the range renamed (one `git diff -M`), and `read_side`,
-/// which gives the unresolved references of the model at a revision (the planner's own, [`world_unresolved`]).
-pub fn command_with(root: &Path, range: &str, read_side: &dyn Fn(&str) -> Result<Vec<Unresolved>, String>) -> Result<Report, CliError> {
+/// which gives what the model says at a revision (the planner's own, [`world_unresolved`]).
+pub fn command_with(root: &Path, range: &str, read_side: &dyn Fn(&str) -> Result<Read, String>) -> Result<Report, CliError> {
     let (a, b) = ends(range)?;
     let git = crate::git::Git::new(root);
     let merge_base = git
         .merge_base(a, b)
         .and_then(|found| found.ok_or_else(|| format!("{a} and {b} have no common commit")));
     let tip = git.known_commit(b);
-    let (base_side, tip_side) = (
-        merge_base.as_ref().map_err(Clone::clone).and_then(|r| read_side(r)),
-        tip.as_ref().map_err(Clone::clone).and_then(|r| read_side(r)),
-    );
+    let changed = || match (&merge_base, &tip) {
+        (Ok(m), Ok(t)) => git.changed_paths(m, t),
+        (Err(e), _) | (_, Err(e)) => Err(e.clone()),
+    };
+    let base = merge_base.as_ref().map_err(Clone::clone).and_then(|r| read_side(r));
+    let base = base.and_then(|read| base_side(read, &changed));
+    let tip_side = tip
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|r| read_side(r))
+        .and_then(|read| side_of(&read.holes, read.unresolved));
+    let (base_side, warning) = match (base, &tip_side) {
+        (Ok(base), Ok(at_tip)) => {
+            let mut known = base.known;
+            let warning = base.repaired.map(|(changed, warning)| {
+                known.extend(at_tip.iter().filter(|u| !changed.contains(&u.referrer)).cloned());
+                warning
+            });
+            (Ok(known), warning)
+        }
+        (base, _) => (base.map(|b| b.known), None),
+    };
     // The renames of the range, one call: a file that only moved keeps what the base knew of it. Unreadable: not measured.
     let renames: Result<BTreeMap<String, String>, String> = match (&merge_base, &tip) {
         (Ok(m), Ok(t)) => git
@@ -226,9 +284,19 @@ pub fn command_with(root: &Path, range: &str, read_side: &dyn Fn(&str) -> Result
         }
     };
     let at = tip.unwrap_or_else(|_| b.to_string());
-    judge(base_side, tip_side, &renames, &|f| {
+    let judged = judge(base_side, tip_side, &renames, &|f| {
         Real.run("git", &["show", &format!("{at}:{f}")], root, None).ok()
-    })
+    });
+    let Some(warning) = warning else { return judged };
+    judged
+        .map(|report| Report {
+            text: format!("{warning}\n{}", report.text),
+            ..report
+        })
+        .map_err(|e| CliError {
+            message: format!("{warning}\n{}", e.message),
+            ..e
+        })
 }
 
 /// `./dev check unresolved`.
@@ -490,7 +558,7 @@ mod tests {
 
     /// The model of the checkout at a revision as the check reads it, over a stand-in that counts each spec's computed imports there
     /// (the planner's own count is tested above): `git ls-tree` and `git show` of that revision, so base and tip really are two trees.
-    fn read_at(root: &Path) -> impl Fn(&str) -> Result<Vec<Unresolved>, String> + '_ {
+    fn read_at(root: &Path) -> impl Fn(&str) -> Result<Read, String> + '_ {
         move |rev| {
             let names = Real
                 .run("git", &["ls-tree", "-r", "--name-only", rev], root, None)
@@ -510,7 +578,10 @@ mod tests {
                     });
                 }
             }
-            Ok(out)
+            Ok(Read {
+                unresolved: out,
+                holes: Vec::new(),
+            })
         }
     }
 
@@ -590,5 +661,82 @@ mod tests {
         let e = run("HEAD~1..HEAD~1").err().unwrap();
         assert_eq!(e.exit, Exit::NotMeasured);
         assert!(format!("{e:?}{e}").contains("tools/gone/Cargo.toml"), "{e:?}");
+    }
+
+    /// Roadmap 1869: main holds a file that its reader can't read. The branch that repairs it passes with a warning; one that leaves it, or
+    /// whose own tip has such a file, is not measured.
+    #[test]
+    fn graph_a_range_that_repairs_an_unreadable_file_of_the_base_passes_with_a_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let mut all = vec!["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"];
+            all.extend(args);
+            Real.run("git", &all, dir.path(), None).unwrap();
+        };
+        let put = |path: &str, bytes: &[u8]| {
+            let file = dir.path().join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, bytes).unwrap();
+        };
+        let commit = |tag: &str| {
+            git(&["add", "-A"]);
+            git(&["commit", "-qm", tag]);
+            git(&["tag", tag]);
+        };
+        put("docs/repo-graph.toml", include_bytes!("../../../docs/repo-graph.toml"));
+        put(
+            "tools/x/Cargo.toml",
+            b"[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+        );
+        let lib = "tools/x/src/lib.rs";
+        // Only a source that names a file is read.
+        put(lib, b"const T: &str = include_str!(\"lib.rs\"); // \xff\n");
+        // Main has a reference that resolves to nothing already; it stays known although the base's reader failed.
+        put("tools/x/src/old.rs", b"const T: &str = include_str!(\"gone.txt\");\n");
+        git(&["init", "-q", "-b", "main"]);
+        commit("broken");
+        put("README.md", b"text\n");
+        commit("untouched");
+        put(lib, b"const T: &str = include_str!(\"lib.rs\"); // \xff\xff\n");
+        commit("still-broken");
+        put(lib, b"const T: &str = include_str!(\"lib.rs\");\n");
+        commit("repaired");
+        put(lib, b"const T: &str = include_str!(\"nowhere.txt\");\n");
+        commit("with-a-new-one");
+        let run = |range: &str| command(range, Some(dir.path().to_path_buf()));
+        let ok = run("broken..repaired").unwrap();
+        assert_eq!(ok.json()["new"], 0);
+        assert!(ok.text.contains("::warning::") && ok.text.contains(lib), "{}", ok.text);
+        let e = run("broken..with-a-new-one").err().unwrap();
+        assert_eq!(e.exit, Exit::Refused);
+        assert!(
+            e.message.contains("nowhere.txt") && !e.message.contains("gone.txt"),
+            "{}",
+            e.message
+        );
+        for range in ["broken..untouched", "broken..still-broken"] {
+            let e = run(range).err().unwrap_or_else(|| panic!("{range} passed"));
+            assert_eq!(e.exit, Exit::NotMeasured, "{range}");
+            assert!(e.message.contains(lib), "{range}: {}", e.message);
+        }
+    }
+
+    #[test]
+    fn a_hole_of_the_base_stays_when_the_changed_files_are_not_known() {
+        let hole = ExtractError {
+            extractor: "code",
+            file: "a.rs".into(),
+            reason: "not UTF-8".into(),
+        };
+        let read = || Read {
+            unresolved: vec![],
+            holes: vec![hole.clone()],
+        };
+        let why = base_side(read(), &|| Err("git gave no answer".into())).err().unwrap();
+        assert!(why.contains("a.rs") && why.contains("git gave no answer"), "{why}");
+        assert!(
+            base_side(read(), &|| Ok(vec!["a.rs".into()])).unwrap().repaired.is_some(),
+            "the control"
+        );
     }
 }

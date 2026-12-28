@@ -10,6 +10,7 @@ Conventional Commits; one semver tag for the whole repo.
   with the same command, stopped its landing. A wait that queues names its own looks that failed, and a run that doesn't exist ends it at once.
 - `./dev land` starts the CI run of a branch that holds main and needs no commit first, and runs the push check beside it. A red push check cancels that run.
 - `./dev ci dispatch --landing` starts no run while `./dev land` would still add a commit to the branch, and names the commit.
+- A branch that repairs a source file that can't be read on main can be pushed. `./dev check unresolved` refused it.
 
 ### CI runners: idle job slots are emptied before a job is refused for the disk (roadmap 1714, part 1)
 
