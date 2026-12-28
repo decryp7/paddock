@@ -149,7 +149,7 @@ pub fn keep_bounded(
     for dir in [kept.to_path_buf(), registry.clone()] {
         purged += ensure_real_dir(&dir)?;
     }
-    // What a clearing that was stopped left.
+    // What a clearing that was stopped left: a lane that stays under its cap would keep it for ever.
     let rest = crate::safe_remove::going(&registry);
     crate::safe_remove::remove_in_mount(mount, &rest, home).map_err(|e| format!("could not clear {} ({e})", rest.display()))?;
     let (crates, bytes) = measure(&registry, entries)?;
@@ -645,6 +645,16 @@ mod tests {
             std::fs::read_link(cargo_home.join("registry/index")).unwrap(),
             kept.join("registry/index")
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn what_a_stopped_clearing_left_goes_with_the_next_job() {
+        let (_d, mount, kept, cargo_home) = setup();
+        let rest = crate::safe_remove::going(&kept.join("registry"));
+        put(&rest.join("cache/x/half-1.0.0.crate"), 100);
+        keep(&mount, &kept, &cargo_home, CAP_BYTES, None, &Checksums::new()).unwrap();
+        assert!(!rest.try_exists().unwrap());
     }
 
     #[test]

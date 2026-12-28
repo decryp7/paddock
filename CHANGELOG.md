@@ -16,7 +16,8 @@ Conventional Commits; one semver tag for the whole repo.
 ### The developer tool: a folder that is deleted goes whole or stays whole (roadmap 1878)
 
 - A delete that was stopped half way left half a folder under its name, and the next reader took it for a whole one. Now a folder gets another name
-  first, its own with `.going` behind it, and is deleted there. The next removal of the same folder takes what a stopped one left.
+  first, its own with `.going` behind it, and is deleted there. The next removal of the same folder takes what a stopped one left, also when the folder itself is gone. Where the name never
+  comes back, the sweep of that place takes it: the daily `./dev disk clean`, the evictions of the caches, and each job for its socket folder.
 - On Windows a folder with an open file stays as it was, and the message says so. Before, its other files were gone.
 - The audit of the deletes lists each place that may still delete a folder where it is.
 

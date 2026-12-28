@@ -272,9 +272,7 @@ impl Cache {
         for rel in roots {
             // per-item: one clone per folder of the entry (at most a handful: the root and workspace node_modules, or ui/dist and css).
             let dest = tree.join(rel);
-            if dest.symlink_metadata().is_ok() {
-                remove_entry(tree, &dest)?;
-            }
+            remove_entry(tree, &dest)?;
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| format!("cannot make {}: {e}", parent.display()))?;
             }
@@ -325,7 +323,7 @@ impl Cache {
     }
 
     /// Removes the least recently used entries until the cache is within its cap; never `keep` and never an entry whose lock
-    /// another run holds. Staging folders older than a day (a killed run's) go too. One that cannot be removed is said and passed by.
+    /// another run holds. Staging folders older than a day (a killed run's) go too. One that cannot be deleted is said and passed by; its bytes still count.
     pub fn evict(&self, keep: &str) -> Result<(), String> {
         let mut entries: Vec<(SystemTime, u64, String)> = Vec::new();
         let read = std::fs::read_dir(&self.root).map_err(|e| format!("cannot read {}: {e}", self.root.display()))?;
@@ -338,8 +336,10 @@ impl Cache {
                     .ok()
                     .and_then(|m| m.elapsed().ok())
                     .is_some_and(|age| age > Duration::from_secs(24 * 3600));
-                if old {
-                    let _ = remove_entry(&self.root, &e.path());
+                if old && let Err(why) = remove_entry(&self.root, &e.path()) {
+                    eprintln!(
+                        "::warning::deps: {name}, the rest of a run that was stopped, stays: {why}. Next: delete that folder by hand"
+                    );
                 }
             } else if meta.is_dir() {
                 let bytes = std::fs::read_to_string(e.path().join("entry.json"))
@@ -372,7 +372,9 @@ impl Cache {
                 continue; // someone is using it: not now
             };
             if let Err(why) = remove_entry(&self.root, &self.entry_dir(&name)) {
-                eprintln!("::warning::deps: the entry {name} is due for eviction and stays: {why}. Next: delete that folder by hand");
+                eprintln!(
+                    "::warning::deps: the entry {name} is due for eviction and could not be deleted: {why}. Next: delete that folder by hand"
+                );
                 continue;
             }
             // The lock file stays, empty: whoever waits for it has it open, and a new one could be locked beside it.

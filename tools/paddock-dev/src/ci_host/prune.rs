@@ -220,6 +220,11 @@ pub fn cap_folder(env: &HashMap<String, String>, dir: &Path, max: u64, out: &mut
             dir.display()
         )
     };
+    let parent = dir.parent().unwrap_or(Path::new(""));
+    // What a removal that was stopped left of it counts for nobody's cap, and nobody may make the folder again.
+    if let Err(e) = safe_remove::remove_under(parent, &safe_remove::going(dir), home.as_deref()) {
+        note(out, &format!("::warning::prune: the rest of an earlier removal stays: {e}"));
+    }
     match there(std::fs::symlink_metadata(dir)) {
         There::Yes(m) if m.is_dir() => {}
         There::Yes(_) | There::No => return Ok(()),
@@ -227,11 +232,6 @@ pub fn cap_folder(env: &HashMap<String, String>, dir: &Path, max: u64, out: &mut
             note(out, &unknown(&why.to_string()));
             return Ok(());
         }
-    }
-    let parent = dir.parent().unwrap_or(Path::new(""));
-    // What a removal that was stopped left of it counts for nobody's cap.
-    if let Err(e) = safe_remove::remove_under(parent, &safe_remove::going(dir), home.as_deref()) {
-        note(out, &format!("::warning::prune: the rest of an earlier removal stays: {e}"));
     }
     let (size, unread) = size_in_units(dir, kb);
     if size < max {
@@ -589,6 +589,10 @@ mod tests {
         assert_eq!(incremental_folders(&dir).0, [dir.join("debug/incremental.going")]);
         assert_eq!(prune(&dir, "300").0, 0);
         assert!(!rest.try_exists().unwrap() && dir.join("debug/deps/blob").try_exists().unwrap());
+        // The same when the folder itself is gone.
+        std::fs::rename(&dir, &rest).unwrap();
+        assert_eq!(prune(&dir, "300").0, 0);
+        assert!(!rest.try_exists().unwrap());
     }
 
     #[cfg(unix)]

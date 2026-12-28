@@ -33,14 +33,14 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     (
         "safe_remove/guard.rs",
         IN_PLACE,
-        4,
+        5,
         "under the name it was moved to, and a folder that can never be moved",
     ),
     ("safe_remove/whole.rs", IN_PLACE, 3, "in the place that folders were moved to"),
     (
         "ci_isolation/tmpdir.rs",
         IN_PLACE,
-        4,
+        2,
         "a job's own temp folder; its owner file stays until it is gone, and each job's sweep goes by that",
     ),
     ("ci_isolation/git_copies.rs", IN_PLACE, 4, "unit tests' own temp folders"),

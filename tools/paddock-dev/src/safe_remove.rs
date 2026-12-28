@@ -39,7 +39,10 @@ use std::time::{Duration, Instant};
 pub use rest::REMOVING;
 
 // The root-and-link guard of the CI host steps (`remove_under`): any path under an explicit root, no owner record needed.
-pub use guard::{GOING, RemoveError, Rules, check_root, check_root_for, children, going, remove_in_mount, remove_under, strictly_under};
+pub(crate) use guard::delete_whole_folder;
+pub use guard::{
+    GOING, RemoveError, Rules, check_root, check_root_for, children, going, is_going, remove_in_mount, remove_under, strictly_under,
+};
 
 /// The longest the walk for nested repositories runs for one folder.
 pub const WALK_LIMIT: Duration = Duration::from_secs(300);

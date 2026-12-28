@@ -7,7 +7,8 @@
 //!
 //! **A folder goes whole or stays whole** (roadmap 1878). A delete that stops half way left half a folder under its name, and the next reader
 //! took it for a whole one. So a folder is renamed first, to its own name with [`GOING`] behind it, and deleted there. What a stopped delete
-//! leaves under that name goes with the next removal of the same folder, or with a removal of the rest itself. When the rename
+//! leaves under that name goes with the next removal of the same folder, also when the folder itself is gone. A folder whose name never comes
+//! back needs a sweep that takes such a rest; the callers are listed at [`remove_under`]. When the rename
 //! fails, the folder stays as it is, for example on Windows while a file in it is open. The only two reasons to delete it under its own name are
 //! in [`in_place`]; a warning says so then, and until that delete is done a reader can meet half a folder.
 
@@ -135,40 +136,56 @@ pub fn strictly_under(root: &Path, target: &Path, rules: Rules) -> Result<bool, 
     Ok(tp.names.len() > rp.names.len() && starts_with(&tp, &rp, rules))
 }
 
-/// How the name of a folder ends while it is being deleted. Whoever lists folders by their exact names looks for this one too.
+/// How the name of a folder ends while it is being deleted. Nothing else ends so.
 pub const GOING: &str = ".going";
 
 /// The name that the folder `target` has while it is being deleted. Beside it, so the way there is one step.
 pub fn going(target: &Path) -> PathBuf {
+    beside(target, "")
+}
+
+fn beside(target: &Path, number: &str) -> PathBuf {
     let mut name = target.file_name().unwrap_or_default().to_os_string();
+    name.push(number);
     name.push(GOING);
     target.with_file_name(name)
 }
 
-/// Deletes the folder `target` by way of [`going`]. Its caller has asked whether it may go.
-pub(super) fn delete_whole_folder(target: &Path) -> io::Result<()> {
-    if target.file_name().is_some_and(|n| n.to_string_lossy().ends_with(GOING)) {
-        return super::delete_folder(target);
-    }
-    let mut rest = going(target);
-    match super::delete_folder(&rest) {
-        Ok(()) => {}
-        // Not there, or there can be none.
-        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidFilename) => {}
-        // Something nobody can delete must not keep every later folder of this name.
-        Err(e) => {
-            eprintln!(
+/// Whether a delete gave the folder its name.
+pub fn is_going(folder: &Path) -> bool {
+    folder.file_name().is_some_and(|n| n.to_string_lossy().ends_with(GOING))
+}
+
+/// Deletes what a stopped removal of `target` left, and returns a name that is free now. A rest that nobody can delete must not keep every
+/// later folder of this name, so there are three.
+fn take_rests(target: &Path) -> io::Result<PathBuf> {
+    let mut free = None;
+    for rest in ["", ".2", ".3"].map(|number| beside(target, number)) {
+        match super::delete_folder(&rest) {
+            Ok(()) => free = free.or(Some(rest)),
+            // Not there, or there can be none.
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidFilename) => free = free.or(Some(rest)),
+            Err(e) => eprintln!(
                 "::warning::safe-remove: {} is left of an earlier removal and stays: {e}. Next step: delete it by hand",
                 rest.display()
-            );
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos());
-            let mut name = target.file_name().unwrap_or_default().to_os_string();
-            name.push(format!(".{}-{nanos}", std::process::id()));
-            rest = going(&target.with_file_name(name));
+            ),
         }
     }
+    free.ok_or_else(|| {
+        io::Error::other(format!(
+            "it is as it was: the rests of three earlier removals beside it can't be deleted; the warnings name them. Delete {} by hand",
+            going(target).display()
+        ))
+    })
+}
+
+/// Deletes the folder `target` by way of [`going`]. Its caller has asked whether it may go.
+pub(crate) fn delete_whole_folder(target: &Path) -> io::Result<()> {
+    if is_going(target) {
+        return super::delete_folder(target);
+    }
+    super::only_a_tests_own(target).map_err(io::Error::other)?;
+    let rest = take_rests(target)?;
     match std::fs::rename(target, &rest) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(e),
@@ -206,16 +223,25 @@ fn in_place(kind: io::ErrorKind) -> bool {
 /// Removes `target` (a file, a folder with everything in it, or a link) if it lies strictly under `root` and no folder on the way
 /// from `root` to `target` is a link (a link in the middle would send the delete somewhere else). The last component may be a
 /// link, also when the target is spelled with a trailing `/` or `/.`: it is removed as a link and its target stays. `Ok(true)`:
-/// removed; `Ok(false)`: it was not there.
+/// removed; `Ok(false)`: it was not there. Then what a stopped removal left of it goes too ([`GOING`]).
+///
+/// Most callers come back with the same name. These don't, and each has a sweep that takes the rest:
+/// - A worktree's build and test folders: `./dev disk clean` (`safe_remove/leftover.rs`).
+/// - An entry of the deps cache or the tool store: their own evictions.
+/// - A job's socket folder: the sweep of each job (`ci_isolation/tmpdir.rs`).
+/// - A run's logs, an old `incremental` folder, a job's copy of Git, a CI leftover: their sweeps list every folder, or go by how its name
+///   begins.
+///
+/// Without a sweep, as before: the scratch folder of a mutants run that was stopped, and a download folder.
 pub fn remove_under(root: &Path, target: &Path, home: Option<&Path>) -> Result<bool, RemoveError> {
     check_root(root, home).map_err(RemoveError::Refused)?;
-    remove_below(root, target, &delete_whole_folder)
+    remove_below(root, target, Way::ByRename)
 }
 
 /// [`remove_under`] that deletes a folder where it is: for a folder that has been moved away already.
 pub(super) fn remove_moved(root: &Path, target: &Path, home: Option<&Path>) -> Result<bool, RemoveError> {
     check_root(root, home).map_err(RemoveError::Refused)?;
-    remove_below(root, target, &super::delete_folder)
+    remove_below(root, target, Way::InPlace)
 }
 
 /// [`remove_under`] for a child of a kept mount a job's own step names (a Linux runner's `/sccache`, one folder deep): the mount
@@ -240,10 +266,18 @@ pub fn remove_in_mount(mount: &Path, target: &Path, home: Option<&Path>) -> Resu
             mount.display()
         )));
     }
-    remove_below(mount, target, &delete_whole_folder)
+    remove_below(mount, target, Way::ByRename)
 }
 
-fn remove_below(root: &Path, target: &Path, folder: &dyn Fn(&Path) -> io::Result<()>) -> Result<bool, RemoveError> {
+/// How [`remove_below`] deletes a folder.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Way {
+    ByRename,
+    /// It has been moved away already.
+    InPlace,
+}
+
+fn remove_below(root: &Path, target: &Path, way: Way) -> Result<bool, RemoveError> {
     // The path that is checked and removed is the target's names joined again: a trailing `/`, `//` or `/.` would make the OS
     // read a final link as the folder it names (`root/link/` is what `link` points at), so `symlink_metadata` would see a folder
     // and `remove_dir_all` would empty it (review of 2026-11-15; the shared parity table, tests/fixtures/safe-remove-parity.tsv).
@@ -294,14 +328,23 @@ fn remove_below(root: &Path, target: &Path, folder: &dyn Fn(&Path) -> io::Result
     }
     let meta = match std::fs::symlink_metadata(target) {
         Ok(m) => m,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if way == Way::ByRename && !is_going(target) {
+                // conformance: dropped-error — the folder is gone, which is the goal; a rest that stays has had its warning
+                take_rests(target).ok();
+            }
+            return Ok(false);
+        }
         Err(e) => return Err(RemoveError::Failed(e.to_string())),
     };
     let done: io::Result<()> = if meta.file_type().is_symlink() {
         remove_link(target)
     } else if meta.is_dir() {
         // A Windows junction is a directory to `symlink_metadata`: remove_dir_all removes the junction, not its target.
-        folder(target)
+        match way {
+            Way::ByRename => delete_whole_folder(target),
+            Way::InPlace => super::delete_folder(target),
+        }
     } else {
         std::fs::remove_file(target)
     };
@@ -460,6 +503,21 @@ mod tests {
         }
     }
 
+    /// The usual case: the folder was moved away and is gone, and nobody will make it again.
+    #[test]
+    fn a_rest_goes_also_when_the_folder_itself_is_gone() {
+        let (_d, root) = tree();
+        let gone = root.join("gone");
+        let rests = [going(&gone), root.join("gone.2.going"), root.join("gone.3.going")];
+        for remove in [remove_under, remove_in_mount] {
+            for rest in &rests {
+                std::fs::create_dir_all(rest.join("b")).unwrap();
+            }
+            assert_eq!(remove(&root, &gone, None), Ok(false));
+            assert_eq!(rests.each_ref().map(|r| r.try_exists().unwrap()), [false; 3]);
+        }
+    }
+
     /// A leftover that nobody can delete, and a name with no room for the ending, keep no folder.
     #[test]
     fn a_folder_goes_also_when_it_cannot_have_the_usual_name() {
@@ -468,6 +526,16 @@ mod tests {
         assert_eq!(remove_under(&root, &root.join("a"), None), Ok(true));
         let left: Vec<_> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left, ["a.going"], "nothing else stays");
+        for name in ["a.2.going", "a.3.going"] {
+            std::fs::write(root.join(name), "one more").unwrap();
+        }
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        let got = remove_under(&root, &root.join("a"), None);
+        assert!(
+            matches!(&got, Err(RemoveError::Failed(why)) if why.contains("it is as it was")),
+            "{got:?}"
+        );
+        assert!(root.join("a/b").try_exists().unwrap());
         let long = root.join("n".repeat(252));
         std::fs::create_dir(&long).unwrap();
         assert_eq!(remove_under(&root, &long, None), Ok(true));
