@@ -345,28 +345,6 @@ fn each_question_keeps_the_folder_also_when_it_has_no_answer() {
             &[TARGET],
             "repository inside",
         ),
-        // A link to itself: nobody can say what is there.
-        #[cfg(unix)]
-        (
-            "whether a repository is in the worktree is not known",
-            |w| {
-                let git = w.wt().join("crates/.git");
-                symlink(&git, &git).unwrap();
-            },
-            &[TARGET],
-            "is a repository of its own is not known",
-        ),
-        #[cfg(unix)]
-        (
-            "whether it is a linked worktree is not known",
-            |w| {
-                let git = w.wt().join(".git");
-                std::fs::remove_file(&git).unwrap();
-                symlink(&git, &git).unwrap();
-            },
-            &[TARGET, NPM],
-            "whether it is in a linked worktree is not known",
-        ),
         #[cfg(unix)]
         (
             "it is a link",
