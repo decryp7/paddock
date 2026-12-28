@@ -1,6 +1,9 @@
 # 50. A per-crate coverage gate with a register
 
 - Status: Accepted (2026-11-04, decided by the user)
+- Goal (decided by the user, 28 December 2026): per library, 99 % of the lines; no library below 90 %. Not built yet: today `./dev coverage-gate` holds the whole
+  workspace to 90 %, at night, for a release and for a tag. `crates/coverage.toml` does not exist. Roadmap entry 1212 builds it. The register
+  gets no review dates (decision 526).
 - Landed on main 2026-12-16 (ADR 0096: an accepted text lands on main), copied unchanged from `origin/ci/per-crate-coverage` at `4539d48f1928e8ecac365cd3a43397253ea0160a` (ADR 0091 evidence head); the evidence heads below are those of the text's own date.
 - Date: 2026-11-04
 - Related: ER-9 / rule 3 (fix locally, CI confirms), ER-27 (CI steps print one error annotation with the cause and a job

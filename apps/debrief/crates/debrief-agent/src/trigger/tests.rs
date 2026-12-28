@@ -168,7 +168,7 @@ fn log_watch_cooldown_and_folders() {
     assert!(LogWatch::files(&dir.path().join("none")).is_empty());
 }
 
-/// Every combination of the two rules that judge a poll (ADR NEW-guard-order, D3: user, 2026-12-03, in chat): matches that arrive
+/// Every combination of the two rules that judge a poll (ADR 0135, D3: user, 2026-12-03, in chat): matches that arrive
 /// in the cooldown are dropped, never fired later.
 #[test]
 fn a_poll_is_decided_over_every_combination_of_growth_and_cooldown() {

@@ -289,7 +289,7 @@ pub fn prune_instances(data: &Path, own_pid: u32, probe: Probe<'_>) -> usize {
             }
         }
         let path = entry.path();
-        // The pid in the folder's name decides, and only a pid seen gone loses its folder (rule 53; ADR NEW-owned-records P9):
+        // The pid in the folder's name decides, and only a pid seen gone loses its folder (rule 53; ADR 0136 P9):
         // the folder is disposable, but a marker's start time that moved (a stepped clock) must not read a live process as a
         // reused pid. A reused pid keeps a small folder until it is free.
         let live = pid != own_pid && probe(pid) != Look::Gone;

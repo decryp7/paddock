@@ -1,10 +1,8 @@
-# NEW. Tests take their temp folders from TMPDIR and their sockets from one short socket folder; the nightly moves TMPDIR to find tests that assume where it is
+# 0137. Tests take their temp folders from TMPDIR and their sockets from one short socket folder; the nightly moves TMPDIR to find tests that assume where it is
 
 - Status: **Accepted 2026-12-16, option A (status synced to the decisions, ADR audit D6)**. The user approved writing this ADR on 2026-12-04 (decision 262, ER-21, the class was seen twice) and,
   after reading it, approved building option A the same day (decision 265, in chat: `paddock_testkit::socket_dir()` over `PADDOCK_SOCKET_BASE`, Debrief's `short_scratch` and `confined_tmp` removed,
-  a nightly Linux run with a padded TMPDIR, about 1.5 to 2 agent-days; D2 keep the 60-byte TMPDIR cap, D3 Linux only, D4 no size cap on test-tmp; it builds after `perf/fseventsd-churn` lands). History: Proposed 2026-12-04. The number is assigned at landing (the `NEW-` convention of AGENTS.md): the next free number on
-  origin/main is 0128, and `docs/adr-worktree-ready` (`22a1f47a1`, `NEW-worktree-ready.md`) is ahead of this one, so this takes 0129 if
-  that lands first.
+  a nightly Linux run with a padded TMPDIR, about 1.5 to 2 agent-days; D2 keep the 60-byte TMPDIR cap, D3 Linux only, D4 no size cap on test-tmp; it builds after `perf/fseventsd-churn` lands). History: Proposed 2026-12-04. Before its number it was called `NEW-test-scratch-root`, and code comments may still say so.
 - Landed on main 2026-12-16 (ADR 0096: an accepted text lands on main), copied from `origin/docs/adr-test-scratch-root` at `cb406485679bcbcface73d314cac32d720fc78eb` (ADR 0091 evidence head); the evidence heads below are those of the text's own date.
 - Related: ADR [0021](0021-portable-tests.md) (portable tests, its C38 trimmed), ADR [0025](0025-ci-job-isolation.md) (the job's
   TMPDIR and socket folder), ADR [0091](0091-design-documents-pin-their-evidence.md), ADR

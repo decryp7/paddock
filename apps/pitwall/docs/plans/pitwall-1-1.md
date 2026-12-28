@@ -44,7 +44,7 @@
 | The six `pitwall-v1.1.0` entries in the copies register: the files of five are deleted on the branch (`window.rs`, `updater.rs`, `native-feel.ts`, `sparkline.ts`; the `lib.rs` launch plan replaced). `tray.rs` remains, but the registered items (`build_menu`, `create`, `update`) are gone: its functions are now `state_of`, `dark_taskbar`, `shell_view`, `tray` and `act` over `paddock_window` | `docs/known-copies.toml:289`, `:317`, `:367`, `:534`, `:685`, `:733` on `main`; the `tray` copy at `:376-380` on `1.1-final`; `app/src-tauri/src/tray.rs:12-13`, `:28-120` |
 | Six Pitwall waivers expire 2026-12-31 (C37 once, C39 three times, C53 twice); the user allows no extension | `paddock.waivers.toml:31`, `:74`, `:80`, `:86`, `:214`, `:220` on `1.1-final` |
 | Pitwall keeps its admin-key copy in the OS credential store through `keyring`, and so does its CLI | `app/src-tauri/Cargo.toml:60-62`, `src/credentials.rs:44-45`, `crates/pitwall-cli/src/discover.rs:162-164` on `1.1-final` |
-| Family ADR 0057 (Proposed, D1 to D5 open) already assigns Pitwall 1.1 work: the admin key leaves the Keychain, `<data>/admin.key` becomes its only store, `OsKeyStore` and the CLI's `os_store` go, and pairing gets a re-pair flag and a revoke rule that Debrief 1.2's re-pair depends on (its WP-4) | `docs/adr/0057-no-blocking-keychain-on-macos.md:305`, `:315-323`, `:408` at `d37b7f452` |
+| Family ADR 0057 (accepted, D1 to D4 as recommended) already assigns Pitwall 1.1 work: the admin key leaves the Keychain, `<data>/admin.key` becomes its only store, `OsKeyStore` and the CLI's `os_store` go, and pairing gets a re-pair flag and a revoke rule that Debrief 1.2's re-pair depends on (its WP-4) | `docs/adr/0057-no-blocking-keychain-on-macos.md:305`, `:315-323`, `:408` at `d37b7f452` |
 | Dyno 1.1.0 serves MCP on loopback with 10 read tools and `listChanged: false`; `bridge::run` holds the discovery check and handshake | ADR 0023 revision 2, Context and Decision 7 |
 | Recce (knowledge collections) is not in 1.1: it waits for Recce's MCP server | `apps/pitwall/docs/roadmap.md` on `e075ab2b0` |
 
@@ -113,7 +113,7 @@ secrets folder and `contains` (its WP-2, 4.5–5 days, family work after the Dyn
 delete command; and its VM row (§6). Its trade-off, plainly (§5): **the file is plain text at rest** (FileVault protects it
 only when on), **readable by any program running as the same user** (an npm `postinstall` or Cargo build script included,
 silently), and **copied in plain text by backup and clone tools** other than Time Machine (Carbon Copy Cloner, `rsync`, a
-migration). ADR 0057's D1 to D5 are still open (section 9).
+migration). ADR 0057's D1 to D4 are accepted.
 
 **B5 state (2026-11-08, branch `pitwall/1.1-b5`, `056d86e31`, `5ffb943a8`, `cda8cdbcc`).** Built: `paddock_secrets::SecretFile`
 (one owner-only file at a chosen path; `FileSecrets` is a folder of them), the admin key in `admin.key` only on every OS
@@ -369,7 +369,7 @@ Holidays are not counted; the end of December will move these dates.
 - **T slips:** branch work continues and the PoC is unaffected; L1 and every shared landing wait, and the tag moves day for
   day once T is later than about 2026-12-10 (section 2's floor).
 - **ADR 0056 is Proposed (revision 4)**; if its review changes `Manager`, B1 is redone in part.
-- **ADR 0057 is Proposed** with D1 to D5 open; if D4 is no, B5 shrinks to the pasted key and the macOS admin-key copy.
+- ADR 0057 is accepted, D4 included: B5 stays whole.
 - **Windows has never run for real** (`windows.md:6`): B12 may find more than 5–8 days of work.
 - **Small models and tools:** native tool calls on small local models may be unreliable; the PoC's model choice comes from
   WP-6's capability check.
@@ -387,7 +387,7 @@ Open:
   Debrief's wave 0 then defers SI-0, Z0, F1 and F3 until T (keeping L-0, X1, WP-SL1, X7 and 0.5): about 25.5 agent-days,
   about 4.5 working days later at Debrief's end. Or Pitwall 1 (the merge only): PoC about 2026-11-27 to 2026-12-01, Debrief
   about 1.5 days later.
-- **Q4. ADR 0057's decisions** (Proposed, `docs/adr/0057-no-blocking-keychain-on-macos.md:420-432` at `d37b7f452`):
+- **Q4. ADR 0057's decisions** (answered: D1 to D4 as recommended, D5 not tested; `docs/adr/0057-no-blocking-keychain-on-macos.md:420-432` at `d37b7f452`):
   - **D1** Dyno 1.1.0 lands the key-file fix before the tag (recommended). The rc already keeps the key list in
     `mcp-keys.json` (`mcp.rs:118-120`, `:147`), so this is mostly a confirmation.
   - **D2** Spotter's and Pitcrew's real tokens on macOS: (a) owner-only file (recommended) or (b) Keychain with no-UI reads

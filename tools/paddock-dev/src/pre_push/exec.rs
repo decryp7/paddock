@@ -1221,7 +1221,7 @@ fn prune_run_logs_with(
             return Ok(within_a_week);
         };
         // Gone only when the process table says so; unreadable counts as running (never pruned on a failed read).
-        // NEW-owned-records P10: on Linux a recorded start that says gone while the pid runs may be a clock step: kept for a week.
+        // ADR 0136 P10: on Linux a recorded start that says gone while the pid runs may be a clock step: kept for a week.
         Ok(recorded(pid, written_ms) != paddock_proc::Presence::Gone
             || (linux && alive(pid) != paddock_proc::Presence::Gone && within_a_week))
     };
@@ -2681,7 +2681,7 @@ mod tests {
             }
         }
 
-        /// P10 (NEW-owned-records, E17): a run folder whose owner's recorded start says gone while its pid runs is kept for a week and
+        /// P10 (ADR 0136, E17): a run folder whose owner's recorded start says gone while its pid runs is kept for a week and
         /// pruned over it, on Linux only. Injected: recorded says gone, the plain look says running.
         #[test]
         fn a_run_folder_whose_recorded_start_says_gone_while_the_pid_runs_is_pruned_only_over_a_week_on_linux() {

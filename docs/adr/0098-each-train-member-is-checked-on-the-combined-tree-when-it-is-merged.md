@@ -1,6 +1,9 @@
 # 98. Each train member is checked on the combined tree when it is merged, and tests read registries through their accessors
 
-- Status: **Accepted 2026-11-13 by the user** (decision relayed by the coordinator the same day): D1 (b) the member gate at
+- Status: Withdrawn (decision 917 of 22 December 2026) except for the parts below: there are no trains any more (decision 709), and the member gate in
+  `tools/paddock-dev/src/merge_check/` goes with the train code. **What holds:** §2, a test reads declared data through its reader (rule 79); WP-4, the trial of a
+  branch on the combined tree (`./dev ci dispatch --trial`, `ci_runs/trial.rs`); the one reader of ci.yml's conformance line (`./dev ci conformance-args`); the amendment of 16 November 2026, growth is measured against the
+  target branch ([text](amendments/0098-growth-checks-measure-against-the-target-branch-2026-11-16.md)); and the amendment of 16 December 2026 for the foundation phase, linked below. The rest is history. Before: Accepted 2026-11-13 by the user (decision relayed by the coordinator the same day): D1 (b) the member gate at
   each merge, per-member blame, and the reader rule with its report-only check; D2 (b) also a trial onto the open train
   before approval; D3 (a) members are sent back only after the gate's first green run. WP-1 to WP-4, about 2.5 agent-days.
   History: Proposed 2026-11-13. Drafted at the coordinator's request after the user approved starting this redesign on

@@ -59,7 +59,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   from the copy in the common git folder, taken from `origin/main`; a change on a branch changes nothing until it has landed. `run rules status` shows what holds and what nobody sees. A new
   rule is one entry there with rows in `tools/paddock-dev/tests/fixtures/command-rules/samples.tsv`; code only when words are not enough (`crates/paddock-run/src/rules`). A refusal names
   its way out: take that, never a way around it. Until the user has changed the settings, the Python guards in `.claude/hooks` hold.
-- **A worktree is made ready from one register (user decision 263, 2026-12-04; ADR NEW-worktree-ready).** [docs/prerequisites.toml](docs/prerequisites.toml)
+- **A worktree is made ready from one register (user decision 263, 2026-12-04; ADR 0134).** [docs/prerequisites.toml](docs/prerequisites.toml)
   declares what a fresh worktree lacks (`node_modules`, the sccache wrapper, `ui/dist`, libduckdb, the Debrief test binaries, cargo-about): what each
   provides, how to tell it is there, its setup command and its lock and owner. `./dev worktree add` makes the eager ones (`node-modules`, `sccache-config`),
   `./dev merge sync-member` makes those and what the generators its change makes due `need` before its rows, and
@@ -346,7 +346,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   **A push that sends nothing starts no tool (roadmap 1800, 2026-12-27):** the hook says so in one line. Input that was cut or can't be read is refused, never taken for nothing.
   **A push of commits to `sync/*` or `trial/sync/*` runs the fast rows only (user decision 171, 2026-11-29):** the slow rows (the ones `gate_rows.rs` marks `slow` or `scratch_skipped`: `member-audits` and the host tests) are shown as skipped, because the train's member gate runs them on the merged tree minutes later and landing still needs the full green run (ER-8); such a run leaves no pass record. The push shapes and each shape's rows are one table in `pre_push/push_shape.rs`.
   **Measurement branches get the quick checks only (decision 939, 2026-12-23).** A branch used only for a measurement, which never lands, is named `measure/<name>`: its push runs the fast rows as a `sync/*` push does and leaves no pass record, and `./dev land`, `./dev merge check`, `./dev merge member` and the push hook's guard of main (`git push origin measure/x:main`) refuse it by name (`trailers::measurement_refusal`). A push to main by a bare sha or `HEAD` carries no branch name: it needs the full green run on that commit, as every push to main does. Secrets: this Mac searches such a branch before each push (the row `secrets`, with main's tool); CI doesn't (corrected 27 December 2026, amendment to decision 939).
-  **Proposed, 27 December 2026 (roadmap 1810), an amendment to decision 939: main's tool checks a `measure/*` push, never the branch's own.** Such a branch often has guards taken out, and its own tool or tests would run
+  **Decided by the user, 28 December 2026 (roadmap 1810), an amendment to decision 939: main's tool checks a `measure/*` push, never the branch's own.** Such a branch often has guards taken out, and its own tool or tests would run
   without them on this Mac. The hook decides that before it starts any tool, and takes main's tool where `./dev hooks install` left it. Only the rows run that read the tree and start nothing of it
   (`reads_only` in `gate_rows.rs`: `secrets`, `fmt`, `lockfile`, `merge-check` and a few more); the others are named as not run. Clippy is among those, because it runs build scripts, and ours
   delete files. A new row is left out here until it is marked. A `measure/*` branch is pushed alone, and from a worktree that has one checked out nothing else is pushed. Without main's tool the push is refused with the next step.
@@ -390,7 +390,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
 - The public API is `ui/projects/paddock-ui/src/public-api.ts` and the CSS custom properties `--pd-*`, `data-theme`,
   `data-accent`, `data-density`. Any change is a CHANGELOG entry; no backward-compatibility shims before Paddock's v1.
 - Shared Rust crates have a pure core and a `tauri` feature for the adapter; typed errors, doc comments on public items,
-  no `unwrap` on I/O or user data, bounded resources. Coverage: crates >= 90% lines, security code 99% target, report-only for now (llvm-cov and `./dev coverage-gate` run in the nightly, a release's gates and a tag only, never on a train, a branch or a push to main: user 2026-11-26, ADR 0116 D4), components 100%.
+  no `unwrap` on I/O or user data, bounded resources. Coverage: the goal is 99% of the lines per library, and no library below 90% (decided by the user, 28 December 2026, ADR 0050); not built yet: today one figure holds all of `crates/` to 90%, and security code has a report-only target of 99% (llvm-cov and `./dev coverage-gate` run in the nightly, a release's gates and a tag only, never on a train, a branch or a push to main: user 2026-11-26, ADR 0116 D4), components 100%.
 - Anchor every ignore rule (`/ui/dist/`, not `dist/`); `node_modules` (no trailing slash, so it also matches a symlink) is the one unanchored rule; conformance C57 fails on any tracked symlink.
 
 ## Testing and quality gates

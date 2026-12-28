@@ -19,8 +19,6 @@
 //! files named by the list (record the CI run id here after the landing's first conformance run, ER-41).**
 //! The growth guard is a warning until the list is on the target branch ([`SPEC`]'s `growth_blocks`; ER-41's checklist: a list created on
 //! a branch is growth in full). Flip `growth_blocks` to true in the change that follows the landing (follow-up of this branch).
-//!
-//! Review date: 2026-12-26. If it caught no new file by then it is deleted, not extended (ER-41).
 
 use super::allow_list::{self, Admit};
 use super::finding::Finding;

@@ -1,7 +1,7 @@
-# NEW. A worktree is made ready in one step from one register of its prerequisites, and checks never prepare anything
+# 0134. A worktree is made ready in one step from one register of its prerequisites, and checks never prepare anything
 
-- Status: **Accepted 2026-12-04 (user, in chat: option B, decision 263)**. The number is assigned at landing (the `NEW-` convention of
-  AGENTS.md; the next free number on origin/main today is 0128). Option B is built on `feat/worktree-prerequisites`; see "As built".
+- Status: **Accepted 2026-12-04 (user, in chat: option B, decision 263)**. Before its number it was called `NEW-worktree-ready`, and code comments may still say so.
+  Option B is built; see "As built".
 - Related: ADR [0091](0091-design-documents-pin-their-evidence.md), ADR [0096](0096-accepted-decisions-land-and-their-work-is-tracked.md),
   [docs/generators.toml](../generators.toml), [docs/kept-folders.toml](../kept-folders.toml), [docs/dev-setup.md](../dev-setup.md#shared-npm-cache-dev-deps);
   ER-14, ER-21, ER-22, ER-33, ER-37, ER-44, ER-45, ER-51, ER-62; rule 42.

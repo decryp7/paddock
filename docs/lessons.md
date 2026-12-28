@@ -4939,7 +4939,7 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
 ## `./dev`'s toolchain lock lost a live owner: an `ps` that lists nothing, a start stamp in local time, two takers of one dead record (2026-12-02, fix/toolchain-lock-owner, ER-33, ER-44, decision 194)
 
 - **What happened.** The `mkdir` lock of a toolchain install (`toolchain_lock`) judged its owner by `kill -0` and the `ps -o lstart` text. Reproduced four times (case E11 of the reviewed ADR
-  NEW-owned-records): a live owner of another account (`kill -0` fails with EPERM) was judged gone; the same live owner read under another `TZ` was judged gone; two takers of one
+  0136): a live owner of another account (`kill -0` fails with EPERM) was judged gone; the same live owner read under another `TZ` was judged gone; two takers of one
   dead record both ended with the lock (the second's `rm -rf` removed the first's folder). Each of the three lets two installs of one pin run in one `RUSTUP_HOME` and corrupt it.
 - **Fix.** A kernel lock (`perl` flock on descriptor 9 of `<lock>.flock`, 0600) in front of the `mkdir` lock; "live" is `kill -0` or `ps -p`, and a `ps` that cannot list this shell is
   unknown, never gone; new records carry a line 3 (`flock` or `mkdir`) and a line 4 (where `/proc/<pid>/stat` is readable the boot id and the start ticks, field 22 counted after the last `)`, because procps lstart adds the ticks to btime and can move by a second for one live process; elsewhere the `ps` stamp under `TZ=UTC LC_ALL=C`; a line 4 of the other form is unknown and keeps the lock); the record is read again just before the `rm`;
@@ -5003,7 +5003,7 @@ machines; the rule covers a folder a person shares by mount or network.
 - **Class: two rules on one guard (a rate limit and a never-lose-a-request rule) whose order decides the result; the order was never tested for the pair.** One earlier instance: Dyno ADR 0034 item 12.
 - **Rule.** Rule 107: a guard of several rules is one pure decision, tested over every combination (here the rate limit and the remembered request).
 
-## A guard of several rules is one pure decision, tested over every combination (ADR NEW-guard-order, user decision 233, 2026-12-03, ER-11, ER-21, ER-44)
+## A guard of several rules is one pure decision, tested over every combination (ADR 0135, user decision 233, 2026-12-03, ER-11, ER-21, ER-44)
 
 - **What happened.** Dyno's re-read guard (`Reread::begin`) was fixed twice: `9df254216` put "remember a request that meets a running read" before the
   gap rule and made run 9602 flaky; `7500f273d` put the gap first. Each order was wrong for one combination (running and no gap, running and inside
@@ -5086,7 +5086,7 @@ The first trial (run 9678) stayed red on the yanked crate in all three deny jobs
 workflow is no longer tag-started; the nightly audit (`./dev audit nightly`) reads deny.toml unchanged and keeps yanked an error.
 **Rule: a withdrawn dependency version is judged by the kind of run, by cargo-deny's own lint level from one function, never by filtering its text.**
 
-## 2026-12-02: a recorded start that says gone is not proof on Linux (NEW-owned-records P10, E17)
+## 2026-12-02: a recorded start that says gone is not proof on Linux (ADR 0136 P10, E17)
 
 `ProcessId::recorded_presence` says `Gone` when the pid's holder started after the record's time. A forward clock step on Linux moves the
 start of a live process past an older record, and in a container small pids are always alive, so a caller that DELETED on that verdict could
@@ -5098,7 +5098,7 @@ one pure test each ("running, started later": kept under a week, removed over it
 **Class: a delete judged by a clock-derived identity (ER-51): require the alive check or an age before removing.**
 
 ## State that only its owner's clean exit removes: a sweep or a takeover judged the owner gone and removed what a live process used (2026-12-01, feat/owned-records-check, ER-21, ER-33, ER-51, decision 194)
-Eleven rows of one shape were reproduced by a test that failed on unfixed code (ADR NEW-owned-records, "Evidence"; macOS, the pid table, the clock
+Eleven rows of one shape were reproduced by a test that failed on unfixed code (ADR 0136, "Evidence"; macOS, the pid table, the clock
 or the interleaving injected, so each shows that the code loses the state, not how often). Landed or pending is read on `origin` at `b4bb34e2a`
 (`git branch -r --contains` and `git merge-base --is-ancestor <branch> origin/main`):
 - **E1, E2, E3, E5, E6 (Debrief).** A safe-mode start after a crash, `--new-instance`, `restart_app(safe_mode = true)`, `auto_clean_stores` and the over-7-days
@@ -5118,7 +5118,7 @@ or the interleaving injected, so each shows that the code loses the state, not h
 **Cause.** A dead pid or a free lock was read as "nobody wants this state". It proves only that one holder is gone; whether another instance,
 a recovered session or an older binary still wants the state is known to whoever made it. Each site also judged by one look at a pid, or by a start time
 that moves, or took a file by existence alone.
-**Fix.** Per row, the branch above. The rule is `NEW-owned-records` in docs/rules.md: one process class sweeps with a keep set covering every instance;
+**Fix.** Per row, the branch above. The rule is 105 in docs/rules.md: one process class sweeps with a keep set covering every instance;
 mutual exclusion is a kernel lock; a live pid keeps, whatever the start time says; a lock is taken settled and private to its account; an identity that
 crosses machines names the boot and the namespace. The guard against a new instance is **C187** (report-only, review 2026-12-16): a delete beside a
 bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a `.lock` or `.take` name, in one function. Approved report-only (user, 2026-12-02, in chat, decision 217); a removal by age alone is accepted. On the live tree it still reports three real `paddock-throttle` sites (`live_high_markers`, `queue` on a dead pid, `live_drain_marker`: lost priority, lost queue place, a drain after a clock step over 2 s), left for a later branch.
@@ -6086,7 +6086,7 @@ Rule: a check's positive control (the case where the signal must show) is run on
 
 - The first bash of an installed Git builds the mount table from its own `TMP`; every later bash shares it. A job folder as `TMP` is deleted
   with the job, and the other jobs' bash then warns `could not find /tmp`.
-- A copy of Git has its own table (ADR NEW-windows-private-git). The first fix after run 11070, a temp folder per job, caused the second case.
+- A copy of Git has its own table (ADR 0138). The first fix after run 11070, a temp folder per job, caused the second case.
 - A test about file times passes values and a `now`: a Mac moves a file's creation time with its changed time, Linux and Windows do not.
 - **Check:** the Windows test in `ci_isolation/git_copies.rs` shows the fault and the fix; `folder_time_lint` refuses a file that reads a
   creation time and also sets file times.

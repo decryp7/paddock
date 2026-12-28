@@ -4,7 +4,7 @@ Pitcrew is a runner manager for Gitea and Forgejo: a Rust core (`crates/pitcrew-
 (`crates/pitcrew-service`), a Tauri 2 shell (`app/src-tauri`) and an Angular UI (`app/src`). See README.md for what it
 does and `docs/adr/` for why it is built this way.
 
-<!-- paddock:block rules rev=ffc0d246 -->
+<!-- paddock:block rules rev=2817ff90 -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -468,6 +468,11 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     Every new check, gate, test assertion over a signal, and shared wait helper lands with a positive control: a test that
     removes or hides the thing it watches (the signal, element, attribute or job step) and shows it goes red. A review
     rejects one that has none (ER-33, user, 2026-11-17).
+72. **No shipped Paddock process uses the macOS Keychain.** On macOS, no app, agent, helper, service or CLI that a release ships calls a Keychain
+    item or keychain-file API, or runs a `security` subcommand that touches a keychain; its secrets live in owner-only files. Linking
+    `Security.framework` for TLS trust is allowed. C99 checks it (ADR 0057). It stays when the apps get a
+    signature of their own (user, 28 December 2026). *Why:* files work on every system, are built and tested, and one rule is simpler. Without a lasting
+    signature each update also loses silent access to its own items, and a blocked call waits with no time limit and no window.
 
 ### Design decisions (user, 2026-11-11; ER-37)
 76. **Measure a design against common practice before paying for it.** Before an ADR or design is accepted, it states how
@@ -684,7 +689,7 @@ Until an app is imported, rules 2, 3, 8, 9, 39 and 42 above apply to it as writt
 
 ### State that only its owner's clean exit removes (user decision 194, 2026-12-01)
 105. **A free lock or a dead pid proves that the holder is gone. It does not prove that the state is disposable**, and the
-question belongs to whoever knows what else wants the state (user decision 194, 2026-12-01; ADR NEW-owned-records; ER-21, ER-33, ER-51).
+question belongs to whoever knows what else wants the state (user decision 194, 2026-12-01; ADR 0136; ER-21, ER-33, ER-51).
 So: (1) one process class sweeps, with a keep set that covers every instance; (2) mutual exclusion is a kernel lock on a file outside
 anything swept; (3) when a pid is alive, a sweep keeps, whatever the start time says; (4) a lock is taken settled (five checks, as
 `InstanceLock::claim`), a sweep takes one look or none, and a lock file is private to its account or not used; (5) an identity that crosses
@@ -704,7 +709,7 @@ Status: in force.
 
 ### Guards (user decision 233, 2026-12-03)
 107. **A guard that decides one outcome from two or more rules is one pure decision over all of its inputs, and its test covers every
-combination** (user, 2026-12-03, in chat: ADR NEW-guard-order, option B; ER-11, ER-21, ER-22, ER-33, ER-44). The rules are not a chain of early returns,
+combination** (user, 2026-12-03, in chat: ADR 0135, option B; ER-11, ER-21, ER-22, ER-33, ER-44). The rules are not a chain of early returns,
 at least one of which has a side effect: a `fn decide(facts) -> Decision` takes every input the rules read (taken under the one lock that orders them;
 a time or a count enters as the answer of its own rule, from an injected clock), destructures the facts struct without `..`, and is an exhaustive
 `match` with no catch-all over every input that has a rule of its own, so a new input or rule does not compile until each combination has an answer.

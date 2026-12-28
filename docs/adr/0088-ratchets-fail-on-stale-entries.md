@@ -252,7 +252,7 @@ it (§4).
 - **ADR 0082 (C71 over counts).** RT-9 ports C71 onto this engine; ADR 0082 WP-0's regeneration with the new rows is a
   seed (§5) naming ADR 0082 (accepted), with C71 entries gaining `rule`. C71's shrink-only rule (ADR 0041 §4) is
   unchanged; only its stale severity changes.
-- **ADR 0075 (copy waivers as data).** Unchanged: its records are the drift log, stale is a notice (D4), a waiver that
+- **ADR 0075 (copy waivers as data).** Withdrawn (decision 917), so there is no drift log; C58 checks the register alone. As written on 2026-11-10: unchanged: its records are the drift log, stale is a notice (D4), a waiver that
   waives nothing a warning (D5), `copies --prune` its removal tool. What this ADR adds is for the register
   `docs/known-copies.toml`: a copy whose paths match nothing is stale (rule 55 (c)), checked by C58 through the engine.
 - **ADR 0034.** The stale check is itself a mechanism with about ten implementations and one writer; this ADR names the

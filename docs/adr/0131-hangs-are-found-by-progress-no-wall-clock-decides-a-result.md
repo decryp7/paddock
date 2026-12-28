@@ -34,7 +34,7 @@
 - Upkeep: the Decision is not edited after acceptance; the status, pointer lines and Enforcing checks list are updated in place. A change
   of the decision comes as an amendment in [amendments/](amendments/) or a superseding ADR, in the same change (no check on main yet).
 - Related: ADR [0031](0031-patience-not-wall-clocks.md) and its amendment
-  [0031-patience-superseded-in-part-2026-12-16](amendments/0031-patience-superseded-in-part-2026-12-16.md),
+  [0031-patience-superseded-in-part-2026-12-16](amendments/0031-patience-superseded-in-part-2026-12-16.md) (withdrawn, decision 917),
   [0071](0071-ready-or-exit-never-a-fixed-start-budget.md), [0103](0103-tests-bound-each-step-on-progress-and-reap-every-process-they-start.md);
   [amendment to 0118](amendments/0118-visibility-first-2026-12-22.md) (the launcher that measures and judges); ER-12, ER-27, ER-32, ER-33.
 - Evidence heads (ADR 0091), read 2026-12-18: `origin/main` = `3e847a782d86ec645d66bb1ac291f512bbb5b94a`, then `8396815f15` (`ci/fair-share` landed),

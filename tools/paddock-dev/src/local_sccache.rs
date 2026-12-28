@@ -3335,7 +3335,7 @@ mod tests {
             assert_eq!(f.dev.calls().unwrap(), Vec::<Vec<String>>::new(), "no server is started for it");
         }
 
-        /// Live-loss repro (case 6, reviewed ADR NEW-owned-records rev. 2): the shim removes a `start.lock` older than two minutes
+        /// Live-loss repro (case 6, reviewed ADR 0136 rev. 2): the shim removes a `start.lock` older than two minutes
         /// whatever holds it (`find -mmin +2 ... rmdir`). A start of the server that takes longer (the launcher installs the pinned
         /// sccache on demand) loses its lock to the next compile, which starts the launcher a second time. The holder here is a real
         /// shim run whose launcher stand-in is up and waits for a file; the age is injected by backdating the lock's mtime, so

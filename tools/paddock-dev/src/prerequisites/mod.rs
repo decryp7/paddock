@@ -1,5 +1,5 @@
 //! `./dev worktree ready`: a worktree is made ready in one step from one register (`docs/prerequisites.toml`), and a check never prepares
-//! anything (ADR NEW-worktree-ready, option B; user decision 263, 2026-12-04; ER-21, ER-45).
+//! anything (ADR 0134, option B; user decision 263, 2026-12-04; ER-21, ER-45).
 //!
 //! Before it, five places prepared a worktree each their own way: `worktree add` cloned `node_modules`, `sccache env` was run by hand,
 //! generators printed `setup` strings that said `npm ci`, `cargo xtask libduckdb` was run by hand, and `debrief test-setup` was the sixth.

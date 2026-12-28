@@ -1,4 +1,4 @@
-//! The clean-up of the private copies of Git that `.gitea/actions/git-private` makes on a Windows runner (ADR NEW-windows-private-git;
+//! The clean-up of the private copies of Git that `.gitea/actions/git-private` makes on a Windows runner (ADR 0138;
 //! nightly 11848). The action (PowerShell) computes the key, makes the copy and writes its owner file; this module never computes a key and
 //! only reads owner files. A folder without a valid owner file is never touched, and the owner file itself is never removed apart from
 //! the whole copy.

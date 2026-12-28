@@ -3,6 +3,8 @@
 - Status: Accepted (2026-11-03), by the user, who approved this redesign on 2026-11-03, after the independent review
   approved it (round 1 and a delta re-review, 2026-11-03). Amended 2026-11-08 (accepted: user-approved redesign and
   independent review): the per-commit gate before landing (`./dev check --commits`), at the end of this file.
+- State on 28 December 2026: replaced in part. `./dev check --pre-push` holds. A push runs the fast rows only, and CI runs the tests
+  (decision 550). No Linux container or VM runs on the Mac (rule 101). `ci/tool-versions.toml` and `./dev check --commits` do not exist.
 - Date: 2026-11-03
 - Related: ER-7, ER-9, ER-10 / rules 3 and 4 (affected tests, fix locally first, push once), ER-21 / rule 40, ER-24 /
   rule 41 (machine load, `heavy`), rule 50 (CI economy), rule 55 (ADR 0034, copies); ADR 0014 §6 (affected CI), ADR 0021

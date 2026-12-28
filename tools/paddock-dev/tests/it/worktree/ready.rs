@@ -1,4 +1,4 @@
-//! `worktree add` and `worktree ready` make a worktree ready from docs/prerequisites.toml (ADR NEW-worktree-ready, option B), end to end
+//! `worktree add` and `worktree ready` make a worktree ready from docs/prerequisites.toml (ADR 0134, option B), end to end
 //! with the real binary against throw-away repositories (ER-14). The register of these fixtures names a setup that is harmless
 //! (`./dev --version`, which leaves nothing), so what is observed is that the step ran, was never trusted without its files, and never
 //! made `add` fail.
