@@ -232,7 +232,7 @@ Licence expressions (packages):
 - faststr 0.2.34 — MIT OR Apache-2.0 [MIT-116]
 - fdeflate 0.3.7 — MIT OR Apache-2.0 [MIT-150]
 - fern 0.7.1 — MIT [MIT-81]
-- field-offset 0.3.6 — MIT OR Apache-2.0 [MIT-293]
+- field-offset 0.3.8 — MIT OR Apache-2.0 [MIT-293]
 - filetime 0.2.29 — MIT OR Apache-2.0 [MIT-161]
 - flatbuffers 25.12.19 — Apache-2.0 [Apache-2.0-12]
 - flate2 1.1.10 — MIT OR Apache-2.0 [MIT-39]
@@ -786,9 +786,9 @@ Licence expressions (packages):
 - yaml-rust2 0.13.0 — MIT OR Apache-2.0 [MIT-205]
 - yoke 0.8.3 — Unicode-3.0 [Unicode-3.0-2]
 - yoke-derive 0.8.4 — Unicode-3.0 [Unicode-3.0-2]
-- zbus 5.19.0 — MIT [MIT-194]
+- zbus 5.19.1 — MIT [MIT-194]
 - zbus-secret-service-keyring-store 1.0.1 — MIT OR Apache-2.0 [MIT-221]
-- zbus_macros 5.19.0 — MIT [MIT-194]
+- zbus_macros 5.19.1 — MIT [MIT-194]
 - zbus_names 4.3.5 — MIT [MIT-194]
 - zcheapstr 1.1.0 — MIT [MIT-75]
 - zerocopy 0.8.63 — BSD-2-Clause OR Apache-2.0 OR MIT [MIT-192]
@@ -11088,7 +11088,7 @@ Used by (2):
 ### MIT-194
 
 Used by (5):
-  zbus 5.19.0, zbus_macros 5.19.0, zbus_names 4.3.5, zvariant 5.15.1, zvariant_derive 5.15.1
+  zbus 5.19.1, zbus_macros 5.19.1, zbus_names 4.3.5, zvariant 5.15.1, zvariant_derive 5.15.1
 
     Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
 
@@ -13771,7 +13771,7 @@ Used by (1):
 ### MIT-293
 
 Used by (1):
-  field-offset 0.3.6
+  field-offset 0.3.8
 
     MIT License
 

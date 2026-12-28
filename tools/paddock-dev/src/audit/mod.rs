@@ -6,8 +6,11 @@
 //! - `nightly`: does main have a finding? Every one is an `::error::` that names the advisory, the dependency path and the decision
 //!   step (an exception with a reason and no date, which the user approves, or a fix).
 //! - `compare`: does this change add one? The merge base's lockfiles are audited with the same tools ([`GitBase`]), and a finding
-//!   main has too is a `::warning::` (decided there). Only a finding the change adds fails. No list of accepted findings exists
-//!   (ER-46): main's own result is the reference, measured again each time.
+//!   main has too is a `::warning::` (decided there). Only a finding the change adds fails. Main's own result
+//!   is the reference, measured again each time.
+//!
+//! What is accepted stands in `ignore` of a deny.toml (cargo) and in scripts/npm-audit-allow.json (npm), and grows only with the user's approval
+//! (ER-46). Each run names every finding that they accept.
 //!
 //! The list of known holes is fetched once for the whole run ([`list`]).
 //!
@@ -33,7 +36,7 @@ use paddock_ci_config::settings::Settings;
 use paddock_cli::{CliError, Exit, Report};
 use paddock_env::{ProcessVars, Vars};
 use paddock_proc::{Limits, command as proc_command, run_bounded};
-pub use parse::{Finding, Fix, Measure, NPM_LEVELS, Unmeasured, fix_of, parse_deny, parse_npm};
+pub use parse::{Entry, Finding, Fix, Measure, NPM_LEVELS, Unmeasured, fix_of, parse_deny, parse_npm};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -319,7 +322,8 @@ pub fn audit_target(runner: &dyn Runner, tree: &Path, t: &Target, npm: &Npm, adv
                     &[
                         &["cargo", "deny"],
                         DENY_SCOPE,
-                        &["--locked", "--format", "json", "check", "advisories"],
+                        // At the default level cargo-deny says nothing about a finding that `ignore` accepts.
+                        &["--log-level", "info", "--locked", "--format", "json", "check", "advisories"],
                     ]
                     .concat(),
                 ),
@@ -390,7 +394,7 @@ fn report(verdict: &Verdict, mode: Mode, enforce: bool, targets: usize) -> Repor
         "audit: {targets} lockfile(s), {} new, {} already on main, {} allowed by an exception, {} exception(s) ended, {} not measured; {}\n",
         verdict.new.len(),
         verdict.existing.len(),
-        verdict.allowed.len(),
+        verdict.allowed.len() + verdict.accepted.len(),
         verdict.ended.len(),
         verdict.not_measured.len(),
         if enforce {
@@ -408,7 +412,7 @@ fn report(verdict: &Verdict, mode: Mode, enforce: bool, targets: usize) -> Repor
         "enforced": enforce,
         "new": f(&verdict.new),
         "existing": f(&verdict.existing),
-        "allowed": verdict.allowed.iter().map(|(f, _)| json!({"source": f.source, "id": f.id, "package": f.package, "path": f.path})).collect::<Vec<_>>(),
+        "allowed": f(&[verdict.allowed.iter().map(|(f, _)| f.clone()).collect(), verdict.accepted.clone()].concat()),
         "ended": verdict.ended.iter().map(|(e, why)| json!({"id": e.id, "why": why})).collect::<Vec<_>>(),
         "not_measured": verdict.not_measured.iter().map(|(s, w)| json!({"source": s, "why": w.why})).collect::<Vec<_>>(),
     });
