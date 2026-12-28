@@ -1,6 +1,6 @@
 //! From a roadmap to the facts.
 
-use devkit_next::{Eyes, Fact, Facts, Landing, Nightly, Ran, RedRun, Silence, Stage};
+use devkit_next::{Eyes, Fact, Facts, Landing, Nightly, RedRun, Run, Silence, Stage};
 use devkit_roadmap::{Cleared, Entry, Kind, Roadmap, Settings, State};
 
 const AT: &str = "2026-12-28T10:00:00+08:00";
@@ -40,8 +40,14 @@ impl Eyes for Seen {
     fn changed(&self, branch: &str) -> Fact<Option<i64>> {
         (self.1)(branch).map(|is| is.then_some(TEN - 9))
     }
-    fn ran(&self, branch: &str) -> Fact<Ran> {
-        (self.1)(branch).map(|is| if is { Ran::Ended(TEN - 5) } else { Ran::Never })
+    fn runs(&self, branch: &str) -> Fact<Vec<Run>> {
+        (self.1)(branch).map(|is| {
+            let run = Run {
+                made: TEN - 9,
+                ended: Some(TEN - 5),
+            };
+            is.then_some(run).into_iter().collect()
+        })
     }
     fn helpers(&self) -> Fact<usize> {
         Fact::NotKnown("only a turn's end tells it")

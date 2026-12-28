@@ -17,7 +17,7 @@ use crate::overview::read::safe;
 use crate::runs::watch::{Here, Watcher};
 use crate::worktree::git::{Folder, Repo, WorktreeInfo, canonical, git_at, worktrees};
 use crate::worktree::overlap::status_paths;
-use devkit_next::{Eyes, Fact, Landing, Nightly, Ran, RedRun, Steps, Without};
+use devkit_next::{Eyes, Fact, Landing, Nightly, RedRun, Run, Steps, Without};
 use devkit_roadmap::Sight;
 use paddock_env::{There, there};
 use paddock_run::mask::Secrets;
@@ -67,7 +67,8 @@ pub struct Server<'a> {
     pub http: RefCell<Box<dyn Http + 'a>>,
 }
 
-/// What is read once for all entries, and the foreign words.
+/// What is read once for all entries, and the foreign words. It holds for one look: whoever looks again makes a new one, else he sees the
+/// first look for ever.
 #[derive(Default)]
 pub struct Seen {
     commands: OnceCell<Result<Here, String>>,
@@ -264,15 +265,15 @@ impl Eyes for Place<'_> {
         }
     }
 
-    fn ran(&self, branch: &str) -> Fact<Ran> {
+    fn runs(&self, branch: &str) -> Fact<Vec<Run>> {
         match self.pushed(branch) {
             Fact::Is(Some(_)) => {}
-            Fact::Is(None) => return Fact::Is(Ran::Never),
+            Fact::Is(None) => return Fact::Is(vec![]),
             Fact::NotKnown(why) => return Fact::NotKnown(why),
             Fact::HasNone => return Fact::HasNone,
         }
-        match self.runs_of(branch).and_then(|runs| newest_end(&runs)) {
-            Ok(ran) => Fact::Is(ran),
+        match self.runs_of(branch).and_then(|runs| times(&runs)) {
+            Ok(runs) => Fact::Is(runs),
             Err(why) => self.no_runs(&why),
         }
     }
@@ -357,21 +358,19 @@ fn red_at(runs: &[RunInfo], head: &str) -> Result<Option<RedRun>, String> {
     Ok(red)
 }
 
-/// Whether one of `runs` goes on, else when the last one ended. A cancelled one counts too: somebody cancelled it.
-fn newest_end(runs: &[RunInfo]) -> Result<Ran, String> {
-    let mut newest = Ran::Never;
-    for run in runs {
-        if !run.finished() {
-            return Ok(Ran::Goes);
-        }
-        let end = crate::rfc3339::parse_ms(&run.completed_at).ok_or_else(|| format!("run {} ended without a time", run.id))?;
-        let end = (end / 1000.0) as i64;
-        newest = match newest {
-            Ran::Ended(at) if at >= end => newest,
-            _ => Ran::Ended(end),
+/// When each of `runs` was made and ended. A cancelled one counts too: somebody cancelled it.
+fn times(runs: &[RunInfo]) -> Result<Vec<Run>, String> {
+    let of = |run: &RunInfo| {
+        let secs = |text: &str, what: &str| {
+            let ms = crate::rfc3339::parse_ms(text).ok_or_else(|| format!("run {} {what} without a time", run.id))?;
+            Ok::<_, String>((ms / 1000.0) as i64)
         };
-    }
-    Ok(newest)
+        let made = secs(&run.created_at, "was made")?;
+        // Gitea gives one that hasn't ended the year 1970.
+        let ended = run.finished().then(|| secs(&run.completed_at, "ended")).transpose()?;
+        Ok(Run { made, ended })
+    };
+    runs.iter().map(of).collect()
 }
 
 /// The commands of this tool.

@@ -5633,19 +5633,21 @@ other job ran on Windows; each run started after the one before it had ended.
 | Red nightly without a recorded fix | 2, 1 not known | 3 | 0 | 0 |
 | Building is free | 6 | 10 | 0 | 0 |
 | Cleared, and no landing runs | none proven, 5 not known | the 5 | not measured | 1 |
-| Changed after its review; landing stopped; red run; no sign of work | not known before | 8 | not measured | 3 |
+| Changed after its review; landing stopped; red run; no sign of work | not known before | 7 | not measured | 3 |
 
 - **No finding where the list wants quiet:** the entry behind a stopped landing (26 December, 22:06 and 27 December, 03:08), the entry behind the red nightly (27 December, 07:22), the three
   entries of 28 December, 07:05 to 10:47, the entry that was being repaired after its red landing (28 December, 11:48 to 13:41) and the free place from 12:13 to 12:25.
 - **The page itself: first never quiet, now mostly.** What needs a repair and isn't certain stands under MAY STAND STILL. When the replay knew no sign of work, something stood there in
-  7,133 of 7,200 looks (99%), and "Nothing is certain" was the headline in 6,089. With the signs of work it is 196 looks (2.7%), as the headline in 150. The signs come from the session records
+  7,133 of 7,200 looks (99%), and "Nothing is certain" was the headline in 6,089. With the signs of work it is 200 looks (2.8%), as the headline in 154. The signs come from the session records
   of these days (when a file was written or a command of 20 s or more ran for a branch; only times and branch names were read), the CI runs of all 57 branches and the landings.
-- **No sign of work for 30 minutes:** named 8 times. Five were true, nobody had named the branch for 18 to 32 minutes: 1862 on 28 December from 18:14 to 19:56, the long stand-still of that
-  day, 1800 (24 minutes), 1809 after its stopped landing (40), 1778 and 1830 (4 each). Three were wrong, somebody had read or asked something 1 to 12 minutes before: 1688 (30 minutes), 1132 twice
-  (2 each). Whoever only reads for half an hour leaves no sign.
+- **No sign of work for 30 minutes, 60 in review:** named 7 times. Four were true, nobody had touched the branch for 18 to 32 minutes: 1862 on 28 December from 18:14 to 19:56, the long
+  stand-still of that day, 1800 (24 minutes), 1809 after its stopped landing (40) and 1830 (4). Three were wrong, somebody had read or asked something 1 to 12 minutes before: 1688 (30 minutes),
+  1132 twice (2 each). Whoever only reads for half an hour leaves no sign.
+- **The replay sees more than the command.** It counts each file and each long command that names the branch, wherever it ran. The command sees only the entry's checkout, and a reviewer often works in
+  a clone of his own. That is why an entry in review has twice the time: of 13 reviews that lasted over 30 minutes, 6 would have been named after 30 for 5 minutes or more, about 2 after 60.
 - **On the live project** (29 December, 03:32 to 04:35, builders at work): 16 looks, nothing under MAY STAND STILL in any of them.
-- **With the brakes** (`due`; nothing wakes anybody yet): 21 wake-ups for findings in the 5 days, at most 9 on one day, and a check-in each half hour. The brakes also hold back something that is right:
-  a place that is free again within 2 hours is the same finding, so the free places of 28 December at 09:06 (69 minutes), 12:00, 19:36 and 20:54 stood on the page and woke nobody.
+- **With the brakes** (`due`; nothing wakes anybody yet): 23 wake-ups for findings in the 5 days, at most 9 on one day, and a check-in each half hour. The same finding is said again at the earliest
+  after 2 hours, so the free places of 28 December at 09:06 (69 minutes), 12:00, 19:36 and 20:54 woke nobody: "building is free" had been said less than 2 hours before. The check-in says them.
 - **The wrong one:** 27 December, 13:06 to 13:22, entry 1821. Its landing was ended by hand at 13:05. That leaves no record, so it looked like cleared work that nobody lands.
 - **Four free places more than the list has** (27 December, 08:47; 28 December, 16:43, 19:15 and 19:36; 7 to 20 minutes): an urgent entry was being built each time. It takes no place, so
   `./dev worktree add` would have let another entry begin. They were free; the list's own count had taken the urgent entry for a taken place. Both now ask one function, `Roadmap::may_begin`.

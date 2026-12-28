@@ -1,6 +1,6 @@
 //! The facts, and the port they come through.
 
-use crate::sign::{Ran, Silence, signs};
+use crate::sign::{Run, Silence, signs};
 use devkit_roadmap::{Entry, Roadmap, Settings, Stand};
 
 /// One fact.
@@ -89,8 +89,8 @@ pub trait Eyes {
     fn command(&self, branch: &str) -> Fact<bool>;
     /// When something changed last in the checkout of `branch`, in seconds; `None` when it is checked out nowhere.
     fn changed(&self, branch: &str) -> Fact<Option<i64>>;
-    /// The newest CI run of `branch`.
-    fn ran(&self, branch: &str) -> Fact<Ran>;
+    /// The newest CI runs of `branch`.
+    fn runs(&self, branch: &str) -> Fact<Vec<Run>>;
     /// How many helpers work in the session that asks ([`crate::helpers`]).
     fn helpers(&self) -> Fact<usize>;
 }

@@ -91,109 +91,98 @@ fn at(said: &[(i64, String)], key: &str) -> Vec<i64> {
     said.iter().filter(|s| s.1 == key).map(|s| s.0).collect()
 }
 
+/// `first` and each `step` minutes after it, `times` in all.
+fn each(first: i64, step: i64, times: i64) -> Vec<i64> {
+    (0..times).map(|n| first + n * step).collect()
+}
+
 /// What stands there in each minute, and when each finding is said.
 #[test]
 fn days_played_through() {
     type Look = fn(i64) -> Judged;
-    type Row = (
-        &'static str,
-        i64,
-        Look,
-        &'static [(&'static str, &'static [i64])],
-    );
-    let rows: [Row; 13] = [
+    type Row = (&'static str, i64, Look, Vec<(&'static str, Vec<i64>)>);
+    let rows: Vec<Row> = vec![
         (
-            "it stands all day: when it is new, and once more after two hours",
+            "it stands all day: when it is new, and every two hours",
             DAY,
             |_| judged(vec![free()]),
-            &[("free", &[5, 125])],
+            vec![("free", each(5, 120, 12))],
         ),
         (
             "a nightly waits longer",
             DAY,
             |_| judged(vec![nightly()]),
-            &[("nightly 90", &[15, 135])],
+            vec![("nightly 90", each(15, 120, 12))],
         ),
         (
-            "every 6 minutes a command runs in its checkout for one look",
+            "a command runs in its checkout in one minute of 6",
             DAY,
             |m| judged(when(m % 6 != 0, red(7, 50))),
-            &[("red 7 50", &[])],
+            vec![],
         ),
         (
-            "the same every 10 minutes: only twice, and the nightly of the afternoon is said",
+            "in one minute of 10: not every 10 minutes, and the nightly of the afternoon is said too",
             DAY,
             |m| {
                 let mut all = when(m % 10 != 0, red(7, 50));
                 all.extend(when(m >= 900, nightly()));
                 judged(all)
             },
-            &[("red 7 50", &[6, 126]), ("nightly 90", &[915, 1_035])],
+            vec![
+                ("red 7 50", each(6, 120, 12)),
+                ("nightly 90", each(915, 120, 5)),
+            ],
+        ),
+        (
+            "in 15 minutes of 40",
+            DAY,
+            |m| judged(when(m % 40 >= 15, red(7, 50))),
+            vec![("red 7 50", each(20, 120, 12))],
         ),
         (
             "cleared, behind landings of 20 minutes with a minute between them",
             DAY,
             |m| judged(when(m % 21 == 20, cleared())),
-            &[("cleared 7", &[])],
+            vec![],
         ),
         (
-            "gone for less than two hours: still the same one",
-            600,
-            |m| judged(when(!(130..249).contains(&m), free())),
-            &[("free", &[5, 125])],
+            "with 6 minutes between them",
+            DAY,
+            |m| judged(when(m % 26 >= 20, cleared())),
+            vec![("cleared 7", each(25, 130, 11))],
         ),
         (
-            "gone for two hours: a new one",
-            600,
-            |m| judged(when(!(130..249).contains(&m) && m != 249, free())),
-            &[("free", &[5, 125, 255, 375])],
+            "free, said twice, taken for 100 minutes, then free all night",
+            DAY,
+            |m| judged(when(!(130..230).contains(&m), free())),
+            vec![("free", [each(5, 120, 2), each(245, 120, 10)].concat())],
+        ),
+        (
+            "free again just before the two hours are over: the wait begins again",
+            240,
+            |m| judged(when(!(100..123).contains(&m), free())),
+            vec![("free", vec![5, 128])],
+        ),
+        (
+            "free for an hour, taken for 110 minutes, and so on",
+            DAY,
+            |m| judged(when(m % 170 < 60, free())),
+            vec![("free", each(5, 170, 9))],
         ),
         (
             "twice a day for 5 days, while the runs of another entry can't be read",
             5 * DAY,
             |m| blind(judged(when(m % 720 < 60, free())), What::Runs, &[9]),
-            &[(
-                "free",
-                &[
-                    5, 725, 1_445, 2_165, 2_885, 3_605, 4_325, 5_045, 5_765, 6_485,
-                ],
-            )],
+            vec![("free", each(5, 720, 10))],
         ),
         (
-            "gone for three hours, while its own runs can't be read: nobody knows that it was gone",
+            "not known for three hours: then only the wait begins again",
             600,
             |m| match (130..310).contains(&m) {
                 true => blind(judged(vec![]), What::Runs, &[7]),
                 false => judged(vec![red(7, 50)]),
             },
-            &[("red 7 50", &[5, 125])],
-        ),
-        (
-            "a free place is hidden while nobody knows whether another entry can land",
-            600,
-            |m| match (130..310).contains(&m) {
-                true => blind(judged(vec![]), What::Clearance, &[9]),
-                false => judged(vec![free()]),
-            },
-            &[("free", &[5, 125])],
-        ),
-        (
-            "the same with the runs of another entry",
-            600,
-            |m| match (130..310).contains(&m) {
-                true => blind(judged(vec![]), What::Runs, &[9]),
-                false => judged(vec![red(7, 50)]),
-            },
-            &[("red 7 50", &[5, 125, 315, 435])],
-        ),
-        (
-            "not known for a day: then it is a new one all the same",
-            2 * DAY,
-            |m| match (130..1_580).contains(&m) {
-                true => blind(judged(vec![]), What::Nightly, &[]),
-                false => judged(vec![cleared()]),
-            },
-            &[("cleared 7", &[5, 125, 1_585, 1_705])],
+            vec![("red 7 50", vec![5, 125, 315, 435, 555])],
         ),
         (
             "what may stand still wakes nobody, and isn't gone",
@@ -208,14 +197,14 @@ fn days_played_through() {
                 },
                 false => judged(vec![red(7, 50)]),
             },
-            &[("red 7 50", &[5, 125])],
+            vec![("red 7 50", vec![5, 125, 310, 430, 550])],
         ),
     ];
     for (name, minutes, look, expected) in rows {
         let said = play(minutes, look);
         let mut count = 0;
         for (key, minutes) in expected {
-            assert_eq!(at(&said, key), *minutes, "{name}");
+            assert_eq!(at(&said, key), minutes, "{name}");
             count += minutes.len();
         }
         assert_eq!(said.len(), count, "{name}: {said:?}");
@@ -236,16 +225,6 @@ fn what_is_only_possible_or_not_known_wakes_nobody() {
         blind(look, What::Landing, &[])
     };
     assert_eq!(play(DAY, look), []);
-}
-
-/// A finding that is hidden for a while is said at once when it can be seen again: it stood there all the time.
-#[test]
-fn a_gap_in_the_reading_starts_no_new_wait() {
-    let said = play(60, |m| match m {
-        3..20 => blind(judged(vec![]), What::Nightly, &[]),
-        _ => judged(vec![cleared()]),
-    });
-    assert_eq!(at(&said, "cleared 7"), [20]);
 }
 
 /// 20 in any 24 hours, over midnight too, and one waking with several findings is one.
@@ -337,17 +316,15 @@ fn set_back(ahead: i64, after: i64, look: impl Fn(i64) -> Judged, key: &str) -> 
 #[test]
 fn a_clock_that_was_set_back_heals_with_the_next_look() {
     let stands = |_| judged(vec![free()]);
-    assert_eq!(set_back(1, DAY, stands, "free"), [5, 125], "only seen");
-    assert_eq!(set_back(6, DAY, stands, "free"), [120], "said once");
-    assert_eq!(set_back(126, DAY, stands, "free"), [0; 0], "said twice");
-    let gone = |m| judged(when(!(0..180).contains(&m), free()));
-    assert_eq!(set_back(126, DAY, gone, "free"), [185, 305], "then gone");
+    assert_eq!(set_back(1, DAY, stands, "free"), each(5, 120, 12), "seen");
+    assert_eq!(set_back(6, DAY, stands, "free"), each(120, 120, 11), "said");
     // The day's limit was reached: it holds for one more day, not for a month.
     let runs = |m: i64| match m {
         ..0 => judged(vec![red(7, u64::try_from(1_000 + m / 10).unwrap())]),
         _ => judged(vec![free()]),
     };
-    assert_eq!(set_back(300, 2 * DAY, runs, "free"), [DAY, DAY + 120]);
+    let next_day = each(DAY, 120, 12);
+    assert_eq!(set_back(300, 2 * DAY, runs, "free"), next_day);
 
     let nothing = judged(vec![]);
     let half = CheckIn::default();
@@ -381,7 +358,6 @@ fn a_damaged_record_is_no_empty_one_and_a_newer_one_is_not_called_damaged() {
     };
     let damaged = "the record is damaged";
     let begun = format!("\"begun\":{NOW}");
-    let seen = format!("\"seen\":{}", NOW + 5 * MIN);
     let said = format!("\"said\":{}", NOW + 5 * MIN);
     let wakes = format!("\"wakes\":[{}]", NOW + 5 * MIN);
     let checked = format!("\"checkedIn\":{NOW}");
@@ -391,11 +367,10 @@ fn a_damaged_record_is_no_empty_one_and_a_newer_one_is_not_called_damaged() {
         "{}".into(),
         "[]".into(),
         text[..text.len() - 2].into(),
-        with("\"times\":1", "\"times\":-1"),
+        with(&begun, "\"begun\":true"),
         with("\"format\":1", "\"format\":1,\"moon\":1"),
-        with("\"times\":1", "\"times\":1,\"moon\":1"),
+        with(&begun, &format!("{begun},\"moon\":1")),
         with(&begun, &format!("\"begun\":{lowest}")),
-        with(&seen, "\"seen\":-1"),
         with(&said, "\"said\":-1"),
         with(&wakes, "\"wakes\":[-1]"),
         with(&checked, "\"checkedIn\":-1"),
@@ -414,17 +389,19 @@ fn a_damaged_record_is_no_empty_one_and_a_newer_one_is_not_called_damaged() {
     assert!(odd.is_empty());
 }
 
+/// It holds what stands there and what was said in the last two hours.
 #[test]
-fn the_record_does_not_grow_without_an_end() {
+fn the_record_does_not_grow() {
     let mut record = Some(Record::default());
-    for n in 0..510 {
-        let run = u64::try_from(n).unwrap();
-        let look = blind(judged(vec![red(7, run)]), What::Nightly, &[]);
-        record = due(&look, record, CheckIn::Off, NOW, NOW + n).1;
+    let mut most = 0;
+    for minute in 0..2 * DAY {
+        // Every 10 minutes another run is red.
+        let look = judged(vec![red(7, u64::try_from(minute / 10).unwrap())]);
+        record = due(&look, record, CheckIn::Off, NOW, NOW + minute * MIN).1;
+        let text = record.as_ref().unwrap().render().unwrap();
+        most = most.max(text.matches("\"begun\"").count());
     }
-    let text = record.unwrap().render().unwrap();
-    assert_eq!(text.matches("\"begun\"").count(), 500);
-    assert!(text.contains("red 7 509") && !text.contains("\"red 7 9\""));
+    assert_eq!(most, 13);
 }
 
 #[test]

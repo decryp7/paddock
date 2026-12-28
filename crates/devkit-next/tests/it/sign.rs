@@ -1,14 +1,14 @@
 //! The signs that somebody works.
 
 use devkit_next::{
-    Eyes, Fact, Facts, Landing, Nightly, Ran, RedRun, Session, Silence, TurnEnd, helpers,
+    Eyes, Fact, Facts, Landing, Nightly, RedRun, Run, Session, Silence, TurnEnd, helpers,
 };
 use devkit_roadmap::{Entry, Roadmap, Settings, State};
 
 const NOW: i64 = 1_798_423_200;
 
-/// The answers of `command`, `changed` and `ran`.
-struct Signs(Fact<bool>, Fact<Option<i64>>, Fact<Ran>);
+/// The answers of `command`, `changed` and `runs`.
+struct Signs(Fact<bool>, Fact<Option<i64>>, Fact<Vec<Run>>);
 
 impl Eyes for Signs {
     fn landing(&self) -> Fact<Landing> {
@@ -32,7 +32,7 @@ impl Eyes for Signs {
     fn changed(&self, _: &str) -> Fact<Option<i64>> {
         self.1.clone()
     }
-    fn ran(&self, _: &str) -> Fact<Ran> {
+    fn runs(&self, _: &str) -> Fact<Vec<Run>> {
         self.2.clone()
     }
     fn helpers(&self) -> Fact<usize> {
@@ -45,23 +45,46 @@ fn what_goes_on_now_has_the_time_now_and_a_time_after_now_is_not_known() {
     let late = || Fact::NotKnown("a sign of work on it has a time after now");
     let at = |ago: i64| Fact::Is(Some(NOW - ago));
     let no = || Fact::Is(false);
-    let never = || Fact::Is(Ran::Never);
+    let never = || Fact::Is(vec![]);
+    let run = |made: i64, ended: Option<i64>| Run {
+        made: NOW - made,
+        ended: ended.map(|ago| NOW - ago),
+    };
+    let ended = |ago| Fact::Is(vec![run(7_200, Some(ago))]);
+    const SIX: i64 = 6 * 3_600;
     let rows = [
         (
             Signs(no(), Fact::Is(None), never()),
             [Fact::Is(None), Fact::Is(None), Fact::Is(None)],
         ),
         (
-            Signs(Fact::Is(true), at(9), Fact::Is(Ran::Goes)),
+            Signs(Fact::Is(true), at(9), Fact::Is(vec![run(SIX, None)])),
             [at(0), at(9), at(0)],
+        ),
+        // It has waited for a machine for too long, or hangs. What ended meanwhile counts.
+        (
+            Signs(no(), Fact::Is(None), Fact::Is(vec![run(SIX + 1, None)])),
+            [Fact::Is(None), Fact::Is(None), Fact::Is(None)],
+        ),
+        (
+            Signs(
+                no(),
+                Fact::Is(None),
+                Fact::Is(vec![
+                    run(90, Some(50)),
+                    run(SIX + 1, None),
+                    run(99, Some(70)),
+                ]),
+            ),
+            [Fact::Is(None), Fact::Is(None), at(50)],
         ),
         // The look itself takes a moment.
         (
-            Signs(no(), at(-60), Fact::Is(Ran::Ended(NOW + 60))),
+            Signs(no(), at(-60), ended(-60)),
             [Fact::Is(None), at(-60), at(-60)],
         ),
         (
-            Signs(no(), at(-61), Fact::Is(Ran::Ended(NOW + 61))),
+            Signs(no(), at(-61), ended(-61)),
             [Fact::Is(None), late(), late()],
         ),
         (

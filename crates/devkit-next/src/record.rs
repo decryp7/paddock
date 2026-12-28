@@ -1,18 +1,12 @@
 //! What was said already, so that nobody is woken for ever.
 
-use crate::due::Due;
-use crate::finding::{Finding, Judged, What};
+use crate::due::{AGAIN, Due};
+use crate::finding::{Finding, Judged};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 const FORMAT: u64 = 1;
-/// How many findings are kept. More than ever stand still at once.
-const MOST: usize = 500;
-const HOUR: i64 = 3_600;
-const DAY: i64 = 24 * HOUR;
-/// How long a finding must be gone before it is a new one when it comes back. A shorter gap is somebody who looked at it, or two landings
-/// that follow each other.
-const GONE: i64 = 2 * HOUR;
+const DAY: i64 = 24 * 3_600;
 
 /// What was seen and said. Times are seconds since the Unix epoch. Only [`crate::due`] makes a new one, and whoever keeps it writes
 /// [`Record::render`] whole or not at all.
@@ -28,20 +22,14 @@ pub struct Record {
     checked_in: Option<i64>,
 }
 
-/// One finding.
+/// One finding that stands there, or that was said a short while ago.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Note {
-    /// The entry it is about.
-    entry: Option<u32>,
     /// Since when it has stood without a gap; `None`: it is gone now.
     pub(crate) begun: Option<i64>,
-    /// When it was seen last.
-    seen: i64,
     /// When it was said last.
     pub(crate) said: Option<i64>,
-    /// How often.
-    pub(crate) times: u32,
 }
 
 impl Record {
@@ -59,7 +47,7 @@ impl Record {
         }
         let read: Record = serde_json::from_value(read).map_err(|_| DAMAGED)?;
         let notes = read.findings.values();
-        let of_notes = notes.flat_map(|n| [Some(n.seen), n.begun, n.said]);
+        let of_notes = notes.flat_map(|n| [n.begun, n.said]);
         let mut times = of_notes.chain([read.checked_in]).flatten();
         if times.any(|at| at < 0) || read.wakes.iter().any(|at| *at < 0) {
             return Err(DAMAGED);
@@ -80,9 +68,11 @@ impl Record {
     }
 
     /// The record after a look at `now`. A time after now becomes now: the clock was set back.
+    ///
+    /// It keeps what stands there and what was said so short a while ago that it may not be said again. So nothing has to happen before a
+    /// finding can be said, and the record can't grow.
     pub(crate) fn seen(mut self, judged: &Judged, now: i64) -> Record {
         for note in self.findings.values_mut() {
-            note.seen = note.seen.min(now);
             note.begun = note.begun.map(|at| at.min(now));
             note.said = note.said.map(|at| at.min(now));
         }
@@ -95,7 +85,6 @@ impl Record {
         for finding in &judged.findings {
             let key = finding.kind.key();
             let note = self.findings.entry(key.clone()).or_default();
-            note.entry = finding.kind.entry();
             note.begun.get_or_insert(now);
             here.push(key);
         }
@@ -103,22 +92,11 @@ impl Record {
         here.extend(judged.maybe.iter().map(|m| m.finding.kind.key()));
         self.findings.retain(|key, note| {
             if here.contains(key) {
-                note.seen = now;
                 return true;
             }
-            let hidden = hidden(judged, note.entry);
-            if !hidden {
-                note.begun = None;
-            }
-            now - note.seen < if hidden { DAY } else { GONE }
+            note.begun = None;
+            note.said.is_some_and(|at| now - at < AGAIN)
         });
-        while self.findings.len() > MOST {
-            let oldest = self.findings.iter().min_by_key(|(_, n)| n.seen);
-            let Some(key) = oldest.map(|(key, _)| key.clone()) else {
-                break;
-            };
-            self.findings.remove(&key);
-        }
         self
     }
 
@@ -127,7 +105,6 @@ impl Record {
         for finding in &due.findings {
             let note = self.findings.entry(finding.kind.key()).or_default();
             note.said = Some(now);
-            note.times += 1;
         }
         if !due.findings.is_empty() {
             self.wakes.push(now);
@@ -151,18 +128,4 @@ impl Record {
     pub(crate) fn checked_in(&self) -> Option<i64> {
         self.checked_in
     }
-}
-
-/// Whether a finding about `entry` (`None`: about no single one) could be there without being said, because a fact that it needs is not
-/// known. What is not known about another entry hides nothing.
-fn hidden(judged: &Judged, entry: Option<u32>) -> bool {
-    judged.not_known.iter().any(|n| {
-        let mine = entry.is_some_and(|e| n.entries.contains(&e));
-        match n.what {
-            What::Roadmap | What::Landing | What::Nightly => true,
-            What::Runs => mine,
-            // A free place is said only when it is known that nothing can land.
-            What::Clearance | What::Stopped => mine || entry.is_none(),
-        }
-    })
 }

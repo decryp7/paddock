@@ -4,10 +4,8 @@ use crate::finding::{Finding, Judged, Kind};
 use crate::record::Record;
 
 const MINUTE: i64 = 60;
-/// How often one finding is said: when it is new and once more.
-const TIMES: u32 = 2;
-/// How long after the first time it is said again.
-const AGAIN: i64 = 120 * MINUTE;
+/// How long after a finding was said it is said again, as long as it stands there.
+pub(crate) const AGAIN: i64 = 120 * MINUTE;
 /// How many times a day somebody is woken for findings. Check-ins are counted apart: their own time is their brake.
 const A_DAY: usize = 20;
 
@@ -117,9 +115,6 @@ fn waited(finding: &Finding, record: &Record, now: i64) -> bool {
 
 /// Whether it may be said once more.
 fn may_say(finding: &Finding, record: &Record, now: i64) -> bool {
-    let Some(note) = record.note(finding) else {
-        return true;
-    };
-    let rested = note.said.is_none_or(|at| now - at >= AGAIN);
-    note.times < TIMES && rested
+    let said = record.note(finding).and_then(|n| n.said);
+    said.is_none_or(|at| now - at >= AGAIN)
 }

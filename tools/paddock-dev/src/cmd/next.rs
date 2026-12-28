@@ -19,7 +19,7 @@ pub const ORDER: u32 = 147;
 /// What needs a repair is named when nobody seems to work on it. The signs of work are a command that runs in the entry's checkout, the newest
 /// commit or changed file there, a CI run or a landing of its branch, and the time at which it was begun, handed to review or cleared. With a
 /// sign of the last 15 minutes nothing is said. Without one the entry stands under MAY STAND STILL, because this command can't see the helpers
-/// of a session, and after 30 minutes under STANDS STILL. `git config devkit.silence 45m` sets another time, from 15m to 12h. Whoever only
+/// of a session, and after 30 minutes, 60 in review, under STANDS STILL. `git config devkit.silence 45m` sets another time, from 15m to 12h, and twice that in review. Whoever only
 /// reads or thinks for that long leaves no sign.
 ///
 /// What can't be read stands under NOT KNOWN and is never taken for an answer. Red runs are looked for on the entry's own branch, not on its
@@ -49,12 +49,36 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
     Flow::Report(execute(args))
 }
 
-/// The value of a setting, or its default and why the one that stands there has no effect.
-fn checked<T: Default>(value: Result<Option<String>, &'static str>, parse: fn(&str) -> Result<T, &'static str>) -> (T, Option<String>) {
-    match value.and_then(|v| v.map(|v| parse(&v)).transpose()) {
-        Ok(value) => (value.unwrap_or_default(), None),
-        Err(why) => (T::default(), Some(format!("{why}, so 30m holds"))),
+const UNREAD: &str = "git can't read it";
+
+/// How long an entry may be silent, and each setting that has no effect with the reason. `lost` gets what git said about one that it can't
+/// read.
+fn settings(
+    silence: Result<Option<String>, String>,
+    check_in: Result<Option<String>, String>,
+    lost: impl Fn(&str),
+) -> (Silence, Vec<(&'static str, String)>) {
+    let mut wrong = Vec::new();
+    let unread = |why: String| {
+        lost(&why);
+        UNREAD
+    };
+    let silence = match silence.map_err(unread).and_then(|v| v.map(|v| Silence::parse(&v)).transpose()) {
+        Ok(set) => set.unwrap_or_default(),
+        Err(why) => {
+            wrong.push((SILENCE, format!("{why}, so 30m holds")));
+            Silence::default()
+        }
+    };
+    // Until there is a watcher, a good value does nothing either.
+    // says-none: no part of the devkit checks in; that is a fact about this version.
+    const NOT_YET: &str = "nothing checks in yet";
+    match check_in.map_err(unread).and_then(|v| v.map(|v| CheckIn::parse(&v)).transpose()) {
+        Ok(None) => {}
+        Ok(Some(_)) => wrong.push((CHECK_IN, NOT_YET.into())),
+        Err(why) => wrong.push((CHECK_IN, format!("{NOT_YET}; {why}"))),
     }
+    (silence, wrong)
 }
 
 fn execute(a: Args) -> Result<Report, CliError> {
@@ -82,20 +106,9 @@ fn execute(a: Args) -> Result<Report, CliError> {
         secrets: Secrets::of(std::env::vars_os().chain(own)),
         seen: Seen::default(),
     };
-    let unread = |why: String| {
-        const UNREAD: &str = "git can't read it";
-        place.lost::<()>(UNREAD, &why);
-        UNREAD
-    };
-    let (silence, silence_wrong) = checked(silence.map_err(unread), Silence::parse);
-    let check_in_set = check_in != Ok(None);
-    let (_, mut check_in_wrong) = checked(check_in.map_err(unread), CheckIn::parse);
-    // Until there is a watcher, a good value does nothing either.
-    if check_in_set {
-        let wrong = check_in_wrong.map_or(String::new(), |why| format!("; {why}"));
-        // says-none: no part of the devkit checks in; that is a fact about this version.
-        check_in_wrong = Some(format!("nothing checks in yet{wrong}"));
-    }
+    let (silence, wrong) = settings(silence, check_in, |why| {
+        place.lost::<()>(UNREAD, why);
+    });
     let read = here.look();
     let map = match &read {
         Ok((map, settings)) => Fact::Is((map, settings)),
@@ -105,12 +118,10 @@ fn execute(a: Args) -> Result<Report, CliError> {
     let judged = judge(&Facts::read(map, &place, now, silence));
     let mut data = json(&judged, now, &without, &Commands);
     let mut text = page(&judged, now, &without, &Commands);
-    for (key, wrong) in [(SILENCE, silence_wrong), (CHECK_IN, check_in_wrong)] {
-        if let Some(why) = wrong {
-            // says-none: the setting was read, or `why` says that it could not be.
-            text.push_str(&format!("\nThe setting {key} has no effect: {why}."));
-            data["settingsWithoutEffect"][key] = why.into();
-        }
+    for (key, why) in wrong {
+        // says-none: the setting was read, or `why` says that it could not be.
+        text.push_str(&format!("\nThe setting {key} has no effect: {why}."));
+        data["settingsWithoutEffect"][key] = why.into();
     }
     if a.why {
         let words = place.words();
@@ -128,19 +139,43 @@ fn execute(a: Args) -> Result<Report, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
 
     #[test]
-    fn a_setting_that_cannot_be_read_leaves_the_default_and_says_so() {
-        let of = |value| checked(value, Silence::parse);
-        let set = Silence::parse("45m").unwrap();
-        assert_eq!(of(Ok(None)), (Silence::default(), None));
-        assert_eq!(of(Ok(Some("45m".into()))), (set, None));
-        let (held, why) = of(Err("git can't read it"));
-        assert_eq!(
-            (held, why.as_deref()),
-            (Silence::default(), Some("git can't read it, so 30m holds"))
-        );
-        let (held, why) = of(Ok(Some("1m".into())));
-        assert!(held == Silence::default() && why.unwrap().ends_with(", so 30m holds"));
+    fn a_setting_without_effect_says_what_holds() {
+        let set = |text: &str| Ok(Some(text.to_string()));
+        let bad = || Err("bad config line 3".to_string());
+        let default = Silence::default();
+        let long = Silence::parse("45m").unwrap();
+        const TIME: &str = "it can be a time from 5m to 12h, such as 45m, or off";
+        let rows = [
+            (Ok(None), Ok(None), default, vec![], 0),
+            (set("45m"), Ok(None), long, vec![], 0),
+            (
+                set("1m"),
+                Ok(None),
+                default,
+                vec!["it can be a time from 15m to 12h, such as 45m, so 30m holds".into()],
+                0,
+            ),
+            (bad(), Ok(None), default, vec!["git can't read it, so 30m holds".into()], 1),
+            (Ok(None), set("45m"), default, vec!["nothing checks in yet".into()], 0),
+            (Ok(None), set("1m"), default, vec![format!("nothing checks in yet; {TIME}")], 0),
+            (
+                Ok(None),
+                bad(),
+                default,
+                vec!["nothing checks in yet; git can't read it".to_string()],
+                1,
+            ),
+        ];
+        for (silence, check_in, expected, why, lost) in rows {
+            let key = if check_in == Ok(None) { SILENCE } else { CHECK_IN };
+            let said = RefCell::new(Vec::new());
+            let (held, wrong) = settings(silence, check_in, |why| said.borrow_mut().push(why.to_string()));
+            let why: Vec<_> = why.into_iter().map(|w: String| (key, w)).collect();
+            assert_eq!((held, wrong), (expected, why));
+            assert_eq!(*said.borrow(), vec!["bad config line 3"; lost]);
+        }
     }
 }

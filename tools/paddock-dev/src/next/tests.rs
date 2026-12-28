@@ -167,32 +167,69 @@ fn the_runs_are_asked_for_the_commit_that_is_on_the_server() {
     let mut without = w.place(&YES, Fake::default());
     without.without = Without::parse("server");
     assert_eq!(without.red("feat/tide"), Fact::HasNone);
-    assert_eq!(without.ran("feat/tide"), Fact::HasNone);
+    assert_eq!(without.runs("feat/tide"), Fact::HasNone);
     assert_eq!(without.nightly(), Fact::HasNone);
 }
 
-/// A run that goes on, on any commit, is a sign of now. Else the end of the newest one counts, whatever it said.
+/// Gitea says that a run which goes on ended in 1970.
 #[test]
-fn the_runs_of_a_branch_say_when_the_last_one_ended() {
+fn the_runs_of_a_branch_say_when_they_were_made_and_ended() {
     const TEN: i64 = 1_798_423_200;
-    let ended = |id: u64, how| run(id, "ci.yml", OLD, how);
-    let mut torn = ended(9, "success");
-    torn["completed_at"] = json!("soon");
+    let at = |id: i64, ended| Run {
+        made: TEN,
+        ended: if ended { Some(TEN + id * 60) } else { None },
+    };
+    let all = [
+        run(9, "ci.yml", OLD, "failure"),
+        run(12, "ci.yml", OLD, "cancelled"),
+        run(3, "ci.yml", HEAD, ""),
+    ];
+    let torn = |field: &str| {
+        let mut run = run(9, "ci.yml", OLD, "success");
+        run[field] = json!("soon");
+        vec![run]
+    };
     let rows = [
-        (vec![], Some(Ran::Never)),
-        (
-            vec![ended(9, "failure"), ended(12, "cancelled"), ended(3, "success")],
-            Some(Ran::Ended(TEN + 12 * 60)),
-        ),
-        (vec![ended(9, "failure"), ended(12, ""), ended(3, "success")], Some(Ran::Goes)),
-        (vec![torn], None),
+        (vec![], Some(vec![])),
+        (all.to_vec(), Some(vec![at(9, true), at(12, true), at(3, false)])),
+        (torn("completed_at"), None),
+        (torn("created_at"), None),
     ];
     for (list, expected) in rows {
         let w = world();
         let place = w.place(&YES, runs(&list));
-        let ran = place.ran("feat/tide");
-        assert_eq!(ran.is().copied(), expected, "{list:?}");
-        assert_eq!(ran.not_known().is_some(), expected.is_none(), "{list:?}");
+        let runs = place.runs("feat/tide");
+        assert_eq!(runs.not_known().is_some(), expected.is_none(), "{list:?}");
+        assert_eq!(runs.is().cloned(), expected, "{list:?}");
+    }
+}
+
+/// A server that counts the questions.
+struct Counts<'a>(Fake, &'a std::cell::Cell<usize>);
+
+impl crate::http::Http for Counts<'_> {
+    fn get_json(&mut self, url: &str, token: &str) -> Result<Value, String> {
+        self.1.set(self.1.get() + 1);
+        self.0.get_json(url, token)
+    }
+}
+
+/// The budget of rule 85: a branch costs one question, however many facts need its runs, also when the answer is an error.
+#[test]
+fn the_runs_of_a_branch_are_asked_for_once_a_look() {
+    let w = world();
+    let head = git(&w.root, &["rev-parse", "HEAD"]);
+    let mut other = run(9, "ci.yml", &head, "failure");
+    other["head_branch"] = json!("feat/other");
+    for (list, known) in [(vec![run(9, "ci.yml", &head, "failure")], true), (vec![other], false)] {
+        let asked = std::cell::Cell::new(0);
+        let mut place = w.place(&YES, Fake::default());
+        place.server.http = RefCell::new(Box::new(Counts(runs(&list), &asked)));
+        for _ in 0..3 {
+            assert_eq!(place.red("feat/tide").not_known().is_none(), known);
+            assert_eq!(place.runs("feat/tide").not_known().is_none(), known);
+        }
+        assert_eq!(asked.get(), 1);
     }
 }
 
@@ -381,7 +418,7 @@ fn a_branch_of_another_repository_is_not_known_here() {
     assert_eq!(place.red(far).not_known(), Some(ELSEWHERE));
     assert_eq!(place.command(far).not_known(), Some(ELSEWHERE));
     assert_eq!(place.changed(far).not_known(), Some(ELSEWHERE));
-    assert_eq!(place.ran(far).not_known(), Some(ELSEWHERE));
+    assert_eq!(place.runs(far).not_known(), Some(ELSEWHERE));
 }
 
 /// Somebody copies the line into a shell.

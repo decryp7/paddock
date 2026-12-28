@@ -551,6 +551,28 @@ fn a_roadmap_that_cannot_be_read_is_not_an_empty_one() {
     assert_eq!(judge(&nothing).read, 0);
 }
 
+/// Whoever reviews reads for longer without a sign, and often in a copy of the repository.
+#[test]
+fn an_entry_in_review_may_be_silent_for_twice_as_long() {
+    let rows = [
+        (Stage::Building, "30m", 1_800),
+        (Stage::Review, "30m", 3_600),
+        (Stage::Building, "45m", 2_700),
+        (Stage::Review, "45m", 5_400),
+    ];
+    for (stage, silence, limit) in rows {
+        for (age, expected) in [(limit - 1, 0), (limit, 1)] {
+            let mut entry = active(7, stage.clone());
+            entry.signs = vec![Fact::Is(Some(TEN - age))];
+            let judged = judge(&Facts {
+                silence: Silence::parse(silence).unwrap(),
+                ..facts(vec![entry])
+            });
+            assert_eq!(judged.findings.len(), expected, "{stage:?} {silence} {age}");
+        }
+    }
+}
+
 /// One line for one cause, however many entries it is about.
 #[test]
 fn the_same_gap_of_several_entries_is_one_line() {

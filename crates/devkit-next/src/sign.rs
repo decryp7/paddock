@@ -7,10 +7,13 @@ const MINUTE: i64 = 60;
 const SIGN: i64 = 15 * MINUTE;
 /// How long what a session said about its helpers holds. After that they may have hung.
 const HELPERS: i64 = 30 * MINUTE;
+/// How long after it was made a CI run that hasn't ended is a sign. An older one waits for a machine that is off, or hangs.
+const RUN: i64 = 6 * 60 * MINUTE;
 /// How far a time may lie after now: the look itself takes a moment.
 const LOOK: i64 = MINUTE;
 
-/// How long an entry may show no sign of work before that is said, also while a helper of the session works on something.
+/// How long an entry may show no sign of work before that is said, also while a helper of the session works on something. In review it is
+/// twice as long: whoever reads leaves no sign, and often works in a copy of the repository.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Silence(i64);
 
@@ -30,27 +33,32 @@ impl Silence {
             .map(Silence)
             .ok_or("it can be a time from 15m to 12h, such as 45m")
     }
+
+    /// The time in seconds for an entry in review, or in any other state.
+    pub(crate) fn of(self, review: bool) -> i64 {
+        if review { 2 * self.0 } else { self.0 }
+    }
 }
 
-/// The newest CI run of a branch.
+/// A CI run. Its times are seconds since the Unix epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Ran {
-    /// There is none.
-    Never,
-    /// One goes on or waits for a machine.
-    Goes,
-    /// The last one ended then, in seconds since the Unix epoch.
-    Ended(i64),
+pub struct Run {
+    /// When it was made.
+    pub made: i64,
+    /// When it ended; `None`: it goes on or waits for a machine.
+    pub ended: Option<i64>,
 }
 
 /// Every sign of work on `branches`, each with its time; `None`: there is no such sign. What goes on now has the time `now`.
 pub(crate) fn signs(eyes: &dyn Eyes, branches: &[String], now: i64) -> Vec<Fact<Option<i64>>> {
     let of = |branch: &String| {
         let command = eyes.command(branch).map(|runs| runs.then_some(now));
-        let ran = eyes.ran(branch).map(|ran| match ran {
-            Ran::Never => None,
-            Ran::Goes => Some(now),
-            Ran::Ended(at) => Some(at),
+        let ran = eyes.runs(branch).map(|runs| {
+            let of = |run: &Run| match run.ended {
+                None => (now - run.made <= RUN).then_some(now),
+                ended => ended,
+            };
+            runs.iter().filter_map(of).max()
         });
         [command, eyes.changed(branch), ran].map(|sign| not_after(sign, now))
     };
@@ -86,7 +94,7 @@ pub(crate) fn hands(
     moved: Option<i64>,
     helpers: &Fact<usize>,
     now: i64,
-    Silence(silence): Silence,
+    silence: i64,
 ) -> Hands {
     let moved = moved.filter(|at| *at <= now + LOOK);
     let last = signs.iter().filter_map(|s| *s.is()?).chain(moved).max();
