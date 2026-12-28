@@ -2448,11 +2448,11 @@ fn why_the_end_was_not_written_is_what_was_seen() {
     assert!(late.starts_with("it was not written within 0 s"), "{late}");
 }
 
-/// A step whose watcher is held in a look from before the command's end until `goes_on`, asked with the time since the command was let go and
+/// A step whose watcher is held in a look from before the command's end until `goes_on`, asked with when the command was let go and
 /// with whether the step is over. Its end waits as `lines` says. What was said of it, and its record.
 fn held_in_a_look(
     lines: Duration,
-    goes_on: impl Fn(Duration, bool) -> bool + Send + Sync + 'static,
+    goes_on: impl Fn(Instant, bool) -> bool + Send + Sync + 'static,
 ) -> (Ended, String, Vec<StepRecord>) {
     let dir = tempfile::tempdir().unwrap();
     let test = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -2472,9 +2472,9 @@ fn held_in_a_look(
         // The name as typed is asked for by the launcher, before the step runs; the next one by the watcher, for the program it saw.
         if asks.fetch_add(1, Ordering::SeqCst) > 0 {
             paddock_testkit::wait::wait_until("the look goes on", || {
-                begins.get().is_some_and(|at: &Instant| {
-                    goes_on(at.elapsed(), is_over.load(Ordering::SeqCst))
-                })
+                begins
+                    .get()
+                    .is_some_and(|at: &Instant| goes_on(*at, is_over.load(Ordering::SeqCst)))
             });
         }
         true
@@ -2517,13 +2517,17 @@ fn a_watcher_that_did_not_answer_is_waited_for_a_moment_more() {
     assert!(ended.silent && said.contains(want), "{said}");
 }
 
-/// Longer than the end of a person's step waits for its record: so slow is the disk in the tests below.
-const SLOW: Duration = LAST_LINES.saturating_mul(2).saturating_add(AGAIN);
+/// Whether a disk that is slow since `since` answers: after longer than the end of a person's step waits for its record.
+fn slow_disk_answers(since: Instant) -> bool {
+    // clock: data — how slow the disk is; a slow machine only makes it slower
+    since.elapsed() > LAST_LINES * 2 + AGAIN
+}
 
 /// The tests of this crate read a record right after the step's end, so there a slow disk only takes longer: in the last look.
 #[test]
 fn a_last_look_that_a_slow_disk_holds_up_is_waited_for() {
-    let (ended, said, all) = held_in_a_look(last_lines(), |since, _| since > SLOW);
+    let (ended, said, all) =
+        held_in_a_look(last_lines(), |let_go_at, _| slow_disk_answers(let_go_at));
     assert!(!ended.silent && said.is_empty(), "{said}");
     assert!(all[0].whole(), "{:?}", all[0].why);
 }
@@ -2535,7 +2539,7 @@ fn an_end_that_a_slow_disk_holds_up_is_waited_for() {
     let mut record = plain_record(dir.path(), "one");
     record.key = Some(Box::new(|| {
         let since = Instant::now();
-        paddock_testkit::wait::wait_until("the disk answers", || since.elapsed() > SLOW);
+        paddock_testkit::wait::wait_until("the disk answers", || slow_disk_answers(since));
         None
     }));
     let target = Arc::new(Errors::default());
@@ -2587,7 +2591,7 @@ fn a_slow_disk_after_the_measuring_is_waited_for() {
     let watches = std::thread::spawn(move || watcher.watch(&asked));
     assert_eq!(paddock_testkit::wait::recv("the measuring", &answer), None);
     let since = Instant::now();
-    paddock_testkit::wait::wait_until("the disk answers", || since.elapsed() > SLOW);
+    paddock_testkit::wait::wait_until("the disk answers", || slow_disk_answers(since));
     let mut text = String::new();
     std::io::Read::read_to_string(&mut disk, &mut text).unwrap();
     let end = paddock_testkit::wait::recv("the end", &answer);
