@@ -83,12 +83,18 @@ fn a_project_without_a_server_is_judged_by_what_it_has() {
     );
     assert!(still.contains("it has none: server, nightly, landing"), "{still}");
     assert!(still.contains("nobody here knows: moon"), "{still}");
+    assert!(!still.contains("devkit.checkin"), "{still}");
     git(&at, &["config", "devkit.checkin", "45m"]);
-    assert!(!ok(&at, &["next"]).contains("devkit.checkin"));
+    let good = ok(&at, &["next"]);
+    assert!(
+        good.contains("The setting devkit.checkin has no effect: nothing checks in yet.\n"),
+        "{good}"
+    );
     git(&at, &["config", "devkit.checkin", "$(id)"]);
     let odd = ok(&at, &["next"]);
     assert!(
-        odd.contains("devkit.checkin has no effect: it can be a time") && !odd.contains("$(id)"),
+        odd.contains("nothing checks in yet; it can be a time from 5m to 12h, such as 45m, or off, so 30m holds.")
+            && !odd.contains("$(id)"),
         "{odd}"
     );
     ok(&at, &["roadmap", "add", "Neap tides are an hour late", "--next"]);
@@ -99,6 +105,10 @@ fn a_project_without_a_server_is_judged_by_what_it_has() {
     );
     let data: serde_json::Value = serde_json::from_str(ok(&at, &["next", "--json"]).lines().next().unwrap()).unwrap();
     assert!(data.to_string().contains("\"key\":\"free\""), "{data}");
+    assert!(
+        data.to_string().contains("\"devkit.checkin\":\"nothing checks in yet; it can"),
+        "{data}"
+    );
 }
 
 /// Nobody said that there is no server, so the missing token is no answer, and the roadmap is not changed by a look.

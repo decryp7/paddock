@@ -5644,6 +5644,8 @@ other job ran on Windows; each run started after the one before it had ended.
   day, 1800 (24 minutes), 1809 after its stopped landing (40), 1778 and 1830 (4 each). Three were wrong, somebody had read or asked something 1 to 12 minutes before: 1688 (30 minutes), 1132 twice
   (2 each). Whoever only reads for half an hour leaves no sign.
 - **On the live project** (29 December, 03:32 to 04:35, builders at work): 16 looks, nothing under MAY STAND STILL in any of them.
+- **With the brakes** (`due`; nothing wakes anybody yet): 21 wake-ups for findings in the 5 days, at most 9 on one day, and a check-in each half hour. The brakes also hold back something that is right:
+  a place that is free again within 2 hours is the same finding, so the free places of 28 December at 09:06 (69 minutes), 12:00, 19:36 and 20:54 stood on the page and woke nobody.
 - **The wrong one:** 27 December, 13:06 to 13:22, entry 1821. Its landing was ended by hand at 13:05. That leaves no record, so it looked like cleared work that nobody lands.
 - **Four free places more than the list has** (27 December, 08:47; 28 December, 16:43, 19:15 and 19:36; 7 to 20 minutes): an urgent entry was being built each time. It takes no place, so
   `./dev worktree add` would have let another entry begin. They were free; the list's own count had taken the urgent entry for a taken place. Both now ask one function, `Roadmap::may_begin`.

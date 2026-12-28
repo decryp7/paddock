@@ -82,6 +82,18 @@ impl Kind {
         }
     }
 
+    /// The one entry that it is about.
+    pub(crate) fn entry(&self) -> Option<u32> {
+        match self {
+            Kind::Cleared { entry, .. }
+            | Kind::Stopped { entry }
+            | Kind::Changed { entry }
+            | Kind::Red { entry, .. }
+            | Kind::Idle { entry, .. } => Some(*entry),
+            Kind::Nightly { .. } | Kind::Free { .. } => None,
+        }
+    }
+
     /// Two findings are the same when their keys are: the kind with its entry or run. How many jobs or entries there are, and which ones wait,
     /// can change without a new finding. Whoever remembers findings compares this and nothing else.
     pub fn key(&self) -> String {

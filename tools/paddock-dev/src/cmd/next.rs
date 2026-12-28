@@ -50,18 +50,11 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
 }
 
 /// The value of a setting, or its default and why the one that stands there has no effect.
-fn checked<T: Default>(
-    value: Result<Option<String>, String>,
-    parse: fn(&str) -> Result<T, &'static str>,
-    place: &Place<'_>,
-) -> (T, Option<&'static str>) {
-    let wrong = match value.map(|v| v.map(|v| parse(&v))) {
-        Ok(None) => return (T::default(), None),
-        Ok(Some(Ok(value))) => return (value, None),
-        Ok(Some(Err(why))) => Some(why),
-        Err(why) => place.lost::<()>("git can't read it", &why).not_known(),
-    };
-    (T::default(), wrong)
+fn checked<T: Default>(value: Result<Option<String>, &'static str>, parse: fn(&str) -> Result<T, &'static str>) -> (T, Option<String>) {
+    match value.and_then(|v| v.map(|v| parse(&v)).transpose()) {
+        Ok(value) => (value.unwrap_or_default(), None),
+        Err(why) => (T::default(), Some(format!("{why}, so 30m holds"))),
+    }
 }
 
 fn execute(a: Args) -> Result<Report, CliError> {
@@ -89,9 +82,19 @@ fn execute(a: Args) -> Result<Report, CliError> {
         secrets: Secrets::of(std::env::vars_os().chain(own)),
         seen: Seen::default(),
     };
-    let (silence, silence_wrong) = checked(silence, Silence::parse, &place);
-    // Nothing checks in yet; a value that will not hold is said now.
-    let (_, check_in_wrong) = checked(check_in, CheckIn::parse, &place);
+    let unread = |why: String| {
+        const UNREAD: &str = "git can't read it";
+        place.lost::<()>(UNREAD, &why);
+        UNREAD
+    };
+    let (silence, silence_wrong) = checked(silence.map_err(unread), Silence::parse);
+    let check_in_set = check_in != Ok(None);
+    let (_, mut check_in_wrong) = checked(check_in.map_err(unread), CheckIn::parse);
+    // Until there is a watcher, a good value does nothing either.
+    if check_in_set {
+        let wrong = check_in_wrong.map_or(String::new(), |why| format!("; {why}"));
+        check_in_wrong = Some(format!("nothing checks in yet{wrong}"));
+    }
     let read = here.look();
     let map = match &read {
         Ok((map, settings)) => Fact::Is((map, settings)),
@@ -118,4 +121,24 @@ fn execute(a: Args) -> Result<Report, CliError> {
     }
     let exit = if judged.read == 0 { Exit::NotMeasured } else { Exit::Ok };
     Ok(Report::new(data, text).with_exit(exit))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_setting_that_cannot_be_read_leaves_the_default_and_says_so() {
+        let of = |value| checked(value, Silence::parse);
+        let set = Silence::parse("45m").unwrap();
+        assert_eq!(of(Ok(None)), (Silence::default(), None));
+        assert_eq!(of(Ok(Some("45m".into()))), (set, None));
+        let (held, why) = of(Err("git can't read it"));
+        assert_eq!(
+            (held, why.as_deref()),
+            (Silence::default(), Some("git can't read it, so 30m holds"))
+        );
+        let (held, why) = of(Ok(Some("1m".into())));
+        assert!(held == Silence::default() && why.unwrap().ends_with(", so 30m holds"));
+    }
 }

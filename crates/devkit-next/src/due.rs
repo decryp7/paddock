@@ -64,24 +64,30 @@ pub(crate) fn time(text: &str, least: i64) -> Option<i64> {
     (least..=720 * MINUTE).contains(&secs).then_some(secs)
 }
 
-/// How long something stands still before somebody is woken for it.
+/// How long something stands still, seen by the watcher, before somebody is woken for it. What needs hands was silent for longer already.
 fn patience(kind: &Kind) -> i64 {
     match kind {
-        Kind::Free { .. } | Kind::Cleared { .. } | Kind::Stopped { .. } | Kind::Changed { .. } => {
-            5 * MINUTE
-        }
-        Kind::Idle { .. } => 10 * MINUTE,
-        Kind::Nightly { .. } | Kind::Red { .. } => 15 * MINUTE,
+        Kind::Nightly { .. } => 15 * MINUTE,
+        _ => 5 * MINUTE,
     }
 }
 
-/// What is due at `now` for a watcher that began at `began`. Only a finding wakes somebody, never what may stand still or isn't known.
+/// What is due at `now` for a watcher that began at `began`, and the record in which it stands as said. Only a finding wakes somebody, never
+/// what may stand still or isn't known.
 ///
-/// `record` is `None` when it can't be read or written: then nobody knows what was said already, so there is only the check-in, counted
-/// from the watcher's own beginning.
-pub fn due(judged: &Judged, record: Option<&Record>, every: CheckIn, began: i64, now: i64) -> Due {
-    // Whoever calls this has mostly done it already. It changes nothing the second time, and no time after now is left.
-    let record = record.map(|r| r.clone().seen(judged, now));
+/// Write the record at every look, and before the waking: a cut between the two then loses one waking and adds none. Whoever may not wake
+/// now, because a question is open, throws both away and asks again later.
+///
+/// Without a record nobody knows what was said already, so there is only the check-in, counted from the watcher's own beginning. A project
+/// that has none yet begins with [`Record::default`]; one that can't be read or written is `None`.
+pub fn due(
+    judged: &Judged,
+    record: Option<Record>,
+    every: CheckIn,
+    began: i64,
+    now: i64,
+) -> (Due, Option<Record>) {
+    let record = record.map(|r| r.seen(judged, now));
     let findings = match &record {
         Some(record) if record.wakes() < A_DAY => {
             let due = |f: &&Finding| waited(f, record, now) && may_say(f, record, now);
@@ -92,24 +98,25 @@ pub fn due(judged: &Judged, record: Option<&Record>, every: CheckIn, began: i64,
     let check_in = match every {
         CheckIn::Off => false,
         CheckIn::Every(secs) => {
-            let last = record.and_then(|r| r.checked_in()).unwrap_or(began);
-            now - last >= secs
+            let last = record.as_ref().and_then(Record::checked_in);
+            now - last.unwrap_or(began) >= secs
         }
     };
-    Due { findings, check_in }
+    let due = Due { findings, check_in };
+    let record = record.map(|r| r.woke(&due, now));
+    (due, record)
 }
 
-/// Whether it has stood still for long enough: since the time that the roadmap or the run gives, else since it was seen first. A time
-/// after now is no time.
+/// Whether it has stood still for long enough. Its own time doesn't count: a run is red for hours while somebody repairs it, and cleared work
+/// waits behind other landings.
 fn waited(finding: &Finding, record: &Record, now: i64) -> bool {
-    let seen = record.note(&finding.kind.key()).map_or(now, |n| n.first);
-    let since = finding.since.filter(|at| *at <= now).unwrap_or(seen);
-    now - since >= patience(&finding.kind)
+    let begun = record.note(finding).and_then(|n| n.begun);
+    begun.is_some_and(|at| now - at >= patience(&finding.kind))
 }
 
 /// Whether it may be said once more.
 fn may_say(finding: &Finding, record: &Record, now: i64) -> bool {
-    let Some(note) = record.note(&finding.kind.key()) else {
+    let Some(note) = record.note(finding) else {
         return true;
     };
     let rested = note.said.is_none_or(|at| now - at >= AGAIN);
