@@ -536,6 +536,71 @@ mod tests {
         );
     }
 
+    /// What git, the list of claims and the folder themselves can't answer is no proof. Only the questions are asked: nothing is deleted.
+    #[test]
+    fn a_repository_of_which_a_question_has_no_answer_is_not_proven() {
+        let (d, root) = setup();
+        let git = |dir: &Path, args: &[&str]| {
+            let out = crate::git_env::git().args(args).current_dir(dir).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        let asked = |p: &Path| check_with(p, &roots(&d), Ok(vec![]));
+        let (repo, linked) = (recorded(&root, "repo"), root.join("linked"));
+        git(&repo, &["init", "-q", "-b", "main"]);
+        let id = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        git(&repo, &[&id[..], &["commit", "-q", "--allow-empty", "-m", "chore: base"]].concat());
+        git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&repo, &["worktree", "add", "-q", "--detach", linked.to_str().unwrap()]);
+        recorded(&root, "linked");
+        let dot = repo.join(".git");
+        assert!(asked(&linked).is_ok(), "{:?}", asked(&linked));
+        for (p, file, text, words) in [
+            (&repo, dot.join("index"), "junk", "has uncommitted work"),
+            (&repo, dot.join("refs/stash"), "", "has a stash"),
+            (
+                &repo,
+                dot.join("refs/heads/broken"),
+                "1111111111111111111111111111111111111111\n",
+                "has unpushed commits",
+            ),
+            (&linked, OwnerStore::open(&dot).file(), "{", "the owner map cannot be read"),
+        ] {
+            let before = std::fs::read(&file).ok();
+            std::fs::write(&file, text).unwrap();
+            let why = asked(p).unwrap_err();
+            assert!(why.contains(words), "{words}: {why}");
+            match before {
+                Some(text) => std::fs::write(&file, text).unwrap(),
+                None => std::fs::remove_file(&file).unwrap(),
+            }
+            assert!(asked(p).is_ok(), "{words}: {:?}", asked(p));
+        }
+    }
+
+    /// A repository may be in the part that can't be read.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_of_which_a_part_cannot_be_read_is_not_proven() {
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+        }
+        let (d, root) = setup();
+        let p = recorded(&root, "x");
+        std::fs::create_dir(p.join("secret")).unwrap();
+        let shut = paddock_testkit::shut_folder(&p.join("secret"), 0o000);
+        let why = check_with(&p, &roots(&d), Ok(vec![])).unwrap_err();
+        drop(shut);
+        assert!(why.contains("whether a git repository is in it is not known"), "{why}");
+        assert!(check_with(&p, &roots(&d), Ok(vec![])).is_ok());
+    }
+
     #[test]
     fn names_and_drives_compare_as_the_file_system_does_in_the_root_check() {
         // Containment is `strictly_under` under the host's rules: the folding itself is tested in guard.rs for both OS spellings.

@@ -1038,7 +1038,7 @@ mod real {
         drop(shut);
         let e = r.unwrap_err();
         assert!(
-            e.why.contains("cargo's lock in") && e.why.contains("cannot be made") && e.freed == 0,
+            e.why.contains(LOCK_FILES[2]) && e.why.contains("cannot be opened") && e.freed == 0,
             "{e:?}"
         );
         assert!(dir.join("debug/keep.rlib").try_exists().unwrap());

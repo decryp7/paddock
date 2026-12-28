@@ -345,6 +345,28 @@ fn each_question_keeps_the_folder_also_when_it_has_no_answer() {
             &[TARGET],
             "repository inside",
         ),
+        // A link to itself: nobody can say what is there.
+        #[cfg(unix)]
+        (
+            "whether a repository is in the worktree is not known",
+            |w| {
+                let git = w.wt().join("crates/.git");
+                symlink(&git, &git).unwrap();
+            },
+            &[TARGET],
+            "is a repository of its own is not known",
+        ),
+        #[cfg(unix)]
+        (
+            "whether it is a linked worktree is not known",
+            |w| {
+                let git = w.wt().join(".git");
+                std::fs::remove_file(&git).unwrap();
+                symlink(&git, &git).unwrap();
+            },
+            &[TARGET, NPM],
+            "whether it is in a linked worktree is not known",
+        ),
         #[cfg(unix)]
         (
             "it is a link",
@@ -649,6 +671,10 @@ fn a_log_of_checkouts_that_cannot_be_read_keeps_the_folder() {
         "{got:?}"
     );
     assert!(w.at(TARGET).try_exists().unwrap());
+    // Its git folder is gone: without its `HEAD` nothing says when it was last used.
+    std::fs::write(w.wt().join(".git"), "gitdir: gone\n").unwrap();
+    let why = idle_worktree(&w.wt(), &w.wt(), crate::worktree::note::now_secs()).unwrap_err();
+    assert!(why.contains("HEAD cannot be read") && why.contains("its age is not known"), "{why}");
 }
 
 #[cfg(unix)]
@@ -657,18 +683,22 @@ fn a_folder_or_lock_that_cannot_be_read_is_not_known_to_be_old_or_free() {
     if !paddock_testkit::file_rights_hold() {
         paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
     }
-    for (kind, shut) in [
-        (TARGET, "wt/w/web"),
-        (ORPHAN, "no-record/debug/out"),
-        (TESTS, "tt/keyed/.tmpA/clone"),
+    // With 0o600 the names in it can be read, and nothing about them; with 0o300 the other way round.
+    for (kind, shut, mode, words) in [
+        (TARGET, "wt/w/web", 0o000, "its age is not known"),
+        (ORPHAN, "no-record/debug/out", 0o000, "its age is not known"),
+        (ORPHAN, "no-record/debug/out", 0o600, "its age is not known"),
+        (TESTS, "tt/keyed/.tmpA/clone", 0o000, "its age is not known"),
+        (ORPHAN, "no-record", 0o300, "what is in it is not known"),
+        (TARGET, "wt/w/crates/target", 0o300, "what is in it is not known"),
     ] {
         let w = world("w");
-        let closed = paddock_testkit::shut_folder(&w.root.join(shut), 0o000);
+        let closed = paddock_testkit::shut_folder(&w.root.join(shut), mode);
         let got = w.remove(kind);
         drop(closed);
         assert!(
-            matches!(&got, Err(Stays::Kept(why)) if why.contains("not known")),
-            "{kind}: {got:?}"
+            matches!(&got, Err(Stays::Kept(why)) if why.contains(words)),
+            "{kind}, {shut} {mode:o}: {got:?}"
         );
     }
     for lock in LOCK_FILES {
@@ -1104,6 +1134,31 @@ fn what_turns_out_to_be_used_after_the_move_is_put_back() {
     });
     assert!(matches!(&got, Err(Stays::Kept(why)) if why.contains("cannot be moved")), "{got:?}");
     before.remove(&last.join("lib.rlib")).unwrap();
+    assert_eq!(w.content(TARGET), before);
+}
+
+/// Whether a build has started since can't be told: a new profile is there that nobody can look into. Everything is put back.
+#[cfg(unix)]
+#[test]
+fn a_new_profile_that_cannot_be_read_puts_everything_back() {
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+    }
+    let w = world("w");
+    let before = w.content(TARGET);
+    let new = w.at(TARGET).join("release");
+    let shut = std::cell::RefCell::new(None);
+    let got = w.remove_with(TARGET, &|| Ok(Vec::new()), &|p| {
+        if p.ends_with("it") && shut.borrow().is_none() {
+            std::fs::create_dir(&new).unwrap();
+            *shut.borrow_mut() = Some(paddock_testkit::shut_folder(&new, 0o000));
+        }
+    });
+    drop(shut);
+    assert!(
+        matches!(&got, Err(Stays::Kept(why)) if why.contains("whether a build has started is not known")),
+        "{got:?}"
+    );
     assert_eq!(w.content(TARGET), before);
 }
 

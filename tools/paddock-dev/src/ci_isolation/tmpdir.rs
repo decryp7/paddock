@@ -762,6 +762,55 @@ mod tests {
         );
     }
 
+    /// A folder that can't be looked at isn't taken for one that is gone: the job's own `remove` fails and names it. Nothing can look at a
+    /// name with a zero byte.
+    #[test]
+    fn remove_names_a_folder_of_the_job_that_cannot_be_looked_at() {
+        let d = tempfile::tempdir().unwrap();
+        let (temp, _, sockets) = job(d.path());
+        let internal = d.path().join("internal").display().to_string();
+        let (base, inner) = (format!("{sockets}/pd-a\0b"), format!("{internal}/a\0b"));
+        for (var, folder, words) in [
+            ("PADDOCK_SOCKET_BASE", &base, "whether it is there is not known"),
+            ("PADDOCK_JOB_TEMP", &inner, "cannot remove the internal job folder"),
+        ] {
+            let c = ctx(&[
+                ("RUNNER_OS", "macOS"),
+                ("RUNNER_TEMP", &temp),
+                ("PADDOCK_SOCKET_ROOT", &sockets),
+                ("PADDOCK_INTERNAL_TMP_ROOT", &internal),
+                (var, folder),
+            ]);
+            let (code, _, err) = go(&c, &["tmpdir", "remove"]);
+            assert!(
+                code == 1 && err.contains(words) && err.contains(folder.as_str()),
+                "{var}: {code} {err}"
+            );
+        }
+    }
+
+    /// An owner file that can't be read (a folder stands there) names no job that is gone, and a place that can't be listed isn't empty.
+    #[cfg(unix)]
+    #[test]
+    fn sweep_says_what_it_could_not_read() {
+        let d = tempfile::tempdir().unwrap();
+        let (temp, env_file, sockets) = job(d.path());
+        let base = format!("{sockets}/pd-killedjb");
+        std::fs::create_dir_all(format!("{base}/.owner")).unwrap();
+        for (root, words) in [
+            (
+                &sockets,
+                format!("{base} stays: whether its job is gone (by {base}/.owner) is not known"),
+            ),
+            (&env_file, format!("nothing in {env_file} is swept: it cannot be listed")),
+        ] {
+            let c = ctx(&[("RUNNER_OS", "Linux"), ("RUNNER_TEMP", &temp), ("PADDOCK_SOCKET_ROOT", root)]);
+            let (code, _, err) = go(&c, &["tmpdir", "sweep"]);
+            assert!(code == 0 && err.contains(&words), "{words}: {code} {err}");
+        }
+        assert!(Path::new(&base).try_exists().unwrap());
+    }
+
     /// Without its socket file nobody can reach a compile cache server any more, so a folder whose socket cannot be looked at stays, with
     /// a warning in the sweep and in the job's own `remove`. A link to itself can be followed by nobody, root included.
     #[cfg(unix)]
