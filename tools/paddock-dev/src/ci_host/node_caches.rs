@@ -525,5 +525,8 @@ mod tests {
         env.insert("GITHUB_RUN_ID".into(), "77".into());
         let (code, out) = go(&env, false, "a\0b", &RecordingLinks::default());
         assert!(code != 0 && out.contains("is there is not known"), "{out}");
+        env.insert("RUNNER_TEMP".into(), "a\0b".into());
+        let (code, out) = go(&env, false, "", &RecordingLinks::default());
+        assert!(code != 0 && out.contains("cannot clear"), "the npm folder: {out}");
     }
 }

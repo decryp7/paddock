@@ -547,6 +547,23 @@ mod tests {
         assert!(unread[0].0.ends_with("shut") && unread[0].1.contains("is not known"), "{unread:?}");
     }
 
+    /// A worktree whose age nobody can tell stays with the reason and isn't listed as an old one.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_worktree_whose_age_is_not_known_is_kept_and_not_called_old() {
+        let (_d, a) = setup();
+        let wt = a.common.roots[0].join("no-git");
+        std::fs::create_dir_all(&wt).unwrap();
+        record::write(&wt, &Record::new(Kind::Worktree, "implementer:t")).unwrap();
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        assert!(
+            r.text.contains(&format!("keep {}", wt.display())) && r.text.contains("its age is not known"),
+            "{}",
+            r.text
+        );
+        assert_eq!(r.data["old_worktrees"], json!([]), "{}", r.text);
+    }
+
     /// Only `--apply` removes, and only a finished real clean moves the next scheduled one.
     #[cfg(not(windows))]
     #[test]

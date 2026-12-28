@@ -1004,6 +1004,46 @@ mod real {
         assert!(e.contains("a process is inside"), "{e}");
     }
 
+    /// The record was there when the folder was listed, and can't be read right before the delete.
+    #[test]
+    fn a_folder_whose_record_cannot_be_read_any_more_is_not_idle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dt = tmp.path().join("dev-targets");
+        let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
+        let env = HashMap::new();
+        let mut g = ground(&env, &dt);
+        let k = kept_of(&mut g, &dir);
+        std::fs::write(record::path_of(&dir), "= = =").unwrap();
+        let e = super::super::folders::judge(&k, &[&dir], g.now, Ok(0), &no_processes).unwrap_err();
+        assert!(e.contains("its owner record cannot be read"), "{e}");
+    }
+
+    /// Without its lock a build could start in the folder unseen while it goes.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_in_which_cargos_lock_cannot_be_made_stays() {
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dt = tmp.path().join("dev-targets");
+        let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
+        std::fs::remove_file(dir.join("debug").join(LOCK_FILES[2])).unwrap();
+        age(&dir, 10 * IN_USE_SECS);
+        let shut = paddock_testkit::shut_folder(&dir.join("debug"), 0o555);
+        let env = HashMap::new();
+        let mut g = ground(&env, &dt);
+        let k = kept_of(&mut g, &dir);
+        let r = g.remove_folder(&k);
+        drop(shut);
+        let e = r.unwrap_err();
+        assert!(
+            e.why.contains("cargo's lock in") && e.why.contains("cannot be made") && e.freed == 0,
+            "{e:?}"
+        );
+        assert!(dir.join("debug/keep.rlib").try_exists().unwrap());
+    }
+
     #[test]
     fn a_folder_whose_last_write_cannot_be_read_is_not_idle() {
         let tmp = tempfile::tempdir().unwrap();

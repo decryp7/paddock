@@ -644,6 +644,18 @@ mod tests {
     }
 
     #[test]
+    fn a_job_temp_folder_that_cannot_be_looked_at_is_not_a_missing_one() {
+        let mut sc = scene();
+        sc.env.insert("PADDOCK_JOB_TEMP".into(), "a\0b".into());
+        let (code, out, _) = go(&sc, &args("pitwall", &[]), &Fake::new(&[]));
+        assert_eq!(code, 0);
+        assert!(
+            out.contains("cannot be looked at") && out.contains("are left to the runner"),
+            "{out}"
+        );
+    }
+
+    #[test]
     fn without_a_temp_folder_of_its_own_the_sweep_leaves_the_shared_temp_alone() {
         let mut sc = scene();
         sc.env.remove("PADDOCK_JOB_TEMP");

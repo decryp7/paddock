@@ -324,6 +324,29 @@ fn a_lookalike_with_an_unreadable_record_says_so_and_the_rest_is_counted() {
     assert!(kept.last().unwrap().1.starts_with("3 more folders"), "{kept:?}");
 }
 
+/// The names in a container can be read, and nothing about them: the folder with this worktree's key may be there.
+#[cfg(unix)]
+#[test]
+fn a_keyed_folder_that_cannot_be_looked_at_is_listed() {
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+    }
+    let d = tempfile::tempdir().unwrap();
+    let wt = d.path().join("wt/notify-9");
+    let keyed = d.path().join("gen-check").join(worktree_key(&wt));
+    for p in [&wt, &keyed] {
+        std::fs::create_dir_all(p).unwrap();
+    }
+    let shut = paddock_testkit::shut_folder(&d.path().join("gen-check"), 0o600);
+    let ev = plan_for_worktree(d.path(), &wt);
+    drop(shut);
+    assert!(ev.removed.is_empty(), "{ev:?}");
+    assert!(
+        ev.kept.iter().any(|(p, why)| *p == keyed && why.contains("it cannot be looked at")),
+        "{ev:?}"
+    );
+}
+
 /// What cannot be looked at is listed as kept, with the reason: the folder of everything (a name with a zero byte, for root too), and on Unix
 /// one with the worktree's name (a link to itself).
 #[test]

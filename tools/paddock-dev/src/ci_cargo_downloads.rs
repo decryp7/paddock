@@ -765,6 +765,21 @@ mod tests {
         }
     }
 
+    /// Whether something of the job stands where the link belongs can't be told: nothing is put there.
+    #[test]
+    #[cfg(unix)]
+    fn a_jobs_registry_that_cannot_be_looked_at_is_not_an_empty_one() {
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+        }
+        let (_d, mount, kept, cargo_home) = setup();
+        let registry = cargo_home.join("registry");
+        std::fs::create_dir_all(&registry).unwrap();
+        let _shut = paddock_testkit::shut_folder(&registry, 0o600);
+        let e = keep_bounded(&mount, &kept, &cargo_home, CAP_BYTES, None, &named(&[]), 9).unwrap_err();
+        assert!(e.contains("cannot read") && e.contains("registry"), "{e}");
+    }
+
     /// The crates that only an unread lockfile names would be deleted as if nothing named them.
     #[test]
     fn which_crates_are_named_is_not_known_when_a_part_of_the_checkout_was_not_read() {
