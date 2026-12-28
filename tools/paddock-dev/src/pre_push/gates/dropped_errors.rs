@@ -2,7 +2,7 @@
 //! 2026 a landing stopped on it, because only CI asked. For what this system builds; the Windows form stays with CI.
 
 use super::{DEV_TOOL_WORKSPACE, Facts, Gate, Planned, dev_run, gate, named_build_dir, strs, workspaces};
-use crate::kept_folders::DROPPED_ERRORS;
+use crate::check::c202::types::FOLDER;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -18,7 +18,7 @@ pub(super) fn dropped_errors(plan: &Value, own: &BTreeSet<String>, facts: &Facts
         let mut args = strs(&["check", "dropped-errors"]);
         args.extend(more.map(String::from));
         // A folder of its own in the one of the workspace, so whoever clears that one clears this too. Without one the command takes cargo's.
-        let dir = named_build_dir(facts, ws).map(|d| format!("{d}/{DROPPED_ERRORS}"));
+        let dir = named_build_dir(facts, ws).map(|d| format!("{d}/{FOLDER}"));
         if let Some(dir) = &dir {
             args.extend(["--target-dir".into(), dir.clone()]);
         }
@@ -29,7 +29,7 @@ pub(super) fn dropped_errors(plan: &Value, own: &BTreeSet<String>, facts: &Facts
                 args,
                 heavy: true,
                 child_builds: true,
-                build_dir: Some(dir.unwrap_or_else(|| format!("{ws}/target/{DROPPED_ERRORS}"))),
+                build_dir: Some(dir.unwrap_or_else(|| format!("{ws}/target/{FOLDER}"))),
                 ..gate(format!("dropped-errors {ws}"), "", "", &[], 2, next.into())
             },
         ));

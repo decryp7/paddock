@@ -253,6 +253,9 @@ fn place_of(span: &Value) -> Option<(PathBuf, (usize, usize))> {
     ))
 }
 
+/// The folder of this look inside a build folder: one of its own, because it runs Clippy with other lints than the push check.
+pub const FOLDER: &str = "dropped-errors";
+
 /// Runs a command to its end and gives its standard output; else why there is none. The real one is [`start`].
 pub type Start<'a> = &'a dyn Fn(Command) -> Result<String, String>;
 
@@ -421,9 +424,7 @@ pub fn command(area: Area, root: Option<PathBuf>, target: Option<PathBuf>, windo
     let target = match target {
         // Cargo starts in the folder of the workspace, where a relative path would mean another folder.
         Some(dir) => std::path::absolute(&dir).map_err(|why| not_measured(format!("{} is no path: {why}", dir.display())))?,
-        None => cargo_folder(&workspace, start)
-            .map_err(not_measured)?
-            .join(crate::kept_folders::DROPPED_ERRORS),
+        None => cargo_folder(&workspace, start).map_err(not_measured)?.join(FOLDER),
     };
     let clippy = Clippy {
         area,
