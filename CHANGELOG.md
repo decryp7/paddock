@@ -4,6 +4,15 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The known hole in zbus 5 is accepted until Tauri is removed (roadmap 1847)
+
+- `deny.toml` of `crates`, Debrief, Dyno, Pitcrew, Pitwall, Spotter and the Shell demo: one entry for RUSTSEC-2026-0724, by the user decision of 28 December 2026
+  (roadmap 1847). On Linux, a message on D-Bus can cut a program off from it until the program restarts; nothing is read or changed. The Tauri plugins need zbus 5, and
+  the repair is only in zbus 6.9. Every other known hole, in zbus too, still turns the audit red.
+- The entry reports itself when it is no longer needed: `unused-ignored-advisory = "deny"` in the same files.
+- `./dev audit nightly` and `compare` name a finding that a `deny.toml` accepts, with its reason, as a warning. Before, they said nothing about it. An entry
+  that is no longer needed is a finding that says to remove it.
+
 ### A program that can't be ended is named, and nobody waits for it without an end (roadmap 1814)
 
 - `paddock-proc`: `Supervised::kill`, `terminate` and dropping one waited without an end for a program that can't be ended, for example one that hangs in
