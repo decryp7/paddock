@@ -57,6 +57,9 @@ pub struct RunArgs {
     /// What the lines are for, in the record of a job that keeps one: setup, compile, test, check, installer or other.
     #[arg(long, value_parser = work, default_value = "other")]
     pub kind: Work,
+    /// As in `ci step`: the system refuses the lines what the rights of a file forbid, also where the job is root on Linux.
+    #[arg(long)]
+    pub obey_file_rights: bool,
     /// The repository root (default: the folder with a `.git` above the current one).
     #[arg(long)]
     pub root: Option<PathBuf>,
@@ -349,6 +352,7 @@ pub(crate) fn execute(args: &RunArgs, job: &Job<'_>, lines: &[Line], out: &mut d
             max_secs: args.max_secs,
             stop,
             tell,
+            obey_file_rights: args.obey_file_rights,
         };
         let (code, how) = shell.run_line(&run_text, recorder, Title::given(Some(&title)), args.kind, out);
         ran += 1;
@@ -412,12 +416,16 @@ pub fn with_build_folder(line: &str, folder: &str) -> String {
     format!("{PREFIX} --config '{value}'{rest}")
 }
 
-/// The command that runs one line: `bash -euo pipefail -c <text>`, in `dir`, with the job's environment.
+/// The command that runs one line: `bash -euo pipefail -c <text>`, in `dir`, with the job's environment; `obey`: held to the rights of files.
 /// `env` is the whole environment; the one clearing function keeps its restricting variables as the job has them (ER-47) before
 /// the rest is set.
-fn line_command(text: &str, dir: &Path, env: &HashMap<String, String>) -> std::process::Command {
-    let mut cmd = paddock_proc::command("bash");
-    cmd.args(["-euo", "pipefail", "-c", text]).current_dir(dir);
+fn line_command(text: &str, dir: &Path, env: &HashMap<String, String>, obey: bool) -> std::process::Command {
+    let mut argv = ["bash", "-euo", "pipefail", "-c", text].map(String::from).to_vec();
+    if obey {
+        argv = crate::child_env::obeying_file_rights(&argv);
+    }
+    let mut cmd = paddock_proc::command(&argv[0]);
+    cmd.args(&argv[1..]).current_dir(dir);
     paddock_env::clear_env_from(&mut cmd, &[], |k| env.get(k).map(std::ffi::OsString::from));
     cmd.envs(env);
     // The prompt policy last (ER-47, named: paddock_env::command::no_prompts): no standard input, no toolchain auto-install.
@@ -432,6 +440,7 @@ struct Shell<'a> {
     max_secs: u64,
     stop: &'a Arc<AtomicBool>,
     tell: Tell<'a>,
+    obey_file_rights: bool,
 }
 
 impl Shell<'_> {
@@ -440,7 +449,7 @@ impl Shell<'_> {
     fn run_line(&self, text: &str, recorder: Option<&dyn Records>, title: Title, work: Work, out: &mut dyn Write) -> (i32, String) {
         let _ = writeln!(out, "::group::{text}");
         let _ = out.flush();
-        let mut cmd = line_command(text, self.dir, self.env);
+        let mut cmd = line_command(text, self.dir, self.env, self.obey_file_rights);
         (self.tell)(&mut cmd);
         let start = Instant::now();
         let program = cmd.get_program().to_string_lossy().into_owned();
@@ -517,7 +526,7 @@ mod line_command_tests {
         env.insert("PATH".into(), "/bin".into());
         env.insert("PADDOCK_DEV_DOWNLOAD".into(), "0".into());
         env.insert("CARGO_NET_OFFLINE".into(), "true".into());
-        let cmd = line_command("echo hi", Path::new("."), &env);
+        let cmd = line_command("echo hi", Path::new("."), &env, false);
         let got: Vec<(String, String)> = cmd
             .get_envs()
             .filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))
@@ -534,7 +543,7 @@ mod line_command_tests {
         // The job's own environment says rustup may install: the policy still pins the ban (a caller opts in on the command).
         let mut env: HashMap<String, String> = HashMap::new();
         env.insert("RUSTUP_AUTO_INSTALL".into(), "1".into());
-        let cmd = line_command("cat; echo done", Path::new("."), &env);
+        let cmd = line_command("cat; echo done", Path::new("."), &env, false);
         let got: Vec<(String, String)> = cmd
             .get_envs()
             .filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))

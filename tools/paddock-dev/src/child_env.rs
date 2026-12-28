@@ -72,6 +72,40 @@ pub fn spawn_own_run(cmd: &mut std::process::Command, needs: &[&str]) -> Result<
     paddock_proc::spawn_detached(cmd, paddock_proc::DetachedEnv::Session("the run follows the developer's settings"))
 }
 
+/// The command that runs `argv` so that the system refuses it what the rights of a file forbid. Linux' root may read and write every file, so
+/// there util-linux' `setpriv` takes these two rights away (roadmap 1826); they leave the bounding set, so no program below gets them back. For a
+/// user, and on another system, it is `argv` itself.
+pub fn obeying_file_rights(argv: &[String]) -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    let passes_over = paddock_proc::effective_uid() == 0;
+    #[cfg(not(target_os = "linux"))]
+    let passes_over = false;
+    if passes_over { without_two_rights(argv) } else { argv.to_vec() }
+}
+
+fn without_two_rights(argv: &[String]) -> Vec<String> {
+    const TAKEN: &str = "-dac_override,-dac_read_search";
+    let setpriv = ["setpriv", &format!("--bounding-set={TAKEN}"), &format!("--inh-caps={TAKEN}"), "--"];
+    setpriv.into_iter().map(String::from).chain(argv.iter().cloned()).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn the_two_rights_are_taken_from_the_command_and_all_below_it() {
+    assert_eq!(
+        without_two_rights(&["cargo", "--", "a b"].map(String::from)),
+        [
+            "setpriv",
+            "--bounding-set=-dac_override,-dac_read_search",
+            "--inh-caps=-dac_override,-dac_read_search",
+            "--",
+            "cargo",
+            "--",
+            "a b"
+        ]
+    );
+}
+
 /// Tells the command of a line where its tests say that they could not look.
 pub type Tell<'a> = &'a dyn Fn(&mut std::process::Command);
 

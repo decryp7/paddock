@@ -238,15 +238,15 @@ jobs:
           : > "$PADDOCK_NOT_MEASURED_FILE"
           set -o pipefail
           # Debrief's tests run on a virtual display, as in debrief.yml.
-          # paddock-dev's run as root without the right to pass over file rights, as in ci.yml.
-          wrap=()
+          # paddock-dev's and those of the shared crates run without root's right to pass over file rights, as in ci.yml.
+          wrap=(); rights=()
           case "$WORKSPACE:$RUNNER_OS" in
             apps/debrief:Linux) wrap=(xvfb-run -a);;
-            tools/paddock-dev:Linux) wrap=(setpriv --bounding-set=-dac_override,-dac_read_search --inh-caps=-dac_override,-dac_read_search --);;
+            tools/paddock-dev:*|crates:*) rights=(--obey-file-rights);;
           esac
           # The output of passing tests too: a run made to measure is read for the times its tests print. That output is uploaded, so the
           # tests do not see the job's credentials (`ci_run::JOB_ENV_DROPPED`); nextest and cargo need none.
-          env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Tests (stress)" --kind test -- ${wrap[@]+"${wrap[@]}"} cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
+          env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Tests (stress)" --kind test ${rights[@]+"${rights[@]}"} -- ${wrap[@]+"${wrap[@]}"} cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
 
       # The JUnit report of the run, beside the log, for the artifact. nextest writes its store under the workspace's own `target/nextest`
       # whatever `build.target-dir` says (docs/lessons.md; probed on Windows, run 11415: the same with `--target-dir`; `CARGO_TARGET_DIR`

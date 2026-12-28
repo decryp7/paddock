@@ -257,6 +257,36 @@ fn a_file_that_the_job_names_is_left_to_the_job() {
     assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 2);
 }
 
+/// Only Linux' root needs `setpriv`. The one found here says that it was asked and runs nothing; the job of paddock-dev on Linux is root's.
+#[cfg(unix)]
+#[test]
+fn only_a_root_that_must_obey_file_rights_starts_its_command_through_setpriv() {
+    let job = Job::new();
+    let bin = job.dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let asked = paddock_testkit::Actions::new().stdout_with("asked: {args}");
+    paddock_testkit::StandIn::new(&bin, "setpriv").answers(asked).install().unwrap();
+    std::fs::create_dir(job.repo().join("crates")).unwrap();
+    std::fs::write(job.repo().join("crates/paddock.ci.json"), r#"{"coverage":["echo ran"]}"#).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let root = cfg!(target_os = "linux") && paddock_proc::effective_uid() == 0;
+    let step = (["step"], ["--", "bash", "-c", "echo ran"].as_slice());
+    let phase = (["run"], ["crates", "coverage"].as_slice());
+    for (name, rest) in [step, phase] {
+        for obey in [true, false] {
+            let mut c = job.ci(true);
+            c.args(name).args(obey.then_some("--obey-file-rights")).args(rest);
+            let out = c.env("PATH", &path).output().unwrap();
+            let said = text(&out.stdout);
+            assert!(out.status.success(), "{said}{}", text(&out.stderr));
+            let asked =
+                said.contains("asked: --bounding-set=-dac_override,-dac_read_search --inh-caps=-dac_override,-dac_read_search -- bash ");
+            assert_eq!(asked, root && obey, "{name:?} {obey}: {said}");
+            assert_eq!(said.lines().any(|l| l == "ran"), !asked, "{name:?} {obey}: {said}");
+        }
+    }
+}
+
 /// The key of its record is missing then; the step itself is not touched.
 #[test]
 fn a_step_in_a_repository_git_cannot_read_says_so_and_ends_as_its_command_did() {

@@ -9,7 +9,11 @@ Conventional Commits; one semver tag for the whole repo.
 - `./dev ci run <project> <phase>` in a CI job now names each test that could not look, with its reason, as `./dev ci step --kind test` does. Such a
   test counts as passed there, and before, nobody said so: in the nightly's coverage of the shared crates, for example. The exit code of the
   step stays as it was. When the answer can't be read, the step says that it is not known.
-  The step "Orphan guardian as a user" does the same for its tests.
+  The step "Orphan guardian as a user" does the same for its tests. Run 12837 named 17 tests of the shared crates this way, all on Linux.
+- 15 of these 17 can look now: `--obey-file-rights` of `./dev ci step` and `./dev ci run` takes root's right to pass over the rights of a file from the
+  command. The shared crates' tests on Linux use it, in their job, in the coverage and in `run-test.yml`, and so do the developer tool's, which had it as a line of shell.
+  Two still can't: `leak::a_killed_test_leaves_no_run_and_no_command_behind` needs another user than root (the guardian step runs it as one), and
+  `shim::a_front_that_gets_no_helper_leaves_a_line_too` can't look on Linux at all, whoever runs it.
 - A push runs 104 more tests of the profile `member-audits` of the developer tool: the audits that judge files of the repository, and the controls
   beside them. Before, a fault in one of these files showed only in CI. The audits of a push take about 1 s longer.
 - A new test file of `tests/it` that reads the repository, makes no folder and starts no program is refused until the profile has it. What this

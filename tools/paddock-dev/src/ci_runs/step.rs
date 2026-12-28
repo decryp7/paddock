@@ -46,6 +46,10 @@ pub struct StepArgs {
     /// measured). Without it a step of the kind test only names them.
     #[arg(long)]
     pub must_look: bool,
+    /// The system refuses the command what the rights of a file forbid, also where the job is root on Linux, which else may read and write every
+    /// file. The tests of a lost right need it. The files stay root's. For a user, and on another system, it changes nothing.
+    #[arg(long)]
+    pub obey_file_rights: bool,
     /// The command and its arguments, as they are: no shell reads them.
     #[arg(last = true, required = true)]
     pub command: Vec<String>,
@@ -337,6 +341,7 @@ pub fn asking(kind: Work, get: &dyn Fn(&str) -> Option<String>, phase: &mut dyn 
         kind: if in_job { Work::Test } else { kind },
         made: Vec::new(),
         must_look: false,
+        obey_file_rights: false,
         command: Vec::new(),
     };
     let looks = Looks::of(&asked, get).unwrap_or_else(|why| {
@@ -410,7 +415,14 @@ fn tree_key(root: &Path, title: &Title, argv: &[String], dir: &Path) -> Option<R
 pub fn run(args: &StepArgs) -> i32 {
     let get = |name: &str| std::env::var(name).ok();
     let dir = std::env::current_dir().unwrap_or_default();
-    let program = args.command.first().cloned().unwrap_or_default();
+    let held = |argv: &[String]| {
+        if args.obey_file_rights {
+            crate::child_env::obeying_file_rights(argv)
+        } else {
+            argv.to_vec()
+        }
+    };
+    let program = held(&args.command).first().cloned().unwrap_or_default();
     let title = Title::given(args.name.as_deref());
     let looks = match Looks::of(args, &get) {
         Ok(looks) => looks,
@@ -420,7 +432,7 @@ pub fn run(args: &StepArgs) -> i32 {
         },
     };
     let command = |argv: &[String]| {
-        let mut command = command_of(argv);
+        let mut command = command_of(&held(argv));
         if let Some(looks) = &looks {
             looks.tell(&mut command);
         }

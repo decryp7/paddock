@@ -301,7 +301,10 @@ fn paddock_devs_tests_must_look_on_linux_and_windows_and_get_what_they_need() {
         tests.contains("must=(--must-look); if [ \"$RUNNER_OS\" = macOS ]; then must=(); fi"),
         "{tests}"
     );
-    assert!(tests.contains("--kind test ${must[@]+\"${must[@]}\"} -- "), "{tests}");
+    assert!(
+        tests.contains("--kind test --obey-file-rights ${must[@]+\"${must[@]}\"} -- "),
+        "{tests}"
+    );
     for text in [&ci, &workflow()] {
         let components = text.lines().find(|l| l.trim_start().starts_with("components:")).unwrap();
         assert!(
@@ -311,30 +314,25 @@ fn paddock_devs_tests_must_look_on_linux_and_windows_and_get_what_they_need() {
     }
 }
 
-/// In both places paddock-dev's tests run on Linux as root without the right to pass over file rights, in the same words. Whether the
-/// system then refuses is for the tests to find out (`paddock_testkit::file_rights_hold`).
+/// Everywhere paddock-dev's tests and those of the shared crates run without root's right to pass over file rights. Whether the system then
+/// refuses is for the tests to find out (`paddock_testkit::file_rights_hold`).
 #[test]
-fn paddock_devs_tests_lose_the_right_to_pass_over_file_rights_in_both_places() {
-    let script = |file: &str, job: &str, step: &str| step_script(&read_real(file), Some(job), step).unwrap();
-    let scripts = [
-        script(".gitea/workflows/run-test.yml", "run-test", "Tests (stress)"),
-        script(".gitea/workflows/ci.yml", "paddock-dev", "Tests"),
-    ];
-    let words = scripts.each_ref().map(|s| {
-        assert!(s.contains("-- ${wrap[@]+\"${wrap[@]}\"} cargo nextest run "), "{s}");
-        let mut found = s.split("wrap=(setpriv ").skip(1).map(|rest| rest.split_once(')').unwrap().0);
-        let one = found.next().expect("the rights are taken").to_string();
-        assert_eq!(found.next(), None);
-        one
-    });
-    assert_eq!(words[0], words[1]);
-    for option in ["--bounding-set=", "--inh-caps="] {
-        assert!(
-            words[0].contains(&format!("{option}-dac_override,-dac_read_search ")),
-            "{}",
-            words[0]
-        );
+fn the_tests_of_a_lost_right_can_look_in_every_place() {
+    let ci = |job: &str, step: &str| step_script(&read_real(".gitea/workflows/ci.yml"), Some(job), step).unwrap();
+    for script in [ci("paddock-dev", "Tests"), ci("crate", "Tests (workspace, every feature)")] {
+        assert!(script.contains("--kind test --obey-file-rights "), "{script}");
     }
+    let coverage = ci("crates", "Coverage (>= 90 % lines; 99 % security target report-only)");
+    assert!(
+        coverage.contains("./dev ci run crates coverage --kind test --obey-file-rights"),
+        "{coverage}"
+    );
+    let stress = step_script(&workflow(), Some("run-test"), "Tests (stress)").unwrap();
+    assert!(
+        stress.contains("tools/paddock-dev:*|crates:*) rights=(--obey-file-rights);;"),
+        "{stress}"
+    );
+    assert!(stress.contains("--kind test ${rights[@]+\"${rights[@]}\"} -- "), "{stress}");
 }
 
 /// Cargo flags that change what a test build compiles: only the contract's `nextestArgs` may carry them.
