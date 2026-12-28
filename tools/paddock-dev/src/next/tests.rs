@@ -333,7 +333,7 @@ fn a_command_names_only_plain_branches_and_commits() {
 /// Each source, broken: "can't be read" never becomes "no".
 #[test]
 fn a_source_that_cannot_be_read_is_no_answer() {
-    type Break = fn(&Place<'_>, &Path);
+    type Break = fn(&mut Place<'_>, &Path);
     type Ask = fn(&Place<'_>) -> Option<&'static str>;
     let command: Ask = |p| p.command("feat/tide").not_known();
     let no_git: Break = |_, root| std::fs::write(root.join(".git/HEAD"), "torn").unwrap();
@@ -382,8 +382,8 @@ fn a_source_that_cannot_be_read_is_no_answer() {
         (
             "the folder of the runs",
             |p, _| {
-                std::fs::remove_dir(&p.runs).unwrap();
-                std::fs::write(&p.runs, "no folder").unwrap();
+                // A file where the folder should be.
+                p.runs = p.repo.common_dir.join("config");
             },
             command,
             UNREAD,
@@ -394,8 +394,8 @@ fn a_source_that_cannot_be_read_is_no_answer() {
         let place = w.place(&YES, runs(&[]));
         assert_eq!(ask(&place), None, "{name}: whole");
         let w = world();
-        let place = w.place(&YES, runs(&[]));
-        damage(&place, &w.root);
+        let mut place = w.place(&YES, runs(&[]));
+        damage(&mut place, &w.root);
         let why = ask(&place);
         assert!(why.is_some_and(|why| why.contains(reason)), "{name}: {why:?}");
     }
