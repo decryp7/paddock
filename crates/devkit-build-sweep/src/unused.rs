@@ -221,20 +221,27 @@ fn idle_days(days: &BTreeSet<u64>, today: u64, used: u64) -> usize {
 /// The days on which `target` was used, as far as they are written down.
 fn days_of(target: &Path) -> Result<BTreeSet<u64>, String> {
     let file = target.join(DAYS);
-    let not = |why: &dyn std::fmt::Display| {
+    let days = match there(std::fs::read_to_string(&file)) {
+        There::Yes(text) => days_in(&text),
+        There::No => Ok(BTreeSet::new()),
+        There::NotKnown(why) => Err(why.to_string()),
+    };
+    days.map_err(|why| {
         format!(
             "{} cannot be read: {why}. Delete it, then the days are counted from today",
             file.display()
         )
+    })
+}
+
+/// One day a line.
+fn days_in(text: &str) -> Result<BTreeSet<u64>, String> {
+    let day = |line: &str| {
+        line.trim()
+            .parse()
+            .map_err(|why| format!("{line:?} is no day: {why}"))
     };
-    match there(std::fs::read_to_string(&file)) {
-        There::Yes(text) => text
-            .lines()
-            .map(|line| line.trim().parse().map_err(|why| not(&why)))
-            .collect(),
-        There::No => Ok(BTreeSet::new()),
-        There::NotKnown(why) => Err(not(&why)),
-    }
+    text.lines().map(day).collect()
 }
 
 #[cfg(test)]
@@ -309,6 +316,19 @@ mod tests {
             "201\n250\n251\n252\n253\n"
         );
         assert!(f.look(253).unwrap().is_none(), "one look a day is enough");
+    }
+
+    /// Both files can be cut short or belong to a newer cargo.
+    #[test]
+    fn no_text_in_a_build_folder_makes_the_look_panic() {
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        paddock_testkit::assert_never_panics(
+            &[b"20450\n20451\n", b"18446744073709551615\n"],
+            |b| days_in(&text(b)),
+        );
+        let json = br#"{"rustc":1,"deps":[[1,"a",false,18446744073709551615],[2,"b",false,7]]}"#;
+        paddock_testkit::assert_never_panics(&[json, b"[]", b"{\"deps\":[7]}"], |b| deps(&text(b)));
+        assert_eq!(deps(&text(json)).unwrap()[1], "0700000000000000");
     }
 
     /// Three days are three whole days: the day of the look isn't over.
