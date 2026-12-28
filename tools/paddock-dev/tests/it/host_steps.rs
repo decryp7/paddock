@@ -2351,7 +2351,11 @@ fn guardian_machine(fx: &Fx, proc_exit: i32) {
     // cargo's artifact line; the nextest archive and the nextest run are the other two calls. All are recorded in `calls`, as `shim` does.
     let calls = || Actions::new().appends_with(&fx.p("calls").display().to_string(), "{name} {args} token={env:GITHUB_TOKEN}\n");
     let stand_in = fx.p("crates/target/debug/paddock-stand-in").display().to_string();
-    let run = calls().stdout_with("nextest tests: {args}");
+    // One of the tests could not look.
+    let blind = r#"{{"test":"leak::a","package":"parts","reason":"no gauge","next":"install one"}}"#;
+    let run = calls()
+        .stdout_with("nextest tests: {args}")
+        .appends_with("{env:PADDOCK_NOT_MEASURED_FILE}", &format!("{blind}\n"));
     let run = if proc_exit == 0 {
         run
     } else {
@@ -2477,8 +2481,13 @@ fn guardian_as_user_archives_the_unit_tests_and_runs_the_guardian_cases_under_ne
     let red = guardian_rust(&|fx| guardian_machine(fx, 3));
     assert_eq!(red.code, 1, "{red:?}");
     assert!(red.stdout.contains("The guardian's log:\nguardian said no"), "{red:?}");
-    // Neither run leaves its private folder behind.
+    // Neither run leaves its private folder behind, and each names the test that could not look.
     for run in [&seen, &red] {
+        assert!(
+            run.stdout.contains("could not look: parts leak::a: no gauge. Next: install one")
+                && run.stdout.contains("::warning::not measured: 1 tests (parts leak::a)"),
+            "{run:?}"
+        );
         assert!(!run.tree.iter().any(|l| l.contains("guardian-as-user.")), "{run:?}");
     }
     assert_eq!(red.stdout.lines().filter(|l| l.starts_with("::error::")).count(), 1, "{red:?}");

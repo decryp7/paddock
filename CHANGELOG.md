@@ -9,6 +9,7 @@ Conventional Commits; one semver tag for the whole repo.
 - `./dev ci run <project> <phase>` in a CI job now names each test that could not look, with its reason, as `./dev ci step --kind test` does. Such a
   test counts as passed there, and before, nobody said so: in the nightly's coverage of the shared crates, for example. The exit code of the
   step stays as it was. When the answer can't be read, the step says that it is not known.
+  The step "Orphan guardian as a user" does the same for its tests.
 - The profile `member-audits` of the developer tool has 99 more tests, which judge the files of the repository. Before, a fault in one of them
   showed only in CI. The audits of a push take about 1 s longer. A new test file that only reads the repository is refused until the profile has it.
 

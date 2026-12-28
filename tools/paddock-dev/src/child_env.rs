@@ -72,6 +72,12 @@ pub fn spawn_own_run(cmd: &mut std::process::Command, needs: &[&str]) -> Result<
     paddock_proc::spawn_detached(cmd, paddock_proc::DetachedEnv::Session("the run follows the developer's settings"))
 }
 
+/// Tells the command of a line where its tests say that they could not look.
+pub type Tell<'a> = &'a dyn Fn(&mut std::process::Command);
+
+/// Runs a phase (its last argument), then says which of its tests could not look; the exit code is the phase's own (`ci_runs::step::asking`).
+pub type Ask<'a> = &'a dyn Fn(paddock_run::programs::Work, &dyn Fn(&str) -> Option<String>, &mut dyn FnMut(Tell<'_>) -> i32) -> i32;
+
 /// Dummy credentials in the environment of a test that starts a real child, and the look at what reached the child.
 #[cfg(test)]
 pub(crate) mod planted {

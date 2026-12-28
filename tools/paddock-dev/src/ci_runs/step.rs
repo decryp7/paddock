@@ -5,7 +5,8 @@
 
 pub(crate) mod looks;
 
-use crate::ci_run::{Records, Tell};
+use crate::child_env::Tell;
+use crate::ci_run::Records;
 use crate::run_settings::Settings;
 use crate::stop_signals::Told;
 use clap::Args;

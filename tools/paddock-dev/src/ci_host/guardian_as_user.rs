@@ -16,9 +16,12 @@
 //! something of them moves ([`ToolCall::builds`]).
 
 use super::Step;
+use crate::child_env::{Ask, Tell};
 use crate::ci_tool::{Output, Ran, ToolCall};
 use clap::Args as ClapArgs;
 use paddock_ci_config::settings::{PADDOCK_BROWSER_NO_SANDBOX, PADDOCK_STAND_IN_BIN, PADDOCK_TEST_UID};
+use paddock_env::not_measured;
+use paddock_run::programs::Work;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -183,12 +186,12 @@ fn take_back(machine: &dyn Machine, root: &Path) -> Result<(), String> {
 }
 
 /// The command over the real machine.
-pub fn run(env: &HashMap<String, String>, out: &mut dyn Write) -> i32 {
-    run_with(&Real { env }, env, out)
+pub fn run(env: &HashMap<String, String>, ask: Ask<'_>, out: &mut dyn Write) -> i32 {
+    run_with(&Real { env }, env, ask, out)
 }
 
 /// The command over a machine (tests).
-pub fn run_with(machine: &dyn Machine, env: &HashMap<String, String>, out: &mut dyn Write) -> i32 {
+pub fn run_with(machine: &dyn Machine, env: &HashMap<String, String>, ask: Ask<'_>, out: &mut dyn Write) -> i32 {
     let mut step = Step {
         env,
         out,
@@ -353,88 +356,106 @@ pub fn run_with(machine: &dyn Machine, env: &HashMap<String, String>, out: &mut 
         Ok(d) => d,
         Err(e) => return step.fail(format!("cannot read the working folder: {e}."), "run this step from crates/."),
     };
-    if euid == 0 {
-        // The inner one first: once the outer one is somebody else's, root reaches into it only with a right that a job can lack.
-        for dir in [&run_dir, &private.0] {
-            if let Err(e) = machine.chown(dir, uid) {
-                return step.fail(
-                    format!("cannot give {} to uid {uid}: {e}.", dir.display()),
-                    "check the image's users.",
-                );
+    // The tests that could not look are named as in every other step. The file lies in the private folder, where the user of the tests can write
+    // it once it is his: a test that cannot write it fails.
+    let within = |name: &str| (name == "RUNNER_TEMP").then(|| private.0.display().to_string());
+    ask(Work::Test, &within, &mut |tell| {
+        let said = told(tell);
+        if euid == 0 {
+            // The inner one first: once the outer one is somebody else's, root reaches into it only with a right that a job can lack.
+            for dir in said.iter().chain([&run_dir, &private.0]) {
+                if let Err(e) = machine.chown(dir, uid) {
+                    return step.fail(
+                        format!("cannot give {} to uid {uid}: {e}.", dir.display()),
+                        "check the image's users.",
+                    );
+                }
             }
         }
-    }
-    let guardian_log = private.0.join("guardian.log");
-    let mut text = String::from("### Orphan guardian as a user\n\n| Tests | As | Result | Time |\n|---|---|---|---|\n");
-    let mut argv = as_user.clone();
-    argv.extend([
-        "env".to_string(),
-        format!("TMPDIR={}", private.0.display()),
-        format!("HOME={}", private.0.display()),
-        format!("PADDOCK_PROC_GUARDIAN_LOG={}", guardian_log.display()),
-        format!("{STAND_IN_ENV}={stand_in}"),
-        "cargo".to_string(),
-        "nextest".to_string(),
-        "run".to_string(),
-        "--archive-file".to_string(),
-        archive.display().to_string(),
-        "--extract-to".to_string(),
-        run_dir.display().to_string(),
-        "--workspace-remap".to_string(),
-        cwd.display().to_string(),
-        // The ci profile writes its JUnit report into nextest's store folder, the workspace's own target folder unless a config names
-        // another (root's, or read-only, so not the user's): a tool config puts it in the user's own folder.
-        "--tool-config-file".to_string(),
-        format!("guardian:{}", store_config.display()),
-        "--profile".to_string(),
-        "ci".to_string(),
-        "--no-tests=fail".to_string(),
-        "-E".to_string(),
-        FILTERSET.to_string(),
-    ]);
-    step.say(format!("Running as uid {uid}: {}", argv.join(" ")));
-    let started = Instant::now();
-    let call = ToolCall::new(argv[0].clone())
-        .args(argv[1..].iter().cloned())
-        .pass(child_pass())
-        .builds()
-        .output(Output::Stream);
-    let mut log = Vec::new();
-    let ran = machine.run(&call, &mut log);
-    flush(&mut step, &mut log);
-    let took = started.elapsed().as_secs();
-    if euid == 0
-        && let Err(e) = take_back(machine, &private.0)
-    {
-        step.say(format!("::warning::{NAME}: cannot take the tests' folder back from uid {uid}: {e}"));
-    }
-    let failure = match ran {
-        Ok(r) if r.success => None,
-        Ok(r) => Some(r.how),
-        Err(e) => Some(e),
-    };
-    if let Some(how) = failure {
-        match std::fs::read_to_string(&guardian_log) {
-            Ok(t) => {
-                step.say("The guardian's log:");
-                step.say(t.trim_end());
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                step.say(format!("The guardian wrote no log ({})", guardian_log.display()));
-            }
-            Err(e) => step.say(format!("The guardian's log {} cannot be read: {e}", guardian_log.display())),
+        let guardian_log = private.0.join("guardian.log");
+        let mut text = String::from("### Orphan guardian as a user\n\n| Tests | As | Result | Time |\n|---|---|---|---|\n");
+        let mut argv = as_user.clone();
+        argv.extend([
+            "env".to_string(),
+            format!("TMPDIR={}", private.0.display()),
+            format!("HOME={}", private.0.display()),
+            format!("PADDOCK_PROC_GUARDIAN_LOG={}", guardian_log.display()),
+            format!("{STAND_IN_ENV}={stand_in}"),
+        ]);
+        argv.extend(said.iter().map(|file| format!("{}={}", not_measured::VAR, file.display())));
+        argv.extend([
+            "cargo".to_string(),
+            "nextest".to_string(),
+            "run".to_string(),
+            "--archive-file".to_string(),
+            archive.display().to_string(),
+            "--extract-to".to_string(),
+            run_dir.display().to_string(),
+            "--workspace-remap".to_string(),
+            cwd.display().to_string(),
+            // The ci profile writes its JUnit report into nextest's store folder, the workspace's own target folder unless a config names
+            // another (root's, or read-only, so not the user's): a tool config puts it in the user's own folder.
+            "--tool-config-file".to_string(),
+            format!("guardian:{}", store_config.display()),
+            "--profile".to_string(),
+            "ci".to_string(),
+            "--no-tests=fail".to_string(),
+            "-E".to_string(),
+            FILTERSET.to_string(),
+        ]);
+        step.say(format!("Running as uid {uid}: {}", argv.join(" ")));
+        let started = Instant::now();
+        let call = ToolCall::new(argv[0].clone())
+            .args(argv[1..].iter().cloned())
+            .pass(child_pass())
+            .builds()
+            .output(Output::Stream);
+        let mut log = Vec::new();
+        let ran = machine.run(&call, &mut log);
+        flush(&mut step, &mut log);
+        let took = started.elapsed().as_secs();
+        if euid == 0
+            && let Err(e) = take_back(machine, &private.0)
+        {
+            step.say(format!("::warning::{NAME}: cannot take the tests' folder back from uid {uid}: {e}"));
         }
-        text.push_str(&format!("| `{TESTS}` | uid {uid} | failed ({how}) | {took} s |\n"));
+        let failure = match ran {
+            Ok(r) if r.success => None,
+            Ok(r) => Some(r.how),
+            Err(e) => Some(e),
+        };
+        if let Some(how) = failure {
+            match std::fs::read_to_string(&guardian_log) {
+                Ok(t) => {
+                    step.say("The guardian's log:");
+                    step.say(t.trim_end());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    step.say(format!("The guardian wrote no log ({})", guardian_log.display()));
+                }
+                Err(e) => step.say(format!("The guardian's log {} cannot be read: {e}", guardian_log.display())),
+            }
+            text.push_str(&format!("| `{TESTS}` | uid {uid} | failed ({how}) | {took} s |\n"));
+            write_summary(&mut step, &summary, &text);
+            return step.fail(
+                format!("`{TESTS}` failed as uid {uid} ({how}, {took} s): {}.", argv.join(" ")),
+                "run the same command in the CI image to see it.",
+            );
+        }
+        text.push_str(&format!("| `{TESTS}` | uid {uid} | passed | {took} s |\n"));
         write_summary(&mut step, &summary, &text);
-        return step.fail(
-            format!("`{TESTS}` failed as uid {uid} ({how}, {took} s): {}.", argv.join(" ")),
-            "run the same command in the CI image to see it.",
-        );
-    }
-    text.push_str(&format!("| `{TESTS}` | uid {uid} | passed | {took} s |\n"));
-    write_summary(&mut step, &summary, &text);
-    step.say(format!("The guardian's acting tests passed as uid {uid}"));
-    0
+        step.say(format!("The guardian's acting tests passed as uid {uid}"));
+        0
+    })
+}
+
+/// The file in which `tell` lets the tests say that they could not look; `None` when there is none to write.
+fn told(tell: Tell<'_>) -> Option<PathBuf> {
+    let mut command = paddock_proc::command("env");
+    tell(&mut command);
+    let mut set = command.get_envs();
+    set.find_map(|(name, file)| (name == not_measured::VAR).then_some(file).flatten())
+        .map(PathBuf::from)
 }
 
 fn flush(step: &mut Step<'_>, log: &mut Vec<u8>) {
@@ -544,7 +565,7 @@ mod tests {
         let mut e = env(dir.path());
         e.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         let mut out = Vec::new();
-        let code = run_with(f, &e, &mut out);
+        let code = run_with(f, &e, &crate::ci_runs::step::asking, &mut out);
         (
             code,
             String::from_utf8(out).unwrap(),
@@ -636,10 +657,17 @@ mod tests {
         let chowned = f.chowned.lock().unwrap().clone();
         // The folder nextest extracts the archive into and the private one around it; after the tests both come back, the outer one first.
         let uids: Vec<u32> = chowned.iter().map(|c| c.1).collect();
-        assert_eq!(uids, [4242, 4242, 0, 0]);
-        let (inner, outer) = (&chowned[0].0, &chowned[1].0);
+        assert_eq!(uids, [4242, 4242, 4242, 0, 0]);
+        // The file in which the tests say that they could not look is the user's too, and they are told its name.
+        let (said, inner, outer) = (&chowned[0].0, &chowned[1].0, &chowned[2].0);
+        assert!(said.starts_with(outer), "{chowned:?}");
+        assert!(
+            started[2].contains(&format!(" PADDOCK_NOT_MEASURED_FILE={} cargo nextest run ", said.display())),
+            "{}",
+            started[2]
+        );
         assert!(inner.starts_with(outer) && inner != outer, "{chowned:?}");
-        assert_eq!((&chowned[2].0, &chowned[3].0), (outer, inner));
+        assert_eq!((&chowned[3].0, &chowned[4].0), (outer, inner));
         assert!(out.contains("Running as uid 4242: setpriv "), "{out}");
         assert!(out.ends_with("The guardian's acting tests passed as uid 4242\n"), "{out}");
         assert!(summary.contains("| `guardian::` | uid 4242 | passed |"), "{summary}");

@@ -21,6 +21,7 @@
 pub mod contract;
 pub mod select;
 
+use crate::child_env::{Ask, Tell};
 use crate::log_text::{describe_status, error_line};
 use clap::Args;
 use paddock_ci_config::settings::{PADDOCK_CONFORMANCE_ARGS, PADDOCK_CONFORMANCE_RUST_ARGS, PADDOCK_DEV_TOKEN, PADDOCK_GATE_TARGET_DIR};
@@ -77,12 +78,6 @@ pub trait Records {
 
 /// Finds the recorder of the job an environment describes, for a checkout. `None`: its lines are not recorded.
 pub type FindRecords<'a> = &'a dyn Fn(&dyn Fn(&str) -> Option<String>, &Path) -> Option<Box<dyn Records>>;
-
-/// Tells the command of a line where its tests say that they could not look.
-pub type Tell<'a> = &'a dyn Fn(&mut std::process::Command);
-
-/// Runs a phase (its last argument), then says which of its tests could not look; the exit code is the phase's own (`ci_runs::step::asking`).
-pub type Ask<'a> = &'a dyn Fn(Work, &dyn Fn(&str) -> Option<String>, &mut dyn FnMut(Tell<'_>) -> i32) -> i32;
 
 /// What the lines of a phase run in.
 pub(crate) struct Job<'a> {
