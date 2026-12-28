@@ -1304,7 +1304,7 @@ Arguments:
 
 Options:
       --json           Write exactly one JSON object to standard output (errors included)
-      --owner <OWNER>  Who holds the claim (the worktree owner note)
+      --owner <OWNER>  Who holds the claim (default: the branch of the checkout; main holds none)
       --root <ROOT>    The repository root (default: the folder containing .git)
   -h, --help           Print help
 

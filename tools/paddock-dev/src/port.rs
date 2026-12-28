@@ -26,7 +26,7 @@ pub fn key_of_id(what: &str) -> Option<String> {
 
 /// The key of a path as text: a readable part of lower-case letters, digits and `-`, then a digest of the whole path. So git takes it as
 /// the last part of a ref whatever the path holds (a leading dot, `..`, `.lock`, `@{`, a blank, an umlaut), and no two paths share one.
-/// A claim of before 28 December 2026 (the path with `-` for `/`) is not read any more.
+/// Keys of before (the path with `-` for `/`) are not read: on 28 December 2026 the server had two, and nobody was porting either file.
 pub fn key_of_path(path: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest: String = Sha256::digest(path.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
@@ -77,13 +77,32 @@ fn has(files: &BTreeSet<String>, what: &str) -> bool {
     }
 }
 
-/// Claims `what` for `owner` on origin. `Held` by another builder is a refusal naming the ref; a source that main lacks is a refusal too.
-pub fn claim(exec: &dyn Exec, root: &Path, what: &str, owner: &str, today: &str) -> Result<Report, CliError> {
+/// Who holds a claim: the given owner, else the branch of the checkout. A checkout of main, or of no branch, names nobody: several people
+/// could stand on it, and each would read that the claim is theirs.
+fn holder(exec: &dyn Exec, root: &Path, given: Option<&str>) -> Result<String, CliError> {
+    let owner = match given {
+        Some(owner) => owner.trim().to_string(),
+        None => exec.run("git", &["branch", "--show-current"], root, None)?.trim().to_string(),
+    };
+    if owner.is_empty() || (given.is_none() && owner == "main") {
+        return Err(CliError::usage(
+            "::error::port claim: this checkout has no branch of its own that could hold the claim; no claim was made.",
+        )
+        .with_hint("Run it on the branch of the port, or name the holder with `--owner <name>`."));
+    }
+    Ok(owner)
+}
+
+/// Claims `what` on origin for `owner`, else for the branch. The claim's text is the key and the holder, so the same holder can ask again on
+/// any day. `Held` by another builder is a refusal naming the ref; a source that main lacks is a refusal too.
+pub fn claim(exec: &dyn Exec, root: &Path, what: &str, owner: Option<&str>) -> Result<Report, CliError> {
     let key = key_of(what)?;
+    let owner = holder(exec, root, owner)?;
     let files = files_of_main(exec, root).map_err(|e| {
         CliError::failure(format!(
             "::error::port claim: {what} cannot be looked at on {MAIN}: {e}; no claim was made."
         ))
+        .with_hint("Run `git fetch origin`, then claim it again.")
     })?;
     if !has(&files, what) {
         return Err(CliError::refused(format!(
@@ -92,7 +111,7 @@ pub fn claim(exec: &dyn Exec, root: &Path, what: &str, owner: &str, today: &str)
         .with_hint("Run `git fetch origin`, then `git ls-tree -r --name-only origin/main` shows the files that can be claimed."));
     }
     let r = claim_ref(&key);
-    match check_ids::take_ref(exec, root, &r, &format!("{key} {owner} {today}\n"))? {
+    match check_ids::take_ref(exec, root, &r, &format!("{key} {owner}\n"))? {
         RefTaken::Ours => Ok(Report::new(
             json!({ "key": key, "ref": r, "claimed": true }),
             format!("{key}\nclaimed for {owner} ({r})"),
@@ -142,8 +161,7 @@ pub fn claim_command(what: &str, owner: Option<String>, root: Option<PathBuf>) -
             PathBuf::from(Real.run("git", &["rev-parse", "--show-toplevel"], &cwd, None)?.trim())
         }
     };
-    let owner = owner.unwrap_or_else(|| "builder".into());
-    claim(&Real, &root, what, &owner, &crate::check::today_utc())
+    claim(&Real, &root, what, owner.as_deref())
 }
 
 /// The claim key of a deleted file when it is JavaScript or shell tooling (the files C173 counts): a check module is its id, any other
@@ -188,6 +206,26 @@ pub fn claims(exec: &dyn Exec, root: &Path) -> Result<Vec<String>, CliError> {
         .collect())
 }
 
+/// The files that went, from `git diff --name-status -z` with only `D` and `R`: a deleted one, and a renamed one unless its new name is a
+/// file that would need a claim too (a move, not a port).
+fn gone(listed: &str) -> Result<Vec<String>, String> {
+    let mut parts = listed.split_terminator('\0');
+    let mut gone = Vec::new();
+    while let Some(status) = parts.next() {
+        let mut path = || parts.next().ok_or_else(|| format!("no path behind '{status}'"));
+        let old = path()?;
+        let moved = match status.as_bytes().first() {
+            Some(b'D') => false,
+            Some(b'R') => key_of_deleted(path()?).is_some(),
+            _ => return Err(format!("'{status}' is neither a deletion nor a rename")),
+        };
+        if !moved {
+            gone.push(old.to_string());
+        }
+    }
+    Ok(gone)
+}
+
 /// `a..b` as `a...b`: the change from the merge base of `a` and `b` to `b`, the branch's own diff. A range already written with three dots
 /// is kept.
 pub fn own_range(range: &str) -> String {
@@ -203,9 +241,19 @@ pub fn own_range(range: &str) -> String {
 /// An unreadable origin is not measured (ER-33), never a pass.
 pub fn guard(exec: &dyn Exec, root: &Path, range: &str) -> Result<Report, CliError> {
     let own = own_range(range);
-    let out = exec.run("git", &["diff", "--diff-filter=D", "--name-only", "-z", &own], root, None)?;
-    let deleted = out.split('\0').filter(|f| key_of_deleted(f).is_some());
-    let mut files: Vec<String> = deleted.map(String::from).collect();
+    let out = exec.run(
+        "git",
+        &["diff", "--find-renames", "--diff-filter=DR", "--name-status", "-z", &own],
+        root,
+        None,
+    )?;
+    let mut files = gone(&out).map_err(|e| {
+        CliError::new(
+            paddock_cli::Exit::NotMeasured,
+            format!("::error::port guard: git's list of {own} can't be read: {e}"),
+        )
+    })?;
+    files.retain(|f| key_of_deleted(f).is_some());
     if !files.is_empty() {
         let main = files_of_main(exec, root).map_err(|e| {
             CliError::new(
@@ -229,17 +277,19 @@ pub fn guard(exec: &dyn Exec, root: &Path, range: &str) -> Result<Report, CliErr
             format!("{} deleted tooling file(s), each claimed", files.len()),
         ));
     }
-    let lines: Vec<String> = missing
-        .iter()
-        .map(|(k, p)| {
-            format!(
-                "::error::port guard: {p} is deleted but {k} has no claim on origin ({CLAIM_REFS}/{k}). Run: ./dev port claim '{}'",
-                p.replace('\'', r"'\''")
-            )
-        })
-        .collect();
-    Err(CliError::refused(lines.join("\n"))
-        .with_hint("Run each command named above in this worktree (one builder ports one file), then push again."))
+    let mut lines = Vec::new();
+    let mut commands = Vec::new();
+    for (key, path) in &missing {
+        lines.push(format!(
+            "::error::port guard: {path} is deleted but {key} has no claim on origin ({CLAIM_REFS}/{key})."
+        ));
+        commands.push(format!("./dev port claim '{}'", path.replace('\'', r"'\''")));
+    }
+    // The commands end the text, each alone on its line, so that they can be copied as they are.
+    Err(CliError::refused(lines.join("\n")).with_hint(format!(
+        "One builder ports one file: run these on the branch of the port, then push again.\n{}",
+        commands.join("\n")
+    )))
 }
 
 /// `./dev port guard`.
@@ -322,7 +372,7 @@ mod tests {
                 .into_iter()
                 .map(|who| {
                     let (o, p) = (&origin, Path::new(HERE));
-                    s.spawn(move || claim(o, p, "C06", who, "2026-12-13"))
+                    s.spawn(move || claim(o, p, "C06", Some(who)))
                 })
                 .collect();
             hs.into_iter().map(|h| h.join().unwrap()).collect()
@@ -337,21 +387,21 @@ mod tests {
     #[test]
     fn a_claim_held_with_the_same_blob_is_ours_again() {
         let origin = Origin::default();
-        claim(&origin, Path::new(HERE), "C06", "a", "2026-12-13").unwrap();
-        claim(&origin, Path::new(HERE), "C06", "a", "2026-12-13").unwrap();
-        assert!(claim(&origin, Path::new(HERE), "C06", "b", "2026-12-13").is_err());
+        claim(&origin, Path::new(HERE), "C06", Some("a")).unwrap();
+        claim(&origin, Path::new(HERE), "C06", Some("a")).unwrap();
+        assert!(claim(&origin, Path::new(HERE), "C06", Some("b")).is_err());
     }
 
     /// A port whose source is gone (retired) cannot be claimed, and its claim is dropped once; a second retire is a note.
     #[test]
     fn a_retired_port_cannot_be_claimed_and_a_second_retire_is_a_note() {
         let origin = Origin::default();
-        claim(&origin, Path::new(HERE), "C06", "a", "d").unwrap();
+        claim(&origin, Path::new(HERE), "C06", Some("a")).unwrap();
         let r = release(&origin, Path::new(HERE), "C06").unwrap();
         assert_eq!(r.json()["released"], true);
         assert!(origin.0.lock().unwrap().is_empty());
         origin.retire();
-        let e = claim(&origin, Path::new(HERE), "C06", "b", "d").err().unwrap();
+        let e = claim(&origin, Path::new(HERE), "C06", Some("b")).err().unwrap();
         assert!(format!("{e:?}{e}").contains("was ported already"));
         assert!(origin.0.lock().unwrap().is_empty(), "a refused claim takes nothing");
         assert_eq!(release(&origin, Path::new(HERE), "C06").unwrap().json()["released"], false);
@@ -386,6 +436,18 @@ mod tests {
     }
 
     #[test]
+    fn a_list_that_cannot_be_read_is_no_list_of_deletions() {
+        assert_eq!(gone("").unwrap(), Vec::<String>::new());
+        assert_eq!(
+            gone("D\0a\0R090\0scripts/b.sh\0b.rs\0R100\0scripts/c.sh\0scripts/d.sh\0").unwrap(),
+            ["a", "scripts/b.sh"]
+        );
+        for cut in ["D\0", "R100\0a\0", "M\0a\0", "a\0"] {
+            assert!(gone(cut).is_err(), "{cut:?}");
+        }
+    }
+
+    #[test]
     fn the_guard_diffs_from_the_merge_base() {
         use std::cell::RefCell;
         struct Seen(RefCell<Vec<String>>);
@@ -416,7 +478,7 @@ mod tests {
             }
         }
         let d = Path::new(".");
-        let del = "scripts/old.mjs\0docs/a.md\0";
+        let del = "D\0scripts/old.mjs\0D\0docs/a.md\0";
         // Red: an unclaimed deletion fails the row and names the claim to make.
         let e = guard(
             &G {
@@ -429,7 +491,7 @@ mod tests {
         .err()
         .unwrap();
         assert_eq!(e.exit, paddock_cli::Exit::Refused);
-        assert!(format!("{e:?}{e}").contains("Run: ./dev port claim 'scripts/old.mjs'"));
+        assert!(e.to_string().ends_with("\n./dev port claim 'scripts/old.mjs'"));
         let ok = guard(
             &G {
                 deleted: del,
@@ -455,7 +517,7 @@ mod tests {
         assert!(
             guard(
                 &G {
-                    deleted: "docs/a.md\0",
+                    deleted: "D\0docs/a.md\0",
                     claims: None
                 },
                 d,

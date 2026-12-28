@@ -10,7 +10,7 @@ pub const ORDER: u32 = 10;
 pub(crate) struct Args {
     /// A check id (`C06`) or the repository-relative path of the old file.
     what: String,
-    /// Who holds the claim (the worktree owner note).
+    /// Who holds the claim (default: the branch of the checkout; main holds none).
     #[arg(long)]
     owner: Option<String>,
     /// The repository root (default: the folder containing .git).

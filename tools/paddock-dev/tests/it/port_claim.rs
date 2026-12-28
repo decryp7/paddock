@@ -65,11 +65,10 @@ fn the_claim_that_the_guard_asks_for_works_on_the_branch_that_deleted_the_file()
         .to_string();
     for f in FILES {
         assert!(refused.contains(&format!("port guard: {f} is deleted")), "{f}: {refused}");
-        assert!(refused.contains(&format!("Run: ./dev port claim '{f}'")), "{f}: {refused}");
     }
     for f in FILES {
-        claim(&Real, &work, f, "a", "2026-12-28").unwrap_or_else(|e| panic!("{f}: {e}"));
-        let second = claim(&Real, &work, f, "b", "2026-12-28")
+        claim(&Real, &work, f, Some("a")).unwrap_or_else(|e| panic!("{f}: {e}"));
+        let second = claim(&Real, &work, f, Some("b"))
             .err()
             .unwrap_or_else(|| panic!("{f} was claimed twice"));
         assert!(second.to_string().contains("is claimed by another builder"), "{f}: {second}");
@@ -84,7 +83,7 @@ fn a_file_that_main_does_not_have_is_no_port() {
     // Only in this tree, a folder, and one that never was.
     std::fs::write(work.join("own.mjs"), "x").unwrap();
     for what in ["own.mjs", "scripts", "scripts/never.mjs", "C07"] {
-        let said = claim(&Real, &work, what, "a", "d")
+        let said = claim(&Real, &work, what, Some("a"))
             .err()
             .unwrap_or_else(|| panic!("{what} was claimed"))
             .to_string();
@@ -94,6 +93,76 @@ fn a_file_that_main_does_not_have_is_no_port() {
         );
     }
     assert!(claims(&Real, &work).unwrap().is_empty());
+}
+
+/// The refusal ends with the commands, one on each line, and nothing else stands on those lines: each is given to a shell as it is printed.
+/// Two clones run them on branches of their own, and only the first gets the files.
+#[cfg(unix)]
+#[test]
+fn the_printed_commands_run_as_they_are_and_give_one_builder_the_file() {
+    let (d, work) = repo();
+    let other = d.path().join("other");
+    git(d.path(), &["clone", "-q", "origin.git", "other", "-b", "main"]);
+    git(&other, &["switch", "-q", "-c", "port-too"]);
+    let printed = crate::dev_bin::command()
+        .args(["port", "guard", "--range", "origin/main..HEAD"])
+        .current_dir(&work)
+        .output()
+        .unwrap();
+    let printed = String::from_utf8(printed.stderr).unwrap();
+    let from = printed.find("\n./dev ").expect(&printed) + 1;
+    let commands: Vec<&str> = printed[from..].lines().collect();
+    assert_eq!(commands.len(), FILES.len(), "{printed}");
+    let run = |at: &Path, line: &str| {
+        let mut sh = paddock_testkit::TestCommand::new("sh");
+        let line = line.replacen("./dev", "\"$DEV\"", 1);
+        let out = crate::dev_bin::harden(&mut sh)
+            .args(["-c", &line])
+            .env("DEV", crate::dev_bin::PATH)
+            .current_dir(at)
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
+        )
+    };
+    for line in &commands {
+        let (ok, said) = run(&work, line);
+        assert!(ok && said.contains("claimed for port "), "{line}: {said}");
+        let (ok, said) = run(&other, line);
+        assert!(!ok && said.contains("is claimed by another builder"), "{line}: {said}");
+        // The holder asks again, on any day.
+        let (ok, said) = run(&work, line);
+        assert!(ok, "{line}: {said}");
+    }
+    guard(&Real, &work, "origin/main..HEAD").unwrap();
+}
+
+/// Without `--owner` the branch is the holder. Main and a checkout without a branch are nobody's own, so they name nobody.
+#[test]
+fn a_claim_without_an_owner_needs_a_branch_of_ones_own() {
+    let (_d, work) = repo();
+    for to in [["switch", "-q", "main"], ["switch", "-q", "--detach"]] {
+        git(&work, &to);
+        let said = claim(&Real, &work, FILES[0], None).expect_err("nobody was named").to_string();
+        assert!(said.contains("--owner"), "{said}");
+    }
+    assert!(claims(&Real, &work).unwrap().is_empty());
+}
+
+/// A tooling file that lives on under another name is no port. One whose text goes on as something else is, however alike the two are.
+#[test]
+fn a_moved_script_needs_no_claim_and_one_renamed_to_another_kind_does() {
+    let (_d, work) = repo();
+    git(&work, &["reset", "-q", "--hard", "origin/main"]);
+    git(&work, &["mv", "scripts/new-app.mjs", "scripts/made-app.mjs"]);
+    git(&work, &["commit", "-q", "-m", "moved"]);
+    guard(&Real, &work, "HEAD~1..HEAD").unwrap();
+    git(&work, &["mv", "scripts/a..b.sh", "scripts/ab.txt"]);
+    git(&work, &["commit", "-q", "-m", "another kind"]);
+    let said = guard(&Real, &work, "HEAD~1..HEAD").expect_err("the script is gone").to_string();
+    assert!(said.contains("scripts/a..b.sh is deleted"), "{said}");
 }
 
 /// A push is measured from the branch's last proven commit, so it can show a script go that the branch itself had brought: there is nothing
@@ -124,12 +193,15 @@ fn a_script_that_only_the_branch_had_needs_no_claim() {
 fn what_git_refuses_is_said_in_its_own_words() {
     let (_d, work) = repo();
     git(&work, &["remote", "set-url", "origin", "../gone.git"]);
-    let said = claim(&Real, &work, FILES[0], "a", "d").err().unwrap().to_string();
+    let said = claim(&Real, &work, FILES[0], Some("a")).err().unwrap().to_string();
     assert!(said.contains("does not appear to be a git repository"), "{said}");
     assert!(!said.contains("rustc"), "{said}");
     git(&work, &["update-ref", "-d", "refs/remotes/origin/main"]);
-    let said = claim(&Real, &work, FILES[0], "a", "d").err().unwrap().to_string();
-    assert!(said.contains("cannot be looked at") && said.contains("origin/main"), "{said}");
+    let said = claim(&Real, &work, FILES[0], Some("a")).err().unwrap().to_string();
+    assert!(
+        said.contains("cannot be looked at on origin/main") && said.contains("git fetch origin"),
+        "{said}"
+    );
 }
 
 /// Git itself says which names it takes: the hostile paths, and every path of this repository. No two of them share a key.
