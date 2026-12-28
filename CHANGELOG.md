@@ -6,11 +6,13 @@ Conventional Commits; one semver tag for the whole repo.
 
 ### The developer tool: `./dev next` says what stands still (roadmap 1880, part 1)
 
-- `./dev next` names what stands still and the next step of each: a cleared entry that nobody lands, a landing that stopped, a branch that changed after its review, a
-  red run, begun work that nobody works on, a red nightly without a recorded fix, and a free building place. It changes nothing.
+- `./dev next` names what stands still and the next step of each: a cleared entry that nobody lands, a red nightly without a recorded fix and a free building place. A landing
+  that stopped, a branch that changed after its review, a red run and begun work stand under MAY STAND STILL, because the command can't see whether a helper works on them.
+- It changes nothing in the roadmap, on the server or in a branch.
+- The record of a landing says at which step it stopped. One that only the red nightly turned away isn't a stopped landing.
 - What can't be read stands under NOT KNOWN and is never taken for an answer. `--why` prints what git or the server said, with secrets masked.
 - A project without a CI server, a nightly or a landing says so once: `git config devkit.hasno "server, landing"`.
-- Tried against the records of five real days: both red nightlies and all six free building places were named, one entry wrongly (docs/benchmarks.md).
+- Tried against the records of five real days: both red nightlies and all six free building places were named (docs/benchmarks.md).
 - The judgement is a crate of its own, `devkit-next`: it takes facts and gives findings, and knows no server, no git and no agent.
 
 ### The developer tool: small repairs (roadmap 1867, 1877, 1881, 1869, 1875, 1871, 1872, 1870)

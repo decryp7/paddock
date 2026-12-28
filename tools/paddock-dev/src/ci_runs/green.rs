@@ -703,7 +703,7 @@ fn grade_run_inner(
     touched: &mut dyn FnMut(&mut Client) -> Option<Touched>,
     landing_base: &mut Option<String>,
 ) -> Outcome {
-    if matches!(run.conclusion.as_str(), "cancelled" | "skipped") {
+    if crate::ci_runs::dispatch_guards::passed_over(&run.conclusion) {
         let why = format!("run {} was {}", run.id, run.conclusion);
         return Outcome::of(Scope::Partial, GradedResult::NotMeasured(why.clone())).noted(why);
     }

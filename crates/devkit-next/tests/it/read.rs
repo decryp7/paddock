@@ -138,8 +138,8 @@ fn the_roadmap_says_who_has_begun_what_and_what_could_begin() {
     };
     let beside = read(vec![urgent], |_| Fact::Is(true));
     assert!(
-        !beside.work.is().unwrap().free,
-        "it is being built all the same"
+        beside.work.is().unwrap().free,
+        "the roadmap lets another one begin"
     );
 }
 

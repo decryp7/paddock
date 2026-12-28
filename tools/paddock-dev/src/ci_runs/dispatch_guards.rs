@@ -216,21 +216,32 @@ pub struct TrainRun {
     pub kind: Option<RunKind>,
 }
 
+impl TrainRun {
+    /// Whether it says something about its commit.
+    fn counted(&self) -> bool {
+        self.finished && !self.conclusion.is_empty() && !passed_over(&self.conclusion)
+    }
+}
+
+/// Whether a run that ended so says nothing about its commit, so that the one before it still counts.
+pub fn passed_over(conclusion: &str) -> bool {
+    matches!(conclusion, "cancelled" | "skipped")
+}
+
 fn short(sha: &str) -> &str {
     sha.get(..10).unwrap_or(sha)
 }
 
 /// The failed-first guard over a train's runs of `workflow` (newest first) and the branch's current head.
 pub fn failed_first(runs: &[TrainRun], head: &str, workflow: &str, git_ref: &str) -> Finding {
-    let counted = |r: &TrainRun| r.finished && !matches!(r.conclusion.as_str(), "cancelled" | "skipped" | "");
     let mut last_full = None;
     for r in runs {
         match &r.kind {
-            Some(RunKind::Full) if counted(r) => {
+            Some(RunKind::Full) if r.counted() => {
                 last_full = Some(r);
                 break;
             }
-            None if counted(r) => {
+            None if r.counted() => {
                 return Finding::NotMeasured(format!(
                     "run {} of {workflow} on {git_ref} has no dispatch token and no readable plan mode line: it may be a newer full run",
                     r.id
@@ -290,14 +301,13 @@ pub fn failed_first(runs: &[TrainRun], head: &str, workflow: &str, git_ref: &str
 /// finished trial (a member run) decides; when it is red and no finished failed-only round after it is green, the round reruns the
 /// newest red run of that chain. A cancelled or skipped run counts as neither.
 pub fn trial_round(runs: &[TrainRun]) -> Option<u64> {
-    let counted = |r: &TrainRun| r.finished && !matches!(r.conclusion.as_str(), "cancelled" | "skipped" | "");
-    let last = runs.iter().find(|r| r.kind == Some(RunKind::Member) && counted(r))?;
+    let last = runs.iter().find(|r| r.kind == Some(RunKind::Member) && r.counted())?;
     if last.conclusion == "success" {
         return None;
     }
     let rounds: Vec<&TrainRun> = runs
         .iter()
-        .filter(|r| r.id > last.id && matches!(r.kind, Some(RunKind::Since(_))) && counted(r))
+        .filter(|r| r.id > last.id && matches!(r.kind, Some(RunKind::Since(_))) && r.counted())
         .collect();
     if rounds.iter().any(|r| r.conclusion == "success") {
         return None;
@@ -308,8 +318,7 @@ pub fn trial_round(runs: &[TrainRun]) -> Option<u64> {
 /// The red full run the failed-first guard measures from, and the newest red run of its chain (the full run, or a failed-only round
 /// after it): `None` when the last finished full run is green or there is none.
 pub fn red_chain(runs: &[TrainRun]) -> Option<(&TrainRun, u64)> {
-    let counted = |r: &TrainRun| r.finished && !matches!(r.conclusion.as_str(), "cancelled" | "skipped" | "");
-    let full = runs.iter().find(|r| r.kind == Some(RunKind::Full) && counted(r))?;
+    let full = runs.iter().find(|r| r.kind == Some(RunKind::Full) && r.counted())?;
     if full.conclusion == "success" {
         return None;
     }
@@ -618,7 +627,7 @@ pub fn read_train(client: &mut Client, workflow: &str, branch: &str) -> Result<V
                 None if !r.finished() => Some(RunKind::Part),
                 None => kind_from_plan_log(client, r.id),
             };
-            let full = kind == Some(RunKind::Full) && r.finished() && !matches!(r.conclusion.as_str(), "cancelled" | "skipped");
+            let full = kind == Some(RunKind::Full) && r.finished() && !passed_over(&r.conclusion);
             let unknown = kind.is_none() && r.finished();
             out.push(TrainRun {
                 id: r.id,

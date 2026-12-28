@@ -25,7 +25,7 @@ Commands:
   locks              Lockfiles: are they all current, and regenerate them with cargo, cargo-hakari and npm (never by hand)
   conformance        The conformance checks on the Rust host, with the command line, output and exit codes of `paddock-conformance` (`--app`, `--root`, `--only`, `--strict`, `--json`, `--out`, `--summary`, `list`, `commands`). It runs the checks ported so far; `node conformance/bin/paddock-conformance.mjs` keeps the rest
   check              Repository checks of the family
-  next               Says what stands still and what its next step is: cleared work that nobody lands, a red nightly without a fix, a red run, begun work that nobody works on, and a free building place
+  next               Says what stands still or may do so, and what its next step is: cleared work that nobody lands, a red nightly without a fix, a free building place, a stopped landing, a red run, a change after the review, and begun work
   roadmap            The one place for decisions, work and todos. Without a command it prints the page: what runs, what waits for you, what comes next, what is left and what is wrong. Its folder is `git config devkit.roadmap`, else `roadmap/` in the main checkout. Every change is checked as a whole and committed, and pushed when the folder is a repository of its own; `worktree add`, `worktree drop` and `land` write theirs by themselves
   overview           Writes one page for a phone, in one HTML file: what ran, which errors are still open, what waits and how long the CI of the landings took
   worktree           Agent worktrees (ADR 0083): add, claim, reassign, release, drop, list and clean. The caller's agent id is self-declared until the guard hook (RT-7) passes the real one
@@ -2026,9 +2026,9 @@ Options:
   -h, --help                     Print help
 
 === next
-Says what stands still and what its next step is: cleared work that nobody lands, a red nightly without a fix, a red run, begun work that nobody works on, and a free building place.
+Says what stands still or may do so, and what its next step is: cleared work that nobody lands, a red nightly without a fix, a free building place, a stopped landing, a red run, a change after the review, and begun work.
 
-It reads the roadmap, the landing, the running commands and the server, and changes nothing. What can't be read stands under NOT KNOWN and is never taken for an answer. A project without a server, a nightly or a landing says so once: `git config devkit.hasno "server, landing"`. It ends with 0 when it could look, also when something stands still, and with 6 when it could read nothing.
+It reads the roadmap, the landing, the running commands and the server, and changes nothing in the roadmap, on the server or in your branches. What needs a repair is certain only when it is known that nobody works on it. This command can't see the helpers of a session, so such an entry stands under MAY STAND STILL, with its next step. What can't be read stands under NOT KNOWN and is never taken for an answer. Red runs are looked for on the entry's own branch, not on its trials (`trial/<branch>`). A project without a server, a nightly or a landing says so once: `git config devkit.hasno "server, landing"`. It ends with 0 when it could look, also when something stands still, and with 6 when it could read nothing.
 
 Usage: dev next [OPTIONS]
 

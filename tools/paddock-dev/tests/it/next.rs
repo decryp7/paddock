@@ -44,13 +44,29 @@ fn what_cannot_be_read_is_named_and_a_look_writes_nothing() {
     let file = at.join("roadmap/roadmap.toml");
     let before = std::fs::read(&file).unwrap();
     let said = ok(&at, &["next"]);
-    assert!(said.contains("NOT KNOWN") && !said.contains("STANDS STILL"), "{said}");
+    assert!(said.starts_with("Nothing is certain; 1 may stand still"), "{said}");
+    assert!(said.contains("1 is in building") && said.contains("NOT KNOWN"), "{said}");
     assert!(!said.contains("GITEA_TOKEN"), "the reason is kept for --why: {said}");
     let why = ok(&at, &["next", "--why"]);
     assert!(why.contains("foreign text") && why.contains("GITEA_TOKEN"), "{why}");
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    // What landed is over, though the file still has it in building.
+    let state = at.parent().unwrap().join("state");
+    let landed = r#"{"branch": "tables-2027", "head": "1a2b3c4d5e", "outcome": "landed", "ended_at": "2099-01-01T00:00:00Z"}"#;
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("land-records.jsonl"), format!("{landed}\n")).unwrap();
+    let over = ok(&at, &["next"]);
+    assert!(!over.contains("1 is in building"), "{over}");
     assert_eq!(std::fs::read(&file).unwrap(), before);
     // A damaged roadmap is not an empty one.
     std::fs::write(&file, "format = [").unwrap();
     let lost = ok(&at, &["next"]);
     assert!(lost.contains("what the roadmap says: the roadmap can't be read"), "{lost}");
+    git(&at, &["config", "devkit.hasno", "landing"]);
+    let nothing = dev(&at, &["next"]);
+    assert!(
+        nothing.code == 6 && nothing.out.starts_with("Nothing could be read."),
+        "{}",
+        nothing.out
+    );
 }

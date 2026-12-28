@@ -10,11 +10,13 @@ use std::cell::RefCell;
 #[allow(dead_code)]
 pub const ORDER: u32 = 147;
 
-/// Says what stands still and what its next step is: cleared work that nobody lands, a red nightly without a fix, a red run, begun work that
-/// nobody works on, and a free building place.
+/// Says what stands still or may do so, and what its next step is: cleared work that nobody lands, a red nightly without a fix, a free building
+/// place, a stopped landing, a red run, a change after the review, and begun work.
 ///
-/// It reads the roadmap, the landing, the running commands and the server, and changes nothing. What can't be read stands under NOT
-/// KNOWN and is never taken for an answer. A project without a server, a nightly or a landing says so once: `git config devkit.hasno
+/// It reads the roadmap, the landing, the running commands and the server, and changes nothing in the roadmap, on the server or in your
+/// branches. What needs a repair is certain only when it is known that nobody works on it. This command can't see the helpers of a
+/// session, so such an entry stands under MAY STAND STILL, with its next step. What can't be read stands under NOT KNOWN and is never
+/// taken for an answer. Red runs are looked for on the entry's own branch, not on its trials (`trial/<branch>`). A project without a server, a nightly or a landing says so once: `git config devkit.hasno
 /// "server, landing"`. It ends with 0 when it could look, also when something stands still, and with 6 when it could read nothing.
 #[derive(clap::Args)]
 pub(crate) struct Args {

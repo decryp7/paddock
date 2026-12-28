@@ -5,7 +5,7 @@
 //! on it), and how many rounds and CI runs the landing took, so a branch's real cost is read from data. Review rounds are not counted
 //! (nothing in the tool sees them). A record that cannot be written is a warning: it never stops a landing.
 
-use super::{Ended, events::Events};
+use super::{Ended, Step, events::Events};
 use paddock_env::{There, there};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -26,6 +26,10 @@ pub fn record_of(ev: &Events, branch: &str, head: &str, first_commit_at: Option<
         Ended::Skipped { .. } | Ended::Stopped { .. } => (None, head),
         Ended::AlreadyLanded { .. } | Ended::Planned { .. } => return None,
     };
+    let step = match ended {
+        Ended::Skipped { step, .. } | Ended::Stopped { step, .. } => Some(step.name()),
+        Ended::Landed { .. } | Ended::AlreadyLanded { .. } | Ended::Planned { .. } => None,
+    };
     let ended_at = paddock_run::timefmt::rfc3339_micros(ev.now_us());
     let (rounds, ci_runs) = ev.tally(branch);
     let hours = first_commit_at.and_then(|f| hours_between(f, &ended_at));
@@ -33,6 +37,7 @@ pub fn record_of(ev: &Events, branch: &str, head: &str, first_commit_at: Option<
         "branch": branch,
         "head": head,
         "outcome": ended.word(),
+        "step": step,
         "run": run,
         "first_commit_at": first_commit_at,
         "ended_at": ended_at,
@@ -130,6 +135,8 @@ pub struct End {
     pub head: String,
     /// `landed`, `skipped` or `stopped`.
     pub outcome: String,
+    /// The step where it stopped or was skipped; none when it landed, and in the records of before 29 December 2026.
+    pub step: Option<String>,
     /// The run that proved it; a landing that did not get there has none.
     pub run: Option<u64>,
     /// When it ended, in seconds since the Unix epoch.
@@ -150,10 +157,14 @@ pub struct Ends {
 }
 
 impl Ends {
-    /// The newest end of `branch` that is not older than `since` (seconds since the Unix epoch). An error when a line that could be a newer
+    /// The newest end of `branch` that is not older than `since` (seconds since the Unix epoch). One that only the red nightly turned away is
+    /// passed over: it says nothing about the branch. An error when a line that could be a newer
     /// one can't be read: the lines are in the order of time, so what stands before an older end is older too.
     pub fn last_of(&self, branch: &str, since: i64) -> Result<Option<&End>, &str> {
-        let found = self.ends.iter().rposition(|e| e.branch == branch && e.ended >= since);
+        let found = self
+            .ends
+            .iter()
+            .rposition(|e| e.branch == branch && e.ended >= since && e.step.as_deref() != Some(Step::NightlyHold.name()));
         let from = found
             .map_or_else(|| self.ends.iter().rposition(|e| e.ended < since), Some)
             .map_or(0, |n| n + 1);
@@ -199,6 +210,7 @@ fn end_of(line: &str) -> Result<End, String> {
         branch: word("branch")?,
         head: word("head")?,
         outcome: word("outcome")?,
+        step: r["step"].as_str().map(str::to_string),
         run: r["run"].as_u64(),
         ended: at
             .parse::<jiff::Timestamp>()
@@ -282,6 +294,7 @@ mod tests {
             (r["outcome"].as_str(), r["head"].as_str(), r["hours"].is_null()),
             (Some("skipped"), Some("h1"), true)
         );
+        assert_eq!(r["step"], "merge-main");
         assert!(
             record_of(
                 &ev,
@@ -362,6 +375,7 @@ mod tests {
             branch: branch.into(),
             head: head.into(),
             outcome: outcome.into(),
+            step: None,
             run,
             ended,
             land_run: land_run.map(str::to_string),
@@ -472,7 +486,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), second);
     }
 
-    /// `t` is an end of `b` at that time, `x` one of another branch, `?` a line that can't be read.
+    /// `t` is an end of `b` at that time, `n` one where the red nightly turned it away, `x` one of another branch, `?` a line that can't be read.
     #[test]
     fn a_damaged_line_hides_only_what_could_be_newer() {
         let ends = |lines: &[(&str, i64)]| {
@@ -484,9 +498,10 @@ mod tests {
                     continue;
                 }
                 out.ends.push(End {
-                    branch: if *what == "t" { "b" } else { "x" }.into(),
+                    branch: if *what == "x" { "x" } else { "b" }.into(),
                     head: "1a2b3c4".into(),
                     outcome: "stopped".into(),
+                    step: (*what == "n").then(|| "nightly-hold".into()),
                     run: None,
                     ended: *ended,
                     land_run: None,
@@ -495,10 +510,12 @@ mod tests {
             out
         };
         type Row<'a> = (&'a [(&'a str, i64)], Result<Option<i64>, &'a str>);
-        let rows: [Row<'_>; 7] = [
+        let rows: [Row<'_>; 9] = [
             (&[], Ok(None)),
             (&[("t", 4), ("t", 9), ("x", 10)], Ok(Some(9))),
             (&[("t", 4)], Ok(None)),
+            (&[("n", 9)], Ok(None)),
+            (&[("t", 8), ("n", 9)], Ok(Some(8))),
             (&[("?", 0), ("x", 4)], Ok(None)),
             (&[("?", 0), ("t", 9)], Ok(Some(9))),
             (&[("x", 4), ("?", 0), ("x", 9)], Err("damaged")),

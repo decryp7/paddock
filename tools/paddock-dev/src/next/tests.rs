@@ -116,6 +116,12 @@ fn a_red_run_is_the_last_word_of_its_workflow_on_the_newest_commit() {
         ("red", vec![red(9)], Ok(Some(9))),
         ("green", vec![run(9, "ci.yml", HEAD, "success")], Ok(None)),
         ("cancelled", vec![run(9, "ci.yml", HEAD, "cancelled")], Ok(None)),
+        (
+            "red, then cancelled",
+            vec![run(10, "ci.yml", HEAD, "cancelled"), red(9)],
+            Ok(Some(9)),
+        ),
+        ("red, then skipped", vec![run(10, "ci.yml", HEAD, "skipped"), red(9)], Ok(Some(9))),
         ("out of time", vec![run(9, "ci.yml", HEAD, "timed_out")], Ok(Some(9))),
         ("a word nobody knows", vec![run(9, "ci.yml", HEAD, "perhaps")], Err(())),
         ("green after it", vec![run(10, "ci.yml", HEAD, "success"), red(9)], Ok(None)),
@@ -223,14 +229,19 @@ fn a_landing_says_its_branches_and_how_it_ended() {
 
     let file = records::file_of(&place.repo.primary);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    let line = |outcome: &str| {
-        let end = json!({"branch": "feat/tide", "head": HEAD, "outcome": outcome, "ended_at": "2026-12-28T10:00:00Z"});
+    let at_step = |outcome: &str, step: Option<&str>| {
+        let end = json!({"branch": "feat/tide", "head": HEAD, "outcome": outcome, "step": step, "ended_at": "2026-12-28T10:00:00Z"});
         format!("{end}\n")
     };
+    let line = |outcome: &str| at_step(outcome, Some("push-check"));
     let at = 1_798_452_000;
     let rows = [
         (line("stopped"), Fact::Is(Some(at))),
         (line("skipped"), Fact::Is(Some(at))),
+        (at_step("stopped", Some("nightly-hold")), Fact::Is(None)),
+        (line("stopped") + &at_step("stopped", Some("nightly-hold")), Fact::Is(Some(at))),
+        (at_step("stopped", None), Fact::NotKnown(NO_STEP)),
+        (at_step("skipped", None), Fact::Is(Some(at))),
         (line("landed"), Fact::Is(None)),
         (line("stopped") + &line("landed"), Fact::Is(None)),
         (line("sunk"), Fact::NotKnown("the record of the landings can't be read")),
@@ -317,4 +328,75 @@ fn a_command_names_only_plain_branches_and_commits() {
         assert_eq!(land(branch, "1a2b3c4"), None, "{branch}");
     }
     assert_eq!(land("feat/tide", "1a;id"), None);
+}
+
+/// Each source, broken: "can't be read" never becomes "no".
+#[test]
+fn a_source_that_cannot_be_read_is_no_answer() {
+    type Break = fn(&Place<'_>, &Path);
+    type Ask = fn(&Place<'_>) -> Option<&'static str>;
+    let command: Ask = |p| p.command("feat/tide").not_known();
+    let no_git: Break = |_, root| std::fs::write(root.join(".git/HEAD"), "torn").unwrap();
+    let rows: [(&str, Break, Ask, &str); 6] = [
+        (
+            "the lock of the waits",
+            |p, root| {
+                std::fs::create_dir_all(crate::wait_lock::worktree_lock(
+                    &crate::wait_lock::dir_for(&p.repo.common_dir),
+                    &canonical(root),
+                ))
+                .unwrap()
+            },
+            command,
+            "the lock of the waits",
+        ),
+        (
+            "git, for the branch",
+            no_git,
+            |p| p.red("feat/tide").not_known(),
+            "where the branch is",
+        ),
+        ("git, for the checkouts", no_git, command, "where the branch is checked out"),
+        (
+            "the state of the checkout",
+            |p, root| {
+                let shut = WorktreeInfo {
+                    path: root.display().to_string(),
+                    head: HEAD.into(),
+                    branch: Some("feat/tide".into()),
+                    detached: false,
+                    locked: None,
+                    folder: Folder::NotKnown("shut".into()),
+                };
+                p.seen.checkouts.set(Ok(vec![shut])).unwrap();
+            },
+            command,
+            "the checkout of the branch",
+        ),
+        (
+            "the record of the landings",
+            |p, _| std::fs::create_dir_all(records::file_of(&p.repo.primary)).unwrap(),
+            |p| p.stopped("feat/tide", 0).not_known(),
+            "the record of the landings",
+        ),
+        (
+            "the folder of the runs",
+            |p, _| {
+                std::fs::remove_dir(&p.runs).unwrap();
+                std::fs::write(&p.runs, "no folder").unwrap();
+            },
+            command,
+            UNREAD,
+        ),
+    ];
+    for (name, damage, ask, reason) in rows {
+        let w = world();
+        let place = w.place(&YES, runs(&[]));
+        assert_eq!(ask(&place), None, "{name}: whole");
+        let w = world();
+        let place = w.place(&YES, runs(&[]));
+        damage(&place, &w.root);
+        let why = ask(&place);
+        assert!(why.is_some_and(|why| why.contains(reason)), "{name}: {why:?}");
+    }
 }

@@ -1,8 +1,8 @@
 //! The judgement: each finding with every fact as a value, not known and "has none".
 
 use devkit_next::{
-    Active, Clearance, Fact, Facts, Finding, Kind, Landing, Nightly, RedRun, Stage, What, Work,
-    judge,
+    Active, Clearance, Fact, Facts, Finding, Kind, Landing, Maybe, Nightly, RedRun, Stage, What,
+    Work, judge,
 };
 
 /// 28 December 2026, 10:00 at UTC+8.
@@ -72,6 +72,10 @@ fn missing(f: &Facts) -> Vec<What> {
     judged.not_known.into_iter().map(|n| n.what).collect()
 }
 
+fn maybe(f: &Facts) -> Vec<Maybe> {
+    judge(f).maybe
+}
+
 fn lies(entry: u32) -> Kind {
     Kind::Cleared {
         entry,
@@ -123,6 +127,7 @@ fn check(rows: Vec<Row>) {
     for (name, facts, found, not_known) in rows {
         assert_eq!(kinds(&facts), found, "{name}");
         assert_eq!(missing(&facts), not_known, "{name}");
+        assert_eq!(maybe(&facts), [], "{name}");
     }
 }
 
@@ -246,7 +251,7 @@ fn an_entry_that_needs_hands_is_named_when_nobody_works_on_it() {
         assert_eq!(kinds(&base), only, "{name}");
         let helper = with(base.clone(), |f| f.helpers = Fact::Is(1));
         assert_eq!(judge(&helper).findings, [], "{name}: a helper works");
-        assert_eq!(missing(&helper), [], "{name}: a helper works");
+        assert_eq!(maybe(&helper), [], "{name}: a helper works");
         let command = |c: Fact<bool>| {
             with(base.clone(), |f| {
                 f.helpers = Fact::NotKnown(WHY);
@@ -257,12 +262,15 @@ fn an_entry_that_needs_hands_is_named_when_nobody_works_on_it() {
         };
         let runs = command(Fact::Is(true));
         assert_eq!(kinds(&runs), [], "{name}: a command is enough");
-        assert_eq!(missing(&runs), [], "{name}: a command is enough");
+        assert_eq!(maybe(&runs), [], "{name}: a command is enough");
         let since = judge(&base).findings[0].since;
-        let maybe = [What::Work(Box::new(Finding {
-            kind: kind.clone(),
-            since,
-        }))];
+        let still = [Maybe {
+            finding: Finding {
+                kind: kind.clone(),
+                since,
+            },
+            why: vec![WHY],
+        }];
         for unknown in [
             command(Fact::Is(false)),
             with(base.clone(), |f| {
@@ -272,7 +280,7 @@ fn an_entry_that_needs_hands_is_named_when_nobody_works_on_it() {
             }),
         ] {
             assert_eq!(kinds(&unknown), [], "{name}: not known is not nobody");
-            assert_eq!(missing(&unknown), maybe, "{name}: not known is not nobody");
+            assert_eq!(maybe(&unknown), still, "{name}: not known is not nobody");
         }
         let none = with(command(Fact::HasNone), |f| f.helpers = Fact::HasNone);
         assert_eq!(kinds(&none), only, "{name}: nothing to ask");
@@ -301,7 +309,7 @@ fn a_landing_of_the_entry_is_somebody_at_work() {
     );
     let unnamed = judge(&landing(None));
     assert_eq!(unnamed.findings, []);
-    assert!(matches!(unnamed.not_known[0].what, What::Work(_)));
+    assert_eq!(unnamed.maybe.len(), 1);
 }
 
 /// The repair of a stopped landing doesn't have to wait for another one.
@@ -419,6 +427,26 @@ fn a_free_place_is_said_beside_a_landing_and_not_before_work_that_can_land() {
             "somebody repairs what can't land",
             with(free(facts(vec![stopped()])), |f| f.helpers = Fact::Is(1)),
             place(vec![], None),
+            vec![],
+        ),
+        // The nightly is the nearest step: a new landing would end there as well.
+        (
+            "its landing stopped, and the nightly holds",
+            with(free(facts(vec![stopped()])), |f| {
+                f.nightly = Fact::Is(Nightly::Holds { run: 90, jobs: 1 })
+            }),
+            vec![
+                Kind::Nightly {
+                    run: 90,
+                    jobs: 1,
+                    holds: vec![7],
+                },
+                Kind::Free {
+                    ready: 250,
+                    held: vec![7],
+                    by: Some(90),
+                },
+            ],
             vec![],
         ),
         (

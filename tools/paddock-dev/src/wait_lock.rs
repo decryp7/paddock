@@ -547,7 +547,7 @@ impl Drop for WorktreeLock {
 }
 
 /// The lock file of the waits in the worktree at `root`.
-fn worktree_lock(dir: &Path, root: &Path) -> PathBuf {
+pub(crate) fn worktree_lock(dir: &Path, root: &Path) -> PathBuf {
     dir.join("worktrees").join(file_name(&root.display().to_string()))
 }
 

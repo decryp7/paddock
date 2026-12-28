@@ -111,14 +111,25 @@ fn what_hangs_on_an_unknown_helper_names_its_step_all_the_same() {
             run: 50,
             since: Some(NOW - 600),
         })),
+        command: Fact::NotKnown("its folder isn't recorded"),
         ..cleared(7, "work/7")
     };
+    let mut f = facts(vec![red]);
+    f.nightly = Fact::NotKnown("the server doesn't answer");
     assert_eq!(
-        said(&facts(vec![red])),
-        "Nothing stands still in what could be read (7 facts). The rest is below.\n\
+        said(&f),
+        "Nothing is certain; 1 may stand still (5 facts read).\n\
+         MAY STAND STILL (1)\n  \
+         7 has the red run 50 for 10 min, and nobody works on it. Next: triage 50\n    \
+         Not certain: only the end of a turn tells it; its folder isn't recorded\n\
          NOT KNOWN (1)\n  \
-         whether somebody works on 7: only the end of a turn tells it. If nobody does: 7 has the red run 50 for 10 min, and nobody works \
-         on it. Next: triage 50"
+         whether a red nightly holds landings: the server doesn't answer. Look again with next"
+    );
+    let data = json(&judge(&f), NOW, &Without::default(), &Tool);
+    let one = &data["mayStandStill"][0];
+    assert_eq!(
+        (&one["ifNobodyWorks"]["key"], &one["why"][1]),
+        (&"red 7 50".into(), &"its folder isn't recorded".into())
     );
 }
 

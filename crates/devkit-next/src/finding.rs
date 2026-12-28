@@ -123,8 +123,15 @@ pub enum What {
     Stopped,
     /// Whether a branch has a red run.
     Runs,
-    /// Whether somebody works on it. If nobody does, it is this finding.
-    Work(Box<Finding>),
+}
+
+/// It stands still if nobody works on it, and whether somebody does is not known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Maybe {
+    /// What would stand still.
+    pub finding: Finding,
+    /// Every reason why it is not known.
+    pub why: Vec<&'static str>,
 }
 
 /// The judgement.
@@ -132,7 +139,9 @@ pub enum What {
 pub struct Judged {
     /// What stands still.
     pub findings: Vec<Finding>,
-    /// What nobody can say.
+    /// What stands still if nobody works on it.
+    pub maybe: Vec<Maybe>,
+    /// What else nobody can say.
     pub not_known: Vec<NotKnown>,
     /// How many facts were read. 0: nothing could be.
     pub read: usize,
@@ -254,7 +263,7 @@ fn entry(facts: &Facts, e: &Active, out: &mut Judged) {
         match works(facts, e) {
             Ok(true) => {}
             Ok(false) => out.findings.push(finding),
-            Err(why) => out.miss(What::Work(Box::new(finding)), Some(entry), why),
+            Err(why) => out.maybe.push(Maybe { finding, why }),
         }
     } else if let Some(c) = cleared
         .filter(holds)
@@ -272,8 +281,9 @@ fn entry(facts: &Facts, e: &Active, out: &mut Judged) {
     }
 }
 
-/// Whether somebody works on `e`: a helper of the session, a command in one of its checkouts or a landing of it. "Nobody" needs every answer.
-fn works(facts: &Facts, e: &Active) -> Result<bool, &'static str> {
+/// Whether somebody works on `e`: a helper of the session, a command in one of its checkouts or a landing of it. "Nobody" needs every
+/// answer; without one, every reason counts, because each has its own way out.
+fn works(facts: &Facts, e: &Active) -> Result<bool, Vec<&'static str>> {
     let landing = match &facts.landing {
         Fact::Is(Landing::Runs(Some(branches))) => {
             Fact::Is(branches.iter().any(|b| e.branches.contains(b)))
@@ -292,7 +302,7 @@ fn works(facts: &Facts, e: &Active) -> Result<bool, &'static str> {
     if all.iter().any(|f| **f == Fact::Is(true)) {
         return Ok(true);
     }
-    all.iter()
-        .find_map(|f| f.not_known())
-        .map_or(Ok(false), Err)
+    let mut why: Vec<&'static str> = all.iter().filter_map(|f| f.not_known()).collect();
+    why.dedup();
+    if why.is_empty() { Ok(false) } else { Err(why) }
 }

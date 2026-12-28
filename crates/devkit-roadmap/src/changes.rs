@@ -301,6 +301,11 @@ impl Roadmap {
         if goes_on {
             return Ok(());
         }
+        self.may_begin(limits)
+    }
+
+    /// Whether something new may be built. An urgent entry takes no place, so the place beside it is free.
+    pub fn may_begin(&self, limits: &Limits) -> Result<(), Refusal> {
         self.place(State::Building, limits, None)
     }
 

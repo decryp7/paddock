@@ -1,6 +1,6 @@
 //! The facts, and the port they come through.
 
-use devkit_roadmap::{Entry, Roadmap, Settings, Stand, State};
+use devkit_roadmap::{Entry, Roadmap, Settings, Stand};
 
 /// One fact.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,7 +97,7 @@ pub struct Facts {
 /// What the roadmap says of the work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Work {
-    /// Whether fewer entries are being built than may be, urgent ones counted too.
+    /// Whether the roadmap would let another entry begin.
     pub free: bool,
     /// How many entries could be.
     pub ready: usize,
@@ -170,10 +170,8 @@ impl Work {
             .iter()
             .filter_map(|e| Active::read(map, e, eyes))
             .collect();
-        // An urgent entry takes no place by the roadmap's limit, but it is being built as well.
-        let built = |e: &&Entry| e.state == State::Building && !e.branch.is_empty();
         Work {
-            free: map.open().iter().filter(built).count() < settings.limits.building,
+            free: map.may_begin(&settings.limits).is_ok(),
             ready: map.ready_to_start().count(),
             active,
         }

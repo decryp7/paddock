@@ -17,6 +17,6 @@ mod said;
 mod without;
 
 pub use fact::{Active, Clearance, Eyes, Fact, Facts, Landing, Nightly, RedRun, Stage, Work};
-pub use finding::{Finding, Judged, Kind, NotKnown, What, judge};
+pub use finding::{Finding, Judged, Kind, Maybe, NotKnown, What, judge};
 pub use said::{Steps, json, page};
 pub use without::Without;

@@ -1,6 +1,6 @@
 //! The judgement in words. Every text is ours: entries stand here as numbers, and a branch only in a command that the caller made.
 
-use crate::finding::{Finding, Judged, Kind, NotKnown, What};
+use crate::finding::{Finding, Judged, Kind, Maybe, NotKnown, What};
 use crate::without::Without;
 use devkit_roadmap::length;
 use serde_json::{Value, json as object};
@@ -27,7 +27,13 @@ pub trait Steps {
 pub fn page(judged: &Judged, now: i64, without: &Without, steps: &dyn Steps) -> String {
     let mut lines = Vec::new();
     if judged.findings.is_empty() {
-        lines.push(if judged.not_known.is_empty() {
+        lines.push(if !judged.maybe.is_empty() {
+            format!(
+                "Nothing is certain; {} may stand still ({} facts read).",
+                judged.maybe.len(),
+                judged.read
+            )
+        } else if judged.not_known.is_empty() {
             format!("Nothing stands still ({} facts read).", judged.read)
         } else if judged.read == 0 {
             "Nothing could be read.".into()
@@ -42,9 +48,27 @@ pub fn page(judged: &Judged, now: i64, without: &Without, steps: &dyn Steps) -> 
         let line = |f: &Finding| format!("  {}. Next: {}", text(f, now), next(f, steps));
         lines.extend(judged.findings.iter().map(line));
     }
+    if !judged.maybe.is_empty() {
+        lines.push(format!("MAY STAND STILL ({})", judged.maybe.len()));
+        let line = |m: &Maybe| {
+            let (text, next) = (text(&m.finding, now), next(&m.finding, steps));
+            format!(
+                "  {text}. Next: {next}\n    Not certain: {}",
+                m.why.join("; ")
+            )
+        };
+        lines.extend(judged.maybe.iter().map(line));
+    }
     if !judged.not_known.is_empty() {
         lines.push(format!("NOT KNOWN ({})", judged.not_known.len()));
-        let line = |n: &NotKnown| format!("  {}: {}. {}", what(n), n.why, after(n, now, steps));
+        let line = |n: &NotKnown| {
+            format!(
+                "  {}: {}. Look again with {}",
+                what(n),
+                n.why,
+                steps.again()
+            )
+        };
         lines.extend(judged.not_known.iter().map(line));
     }
     let words = without.words();
@@ -76,20 +100,12 @@ pub fn json(judged: &Judged, now: i64, without: &Without, steps: &dyn Steps) -> 
             "next": next(f, steps),
         })
     };
-    let not_known = |n: &NotKnown| {
-        object!({
-            "what": what(n),
-            "entries": n.entries,
-            "why": n.why,
-            "ifNobodyWorks": match &n.what {
-                What::Work(f) => finding(f),
-                _ => Value::Null,
-            },
-        })
-    };
+    let maybe = |m: &Maybe| object!({"ifNobodyWorks": finding(&m.finding), "why": m.why});
+    let not_known = |n: &NotKnown| object!({"what": what(n), "entries": n.entries, "why": n.why});
     object!({
         "now": now,
         "standsStill": judged.findings.iter().map(finding).collect::<Vec<_>>(),
+        "mayStandStill": judged.maybe.iter().map(maybe).collect::<Vec<_>>(),
         "notKnown": judged.not_known.iter().map(not_known).collect::<Vec<_>>(),
         "factsRead": judged.read,
         "leftOut": without.words(),
@@ -206,14 +222,5 @@ fn what(n: &NotKnown) -> String {
         What::Clearance => format!("whether the review of {of} still holds"),
         What::Stopped => format!("how the last landing of {of} ended"),
         What::Runs => format!("whether {of} has a red run"),
-        What::Work(_) => format!("whether somebody works on {of}"),
-    }
-}
-
-/// What to do about something that is not known.
-fn after(n: &NotKnown, now: i64, steps: &dyn Steps) -> String {
-    match &n.what {
-        What::Work(f) => format!("If nobody does: {}. Next: {}", text(f, now), next(f, steps)),
-        _ => format!("Look again with {}", steps.again()),
     }
 }

@@ -1,5 +1,6 @@
 // ci-runs-reader: `./dev next` reads the runs of a few branches through the one Gitea reader; no pass/fail verdict on a commit
-//! What `./dev next` sees: the facts of [`devkit_next`], each from the place that owns it. It changes nothing.
+//! What `./dev next` sees: the facts of [`devkit_next`], each from the place that owns it. It changes nothing in the roadmap, on
+//! the server or in a branch; the landing's judgement of a cleared commit may try a merge, which leaves loose objects in git's folder.
 //!
 //! What git or the server says never stands in a fact. The fact has a reason of our own, and the foreign words are kept, masked, for
 //! somebody who asks for them ([`Place::words`]).
@@ -7,6 +8,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::ci_runs::client::{Client, RunInfo, encode_path};
+use crate::ci_runs::dispatch_guards::passed_over;
 use crate::ci_runs::nightly_hold::Hold;
 use crate::http::Http;
 use crate::land::records;
@@ -25,7 +27,9 @@ use std::time::Duration;
 const ELSEWHERE: &str = "its branch is in another repository";
 const UNREAD: &str = "the commands that run here can't all be read";
 /// A machine that records no commands knows only that one runs.
-const NO_FOLDER: &str = "a command runs and its folder isn't recorded (`record = true` in the config.toml of `run` records it)";
+const NO_FOLDER: &str = "a command runs and this computer doesn't record where (`record = true` in the config.toml of `run` changes that)";
+
+const NO_STEP: &str = "its landing stopped, and the older record doesn't say at which step";
 
 /// How long all questions to the server may take together: a person waits for the page, which then names what was not read.
 pub const TIME: Duration = Duration::from_secs(20);
@@ -149,6 +153,8 @@ impl Eyes for Place<'_> {
             Ok(None) => Fact::Is(None),
             Ok(Some(end)) => match end.outcome.as_str() {
                 "landed" => Fact::Is(None),
+                // Records of before 29 December 2026 have no step: it may have been the red nightly only.
+                "stopped" if end.step.is_none() => Fact::NotKnown(NO_STEP),
                 "stopped" | "skipped" => Fact::Is(Some(end.ended)),
                 other => self.lost(reason, &format!("a landing that ended as {other}")),
             },
@@ -208,7 +214,7 @@ impl Eyes for Place<'_> {
     }
 
     fn helpers(&self) -> Fact<usize> {
-        Fact::NotKnown("this command can't see the helpers of a session")
+        Fact::NotKnown("the helpers of a session can't be seen from here (whoever leads the session knows)")
     }
 }
 
@@ -240,14 +246,15 @@ fn runs_in(here: &Here, root: &Path) -> Result<bool, (&'static str, String)> {
 }
 
 /// The oldest red run at the commit `head` that is the newest of its workflow. A newer run that goes on, or one of another commit, says that
-/// the red one is not the last word.
+/// the red one is not the last word. A cancelled or skipped run says nothing.
 fn red_at(runs: &[RunInfo], head: &str) -> Result<Option<RedRun>, String> {
-    let newest = |r: &&RunInfo| !runs.iter().any(|o| o.workflow() == r.workflow() && o.id > r.id);
+    let runs = || runs.iter().filter(|r| !passed_over(&r.conclusion));
+    let newest = |r: &&RunInfo| !runs().any(|o| o.workflow() == r.workflow() && o.id > r.id);
     let mut red: Option<RedRun> = None;
-    for run in runs.iter().filter(newest).filter(|r| r.finished() && r.head_sha == head) {
+    for run in runs().filter(newest).filter(|r| r.finished() && r.head_sha == head) {
         match run.conclusion.as_str() {
             "failure" | "timed_out" => {}
-            "success" | "cancelled" | "skipped" | "neutral" => continue,
+            "success" | "neutral" => continue,
             other => return Err(format!("run {} ended as {other:?}", run.id)),
         }
         if red.as_ref().is_none_or(|r| run.id < r.run) {
