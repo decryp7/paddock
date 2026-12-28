@@ -47,7 +47,7 @@ pub use still::idle;
 pub use store::{
     DONE_FILE, Error, NOTES_FOLDER, OPEN_FILE, Push, SETTINGS_FILE, Snapshot, Store, Written,
 };
-pub use time::Now;
+pub use time::{Now, length, moment};
 /// A date or a moment as the files hold it.
 pub use toml::value::Datetime;
 pub use view::{Filter, Overview, Warning, overview, show, warnings};

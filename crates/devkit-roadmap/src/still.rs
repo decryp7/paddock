@@ -1,10 +1,10 @@
-//! Cleared work that lies still.
+//! Work that could go on: cleared entries that lie still, and entries that could begin.
 
-use crate::entry::{Entry, State};
+use crate::entry::{Entry, Kind, State};
 use crate::roadmap::Roadmap;
 use crate::sight::Sight;
 use crate::view::{Warning, cards};
-use crate::ways::to_clear;
+use crate::ways::{Stand, to_clear};
 
 /// Cleared work that lies still or was changed after its review, and what could not be measured. Cheap enough to follow every write.
 pub fn idle(map: &Roadmap, sight: &dyn Sight) -> (Vec<Warning>, Vec<String>) {
@@ -56,4 +56,16 @@ pub fn idle(map: &Roadmap, sight: &dyn Sight) -> (Vec<Warning>, Vec<String>) {
         }
     }
     (found, unread)
+}
+
+impl Roadmap {
+    /// The work that somebody could begin now: wanted, without an owner, without an open need, and no heading of other work.
+    pub fn ready_to_start(&self) -> impl Iterator<Item = &Entry> {
+        self.open().iter().filter(|e| {
+            e.kind == Kind::Work
+                && e.owner.is_none()
+                && self.stand(e) == Stand::Next
+                && self.waits_for(e).is_empty()
+        })
+    }
 }

@@ -1094,6 +1094,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "devkit-next"
+version = "0.1.0"
+dependencies = [
+ "devkit-roadmap",
+ "paddock-testkit",
+ "paddock-workspace-hack",
+ "serde_json",
+]
+
+[[package]]
 name = "devkit-roadmap"
 version = "0.1.0"
 dependencies = [

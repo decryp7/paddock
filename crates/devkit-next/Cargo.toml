@@ -1,0 +1,23 @@
+[package]
+name = "devkit-next"
+version = "0.1.0"
+description = "Says what stands still in a project and what its next step is: judges the facts of a roadmap, a landing, a nightly and a CI server, where a fact that could not be read is never taken for an answer. It reads and changes nothing itself."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = ["decryp7"]
+
+[lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
+[dependencies]
+devkit-roadmap = { workspace = true }
+paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
+serde_json = "1"
+
+[dev-dependencies]
+paddock-testkit = { workspace = true }
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122): nothing.
+test-reads = []

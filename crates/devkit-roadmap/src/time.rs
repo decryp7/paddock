@@ -75,8 +75,13 @@ pub(crate) fn seconds(at: &Datetime, offset: i64) -> Option<i64> {
     Some(moment.as_second())
 }
 
+/// The moment `at` names, in seconds since the Unix epoch; `None` for a day alone, which is no moment.
+pub fn moment(at: &Datetime) -> Option<i64> {
+    at.time.and_then(|_| seconds(at, 0))
+}
+
 /// A length of time as a person says it: `5 min`, `3 h`, `2 d`.
-pub(crate) fn length(secs: i64) -> String {
+pub fn length(secs: i64) -> String {
     match secs {
         ..3_600 => format!("{} min", secs.max(0) / 60),
         3_600..DAY => format!("{} h", secs / 3_600),

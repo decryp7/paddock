@@ -1,0 +1,266 @@
+//! The judgement: facts in, findings out.
+
+use crate::fact::{Active, Clearance, Fact, Facts, Landing, Nightly, Stage, Work};
+
+/// Something that stands still.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    /// What.
+    pub kind: Kind,
+    /// Since when, in seconds since the Unix epoch, when the roadmap or the run says it.
+    pub since: Option<i64>,
+}
+
+/// What stands still.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kind {
+    /// The nightly is red without a recorded fix.
+    Nightly {
+        /// Its run.
+        run: u64,
+        /// How many jobs are red without one.
+        jobs: usize,
+        /// The cleared entries that can't land because of it.
+        holds: Vec<u32>,
+    },
+    /// An entry is cleared and no landing runs.
+    Cleared {
+        /// The entry.
+        entry: u32,
+        /// Its branch.
+        branch: String,
+        /// The cleared commit.
+        commit: String,
+    },
+    /// The last landing of a cleared entry stopped, and nobody works on it.
+    Stopped {
+        /// The entry.
+        entry: u32,
+    },
+    /// The branch moved on after its review, and nobody works on it.
+    Changed {
+        /// The entry.
+        entry: u32,
+    },
+    /// The branch has a red run, and nobody works on it.
+    Red {
+        /// The entry.
+        entry: u32,
+        /// The run.
+        run: u64,
+    },
+    /// An entry is in building or in review, and nobody works on it.
+    Idle {
+        /// The entry.
+        entry: u32,
+        /// Whether it is in review.
+        review: bool,
+    },
+    /// Nothing is built, and there is work that could begin.
+    Free {
+        /// How many entries could.
+        ready: usize,
+        /// The cleared entries that a red nightly holds.
+        held: Vec<u32>,
+        /// That nightly.
+        by: Option<u64>,
+    },
+}
+
+/// Something nobody can say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotKnown {
+    /// What.
+    pub what: What,
+    /// The entries it is about.
+    pub entries: Vec<u32>,
+    /// Why.
+    pub why: &'static str,
+}
+
+/// What is not known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum What {
+    /// What the roadmap says.
+    Roadmap,
+    /// Whether a landing runs.
+    Landing,
+    /// Whether the nightly holds landings.
+    Nightly,
+    /// Whether a clearance still holds.
+    Clearance,
+    /// How the last landing of an entry ended.
+    Stopped,
+    /// Whether a branch has a red run.
+    Runs,
+    /// Whether somebody works on it. If nobody does, it is this finding.
+    Work(Box<Finding>),
+}
+
+/// The judgement.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Judged {
+    /// What stands still.
+    pub findings: Vec<Finding>,
+    /// What nobody can say.
+    pub not_known: Vec<NotKnown>,
+    /// How many facts were read. 0: nothing could be.
+    pub read: usize,
+}
+
+impl Judged {
+    /// Counts `fact`, and notes when it is not known.
+    fn look<T>(&mut self, fact: &Fact<T>, what: What, entry: Option<u32>) {
+        self.read += usize::from(fact.is().is_some());
+        if let Some(why) = fact.not_known() {
+            self.miss(what, entry, why);
+        }
+    }
+
+    fn miss(&mut self, what: What, entry: Option<u32>, why: &'static str) {
+        let same = |n: &&mut NotKnown| n.what == what && n.why == why;
+        match self.not_known.iter_mut().find(same) {
+            Some(known) => known.entries.extend(entry),
+            None => self.not_known.push(NotKnown {
+                what,
+                entries: entry.into_iter().collect(),
+                why,
+            }),
+        }
+    }
+}
+
+/// Whether landings are held, by which nightly; `None`: not known.
+fn held_by(nightly: &Fact<Nightly>) -> Option<Option<u64>> {
+    match nightly {
+        Fact::Is(Nightly::Holds { run, .. }) => Some(Some(*run)),
+        Fact::Is(Nightly::Clear) | Fact::HasNone => Some(None),
+        Fact::NotKnown(_) => None,
+    }
+}
+
+/// Judges `facts`. A finding needs all its facts: with one of them not known it isn't said, and the missing fact is.
+pub fn judge(facts: &Facts) -> Judged {
+    let mut out = Judged::default();
+    out.look(&facts.work, What::Roadmap, None);
+    out.look(&facts.landing, What::Landing, None);
+    out.look(&facts.nightly, What::Nightly, None);
+    out.read += usize::from(facts.helpers.is().is_some());
+    let none = Work {
+        free: false,
+        ready: 0,
+        active: Vec::new(),
+    };
+    let work = facts.work.is().unwrap_or(&none);
+    for e in &work.active {
+        entry(facts, e, &mut out);
+    }
+    let cleared = || {
+        work.active.iter().filter_map(|e| match &e.stage {
+            Stage::Cleared(c) => Some((e.id, c)),
+            Stage::Building | Stage::Review => None,
+        })
+    };
+    let held: Vec<u32> = cleared()
+        .filter(|(_, c)| c.holds == Fact::Is(true))
+        .map(|(id, _)| id)
+        .collect();
+    if let Fact::Is(Nightly::Holds { run, jobs }) = facts.nightly {
+        let holds = held.clone();
+        let kind = Kind::Nightly { run, jobs, holds };
+        out.findings.insert(0, Finding { kind, since: None });
+    }
+    // Building, review and landing go on side by side, so a free place is one also while a landing runs. Something that could land
+    // comes first; what the nightly holds can't.
+    let known = cleared().all(|(_, c)| c.holds.not_known().is_none());
+    if let (true, true, Some(by), None) = (
+        work.free && work.ready > 0,
+        known,
+        held_by(&facts.nightly),
+        facts.landing.not_known(),
+    ) {
+        let waits = by.is_none() && !held.is_empty() && facts.landing == Fact::Is(Landing::None);
+        if !waits {
+            let held = if by.is_some() { held } else { Vec::new() };
+            let ready = work.ready;
+            let kind = Kind::Free { ready, held, by };
+            out.findings.push(Finding { kind, since: None });
+        }
+    }
+    out
+}
+
+/// What is said of one entry: the nearest step only.
+fn entry(facts: &Facts, e: &Active, out: &mut Judged) {
+    let entry = e.id;
+    out.look(&e.red, What::Runs, Some(entry));
+    out.read += usize::from(e.command.is().is_some());
+    let cleared = match &e.stage {
+        Stage::Cleared(c) => Some(c),
+        Stage::Building | Stage::Review => None,
+    };
+    if let Some(c) = cleared {
+        out.look(&c.holds, What::Clearance, Some(entry));
+        out.look(&c.stopped, What::Stopped, Some(entry));
+    }
+    let free = facts.landing == Fact::Is(Landing::None) && held_by(&facts.nightly) == Some(None);
+    let holds = |c: &&Clearance| c.holds == Fact::Is(true) && free;
+    // What needs a repair waits for whoever makes it, so these are said only when nobody works on the entry.
+    let repair = if let Some(Some(red)) = e.red.is() {
+        let run = red.run;
+        Some((Kind::Red { entry, run }, red.since))
+    } else if cleared.is_some_and(|c| c.holds == Fact::Is(false)) {
+        Some((Kind::Changed { entry }, None))
+    } else if let Some(Some(at)) = cleared.filter(holds).and_then(|c| c.stopped.is()) {
+        Some((Kind::Stopped { entry }, Some(*at)))
+    } else if cleared.is_none() {
+        let review = e.stage == Stage::Review;
+        Some((Kind::Idle { entry, review }, None))
+    } else {
+        None
+    };
+    if let Some((kind, since)) = repair {
+        let finding = Finding { kind, since };
+        match works(facts, e) {
+            Ok(true) => {}
+            Ok(false) => out.findings.push(finding),
+            Err(why) => out.miss(What::Work(Box::new(finding)), Some(entry), why),
+        }
+    } else if let Some(c) = cleared
+        .filter(holds)
+        .filter(|c| c.stopped.is() == Some(&None))
+    {
+        let kind = Kind::Cleared {
+            entry,
+            branch: e.branch.clone(),
+            commit: c.commit.clone(),
+        };
+        out.findings.push(Finding {
+            kind,
+            since: e.since,
+        });
+    }
+}
+
+/// Whether somebody works on `e`: a helper of the session, a command in its checkout or a landing of it. "Nobody" needs every answer.
+fn works(facts: &Facts, e: &Active) -> Result<bool, &'static str> {
+    let landing = match &facts.landing {
+        Fact::Is(Landing::Runs(Some(branches))) => Fact::Is(branches.contains(&e.branch)),
+        Fact::Is(Landing::Runs(None)) => Fact::NotKnown("a landing runs and doesn't say of what"),
+        Fact::Is(Landing::None) => Fact::Is(false),
+        Fact::NotKnown(why) => Fact::NotKnown(why),
+        Fact::HasNone => Fact::HasNone,
+    };
+    let helpers = match &facts.helpers {
+        Fact::Is(n) => Fact::Is(*n > 0),
+        Fact::NotKnown(why) => Fact::NotKnown(why),
+        Fact::HasNone => Fact::HasNone,
+    };
+    let all = [&helpers, &e.command, &landing];
+    if all.iter().any(|f| **f == Fact::Is(true)) {
+        return Ok(true);
+    }
+    all.iter()
+        .find_map(|f| f.not_known())
+        .map_or(Ok(false), Err)
+}

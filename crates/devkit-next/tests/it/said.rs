@@ -1,0 +1,200 @@
+//! The page and the data.
+
+use devkit_next::{
+    Active, Clearance, Fact, Facts, Landing, Nightly, RedRun, Stage, Steps, Without, Work, json,
+    judge, page,
+};
+
+struct Tool;
+
+impl Steps for Tool {
+    fn land(&self, branch: &str, commit: &str) -> Option<String> {
+        (!branch.contains('$')).then(|| format!("land {branch}@{commit}"))
+    }
+    fn clear(&self, entry: u32) -> String {
+        format!("cleared {entry}")
+    }
+    fn show(&self, entry: u32) -> String {
+        format!("show {entry}")
+    }
+    fn why_red(&self, run: u64) -> String {
+        format!("triage {run}")
+    }
+    fn nightly(&self) -> String {
+        "file the jobs".into()
+    }
+    fn overview(&self) -> String {
+        "the roadmap".into()
+    }
+    fn again(&self) -> String {
+        "next".into()
+    }
+}
+
+const NOW: i64 = 1_000_000;
+
+fn cleared(id: u32, branch: &str) -> Active {
+    Active {
+        id,
+        branch: branch.into(),
+        stage: Stage::Cleared(Clearance {
+            commit: "1a2b3c4".into(),
+            holds: Fact::Is(true),
+            stopped: Fact::Is(None),
+        }),
+        since: Some(NOW - 7_800),
+        red: Fact::Is(None),
+        command: Fact::Is(false),
+    }
+}
+
+fn facts(active: Vec<Active>) -> Facts {
+    Facts {
+        now: NOW,
+        work: Fact::Is(Work {
+            free: false,
+            ready: 3,
+            active,
+        }),
+        landing: Fact::Is(Landing::None),
+        nightly: Fact::Is(Nightly::Clear),
+        helpers: Fact::NotKnown("only the end of a turn tells it"),
+    }
+}
+
+fn said(f: &Facts) -> String {
+    page(&judge(f), NOW, &Without::default(), &Tool)
+}
+
+#[test]
+fn nothing_stands_still_is_said_only_when_everything_was_read() {
+    let mut f = facts(vec![]);
+    assert_eq!(said(&f), "Nothing stands still (3 facts read).");
+    f.nightly = Fact::NotKnown("the server doesn't answer");
+    assert_eq!(
+        said(&f),
+        "Nothing stands still in what could be read (2 facts). The rest is below.\n\
+         NOT KNOWN (1)\n  \
+         whether a red nightly holds landings: the server doesn't answer. Look again with next"
+    );
+}
+
+#[test]
+fn a_line_says_what_since_when_and_what_to_do() {
+    assert_eq!(
+        said(&facts(vec![cleared(7, "work/7")])),
+        "STANDS STILL (1)\n  7 is cleared for 2 h and no landing runs. Next: land work/7@1a2b3c4"
+    );
+}
+
+/// The name could run something else when somebody copies the line.
+#[test]
+fn a_branch_with_an_unusual_name_stands_nowhere() {
+    let f = facts(vec![cleared(7, "work/$(id)")]);
+    let text = said(&f);
+    assert!(!text.contains("$(id)"), "{text}");
+    assert!(
+        text.contains("unusual name, look at it with show 7"),
+        "{text}"
+    );
+    let data = json(&judge(&f), NOW, &Without::default(), &Tool).to_string();
+    assert!(!data.contains("$(id)"), "{data}");
+}
+
+#[test]
+fn what_hangs_on_an_unknown_helper_names_its_step_all_the_same() {
+    let red = Active {
+        red: Fact::Is(Some(RedRun {
+            run: 50,
+            since: Some(NOW - 600),
+        })),
+        ..cleared(7, "work/7")
+    };
+    assert_eq!(
+        said(&facts(vec![red])),
+        "Nothing stands still in what could be read (7 facts). The rest is below.\n\
+         NOT KNOWN (1)\n  \
+         whether somebody works on 7: only the end of a turn tells it. If nobody does: 7 has the red run 50 for 10 min, and nobody works \
+         on it. Next: triage 50"
+    );
+}
+
+#[test]
+fn every_kind_has_its_words_and_its_data() {
+    let mut f = facts(vec![
+        Active {
+            stage: Stage::Building,
+            ..cleared(1, "work/1")
+        },
+        Active {
+            stage: Stage::Review,
+            ..cleared(2, "work/2")
+        },
+        Active {
+            stage: Stage::Cleared(Clearance {
+                commit: "1a2b3c4".into(),
+                holds: Fact::Is(false),
+                stopped: Fact::Is(None),
+            }),
+            ..cleared(3, "work/3")
+        },
+        cleared(4, "work/4"),
+    ]);
+    f.helpers = Fact::Is(0);
+    f.nightly = Fact::Is(Nightly::Holds { run: 90, jobs: 2 });
+    if let Fact::Is(w) = &mut f.work {
+        w.free = true;
+    }
+    assert_eq!(
+        said(&f),
+        "STANDS STILL (5)\n  \
+         the nightly 90 is red, 2 of its jobs have no fix recorded, and it holds 4. Next: file the jobs\n  \
+         1 is in building and nobody works on it. Next: give it to somebody or take it back; show 1\n  \
+         2 is in review and nobody works on it. Next: give it to somebody or take it back; show 2\n  \
+         3 changed after its review, and nobody works on it. Next: a new review, then cleared 3\n  \
+         building is free and 3 entries are ready to begin; 4 wait for the red nightly 90. Next: the roadmap"
+    );
+    let data = json(&judge(&f), NOW, &Without::parse("landing"), &Tool);
+    let all = data["standsStill"].as_array().unwrap();
+    let kinds: Vec<&str> = all.iter().map(|f| f["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["nightly", "idle", "idle", "changed", "free"]);
+    assert_eq!(all[0]["run"], 90);
+    assert_eq!(all[4]["entries"][0], 4);
+    assert_eq!(data["leftOut"][0], "landing");
+    f.nightly = Fact::Is(Nightly::Clear);
+    let stopped = Active {
+        stage: Stage::Cleared(Clearance {
+            commit: "1a2b3c4".into(),
+            holds: Fact::Is(true),
+            stopped: Fact::Is(Some(NOW - 2_400)),
+        }),
+        ..cleared(5, "work/5")
+    };
+    f.work = Fact::Is(Work {
+        free: false,
+        ready: 0,
+        active: vec![stopped],
+    });
+    assert!(said(&f).contains("the landing of 5 stopped 40 min ago, and nobody works on it"));
+}
+
+#[test]
+fn what_a_project_does_not_have_is_named_and_an_unknown_word_has_no_effect() {
+    let without = Without::parse("server, nihgtly");
+    assert!(without.server && without.nightly && !without.landing);
+    let text = page(&judge(&facts(vec![])), NOW, &without, &Tool);
+    assert!(
+        text.ends_with(
+            "Left out, because the project says it has none: server, nightly\nThe project says it has none of something that nobody here \
+             knows: nihgtly. Allowed are server, nightly and landing"
+        ),
+        "{text}"
+    );
+    assert_eq!(Without::parse(""), Without::default());
+    assert_eq!(Without::parse("nightly").words(), ["nightly"]);
+    let odd =
+        paddock_testkit::never_panics(&paddock_testkit::corpus(b"server, nightly landing"), |t| {
+            Without::parse(&String::from_utf8_lossy(t));
+        });
+    assert!(odd.is_empty());
+}

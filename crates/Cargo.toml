@@ -8,6 +8,7 @@ exclude = ["paddock-ipc/fuzz", "paddock-plugin-package/fuzz", "paddock-testplan/
 members = [
     "cargo-paddock-plugin",
     "devkit-build-sweep",
+    "devkit-next",
     "devkit-roadmap",
     "paddock-approvals",
     "paddock-archive",
@@ -91,6 +92,7 @@ tauri = { version = "2.12", default-features = false }
 # the one published to the `decryp7` registry (keep it equal to the crate's `version`); the path is used in the workspace.
 cargo-paddock-plugin = { path = "cargo-paddock-plugin", version = "0.1.0", registry = "decryp7" }
 devkit-build-sweep = { path = "devkit-build-sweep", version = "0.1.0", registry = "decryp7" }
+devkit-next = { path = "devkit-next", version = "0.1.0", registry = "decryp7" }
 devkit-roadmap = { path = "devkit-roadmap", version = "0.1.0", registry = "decryp7" }
 paddock-archive = { path = "paddock-archive", version = "0.1.0", registry = "decryp7" }
 paddock-assistant = { path = "paddock-assistant", version = "0.1.0", registry = "decryp7" }
