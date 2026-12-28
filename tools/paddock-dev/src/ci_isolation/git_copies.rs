@@ -1047,7 +1047,7 @@ mod tests {
         // Broken after it was made: the usertemp line is back, so its bash's /tmp is the job's TMP again.
         std::fs::write(copy.join("etc\\fstab"), FSTAB).unwrap();
         kept.run().went_on_with(&small, "did not pass its check");
-        let without = Start::of(d.path(), &small).changed("git-private.sh", "passes \"$GP_DST\" || exit 3", ":");
+        let without = Start::of(d.path(), &small).changed("git-private.sh", "passes \"$GP_DST\" || exit 30", ":");
         assert_eq!(
             without.run().copy(),
             copy,
@@ -1107,13 +1107,43 @@ mod tests {
         failed.run().went_on_with(&small, "robocopy failed with code 16");
         assert!(failed.folders().is_empty(), "{:?}", failed.folders());
 
+        // Another job makes the folder of the copies in the same moment: this job's own `mkdir` fails, and it goes on.
+        let second = start().changed(
+            "git-private.cmd",
+            "mkdir \"%GP_PARENT%\"",
+            "mkdir \"%GP_PARENT%\" & mkdir \"%GP_PARENT%\"",
+        );
+        let second = Start {
+            runner: "first of two",
+            ..second
+        };
+        second.run().copy();
+
         // The clean-up holds the lock: no step runs meanwhile, and the job waits only its time.
         let copy = start().run().copy();
+        // A good copy that cannot be handed on is not called broken, nor the installed Git when it cannot be.
+        let handed = |file: &str| {
+            start()
+                .changed("git-private.sh", &format!("$(cygpath -u \"${file}\")"), "/no/such/file")
+                .run()
+        };
+        handed("GITHUB_ENV").went_on_with(&small, "ended with code 1");
+        let said = handed("GITHUB_PATH");
+        assert!(!said.ok && said.said.contains("could not be put on the job's PATH"), "{said:?}");
+        assert!(!said.said.contains("does not run"), "{said:?}");
         let lock = copy.with_extension("lock");
         long_unused(&copy);
         let held = try_lock(&lock).unwrap().expect("free after a job's start");
-        let waits = start().changed("git-private.cmd", "%TRY% lss 300", "%TRY% lss 2");
+        // The job that holds it makes a copy under a name that this job gets too: %RANDOM% is the clock in whole seconds.
+        let others = copy.with_extension("part-12345");
+        std::fs::create_dir(&others).unwrap();
+        let waits =
+            start()
+                .changed("git-private.cmd", "%TRY% lss 300", "%TRY% lss 2")
+                .changed("git-private.cmd", "%RANDOM%%RANDOM%", "12345");
         waits.run().went_on_with(&small, "could not be opened in 5 minutes");
+        assert!(others.try_exists().unwrap(), "the copy of the job that holds the lock is gone");
+        std::fs::remove_dir(&others).unwrap();
         assert!(
             std::fs::read_to_string(copy.join("used")).unwrap().starts_with("2020"),
             "nobody took the copy"
@@ -1159,18 +1189,19 @@ mod tests {
     #[test]
     fn a_step_in_the_bash_of_another_git_does_nothing() {
         let d = tempfile::tempdir().unwrap();
-        let (small, other) = (d.path().join("small"), d.path().join("other"));
+        let (small, other, parent) = (d.path().join("small"), d.path().join("other"), d.path().join("copies"));
         small_git(&installed_git(), &small);
         std::fs::create_dir(&other).unwrap();
-        let part = other.join("git-0123456789abcdef.part-1");
+        std::fs::create_dir(&parent).unwrap();
+        let part = parent.join("git-0123456789abcdef.part-1");
         let step = |name: &str| {
             let out = paddock_proc::command(small.join("usr\\bin\\bash.exe"))
                 .arg(PathBuf::from(ACTION).join("git-private.sh"))
                 .arg(name)
                 .env("GP_ROOT", &other)
-                .env("GP_PARENT", &other)
+                .env("GP_PARENT", &parent)
                 .env("GP_NAME", "git-0123456789abcdef")
-                .env("GP_DST", other.join("git-0123456789abcdef"))
+                .env("GP_DST", parent.join("git-0123456789abcdef"))
                 .env("GP_PART", &part)
                 .env("GITHUB_PATH", d.path().join("path"))
                 .output()
@@ -1184,7 +1215,7 @@ mod tests {
         assert!(!part.try_exists().unwrap());
         std::fs::create_dir(&part).unwrap();
         let (code, said) = step("check");
-        assert!(code == Some(1) && said.contains("does not run from the copy"), "{said}");
+        assert!(code == Some(30) && said.contains("does not run from the copy"), "{said}");
     }
 
     /// A folder stands in the lock's place: nobody can open that for writing, and it says nothing about a job.

@@ -3,10 +3,10 @@
 # here may use /tmp, so no here-document and no here-string.
 #
 # From the .cmd: GP_ROOT (the installed Git), and from `make` on GP_PARENT (the folder of the copies), GP_NAME (the key), GP_DST (the copy),
-# GP_PART (the unfinished copy, a name that only this run uses), GP_SCOPE, GP_STARTED and GP_HOW (found or made).
+# GP_PART (the unfinished copy, only while this run holds the lock), GP_SCOPE, GP_STARTED and GP_HOW (found or made).
 #
-# Exit codes: 0 done; 10 an unfinished copy is ready for its check; 20 the job goes on with the installed Git, and that was said. Any other
-# code is a failure that the .cmd tells.
+# Exit codes: 0 done; 10 an unfinished copy is ready for its check; 20 the job goes on with the installed Git, and that was said; 21 it could
+# not be put on the job's PATH; 30 a copy did not pass its check. Any other code is a failure that the .cmd tells.
 #
 # The owner file `paddock-git-owner` of a copy is the one declaration of its format, read by tools/paddock-dev/src/ci_isolation/git_copies.rs:
 #   line 1: paddock-git-copy 1
@@ -33,7 +33,7 @@ use_installed() {
     *'\git-'*.part-*) rm -rf -- "$(cygpath -u "${GP_PART:?}")" || echo "::warning::git-private: a part of $GP_PART is left; the clean-up removes it when it is 2 days old" ;;
   esac
   echo "::warning::git-private: the job goes on with the installed Git ($GP_ROOT), not a private copy: $1"
-  printf '%s\n' "$GP_ROOT\\bin" >> "$(cygpath -u "$GITHUB_PATH")" || exit 1
+  printf '%s\n' "$GP_ROOT\\bin" >> "$(cygpath -u "$GITHUB_PATH")" || exit 21
   exit 20
 }
 
@@ -120,7 +120,7 @@ publish() {
 
 # Run by the bash of the copy at every job's start, for a copy found too: this job's bash and git come from it.
 take() {
-  passes "$GP_DST" || exit 3
+  passes "$GP_DST" || exit 30
   # Inside the lock: two jobs never write the file at once.
   now > /used || exit 1
   printf '%s\n' "PADDOCK_GIT_PRIVATE=$GP_DST" >> "$(cygpath -u "$GITHUB_ENV")" || exit 1
@@ -131,7 +131,7 @@ take() {
 case "${1:-}" in
   key) key ;;
   make) make ;;
-  check) passes "$GP_PART" ;;
+  check) passes "$GP_PART" || exit 30 ;;
   publish) publish ;;
   take) take ;;
   installed) use_installed "$GP_WHY" ;;

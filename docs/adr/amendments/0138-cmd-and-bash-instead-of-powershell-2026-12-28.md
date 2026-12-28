@@ -3,7 +3,8 @@
 - Status: Decided by the user, 28 December 2026: shell scripts (cmd and bash), no PowerShell (roadmap 1863).
 - Amends: ADR [0138](../0138-windows-private-git.md), which does not say how the action is written. Its decisions 1 to 4 stay.
 - Enforcing checks: the tests of `tools/paddock-dev/src/ci_isolation/git_copies.rs` run the action itself on Windows. `removed_names`
-  (`tools/paddock-dev/tests/it/removed_names.rs`) fails when a text of the repository names a way round the execution policy.
+  (`tools/paddock-dev/tests/it/removed_names.rs`) fails when a text of the repository names a way round the execution policy,
+  short spellings included. The apps' own code (`apps/*/app`, `apps/*/crates`) isn't read.
 - Evidence head (ADR 0091), read 2026-12-28: `origin/main` = `d3b17f4c967df9c0e2ae9f154d7b93fa1b8bf576`. No claim here is about released code.
 
 ## Why

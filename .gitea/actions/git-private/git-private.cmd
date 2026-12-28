@@ -10,8 +10,8 @@ rem installed bash: programs of two copies of msys-2.0.dll should not start each
 rem
 rem The key of a copy is made here only (the Rust tool reads copies through their owner file and never makes a key): the git version, the size
 rem and time of usr\bin\msys-2.0.dll, cmd\git.exe and etc\gitconfig, and the tag of the fstab edit. A copy is made under an exclusive lock into
-rem `<name>.part-<number>`, checked by starting its bash and git, and renamed; it is never changed after that, apart from its `used` file (the
-rem time of the last job that took it) and the entries of its `tmp`.
+rem `<name>.part-<number>`, a name that only the holder of the lock has, who alone may delete it. It is checked by starting its bash and git, and
+rem renamed; it is never changed after that, apart from its `used` file (the time of the last job that took it) and the entries of its `tmp`.
 rem
 rem Input: PADDOCK_GIT_SCOPE, `kept` (the copy in <runner folder>\paddock-git, shared by the jobs of the runner) or `job` (a fresh copy in this
 rem job's own folder, for release and signing jobs, which must not run a program that other jobs can write to: ADR 0085, ER-51).
@@ -47,9 +47,10 @@ if "%GP_SCOPE%"=="job" (
   for %%P in ("%RUNNER_TEMP%\..\..\..") do set "GP_PARENT=%%~fP\paddock-git"
 )
 set "GP_DST=%GP_PARENT%\%GP_NAME%"
-set "GP_PART=%GP_DST%.part-%RANDOM%%RANDOM%"
 set "GP_WHY=the folder %GP_PARENT% could not be made"
-if not exist "%GP_PARENT%\" mkdir "%GP_PARENT%" || goto installed
+if not exist "%GP_PARENT%\" mkdir "%GP_PARENT%"
+rem Another job may have made it in between.
+if not exist "%GP_PARENT%\" goto installed
 
 rem The lock: Windows lets only one program at a time open the file for writing here, and frees it when that program ends, a killed job
 rem included. The clean-up (git_copies.rs) opens the same file with no sharing. GOT says that it was opened: only then did a step run.
@@ -71,7 +72,9 @@ if %TRY% lss 300 (
 set "GP_WHY=the lock of the copy could not be opened in 5 minutes: another job holds it, or this account may not write it"
 goto installed
 
+rem cmd takes %RANDOM% from the clock in whole seconds, so two jobs can get the same number: only the holder of the lock has a name to delete.
 :locked
+set "GP_PART=%GP_DST%.part-%RANDOM%%RANDOM%"
 set "GP_HOW=found"
 "%GP_BASH%" "%GP_SH%" make
 set "RC=%ERRORLEVEL%"
@@ -80,8 +83,11 @@ if "%RC%"=="20" goto told
 set "GP_WHY=making the copy ended with code %RC%"
 if not "%RC%"=="10" goto installed
 set "GP_HOW=made"
-set "GP_WHY=the new copy did not pass its check"
-"%GP_PART%\usr\bin\bash.exe" "%GP_SH%" check || goto installed
+"%GP_PART%\usr\bin\bash.exe" "%GP_SH%" check
+set "RC=%ERRORLEVEL%"
+set "GP_WHY=checking the new copy ended with code %RC%"
+if "%RC%"=="30" set "GP_WHY=the new copy did not pass its check"
+if not "%RC%"=="0" goto installed
 "%GP_BASH%" "%GP_SH%" publish
 set "RC=%ERRORLEVEL%"
 if "%RC%"=="20" goto told
@@ -89,16 +95,25 @@ set "GP_WHY=giving the copy its name ended with code %RC%"
 if not "%RC%"=="0" goto installed
 set "GP_PART="
 :take
-set "GP_WHY=the copy %GP_DST% did not pass its check"
-"%GP_DST%\usr\bin\bash.exe" "%GP_SH%" take || goto installed
+"%GP_DST%\usr\bin\bash.exe" "%GP_SH%" take
+set "RC=%ERRORLEVEL%"
+set "GP_WHY=taking the copy %GP_DST% ended with code %RC%"
+if "%RC%"=="30" set "GP_WHY=the copy %GP_DST% did not pass its check"
+if not "%RC%"=="0" goto installed
 :told
 set "RC=0"
 exit /b 0
 
-rem One warning and the installed Git. When its bash cannot do even that, no later step of the job could run.
+rem One warning and the installed Git. When its bash cannot do even that, no later step of the job could run. 21 is its own answer.
 :installed
 "%GP_BASH%" "%GP_SH%" installed
-if "%ERRORLEVEL%"=="20" goto told
+set "RC=%ERRORLEVEL%"
+if "%RC%"=="20" goto told
+if "%RC%"=="21" (
+  echo ::error::git-private: the installed Git could not be put on the job's PATH. Bash gives the reason above. Next step: repair that ^(a full disk?^) and run the job again.
+  set "RC=1"
+  exit /b 1
+)
 echo ::error::git-private: the bash of the installed Git ("%GP_ROOT%") does not run. Next step: repair Git for Windows on this runner.
 set "RC=1"
 exit /b 1
