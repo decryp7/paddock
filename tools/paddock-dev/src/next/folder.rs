@@ -3,8 +3,14 @@
 //! Two locks. The place is changed by several programs, each for a moment, under `place.lock`. The record belongs to whoever holds `watch.lock`,
 //! from the reading to the writing and for as long as it watches, so two watchers never say the same thing.
 //!
-//! A file that isn't there is a fresh one. A damaged one is put aside as `<name>.damaged`, and [`Folder::aside`] names it until somebody has
-//! taken it away. One that can't be read, or that another version wrote, stays as it is, and nothing is taken for known.
+//! What a file holds decides, the same for both:
+//!
+//! | The file | The place | The record |
+//! |---|---|---|
+//! | isn't there | nobody is watched | nothing was said |
+//! | is of an older version | goes to `<name>.old`, then as if it weren't there | the same |
+//! | is damaged | not known, until somebody asks for the place on purpose; then it goes to `<name>.damaged` | goes there at once, and one waking more may come of it; a second time only the check-in is left |
+//! | can't be read or written, or is of a newer version | not known | only the check-in is left |
 
 use devkit_next::{Answer, Asker, CheckIn, Due, Event, Fact, Judged, Place, Process, Record, Unread, due, step};
 use paddock_env::{There, there, write_atomic};
@@ -18,31 +24,64 @@ const PLACE: &str = "place.json";
 const RECORD: &str = "record.json";
 /// More than either file ever holds. A longer one is damaged.
 const MOST: u64 = 1024 * 1024;
-/// How long a change of the place waits for another one. Each takes a moment.
-const WAIT: Duration = Duration::from_secs(10);
 
 /// The folder.
 #[derive(Debug, Clone)]
 pub struct Folder {
     dir: PathBuf,
+    machine: Machine,
 }
+
+/// What the folder needs of the machine. A test gives its own.
+#[derive(Debug, Clone, Copy)]
+struct Machine {
+    /// Whether a process runs.
+    presence: fn(ProcessId) -> Presence,
+    /// Writes a file whole or not at all.
+    write: fn(&Path, &str) -> Result<(), String>,
+    /// How long somebody who looks at a screen waits for another change of the place, which takes a moment. The end of a turn and a pause
+    /// wait for as long as the holder of the lock may live: an idle session has no next one that could repair a lost one.
+    person: Duration,
+}
+
+const REAL: Machine = Machine {
+    presence: ProcessId::presence_near,
+    write: |path, text| write_atomic(path, text.as_bytes(), true).map_err(|e| e.to_string()),
+    person: Duration::from_secs(10),
+};
 
 /// What a file holds.
 enum Found<T> {
     /// Nothing has its name.
     Missing,
     Is(T),
-    Damaged,
+    /// It can't be used, and nobody else will ever use it.
+    Useless(Unread),
     /// Why nobody knows.
     NotKnown(String),
 }
 
+/// What came of a look.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// Nothing is due.
+    Nothing,
+    /// This is due, and stands in the record as said. Whoever gets it has to say it.
+    Say(Due),
+    /// This is due, and nobody may be woken now, for this reason. It is due again at the next look.
+    NotNow(Due, String),
+}
+
 impl Folder {
     /// The one of the repository that `root` is a checkout of.
-    pub fn of(root: &Path) -> Folder {
+    ///
+    /// # Errors
+    /// Git can't say where its folder is.
+    pub fn of(root: &Path) -> Result<Folder, String> {
         use crate::kept_names::{For, Kept};
-        let dir = crate::git::state_dir(For::Kept(Kept::NextWatch), root).join("next");
-        Folder { dir }
+        let state = crate::git::known_state_dir(For::Kept(Kept::NextWatch), root)?;
+        let (dir, machine) = (state.join("next"), REAL);
+        Ok(Folder { dir, machine })
     }
 
     /// Who is watched; `None`: nobody. It changes nothing.
@@ -51,37 +90,50 @@ impl Folder {
     /// The file can't be used.
     pub fn place(&self) -> Result<Option<Place>, String> {
         match read(&self.dir.join(PLACE), Place::parse) {
-            Found::Missing => Ok(None),
+            Found::Missing | Found::Useless(Unread::Older) => Ok(None),
             Found::Is(place) => Ok(Some(place)),
-            Found::Damaged => Err(format!("{PLACE}: {}", Unread::Damaged)),
+            Found::Useless(why) => Err(format!("{PLACE} can't be used: {why}")),
             Found::NotKnown(why) => Err(why),
         }
     }
 
-    /// Changes the place after `event` of `asker`.
+    /// Changes the place after `event` of `asker`. `say` hears whom it waits for.
     ///
     /// # Errors
     /// The file or its lock can't be used. Then nothing has changed.
-    pub fn change(&self, asker: &Asker, event: Event, now: i64) -> Result<Answer, String> {
+    pub fn change(&self, asker: &Asker, event: Event, now: i64, say: &mut dyn FnMut(&str)) -> Result<Answer, String> {
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("{} can't be made: {e}", self.dir.display()))?;
         let lock = self.dir.join("place.lock");
-        let wait = LockWait::new(&lock, "`./dev next`").at_most(WAIT);
-        let _lock = wait.take(&mut |_| ()).map_err(|e| e.to_string())?;
-        let before = self.whole(PLACE, Place::parse)?;
-        let (mut asker, mut runs) = (asker.clone(), Fact::Is(false));
+        let wait = LockWait::new(&lock, "`./dev next`");
+        let wait = match event {
+            Event::TurnEnded { .. } | Event::Paused(_) => wait,
+            Event::Asked | Event::Here => wait.at_most(self.machine.person),
+        };
+        let _lock = wait.take(say).map_err(|e| e.to_string())?;
+        let before = match read(&self.dir.join(PLACE), Place::parse) {
+            Found::Missing => None,
+            Found::Is(place) => Some(place),
+            Found::Useless(Unread::Damaged) if event != Event::Here => {
+                return Err(format!(
+                    "{PLACE} is damaged, so nobody knows which session is watched. Next: `./dev next --here` in the one that should be"
+                ));
+            }
+            Found::Useless(why) => {
+                self.put_aside(PLACE, why)?;
+                None
+            }
+            Found::NotKnown(why) => return Err(why),
+        };
+        let (mut asker, mut holder) = (asker.clone(), Fact::Is(false));
         if let Some(held) = &before {
-            let holder = id(held.process);
+            let process = id(held.process);
             // On Linux two programs can read the start of one process a little differently.
-            if held.process.pid == asker.process.pid && holder.started().is_near(id(asker.process).started()) {
+            if held.process.pid == asker.process.pid && process.started().is_near(id(asker.process).started()) {
                 asker.process = held.process;
             }
-            runs = match holder.presence_near() {
-                Presence::Running => Fact::Is(true),
-                Presence::Gone => Fact::Is(false),
-                Presence::Unknown => Fact::NotKnown("the system doesn't say whether the watched session still runs"),
-            };
+            holder = runs((self.machine.presence)(process));
         }
-        let (after, answer) = step(before.clone(), runs, &asker, event, now);
+        let (after, answer) = step(before.clone(), holder, &asker, event, now);
         if let Some(after) = after.filter(|a| Some(a) != before.as_ref()) {
             self.write(PLACE, &after.render()?)?;
         }
@@ -100,45 +152,57 @@ impl Folder {
         }
     }
 
-    /// The damaged files that were put aside.
+    /// The damaged files that were put aside, until a person takes them away.
     ///
     /// # Errors
     /// One can't be looked at.
     pub fn aside(&self) -> Result<Vec<PathBuf>, String> {
         let mut found = Vec::new();
         for name in [PLACE, RECORD] {
-            let path = self.damaged(name);
-            match there(path.symlink_metadata()) {
-                There::Yes(_) => found.push(path),
-                There::No => {}
-                There::NotKnown(e) => return Err(format!("{} can't be looked at: {e}", path.display())),
+            let path = self.beside(name, Unread::Damaged);
+            if is_there(&path)? {
+                found.push(path);
             }
         }
         Ok(found)
     }
 
-    /// Where the damaged file `name` goes. The next one takes its place, so there is never more than one of each.
-    fn damaged(&self, name: &str) -> PathBuf {
-        self.dir.join(format!("{name}.damaged"))
+    /// Where the file `name` goes that can't be used. The next one takes its place, so there is never more than one of each.
+    fn beside(&self, name: &str, why: Unread) -> PathBuf {
+        let end = if why == Unread::Older { "old" } else { "damaged" };
+        self.dir.join(format!("{name}.{end}"))
     }
 
-    /// The file `name`; a missing one, and a damaged one, which is put aside, are `None`. Only for the holder of its lock.
-    fn whole<T>(&self, name: &str, parse: fn(&str) -> Result<T, Unread>) -> Result<Option<T>, String> {
-        let path = self.dir.join(name);
-        match read(&path, parse) {
-            Found::Missing => Ok(None),
-            Found::Is(it) => Ok(Some(it)),
-            Found::Damaged => {
-                let moved = std::fs::rename(&path, self.damaged(name));
-                moved.map_err(|e| format!("{name} is damaged and can't be put aside: {e}"))?;
-                Ok(None)
-            }
-            Found::NotKnown(why) => Err(why),
+    fn put_aside(&self, name: &str, why: Unread) -> Result<(), String> {
+        let moved = std::fs::rename(self.dir.join(name), self.beside(name, why));
+        moved.map_err(|e| format!("{name}: {why}, and it can't be put aside: {e}"))
+    }
+
+    /// The record, and what there is to say about it. Only for the holder of `watch.lock`.
+    fn record(&self) -> Result<(Record, Option<String>), String> {
+        let why = match read(&self.dir.join(RECORD), Record::parse) {
+            Found::Missing => return Ok((Record::default(), None)),
+            Found::Is(record) => return Ok((record, None)),
+            Found::NotKnown(why) => return Err(why),
+            Found::Useless(why) => why,
+        };
+        let aside = self.beside(RECORD, why);
+        if why == Unread::Damaged && is_there(&aside)? {
+            return Err(format!(
+                "{RECORD} is damaged for the second time, so only the check-in is left. Next: look at both, then remove it and {}",
+                aside.display()
+            ));
         }
+        self.put_aside(RECORD, why)?;
+        let said = format!(
+            "{RECORD}: {why}. It is now {}, and what was said before may be said once more",
+            aside.display()
+        );
+        Ok((Record::default(), Some(said)))
     }
 
     fn write(&self, name: &str, text: &str) -> Result<(), String> {
-        write_atomic(&self.dir.join(name), text.as_bytes(), true).map_err(|e| format!("{name} can't be written: {e}"))
+        (self.machine.write)(&self.dir.join(name), text).map_err(|e| format!("{name} can't be written: {e}"))
     }
 }
 
@@ -150,23 +214,60 @@ pub struct Watch<'a> {
 }
 
 impl Watch<'_> {
-    /// What is due after a look, for a watcher that began at `began`. It stands in the record already as said, so whoever gets it has to say it.
+    /// What came of a look, for a watcher that began at `began`, and what is wrong with the record.
     ///
-    /// When the record can't be read or written, nobody knows what was said: only the check-in is left, counted from `began`, and the text says
-    /// why.
-    pub fn look(&self, judged: &Judged, every: CheckIn, began: i64, now: i64) -> (Due, Option<String>) {
-        let kept = self.folder.whole(RECORD, Record::parse).map(Option::unwrap_or_default);
-        let said = kept.and_then(|before| {
+    /// `may` says whether the session may be woken now, else why not. It is asked only when something is due, and before anything stands in the
+    /// record as said.
+    ///
+    /// When the record can't be read or written, nobody knows what was said: only the check-in is left, counted from `began`.
+    pub fn look(
+        &self,
+        judged: &Judged,
+        every: CheckIn,
+        began: i64,
+        now: i64,
+        may: &dyn Fn() -> Result<(), String>,
+    ) -> (Outcome, Option<String>) {
+        let outcome = |due: Due| match may_say(&due, may) {
+            None => Outcome::Nothing,
+            Some(Ok(())) => Outcome::Say(due),
+            Some(Err(why)) => Outcome::NotNow(due, why),
+        };
+        let said = self.folder.record().and_then(|(before, wrong)| {
             let (due, after) = due(judged, Some(before.clone()), every, began, now);
+            let outcome = outcome(due);
+            let after = match &outcome {
+                Outcome::Say(due) => after.map(|r| r.woke(due, now)),
+                Outcome::Nothing | Outcome::NotNow(..) => after,
+            };
             if let Some(after) = after.filter(|a| *a != before) {
                 self.folder.write(RECORD, &after.render()?)?;
             }
-            Ok(due)
+            Ok((outcome, wrong))
         });
-        match said {
-            Ok(due) => (due, None),
-            Err(why) => (due(judged, None, every, began, now).0, Some(why)),
-        }
+        said.unwrap_or_else(|why| (outcome(due(judged, None, every, began, now).0), Some(why)))
+    }
+}
+
+/// The answer to the question whether the session may be woken; `None`: nothing is due, so nobody asks.
+fn may_say(due: &Due, may: &dyn Fn() -> Result<(), String>) -> Option<Result<(), String>> {
+    (!due.is_empty()).then(may)
+}
+
+/// Whether the process that holds the place runs. Only a certain end frees the place.
+fn runs(holder: Presence) -> Fact<bool> {
+    match holder {
+        Presence::Running => Fact::Is(true),
+        Presence::Gone => Fact::Is(false),
+        Presence::Unknown => Fact::NotKnown("the system doesn't say whether the watched session still runs"),
+    }
+}
+
+fn is_there(path: &Path) -> Result<bool, String> {
+    match there(path.symlink_metadata()) {
+        There::Yes(_) => Ok(true),
+        There::No => Ok(false),
+        There::NotKnown(e) => Err(format!("{} can't be looked at: {e}", path.display())),
     }
 }
 
@@ -182,13 +283,13 @@ fn read<T>(path: &Path, parse: fn(&str) -> Result<T, Unread>) -> Found<T> {
         return not_known(&e);
     }
     if bytes.len() as u64 > MOST {
-        return Found::Damaged;
+        return Found::Useless(Unread::Damaged);
     }
     // Other bytes make no sense to the parser either.
     match parse(&String::from_utf8_lossy(&bytes)) {
         Ok(it) => Found::Is(it),
-        Err(Unread::Damaged) => Found::Damaged,
-        Err(other @ Unread::Other) => not_known(&other),
+        Err(newer @ Unread::Newer) => not_known(&newer),
+        Err(why) => Found::Useless(why),
     }
 }
 

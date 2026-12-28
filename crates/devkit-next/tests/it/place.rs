@@ -4,6 +4,10 @@ use devkit_next::{Answer, Asker, Event, Fact, Pause, Place, Process, Unread, ste
 
 const NOW: i64 = 1_798_423_200;
 const WHY: &str = "lost";
+/// 10 s before now, in microseconds.
+const EARLIER: u64 = 1_798_423_190_000_000;
+/// A moment after that, still in the same second.
+const LATER: u64 = EARLIER + 400_000;
 
 const fn process(pid: u32) -> Process {
     Process {
@@ -18,6 +22,7 @@ fn asker(session: &str, pid: u32) -> Asker {
     Asker {
         session: session.into(),
         process: process(pid),
+        at: LATER,
         may: Fact::Is(true),
     }
 }
@@ -27,6 +32,7 @@ fn held() -> Place {
         session: "tide".into(),
         process: process(7),
         since: NOW - 900,
+        last: EARLIER,
         watcher: Some(process(80)),
         paused: None,
         jobs: None,
@@ -96,7 +102,21 @@ fn who_gets_the_place() {
             "helpers not known",
             None,
             ("neap", 8),
-            { ended(Fact::NotKnown(WHY)) },
+            ended(Fact::NotKnown(WHY)),
+            NotKnown(WHY),
+        ),
+        (
+            "not known, the same session",
+            gone(),
+            ("tide", 8),
+            ended(Fact::NotKnown(WHY)),
+            Mine,
+        ),
+        (
+            "no helpers ever",
+            None,
+            ("neap", 8),
+            ended(Fact::HasNone),
             Free,
         ),
         ("new, asks", None, ("neap", 8), Event::Asked, Mine),
@@ -122,7 +142,7 @@ fn who_gets_the_place() {
         // Who may not have a place gets none, whatever happens. Who has it keeps it.
         for (may, expected) in [
             (Fact::Is(false), MayNot),
-            (Fact::NotKnown(WHY), NotKnown(WHY)),
+            (Fact::NotKnown("odd"), NotKnown("odd")),
             (
                 Fact::HasNone,
                 NotKnown("nobody says what kind of session it is"),
@@ -132,7 +152,9 @@ fn who_gets_the_place() {
             if answer == Mine && !same {
                 assert_eq!((after, other), (before.clone(), expected), "{name}");
             } else {
-                assert_eq!(other, answer, "{name}");
+                // Helpers that nobody knows of matter only in a session that may be watched at all.
+                let never = name == "helpers not known" && expected == MayNot;
+                assert_eq!(other, if never { MayNot } else { answer }, "{name}");
             }
         }
     }
@@ -187,10 +209,120 @@ fn a_damaged_place_is_no_free_one() {
         assert_eq!(Place::parse(&text), Err(Unread::Damaged), "{text}");
     }
     let newer = with("\"format\":1", "\"format\":2");
-    assert_eq!(Place::parse(&newer), Err(Unread::Other));
+    assert_eq!(Place::parse(&newer), Err(Unread::Newer));
+    let older = with("\"format\":1", "\"format\":0");
+    assert_eq!(Place::parse(&older), Err(Unread::Older));
     let odd = paddock_testkit::never_panics(&paddock_testkit::corpus(text.as_bytes()), |t| {
         let read = Place::parse(&String::from_utf8_lossy(t));
         assert!(read.is_ok() || !read.unwrap_err().to_string().is_empty());
     });
     assert!(odd.is_empty());
+}
+
+/// Hooks overtake each other, for example while the tool builds itself: what happened later holds, whichever is told last.
+#[test]
+fn an_older_event_changes_nothing() {
+    use Answer::{Mine, Overtaken};
+    let esc = || Event::Paused(Pause::Stopped);
+    let turn = || ended(Fact::Is(1));
+    let (limit, stopped) = (Some(Pause::Limit), Some(Pause::Stopped));
+    let month = LATER + 30 * 86_400 * 1_000_000;
+    // (what it is, when the last one happened, the event and when, the answer, the pause after it); before it there is the pause `Limit`
+    let rows = [
+        ("in time", EARLIER, turn(), LATER, Mine, None),
+        ("at the same moment", LATER, turn(), LATER, Mine, None),
+        (
+            "the late end of a turn",
+            LATER,
+            turn(),
+            EARLIER,
+            Overtaken,
+            limit,
+        ),
+        ("the late Esc", LATER, esc(), EARLIER, Overtaken, limit),
+        ("the Esc in time", EARLIER, esc(), LATER, Mine, stopped),
+        (
+            "the last one is a month ahead",
+            month,
+            turn(),
+            LATER,
+            Mine,
+            None,
+        ),
+        (
+            "this one is a month ahead",
+            EARLIER,
+            turn(),
+            month,
+            Mine,
+            None,
+        ),
+        ("who asks late", LATER, Event::Asked, EARLIER, Mine, limit),
+        (
+            "who wants it late",
+            LATER,
+            Event::Here,
+            EARLIER,
+            Mine,
+            limit,
+        ),
+        (
+            "who asks in time",
+            EARLIER,
+            Event::Asked,
+            LATER,
+            Mine,
+            limit,
+        ),
+    ];
+    for (name, last, event, at, expected, paused) in rows {
+        let before = Place {
+            last,
+            paused: limit,
+            ..held()
+        };
+        let who = Asker {
+            at,
+            ..asker("tide", 7)
+        };
+        let tells = matches!(event, Event::TurnEnded { .. } | Event::Paused(_));
+        let (after, answer) = step(Some(before.clone()), Fact::Is(true), &who, event, NOW);
+        let after = after.unwrap();
+        assert_eq!((answer, after.paused), (expected, paused), "{name}");
+        if tells && answer == Mine {
+            assert_eq!(after.last, at, "{name}");
+        } else {
+            assert_eq!(after, before, "{name}");
+        }
+    }
+    // Another session wants it, but the holder told something later. When the holder is gone, that holds nothing back.
+    let here = |last, at, runs| {
+        let before = Place { last, ..held() };
+        let who = Asker {
+            at,
+            ..asker("neap", 8)
+        };
+        step(Some(before), Fact::Is(runs), &who, Event::Here, NOW).1
+    };
+    assert_eq!(here(LATER, EARLIER, true), Overtaken);
+    assert_eq!(here(EARLIER, LATER, true), Mine);
+    assert_eq!(here(month, LATER, true), Mine);
+    assert_eq!(here(LATER, EARLIER, false), Mine);
+}
+
+/// The whole text. Whoever has to change it raises the number of the format: an older devkit takes an unknown field for damage.
+#[test]
+fn the_written_form_of_the_place_is_fixed() {
+    let place = Place {
+        paused: Some(Pause::Stopped),
+        jobs: Some(2),
+        ..held()
+    };
+    assert_eq!(
+        place.render().unwrap(),
+        concat!(
+            r#"{"format":1,"kept":{"session":"tide","process":{"pid":7,"started":1798000000000000},"since":1798422300,"#,
+            r#""last":1798423190000000,"watcher":{"pid":80,"started":1798000000000000},"paused":"stopped","jobs":2}}"#
+        )
+    );
 }

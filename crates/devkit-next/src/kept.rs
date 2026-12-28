@@ -4,6 +4,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::fmt;
 
+/// Raise it with every change of what is written: the tests hold the whole text of each file.
 const FORMAT: u64 = 1;
 
 /// Why a kept text can't be used. It is never taken for an empty one.
@@ -11,15 +12,20 @@ const FORMAT: u64 = 1;
 pub enum Unread {
     /// Its words make no sense. It can be put aside; nobody will ever read it.
     Damaged,
-    /// Another version of this crate wrote it, which can still read it. It stays as it is.
-    Other,
+    /// An older version of this crate wrote it. It can be put aside too: nobody turns it into the form of today.
+    Older,
+    /// A newer version of this crate wrote it, which can still read it. It stays as it is.
+    Newer,
 }
 
 impl fmt::Display for Unread {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Unread::Damaged => "it is damaged",
-            Unread::Other => "another version of the devkit wrote it",
+            Unread::Older => "an older version of the devkit wrote it",
+            Unread::Newer => {
+                "a newer version of the devkit wrote it. Next: use that version, or move the file away"
+            }
         })
     }
 }
@@ -35,7 +41,8 @@ pub(crate) fn read<T: DeserializeOwned>(text: &str) -> Result<T, Unread> {
     let mut read: serde_json::Value = serde_json::from_str(text).map_err(|_| Unread::Damaged)?;
     match read["format"].as_u64() {
         Some(FORMAT) => {}
-        Some(_) => return Err(Unread::Other),
+        Some(older) if older < FORMAT => return Err(Unread::Older),
+        Some(_) => return Err(Unread::Newer),
         None => return Err(Unread::Damaged),
     }
     serde_json::from_value(read["kept"].take()).map_err(|_| Unread::Damaged)

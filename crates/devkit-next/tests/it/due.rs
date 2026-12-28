@@ -1,14 +1,25 @@
 //! The brakes: who is woken, when and how often. Whole days are played through, a look a minute, with the record written after each.
 
-use devkit_next::{
-    CheckIn, Due, Finding, Judged, Kind, Maybe, NotKnown, Record, Unread, What, due,
-};
+use devkit_next::{CheckIn, Due, Finding, Judged, Kind, Maybe, NotKnown, Record, Unread, What};
 
 /// Midnight at UTC+8.
 const NOW: i64 = 1_798_387_200;
 const MIN: i64 = 60;
 const HOUR: i64 = 3_600;
 const DAY: i64 = 24 * 60;
+
+/// One look, and the waking when something is due, as a watcher does it that may always wake.
+pub(crate) fn due(
+    judged: &Judged,
+    record: Option<Record>,
+    every: CheckIn,
+    began: i64,
+    now: i64,
+) -> (Due, Option<Record>) {
+    let (due, record) = devkit_next::due(judged, record, every, began, now);
+    let woken = record.map(|r| if due.is_empty() { r } else { r.woke(&due, now) });
+    (due, woken)
+}
 
 /// Its run began two hours before the first look.
 fn red(entry: u32, run: u64) -> Finding {
@@ -444,13 +455,46 @@ fn a_damaged_record_is_no_empty_one_and_a_newer_one_is_not_called_damaged() {
         assert_eq!(Record::parse(&text), Err(Unread::Damaged), "{text}");
     }
     let newer = Record::parse(&with("\"format\":1", "\"format\":2,\"moon\":1"));
-    assert_eq!(newer, Err(Unread::Other));
+    assert_eq!(newer, Err(Unread::Newer));
+    let older = Record::parse(&with("\"format\":1", "\"format\":0"));
+    assert_eq!(older, Err(Unread::Older));
     let odd = paddock_testkit::never_panics(&paddock_testkit::corpus(text.as_bytes()), |t| {
         if let Ok(read) = Record::parse(&String::from_utf8_lossy(t)) {
             due(&look, Some(read), CheckIn::default(), NOW, NOW);
         }
     });
     assert!(odd.is_empty());
+}
+
+/// The whole text. Whoever has to change it raises the number of the format: an older devkit takes an unknown field for damage.
+#[test]
+fn the_written_form_of_the_record_is_fixed() {
+    let look = judged(vec![red(7, 50)]);
+    let mut record = Some(Record::default());
+    for minute in [0, 5, 20] {
+        let now = 1_000 + minute * MIN;
+        record = due(&look, record, CheckIn::Every(1_200), 1_000, now).1;
+    }
+    assert_eq!(
+        record.unwrap().render().unwrap(),
+        r#"{"format":1,"kept":{"findings":{"red 7 50":{"begun":1000,"said":1300}},"woken":2200,"checkedIn":2200}}"#
+    );
+}
+
+/// Whoever may not wake keeps the look, and the same is due a minute later.
+#[test]
+fn what_was_not_said_is_due_again() {
+    let look = judged(vec![red(7, 50)]);
+    let every = CheckIn::default();
+    let mut record = Some(Record::default());
+    for minute in 0..=40 {
+        let (due, after) = devkit_next::due(&look, record, every, NOW, NOW + minute * MIN);
+        assert_eq!(
+            (due.findings.len(), due.check_in),
+            (usize::from(minute >= 5), minute >= 30)
+        );
+        record = after;
+    }
 }
 
 /// It holds what stands there and what was said in the last two hours.

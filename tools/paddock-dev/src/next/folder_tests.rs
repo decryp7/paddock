@@ -1,26 +1,32 @@
 use super::*;
 use devkit_next::{Finding, Kind, Pause};
+use std::cell::Cell;
+use std::path::PathBuf;
 
 const NOW: i64 = 1_798_423_200;
 const MIN: i64 = 60;
+/// 10 s before now, in microseconds.
+const EARLIER: u64 = 1_798_423_190_000_000;
+const LATER: u64 = EARLIER + 400_000;
 
-fn folder(dir: &tempfile::TempDir) -> Folder {
-    Folder {
-        dir: dir.path().join("next"),
-    }
-}
+const WHOLE: Machine = Machine {
+    person: Duration::ZERO,
+    ..REAL
+};
 
-fn running(pid: u32) -> Process {
-    let id = ProcessId::of(pid).unwrap();
-    Process {
-        pid,
-        started: id.started().as_micros(),
-    }
+fn folder_in(dir: &tempfile::TempDir, machine: Machine) -> Folder {
+    let dir = dir.path().join("next");
+    std::fs::create_dir_all(&dir).unwrap();
+    Folder { dir, machine }
 }
 
 /// This program, which runs.
 fn me() -> Process {
-    running(std::process::id())
+    let id = ProcessId::of(std::process::id()).unwrap();
+    Process {
+        pid: id.pid(),
+        started: id.started().as_micros(),
+    }
 }
 
 /// The program that had this one's number before.
@@ -36,8 +42,38 @@ fn asker(session: &str, process: Process) -> Asker {
     Asker {
         session: session.into(),
         process,
+        at: LATER,
         may: Fact::Is(true),
     }
+}
+
+/// "tide" in this program is watched, and paused.
+fn held() -> Place {
+    Place {
+        session: "tide".into(),
+        process: me(),
+        since: NOW - 900,
+        last: EARLIER,
+        watcher: None,
+        paused: Some(Pause::Limit),
+        jobs: None,
+    }
+}
+
+fn turn() -> Event {
+    Event::TurnEnded {
+        helpers: Fact::Is(1),
+        jobs: Some(0),
+        watcher: me(),
+    }
+}
+
+fn change(folder: &Folder, asker: &Asker, event: Event) -> Result<Answer, String> {
+    folder.change(asker, event, NOW, &mut |_| ())
+}
+
+fn may() -> Result<(), String> {
+    Ok(())
 }
 
 fn red() -> Judged {
@@ -48,25 +84,163 @@ fn red() -> Judged {
     }
 }
 
+/// Each state of the file with each event. The holder is "tide" in this program; the other one is "neap" in another process.
+///
+/// `M` the place is the asker's, `O` another's, `F` free, `-` overtaken, `?` not known, `!` an error, which has to say why. After anything but
+/// `M` the file is as it was before.
+#[test]
+fn every_event_in_every_state_of_the_file() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum State {
+        Missing,
+        Holds(&'static str, u64),
+        Text(&'static str, &'static str),
+        Folder,
+        Locked,
+        Unwritable,
+        Unseen,
+    }
+    use State::*;
+    let month = LATER + 30 * 86_400 * 1_000_000;
+    // The events: the holder's turn ends, another's turn ends, the holder pauses, another asks, another wants it.
+    let rows = [
+        (Missing, "MMFMM"),
+        (Holds("in time", EARLIER), "MOMOM"),
+        (Holds("something later was told", LATER + 1), "-O-O-"),
+        (Holds("the clock was ahead", month), "MOMOM"),
+        (Text("damaged", "{"), "!!!!M"),
+        (Text("empty", ""), "!!!!M"),
+        (Text("older", r#"{"format":0}"#), "MMFMM"),
+        (Text("newer", r#"{"format":2}"#), "!!!!!"),
+        (Folder, "!!!!!"),
+        // The end of a turn and a pause wait until the lock is free.
+        (Locked, "MOM!!"),
+        (Unwritable, "!O!O!"),
+        (Unseen, "M?M?M"),
+    ];
+    let events = [
+        ("tide", turn()),
+        ("neap", turn()),
+        ("tide", Event::Paused(Pause::Stopped)),
+        ("neap", Event::Asked),
+        ("neap", Event::Here),
+    ];
+    for (state, expected) in rows {
+        for ((session, event), expected) in events.iter().zip(expected.chars()) {
+            let dir = tempfile::tempdir().unwrap();
+            let folder = folder_in(
+                &dir,
+                Machine {
+                    presence: if state == Unseen { |_| Presence::Unknown } else { REAL.presence },
+                    write: if state == Unwritable {
+                        |_, _| Err("full".into())
+                    } else {
+                        REAL.write
+                    },
+                    ..WHOLE
+                },
+            );
+            let file = folder.dir.join(PLACE);
+            let name = match state {
+                Missing => "missing",
+                Holds(name, _) | Text(name, _) => name,
+                Folder => "a folder",
+                Locked => "locked",
+                Unwritable => "can't be written",
+                Unseen => "nobody knows whether the holder runs",
+            };
+            let before = match state {
+                Missing | Folder => None,
+                Text(_, text) => Some(text.to_string()),
+                Holds(_, last) => Some(Place { last, ..held() }.render().unwrap()),
+                Locked | Unwritable | Unseen => Some(held().render().unwrap()),
+            };
+            if let Some(text) = &before {
+                std::fs::write(&file, text).unwrap();
+            }
+            if state == Folder {
+                std::fs::create_dir(&file).unwrap();
+            }
+            let process = if *session == "tide" { me() } else { gone() };
+            let who = asker(session, process);
+            let what = format!("{name}: {session} {event:?}");
+            let answer = if state == Locked {
+                let lock = folder.dir.join("place.lock");
+                let lock = LockWait::new(&lock, "a test").take(&mut |_| ()).unwrap();
+                std::thread::scope(|s| {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let waits = s.spawn({
+                        let (folder, who, event) = (&folder, &who, event.clone());
+                        move || {
+                            let done = folder.change(who, event, NOW, &mut |said| tx.send(said.to_string()).unwrap());
+                            drop(tx);
+                            done
+                        }
+                    });
+                    // It says whom it waits for, or it has given up. Only then does the lock get free.
+                    let said = rx.recv();
+                    assert!(said.is_ok() || expected == '!', "{what}");
+                    drop(lock);
+                    waits.join().unwrap()
+                })
+            } else {
+                change(&folder, &who, event.clone())
+            };
+            let found = match &answer {
+                Ok(Answer::Mine) => 'M',
+                Ok(Answer::Others) => 'O',
+                Ok(Answer::Free) => 'F',
+                Ok(Answer::Overtaken) => '-',
+                Ok(Answer::NotKnown(_)) => '?',
+                Ok(Answer::MayNot) => 'x',
+                Err(why) => {
+                    assert!(why.len() > 20, "{what}: {why}");
+                    '!'
+                }
+            };
+            assert_eq!(found, expected, "{what}: {answer:?}");
+            if expected == 'M' {
+                let after = folder.place().unwrap().unwrap();
+                assert_eq!((after.session.as_str(), after.process), (*session, process), "{what}");
+            } else if let Some(before) = before
+                && name != "older"
+            {
+                assert_eq!(std::fs::read_to_string(&file).unwrap(), before, "{what}");
+            }
+            let aside = matches!(name, "damaged" | "empty") && expected == 'M';
+            let expected = if aside {
+                vec![folder.dir.join("place.json.damaged")]
+            } else {
+                vec![]
+            };
+            assert_eq!(folder.aside(), Ok(expected), "{what}");
+        }
+    }
+}
+
+/// The table asks for the presence through the folder, and this is what each answer means.
+#[test]
+fn only_a_certain_end_frees_the_place() {
+    assert_eq!(runs(Presence::Running), Fact::Is(true));
+    assert_eq!(runs(Presence::Gone), Fact::Is(false));
+    assert!(runs(Presence::Unknown).not_known().is_some());
+}
+
 /// The holder is judged by the system, and what changed is there for the next program.
 #[test]
 fn the_place_goes_to_somebody_else_when_its_process_is_gone() {
     let dir = tempfile::tempdir().unwrap();
-    let folder = folder(&dir);
+    let folder = folder_in(&dir, WHOLE);
     assert_eq!(folder.place(), Ok(None));
     // It ran before this program got its number.
-    assert_eq!(folder.change(&asker("tide", gone()), Event::Here, NOW), Ok(Answer::Mine));
-    assert_eq!(folder.change(&asker("neap", me()), Event::Asked, NOW + 5), Ok(Answer::Mine));
+    assert_eq!(change(&folder, &asker("tide", gone()), Event::Here), Ok(Answer::Mine));
+    assert_eq!(change(&folder, &asker("neap", me()), Event::Asked), Ok(Answer::Mine));
     let held = folder.place().unwrap().unwrap();
-    assert_eq!((held.session.as_str(), held.process, held.since), ("neap", me(), NOW + 5));
-    let before = std::fs::read(folder.dir.join(PLACE)).unwrap();
-    let other = asker("tide", gone());
-    assert_eq!(folder.change(&other, Event::Asked, NOW + 9), Ok(Answer::Others));
-    assert_eq!(std::fs::read(folder.dir.join(PLACE)).unwrap(), before);
+    assert_eq!((held.session.as_str(), held.process, held.since), ("neap", me(), NOW));
     // The same process. On Linux two programs can read its start a moment differently.
     let mut near = me();
     near.started += if cfg!(target_os = "linux") { 1_000 } else { 0 };
-    let paused = folder.change(&asker("neap", near), Event::Paused(Pause::Limit), NOW + 9);
+    let paused = change(&folder, &asker("neap", near), Event::Paused(Pause::Limit));
     assert_eq!(paused, Ok(Answer::Mine));
     let held = folder.place().unwrap().unwrap();
     assert_eq!((held.process, held.paused), (me(), Some(Pause::Limit)));
@@ -76,65 +250,28 @@ fn the_place_goes_to_somebody_else_when_its_process_is_gone() {
 #[test]
 fn a_change_waits_for_the_one_before_it() {
     let dir = tempfile::tempdir().unwrap();
-    let folder = folder(&dir);
-    std::fs::create_dir_all(&folder.dir).unwrap();
+    let folder = folder_in(&dir, WHOLE);
     let lock = folder.dir.join("place.lock");
-    let held = LockWait::new(&lock, "a test").take(&mut |_| ()).unwrap();
+    let lock = LockWait::new(&lock, "a test").take(&mut |_| ()).unwrap();
     std::thread::scope(|s| {
-        let second = s.spawn(|| folder.change(&asker("neap", gone()), Event::Asked, NOW));
+        let second = s.spawn(|| change(&folder, &asker("neap", gone()), turn()));
         // Written by whoever holds the lock, however late the second one comes.
-        let first = Place {
-            session: "tide".into(),
-            process: me(),
-            since: NOW,
-            watcher: None,
-            paused: None,
-            jobs: None,
-        };
-        folder.write(PLACE, &first.render().unwrap()).unwrap();
-        drop(held);
+        folder.write(PLACE, &held().render().unwrap()).unwrap();
+        drop(lock);
         assert_eq!(second.join().unwrap(), Ok(Answer::Others));
     });
 }
 
 #[test]
-fn a_damaged_file_is_put_aside_and_named_and_one_of_another_version_stays() {
+fn a_whole_file_that_is_too_long_is_damaged() {
     let dir = tempfile::tempdir().unwrap();
-    let folder = folder(&dir);
-    std::fs::create_dir_all(&folder.dir).unwrap();
-    let (place, record) = (folder.dir.join(PLACE), folder.dir.join(RECORD));
-    let judge = || folder.watch().unwrap().unwrap().look(&red(), CheckIn::Off, NOW, NOW);
-    for (path, name) in [(&place, PLACE), (&record, RECORD)] {
-        for text in ["{", "", "\u{0}"] {
-            std::fs::write(path, text).unwrap();
-            if name == PLACE {
-                assert!(folder.place().unwrap_err().contains("damaged"));
-                let took = folder.change(&asker("tide", me()), Event::Here, NOW);
-                assert_eq!(took, Ok(Answer::Mine));
-            } else {
-                assert_eq!(judge().1, None);
-            }
-            assert_eq!(std::fs::read_to_string(folder.damaged(name)).unwrap(), text);
-        }
-        let newer = r#"{"format": 2}"#;
-        std::fs::write(path, newer).unwrap();
-        let why = match name {
-            PLACE => folder.change(&asker("tide", me()), Event::Here, NOW).unwrap_err(),
-            _ => judge().1.unwrap(),
-        };
-        assert!(why.contains("another version"), "{why}");
-        assert_eq!(std::fs::read_to_string(path).unwrap(), newer);
-    }
-    assert_eq!(folder.aside(), Ok(vec![folder.damaged(PLACE), folder.damaged(RECORD)]));
-    // A whole one that is as long as a file may be, and one that is longer.
-    std::fs::remove_file(&place).unwrap();
-    folder.change(&asker("tide", me()), Event::Here, NOW).unwrap();
-    let mut long = std::fs::read(&place).unwrap();
+    let folder = folder_in(&dir, WHOLE);
+    let mut long = held().render().unwrap().into_bytes();
     long.resize(MOST as usize, b' ');
-    std::fs::write(&place, &long).unwrap();
+    std::fs::write(folder.dir.join(PLACE), &long).unwrap();
     assert!(folder.place().unwrap().is_some());
     long.push(b' ');
-    std::fs::write(&place, long).unwrap();
+    std::fs::write(folder.dir.join(PLACE), long).unwrap();
     assert!(folder.place().unwrap_err().contains("damaged"));
 }
 
@@ -142,35 +279,109 @@ fn a_damaged_file_is_put_aside_and_named_and_one_of_another_version_stays() {
 #[test]
 fn the_next_watcher_knows_what_was_said() {
     let dir = tempfile::tempdir().unwrap();
-    let folder = folder(&dir);
+    let folder = folder_in(&dir, WHOLE);
     let said = |watch: &Watch<'_>, minute: i64| {
-        let (due, why) = watch.look(&red(), CheckIn::Off, NOW, NOW + minute * MIN);
-        assert_eq!(why, None);
-        due.findings.len()
+        let (outcome, wrong) = watch.look(&red(), CheckIn::Off, NOW, NOW + minute * MIN, &may);
+        assert_eq!(wrong, None);
+        matches!(outcome, Outcome::Say(due) if due.findings.len() == 1)
     };
     let first = folder.watch().unwrap().unwrap();
     assert!(folder.watch().unwrap().is_none());
-    assert_eq!([said(&first, 0), said(&first, 5)], [0, 1]);
+    assert_eq!([said(&first, 0), said(&first, 5)], [false, true]);
     drop(first);
     let second = folder.watch().unwrap().unwrap();
-    assert_eq!([said(&second, 6), said(&second, 124), said(&second, 125)], [0, 0, 1]);
+    assert_eq!([said(&second, 6), said(&second, 124), said(&second, 125)], [false, false, true]);
 }
 
-/// Then a finding could be said again and again, so only the check-in is left, and somebody hears why.
+/// Somebody asks whether the session may be woken only when something is due, and before it stands as said.
 #[test]
-fn without_a_record_only_the_check_in_is_left() {
+fn what_may_not_be_said_now_is_due_again() {
     let dir = tempfile::tempdir().unwrap();
-    let folder = folder(&dir);
-    let every = CheckIn::parse("30m").unwrap();
+    let folder = folder_in(&dir, WHOLE);
     let watch = folder.watch().unwrap().unwrap();
-    watch.look(&red(), every, NOW, NOW);
-    // Neither read nor written.
-    let record = folder.dir.join(RECORD);
-    std::fs::rename(&record, dir.path().join("moved")).unwrap();
-    std::fs::create_dir(&record).unwrap();
-    for minute in [5, 31] {
-        let (due, why) = watch.look(&red(), every, NOW, NOW + minute * MIN);
-        assert_eq!((due.findings.len(), due.check_in), (0, minute == 31), "{minute}");
-        assert!(why.unwrap().contains(RECORD));
+    let asked = Cell::new(0);
+    let look = |minute: i64, open: bool| {
+        let may = || {
+            asked.set(asked.get() + 1);
+            if open { Err("a question is open".to_string()) } else { Ok(()) }
+        };
+        watch.look(&red(), CheckIn::Off, NOW, NOW + minute * MIN, &may).0
+    };
+    assert_eq!((look(0, true), asked.get()), (Outcome::Nothing, 0));
+    for minute in [5, 6, 7] {
+        let Outcome::NotNow(due, why) = look(minute, true) else {
+            panic!("{minute}");
+        };
+        assert_eq!((due.findings.len(), why.as_str()), (1, "a question is open"));
     }
+    assert!(matches!(look(8, false), Outcome::Say(_)));
+    assert_eq!((look(9, false), asked.get()), (Outcome::Nothing, 4));
+}
+
+/// Without a record a finding could be said every minute, so only the check-in is left, and somebody hears why. One damage costs one waking.
+#[test]
+fn what_is_left_when_the_record_cannot_be_used() {
+    let every = CheckIn::parse("30m").unwrap();
+    // The record, whether it can be written, whether the red run is said at 5 minutes and what is wrong then
+    let rows: [(Option<&str>, bool, bool, &str); 6] = [
+        (None, true, true, ""),
+        (Some(r#"{"format":0}"#), true, true, "older"),
+        (Some("{"), true, true, "damaged"),
+        (Some(r#"{"format":2}"#), true, false, "newer"),
+        (Some("a folder"), true, false, RECORD),
+        (None, false, false, "full"),
+    ];
+    for (text, writes, says, expected) in rows {
+        let dir = tempfile::tempdir().unwrap();
+        let write = if writes {
+            REAL.write
+        } else {
+            |_: &Path, _: &str| Err("full".into())
+        };
+        let folder = folder_in(&dir, Machine { write, ..WHOLE });
+        let file: PathBuf = folder.dir.join(RECORD);
+        match text {
+            Some("a folder") => std::fs::create_dir(&file).unwrap(),
+            Some(text) => std::fs::write(&file, text).unwrap(),
+            None => {}
+        }
+        let watch = folder.watch().unwrap().unwrap();
+        let look = |minute: i64| watch.look(&red(), every, NOW, NOW + minute * MIN, &may);
+        let first = look(0).1.unwrap_or_default();
+        assert!(first.contains(expected) && first.is_empty() == expected.is_empty(), "{first}");
+        for minute in [5, 6, 31] {
+            let (outcome, wrong) = look(minute);
+            assert_eq!(wrong.is_some(), !says, "{text:?} {minute}");
+            let due = match outcome {
+                Outcome::Say(due) => due,
+                Outcome::Nothing => Due::default(),
+                other => panic!("{other:?}"),
+            };
+            let findings = usize::from(says && minute == 5);
+            assert_eq!((due.findings.len(), due.check_in), (findings, minute == 31), "{text:?} {minute}");
+        }
+        // Damaged once more, while the first one lies beside it.
+        if text == Some("{") {
+            std::fs::write(&file, "}").unwrap();
+            let (outcome, wrong) = look(60);
+            let Outcome::Say(due) = outcome else {
+                panic!("the check-in is left");
+            };
+            assert!(due.findings.is_empty() && due.check_in);
+            assert!(wrong.unwrap().contains("second time"));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "}");
+        }
+    }
+}
+
+/// In a worktree `.git` is a file, and nobody may take a look below it for "nobody is watched".
+#[test]
+fn a_git_that_fails_is_no_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("tree");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join(".git"), "gitdir: /nowhere/at/all\n").unwrap();
+    // The test's own state folder stands in the environment and would answer for git.
+    let said = crate::git::common_dir(&root);
+    assert!(!said.unwrap_err().is_empty());
 }

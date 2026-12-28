@@ -710,27 +710,41 @@ pub fn git_text(root: &Path, args: &[&str]) -> Option<String> {
 ///
 /// `PADDOCK_PREPUSH_STATE` replaces it (a test's own folder, so it never waits for a build-folder lock a real gate of this checkout holds,
 /// ER-14, ER-51); the run, the test cache and the slow-row records all read it through here.
-pub fn state_dir(_purpose: crate::kept_names::For, root: &Path) -> PathBuf {
-    if let Some(own) = state_override(PADDOCK_PREPUSH_STATE.name) {
-        return own;
-    }
-    let common = Git::new(root).text(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-    let common = common.map_or_else(
-        |why| {
-            let git = root.join(".git");
-            if repository_above(root).is_some() {
-                crate::log_text::eline(&format!(
-                    "::warning::the git folder of {} is taken to be {}: {why}",
-                    root.display(),
-                    git.display()
-                ));
-            }
-            git
-        },
-        |t| PathBuf::from(t.trim()),
-    );
-    common.join("paddock-pre-push")
+pub fn state_dir(purpose: crate::kept_names::For, root: &Path) -> PathBuf {
+    known_state_dir(purpose, root).unwrap_or_else(|why| {
+        let git = root.join(".git");
+        if repository_above(root).is_some() {
+            crate::log_text::eline(&format!(
+                "::warning::the git folder of {} is taken to be {}: {why}",
+                root.display(),
+                git.display()
+            ));
+        }
+        git.join(STATE_DIR)
+    })
 }
+
+/// [`state_dir`] for whoever must not guess: in a worktree `.git` is a file, and a look below it would find "nothing there".
+///
+/// # Errors
+/// What git said when it could not name its folder.
+pub fn known_state_dir(_purpose: crate::kept_names::For, root: &Path) -> Result<PathBuf, String> {
+    if let Some(own) = state_override(PADDOCK_PREPUSH_STATE.name) {
+        return Ok(own);
+    }
+    Ok(common_dir(root)?.join(STATE_DIR))
+}
+
+/// The git folder that all worktrees of the repository around `root` share.
+///
+/// # Errors
+/// What git said when it could not name it.
+pub(crate) fn common_dir(root: &Path) -> Result<PathBuf, String> {
+    let common = Git::new(root).text(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    common.map(|t| PathBuf::from(t.trim())).map_err(|why| why.to_string())
+}
+
+const STATE_DIR: &str = "paddock-pre-push";
 
 /// The folder a state-folder setting names (`PADDOCK_PREPUSH_STATE`, `PADDOCK_WAIT_STATE`: test-only rows of the settings register), when
 /// it is set and not empty. A tool's state otherwise lives under the git common dir, which every worktree shares; the test harness

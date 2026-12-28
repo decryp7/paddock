@@ -87,8 +87,9 @@ impl Record {
         self
     }
 
-    /// The record after somebody was woken with `due`.
-    pub(crate) fn woke(mut self, due: &Due, now: i64) -> Record {
+    /// The record after somebody was woken with `due` at `now`. Write it before the waking.
+    #[must_use]
+    pub fn woke(mut self, due: &Due, now: i64) -> Record {
         for finding in &due.findings {
             let note = self.findings.entry(finding.kind.key()).or_default();
             note.said = Some(now);

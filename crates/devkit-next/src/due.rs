@@ -72,11 +72,12 @@ fn patience(kind: &Kind) -> i64 {
     }
 }
 
-/// What is due at `now` for a watcher that began at `began`, and the record in which it stands as said. Only a finding wakes somebody, never
-/// what may stand still or isn't known.
+/// What is due at `now` for a watcher that began at `began`, and the record of this look. Only a finding wakes somebody, never what may stand
+/// still or isn't known.
 ///
-/// Write the record at every look, and before the waking: a cut between the two then loses one waking and adds none. Whoever may not wake
-/// now, because a question is open, throws both away and asks again later.
+/// Nothing stands in the record as said yet. Whoever can wake the session asks first whether it may, and then writes [`Record::woke`] before
+/// the waking: a cut between the two loses one waking and adds none. Whoever may not wake now keeps the record of the look, and the same is
+/// due again at the next one.
 ///
 /// What falls into the pause after a waking is due when the pause is over, a check-in too.
 ///
@@ -111,9 +112,7 @@ pub fn due(
             rested && now - last.unwrap_or(began) >= secs
         }
     };
-    let due = Due { findings, check_in };
-    let record = record.map(|r| r.woke(&due, now));
-    (due, record)
+    (Due { findings, check_in }, record)
 }
 
 /// Whether it has stood still for long enough. Its own time doesn't count: a run is red for hours while somebody repairs it, and cleared work

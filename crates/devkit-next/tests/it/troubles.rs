@@ -5,8 +5,10 @@
 
 use devkit_next::{
     Active, CheckIn, Clearance, Fact, Facts, Kind, Landing, Nightly, Record, RedRun, Silence,
-    Stage, Work, due, judge,
+    Stage, Work, judge,
 };
+
+use crate::due::due;
 
 const NOW: i64 = 1_798_387_200;
 const MIN: i64 = 60;

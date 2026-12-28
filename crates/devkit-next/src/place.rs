@@ -34,6 +34,8 @@ pub struct Place {
     pub process: Process,
     /// Since when, in seconds since the Unix epoch.
     pub since: i64,
+    /// When the last turn end or pause happened that the holder told, else when it took the place, in microseconds since the Unix epoch.
+    pub last: u64,
     /// The newest watcher. An older one ends when it sees another name here.
     pub watcher: Option<Process>,
     /// Set while nobody may be woken.
@@ -67,6 +69,8 @@ pub struct Asker {
     pub session: String,
     /// Its process.
     pub process: Process,
+    /// When it happened, in microseconds since the Unix epoch. It is told later, and what happened after it can be told first.
+    pub at: u64,
     /// Whether it may take a free place: only a session with a person before it, in the project's main checkout.
     pub may: Fact<bool>,
 }
@@ -102,11 +106,14 @@ pub enum Answer {
     Free,
     /// This session may not have it.
     MayNot,
+    /// Something newer was told already, so this changes nothing.
+    Overtaken,
     /// Not known, and why. Then nothing changes.
     NotKnown(&'static str),
 }
 
-/// The place after `event` of `asker`. `runs` says whether the process that holds the place still runs.
+/// The place after `event` of `asker`. `runs` says whether the process that holds the place still runs, and `now` is in seconds since the
+/// Unix epoch.
 pub fn step(
     place: Option<Place>,
     runs: Fact<bool>,
@@ -114,67 +121,97 @@ pub fn step(
     event: Event,
     now: i64,
 ) -> (Option<Place>, Answer) {
-    match place {
-        Some(mut held) if held.process == asker.process => {
-            held.session.clone_from(&asker.session);
-            match event {
-                Event::TurnEnded { watcher, jobs, .. } => {
-                    held.watcher = Some(watcher);
-                    held.jobs = jobs;
-                    held.paused = None;
-                }
-                Event::Paused(why) => held.paused = Some(why),
-                Event::Asked | Event::Here => {}
-            }
-            (Some(held), Answer::Mine)
+    let mine = place.as_ref().is_some_and(|p| p.process == asker.process);
+    let answer = match &place {
+        Some(held) if mine && overtaken(held, asker, now) => {
+            // Whoever only asks hears whose it is, however late.
+            let answer = match event {
+                Event::Asked | Event::Here => Answer::Mine,
+                Event::TurnEnded { .. } | Event::Paused(_) => Answer::Overtaken,
+            };
+            return (place, answer);
         }
-        place => match may_take(place.as_ref(), runs, asker, &event) {
-            Answer::Mine => {
-                let (watcher, jobs) = match event {
-                    Event::TurnEnded { watcher, jobs, .. } => (Some(watcher), jobs),
-                    _ => (None, None),
-                };
-                let mine = Place {
-                    session: asker.session.clone(),
-                    process: asker.process,
-                    since: now,
-                    watcher,
-                    paused: None,
-                    jobs,
-                };
-                (Some(mine), Answer::Mine)
-            }
-            other => (place, other),
-        },
+        Some(_) if mine => Answer::Mine,
+        _ => may_take(place.as_ref(), runs, asker, &event, now),
+    };
+    if answer != Answer::Mine {
+        return (place, answer);
     }
+    let held = place.filter(|_| mine);
+    let mut held = held.unwrap_or_else(|| Place {
+        session: String::new(),
+        process: asker.process,
+        since: now,
+        last: asker.at,
+        watcher: None,
+        paused: None,
+        jobs: None,
+    });
+    held.session.clone_from(&asker.session);
+    match event {
+        Event::TurnEnded { watcher, jobs, .. } => {
+            held.last = asker.at;
+            held.watcher = Some(watcher);
+            held.jobs = jobs;
+            held.paused = None;
+        }
+        Event::Paused(why) => {
+            held.last = asker.at;
+            held.paused = Some(why);
+        }
+        Event::Asked | Event::Here => {}
+    }
+    (Some(held), Answer::Mine)
+}
+
+/// Whether the holder told something that happened later than this. A last time after now is none: the clock was wrong, and it would shut out
+/// everything until then.
+fn overtaken(held: &Place, asker: &Asker, now: i64) -> bool {
+    let known = i64::try_from(held.last / 1_000_000).is_ok_and(|secs| secs <= now);
+    known && asker.at < held.last
 }
 
 /// Whether `asker` gets a place that isn't its own.
-fn may_take(place: Option<&Place>, runs: Fact<bool>, asker: &Asker, event: &Event) -> Answer {
-    if event != &Event::Here && place.is_some() {
-        match runs {
-            Fact::Is(false) => {}
-            Fact::Is(true) => return Answer::Others,
-            Fact::NotKnown(why) => return Answer::NotKnown(why),
-            Fact::HasNone => return Answer::NotKnown("nobody says whether its process runs"),
+fn may_take(
+    place: Option<&Place>,
+    runs: Fact<bool>,
+    asker: &Asker,
+    event: &Event,
+    now: i64,
+) -> Answer {
+    if let Some(held) = place
+        && runs != Fact::Is(false)
+    {
+        match (event, runs) {
+            (Event::Here, _) if overtaken(held, asker, now) => return Answer::Overtaken,
+            (Event::Here, _) => {}
+            (_, Fact::NotKnown(why)) => return Answer::NotKnown(why),
+            (_, Fact::HasNone) => {
+                return Answer::NotKnown("nobody says whether its process runs");
+            }
+            (_, Fact::Is(_)) => return Answer::Others,
         }
     }
     let wants = match event {
-        Event::Here | Event::Asked => true,
-        Event::Paused(_) => false,
+        Event::Here | Event::Asked => Fact::Is(true),
+        Event::Paused(_) => Fact::Is(false),
         // A new process goes on with the session, or the session leads somebody. A window that works alone doesn't take the place.
-        Event::TurnEnded { helpers, .. } => {
-            place.is_some_and(|p| p.session == asker.session)
-                || matches!(helpers, Fact::Is(n) if *n > 0)
+        Event::TurnEnded { .. } if place.is_some_and(|p| p.session == asker.session) => {
+            Fact::Is(true)
         }
+        Event::TurnEnded { helpers, .. } => match helpers {
+            Fact::Is(n) => Fact::Is(*n > 0),
+            Fact::HasNone => Fact::Is(false),
+            Fact::NotKnown(why) => Fact::NotKnown(why),
+        },
     };
-    if !wants {
-        return Answer::Free;
-    }
-    match asker.may {
-        Fact::Is(true) => Answer::Mine,
-        Fact::Is(false) => Answer::MayNot,
-        Fact::NotKnown(why) => Answer::NotKnown(why),
-        Fact::HasNone => Answer::NotKnown("nobody says what kind of session it is"),
+    match (wants, &asker.may) {
+        (Fact::NotKnown(_), Fact::Is(false)) => Answer::MayNot,
+        (Fact::NotKnown(why), _) => Answer::NotKnown(why),
+        (Fact::Is(false) | Fact::HasNone, _) => Answer::Free,
+        (_, Fact::Is(true)) => Answer::Mine,
+        (_, Fact::Is(false)) => Answer::MayNot,
+        (_, Fact::NotKnown(why)) => Answer::NotKnown(why),
+        (_, Fact::HasNone) => Answer::NotKnown("nobody says what kind of session it is"),
     }
 }
