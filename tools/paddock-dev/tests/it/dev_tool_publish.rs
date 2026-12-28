@@ -505,7 +505,7 @@ const TRAIN: &str = "refs/heads/train/2026-11-29-a";
 /// What a CI-mode run is given and how its checkout is made.
 struct CiCase<'a> {
     git_ref: &'a str,
-    /// The role the stand-in tool reports for `ci role --is landing` (the real tool reads it from the ref, the event and the dispatch
+    /// The role the stand-in tool reports for `ci role`; none makes it fail (the real tool reads it from the ref, the event and the dispatch
     /// token: `ci_runs::role`, tested there). Anything but `landing` is a run the writer must skip.
     role: &'a str,
     /// The main store the writer checks first (a stand-in server), with its read token.
@@ -570,7 +570,7 @@ fn ci_publish(ci: &Store, case: &CiCase) -> CiRun {
     // The tool the prebuild job holds: a stand-in that reports the hash it was built for.
     let tool = scratch.path().join("paddock-dev");
     paddock_testkit::exe::write_program(&tool, format!(
-            "#!/bin/sh\ncase \"$1 $2\" in\n  'self hash') echo 'embedded {}' ;;\n  '--version ') echo 0 ;;\n  'ci role') [ \"$PADDOCK_TEST_ROLE\" = landing ] ;;\nesac\n# binary body {}\n",
+            "#!/bin/sh\ncase \"$1 $2\" in\n  'self hash') echo 'embedded {}' ;;\n  '--version ') echo 0 ;;\n  'ci role') echo \"${{PADDOCK_TEST_ROLE:?the role can not be read}}\" ;;\nesac\n# binary body {}\n",
             case.embedded.unwrap_or(&hash),
             hash
         )).unwrap();
@@ -791,6 +791,23 @@ fn a_run_whose_role_is_not_landing_is_refused_before_anything_is_asked_of_the_st
             r.last()
         );
     }
+}
+
+/// A tool that can't say the role has not said "no landing run": the job's log gets a warning with the tool's own words.
+#[test]
+fn a_run_whose_role_is_not_known_is_a_warning_and_uploads_nothing() {
+    let store = Store::start(BTreeMap::new(), None);
+    let r = ci_publish(
+        &store,
+        &CiCase {
+            role: "",
+            ..CiCase::default()
+        },
+    );
+    assert!(r.run.out.status.success() && store.order.lock().unwrap().is_empty());
+    assert!(r.last().starts_with("dev-tool-prebuild: published failed: "), "{}", r.last());
+    let said = String::from_utf8_lossy(&r.run.out.stdout).into_owned();
+    assert!(said.contains("::warning::dev-tool-prebuild: ") && said.contains("the role can not be read"), "{said}");
 }
 
 #[test]

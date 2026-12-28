@@ -52,7 +52,10 @@ ci_tier() {
     done_with "$1"
   }
   # The run's role is the tool's to say (`ci_runs::role`, the one reader), never a branch name tested here.
-  "$file" ci role --is landing >/dev/null 2>&1 || done_with "skipped: this run is not a landing run (\`$file ci role\`), and only landing runs write the CI tier"
+  local role rerr
+  rerr=$(mktemp)
+  role=$("$file" ci role 2>"$rerr") || warn_with "failed: the role of this run is not known" "\`$file ci role\` failed ($(tail -n 3 "$rerr" | tr '\n' ' ')), and only landing runs write the CI tier. Nothing is uploaded; the legs build the tool themselves. Next step: read that error."
+  [ "$role" = landing ] || done_with "skipped: this run is not a landing run (\`$file ci role\`: $role), and only landing runs write the CI tier"
   # The CI tier is never the main store: not by its owner name, and not by being the address the main mode would write.
   case "$ci_base" in
     *paddock-build-inputs*) warn_with "skipped: PADDOCK_DEV_CI_PACKAGES names paddock-build-inputs, the main store" "PADDOCK_DEV_CI_PACKAGES ($ci_base) is the main store, which only main writes. Next step: set it to the paddock-build-ci package URL." ;;

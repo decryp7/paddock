@@ -27,6 +27,10 @@ test('disk-record never fails its caller: no ./dev disk, a failing record, too f
   assert.equal(run('/nonexistent/dev', ['/b/t', 'build']).status, 0);
   const failing = fake('[ "$2" = --help ] && exit 0\nexit 1');
   assert.equal(run(failing.dev, ['/b/t', 'build']).status, 0);
+  const refused = fake('[ "$2" = --help ] && exit 0\necho "the folder is not there" >&2\nexit 1');
+  const said = run(refused.dev, ['/b/t', 'build']);
+  assert.equal(said.status, 0);
+  assert.match(said.stderr, /the folder is not there[^]*no owner record was written for \/b\/t/);
   const none = fake('exit 1');
   assert.equal(run(none.dev, ['/b/t', 'build']).status, 0);
   assert.equal(run(none.dev, ['/b/t']).status, 0);
