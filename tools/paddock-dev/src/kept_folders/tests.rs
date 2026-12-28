@@ -301,6 +301,29 @@ fn a_folder_that_stays_is_named_with_its_reason_in_the_plan_and_the_eviction() {
     );
 }
 
+/// A record that can't be read is not a missing one, and the folders over the limit are counted.
+#[test]
+fn a_lookalike_with_an_unreadable_record_says_so_and_the_rest_is_counted() {
+    let d = tempfile::tempdir().unwrap();
+    let wt = d.path().join("wt/notify-9");
+    std::fs::create_dir_all(&wt).unwrap();
+    let odd = d.path().join("notify-9-a");
+    std::fs::create_dir_all(&odd).unwrap();
+    std::fs::write(record::path_of(&odd), "= = =").unwrap();
+    assert!(record::read(&odd).is_err(), "the look fails here");
+    let kept = lookalikes(d.path(), &wt);
+    assert!(
+        matches!(&kept[..], [(p, why)] if *p == odd && why.contains("is unreadable") && why.contains("is not known")),
+        "{kept:?}"
+    );
+    for n in 0..MAX_LOOKALIKES + 2 {
+        std::fs::create_dir_all(d.path().join(format!("notify-9-b{n}"))).unwrap();
+    }
+    let kept = lookalikes(d.path(), &wt);
+    assert_eq!(kept.len(), MAX_LOOKALIKES + 1);
+    assert!(kept.last().unwrap().1.starts_with("3 more folders"), "{kept:?}");
+}
+
 /// What cannot be looked at is listed as kept, with the reason: the folder of everything (a name with a zero byte, for root too), and on Unix
 /// one with the worktree's name (a link to itself).
 #[test]

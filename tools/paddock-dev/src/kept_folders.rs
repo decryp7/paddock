@@ -17,6 +17,7 @@
 //! that derive such a root (`RUST_MARKERS`) and the scripts for the variables that name one (`TEXT_MARKERS`), and fails when a file does
 //! so that the register does not name, or names and no longer does (ER-42: a declared list read through its accessor, the code
 //! through the project's own lexer).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod lanes;
 
@@ -238,7 +239,7 @@ const MAX_LOOKALIKES: usize = 20;
 
 /// Folders directly under `dev_targets` (and its `build` folder) named like `worktree` (`<name>` or `<name>-...`) that no owner
 /// record links to it and that [`folders_of`] did not name: they may be its build folders (an agent's own `--config build.target-dir`),
-/// but nothing proves it, so a drop leaves them and says so (ER-27). At most [`MAX_LOOKALIKES`].
+/// but nothing proves it, so a drop leaves them and says so (ER-27). It names at most [`MAX_LOOKALIKES`] and counts the rest.
 pub fn lookalikes(dev_targets: &Path, worktree: &Path) -> Vec<(PathBuf, String)> {
     let Some(name) = worktree
         .file_name()
@@ -249,10 +250,10 @@ pub fn lookalikes(dev_targets: &Path, worktree: &Path) -> Vec<(PathBuf, String)>
     };
     let named = folders_of(dev_targets, worktree).folders;
     let wanted = key(worktree);
-    let mut out = Vec::new();
+    let (mut out, mut more) = (Vec::new(), 0);
     for base in [dev_targets.to_path_buf(), dev_targets.join("build")] {
-        let rd = match there(std::fs::read_dir(&base)) {
-            There::Yes(rd) => rd,
+        let mut names = match there(crate::look::listing(&base)) {
+            There::Yes(names) => names,
             There::No => continue,
             There::NotKnown(e) => {
                 // Of `dev_targets` itself `folders_of` has said it.
@@ -262,7 +263,6 @@ pub fn lookalikes(dev_targets: &Path, worktree: &Path) -> Vec<(PathBuf, String)>
                 continue;
             }
         };
-        let mut names: Vec<_> = rd.filter_map(Result::ok).collect();
         names.sort_by_key(std::fs::DirEntry::file_name);
         for e in names {
             let (p, n) = (e.path(), e.file_name().to_string_lossy().to_string());
@@ -280,16 +280,25 @@ pub fn lookalikes(dev_targets: &Path, worktree: &Path) -> Vec<(PathBuf, String)>
                     continue;
                 }
             }
-            // A record that links another worktree makes it that one's; none or an empty link proves nothing.
-            let other = matches!(record::read(&p), Ok(Some(r)) if !r.link.is_empty() && r.link != wanted);
-            if other || out.len() >= MAX_LOOKALIKES {
+            let why = match record::read(&p) {
+                // A record that links another worktree makes it that one's; none or an empty link proves nothing.
+                Ok(Some(r)) if !r.link.is_empty() && r.link != wanted => continue,
+                Ok(_) => "no owner record links it to this worktree, so it is not proven its".to_string(),
+                Err(e) => format!("its owner record is unreadable ({e}), so whose it is is not known"),
+            };
+            if out.len() >= MAX_LOOKALIKES {
+                more += 1;
                 continue;
             }
-            out.push((
-                p,
-                format!("named like {name} but no owner record links it to this worktree, so it is not proven its; check it and remove it by hand"),
-            ));
+            out.push((p, format!("named like {name}, but {why}; check it and remove it by hand")));
         }
+    }
+    if more > 0 {
+        let at = dev_targets.to_path_buf();
+        out.push((
+            at,
+            format!("{more} more folders here or in `build` are named like {name}; look at them by hand"),
+        ));
     }
     out
 }
