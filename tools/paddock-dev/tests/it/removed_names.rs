@@ -45,7 +45,7 @@ const GONE: &[(&str, &str)] = &[
 
 /// Texts that say what was, and data recorded from it.
 const HISTORY: &str = r"(?x)
-    ^docs/(adr|plans|research|benchmarks|lessons|testing/ci-replay) | ^docs/reviews/ | CHANGELOG | /(fixtures|golden)/
+    ^docs/(adr|plans|research|benchmarks|lessons|testing/ci-replay) | ^docs/reviews/ | CHANGELOG | /(fixtures|golden)/ | ^tools/paddock-dev/tests/ci-(runs|triage|triage-skipped)/
     | ^apps/[^/]+/(docs|app|crates)/ | \.(png|ico|icns|woff2?|lock)$ | /package-lock\.json$";
 
 /// Files that have to name one, and why. Each still names it, or its line goes.
