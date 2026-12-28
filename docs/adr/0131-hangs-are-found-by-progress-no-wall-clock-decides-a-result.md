@@ -1,11 +1,11 @@
 # 0131. Hangs are found by progress; no other wall clock decides a result
 
-- Status: Proposed (decisions 693, 699, 700, 707, 711, 742 and 743 of 2026-12-18, and the clock split of the TOML plan review in 748;
-  written for decision 760 (a)). 711 replaces 707 (a). The silence limits of decision 3 are new here (2026-12-23) and Proposed with it:
+- Status: Accepted (user, 28 December 2026; decisions 693, 699, 700, 707, 711, 742 and 743 of 2026-12-18, and the clock split of the TOML plan review in 748;
+  written for decision 760 (a)). 711 replaces 707 (a). The silence limits of decision 3 are new here (2026-12-23) and accepted with it:
   30 minutes for a step and 15 for a test, where 699 said 5 for all.
   Changed by decision 1744 of 25 December 2026: the watcher around each test is not built. A single test keeps the 15 minutes of time of
   707 (a), which 711 had replaced.
-  Amended by [0131-a-slow-machine-only-takes-longer-2026-12-27](amendments/0131-a-slow-machine-only-takes-longer-2026-12-27.md) (Proposed,
+  Amended by [0131-a-slow-machine-only-takes-longer-2026-12-27](amendments/0131-a-slow-machine-only-takes-longer-2026-12-27.md) (accepted 28 December 2026,
   roadmap 1807): the ends of a run without a time limit, and the one wait for the end of programs.
 - Enforcing checks (ER-6):
   - on main: C114, one nextest guard for all tests (`period = "60s"`, `terminate-after = 15`, no override sets its own; benchmarks
@@ -92,6 +92,9 @@ minutes is twice the old limit; it is a start, not twice a measured maximum. A p
 the reader of `docs/runs.toml` refuses `mode = "end"` until then. In CI only silence in the output can be read so far: at most 411 s in three runs. A single test
 keeps the 15 minutes of time that C114 gives it. The launcher records the longest silence of every step; a value comes down with that
 number beside it.
+
+**The number for a CI step is 30 minutes,** in place of the 5 of decision 699. Its source is question D1 of 28 December 2026
+(`decision-records-for-the-user-2026-12-28.md`, in the review folder, not in git), which offered both numbers.
 
 ## Alternatives
 

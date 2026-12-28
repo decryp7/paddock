@@ -1,6 +1,6 @@
 # Amendment to ADR 0117 (2026-11-27): D13, the selection records are an Actions artifact, not refs
 
-- Status: Proposed (2026-11-27), as the user decided on 2026-11-27. Amends ADR 0117 §8 and D13 (the escape monitor's store); branch
+- Status: Overtaken by the removal of the nightly check that read the files (user, 28 December 2026); the code that is left goes with roadmap 1556. Proposed 2026-11-27, as the user decided on 2026-11-27. Amends ADR 0117 §8 and D13 (the escape monitor's store); branch
   `fix/plan-records-artifact`, based on main 7da64dedb.
 - Why: §8 saved each plan's selection record as a blob under `refs/paddock/plan-records/*` and the plan job pushed it. ci.yml is
   read-only by design (`permissions: contents: read`: no job writes to the repository), so Gitea refused the push ("User permission

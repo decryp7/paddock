@@ -1,6 +1,6 @@
 # 0028. Every menu-bar item is its own icon, and the OS is given what it needs to remember its place
 
-- Status: Proposed (2026-11-03; every claim marked [V] needs the VM checks at the end before this is Accepted)
+- Status: Accepted (user, 28 December 2026). Proposed 2026-11-03. The claims marked [V] are not proven yet: see the note under "To verify"
 - Date: 2026-11-03
 - Related: ADR 0023 (the app shell), ADR 0027 (the helper for 1.1.0, on branch docs/dyno-helper-1-1; no dependency, listed so
   the numbers are not confused), the user's request of 2026-11-03 ("one for each metric so I can rearrange position on the menu
@@ -92,6 +92,9 @@ measured** [V]: record the menu bar (screen recording or rapid screenshots) on t
 level on, and count image sets per tick in the log.
 
 ## To verify [V] (VMs, after the coordinator's go)
+
+Note, 28 December 2026: no result of these checks was ever recorded, except the finding on macOS 26 below. So a claim marked [V] is still not
+proven. The parts that Tauri and its tray crate do here change with the move to GPUI (roadmap 934); what the person sees stays the aim.
 
 - macOS: reorder, quit, start; change the layout; read `defaults read` for the keys above before and after removal; upgrade from 1.0.
 - Windows 11: pin and reorder, quit, start, update; run a second `dyno.exe` from another folder; kill and start; restart Explorer.

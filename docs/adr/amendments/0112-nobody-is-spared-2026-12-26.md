@@ -1,6 +1,6 @@
 # Amendment to ADR 0112 (2026-12-26): no unit keeps a list of programs to spare
 
-- Status: Proposed. It writes down what decision 1715 of 24 December 2026 changed for ADR [0112](../0112-job-owns-its-processes.md): section B, the
+- Status: Accepted (user, 28 December 2026). It writes down what decision 1715 of 24 December 2026 changed for ADR [0112](../0112-job-owns-its-processes.md): section B, the
   sentence that the slot holder "is spared, as today", and the words "spared identities" in the row of WP-1.
 - Evidence (ADR 0091): `origin/main` d5ac22f513, read 2026-12-26; the change is `ccc476ecd5`. No claim here is about released code.
 

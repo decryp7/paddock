@@ -1,6 +1,6 @@
 # Amendment to ADR 0022 section 3.3 (2026-12-20): the job that publishes `./dev` compiles nothing
 
-- Status: Proposed 2026-12-20.
+- Status: Accepted (user, 28 December 2026). Proposed 2026-12-20.
 - Amends: section 3.3, "Publishing": each runner built the tool and uploaded it in one step.
 
 ## Why

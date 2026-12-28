@@ -1,6 +1,6 @@
 # 0126. A train's Windows `./dev` is built once, early, and published to a CI tier the launcher reads after main's store
 
-- Status: **Proposed** 2026-11-29. Written for the user's decision of 2026-11-29 (in chat): publish a per-tool-hash Windows `./dev`
+- Status: **Accepted** (user, 28 December 2026). Proposed 2026-11-29. Written for the user's decision of 2026-11-29 (in chat): publish a per-tool-hash Windows `./dev`
   binary so the Windows CI legs download it instead of building it. Numbered 0126 when train al landed.
 - Date: 2026-11-29
 - Related: ADR [0022](0022-rust-developer-and-ci-tool.md) §3.3 and its amendment of 2026-11-09 (the content-addressed tool, the
@@ -31,6 +31,9 @@ own. Two jobs held the lock at once and built the same tool twice (run 12351; me
 - **Checked by:** `tools/paddock-dev/tests/it/dev_lock.rs`, on Windows with the holder and the waiter in different copies of Git.
 
 ## Measured
+
+(Changed 28 December 2026: branches land one at a time now, and there are no trains any more. The Decision and D2 say "landing". The other
+sections keep "train", because they tell how it was on 29 November 2026.)
 
 From the Windows legs entry (`fix/windows-leg-time`, 13a0a0a5f) and the critical-path entry of 2026-11-29 in
 [benchmarks](../benchmarks.md#2026-11-29-where-the-windows-dev-build-sits-on-a-train-runs-critical-path-docsadr-dev-binary-per-hash):
@@ -134,7 +137,7 @@ or on a Windows machine outside CI (`PADDOCK_DEV_DOWNLOAD=1`). How often that ha
 2. **Publish: a CI tier in the registry.** A new organisation `paddock-build-ci` holds a generic package `paddock-dev`, version
    `<hash>`, files `paddock-dev-<target>[.exe]` and `.sha256`: the same layout as the main store, so the launcher's one download
    function serves both. The prebuild job uploads the binary it now holds (built in this job, or found in the host folder) only when the
-   run is on a `train/*` ref and neither store has the file. `dev-tool-publish.sh` gains a CI mode that uploads a given file instead of
+   run is a landing run (`./dev ci role` says so, never a branch name) and neither store has the file. `dev-tool-publish.sh` gains a CI mode that uploads a given file instead of
    building. Write token: a new secret `DEV_TOOL_CI_PUBLISH_TOKEN` (a bot that can write only `paddock-build-ci`), given to that one step.
    The ref check and the step-scoped secret are a guard rail, not a boundary: a repository writer can edit ci.yml (the same stance as the
    `tag` workflow; single-user repository).
@@ -195,7 +198,7 @@ ER-37: the chosen design costs 1.75 agent-days more than the common-practice opt
 - **D1. Scope.** (A) WP-1 and WP-4 only: the early build and the host folder (1.0 day, about the whole measured saving). (B) All four
   WPs: also the CI tier (2.75 days). Recommended: B, as decided on 2026-11-29, landed in order, with WP-1 first so the saving arrives
   after 0.75 days. Take A if the resilience a store adds is not worth 1.75 days while there is one Windows host.
-- **D2. Writers of the CI tier.** `train/*` refs only (recommended: their members passed the member gate), or every non-`main` ref.
+- **D2. Writers of the CI tier.** Landing runs only (recommended: the branch passed its push check), or every run that is not on `main`.
 - **D3. An earlier start (option e)** from the train's fast rows: later, after WP-1's measurement shows how much wait is left.
 
 ## Work packages
