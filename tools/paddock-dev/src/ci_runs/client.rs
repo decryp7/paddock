@@ -6,7 +6,7 @@ use super::step_log::StepSpan;
 use super::time::ts;
 use crate::http::Http;
 use crate::job_outcome::JobOutcome;
-use crate::plan_since::GiteaRuns;
+use crate::plan_since::{GiteaRuns, RunJob};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -945,6 +945,22 @@ pub fn encode_path(p: &str) -> String {
         }
     }
     out
+}
+
+/// Every job of a run as the rerun of failures reads it ([`crate::plan_since::AllJobs`]).
+pub fn rerun_jobs(runs: &mut GiteaRuns<'_>, run: u64) -> Result<Vec<RunJob>, String> {
+    let (http, server, repo, token) = runs.parts();
+    let jobs = Client::new(http, server, repo, token).all_jobs(run)?;
+    let one = |j: TimedJob| RunJob {
+        id: j.id,
+        name: j.name,
+        outcome: match j.outcome {
+            JobOutcome::Unfinished => JobOutcome::from_api(&j.status),
+            ended => ended,
+        },
+        failed_steps: j.failed_steps,
+    };
+    Ok(jobs.ok_or("the server has no list of them")?.into_iter().map(one).collect())
 }
 
 #[cfg(test)]

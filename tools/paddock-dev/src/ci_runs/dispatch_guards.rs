@@ -461,7 +461,7 @@ fn changed_lines(diff: &str) -> Vec<&str> {
 /// failed job this ci.yml cannot gate alone), so a full run on the same head is the same run.
 pub fn round_is_full(http: &mut dyn Http, target: &Target<'_>, run: u64, read: ReadWorkflow<'_>) -> Result<Option<String>, String> {
     let mut runs = crate::plan_since::GiteaRuns::new(http, target.server, target.repo, target.token.to_string());
-    let plan = crate::plan_since::since_run(&mut runs, run, read, &mut |_| {})?;
+    let plan = crate::plan_since::since_run(&mut runs, super::client::rerun_jobs, run, read, &mut |_| {})?;
     Ok(plan
         .everything
         .map(|why| format!("the failed-only round of run {run} would rerun everything ({why})")))

@@ -1184,7 +1184,7 @@ pub fn failures_of(report: &triage::Report, run: u64, http: &mut dyn Http, serve
     // The run's plan job log holds its scope line (the display names of its jobs with their app and projects), read once per run.
     let mut runs = crate::plan_since::GiteaRuns::new(http, server, repo, token.to_string());
     let not_known = format!("which files and projects the failures of run {run} name is not known whole");
-    let jobs = crate::log_text::or_warn(runs.jobs(run), &not_known).unwrap_or_default();
+    let jobs = crate::log_text::or_warn(crate::ci_runs::client::rerun_jobs(&mut runs, run), &not_known).unwrap_or_default();
     let expected = jobs
         .iter()
         .find(|j| crate::plan_since::is_plan_name(&j.name))

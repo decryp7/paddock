@@ -25,7 +25,6 @@
 //!
 //! The pure core is here ([`nextest_failures`], [`classify`], [`SincePlan`]); [`GiteaRuns`] reads a run through the Gitea API.
 
-use crate::ci_runs::client::{Client, TimedJob};
 use crate::http::Http;
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
@@ -589,20 +588,6 @@ pub struct RunJob {
     pub outcome: JobOutcome,
     /// The names of its failed steps.
     pub failed_steps: Vec<String>,
-}
-
-impl From<TimedJob> for RunJob {
-    fn from(j: TimedJob) -> RunJob {
-        RunJob {
-            id: j.id,
-            name: j.name,
-            outcome: match j.outcome {
-                JobOutcome::Unfinished => JobOutcome::from_api(&j.status),
-                ended => ended,
-            },
-            failed_steps: j.failed_steps,
-        }
-    }
 }
 
 impl RunJob {
@@ -1212,6 +1197,11 @@ impl<'a> GiteaRuns<'a> {
         }
     }
 
+    /// The server, the repository, the token and the way to them, for an [`AllJobs`].
+    pub fn parts(&mut self) -> (&mut dyn Http, &str, &str, &str) {
+        (self.http, &self.server, &self.repo, &self.token)
+    }
+
     fn api(&self) -> String {
         format!("{}/api/v1/repos/{}/actions", self.server.trim_end_matches('/'), self.repo)
     }
@@ -1221,26 +1211,21 @@ impl<'a> GiteaRuns<'a> {
         self.http.get_json(&format!("{}/runs/{id}", self.api()), &self.token)
     }
 
-    /// Every job of the run ([`Client::all_jobs`]); a list that is not whole is an error.
-    pub fn jobs(&mut self, id: u64) -> Result<Vec<RunJob>, String> {
-        let jobs = Client::new(self.http, &self.server, &self.repo, &self.token).all_jobs(id)?;
-        Ok(jobs
-            .ok_or("the server has no list of them")?
-            .into_iter()
-            .map(RunJob::from)
-            .collect())
-    }
-
     /// A job's log.
     pub fn log(&mut self, job: u64) -> Result<String, String> {
         self.http.get_text(&format!("{}/jobs/{job}/logs", self.api()), &self.token)
     }
 }
 
+/// Every job of a run, or an error when the list is not whole: the reader of the CI runs, which stands above this module
+/// (`ci_runs::client::rerun_jobs`).
+pub type AllJobs = fn(&mut GiteaRuns<'_>, u64) -> Result<Vec<RunJob>, String>;
+
 /// Reads the run, decides per failed job, and logs each phase (`log`). An unfinished run is an error: a rerun of a run still
 /// going would miss what has not failed yet.
 pub fn since_run(
     runs: &mut GiteaRuns,
+    all_jobs: AllJobs,
     id: u64,
     workflow_text: &dyn Fn(&str) -> Option<String>,
     log: &mut dyn FnMut(&str),
@@ -1252,7 +1237,7 @@ pub fn since_run(
             "run {id} is {status}: wait until it finishes (`./dev wait --ci-run {id} --max 2h`), then plan its rerun"
         ));
     }
-    let jobs = runs.jobs(id).map_err(|e| format!("the jobs of run {id} could not be read: {e}"))?;
+    let jobs = all_jobs(runs, id).map_err(|e| format!("the jobs of run {id} could not be read: {e}"))?;
     let path = run["path"].as_str().unwrap_or("");
     let file = path.split('@').next().unwrap_or("");
     let text = workflow_text(file);
@@ -1342,6 +1327,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::ci_runs::client::rerun_jobs;
 
     const CRATE_MACOS: &str = include_str!("../tests/since-run/crate-macos.log");
     const CRATE_WINDOWS: &str = include_str!("../tests/since-run/crate-windows.log");
@@ -1522,7 +1508,7 @@ mod tests {
         assert_eq!(job_key("no header"), None);
     }
 
-    /// The jobs of a recorded answer, as [`GiteaRuns::jobs`] reads them from a server that gives it.
+    /// The jobs of a recorded answer, as [`rerun_jobs`] reads them from a server that gives it.
     fn list(recorded: &str) -> Vec<RunJob> {
         let mut page: Value = serde_json::from_str(recorded).unwrap();
         page["total_count"] = json!(page["jobs"].as_array().unwrap().len());
@@ -1532,7 +1518,7 @@ mod tests {
             urls: vec![],
         };
         let mut runs = GiteaRuns::new(&mut http, "https://example.invalid", "o/r", String::new());
-        runs.jobs(1).unwrap()
+        rerun_jobs(&mut runs, 1).unwrap()
     }
 
     fn jobs() -> Vec<RunJob> {
@@ -2436,7 +2422,7 @@ mod tests {
             urls: vec![],
         };
         let mut runs = GiteaRuns::new(&mut http, "https://example.invalid", "o/r", String::new());
-        let e = since_run(&mut runs, 7, &|_| None, &mut |_| {}).unwrap_err();
+        let e = since_run(&mut runs, rerun_jobs, 7, &|_| None, &mut |_| {}).unwrap_err();
         assert!(e.contains("run 7 is in_progress: wait until it finishes"), "{e}");
         assert!(http.urls.iter().all(|u| !u.contains("/jobs")), "{:?}", http.urls);
     }
@@ -2496,7 +2482,7 @@ mod tests {
                 urls: vec![],
             };
             let mut runs = GiteaRuns::new(&mut http, "https://example.invalid", "o/r", String::new());
-            since_run(&mut runs, 7821, &|_| text.map(str::to_string), &mut |_| {})
+            since_run(&mut runs, rerun_jobs, 7821, &|_| text.map(str::to_string), &mut |_| {})
                 .unwrap()
                 .everything
         };
@@ -2530,7 +2516,7 @@ mod tests {
                 urls: vec![],
             };
             let mut runs = GiteaRuns::new(&mut http, "https://example.invalid", "o/r", String::new());
-            since_run(&mut runs, 7821, &|_| None, &mut |_| {}).map(|p| p.reruns.len())
+            since_run(&mut runs, rerun_jobs, 7821, &|_| None, &mut |_| {}).map(|p| p.reruns.len())
         };
         let page: Vec<Value> = (2..52).map(green).collect();
         let whole = |jobs: Vec<Value>| json!({"total_count": 51, "jobs": jobs});
@@ -2606,7 +2592,7 @@ mod tests {
         };
         let mut runs = GiteaRuns::new(&mut http, "https://example.invalid/", "o/r", "secret".into());
         let mut lines = Vec::new();
-        let plan = since_run(&mut runs, 7821, &|_| None, &mut |l| lines.push(l.to_string())).unwrap();
+        let plan = since_run(&mut runs, rerun_jobs, 7821, &|_| None, &mut |l| lines.push(l.to_string())).unwrap();
         assert_eq!(plan.reruns.len() + plan.not_rerun, all.len());
         assert!(
             lines[0].starts_with("run 7821 (ci.yml@refs/heads/train/x): 59 jobs, 16 failed"),
@@ -2623,7 +2609,7 @@ mod tests {
             urls: vec![],
         };
         let mut runs = GiteaRuns::new(&mut http, "https://example.invalid", "o/r", String::new());
-        let e = since_run(&mut runs, 7, &|_| None, &mut |_| {}).unwrap_err();
+        let e = since_run(&mut runs, rerun_jobs, 7, &|_| None, &mut |_| {}).unwrap_err();
         assert!(e.contains("run 7 is running: wait until it finishes"), "{e}");
     }
 }

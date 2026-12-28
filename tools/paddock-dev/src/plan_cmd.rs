@@ -937,7 +937,10 @@ pub(crate) fn read_since_run(root: &Path, env: &dyn Fn(&str) -> Option<String>, 
         .unwrap_or_default();
     let mut http = CurlHttp;
     let mut runs = GiteaRuns::new(&mut http, &server, &repo, token);
-    crate::plan_since::since_run(&mut runs, id, &|f| workflow_text(root, f), &mut |l| crate::log_text::eline(l))
+    let all_jobs = crate::ci_runs::client::rerun_jobs;
+    crate::plan_since::since_run(&mut runs, all_jobs, id, &|f| workflow_text(root, f), &mut |l| {
+        crate::log_text::eline(l)
+    })
 }
 
 /// Appends the outputs and the summary of a `--ci` run to the files the workflow names.
