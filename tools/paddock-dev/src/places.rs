@@ -40,15 +40,17 @@ pub const TRIAL_DIR_ENV: &str = PADDOCK_TRIAL_DIR.name;
 /// `paddock.trialDir`, then `PADDOCK_TRIAL_DIR`, then `<dev-targets>/trials` ([`dev_targets`]); the one resolver every command that
 /// pushes or prunes trial refs uses. Refused only when no source resolves.
 pub fn trial_dir(from: &Path, flag: Option<&Path>, env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, CliError> {
+    let not_known =
+        |why: String| CliError::failure(format!("The folder for trials is not known: {why}.")).with_hint("Pass --trial-dir <folder>.");
     let config = match Repo::discover(from) {
-        Ok(repo) => repo.git().setting(&[], "paddock.trialDir").map_err(|why| {
-            CliError::failure(format!("The folder for trials is not known: {why}.")).with_hint("Pass --trial-dir <folder>.")
-        })?,
+        // The flag comes first, so git's setting is not asked for: it helps where git cannot say it.
+        _ if flag.is_some_and(|f| !f.as_os_str().is_empty()) => None,
+        Ok(repo) => repo
+            .git()
+            .setting(&[], "paddock.trialDir")
+            .map_err(|why| not_known(why.to_string()))?,
         Err(why) if crate::git::repository_above(from).is_some() => {
-            return Err(
-                CliError::failure(format!("The folder for trials is not known: git cannot say its setting: {why}."))
-                    .with_hint("Repair what git says, then run this again."),
-            );
+            return Err(not_known(format!("git cannot say its setting: {why}")));
         }
         // conformance: dropped-error — there is no repository here, so there is no setting of one
         Err(_) => None,
@@ -363,6 +365,11 @@ mod tests {
         std::fs::write(t.path().join(".git"), "no git file").unwrap();
         let why = trial_dir(t.path(), None, &env).unwrap_err().to_string();
         assert!(why.contains("The folder for trials is not known"), "{why}");
+        assert_eq!(
+            trial_dir(t.path(), Some(&trials), &env).unwrap(),
+            trials,
+            "the way out that it names"
+        );
     }
 
     /// Only git's exit 1 says that nobody set the root; a git that fails (here a folder that is not there) says nothing.
