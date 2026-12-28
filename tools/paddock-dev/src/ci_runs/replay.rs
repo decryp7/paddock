@@ -795,6 +795,31 @@ fn verdict_of(s: &Shape, touched: Touch) -> verdict::Verdict {
     )
 }
 
+/// What the trial of `s` says on the server `f`.
+fn trial_of(s: &Shape, f: &mut Fake) -> verdict::Trial {
+    let run = run_json(s.name, s.run);
+    let branch = run["head_branch"].as_str().unwrap().strip_prefix("trial/").unwrap().to_string();
+    let commit = std::fs::read(dir_of(s.name).join(format!("commit-{}.json", run["head_sha"].as_str().unwrap()))).unwrap();
+    let commit: Value = serde_json::from_slice(&commit).unwrap();
+    let member = commit["parents"][1]["sha"].as_str().unwrap().to_string();
+    let needs: Vec<String> = TRIAL_NEEDS
+        .iter()
+        .find(|(n, _)| *n == s.name)
+        .map(|(_, a)| a.iter().map(|a| a.to_string()).collect())
+        .unwrap_or_default();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    verdict::trial_with_own_workflows(
+        &mut client(f),
+        s.workflow,
+        &branch,
+        &member,
+        &needs,
+        None,
+        &|app| verdict::own_workflow(&root, app),
+        &mut |_, _| s.touched.read(),
+    )
+}
+
 #[test]
 fn every_shape_is_answered_as_written_down() {
     assert!(!SHAPES.is_empty(), "the replay suite holds no shape");
@@ -830,28 +855,7 @@ fn every_shape_is_answered_as_written_down() {
             }
         }
         if let Some(want) = &s.trial {
-            let run = run_json(s.name, s.run);
-            let branch = run["head_branch"].as_str().unwrap().strip_prefix("trial/").unwrap().to_string();
-            let commit = std::fs::read(dir_of(s.name).join(format!("commit-{}.json", run["head_sha"].as_str().unwrap()))).unwrap();
-            let commit: Value = serde_json::from_slice(&commit).unwrap();
-            let member = commit["parents"][1]["sha"].as_str().unwrap().to_string();
-            let mut f = serve(s.name);
-            let needs: Vec<String> = TRIAL_NEEDS
-                .iter()
-                .find(|(n, _)| *n == s.name)
-                .map(|(_, a)| a.iter().map(|a| a.to_string()).collect())
-                .unwrap_or_default();
-            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-            let got = verdict::trial_with_own_workflows(
-                &mut client(&mut f),
-                s.workflow,
-                &branch,
-                &member,
-                &needs,
-                None,
-                &|app| verdict::own_workflow(&root, app),
-                &mut |_, _| s.touched.read(),
-            );
+            let got = trial_of(s, &mut serve(s.name));
             let ok = match (&got, want) {
                 (verdict::Trial::Green { run }, T::Green) => *run == s.run,
                 (verdict::Trial::Red { run, reason }, T::Red(phrase)) => *run == s.run && reason.contains(phrase),
@@ -864,6 +868,36 @@ fn every_shape_is_answered_as_written_down() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A job list that the server gives without one of its jobs may have lost the red one: no reader takes it for a green run, and none reads it
+/// as a run without that job.
+#[test]
+fn a_run_whose_job_list_is_not_whole_is_not_measured_by_any_reader() {
+    let whole = |what: &str, why: &str| assert!(why.contains("never as a whole"), "{what}: {why}");
+    let mut green = 0;
+    for s in SHAPES {
+        let cut = || {
+            let mut f = serve(s.name);
+            f.cut_jobs(s.run);
+            f
+        };
+        let sha = run_json(s.name, s.run)["head_sha"].as_str().unwrap().to_string();
+        green += usize::from(matches!(landing_of(s), verdict::Verdict::Green { run } if run == s.run));
+        let landing = verdict::landing_verdict_with(&mut client(&mut cut()), s.workflow, &sha, s.asking, &mut |_, _| s.touched.read()).0;
+        assert!(
+            !matches!(&landing, verdict::Verdict::Green { run } | verdict::Verdict::GreenWithFixItems { run, .. } if *run == s.run),
+            "{}: {landing:?}",
+            s.name
+        );
+        whole(s.name, &reuse::clean_of_flaky(&mut client(&mut cut()), s.run).unwrap_err());
+        whole(s.name, &super::rule54::read_run(&mut client(&mut cut()), s.run).unwrap_err());
+        if s.trial.is_some() {
+            let trial = trial_of(s, &mut cut());
+            assert!(!matches!(trial, verdict::Trial::Green { .. }), "{}: {trial:?}", s.name);
+        }
+    }
+    assert!(green > 0, "the control: a shape that is green with its whole list");
 }
 
 /// Decision 405: the trial of a branch that reaches only Debrief, whose CI is its own workflow, on the real runs of
@@ -1568,6 +1602,9 @@ fn a_recorded_red_nightly_names_each_red_job_and_holds_the_landing() {
     let n = nightly_hold::latest(&mut client(&mut f))
         .unwrap()
         .expect("the recorded run is a finished scheduled nightly on main");
+    f.cut_jobs(n.run);
+    let why = nightly_hold::read(&mut client(&mut f), n.run).unwrap_err();
+    assert!(why.contains("never as a whole"), "a red job may be the one that is missing: {why}");
     let got: Vec<(&str, &str)> = n.red.iter().map(|j| (j.job.as_str(), j.error.as_str())).collect();
     assert_eq!(n.run, 10023);
     assert_eq!(n.sha, run_json(NIGHTLY_HOLD_SHAPE, 10023)["head_sha"].as_str().unwrap());

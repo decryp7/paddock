@@ -571,26 +571,25 @@ impl Reuse {
 
     /// Drops records older than [`MAX_AGE`] and all but the newest [`KEEP`]; returns how many went.
     pub fn evict(&self) -> usize {
-        evict(&self.store, std::time::SystemTime::now(), MAX_AGE, KEEP)
+        let (gone, stays) = evict(&self.store, std::time::SystemTime::now(), MAX_AGE, KEEP);
+        for line in &stays {
+            crate::log_text::eline(line);
+        }
+        gone
     }
 }
 
 /// Evicts by age and count from `store`; the temporary files of crashed writers (`.<name>.<pid>.<n>.tmp`, from
-/// [`paddock_env::write_atomic`]) go with the old ones. Returns how many files went.
-pub fn evict(store: &Path, now: std::time::SystemTime, max_age: Duration, keep: usize) -> usize {
-    let stays = |path: &Path, why: &std::io::Error| {
-        crate::log_text::eline(&format!(
-            "::warning::pre-push: {} stays in the store of green results: {why}",
-            path.display()
-        ));
-    };
+/// [`paddock_env::write_atomic`]) go with the old ones. Returns how many files went, and a
+/// line for each that stays for an error.
+pub fn evict(store: &Path, now: std::time::SystemTime, max_age: Duration, keep: usize) -> (usize, Vec<String>) {
+    let line =
+        |path: &Path, why: &std::io::Error| format!("::warning::pre-push: {} stays in the store of green results: {why}", path.display());
+    let mut stays = Vec::new();
     let entries = match there(crate::look::listing(store)) {
         There::Yes(entries) => entries,
-        There::No => return 0,
-        There::NotKnown(e) => {
-            stays(store, &e);
-            return 0;
-        }
+        There::No => return (0, stays),
+        There::NotKnown(e) => return (0, vec![line(store, &e)]),
     };
     let mut files: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
     for e in entries {
@@ -602,7 +601,7 @@ pub fn evict(store: &Path, now: std::time::SystemTime, max_age: Duration, keep: 
         match there(e.metadata().and_then(|m| m.modified())) {
             There::Yes(time) => files.push((time, e.path())),
             There::No => {}
-            There::NotKnown(why) => stays(&e.path(), &why),
+            There::NotKnown(why) => stays.push(line(&e.path(), &why)),
         }
     }
     files.sort_by_key(|(m, _)| std::cmp::Reverse(*m));
@@ -615,10 +614,10 @@ pub fn evict(store: &Path, now: std::time::SystemTime, max_age: Duration, keep: 
         match there(std::fs::remove_file(p)) {
             There::Yes(()) => gone += 1,
             There::No => {}
-            There::NotKnown(why) => stays(p, &why),
+            There::NotKnown(why) => stays.push(line(p, &why)),
         }
     }
-    gone
+    (gone, stays)
 }
 
 #[cfg(test)]

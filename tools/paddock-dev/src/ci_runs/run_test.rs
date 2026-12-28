@@ -871,7 +871,7 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
         });
     }
     let jobs = client
-        .timed_jobs(run)?
+        .all_jobs(run)?
         .ok_or_else(|| format!("the server has no job list for run {run}"))?;
     let artifact = crate::log_text::or_warn(
         client.run_artifacts(run, ARTIFACT),

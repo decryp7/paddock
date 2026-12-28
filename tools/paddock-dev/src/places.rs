@@ -44,7 +44,13 @@ pub fn trial_dir(from: &Path, flag: Option<&Path>, env: &dyn Fn(&str) -> Option<
         Ok(repo) => repo.git().setting(&[], "paddock.trialDir").map_err(|why| {
             CliError::failure(format!("The folder for trials is not known: {why}.")).with_hint("Pass --trial-dir <folder>.")
         })?,
-        // conformance: dropped-error — outside a repository there is no setting of it; `dev_targets` below asks git the same and says what it said
+        Err(why) if crate::git::repository_above(from).is_some() => {
+            return Err(
+                CliError::failure(format!("The folder for trials is not known: git cannot say its setting: {why}."))
+                    .with_hint("Repair what git says, then run this again."),
+            );
+        }
+        // conformance: dropped-error — there is no repository here, so there is no setting of one
         Err(_) => None,
     };
     trial_dir_of(flag, config, env(TRIAL_DIR_ENV), || {
@@ -346,6 +352,18 @@ pub(crate) fn test_abs(unix: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The setting of a repository that git cannot read may name another folder than the variable does.
+    #[test]
+    fn a_repository_that_cannot_be_read_is_not_one_without_a_trial_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let trials = t.path().join("trials");
+        let env = |k: &str| (k == TRIAL_DIR_ENV).then(|| trials.display().to_string());
+        assert_eq!(trial_dir(t.path(), None, &env).unwrap(), trials);
+        std::fs::write(t.path().join(".git"), "no git file").unwrap();
+        let why = trial_dir(t.path(), None, &env).unwrap_err().to_string();
+        assert!(why.contains("The folder for trials is not known"), "{why}");
+    }
 
     /// Only git's exit 1 says that nobody set the root; a git that fails (here a folder that is not there) says nothing.
     #[cfg(not(windows))]

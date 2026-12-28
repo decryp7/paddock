@@ -648,6 +648,7 @@ mod tests {
         f.log(1071, CLIPPY);
         let mut never = jobs(&[(1111, "test (macos)", "failure")]);
         never["jobs"].as_array_mut().unwrap().push(job(1112, "bundle", "failure", 0));
+        never["total_count"] = 2.into();
         f.json(&jobs_url(111), never);
         f.log(1111, R1_PASS);
         // Run 112: a rerun in Gitea is attempt 2 of the same run; attempt 1 failed, attempt 2 passed.

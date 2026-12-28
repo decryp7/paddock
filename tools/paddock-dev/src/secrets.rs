@@ -19,7 +19,8 @@ pub use control::control;
 
 /// The action that names the version.
 pub const ACTION: &str = ".gitea/actions/gitleaks/action.yml";
-/// The options of each search. With `-l error` the program writes to its error output only what went wrong.
+/// The options of each search. With `-l warn` the program writes to its error output what it did not read, beside what went wrong;
+/// with `-l error` it leaves out a file for its rights without a word.
 pub const OPTIONS: &[&str] = &[
     "--config",
     ".gitleaks.toml",
@@ -29,7 +30,7 @@ pub const OPTIONS: &[&str] = &[
     "--exit-code",
     "1",
     "-l",
-    "error",
+    "warn",
     "-f",
     "json",
 ];
@@ -105,10 +106,10 @@ pub enum Part<'a> {
 
 /// What one search came to. gitleaks ends with 0 when it found nothing and with 1 when it did; anything else, an end that its report does
 /// not match, or anything on its error output has not looked: where git fails or warns, gitleaks stops reading and still ends well with an
-/// empty report.
+/// empty report, and a file that it may not read it only names there. The one line that is no fault is its count of the findings.
 pub fn judge(ran: &Result<Ran, String>, report: Result<String, String>) -> Result<Vec<Found>, String> {
     if let Ok(said) = ran.as_ref().map(|r| r.stderr.trim())
-        && let Some(line) = said.lines().next()
+        && let Some(line) = said.lines().find(|l| !counts_findings(l))
     {
         return Err(format!("gitleaks did not read all of it: {line}"));
     }
@@ -120,6 +121,12 @@ pub fn judge(ran: &Result<Ran, String>, report: Result<String, String>) -> Resul
         (None, Ok(_)) => Err("gitleaks ended well, but its report names findings".into()),
         (None, Err(report)) => Err(format!("gitleaks ended well without a report that can be read: {report}")),
     }
+}
+
+/// Whether `line` is `<time> WRN leaks found: <n>`, which gitleaks writes beside a report with findings.
+fn counts_findings(line: &str) -> bool {
+    line.split_once(" WRN leaks found: ")
+        .is_some_and(|(_, n)| n.trim().parse::<u64>().is_ok())
 }
 
 /// Whether the `git log` that gitleaks read from came to its own good end, by the events that git writes about itself (`GIT_TRACE2_EVENT`,
@@ -909,6 +916,42 @@ mod tests {
             let judged = judge(&Ok(said), Ok(report.to_string()));
             assert!(judged.as_ref().is_err_and(|why| why.contains("stderr is not empty")), "{judged:?}");
         }
+    }
+
+    #[test]
+    fn the_count_of_the_findings_is_no_fault_and_every_other_line_is() {
+        let judged = |lines: &str| {
+            let mut said = ran(false, "exit").unwrap();
+            said.stderr = lines.into();
+            judge(&Ok(said), Ok(ONE.to_string()))
+        };
+        assert_eq!(judged("6:12PM WRN leaks found: 1\n").unwrap().len(), 1);
+        for other in [
+            "6:12PM WRN skipping file: permission denied path=t.txt",
+            "6:12PM WRN leaks found: some",
+        ] {
+            let e = judged(&format!("6:12PM WRN leaks found: 1\n{other}\n")).unwrap_err();
+            assert!(e.contains(other), "{e}");
+        }
+    }
+
+    /// A file that this user may not read has not been searched, so the search of the tree is not green.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_searched_and_so_not_clean() {
+        let s = Sample::new();
+        if let Some(why) = s.without_the_program() {
+            paddock_testkit::not_measured!(&why);
+        }
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may read every file, whatever its rights say");
+        }
+        let tree = || search(s.root(), Part::Tree, &s.env, None, &mut Vec::new());
+        std::fs::write(s.root().join("shut.txt"), "nothing here\n").unwrap();
+        assert_eq!(tree(), Ok(vec![]), "the control: every file can be read");
+        let _open_again = paddock_testkit::shut_folder(&s.root().join("shut.txt"), 0o000);
+        let why = tree().unwrap_err();
+        assert!(why.contains("shut.txt"), "{why}");
     }
 
     /// The control of CI's job passes with the pinned program.

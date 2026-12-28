@@ -129,9 +129,9 @@ fn caller(id: u64, name: &str) -> Value {
 fn jobs_of(list: Vec<Value>) -> Vec<TimedJob> {
     let mut f = Fake::default();
     let url = "https://gitea.invalid/api/v1/repos/decryp7/paddock/actions/runs/1/jobs?limit=50&page=1";
-    f.json(url, json!({"jobs": list, "total_count": 0}));
+    f.json(url, json!({"total_count": list.len(), "jobs": list}));
     let mut c = Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "t");
-    c.timed_jobs(1).unwrap().unwrap()
+    c.all_jobs(1).unwrap().unwrap()
 }
 
 #[test]
@@ -187,11 +187,11 @@ fn a_newer_red_weekly_run_of_the_inactive_apps_is_never_the_newest_nightly() {
         );
         f.json(
             &format!("{API}/runs/910/jobs?limit=50&page=1"),
-            json!({"jobs": [job(50, "everything / plan", "success"), job(51, "everything / crate (ubuntu-latest)", "success")]}),
+            json!({"total_count": 2, "jobs": [job(50, "everything / plan", "success"), job(51, "everything / crate (ubuntu-latest)", "success")]}),
         );
         f.json(
             &format!("{API}/runs/911/jobs?limit=50&page=1"),
-            json!({"jobs": [job(60, "everything / plan", "success"), job(61, "everything / app dyno (macos-latest)", "failure")]}),
+            json!({"total_count": 2, "jobs": [job(60, "everything / plan", "success"), job(61, "everything / app dyno (macos-latest)", "failure")]}),
         );
         f.log(50, &foundation_scope("crate (ubuntu-latest)"));
         f.log(60, "plan scope: none\n");
@@ -229,7 +229,7 @@ fn a_trains_runs_are_read_down_to_its_last_full_run_with_the_kind_from_the_token
     // 8868 has no token (dispatched before it): its plan job says it was full.
     f.json(
         &format!("{API}/runs/8868/jobs?limit=50&page=1"),
-        json!({"jobs": [job(70, "plan (affected projects)", "success")]}),
+        json!({"total_count": 1, "jobs": [job(70, "plan (affected projects)", "success")]}),
     );
     f.log(
         70,

@@ -158,7 +158,7 @@ fn passed_later(client: &mut Client, run: &RunInfo, name: &str, latest: &mut Opt
     if latest.is_none() {
         // The run's own job list is its last attempt's.
         let jobs = client
-            .timed_jobs(run.id)?
+            .all_jobs(run.id)?
             .ok_or_else(|| format!("the server has no job list for run {}", run.id))?;
         *latest = Some(jobs);
     }
@@ -341,7 +341,7 @@ fn read_mode_plain(client: &mut Client, run: &RunInfo) -> ModeRead {
         base: None,
         expected: run_scope::ExpectedMap::new(),
     };
-    let jobs = match client.timed_jobs(run.id) {
+    let jobs = match client.all_jobs(run.id) {
         Ok(Some(j)) => j,
         Ok(None) => return same(Mode::Unknown("the server has no job list for the run".into()), Vec::new()),
         Err(e) => return same(Mode::Unknown(format!("the jobs could not be listed: {e}")), Vec::new()),
@@ -645,7 +645,7 @@ fn declared_of_run(
     run_id: u64,
     workflow: &str,
 ) -> Result<(run_scope::Declared, Vec<crate::ci_runs::client::TimedJob>), String> {
-    let jobs = match client.timed_jobs(run_id) {
+    let jobs = match client.all_jobs(run_id) {
         Ok(Some(j)) => j,
         Ok(None) => return Err("the server has no job list for the run".into()),
         Err(e) => return Err(format!("the jobs could not be listed: {e}")),
@@ -753,7 +753,7 @@ fn graded_failures(
     touched: &mut dyn FnMut(&mut Client, &RunInfo) -> Option<Touched>,
 ) -> Result<(), Trial> {
     let red = |why: String| Trial::Red { run: run.id, reason: why };
-    let jobs = match client.timed_jobs(run.id) {
+    let jobs = match client.all_jobs(run.id) {
         Ok(Some(jobs)) => jobs,
         Ok(None) => return Err(red("a job of the run failed".into())),
         Err(e) => {
@@ -846,7 +846,7 @@ pub fn for_app(client: &mut Client, v: Verdict, app: &str) -> Verdict {
 /// The declared scope of a run's plan job: `Ok(None)` when it logged no scope line (an older run: every app was planned then).
 fn plan_scope_of(client: &mut Client, run: u64) -> Result<Option<run_scope::Declared>, String> {
     let jobs = client
-        .timed_jobs(run)
+        .all_jobs(run)
         .map_err(|e| format!("the jobs could not be listed: {e}"))?
         .ok_or("the server has no job list for the run")?;
     let plan = jobs
@@ -1760,7 +1760,7 @@ mod tests {
     fn attempt(f: &mut Fake, run: u64, n: u64, jobs: serde_json::Value) {
         f.json(
             &format!("{API}/runs/{run}/attempts/{n}/jobs?limit=50&page=1"),
-            json!({"total_count": 1, "jobs": jobs}),
+            json!({"total_count": jobs.as_array().map_or(0, Vec::len), "jobs": jobs}),
         );
     }
 

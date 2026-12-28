@@ -196,7 +196,7 @@ fn walk(
         i += 1;
         if let std::collections::btree_map::Entry::Vacant(e) = jobs.entry(r.id) {
             let js = client
-                .timed_jobs(r.id)?
+                .all_jobs(r.id)?
                 .ok_or_else(|| format!("the server has no job list for run {}", r.id))?;
             e.insert(js);
         }

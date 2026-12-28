@@ -76,9 +76,9 @@ fn a_kept_build_folder_per_workspace_is_used_when_the_caller_sets_none() {
     f.builds = BuildsIn::Shared("/work/pre-push/targets".into());
     let planned = plan_gates(&plan(), &change(&["crates/a.rs", "apps/dyno/src/a.rs"]), &f);
     let args = |id: &str| run_gates(&planned).into_iter().find(|g| g.id == id).unwrap().args.join(" ");
-    assert!(args("clippy crates").contains("--config build.target-dir='/work/pre-push/targets/crates'"));
-    assert!(args("clippy apps/dyno").contains("--config build.target-dir='/work/pre-push/targets/apps-dyno'"));
-    assert!(args("clippy-windows apps/dyno").contains("--config build.target-dir='/work/pre-push/targets/apps-dyno/xwin'"));
+    assert!(args("clippy crates").contains(&format!("--config build.target-dir='/work/pre-push/targets{SEP}crates'")));
+    assert!(args("clippy apps/dyno").contains(&format!("--config build.target-dir='/work/pre-push/targets{SEP}apps-dyno'")));
+    assert!(args("clippy-windows apps/dyno").contains(&format!("--config build.target-dir='/work/pre-push/targets{SEP}apps-dyno/xwin'")));
     assert!(
         run_gates(&planned)
             .iter()

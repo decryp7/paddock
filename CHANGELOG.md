@@ -19,6 +19,14 @@ Conventional Commits; one semver tag for the whole repo.
 - `./dev merge check` stops looking for lost tests when git can't read a file of tests. It counted as a file without tests.
 - A landing's slot stays shut while it holds a file that git neither tracks nor ignores, also when nobody could list its files before the wait for CI.
 - `./dev ci verdict` says "not measured" when the server doesn't say how the rerun of a job ended that the start check had stopped. It said red.
+- Every command that reads a run's jobs gets the whole list or an error (`Client::all_jobs`, `attempt_jobs`). A list with a job missing was taken as it
+  was, so a red job that wasn't in it could go unseen. `./dev ci record-fixture` records every job of a run, no longer the first 50 only.
+- `./dev ci schedule-skip` lets the nightly run when the server has no job list of the last one. It could skip it.
+- `./dev merge check` ends with 6 (not measured) when git can't answer whether a merge leaves reverted work out, for example when its
+  `Paddock-Reland` line names a tree.
+- `./dev check secrets` is not green when gitleaks left out a file that it may not read.
+- `./dev run` says when git can't name the worktree a step runs in, or its dev-targets setting. A trial folder isn't taken from the environment when the
+  repository's own setting can't be read.
 
 ### The developer tool: the run readers and the landing say what they could not read (roadmap 1865, part 4)
 

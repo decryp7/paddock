@@ -260,13 +260,11 @@ fn every_pushed_commit_already_on_the_remote_is_never_an_empty_pass_it_measures_
     assert_eq!(base, two, "{why}");
 }
 
-#[test]
-fn graph_a_push_already_on_the_remote_without_evidence_runs_the_checks_instead_of_nothing_to_check() {
-    let (_d, r) = repo();
-    let two = sha(&r, "origin/train/t");
-    let args = PrePushArgs {
+/// The hook's command for a push to origin from `root`, as a dry run.
+fn dry_push(root: &Path) -> PrePushArgs {
+    PrePushArgs {
         priority: None,
-        root: Some(r.clone()),
+        root: Some(root.to_path_buf()),
         base: None,
         remote: Some("origin".into()),
         only: vec![],
@@ -282,7 +280,14 @@ fn graph_a_push_already_on_the_remote_without_evidence_runs_the_checks_instead_o
         tree_tool: None,
         set: Default::default(),
         cancel_ci_run: None,
-    };
+    }
+}
+
+#[test]
+fn graph_a_push_already_on_the_remote_without_evidence_runs_the_checks_instead_of_nothing_to_check() {
+    let (_d, r) = repo();
+    let two = sha(&r, "origin/train/t");
+    let args = dry_push(&r);
     let line = format!("refs/heads/x {two} refs/heads/feat/x {}\n", "0".repeat(40));
     let got = command_in(
         &args,
@@ -293,6 +298,23 @@ fn graph_a_push_already_on_the_remote_without_evidence_runs_the_checks_instead_o
         Some(&super::Fake::default()),
     );
     assert!(got.as_ref().map_or(true, |rep| !rep.text.contains("nothing to check")), "{got:?}");
+}
+
+/// A reservation holds a blob and is pushed without a gate. An object that git cannot name is no blob, so that push gets the whole gate.
+#[test]
+fn an_object_that_git_cannot_look_at_is_no_reservation() {
+    let (_d, r) = repo();
+    std::fs::write(r.join("claim"), "x\n").unwrap();
+    let blob = git_text(&r, &["hash-object", "-w", "claim"]).unwrap().trim().to_string();
+    let nothing_to_check = |sha: &str| {
+        let args = dry_push(&r);
+        let line = format!("refs/x {sha} refs/paddock/check-ids/C9 {}\n", "0".repeat(40));
+        let exec = super::Fake::default();
+        let got = command_in(&args, &r, &line, &live(&r), crate::local_sccache::Lazy::off(), Some(&exec));
+        got.is_ok_and(|report| report.text.contains("nothing to check"))
+    };
+    assert!(nothing_to_check(&blob), "the control: a blob");
+    assert!(!nothing_to_check(&"a".repeat(40)));
 }
 
 /// Review P1-4 (ER-33): a branch of the remote nobody proved is no base. With the diff measured from it, rows the push is due to run were

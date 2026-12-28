@@ -451,7 +451,7 @@ const MOST_MISSING: usize = 100;
 /// server takes no artifact from a job once it is cancelled, but goes on taking its log.
 fn steps_for_the_log(dir: &Path, get: &dyn Fn(&str) -> Option<String>) -> String {
     // Outside a job there is no record, and a job without one has nothing to say here. One that cannot be read has.
-    // conformance: dropped-error — it is the one sentence that this is no job
+    // conformance: dropped-error — this is no job, or one whose name makes no id: then each of its steps has said that it is not recorded
     let Ok(trace) = super::step::trace(get) else {
         return String::new();
     };
@@ -697,7 +697,7 @@ pub(crate) fn write_for(a: &WriteArgs, tools: Option<Value>, get: &dyn Fn(&str) 
         // The program records of this job's own steps go up with it; what an earlier job left in the folder does not. The upload keeps the
         // paths below the folder they share, so the record stays at the top.
         let programs = super::step::trace(get)
-            // conformance: dropped-error — it is the one sentence that this is no job
+            // conformance: dropped-error — this is no job, or one whose name makes no id: then each of its steps has said that it is not recorded
             .ok()
             .map(|t| a.dir.join(t.as_str()))
             .filter(|d| match there(d.metadata()) {

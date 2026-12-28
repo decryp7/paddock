@@ -42,12 +42,27 @@ pub fn queue_stall(env: &HashMap<String, String>) -> Duration {
         .map_or(QUEUE_STALL, Duration::from_secs)
 }
 
-/// The worktree `cwd` stands in; `None` outside a repository.
+/// What to say of a step whose worktree git did not name: nothing where there is no repository, for it has no folder of ours there.
+fn no_worktree(cwd: &Path, why: &dyn std::fmt::Display) -> Option<String> {
+    let at = crate::git::repository_above(cwd)?;
+    Some(format!(
+        "::warning::run: the step runs without the folders of its worktree: which one {} is in is not known: {why}",
+        at.display()
+    ))
+}
+
+/// The worktree `cwd` stands in; `None` outside a repository, or, with a warning, when git does not say it.
 pub fn top(cwd: &Path) -> Option<PathBuf> {
     let top = crate::worktree::git::git_at(cwd).text(&["rev-parse", "--show-toplevel"]);
-    // conformance: dropped-error — a step may run outside a repository, and has no folder of ours then
-    let top = top.ok()?;
-    Some(PathBuf::from(top.trim()))
+    match top {
+        Ok(top) => Some(PathBuf::from(top.trim())),
+        Err(why) => {
+            if let Some(line) = no_worktree(cwd, &why) {
+                eprintln!("{line}");
+            }
+            None
+        }
+    }
 }
 
 /// What `run` is told by this tool: its folders under the dev-targets folder, the state of the versions before it, and the variables a step
@@ -151,6 +166,14 @@ mod tests {
         assert_eq!(settings(&HashMap::new()).get(passed).map(String::as_str), Some("1"));
         let asks = HashMap::from([(passed.to_string(), String::new())]);
         assert_eq!(settings(&asks), asks);
+    }
+
+    #[test]
+    fn a_step_in_a_repository_that_git_cannot_read_is_said_and_one_outside_is_not() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(no_worktree(d.path(), &"why"), None);
+        std::fs::write(d.path().join(".git"), "no git file").unwrap();
+        assert!(top(d.path()).is_none() && no_worktree(d.path(), &"why").is_some_and(|l| l.ends_with("is not known: why")));
     }
 
     /// The variable of the session, and when a step counts as stuck, come from the repository's own settings.

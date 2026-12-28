@@ -446,7 +446,7 @@ fn read_measured(client: &mut Client, info: &RunInfo) -> Result<Nightly, String>
     if !info.finished() {
         return Err(format!("run {run} has not finished"));
     }
-    let jobs = client.timed_jobs(run)?.ok_or_else(|| format!("run {run} has no job list"))?;
+    let jobs = client.all_jobs(run)?.ok_or_else(|| format!("run {run} has no job list"))?;
     let not_tested = match tested(client, info, &jobs)
         .map_err(|e| format!("what run {run} of {} tested is not measured: {e}", info.workflow()))?
     {

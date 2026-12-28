@@ -440,7 +440,7 @@ pub fn hold_self(env: &HashMap<String, String>) -> Option<&'static Path> {
                     return None;
                 }
             };
-            // conformance: dropped-error — without a folder for the cache this program is not from it, and needs no hold
+            // conformance: dropped-error — neither variable is set, and then `dev` can start no program from the cache
             let home = home(env).ok()?;
             let cached = FOLDERS.iter().any(|b| me.starts_with(home.join(b)));
             if !cached {

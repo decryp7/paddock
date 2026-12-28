@@ -263,6 +263,15 @@ fn others_can_read(_file: &Path) -> std::io::Result<bool> {
     Ok(false)
 }
 
+/// Why the key file `file` counts as open to others; `None`: only its owner can read it.
+fn open_to(file: &Path) -> Option<String> {
+    match others_can_read(file) {
+        Ok(false) => None,
+        Ok(true) => Some("others can read the key file".to_string()),
+        Err(e) => Some(format!("whether others can read the key file is not known: {e}")),
+    }
+}
+
 /// Why `dir` cannot be the dev-targets folder (it must exist, be a folder and be writable), or `Ok`. `probe` writes and removes one
 /// file to prove it; a `--check` run passes `false` and reads the permission bits only (it writes nothing).
 fn validate_dev_targets(dir: &Path, probe: bool) -> Result<(), String> {
@@ -362,15 +371,7 @@ pub fn run(o: &Options, env: &HashMap<String, String>, m: &mut dyn Machine) -> R
         }
     }
     // One whose rights are not known counts as open: they are set again.
-    let open_to = if !file_exists {
-        None
-    } else {
-        match others_can_read(&file) {
-            Ok(false) => None,
-            Ok(true) => Some("others can read the key file".to_string()),
-            Err(e) => Some(format!("whether others can read the key file is not known: {e}")),
-        }
-    };
+    let open_to = if !file_exists { None } else { open_to(&file) };
     // A key file is written when something in it changes; one that holds nothing yet is not created for nothing.
     let will_write = apply && (settings_changed || new_keys);
     let mut write_error = None;
@@ -730,4 +731,19 @@ pub fn command(a: &SetupArgs) -> Result<Report, CliError> {
     });
     let report = Report::new(data, out.text.trim_end());
     Ok(if out.ok { report } else { report.with_exit(Exit::Failure) })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A key file whose rights nobody can tell counts as open, so they are set again.
+    #[test]
+    fn a_key_file_whose_rights_are_not_known_counts_as_open() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("keys");
+        write_private(&file, "").unwrap();
+        assert_eq!(open_to(&file), None, "the control");
+        assert!(open_to(&d.path().join("gone")).is_some_and(|why| why.contains("is not known")));
+    }
 }

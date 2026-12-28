@@ -634,7 +634,7 @@ pub fn read_run(client: &mut Client, run: u64) -> Result<RunRead, String> {
         info.conclusion.clone()
     };
     let jobs = client
-        .timed_jobs(run)?
+        .all_jobs(run)?
         .ok_or_else(|| format!("the server has no job list for run {run}"))?;
     let mut failed_jobs: Vec<&TimedJob> = jobs.iter().filter(|j| j.outcome == JobOutcome::Failed && !j.is_caller()).collect();
     if failed_jobs.is_empty() {

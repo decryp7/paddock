@@ -35,7 +35,7 @@ pub fn facts(client: &mut Client, id: u64, attempt: u64) -> Result<Option<RunFac
         return Ok(None);
     };
     let jobs: Option<Vec<TimedJob>> = if attempt == run.run_attempt {
-        client.timed_jobs(id)?
+        client.all_jobs(id)?
     } else {
         client.attempt_jobs(id, Some(attempt))?
     };

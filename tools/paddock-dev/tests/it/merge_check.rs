@@ -4637,6 +4637,39 @@ mod merge_member {
         assert_eq!(trailers(&r, "HEAD").matches("Paddock-Reland").count(), 1);
     }
 
+    /// A hand-made merge that names no revert, one that names something else, and one whose name git cannot answer for.
+    #[test]
+    fn a_reland_that_git_cannot_answer_for_is_not_measured() {
+        for (named, wants, says) in [
+            ("", 5, "a plain merge of it brings back nothing"),
+            ("Paddock-Reland: 1234567890\n", 5, "a plain merge of it brings back nothing"),
+            ("TREE", 6, "NOT MEASURED"),
+        ] {
+            let r = Repo::new();
+            r.write("base.txt", "base\n");
+            r.commit("base");
+            r.git(&["checkout", "-q", "-b", "feat/r"]);
+            r.write("r.txt", "r\n");
+            r.commit("feat: r");
+            r.git(&["checkout", "-q", "main"]);
+            assert_eq!(member(&r, &["feat/r"]).0, 0);
+            r.git(&["revert", "-m", "1", "--no-edit", "HEAD"]);
+            r.git(&["checkout", "-q", "feat/r"]);
+            r.write("r2.txt", "r2\n");
+            r.commit("feat: more r");
+            r.git(&["checkout", "-q", "main"]);
+            let line = match named {
+                "TREE" => format!("Paddock-Reland: {}\n", r.git(&["rev-parse", "HEAD^{tree}"])),
+                other => other.to_string(),
+            };
+            let text = format!("Merge feat/r into train/t\n\nPaddock-Member: feat/r\n{line}");
+            r.git(&["merge", "-q", "--no-ff", "-m", &text, "feat/r"]);
+            let (code, said) = r.check(&["HEAD"]);
+            assert_eq!(code, wants, "{named}: {said}");
+            assert!(said.contains(says) && said.contains("Paddock-Reland"), "{named}: {said}");
+        }
+    }
+
     /// Control: a member that holds the reverted work but does not re-add it is not a reland.
     #[test]
     fn a_member_that_does_not_re_add_the_reverted_work_names_no_reland() {

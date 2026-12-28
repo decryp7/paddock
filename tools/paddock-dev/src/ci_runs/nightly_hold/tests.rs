@@ -706,9 +706,10 @@ fn a_week_is_read_app_by_app_and_caller_rows_and_always_run_jobs_test_none() {
     };
     let none = scope("ci.yml", &[]);
     let green = |app: &str| {
+        let id = if app == "dyno" { 50 } else { 60 };
         [
-            job(50, &format!("app {app} (macos-latest)"), "success"),
-            job(51, &format!("app {app} (windows-latest)"), "success"),
+            job(id, &format!("app {app} (macos-latest)"), "success"),
+            job(id + 1, &format!("app {app} (windows-latest)"), "success"),
         ]
     };
     // No plan selected anything, and plans that selected legs none of which is in the run.

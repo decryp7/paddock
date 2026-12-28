@@ -70,7 +70,7 @@ impl Reuse {
 /// Reads the jobs of the green run `run` and refuses it when a job that ran has a FLAKY test, a log that cannot be read, or a log
 /// whose test runner did not finish. Returns the number of logs read.
 pub(super) fn clean_of_flaky(client: &mut Client, run: u64) -> Result<usize, String> {
-    let jobs = match client.timed_jobs(run) {
+    let jobs = match client.all_jobs(run) {
         Ok(Some(j)) => j,
         Ok(None) => return Err(format!("run {run} has no job list on the server")),
         Err(e) => return Err(format!("the jobs of run {run} could not be listed: {e}")),

@@ -282,7 +282,7 @@ pub fn command_record(
 
 /// The planned shards' jobs of `run` with their logs; a shard whose job or log cannot be read gets the cause as its outcome.
 fn read_jobs(client: &mut crate::ci_runs::client::Client<'_>, run: u64, planned: &[String]) -> Vec<ShardJob> {
-    let listed = client.timed_jobs(run);
+    let listed = client.all_jobs(run);
     planned
         .iter()
         // per-item: one log per shard job, at most MAX_SHARDS of them (the plan's limit); the API has no bulk log read.

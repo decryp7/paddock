@@ -147,7 +147,7 @@ pub fn read(client: &mut Client, workflow: &str, runs: usize) -> Result<Window, 
         .take(runs)
     {
         w.runs.push(run.id);
-        let Some(jobs) = client.timed_jobs(run.id)? else {
+        let Some(jobs) = client.all_jobs(run.id)? else {
             w.unreadable.push(format!("run {}: no jobs listed", run.id));
             continue;
         };
