@@ -13,7 +13,8 @@
 //! - a folder shared by several worktrees is keyed by content or held under one lock for the whole use, as its entry says;
 //! - an entry with no size limit or no eviction says so in `gap`; the number of gaps only shrinks (`MAX_GAPS`, ER-46).
 //!
-//! Rust code can't get such a root without naming its entry ([`crate::kept_names`]). Scripts are found by the variables that name a root
+//! Rust code can't get such a root from our functions without naming its entry ([`crate::kept_names`]). A folder that code puts together by hand
+//! from git's common folder is not seen (the entries `wait-locks` and `worktree-ready` are such). Scripts are found by the variables that name a root
 //! (`TEXT_MARKERS` in `kept_folders/register_tests.rs`).
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 

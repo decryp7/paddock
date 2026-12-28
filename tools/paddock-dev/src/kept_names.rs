@@ -47,7 +47,6 @@ kept! {
     LandSlotBuilds "land-slot-builds",
     WorktreeReady "worktree-ready",
     TestTmp "test-tmp",
-    GenCheckLegacy "gen-check-legacy",
     PrePushTargets "pre-push-targets",
     PrePushTrees "pre-push-trees",
     PrePushState "pre-push-state",

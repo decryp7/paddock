@@ -130,7 +130,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   whole build and use, its owner, its size limit and its eviction). A folder made for one worktree carries the worktree in its name
   (`kept_folders::worktree_key`) and an owner record whose `link` names it, so `./dev worktree drop` and `clean` remove it with the
   worktree; a folder shared by several worktrees is keyed by content or held under one lock for the whole use. Code that derives a
-  new kept folder's root has to name its entry (`kept_names::For`), else it does not compile; a script without an entry fails the test in
+  new kept folder's root has to name its entry (`kept_names::For`), else it does not compile (a folder put together by hand from git's common folder is not seen); a script without an entry fails the test in
   `tools/paddock-dev/src/kept_folders/tests.rs`.
 - **The disk cleans itself once a day (ER-62; roadmap 1116 and 1734).** The first heavy `./dev` step of the day starts
   `./dev disk clean --apply --scheduled` detached (nice 10, one lock, never waited for), however full the disk is; only main's tool starts it,

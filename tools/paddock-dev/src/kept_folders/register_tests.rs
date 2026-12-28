@@ -7,7 +7,7 @@ use std::path::Path;
 pub const REGISTER: &str = crate::registers::KEPT_FOLDERS;
 
 /// The most entries that may declare a gap (no size limit or no eviction). Lists only shrink: lower it when a gap is closed.
-pub const MAX_GAPS: usize = 2;
+pub const MAX_GAPS: usize = 1;
 
 /// Words that name a kept folder's root in scripts and the `dev` wrapper (comment lines are skipped).
 pub const TEXT_MARKERS: &[&str] = &["PADDOCK_DEV_TARGET_DIR", "SCCACHE_DIR", "PADDOCK_DEV_HOME"];
@@ -57,13 +57,9 @@ pub const ELSEWHERE: &[(&str, &str, &str)] = &[
         "crates/paddock-run/src/front/install.rs",
         "const COPY: &str = \"front-\"",
     ),
-    // Beside another entry's folder, or only cleared.
+    // Beside another entry's folder; and one that nobody makes on purpose. That line can't turn red for its folder: the clean-up says the
+    // same of every build folder.
     ("pre-push-trees", "tools/paddock-dev/src/pre_push/mod.rs", "base.join(\"trees\")"),
-    (
-        "gen-check-legacy",
-        "tools/paddock-dev/src/safe_remove/leftover.rs",
-        "GEN_CHECK_CONTAINER",
-    ),
     ("orphan-build-outputs", "tools/paddock-dev/src/disk/clean.rs", "What::Build"),
 ];
 
@@ -122,17 +118,7 @@ pub fn sources(root: &Path) -> Vec<(String, String)> {
     files.dedup();
     let read = |f: String| {
         let text = std::fs::read_to_string(root.join(&f)).unwrap_or_else(|e| panic!("{f} cannot be read: {e}"));
-        // Each `mod ... {` of tests goes, up to the brace at the start of a line that ends it.
-        let mut parts = text.split("\n#[cfg(test)]\nmod ");
-        let mut code = parts.next().unwrap_or_default().to_string();
-        for part in parts {
-            let inline = part.lines().next().is_some_and(|l| l.ends_with('{'));
-            code.push_str(if inline {
-                part.split_once("\n}\n").map_or("", |(_, after)| after)
-            } else {
-                part
-            });
-        }
+        let code = crate::check::lex::rust::production_lines(&text).join("\n");
         (f, code)
     };
     files.into_iter().map(read).collect()

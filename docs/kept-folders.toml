@@ -108,17 +108,6 @@ eviction = "./dev worktree drop, clean and `clean --landed` remove it through th
 per_worktree = true
 
 [[entry]]
-id = "gen-check-legacy"
-path = "<dev-targets>/gen-check/<workspace> (no worktree in the name)"
-shared_by = "nobody: the shared folders every worktree's gen check used before a8bf00c14 (dd1eb47af)"
-key = "none (that was the defect)"
-lock = "none"
-owner = "none: no code writes them any more and they have no owner record"
-cap = ""
-eviction = ""
-gap = "orphaned: no code reads or removes them and they are no worktree's; `./dev disk report` lists them as orphans and the user decides (measured size in the hand-off of the commit that adds this entry)"
-
-[[entry]]
 id = "pre-push-targets"
 path = "<worktree root>/pre-push/targets/<workspace> (and <workspace>/xwin for the Windows lint, <workspace>/dropped-errors for the look for dropped errors by type)"
 shared_by = "the push gate of every commit that is not a worktree's clean HEAD"
@@ -215,7 +204,7 @@ id = "sccache-run"
 path = "<PADDOCK_DEV_HOME or ~/.paddock-dev>/sccache-run/ (the local compile cache server's current and temporary folder, its log sccache.log and the events of its starts events.jsonl; beside them the small files of its starts: launcher, start-stamp, start-format, start.out, start.lock, probe*, bypass-<port>*, down-<port>*)"
 shared_by = "every worktree of the user (one local server)"
 key = "the user"
-lock = "start.lock for a start of the server by the wrapper (one at a time; one older than two minutes is taken over); none for the rest: the server writes its own log, and an event is one appended line"
+lock = "start.lock for a start of the server by the wrapper, one at a time: a starter that lives keeps it however long it takes, the lock of a dead one is taken at once, and one without a process id goes after two minutes; none for the rest: the server writes its own log, and an event is one appended line"
 owner = "tools/paddock-dev/src/local_sccache.rs (run_folder)"
 cap = "64 MiB for the log (LOG_LIMIT), looked at only when `./dev` starts the server, so it grows past that while one server runs, and 1 MiB for the events (local_sccache/probe.rs EVENTS_LIMIT); each with one older copy"
 eviction = "past its limit a file is moved over its older copy: the log at a start of the server by `./dev`, the events at the next one; the folder itself stays, because the server runs in it"
