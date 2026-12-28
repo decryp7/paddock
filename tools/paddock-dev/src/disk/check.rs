@@ -6,6 +6,7 @@
 
 use super::config::{CommonArgs, Settings, gib};
 use super::index::Index;
+use crate::say::say;
 use clap::Args;
 use paddock_ci_config::settings::PADDOCK_DF;
 use paddock_env::{There, there};
@@ -94,41 +95,49 @@ pub fn run(a: &CheckArgs, env: &dyn Fn(&str) -> Option<String>, out: &mut dyn Wr
     for p in &paths {
         match free_bytes(p, &df) {
             Err(why) => {
-                let _ = writeln!(
+                say(
                     err,
-                    "::warning::disk: free space on {} not measured ({why}); the check did not run",
-                    p.display()
+                    format_args!(
+                        "::warning::disk: free space on {} not measured ({why}); the check did not run",
+                        p.display()
+                    ),
                 );
             }
             Ok(free) => match level(free, &s) {
                 Level::Ok => {
-                    let _ = writeln!(
+                    say(
                         out,
-                        "disk: {} free on {} (warns under {}, refuses under {})",
-                        gib(free),
-                        p.display(),
-                        gib(s.warn_bytes),
-                        gib(s.refuse_bytes)
+                        format_args!(
+                            "disk: {} free on {} (warns under {}, refuses under {})",
+                            gib(free),
+                            p.display(),
+                            gib(s.warn_bytes),
+                            gib(s.refuse_bytes)
+                        ),
                     );
                 }
                 Level::Warn => {
                     warned = true;
-                    let _ = writeln!(
+                    say(
                         err,
-                        "::warning::disk: {} free on {}, below the warning level of {} (PADDOCK_DISK_WARN_GIB). Next: ./dev disk report, then ./dev disk clean --dry-run.",
-                        gib(free),
-                        p.display(),
-                        gib(s.warn_bytes)
+                        format_args!(
+                            "::warning::disk: {} free on {}, below the warning level of {} (PADDOCK_DISK_WARN_GIB). Next: ./dev disk report, then ./dev disk clean --dry-run.",
+                            gib(free),
+                            p.display(),
+                            gib(s.warn_bytes)
+                        ),
                     );
                 }
                 Level::Refuse => {
                     code = 1;
-                    let _ = writeln!(
+                    say(
                         err,
-                        "::error::disk: only {} free on {}, below the refusal level of {} (PADDOCK_DISK_REFUSE_GIB). Next: free disk first (./dev disk report, then ./dev disk clean --dry-run and --apply), then run again.",
-                        gib(free),
-                        p.display(),
-                        gib(s.refuse_bytes)
+                        format_args!(
+                            "::error::disk: only {} free on {}, below the refusal level of {} (PADDOCK_DISK_REFUSE_GIB). Next: free disk first (./dev disk report, then ./dev disk clean --dry-run and --apply), then run again.",
+                            gib(free),
+                            p.display(),
+                            gib(s.refuse_bytes)
+                        ),
                     );
                     warned = true;
                 }
@@ -136,9 +145,9 @@ pub fn run(a: &CheckArgs, env: &dyn Fn(&str) -> Option<String>, out: &mut dyn Wr
         }
     }
     if warned {
-        let _ = writeln!(err, "disk: the largest folders the index knows:");
+        say(err, format_args!("disk: the largest folders the index knows:"));
         for l in largest(&s) {
-            let _ = writeln!(err, "  {l}");
+            say(err, format_args!("  {l}"));
         }
     }
     code

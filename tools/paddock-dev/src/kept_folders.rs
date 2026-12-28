@@ -65,7 +65,7 @@ pub fn record_owner(dir: &Path, owner: &str, worktree: &Path) -> Result<(), Stri
     let writable = |e| format!("{e}; check that this user may write there");
     std::fs::create_dir_all(dir).map_err(|e| writable(format!("cannot make {}: {e}", dir.display())))?;
     if record::read(dir).map_err(|e| not_known_whose(dir, &e, Next::Again))?.is_some() {
-        record::touch(dir);
+        record::touch(dir).map_err(writable)?;
         return Ok(());
     }
     let mut r = Record::new(Kind::Build, owner);

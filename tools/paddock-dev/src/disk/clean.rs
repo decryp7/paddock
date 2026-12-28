@@ -15,6 +15,7 @@ use super::record::Kind;
 use super::scan::{Sizes, discover, scan};
 use super::self_clean;
 use crate::kept_folders::TEST_TMP_CONTAINER;
+use crate::look::listing;
 use crate::safe_remove::away::Gone;
 use crate::safe_remove::leftover::{self, Look, Stays, What};
 use crate::safe_remove::{ProcessFolders, REMOVING};
@@ -49,15 +50,27 @@ const DEPTH: usize = 7;
 
 /// The build output below `worktree`, sorted: folders named `node_modules`, and folders named `target` with cargo's mark. Links are not
 /// followed, neither `.git` nor a repository inside is entered, and an output is not looked into.
-/// `idle_worktree` has read every folder before; one that cannot be read has kept the worktree by now. Second: the folders that may be a
-/// repository, with why that is not known; they are not entered either.
+/// Second: the folders that can't be listed and those that may be a repository, with why that is not known; they are not entered either.
 fn build_outputs(worktree: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
     let (mut out, mut unread) = (Vec::new(), Vec::new());
     let mut stack = vec![(worktree.to_path_buf(), 0)];
     while let Some((dir, depth)) = stack.pop() {
-        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            if !e.file_type().is_ok_and(|t| t.is_dir()) {
+        let entries = match there(listing(&dir)) {
+            There::Yes(entries) => entries,
+            There::No => continue,
+            There::NotKnown(e) => {
+                unread.push((dir, format!("what is in it cannot be listed ({e}), so build output in it stays")));
                 continue;
+            }
+        };
+        for e in entries {
+            match there(e.file_type()) {
+                There::Yes(kind) if kind.is_dir() => {}
+                There::Yes(_) | There::No => continue,
+                There::NotKnown(why) => {
+                    unread.push((e.path(), format!("whether it is a folder is not known ({why})")));
+                    continue;
+                }
             }
             let (path, name) = (e.path(), e.file_name());
             // A mark that cannot be looked at proves nothing: then the folder is not taken for cargo's, and stays.
@@ -431,6 +444,37 @@ mod tests {
     use crate::disk::record::{self, Record};
     use paddock_ci_config::settings::PADDOCK_DEV_TARGETS;
     use paddock_ci_config::settings::declared::PADDOCK_DISK_ROOTS;
+
+    /// A folder that can't be listed is named and hides none of the others (a name with a zero byte, for root too).
+    #[test]
+    fn build_output_that_cannot_be_looked_for_is_named() {
+        let (found, unread) = build_outputs(Path::new("a\0b"));
+        assert!(found.is_empty());
+        assert!(
+            matches!(&unread[..], [(dir, why)] if dir == Path::new("a\0b") && why.contains("cannot be listed")),
+            "{unread:?}"
+        );
+    }
+
+    /// The same beside others that can: in the middle of a worktree.
+    #[cfg(unix)]
+    #[test]
+    fn one_folder_that_cannot_be_listed_does_not_hide_the_others() {
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may list a folder without the right to", "run it as another user");
+        }
+        let d = tempfile::tempdir().unwrap();
+        for f in ["a/node_modules", "shut", "z/node_modules"] {
+            std::fs::create_dir_all(d.path().join(f)).unwrap();
+        }
+        // It may be entered and not listed, so that whether a `.git` is in it is known.
+        let shut = paddock_testkit::shut_folder(&d.path().join("shut"), 0o111);
+        let (found, unread) = build_outputs(d.path());
+        drop(shut);
+        assert_eq!(found, [d.path().join("a/node_modules"), d.path().join("z/node_modules")]);
+        assert!(matches!(&unread[..], [(dir, _)] if dir == &d.path().join("shut")), "{unread:?}");
+        assert_eq!(build_outputs(d.path()).1, []);
+    }
 
     /// A cargo output, a test leftover and a folder of somebody, eight days old, and an output of today.
     fn setup() -> (tempfile::TempDir, CleanArgs) {

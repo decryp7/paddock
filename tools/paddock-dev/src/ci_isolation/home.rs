@@ -147,7 +147,12 @@ fn record_owner(ctx: &Ctx, dir: &Path, io: &mut Sinks<'_>) {
     match read(dir) {
         Ok(None) => {}
         Ok(Some(_)) => {
-            touch(dir);
+            if let Err(e) = touch(dir) {
+                io.say(format!(
+                    "::warning::job-isolation: the last use of {} could not be written down ({e}), so `./dev disk` shows an earlier one. Next step: check the folder's permissions",
+                    dir.display()
+                ));
+            }
             return;
         }
         Err(e) => {

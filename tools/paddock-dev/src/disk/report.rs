@@ -3,7 +3,7 @@
 
 use super::check::free_bytes;
 use super::config::{CommonArgs, Settings, gib};
-use super::index::{FolderRow, Index, growth};
+use super::index::{self, FolderRow, Index, growth};
 use super::scan::{Sizes, Snapshot, scan};
 use super::state::State;
 use crate::worktree::note::{format_utc, now_secs};
@@ -41,15 +41,15 @@ pub fn load(
 ) -> (Snapshot, BTreeMap<String, Vec<super::index::SizeRow>>) {
     let (index, mut notes) = Index::open_or_recover(index, now);
     let mut index = index;
-    let stored = index.as_ref().and_then(|i| i.folders().ok()).unwrap_or_default();
+    let stored = index::ask(index.as_ref(), "the folders", Index::folders, &mut notes);
     let (mut snap, history) = if stored.is_empty() {
         note("disk: no usable index; rebuilding it from the owner records (sizes come with `./dev disk scan`)");
         let snap = scan(s, Sizes::Skip, index.as_mut(), note);
-        let history = index.as_ref().and_then(|i| i.history().ok()).unwrap_or_default();
+        let history = index::ask(index.as_ref(), "the earlier sizes", Index::history, &mut notes);
         (snap, history)
     } else {
-        let sizes = index.as_ref().and_then(|i| i.latest_sizes().ok()).unwrap_or_default();
-        let history = index.as_ref().and_then(|i| i.history().ok()).unwrap_or_default();
+        let sizes = index::ask(index.as_ref(), "the sizes", Index::latest_sizes, &mut notes);
+        let history = index::ask(index.as_ref(), "the earlier sizes", Index::history, &mut notes);
         (
             Snapshot {
                 folders: stored,
@@ -176,7 +176,12 @@ pub fn run(a: &ReportArgs, env: &dyn Fn(&str) -> Option<String>, note: &mut dyn 
             There::No => Some("the folder does not exist: is the disk mounted?".to_string()),
             There::NotKnown(e) => Some(format!("the folder cannot be looked at: {e}")),
         };
-        let free = if missing.is_none() { free_bytes(root, &df).ok() } else { None };
+        let free = missing.is_none().then(|| free_bytes(root, &df));
+        let (free, free_text) = match free {
+            Some(Ok(bytes)) => (Some(bytes), gib(bytes)),
+            Some(Err(why)) => (None, format!("not measured ({why})")),
+            None => (None, "not measured".to_string()),
+        };
         let mut rows: Vec<&FolderRow> = snap
             .folders
             .iter()
@@ -193,7 +198,7 @@ pub fn run(a: &ReportArgs, env: &dyn Fn(&str) -> Option<String>, note: &mut dyn 
             text.push_str(&format!(
                 "\n{}  free {}  tracked folders {}\n",
                 root.display(),
-                free.map_or("not measured".to_string(), gib),
+                free_text,
                 gib(disk_total)
             ));
             text.push_str("  size          state         kind      last used  owner / branch  folder\n");
@@ -241,7 +246,9 @@ pub fn run(a: &ReportArgs, env: &dyn Fn(&str) -> Option<String>, note: &mut dyn 
     text.push_str(&totals_text(&t));
     text.push_str("\nGrew most in the last 7 days:\n");
     if grew.is_empty() {
-        text.push_str("  nothing to compare yet (needs two scans at least a day apart)\n");
+        text.push_str(
+            "  nothing to compare (it needs two scans at least a day apart, and a note above when the earlier sizes cannot be read)\n",
+        );
     }
     for g in &grew {
         text.push_str(&format!("  +{:<11} now {:<11} {}\n", gib(g.grew_bytes), gib(g.now_bytes), g.path));
@@ -324,6 +331,33 @@ mod tests {
                 unmeasured: 1
             }
         );
+    }
+
+    /// A free space that can't be read is shown with the reason, and so is a list of sizes.
+    #[test]
+    fn what_cannot_be_measured_or_read_says_why() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("dev-targets");
+        std::fs::create_dir(&root).unwrap();
+        let args = ReportArgs {
+            common: CommonArgs {
+                roots: vec![root],
+                index: Some(d.path().join("i.sqlite")),
+                ..CommonArgs::default()
+            },
+            all: false,
+            summary: false,
+        };
+        let nowhere = d.path().join("no-df").display().to_string();
+        let env = |k: &str| (k == PADDOCK_DF.name).then(|| nowhere.clone());
+        let text = run(&args, &env, &mut |_| {}).unwrap().text;
+        assert!(text.contains("free not measured (") && text.contains("no-df"), "{text}");
+
+        let index = Index::open(&d.path().join("i.sqlite")).unwrap();
+        let mut notes = Vec::new();
+        let none: Vec<FolderRow> = index::ask(Some(&index), "the folders", |_| Err("disk I/O error".into()), &mut notes);
+        assert!(none.is_empty());
+        assert_eq!(notes, ["the folders in the index cannot be read (disk I/O error)"]);
     }
 
     #[test]

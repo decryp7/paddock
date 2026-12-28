@@ -839,7 +839,7 @@ mod real {
         let mut g = ground(&env, &dt);
         let k = kept_of(&mut g, &dir);
         let e = g.remove_incremental(&k).unwrap_err();
-        assert!(e.why.contains("git could not be read"), "{}", e.why);
+        assert!(e.why.contains("git does not say what is in"), "{}", e.why);
         assert!(dir.join("debug/incremental/x/blob").try_exists().unwrap());
         // A link to a folder that is gone is a build folder with no worktree: nothing to lose, so it may go.
         let mut r = record::read(&dir).unwrap().unwrap();
@@ -901,7 +901,7 @@ mod real {
         let mut g = ground(&env, &dt);
         let k = kept_of(&mut g, &dir);
         assert!(!k.in_use, "idle at the listing");
-        assert!(record::touch(&dir));
+        assert!(record::touch(&dir).unwrap());
         let e = g.remove_incremental(&k).unwrap_err();
         assert!(e.why.contains("was used"), "{}", e.why);
         assert!(dir.join("debug/incremental/x/blob").try_exists().unwrap());

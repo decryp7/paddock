@@ -571,10 +571,14 @@ pub fn claim(repo: &Repo, caller: &Caller, path: &Path) -> Result<Report, CliErr
         .map_err(owner_failure)??;
     match outcome {
         Claim::Granted | Claim::Already => {
-            crate::disk::record::touch(Path::new(&k)); // last use for `./dev disk`
+            // The last use, for `./dev disk`; the claim holds without it.
+            let late = match crate::disk::record::touch(Path::new(&k)) {
+                Ok(_) => String::new(),
+                Err(why) => format!(" Its last use could not be written down, so `./dev disk` shows an earlier one: {why}."),
+            };
             Ok(Report::new(
                 json!({"path": k, "agent_id": agent.id, "already": outcome == Claim::Already}),
-                format!("{k} is claimed by {}.", agent.id),
+                format!("{k} is claimed by {}.{late}", agent.id),
             ))
         }
         Claim::Held(e) => Err(CliError::refused(format!("{k} is claimed by {}.", e.agent_id))

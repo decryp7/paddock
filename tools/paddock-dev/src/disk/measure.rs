@@ -159,14 +159,15 @@ pub fn par_map<T: Sync, R: Send>(items: &[T], jobs: usize, f: impl Fn(&T) -> R +
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(item) = items.get(i) else { break };
                     let r = f(item);
-                    if let Ok(mut slot) = slots[i].lock() {
-                        *slot = Some(r);
-                    }
+                    *held(&slots[i]) = Some(r);
                 }
             });
         }
     });
-    slots.into_iter().filter_map(|m| m.into_inner().ok().flatten()).collect()
+    slots
+        .into_iter()
+        .filter_map(|m| m.into_inner().unwrap_or_else(PoisonError::into_inner))
+        .collect()
 }
 
 /// Every folder's size, on `jobs` threads, each limited to `limit`.

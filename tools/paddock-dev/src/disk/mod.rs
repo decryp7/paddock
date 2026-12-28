@@ -9,6 +9,7 @@
 //! - [`temp`]: the OS temp folder entries our tests and tools leave, declared in `temp-prefixes.toml` and swept past their limits.
 //!
 //! Nothing here deletes without `clean --apply`, and `clean` never touches a folder without a record.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod adopt;
 pub mod check;
@@ -24,6 +25,7 @@ pub mod self_clean;
 pub mod state;
 pub mod temp;
 
+use crate::process_env::var as env;
 use clap::{Args, Subcommand};
 use paddock_ci_config::settings::PADDOCK_AGENT_ID;
 use paddock_cli::{CliError, Report};
@@ -87,10 +89,6 @@ pub struct RecordArgs {
     /// The worktree it serves (a build folder).
     #[arg(long, default_value = "")]
     link: String,
-}
-
-fn env(name: &str) -> Option<String> {
-    std::env::var(name).ok()
 }
 
 fn say(line: &str) {
@@ -164,7 +162,7 @@ fn record_command(a: &RecordArgs) -> Result<Report, CliError> {
     std::fs::create_dir_all(&a.dir).map_err(|e| CliError::failure(format!("Cannot create {}: {e}.", a.dir.display())))?;
     match record::read(&a.dir) {
         Ok(Some(_)) => {
-            let touched = record::touch(&a.dir);
+            let touched = record::touch(&a.dir).map_err(CliError::failure)?;
             Ok(Report::new(
                 serde_json::json!({"path": a.dir.display().to_string(), "created": false, "touched": touched}),
                 format!(

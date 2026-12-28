@@ -97,6 +97,21 @@ fn classify(what: &str) -> impl Fn(rusqlite::Error) -> OpenError + '_ {
     }
 }
 
+/// What `read` finds in the index: nothing without one, and nothing with a note when `what` can't be read there.
+pub(crate) fn ask<T: Default>(
+    index: Option<&Index>,
+    what: &str,
+    read: impl FnOnce(&Index) -> Result<T, String>,
+    notes: &mut Vec<String>,
+) -> T {
+    index.map_or_else(T::default, |i| {
+        read(i).unwrap_or_else(|why| {
+            notes.push(format!("{what} in the index cannot be read ({why})"));
+            T::default()
+        })
+    })
+}
+
 impl Index {
     /// Opens (creating it) the index at `path`.
     pub fn open(path: &Path) -> Result<Index, String> {
@@ -197,7 +212,13 @@ impl Index {
                         for ext in ["-wal", "-shm"] {
                             let mut side = path.as_os_str().to_owned();
                             side.push(ext);
-                            let _ = std::fs::remove_file(side);
+                            match there(std::fs::remove_file(&side)) {
+                                There::Yes(()) | There::No => {}
+                                There::NotKnown(e) => notes.push(format!(
+                                    "{} belongs to it and could not be removed ({e}); delete it, or it may damage the new index",
+                                    Path::new(&side).display()
+                                )),
+                            }
                         }
                         notes.push(format!("set it aside as {}", std::path::Path::new(&aside).display()));
                     }

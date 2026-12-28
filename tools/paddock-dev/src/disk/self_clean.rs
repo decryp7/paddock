@@ -119,9 +119,11 @@ pub fn landed(root: &Path) -> Result<(), String> {
 /// Keeps a checkout from before the daily clean from starting its own ([`KEY_OLD_CHECKOUTS`]). Written at most once a day, and only by
 /// main's tool (`landed`): a branch changes nothing that others use.
 fn hold_old_checkouts(index: &Path, now: u64, landed: &dyn Fn() -> Result<(), String>) {
-    let held = Index::open_read_only(index)
-        .ok()
-        .and_then(|i| i.meta(KEY_OLD_CHECKOUTS).ok().flatten());
+    let held = match stamp(index, KEY_OLD_CHECKOUTS) {
+        Ok(held) => held,
+        // conformance: dropped-error — `trigger` reads the same index next and says why it can't
+        Err(_) => return,
+    };
     if held.is_some_and(|t| t >= now + OLD_HOLD_SECS - 86_400) || landed().is_err() {
         return;
     }
@@ -236,16 +238,28 @@ pub fn lock_is_free(dir: &Path) -> Result<bool, String> {
     }
 }
 
-/// Reads the stamps from the index file: none when there is no index yet (a machine that never cleaned), `Err` when it exists and
-/// cannot be read.
-pub fn read_stamps(index: &Path) -> Result<Stamps, String> {
-    if !index
+/// The index, only to read; none when there is none yet (a machine that never cleaned), `Err` when it exists and cannot be read.
+fn there_to_read(index: &Path) -> Result<Option<Index>, String> {
+    if index
         .try_exists()
         .map_err(|e| format!("whether {} is there is not known ({e})", index.display()))?
     {
-        return Ok(Stamps::default());
+        Index::open_read_only(index).map(Some)
+    } else {
+        Ok(None)
     }
-    let i = Index::open_read_only(index)?;
+}
+
+/// One stamp of the index.
+fn stamp(index: &Path, key: &str) -> Result<Option<u64>, String> {
+    there_to_read(index)?.map_or(Ok(None), |i| i.meta(key))
+}
+
+/// Reads the stamps from the index file: none when there is no index yet, `Err` when it exists and cannot be read.
+pub fn read_stamps(index: &Path) -> Result<Stamps, String> {
+    let Some(i) = there_to_read(index)? else {
+        return Ok(Stamps::default());
+    };
     Ok(Stamps {
         done: i.meta(KEY_DONE)?,
         started: i.meta(KEY_STARTED)?,
@@ -257,7 +271,9 @@ pub fn read_stamps(index: &Path) -> Result<Stamps, String> {
 /// day one write to the index, and while either is due the hash of main's sources.
 pub fn on_heavy_step(root: &Path, env: &std::collections::HashMap<String, String>) -> Option<Outcome> {
     static ASKED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    ASKED.set(()).ok()?;
+    if ASKED.set(()).is_err() {
+        return None;
+    }
     let test_run = crate::ci_server::under_test(&|k: &str| env.get(k).cloned());
     Some(on_heavy_step_as(root, env, test_run))
 }
@@ -272,9 +288,9 @@ fn on_heavy_step_as(root: &Path, env: &std::collections::HashMap<String, String>
     let s = Settings::resolve_with(&CommonArgs::default(), &get, &|| {
         crate::places::dev_targets(root, &get).map_err(|e| e.message.clone())
     });
-    let Ok(index) = s.index_file().map(Path::to_path_buf) else {
-        let why = s.unlocated.unwrap_or_default();
-        return warn_once(Outcome::Failed(format!("the dev-targets folder cannot be derived ({why})")));
+    let index = match s.index_file() {
+        Ok(index) => index.to_path_buf(),
+        Err(e) => return warn_once(Outcome::Failed(format!("the dev-targets folder cannot be derived ({})", e.message))),
     };
     let lock_dir = lock_dir_of(&index);
     let log = index.parent().map(|p| p.join(LOG_FILE)).unwrap_or_else(|| PathBuf::from(LOG_FILE));
@@ -306,13 +322,16 @@ fn on_heavy_step_as(root: &Path, env: &std::collections::HashMap<String, String>
 }
 
 /// Whether the lock that cannot be read has not been named within the last day, and marks it as named now. Only main's tool gets here. Where
-/// the mark cannot be read or written it is named again: too often is better than never.
+/// the mark cannot be read or written it is named again, and that is said: too often is better than never.
 fn first_today(index: &Path, now: u64) -> bool {
-    let said = Index::open_read_only(index).ok().and_then(|i| i.meta(KEY_LOCK_SAID).ok().flatten());
-    if said.is_some_and(|t| t <= now && now - t < 86_400) {
-        return false;
+    let mark = match stamp(index, KEY_LOCK_SAID) {
+        Ok(Some(t)) if t <= now && now - t < 86_400 => return false,
+        Ok(_) => Index::open(index).and_then(|i| i.set_meta(KEY_LOCK_SAID, now)),
+        Err(why) => Err(why),
+    };
+    if let Err(why) = mark {
+        eprintln!("disk clean: whether the next warning was said today is not known ({why}), so the next heavy step says it again.");
     }
-    let _ = Index::open(index).and_then(|i| i.set_meta(KEY_LOCK_SAID, now));
     true
 }
 
@@ -335,6 +354,10 @@ fn spawn_clean(root: &Path, log: &Path, why: &Why) -> Result<u32, String> {
     let err = out.try_clone().map_err(|e| format!("the log cannot be shared: {e}"))?;
     use std::io::Write as _;
     let first = format!("disk clean (scheduled): starting because {why}");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a full disk takes no line, and that is when the clean has to start"
+    )]
     let _ = writeln!(&out, "{}", super::timed(&first, jiff::Timestamp::now()));
     // Bulk work nobody waits on: nice 10 (rule 52), its own process group, and its output goes to the log, never to this command's.
     let mut cmd = paddock_proc::command("nice");

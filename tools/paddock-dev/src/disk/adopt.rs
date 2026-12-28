@@ -4,8 +4,9 @@
 use super::config::{CommonArgs, Settings};
 use super::record::{self, Kind, Record};
 use super::scan::discover;
+use crate::look::written;
 use crate::worktree::git::{Repo, key, worktrees};
-use crate::worktree::note::{Note, now_secs};
+use crate::worktree::note::Note;
 use crate::worktree::owners::OwnerStore;
 use clap::Args;
 use paddock_cli::{CliError, Report};
@@ -40,14 +41,6 @@ pub struct Wt {
     pub head: String,
 }
 
-fn mtime(p: &Path) -> u64 {
-    std::fs::metadata(p)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or_else(now_secs, |d| d.as_secs())
-}
-
 /// The worktree a build folder named `name` serves: the one whose folder name equals it or is followed by `-` in it; the longest
 /// such name wins (`ci-in-rust-crates-target` belongs to `ci-in-rust-crates`, not `ci-in-rust`).
 pub fn match_worktree<'a>(name: &str, wts: &'a [Wt]) -> Option<&'a Wt> {
@@ -71,9 +64,12 @@ pub fn run(a: &AdoptArgs, env: &dyn Fn(&str) -> Option<String>) -> Result<Report
     let repo = Repo::discover(&from)
         .map_err(|e| CliError::failure(e.to_string()).with_hint("Run it inside the repository, or pass --repo <folder>."))?;
     let list = worktrees(&repo).map_err(|e| CliError::failure(e.to_string()))?;
-    let owners = OwnerStore::open(&repo.common_dir).read().ok();
+    // Without it a claimed worktree would get the owner "unknown" for good: a record that is there is not written again.
+    let owners = OwnerStore::open(&repo.common_dir)
+        .read()
+        .map_err(|e| CliError::refused(format!("Which agent has which worktree is not known, so nothing is recorded: {e}")))?;
     let mut wts = Vec::new();
-    let mut written = Vec::new();
+    let mut recorded = Vec::new();
     let mut text = String::new();
     let common = repo.common_dir.display().to_string();
     for (i, w) in list.iter().enumerate() {
@@ -81,13 +77,13 @@ pub fn run(a: &AdoptArgs, env: &dyn Fn(&str) -> Option<String>) -> Result<Report
         if i == 0 {
             continue;
         }
-        let unread = match there(path.metadata()) {
-            There::Yes(m) if m.is_dir() => None,
+        let seen = match there(path.metadata().and_then(|m| Ok((m.is_dir(), written(&m)?)))) {
+            There::Yes((true, at)) => Ok(at),
             There::Yes(_) | There::No => continue,
-            There::NotKnown(e) => Some(e),
+            There::NotKnown(e) => Err(e),
         };
         let note = w.locked.as_deref().and_then(Note::parse);
-        let agent = owners.as_ref().and_then(|m| m.get(&key(&path))).map(|e| e.agent_id.clone());
+        let agent = owners.get(&key(&path)).map(|e| e.agent_id.clone());
         let owner = match (&note, agent) {
             (Some(n), _) => format!("{}:{}", n.role, n.task),
             (None, Some(agent)) => agent,
@@ -99,12 +95,15 @@ pub fn run(a: &AdoptArgs, env: &dyn Fn(&str) -> Option<String>) -> Result<Report
             branch: w.branch.clone().unwrap_or_default(),
             head: w.head.clone(),
         };
-        if let Some(e) = unread {
-            text.push_str(&format!("not recorded {} (it cannot be looked at: {e})\n", path.display()));
-            // Its build folders are matched to it all the same, or they would count as those of a worktree with a shorter name.
-            wts.push(wt);
-            continue;
-        }
+        let at = match seen {
+            Ok(at) => at,
+            Err(e) => {
+                text.push_str(&format!("not recorded {} (it cannot be looked at: {e})\n", path.display()));
+                // Its build folders are matched to it all the same, or they would count as those of a worktree with a shorter name.
+                wts.push(wt);
+                continue;
+            }
+        };
         match record::read(&path) {
             Ok(None) => {}
             Ok(Some(_)) => {
@@ -121,9 +120,9 @@ pub fn run(a: &AdoptArgs, env: &dyn Fn(&str) -> Option<String>) -> Result<Report
         r.branch = wt.branch.clone();
         r.head = wt.head.clone();
         r.repo = common.clone();
-        r.created = note.as_ref().and_then(|n| n.created).unwrap_or_else(|| mtime(&path));
-        r.last_used = mtime(&path).max(r.created);
-        write_one(&path, &r, a.dry_run, &mut text, &mut written, &repo)?;
+        r.created = note.as_ref().and_then(|n| n.created).unwrap_or(at);
+        r.last_used = at.max(r.created);
+        write_one(&path, &r, a.dry_run, &mut text, &mut recorded, &repo)?;
         wts.push(wt);
     }
     let worktree_paths: Vec<String> = wts.iter().map(|w| key(&w.path)).collect();
@@ -146,21 +145,31 @@ pub fn run(a: &AdoptArgs, env: &dyn Fn(&str) -> Option<String>) -> Result<Report
         } else {
             Kind::Build
         };
+        let at = match super::state::mtime(&f.path) {
+            Ok(at) => at,
+            Err(e) => {
+                text.push_str(&format!(
+                    "not recorded {} (when it was last written to cannot be read: {e})\n",
+                    f.path.display()
+                ));
+                continue;
+            }
+        };
         let mut r = Record::new(kind, &w.owner);
         r.branch = w.branch.clone();
         r.head = w.head.clone();
         r.repo = common.clone();
         r.link = w.path.display().to_string();
-        r.created = mtime(&f.path);
-        r.last_used = r.created;
-        write_one(&f.path, &r, a.dry_run, &mut text, &mut written, &repo)?;
+        r.created = at;
+        r.last_used = at;
+        write_one(&f.path, &r, a.dry_run, &mut text, &mut recorded, &repo)?;
     }
     text.push_str(&format!(
         "{} {} owner record(s); every other folder stays an orphan in `./dev disk report`.\n",
         if a.dry_run { "Would write" } else { "Wrote" },
-        written.len()
+        recorded.len()
     ));
-    Ok(Report::new(json!({"dry_run": a.dry_run, "written": written}), text))
+    Ok(Report::new(json!({"dry_run": a.dry_run, "written": recorded}), text))
 }
 
 /// The line for a folder whose record cannot be read: it is not replaced.
@@ -190,7 +199,7 @@ fn write_one(
     );
     if !dry {
         if r.kind == Kind::Worktree {
-            record::exclude_in_repo(&repo.common_dir).map_err(CliError::failure)?;
+            record::exclude_in_repo(&repo.common_dir).map_err(|why| CliError::failure(format!("{why}, then run this again")))?;
         }
         record::write(dir, r).map_err(CliError::failure)?;
     }
@@ -227,6 +236,60 @@ mod tests {
         assert!(
             text.contains("no folder to look in") && text.contains("PADDOCK_DISK_ROOTS"),
             "{text}"
+        );
+    }
+
+    /// The list of claims can't be read: adopting would name every claimed worktree's owner "unknown" for good, so nothing is written.
+    #[test]
+    fn without_the_list_of_claims_nothing_is_recorded() {
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path().join("repo");
+        let root = d.path().join("dev-targets");
+        for dir in [&repo, &root] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let git = crate::worktree::git::git_at(&repo);
+        let tree = root.join("tree").display().to_string();
+        for args in [
+            &["init", "-q"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "x",
+            ],
+            &["worktree", "add", "-q", "--detach", &tree],
+        ] {
+            git.text(args).unwrap();
+        }
+        let a = AdoptArgs {
+            common: CommonArgs {
+                roots: vec![root.clone()],
+                index: Some(d.path().join("i.sqlite")),
+                ..CommonArgs::default()
+            },
+            repo: Some(repo.clone()),
+            dry_run: false,
+        };
+        let owners = OwnerStore::open(&repo.join(".git")).file();
+        std::fs::create_dir(&owners).unwrap();
+        assert!(std::fs::read(&owners).is_err(), "the look fails here");
+        let e = run(&a, &|_| None).unwrap_err();
+        assert!(e.message.contains("nothing is recorded"), "{}", e.message);
+        assert_eq!(record::read(&root.join("tree")), Ok(None));
+        std::fs::rename(&owners, d.path().join("elsewhere")).unwrap();
+        run(&a, &|_| None).unwrap();
+        assert_eq!(
+            record::read(&root.join("tree")).unwrap().unwrap().owner,
+            "unknown",
+            "the control: nobody has it"
         );
     }
 

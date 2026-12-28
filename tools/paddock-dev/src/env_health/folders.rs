@@ -71,14 +71,14 @@ fn judge(k: &Kept, paths: &[&Path], now: u64, process_folders: &dyn Fn() -> Resu
         let ctx = Context {
             now,
             live_secs: IN_USE_SECS,
-            process_folders: Some(procs),
+            process_folders: Ok(procs),
         };
         let seen = state::inspect(&k.path, Some(&rec), &ctx);
+        if let Some(why) = seen.unread {
+            return Err(format!("{why}; or delete {} by hand", k.path.display()));
+        }
         if seen.state == State::Live {
             return Err("the worktree it serves is live (locked, owned, a train, used lately, or a process is inside it)".into());
-        }
-        if let Some(why) = seen.unread {
-            return Err(format!("{why}{}", way_out()));
         }
         // A worktree the record names that is there, but whose git state could not be read, is not known to be idle (ER-33): without this
         // a failing git would classify it as work with nothing to lose.
