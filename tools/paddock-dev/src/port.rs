@@ -1,37 +1,62 @@
 //! `./dev port claim` and the claim half of `port retire` (user decision 402): one builder at a time ports a JavaScript check or
 //! script. `claim` pushes `refs/paddock/ports/<key>` to origin through [`check_ids::take_ref`], the very mechanism of
 //! `check new-id --reserve` (a push that creates a ref fails when it exists, so the server decides which builder gets it, ER-22);
-//! `retire` drops the claim when the port lands. A claim whose source is already gone is refused: the port was retired.
+//! `retire` drops the claim when the port lands. The file is looked for on main, not in the tree at hand: the push row [`guard`] asks for
+//! the claim on the branch that has deleted the file. What main no longer has was retired and can't be claimed.
 
 use crate::check_ids::{self, RefTaken};
+use crate::ci_runs::job_record::slug;
+use crate::ci_tool::quote;
 use crate::input_hash::{Exec, Real};
 use paddock_cli::{CliError, Report};
-use paddock_env::{There, there};
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// Where the claims live on origin: one ref per port.
 pub const CLAIM_REFS: &str = "refs/paddock/ports";
+/// Where the file to port is looked for: main as the last fetch left it.
+const MAIN: &str = "origin/main";
 /// The folder of the JavaScript check modules a `C<n>` key names.
 const CHECKS_DIR: &str = "conformance/src/checks";
 
-/// The key of a claim: `C06` for a check id (any case), else the repository-relative path as a ref-safe slug.
+/// The key of a check id in any case (`c06` gives `C06`); `None` for any other text.
+pub fn key_of_id(what: &str) -> Option<String> {
+    let n = what.trim().strip_prefix(['C', 'c'])?;
+    (!n.is_empty() && n.chars().all(|c| c.is_ascii_digit())).then(|| format!("C{n}"))
+}
+
+/// The key of a path as text: a readable part of lower-case letters, digits and `-`, then a digest of the whole path. So git takes it as
+/// the last part of a ref whatever the path holds (a leading dot, `..`, `.lock`, `@{`, a blank, an umlaut), and no two paths share one.
+/// A claim of before 28 December 2026 (the path with `-` for `/`) is not read any more.
+pub fn key_of_path(path: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest: String = Sha256::digest(path.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("{}-{digest}", slug(path)).trim_start_matches('-').to_string()
+}
+
+/// The key of a repository-relative file: a check module goes by its id, any other file by its path.
+fn key_of_file(path: &str) -> String {
+    path.strip_prefix(CHECKS_DIR)
+        .and_then(|name| key_of_id(name.strip_prefix('/')?.split_once('-')?.0))
+        .unwrap_or_else(|| key_of_path(path))
+}
+
+/// The key of what a person names, a check id or a file. Whoever makes, looks up or drops a claim takes the key from here or from
+/// [`key_of_deleted`], and both end in the same functions.
 pub fn key_of(what: &str) -> Result<String, CliError> {
-    let w = what.trim();
-    if let Some(n) = w
-        .strip_prefix(['C', 'c'])
-        .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
-    {
-        return Ok(format!("C{n}"));
-    }
-    let k = check_ids::slug(w.trim_start_matches("./"));
-    if k.is_empty() {
+    if what.trim().is_empty() {
         return Err(
             CliError::usage(format!("port: '{what}' is neither a check id (C06) nor a file path."))
                 .with_hint("Pass the check id or the repository-relative path of the old file."),
         );
     }
-    Ok(k)
+    Ok(key_of_id(what).unwrap_or_else(|| key_of_file(as_path(what))))
+}
+
+/// A path as git prints it: without a leading `./`.
+fn as_path(what: &str) -> &str {
+    what.strip_prefix("./").unwrap_or(what)
 }
 
 /// The ref of a claim key.
@@ -39,34 +64,33 @@ pub fn claim_ref(key: &str) -> String {
     format!("{CLAIM_REFS}/{key}")
 }
 
-/// True when the thing to port still exists in the tree at `root`: the module of check `C<n>`, or the file at the path.
-fn source_exists(root: &Path, what: &str, key: &str) -> std::io::Result<bool> {
-    if let Some(n) = key.strip_prefix('C') {
-        let prefix = format!("C{n}-");
-        let found = match there(std::fs::read_dir(root.join(CHECKS_DIR))) {
-            There::Yes(found) => found,
-            There::No => return Ok(false),
-            There::NotKnown(e) => return Err(e),
-        };
-        for e in found {
-            if e?.file_name().to_string_lossy().starts_with(&prefix) {
-                return Ok(true);
-            }
-        }
-        return Ok(false);
-    }
-    root.join(what.trim_start_matches("./")).try_exists()
+/// Every file of [`MAIN`], in one `git ls-tree`.
+fn files_of_main(exec: &dyn Exec, root: &Path) -> Result<BTreeSet<String>, CliError> {
+    let listed = exec.run("git", &["ls-tree", "-r", "-z", "--full-tree", "--name-only", MAIN], root, None)?;
+    Ok(listed.split('\0').filter(|f| !f.is_empty()).map(String::from).collect())
 }
 
-/// Claims `what` for `owner` on origin. `Held` by another builder is a refusal naming the ref; a source already gone is a refusal too.
+/// True when `files` has the thing to port: a module of the check, or the file at the path (never a folder).
+fn has(files: &BTreeSet<String>, what: &str) -> bool {
+    match key_of_id(what) {
+        Some(id) => files.iter().any(|f| f.starts_with(&format!("{CHECKS_DIR}/{id}-"))),
+        None => files.contains(as_path(what)),
+    }
+}
+
+/// Claims `what` for `owner` on origin. `Held` by another builder is a refusal naming the ref; a source that main lacks is a refusal too.
 pub fn claim(exec: &dyn Exec, root: &Path, what: &str, owner: &str, today: &str) -> Result<Report, CliError> {
     let key = key_of(what)?;
-    let source = source_exists(root, what, &key);
-    if !source.map_err(|e| CliError::failure(format!("::error::port claim: {what} cannot be looked at: {e}; no claim was made.")))? {
-        return Err(CliError::refused(format!(
-            "::error::port claim: {what} is not in this tree, so the port is already retired (or the name is wrong); no claim was made."
+    let files = files_of_main(exec, root).map_err(|e| {
+        CliError::failure(format!(
+            "::error::port claim: {what} cannot be looked at on {MAIN}: {e}; no claim was made."
         ))
-        .with_hint("Fetch and merge origin/main, then check the path or id."));
+    })?;
+    if !has(&files, what) {
+        return Err(CliError::refused(format!(
+            "::error::port claim: {what} is not on {MAIN} as this clone has it: it was ported already, or the name is wrong; no claim was made."
+        ))
+        .with_hint("Run `git fetch origin`, then `git ls-tree -r --name-only origin/main` shows the files that can be claimed."));
     }
     let r = claim_ref(&key);
     match check_ids::take_ref(exec, root, &r, &format!("{key} {owner} {today}\n"))? {
@@ -124,20 +148,13 @@ pub fn claim_command(what: &str, owner: Option<String>, root: Option<PathBuf>) -
 }
 
 /// The claim key of a deleted file when it is JavaScript or shell tooling (the files C173 counts): a check module is its id, any other
-/// file its path slug. Test and fixture files are not claimed.
+/// file its path's key. Test and fixture files are not claimed.
 pub fn key_of_deleted(path: &str) -> Option<String> {
     use crate::check::c173::is_tooling_file;
     if !is_tooling_file(path) || path.contains("/test/") || path.ends_with(".test.mjs") {
         return None;
     }
-    if let Some(rest) = path.strip_prefix("conformance/src/checks/C")
-        && let Some((n, _)) = rest.split_once('-')
-        && !n.is_empty()
-        && n.chars().all(|c| c.is_ascii_digit())
-    {
-        return Some(format!("C{n}"));
-    }
-    key_of(path).ok()
+    Some(key_of_file(path))
 }
 
 /// The deleted tooling files of `files` that no claim in `claims` (the key list `ls-remote` printed) covers: `(key, path)`.
@@ -181,33 +198,49 @@ pub fn own_range(range: &str) -> String {
     }
 }
 
-/// The push row: every tooling file `range` deletes has a claim on origin. A missing claim fails the row (decisions 375 and 402: a check lands at zero findings, no report-only phase). It judges only the
+/// The push row: every tooling file of main that `range` deletes has a claim on origin. (A file that only the branch had is no port: a push
+/// is measured from the branch's last proven commit, so its range can show one go.) A missing claim fails the row (decisions 375 and 402: a check lands at zero findings, no report-only phase). It judges only the
 /// branch's own change: the range is read against its merge base (`a...b`), so a deletion already on main is never this branch's.
 /// An unreadable origin is not measured (ER-33), never a pass.
 pub fn guard(exec: &dyn Exec, root: &Path, range: &str) -> Result<Report, CliError> {
     let own = own_range(range);
     let out = exec.run("git", &["diff", "--diff-filter=D", "--name-only", "-z", &own], root, None)?;
-    let files: Vec<String> = out.split('\0').filter(|f| !f.is_empty()).map(String::from).collect();
-    let candidates: Vec<(String, String)> = files.iter().filter_map(|f| Some((key_of_deleted(f)?, f.clone()))).collect();
-    if candidates.is_empty() {
+    let deleted = out.split('\0').filter(|f| key_of_deleted(f).is_some());
+    let mut files: Vec<String> = deleted.map(String::from).collect();
+    if !files.is_empty() {
+        let main = files_of_main(exec, root).map_err(|e| {
+            CliError::new(
+                paddock_cli::Exit::NotMeasured,
+                format!("::error::port guard: the files of {MAIN} could not be read: {e}"),
+            )
+            .with_hint("Run `git fetch origin`, then push again; this is not a finding in your change.")
+        })?;
+        files.retain(|f| main.contains(f));
+    }
+    if files.is_empty() {
         return Ok(Report::new(
             json!({ "deleted": 0 }),
-            "no JavaScript or shell tooling file is deleted",
+            "no JavaScript or shell tooling file of main is deleted",
         ));
     }
     let missing = unclaimed(&files, &claims(exec, root)?);
     if missing.is_empty() {
         return Ok(Report::new(
-            json!({ "deleted": candidates.len() }),
-            format!("{} deleted tooling file(s), each claimed", candidates.len()),
+            json!({ "deleted": files.len() }),
+            format!("{} deleted tooling file(s), each claimed", files.len()),
         ));
     }
     let lines: Vec<String> = missing
         .iter()
-        .map(|(k, p)| format!("::error::port guard: {p} is deleted but {k} has no claim on origin ({CLAIM_REFS}/{k})."))
+        .map(|(k, p)| {
+            format!(
+                "::error::port guard: {p} is deleted but {k} has no claim on origin ({CLAIM_REFS}/{k}). Run: ./dev port claim {}",
+                quote(p)
+            )
+        })
         .collect();
     Err(CliError::refused(lines.join("\n"))
-        .with_hint("Run `./dev port claim <id or file>` first (one builder ports one file), then push again."))
+        .with_hint("Run each command named above in this worktree (one builder ports one file), then push again."))
 }
 
 /// `./dev port guard`.
@@ -227,10 +260,19 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-    /// A fake origin shared by every claimant: refs to blob text, creation refused when the ref exists.
+    /// A fake origin shared by every claimant: refs to blob text, creation refused when the ref exists, and the module of check C06 on main
+    /// until [`Origin::retire`]. What real git says is `tests/it/port_claim.rs`.
     #[derive(Default)]
-    struct Origin(Mutex<BTreeMap<String, String>>);
+    struct Origin(Mutex<BTreeMap<String, String>>, AtomicBool);
+
+    impl Origin {
+        /// Main loses the old file: the port landed.
+        fn retire(&self) {
+            self.1.store(true, Ordering::Relaxed);
+        }
+    }
 
     impl Exec for Origin {
         fn run(&self, _p: &str, args: &[&str], _cwd: &Path, stdin: Option<&[u8]>) -> Result<String, CliError> {
@@ -255,35 +297,32 @@ mod tests {
                     Ok(String::new())
                 }
                 ["ls-remote", "origin", r] => Ok(refs.get(*r).map(|b| format!("{b}\t{r}\n")).unwrap_or_default()),
+                ["ls-tree", ..] if self.1.load(Ordering::Relaxed) => Ok(String::new()),
+                ["ls-tree", ..] => Ok(format!("{CHECKS_DIR}/C06-key-strip.mjs\0")),
                 other => Err(CliError::failure(format!("unexpected git {other:?}"))),
             }
         }
     }
 
-    fn tree_with_c06() -> tempfile::TempDir {
-        let d = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(d.path().join(CHECKS_DIR)).unwrap();
-        std::fs::write(d.path().join(CHECKS_DIR).join("C06-key-strip.mjs"), "x").unwrap();
-        d
-    }
+    const HERE: &str = ".";
 
     #[test]
-    fn keys_name_a_check_id_or_a_path_slug() {
+    fn keys_name_a_check_id_or_a_path() {
         assert_eq!(key_of("c6").unwrap(), "C6");
         assert_eq!(key_of("C06").unwrap(), "C06");
-        assert_eq!(key_of("./scripts/new-app.mjs").unwrap(), "scripts-new-app.mjs");
+        assert_eq!(key_of("./scripts/new-app.mjs").unwrap(), "scripts-new-app-mjs-109eb2c212f86f15");
         assert!(key_of("  ").is_err());
     }
 
     /// Two builders race for one check from threads: exactly one gets it, the other is refused and names the ref.
     #[test]
     fn two_claimants_racing_leave_exactly_one_owner() {
-        let (origin, tree) = (Origin::default(), tree_with_c06());
+        let origin = Origin::default();
         let results: Vec<Result<Report, CliError>> = std::thread::scope(|s| {
             let hs: Vec<_> = ["a", "b"]
                 .into_iter()
                 .map(|who| {
-                    let (o, p) = (&origin, tree.path());
+                    let (o, p) = (&origin, Path::new(HERE));
                     s.spawn(move || claim(o, p, "C06", who, "2026-12-13"))
                 })
                 .collect();
@@ -298,25 +337,25 @@ mod tests {
     /// The same builder claiming twice keeps its claim (a lost reply is not a loss).
     #[test]
     fn a_claim_held_with_the_same_blob_is_ours_again() {
-        let (origin, tree) = (Origin::default(), tree_with_c06());
-        claim(&origin, tree.path(), "C06", "a", "2026-12-13").unwrap();
-        claim(&origin, tree.path(), "C06", "a", "2026-12-13").unwrap();
-        assert!(claim(&origin, tree.path(), "C06", "b", "2026-12-13").is_err());
+        let origin = Origin::default();
+        claim(&origin, Path::new(HERE), "C06", "a", "2026-12-13").unwrap();
+        claim(&origin, Path::new(HERE), "C06", "a", "2026-12-13").unwrap();
+        assert!(claim(&origin, Path::new(HERE), "C06", "b", "2026-12-13").is_err());
     }
 
     /// A port whose source is gone (retired) cannot be claimed, and its claim is dropped once; a second retire is a note.
     #[test]
     fn a_retired_port_cannot_be_claimed_and_a_second_retire_is_a_note() {
-        let (origin, tree) = (Origin::default(), tree_with_c06());
-        claim(&origin, tree.path(), "C06", "a", "d").unwrap();
-        let r = release(&origin, tree.path(), "C06").unwrap();
+        let origin = Origin::default();
+        claim(&origin, Path::new(HERE), "C06", "a", "d").unwrap();
+        let r = release(&origin, Path::new(HERE), "C06").unwrap();
         assert_eq!(r.json()["released"], true);
         assert!(origin.0.lock().unwrap().is_empty());
-        std::fs::remove_file(tree.path().join(CHECKS_DIR).join("C06-key-strip.mjs")).unwrap();
-        let e = claim(&origin, tree.path(), "C06", "b", "d").err().unwrap();
-        assert!(format!("{e:?}{e}").contains("already retired"));
+        origin.retire();
+        let e = claim(&origin, Path::new(HERE), "C06", "b", "d").err().unwrap();
+        assert!(format!("{e:?}{e}").contains("was ported already"));
         assert!(origin.0.lock().unwrap().is_empty(), "a refused claim takes nothing");
-        assert_eq!(release(&origin, tree.path(), "C06").unwrap().json()["released"], false);
+        assert_eq!(release(&origin, Path::new(HERE), "C06").unwrap().json()["released"], false);
     }
 
     #[test]
@@ -333,10 +372,10 @@ mod tests {
         let all = unclaimed(&files, &[]);
         assert_eq!(
             all,
-            vec![("C06".into(), files[0].clone()), ("scripts-old.mjs".into(), files[1].clone())]
+            vec![("C06".into(), files[0].clone()), (key_of_path("scripts/old.mjs"), files[1].clone())]
         );
         assert_eq!(unclaimed(&files, &["C06".into()]).len(), 1);
-        assert!(unclaimed(&files, &["C06".into(), "scripts-old.mjs".into()]).is_empty());
+        assert!(unclaimed(&files, &["C06".into(), key_of_path("scripts/old.mjs")]).is_empty());
     }
 
     /// The guard through a fake git: a deletion with no claim is refused; with the claim it passes; an unreadable origin is not measured.
@@ -371,7 +410,7 @@ mod tests {
         impl Exec for G {
             fn run(&self, _p: &str, args: &[&str], _c: &Path, _s: Option<&[u8]>) -> Result<String, CliError> {
                 match args {
-                    ["diff", ..] => Ok(self.deleted.into()),
+                    ["diff", ..] | ["ls-tree", ..] => Ok(self.deleted.into()),
                     ["ls-remote", ..] => self.claims.map(String::from).ok_or_else(|| CliError::failure("no network")),
                     o => Err(CliError::failure(format!("unexpected {o:?}"))),
                 }
@@ -391,11 +430,11 @@ mod tests {
         .err()
         .unwrap();
         assert_eq!(e.exit, paddock_cli::Exit::Refused);
-        assert!(format!("{e:?}{e}").contains("scripts-old.mjs has no claim"));
+        assert!(format!("{e:?}{e}").contains("Run: ./dev port claim scripts/old.mjs"));
         let ok = guard(
             &G {
                 deleted: del,
-                claims: Some("sha\trefs/paddock/ports/scripts-old.mjs\n"),
+                claims: Some("sha\trefs/paddock/ports/scripts-old-mjs-119bdf3c6ed14326\n"),
             },
             d,
             "a..b",
@@ -425,15 +464,5 @@ mod tests {
             )
             .is_ok()
         );
-    }
-
-    /// A claim on a file path works on any file that exists.
-    #[test]
-    fn a_file_claim_uses_its_slug_as_the_ref() {
-        let (origin, tree) = (Origin::default(), tempfile::tempdir().unwrap());
-        std::fs::create_dir_all(tree.path().join("scripts")).unwrap();
-        std::fs::write(tree.path().join("scripts/new-app.mjs"), "x").unwrap();
-        claim(&origin, tree.path(), "scripts/new-app.mjs", "a", "d").unwrap();
-        assert!(origin.0.lock().unwrap().contains_key("refs/paddock/ports/scripts-new-app.mjs"));
     }
 }

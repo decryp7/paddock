@@ -309,10 +309,8 @@ pub struct Real;
 
 impl Exec for Real {
     fn run(&self, program: &str, args: &[&str], cwd: &Path, stdin: Option<&[u8]>) -> Result<String, CliError> {
-        let fail = |why: String| {
-            CliError::failure(format!("{program} {}: {why}", args.first().unwrap_or(&"")))
-                .with_hint("Check that git and rustc work in this repository.")
-        };
+        // What the program or the system said, and no cause of our own beside it: this place can't know one.
+        let fail = |why: String| CliError::failure(format!("{program} {}: {why}", args.first().unwrap_or(&"")));
         let mut cmd = proc_command(program);
         cmd.args(args).current_dir(cwd);
         if program == "git" {

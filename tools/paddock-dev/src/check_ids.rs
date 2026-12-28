@@ -333,7 +333,7 @@ pub fn take_ref(exec: &dyn Exec, root: &Path, refname: &str, text: &str) -> Resu
             if existing.trim().is_empty() {
                 return Err(
                     CliError::failure(format!("::error::the reservation {refname} could not be pushed to {REMOTE}: {e}"))
-                        .with_hint("Check the network and your push rights on origin, then run it again; no id was taken. If the push was cut, the server can still take it; the next run then takes the next number."),
+                        .with_hint("Git's own reason stands above: repair that, then run it again; no id was taken and no claim made. If the push was cut, the server can still take it; a later run then finds it taken."),
                 );
             }
             Ok(RefTaken::Held)
