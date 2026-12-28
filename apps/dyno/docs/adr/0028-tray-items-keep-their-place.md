@@ -1,6 +1,6 @@
 # 0028. Every menu-bar item is its own icon, and the OS is given what it needs to remember its place
 
-- Status: Proposed (2026-11-03; every claim marked [V] needs the VM checks at the end before this is Accepted)
+- Status: Accepted (user, 28 December 2026). Proposed 2026-11-03. The claims marked [V] are not proven yet: see the note under "To verify"
 - Date: 2026-11-03
 - Related: ADR 0023 (the app shell), ADR 0027 (the helper for 1.1.0, on branch docs/dyno-helper-1-1; no dependency, listed so
   the numbers are not confused), the user's request of 2026-11-03 ("one for each metric so I can rearrange position on the menu

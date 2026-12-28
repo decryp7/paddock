@@ -1,6 +1,6 @@
 # 0126. A train's Windows `./dev` is built once, early, and published to a CI tier the launcher reads after main's store
 
-- Status: **Proposed** 2026-11-29. Written for the user's decision of 2026-11-29 (in chat): publish a per-tool-hash Windows `./dev`
+- Status: **Accepted** (user, 28 December 2026). Proposed 2026-11-29. Written for the user's decision of 2026-11-29 (in chat): publish a per-tool-hash Windows `./dev`
   binary so the Windows CI legs download it instead of building it. Numbered 0126 when train al landed.
 - Date: 2026-11-29
 - Related: ADR [0022](0022-rust-developer-and-ci-tool.md) §3.3 and its amendment of 2026-11-09 (the content-addressed tool, the

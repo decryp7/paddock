@@ -78,7 +78,7 @@ What the install does about what it can control (rule 55: one implementation, `p
   version and architecture in the signed trusted comment, so no older family-signed helper passes. The source and signature check
   runs before the helper prepares any folder or writes its configuration.
 
-## Proposed, 2026-12-26 (roadmap 1806): an update leaves the switch of the helper as it is
+## Accepted (user, 28 December 2026), written 2026-12-26 (roadmap 1806): an update leaves the switch of the helper as it is
 
 Until now every install ended with the helper switched on, also an update of one that the person had switched off in the system's settings.
 

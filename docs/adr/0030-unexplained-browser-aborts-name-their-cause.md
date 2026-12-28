@@ -1,7 +1,7 @@
 # 30. Every unexplained browser abort names the causes it ruled out, in one driver
 
-- Status: Proposed (2026-10-29). Decisions 1 to 3 after review; sub-decision 4 (reload once) Proposed until a Windows CI
-  failure shows "network service restarted"
+- Status: Accepted (user, 28 December 2026): decisions 1 to 3. Sub-decision 4 (reload once) is dropped. Decision 5 was not part of the
+  question. Proposed 2026-10-29.
 - Date: 2026-10-29
 - Related: rule 40 / ER-21 (recurring bugs mean a missing design rule), ER-12 (no retries for flaky tests), ER-14 (tests
   touch only what they started), rules 42/43 (share first); `docs/plans/shared-next.md` X14 (`paddock-chromium` replaces

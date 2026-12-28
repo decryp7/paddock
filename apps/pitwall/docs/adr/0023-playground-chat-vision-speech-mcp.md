@@ -1,6 +1,6 @@
 # 23. A full chat in the Playground: text, images, speech input and MCP tools
 
-- Status: Proposed (2026-11-05), revision 3 (2026-11-07). A part is on `main`; speech input isn't finished. The user's decisions D2 to D8 are
+- Status: Accepted (user, 28 December 2026) for what the chat can do; its window follows the plan for GPUI. Proposed 2026-11-05, revision 3 (2026-11-07). A part is on `main`; speech input isn't finished. The user's decisions D2 to D8 are
   recorded below (2026-11-05). Revision 2 corrects the Dyno facts (Dyno 1.1.0 has a listener), re-sizes the work packages and
   splits them so the chat with Dyno's tools comes first; the order and the base list are in the plan
   [`docs/plans/pitwall-1-1.md`](../plans/pitwall-1-1.md). Not yet independently reviewed.

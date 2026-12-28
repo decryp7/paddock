@@ -1,6 +1,6 @@
 # Amendment to ADR 0131 (2026-12-27): a slow machine only makes work take longer
 
-- Status: Proposed (decision 1807 of 27 December 2026).
+- Status: Accepted (user, 28 December 2026; decision 1807 of 27 December 2026).
 - Amends: ADR [0131](../0131-hangs-are-found-by-progress-no-wall-clock-decides-a-result.md) decisions 3 and 5, for programs that our code starts
   with `Limits::hang_guarded`, and the wait of ADR [0103](../0103-tests-bound-each-step-on-progress-and-reap-every-process-they-start.md)
   (amendment of roadmap 1821) for the programs of an abandoned phase.

@@ -1,6 +1,6 @@
 # 2. Declarative view contributions: plugins describe, host apps render
 
-- Status: proposed (2026-10-23)
+- Status: Accepted (user, 28 December 2026). Proposed 2026-10-23.
 - Related: ADR 0001; `@decryp7/paddock-ui` (Angular); Pacenotes architecture-direction ("plugins never ship web code")
 
 ## Context
