@@ -80,9 +80,13 @@ const LOOK_BELOW: Duration = Duration::from_millis(50);
 /// What the end of a step may wait for its record.
 const LAST_LINES: Duration = Duration::from_secs(5);
 
-/// [`LAST_LINES`], or as long as a test asks for: it reads the record right after the end, and on a machine that stands still the short wait is
-/// over first. Only a build for tests reads the variable.
+/// [`LAST_LINES`], or longer under test: a test reads the record right after the end, and on a machine that stands still the short wait is
+/// over first. One that starts the program asks for it by the variable, which only a build for tests reads; the tests of this crate, which run
+/// steps in their own process, always have it. A test about the short wait hands it to [`run_waiting`].
 fn last_lines() -> Duration {
+    if cfg!(test) {
+        return crate::disk::LONGEST;
+    }
     let asked = crate::boot::env_get(crate::disk::WAIT_VAR);
     // A test that asks for something that is no time gets the usual wait, and `Config` warns of it.
     crate::disk::wait(cfg!(feature = "test-support"), asked.as_deref())
@@ -305,6 +309,16 @@ pub fn run_or_unrecorded(
 
 /// Runs `step` and writes it into `record`, when there is one.
 pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, NotRun> {
+    run_waiting(step, record, stop, last_lines())
+}
+
+/// [`run`], whose end waits for its record as `lines` says ([`LAST_LINES`]).
+fn run_waiting(
+    step: Step,
+    record: Option<Record>,
+    stop: Stop<'_>,
+    lines: Duration,
+) -> Result<Ended, NotRun> {
     let ready = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prepare(record, &step)));
     let ready = match ready.unwrap_or_else(|_| Err("the launcher failed before it began".into())) {
         Ok(ready) => ready,
@@ -375,10 +389,12 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
                 limits.ends &= !at_terminal;
             }
             // On its own thread from here on: the command, its limit and a stop never wait for the record's disk.
-            Watch::start(move || Watcher {
+            let watcher = move || Watcher {
                 judged,
+                lines,
                 ..Watcher::of(looker, record, files, title, work, printed, folder)
-            })
+            };
+            Watch::start(lines, watcher)
         });
     let mut turn = Turn {
         child: &mut child,
@@ -1179,6 +1195,8 @@ struct Watcher {
     /// Where the command runs.
     folder: PathBuf,
     made: Option<Box<dyn FnOnce(Instant) -> Vec<Made> + Send>>,
+    /// As in [`Watch`].
+    lines: Duration,
 }
 
 /// What the watcher is asked for.
@@ -1266,6 +1284,8 @@ struct Finish {
 
 /// The way to the watcher.
 struct Watch {
+    /// What the end of the step may wait for its record ([`LAST_LINES`]).
+    lines: Duration,
     ask: Mutex<Sender<Ask>>,
     /// Set once the watcher has written its first lines and looks.
     looks: Arc<AtomicBool>,
@@ -1283,7 +1303,7 @@ fn late(what: &str, most: Duration) -> String {
 
 impl Watch {
     /// Makes the watcher on a thread of its own and lets it look.
-    fn start(watcher: impl FnOnce() -> Watcher + Send + 'static) -> Watch {
+    fn start(lines: Duration, watcher: impl FnOnce() -> Watcher + Send + 'static) -> Watch {
         let (ask, asked) = channel();
         let looks = Arc::new(AtomicBool::new(false));
         let begun = Arc::clone(&looks);
@@ -1295,6 +1315,7 @@ impl Watch {
             watcher.watch(&asked);
         });
         Watch {
+            lines,
             ask: Mutex::new(ask),
             looks,
             no_thread: thread.err().map(|e| e.to_string()),
@@ -1316,7 +1337,7 @@ impl Watch {
     }
 
     fn last_look(&self) -> Result<Last, RecvTimeoutError> {
-        self.ask(last_lines() * 2, Ask::Last)
+        self.ask(self.lines * 2, Ask::Last)
     }
 
     /// Why the record is not whole, and whether that was given up because its disk does not answer; `silent`: it was known not to.
@@ -1332,7 +1353,7 @@ impl Watch {
                     false,
                 ),
                 None if there => (
-                    Err(late("its first lines were not written", last_lines() * 2)),
+                    Err(late("its first lines were not written", self.lines * 2)),
                     true,
                 ),
                 None => (
@@ -1344,7 +1365,7 @@ impl Watch {
         let (say, answer) = channel();
         let ask = self.ask.lock().unwrap_or_else(PoisonError::into_inner);
         // One that is gone gives no answer, and that is said below.
-        let most = if silent { AGAIN } else { last_lines() * 2 };
+        let most = if silent { AGAIN } else { self.lines * 2 };
         paddock_env::nobody_waits(ask.send(Ask::Finish(Box::new(end), EndTimes::of(most), say)));
         // clock: matter — the record must not hold the step's end; what is missing is said
         let mut said = answer.recv_timeout(most);
@@ -1352,7 +1373,7 @@ impl Watch {
         // conformance: dropped-error — it stays in `said`, and the match below says it
         if let Ok(None) = said {
             // clock: matter — the same, with the time to measure what the step made
-            said = answer.recv_timeout(last_lines() + MADE_TIME);
+            said = answer.recv_timeout(self.lines + MADE_TIME);
         }
         match said {
             Ok(whole) => (whole.unwrap_or(Ok(())), false),
@@ -1419,6 +1440,7 @@ impl Watcher {
             local,
             folder,
             made: record.made,
+            lines: last_lines(),
         }
     }
 
@@ -1576,7 +1598,7 @@ impl Watcher {
                 self.writer.fact(&line, until);
             }
             // The launcher's time began anew with the answer above.
-            most = last_lines();
+            most = self.lines;
         }
         paddock_env::nobody_waits(say.send(Some(self.writer.close(last, most))));
     }
