@@ -4,6 +4,8 @@
 //! What git or the server says never stands in a fact. The fact has a reason of our own, and the foreign words are kept, masked, for
 //! somebody who asks for them ([`Place::words`]).
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 use crate::ci_runs::client::{Client, RunInfo, encode_path};
 use crate::ci_runs::nightly_hold::Hold;
 use crate::http::Http;
