@@ -373,9 +373,10 @@ fn a_wrong_command_is_found_where_a_command_stands() {
         );
     }
     for right in [
-        "x=$(./dev ci scope --workflow \"$W\") || echo --none\n",
+        "x=$(./dev ci scope --workflow \"$W\") --none\n",
+        "./dev ci scope --workflow \"$W\" || echo --none\n",
         "./dev merge check \\\n  --range x\ngit --other\n",
-        "./dev plan # not --all\n",
+        "./dev merge check # not --all\n",
     ] {
         assert_eq!(said(right, Kind::Script), [Said::Right], "a script: {right}");
     }
