@@ -564,7 +564,7 @@ fn clean_rows(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, r
             continue;
         }
         if dry_run {
-            let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, true);
+            let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, true, &crate::process_env::var);
             let released = r.life.filter(|l| landed.is_none() && l.releasable()).map(Life::describe);
             text.push_str(&format!(
                 "would remove {k}{}{}{kept_text}\n",
@@ -586,7 +586,7 @@ fn clean_rows(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, r
             }
         };
         let owner_note = store.forget(&k).map_or(String::new(), |why| format!("\n{why}"));
-        let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, false);
+        let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, false, &crate::process_env::var);
         let mut branch_note = String::new();
         if let Some(b) = &r.info.branch {
             // The tip is an ancestor of the base, or (a sync scratch branch) a remote has it, so no commit is lost; naming the

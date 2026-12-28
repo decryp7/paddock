@@ -337,10 +337,10 @@ fn a_keyed_folder_that_cannot_be_looked_at_is_listed() {
     }
     let d = tempfile::tempdir().unwrap();
     let wt = d.path().join("wt/notify-9");
+    // Before its key is asked for: that is made from the real path, and a temp folder can be named through a link (/var on macOS).
+    std::fs::create_dir_all(&wt).unwrap();
     let keyed = d.path().join("gen-check").join(worktree_key(&wt));
-    for p in [&wt, &keyed] {
-        std::fs::create_dir_all(p).unwrap();
-    }
+    std::fs::create_dir_all(&keyed).unwrap();
     let shut = paddock_testkit::shut_folder(&d.path().join("gen-check"), 0o600);
     let ev = plan_for_worktree(d.path(), &wt);
     drop(shut);

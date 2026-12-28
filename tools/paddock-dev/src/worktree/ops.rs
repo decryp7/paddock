@@ -794,7 +794,7 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -
             Ok((k, Some(held)))
         })
         .map_err(owner_failure)??;
-    let (note, evicted) = evict_kept(repo, &k, opts.dry_run);
+    let (note, evicted) = evict_kept(repo, &k, opts.dry_run, &crate::process_env::var);
     let kept_in = covered.as_ref().map(|c| {
         json!({
             "bundle": c.bundle.display().to_string(), "head": c.head, "heads": c.heads, "commits": c.commits, "covered": c.listed,
@@ -831,9 +831,9 @@ fn repo_head(dir: &str) -> Result<String, GitError> {
 
 /// The kept folders of the worktree `k` (its recorded build and scratch folders under the dev-targets folder,
 /// [`crate::kept_folders`]): removed, or with `plan` only counted. Returns the text for the report and the JSON of what was
-/// found. Never an error: the worktree is already gone, so a folder that stays is said, not failed (ER-27).
-pub(super) fn evict_kept(repo: &Repo, k: &str, plan: bool) -> (String, serde_json::Value) {
-    let targets = match crate::places::dev_targets_in(repo, &crate::process_env::var) {
+/// found. `env`: where the dev-targets folder is asked for. Never an error: the worktree is already gone, so a folder that stays is said, not failed (ER-27).
+pub(super) fn evict_kept(repo: &Repo, k: &str, plan: bool, env: &dyn Fn(&str) -> Option<String>) -> (String, serde_json::Value) {
+    let targets = match crate::places::dev_targets_in(repo, env) {
         Ok(t) => t,
         Err(e) => {
             return (
@@ -935,11 +935,15 @@ mod root_tests {
     fn kept_folders_that_were_not_looked_for_name_a_step_that_still_works() {
         let (d, repo) = repo_with(Some("/cfg"));
         std::fs::write(d.path().join(".git/config"), "[broken").unwrap();
-        let said = evict_kept(&repo, "/wt/gone", false).0;
+        let said = evict_kept(&repo, "/wt/gone", false, &env_with(None)).0;
         assert!(
             said.contains("were not looked for") && said.contains("./dev disk clean --apply"),
             "{said}"
         );
         assert!(!said.contains("run this again"), "{said}");
+        // `./dev run` names the folder to every step, and it is looked in then, whatever git's settings say.
+        let named = d.path().display().to_string();
+        let env = |k: &str| (k == crate::places::DEV_TARGETS_ENV).then(|| named.clone());
+        assert_eq!(evict_kept(&repo, "/wt/gone", true, &env).1["looked"], true);
     }
 }
