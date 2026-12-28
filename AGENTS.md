@@ -56,8 +56,8 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   command that settles it (the days, words and folders are in the folder's `settings.toml`). `./dev roadmap --board` writes the entries as cards into
   one HTML file and prints where it is; the file is a picture of that moment, only for reading (`--tag <tag>` shows a part).
 - **What stands still: `./dev next` (roadmap 1880).** It names cleared work that nobody lands, a red nightly without a fix and a free building place, each with its next step.
-  Red runs, stopped landings, branches that changed after their review and begun work stand under MAY STAND STILL, because the command can't see whether a helper works on them; a command or a change of the
-  last 15 minutes in the checkout shows that somebody does. It changes nothing in the roadmap, on the server or in a branch. What is under NOT KNOWN is not an answer; `./dev next --why` says more. The judgement is `crates/devkit-next`.
+  Red runs, stopped landings, branches that changed after their review and begun work are named when the entry shows no sign of work: a command or a change in its checkout, a CI run or a landing of it.
+  Without one for 15 minutes the entry stands under MAY STAND STILL, for 30 minutes (`git config devkit.silence 45m`) among what stands still. It changes nothing in the roadmap, on the server or in a branch. What is under NOT KNOWN is not an answer; `./dev next --why` says more. The judgement is `crates/devkit-next`.
 - **Command rules for agents: one file, one program (1554).** [.agent-commands.toml](.agent-commands.toml) says which commands an agent must not run, and what to do instead. The rules hold
   from the copy in the common git folder, taken from `origin/main`; a change on a branch changes nothing until it has landed. `run rules status` shows what holds and what nobody sees. A new
   rule is one entry there with rows in `tools/paddock-dev/tests/fixtures/command-rules/samples.tsv`; code only when words are not enough (`crates/paddock-run/src/rules`). A refusal names

@@ -1,6 +1,6 @@
 //! From a roadmap to the facts.
 
-use devkit_next::{Eyes, Fact, Facts, Landing, Nightly, RedRun, Stage};
+use devkit_next::{Eyes, Fact, Facts, Landing, Nightly, Ran, RedRun, Silence, Stage};
 use devkit_roadmap::{Cleared, Entry, Kind, Roadmap, Settings, State};
 
 const AT: &str = "2026-12-28T10:00:00+08:00";
@@ -32,21 +32,16 @@ impl Eyes for Seen {
             run: 50,
             since: None,
         };
-        match (self.1)(branch) {
-            Fact::Is(is) => Fact::Is(is.then_some(red)),
-            Fact::NotKnown(why) => Fact::NotKnown(why),
-            Fact::HasNone => Fact::HasNone,
-        }
+        (self.1)(branch).map(|is| is.then_some(red))
     }
     fn command(&self, branch: &str) -> Fact<bool> {
         (self.1)(branch)
     }
     fn changed(&self, branch: &str) -> Fact<Option<i64>> {
-        match (self.1)(branch) {
-            Fact::Is(is) => Fact::Is(is.then_some(TEN)),
-            Fact::NotKnown(why) => Fact::NotKnown(why),
-            Fact::HasNone => Fact::HasNone,
-        }
+        (self.1)(branch).map(|is| is.then_some(TEN - 9))
+    }
+    fn ran(&self, branch: &str) -> Fact<Ran> {
+        (self.1)(branch).map(|is| if is { Ran::Ended(TEN - 5) } else { Ran::Never })
     }
     fn helpers(&self) -> Fact<usize> {
         Fact::NotKnown("only a turn's end tells it")
@@ -84,7 +79,7 @@ fn read(entries: Vec<Entry>, holds: Ask) -> Facts {
 
 fn read_with(entries: Vec<Entry>, settings: Settings, eyes: Seen) -> Facts {
     let map = Roadmap::new(entries, Vec::new());
-    Facts::read(Fact::Is((&map, &settings)), &eyes, TEN)
+    Facts::read(Fact::Is((&map, &settings)), &eyes, TEN, Silence::default())
 }
 
 #[test]
@@ -201,16 +196,10 @@ fn every_branch_of_an_entry_is_asked() {
         let Stage::Cleared(c) = &active.stage else {
             panic!("{active:?}");
         };
-        assert_eq!(
-            (&active.command, &c.holds, &active.fresh),
-            (&answer, &answer, &answer)
-        );
-        let red = match &active.red {
-            Fact::Is(run) => Fact::Is(run.is_some()),
-            Fact::NotKnown(why) => Fact::NotKnown(why),
-            Fact::HasNone => Fact::HasNone,
-        };
-        assert_eq!(red, answer);
+        assert_eq!(c.holds, answer);
+        assert_eq!(active.red.clone().map(|run| run.is_some()), answer);
+        let signs = |b: &str| [TEN, TEN - 9, TEN - 5].map(|at| ask(b).map(|is| is.then_some(at)));
+        assert_eq!(active.signs, [signs("a"), signs("b")].concat());
         if answer == Fact::Is(true) {
             assert_eq!(c.branch, "b", "the branch that is at the commit");
         }

@@ -1,14 +1,16 @@
 //! The signs that somebody works.
 
-use devkit_next::{Eyes, Fact, Facts, Landing, Nightly, RedRun, Session, TurnEnd, helpers};
+use devkit_next::{
+    Eyes, Fact, Facts, Landing, Nightly, Ran, RedRun, Session, Silence, TurnEnd, helpers,
+};
 use devkit_roadmap::{Entry, Roadmap, Settings, State};
 
 const NOW: i64 = 1_798_423_200;
 
-/// A checkout whose newest change is this.
-struct Checkout(Fact<Option<i64>>);
+/// The answers of `command`, `changed` and `ran`.
+struct Signs(Fact<bool>, Fact<Option<i64>>, Fact<Ran>);
 
-impl Eyes for Checkout {
+impl Eyes for Signs {
     fn landing(&self) -> Fact<Landing> {
         Fact::HasNone
     }
@@ -25,40 +27,64 @@ impl Eyes for Checkout {
         Fact::HasNone
     }
     fn command(&self, _: &str) -> Fact<bool> {
-        Fact::HasNone
+        self.0.clone()
     }
     fn changed(&self, _: &str) -> Fact<Option<i64>> {
-        self.0.clone()
+        self.1.clone()
+    }
+    fn ran(&self, _: &str) -> Fact<Ran> {
+        self.2.clone()
     }
     fn helpers(&self) -> Fact<usize> {
         Fact::HasNone
     }
 }
 
-/// A change of the last 15 minutes is somebody at work. An older one says nothing, and one after now is not known.
 #[test]
-fn a_new_change_is_somebody_at_work_and_an_old_one_says_nothing() {
-    let late = Fact::NotKnown("the newest change in its checkout has a time after now");
+fn what_goes_on_now_has_the_time_now_and_a_time_after_now_is_not_known() {
+    let late = || Fact::NotKnown("a sign of work on it has a time after now");
+    let at = |ago: i64| Fact::Is(Some(NOW - ago));
+    let no = || Fact::Is(false);
+    let never = || Fact::Is(Ran::Never);
     let rows = [
-        (Fact::Is(Some(NOW)), Fact::Is(true)),
-        (Fact::Is(Some(NOW - 900)), Fact::Is(true)),
-        (Fact::Is(Some(NOW - 901)), Fact::Is(false)),
-        (Fact::Is(None), Fact::Is(false)),
+        (
+            Signs(no(), Fact::Is(None), never()),
+            [Fact::Is(None), Fact::Is(None), Fact::Is(None)],
+        ),
+        (
+            Signs(Fact::Is(true), at(9), Fact::Is(Ran::Goes)),
+            [at(0), at(9), at(0)],
+        ),
         // The look itself takes a moment.
-        (Fact::Is(Some(NOW + 60)), Fact::Is(true)),
-        (Fact::Is(Some(NOW + 61)), late),
-        (Fact::NotKnown("shut"), Fact::NotKnown("shut")),
-        (Fact::HasNone, Fact::HasNone),
+        (
+            Signs(no(), at(-60), Fact::Is(Ran::Ended(NOW + 60))),
+            [Fact::Is(None), at(-60), at(-60)],
+        ),
+        (
+            Signs(no(), at(-61), Fact::Is(Ran::Ended(NOW + 61))),
+            [Fact::Is(None), late(), late()],
+        ),
+        (
+            Signs(Fact::NotKnown("a"), Fact::NotKnown("b"), Fact::HasNone),
+            [Fact::NotKnown("a"), Fact::NotKnown("b"), Fact::HasNone],
+        ),
     ];
-    for (changed, expected) in rows {
+    for (eyes, expected) in rows {
         let mut e = Entry::new(1, "tables", State::Building, "2026-12-01".parse().unwrap());
         e.branch = vec!["tables".into()];
         let map = Roadmap::new(vec![e], vec![]);
         let settings = Settings::default();
-        let eyes = Checkout(changed.clone());
-        let facts = Facts::read(Fact::Is((&map, &settings)), &eyes, NOW);
-        let fresh = &facts.work.is().unwrap().active[0].fresh;
-        assert_eq!(*fresh, expected, "{changed:?}");
+        let facts = Facts::read(Fact::Is((&map, &settings)), &eyes, NOW, Silence::default());
+        assert_eq!(facts.work.is().unwrap().active[0].signs, expected);
+    }
+}
+
+#[test]
+fn the_time_without_a_sign_is_a_setting() {
+    assert_eq!(Silence::parse("30m"), Ok(Silence::default()));
+    assert!(Silence::parse("15m").is_ok() && Silence::parse("12h").is_ok());
+    for text in ["14m59s", "12h1s", "off", ""] {
+        assert!(Silence::parse(text).is_err(), "{text}");
     }
 }
 

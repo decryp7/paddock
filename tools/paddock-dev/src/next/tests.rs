@@ -103,6 +103,8 @@ fn run(id: u64, workflow: &str, head: &str, conclusion: &str) -> Value {
     json!({
         "id": id, "path": format!("{workflow}@refs/heads/feat/tide"), "event": "push", "status": status, "conclusion": conclusion,
         "head_sha": head, "head_branch": "feat/tide", "run_attempt": 1, "display_title": "ci", "created_at": "2026-12-28T10:00:00+08:00",
+        // Gitea gives a run that hasn't ended the year 1970.
+        "completed_at": if conclusion.is_empty() { "1970-01-01T08:00:00+08:00".into() } else { format!("2026-12-28T10:{id:02}:00+08:00") },
     })
 }
 
@@ -165,7 +167,44 @@ fn the_runs_are_asked_for_the_commit_that_is_on_the_server() {
     let mut without = w.place(&YES, Fake::default());
     without.without = Without::parse("server");
     assert_eq!(without.red("feat/tide"), Fact::HasNone);
+    assert_eq!(without.ran("feat/tide"), Fact::HasNone);
     assert_eq!(without.nightly(), Fact::HasNone);
+}
+
+/// A run that goes on, on any commit, is a sign of now. Else the end of the newest one counts, whatever it said.
+#[test]
+fn the_runs_of_a_branch_say_when_the_last_one_ended() {
+    const TEN: i64 = 1_798_423_200;
+    let ended = |id: u64, how| run(id, "ci.yml", OLD, how);
+    let mut torn = ended(9, "success");
+    torn["completed_at"] = json!("soon");
+    let rows = [
+        (vec![], Some(Ran::Never)),
+        (
+            vec![ended(9, "failure"), ended(12, "cancelled"), ended(3, "success")],
+            Some(Ran::Ended(TEN + 12 * 60)),
+        ),
+        (vec![ended(9, "failure"), ended(12, ""), ended(3, "success")], Some(Ran::Goes)),
+        (vec![torn], None),
+    ];
+    for (list, expected) in rows {
+        let w = world();
+        let place = w.place(&YES, runs(&list));
+        let ran = place.ran("feat/tide");
+        assert_eq!(ran.is().copied(), expected, "{list:?}");
+        assert_eq!(ran.not_known().is_some(), expected.is_none(), "{list:?}");
+    }
+}
+
+#[test]
+fn a_changed_file_that_cannot_be_looked_at_is_not_passed_over() {
+    let at = |secs| Ok(SystemTime::UNIX_EPOCH + Duration::from_secs(secs));
+    let no = |kind: std::io::ErrorKind| Err(kind.into());
+    let gone = || no(std::io::ErrorKind::NotFound);
+    let shut = no(std::io::ErrorKind::PermissionDenied);
+    assert_eq!(newest_of(50, [at(40), gone(), at(70), at(60)].into_iter()), Ok(70));
+    assert_eq!(newest_of(50, [gone()].into_iter()), Ok(50));
+    assert!(newest_of(50, [at(70), shut].into_iter()).is_err());
 }
 
 /// The reason in the fact is ours. What the server said is kept for whoever asks, on one line and without the secret.
@@ -318,7 +357,7 @@ fn the_newest_change_of_a_checkout_is_its_commit_or_a_changed_file() {
         let file = w.root.join(name);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "tables").unwrap();
-        let at = std::time::UNIX_EPOCH + Duration::from_secs(at.unsigned_abs());
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(at.unsigned_abs());
         std::fs::File::options().write(true).open(&file).unwrap().set_modified(at).unwrap();
     };
     assert_eq!(place.changed("feat/tide"), Fact::Is(Some(commit)));
@@ -342,6 +381,7 @@ fn a_branch_of_another_repository_is_not_known_here() {
     assert_eq!(place.red(far).not_known(), Some(ELSEWHERE));
     assert_eq!(place.command(far).not_known(), Some(ELSEWHERE));
     assert_eq!(place.changed(far).not_known(), Some(ELSEWHERE));
+    assert_eq!(place.ran(far).not_known(), Some(ELSEWHERE));
 }
 
 /// Somebody copies the line into a shell.

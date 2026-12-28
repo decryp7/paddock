@@ -7,14 +7,14 @@ Conventional Commits; one semver tag for the whole repo.
 ### The developer tool: `./dev next` says what stands still (roadmap 1880, part 1)
 
 - `./dev next` names what stands still and the next step of each: a cleared entry that nobody lands, a red nightly without a recorded fix and a free building place. A landing
-  that stopped, a branch that changed after its review, a red run and begun work stand under MAY STAND STILL, because the command can't see whether a helper works on them.
-  A command that runs in the checkout, or a commit or a changed file there in the last 15 minutes, shows that somebody does.
+  that stopped, a branch that changed after its review, a red run and begun work are named when the entry shows no sign of work: a command or a change in its checkout, a CI
+  run or a landing of it. After 15 minutes without one they stand under MAY STAND STILL, after 30 (`git config devkit.silence 45m`) they stand still: "no sign of work on 7 for 42 min".
 - It changes nothing in the roadmap, on the server or in a branch.
 - The record of a landing says at which step it stopped. One that only the red nightly turned away isn't a stopped landing.
 - What can't be read stands under NOT KNOWN and is never taken for an answer. `--why` prints what git or the server said, with secrets masked.
 - A project without a CI server, a nightly or a landing says so once: `git config devkit.hasno "server, landing"`.
 - Tried against the records of five real days: both red nightlies and all six free building places were named (docs/benchmarks.md).
-- The judgement is a crate of its own, `devkit-next`: it takes facts and gives findings, and knows no server, no git and no agent. It also has the brakes for a watcher that is not built yet: how long something stands before it is said, twice at most, 20 a day, and the time of the check-in.
+- The judgement is a crate of its own, `devkit-next`: it takes facts and gives findings, and knows no server, no git and no agent. It also has the brakes for a watcher that is not built yet: how long something stands before it is said, twice at most, 20 a day, and the time of the check-in (`devkit.checkin`).
 
 ### The developer tool: small repairs (roadmap 1867, 1877, 1881, 1869, 1875, 1871, 1872, 1870)
 

@@ -1,6 +1,7 @@
 //! The judgement: facts in, findings out.
 
 use crate::fact::{Active, Clearance, Fact, Facts, Landing, Nightly, Stage, Work};
+use crate::sign::{Hands, hands};
 
 /// Something that stands still.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,7 +50,7 @@ pub enum Kind {
         /// The run.
         run: u64,
     },
-    /// An entry is in building or in review, and nobody works on it.
+    /// An entry is in building or in review, and shows no sign of work. The finding says since when.
     Idle {
         /// The entry.
         entry: u32,
@@ -233,7 +234,7 @@ pub fn judge(facts: &Facts) -> Judged {
 fn entry(facts: &Facts, e: &Active, out: &mut Judged) {
     let entry = e.id;
     out.look(&e.red, What::Runs, Some(entry));
-    out.read += usize::from(e.command.is().is_some()) + usize::from(e.fresh.is().is_some());
+    out.read += e.signs.iter().filter(|s| s.is().is_some()).count();
     let cleared = match &e.stage {
         Stage::Cleared(c) => Some(c),
         Stage::Building | Stage::Review => None,
@@ -259,11 +260,17 @@ fn entry(facts: &Facts, e: &Active, out: &mut Judged) {
         None
     };
     if let Some((kind, since)) = repair {
-        let finding = Finding { kind, since };
+        let idle = matches!(kind, Kind::Idle { .. });
+        let mut finding = Finding { kind, since };
         match works(facts, e) {
-            Ok(true) => {}
-            Ok(false) => out.findings.push(finding),
-            Err(why) => out.maybe.push(Maybe { finding, why }),
+            Hands::Busy => {}
+            Hands::None(last) => {
+                if idle {
+                    finding.since = last;
+                }
+                out.findings.push(finding);
+            }
+            Hands::NotKnown(why) => out.maybe.push(Maybe { finding, why }),
         }
     } else if let Some(c) = cleared
         .filter(holds)
@@ -281,29 +288,23 @@ fn entry(facts: &Facts, e: &Active, out: &mut Judged) {
     }
 }
 
-/// Whether somebody works on `e`: a helper of the session, a command or a new change in one of
-/// its checkouts, or a landing of it. "Nobody" needs every
-/// answer; without one, every reason counts, because each has its own way out.
-fn works(facts: &Facts, e: &Active) -> Result<bool, Vec<&'static str>> {
+/// Who works on `e`, from its own signs and a landing of it.
+fn works(facts: &Facts, e: &Active) -> Hands {
     let landing = match &facts.landing {
         Fact::Is(Landing::Runs(Some(branches))) => {
-            Fact::Is(branches.iter().any(|b| e.branches.contains(b)))
+            let mine = branches.iter().any(|b| e.branches.contains(b));
+            Fact::Is(mine.then_some(facts.now))
         }
         Fact::Is(Landing::Runs(None)) => Fact::NotKnown("a landing runs and doesn't say of what"),
-        Fact::Is(Landing::None) => Fact::Is(false),
+        Fact::Is(Landing::None) => Fact::Is(None),
         Fact::NotKnown(why) => Fact::NotKnown(why),
         Fact::HasNone => Fact::HasNone,
     };
-    let helpers = match &facts.helpers {
-        Fact::Is(n) => Fact::Is(*n > 0),
-        Fact::NotKnown(why) => Fact::NotKnown(why),
-        Fact::HasNone => Fact::HasNone,
-    };
-    let all = [&helpers, &e.command, &e.fresh, &landing];
-    if all.iter().any(|f| **f == Fact::Is(true)) {
-        return Ok(true);
+    let mut signs = e.signs.clone();
+    signs.push(landing);
+    if let Stage::Cleared(c) = &e.stage {
+        // One that can't be read has a line of its own.
+        signs.extend(c.stopped.is().map(|at| Fact::Is(*at)));
     }
-    let mut why: Vec<&'static str> = all.iter().filter_map(|f| f.not_known()).collect();
-    why.dedup();
-    if why.is_empty() { Ok(false) } else { Err(why) }
+    hands(&signs, e.since, &facts.helpers, facts.now, facts.silence)
 }

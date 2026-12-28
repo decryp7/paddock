@@ -1,6 +1,6 @@
 //! The facts, and the port they come through.
 
-use crate::sign::fresh;
+use crate::sign::{Ran, Silence, signs};
 use devkit_roadmap::{Entry, Roadmap, Settings, Stand};
 
 /// One fact.
@@ -20,6 +20,15 @@ impl<T> Fact<T> {
         match self {
             Fact::Is(value) => Some(value),
             Fact::NotKnown(_) | Fact::HasNone => None,
+        }
+    }
+
+    /// The fact with another value.
+    pub fn map<U>(self, value: impl FnOnce(T) -> U) -> Fact<U> {
+        match self {
+            Fact::Is(is) => Fact::Is(value(is)),
+            Fact::NotKnown(why) => Fact::NotKnown(why),
+            Fact::HasNone => Fact::HasNone,
         }
     }
 
@@ -80,6 +89,8 @@ pub trait Eyes {
     fn command(&self, branch: &str) -> Fact<bool>;
     /// When something changed last in the checkout of `branch`, in seconds; `None` when it is checked out nowhere.
     fn changed(&self, branch: &str) -> Fact<Option<i64>>;
+    /// The newest CI run of `branch`.
+    fn ran(&self, branch: &str) -> Fact<Ran>;
     /// How many helpers work in the session that asks ([`crate::helpers`]).
     fn helpers(&self) -> Fact<usize>;
 }
@@ -87,6 +98,10 @@ pub trait Eyes {
 /// Everything that is judged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facts {
+    /// When it was looked, in seconds since the Unix epoch.
+    pub now: i64,
+    /// How long an entry may show no sign of work.
+    pub silence: Silence,
     /// What the roadmap says.
     pub work: Fact<Work>,
     /// Whether a landing runs.
@@ -121,10 +136,8 @@ pub struct Active {
     pub since: Option<i64>,
     /// The red run on one of its branches.
     pub red: Fact<Option<RedRun>>,
-    /// Whether a command runs in the checkout of one of them.
-    pub command: Fact<bool>,
-    /// Whether something changed in one of these checkouts a short time ago.
-    pub fresh: Fact<bool>,
+    /// Every sign of work on them with its time: a command, the newest change and the newest CI run of each. `None`: there is no such sign.
+    pub signs: Vec<Fact<Option<i64>>>,
 }
 
 /// How far an entry is.
@@ -153,13 +166,16 @@ pub struct Clearance {
 
 impl Facts {
     /// Asks `eyes` about the work in `map` at `now`, in seconds. A roadmap that could not be read is a reason instead.
-    pub fn read(map: Fact<(&Roadmap, &Settings)>, eyes: &dyn Eyes, now: i64) -> Facts {
+    pub fn read(
+        map: Fact<(&Roadmap, &Settings)>,
+        eyes: &dyn Eyes,
+        now: i64,
+        silence: Silence,
+    ) -> Facts {
         Facts {
-            work: match map {
-                Fact::Is((map, settings)) => Fact::Is(Work::read(map, settings, eyes, now)),
-                Fact::NotKnown(why) => Fact::NotKnown(why),
-                Fact::HasNone => Fact::HasNone,
-            },
+            now,
+            silence,
+            work: map.map(|(map, settings)| Work::read(map, settings, eyes, now)),
             landing: eyes.landing(),
             nightly: eyes.nightly(),
             helpers: eyes.helpers(),
@@ -226,16 +242,13 @@ impl Active {
             _ => return None,
         };
         let (_, red) = join(&e.branch, |b| eyes.red(b), Option::is_some)?;
-        let (_, command) = join(&e.branch, |b| eyes.command(b), |runs| *runs)?;
-        let (_, fresh) = join(&e.branch, |b| fresh(eyes.changed(b), now), |fresh| *fresh)?;
         Some(Active {
             id: e.id,
             branches: e.branch.clone(),
             stage,
             since,
             red,
-            command,
-            fresh,
+            signs: signs(eyes, &e.branch, now),
         })
     }
 }

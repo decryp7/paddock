@@ -154,6 +154,7 @@ mod tests {
             head_sha: "a".repeat(40),
             head_branch: String::new(),
             created_at: String::new(),
+            completed_at: String::new(),
             run_attempt: 1,
             title: title.into(),
         }

@@ -26,5 +26,5 @@ pub use fact::{Active, Clearance, Eyes, Fact, Facts, Landing, Nightly, RedRun, S
 pub use finding::{Finding, Judged, Kind, Maybe, NotKnown, What, judge};
 pub use record::Record;
 pub use said::{Steps, json, page};
-pub use sign::{Session, TurnEnd, helpers};
+pub use sign::{Ran, Session, Silence, TurnEnd, helpers};
 pub use without::Without;

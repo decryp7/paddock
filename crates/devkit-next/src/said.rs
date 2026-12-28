@@ -157,20 +157,20 @@ fn text(f: &Finding, now: i64) -> String {
             format!("{entry} is cleared{} and no landing runs", age("for"))
         }
         Kind::Stopped { entry } => format!(
-            "the landing of {entry} stopped{}, and nobody works on it",
+            "the landing of {entry} stopped{}, and nobody seems to work on it",
             f.since
                 .map_or(String::new(), |at| format!(" {} ago", length(now - at)))
         ),
         Kind::Changed { entry } => {
-            format!("{entry} changed after its review, and nobody works on it")
+            format!("{entry} changed after its review, and nobody seems to work on it")
         }
         Kind::Red { entry, run } => format!(
-            "{entry} has the red run {run}{}, and nobody works on it",
+            "{entry} has the red run {run}{}, and nobody seems to work on it",
             age("for")
         ),
         Kind::Idle { entry, review } => {
             let state = if *review { "review" } else { "building" };
-            format!("{entry} is in {state} and nobody works on it")
+            format!("no sign of work on {entry}{}, it is in {state}", age("for"))
         }
         Kind::Free { ready, held, by } => {
             let held = match by {
@@ -204,8 +204,9 @@ fn next(f: &Finding, steps: &dyn Steps) -> String {
         ),
         Kind::Changed { entry } => format!("a new review, then {}", steps.clear(*entry)),
         Kind::Red { run, .. } => steps.why_red(*run),
-        Kind::Idle { entry, .. } => format!(
-            "give it to somebody or take it back; {}",
+        Kind::Idle { entry, review } => format!(
+            "ask its {}, or give it to somebody; {}",
+            if *review { "reviewer" } else { "builder" },
             steps.show(*entry)
         ),
         Kind::Free { .. } => steps.overview(),

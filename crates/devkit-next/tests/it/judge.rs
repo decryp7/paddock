@@ -1,7 +1,7 @@
 //! The judgement: each finding with every fact as a value, not known and "has none".
 
 use devkit_next::{
-    Active, Clearance, Fact, Facts, Finding, Kind, Landing, Maybe, Nightly, RedRun, Stage, What,
+    Active, Clearance, Fact, Facts, Kind, Landing, Maybe, Nightly, RedRun, Silence, Stage, What,
     Work, judge,
 };
 
@@ -16,8 +16,7 @@ fn active(id: u32, stage: Stage) -> Active {
         stage,
         since: Some(TEN - 7_800),
         red: Fact::Is(None),
-        command: Fact::Is(false),
-        fresh: Fact::Is(false),
+        signs: vec![Fact::Is(None), Fact::Is(Some(TEN - 7_200))],
     }
 }
 
@@ -44,6 +43,8 @@ fn but(mut e: Active, change: impl FnOnce(&mut Clearance)) -> Active {
 /// Everything is known, nothing runs and the building place is taken.
 fn facts(active: Vec<Active>) -> Facts {
     Facts {
+        now: TEN,
+        silence: Silence::default(),
         work: Fact::Is(Work {
             free: false,
             ready: 250,
@@ -51,7 +52,7 @@ fn facts(active: Vec<Active>) -> Facts {
         }),
         landing: Fact::Is(Landing::None),
         nightly: Fact::Is(Nightly::Clear),
-        helpers: Fact::Is(0),
+        helpers: Fact::Is(1),
     }
 }
 
@@ -226,7 +227,7 @@ fn an_entry_that_needs_hands_is_named_when_nobody_works_on_it() {
         ),
         (
             "its landing stopped",
-            but(cleared(7), |c| c.stopped = Fact::Is(Some(TEN - 60))),
+            but(cleared(7), |c| c.stopped = Fact::Is(Some(TEN - 2_400))),
             Kind::Stopped { entry: 7 },
         ),
         (
@@ -241,7 +242,7 @@ fn an_entry_that_needs_hands_is_named_when_nobody_works_on_it() {
             "a red run, and its landing stopped",
             Active {
                 red: red(51),
-                ..but(cleared(7), |c| c.stopped = Fact::Is(Some(TEN - 60)))
+                ..but(cleared(7), |c| c.stopped = Fact::Is(Some(TEN - 2_400)))
             },
             Kind::Red { entry: 7, run: 51 },
         ),
@@ -249,59 +250,91 @@ fn an_entry_that_needs_hands_is_named_when_nobody_works_on_it() {
     for (name, entry, kind) in cases {
         let base = facts(vec![entry]);
         let only = vec![kind.clone()];
-        assert_eq!(kinds(&base), only, "{name}");
-        let helper = with(base.clone(), |f| f.helpers = Fact::Is(1));
-        assert_eq!(judge(&helper).findings, [], "{name}: a helper works");
-        assert_eq!(maybe(&helper), [], "{name}: a helper works");
-        let command = |c: Fact<bool>| {
+        assert_eq!(
+            kinds(&base),
+            only,
+            "{name}, and a helper works on something"
+        );
+        let sign = |sign: Fact<Option<i64>>| {
             with(base.clone(), |f| {
-                f.helpers = Fact::NotKnown(WHY);
                 if let Fact::Is(w) = &mut f.work {
-                    w.active[0].command = c;
+                    w.active[0].signs.push(sign);
                 }
             })
         };
-        let runs = command(Fact::Is(true));
-        assert_eq!(kinds(&runs), [], "{name}: a command is enough");
-        assert_eq!(maybe(&runs), [], "{name}: a command is enough");
-        let changed = |c: Fact<bool>| {
-            with(base.clone(), |f| {
-                f.helpers = Fact::NotKnown(WHY);
-                if let Fact::Is(w) = &mut f.work {
-                    w.active[0].fresh = c;
-                }
-            })
-        };
-        let writes = changed(Fact::Is(true));
-        assert_eq!(kinds(&writes), [], "{name}: a new change is enough");
-        assert_eq!(maybe(&writes), [], "{name}: a new change is enough");
-        let since = judge(&base).findings[0].since;
-        let still = [Maybe {
-            finding: Finding {
-                kind: kind.clone(),
-                since,
-            },
-            why: vec![WHY],
-        }];
-        for unknown in [
-            command(Fact::Is(false)),
-            with(base.clone(), |f| {
-                if let Fact::Is(w) = &mut f.work {
-                    w.active[0].fresh = Fact::NotKnown(WHY);
-                }
-            }),
-            with(base.clone(), |f| {
-                if let Fact::Is(w) = &mut f.work {
-                    w.active[0].command = Fact::NotKnown(WHY);
-                }
-            }),
-        ] {
-            assert_eq!(kinds(&unknown), [], "{name}: not known is not nobody");
-            assert_eq!(maybe(&unknown), still, "{name}: not known is not nobody");
-        }
-        let none = with(command(Fact::HasNone), |f| f.helpers = Fact::HasNone);
-        assert_eq!(kinds(&none), only, "{name}: nothing to ask");
+        let works = sign(Fact::Is(Some(TEN - 900)));
+        assert_eq!(judge(&works).findings, [], "{name}: a sign of its own");
+        assert_eq!(maybe(&works), [], "{name}: a sign of its own");
+        let unread = sign(Fact::NotKnown(WHY));
+        assert_eq!(kinds(&unread), [], "{name}: not known is not nobody");
+        let maybe = maybe(&unread);
+        assert_eq!(maybe[0].finding.kind, kind, "{name}");
+        assert_eq!(maybe[0].why, [WHY], "{name}");
     }
+}
+
+/// The age of the newest sign, the helpers of the session, and what is then said of an entry in building.
+#[test]
+fn an_entry_without_a_sign_of_work_is_named_after_the_set_time() {
+    const ONE: Fact<usize> = Fact::Is(1);
+    const NONE: Fact<usize> = Fact::Is(0);
+    const LOST: Fact<usize> = Fact::NotKnown(WHY);
+    let (busy, maybe, says) = ((0, 0), (0, 1), (1, 0));
+    let rows = [
+        (900, ONE, busy),
+        (900, NONE, busy),
+        // A helper anywhere is no sign that somebody works on this one.
+        (901, ONE, maybe),
+        (901, LOST, maybe),
+        (901, NONE, says),
+        (901, Fact::HasNone, says),
+        (1_799, ONE, maybe),
+        (1_799, LOST, maybe),
+        (1_800, ONE, says),
+        (1_800, LOST, says),
+    ];
+    for (age, helpers, expected) in rows {
+        let mut entry = active(7, Stage::Building);
+        entry.signs = vec![Fact::Is(Some(TEN - 9_000)), Fact::Is(Some(TEN - age))];
+        let look = |entry: &Active| {
+            judge(&Facts {
+                helpers: helpers.clone(),
+                ..facts(vec![entry.clone()])
+            })
+        };
+        let judged = look(&entry);
+        let said = (judged.findings.len(), judged.maybe.len());
+        assert_eq!(said, expected, "{age} {helpers:?}");
+        if said == says {
+            assert_eq!(judged.findings[0].since, Some(TEN - age));
+        }
+        // When the roadmap says that it got to its stage is a sign as well; a time after now is none.
+        entry.signs = vec![Fact::Is(None)];
+        entry.since = Some(TEN - age);
+        assert_eq!(look(&entry).findings.len(), expected.0, "{age} {helpers:?}");
+        entry.signs = vec![Fact::Is(Some(TEN - age))];
+        entry.since = Some(TEN + 3_600);
+        assert_eq!(look(&entry).findings.len(), expected.0, "{age} {helpers:?}");
+    }
+    let mut set = facts(vec![active(7, Stage::Building)]);
+    set.silence = Silence::parse("2h1m").unwrap();
+    assert_eq!((judge(&set).findings.len(), judge(&set).maybe.len()), maybe);
+    // Without any time nobody can say how long.
+    let mut never = active(7, Stage::Building);
+    (never.signs, never.since) = (vec![Fact::Is(None)], None);
+    let never = judge(&facts(vec![never]));
+    assert_eq!((never.findings.len(), never.maybe.len()), maybe);
+}
+
+/// The end of its landing is a sign: whoever led it has just seen it stop.
+#[test]
+fn a_landing_that_stopped_now_has_somebody() {
+    let at = |ago: i64| {
+        let entry = but(cleared(7), |c| c.stopped = Fact::Is(Some(TEN - ago)));
+        kinds(&facts(vec![entry]))
+    };
+    assert_eq!(at(900), []);
+    assert_eq!(at(1_800), [Kind::Stopped { entry: 7 }]);
 }
 
 #[test]
@@ -332,7 +365,7 @@ fn a_landing_of_the_entry_is_somebody_at_work() {
 /// The repair of a stopped landing doesn't have to wait for another one.
 #[test]
 fn a_stopped_landing_is_said_beside_another_landing() {
-    let entry = but(cleared(7), |c| c.stopped = Fact::Is(Some(TEN - 60)));
+    let entry = but(cleared(7), |c| c.stopped = Fact::Is(Some(TEN - 2_400)));
     let other = Landing::Runs(Some(vec!["work/8".into()]));
     let beside = with(facts(vec![entry]), |f| f.landing = Fact::Is(other));
     assert_eq!(kinds(&beside), [Kind::Stopped { entry: 7 }]);
@@ -383,7 +416,7 @@ fn a_free_place_is_said_beside_a_landing_and_not_before_work_that_can_land() {
             by,
         }]
     };
-    let stopped = || but(cleared(7), |c| c.stopped = Fact::Is(Some(TEN - 60)));
+    let stopped = || but(cleared(7), |c| c.stopped = Fact::Is(Some(TEN - 2_400)));
     let red = || Active {
         red: Fact::Is(Some(RedRun {
             run: 50,
@@ -392,6 +425,11 @@ fn a_free_place_is_said_beside_a_landing_and_not_before_work_that_can_land() {
         ..cleared(7)
     };
     let runs = |f: &mut Facts| f.landing = Fact::Is(Landing::Runs(Some(vec!["work/7".into()])));
+    let somebody = |f: &mut Facts| {
+        if let Fact::Is(w) = &mut f.work {
+            w.active[0].signs.push(Fact::Is(Some(TEN)));
+        }
+    };
     let one = || free(facts(vec![cleared(7)]));
     let moved = || free(facts(vec![but(cleared(7), |c| c.holds = Fact::Is(false))]));
     check(vec![
@@ -442,7 +480,7 @@ fn a_free_place_is_said_beside_a_landing_and_not_before_work_that_can_land() {
         ),
         (
             "somebody repairs what can't land",
-            with(free(facts(vec![stopped()])), |f| f.helpers = Fact::Is(1)),
+            with(free(facts(vec![stopped()])), somebody),
             place(vec![], None),
             vec![],
         ),
@@ -468,7 +506,7 @@ fn a_free_place_is_said_beside_a_landing_and_not_before_work_that_can_land() {
         ),
         (
             "somebody repairs its red run",
-            with(free(facts(vec![red()])), |f| f.helpers = Fact::Is(1)),
+            with(free(facts(vec![red()])), somebody),
             place(vec![], None),
             vec![],
         ),
@@ -503,6 +541,8 @@ fn a_roadmap_that_cannot_be_read_is_not_an_empty_one() {
     assert_eq!(missing(&lost), [What::Roadmap]);
     assert_eq!(judge(&lost).read, 3);
     let nothing = Facts {
+        now: TEN,
+        silence: Silence::default(),
         work: Fact::NotKnown(WHY),
         landing: Fact::NotKnown(WHY),
         nightly: Fact::NotKnown(WHY),

@@ -2028,7 +2028,11 @@ Options:
 === next
 Says what stands still or may do so, and what its next step is: cleared work that nobody lands, a red nightly without a fix, a free building place, a stopped landing, a red run, a change after the review, and begun work.
 
-It reads the roadmap, the landing, the running commands and the server, and changes nothing in the roadmap, on the server or in your branches. What needs a repair is certain only when it is known that nobody works on it. A command that runs in its checkout shows that somebody does, and so does a commit or a changed file there in the last 15 minutes. This command can't see the helpers of a session, so without such a sign the entry stands under MAY STAND STILL, with its next step. What can't be read stands under NOT KNOWN and is never taken for an answer. Red runs are looked for on the entry's own branch, not on its trials (`trial/<branch>`). A project without a server, a nightly or a landing says so once: `git config devkit.hasno "server, landing"`. It ends with 0 when it could look, also when something stands still, and with 6 when it could read nothing.
+It reads the roadmap, the landing, the running commands and the server, and changes nothing in the roadmap, on the server or in your branches.
+
+What needs a repair is named when nobody seems to work on it. The signs of work are a command that runs in the entry's checkout, the newest commit or changed file there, a CI run or a landing of its branch, and the time at which it was begun, handed to review or cleared. With a sign of the last 15 minutes nothing is said. Without one the entry stands under MAY STAND STILL, because this command can't see the helpers of a session, and after 30 minutes under STANDS STILL. `git config devkit.silence 45m` sets another time, from 15m to 12h. Whoever only reads or thinks for that long leaves no sign.
+
+What can't be read stands under NOT KNOWN and is never taken for an answer. Red runs are looked for on the entry's own branch, not on its trials (`trial/<branch>`). A project without a server, a nightly or a landing says so once: `git config devkit.hasno "server, landing"`. It ends with 0 when it could look, also when something stands still, and with 6 when it could read nothing.
 
 Usage: dev next [OPTIONS]
 

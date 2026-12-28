@@ -29,6 +29,8 @@ pub struct RunInfo {
     pub head_branch: String,
     /// When it was created, as the API prints it.
     pub created_at: String,
+    /// When it ended, in the same form; before that empty, or a time long ago.
+    pub completed_at: String,
     /// Which attempt the run is on: a rerun in Gitea is another attempt of the same run, so the run's `conclusion` is the
     /// last attempt's and earlier attempts are read through [`Client::attempt_jobs`].
     pub run_attempt: u64,
@@ -64,6 +66,7 @@ impl RunInfo {
             head_sha: s("head_sha"),
             head_branch: s("head_branch"),
             created_at: s("created_at"),
+            completed_at: s("completed_at"),
             run_attempt: v["run_attempt"].as_u64().filter(|n| *n >= 1).unwrap_or(1),
             title: s("display_title"),
         }

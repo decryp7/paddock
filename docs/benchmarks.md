@@ -5625,7 +5625,7 @@ other job ran on Windows; each run started after the one before it had ended.
 
 - **What:** the judgement of `crates/devkit-next`, asked for every minute of 24 to 28 December 2026 (7,200 looks). The facts come from the records: 1,343 versions of the roadmap, 55
   landings, 80 recorded ends, 394 CI runs of 45 branches, the nightlies and the commit times. Compared with a list that was written by hand before any code.
-- **Not tried by it:** the reading of the live facts by the command itself, and whether a helper or a command was at work. No record says that, so it was "not known" at each look.
+- **Not tried by it:** the reading of the live facts by the command itself, and how many helpers a session has. No record says that, so it was "not known" at each look.
 - A finding counts after 5 minutes, a red nightly after 15.
 
 | Kind | Should be said | Said | Missed | Said wrongly |
@@ -5633,16 +5633,20 @@ other job ran on Windows; each run started after the one before it had ended.
 | Red nightly without a recorded fix | 2, 1 not known | 3 | 0 | 0 |
 | Building is free | 6 | 10 | 0 | 0 |
 | Cleared, and no landing runs | none proven, 5 not known | the 5 | not measured | 1 |
-| Changed after its review; landing stopped; red run; nobody works on it | none proven | never as a finding | not measured | 0 |
+| Changed after its review; landing stopped; red run; no sign of work | not known before | 8 | not measured | 3 |
 
 - **No finding where the list wants quiet:** the entry behind a stopped landing (26 December, 22:06 and 27 December, 03:08), the entry behind the red nightly (27 December, 07:22), the three
   entries of 28 December, 07:05 to 10:47, the entry that was being repaired after its red landing (28 December, 11:48 to 13:41) and the free place from 12:13 to 12:25.
-- **But the page wasn't quiet.** What needs a repair and isn't certain stands under MAY STAND STILL, with its step. There was something in 7,133 of 7,200 looks (99%), and "Nothing is
-  certain" was the headline in 6,089 (85%). In the times called quiet above, 1809 stood there for 70 minutes, 1791 for 12 and 1849 for 114. The real share is lower where helpers,
-  commands and changed files are seen; the replay sees none of them.
+- **The page itself: first never quiet, now mostly.** What needs a repair and isn't certain stands under MAY STAND STILL. When the replay knew no sign of work, something stood there in
+  7,133 of 7,200 looks (99%), and "Nothing is certain" was the headline in 6,089. With the signs of work it is 196 looks (2.7%), as the headline in 150. The signs come from the session records
+  of these days (when a file was written or a command of 20 s or more ran for a branch; only times and branch names were read), the CI runs of all 57 branches and the landings.
+- **No sign of work for 30 minutes:** named 8 times. Five were true, nobody had named the branch for 18 to 32 minutes: 1862 on 28 December from 18:14 to 19:56, the long stand-still of that
+  day, 1800 (24 minutes), 1809 after its stopped landing (40), 1778 and 1830 (4 each). Three were wrong, somebody had read or asked something 1 to 12 minutes before: 1688 (30 minutes), 1132 twice
+  (2 each). Whoever only reads for half an hour leaves no sign.
+- **On the live project** (29 December, 03:32 to 04:35, builders at work): 16 looks, nothing under MAY STAND STILL in any of them.
 - **The wrong one:** 27 December, 13:06 to 13:22, entry 1821. Its landing was ended by hand at 13:05. That leaves no record, so it looked like cleared work that nobody lands.
 - **Four free places more than the list has** (27 December, 08:47; 28 December, 16:43, 19:15 and 19:36; 7 to 20 minutes): an urgent entry was being built each time. It takes no place, so
   `./dev worktree add` would have let another entry begin. They were free; the list's own count had taken the urgent entry for a taken place. Both now ask one function, `Roadmap::may_begin`.
 - For nightly 11848 (24 December) the list says "not known", because the time of its fix isn't kept. The program said it from 05:59 to 11:37.
 - Three cleared entries lay for 5 minutes (1754, 1814, 1865), right at the limit. The list calls the last two too short; 1754 isn't on it.
-- The program and its result are in the roadmap repository, `coordinator-scripts/replay-1880`: `facts.py` and `runs.py` gather the facts (650 MB, not kept), `go.sh` judges them.
+- The program and its result are in the roadmap repository, `coordinator-scripts/replay-1880`: `facts.py`, `signs.py` and `runs.py` gather the facts (650 MB, not kept), `go.sh` judges them.

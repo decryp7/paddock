@@ -157,6 +157,7 @@ fn only_a_builders_trial_is_queued_not_a_member_trial_or_a_train() {
         head_sha: "h".into(),
         head_branch: String::new(),
         created_at: String::new(),
+        completed_at: String::new(),
         run_attempt: 1,
         title: title.into(),
     };

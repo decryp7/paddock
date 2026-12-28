@@ -1,23 +1,115 @@
-//! Signs that somebody works: a change in a checkout, and the helpers of a session.
+//! Signs that somebody works: on an entry, and in a session.
 
-use crate::fact::Fact;
+use crate::fact::{Eyes, Fact};
 
-/// How old the newest change in a checkout may be, in seconds. An older one says nothing: whoever reads or thinks changes no file.
-const SIGN: i64 = 15 * 60;
+const MINUTE: i64 = 60;
+/// How old the newest sign may be, in seconds, so that somebody works on the entry now.
+const SIGN: i64 = 15 * MINUTE;
 /// How long what a session said about its helpers holds. After that they may have hung.
-const HELPERS: i64 = 30 * 60;
+const HELPERS: i64 = 30 * MINUTE;
 /// How far a time may lie after now: the look itself takes a moment.
-const LOOK: i64 = 60;
+const LOOK: i64 = MINUTE;
 
-/// Whether the newest change in a checkout shows that somebody works there now; `None`: it has none.
-pub(crate) fn fresh(changed: Fact<Option<i64>>, now: i64) -> Fact<bool> {
-    match changed {
+/// How long an entry may show no sign of work before that is said, also while a helper of the session works on something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Silence(i64);
+
+impl Default for Silence {
+    fn default() -> Silence {
+        Silence(30 * MINUTE)
+    }
+}
+
+impl Silence {
+    /// Reads the setting: a time from 15 minutes to 12 hours, such as `45m`.
+    ///
+    /// # Errors
+    /// What is allowed.
+    pub fn parse(text: &str) -> Result<Silence, &'static str> {
+        crate::due::time(text, SIGN)
+            .map(Silence)
+            .ok_or("it can be a time from 15m to 12h, such as 45m")
+    }
+}
+
+/// The newest CI run of a branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ran {
+    /// There is none.
+    Never,
+    /// One goes on or waits for a machine.
+    Goes,
+    /// The last one ended then, in seconds since the Unix epoch.
+    Ended(i64),
+}
+
+/// Every sign of work on `branches`, each with its time; `None`: there is no such sign. What goes on now has the time `now`.
+pub(crate) fn signs(eyes: &dyn Eyes, branches: &[String], now: i64) -> Vec<Fact<Option<i64>>> {
+    let of = |branch: &String| {
+        let command = eyes.command(branch).map(|runs| runs.then_some(now));
+        let ran = eyes.ran(branch).map(|ran| match ran {
+            Ran::Never => None,
+            Ran::Goes => Some(now),
+            Ran::Ended(at) => Some(at),
+        });
+        [command, eyes.changed(branch), ran].map(|sign| not_after(sign, now))
+    };
+    branches.iter().flat_map(of).collect()
+}
+
+fn not_after(sign: Fact<Option<i64>>, now: i64) -> Fact<Option<i64>> {
+    match sign {
         Fact::Is(Some(at)) if at > now + LOOK => {
-            Fact::NotKnown("the newest change in its checkout has a time after now")
+            Fact::NotKnown("a sign of work on it has a time after now")
         }
-        Fact::Is(at) => Fact::Is(at.is_some_and(|at| now - at <= SIGN)),
-        Fact::NotKnown(why) => Fact::NotKnown(why),
-        Fact::HasNone => Fact::HasNone,
+        other => other,
+    }
+}
+
+/// Who works on an entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Hands {
+    /// Somebody does.
+    Busy,
+    /// Nobody, since this last sign.
+    None(Option<i64>),
+    /// Not known, for every one of these reasons.
+    NotKnown(Vec<&'static str>),
+}
+
+/// Judges the signs of one entry. `moved` is when the roadmap says that it got to its stage: somebody was there then.
+///
+/// Only the entry's own signs say that somebody works on it. A helper of the session works on something, and nobody can say on what, so it
+/// keeps "nobody" uncertain until the entry has been silent for too long.
+pub(crate) fn hands(
+    signs: &[Fact<Option<i64>>],
+    moved: Option<i64>,
+    helpers: &Fact<usize>,
+    now: i64,
+    Silence(silence): Silence,
+) -> Hands {
+    let moved = moved.filter(|at| *at <= now + LOOK);
+    let last = signs.iter().filter_map(|s| *s.is()?).chain(moved).max();
+    if last.is_some_and(|at| now - at <= SIGN) {
+        return Hands::Busy;
+    }
+    let mut why: Vec<&'static str> = Vec::new();
+    let lost = signs.iter().filter_map(|s| s.not_known());
+    lost.for_each(|reason| {
+        if !why.contains(&reason) {
+            why.push(reason);
+        }
+    });
+    if !why.is_empty() {
+        return Hands::NotKnown(why);
+    }
+    match helpers {
+        Fact::Is(0) | Fact::HasNone => Hands::None(last),
+        _ if last.is_some_and(|at| now - at >= silence) => Hands::None(last),
+        Fact::Is(_) => Hands::NotKnown(vec![
+            "a helper of the session works, and nobody can say on which entry",
+        ]),
+        Fact::NotKnown(reason) => Hands::NotKnown(vec![reason]),
     }
 }
 

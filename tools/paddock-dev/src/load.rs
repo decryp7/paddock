@@ -593,6 +593,7 @@ mod tests {
             head_sha: "a".into(),
             head_branch: "main".into(),
             created_at: String::new(),
+            completed_at: String::new(),
             run_attempt: 1,
             title: String::new(),
         }

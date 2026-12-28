@@ -194,6 +194,7 @@ impl Run {
             head_sha: self.sha.clone(),
             head_branch: self.branch.into(),
             created_at: "2026-11-22T00:00:00Z".into(),
+            completed_at: String::new(),
             run_attempt: self.attempt,
             title: String::new(),
         }

@@ -48,16 +48,20 @@ impl CheckIn {
     /// # Errors
     /// What is allowed.
     pub fn parse(text: &str) -> Result<CheckIn, &'static str> {
-        const ALLOWED: &str = "it can be a time from 5m to 12h, such as 45m, or off";
         if text.trim() == "off" {
             return Ok(CheckIn::Off);
         }
-        let time = paddock_env::parse_duration(text).map_err(|_| ALLOWED)?;
-        match i64::try_from(time.as_secs()) {
-            Ok(secs) if (5 * MINUTE..=720 * MINUTE).contains(&secs) => Ok(CheckIn::Every(secs)),
-            _ => Err(ALLOWED),
-        }
+        time(text, 5 * MINUTE)
+            .map(CheckIn::Every)
+            .ok_or("it can be a time from 5m to 12h, such as 45m, or off")
     }
+}
+
+/// A time from `least` seconds to 12 hours; `None`: it is no time or another one.
+pub(crate) fn time(text: &str, least: i64) -> Option<i64> {
+    let time = paddock_env::parse_duration(text).ok()?;
+    let secs = i64::try_from(time.as_secs()).ok()?;
+    (least..=720 * MINUTE).contains(&secs).then_some(secs)
 }
 
 /// How long something stands still before somebody is woken for it.

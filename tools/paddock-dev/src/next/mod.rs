@@ -17,13 +17,14 @@ use crate::overview::read::safe;
 use crate::runs::watch::{Here, Watcher};
 use crate::worktree::git::{Folder, Repo, WorktreeInfo, canonical, git_at, worktrees};
 use crate::worktree::overlap::status_paths;
-use devkit_next::{Eyes, Fact, Landing, Nightly, RedRun, Steps, Without};
+use devkit_next::{Eyes, Fact, Landing, Nightly, Ran, RedRun, Steps, Without};
 use devkit_roadmap::Sight;
 use paddock_env::{There, there};
 use paddock_run::mask::Secrets;
 use std::cell::{OnceCell, RefCell};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// `name:branch` in the roadmap is a branch of another repository.
 const ELSEWHERE: &str = "its branch is in another repository";
@@ -71,6 +72,8 @@ pub struct Server<'a> {
 pub struct Seen {
     commands: OnceCell<Result<Here, String>>,
     checkouts: OnceCell<Result<Vec<WorktreeInfo>, String>>,
+    /// By branch.
+    runs: RefCell<BTreeMap<String, Result<Vec<RunInfo>, String>>>,
     words: RefCell<Vec<String>>,
 }
 
@@ -92,6 +95,37 @@ impl Place<'_> {
 
     /// The newest runs of `branch`.
     fn runs_of(&self, branch: &str) -> Result<Vec<RunInfo>, String> {
+        if let Some(known) = self.seen.runs.borrow().get(branch) {
+            return known.clone();
+        }
+        let runs = self.ask_runs(branch);
+        self.seen.runs.borrow_mut().insert(branch.into(), runs.clone());
+        runs
+    }
+
+    /// The newest commit of `branch` that was pushed; `None`: never pushed, so the server has run nothing of it.
+    fn pushed(&self, branch: &str) -> Fact<Option<String>> {
+        if self.without.server {
+            return Fact::HasNone;
+        }
+        if elsewhere(branch) {
+            return Fact::NotKnown(ELSEWHERE);
+        }
+        match self.repo.git().commit_id(&format!("refs/remotes/origin/{branch}")) {
+            Ok(head) => Fact::Is(head),
+            Err(why) => self.lost("git can't say where the branch is", &why),
+        }
+    }
+
+    fn no_runs<T>(&self, why: &str) -> Fact<T> {
+        let reason = match self.server.token {
+            Ok(_) => "the server's list of runs can't be used",
+            Err(_) => "GITEA_TOKEN is not set",
+        };
+        self.lost(reason, why)
+    }
+
+    fn ask_runs(&self, branch: &str) -> Result<Vec<RunInfo>, String> {
         let token = self.server.token.as_ref().map_err(String::clone)?;
         let mut http = self.server.http.borrow_mut();
         let mut client = Client::new(&mut **http, &self.server.address, &self.server.repo, token);
@@ -184,22 +218,15 @@ impl Eyes for Place<'_> {
     }
 
     fn red(&self, branch: &str) -> Fact<Option<RedRun>> {
-        if self.without.server {
-            return Fact::HasNone;
-        }
-        if elsewhere(branch) {
-            return Fact::NotKnown(ELSEWHERE);
-        }
-        let head = match self.repo.git().commit_id(&format!("refs/remotes/origin/{branch}")) {
-            Ok(Some(head)) => head,
-            // Never pushed, so the server has run nothing of it.
-            Ok(None) => return Fact::Is(None),
-            Err(why) => return self.lost("git can't say where the branch is", &why),
+        let head = match self.pushed(branch) {
+            Fact::Is(Some(head)) => head,
+            Fact::Is(None) => return Fact::Is(None),
+            Fact::NotKnown(why) => return Fact::NotKnown(why),
+            Fact::HasNone => return Fact::HasNone,
         };
         match self.runs_of(branch).and_then(|runs| red_at(&runs, &head)) {
             Ok(red) => Fact::Is(red),
-            Err(why) if self.server.token.is_err() => self.lost("GITEA_TOKEN is not set", &why),
-            Err(why) => self.lost("the server's list of runs can't be used", &why),
+            Err(why) => self.no_runs(&why),
         }
     }
 
@@ -237,6 +264,19 @@ impl Eyes for Place<'_> {
         }
     }
 
+    fn ran(&self, branch: &str) -> Fact<Ran> {
+        match self.pushed(branch) {
+            Fact::Is(Some(_)) => {}
+            Fact::Is(None) => return Fact::Is(Ran::Never),
+            Fact::NotKnown(why) => return Fact::NotKnown(why),
+            Fact::HasNone => return Fact::HasNone,
+        }
+        match self.runs_of(branch).and_then(|runs| newest_end(&runs)) {
+            Ok(ran) => Fact::Is(ran),
+            Err(why) => self.no_runs(&why),
+        }
+    }
+
     fn helpers(&self) -> Fact<usize> {
         Fact::NotKnown("the helpers of a session can't be seen from here (whoever leads the session knows)")
     }
@@ -246,17 +286,23 @@ impl Eyes for Place<'_> {
 fn newest_change(root: &Path) -> Result<i64, String> {
     let git = git_at(root);
     let ask = |args: &[&str]| git.text(args).map_err(|e| e.to_string());
-    let at = ask(&["log", "-1", "--format=%ct"])?;
-    let mut newest: i64 = at.trim().parse().map_err(|_| "git log gave no time".to_string())?;
+    let commit = ask(&["log", "-1", "--format=%ct"])?;
+    let commit = commit.trim().parse().map_err(|_| "git log gave no time".to_string())?;
     let changed = ask(&["status", "--porcelain", "-z", "--untracked-files=all"])?;
-    for path in status_paths(&changed) {
-        let wrote = match there(std::fs::symlink_metadata(root.join(path)).and_then(|m| m.modified())) {
+    let written = status_paths(&changed).map(|path| std::fs::symlink_metadata(root.join(path)).and_then(|m| m.modified()));
+    newest_of(commit, written)
+}
+
+fn newest_of(commit: i64, written: impl Iterator<Item = std::io::Result<SystemTime>>) -> Result<i64, String> {
+    let mut newest = commit;
+    for at in written {
+        let at = match there(at) {
             There::Yes(at) => at,
             // Deleted: nothing is left that says when.
             There::No => continue,
             There::NotKnown(e) => return Err(format!("a changed file can't be looked at: {e}")),
         };
-        let secs = wrote.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let secs = at.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         newest = newest.max(i64::try_from(secs).unwrap_or(i64::MAX));
     }
     Ok(newest)
@@ -308,6 +354,23 @@ fn red_at(runs: &[RunInfo], head: &str) -> Result<Option<RedRun>, String> {
         }
     }
     Ok(red)
+}
+
+/// Whether one of `runs` goes on, else when the last one ended. A cancelled one counts too: somebody cancelled it.
+fn newest_end(runs: &[RunInfo]) -> Result<Ran, String> {
+    let mut newest = Ran::Never;
+    for run in runs {
+        if !run.finished() {
+            return Ok(Ran::Goes);
+        }
+        let end = crate::rfc3339::parse_ms(&run.completed_at).ok_or_else(|| format!("run {} ended without a time", run.id))?;
+        let end = (end / 1000.0) as i64;
+        newest = match newest {
+            Ran::Ended(at) if at >= end => newest,
+            _ => Ran::Ended(end),
+        };
+    }
+    Ok(newest)
 }
 
 /// The commands of this tool.

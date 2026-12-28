@@ -1,8 +1,8 @@
 //! The page and the data.
 
 use devkit_next::{
-    Active, Clearance, Fact, Facts, Landing, Nightly, RedRun, Stage, Steps, Without, Work, json,
-    judge, page,
+    Active, Clearance, Fact, Facts, Landing, Nightly, RedRun, Silence, Stage, Steps, Without, Work,
+    json, judge, page,
 };
 
 struct Tool;
@@ -45,13 +45,14 @@ fn cleared(id: u32, branch: &str) -> Active {
         }),
         since: Some(NOW - 7_800),
         red: Fact::Is(None),
-        command: Fact::Is(false),
-        fresh: Fact::Is(false),
+        signs: vec![Fact::Is(None)],
     }
 }
 
 fn facts(active: Vec<Active>) -> Facts {
     Facts {
+        now: NOW,
+        silence: Silence::default(),
         work: Fact::Is(Work {
             free: false,
             ready: 3,
@@ -112,17 +113,20 @@ fn what_hangs_on_an_unknown_helper_names_its_step_all_the_same() {
             run: 50,
             since: Some(NOW - 600),
         })),
-        command: Fact::NotKnown("its folder isn't recorded"),
+        signs: vec![
+            Fact::NotKnown("git doesn't answer"),
+            Fact::NotKnown("its folder isn't recorded"),
+        ],
         ..cleared(7, "work/7")
     };
     let mut f = facts(vec![red]);
     f.nightly = Fact::NotKnown("the server doesn't answer");
     assert_eq!(
         said(&f),
-        "Nothing is certain; 1 may stand still (6 facts read).\n\
+        "Nothing is certain; 1 may stand still (5 facts read).\n\
          MAY STAND STILL (1)\n  \
-         7 has the red run 50 for 10 min, and nobody works on it. Next: triage 50\n    \
-         Not certain: only the end of a turn tells it; its folder isn't recorded\n\
+         7 has the red run 50 for 10 min, and nobody seems to work on it. Next: triage 50\n    \
+         Not certain: git doesn't answer; its folder isn't recorded\n\
          NOT KNOWN (1)\n  \
          whether a red nightly holds landings: the server doesn't answer. Look again with next"
     );
@@ -165,9 +169,9 @@ fn every_kind_has_its_words_and_its_data() {
         said(&f),
         "STANDS STILL (5)\n  \
          the nightly 90 is red, 2 of its jobs have no fix recorded, and it holds 4. Next: file the jobs\n  \
-         1 is in building and nobody works on it. Next: give it to somebody or take it back; show 1\n  \
-         2 is in review and nobody works on it. Next: give it to somebody or take it back; show 2\n  \
-         3 changed after its review, and nobody works on it. Next: a new review, then cleared 3\n  \
+         no sign of work on 1 for 2 h, it is in building. Next: ask its builder, or give it to somebody; show 1\n  \
+         no sign of work on 2 for 2 h, it is in review. Next: ask its reviewer, or give it to somebody; show 2\n  \
+         3 changed after its review, and nobody seems to work on it. Next: a new review, then cleared 3\n  \
          building is free and 3 entries are ready to begin; 4 wait for the red nightly 90. Next: the roadmap"
     );
     let data = json(&judge(&f), NOW, &Without::parse("landing"), &Tool);
@@ -195,7 +199,9 @@ fn every_kind_has_its_words_and_its_data() {
         ready: 0,
         active: vec![stopped],
     });
-    assert!(said(&f).contains("the landing of 5 stopped 40 min ago, and nobody works on it"));
+    assert!(
+        said(&f).contains("the landing of 5 stopped 40 min ago, and nobody seems to work on it")
+    );
 }
 
 #[test]

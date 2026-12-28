@@ -92,6 +92,7 @@ pub(crate) fn dev(dir: &Path, args: &[&str]) -> Said {
         .args(args)
         .current_dir(dir)
         .env("PADDOCK_PREPUSH_STATE", dir.parent().unwrap().join("state"))
+        .env("DEVKIT_RUN_DIR", dir.parent().unwrap().join("run"))
         .output()
         .unwrap();
     Said {
