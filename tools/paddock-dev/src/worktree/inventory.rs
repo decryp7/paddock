@@ -1075,6 +1075,33 @@ mod tests {
         }
     }
 
+    /// `clean` and `drop` take the kept build folders from the dev-targets folder that their caller names, never from the process's own.
+    #[test]
+    fn a_removed_worktrees_build_folders_go_from_the_folder_that_the_caller_names() {
+        use super::super::ops::{Caller, DropOptions, claim, drop_own};
+        for dropped in [false, true] {
+            let (d, repo, wt) = repo_with_worktree("other");
+            let targets = d.path().join("dt");
+            let kept = targets.join(format!("{}-crates", crate::kept_folders::worktree_key(&wt)));
+            crate::kept_folders::record_owner(&kept, "dev:build", &wt).unwrap();
+            let env = |k: &str| (k == crate::places::DEV_TARGETS_ENV).then(|| targets.to_str().unwrap().to_string());
+            let said = if dropped {
+                let me = Caller::resolve(Some("me"), None, &|_| None).unwrap();
+                claim(&repo, &me, &wt).unwrap();
+                let opts = DropOptions {
+                    kept_in: None,
+                    dry_run: false,
+                };
+                drop_own(&repo, &me, &wt, &opts, &env).unwrap()
+            } else {
+                clean_in(&repo, "HEAD", false, None, &caller(), Ok(Vec::new()), &env).unwrap()
+            };
+            assert!(!wt.try_exists().unwrap(), "{}", said.text);
+            assert!(!kept.try_exists().unwrap(), "dropped {dropped}: {}", said.text);
+            assert!(said.text.contains("-crates"), "{}", said.text);
+        }
+    }
+
     /// A commit that no remote has stays, whatever a person does with the steps.
     #[test]
     fn the_steps_for_a_worktree_that_nobody_can_look_into_lose_no_commit() {
