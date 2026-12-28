@@ -6,7 +6,7 @@
 //! `read_graph` once serves any number of requests.
 //!
 //! What this guard reads: in the integration tests (`tests/it`), a call of a reader of the model or the graph (`planned_on_graph(`,
-//! `planned_with_graph(`, `planned(`, `read_graph(`, `build_world(`, `reach_for(`, `world_reach(`), or of a function of the same file that
+//! `planned_with_graph(`, `planned(`, `read_graph(`, `build_world(`, `build_world_in_part(`, `reach_for(`, `world_reach(`), or of a function of the same file that
 //! calls one (the incident's own shape: `plan_of` held `planned_on_graph`; also through a helper of a helper), inside a loop: the body of a
 //! `for`, or the closure of `.map`, `.for_each`, `.flat_map`, `.filter_map`. A loop that is meant to plan one request per item, over a small
 //! fixed list or a fixture repository, carries a `// per-item: <why>` comment on the call, the line above it or the loop line. A function that
@@ -26,12 +26,13 @@ const CACHED: &str = "cached:";
 const CACHE_HOLDERS: [&str; 4] = ["OnceLock", "OnceCell", "LazyLock", "thread_local!"];
 
 /// The calls that build the model or the graph (the readers of `plan.rs` and `repo_model.rs` that cost a model, or a graph, each time).
-const CALLS: [&str; 7] = [
+const CALLS: [&str; 8] = [
     "planned_on_graph(",
     "planned_with_graph(",
     "planned(",
     "read_graph(",
     "build_world(",
+    "build_world_in_part(",
     "reach_for(",
     "world_reach(",
 ];
@@ -218,7 +219,12 @@ fn the_audit_of_per_file_plans_sees_a_helper_called_in_a_loop() {
         "{helper}fn plans(root: &Path, f: &str) -> Value {{\n    plan_of(root, f)\n}}\n#[test]\nfn t() {{\n    for f in files {{\n        plans(&root, &f);\n    }}\n}}\n"
     );
     assert_eq!(per_file_plans(&twice), [13]);
-    for call in ["planned_with_graph(", "repo_model::reach_for(", "build_world("] {
+    for call in [
+        "planned_with_graph(",
+        "repo_model::reach_for(",
+        "build_world(",
+        "build_world_in_part(",
+    ] {
         let text = format!("fn t() {{\n    for f in files {{\n        let x = {call}&root, &h, &graph);\n    }}\n}}\n");
         assert_eq!(per_file_plans(&text), [3], "{call}");
     }

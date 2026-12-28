@@ -99,14 +99,11 @@ pub fn row_due_in(
     if open.is_empty() {
         return Ok(by_hand);
     }
-    let reached = match crate::repo_model::build_world(root, history, graph, None) {
-        Ok(mut world) => {
-            graph::with_generators(&mut world, &reg);
-            graph::due(&world, &reg, changed).into_iter().map(|d| d.id).collect()
-        }
+    let reached = match graph::due_in(root, history, graph, &reg, changed) {
+        Ok(ids) => ids,
         Err(why) => {
             eprintln!(
-                "::warning::generators: the repository model could not be built ({why}), so every generator with `reads` is due. Next step: fix the cause above; `./dev plan --compare` shows the model."
+                "::warning::generators: the repository model could not be built ({why}), so every generator with `reads` is due. Next step: correct what it names."
             );
             open.iter().map(|g| g.id.clone()).collect()
         }
@@ -283,7 +280,7 @@ pub fn command(a: &CheckArgs) -> Result<Report, CliError> {
     } else {
         let history = paddock_repo_graph::GitHistory::new(&root);
         graph::due_ids(&root, &history, &reg, &changed).unwrap_or_else(|why| {
-            eprintln!("::warning::gen check: the repository model could not be built ({why}), so every generator is due. Next step: fix the cause above; run `./dev plan --compare` to see the model.");
+            eprintln!("::warning::gen check: the repository model could not be built ({why}), so every generator is due. Next step: correct what it names.");
             reg.generators.iter().map(|g| g.id.clone()).collect()
         })
     };

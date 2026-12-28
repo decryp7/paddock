@@ -11,7 +11,7 @@
 //! any phase is certainly in the hash and an unrelated edit over-invalidates, the safe direction); a build script that reads a
 //! variable by a name built at run time is not seen.
 
-use super::World;
+use super::{Whole, World};
 use crate::input_hash::{Exec, toolchain};
 use paddock_cli::CliError;
 use paddock_env::{There, there};
@@ -136,11 +136,12 @@ pub struct HashEnv<'a> {
     pub os: &'a str,
 }
 
-/// The hashes of `nodes` in the checkout at `root`, with the environment of this process: the one way from a checkout to a hash.
+/// The hashes of `nodes` in the checkout at `root`, with the environment of this process: the one way from a checkout to a hash. It takes
+/// a [`Whole`] model: from one with a hole a file that a node reads can be missing, and a change to it would keep the hash.
 pub fn of_checkout(
     exec: &dyn Exec,
     root: &Path,
-    world: &World,
+    world: &Whole,
     os: &str,
     nodes: &[String],
 ) -> Result<BTreeMap<String, NodeHash>, CliError> {
@@ -544,7 +545,7 @@ mod tests {
     /// builds on `b`, so a script of `b` that cannot be read stops the hash of `a` too.
     #[test]
     fn a_text_that_cannot_be_read_stops_the_hash_and_a_missing_one_does_not() {
-        let (fake, w) = (Fake::new(), world());
+        let (fake, w) = (Fake::new(), world().whole().unwrap());
         let hash = |root: &std::path::Path| of_checkout(&fake, root, &w, "macos", &["crate:crates/a".to_string()]);
         let tmp = tempfile::tempdir().unwrap();
         assert!(hash(tmp.path()).is_ok(), "control: no file is there");
@@ -566,7 +567,14 @@ mod tests {
         // This test starts itself, once for each value: the environment is the process's own.
         if let Some(root) = std::env::var_os(ROOT) {
             let node = "crate:crates/a".to_string();
-            let all = of_checkout(&Fake::new(), Path::new(&root), &world(), "macos", std::slice::from_ref(&node)).unwrap();
+            let all = of_checkout(
+                &Fake::new(),
+                Path::new(&root),
+                &world().whole().unwrap(),
+                "macos",
+                std::slice::from_ref(&node),
+            )
+            .unwrap();
             println!("hash={}", all[&node].hash);
             return;
         }

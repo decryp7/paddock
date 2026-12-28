@@ -103,7 +103,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             return Err(CliError::usage("--wall-asserts reads the repository").with_hint("Run it inside the checkout."));
         };
         let found = crate::test_cost::wall_asserts_in(&root.join("tools/paddock-dev"), &["src", "tests"])
-            .map_err(|e| CliError::failure(format!("--wall-asserts: {e}")).with_hint("Give this user the right to read it."))?;
+            .map_err(|e| CliError::failure(format!("--wall-asserts: {e}")))?;
         wall.push_str(&format!("\n{} assert(s) on elapsed wall time in paddock-dev's tests", found.len()));
         for w in &found {
             wall.push_str(&format!(

@@ -3,7 +3,7 @@
 //! declaration is followed from the manifest to the key. Scratch folders only (ER-14).
 
 use super::Candidate;
-use super::cmd::{candidates_in, world};
+use super::cmd::{candidates_for, candidates_in, world};
 use std::path::Path;
 
 fn git(d: &Path, args: &[&str]) {
@@ -263,4 +263,42 @@ fn graph_a_loader_taking_a_path_is_not_blind_and_its_caller_with_an_unresolved_r
         "y reads a parameter: {:?}",
         of(&c, "crates/y").blind
     );
+}
+
+/// A script that is not UTF-8 leaves a hole in the model: the files the crates read are missing in it, and a key made from it would stay
+/// when one of them changes. So nobody gets a hash or a key, and a run asks for every target and looks up and stores none.
+#[test]
+fn graph_a_script_that_cannot_be_read_gives_no_hash_and_no_key_and_everything_runs() {
+    let d = repo(DECLARED);
+    let hash = || crate::plan_cmd::hash(d.path(), Some("crate:crates/a"));
+    // The generators ask the same model which of them a change reaches; without an answer their callers run every one.
+    let history = paddock_repo_graph::GitHistory::new(d.path());
+    let due = || crate::generators::graph::due_ids(d.path(), &history, &Default::default(), &[]);
+    assert!(hash().is_ok() && due().is_ok(), "control: every file can be read");
+    std::fs::create_dir_all(d.path().join("scripts")).unwrap();
+    std::fs::write(d.path().join("scripts/bad.mjs"), b"// \xff\xfe\nimport './other.mjs';\n").unwrap();
+    commit(d.path(), "a script with two bad bytes");
+    let why = due().unwrap_err();
+    assert!(why.contains("scripts/bad.mjs is not UTF-8 text"), "{why}");
+    let w = world(d.path()).unwrap();
+    let refused = [
+        hash().unwrap_err(),
+        candidates_in(d.path(), &w, "crates", "linux").unwrap_err(),
+        candidates_for("record", d.path(), &w, "crates", "linux").unwrap_err(),
+    ];
+    for e in refused {
+        assert!(
+            e.message.contains("scripts/bad.mjs is not UTF-8 text") && e.message.contains("Next step"),
+            "{}",
+            e.message
+        );
+    }
+    let all = candidates_for("run", d.path(), &w, "crates", "linux").unwrap();
+    assert_eq!(all.len(), 3, "a, b and c run");
+    assert!(
+        all.iter().all(|c| c.blind.iter().any(|why| why.contains("scripts/bad.mjs"))),
+        "{all:?}"
+    );
+    let none = candidates_for("run", d.path(), &w, "gone", "linux").unwrap_err();
+    assert!(none.message.contains("no package in the workspace"), "{}", none.message);
 }

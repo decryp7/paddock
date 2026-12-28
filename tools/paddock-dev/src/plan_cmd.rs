@@ -212,7 +212,7 @@ pub fn command(args: &[String], root: Option<PathBuf>) -> Result<Report, CliErro
 }
 
 /// `dev plan --hash <node>[,<node>...]`: the input hash of model nodes (ADR 0117 §5, WP-7), one bulk read for all of them.
-fn hash(root: &Path, nodes: Option<&str>) -> Result<Report, CliError> {
+pub(crate) fn hash(root: &Path, nodes: Option<&str>) -> Result<Report, CliError> {
     let nodes: Vec<String> = nodes
         .ok_or_else(|| fail("--hash needs node ids, comma separated (for example crate:crates/paddock-proc)".to_string()))?
         .split(',')
@@ -221,7 +221,11 @@ fn hash(root: &Path, nodes: Option<&str>) -> Result<Report, CliError> {
         .collect();
     let history = GitHistory::new(root);
     let graph = crate::plan::read_graph(root, &history).map_err(|e| fail(e.to_string()))?;
-    let world = crate::repo_model::build_world(root, &history, &graph, None).map_err(fail)?;
+    let world = crate::repo_model::build_world(root, &history, &graph, None).map_err(|why| {
+        fail(format!(
+            "::error::input hash: {why}. A hash without it would be that of another tree. Next step: correct what it names, then run this again."
+        ))
+    })?;
     let hashes = crate::repo_model::hash::of_checkout(&crate::input_hash::Real, root, &world, std::env::consts::OS, &nodes)?;
     let lines: Vec<String> = hashes
         .values()
@@ -508,7 +512,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             if let Ok((world, reached)) = &reach_model {
                 return Ok((reached.clone(), crate::repo_model::projects(&world.inputs, &graph)));
             }
-            let world = crate::repo_model::build_world(root, &history, &graph, Some(commit))?;
+            let world = crate::repo_model::build_world_in_part(root, &history, &graph, Some(commit))?;
             let changed = crate::repo_model::changed_files(&history, &req)?;
             let reached = crate::repo_model::reach_in(&world, root, &req, &changed, &graph);
             Ok((reached, crate::repo_model::projects(&world.inputs, &graph)))

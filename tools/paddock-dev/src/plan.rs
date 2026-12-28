@@ -337,7 +337,7 @@ pub fn planned_each(root: &Path, history: &dyn History, graph: &RepoGraph, files
         reason: e,
     };
     let planner = crate::repo_inputs::load_planner(root).map_err(unreadable)?;
-    let world = crate::repo_model::build_world(root, history, graph, None).map_err(unreadable)?;
+    let world = crate::repo_model::build_world_in_part(root, history, graph, None).map_err(unreadable)?;
     Ok(crate::repo_model::reach_each(&world, root, graph, files)
         .iter()
         .map(|reached| crate::plan_graph::plan(reached, &world, graph, root, &planner.lint_phases))

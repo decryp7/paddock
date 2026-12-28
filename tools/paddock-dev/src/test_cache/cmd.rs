@@ -131,16 +131,17 @@ fn blind_reads(
 /// `Never` (ADR 0116 §2, user decision 122). Report-only: nothing is skipped or stored.
 fn blind_sites(root: &Path, workspace: &str) -> Result<Report, CliError> {
     let w = world(root)?;
+    let whole = w.whole()?;
     let in_workspace = |dir: &str| w.graph.cargo.get(dir).is_some_and(|n| n.workspace == workspace);
-    let mut own = blind_reads(&w.graph.cargo, w.world.model.blind());
+    let mut own = blind_reads(&w.graph.cargo, whole.model.blind());
     own.retain(|dir, _| in_workspace(dir));
     let all = own.clone();
-    let cov = super::cover_blind(own, &w.world.test_reads);
+    let cov = super::cover_blind(own, &whole.test_reads);
     let sites: usize = all.values().map(Vec::len).sum();
     let mut text: Vec<String> = Vec::new();
     for (dir, list) in &all {
-        let problems = w.world.test_reads.get(dir).map(|d| d.problems()).unwrap_or_default();
-        let head = match (cov.covered.contains_key(dir), w.world.test_reads.get(dir)) {
+        let problems = whole.test_reads.get(dir).map(|d| d.problems()).unwrap_or_default();
+        let head = match (cov.covered.contains_key(dir), whole.test_reads.get(dir)) {
             (true, Some(d)) => format!(
                 "{dir}: {} blind site(s) covered by `test-reads` {:?} ({} tracked file(s) in its key)",
                 list.len(),
@@ -161,7 +162,7 @@ fn blind_sites(root: &Path, workspace: &str) -> Result<Report, CliError> {
         text.extend(list.iter().map(|s| format!("    {s}")));
     }
     // A declaration with a problem and no blind site of its own is a finding as well.
-    for (dir, d) in w.world.test_reads.iter() {
+    for (dir, d) in whole.test_reads.iter() {
         if in_workspace(dir) && !all.contains_key(dir) && !d.problems().is_empty() {
             text.push(format!(
                 "{dir}: its `test-reads` declaration does not hold ({}); it stays Never",
@@ -184,23 +185,31 @@ fn blind_sites(root: &Path, workspace: &str) -> Result<Report, CliError> {
 /// The graph and the model of the tree, read once: a plan asks for several workspaces and runner classes.
 pub struct World {
     graph: crate::plan::RepoGraph,
-    world: crate::repo_model::World,
+    world: Result<crate::repo_model::Whole, String>,
 }
 
-/// Reads the graph and the model of the checkout at `root`.
+impl World {
+    /// The model, or why there is none that names every file the tests read: no key and no list of blind reads is made without it.
+    fn whole(&self) -> Result<&crate::repo_model::Whole, CliError> {
+        self.world.as_ref().map_err(|why| {
+            fail(format!(
+                "::error::ci test-cache: {why}. What the tests read is not known, so no key is made. Next step: correct what it names."
+            ))
+        })
+    }
+}
+
+/// Reads the graph and the model of the checkout at `root`; a file it could not read is told by [`World::whole`].
 pub fn world(root: &Path) -> Result<World, CliError> {
     let history = GitHistory::new(root);
     let graph = crate::plan::read_graph(root, &history).map_err(|e| fail(e.to_string()))?;
-    let world = crate::repo_model::build_world(root, &history, &graph, None).map_err(fail)?;
+    let world = crate::repo_model::build_world_in_part(root, &history, &graph, None)
+        .map_err(fail)?
+        .whole();
     Ok(World { graph, world })
 }
 
-/// The candidates with their node hashes, in one bulk read.
-pub fn candidates(root: &Path, workspace: &str, os: &str) -> Result<Vec<Candidate>, CliError> {
-    candidates_in(root, &world(root)?, workspace, os)
-}
-
-/// [`candidates`] over a world read before.
+/// The candidates with their node hashes, in one bulk read, over a world read before.
 pub fn candidates_in(root: &Path, w: &World, workspace: &str, os: &str) -> Result<Vec<Candidate>, CliError> {
     let ts = targets(&w.graph.cargo, workspace);
     if ts.is_empty() {
@@ -208,7 +217,7 @@ pub fn candidates_in(root: &Path, w: &World, workspace: &str, os: &str) -> Resul
             "::error::ci test-cache: the Cargo graph has no package in the workspace `{workspace}`. Next step: name a workspace folder such as `crates`."
         )));
     }
-    let world = &w.world;
+    let world = w.whole()?;
     let nodes: Vec<String> = ts.iter().map(|t| t.node.clone()).collect();
     let hashes = crate::repo_model::hash::of_checkout(&crate::input_hash::Real, root, world, os, &nodes)?;
     let covered = super::cover_blind(blind_reads(&w.graph.cargo, world.model.blind()), &world.test_reads);
@@ -233,6 +242,25 @@ pub fn candidates_in(root: &Path, w: &World, workspace: &str, os: &str) -> Resul
             })
         })
         .collect()
+}
+
+/// The candidates of `action`: [`candidates_in`]. For `run`, where they have no key, every target as a blind one with the reason: all of
+/// them run then, and no pass is looked up or stored.
+pub(super) fn candidates_for(action: &str, root: &Path, w: &World, workspace: &str, os: &str) -> Result<Vec<Candidate>, CliError> {
+    candidates_in(root, w, workspace, os).or_else(|why| {
+        let ts = targets(&w.graph.cargo, workspace);
+        if action != "run" || ts.is_empty() {
+            return Err(why);
+        }
+        let reason = why.message.trim_start_matches("::error::").to_string();
+        let blind = |target| Candidate {
+            target,
+            node_hash: "not known".into(),
+            dirty: false,
+            blind: vec![reason.clone()],
+        };
+        Ok(ts.into_iter().map(blind).collect())
+    })
 }
 
 /// The filter a run is keyed under: `--filter`, normalized (empty: the whole package).
@@ -288,7 +316,7 @@ fn command_of(a: &TestCacheArgs) -> Result<Report, CliError> {
         "lookup" | "run" | "forget" | "record" => {
             let class = class_of(a);
             let cfg = Config::read(&root).map_err(fail)?;
-            let mut cands = candidates(&root, &a.workspace, os_of(&class))?;
+            let mut cands = candidates_for(&a.action, &root, &world(&root)?, &a.workspace, os_of(&class))?;
             if let Some(only) = &a.only {
                 let want: Vec<&str> = only.split(',').collect();
                 cands.retain(|c| want.contains(&c.target.package.as_str()));
@@ -981,6 +1009,7 @@ fn plan(a: &TestCacheArgs, root: &Path, store: &dyn Store) -> Result<Report, Cli
     let mut would = 0;
     let w = if allowed.is_ok() { Some(world(root)?) } else { None };
     if let Some(w) = &w {
+        w.whole()?;
         for class in ["Linux-X64", "macOS-ARM64", "Windows-X64"] {
             let class = RunnerClass(class.to_string());
             for ws in ["crates", "tools/paddock-dev"] {

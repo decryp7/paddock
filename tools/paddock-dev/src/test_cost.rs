@@ -571,7 +571,7 @@ pub fn wall_asserts(file: &str, source: &str) -> Result<Vec<WallAssert>, String>
             syn::visit::visit_item_fn(self, f);
         }
     }
-    let parsed = syn::parse_file(source).map_err(|e| format!("{file} is no Rust that can be read: {e}"))?;
+    let parsed = syn::parse_file(source).map_err(|e| format!("{file} is no Rust that can be read: {e}. Next step: correct the file."))?;
     let mut f = Find { file, out: Vec::new() };
     f.visit_file(&parsed);
     Ok(f.out)
@@ -592,12 +592,22 @@ pub fn wall_asserts_in(root: &Path, dirs: &[&str]) -> Result<Vec<WallAssert>, St
     }
     let mut files = Vec::new();
     for d in dirs {
-        walk(&root.join(d), &mut files).map_err(|e| format!("{} cannot be read whole: {e}", root.join(d).display()))?;
+        walk(&root.join(d), &mut files).map_err(|e| {
+            format!(
+                "{} cannot be read whole: {e}. Next step: give this user the right to read it.",
+                root.join(d).display()
+            )
+        })?;
     }
     files.sort();
     let mut out = Vec::new();
     for f in files {
-        let text = std::fs::read_to_string(&f).map_err(|e| format!("{} cannot be read: {e}", f.display()))?;
+        let text = std::fs::read_to_string(&f).map_err(|e| {
+            format!(
+                "{} cannot be read: {e}. Next step: make it UTF-8 text that this user may read.",
+                f.display()
+            )
+        })?;
         let rel = f.strip_prefix(root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
         out.extend(wall_asserts(&rel, &text)?);
     }
@@ -850,7 +860,7 @@ fn unused_clock() { let t = Instant::now(); work(); println!("{:?}", t.elapsed()
             ]
         );
         let e = wall_asserts("x.rs", "fn broken(").unwrap_err();
-        assert!(e.contains("x.rs is no Rust"), "{e}");
+        assert!(e.contains("x.rs is no Rust") && e.contains("correct the file"), "{e}");
     }
 
     // Positive control (ER-33): a planted misplaced charge lands in the report file as a JSON line, a placed one is counted, and the

@@ -3,7 +3,7 @@
 //! and four `tree::graph_` tests of paddock-dev fail; no check of the push saw it, because the push of a change with no Rust file ran
 //! none of those tests and `./dev check --pre-push` does not run them (about 185 s plus a build).
 //!
-//! The row reads the planner's own model ([`crate::repo_model::build_world`], the answer `./dev plan --explain` uses; no second reader)
+//! The row reads the planner's own model ([`crate::repo_model::build_world_in_part`], the answer `./dev plan --explain` uses; no second reader)
 //! at the range's merge base and at its tip, and compares their unresolved references. A reference the tip has and the base has not is
 //! red, with its file, line, the import and the next step; one main already has does not block. No compile, no test: the model is
 //! built from git's objects. A side that cannot be read is not measured (exit 6), never a pass.
@@ -91,17 +91,10 @@ pub fn line_of(u: &Unresolved, text: &str) -> usize {
 /// fail when one of its readers does; it lists the file in `errors` and returns a model without that part (planner: `repo_model.rs`, the
 /// plan fails closed on them), so any error makes the side not measured (ER-33), never a model with a hole in it.
 pub fn side_of(errors: &[ExtractError], unresolved: Vec<Unresolved>) -> Result<Vec<Unresolved>, String> {
-    if errors.is_empty() {
-        return Ok(unresolved);
+    match crate::repo_model::hole(errors) {
+        None => Ok(unresolved),
+        Some(why) => Err(why),
     }
-    let shown: Vec<String> = errors.iter().take(3).map(|e| e.to_string()).collect();
-    let more = errors.len().saturating_sub(shown.len());
-    Err(format!(
-        "{} reader(s) could not read a file, so the model has a hole: {}{}",
-        errors.len(),
-        shown.join("; "),
-        if more > 0 { format!("; and {more} more") } else { String::new() }
-    ))
 }
 
 /// The holes that count. Cargo's answers come from the checkout, so a workspace the range removes has none for the merge base: what it held
@@ -190,7 +183,7 @@ fn world_unresolved(
     rev: &str,
     at_tip: &dyn Fn(&str) -> Result<bool, String>,
 ) -> Result<Vec<Unresolved>, String> {
-    let world = crate::repo_model::build_world(root, history, graph, Some(rev))?;
+    let world = crate::repo_model::build_world_in_part(root, history, graph, Some(rev))?;
     side_of(
         &holes(world.errors, at_tip),
         world.model.unresolved().into_iter().cloned().collect(),

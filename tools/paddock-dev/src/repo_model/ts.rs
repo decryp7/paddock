@@ -401,7 +401,7 @@ impl Resolver {
             .with_tsconfig
             .resolve_file(&file, spec)
             .or_else(|_| self.plain.resolve_file(&file, spec))
-            // conformance: dropped-error — it is looked up by its name below, and what has none there is reported as unresolved
+            // conformance: dropped-error — below, a relative import found nowhere is reported as unresolved; any other name counts as an outside package, unsaid
             .ok()
             .and_then(|r| self.tracked.rel(r.path()));
         match hit {

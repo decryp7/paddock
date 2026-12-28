@@ -269,7 +269,8 @@ pub struct Spawns {
 
 /// What the model is built from once per tree: the inputs file, the tracked files and the nodes and edges the adapters found, all
 /// read at one revision (the working tree in files mode). A replay of many changes against one tree builds it once
-/// ([`build_world`]) and asks [`reach_in`] per change.
+/// ([`build_world_in_part`]) and asks [`reach_in`] per change. It may lack what [`World::errors`] names: who can't go on without that
+/// takes a [`Whole`].
 pub struct World {
     /// The declared inputs and owners (`docs/repo-graph.toml` through its one accessor, at the tree's revision).
     pub inputs: Inputs,
@@ -287,6 +288,49 @@ pub struct World {
     pub errors: Vec<ExtractError>,
     /// What each crate declares its tests read (`[package.metadata.paddock] test-reads`), against the tracked files, by crate folder.
     pub test_reads: std::sync::Arc<BTreeMap<String, test_reads::Declared>>,
+}
+
+/// The model of a tree of which every file could be read. Nobody else can make one, so whoever holds it need not look at
+/// [`World::errors`]: a hash, a list or a check over a model with a hole would answer for files it never saw.
+pub struct Whole(World);
+
+impl std::ops::Deref for Whole {
+    type Target = World;
+
+    fn deref(&self) -> &World {
+        &self.0
+    }
+}
+
+impl Whole {
+    /// The model itself, to add to it.
+    pub fn into_world(self) -> World {
+        self.0
+    }
+}
+
+impl World {
+    /// The model when nothing is missing in it, else which files could not be read.
+    pub fn whole(self) -> Result<Whole, String> {
+        match hole(&self.errors) {
+            None => Ok(Whole(self)),
+            Some(why) => Err(why),
+        }
+    }
+}
+
+/// What a model lacks, in one sentence with the first three files and why; `None` when it lacks nothing.
+pub fn hole(errors: &[ExtractError]) -> Option<String> {
+    let shown: Vec<String> = errors.iter().take(3).map(|e| e.to_string()).collect();
+    let more = errors.len().saturating_sub(shown.len());
+    (!errors.is_empty()).then(|| {
+        format!(
+            "{} reader(s) could not read a file, so the model has a hole: {}{}",
+            errors.len(),
+            shown.join("; "),
+            if more > 0 { format!("; and {more} more") } else { String::new() }
+        )
+    })
 }
 
 /// `req` with its base and head as full commit ids, asked of git once: every later read, diff and search of the plan then names the
@@ -311,13 +355,19 @@ pub fn pinned(root: &Path, req: &Request) -> Request {
     }
 }
 
-/// The model of the tree at `head_rev` (a revision, or the working tree for `None`).
-pub fn build_world(root: &Path, history: &dyn History, graph: &RepoGraph, head_rev: Option<&str>) -> Result<World, String> {
+/// The model of the tree at `head_rev` (a revision, or the working tree for `None`), or which file of it could not be read.
+pub fn build_world(root: &Path, history: &dyn History, graph: &RepoGraph, head_rev: Option<&str>) -> Result<Whole, String> {
+    build_world_in_part(root, history, graph, head_rev)?.whole()
+}
+
+/// [`build_world`] for who goes on without the files that could not be read: they stand in [`World::errors`], and the caller looks there.
+/// The planner's reach does ([`reach_in`]: everything runs then).
+pub fn build_world_in_part(root: &Path, history: &dyn History, graph: &RepoGraph, head_rev: Option<&str>) -> Result<World, String> {
     let bulk = GitBulk::new(root, head_rev);
     build_world_with(root, history, graph, head_rev, &bulk).map(|(w, _)| w)
 }
 
-/// [`build_world`] over a given reader, with the processes the adapters started.
+/// [`build_world_in_part`] over a given reader, with the processes the adapters started.
 pub fn build_world_with(
     root: &Path,
     history: &dyn History,

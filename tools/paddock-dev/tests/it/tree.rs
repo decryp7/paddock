@@ -1335,9 +1335,9 @@ fn calls(body: &str, name: &str) -> bool {
 }
 
 /// The tests of one file's text that read the real tree's model and are named for no class: a test whose body (or the body of a helper
-/// of the same file it calls) both builds the model (`read_graph(`, `build_world(`) and names the real tree's root.
+/// of the same file it calls) both builds the model (`read_graph(`, `build_world(`, `build_world_in_part(`) and names the real tree's root.
 fn unclassed_whole_tree_tests(text: &str) -> Vec<String> {
-    const READERS: [&str; 2] = ["read_graph(", "build_world("];
+    const READERS: [&str; 3] = ["read_graph(", "build_world(", "build_world_in_part("];
     const ROOTS: [&str; 3] = ["root()", "repo_root()", "full_tree("];
     let reads = |body: &str| READERS.iter().any(|r| body.contains(r)) && ROOTS.iter().any(|r| body.contains(r));
     let fns = functions(text);
