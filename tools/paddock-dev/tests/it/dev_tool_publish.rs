@@ -807,7 +807,10 @@ fn a_run_whose_role_is_not_known_is_a_warning_and_uploads_nothing() {
     assert!(r.run.out.status.success() && store.order.lock().unwrap().is_empty());
     assert!(r.last().starts_with("dev-tool-prebuild: published failed: "), "{}", r.last());
     let said = String::from_utf8_lossy(&r.run.out.stdout).into_owned();
-    assert!(said.contains("::warning::dev-tool-prebuild: ") && said.contains("the role can not be read"), "{said}");
+    assert!(
+        said.contains("::warning::dev-tool-prebuild: ") && said.contains("the role can not be read"),
+        "{said}"
+    );
 }
 
 #[test]
