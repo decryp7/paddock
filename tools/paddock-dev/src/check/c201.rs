@@ -34,6 +34,9 @@
 //!
 //! **Shipped code** in `product_areas` is read by [`product`], with a marker of its own.
 //!
+//! **A shipped file has no name of a test.** Many checks and the planner go by the name (`paddock_repo_graph::model::os::is_test_file`) and leave
+//! such a file out, so it would be read by none of them. In the whole tree, by [`built`].
+//!
 //! **Config** is `conformance/c201.toml`, optional: `areas` (path prefixes; default the whole tree), `product_areas` (the same; default none), `hang_guard` (the words that mark a
 //! hang bound), `fake_clock` (the one list of clock-port words), `real_world_also`, `fix` (the advice a finding carries). No path or name
 //! of one repository is in the code (ER-62). Rust host only.
@@ -43,6 +46,7 @@ use super::jsre::rx;
 use super::lex::rust::{mask, production_lines};
 use super::record::Precondition;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
+use paddock_repo_graph::model::os::is_test_file;
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -60,6 +64,9 @@ const FIX: &str = "Judge by progress or an event, not a wall clock (ER-12); a li
 
 /// The advice of a finding in shipped code.
 const PRODUCT_FIX: &str = "End it when nothing moves (`Limits::hang_guarded`), or wait for the end itself (`wait_gone`, `waiting_lock`), and answer \"not known\" at the last end; where the time is the matter, say why beside it: `// clock: matter — <why>`.";
+
+/// The advice for a shipped file whose name says test.
+const NAME_FIX: &str = "Rename it, so that its name says neither `tests` nor `*_tests` (a command can end in `_`: `setup_tests_.rs` is `setup-tests`), or declare it below `#[cfg(test)]` when it is a test.";
 
 static LITERAL: LazyLock<Regex> = LazyLock::new(|| rx(r"Duration::(from_(secs|millis|micros|nanos|secs_f64|secs_f32|mins|hours)|new)\("));
 static DURATION_STRING: LazyLock<Regex> = LazyLock::new(|| rx(r#""(?:--?[A-Za-z-]+[= ])?[0-9]+(?:\.[0-9]+)?(?:ms|s|m|h)""#));
@@ -655,6 +662,38 @@ fn read(rel: &str) -> bool {
     rel.ends_with(".rs") && !rel.split('/').any(|s| s == "target" || s == "node_modules")
 }
 
+/// The files of this run that a build for users holds and whose name says test.
+fn misnamed(ctx: &Ctx) -> Vec<Finding> {
+    let asked = ctx.files();
+    let named: Vec<&String> = asked
+        .iter()
+        .filter(|f| read(f) && is_test_file(f) && !built::in_tests_folder(f))
+        .collect();
+    if named.is_empty() {
+        return Vec::new();
+    }
+    // How a file is built stands in the others, so all of them are read, also for one file.
+    let mut unread = Vec::new();
+    let mut texts = Vec::new();
+    for f in ctx.tree_files().iter().filter(|f| read(f)) {
+        match ctx.read(f) {
+            Some(text) => texts.push((f.clone(), text)),
+            None => unread.push(f.clone()),
+        }
+    }
+    let texts: Vec<(&str, &str)> = texts.iter().map(|(f, t)| (f.as_str(), t.as_str())).collect();
+    let for_tests = built::only_in_a_test_build(&texts);
+    let unread = unread.into_iter().map(|f| {
+        let message = "the file can't be read, so nobody knows which files it declares for tests only";
+        Finding::error("C201", RULE, &f, 1, message, "Repair the file.").with_outcome(super::outcome::Outcome::NotMeasured)
+    });
+    let shipped = named.into_iter().filter(|f| !for_tests.contains(*f)).map(|f| {
+        let message = "this file is shipped, and its name says test: the checks that go by the name do not read it";
+        Finding::error("C201", RULE, f, 1, message, NAME_FIX)
+    });
+    unread.chain(shipped).collect()
+}
+
 /// The check.
 pub struct C201;
 
@@ -702,6 +741,7 @@ impl Check for C201 {
                 ("crates/b/tests/it/good.rs", good),
             ],
             expect: vec![
+                ("crates/a/src/setup_tests.rs", 1),
                 ("crates/a/src/setup_tests.rs", 2),
                 ("crates/a/src/wait.rs", 2),
                 ("crates/a/tests/it/bad.rs", 3),
@@ -788,6 +828,7 @@ impl Check for C201 {
                 )
             }));
         }
+        findings.extend(misnamed(ctx));
         CheckOutput {
             findings,
             probes,
