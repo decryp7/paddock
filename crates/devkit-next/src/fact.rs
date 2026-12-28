@@ -97,7 +97,7 @@ pub struct Facts {
 /// What the roadmap says of the work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Work {
-    /// Whether another entry may be begun.
+    /// Whether fewer entries are being built than may be, urgent ones counted too.
     pub free: bool,
     /// How many entries could be.
     pub ready: usize,
@@ -170,8 +170,10 @@ impl Work {
             .iter()
             .filter_map(|e| Active::read(map, e, eyes))
             .collect();
+        // An urgent entry takes no place by the roadmap's limit, but it is being built as well.
+        let built = |e: &&Entry| e.state == State::Building && !e.branch.is_empty();
         Work {
-            free: map.holding(State::Building).len() < settings.limits.building,
+            free: map.open().iter().filter(built).count() < settings.limits.building,
             ready: map.ready_to_start().count(),
             active,
         }

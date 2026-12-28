@@ -10,6 +10,7 @@ Conventional Commits; one semver tag for the whole repo.
   red run, begun work that nobody works on, a red nightly without a recorded fix, and a free building place. It changes nothing.
 - What can't be read stands under NOT KNOWN and is never taken for an answer. `--why` prints what git or the server said, with secrets masked.
 - A project without a CI server, a nightly or a landing says so once: `git config devkit.hasno "server, landing"`.
+- Tried against the records of five real days: both red nightlies and all six free building places were named, one entry wrongly (docs/benchmarks.md).
 - The judgement is a crate of its own, `devkit-next`: it takes facts and gives findings, and knows no server, no git and no agent.
 
 ### The developer tool: small repairs (roadmap 1867, 1877, 1881, 1869, 1875, 1871, 1872, 1870)

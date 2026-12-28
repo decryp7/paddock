@@ -132,6 +132,15 @@ fn the_roadmap_says_who_has_begun_what_and_what_could_begin() {
     );
     let taken = read(vec![entry(1, State::Building)], |_| Fact::Is(true));
     assert!(!taken.work.is().unwrap().free);
+    let urgent = Entry {
+        urgent: Some("the nightly is red".into()),
+        ..entry(1, State::Building)
+    };
+    let beside = read(vec![urgent], |_| Fact::Is(true));
+    assert!(
+        !beside.work.is().unwrap().free,
+        "it is being built all the same"
+    );
 }
 
 /// The place is free by the project's own limit.

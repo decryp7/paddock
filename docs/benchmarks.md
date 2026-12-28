@@ -5620,3 +5620,24 @@ other job ran on Windows; each run started after the one before it had ended.
 - Free memory on Windows: 25.8 GB at the start of 12844, 25.7 GB at the start of 12845. Load on Linux: 7.4 at the start of 12846, 5.3 at the start of 12847.
 - The first try (run 12794, 27 December) ended after 39 s: the web server in front of the store had changed the tool on the way, and its checksum didn't
   fit. The server was repaired on 28 December.
+
+## `./dev next` against five real days (2026-12-29, roadmap 1880, part 3)
+
+- **What:** the judgement of `crates/devkit-next`, asked for every minute of 24 to 28 December 2026 (7,200 looks). The facts come from the records: 1,343 versions of the roadmap, 55
+  landings, 80 recorded ends, 394 CI runs of 45 branches, the nightlies and the commit times. Compared with a list that was written by hand before any code.
+- **Not tried by it:** the reading of the live facts by the command itself, and whether a helper or a command was at work. No record says that, so it was "not known" at each look.
+- A finding counts after 5 minutes, a red nightly after 15.
+
+| Kind | Should be said | Said | Missed | Said wrongly |
+| --- | --- | --- | --- | --- |
+| Red nightly without a recorded fix | 2 | 2 | 0 | 0 |
+| Building is free | 6 | 6 | 0 | 0 (4 before the repair below) |
+| Cleared, and no landing runs | none proven, 5 not known | the 5 | not measured | 1 |
+| Changed after its review; landing stopped; red run; nobody works on it | none proven | never as a finding | not measured | 0 |
+
+- **It stayed quiet where the list wants it:** the entry behind a stopped landing (26 December, 22:06 and 27 December, 03:08), the entry behind the red nightly (27 December, 07:22), the three
+  entries of 28 December, 07:05 to 10:47, the entry that was being repaired after its red landing (28 December, 11:48 to 13:41) and the free place from 12:13 to 12:25.
+- **The wrong one:** 27 December, 13:06 to 13:22, entry 1821. Its landing was ended by hand at 13:05. That leaves no record, so it looked like cleared work that nobody lands.
+- **Repaired by this run:** "building is free" was said four times (7 to 20 minutes) while an urgent entry was being built. The roadmap's limit doesn't count urgent entries; the finding does now.
+- For nightly 11848 (24 December) the list says "not known", because the time of its fix isn't kept. The program said it from 05:59 to 11:37.
+- Three cleared entries lay for 5 minutes (1754, 1814, 1865), right at the limit. The list calls the last two too short; 1754 isn't on it.
