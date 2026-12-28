@@ -1,7 +1,7 @@
 //! What was said already, so that nobody is woken for ever.
 
 use crate::due::{AGAIN, Due};
-use crate::finding::{Finding, Judged};
+use crate::finding::{Finding, Judged, hidden};
 use crate::kept::{self, Unread};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -76,10 +76,11 @@ impl Record {
             note.begun.get_or_insert(now);
             here.push(key);
         }
-        // What may stand still is not gone.
+        // What may stand still is not gone, and neither is what a look could not see. Such a look begins no new wait, else a server that
+        // answers only now and then would silence a finding for ever.
         here.extend(judged.maybe.iter().map(|m| m.finding.kind.key()));
         self.findings.retain(|key, note| {
-            if here.contains(key) {
+            if here.contains(key) || hidden(key, judged) {
                 return true;
             }
             note.begun = None;

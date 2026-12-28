@@ -1,5 +1,6 @@
 use crate::ci_runs::{SERVER, token};
 use crate::cmd::{Flow, Io};
+use crate::git::Git;
 use crate::next::{Commands, Place, Seen, Server, TIME};
 use crate::wait::CurlUntil;
 use devkit_next::{CheckIn, Fact, Facts, Silence, Without, json, judge, page};
@@ -53,11 +54,8 @@ const UNREAD: &str = "git can't read it";
 
 /// How long an entry may be silent, and each setting that has no effect with the reason. `lost` gets what git said about one that it can't
 /// read.
-fn settings(
-    silence: Result<Option<String>, String>,
-    check_in: Result<Option<String>, String>,
-    lost: impl Fn(&str),
-) -> (Silence, Vec<(&'static str, String)>) {
+fn settings(git: &Git, lost: impl Fn(&str)) -> (Silence, Vec<(&'static str, String)>) {
+    let (silence, check_in) = (git.setting(&[], SILENCE), git.setting(&[], CHECK_IN));
     let mut wrong = Vec::new();
     let unread = |why: String| {
         lost(&why);
@@ -89,7 +87,6 @@ fn execute(a: Args) -> Result<Report, CliError> {
         CliError::failure(format!("the setting {HAS_NO} can't be read: {e}.")).with_hint(format!("Look at it with `git config {HAS_NO}`."))
     })?;
     let without = Without::parse(&without);
-    let (silence, check_in) = (repo.git().setting(&[], SILENCE), repo.git().setting(&[], CHECK_IN));
     let token = token().map_err(|e| e.message);
     let own = token.iter().map(|t| ("GITEA_TOKEN".into(), t.into())).collect::<Vec<_>>();
     let place = Place {
@@ -106,7 +103,7 @@ fn execute(a: Args) -> Result<Report, CliError> {
         secrets: Secrets::of(std::env::vars_os().chain(own)),
         seen: Seen::default(),
     };
-    let (silence, wrong) = settings(silence, check_in, |why| {
+    let (silence, wrong) = settings(&place.repo.git(), |why| {
         place.lost::<()>(UNREAD, why);
     });
     let read = here.look();
@@ -141,41 +138,45 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
+    /// Each row is what stands in the settings of a real repository.
     #[test]
     fn a_setting_without_effect_says_what_holds() {
-        let set = |text: &str| Ok(Some(text.to_string()));
-        let bad = || Err("bad config line 3".to_string());
+        let dir = tempfile::tempdir().unwrap();
+        let made = crate::git_env::git().args(["init", "-q"]).arg(dir.path()).status().unwrap();
+        assert!(made.success());
+        let file = dir.path().join(".git/config");
+        let own = std::fs::read_to_string(&file).unwrap();
         let default = Silence::default();
         let long = Silence::parse("45m").unwrap();
         const TIME: &str = "it can be a time from 5m to 12h, such as 45m, or off";
         let rows = [
-            (Ok(None), Ok(None), default, vec![], 0),
-            (set("45m"), Ok(None), long, vec![], 0),
+            ("", default, vec![]),
+            ("silence = 45m", long, vec![]),
             (
-                set("1m"),
-                Ok(None),
+                "silence = 1m",
                 default,
-                vec!["it can be a time from 15m to 12h, such as 45m, so 30m holds".into()],
-                0,
+                vec![(SILENCE, "it can be a time from 15m to 12h, such as 45m, so 30m holds".to_string())],
             ),
-            (bad(), Ok(None), default, vec!["git can't read it, so 30m holds".into()], 1),
-            (Ok(None), set("45m"), default, vec!["nothing checks in yet".into()], 0),
-            (Ok(None), set("1m"), default, vec![format!("nothing checks in yet; {TIME}")], 0),
+            ("checkin = 45m", default, vec![(CHECK_IN, "nothing checks in yet".into())]),
+            ("checkin = 1m", default, vec![(CHECK_IN, format!("nothing checks in yet; {TIME}"))]),
             (
-                Ok(None),
-                bad(),
+                "[silence",
                 default,
-                vec!["nothing checks in yet; git can't read it".to_string()],
-                1,
+                vec![
+                    (SILENCE, "git can't read it, so 30m holds".into()),
+                    (CHECK_IN, "nothing checks in yet; git can't read it".into()),
+                ],
             ),
         ];
-        for (silence, check_in, expected, why, lost) in rows {
-            let key = if check_in == Ok(None) { SILENCE } else { CHECK_IN };
+        for (text, expected, why) in rows {
+            std::fs::write(&file, format!("{own}[devkit]\n\t{text}\n")).unwrap();
             let said = RefCell::new(Vec::new());
-            let (held, wrong) = settings(silence, check_in, |why| said.borrow_mut().push(why.to_string()));
-            let why: Vec<_> = why.into_iter().map(|w: String| (key, w)).collect();
-            assert_eq!((held, wrong), (expected, why));
-            assert_eq!(*said.borrow(), vec!["bad config line 3"; lost]);
+            let found = settings(&Git::new(dir.path()), |why| said.borrow_mut().push(why.to_string()));
+            assert_eq!(found, (expected, why), "{text}");
+            // The words of git itself, once for each setting.
+            let said = said.into_inner();
+            assert_eq!(said.len(), if text.starts_with('[') { 2 } else { 0 }, "{said:?}");
+            assert!(said.iter().all(|w| w.contains("bad config line")), "{said:?}");
         }
     }
 }

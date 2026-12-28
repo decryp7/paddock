@@ -88,9 +88,13 @@ pub fn due(
 ) -> (Due, Option<Record>) {
     let record = record.map(|r| r.seen(judged, now));
     let findings = match &record {
+        // Whoever is woken for one finding hears of everything that stands long enough. Else each would take wakings of its own, and a few
+        // that stand all day would use up the day for the others.
         Some(record) if record.wakes() < A_DAY => {
-            let due = |f: &&Finding| waited(f, record, now) && may_say(f, record, now);
-            judged.findings.iter().filter(due).cloned().collect()
+            let waited = |f: &&Finding| waited(f, record, now);
+            let all: Vec<Finding> = judged.findings.iter().filter(waited).cloned().collect();
+            let due = all.iter().any(|f| may_say(f, record, now));
+            if due { all } else { Vec::new() }
         }
         _ => Vec::new(),
     };

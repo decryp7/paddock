@@ -98,6 +98,26 @@ impl Kind {
     }
 }
 
+/// Whether the finding with this [`Kind::key`] can stand there although it isn't said, because a fact that it needs is not known. What is not
+/// known about another entry hides nothing of this one; a free place needs to know that no entry at all can land.
+pub(crate) fn hidden(key: &str, judged: &Judged) -> bool {
+    let mut words = key.split(' ');
+    let word = words.next().unwrap_or_default();
+    // A key without an entry's number is about no single one
+    let entry: Option<u32> = words.next().and_then(|n| n.parse().ok());
+    judged.not_known.iter().any(|lost| match lost.what {
+        What::Nightly => matches!(word, "nightly" | "cleared" | "stopped" | "free"),
+        What::Landing => matches!(word, "cleared" | "free"),
+        What::Roadmap => word != "nightly",
+        What::Runs => word == "red" && entry.is_some_and(|e| lost.entries.contains(&e)),
+        What::Clearance | What::Stopped => match word {
+            "free" => true,
+            "cleared" | "stopped" | "changed" => entry.is_some_and(|e| lost.entries.contains(&e)),
+            _ => false,
+        },
+    })
+}
+
 /// Something nobody can say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotKnown {

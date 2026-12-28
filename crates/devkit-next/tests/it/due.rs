@@ -123,7 +123,7 @@ fn days_played_through() {
             vec![],
         ),
         (
-            "in one minute of 10: not every 10 minutes, and the nightly of the afternoon is said too",
+            "in one minute of 10: not every 10 minutes, and the nightly of the afternoon goes with it",
             DAY,
             |m| {
                 let mut all = when(m % 10 != 0, red(7, 50));
@@ -132,7 +132,7 @@ fn days_played_through() {
             },
             vec![
                 ("red 7 50", each(6, 120, 12)),
-                ("nightly 90", each(915, 120, 5)),
+                ("nightly 90", [vec![915], each(966, 120, 4)].concat()),
             ],
         ),
         (
@@ -178,10 +178,19 @@ fn days_played_through() {
             vec![("free", each(5, 720, 10))],
         ),
         (
-            "not known for three hours: then only the wait begins again",
+            "not known for three hours: it is said at once when it can be seen again",
             600,
             |m| match (130..310).contains(&m) {
                 true => blind(judged(vec![]), What::Runs, &[7]),
+                false => judged(vec![red(7, 50)]),
+            },
+            vec![("red 7 50", vec![5, 125, 310, 430, 550])],
+        ),
+        (
+            "the same while only the runs of another entry can't be read: it was gone",
+            600,
+            |m| match (130..310).contains(&m) {
+                true => blind(judged(vec![]), What::Runs, &[9]),
                 false => judged(vec![red(7, 50)]),
             },
             vec![("red 7 50", vec![5, 125, 315, 435, 555])],
@@ -227,6 +236,16 @@ fn what_is_only_possible_or_not_known_wakes_nobody() {
         blind(look, What::Landing, &[])
     };
     assert_eq!(play(DAY, look), []);
+}
+
+/// It stood there all the time.
+#[test]
+fn a_gap_in_the_reading_starts_no_new_wait() {
+    let said = play(60, |m| match m {
+        3..20 => blind(judged(vec![]), What::Nightly, &[]),
+        _ => judged(vec![cleared()]),
+    });
+    assert_eq!(at(&said, "cleared 7"), [20]);
 }
 
 /// 20 in any 24 hours, over midnight too, and one waking with several findings is one.
