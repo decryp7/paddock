@@ -59,6 +59,57 @@ fn names() -> Vec<String> {
         .collect()
 }
 
+/// Whether the clauses select the test of a name.
+fn selected(clauses: &[(bool, String)]) -> impl Fn(&str) -> bool + use<> {
+    let of = |negated: bool| -> Vec<Regex> {
+        let these = clauses.iter().filter(|(neg, _)| *neg == negated);
+        these.map(|(_, r)| Regex::new(r).unwrap()).collect()
+    };
+    let (takes, leaves) = (of(false), of(true));
+    move |name| takes.iter().any(|r| r.is_match(name)) && !leaves.iter().any(|r| r.is_match(name))
+}
+
+/// Whether the source of a test module reads the repository, and makes no folder and starts no program: then its tests judge the files of the
+/// tree, and another change can turn them red. It reads words. Its limit: a module that does both is not seen (its audits are clauses of
+/// their own in the profile), and neither is one that takes the repository's folder from a helper with another name.
+fn only_reads_the_tree(source: &str) -> bool {
+    let has = |words: &[&str]| words.iter().any(|w| source.contains(w));
+    has(&["CARGO_MANIFEST_DIR", "repo_root()"]) && !has(&["tempdir", "TestCommand", "command(", "dev_bin::"])
+}
+
+/// Nobody has to remember the profile (roadmap 1848): a new module of source audits is refused here until a clause takes all of it. The cost
+/// classes `graph_` and `tree_` stay out, because a push leaves them to CI.
+#[test]
+fn every_module_that_only_reads_the_tree_is_in_the_profile() {
+    assert!(only_reads_the_tree(r#"fn f() { read(env!("CARGO_MANIFEST_DIR")) }"#));
+    assert!(!only_reads_the_tree(
+        r#"fn f() { env!("CARGO_MANIFEST_DIR"); tempfile::tempdir() }"#
+    ));
+    let whole = filter();
+    let selected = selected(&clauses(&split_audit_filter(&whole).unwrap().0));
+    let (mut modules, mut left_out) = (0, Vec::new());
+    let tests = names();
+    for entry in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it")).unwrap() {
+        let path = entry.unwrap().path();
+        let module = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let is_source = path.extension().is_some_and(|e| e == "rs");
+        if !is_source || !only_reads_the_tree(&std::fs::read_to_string(&path).unwrap()) {
+            continue;
+        }
+        modules += 1;
+        let of_it = tests.iter().filter(|n| n.starts_with(&format!("{module}::")));
+        left_out.extend(of_it.filter(|n| paddock_dev::test_cost::declared(n).is_none() && !selected(n)));
+    }
+    assert!(
+        modules >= 15,
+        "the modules of tests/it were not read: {modules} that only read the tree"
+    );
+    assert!(
+        left_out.is_empty(),
+        "no push runs these source audits; name their modules in the {AUDIT_PROFILE} profile (.config/nextest.toml): {left_out:?}"
+    );
+}
+
 #[test]
 fn every_clause_of_the_profile_selects_at_least_one_test() {
     let whole = filter();
@@ -81,17 +132,7 @@ fn every_clause_of_the_profile_selects_at_least_one_test() {
         }
     }
     // The control that the list tells tests apart: the audits the review named are selected, plain unit-style modules are not.
-    let selected = |name: &str| {
-        let ok = found
-            .iter()
-            .filter(|(neg, _)| !neg)
-            .any(|(_, r)| parts(r).iter().any(|p| Regex::new(p).unwrap().is_match(name)));
-        let out = found
-            .iter()
-            .filter(|(neg, _)| *neg)
-            .any(|(_, r)| Regex::new(r).unwrap().is_match(name));
-        ok && !out
-    };
+    let selected = selected(&found);
     for audit in [
         "dev_bin::a_spawned_binary_has_the_wrapper_off",
         "cargo_target_lint::only_the_listed_files_set_the_build_folder_as_a_variable",
@@ -100,6 +141,8 @@ fn every_clause_of_the_profile_selects_at_least_one_test() {
         // The dev-tool workflow's push paths against inputs.txt: a missing path pulled a member of train af from the slow row.
         "dev_tool_workflow::the_publish_workflow_runs_when_an_input_of_the_tool_changes",
         "dev_tool_workflow::the_publish_workflow_covers_every_runner_kind_ci_runs_on",
+        // It was red first in a CI run (trial 12822).
+        "says_none::a_view_says_that_nothing_was_found_only_through_looked",
     ] {
         assert!(
             all.iter().any(|n| n == audit) && selected(audit),
@@ -120,7 +163,7 @@ fn every_clause_of_the_profile_selects_at_least_one_test() {
         dropped.is_empty(),
         "these live or working-tree check tests are not selected by the {AUDIT_PROFILE} profile: {dropped:?}"
     );
-    for plain in ["slots::", "locks::", "worktree::", "member_audits::"] {
+    for plain in ["slots::", "locks::sync_", "worktree::"] {
         assert!(
             !all.iter().filter(|n| n.starts_with(plain)).any(|n| selected(n)),
             "`{plain}` is not an audit but is selected"

@@ -4,6 +4,14 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### A CI step names its tests that could not look, and a push runs more of the source audits (roadmap 1849 and 1848)
+
+- `./dev ci run <project> <phase>` in a CI job now names each test that could not look, with its reason, as `./dev ci step --kind test` does. Such a
+  test counts as passed there, and before, nobody said so: in the nightly's coverage of the shared crates, for example. The exit code of the
+  step stays as it was. When the answer can't be read, the step says that it is not known.
+- The profile `member-audits` of the developer tool has 99 more tests, which judge the files of the repository. Before, a fault in one of them
+  showed only in CI. The audits of a push take about 1 s longer. A new test file that only reads the repository is refused until the profile has it.
+
 ### A program that can't be ended is named, and nobody waits for it without an end (roadmap 1814)
 
 - `paddock-proc`: `Supervised::kill`, `terminate` and dropping one waited without an end for a program that can't be ended, for example one that hangs in

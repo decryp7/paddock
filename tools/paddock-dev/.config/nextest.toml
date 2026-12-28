@@ -95,19 +95,39 @@ path = "junit.xml"
 # graph path and stays out. dev_tool_workflow (dev-tool.yml's push paths against inputs.txt) is in: a missing path pulled a member of
 # train af from the slow `tests` row. So are the sccache pins of the tool against those of the CI image (ci_setup_rust), because either
 # file can move alone. So are the tests that read the workflows and shared actions (the second line of modules): a push that changed only
-# a workflow twice showed their finding one CI run later. The pre-push tests check that each `kind(lib)` clause selects a test of the lib.
+# a workflow twice showed their finding one CI run later. The third line of modules and the clauses by name below it are the source audits
+# that no push ran, so that a fault in one showed only in CI (roadmap 1848; trial 12822: says_none). Beside other tests an audit is taken by its
+# name. tests/it/member_audits.rs refuses a new module that only reads the tree and is not taken here. The pre-push tests check that each `kind(lib)` clause selects a test of the lib.
 [profile.member-audits]
 default-filter = '''
 (binary(it) & (
     (test(/^(dev_bin|cargo_target_lint|dev_tool_workflow|parity_corpus|tree|golden|check_allow_list|check_test_filters|role_single_reader|safe_remove_lint|download_lint|fixture_inputs_lint|folder_time_lint|removed_names|golden_machine_values|dev_kit_steps|build_cost)::/))
     | test(/^(ci_step_switch|contracts|dev_prebuild_job|gate_rows_in_ci|job_credentials|job_permissions|launched_commands|run_test_workflow|test_markers|test_results_producers|workflow_steps|write_jobs)::/)
+    | test(/^(browser_tests_in_ci|check_lex|command_rules|deny_flags|doctests_off|dyno_release_units|installer_upload_if|job_model|landing_base_single_reader|lean_checkout|member_audits|node_caches_guard|one_wait_for_a_lock|os_watch_class|report_only_ends|says_none)::/)
+    | test(/^build_jobs::no_job_thread_or_worker_number_/)
+    | test(/^check_c[0-9]+::c[0-9]+_is_registered_/)
+    | test(/^check_c20[34]::/)
+    | test(/^check_c202::every_named_helper_/)
+    | test(/^check_engine::the_(contracts_rust_list|registry_is_one_list)_/)
+    | test(/^check_growth_approval::ci_yml_/)
+    | test(/^check_lists::(every_registered_check|no_check_is_born|the_committed_lists)_/)
+    | test(/^cmd_registry::(every_|no_|the_committed_)/)
+    | test(/^generators::every_(cargo_test_target|regenerate_command)_/)
+    | test(/^host_steps::kept_clone_no_workflow_/)
+    | test(/^ipc_endpoints::the_(check_and_the_harness|committed_ratchet)_/)
+    | test(/^lists_merge::the_real_gitattributes_/)
+    | test(/^locks::every_tracked_lockfile_/)
+    | test(/^locks_guard::the_real_tree_/)
+    | test(/^old_versions::every_job_of_ci_yml_/)
+    | test(/^plan_graph_ci::the_real_tree_/)
+    | test(/^plan_loops::(a_test_plans|the_audit)_/)
     | test(/^check::(tree_)?live_/)
     | test(/^check_c[0-9]+::(tree_)?(live_|this_working_tree_)/)
     | test(/^check_engine::(tree_)?this_working_tree_/)
     | test(/^inputs::(heavy_)?inputs_txt_matches_cargo_metadata/)
     | test(/^ipc_endpoints::(tree_)?the_repository_register_is_complete/)
     | test(/^generators::the_registry_of_the_repository/)
-    | test(/^doctests_off::graph_every_library_target_has_doctests_off/)
+    | test(/^repo_graph_net::recorded_content_rules/)
 ))
 | test(/::no_source_file_/)
 | (kind(lib) & test(/^repo_model::tests::graph_every_tracked_file_of_the_tree_has_an_owner/))
