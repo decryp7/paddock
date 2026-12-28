@@ -507,7 +507,9 @@ name = "devkit-next"
 version = "0.1.0"
 dependencies = [
  "devkit-roadmap",
+ "paddock-env",
  "paddock-workspace-hack",
+ "serde",
  "serde_json",
 ]
 

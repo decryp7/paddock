@@ -2,7 +2,7 @@ use crate::ci_runs::{SERVER, token};
 use crate::cmd::{Flow, Io};
 use crate::next::{Commands, Place, Seen, Server, TIME};
 use crate::wait::CurlUntil;
-use devkit_next::{Fact, Facts, Without, json, judge, page};
+use devkit_next::{CheckIn, Fact, Facts, Without, json, judge, page};
 use paddock_cli::{CliError, Exit, Report};
 use paddock_run::mask::Secrets;
 use std::cell::RefCell;
@@ -34,6 +34,8 @@ pub(crate) struct Args {
 
 /// The setting that says what a project doesn't have.
 const HAS_NO: &str = "devkit.hasno";
+/// The setting for the time of the check-in.
+const CHECK_IN: &str = "devkit.checkin";
 
 pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
     Flow::Report(execute(args))
@@ -47,6 +49,7 @@ fn execute(a: Args) -> Result<Report, CliError> {
         CliError::failure(format!("the setting {HAS_NO} can't be read: {e}.")).with_hint(format!("Look at it with `git config {HAS_NO}`."))
     })?;
     let without = Without::parse(&without);
+    let every = repo.git().setting(&[], CHECK_IN);
     let token = token().map_err(|e| e.message);
     let own = token.iter().map(|t| ("GITEA_TOKEN".into(), t.into())).collect::<Vec<_>>();
     let place = Place {
@@ -72,6 +75,16 @@ fn execute(a: Args) -> Result<Report, CliError> {
     let judged = judge(&Facts::read(map, &place, now));
     let mut data = json(&judged, now, &without, &Commands);
     let mut text = page(&judged, now, &without, &Commands);
+    // Nothing checks in yet; a value that will not hold is said now.
+    let wrong = match every {
+        Ok(None) => None,
+        Ok(Some(every)) => CheckIn::parse(&every).err(),
+        Err(why) => place.lost::<()>("git can't read it", &why).not_known(),
+    };
+    if let Some(why) = wrong {
+        text.push_str(&format!("\nThe setting {CHECK_IN} has no effect: {why}."));
+        data["checkInSetting"] = why.into();
+    }
     if a.why {
         let words = place.words();
         text.push_str(match words.is_empty() {

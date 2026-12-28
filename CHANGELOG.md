@@ -14,7 +14,7 @@ Conventional Commits; one semver tag for the whole repo.
 - What can't be read stands under NOT KNOWN and is never taken for an answer. `--why` prints what git or the server said, with secrets masked.
 - A project without a CI server, a nightly or a landing says so once: `git config devkit.hasno "server, landing"`.
 - Tried against the records of five real days: both red nightlies and all six free building places were named (docs/benchmarks.md).
-- The judgement is a crate of its own, `devkit-next`: it takes facts and gives findings, and knows no server, no git and no agent.
+- The judgement is a crate of its own, `devkit-next`: it takes facts and gives findings, and knows no server, no git and no agent. It also has the brakes for a watcher that is not built yet: how long something stands before it is said, twice at most, 20 a day, and the time of the check-in.
 
 ### The developer tool: small repairs (roadmap 1867, 1877, 1881, 1869, 1875, 1871, 1872, 1870)
 

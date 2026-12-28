@@ -24,6 +24,14 @@ fn a_project_without_a_server_is_judged_by_what_it_has() {
     );
     assert!(still.contains("it has none: server, nightly, landing"), "{still}");
     assert!(still.contains("nobody here knows: moon"), "{still}");
+    git(&at, &["config", "devkit.checkin", "45m"]);
+    assert!(!ok(&at, &["next"]).contains("devkit.checkin"));
+    git(&at, &["config", "devkit.checkin", "$(id)"]);
+    let odd = ok(&at, &["next"]);
+    assert!(
+        odd.contains("devkit.checkin has no effect: it can be a time") && !odd.contains("$(id)"),
+        "{odd}"
+    );
     ok(&at, &["roadmap", "add", "Neap tides are an hour late", "--next"]);
     let free = ok(&at, &["next"]);
     assert!(
