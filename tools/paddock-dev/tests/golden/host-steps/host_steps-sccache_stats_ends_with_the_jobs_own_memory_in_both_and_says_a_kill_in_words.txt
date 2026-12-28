@@ -38,7 +38,7 @@ Seen {
 == call 3
 Seen {
     code: 0,
-    stdout: "not measured: the job's server did not start (setup-rust set no server address)\nsccache-stats: host at the end of the job: READING\nsccache-stats: not measured: memory.peak, memory.current and memory.events of this job's cgroup are not readable here",
+    stdout: "not measured: the job's server did not start (setup-rust set no server address)\nsccache-stats: host at the end of the job: READING\nsccache-stats: not measured: this job's cgroup tells nothing about its memory (memory.peak: No such file or directory (os error 2); memory.current: No such file or directory (os error 2); memory.events: No such file or directory (os error 2))",
     github_env: "",
     github_path: "",
     calls: "",

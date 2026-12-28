@@ -1138,6 +1138,34 @@ Multi-level cache levels              2
         );
     }
 
+    /// The numbers that an earlier step kept are not replaced when nobody can read them.
+    #[cfg(unix)]
+    #[test]
+    fn a_record_that_can_be_written_but_not_read_stays_as_it_is() {
+        use std::os::unix::fs::PermissionsExt;
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+        }
+        let d = tempfile::tempdir().unwrap();
+        let record = d.path().join(METRICS_DIR).join(METRICS_FILE);
+        std::fs::create_dir(d.path().join(METRICS_DIR)).unwrap();
+        std::fs::write(&record, "{\"earlier\":1}").unwrap();
+        let rights = |mode| std::fs::set_permissions(&record, std::fs::Permissions::from_mode(mode)).unwrap();
+        rights(0o200);
+        let env = HashMap::from([("RUNNER_TEMP".to_string(), d.path().display().to_string())]);
+        let mut out = Vec::new();
+        let mut step = Step {
+            env: &env,
+            out: &mut out,
+            windows: false,
+            name: "sccache-stats",
+        };
+        keep_metrics(&mut step, &[("later", Some(2.into()))]);
+        rights(0o600);
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), "{\"earlier\":1}");
+        assert!(String::from_utf8(out).unwrap().contains("are missing in its record"));
+    }
+
     /// A folder stands in a file's place, because no user can read that as a file.
     #[test]
     fn a_log_a_record_and_a_reading_that_cannot_be_read_are_said() {

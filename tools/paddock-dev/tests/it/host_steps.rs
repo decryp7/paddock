@@ -871,7 +871,10 @@ fn sccache_stats_ends_with_the_jobs_own_memory_in_both_and_says_a_kill_in_words(
         },
         &sccache_stats(Some("4501")),
     );
-    assert!(killed.stdout.contains("peak 2 MB, current unknown, oom_kill 1"), "{killed:?}");
+    assert!(
+        killed.stdout.contains("peak 2 MB, current not known (memory.current: "),
+        "{killed:?}"
+    );
     assert!(
         killed
             .stdout
@@ -887,7 +890,9 @@ fn sccache_stats_ends_with_the_jobs_own_memory_in_both_and_says_a_kill_in_words(
         &sccache_stats(None),
     );
     assert!(
-        empty.stdout.contains("not measured: memory.peak, memory.current and memory.events"),
+        empty
+            .stdout
+            .contains("not measured: this job's cgroup tells nothing about its memory (memory.peak: "),
         "{empty:?}"
     );
 }
