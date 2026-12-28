@@ -1149,6 +1149,7 @@ Multi-level cache levels              2
             std::fs::create_dir_all(folder).unwrap();
         }
         std::fs::write(cgroup.join("memory.peak"), "524288000").unwrap();
+        StandIn::new(d.path(), "sccache").install().unwrap();
         let at = |name: &str| d.path().join(name).display().to_string();
         let (code, out, _) = go(
             d.path(),

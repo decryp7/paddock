@@ -746,6 +746,6 @@ mod tests {
         assert!(summary.contains("| `guardian::` | uid 501 | failed (exit 101) |"), "{summary}");
         let (code, out, _) = go(&Fake::new(501), &[("PADDOCK_TEST_UID", "nobody")]);
         assert_eq!(code, 1);
-        assert!(out.contains("PADDOCK_TEST_UID is 'nobody', not a user id."), "{out}");
+        assert!(out.contains("PADDOCK_TEST_UID is 'nobody', not a user id ("), "{out}");
     }
 }

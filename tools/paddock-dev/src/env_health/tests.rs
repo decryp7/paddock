@@ -728,6 +728,29 @@ mod real {
     }
 
     /// A folder deep in the output that can't be listed may hold one more cache: what is known goes, and the rest is said.
+    /// Whose the job's own folder is can't be asked with a name that nobody can look at. The others are listed all the same.
+    #[test]
+    fn a_job_folder_that_nobody_can_look_at_is_named_beside_the_others() {
+        let tmp = tempfile::tempdir().unwrap();
+        let other = build_folder(tmp.path(), "other", 2 * IN_USE_SECS);
+        let env = HashMap::from([(
+            paddock_ci_config::settings::PADDOCK_BUILD_FOLDER.name.to_string(),
+            "a\0b".to_string(),
+        )]);
+        let mut g = ground(&env, tmp.path());
+        assert!(g.own().unwrap_err().contains("is not known"));
+        let found = g.kept().unwrap();
+        assert_eq!(found.kept.iter().map(|k| k.path.clone()).collect::<Vec<_>>(), [other]);
+        assert!(
+            found
+                .unread
+                .iter()
+                .any(|why| why.contains("is this job's own build folder is not known")),
+            "{:?}",
+            found.unread
+        );
+    }
+
     #[test]
     fn an_output_folder_that_cannot_be_listed_is_said_when_the_caches_go() {
         if !paddock_testkit::file_rights_hold() {
@@ -1448,13 +1471,10 @@ fn a_build_folder_in_an_unreadable_parent_keeps_its_own_path() {
     assert!(note.is_some());
 }
 
-/// A branch's tool would prune by rules that never landed. In a folder without `origin/main` it is not known whose tool this is, so no
-/// prune starts there, however full the disk is.
+/// What a heavy step says when the disk of `targets` is full.
 #[cfg(unix)]
-#[test]
-fn a_heavy_step_starts_no_prune_when_the_tool_is_not_shown_to_be_mains() {
-    let tmp = tempfile::tempdir().unwrap();
-    let df = paddock_testkit::StandIn::new(tmp.path(), "df-full")
+fn heavy_step_on_a_full_disk(targets: &Path) -> String {
+    let df = paddock_testkit::StandIn::new(targets, "df-full")
         .answers(
             paddock_testkit::Actions::new()
                 .stdout("Filesystem 1024-blocks Used Available Capacity Mounted on")
@@ -1463,14 +1483,38 @@ fn a_heavy_step_starts_no_prune_when_the_tool_is_not_shown_to_be_mains() {
         .install()
         .unwrap();
     let env = HashMap::from([
-        ("PADDOCK_DEV_TARGETS".to_string(), tmp.path().display().to_string()),
+        ("PADDOCK_DEV_TARGETS".to_string(), targets.display().to_string()),
         (
             paddock_ci_config::settings::PADDOCK_DF.name.to_string(),
             df.program().display().to_string(),
         ),
     ]);
-    let (_, said) = super::on_heavy_step_as(tmp.path(), &env, false).unwrap();
-    let said = said.join("\n");
+    let (_, said) = super::on_heavy_step_as(targets, &env, false).unwrap();
+    said.join("\n")
+}
+
+/// Another prune may have started just now, or may run: then none is started beside it.
+#[cfg(unix)]
+#[test]
+fn a_heavy_step_starts_no_prune_when_it_is_not_known_whether_one_runs() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(super::schedule::index_of(tmp.path()), "this is not a database").unwrap();
+    let said = heavy_step_on_a_full_disk(tmp.path());
+    assert!(said.contains("no new prune is started (the start stamp cannot be read"), "{said}");
+    let tmp = tempfile::tempdir().unwrap();
+    // A file stands where the folder of the lock belongs.
+    std::fs::write(crate::disk::self_clean::lock_dir_of(&super::schedule::index_of(tmp.path())), "").unwrap();
+    let said = heavy_step_on_a_full_disk(tmp.path());
+    assert!(said.contains("the prune is not started: the lock cannot be taken"), "{said}");
+}
+
+/// A branch's tool would prune by rules that never landed. In a folder without `origin/main` it is not known whose tool this is, so no
+/// prune starts there, however full the disk is.
+#[cfg(unix)]
+#[test]
+fn a_heavy_step_starts_no_prune_when_the_tool_is_not_shown_to_be_mains() {
+    let tmp = tempfile::tempdir().unwrap();
+    let said = heavy_step_on_a_full_disk(tmp.path());
     assert!(said.contains("the prune is not started: only main's tool starts it"), "{said}");
     assert!(
         !tmp.path().join(super::schedule::LOG_FILE).try_exists().unwrap(),

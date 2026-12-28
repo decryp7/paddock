@@ -682,9 +682,10 @@ mod tests {
             theirs.join("debug/incremental/blob").try_exists().unwrap(),
             "the other slot's build folder stays"
         );
+        let (_, out) = ci_prune(&c, &dir.display().to_string(), "", false);
         assert!(
-            ci_prune(&c, &dir.display().to_string(), "", false).1.contains("leaving it alone"),
-            "no slot, nothing pruned"
+            out.starts_with("prune: leaving ") && out.contains("this job holds no slot"),
+            "{out}"
         );
     }
 
@@ -764,6 +765,27 @@ mod tests {
     }
 
     // ---- agent builds ----
+
+    /// A file stands where the folder of the builds belongs.
+    #[test]
+    fn a_place_that_cannot_be_searched_for_agents_build_folders_is_named() {
+        let d = crate::ci_host::canonical_tempdir();
+        std::fs::write(d.path().join("target"), "").unwrap();
+        let a = AgentArgs {
+            app: "debrief".into(),
+            repo: Some(d.path().to_path_buf()),
+            keep: Vec::new(),
+            remove: true,
+        };
+        let env = HashMap::from([("HOME".to_string(), d.path().display().to_string())]);
+        let (mut o, mut e) = (Vec::new(), Vec::new());
+        assert_eq!(run_agent(&env, &a, &mut o, &mut e), 0);
+        let said = String::from_utf8(e).unwrap();
+        assert!(
+            said.starts_with("::warning::prune-agent-builds: ") && said.contains("target cannot be read"),
+            "{said}"
+        );
+    }
 
     #[test]
     fn agents_build_folders_are_found_listed_and_removed_except_the_kept_and_protected_ones() {

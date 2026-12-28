@@ -1099,7 +1099,11 @@ fn prune_folder_with_an_unreadable_subfolder_keeps_a_folder_under_its_cap() {
     let step = prune_folder("<ROOT>/ci/build", "100000");
     let rust = run_one(&b, &step, true);
     recorded(&rust);
-    assert_eq!(rust.stdout, "", "12 KB is under a cap of 100000 KB: nothing is removed");
+    assert!(
+        rust.stdout.contains("is not known, so it stays"),
+        "nothing is removed: {}",
+        rust.stdout
+    );
 }
 
 fn prune_ci(dir: &'static str, slot: &'static str, drop: bool) -> Step {
@@ -1815,6 +1819,57 @@ fn kept_clone_keeps_a_clone_that_cannot_be_looked_at() {
         seen.stdout.contains("is a clone of this step is not known")
             && seen.stdout.contains("or delete the folder")
             && !seen.stdout.contains("(created, profile lean"),
+        "{}",
+        seen.stdout
+    );
+}
+
+/// A clone that can't be brought to the commit is made again. What of it nobody can look into is named, because a lock may stay there.
+#[cfg(unix)]
+#[test]
+fn kept_clone_names_the_place_where_a_lock_may_stay() {
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+    }
+    let step = kept_step("macOS", "lean", vec![]);
+    let fx = kept_fixture_one();
+    run_kept(&fx, &step, true);
+    let git = "home/.paddock-ci/src/decryp7_paddock-crate-s1/.git";
+    fx.write(&format!("{git}/index.lock"), "");
+    std::fs::create_dir(fx.p(git).join("closed")).unwrap();
+    kept_commit(&fx, "crates/a/lib.rs", "two", "two");
+    fresh_job(&fx);
+    let _shut = paddock_testkit::shut_folder(&fx.p(git).join("closed"), 0o000);
+    let seen = run_one(&fx, &step, true);
+    assert!(seen.stdout.contains("a git lock may stay: "), "{}", seen.stdout);
+}
+
+/// What a profile leaves out has to be known, and that it is left out: a folder stands in the place of the first file, a file in the place of
+/// the folder where the second one belongs.
+#[test]
+fn kept_clone_says_when_the_paths_of_the_profile_are_not_known_or_may_stay() {
+    let fx = kept_fixture_one();
+    std::fs::remove_file(fx.p("profiles.txt")).unwrap();
+    std::fs::create_dir(fx.p("profiles.txt")).unwrap();
+    let seen = run_one(&fx, &kept_step("macOS", "lean", vec![]), true);
+    assert_eq!(seen.code, 1);
+    assert!(
+        seen.stdout.contains("what profile 'lean' leaves out is not known"),
+        "{}",
+        seen.stdout
+    );
+    let fx = kept_fixture_one();
+    let info = fx.p("work/abc/hostexecutor/.git/info");
+    std::fs::remove_dir_all(&info).unwrap();
+    std::fs::write(&info, "").unwrap();
+    let mut noslot = kept_step("macOS", "lean", vec![]);
+    noslot.env.retain(|(k, _)| *k != "PADDOCK_CI_SLOT");
+    let seen = run_one(&fx, &noslot, true);
+    assert!(
+        seen.code == 0
+            && seen
+                .stdout
+                .contains("the paths that profile 'lean' leaves out may stay in the work folder"),
         "{}",
         seen.stdout
     );

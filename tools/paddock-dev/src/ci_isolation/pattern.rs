@@ -179,10 +179,10 @@ mod tests {
 
     #[test]
     fn a_pattern_that_would_match_the_holder_is_refused() {
+        let home = tempfile::tempdir().unwrap();
         let c = ctx(&[
             ("PADDOCK_JOB_TEMP", "/w/abc/tmp"),
-            ("HOME", "/nonexistent-home-for-test"),
-            ("PADDOCK_CI_HOME", "/nonexistent"),
+            ("PADDOCK_CI_HOME", &home.path().display().to_string()),
         ]);
         let (code, out, err) = go(&c, &["pattern", "{tmp}"]);
         assert_eq!((code, out.as_str()), (1, ""));

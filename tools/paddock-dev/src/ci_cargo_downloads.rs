@@ -616,6 +616,21 @@ mod tests {
         assert!(paddock_testkit::path::is_file(cargo_home.join("registry/cache")));
     }
 
+    /// Whoever adopts a folder removes it afterwards, so a file that is not known to be there already may not be left out.
+    #[test]
+    #[cfg(unix)]
+    fn a_folder_is_not_adopted_when_nobody_can_say_what_is_there_already() {
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+        }
+        let d = tempfile::tempdir().unwrap();
+        put(&d.path().join("from/a-1.0.0.crate"), 5);
+        std::fs::create_dir(d.path().join("to")).unwrap();
+        let _shut = paddock_testkit::shut_folder(&d.path().join("to"), 0o600);
+        let why = adopt(&d.path().join("from"), &d.path().join("to"), &mut 9).unwrap_err();
+        assert_eq!(why.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
     #[test]
     #[cfg(unix)]
     fn a_link_to_another_place_is_replaced() {

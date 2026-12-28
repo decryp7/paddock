@@ -499,6 +499,20 @@ mod tests {
         assert!(!out.contains("still running"), "{out}");
     }
 
+    /// Which processes are this job's can't be told without its slot: none is ended, and the reason is said.
+    #[test]
+    fn a_pattern_that_cannot_be_filled_in_says_why_and_ends_nothing() {
+        let mut sc = scene();
+        sc.env.remove("PADDOCK_CI_SLOT");
+        let fake = Fake::new(&["  43 /Users/u/test-browser-pitwall-s2/chrome"]);
+        let (code, out, _) = go(&sc, &args("pitwall", &["[/\\\\]test-browser-pitwall-{slot}"]), &fake);
+        assert!(
+            code == 0 && out.contains("skipped the process pattern") && out.contains("holds no slot"),
+            "{out}"
+        );
+        assert!(fake.ended.borrow().is_empty());
+    }
+
     #[test]
     fn a_table_that_cannot_be_read_is_said_and_is_no_empty_one() {
         let a = args("pitwall", &["{build}[/\\\\]debug[/\\\\]pitwall-server"]);

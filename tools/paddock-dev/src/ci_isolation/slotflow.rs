@@ -642,6 +642,50 @@ mod tests {
         assert!(err.contains("only under `dev ci slot idle-run`"), "{err}");
     }
 
+    /// The folders of two idle slots go only as long as the free space is known to be too small. A file stands where the clones belong, so
+    /// nobody can say what they hold: each sweep names it.
+    #[cfg(unix)]
+    #[test]
+    fn a_sweep_stops_when_the_free_space_is_not_known_and_names_what_it_cannot_look_into() {
+        use paddock_testkit::{Actions, StandIn};
+        let d = crate::ci_host::canonical_tempdir();
+        let home = d.path().join("home");
+        for folder in ["target-x-0123456789-s1", "target-x-0123456789-s2"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        std::fs::write(home.join("src"), "").unwrap();
+        let calls = d.path().join("calls");
+        let dev = StandIn::new(d.path(), "dev")
+            .answers(Actions::new().appends_with(&calls.display().to_string(), "{args}\n"))
+            .install()
+            .unwrap();
+        let home = home.display().to_string();
+        let c = ctx(&[
+            ("RUNNER_OS", "macOS"),
+            ("PADDOCK_CI_HOME", &home),
+            ("PADDOCK_DEV", &dev.program().display().to_string()),
+            ("PADDOCK_DF", "not-there/df"),
+            ("PADDOCK_CI_IDLE_SLOT", "s3"),
+        ]);
+        let sweep = |floor| {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let mut io = super::Sinks {
+                out: &mut out,
+                err: &mut err,
+            };
+            super::sweep(&c, &c.kept().unwrap(), &home, true, floor, &mut io).unwrap();
+            let swept = std::fs::read_to_string(&calls).unwrap().lines().count();
+            std::fs::remove_file(&calls).unwrap();
+            (swept, String::from_utf8(err).unwrap())
+        };
+        let (swept, err) = sweep(Some(1));
+        assert!(swept == 1 && err.contains("so no further slot is cleared"), "{swept}: {err}");
+        let (swept, err) = sweep(None);
+        assert!(swept == 2 && err.contains("not everything is swept"), "{swept}: {err}");
+        let (code, _, err) = go(&c, &["sweep-slot"]);
+        assert!(code == 0 && err.contains("not everything is swept"), "{err}");
+    }
+
     /// "The holder ended" is said only when that is known. A folder stands in the file's place, because no user can read that as a file.
     #[test]
     fn an_owner_file_that_cannot_be_read_is_not_a_holder_that_ended() {

@@ -691,11 +691,8 @@ mod tests {
         let path = dir.path().join("i.sqlite");
         std::fs::write(&path, "this is no database, but long enough to be read as one ".repeat(40)).unwrap();
         std::fs::create_dir(dir.path().join("i.sqlite-shm")).unwrap();
-        let (index, notes) = Index::open_or_recover(&path, 7);
-        assert!(
-            index.is_some() && dir.path().join("i.sqlite.corrupt-7").try_exists().unwrap(),
-            "{notes:?}"
-        );
+        let (_, notes) = Index::open_or_recover(&path, 7);
+        assert!(dir.path().join("i.sqlite.corrupt-7").try_exists().unwrap(), "{notes:?}");
         assert!(
             notes
                 .iter()

@@ -20,7 +20,7 @@ Seen {
 == call 2
 Seen {
     code: 0,
-    stdout: "Compile requests 10\nEffective cache mode            ReadWrite\nsccache-stats: host at the end of the job: READING\nsccache-stats: this job's memory at its end (its own cgroup): peak 2 MB, current unknown, oom_kill 1\n::error::1 process(es) of this job were killed for lack of memory (oom_kill in memory.events, peak 2 MB): a failure above with exit 137 or \"Killed\" is this, not a failed test. Next: see what ran at once in this job, or the host's memory.",
+    stdout: "Compile requests 10\nEffective cache mode            ReadWrite\nsccache-stats: host at the end of the job: READING\nsccache-stats: this job's memory at its end (its own cgroup): peak 2 MB, current not known (memory.current: No such file or directory (os error 2)), oom_kill 1\n::error::1 process(es) of this job were killed for lack of memory (oom_kill in memory.events, peak 2 MB): a failure above with exit 137 or \"Killed\" is this, not a failed test. Next: see what ran at once in this job, or the host's memory.",
     github_env: "",
     github_path: "",
     calls: "sccache --show-adv-stats token=\nsccache --stop-server token=",
