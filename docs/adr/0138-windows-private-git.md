@@ -1,7 +1,7 @@
 # 0138. Windows CI jobs use a private copy of the installed Git
 
 - Status: **Accepted** (user, 28 December 2026). Proposed 2026-12-24. Before its number it was called `NEW-windows-private-git`, and code comments may still say so.
-  Amendment proposed 28 December 2026: [0138-cmd-and-bash-instead-of-powershell-2026-12-28](amendments/0138-cmd-and-bash-instead-of-powershell-2026-12-28.md)
+  Amendment decided 28 December 2026: [0138-cmd-and-bash-instead-of-powershell-2026-12-28](amendments/0138-cmd-and-bash-instead-of-powershell-2026-12-28.md)
   (roadmap 1863).
 - Related: ADR [0025](0025-ci-job-isolation.md) (job isolation); ER-14, ER-21, ER-51, ER-62.
 - Evidence (ADR 0091): `origin/main` = `401337b061`; the measurements are runs 11859 to 11864 on measure branches made from it.
