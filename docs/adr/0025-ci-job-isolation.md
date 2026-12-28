@@ -112,8 +112,8 @@ Two kinds of per-host state, one mechanism, declared lists:
    maximum; jobs take the lowest free slot, so higher slots exist only after that many ran at once), and folders no job
    asked for in `PADDOCK_CI_ORPHAN_DAYS` (14; `path` renews a folder's time stamp, so folders no workflow names any more,
    and old-layout folders nobody took over, age out). At acquire, below the free disk that a job needs
-   (`PADDOCK_DISK_REFUSE_GIB`, 50 GiB; ER-24), idle slots' folders go from the highest slot down; if that is not enough,
-   `./dev disk check` refuses the job and says what to do. (Until 28 December 2026 idle slots were emptied below 30 GB only,
+   (`PADDOCK_DISK_REFUSE_GIB`, 50 GiB; ER-24), idle slots' folders go from the highest slot down, and last those of the job's own slot,
+   which the next job of its kind would get again; if that is not enough, `./dev disk check` refuses the job and says what to do. (Until 28 December 2026 idle slots were emptied below 30 GB only,
    a level of its own, so between the two every job was refused and nothing went: roadmap 1714.) sccache's per-slot cap is the host budget divided by the slots (`PADDOCK_CI_SCCACHE_GB` 40 / 4 = 10 GB); build
    folders are capped by `prune-build-folder` (20 GB). The first job in `s1` renames a kept folder of the old unslotted
    layout to its `-s1` name (warm, no second copy).

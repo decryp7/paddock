@@ -7,7 +7,8 @@ Conventional Commits; one semver tag for the whole repo.
 ### CI runners: idle job slots are emptied before a job is refused for the disk (roadmap 1714, part 1)
 
 - A CI job on the Mac or the Windows PC empties idle slots as soon as less disk is free than a job needs (`PADDOCK_DISK_REFUSE_GIB`, 50 GiB). It did so
-  only below 30 GB, so with 30 to 50 GiB free every job was refused and nothing went.
+  only below 30 GB, so with 30 to 50 GiB free every job was refused and nothing went. When that isn't enough, the job empties its own slot too: it
+  would get the same slot again at every rerun, with the space still in it. A refusal says what was emptied and which slots are held.
 - `PADDOCK_CI_MIN_FREE_GB` is gone. A runner that sets it can drop the line; it changes nothing any more.
 
 ### The developer tool: the push and merge checks say what they could not read (roadmap 1865, part 5)

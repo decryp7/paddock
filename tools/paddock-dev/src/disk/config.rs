@@ -12,8 +12,8 @@ use std::time::Duration;
 
 /// Warn below this much free space (GiB).
 pub const DEFAULT_WARN_GIB: u64 = declared_default(PADDOCK_DISK_WARN_GIB);
-/// The free space, in bytes, under which `./dev disk check` refuses. A CI job empties idle slots below the same level
-/// (`ci_isolation/slotflow.rs`), so that it never refuses while something could still go.
+/// The free space, in bytes, under which `./dev disk check` refuses. Below the same level a CI job
+/// first empties the idle slots and then its own (`ci_isolation/slotflow.rs`, `make_room`).
 pub fn refuse_bytes(args: &CommonArgs, env: &dyn Fn(&str) -> Option<String>) -> u64 {
     let gib = args
         .refuse_gib

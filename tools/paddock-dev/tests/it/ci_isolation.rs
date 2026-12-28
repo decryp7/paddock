@@ -373,6 +373,84 @@ fn a_job_is_refused_for_the_disk_only_after_the_idle_slots_are_emptied() {
     }
 }
 
+/// The space may lie in the slot that the job itself has just taken: the same kind of job always gets that slot again, so without this every
+/// rerun was refused with the space still there (review of 68a51d1ebf). It goes last: not when the idle slots were enough.
+#[test]
+fn a_job_empties_its_own_slot_when_the_idle_ones_were_not_enough() {
+    use paddock_testkit::{Actions, Case, StandIn};
+    let d = tempfile::tempdir().unwrap();
+    let h = Host::new(d.path(), "target target-{name}-{slot} slot\n");
+    let (own, idle) = (h.ci.join("target-app-s1"), h.ci.join("target-app-s3"));
+    let free = |gib: u64| {
+        Actions::new()
+            .stdout("Filesystem 1024-blocks Used Available Capacity Mounted on")
+            .stdout(&format!("disk 1 1 {} 1% /", gib << 20))
+    };
+    // 45 GiB are free until `space` has gone.
+    let df = |name: &str, space: &Path| {
+        StandIn::new(d.path(), name)
+            .answers(free(100))
+            .when(&Case::new().file_exists(space), free(45))
+            .install()
+            .unwrap()
+            .program()
+            .display()
+            .to_string()
+    };
+    for (name, space, own_stays) in [("df-own", &own, false), ("df-idle", &idle, true)] {
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(&idle).unwrap();
+        let env = [
+            ("PADDOCK_DF", &*df(name, space)),
+            ("PADDOCK_DISK_REFUSE_GIB", "50"),
+            ("PADDOCK_CI_KEEP_SLOTS", "3"),
+        ];
+        let acq = h.run(&["acquire"], &env, false);
+        let e = text(&acq.stderr);
+        assert_eq!(h.exported().get("PADDOCK_CI_SLOT").map(String::as_str), Some("s1"));
+        assert_eq!(
+            (acq.status.code(), own.try_exists().unwrap(), idle.try_exists().unwrap()),
+            (Some(0), own_stays, false),
+            "{name}: {e}"
+        );
+        assert!(h.run(&["release"], &[("PADDOCK_CI_KEEP_SLOTS", "3")], true).status.success());
+        std::fs::write(&h.env_file, "").unwrap();
+    }
+}
+
+/// `./dev disk clean` takes no slot, so the refusal itself says what has gone, who holds the rest and what a person can do.
+#[test]
+fn a_refused_job_says_what_was_emptied_and_which_slots_are_held() {
+    let d = tempfile::tempdir().unwrap();
+    let h = Host::new(d.path(), "target target-{name}-{slot} slot\n");
+    // Another job holds s1.
+    assert!(h.run(&["acquire"], &[], false).status.success());
+    let other = h.exported();
+    let held = h.ci.join("target-app-s1");
+    std::fs::create_dir_all(&held).unwrap();
+    std::fs::write(&h.env_file, "").unwrap();
+    let df = paddock_testkit::StandIn::new(d.path(), "df-20")
+        .stdout("Filesystem 1024-blocks Used Available Capacity Mounted on")
+        .stdout(&format!("disk 1 1 {} 1% /", 20_u64 << 20))
+        .install()
+        .unwrap();
+    let df = df.program().display().to_string();
+    let acq = h.run(&["acquire"], &[("PADDOCK_DF", &df), ("PADDOCK_DISK_REFUSE_GIB", "50")], false);
+    let e = text(&acq.stderr);
+    assert_eq!(acq.status.code(), Some(1), "{e}");
+    for part in [
+        "every idle slot and this job's own were emptied first",
+        "s1 busy: job folder",
+        "s2 free",
+        "Free disk on this machine, then run the job again",
+    ] {
+        assert!(e.contains(part), "{part}: {e}");
+    }
+    assert!(held.try_exists().unwrap(), "another job's slot stays: {e}");
+    let back: Vec<(&str, &str)> = other.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    assert!(h.run(&["release"], &back, false).status.success());
+}
+
 #[test]
 fn the_binary_answers_print_binary_with_its_own_path() {
     let out = crate::dev_bin::command().arg("--print-binary").output().unwrap();

@@ -136,18 +136,40 @@ pub fn status(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     Ok(())
 }
 
-/// Removes what `due` lists for the idle slot (`PADDOCK_CI_IDLE_SLOT`). Only under `dev ci slot idle-run`, which holds the slot's lock
-/// throughout: no job can take the slot while its folders go.
-pub fn sweep_slot(ctx: &Ctx, mode: Option<&str>, io: &mut Sinks<'_>) -> R<()> {
-    let s = ctx.get(PADDOCK_CI_IDLE_SLOT.name).unwrap_or("");
-    if !valid_slot(s) {
-        return Err(Stop::die(
-            "sweep-slot runs only under `dev ci slot idle-run` (which holds the slot's lock)",
-        ));
+/// A slot that no other job can take while its folders go: [`empty`] deletes nothing without one.
+struct Held(u32);
+
+impl Held {
+    /// The idle slot of `dev ci slot idle-run`, which holds the slot's lock for as long as this process runs.
+    fn by_idle_run(ctx: &Ctx) -> R<Held> {
+        let s = ctx.get(PADDOCK_CI_IDLE_SLOT.name).unwrap_or("");
+        if !valid_slot(s) {
+            return Err(Stop::die(
+                "sweep-slot runs only under `dev ci slot idle-run` (which holds the slot's lock)",
+            ));
+        }
+        Ok(Held(slot_number(s)))
     }
-    let home = ci_home(ctx)?;
-    let kept = ctx.kept()?;
-    let due = due(ctx, &kept, Path::new(&home), slot_number(s), mode == Some("all"), SystemTime::now())?;
+
+    /// The slot this job has just taken. `Err` says why it isn't known to be this job's.
+    fn by_this_job(ctx: &Ctx, home: &str, slot: &str, token: &str) -> Result<Held, String> {
+        if held_by_us(ctx, home, slot, token)? {
+            Ok(Held(slot_number(slot)))
+        } else {
+            Err("its holder has ended".to_string())
+        }
+    }
+}
+
+/// Removes what `due` lists for the idle slot (`PADDOCK_CI_IDLE_SLOT`). Only under `dev ci slot idle-run`.
+pub fn sweep_slot(ctx: &Ctx, mode: Option<&str>, io: &mut Sinks<'_>) -> R<()> {
+    let held = Held::by_idle_run(ctx)?;
+    empty(ctx, &ctx.kept()?, &ci_home(ctx)?, &held, mode == Some("all"), io)
+}
+
+/// Removes what `due` lists for the slot `held`.
+fn empty(ctx: &Ctx, kept: &Kept, home: &str, held: &Held, all: bool, io: &mut Sinks<'_>) -> R<()> {
+    let due = due(ctx, kept, Path::new(home), held.0, all, SystemTime::now())?;
     say_unread(due.unread, io);
     for (f, why) in due.folders {
         let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
@@ -198,8 +220,8 @@ fn idle_sweep(ctx: &Ctx, home: &str, n: u32, all: bool, io: &mut Sinks<'_>) -> R
     Ok(())
 }
 
-/// Runs `sweep-slot` on every idle slot that has kept folders (the slot's lock held throughout); the job's own held slot is never
-/// touched (its lock is held). With `all`, from the highest slot down, stopping once `floor` bytes are free again, or how much is free is not
+/// Runs `sweep-slot` on every idle slot that has kept folders (the slot's lock held throughout); a slot that a job holds, this one's own too,
+/// is not idle and stays. With `all`, from the highest slot down, stopping once `floor` bytes are free again, or how much is free is not
 /// known.
 fn sweep(ctx: &Ctx, kept: &Kept, home: &str, all: bool, floor: Option<u64>, io: &mut Sinks<'_>) -> R<()> {
     let max = max_slots(ctx)?;
@@ -348,9 +370,7 @@ pub fn acquire(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
         io.say(format!(
             "::error::job-isolation: no slot (paddock-dev exit {code}). Held slots (./dev ci slot status):"
         ));
-        if let Err(stop) = status_to_stderr(ctx, io) {
-            io.say(format!("(they could not be asked: exit {}) {}", stop.code, stop.text));
-        }
+        say_slots(ctx, io);
         io.say(format!(
             "Set PADDOCK_CI_SLOTS on every runner of this host to the pool's maximum (it is {max}), or see ADR 0025, \"Stalled holder\"."
         ));
@@ -381,24 +401,9 @@ pub fn acquire(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
         "job-isolation: slot {slot} (kept folders end in -{slot}); temp folders in {temp}"
     ));
     sweep(ctx, &kept, &home, false, None, io)?;
-    // Below the level at which `./dev disk check` refuses, idle slots give their folders up first.
     let env = |k: &str| ctx.get(k).map(str::to_string);
     let common = CommonArgs::default();
-    let floor = refuse_bytes(&common, &env);
-    match free_bytes(ctx, &home) {
-        Ok(free) if free < floor => {
-            io.say(format!(
-                "::warning::job-isolation: {} free on the CI home's disk, below the {} a job needs (PADDOCK_DISK_REFUSE_GIB); removing idle slots' kept folders, highest slot first",
-                gib(free),
-                gib(floor)
-            ));
-            sweep(ctx, &kept, &home, true, Some(floor), io)?;
-        }
-        Ok(_) => {}
-        Err(why) => io.say(format!(
-            "::warning::job-isolation: free disk on {home} not measured ({why}); no idle slot was emptied for it"
-        )),
-    }
+    let emptied = make_room(ctx, &kept, &home, (&slot, &token), refuse_bytes(&common, &env), io)?;
     // The one refusal, on the CI home's disk and the job's workspace disk.
     let mut paths = vec![PathBuf::from(&home)];
     paths.extend(ctx.get("GITHUB_WORKSPACE").map(PathBuf::from));
@@ -410,9 +415,61 @@ pub fn acquire(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     }
     if code != 0 {
         give_back(ctx, &slot, &token, io);
+        // `./dev disk clean`, which the refusal names, takes no slot.
+        io.say(if emptied {
+            "job-isolation: every idle slot and this job's own were emptied first, and that was not enough; `./dev disk clean` takes nothing of a slot. The slots now:"
+        } else {
+            "job-isolation: no whole slot was emptied for this job; `./dev disk clean` takes nothing of a slot. The slots now:"
+        });
+        say_slots(ctx, io);
+        io.say("job-isolation: next step: a slot that is busy is emptied when its job has ended. Free disk on this machine, then run the job again.");
         return Err(Stop::silent(1));
     }
     Ok(())
+}
+
+/// Below `floor`, the level at which `./dev disk check` refuses, the slots' folders go first: those of the idle slots and, when that was not
+/// enough, those of this job's own slot `(slot, token)`. The job has built nothing yet, and the next one of its kind gets the same slot: with
+/// the space left in it, that job would be refused as well. Whether both have been emptied.
+fn make_room(ctx: &Ctx, kept: &Kept, home: &str, (slot, token): (&str, &str), floor: u64, io: &mut Sinks<'_>) -> R<bool> {
+    // Whether less than `floor` is free; `None`, and said, when that is not known.
+    let low = |stays: &str, io: &mut Sinks<'_>| match free_bytes(ctx, home) {
+        Ok(free) => Some((free < floor).then_some(free)),
+        Err(why) => {
+            io.say(format!(
+                "::warning::job-isolation: free disk on {home} not measured ({why}); {stays}"
+            ));
+            None
+        }
+    };
+    let Some(Some(free)) = low("no idle slot was emptied for it", io) else {
+        return Ok(false);
+    };
+    io.say(format!(
+        "::warning::job-isolation: {} free on the CI home's disk, below the {} a job needs (PADDOCK_DISK_REFUSE_GIB); removing idle slots' kept folders, highest slot first",
+        gib(free),
+        gib(floor)
+    ));
+    sweep(ctx, kept, home, true, Some(floor), io)?;
+    let Some(Some(free)) = low(&format!("this job's own slot {slot} was not emptied for it"), io) else {
+        return Ok(false);
+    };
+    match Held::by_this_job(ctx, home, slot, token) {
+        Ok(held) => {
+            io.say(format!(
+                "::warning::job-isolation: still only {} free; removing the kept folders of this job's own slot {slot}, so it builds from nothing",
+                gib(free)
+            ));
+            empty(ctx, kept, home, &held, true, io)?;
+            Ok(true)
+        }
+        Err(why) => {
+            io.say(format!(
+                "::warning::job-isolation: this job's own slot {slot} was not emptied: that this job holds it is not known ({why})"
+            ));
+            Ok(false)
+        }
+    }
 }
 
 /// Gives the slot back because this job will not run.
@@ -435,6 +492,13 @@ fn ctx_env_with(ctx: &Ctx, slot: &str, token: &str) -> std::collections::HashMap
     env.insert(PADDOCK_CI_SLOT.name.into(), slot.into());
     env.insert(PADDOCK_CI_SLOT_TOKEN.name.into(), token.into());
     env
+}
+
+/// Says which slots are held and by which job folder, or that this could not be asked.
+fn say_slots(ctx: &Ctx, io: &mut Sinks<'_>) {
+    if let Err(stop) = status_to_stderr(ctx, io) {
+        io.say(format!("(they could not be asked: exit {}) {}", stop.code, stop.text));
+    }
 }
 
 fn status_to_stderr(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
@@ -696,6 +760,47 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir(&file).unwrap();
         assert!(held_by_us(&c, &home, "s1", "t").unwrap_err().contains("s1.owner cannot be read"));
+    }
+
+    /// A slot whose owner file names another job's token, or can't be read, may be in use: its folders stay.
+    #[test]
+    fn a_slot_that_is_not_known_to_be_this_jobs_is_not_emptied() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().display().to_string();
+        std::fs::create_dir(d.path().join("slots")).unwrap();
+        let owner = d.path().join("slots/s1.owner");
+        let folder = d.path().join("target-x-s1");
+        std::fs::create_dir(&folder).unwrap();
+        let df = paddock_testkit::StandIn::new(d.path(), "df")
+            .stdout("Filesystem 1024-blocks Used Available Capacity Mounted on")
+            .stdout("disk 1 1 1024 1% /")
+            .install()
+            .unwrap();
+        // The sweep of the idle slots meets the held one, and passes over it.
+        let dev = paddock_testkit::StandIn::new(d.path(), "dev").install().unwrap();
+        let c = ctx(&[
+            ("PADDOCK_DF", &df.program().display().to_string()),
+            ("PADDOCK_DEV", &dev.program().display().to_string()),
+            ("PADDOCK_CI_SLOTS", "1"),
+        ]);
+        let kept = crate::ci_isolation::table::parse_kept("target target-{name}-{slot} slot\n").unwrap();
+        for (unreadable, why) in [(false, "its holder has ended"), (true, "cannot be read")] {
+            if unreadable {
+                std::fs::remove_file(&owner).unwrap();
+                std::fs::create_dir(&owner).unwrap();
+            } else {
+                std::fs::write(&owner, "token=another\n").unwrap();
+            }
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let mut io = super::Sinks {
+                out: &mut out,
+                err: &mut err,
+            };
+            let emptied = super::make_room(&c, &kept, &home, ("s1", "mine"), 50 << 30, &mut io).unwrap();
+            let said = String::from_utf8(err).unwrap();
+            assert!(!emptied && said.contains(why), "{said}");
+            assert!(folder.try_exists().unwrap(), "{said}");
+        }
     }
 
     #[test]
