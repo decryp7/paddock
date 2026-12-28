@@ -96,17 +96,6 @@ fn work(map: &Roadmap, settings: &Settings, sight: &dyn Sight) -> (Vec<Warning>,
             });
         }
     }
-    // A start as urgent is refused then; a return from review is not.
-    let urgent = map.urgent_in(State::Building).len();
-    if urgent > 1 {
-        found.push(Warning {
-            rule: "limit",
-            text: format!(
-                "{urgent} urgent entries in {}, and there is one place: finish one first",
-                settings.name(State::Building)
-            ),
-        });
-    }
     let cards = cards(map);
     let building: Vec<&&Entry> = cards
         .iter()

@@ -48,7 +48,7 @@ pub fn command_with(root: Option<&Path>, member: &str, opts: &Options, rows: &dy
             .with_hint("Say why, for example --old-base-anyway \"hotfix, the newer main work is unrelated\"."));
     }
     refuse_flat_sync_ref(member)?;
-    if let Some(why) = crate::trailers::landing_refusal(member) {
+    if let Some(why) = crate::trailers::measurement_refusal(member) {
         return Err(CliError::usage(why));
     }
     let root = crate::repo_root::repo_root(root)?;

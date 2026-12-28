@@ -209,13 +209,13 @@ fn the_measurement_branches_are_counted_with_the_age_of_the_oldest() {
     all.push(branch("measure/x", 3));
     let one = measurements(&all, "origin/main", NOW).unwrap();
     assert!(
-        one.starts_with("1 measure/* or job/* branch holds commits that origin/main lacks, the oldest 3 d old"),
+        one.starts_with("1 measure/* branch holds commits that origin/main lacks, the oldest 3 d old"),
         "{one}"
     );
-    all.push(branch("job/y", 12));
+    all.push(branch("measure/y", 12));
     let two = measurements(&all, "origin/main", NOW).unwrap();
     assert!(
-        two.starts_with("2 measure/* or job/* branches hold commits that origin/main lacks, the oldest 12 d old"),
+        two.starts_with("2 measure/* branches hold commits that origin/main lacks, the oldest 12 d old"),
         "{two}"
     );
 }

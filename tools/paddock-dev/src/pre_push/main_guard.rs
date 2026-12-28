@@ -67,7 +67,7 @@ pub fn check(root: &Path, stdin: &str, look: &dyn Lookups) -> Option<(Exit, Stri
                 ),
             ));
         }
-        if let Some(why) = crate::trailers::landing_refusal(local_ref) {
+        if let Some(why) = crate::trailers::measurement_refusal(local_ref) {
             return Some((Exit::Findings, format!("::error::pre-push: refused: {why}")));
         }
         if !is_zero(remote) {

@@ -135,12 +135,12 @@ fn open_among(src: &dyn Source, all: &[Listed], base: &str, now: u64, with_trial
     Ok(out)
 }
 
-/// One line about the branches of `all` that never land by their name (`trailers::never_lands`), which stand in no list; nothing when there is none.
+/// One line about the measurement branches of `all`, which stand in no list because they never land; nothing when there is none.
 fn measurements(all: &[Listed], base: &str, now: u64) -> Option<String> {
-    let dates = all.iter().filter(|b| crate::trailers::never_lands(&b.name)).map(|b| b.date);
+    let dates = all.iter().filter(|b| crate::trailers::is_measurement(&b.name)).map(|b| b.date);
     let (count, oldest) = (dates.clone().count(), dates.min()?);
     Some(format!(
-        "{count} measure/* or job/* {} commits that {base} lacks, the oldest {} d old; they never land, so whoever has read a result can delete its branch",
+        "{count} measure/* {} commits that {base} lacks, the oldest {} d old; they never land, so whoever has read a result can delete its branch",
         if count == 1 { "branch holds" } else { "branches hold" },
         now.saturating_sub(oldest) / 86_400
     ))

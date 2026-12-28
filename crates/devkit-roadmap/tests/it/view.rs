@@ -224,27 +224,6 @@ fn over_the_limit_is_named_for_both_places_and_the_urgent_one_is_not_counted() {
     }
 }
 
-/// A return from review can bring a second urgent one into building. Nothing refuses it, so a warning says it.
-#[test]
-fn two_urgent_entries_in_building_are_named() {
-    let urgent = |id, state| {
-        let mut e = with_branch(id, state);
-        e.urgent = Some("main is red".into());
-        e
-    };
-    let eyes = Eyes {
-        worktrees: Ok(vec!["work/1".into(), "work/2".into()]),
-        ..well()
-    };
-    let with = |second| found(&map(vec![urgent(1, State::Building), second]), &eyes);
-    assert!(with(urgent(2, State::Review)).is_empty(), "the control");
-    let said = with(urgent(2, State::Building));
-    assert!(
-        said.len() == 1 && said[0].0 == "limit" && said[0].1.contains("2 urgent entries"),
-        "{said:?}"
-    );
-}
-
 #[test]
 fn what_nobody_answers_is_not_measured_and_never_well() {
     let mut m = cleared();

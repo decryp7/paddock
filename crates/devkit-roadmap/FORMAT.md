@@ -37,7 +37,7 @@ moved = 2026-03-02T09:00:00+08:00
 | `adr` | the decision records it is about |
 | `ready` | handed back while review was taken; it waits for the place |
 | `cleared` | `{ head, review, at }`: the one commit a review cleared; only in `landing` and `done` |
-| `urgent` | why it may pass the limit; one entry in `building` at a time |
+| `urgent` | why it may pass the limit; one unfinished entry in all |
 | `hours`, `due` | the estimate; a date from outside |
 | `source` | whose words or which report it comes from; required for a decision |
 | `done_when`, `evidence` | how one sees that it is finished; the commit, run or file that proves it |

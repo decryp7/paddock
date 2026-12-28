@@ -125,7 +125,7 @@ pub(super) fn check(req: &Request) -> Result<Checked, CliError> {
                 );
             }
             if let [_, member] = merge.parents.as_slice()
-                && let Some(why) = crate::trailers::landing_refusal(&member_branch(&root, &merge, member))
+                && let Some(why) = crate::trailers::measurement_refusal(&member_branch(&root, &merge, member))
             {
                 return Err(CliError::new(Exit::Findings, format!("::error::merge check: {why}")));
             }

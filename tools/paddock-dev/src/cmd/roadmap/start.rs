@@ -17,7 +17,7 @@ pub(crate) struct Args {
     /// Who does it.
     #[arg(long)]
     owner: Option<String>,
-    /// Pass the limit, with the reason. One entry in building may be urgent.
+    /// Pass the limit, with the reason. There is one urgent entry in all.
     #[arg(long, value_name = "REASON")]
     urgent: Option<String>,
 }

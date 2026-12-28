@@ -1,7 +1,7 @@
 //! The changes and what refuses them.
 
 use crate::common::{MONDAY, at, entry, map, now, titled, with_branch};
-use devkit_roadmap::{Clearance, Fields, Landing, Limits, Roadmap, Settings, StartAs, State};
+use devkit_roadmap::{Clearance, Fields, Landing, Limits, Roadmap, StartAs, State};
 
 const ONE: Limits = Limits {
     building: 1,
@@ -176,19 +176,19 @@ fn a_hand_back_while_review_is_taken_waits_and_still_counts_in_building() {
 }
 
 #[test]
-fn one_urgent_entry_in_building_passes_the_limits() {
+fn one_urgent_entry_passes_the_limits_and_there_is_only_one_in_all() {
     let mut m = map(vec![
         with_branch(1, State::Building),
         with_branch(2, State::Review),
         entry(3, State::Next),
         entry(4, State::Next),
-        entry(5, State::Next),
     ]);
     m.start(3, urgent("work/3"), &ONE, &now()).unwrap();
-    let no = m.start(4, urgent("work/4"), &ONE, &now()).unwrap_err();
     assert!(
-        no.why.contains("3 is in building as urgent") && no.next.contains("`roadmap hand-back 3`"),
-        "{no}"
+        m.start(4, urgent("work/4"), &ONE, &now())
+            .unwrap_err()
+            .why
+            .contains("3 is urgent")
     );
     let mut aside = m.clone();
     aside.put(3, State::Next, &now()).unwrap();
@@ -199,19 +199,12 @@ fn one_urgent_entry_in_building_passes_the_limits() {
         State::Review,
         "review is taken, and it passes that limit too"
     );
-    // Nobody builds 3 any more, so its place is free, also while it lands.
-    for lands in [false, true] {
-        let mut m = m.clone();
-        if lands {
-            m.cleared(3, clearance(), &now()).unwrap();
-        }
-        m.start(4, urgent("work/4"), &ONE, &now()).unwrap();
-        // The return of 3 is never refused, and two urgent ones in building are no fault of the files: a warning says it.
-        m.back(3, &now()).unwrap();
-        assert_eq!(m.urgent_in(State::Building).len(), 2);
-        assert_eq!(m.check(&Settings::default()), []);
-        assert!(m.start(5, urgent("work/5"), &ONE, &now()).is_err());
-    }
+    assert!(
+        m.start(4, urgent("work/4"), &ONE, &now()).is_err(),
+        "one in all states, not one in each"
+    );
+    m.done(3, "run 3", &now()).unwrap();
+    m.start(4, urgent("work/4"), &ONE, &now()).unwrap();
 }
 
 #[test]

@@ -105,12 +105,12 @@ fn a_worktree_starts_its_entry_and_a_second_one_is_refused_before_anything_is_ma
 fn a_measurement_takes_no_place_and_no_entry_while_an_item_is_building() {
     let plan = Plan::new();
     assert_eq!(plan.add("w1", &[]).code, 0);
-    for (name, branch) in [("m1", "measure/m1"), ("m2", "measure/deep/m2"), ("j1", "job/free-the-disk")] {
+    for (name, branch) in [("m1", "measure/m1"), ("m2", "measure/deep/m2")] {
         let r = plan.add(name, &["-b", branch]);
         assert_eq!(r.code, 0, "{branch}: {} {}", r.json, r.err);
         assert_eq!(plan.fx.git(&plan.fx.path(name), &["rev-parse", "--abbrev-ref", "HEAD"]), branch);
     }
-    for branch in ["measured/x", "feat/measure/x", "measure", "jobs/x", "feat/job/x"] {
+    for branch in ["measured/x", "feat/measure/x", "measure"] {
         let r = plan.add("w2", &["-b", branch]);
         assert_eq!(r.code, 4, "{branch}: {} {}", r.json, r.err);
     }
