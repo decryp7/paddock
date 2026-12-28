@@ -19,9 +19,14 @@ const FILES: [&str; 6] = [
 ];
 
 fn git(dir: &Path, args: &[&str]) {
-    let mut all = vec!["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
-    all.extend(args);
-    Real.run("git", &all, dir, None).unwrap();
+    #[expect(clippy::disallowed_methods, reason = "git on a repository of the test; the test waits for it")]
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
 /// `<tmp>/origin.git`, whose main has [`FILES`], and `<tmp>/work` on the branch `port`, which has deleted them all.
