@@ -5,6 +5,7 @@
 //! old one. A profile folder is `target/<profile>` or `target/<system>/<profile>`.
 
 use paddock_env::{There, there};
+use std::fs::DirEntry;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -25,17 +26,13 @@ pub struct Count {
 /// # Errors
 /// What could not be read, or that it took longer than `limit`: then no number is known.
 pub fn count(target: &Path, since: SystemTime, limit: Duration) -> Result<Count, String> {
-    let end = Instant::now() + limit;
+    let walk = Walk {
+        end: Instant::now() + limit,
+        limit,
+    };
     let mut count = Count::default();
-    for dir in fingerprints(target)? {
-        if Instant::now() >= end {
-            return Err(format!(
-                "reading {} took longer than {} s",
-                target.display(),
-                limit.as_secs()
-            ));
-        }
-        let Some((marked, built)) = read(&dir, times)? else {
+    for dir in walk.fingerprints(target)? {
+        let Some((marked, built)) = read(&dir, |dir| walk.times(dir))? else {
             continue;
         };
         count.units += 1;
@@ -54,76 +51,91 @@ fn read<T: Default>(path: &Path, read: impl Fn(&Path) -> io::Result<T>) -> Resul
     }
 }
 
-/// The folders in `dir`, links left out.
-fn folders(dir: &Path) -> Result<Vec<PathBuf>, String> {
-    read(dir, |dir| {
+/// One reading of a build folder, with its end.
+struct Walk {
+    end: Instant,
+    limit: Duration,
+}
+
+impl Walk {
+    /// The entries of `dir`. Every listing comes through here, so no large folder outlasts the limit.
+    fn entries(&self, dir: &Path) -> io::Result<Vec<DirEntry>> {
         let mut found = Vec::new();
         for entry in std::fs::read_dir(dir)? {
-            let entry = entry?;
-            if entry.file_type()?.is_dir() {
-                found.push(entry.path());
+            if Instant::now() >= self.end {
+                let why = format!("the reading took longer than {} s", self.limit.as_secs());
+                return Err(io::Error::new(io::ErrorKind::TimedOut, why));
+            }
+            found.push(entry?);
+        }
+        Ok(found)
+    }
+
+    /// The folders in `dir`, links left out.
+    fn folders(&self, dir: &Path) -> Result<Vec<PathBuf>, String> {
+        read(dir, |dir| {
+            let mut found = Vec::new();
+            for entry in self.entries(dir)? {
+                if entry.file_type()?.is_dir() {
+                    found.push(entry.path());
+                }
+            }
+            Ok(found)
+        })
+    }
+
+    /// The fingerprint folders of every unit below `target`, in both layouts.
+    fn fingerprints(&self, target: &Path) -> Result<Vec<PathBuf>, String> {
+        let mut found = Vec::new();
+        for outer in self.folders(target)? {
+            let inside = self.folders(&outer)?;
+            if self.of_profile(&outer, &inside, &mut found)? {
+                continue;
+            }
+            for profile in inside {
+                self.of_profile(&profile, &self.folders(&profile)?, &mut found)?;
             }
         }
         Ok(found)
-    })
-}
+    }
 
-/// The fingerprint folders of every unit below `target`, in both layouts.
-fn fingerprints(target: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut found = Vec::new();
-    for outer in folders(target)? {
-        let inside = folders(&outer)?;
-        if of_profile(&outer, &inside, &mut found)? {
-            continue;
+    /// Adds those of the folder `profile`, which holds the folders `inside`; whether it is a profile's at all.
+    fn of_profile(
+        &self,
+        profile: &Path,
+        inside: &[PathBuf],
+        found: &mut Vec<PathBuf>,
+    ) -> Result<bool, String> {
+        let (old, new) = (profile.join(".fingerprint"), profile.join("build"));
+        if !inside.contains(&old) && !inside.contains(&new) {
+            return Ok(false);
         }
-        for profile in inside {
-            of_profile(&profile, &folders(&profile)?, &mut found)?;
+        found.extend(self.folders(&old)?);
+        for package in self.folders(&new)? {
+            let units = self.folders(&package)?;
+            found.extend(units.into_iter().map(|unit| unit.join("fingerprint")));
         }
+        Ok(true)
     }
-    Ok(found)
-}
 
-/// Adds those of the folder `profile`, which holds the folders `inside`; whether it is a profile's at all.
-fn of_profile(
-    profile: &Path,
-    inside: &[PathBuf],
-    found: &mut Vec<PathBuf>,
-) -> Result<bool, String> {
-    let (old, new) = (profile.join(".fingerprint"), profile.join("build"));
-    if !inside.contains(&old) && !inside.contains(&new) {
-        return Ok(false);
-    }
-    found.extend(folders(&old)?);
-    for package in folders(&new)? {
-        found.extend(
-            folders(&package)?
-                .into_iter()
-                .map(|unit| unit.join("fingerprint")),
-        );
-    }
-    Ok(true)
-}
-
-/// When the unit of the fingerprint folder `dir` was marked and when it was built; `None` when it isn't finished.
-fn times(dir: &Path) -> io::Result<Option<(SystemTime, SystemTime)>> {
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        files.push(entry?);
-    }
-    for json in &files {
-        let path = json.path();
-        if path.extension().is_none_or(|e| e != "json") {
-            continue;
+    /// When the unit of the fingerprint folder `dir` was marked and when it was built; `None` when it isn't finished.
+    fn times(&self, dir: &Path) -> io::Result<Option<(SystemTime, SystemTime)>> {
+        let files = self.entries(dir)?;
+        for json in &files {
+            let path = json.path();
+            if path.extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            let name = path.with_extension("");
+            if let Some(mark) = files.iter().find(|f| f.path() == name) {
+                return Ok(Some((
+                    mark.metadata()?.modified()?,
+                    json.metadata()?.modified()?,
+                )));
+            }
         }
-        let name = path.with_extension("");
-        if let Some(mark) = files.iter().find(|f| f.path() == name) {
-            return Ok(Some((
-                mark.metadata()?.modified()?,
-                json.metadata()?.modified()?,
-            )));
-        }
+        Ok(None)
     }
-    Ok(None)
 }
 
 #[cfg(test)]

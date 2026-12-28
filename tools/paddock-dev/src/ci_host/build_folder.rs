@@ -85,7 +85,7 @@ pub(super) fn used_line(step: &Step<'_>) -> Option<String> {
     })
 }
 
-/// The line for `count`. A build uses units of the builds before it, so a job that marked none of them is a warning.
+/// The line for `count`. A build mostly uses units of the builds before it, so a job that marked none of them says what that can mean.
 fn said(folder: &str, count: &Count) -> String {
     let Count { units, used, built } = count;
     let line = format!("build folder {folder}: {units} units, {used} used by this job, {built} of them built by it");
@@ -93,9 +93,8 @@ fn said(folder: &str, count: &Count) -> String {
         return line;
     }
     format!(
-        "::warning::{line}: no unit of an earlier build carries a mark of this job. Either cargo sets no marks any more, or nothing old could be used: \
-         no cargo build ran here, or a new compiler builds everything again. Next step: if a later job says this too, read \"When a new cargo drops it\" \
-         in crates/devkit-build-sweep/src/marks.rs"
+        "{line}. No unit of an earlier build carries a mark of this job: no cargo build ran here, everything was built again (a new compiler), \
+         or cargo sets no marks any more (crates/devkit-build-sweep/src/marks.rs, \"When a new cargo drops it\")"
     )
 }
 
@@ -380,12 +379,47 @@ mod tests {
         );
     }
 
-    /// A job that finds units of earlier builds and marks none is loud, whether it built something or not.
+    /// A job that finds units of earlier builds and marks none says so, whether it built something or not.
     #[test]
-    fn a_job_without_a_mark_on_an_older_unit_warns() {
-        let warns = |units, used, built| said("t", &Count { units, used, built }).starts_with("::warning::");
-        assert!(warns(5, 0, 0) && warns(5, 2, 2));
-        assert!(!warns(5, 3, 2) && !warns(5, 5, 0) && !warns(2, 2, 2) && !warns(0, 0, 0));
+    fn a_job_without_a_mark_on_an_older_unit_says_what_that_can_mean() {
+        let none = |units, used, built| said("t", &Count { units, used, built }).contains("No unit of an earlier build");
+        assert!(none(5, 0, 0) && none(5, 2, 2));
+        assert!(!none(5, 3, 2) && !none(5, 5, 0) && !none(2, 2, 2) && !none(0, 0, 0));
+    }
+
+    /// The first step of a job and its last one, one after the other: what the first leaves is what the last one needs.
+    #[cfg(unix)]
+    #[test]
+    fn the_last_step_of_a_job_says_what_was_used_since_its_first() {
+        let (d, ws) = fixture(true);
+        let temp = d.path().display().to_string();
+        let (code, out, written, _) = go_with(d.path(), &ws, "macOS", "dyno", "s1", &[("RUNNER_TEMP", &temp)]);
+        assert_eq!(code, 0, "{out}");
+        let mut env: HashMap<String, String> = written
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let unit = Path::new(&env[PADDOCK_BUILD_FOLDER.name]).join("debug/build/a/01/fingerprint");
+        std::fs::create_dir_all(&unit).unwrap();
+        for file in ["lib-a", "lib-a.json"] {
+            std::fs::write(unit.join(file), "x").unwrap();
+        }
+        // The step only looks for sccache here: without a server of the job's own it starts none.
+        paddock_testkit::StandIn::new(d.path(), "sccache")
+            .answers(paddock_testkit::Actions::new().exit(1))
+            .install()
+            .unwrap();
+        env.extend([
+            ("PATH".to_string(), temp.clone()),
+            ("RUNNER_TEMP".to_string(), temp),
+            ("PADDOCK_CGROUP_DIR".to_string(), d.path().join("no-cgroup").display().to_string()),
+        ]);
+        let mut out = Vec::new();
+        assert_eq!(crate::ci_host::sccache_stats::run(&env, &mut out), 0);
+        let out = String::from_utf8(out).unwrap();
+        let line = "build folder target-dyno-s1: 1 units, 1 used by this job, 1 of them built by it\n";
+        assert!(out.contains(line), "{out}");
     }
 
     /// What is released or signed is built by a plain stable cargo.

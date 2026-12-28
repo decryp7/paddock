@@ -23,9 +23,8 @@
 //! with `CARGO_` into its key, so nothing would be found in the cache (measured with sccache 0.22.0 on 28 December 2026: a hit with the
 //! configuration, a miss with the variable). [`VARIABLE`] starts with `__CARGO` and isn't in the key.
 //!
-//! **When a new cargo drops it,** the marks stop without a word. The test `real_cargo.rs` goes red with that cargo, before a new pin lands, and each job
-//! that sees no mark warns in its log. The
-//! way back is to read cargo's messages (`--message-format json` names every unit, also the ready ones) and to keep marks of our own.
+//! **When a new cargo drops it,** the marks stop without a word. The test `real_cargo.rs` goes red with that cargo, before a new pin lands, and a job
+//! that marked no older unit says so in its log. The way back is to read cargo's messages (`--message-format json` names every unit, also the ready ones) and to keep marks of our own.
 
 /// The variable that opens cargo's unstable options, and its value.
 pub const VARIABLE: (&str, &str) = ("__CARGO_TEST_CHANNEL_OVERRIDE_DO_NOT_USE_THIS", "nightly");

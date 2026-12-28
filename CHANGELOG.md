@@ -19,7 +19,7 @@ Conventional Commits; one semver tag for the whole repo.
   its own option `mtime-on-use`. So build output that nobody uses any more can be told from the rest. Nothing is removed yet.
 - The option is unstable, so cargo reads it only with a variable that these builds set. Tags, rehearsals and release jobs build without it. The
   reasons, all that the variable changes and the way back are in `crates/devkit-build-sweep/src/marks.rs`. At its end such a job says in its log how many units of the folder it used and how many of
-  them it built; a job that marked no older unit warns.
+  them it built; a job that marked no older unit says what that can mean.
 
 ### The developer tool: the push and merge checks say what they could not read (roadmap 1865, part 5)
 
