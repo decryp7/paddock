@@ -1111,7 +1111,7 @@ impl Step<'_> {
         let log = self.temp_base().join("s3-guard.log").display().to_string();
         let mut child =
             spawn_s3_guard(&exe, &s3.endpoint, &log).map_err(|e| off(format!("the timeout guard could not be started: {e}")))?;
-        let line = crate::slots::first_line(&mut child, GUARD_START);
+        let line = crate::slots::first_line(child.stdout.take(), GUARD_START);
         let port = line.and_then(|l| match l.trim().strip_prefix("PORT ").map(|p| p.trim().parse::<u16>()) {
             Some(Ok(port)) => Ok(port),
             _ if l.is_empty() => Err("ended without naming its port".to_string()),

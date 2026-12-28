@@ -46,15 +46,14 @@ fn my_uid() -> Result<u32, String> {
             .arg("-u")
             .output()
             .map_err(|why| format!("`id -u` could not be started: {why}"))?;
+        if !out.status.success() {
+            let why = String::from_utf8_lossy(&out.stderr);
+            return Err(format!("`id -u` failed ({}): {}", out.status, why.trim()));
+        }
         let said = String::from_utf8_lossy(&out.stdout);
-        said.trim().parse().map_err(|why| {
-            format!(
-                "`id -u` ({}) said {:?}, which is no user ({why}): {}",
-                out.status,
-                said.trim(),
-                String::from_utf8_lossy(&out.stderr).trim()
-            )
-        })
+        said.trim()
+            .parse()
+            .map_err(|why| format!("`id -u` said {:?}, which is no user ({why})", said.trim()))
     };
     UID.get_or_init(asked).clone()
 }

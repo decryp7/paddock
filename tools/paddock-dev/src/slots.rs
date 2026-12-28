@@ -313,13 +313,13 @@ pub fn acquire(a: &AcquireArgs) -> Result<Report, CliError> {
     acquire_with(a, &exe)
 }
 
-/// What the holder said first (empty when it ended without saying anything). The read happens on its own thread, which ends when the holder
+/// What a holder said first on its output `out` (empty when it ended without saying anything). The read happens on its own thread, which ends when the holder
 /// is stopped (its pipe closes).
 ///
 /// # Errors
 /// It said nothing within `limit`, or what it said can't be read: words that go on after its name.
-pub(crate) fn first_line(child: &mut std::process::Child, limit: Duration) -> Result<String, String> {
-    let out = child.stdout.take().ok_or("was started without a way to answer")?;
+pub(crate) fn first_line(out: Option<impl std::io::Read + Send + 'static>, limit: Duration) -> Result<String, String> {
+    let out = out.ok_or("was started without a way to answer")?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut line = String::new();
@@ -802,21 +802,12 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn a_first_line_that_cannot_be_read_is_not_silence() {
-        let says = |script: &str| {
-            let mut child = paddock_proc::command("sh")
-                .args(["-c", script])
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
-            let line = first_line(&mut child, Duration::from_secs(60));
-            stop(&mut child).unwrap();
-            line
-        };
-        assert_eq!(says("echo PORT 1").unwrap(), "PORT 1\n");
-        assert_eq!(says("exit 0").unwrap(), "");
-        assert!(says("printf '\\377\\n'").unwrap_err().contains("can't be read"));
+        let says = |said: &'static [u8]| first_line(Some(said), Duration::from_secs(60));
+        assert_eq!(says(b"PORT 1\nmore").unwrap(), "PORT 1\n");
+        assert_eq!(says(b"").unwrap(), "");
+        assert!(says(b"\xff\n").unwrap_err().contains("can't be read"));
+        assert!(first_line(None::<&[u8]>, Duration::ZERO).is_err());
     }
 
     /// The holder lives until the job ends, so it must not hold what the step that started it was given (review N1).
