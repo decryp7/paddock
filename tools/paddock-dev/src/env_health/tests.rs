@@ -1151,8 +1151,8 @@ mod real {
 
     #[test]
     fn in_ci_the_emergency_prune_takes_only_the_jobs_own_incremental_data_and_never_old_files_or_the_record() {
-        // The runner's folders are bounded by the slot acquire (its 14-day sweep, the idle eviction under 30 GB free, the refusal under
-        // 50 GiB). Health deletes no file by age: an old file of a build script's OUT_DIR that cargo thinks fresh must stay, and so
+        // The runner's folders are bounded by the slot acquire (its 14-day sweep, the idle eviction and the refusal under 50 GiB
+        // free). Health deletes no file by age: an old file of a build script's OUT_DIR that cargo thinks fresh must stay, and so
         // must the folder's own owner record.
         let tmp = crate::ci_host::canonical_tempdir();
         let home = paddock_env::winpath::real(tmp.path()).unwrap().join("home");

@@ -64,7 +64,6 @@ impl Host {
             .env("PADDOCK_CI_TABLES", &self.tables)
             .env("PADDOCK_CI_SLOTS", "3")
             .env("PADDOCK_CI_KEEP_SLOTS", "1")
-            .env("PADDOCK_CI_MIN_FREE_GB", "0")
             // ER-14: `dev disk check` must not depend on the real disk of the machine running the tests.
             .env("PADDOCK_DISK_WARN_GIB", "0")
             .env("PADDOCK_DISK_REFUSE_GIB", "0")
@@ -311,20 +310,63 @@ fn release_gives_the_slot_back_even_when_the_tables_have_become_unreadable() {
 }
 
 #[test]
-fn a_disk_that_cannot_be_measured_is_said_so_and_the_floor_is_not_pretended_checked() {
+fn a_disk_that_cannot_be_measured_is_said_so_and_empties_no_slot() {
     let d = tempfile::tempdir().unwrap();
     let h = Host::new(d.path(), "target target-{name}-{slot} slot\n");
+    let idle = h.ci.join("target-idle-s3");
+    std::fs::create_dir_all(&idle).unwrap();
     let acq = h.run(
         &["acquire"],
-        &[("PADDOCK_DF", "/usr/bin/false"), ("PADDOCK_CI_MIN_FREE_GB", "30")],
+        &[("PADDOCK_DF", "/usr/bin/false"), ("PADDOCK_DISK_REFUSE_GIB", "50")],
         false,
     );
     assert!(acq.status.success(), "{}", text(&acq.stderr));
     let e = text(&acq.stderr);
     assert!(
-        e.contains("::warning::job-isolation: free disk on ") && e.contains("not measured (") && e.contains("the floor was not checked"),
+        e.contains("::warning::job-isolation: free disk on ") && e.contains("not measured (") && e.contains("no idle slot was emptied"),
         "{e}"
     );
+    assert!(idle.try_exists().unwrap());
+}
+
+/// Idle slots are emptied below the very level at which a job is refused (roadmap 1714): they were emptied below 30 GiB only, so with
+/// 30 to 50 GiB free every job was refused and nothing went.
+#[test]
+fn a_job_is_refused_for_the_disk_only_after_the_idle_slots_are_emptied() {
+    let d = tempfile::tempdir().unwrap();
+    let h = Host::new(d.path(), "target target-{name}-{slot} slot\n");
+    let df = |gib: u64| {
+        paddock_testkit::StandIn::new(d.path(), &format!("df-{gib}"))
+            .stdout("Filesystem 1024-blocks Used Available Capacity Mounted on")
+            .stdout(&format!("disk 1 1 {} 1% /", gib << 20))
+            .install()
+            .unwrap()
+            .program()
+            .display()
+            .to_string()
+    };
+    let idle = h.ci.join("target-idle-s3");
+    for (free, refuse, code, stays) in [(50, "", 0, true), (49, "", 1, false), (49, "49", 0, true)] {
+        std::fs::create_dir_all(&idle).unwrap();
+        let env = [
+            ("PADDOCK_DF", &*df(free)),
+            ("PADDOCK_DISK_REFUSE_GIB", refuse),
+            ("PADDOCK_CI_KEEP_SLOTS", "3"),
+        ];
+        let acq = h.run(&["acquire"], &env, false);
+        let e = text(&acq.stderr);
+        assert_eq!(
+            (acq.status.code(), idle.try_exists().unwrap()),
+            (Some(code), stays),
+            "{free} GiB free, level {refuse:?}: {e}"
+        );
+        assert_eq!(e.matches("::error::").count(), usize::from(code == 1), "one refusal: {e}");
+        if code == 0 {
+            assert!(h.run(&["release"], &[("PADDOCK_CI_KEEP_SLOTS", "3")], true).status.success());
+        }
+        assert!(text(&h.run(&["status"], &[], false).stdout).contains("s1 free"));
+        std::fs::write(&h.env_file, "").unwrap();
+    }
 }
 
 #[test]

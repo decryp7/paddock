@@ -1,4 +1,4 @@
-//! The slot life of a host job: `acquire` (a slot, the job's env lines, the sweep and the free-disk floor), `release`, `status`,
+//! The slot life of a host job: `acquire` (a slot, the job's env lines, the sweep and the free disk), `release`, `status`,
 //! and the sweep of idle slots that runs under `dev ci slot idle-run`. Slots are held by `dev ci slot` (paddock-slots); this module
 //! runs it as the script did (`PADDOCK_DEV ci slot ...`), so the same fake can stand in for it in tests.
 
@@ -6,9 +6,10 @@ use super::folders::{due, max_slots as folders_max_slots};
 use super::home::{ci_home, is_linux, job_temp, native, slot_number, valid_slot};
 use super::table::Kept;
 use super::{Ctx, R, Sinks, Stop, tmpdir};
+use crate::disk::config::{CommonArgs, gib, refuse_bytes};
 use paddock_ci_config::settings::{
-    PADDOCK_CI_HOME, PADDOCK_CI_IDLE_SLOT, PADDOCK_CI_MIN_FREE_GB, PADDOCK_CI_SLOT, PADDOCK_CI_SLOT_TOKEN, PADDOCK_CI_TABLES, PADDOCK_DEV,
-    PADDOCK_DF, PADDOCK_SLOT_WAIT_SECONDS, PADDOCK_SLOT_WAIT_TRIES,
+    PADDOCK_CI_HOME, PADDOCK_CI_IDLE_SLOT, PADDOCK_CI_SLOT, PADDOCK_CI_SLOT_TOKEN, PADDOCK_CI_TABLES, PADDOCK_DEV, PADDOCK_DF,
+    PADDOCK_SLOT_WAIT_SECONDS, PADDOCK_SLOT_WAIT_TRIES,
 };
 use paddock_env::{There, there};
 use std::path::{Path, PathBuf};
@@ -81,12 +82,12 @@ fn pin_tool(ctx: &Ctx) -> Result<String, String> {
     }
 }
 
-/// Whole gigabytes free for this user on the folder's disk. `PADDOCK_DF` replaces the measurement with a `df -Pk`-shaped program (tests);
+/// Bytes free for this user on the folder's disk. `PADDOCK_DF` replaces the measurement with a `df -Pk`-shaped program (tests);
 /// else Windows asks `GetDiskFreeSpaceExW` and the others run `df -Pk`. `Err` says why it could not be measured.
-pub fn free_gb(ctx: &Ctx, folder: &str) -> Result<u64, String> {
+fn free_bytes(ctx: &Ctx, folder: &str) -> Result<u64, String> {
     // The one reader of the machine's disk (decision 805): `df -Pk`, or `GetDiskFreeSpaceExW` on Windows.
     let df = ctx.get(PADDOCK_DF.name).unwrap_or("df");
-    crate::env_health::read::free_bytes(Path::new(folder), df).map(|b| b / (1024 * 1024 * 1024))
+    crate::env_health::read::free_bytes(Path::new(folder), df)
 }
 
 /// The field `key` of the owner file of `slot`, `None` when the file or the field is not there or empty.
@@ -198,7 +199,8 @@ fn idle_sweep(ctx: &Ctx, home: &str, n: u32, all: bool, io: &mut Sinks<'_>) -> R
 }
 
 /// Runs `sweep-slot` on every idle slot that has kept folders (the slot's lock held throughout); the job's own held slot is never
-/// touched (its lock is held). With `all`, from the highest slot down, stopping once the free disk is back above `floor`, or is not known.
+/// touched (its lock is held). With `all`, from the highest slot down, stopping once `floor` bytes are free again, or how much is free is not
+/// known.
 fn sweep(ctx: &Ctx, kept: &Kept, home: &str, all: bool, floor: Option<u64>, io: &mut Sinks<'_>) -> R<()> {
     let max = max_slots(ctx)?;
     let now = SystemTime::now();
@@ -218,7 +220,7 @@ fn sweep(ctx: &Ctx, kept: &Kept, home: &str, all: bool, floor: Option<u64>, io: 
             continue;
         }
         idle_sweep(ctx, &native_home, n, all, io)?;
-        match floor.map(|floor| free_gb(ctx, home).map(|free| free >= floor)) {
+        match floor.map(|floor| free_bytes(ctx, home).map(|free| free >= floor)) {
             None | Some(Ok(false)) => {}
             Some(Ok(true)) => return Ok(()),
             Some(Err(why)) => {
@@ -267,7 +269,7 @@ fn affinity_key(ctx: &Ctx) -> Option<String> {
 }
 
 /// `acquire`: the job's slot (first step of a host job); appends `PADDOCK_CI_SLOT`, `PADDOCK_CI_SLOT_TOKEN`, `PADDOCK_JOB_TEMP`, `TMPDIR`
-/// to `$GITHUB_ENV`; sweeps idle slots; checks the free-disk floor. A Linux container takes no slot.
+/// to `$GITHUB_ENV`; sweeps idle slots; refuses a job when too little disk is free. A Linux container takes no slot.
 pub fn acquire(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     if is_linux(ctx)? {
         io.say("job-isolation: no slot in a Linux container (one job per Linux host; ADR 0025)");
@@ -379,37 +381,30 @@ pub fn acquire(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
         "job-isolation: slot {slot} (kept folders end in -{slot}); temp folders in {temp}"
     ));
     sweep(ctx, &kept, &home, false, None, io)?;
-    let floor: u64 = ctx.digits(PADDOCK_CI_MIN_FREE_GB.name).unwrap_or(30);
-    let measured = |io: &mut Sinks<'_>| match free_gb(ctx, &home) {
-        Ok(free) => Some(free),
-        Err(why) => {
+    // Below the level at which `./dev disk check` refuses, idle slots give their folders up first.
+    let env = |k: &str| ctx.get(k).map(str::to_string);
+    let common = CommonArgs::default();
+    let floor = refuse_bytes(&common, &env);
+    match free_bytes(ctx, &home) {
+        Ok(free) if free < floor => {
             io.say(format!(
-                "::warning::job-isolation: free disk on {home} not measured ({why}); the floor was not checked"
+                "::warning::job-isolation: {} free on the CI home's disk, below the {} a job needs (PADDOCK_DISK_REFUSE_GIB); removing idle slots' kept folders, highest slot first",
+                gib(free),
+                gib(floor)
             ));
-            None
+            sweep(ctx, &kept, &home, true, Some(floor), io)?;
         }
-    };
-    let free = measured(io);
-    if let Some(free) = free.filter(|f| *f < floor) {
-        io.say(format!("::warning::job-isolation: {free} GB free on the CI home's disk, below the floor of {floor} GB (PADDOCK_CI_MIN_FREE_GB); removing idle slots' kept folders, highest slot first"));
-        sweep(ctx, &kept, &home, true, Some(floor), io)?;
-        let again = measured(io);
-        if let Some(free) = again.filter(|f| *f < floor) {
-            io.say(format!("::error::job-isolation: still only {free} GB free on {home}'s disk after removing every idle slot's kept folders (floor {floor} GB). Free disk on the host, then re-run the job."));
-            give_back(ctx, &slot, &token, io);
-            return Err(Stop::silent(1));
-        }
+        Ok(_) => {}
+        Err(why) => io.say(format!(
+            "::warning::job-isolation: free disk on {home} not measured ({why}); no idle slot was emptied for it"
+        )),
     }
-    // `./dev disk check`: one warning under 200 GiB and a refusal under 50 GiB, on the CI home's
-    // disk and the job's workspace disk; the floor above already freed what idle slots held.
+    // The one refusal, on the CI home's disk and the job's workspace disk.
     let mut paths = vec![PathBuf::from(&home)];
     paths.extend(ctx.get("GITHUB_WORKSPACE").map(PathBuf::from));
-    let check = crate::disk::check::CheckArgs {
-        paths,
-        common: crate::disk::config::CommonArgs::default(),
-    };
+    let check = crate::disk::check::CheckArgs { paths, common };
     let mut note = Vec::new();
-    let code = crate::disk::check::run(&check, &|k| ctx.get(k).map(str::to_string), &mut note, io.err);
+    let code = crate::disk::check::run(&check, &env, &mut note, io.err);
     for l in String::from_utf8_lossy(&note).lines() {
         io.say(l);
     }
@@ -566,7 +561,7 @@ fn release_slot(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{affinity_key, free_gb, held_by_us, owner_field};
+    use super::{affinity_key, free_bytes, held_by_us, owner_field};
     use crate::ci_isolation::testkit::{ctx, go};
 
     #[test]
@@ -595,7 +590,7 @@ mod tests {
     #[test]
     fn a_program_that_is_not_df_is_an_unmeasured_disk_not_a_free_one() {
         let c = ctx(&[("PADDOCK_DF", "/nonexistent/df")]);
-        assert!(free_gb(&c, "/").unwrap_err().contains("did not run"));
+        assert!(free_bytes(&c, "/").unwrap_err().contains("did not run"));
     }
 
     #[test]

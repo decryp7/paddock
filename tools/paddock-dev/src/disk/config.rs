@@ -12,6 +12,15 @@ use std::time::Duration;
 
 /// Warn below this much free space (GiB).
 pub const DEFAULT_WARN_GIB: u64 = declared_default(PADDOCK_DISK_WARN_GIB);
+/// The free space, in bytes, under which `./dev disk check` refuses. A CI job empties idle slots below the same level
+/// (`ci_isolation/slotflow.rs`), so that it never refuses while something could still go.
+pub fn refuse_bytes(args: &CommonArgs, env: &dyn Fn(&str) -> Option<String>) -> u64 {
+    let gib = args
+        .refuse_gib
+        .or_else(|| EnvSettings::new(&EnvFn(env)).number(PADDOCK_DISK_REFUSE_GIB));
+    gib.unwrap_or(DEFAULT_REFUSE_GIB) * GIB
+}
+
 /// Refuse below this much free space (GiB).
 pub const DEFAULT_REFUSE_GIB: u64 = declared_default(PADDOCK_DISK_REFUSE_GIB);
 /// A folder used within this many hours is live.
@@ -144,11 +153,7 @@ impl Settings {
                 .or_else(|| st.number(PADDOCK_DISK_WARN_GIB))
                 .unwrap_or(DEFAULT_WARN_GIB)
                 * GIB,
-            refuse_bytes: args
-                .refuse_gib
-                .or_else(|| st.number(PADDOCK_DISK_REFUSE_GIB))
-                .unwrap_or(DEFAULT_REFUSE_GIB)
-                * GIB,
+            refuse_bytes: refuse_bytes(args, env),
             roots,
             containers: DEFAULT_CONTAINERS.iter().map(|s| (*s).to_string()).collect(),
             index,

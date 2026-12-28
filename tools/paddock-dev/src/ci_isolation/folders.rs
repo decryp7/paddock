@@ -92,7 +92,7 @@ pub struct Due {
     pub unread: Vec<String>,
 }
 
-/// What a sweep removes now from slot `n`. With `all`, every folder (the disk is below its floor); for a slot above
+/// What a sweep removes now from slot `n`. With `all`, every folder (too little disk is free); for a slot above
 /// the kept slots, every folder; else the folders no job used for `PADDOCK_CI_ORPHAN_DAYS` (default 14). Folders of a retired
 /// layout are due at once, whatever their age (amendment §1). The old unslotted layout's folders belong to slot 1.
 pub fn due(ctx: &Ctx, kept: &Kept, home: &Path, n: u32, all: bool, now: SystemTime) -> R<Due> {
@@ -119,7 +119,7 @@ fn due_with(ctx: &Ctx, kept: &Kept, home: &Path, n: u32, all: bool, old: &dyn Fn
         let why = if retired.contains(&f) {
             "retired layout: no current layout names it".to_string()
         } else if all {
-            "the disk is below its free floor".to_string()
+            "too little disk is free".to_string()
         } else if n > keep {
             format!("slot s{n} is above the {keep} kept slots")
         } else {
@@ -316,7 +316,7 @@ mod tests {
         let two = names(&due(&c, &kept(), d.path(), 2, false, now).unwrap().folders, d.path());
         assert_eq!(two[0].1, "slot s2 is above the 1 kept slots");
         let all = names(&due(&c, &kept(), d.path(), 2, true, now).unwrap().folders, d.path());
-        assert_eq!(all[0].1, "the disk is below its free floor");
+        assert_eq!(all[0].1, "too little disk is free");
         // A fresh folder of a kept slot is not due.
         assert!(due(&ctx(&[]), &kept(), d.path(), 2, false, now).unwrap().folders.is_empty());
     }
