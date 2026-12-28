@@ -419,7 +419,7 @@ pub fn acquire(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
         io.say(if emptied {
             "job-isolation: every idle slot and this job's own were emptied first, and that was not enough; `./dev disk clean` takes nothing of a slot. The slots now:"
         } else {
-            "job-isolation: no whole slot was emptied for this job; `./dev disk clean` takes nothing of a slot. The slots now:"
+            "job-isolation: whatever was emptied for this job is named above; `./dev disk clean` takes nothing of a slot. The slots now:"
         });
         say_slots(ctx, io);
         io.say("job-isolation: next step: a slot that is busy is emptied when its job has ended. Free disk on this machine, then run the job again.");
