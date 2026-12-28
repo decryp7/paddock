@@ -72,6 +72,36 @@ fn the_code_and_the_register_name_the_same_kept_folders() {
     assert!(one_more.len() == 1 && one_more[0].contains("no-such-folder"), "{one_more:?}");
 }
 
+/// An entry and a name can stay behind when the code that made the folder goes. The names' own file and the tests don't count as use.
+#[test]
+fn every_kept_folder_is_still_asked_for_by_somebody() {
+    let register = register();
+    let ids: Vec<(String, &str)> = crate::kept_names::Kept::ALL.iter().map(|k| (format!("{k:?}"), k.id())).collect();
+    let sources = sources(&repo_root());
+    assert!(sources.len() > 300, "only {} files were read", sources.len());
+    assert_eq!(nobodys(&register, &ids, ELSEWHERE, &sources), Vec::<String>::new());
+
+    let of = |elsewhere: &[(&str, &str, &str)], code: &str| {
+        nobodys(
+            &register,
+            &[("Worktrees".to_string(), "worktrees")],
+            elsewhere,
+            &[("a.rs".to_string(), code.to_string())],
+        )
+    };
+    let line = [("worktrees", "a.rs", "\"wt\"")];
+    assert!(of(&[], "For::Kept(Kept::Worktrees)").is_empty() && of(&line, "join(\"wt\")").is_empty());
+    for (elsewhere, code, says) in [
+        (&[][..], "Kept::WorktreesOfOthers", "nothing asks"),
+        (&line[..], "join(\"other\")", "holds no"),
+        (&line[..], "Kept::Worktrees, \"wt\"", "take its line out"),
+        (&[("gone", "a.rs", "x")][..], "Kept::Worktrees", "no entry"),
+    ] {
+        let said = of(elsewhere, code);
+        assert!(said.len() == 1 && said[0].contains(says), "{code}: {said:?}");
+    }
+}
+
 #[test]
 fn an_entry_needs_a_cap_and_an_eviction_or_says_why_not() {
     let base = "[[entry]]\nid='k'\npath='p'\nshared_by='s'\nkey='k'\nlock='l'\nowner='o'\n";

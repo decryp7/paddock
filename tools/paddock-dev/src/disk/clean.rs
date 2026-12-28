@@ -296,7 +296,11 @@ pub fn run(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, note: &mut dyn F
         return run_locked(a, env, note);
     }
     use crate::wait_lock::LockError;
-    let s = Settings::resolve(&a.common, env);
+    let s = Settings::resolve(
+        crate::kept_names::For::Kept(crate::kept_names::Kept::DiskCleanSchedule),
+        &a.common,
+        env,
+    );
     only_a_tests_folders(&s)?;
     let index = s.index_file()?.to_path_buf();
     let _lock = self_clean::take_lock(&self_clean::lock_dir_of(&index)).map_err(|e| match e {
@@ -320,7 +324,11 @@ pub(super) fn only_a_tests_folders(s: &Settings) -> Result<(), CliError> {
 
 /// [`run`] for a caller that holds the lock (or removes nothing).
 pub(super) fn run_locked(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, note: &mut dyn FnMut(&str)) -> Result<Report, CliError> {
-    let s = Settings::resolve(&a.common, env);
+    let s = Settings::resolve(
+        crate::kept_names::For::Kept(crate::kept_names::Kept::DiskCleanSchedule),
+        &a.common,
+        env,
+    );
     s.located_roots()?;
     let index_path = s.index_file()?.to_path_buf();
     if a.apply
@@ -685,7 +693,13 @@ mod tests {
     #[test]
     fn a_test_run_cleans_only_below_the_temp_folder() {
         let (d, a) = setup();
-        let of = |a: &CleanArgs, set: &dyn Fn(&str) -> Option<String>| only_a_tests_folders(&Settings::resolve(&a.common, set));
+        let of = |a: &CleanArgs, set: &dyn Fn(&str) -> Option<String>| {
+            only_a_tests_folders(&Settings::resolve(
+                crate::kept_names::For::Kept(crate::kept_names::Kept::DiskCleanSchedule),
+                &a.common,
+                set,
+            ))
+        };
         assert!(of(&a, &|_| None).is_ok());
         let elsewhere = Path::new(env!("CARGO_MANIFEST_DIR")).join("no-such-folder");
         let set = |name: &'static str, p: &Path| {

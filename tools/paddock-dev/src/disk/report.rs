@@ -142,7 +142,11 @@ fn totals_text(t: &BTreeMap<State, Totals>) -> String {
 
 /// Runs the report.
 pub fn run(a: &ReportArgs, env: &dyn Fn(&str) -> Option<String>, note: &mut dyn FnMut(&str)) -> Result<Report, CliError> {
-    let s = Settings::resolve(&a.common, env);
+    let s = Settings::resolve(
+        crate::kept_names::For::Kept(crate::kept_names::Kept::DiskCleanSchedule),
+        &a.common,
+        env,
+    );
     s.located_roots()?;
     let index = s.index_file()?.to_path_buf();
     let now = now_secs();

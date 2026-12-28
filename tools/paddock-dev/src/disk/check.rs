@@ -83,7 +83,11 @@ fn largest(s: &Settings) -> Vec<String> {
 
 /// Runs the check; returns the exit code (0, or 1 when a disk is below the refusal level or the answer could not be written).
 pub fn run(a: &CheckArgs, env: &dyn Fn(&str) -> Option<String>, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
-    let s = Settings::resolve(&a.common, env);
+    let s = Settings::resolve(
+        crate::kept_names::For::Reading("the free space, and the sizes that were measured last"),
+        &a.common,
+        env,
+    );
     let df = env(PADDOCK_DF.name).filter(|v| !v.is_empty()).unwrap_or_else(|| "df".to_string());
     let paths = if a.paths.is_empty() {
         vec![std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))]

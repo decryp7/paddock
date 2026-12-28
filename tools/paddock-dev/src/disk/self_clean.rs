@@ -386,7 +386,11 @@ pub fn run_scheduled(
 ) -> Result<paddock_cli::Report, paddock_cli::CliError> {
     use crate::wait_lock::LockError;
     use paddock_cli::{CliError, Report};
-    let s = Settings::resolve(&a.common, env);
+    let s = Settings::resolve(
+        crate::kept_names::For::Kept(crate::kept_names::Kept::DiskCleanSchedule),
+        &a.common,
+        env,
+    );
     super::clean::only_a_tests_folders(&s)?;
     let index = s.index_file()?.to_path_buf();
     let _lock = match take_lock(&lock_dir_of(&index)) {

@@ -102,16 +102,11 @@ const fn declared_default(d: &Decl) -> u64 {
 
 impl Settings {
     /// Flags over environment over defaults; the defaults of the roots and the index come from the dev-targets folder of the
-    /// repository the command runs in.
-    pub fn resolve(args: &CommonArgs, env: &dyn Fn(&str) -> Option<String>) -> Settings {
+    /// repository the command runs in, which is asked for the `purpose` named.
+    pub fn resolve(purpose: crate::kept_names::For, args: &CommonArgs, env: &dyn Fn(&str) -> Option<String>) -> Settings {
         let derive = || {
             let cwd = std::env::current_dir().map_err(|e| format!("the current folder cannot be read: {e}"))?;
-            crate::places::dev_targets(
-                crate::kept_names::For::NothingKept("`./dev disk` looks at every folder there and cleans by the register"),
-                &cwd,
-                env,
-            )
-            .map_err(|e| format!("{e:?}"))
+            crate::places::dev_targets(purpose, &cwd, env).map_err(|e| format!("{e:?}"))
         };
         Settings::resolve_with(args, env, &derive)
     }

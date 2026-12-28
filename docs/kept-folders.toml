@@ -10,7 +10,8 @@
 # In Rust the code itself says which entry a folder belongs to: whoever asks for a root (places.rs, git::state_dir, tool_cache::home,
 # worktree::ops) names it (kept_names::For), and a caller that only reads, or keeps nothing, says why there. `Kept` holds one name for
 # each id here; the test in kept_folders/tests.rs compares them. `sites` are the shell scripts that make such a root, which the test finds by the
-# variables they name (TEXT_MARKERS); one that only reads is a [[derivation]], with the reason.
+# variables they name (TEXT_MARKERS); one that only reads is a [[derivation]], with the reason. crates/ is not asked: a library there
+# knows nothing of this register, and what it keeps for `./dev` stands in ELSEWHERE (kept_folders/register_tests.rs) with the place.
 #
 # An entry with no `cap` or no `eviction` says why in `gap`; the number of gaps only shrinks (kept_folders::MAX_GAPS, ER-46).
 # Review date: 2027-01-31 (ER-41): an entry that no longer exists in code is deleted, a gap that is closed lowers MAX_GAPS.
@@ -211,12 +212,12 @@ eviction = "`./dev sccache restart` replaces the copy (the one that the file `la
 
 [[entry]]
 id = "sccache-run"
-path = "<PADDOCK_DEV_HOME or ~/.paddock-dev>/sccache-run/ (the local compile cache server's current folder, its log sccache.log and the events of its starts events.jsonl)"
+path = "<PADDOCK_DEV_HOME or ~/.paddock-dev>/sccache-run/ (the local compile cache server's current and temporary folder, its log sccache.log and the events of its starts events.jsonl; beside them the small files of its starts: launcher, start-stamp, start-format, start.out, start.lock, probe*, bypass-<port>*, down-<port>*)"
 shared_by = "every worktree of the user (one local server)"
 key = "the user"
-lock = "none for the folder: the server writes its own log, and an event is one appended line"
+lock = "start.lock for a start of the server by the wrapper (one at a time; one older than two minutes is taken over); none for the rest: the server writes its own log, and an event is one appended line"
 owner = "tools/paddock-dev/src/local_sccache.rs (run_folder)"
-cap = "64 MiB for the log (LOG_LIMIT) and 1 MiB for the events (local_sccache/probe.rs EVENTS_LIMIT), each with one older copy"
+cap = "64 MiB for the log (LOG_LIMIT), looked at only when `./dev` starts the server, so it grows past that while one server runs, and 1 MiB for the events (local_sccache/probe.rs EVENTS_LIMIT); each with one older copy"
 eviction = "past its limit a file is moved over its older copy: the log at a start of the server by `./dev`, the events at the next one; the folder itself stays, because the server runs in it"
 
 [[entry]]

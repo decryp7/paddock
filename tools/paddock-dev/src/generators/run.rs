@@ -144,7 +144,12 @@ impl Real {
     pub fn new(root: &Path) -> Real {
         let env: HashMap<String, String> = crate::process_env::vars().collect();
         // The roots `./dev disk` tracks (PADDOCK_DISK_ROOTS, else its defaults): no machine path is named here.
-        let roots = crate::disk::config::Settings::resolve(&crate::disk::config::CommonArgs::default(), &|k| env.get(k).cloned()).roots;
+        let roots = crate::disk::config::Settings::resolve(
+            crate::kept_names::For::Kept(crate::kept_names::Kept::GenCheck),
+            &crate::disk::config::CommonArgs::default(),
+            &|k| env.get(k).cloned(),
+        )
+        .roots;
         let wrapper = crate::local_sccache::Lazy::on_demand(env.clone());
         Real {
             wrapper,

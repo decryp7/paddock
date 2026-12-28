@@ -12,6 +12,132 @@ pub const MAX_GAPS: usize = 2;
 /// Words that name a kept folder's root in scripts and the `dev` wrapper (comment lines are skipped).
 pub const TEXT_MARKERS: &[&str] = &["PADDOCK_DEV_TARGET_DIR", "SCCACHE_DIR", "PADDOCK_DEV_HOME"];
 
+/// The entries that no Rust code of this tool names with `Kept`, because it doesn't ask one of its functions for their root: each with the file
+/// that makes the folder (or still clears it) and a text that stands there. It leaves the list with the folder.
+pub const ELSEWHERE: &[(&str, &str, &str)] = &[
+    // Hooks and scripts.
+    ("recurring-guard", ".claude/hooks/recurring-guard.py", "NAME = \"recurring-guard\""),
+    ("dev-self-build", "dev", "PADDOCK_DEV_TARGET_DIR"),
+    ("run-latest", "scripts/run-latest.sh", "$common/paddock/run-latest"),
+    (
+        "windows-git-copy",
+        "tools/paddock-dev/src/ci_isolation/git_copies.rs",
+        "\"paddock-git-owner\"",
+    ),
+    // In a git folder: git is asked for it.
+    ("worktree-ready", "tools/paddock-dev/src/prerequisites/mod.rs", "\"paddock-ready\""),
+    ("wait-locks", "tools/paddock-dev/src/wait_lock.rs", ".join(\"waits\")"),
+    // A CI runner's own folders, which its machine names.
+    ("sccache-lane", "tools/paddock-dev/src/ci_setup_rust.rs", "{mount}/sccache-{lane}"),
+    (
+        "cargo-downloads",
+        "tools/paddock-dev/src/ci_cargo_downloads.rs",
+        "kept.join(\"registry\")",
+    ),
+    (
+        "ci-runner-kept",
+        "tools/paddock-dev/src/ci_isolation/slotflow.rs",
+        ".join(\"slots\")",
+    ),
+    (
+        "ci-runner-going",
+        "tools/paddock-dev/src/ci_isolation/folders.rs",
+        ".join(\".going\")",
+    ),
+    // The library of `run`, which knows nothing of this register.
+    ("run-state", "tools/paddock-dev/src/run_step.rs", "below(\"run\")"),
+    ("run-logs", "crates/paddock-run/src/config.rs", ".join(\"runs\")"),
+    (
+        "command-rules",
+        "crates/paddock-run/src/rules/copy.rs",
+        "devkit/agent-commands.toml",
+    ),
+    (
+        "run-front",
+        "crates/paddock-run/src/front/install.rs",
+        "const COPY: &str = \"front-\"",
+    ),
+    // Beside another entry's folder, or only cleared.
+    ("pre-push-trees", "tools/paddock-dev/src/pre_push/mod.rs", "base.join(\"trees\")"),
+    (
+        "gen-check-legacy",
+        "tools/paddock-dev/src/safe_remove/leftover.rs",
+        "GEN_CHECK_CONTAINER",
+    ),
+    ("orphan-build-outputs", "tools/paddock-dev/src/disk/clean.rs", "What::Build"),
+];
+
+/// The names in `ids` (as `Kept` writes them and as the register does) whose folder nothing makes any more: no code of `sources` says `Kept::<name>`,
+/// the entry has no script, and [`ELSEWHERE`] doesn't show where it is; and the lines there that are not needed or not true.
+pub fn nobodys(register: &Register, ids: &[(String, &str)], elsewhere: &[(&str, &str, &str)], sources: &[(String, String)]) -> Vec<String> {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let used = |name: &str| {
+        let whole = format!("Kept::{name}");
+        let after = |(_, text): &(String, String)| text.split(&whole).skip(1).any(|rest| !rest.starts_with(word));
+        sources.iter().any(after)
+    };
+    let script = |id: &str| register.entries.iter().any(|e| e.id == id && !e.sites.is_empty());
+    let mut out = Vec::new();
+    for (name, id) in ids {
+        let line = elsewhere.iter().find(|(i, _, _)| i == id);
+        match (used(name) || script(id), line) {
+            (true, None) => {}
+            (true, Some(_)) => out.push(format!("`{id}` is named by the code: take its line out of ELSEWHERE")),
+            (false, None) => out.push(format!(
+                "nothing asks for the folder of `{id}` (`Kept::{name}`): if its code is gone, delete the entry and the name; else name it at the call, or add where it is made to ELSEWHERE"
+            )),
+            (false, Some((_, file, text))) if !sources.iter().any(|(f, t)| f == file && t.contains(text)) => out.push(format!(
+                "`{id}`: {file} holds no `{text}` any more: if the folder is gone, delete the entry, the name and this line of ELSEWHERE; else correct the line"
+            )),
+            (false, Some(_)) => {}
+        }
+    }
+    let known = |id: &&str| ids.iter().any(|(_, i)| i == id);
+    out.extend(
+        elsewhere
+            .iter()
+            .filter(|(id, _, _)| !known(id))
+            .map(|(id, _, _)| format!("ELSEWHERE names `{id}`, which is no entry")),
+    );
+    out
+}
+
+/// The production code of this tool, and the files of [`ELSEWHERE`]: path and text, without their test modules.
+pub fn sources(root: &Path) -> Vec<(String, String)> {
+    let mut files: Vec<String> = ELSEWHERE.iter().map(|(_, f, _)| f.to_string()).collect();
+    let mut left = vec![root.join("tools/paddock-dev/src")];
+    while let Some(dir) = left.pop() {
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let e = e.unwrap();
+            let p = e.path();
+            let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+            if e.file_type().unwrap().is_dir() {
+                left.push(p);
+            } else if rel.ends_with(".rs") && !paddock_repo_graph::model::os::is_test_file(&rel) {
+                files.push(rel);
+            }
+        }
+    }
+    files.sort();
+    files.dedup();
+    let read = |f: String| {
+        let text = std::fs::read_to_string(root.join(&f)).unwrap_or_else(|e| panic!("{f} cannot be read: {e}"));
+        // Each `mod ... {` of tests goes, up to the brace at the start of a line that ends it.
+        let mut parts = text.split("\n#[cfg(test)]\nmod ");
+        let mut code = parts.next().unwrap_or_default().to_string();
+        for part in parts {
+            let inline = part.lines().next().is_some_and(|l| l.ends_with('{'));
+            code.push_str(if inline {
+                part.split_once("\n}\n").map_or("", |(_, after)| after)
+            } else {
+                part
+            });
+        }
+        (f, code)
+    };
+    files.into_iter().map(read).collect()
+}
+
 /// One declared kept folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {

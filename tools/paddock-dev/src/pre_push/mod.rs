@@ -67,11 +67,11 @@ use crate::git_ask::Ancestry;
 use crate::plan::{Request, planned_with_graph};
 use crate::run_step::ROW_CAP;
 use crate::safe_remove::leftover::{self, Look, Stays, What};
-use crate::worktree::git::Folder;
+use crate::worktree::git::{Folder, Repo};
 use clap::Args;
 use exec::{Kind, RealExec, Row, RunOpts, run_all_detailed};
 use gates::{Change, Facts};
-use paddock_ci_config::settings::{PADDOCK_ACCEPT_NOT_MEASURED, PADDOCK_GATE_WATCHDOG, PADDOCK_PREPUSH_WORKTREES, PADDOCK_WORKTREE_ROOT};
+use paddock_ci_config::settings::{PADDOCK_ACCEPT_NOT_MEASURED, PADDOCK_GATE_WATCHDOG, PADDOCK_PREPUSH_WORKTREES};
 use paddock_cli::{CliError, Exit, Report};
 use paddock_env::{There, there, winpath};
 use paddock_repo_graph::GitHistory;
@@ -357,19 +357,17 @@ fn sweep_stale(main: &Path, trees: &Path, builds: Builds, alive: &dyn Fn(u32, u6
 }
 
 /// The folder pre-push worktrees and kept build folders go under: `PADDOCK_PREPUSH_WORKTREES`, else a `pre-push` folder in the
-/// project's worktree root (the one `./dev worktree` uses: git config `paddock.worktreeRoot`, then `PADDOCK_WORKTREE_ROOT`). Never
+/// project's worktree root ([`crate::worktree::ops::root_setting`]). Never
 /// under the home folder (ER-14, as heavy.sh refuses a build folder there).
 fn work_base(main: &Path, env: &HashMap<String, String>) -> Result<PathBuf, CliError> {
     let base = if let Some(v) = env.get(PADDOCK_PREPUSH_WORKTREES.name).filter(|v| !v.is_empty()) {
         PathBuf::from(v)
-    } else if let Some(v) = Git::new(main)
-        .setting(&[], "paddock.worktreeRoot")
-        .map_err(|why| CliError::failure(format!("The folder for the pre-push worktrees is not known: {why}.")))?
-        .filter(|v| !v.is_empty())
-    {
-        PathBuf::from(v).join("pre-push")
-    } else if let Some(v) = env.get(PADDOCK_WORKTREE_ROOT.name).filter(|v| !v.is_empty()) {
-        PathBuf::from(v).join("pre-push")
+    } else if let Some(root) = crate::worktree::ops::root_setting(
+        crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushTargets),
+        &Repo::discover(main).map_err(|e| CliError::failure(format!("The folder for the pre-push worktrees is not known: {e}.")))?,
+        &|k| env.get(k).cloned(),
+    )? {
+        root.join("pre-push")
     } else {
         return Err(CliError::failure("There is no folder for the pre-push worktrees.").with_hint(
             "Set PADDOCK_PREPUSH_WORKTREES, or `git config paddock.worktreeRoot <folder>` once (the root `./dev worktree` uses).",

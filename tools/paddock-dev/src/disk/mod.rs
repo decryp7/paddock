@@ -122,7 +122,11 @@ pub fn command(c: DiskCommand) -> Result<Report, CliError> {
 }
 
 fn scan_command(a: &ScanArgs) -> Result<Report, CliError> {
-    let s = config::Settings::resolve(&a.common, &env);
+    let s = config::Settings::resolve(
+        crate::kept_names::For::Kept(crate::kept_names::Kept::DiskCleanSchedule),
+        &a.common,
+        &env,
+    );
     s.located_roots()?;
     let index_path = s.index_file()?.to_path_buf();
     let now = crate::worktree::note::now_secs();
