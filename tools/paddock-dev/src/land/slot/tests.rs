@@ -713,6 +713,34 @@ fn a_file_saved_while_ci_ran_is_foreign_to_the_next_claim_and_what_was_recorded_
     );
 }
 
+/// The list before the wait failed: it is not made again at the end, where a file saved meanwhile would count as the landing's and the next
+/// claim would delete it. What the refusal says to do then works.
+#[test]
+fn a_file_saved_while_ci_ran_stays_also_when_the_list_before_the_wait_failed() {
+    let f = fixture();
+    git_in(&f.main, &["config", SETTING, "1"]);
+    let mut slot = slot_of(f.claim("one", &f.b));
+    let path = slot.path().to_path_buf();
+    let index = Path::new(git_in(&path, &["rev-parse", "--absolute-git-dir"]).trim()).join("index");
+    let good = std::fs::read(&index).unwrap();
+    std::fs::write(&index, "junk").unwrap();
+    slot.record_untracked();
+    let said = slot.files_not_known("why");
+    assert!(said.contains("They stay") && said.contains(" status` lists them"), "{said}");
+    std::fs::write(&index, good).unwrap();
+    let saved = path.join("saved-during-the-wait.txt");
+    std::fs::write(&saved, "x").unwrap();
+    slot.finish();
+    let why = busy_of(f.claim("two", &f.b));
+    assert!(
+        why[0].contains("saved-during-the-wait.txt") && why[0].contains("save what you need and delete them"),
+        "{why:?}"
+    );
+    assert!(saved.try_exists().unwrap(), "it is not deleted");
+    std::fs::remove_file(&saved).unwrap();
+    assert_eq!(slot_of(f.claim("three", &f.b)).index(), 1, "the way out of the refusal");
+}
+
 /// A folder stands where the record belongs: whether the slot is land's own is not known, so it is not used, and nothing in it changes.
 #[test]
 fn a_slot_whose_record_cannot_be_read_is_not_used_and_says_why() {
@@ -735,7 +763,7 @@ fn files_that_cannot_be_listed_at_the_end_are_said_and_leave_no_list() {
     std::fs::write(Path::new(index.trim()).join("index"), "junk").unwrap();
     let lines = slot.finish();
     assert!(
-        lines[0].contains("is not recorded whole") && lines[0].contains("git ls-files"),
+        lines[0].contains("which files the landing left") && lines[0].contains("git ls-files"),
         "{lines:?}"
     );
     let rec = Record::parse(&std::fs::read_to_string(land_record_path(&f.repo(), 1)).unwrap()).unwrap();

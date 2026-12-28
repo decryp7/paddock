@@ -31,7 +31,7 @@ pub fn subject_of(root: &Path, sha: Option<&str>) -> Subject {
 }
 
 /// The head and a SHA-256 of the working tree's state (`git diff HEAD` and the untracked files' names): what a generator check
-/// that reads files is a check of. When git cannot answer one of them, both are `unknown`, which matches no commit and no other state, and a
+/// that reads files is a check of. Without a repository there is no commit to compare with: both are `unknown`. When git cannot answer one of them, both are `unknown`, which matches no commit and no other state, and a
 /// warning says why: a digest of only the answers there were would look like that of a clean tree.
 pub fn working_tree(root: &Path) -> Subject {
     use sha2::{Digest, Sha256};
@@ -44,13 +44,10 @@ pub fn working_tree(root: &Path) -> Subject {
         }
         Ok::<_, crate::git::GitError>((head, crate::input_hash::hex(&h.finalize())))
     };
-    let (head, hex) = state().unwrap_or_else(|why| {
-        crate::log_text::eline(&format!(
-            "::warning::the state of the files in {} is not known: {why}",
-            root.display()
-        ));
-        ("unknown".into(), "unknown".into())
-    });
+    let not_known = format!("the state of the files in {} is not known", root.display());
+    let (head, hex) = crate::git::repository_above(root)
+        .and_then(|_| crate::log_text::or_warn(state(), &not_known))
+        .unwrap_or_else(|| ("unknown".into(), "unknown".into()));
     Subject::Files {
         head: paddock_cli::outcome::Sha::new(head),
         digest: paddock_cli::outcome::Sha256::new(hex),
