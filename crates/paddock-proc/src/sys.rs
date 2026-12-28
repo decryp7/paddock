@@ -845,15 +845,25 @@ pub fn end_if(id: crate::ProcessId) -> crate::Ending {
         );
         if h.is_null() {
             // Gone, or not ours to end: say which without acting.
-            return Ending::of(holder(id, start_time(id.pid())), false);
+            let why = std::io::Error::last_os_error();
+            let ending = Ending::of(holder(id, start_time(id.pid())), false);
+            if ending == Ending::Refused {
+                log::warn!("Could not open {id} to end it: {why}");
+            }
+            return ending;
         }
         let found = holder(id, creation_time(h));
         let sent = found == crate::Holder::Same && TerminateProcess(h, 1) != 0;
+        let why = std::io::Error::last_os_error();
         // Terminating a process that already exited fails with ACCESS_DENIED: that is gone, not refused.
         let mut code = 0u32;
         let exited = !sent && GetExitCodeProcess(h, &raw mut code) != 0 && code != STILL_ACTIVE;
         CloseHandle(h);
-        crate::identity::ending_after_kill(found, sent, exited)
+        let ending = crate::identity::ending_after_kill(found, sent, exited);
+        if ending == Ending::Refused {
+            log::warn!("The system did not end {id}: {why}");
+        }
+        ending
     }
 }
 

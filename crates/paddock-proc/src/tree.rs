@@ -461,7 +461,8 @@ pub(crate) fn kill_tree_on(
 
 /// The most looks at what is ended while nothing changes: the pauses add up to 0.9 s. A program that got its signal needs processor time to
 /// end. Measured on macOS with 48 chains of programs at once, load 60 to 170 (25 December 2026): in 7,680 ends nothing changed for 16 looks
-/// and 920 ms at most. The bound of 16 looks that stood here failed 2 of 3,840.
+/// and 920 ms at most. The bound of 16 looks that stood here failed 2 of 3,840. On Windows 240 jobs with 1,200 programs, `du` among them, were
+/// empty after 5 ms at most, idle and with every processor in use (run 13096, 29 December 2026).
 pub(crate) const LOOKS: u64 = 64;
 
 /// The most looks at a group that keeps changing, so that a program that starts others without an end can't hold up its own end. Measured on

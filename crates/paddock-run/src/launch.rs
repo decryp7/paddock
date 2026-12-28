@@ -16,6 +16,7 @@
 //! | the disk does not answer the test of its speed (`launch/disk.rs`) | nobody waits for that test, nor for the free room of the disk: neither the readings nor a stop nor the step's end; not tried: the system itself may keep this process until the disk answers |
 //! | the launcher's own loop fails | it waits for the command and passes its result on |
 //! | the launcher is told to stop | it passes the signal on and gives the command and the programs below it the same time to end; then it ends what still runs, by identity and wherever it went, one started during the stop included but not one whose parent ends before the next look (every 50 ms and a look's own time), and gives the step's result; after a second it says what it waits for, and a signal after that line ends the wait (one before it is the first one again, passed on by a parent as well) |
+//! | a program is still there when the step's end is over (`launch/outlast.rs`) | it is told to end once more, and its end is waited for; lines say what the system answered, and after how long it ended or that it is still there. A stop ends this wait |
 //! | the launcher is killed | the step's programs are ended (the job object on Windows, [`paddock_proc::guardian`] on Unix, not as root) |
 //!
 //! **What the step leaves running.** After a good step it is let go: a compiler cache's server is meant to stay. After a failed or cancelled
@@ -30,6 +31,7 @@ mod disk;
 mod judge;
 mod local;
 mod machine;
+mod outlast;
 mod output;
 mod record;
 mod tree;
@@ -514,6 +516,14 @@ fn run_waiting(
         let both: Vec<&str> = names.as_deref().into_iter().chain(held).collect();
         tell(&both.join(". "));
     }
+    // Nobody could be told while the step's own lines are stuck, so then nobody waits either.
+    let leftover = if through {
+        outlast::waited_for(&outlast::ThisStep::now(stop), leftover, &mut |line| {
+            tell(line)
+        })
+    } else {
+        leftover
+    };
     if let Some(told) = told_of(&leftover) {
         tell(&told);
     }
@@ -689,6 +699,9 @@ thread_local! {
     static AS_A_PERSON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// What the next [`end_all`] on this thread says: no test can make a program that the system does not end.
     static LEFTOVER: std::cell::Cell<Option<Leftover>> = const { std::cell::Cell::new(None) };
+    /// Whether the system refuses every order to end a program that the step's end has left, and nobody waits for one: no test can make such
+    /// a program.
+    static KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Who is still there when the command of the next step on this thread has ended: no test can make a member of its group unreadable.
     static BEHIND: std::cell::Cell<Option<Leftover>> = const { std::cell::Cell::new(None) };
     /// Programs that the launcher on this thread cannot look at.

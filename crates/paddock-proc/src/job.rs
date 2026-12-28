@@ -98,6 +98,21 @@ fn members_of(
     Some(Members { ids, unread })
 }
 
+/// Who is left in a job that was never seen empty: `named` was read then, and `pids` reads its list once more.
+fn left_in(
+    named: Option<crate::Leftover>,
+    pids: impl FnOnce() -> Option<Vec<u32>>,
+) -> crate::Leftover {
+    match named {
+        Some(left) if left != crate::Leftover::Nobody => left,
+        // The last ones left between the two readings.
+        _ if pids().is_some_and(|pids| pids.is_empty()) => crate::Leftover::Nobody,
+        _ => crate::Leftover::NotKnown(
+            "the system does not say which programs are left in the job".into(),
+        ),
+    }
+}
+
 impl Job {
     /// The ids of the processes in the job (the child and every helper it started, even orphans), read from the job itself:
     /// no walk of the machine's process list. At most [`crate::MAX_TREE`] ids; `None` when the job cannot be queried.
@@ -272,13 +287,7 @@ impl Job {
             // pace: as for a process group; LOOKS bounds the wait
             std::thread::sleep(crate::tree::pause_of(look));
         }
-        // It was never seen empty, so that nobody is named now is no answer either.
-        match self.members().map(Members::left) {
-            Some(left) if left != crate::Leftover::Nobody => left,
-            _ => crate::Leftover::NotKnown(
-                "the system does not say which programs are left in the job".into(),
-            ),
-        }
+        left_in(self.members().map(Members::left), || self.pids())
     }
 }
 
@@ -322,6 +331,21 @@ mod tests {
             matches!(&both, Leftover::Programs(ids, Some(why)) if *ids == [id(1)] && why.contains("process 3 ")),
             "{both:?}"
         );
+    }
+
+    /// That nobody is named means "nobody" only when the job's list is empty too.
+    #[test]
+    fn a_job_that_was_not_empty_has_nobody_only_when_its_list_says_so() {
+        use crate::Leftover;
+        let not_known = |left: Leftover| matches!(left, Leftover::NotKnown(_));
+        for named in [None, Some(Leftover::Nobody)] {
+            assert_eq!(left_in(named.clone(), || Some(vec![])), Leftover::Nobody);
+            assert!(not_known(left_in(named.clone(), || Some(vec![7]))));
+            assert!(not_known(left_in(named, || None)));
+        }
+        let one = crate::ProcessId::new(7, crate::StartTime::from_micros(1));
+        let one = Leftover::Programs(vec![one], None);
+        assert_eq!(left_in(Some(one.clone()), || Some(vec![])), one);
     }
 
     /// The system's own answers: nobody has the first number, this program is in no such job, and the system process says nothing to a user

@@ -13,7 +13,11 @@ Conventional Commits; one semver tag for the whole repo.
 - `./dev ci dispatch --landing` starts no run while `./dev land` would still add a commit to the branch, and names the commit.
 - A branch that repairs a source file that is no text on main can be pushed. `./dev check unresolved` refused it. Every other file is compared as
   always; what stands in the repaired file can't be, so the check names each open reference in it.
-- The push prints the warnings of its green rows, at most five for each row. They stood only in the row's log.
+- The push prints the warnings of its green rows; they stood only in the row's log. A row with more than five shows how many there are and its log. A
+  row that rests on an earlier run shows none, and `./dev land` keeps them in the log of its push check.
+- `./dev run` tells a program that is still there at a step's end to end once more, waits for it, and says after how long it ended or that it is still
+  there. It named a program after 0.9 s and looked no more. Why `du.exe` was still there in CI run 12987 is not known: on Windows 1,200 ends took 5 ms at
+  most. Why the test's end had left it there is known: Git's bash starts its programs outside of the job that nextest gives a test.
 - C201 and C186 print the right rule number: C201 printed the number of a decision, C186 one of the playbook. A check that belongs to no rule prints none.
 
 ### CI runners: idle job slots are emptied before a job is refused for the disk (roadmap 1714, part 1)

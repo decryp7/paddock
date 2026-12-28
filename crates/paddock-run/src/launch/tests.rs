@@ -679,6 +679,7 @@ fn a_step_whose_end_left_somebody_says_so_to_the_person_and_to_the_record() {
         ),
     ] {
         LEFTOVER.set(Some(answer.clone()));
+        KEPT.set(true);
         let target = Arc::new(Errors::default());
         let (ended, r) = launched_to(target.clone(), "sleep", None, true);
         assert_eq!(ended.by, By::Stop(15));
@@ -709,6 +710,24 @@ fn a_step_whose_end_left_somebody_says_so_to_the_person_and_to_the_record() {
             .any(|(p, end)| p == id && end.outcome == Outcome::NotEnded);
         assert_eq!(still, matches!(answer, Leftover::Programs(..)));
     }
+    KEPT.set(false);
+    // The end comes a moment later: it is waited for, and neither the person nor the record hears that somebody still runs.
+    LEFTOVER.set(Some(Leftover::Programs(vec![id], None)));
+    let target = Arc::new(Errors::default());
+    let (_, r) = launched_to(target.clone(), "sleep", None, true);
+    let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+    let after = said.lines().find(|l| l.contains(" s ended: "));
+    let after = after.unwrap_or_else(|| panic!("{said}"));
+    assert!(after.contains(&format!("({})", id.pid())), "{said}");
+    assert!(!said.contains("Look at the machine's list"), "{said}");
+    let left = r
+        .lines
+        .iter()
+        .any(|l| matches!(&l.event, Event::Fact(Fact::Leftover(_))));
+    let not_ended = programs_of(&r)
+        .iter()
+        .any(|(_, end)| end.outcome == Outcome::NotEnded);
+    assert!(!left && !not_ended);
     assert_eq!(helper.kill(), Leftover::Nobody);
 }
 
