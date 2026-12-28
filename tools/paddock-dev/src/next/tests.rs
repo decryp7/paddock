@@ -308,6 +308,30 @@ fn a_command_counts_in_its_own_folder_and_an_unread_one_may_be_there() {
     assert_eq!(nowhere, Err(NO_FOLDER));
 }
 
+/// The newest commit or the newest changed file, also a new one deep in a folder; not one that git ignores.
+#[test]
+fn the_newest_change_of_a_checkout_is_its_commit_or_a_changed_file() {
+    let w = world();
+    let place = w.place(&YES, Fake::default());
+    let commit: i64 = git(&w.root, &["log", "-1", "--format=%ct"]).parse().unwrap();
+    let write = |name: &str, at: i64| {
+        let file = w.root.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "tables").unwrap();
+        let at = std::time::UNIX_EPOCH + Duration::from_secs(at.unsigned_abs());
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(at).unwrap();
+    };
+    assert_eq!(place.changed("feat/tide"), Fact::Is(Some(commit)));
+    write("older.txt", commit - 500);
+    assert_eq!(place.changed("feat/tide"), Fact::Is(Some(commit)));
+    write("deep/in/new.txt", commit + 500);
+    assert_eq!(place.changed("feat/tide"), Fact::Is(Some(commit + 500)));
+    std::fs::write(w.root.join(".git/info/exclude"), "made/\n").unwrap();
+    write("made/by-a-build.txt", commit + 900);
+    assert_eq!(place.changed("feat/tide"), Fact::Is(Some(commit + 500)));
+    assert_eq!(place.changed("feat/checked-out-nowhere"), Fact::Is(None));
+}
+
 /// `name:branch` in the roadmap.
 #[test]
 fn a_branch_of_another_repository_is_not_known_here() {
@@ -317,6 +341,7 @@ fn a_branch_of_another_repository_is_not_known_here() {
     assert_eq!(place.holds(far, HEAD).not_known(), Some(ELSEWHERE));
     assert_eq!(place.red(far).not_known(), Some(ELSEWHERE));
     assert_eq!(place.command(far).not_known(), Some(ELSEWHERE));
+    assert_eq!(place.changed(far).not_known(), Some(ELSEWHERE));
 }
 
 /// Somebody copies the line into a shell.
@@ -337,7 +362,7 @@ fn a_source_that_cannot_be_read_is_no_answer() {
     type Ask = fn(&Place<'_>) -> Option<&'static str>;
     let command: Ask = |p| p.command("feat/tide").not_known();
     let no_git: Break = |_, root| std::fs::write(root.join(".git/HEAD"), "torn").unwrap();
-    let rows: [(&str, Break, Ask, &str); 6] = [
+    let rows: [(&str, Break, Ask, &str); 7] = [
         (
             "the lock of the waits",
             |p, root| {
@@ -357,6 +382,12 @@ fn a_source_that_cannot_be_read_is_no_answer() {
             "where the branch is",
         ),
         ("git, for the checkouts", no_git, command, "where the branch is checked out"),
+        (
+            "the changed files",
+            |_, root| std::fs::write(root.join(".git/index"), "torn").unwrap(),
+            |p| p.changed("feat/tide").not_known(),
+            "the changes in its checkout",
+        ),
         (
             "the state of the checkout",
             |p, root| {

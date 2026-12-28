@@ -5,6 +5,7 @@
 //! - [`Facts::read`]: asks the eyes about every entry that somebody has begun.
 //! - [`judge`]: decides, and does nothing else. A [`Finding`] needs all its facts; what is not known stands in [`Judged::not_known`].
 //! - [`page`] and [`json`]: the same for a person and for a program. The commands on it are the caller's ([`Steps`]).
+//! - [`Session`] and [`helpers`]: how many helpers work in a session of agents. The adapter of a harness is the caller's.
 //! - [`Without`]: what a project says it doesn't have.
 //!
 //! The crate names no project, server, person or tool.
@@ -14,9 +15,11 @@
 mod fact;
 mod finding;
 mod said;
+mod sign;
 mod without;
 
 pub use fact::{Active, Clearance, Eyes, Fact, Facts, Landing, Nightly, RedRun, Stage, Work};
 pub use finding::{Finding, Judged, Kind, Maybe, NotKnown, What, judge};
 pub use said::{Steps, json, page};
+pub use sign::{Session, TurnEnd, helpers};
 pub use without::Without;

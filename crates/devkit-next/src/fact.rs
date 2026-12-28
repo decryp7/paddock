@@ -1,5 +1,6 @@
 //! The facts, and the port they come through.
 
+use crate::sign::fresh;
 use devkit_roadmap::{Entry, Roadmap, Settings, Stand};
 
 /// One fact.
@@ -77,7 +78,9 @@ pub trait Eyes {
     fn red(&self, branch: &str) -> Fact<Option<RedRun>>;
     /// Whether a command runs, or waits with an end, in the checkout of `branch`.
     fn command(&self, branch: &str) -> Fact<bool>;
-    /// How many helpers work in the session that asks. One whose last sign of life is older than the limit doesn't count.
+    /// When something changed last in the checkout of `branch`, in seconds; `None` when it is checked out nowhere.
+    fn changed(&self, branch: &str) -> Fact<Option<i64>>;
+    /// How many helpers work in the session that asks ([`crate::helpers`]).
     fn helpers(&self) -> Fact<usize>;
 }
 
@@ -120,6 +123,8 @@ pub struct Active {
     pub red: Fact<Option<RedRun>>,
     /// Whether a command runs in the checkout of one of them.
     pub command: Fact<bool>,
+    /// Whether something changed in one of these checkouts a short time ago.
+    pub fresh: Fact<bool>,
 }
 
 /// How far an entry is.
@@ -147,11 +152,11 @@ pub struct Clearance {
 }
 
 impl Facts {
-    /// Asks `eyes` about the work in `map`. A roadmap that could not be read is a reason instead.
-    pub fn read(map: Fact<(&Roadmap, &Settings)>, eyes: &dyn Eyes) -> Facts {
+    /// Asks `eyes` about the work in `map` at `now`, in seconds. A roadmap that could not be read is a reason instead.
+    pub fn read(map: Fact<(&Roadmap, &Settings)>, eyes: &dyn Eyes, now: i64) -> Facts {
         Facts {
             work: match map {
-                Fact::Is((map, settings)) => Fact::Is(Work::read(map, settings, eyes)),
+                Fact::Is((map, settings)) => Fact::Is(Work::read(map, settings, eyes, now)),
                 Fact::NotKnown(why) => Fact::NotKnown(why),
                 Fact::HasNone => Fact::HasNone,
             },
@@ -163,12 +168,12 @@ impl Facts {
 }
 
 impl Work {
-    fn read(map: &Roadmap, settings: &Settings, eyes: &dyn Eyes) -> Work {
+    fn read(map: &Roadmap, settings: &Settings, eyes: &dyn Eyes, now: i64) -> Work {
         // per-item: a few questions for each entry that somebody has begun, a handful
         let active = map
             .open()
             .iter()
-            .filter_map(|e| Active::read(map, e, eyes))
+            .filter_map(|e| Active::read(map, e, eyes, now))
             .collect();
         Work {
             free: map.may_begin(&settings.limits).is_ok(),
@@ -195,7 +200,7 @@ fn join<T>(
 
 impl Active {
     /// `None` for an entry that nobody has begun, and for one without a branch: nothing can be seen of it.
-    fn read(map: &Roadmap, e: &Entry, eyes: &dyn Eyes) -> Option<Active> {
+    fn read(map: &Roadmap, e: &Entry, eyes: &dyn Eyes, now: i64) -> Option<Active> {
         let since = e.moved.as_ref().and_then(devkit_roadmap::moment);
         let (stage, since) = match map.stand(e) {
             Stand::Building => (Stage::Building, since),
@@ -222,6 +227,7 @@ impl Active {
         };
         let (_, red) = join(&e.branch, |b| eyes.red(b), Option::is_some)?;
         let (_, command) = join(&e.branch, |b| eyes.command(b), |runs| *runs)?;
+        let (_, fresh) = join(&e.branch, |b| fresh(eyes.changed(b), now), |fresh| *fresh)?;
         Some(Active {
             id: e.id,
             branches: e.branch.clone(),
@@ -229,6 +235,7 @@ impl Active {
             since,
             red,
             command,
+            fresh,
         })
     }
 }

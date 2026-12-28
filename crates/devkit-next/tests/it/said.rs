@@ -46,6 +46,7 @@ fn cleared(id: u32, branch: &str) -> Active {
         since: Some(NOW - 7_800),
         red: Fact::Is(None),
         command: Fact::Is(false),
+        fresh: Fact::Is(false),
     }
 }
 
@@ -118,7 +119,7 @@ fn what_hangs_on_an_unknown_helper_names_its_step_all_the_same() {
     f.nightly = Fact::NotKnown("the server doesn't answer");
     assert_eq!(
         said(&f),
-        "Nothing is certain; 1 may stand still (5 facts read).\n\
+        "Nothing is certain; 1 may stand still (6 facts read).\n\
          MAY STAND STILL (1)\n  \
          7 has the red run 50 for 10 min, and nobody works on it. Next: triage 50\n    \
          Not certain: only the end of a turn tells it; its folder isn't recorded\n\

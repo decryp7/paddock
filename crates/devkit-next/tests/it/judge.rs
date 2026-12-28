@@ -17,6 +17,7 @@ fn active(id: u32, stage: Stage) -> Active {
         since: Some(TEN - 7_800),
         red: Fact::Is(None),
         command: Fact::Is(false),
+        fresh: Fact::Is(false),
     }
 }
 
@@ -263,6 +264,17 @@ fn an_entry_that_needs_hands_is_named_when_nobody_works_on_it() {
         let runs = command(Fact::Is(true));
         assert_eq!(kinds(&runs), [], "{name}: a command is enough");
         assert_eq!(maybe(&runs), [], "{name}: a command is enough");
+        let changed = |c: Fact<bool>| {
+            with(base.clone(), |f| {
+                f.helpers = Fact::NotKnown(WHY);
+                if let Fact::Is(w) = &mut f.work {
+                    w.active[0].fresh = c;
+                }
+            })
+        };
+        let writes = changed(Fact::Is(true));
+        assert_eq!(kinds(&writes), [], "{name}: a new change is enough");
+        assert_eq!(maybe(&writes), [], "{name}: a new change is enough");
         let since = judge(&base).findings[0].since;
         let still = [Maybe {
             finding: Finding {
@@ -273,6 +285,11 @@ fn an_entry_that_needs_hands_is_named_when_nobody_works_on_it() {
         }];
         for unknown in [
             command(Fact::Is(false)),
+            with(base.clone(), |f| {
+                if let Fact::Is(w) = &mut f.work {
+                    w.active[0].fresh = Fact::NotKnown(WHY);
+                }
+            }),
             with(base.clone(), |f| {
                 if let Fact::Is(w) = &mut f.work {
                     w.active[0].command = Fact::NotKnown(WHY);

@@ -5630,15 +5630,19 @@ other job ran on Windows; each run started after the one before it had ended.
 
 | Kind | Should be said | Said | Missed | Said wrongly |
 | --- | --- | --- | --- | --- |
-| Red nightly without a recorded fix | 2 | 2 | 0 | 0 |
+| Red nightly without a recorded fix | 2, 1 not known | 3 | 0 | 0 |
 | Building is free | 6 | 10 | 0 | 0 |
 | Cleared, and no landing runs | none proven, 5 not known | the 5 | not measured | 1 |
 | Changed after its review; landing stopped; red run; nobody works on it | none proven | never as a finding | not measured | 0 |
 
-- **It stayed quiet where the list wants it:** the entry behind a stopped landing (26 December, 22:06 and 27 December, 03:08), the entry behind the red nightly (27 December, 07:22), the three
+- **No finding where the list wants quiet:** the entry behind a stopped landing (26 December, 22:06 and 27 December, 03:08), the entry behind the red nightly (27 December, 07:22), the three
   entries of 28 December, 07:05 to 10:47, the entry that was being repaired after its red landing (28 December, 11:48 to 13:41) and the free place from 12:13 to 12:25.
+- **But the page wasn't quiet.** What needs a repair and isn't certain stands under MAY STAND STILL, with its step. There was something in 7,133 of 7,200 looks (99%), and "Nothing is
+  certain" was the headline in 6,089 (85%). In the times called quiet above, 1809 stood there for 70 minutes, 1791 for 12 and 1849 for 114. The real share is lower where helpers,
+  commands and changed files are seen; the replay sees none of them.
 - **The wrong one:** 27 December, 13:06 to 13:22, entry 1821. Its landing was ended by hand at 13:05. That leaves no record, so it looked like cleared work that nobody lands.
 - **Four free places more than the list has** (27 December, 08:47; 28 December, 16:43, 19:15 and 19:36; 7 to 20 minutes): an urgent entry was being built each time. It takes no place, so
   `./dev worktree add` would have let another entry begin. They were free; the list's own count had taken the urgent entry for a taken place. Both now ask one function, `Roadmap::may_begin`.
 - For nightly 11848 (24 December) the list says "not known", because the time of its fix isn't kept. The program said it from 05:59 to 11:37.
 - Three cleared entries lay for 5 minutes (1754, 1814, 1865), right at the limit. The list calls the last two too short; 1754 isn't on it.
+- The program and its result are in the roadmap repository, `coordinator-scripts/replay-1880`: `facts.py` and `runs.py` gather the facts (650 MB, not kept), `go.sh` judges them.

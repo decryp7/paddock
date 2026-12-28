@@ -8,6 +8,7 @@ Conventional Commits; one semver tag for the whole repo.
 
 - `./dev next` names what stands still and the next step of each: a cleared entry that nobody lands, a red nightly without a recorded fix and a free building place. A landing
   that stopped, a branch that changed after its review, a red run and begun work stand under MAY STAND STILL, because the command can't see whether a helper works on them.
+  A command that runs in the checkout, or a commit or a changed file there in the last 15 minutes, shows that somebody does.
 - It changes nothing in the roadmap, on the server or in a branch.
 - The record of a landing says at which step it stopped. One that only the red nightly turned away isn't a stopped landing.
 - What can't be read stands under NOT KNOWN and is never taken for an answer. `--why` prints what git or the server said, with secrets masked.

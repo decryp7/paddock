@@ -14,8 +14,9 @@ pub const ORDER: u32 = 147;
 /// place, a stopped landing, a red run, a change after the review, and begun work.
 ///
 /// It reads the roadmap, the landing, the running commands and the server, and changes nothing in the roadmap, on the server or in your
-/// branches. What needs a repair is certain only when it is known that nobody works on it. This command can't see the helpers of a
-/// session, so such an entry stands under MAY STAND STILL, with its next step. What can't be read stands under NOT KNOWN and is never
+/// branches. What needs a repair is certain only when it is known that nobody works on it. A command that runs in its
+/// checkout shows that somebody does, and so does a commit or a changed file there in the last 15 minutes. This command can't see the
+/// helpers of a session, so without such a sign the entry stands under MAY STAND STILL, with its next step. What can't be read stands under NOT KNOWN and is never
 /// taken for an answer. Red runs are looked for on the entry's own branch, not on its trials (`trial/<branch>`). A project without a server, a nightly or a landing says so once: `git config devkit.hasno
 /// "server, landing"`. It ends with 0 when it could look, also when something stands still, and with 6 when it could read nothing.
 #[derive(clap::Args)]
@@ -68,7 +69,7 @@ fn execute(a: Args) -> Result<Report, CliError> {
         Err(why) => place.lost("the roadmap can't be read; ./dev roadmap check says where", why),
     };
     let now = here.now.secs;
-    let judged = judge(&Facts::read(map, &place));
+    let judged = judge(&Facts::read(map, &place, now));
     let mut data = json(&judged, now, &without, &Commands);
     let mut text = page(&judged, now, &without, &Commands);
     if a.why {

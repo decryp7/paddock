@@ -233,7 +233,7 @@ pub fn judge(facts: &Facts) -> Judged {
 fn entry(facts: &Facts, e: &Active, out: &mut Judged) {
     let entry = e.id;
     out.look(&e.red, What::Runs, Some(entry));
-    out.read += usize::from(e.command.is().is_some());
+    out.read += usize::from(e.command.is().is_some()) + usize::from(e.fresh.is().is_some());
     let cleared = match &e.stage {
         Stage::Cleared(c) => Some(c),
         Stage::Building | Stage::Review => None,
@@ -281,7 +281,8 @@ fn entry(facts: &Facts, e: &Active, out: &mut Judged) {
     }
 }
 
-/// Whether somebody works on `e`: a helper of the session, a command in one of its checkouts or a landing of it. "Nobody" needs every
+/// Whether somebody works on `e`: a helper of the session, a command or a new change in one of
+/// its checkouts, or a landing of it. "Nobody" needs every
 /// answer; without one, every reason counts, because each has its own way out.
 fn works(facts: &Facts, e: &Active) -> Result<bool, Vec<&'static str>> {
     let landing = match &facts.landing {
@@ -298,7 +299,7 @@ fn works(facts: &Facts, e: &Active) -> Result<bool, Vec<&'static str>> {
         Fact::NotKnown(why) => Fact::NotKnown(why),
         Fact::HasNone => Fact::HasNone,
     };
-    let all = [&helpers, &e.command, &landing];
+    let all = [&helpers, &e.command, &e.fresh, &landing];
     if all.iter().any(|f| **f == Fact::Is(true)) {
         return Ok(true);
     }

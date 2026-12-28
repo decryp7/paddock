@@ -5,7 +5,10 @@ use devkit_roadmap::{Cleared, Entry, Kind, Roadmap, Settings, State};
 
 const AT: &str = "2026-12-28T10:00:00+08:00";
 
-/// The answers of `holds`, and those of `red` and `command`, by branch.
+/// [`AT`] in seconds.
+const TEN: i64 = 1_798_423_200;
+
+/// The answers of `holds`, and those of `red`, `command` and `changed`, by branch.
 struct Seen(Ask, Ask);
 
 type Ask = fn(&str) -> Fact<bool>;
@@ -37,6 +40,13 @@ impl Eyes for Seen {
     }
     fn command(&self, branch: &str) -> Fact<bool> {
         (self.1)(branch)
+    }
+    fn changed(&self, branch: &str) -> Fact<Option<i64>> {
+        match (self.1)(branch) {
+            Fact::Is(is) => Fact::Is(is.then_some(TEN)),
+            Fact::NotKnown(why) => Fact::NotKnown(why),
+            Fact::HasNone => Fact::HasNone,
+        }
     }
     fn helpers(&self) -> Fact<usize> {
         Fact::NotKnown("only a turn's end tells it")
@@ -74,7 +84,7 @@ fn read(entries: Vec<Entry>, holds: Ask) -> Facts {
 
 fn read_with(entries: Vec<Entry>, settings: Settings, eyes: Seen) -> Facts {
     let map = Roadmap::new(entries, Vec::new());
-    Facts::read(Fact::Is((&map, &settings)), &eyes)
+    Facts::read(Fact::Is((&map, &settings)), &eyes, TEN)
 }
 
 #[test]
@@ -191,7 +201,10 @@ fn every_branch_of_an_entry_is_asked() {
         let Stage::Cleared(c) = &active.stage else {
             panic!("{active:?}");
         };
-        assert_eq!((&active.command, &c.holds), (&answer, &answer));
+        assert_eq!(
+            (&active.command, &c.holds, &active.fresh),
+            (&answer, &answer, &answer)
+        );
         let red = match &active.red {
             Fact::Is(run) => Fact::Is(run.is_some()),
             Fact::NotKnown(why) => Fact::NotKnown(why),

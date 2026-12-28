@@ -15,9 +15,11 @@ use crate::land::records;
 use crate::land_hold::{self, Landing as Lock};
 use crate::overview::read::safe;
 use crate::runs::watch::{Here, Watcher};
-use crate::worktree::git::{Folder, Repo, WorktreeInfo, canonical, worktrees};
+use crate::worktree::git::{Folder, Repo, WorktreeInfo, canonical, git_at, worktrees};
+use crate::worktree::overlap::status_paths;
 use devkit_next::{Eyes, Fact, Landing, Nightly, RedRun, Steps, Without};
 use devkit_roadmap::Sight;
+use paddock_env::{There, there};
 use paddock_run::mask::Secrets;
 use std::cell::{OnceCell, RefCell};
 use std::path::{Path, PathBuf};
@@ -29,7 +31,7 @@ const UNREAD: &str = "the commands that run here can't all be read";
 /// A machine that records no commands knows only that one runs.
 const NO_FOLDER: &str = "a command runs and this computer doesn't record where (`record = true` in the config.toml of `run` changes that)";
 
-const NO_STEP: &str = "its landing stopped, and the older record doesn't say at which step";
+const NO_STEP: &str = "its landing stopped at a step that the older record doesn't name; land it again, or read why it stopped";
 
 /// How long all questions to the server may take together: a person waits for the page, which then names what was not read.
 pub const TIME: Duration = Duration::from_secs(20);
@@ -101,6 +103,26 @@ impl Place<'_> {
             ));
         }
         Ok(page.runs)
+    }
+
+    /// Where `branch` is checked out; `None`: nowhere.
+    fn checkout(&self, branch: &str) -> Fact<Option<PathBuf>> {
+        if elsewhere(branch) {
+            return Fact::NotKnown(ELSEWHERE);
+        }
+        let checkouts = self.seen.checkouts.get_or_init(|| worktrees(&self.repo).map_err(|e| e.to_string()));
+        let checkouts = match checkouts {
+            Ok(all) => all,
+            Err(why) => return self.lost("git can't say where the branch is checked out", why),
+        };
+        match checkouts.iter().find(|w| w.branch.as_deref() == Some(branch)) {
+            Some(w) => match &w.folder {
+                Folder::There => Fact::Is(Some(canonical(Path::new(&w.path)))),
+                Folder::Gone | Folder::NoGit => Fact::Is(None),
+                Folder::NotKnown(why) => self.lost("the checkout of the branch can't be looked at", why),
+            },
+            None => Fact::Is(None),
+        }
     }
 }
 
@@ -182,21 +204,11 @@ impl Eyes for Place<'_> {
     }
 
     fn command(&self, branch: &str) -> Fact<bool> {
-        if elsewhere(branch) {
-            return Fact::NotKnown(ELSEWHERE);
-        }
-        let checkouts = self.seen.checkouts.get_or_init(|| worktrees(&self.repo).map_err(|e| e.to_string()));
-        let checkouts = match checkouts {
-            Ok(all) => all,
-            Err(why) => return self.lost("git can't say where the branch is checked out", why),
-        };
-        let root = match checkouts.iter().find(|w| w.branch.as_deref() == Some(branch)) {
-            Some(w) => match &w.folder {
-                Folder::There => canonical(Path::new(&w.path)),
-                Folder::Gone | Folder::NoGit => return Fact::Is(false),
-                Folder::NotKnown(why) => return self.lost("the checkout of the branch can't be looked at", why),
-            },
-            None => return Fact::Is(false),
+        let root = match self.checkout(branch) {
+            Fact::Is(Some(root)) => root,
+            Fact::Is(None) => return Fact::Is(false),
+            Fact::NotKnown(why) => return Fact::NotKnown(why),
+            Fact::HasNone => return Fact::HasNone,
         };
         match crate::wait_lock::waits_in(&crate::wait_lock::dir_for(&self.repo.common_dir), &root) {
             Ok(true) => return Fact::Is(true),
@@ -213,9 +225,41 @@ impl Eyes for Place<'_> {
         }
     }
 
+    fn changed(&self, branch: &str) -> Fact<Option<i64>> {
+        match self.checkout(branch) {
+            Fact::Is(Some(root)) => match newest_change(&root) {
+                Ok(at) => Fact::Is(Some(at)),
+                Err(why) => self.lost("the changes in its checkout can't be read", &why),
+            },
+            Fact::Is(None) => Fact::Is(None),
+            Fact::NotKnown(why) => Fact::NotKnown(why),
+            Fact::HasNone => Fact::HasNone,
+        }
+    }
+
     fn helpers(&self) -> Fact<usize> {
         Fact::NotKnown("the helpers of a session can't be seen from here (whoever leads the session knows)")
     }
+}
+
+/// When the newest commit was made or a changed file written in the checkout at `root`, whichever is later, in seconds.
+fn newest_change(root: &Path) -> Result<i64, String> {
+    let git = git_at(root);
+    let ask = |args: &[&str]| git.text(args).map_err(|e| e.to_string());
+    let at = ask(&["log", "-1", "--format=%ct"])?;
+    let mut newest: i64 = at.trim().parse().map_err(|_| "git log gave no time".to_string())?;
+    let changed = ask(&["status", "--porcelain", "-z", "--untracked-files=all"])?;
+    for path in status_paths(&changed) {
+        let wrote = match there(std::fs::symlink_metadata(root.join(path)).and_then(|m| m.modified())) {
+            There::Yes(at) => at,
+            // Deleted: nothing is left that says when.
+            There::No => continue,
+            There::NotKnown(e) => return Err(format!("a changed file can't be looked at: {e}")),
+        };
+        let secs = wrote.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        newest = newest.max(i64::try_from(secs).unwrap_or(i64::MAX));
+    }
+    Ok(newest)
 }
 
 /// The landing's answer about the nightly; an error when it had none.
@@ -294,5 +338,6 @@ impl Steps for Commands {
     }
 }
 
+pub mod claude;
 #[cfg(test)]
 mod tests;
