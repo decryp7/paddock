@@ -30,7 +30,7 @@ now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 # One warning, no unfinished copy left behind (about 400 MB), and the installed Git for the rest of the job.
 use_installed() {
   case "${GP_PART:-}" in
-    *'\git-'*.part-*) rm -rf -- "$(cygpath -u "$GP_PART")" || echo "::warning::git-private: a part of $GP_PART is left; the clean-up removes it when it is 2 days old" ;;
+    *'\git-'*.part-*) rm -rf -- "$(cygpath -u "${GP_PART:?}")" || echo "::warning::git-private: a part of $GP_PART is left; the clean-up removes it when it is 2 days old" ;;
   esac
   echo "::warning::git-private: the job goes on with the installed Git ($GP_ROOT), not a private copy: $1"
   printf '%s\n' "$GP_ROOT\\bin" >> "$(cygpath -u "$GITHUB_PATH")" || exit 1
