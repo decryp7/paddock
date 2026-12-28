@@ -2,8 +2,9 @@
 //! command line's own definition answers, so there is no list of commands here. A next step that was renamed or deleted years ago reads as
 //! well as a right one, and only the person who types it finds out.
 //!
-//! What it can't see: whether the step helps where it is printed; a name put together at run time; and plain prose without a code span
-//! (`./dev starts no tool`), where a word that is no command says nothing. Such mentions are counted, never judged.
+//! What it can't see: whether the step helps where it is printed; a name put together at run time; and a wrong first word in prose,
+//! outside a code span and a line of a script (`run ./dev frobnicate`): `./dev starts no tool` reads the same. Such mentions are counted, never
+//! judged. Behind a known group (`./dev worktree reday`) a wrong word is found in prose too.
 
 use super::Cli;
 use clap::CommandFactory;
@@ -54,39 +55,113 @@ enum Said {
     Wrong(String),
 }
 
-/// The mentions in `text`; `script`: a line that begins with `./dev` is a command there.
-fn mentions(text: &str, script: bool) -> Vec<Mention> {
-    let mut out = Vec::new();
-    for (at, _) in text.match_indices("dev ") {
-        let before = &text[..at];
-        let (lead, dot) = match before.strip_suffix("./") {
-            Some(lead) => (lead, true),
-            None => (before, false),
-        };
-        let line_start = lead.rfind('\n').map_or(0, |n| n + 1);
-        let on_line = &lead[line_start..];
-        // In a code span only what may stand before a command does: `X=1 ./dev plan`, `eval "$(./dev ...`. A text in backticks (JavaScript) is prose.
-        let lead_in = on_line.rsplit('`').next().unwrap_or_default().trim_end();
-        let begins = |lead: &str| {
-            let last = lead.rsplit(' ').next().unwrap_or_default();
-            lead.is_empty() || last.contains('=') || BEFORE.iter().any(|w| last.ends_with(w))
-        };
-        let span = on_line.matches('`').count() % 2 == 1 && begins(lead_in);
-        // `dev plan` without the dot is a command only as the beginning of a code span.
-        if !dot && !(span && on_line.ends_with('`')) {
-            continue;
+/// Where a line that begins with `./dev` is a command.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// Nowhere: source code, configuration.
+    Text,
+    /// In a fenced block.
+    Document,
+    /// Everywhere.
+    Script,
+}
+
+impl Kind {
+    fn of(path: &str, text: &str) -> Kind {
+        let shell = text.lines().next().is_some_and(|l| l.starts_with("#!") && l.ends_with("sh"));
+        if shell || [".sh", ".yml", ".yaml"].iter().any(|e| path.ends_with(e)) {
+            Kind::Script
+        } else if path.ends_with(".md") {
+            Kind::Document
+        } else {
+            Kind::Text
         }
-        let rest = &text[at + "dev ".len()..];
-        let typed = on_line.trim();
+    }
+}
+
+/// `text` with `<value>` for each quoted part, up to a quote or a bracket that was opened before it.
+fn one_command(text: &str) -> String {
+    let (mut out, mut rest, mut open) = (String::new(), text, 0);
+    while let Some(at) = rest.find(['"', '\'', '(', ')']) {
+        let (before, sign) = (&rest[..at], rest.as_bytes()[at]);
+        out.push_str(before.trim_end_matches('\\'));
+        rest = &rest[at + 1..];
+        match sign {
+            b'(' => {
+                open += 1;
+                out.push('(');
+            }
+            b')' if open == 0 => return out,
+            b')' => {
+                open -= 1;
+                out.push(')');
+            }
+            // The apostrophe of a word.
+            b'\'' if !before.is_empty() && !before.ends_with([' ', '=']) => out.push('\''),
+            quote => match rest.find(quote as char) {
+                Some(end) => {
+                    out.push_str("<value>");
+                    rest = &rest[end + 1..];
+                }
+                None => return out,
+            },
+        }
+    }
+    out + rest
+}
+
+/// The mentions in `text`.
+fn mentions(text: &str, kind: Kind) -> Vec<Mention> {
+    let mut out = Vec::new();
+    let begins = |lead: &str| {
+        let last = lead.trim_end().rsplit(' ').next().unwrap_or_default();
+        last.is_empty() || last.contains('=') || BEFORE.iter().any(|w| last.ends_with(w))
+    };
+    let plain = text.match_indices("dev ");
+    // `"$root/dev" ci host-tools`: the path in quotes, only in scripts.
+    let quoted = text.match_indices("dev\" ").filter(|_| kind == Kind::Script);
+    for (at, found) in plain.chain(quoted) {
+        let before = &text[..at];
+        let on_line = &before[before.rfind('\n').map_or(0, |n| n + 1)..];
+        let rest = &text[at + found.len()..];
+        let (span, line) = if found.ends_with("\" ") {
+            if !on_line.ends_with(['/', '$']) {
+                continue;
+            }
+            let lead = on_line.rsplit_once('"').map_or("", |(lead, _)| lead).trim_end();
+            (false, lead.strip_suffix("bash").unwrap_or(lead))
+        } else {
+            let lead = on_line.strip_suffix("./");
+            // In a code span only what may stand before a command does: `X=1 ./dev plan`, `eval "$(./dev ...`. A text in backticks (JavaScript) is prose.
+            let on_line = lead.unwrap_or(on_line);
+            let span = on_line.matches('`').count() % 2 == 1 && begins(on_line.rsplit('`').next().unwrap_or_default());
+            // `dev plan` without the dot is a command only as the beginning of a code span.
+            if lead.is_none() && !(span && on_line.ends_with('`')) {
+                continue;
+            }
+            (span, on_line)
+        };
+        let typed = line.trim_start();
         let typed = typed.strip_prefix('-').unwrap_or(typed).trim_start();
-        // A code span goes on over a line end, everything else ends there.
+        let here = match kind {
+            Kind::Text => false,
+            Kind::Document => before.lines().filter(|l| l.trim_start().starts_with("```")).count() % 2 == 1,
+            Kind::Script => true,
+        };
+        let code = span || (here && !typed.starts_with('#') && begins(typed));
+        // A code span goes on over a line end, a command of a script behind a `\`; everything else ends there.
         let end = if span {
             rest.find('`').unwrap_or(rest.len())
+        } else if code {
+            rest.match_indices('\n')
+                .map(|(at, _)| at)
+                .find(|at| !rest[..*at].ends_with('\\'))
+                .unwrap_or(rest.len())
         } else {
             rest.find(['\n', '"', '`']).unwrap_or(rest.len())
         };
-        // A second command, or a remark in brackets, is not part of this one.
-        let end = ["./dev", " ("]
+        // A second command, or a remark, is not part of this one.
+        let end = ["./dev", " (", " # "]
             .iter()
             .filter_map(|w| rest[..end].find(w))
             .filter(|at| !rest[*at..].starts_with(" (--"))
@@ -94,7 +169,7 @@ fn mentions(text: &str, script: bool) -> Vec<Mention> {
             .unwrap_or(end);
         let joined: Vec<&str> = rest[..end]
             .lines()
-            .take(4)
+            .take(if span { 4 } else { usize::MAX })
             .enumerate()
             .map(|(n, l)| {
                 if n == 0 {
@@ -107,8 +182,8 @@ fn mentions(text: &str, script: bool) -> Vec<Mention> {
             .collect();
         out.push(Mention {
             line: before.matches('\n').count() + 1,
-            text: joined.join(" "),
-            code: span || (script && !typed.starts_with('#') && begins(typed)),
+            text: one_command(&joined.join(" ")),
+            code,
         });
     }
     out
@@ -135,9 +210,18 @@ fn own_parser(path: &str, words: &[&str], option: &str) -> Option<bool> {
 fn judge(root: &clap::Command, m: &Mention) -> Said {
     let mut node = root;
     let mut path = String::new();
-    let words: Vec<&str> = m
-        .text
-        .split(|c: char| c.is_whitespace() || matches!(c, '[' | ']' | '(' | '/' | ','))
+    // `[names]` stands for a word of the person's own; `[--all]` and `[add|drop]` name something.
+    let mut text = String::new();
+    for (n, part) in m.text.split('[').enumerate() {
+        match part.split_once(']') {
+            Some((own, after)) if n > 0 && !own.contains("--") && !own.contains('|') => text.push_str(after),
+            _ => text.push_str(&format!(" {part}")),
+        }
+    }
+    // A comma ends what the words before it name.
+    let text = text.replace(',', " , ");
+    let words: Vec<&str> = text
+        .split(|c: char| c.is_whitespace() || matches!(c, ']' | '(' | '/'))
         .filter(|w| !w.is_empty())
         .collect();
     // A word may end with the sentence, a quote or a bracket.
@@ -154,6 +238,10 @@ fn judge(root: &clap::Command, m: &Mention) -> Said {
         node = next;
         path = format!("{path} {word}");
         i += 1;
+        // "... ./dev worktree: then" is over; in a command the sign belongs to the text around it.
+        if !m.code && words[i - 1].ends_with([':', '.', ';', ')']) {
+            return Said::Right;
+        }
     }
     let name = |w: &str| {
         !w.is_empty()
@@ -169,7 +257,7 @@ fn judge(root: &clap::Command, m: &Mention) -> Said {
         let word = bare(word);
         return match word.split('|').find(|w| node.find_subcommand(w).is_none()) {
             None => Said::Right,
-            Some(w) if (m.code || word.contains('|')) && word.split('|').all(name) => {
+            Some(w) if (m.code || !path.is_empty() || word.contains('|')) && word.split('|').all(name) => {
                 Said::Wrong(format!("`./dev{path}` has no command `{w}`"))
             }
             Some(_) => Said::NotDecided,
@@ -181,6 +269,7 @@ fn judge(root: &clap::Command, m: &Mention) -> Said {
         let after = words[i..].get(n + 1);
         if *word == "--"
             || *word == "&&"
+            || *word == "||"
             || word.ends_with(';')
             || (*word == "|" && !after.is_some_and(|w| w.starts_with("--") || w.starts_with('<')))
         {
@@ -224,7 +313,7 @@ fn left_out(path: &str) -> bool {
 #[test]
 fn a_wrong_command_is_found_where_a_command_stands() {
     let root = root();
-    let said = |text: &str, script: bool| -> Vec<Said> { mentions(text, script).iter().map(|m| judge(&root, m)).collect() };
+    let said = |text: &str, kind: Kind| -> Vec<Said> { mentions(text, kind).iter().map(|m| judge(&root, m)).collect() };
     for wrong in [
         "`./dev gates chekc`",
         "`dev gates chekc`",
@@ -242,11 +331,14 @@ fn a_wrong_command_is_found_where_a_command_stands() {
         "`./dev ci slot acquire|relaese`",
         "`./dev --wrapper-hsah`",
         "run ./dev gen check --al now",
+        "next: ./dev worktree reday --needs x",
+        "Next: ./dev merge chekc",
+        "`./dev wait --line \"a --b\" --fiel x`",
     ] {
         assert!(
-            matches!(said(wrong, false)[..], [Said::Wrong(_)]),
+            matches!(said(wrong, Kind::Text)[..], [Said::Wrong(_)]),
             "{wrong}: {:?}",
-            said(wrong, false)
+            said(wrong, Kind::Text)
         );
     }
     for right in [
@@ -260,28 +352,72 @@ fn a_wrong_command_is_found_where_a_command_stands() {
         "`./dev --print-binary`",
         "`eval \"$(./dev sccache env)\"`",
         "`./dev disk report`, then",
+        "`./dev run front install <dir> [names] --rules .`",
+        "`./dev roadmap ask \"does --foo work\"`",
+        "`./dev wait --file x --line 'a --b'`",
+        "ask ./dev worktree: then it goes",
     ] {
-        assert_eq!(said(right, false), [Said::Right], "{right}");
+        assert_eq!(said(right, Kind::Text), [Said::Right], "{right}");
     }
-    let line = "./dev gates chekc\n";
-    assert!(matches!(said(line, true)[..], [Said::Wrong(_)]), "a line of a script");
-    for prose in ["the first ./dev call builds it", "`${x} but ./dev builds it`", "`./dev <command>`"] {
-        assert_eq!(said(prose, false), [Said::NotDecided], "{prose}");
+    for wrong in [
+        "./dev gates chekc\n",
+        "  run: bash \"${{ github.action_path }}/../../../dev\" ci host-tolos || true\n",
+        "x=$(\"$root/dev\" ci scope --workflwo \"$W\")\n",
+        "\"$dev\" ci scope --workflow \"$W\" --aap x\n",
+        "./dev merge check \\\n  --rnge x\n",
+    ] {
+        assert!(
+            matches!(said(wrong, Kind::Script)[..], [Said::Wrong(_)]),
+            "a script: {wrong}: {:?}",
+            said(wrong, Kind::Script)
+        );
     }
-    assert_eq!(said("# ./dev builds it\n", true), [Said::NotDecided], "a comment of a script");
-    assert_eq!(said("`dev.cmd` and a dev machine", false), [], "no command");
+    for right in [
+        "x=$(./dev ci scope --workflow \"$W\") || echo --none\n",
+        "./dev merge check \\\n  --range x\ngit --other\n",
+        "./dev plan # not --all\n",
+    ] {
+        assert_eq!(said(right, Kind::Script), [Said::Right], "a script: {right}");
+    }
+    let page = "```sh\n./dev frobnicate\n```\n./dev builds itself\n";
+    assert!(
+        matches!(said(page, Kind::Document)[..], [Said::Wrong(_), Said::NotDecided]),
+        "a fenced block: {:?}",
+        said(page, Kind::Document)
+    );
+    for prose in [
+        "the first ./dev call builds it",
+        "`${x} but ./dev builds it`",
+        "`./dev <command>`",
+        "run ./dev frobnicate",
+    ] {
+        assert_eq!(said(prose, Kind::Text), [Said::NotDecided], "{prose}");
+    }
+    assert_eq!(
+        said("# ./dev builds it\n", Kind::Script),
+        [Said::NotDecided],
+        "a comment of a script"
+    );
+    assert_eq!(said("`dev.cmd` and a dev machine", Kind::Text), [], "no command");
 }
 
 #[test]
 fn every_dev_command_that_our_texts_name_exists() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let tree = crate::check::tree::Tree::open(&repo);
     let root = root();
-    let (mut read, mut right, mut undecided) = (0, 0, 0);
+    let (mut read, mut in_rust, mut elsewhere, mut undecided) = (0, 0, 0, 0);
     let (mut commands, mut wrong) = (BTreeSet::new(), Vec::new());
-    for path in tree.files().iter().filter(|p| !left_out(p)) {
-        let Some(text) = tree.read(path) else { continue };
-        if !text.contains("dev ") {
+    // What git tracks: a private note or a build folder in the worktree is nobody's text.
+    let listed = crate::git::git_text(&repo, &["ls-files", "-z", "-t"]).unwrap();
+    for entry in listed.split('\0').filter(|e| !e.is_empty()) {
+        let (tag, path) = entry.split_once(' ').unwrap();
+        // `S`: a CI job's checkout leaves pictures out on purpose (conformance/ci/checkout-profiles.txt).
+        if tag == "S" || left_out(path) {
+            continue;
+        }
+        let bytes = std::fs::read(repo.join(path)).unwrap_or_else(|e| panic!("{path} is tracked and can't be read: {e}"));
+        let text = String::from_utf8_lossy(&bytes);
+        if !text.contains("dev ") && !text.contains("dev\" ") {
             continue;
         }
         read += 1;
@@ -290,11 +426,11 @@ fn every_dev_command_that_our_texts_name_exists() {
         } else {
             text.to_string()
         };
-        let script = [".sh", ".yml", ".yaml"].iter().any(|e| path.ends_with(e)) || path == "dev";
-        for m in mentions(&text, script) {
+        let kind = Kind::of(path, &text);
+        for m in mentions(&text, kind) {
             match judge(&root, &m) {
                 Said::Right => {
-                    right += 1;
+                    *(if path.ends_with(".rs") { &mut in_rust } else { &mut elsewhere }) += 1;
                     commands.insert(m.text.split(' ').take(2).collect::<Vec<_>>().join(" "));
                 }
                 Said::NotDecided => undecided += 1,
@@ -302,20 +438,21 @@ fn every_dev_command_that_our_texts_name_exists() {
             }
         }
     }
-    // Far fewer would mean that the reader is blind: 681 files, 2,700 mentions and 310 different ones on 29 December 2026.
-    assert!(
-        read > 400 && right > 1_500 && commands.len() > 200,
-        "only {read} files, {right} commands, {} different ones were read",
-        commands.len()
-    );
     println!(
-        "{read} files, {right} right, {undecided} not decided, {} different, {} wrong",
+        "{read} files, {in_rust} right in Rust and {elsewhere} elsewhere, {undecided} not decided, {} different, {} wrong",
         commands.len(),
         wrong.len()
     );
+    // Far fewer would mean that the reader is blind. Counted apart, because each half can go blind alone.
+    assert!(
+        in_rust > 900 && elsewhere > 1_200 && commands.len() > 200,
+        "only {in_rust} commands in Rust, {elsewhere} elsewhere and {} different ones were read",
+        commands.len()
+    );
     assert!(
         wrong.is_empty(),
-        "{} of our texts name a command that doesn't exist:\n{}",
+        "{} of our texts name a command that doesn't exist:\n{}\nName the one that exists. If the text tells of an old one, or `./dev` is no \
+         command there, write it without `./dev`.",
         wrong.len(),
         wrong.join("\n")
     );

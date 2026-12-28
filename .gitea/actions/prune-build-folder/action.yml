@@ -17,7 +17,7 @@ runs:
         MAX_GB: ${{ inputs.max-gb }}
         DROP_BUNDLES: ${{ inputs.drop-bundles }}
       run: |
-        # `none`: no size cap; ./dev health judges the folder's size (decision 805), the bundles still go.
+        # `none`: no size cap; `./dev health check` judges the folder's size (decision 805), the bundles still go.
         args=(--max-gb "${MAX_GB:-20}")
         if [ "${MAX_GB:-20}" = none ]; then args=(--no-cap); fi
         if [ "$DROP_BUNDLES" = true ]; then args+=(--drop-bundles); fi

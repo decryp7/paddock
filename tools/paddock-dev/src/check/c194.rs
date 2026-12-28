@@ -220,7 +220,7 @@ impl Check for C194 {
     }
 
     fn control(&self) -> Control {
-        let flagged = "#!/usr/bin/env bash\nbash ./dev ci host-tools X 2>/dev/null\nout=$(\"$PADDOCK_DEV\" ci host-tools 2>/dev/null) || out=\n\"${dev[@]}\" --wrapper-hash 2>/dev/null | sed -n 1p\ndev_tool --print-binary &>/dev/null\n{ ./dev ci x; } 2>&-\n";
+        let flagged = "#!/usr/bin/env bash\nbash ./dev ci host-tools X 2>/dev/null\nout=$(\"$PADDOCK_DEV\" ci host-tools 2>/dev/null) || out=\n\"${dev[@]}\" --wrapper-hash 2>/dev/null | sed -n 1p\ndev_tool --print-binary &>/dev/null\n{ ./dev ci run; } 2>&-\n";
         let allowed = "#!/usr/bin/env bash\n./dev ci host-tools >/dev/null\n./dev ci host-tools 2>\"$log\"\n./dev ci host-tools 2>&1\nrm -f x 2>/dev/null\ndf -P / 2>/dev/null\nPADDOCK_DEV_DOWNLOAD=0 ./dev ci host-tools\ngrep -q x y 2>/dev/null\n";
         let workflow = "name: x\njobs:\n  a:\n    steps:\n      - name: s\n        run: |\n          echo ok\n          ./dev gen check 2>/dev/null\n          echo ${{ github.sha }}\n          ./dev ci run\n";
         Control {
@@ -228,7 +228,7 @@ impl Check for C194 {
                 ("conformance/ci/flagged.sh", flagged),
                 ("conformance/ci/allowed.sh", allowed),
                 (".gitea/workflows/w.yml", workflow),
-                ("scripts/outside.sh", "./dev ci x 2>/dev/null\n"),
+                ("scripts/outside.sh", "./dev ci run 2>/dev/null\n"),
             ],
             expect: vec![
                 (".gitea/workflows/w.yml", 8),
@@ -312,13 +312,13 @@ mod tests {
             vec![1],
             "the isolation script's function"
         );
-        assert_eq!(sites("env A=1 ./dev ci x 2>/dev/null\n"), vec![1], "behind env");
+        assert_eq!(sites("env A=1 ./dev ci run 2>/dev/null\n"), vec![1], "behind env");
         assert_eq!(sites("./dev ci x 2>>/dev/null\n"), vec![1], "append");
         assert_eq!(sites("./dev ci x &>/dev/null\n"), vec![1], "both streams");
         assert_eq!(sites("./dev ci x 2>&-\n"), vec![1], "closed");
-        assert_eq!(sites("x=$(./dev ci x 2>/dev/null) || x=\n"), vec![1], "substitution");
-        assert_eq!(sites("./dev ci x 2>/dev/null | head -1\n"), vec![1], "pipeline");
-        assert_eq!(sites("{ ./dev ci x; } 2>/dev/null\n"), vec![1], "a group");
+        assert_eq!(sites("x=$(./dev ci run 2>/dev/null) || x=\n"), vec![1], "substitution");
+        assert_eq!(sites("./dev ci run 2>/dev/null | head -1\n"), vec![1], "pipeline");
+        assert_eq!(sites("{ ./dev ci run; } 2>/dev/null\n"), vec![1], "a group");
         assert_eq!(sites("( cd x && ./dev ci y ) 2>/dev/null\n"), vec![1], "a subshell");
     }
 
@@ -334,7 +334,7 @@ mod tests {
             "a variable that only starts with PADDOCK_DEV"
         );
         assert!(sites("echo ./dev 2>/dev/null\n").is_empty(), "an argument that is not run");
-        assert!(sites("# ./dev ci x 2>/dev/null\n").is_empty(), "a comment");
+        assert!(sites("# ./dev ci run 2>/dev/null\n").is_empty(), "a comment");
     }
 
     #[test]

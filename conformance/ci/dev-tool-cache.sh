@@ -196,7 +196,7 @@ cmd_verify() {
   log="$(mktemp)"
   hash="$("${dev[@]}" --wrapper-hash 2>"$log" | sed -n 1p)"
   [[ "$hash" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::dev-tool-cache: ./dev gave no hash: $(tail -n 5 "$log" | tr '\n' ' '). Next step: run ./dev --wrapper-hash in the job to see why."; exit 1; }
-  # ./dev runs the binary only when it runs and is for this hash; otherwise it downloads or builds one (and says so).
+  # The wrapper runs the binary only when it runs and is for this hash; otherwise it downloads or builds one (and says so).
   said="$("${dev[@]}" self hash --json 2>"$log")" || { cat "$log" >&2; echo "::error::dev-tool-cache: ./dev self hash failed (above). Next step: ./dev cannot build the tool in this job; fix that first."; exit 1; }
   cat "$log" >&2
   # `dev self hash` has a text form of several lines (hash, wrapper, embedded, dirty) and a JSON form; the JSON field is its contract
