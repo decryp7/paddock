@@ -11,6 +11,7 @@
 //!
 //! Whether a job ever got a runner or ran a step is a separate fact (`TimedJob::never_ran` of the CI-run reader): a job
 //! cancelled while queued and one cancelled mid-test are both [`JobOutcome::Cancelled`].
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use std::fmt;
 

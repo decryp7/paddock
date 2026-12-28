@@ -6,6 +6,7 @@
 //! `\\`, `\"`, `\t`, `\n`, `\r` and `\v`. A backslash preceding any other letter is ignored." So a Windows path (`D:\a\_temp\x`) written
 //! unescaped reaches curl as another path (run 9265: the Windows leg of the test cache recorded nothing), and a `"` in a value ends it early.
 //! Two incidents of this class (run 9135 wrote `http://http://`, run 9265 the backslashes) are the reason for the one writer.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 /// `v` as the inside of a double-quoted curl config value.
 pub fn value(v: &str) -> String {

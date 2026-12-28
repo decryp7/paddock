@@ -1,6 +1,7 @@
 //! The HTTP port of the Gitea readers and writers: what the planner's run reader, the CI-run clients and the queue ask of the
 //! network, so each can be driven by a fake in a test (ports and adapters). The real adapter ([`crate::wait::CurlHttp`]) lives in the
 //! host layer; this trait is core because the repo layer's planner ([`crate::plan_since`]) reads runs through it too.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use serde_json::Value;
 

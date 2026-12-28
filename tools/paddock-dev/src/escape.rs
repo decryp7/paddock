@@ -6,6 +6,7 @@
 //! ([`crate::ci_runs::artifact::ArtifactStore`]) for the plan's scope line when the job's log is lost (`ci_runs/verdict.rs`). A missing or
 //! unreadable record is `Missing` or `Unreadable`, never a guess (ER-33). ci.yml stays read-only: nothing pushes a ref.
 //! (The escape monitor that once judged these records was deleted: user decisions 549 and 567.)
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 #[cfg(test)]
 mod tests;

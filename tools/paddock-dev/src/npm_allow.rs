@@ -7,6 +7,7 @@
 //! the advisory any more. A report whose `fixAvailable` cannot be read is not measured, never a pass (ER-33). The list may only shrink
 //! (ER-46; ER-42: one declared source, never a second list).
 //! `parse_allow` is tested on the shared fixtures recorded from the script it replaced.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_approvals::{Approver, Claim, Verdict};
 use serde_json::Value;

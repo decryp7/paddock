@@ -41,6 +41,7 @@
 //! paths = ["spikes/**"]
 //! node = "none"                  # none | doc | project:<id>
 //! ```
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_repo_graph::model::Reach;
 use paddock_repo_graph::model::inputs::{HashDecl, Input, Inputs, Owner, OwnerRule, Paths, ProjectDecl, Prose, Target};

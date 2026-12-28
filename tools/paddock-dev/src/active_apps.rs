@@ -12,6 +12,7 @@
 //! only on a run that covered the app, ER-15). An app made active is planned in full by the run whose base did not have it active
 //! ([`resume`]), so activating an app is one line in the file plus that first full run. docs/ci-schedules.md, "Active apps", is the
 //! how-to.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_approvals::{Approver, Claim, Verdict};
 use serde_json::{Value, json};

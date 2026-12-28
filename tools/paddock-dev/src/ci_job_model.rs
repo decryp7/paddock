@@ -14,6 +14,7 @@
 //! **Blocking (decision 932 of 2026-12-23).** A finding is an `::error::` and the exit is 5: no mode waits for a first green run (the
 //! tree had two findings, fixed in the same change). Two places run it: a step of ci.yml's
 //! plan job and the member gate's `job-model` row (`pre_push/gates/job_model.rs`); a test fails when either is removed (ER-33).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::plan_ci::{self, LINUX_PARTITIONS};
 use crate::plan_gitea::CI_JOBS;

@@ -5,6 +5,7 @@
 //! pushed commit in a throw-away worktree, and its `git ls-files` listed the files of the pushing worktree's HEAD (Paddock train 14,
 //! 2026-11-17: "ui/projects/paddock-ui/scroll/ng-package.json could not be read"). A git call that names its folder removes these
 //! first; so does the environment handed to the gates. They do not restrict the child (ER-47): they only point it somewhere.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use std::collections::HashMap;
 use std::process::Command;

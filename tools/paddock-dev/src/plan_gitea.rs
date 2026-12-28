@@ -5,6 +5,7 @@
 //!
 //! A line-based reading of the workflow files, no YAML library: whatever the split cannot prove (anchors, odd indentation, an unknown
 //! job, a file that is not a workflow) answers `None`, and the caller plans everything.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use regex::Regex;
 use std::collections::BTreeSet;

@@ -5,6 +5,7 @@
 //!
 //! A new row is one entry here (open/closed); the planner's own test (`the_row_set_of_a_pass_record_...`) fails when a row the planner
 //! can plan has no entry, so a missing entry is a red test and not a silent default. Pure data and lookups: no process, no file.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 /// Whether a repository-wide row's reuse key holds the base's tip ([`crate::pre_push::reuse::Class`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

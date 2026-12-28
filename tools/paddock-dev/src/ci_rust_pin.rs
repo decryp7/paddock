@@ -2,6 +2,7 @@
 //! the root `rust-toolchain.toml` with the TOML parser, runs `rustc --version` as the job's environment gives it, and fails with one
 //! `::error::` line naming both versions when they differ or when the channel is a floating one (`stable`, `beta`, a date). A release
 //! is therefore never built with a floating stable, whatever the job's environment says (`RUSTUP_TOOLCHAIN` outranks the file).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::ci_tool::{NETWORK_ENV, ToolCall};
 use crate::input_hash::channel_of;

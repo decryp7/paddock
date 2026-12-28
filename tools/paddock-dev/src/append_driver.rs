@@ -9,6 +9,7 @@
 //! ([`crate::lessons_driver`]) keeps both versions of an edited line without a conflict; that is why a file whose entries are edited in
 //! place (the changelog's entries are, while a release is prepared) takes this one. A path with no rule in [`RULES`] is refused, loud
 //! and fail-closed: a driver that does not know the file's entry shape must not merge it.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_cli::{CliError, Exit, Report};
 use std::path::Path;

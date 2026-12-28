@@ -1,5 +1,6 @@
 //! RFC 3339 timestamps read as milliseconds since the epoch, without a date crate. A core module: the Gitea API reader (`ci_runs::time`) and
 //! `wait --until` both read the same shapes (ER-22).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 /// Days from 1970-01-01 to the civil date (proleptic Gregorian; Howard Hinnant's algorithm).
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {

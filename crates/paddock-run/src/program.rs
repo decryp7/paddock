@@ -334,6 +334,7 @@ pub fn renew_step(called: &str, tree: &Path, dir: &Path, rules: &Path) -> String
 /// letters.
 fn may_be_the_same(a: &Path, b: &Path) -> bool {
     let split = |p: &Path| {
+        // conformance: dropped-error — of a part that can't be looked at only the name counts, as of one that isn't there
         let there = p.ancestors().find(|part| part.symlink_metadata().is_ok());
         let there = there.unwrap_or(p).to_path_buf();
         let rest = p.strip_prefix(&there).unwrap_or(p);

@@ -5,6 +5,7 @@
 //! the two apart is the mode the server runs in, and only `--show-adv-stats` prints it: `Effective cache mode            ReadWrite`. A text
 //! without that line is no proof of the opposite, for another release may word it differently. So the client is asked once more, for JSON, where
 //! all four say `"effective_cache_mode":null` when nobody answered.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::ci_tool::{Ran, tail};
 

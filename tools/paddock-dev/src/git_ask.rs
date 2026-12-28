@@ -5,6 +5,7 @@
 //!
 //! A question takes whoever starts git ([`Run`]): the ordinary reader ([`crate::git::Git`]), or a place with a login, a masking, a guard or a
 //! test seam of its own.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 /// How git ended by itself, and what it printed.
 #[derive(Debug, Clone, Default)]

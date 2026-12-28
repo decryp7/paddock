@@ -6353,3 +6353,13 @@ whose record was cut and looked calm; a closing line that a test had printed and
 
 **Enforced by:** `FirstError`, which keeps an error apart from "no error found", and tests of these sentences in
 `tools/paddock-dev/src/runs/` (`machines.rs`, `programs.rs`, `log_tests.rs`) and in `ci_runs/step/looks.rs`. No check finds a new sentence that leaves it out.
+
+## Four shipped files had the name of a test, and no check read them (2026-12-28, roadmap 1835; ER-33)
+
+**What happened.** `ci_setup_windows_tests.rs`, `cmd/ci/setup_windows_tests.rs`, `host_tests.rs` and `merge_check/lost_tests.rs` are code that the
+developer tool ships. Ten checks leave out a file named `*_tests.rs`, so they had never read these. After the renames C175 found 15 places at once.
+
+**What we learned.** A rule by name is only as good as what makes the name true. Where a check passes over a file, something else has to say that
+the file really is what its name says.
+
+**Enforced by:** C201, which asks how the compiler builds the file, in the whole tree.

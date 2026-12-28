@@ -1,0 +1,4 @@
+# C202 (the reason of a failure is not thrown away): how many top modules of tools/paddock-dev are not held yet. A module is held by the line
+# `#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]` at the head of its own file, so there is no list here (roadmap 1835).
+# The number only goes down. When it is 1, only `lib` is left: the line moves there and to main.rs, and this file goes.
+not_held = 84

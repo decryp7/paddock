@@ -1,5 +1,6 @@
 //! The environment of a child that must not hold the queue's credentials (docs/plans/merge-queue.md): the queue's tokens, git
 //! credentials and anything else named like a secret are removed, git reads no global or system configuration.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 /// Which names are credentials, and the ones always removed: [`paddock_env::secret_names`], the one definition for a child's environment.
 pub use paddock_env::secret_names::{NAMED, is_secret_name as is_secret};

@@ -14,6 +14,7 @@
 //! the stale-base check, `--write-reverted`) calls it. The trailers come from git's own parser (`%(trailers:only,unfold)` in the
 //! `--format` of the call that reads the commit, [`TRAILERS_FORMAT`], so no process is started for them and no regex reads the text);
 //! only a merge made by hand, without them, falls back to the old reading of its subject.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::git::short;
 

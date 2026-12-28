@@ -6,6 +6,7 @@
 //!
 //! Producers: `./dev plan --ci` for ci.yml ([`ci_scope`]), `./dev ci scope` for the app workflows ([`app_scope`]).
 //! The reader: [`read`] and [`Declared::complete`].
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod expected;
 

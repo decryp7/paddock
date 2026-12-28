@@ -3,6 +3,7 @@
 //! change used to fail one, then the next, one push at a time. This reads all of them at once, through the checks' own code (C175 and C178
 //! over the tree, the table's order from the compiled declaration), and names for each gap the register, the place and the writer
 //! (`./dev new module|setting`). C171 (a JavaScript check of test paths) stays in the conformance row: it cannot run in this process.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::check::{self, RunOptions, config::Config};
 use paddock_cli::{CliError, Exit, Report};

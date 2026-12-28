@@ -1,6 +1,7 @@
 //! The repository files that tools of paddock-dev read and write, named once (rule 40, ER-22): the register of the CI dispatch
 //! guards, the fix-item home and the test-cache configuration. They live in the repo layer, beside [`crate::run_scope::REGISTER`], so the check that lists the registers tools write (C177) and the ci modules that write them
 //! read the same constants and neither points up at the other.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 /// The fix-item home: the lessons file of the repository.
 pub const LESSONS: &str = "docs/lessons.md";

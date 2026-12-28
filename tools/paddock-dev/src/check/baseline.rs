@@ -314,6 +314,35 @@ impl Unmeasured {
     }
 }
 
+/// A commit's name as a person reads it.
+fn short(commit: &str) -> String {
+    commit.chars().take(9).collect()
+}
+
+/// The merge base with `base_ref`, and the text of `path` there: `None` when it has no such file.
+///
+/// # Errors
+/// There is no merge base, or git can't give the file.
+pub fn text_at_base(root: &Path, base_ref: &str, path: &str) -> Result<(String, Option<String>), Unmeasured> {
+    let base = merge_base(root, base_ref).map_err(|(msg, _)| {
+        let first: String = msg.split('\n').next().unwrap_or("").chars().take(120).collect();
+        Unmeasured::NoBase(format!("no merge base ({first})"))
+    })?;
+    match git(root, &["show", &format!("{base}:{path}")]) {
+        Ok(text) => Ok((base, Some(text))),
+        Err((_, stderr)) => {
+            let missing = ["does not exist", "exists on disk, but not in", "not in"]
+                .iter()
+                .any(|p| stderr.contains(p));
+            if missing {
+                return Ok((base, None));
+            }
+            let why = format!("the baseline at {} cannot be read", short(&base));
+            Err(Unmeasured::BaselineUnreadable(why))
+        }
+    }
+}
+
 /// The entries of `current` that the baseline file `path` at the merge base with `base_ref` does not have, or the reason that
 /// cannot be measured (`baselineGrowth`). On the target branch itself the commit is compared with its first parent. A baseline
 /// absent at the merge base is an empty base: every current entry is growth (ER-46). `entries_of` reads the entries out of the file's text.
@@ -344,37 +373,20 @@ pub fn growth_following<T: Clone>(
     loose: Option<&dyn Fn(&T) -> String>,
     rekey: Option<&Rekey<'_, T>>,
 ) -> Growth<T> {
-    let base = match merge_base(root, base_ref) {
-        Ok(b) => b,
-        Err((msg, _)) => {
-            let first: String = msg.split('\n').next().unwrap_or("").chars().take(120).collect();
-            return Growth::Unmeasured(Unmeasured::NoBase(format!("no merge base ({first})")));
-        }
+    let (base, text) = match text_at_base(root, base_ref, path) {
+        Ok(read) => read,
+        Err(why) => return Growth::Unmeasured(why),
     };
-    let short = || base.chars().take(9).collect::<String>();
     // A list absent at the merge base is an empty base: every current entry is growth (ER-46). Treating it as the "first introduction" let a new list
     // with any number of entries in silently (a new apps/<app>/app/eslint-suppressions.json with count 5, the second time this class was found).
-    let old: Vec<T> = match git(root, &["show", &format!("{base}:{path}")]) {
-        Ok(text) => {
-            let Some(old) = entries_of(&text) else {
-                return Growth::Unmeasured(Unmeasured::BaselineUnparsed(format!(
-                    "the baseline at {} cannot be parsed",
-                    short()
-                )));
-            };
-            old
-        }
-        Err((_, stderr)) => {
-            let missing = ["does not exist", "exists on disk, but not in", "not in"]
-                .iter()
-                .any(|p| stderr.contains(p));
-            if !missing {
-                return Growth::Unmeasured(Unmeasured::BaselineUnreadable(format!(
-                    "the baseline at {} cannot be read",
-                    short()
-                )));
-            }
-            Vec::new()
+    let old: Vec<T> = match text.map(|text| entries_of(&text)) {
+        None => Vec::new(),
+        Some(Some(old)) => old,
+        Some(None) => {
+            return Growth::Unmeasured(Unmeasured::BaselineUnparsed(format!(
+                "the baseline at {} cannot be parsed",
+                short(&base)
+            )));
         }
     };
     let (current, old): (Vec<T>, Vec<T>) = match rekey {

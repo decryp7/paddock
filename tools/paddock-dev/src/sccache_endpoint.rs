@@ -14,6 +14,7 @@
 //!
 //! The choice is one [`Endpoint`], handed to the later steps as one environment variable ([`Endpoint::env`]); nothing downstream reads a
 //! port number or a path of its own.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use std::path::{Path, PathBuf};
 

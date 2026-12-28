@@ -12,6 +12,7 @@
 //! entry in docs/gates.toml, and names a row whose test is gone or not `#[ignore]`d (or, for `model-replay`, not gated on its own
 //! variable) as a finding, so a renamed test breaks `gates check`, not a developer's machine. The line of [`PROBES`] is the cargo line
 //! that selects the test, with an ignore flag. A test of this module checks the same through the gate scanner.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::ci_tool::{NETWORK_ENV, Output, ToolCall};
 use clap::{Args, Subcommand};

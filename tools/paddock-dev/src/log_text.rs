@@ -1,6 +1,7 @@
 //! A CI job log line without the runner's timestamp and colours: the one reader for the planner's and the run readers' logs; and the
 //! one writer of a whole log line ([`write_line`], [`eline`], [`oline`]); and the one wording of a failure
 //! line ([`error_line`]) and of how a process ended ([`describe_status`], [`describe_code`]), which every layer prints.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_proc::{Outcome, Output};
 use regex::Regex;

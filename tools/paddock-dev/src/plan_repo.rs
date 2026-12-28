@@ -1,5 +1,6 @@
 //! The paths of `.gitea` and `conformance` that differ from HEAD, read from git: what files mode needs to refuse a committed workflow
 //! (the I/O half of [`crate::plan_gitea::committed_unreadable`]).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::git::Git;
 use paddock_repo_graph::GraphError;

@@ -14,6 +14,7 @@
 //! and without the lint steps (`part_extra` false) only when this module made the paddock-dev entry itself: no paddock-dev file
 //! changed, so Format, Clippy and Deny would only repeat main's. When paddock-dev was already narrowed to affected tests, the class is
 //! joined to that selection and the leg stays whole with its lint steps, as before.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::test_cost::{AUDIT_BLIND, Class};
 use serde_json::{Value, json};

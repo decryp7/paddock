@@ -18,6 +18,7 @@
 //! shows them), `./dev plan --ci` prints a `::notice::` for each one of an inactive app (CI runs nothing of that app: the test is NOT
 //! MEASURED there), the push and member gate run exactly those tests locally for an inactive app (`text-audits`), and conformance C189
 //! fails when a test reads an outside path that is declared nowhere.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use serde_json::{Value, json};
 

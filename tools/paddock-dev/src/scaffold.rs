@@ -2,6 +2,7 @@
 //! own writer, so the checks that guard them (C175, C178, the sorted-table test) are green on the first push instead of failing one at
 //! a time. Each writer is a pure function from the register's text to its new text (sorted insert, no other line touched); the commands
 //! read and write the files. A name that is already registered is refused, never doubled.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::check_ids;
 use crate::input_hash::{Exec, Real};

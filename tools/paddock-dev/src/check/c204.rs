@@ -11,8 +11,8 @@
 //! Options with a value before the command (`-C <dir>`, `-c <setting>`) are passed over, and `.arg(..).arg(..)` is read as one command.
 //!
 //! **Not seen, by design:** a command put together from variables, or with its option in another array or behind an `.args(..)`; other
-//! commands whose failure is dropped, such as `config --list`, `config <key>` or `rev-parse <name>` (nothing checks those here, a review looks
-//! there: C202 reads `crates/`); other crates: `crates/paddock-run` asks one such question of its own, because it is below this tool.
+//! commands whose failure is dropped, such as `config --list`, `config <key>` or `rev-parse <name>` (C202 sees the forms that drop it, in the
+//! modules of the tool that are held; elsewhere a review looks); other crates: `crates/paddock-run` asks one such question of its own, because it is below this tool.
 //!
 //! One in, one out (PRINCIPLES): `Git::succeeds` and the product's use of `git_text`, which read each failure as a no, went with it.
 //! **Errors, blocking from day one** (ER-41), with no list of exceptions. Rust host only.

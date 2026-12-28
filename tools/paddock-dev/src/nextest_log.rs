@@ -11,6 +11,7 @@
 //! each iteration of a test ends for itself, and one that failed in any of them failed. The forms are read from the source of the pinned
 //! version (0.9.154, `nextest-runner/src/reporter/displayer/imp.rs` and `helpers.rs`). The fixtures in `tests/ci-runs/nextest-*.log` were captured with cargo-nextest 0.9.149 (the CI pin,
 //! `.gitea/actions/host-tools/action.yml`); 0.9.151 prints the same status lines.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::log_text::plain;
 use regex::Regex;

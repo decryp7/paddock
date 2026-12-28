@@ -16,6 +16,7 @@
 //!   `conformance-check-lists`) and written by `./dev check lists`; the merge commands run it after the merge.
 //!
 //! A path with no rule is refused, loud and fail-closed: a driver that does not know the file's shape must not merge it.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_cli::{CliError, Exit, Report};
 use serde_json::Value;
