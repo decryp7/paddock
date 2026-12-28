@@ -661,6 +661,22 @@ fn authorize_owner(map: &OwnerMap, caller: &Caller, k: &str, what: &str) -> Resu
     }
 }
 
+/// The steps to the drop of `k` where nobody can tell whether a program works in it. They end in our own `drop`: it looks for work that no
+/// remote has, and takes the claim and the kept folders with it. `claim` needs a lock and nobody else's claim.
+pub(super) fn drop_by_hand(k: &str, locked: bool, claimed: bool) -> String {
+    let k = crate::ci_tool::quote(k);
+    let mut steps = Vec::new();
+    if !locked {
+        steps.push(format!("`git worktree lock {k}`"));
+    }
+    if claimed {
+        steps.push(format!("`./dev worktree reassign {k}`"));
+    }
+    steps.push(format!("`./dev worktree claim --agent me {k}`"));
+    steps.push(format!("`./dev worktree drop --agent me {k}`"));
+    format!("When you know that no program works in it: {}", steps.join(", then "))
+}
+
 /// Refuses to remove the free worktree `k` while some process has its current folder at or below it, or when the folders
 /// of processes could not be read (the answer is then unknown, and unknown is not "unused").
 fn not_in_use(k: &str, folders: Result<Vec<PathBuf>, String>) -> Result<(), CliError> {
@@ -668,9 +684,7 @@ fn not_in_use(k: &str, folders: Result<Vec<PathBuf>, String>) -> Result<(), CliE
         Err(why) => Err(CliError::refused(format!(
             "{k} is free, but whether a process still works in it cannot be checked here ({why}); nothing was removed."
         ))
-        .with_hint(
-            "Claim it with `./dev worktree claim` and drop it as its owner, or remove it by hand once you know nothing runs in it.",
-        )),
+        .with_hint(format!("{}.", drop_by_hand(k, false, false)))),
         Ok(f) if procs::any_inside(&f, Path::new(k)) => Err(CliError::refused(format!(
             "{k} is free, but a process has its current folder in it (an agent may still work there); nothing was removed."
         ))
@@ -824,8 +838,8 @@ pub(super) fn evict_kept(repo: &Repo, k: &str, plan: bool) -> (String, serde_jso
         Err(e) => {
             return (
                 format!(
-                    "\nThe kept folders of {k} were not looked for: {} {} `./dev disk clean --apply` takes them when nothing was written in them for 7 days.",
-                    e.message, e.hint
+                    "\nThe kept folders of {k} were not looked for: {} Repair the setting `paddock.worktreeRoot` of git; then `./dev disk clean --apply` takes them when nothing was written in them for 7 days.",
+                    e.message
                 ),
                 json!({"looked": false, "removed": [], "kept": [], "bytes": 0}),
             );
@@ -914,5 +928,18 @@ mod root_tests {
         let (_d, repo) = repo_with(None);
         let err = resolve_root(&repo, None, &env_with(None)).unwrap_err();
         assert!(err.text().contains("No worktree root") && !err.text().contains("/Volumes/"));
+    }
+
+    /// The worktree is gone when this is said, so no step may lead back to the drop.
+    #[test]
+    fn kept_folders_that_were_not_looked_for_name_a_step_that_still_works() {
+        let (d, repo) = repo_with(Some("/cfg"));
+        std::fs::write(d.path().join(".git/config"), "[broken").unwrap();
+        let said = evict_kept(&repo, "/wt/gone", false).0;
+        assert!(
+            said.contains("were not looked for") && said.contains("./dev disk clean --apply"),
+            "{said}"
+        );
+        assert!(!said.contains("run this again"), "{said}");
     }
 }

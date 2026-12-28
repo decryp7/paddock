@@ -294,6 +294,11 @@ mod tests {
         let snap = scan(&s, Sizes::Skip, None, &mut |_| {});
         assert_eq!(snap.folders.len(), 3);
         // Windows has a second note: no list of the running programs.
+        let told = snap
+            .notes
+            .iter()
+            .any(|n| n.contains("the folders of the running programs cannot be read"));
+        assert_eq!(told, process_folders().is_err(), "{:?}", snap.notes);
         let named: Vec<_> = snap.notes.iter().filter(|n| n.contains("cannot be listed")).collect();
         assert!(matches!(named[..], [n] if n.starts_with("a\0b: ")), "{:?}", snap.notes);
         assert!(!snap.notes.iter().any(|n| n.contains("not-there")), "{:?}", snap.notes);

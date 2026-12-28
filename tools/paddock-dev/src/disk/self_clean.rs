@@ -867,6 +867,8 @@ mod tests {
         assert_eq!(new_tool(), Outcome::NotDue);
         hold_old_checkouts(&index, now + 1, &|| Ok(()));
         assert_eq!(hold(), held);
+        // An index that can't be read (a folder in its place) is not one without a hold: nothing is asked and nothing is written.
+        hold_old_checkouts(d.path(), now, &|| panic!("the stamp is not known"));
     }
 
     #[cfg(unix)]

@@ -293,7 +293,8 @@ fn keep_reason_in(r: &Row, base: &str, landed: bool, scratch: bool) -> Option<St
         Ok(false) => None,
         Ok(true) => Some("a process has its current folder inside".to_string()),
         Err(why) => Some(format!(
-            "whether a process uses it is not known here ({why}); when you know that none does, remove it with `git worktree remove`"
+            "whether a process uses it is not known here ({why}). {}",
+            super::ops::drop_by_hand(&r.key(), r.info.locked.is_some(), r.owner.is_some())
         )),
     }
 }
@@ -986,6 +987,104 @@ mod tests {
         assert!(
             clean.contains("is there is not known") && !format!("{list}{clean}").contains("missing"),
             "{list}{clean}"
+        );
+    }
+
+    /// Follows the steps that `said` prints between its backticks.
+    fn follow(repo: &Repo, said: &str) {
+        let coordinator = caller();
+        let steps: Vec<&str> = said.split('`').skip(1).step_by(2).collect();
+        assert!(!steps.is_empty(), "{said}");
+        for step in steps {
+            let words: Vec<&str> = step.split(' ').collect();
+            let path = Path::new(words.last().unwrap().trim_matches('\''));
+            let env = |_: &str| None;
+            let done = match words[..words.len() - 1] {
+                ["git", "worktree", "lock"] => {
+                    repo.git().text(&["worktree", "lock", path.to_str().unwrap()]).unwrap();
+                    continue;
+                }
+                ["./dev", "worktree", "reassign"] => super::super::ops::reassign(repo, &coordinator, path),
+                ["./dev", "worktree", "claim", "--agent", me] => {
+                    super::super::ops::claim(repo, &super::super::ops::Caller::resolve(Some(me), None, &env).unwrap(), path)
+                }
+                ["./dev", "worktree", "drop", "--agent", me] => super::super::ops::drop_own(
+                    repo,
+                    &super::super::ops::Caller::resolve(Some(me), None, &env).unwrap(),
+                    path,
+                    &super::super::ops::DropOptions {
+                        kept_in: None,
+                        dry_run: false,
+                    },
+                ),
+                _ => panic!("nobody has tried `{step}`"),
+            };
+            if let Err(why) = done {
+                panic!("`{step}` does not work: {why}");
+            }
+        }
+    }
+
+    /// Nobody can tell whether a program works in it: `clean` keeps it, and the steps it names work for a worktree without a lock, for one
+    /// whose lock has expired, and for one that somebody had claimed. Each has the control that goes with a list.
+    #[test]
+    fn clean_keeps_a_worktree_without_a_list_of_the_programs_and_its_next_step_works() {
+        let expired = "owner=builder:x; branch=detached; base=abc; created=2026-01-01T00:00:00Z; by=coordinator";
+        for (locked, claimed) in [(false, false), (true, false), (true, true), (false, true)] {
+            for list in [false, true] {
+                let (_d, repo, wt) = repo_with_worktree("other");
+                let k = wt.to_str().unwrap();
+                if locked || claimed {
+                    repo.git().text(&["worktree", "lock", "--reason", expired, k]).unwrap();
+                }
+                if claimed {
+                    let env = |_: &str| None;
+                    let gone = super::super::ops::Caller::resolve(Some("gone"), None, &env).unwrap();
+                    super::super::ops::claim(&repo, &gone, &wt).unwrap();
+                }
+                if !locked && claimed {
+                    repo.git().text(&["worktree", "unlock", k]).unwrap();
+                }
+                let folders = if list { Ok(Vec::new()) } else { Err("no list".to_string()) };
+                let text = clean_in(&repo, "HEAD", false, None, &caller(), folders).unwrap().text;
+                assert_eq!(wt.try_exists().unwrap(), !list, "locked {locked}, claimed {claimed}: {text}");
+                if !list {
+                    assert!(text.contains("(no list)") && !text.contains("worktree remove"), "{text}");
+                    follow(&repo, &text);
+                    assert!(!wt.try_exists().unwrap(), "{text}");
+                }
+            }
+        }
+    }
+
+    /// A commit that no remote has stays, whatever a person does with the steps.
+    #[test]
+    fn the_steps_for_a_worktree_that_nobody_can_look_into_lose_no_commit() {
+        let (_d, repo, wt) = repo_with_worktree("other");
+        let git = crate::git_env::git()
+            .args(["-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "chore: mine"])
+            .current_dir(&wt)
+            .output()
+            .unwrap();
+        assert!(git.status.success(), "{git:?}");
+        let steps = super::super::ops::drop_by_hand(wt.to_str().unwrap(), false, false);
+        let followed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| follow(&repo, &steps)));
+        assert!(followed.is_err() && wt.try_exists().unwrap());
+    }
+
+    /// A state that git can't tell is not a clean one. A folder stands in the index's place, so `git status` fails.
+    #[test]
+    fn a_worktree_whose_state_git_cannot_tell_has_no_clean_row() {
+        let (_d, repo, wt) = repo_with_worktree("other");
+        let index = repo.common_dir.join("worktrees/other/index");
+        std::fs::remove_file(&index).unwrap();
+        std::fs::create_dir(&index).unwrap();
+        let rows = rows_with(&repo, "HEAD", Some(Ok(Vec::new()))).unwrap();
+        assert!(rows[1].dirty.is_err(), "{:?}", rows[1].dirty);
+        let text = clean_in(&repo, "HEAD", false, None, &caller(), Ok(Vec::new())).unwrap().text;
+        assert!(
+            wt.try_exists().unwrap() && text.contains("uncommitted changes is not known"),
+            "{text}"
         );
     }
 

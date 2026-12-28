@@ -683,4 +683,24 @@ mod tests {
         let ro = Index::open_read_only(&path).unwrap();
         assert!(ro.conn.execute("INSERT INTO folders (path, kind, owner, branch, head, created, last_used, state, repo, link) VALUES ('x','','','','',0,0,'','','')", []).is_err());
     }
+
+    /// A folder stands in the place of a file that belongs to the damaged index, so it can't be removed as a file.
+    #[test]
+    fn a_side_file_of_a_damaged_index_that_stays_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("i.sqlite");
+        std::fs::write(&path, "this is no database, but long enough to be read as one ".repeat(40)).unwrap();
+        std::fs::create_dir(dir.path().join("i.sqlite-shm")).unwrap();
+        let (index, notes) = Index::open_or_recover(&path, 7);
+        assert!(
+            index.is_some() && dir.path().join("i.sqlite.corrupt-7").try_exists().unwrap(),
+            "{notes:?}"
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("i.sqlite-shm belongs to it and could not be removed")),
+            "{notes:?}"
+        );
+    }
 }

@@ -424,3 +424,24 @@ fn the_test_temp_folder_stays_short_for_sockets_and_a_too_long_root_is_refused()
     assert!(err.contains("104-byte") && err.contains("shorter folder"), "{err}");
     assert!(!deep.try_exists().unwrap(), "a refused folder is not made");
 }
+
+/// The folder can be read and not written in: its last use stays as it was, and that is said.
+#[cfg(unix)]
+#[test]
+fn a_last_use_that_cannot_be_written_down_is_said() {
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+    }
+    let d = tempfile::tempdir().unwrap();
+    let (dir, wt) = (d.path().join("build"), d.path().join("wt"));
+    record_owner(&dir, "me", &wt).unwrap();
+    let mut record = record::read(&dir).unwrap().unwrap();
+    record.last_used = 1;
+    record::write(&dir, &record).unwrap();
+    let shut = paddock_testkit::shut_folder(&dir, 0o500);
+    let why = record_owner(&dir, "me", &wt).unwrap_err();
+    assert!(why.contains("check that this user may write there"), "{why}");
+    drop(shut);
+    record_owner(&dir, "me", &wt).unwrap();
+    assert!(record::read(&dir).unwrap().unwrap().last_used > 1);
+}
