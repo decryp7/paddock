@@ -4,14 +4,16 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
-### The known hole in zbus 5 is accepted until Tauri is removed (roadmap 1847)
+### The known hole in zbus 5 is repaired in our lock files, and accepted until RustSec's list says so (roadmap 1847)
 
-- `deny.toml` of `crates`, Debrief, Dyno, Pitcrew, Pitwall, Spotter and the Shell demo: one entry for RUSTSEC-2026-0724, by the user decision of 28 December 2026
-  (roadmap 1847). On Linux, a message on D-Bus can cut a program off from it until the program restarts; nothing is read or changed. The Tauri plugins need zbus 5, and
-  the repair is only in zbus 6.9. Every other known hole, in zbus too, still turns the audit red.
-- The entry reports itself when it is no longer needed: `unused-ignored-advisory = "deny"` in the same files.
+- `zbus` 5.19.1 in every lock file that had 5.19.0 (`crates`, Debrief, Dyno and its fuzz tests, Pitcrew, Pitwall, Spotter, the Shell demo). On Linux, a message on
+  D-Bus could cut a program off from it until the program restarted (RUSTSEC-2026-0724); nothing was read or changed.
+- `deny.toml` of these seven workspaces accepts RUSTSEC-2026-0724, by the user decision of 28 December 2026 (roadmap 1847), only until RustSec's list names 5.19.1
+  as repaired (advisory-db PR 3841). The entry then turns the audit red and is removed: `unused-ignored-advisory = "deny"`. Every other known hole, in zbus too,
+  still turns the audit red.
+- `field-offset` 0.3.8 in place of 0.3.6, which was withdrawn because safe code could keep a reference to memory that is gone. GTK uses it, only on Linux.
 - `./dev audit nightly` and `compare` name a finding that a `deny.toml` accepts, with its reason, as a warning. Before, they said nothing about it. An entry
-  that is no longer needed is a finding that says to remove it.
+  that is no longer needed is a finding that says to remove it. When cargo-deny counts notes that the audit can't match to an entry, the audit is not measured.
 
 ### A program that can't be ended is named, and nobody waits for it without an end (roadmap 1814)
 
