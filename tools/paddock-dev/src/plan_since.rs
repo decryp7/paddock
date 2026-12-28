@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 // ci-runs-reader: plan --since-run: the failed jobs and tests of one run, and the marker reader
 //! `dev plan --since-run <run>`: a plan that reruns only what failed in a finished CI run (ER-10, rule 50(i)): the failed jobs,
 //! and inside a job whose failures are all nextest failures in a step that takes a filter, only the failed tests. Passed jobs
@@ -654,11 +655,13 @@ pub struct Rerun {
 /// file (only the steps of [`TEST_STEPS`] and [`VITEST_STEPS`] are known to take a filter); `expected` is the run's scope line's map
 /// of display names to jobs and legs (a job it does not name is found by the `Job:` line of its log, with no leg).
 pub fn classify(job: &RunJob, log: Result<&str, &str>, workflow: &str, expected: &ExpectedMap) -> Rerun {
+    // conformance: dropped-error — `narrow` reads the same result below, and its reason goes into the scope
+    let text = log.ok();
     // The plan job holds the scope line itself, so it is known by its name, not looked up in the line.
     let found = if is_plan_name(&job.name) {
         None
     } else {
-        crate::run_scope::lookup(expected, &job.name, log.ok())
+        crate::run_scope::lookup(expected, &job.name, text)
     };
     let key = if is_plan_name(&job.name) {
         Some("plan".to_string())
@@ -669,7 +672,7 @@ pub fn classify(job: &RunJob, log: Result<&str, &str>, workflow: &str, expected:
         (Some(k), Some(f)) => leg_of(k, f.leg),
         _ => Leg::default(),
     };
-    let vitest = log.map(vitest_failed_files).unwrap_or_default();
+    let vitest = text.map(vitest_failed_files).unwrap_or_default();
     let scope = narrow(job, log, workflow, key.as_deref()).unwrap_or_else(Scope::Job);
     Rerun {
         id: job.id,
@@ -845,18 +848,21 @@ impl SincePlan {
         let workflow = workflow_file(path);
         let ci = workflow == "ci.yml";
         // The plan job's log holds the run's scope line (ADR 0123 §3): the display names of the run's jobs with their legs. A run
-        // without one (another producer, an old line, a log that cannot be read) has no legs to look up: every leg of a kind reruns.
+        // without one (another producer, an old line, a log that cannot be read) says neither what a job is nor what was skipped after it:
+        // everything reruns.
         let plan_log = match jobs.iter().find(|j| is_plan_name(&j.name)) {
             Some(j) => log(j.id),
             None => Err("the run has no plan job".into()),
         };
-        let expected = plan_log
-            .as_deref()
-            .ok()
-            .and_then(crate::run_scope::read)
-            .and_then(Result::ok)
-            .map(|d| d.expected)
-            .unwrap_or_default();
+        let declared = match plan_log.as_deref().map(crate::run_scope::read) {
+            Ok(Some(line)) => line.map(|d| d.expected),
+            Ok(None) => Err("the plan job's log has no scope line".into()),
+            Err(why) => Err(format!("the plan job's log could not be read ({why})")),
+        };
+        let (expected, jobs_unknown) = match declared {
+            Ok(expected) => (expected, None),
+            Err(why) => (ExpectedMap::new(), Some(why)),
+        };
         let mut reruns = Vec::new();
         for j in jobs.iter().filter(|j| j.reruns()) {
             let text = log(j.id);
@@ -871,6 +877,8 @@ impl SincePlan {
         }
         let everything = if let Some(r) = reruns.iter().find(|r| r.key.as_deref() == Some("plan")) {
             Some(format!("the plan job failed ({}): nothing after it ran", r.name))
+        } else if let Some(why) = jobs_unknown.filter(|_| !reruns.is_empty()) {
+            Some(format!("which jobs the run had is not known: {why}"))
         } else if ci {
             // A job the plan's outputs cannot gate (unknown, or added after this planner) cannot be rerun on its own.
             reruns
@@ -974,7 +982,7 @@ impl SincePlan {
     ///   (otherwise the plan step writes every shard).
     pub fn app_outputs(&self) -> Vec<(String, String)> {
         let keys: BTreeSet<&str> = self.reruns.iter().filter_map(|r| r.key.as_deref()).collect();
-        let mut out = vec![("rerun_jobs".to_string(), serde_json::to_string(&keys).unwrap_or_default())];
+        let mut out = vec![("rerun_jobs".to_string(), json!(keys).to_string())];
         for key in &keys {
             let runs: Vec<&Rerun> = self.reruns.iter().filter(|r| r.key.as_deref() == Some(key)).collect();
             let name = key.replace('-', "_");
@@ -996,7 +1004,7 @@ impl SincePlan {
                         shards.push(v);
                     }
                 }
-                out.push((format!("{name}_shards"), serde_json::to_string(&shards).unwrap_or_default()));
+                out.push((format!("{name}_shards"), json!(shards).to_string()));
             }
         }
         out
@@ -1125,8 +1133,7 @@ impl SincePlan {
             let runs: Vec<&Rerun> = self.reruns.iter().filter(|r| r.key.as_deref() == Some(key)).collect();
             if runs.is_empty() || runs.iter().any(|r| r.leg.os.is_none()) {
                 // Not rerun, or a leg that cannot be told: every leg, whole (the one leg set of the planner, ADR 0123 §4).
-                return serde_json::to_string(&crate::plan_ci::workspace_legs(&crate::plan_ci::os_legs(), None, "", None))
-                    .unwrap_or_default();
+                return json!(crate::plan_ci::workspace_legs(&crate::plan_ci::os_legs(), None, "", None)).to_string();
             }
             let legs: Vec<Value> = runs
                 .iter()
@@ -1149,12 +1156,12 @@ impl SincePlan {
                     leg
                 })
                 .collect();
-            serde_json::to_string(&legs).unwrap_or_default()
+            json!(legs).to_string()
         };
         out.extend([
-            ("apps".into(), serde_json::to_string(&app_legs).unwrap_or_default()),
+            ("apps".into(), json!(app_legs).to_string()),
             ("any_app".into(), (!app_legs.is_empty()).to_string()),
-            ("rerun_jobs".into(), serde_json::to_string(&keys).unwrap_or_default()),
+            ("rerun_jobs".into(), json!(keys).to_string()),
         ]);
         // The legs of a job that reruns, or every leg whole: ci.yml has no fallback of its own.
         for (name, key) in [("crate_legs", "crate"), ("paddock_dev_legs", "paddock-dev")] {
@@ -1274,6 +1281,11 @@ pub fn since_run(
         started.elapsed().as_secs_f64()
     ));
     let mut plan = plan;
+    if text.is_none() && !plan.reruns.is_empty() && jobs.iter().any(|j| j.outcome == JobOutcome::Skipped) {
+        plan.everything.get_or_insert(format!(
+            "which skipped jobs need a failed one is not known: there is no readable {file} here"
+        ));
+    }
     if plan.everything.is_none() {
         let before = plan.reruns.len();
         plan.add_skipped_dependents(&jobs, &text.as_deref().map(job_needs).unwrap_or_default());
@@ -2319,10 +2331,11 @@ mod tests {
             Ok("2026-11-11T14:01:05.0000000Z Job: plan\n".to_string()),
         ] {
             let p = plan_debrief_with("workflow_dispatch", &jobs, log);
-            // Without the plan log's scope line no failed job can be named either: the run plans everything (the unknown job is the
-            // first reason given; the mode could not be told either).
+            // Without the plan log's scope line no failed job can be named either, and that is the reason given.
             assert!(
-                p.everything.as_deref().is_some_and(|e| e.contains("not a job of this")),
+                p.everything
+                    .as_deref()
+                    .is_some_and(|e| e.starts_with("which jobs the run had is not known: ")),
                 "{:?}",
                 p.everything
             );
@@ -2404,6 +2417,76 @@ mod tests {
         let e = since_run(&mut runs, 7, &|_| None, &mut |_| {}).unwrap_err();
         assert!(e.contains("run 7 is in_progress: wait until it finishes"), "{e}");
         assert!(http.urls.iter().all(|u| !u.contains("/jobs")), "{:?}", http.urls);
+    }
+
+    /// What a run's own plan said is in its plan job's log. The jobs that have a name in the workflow alone would rerun without it, and
+    /// what was skipped behind them would not.
+    #[test]
+    fn a_run_whose_plan_log_does_not_say_its_jobs_reruns_everything_and_says_why() {
+        let ours: Vec<RunJob> = jobs()
+            .into_iter()
+            .filter(|j| !j.name.starts_with('C') && !j.name.starts_with("endpoint"))
+            .collect();
+        let plan_id = ours.iter().find(|j| is_plan_name(&j.name)).unwrap().id;
+        let with = |jobs: &[RunJob], plan: Result<String, String>| {
+            let mut read = |id: u64| if id == plan_id { plan.clone() } else { logs(id) };
+            SincePlan::new(&run_7821(), jobs, &templates(), &mut read).everything
+        };
+        assert_eq!(with(&ours, logs(plan_id)), None, "control: the line is there");
+        let why = |plan| with(&ours, plan).unwrap_or_default();
+        assert_eq!(
+            why(Err("HTTP 500".into())),
+            "which jobs the run had is not known: the plan job's log could not be read (HTTP 500)"
+        );
+        assert!(why(Ok("no such line".into())).ends_with("has no scope line"));
+        let cut = logs(plan_id).unwrap();
+        assert!(why(Ok(format!("{}\n", &cut[..cut.len() / 2]))).starts_with("which jobs the run had is not known: "));
+        let green: Vec<RunJob> = ours.into_iter().filter(|j| !j.reruns()).collect();
+        assert_eq!(with(&green, Err("HTTP 500".into())), None, "nothing failed: nothing to rerun");
+    }
+
+    /// Which jobs were skipped behind a failed one stands in the workflow file.
+    #[test]
+    fn a_rerun_whose_workflow_cannot_be_read_takes_everything_when_a_job_was_skipped() {
+        let everything = |skipped: &str, text: Option<&str>| {
+            let mut jobs: Vec<RunJob> = jobs()
+                .into_iter()
+                .filter(|j| !j.name.starts_with('C') && !j.name.starts_with("endpoint"))
+                .collect();
+            let plan = jobs.iter().find(|j| is_plan_name(&j.name)).unwrap().id;
+            for j in jobs.iter_mut().filter(|j| j.outcome == JobOutcome::Skipped) {
+                j.outcome = JobOutcome::from_api(skipped);
+            }
+            let list: Vec<Value> = jobs
+                .iter()
+                .map(|j| json!({"id": j.id, "name": j.name, "conclusion": j.outcome.as_api(), "steps": []}))
+                .collect();
+            let mut http = Fake {
+                answers: vec![
+                    ("/runs/7821".into(), Ok(run_7821())),
+                    (
+                        "/runs/7821/jobs?limit=50&page=1".into(),
+                        Ok(json!({"total_count": jobs.len(), "jobs": list})),
+                    ),
+                ],
+                texts: vec![(format!("/jobs/{plan}/logs"), logs(plan))],
+                urls: vec![],
+            };
+            let mut runs = GiteaRuns::new(&mut http, "https://example.invalid", "o/r", String::new());
+            since_run(&mut runs, 7821, &|_| text.map(str::to_string), &mut |_| {})
+                .unwrap()
+                .everything
+        };
+        assert_eq!(
+            everything("skipped", Some(include_str!("../../../.gitea/workflows/ci.yml"))),
+            None,
+            "control: it can be read"
+        );
+        assert_eq!(
+            everything("skipped", None).as_deref(),
+            Some("which skipped jobs need a failed one is not known: there is no readable ci.yml here")
+        );
+        assert_eq!(everything("success", None), None, "nothing was skipped");
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! the command line. The port of the rest of the retired `scripts/affected.mjs` (`matrix`, `onlyApp`, `wantsWebkit`,
 //! `chooseBase`, `ciOutputs`, `summary`, `commitLintRange`, `parseArgs` and `ci`); the rules that decide which projects a change
 //! reaches are in [`crate::plan`].
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::host_tests::{HostTests, and_filters};
 use crate::plan::RepoGraph;
@@ -531,7 +532,7 @@ pub fn ci_outputs(plan: &Value, legs: &[Value]) -> Vec<(String, String)> {
             "paddock_dev_filter".into(),
             plan["filters"]["paddockDev"].as_str().unwrap_or("").to_string(),
         ),
-        ("apps".into(), serde_json::to_string(legs).unwrap_or_default()),
+        ("apps".into(), json!(legs).to_string()),
         ("any_app".into(), (!legs.is_empty()).to_string()),
     ]);
     out
@@ -549,24 +550,36 @@ pub const MATRIX_OUTPUTS: [(&str, &str, &str); 3] = [
     ("any_app", "apps", "app"),
 ];
 
-/// Whether the job's matrix list is empty: no text, or an empty JSON list.
-fn no_legs(list: &str) -> bool {
-    let t = list.trim();
-    t.is_empty() || serde_json::from_str::<Value>(t).is_ok_and(|v| v.as_array().is_some_and(Vec::is_empty))
+/// Why the job's matrix list gives it no legs: no text, an empty JSON list, or a text that is no list. `None` when it has some.
+fn no_legs(list: &str) -> Option<String> {
+    if list.trim().is_empty() {
+        return Some("is empty".into());
+    }
+    match serde_json::from_str::<Vec<Value>>(list) {
+        Ok(legs) => legs.is_empty().then(|| "is empty".into()),
+        Err(why) => Some(format!("is no JSON list ({why})")),
+    }
 }
 
 /// The one sentence the plan job fails with when a job that runs has no legs; `Ok` when every job that runs has some. A job runs when its
 /// switch is on and `rerun_jobs` is empty or names it, or when `rerun_jobs` names it; a job a rerun leaves out is not asked.
 pub fn matrix_gaps(outputs: &[(String, String)]) -> Result<(), String> {
     let get = |k: &str| outputs.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.as_str()).unwrap_or("");
-    let rerun: Vec<String> = serde_json::from_str(get("rerun_jobs")).unwrap_or_default();
+    let rerun: Vec<String> = match get("rerun_jobs").trim() {
+        "" => Vec::new(),
+        text => serde_json::from_str(text)
+            .map_err(|why| format!("which jobs rerun is not known: the plan's output rerun_jobs is no JSON list of names ({why})"))?,
+    };
     let gaps: Vec<String> = MATRIX_OUTPUTS
         .iter()
-        .filter(|(switch, list, job)| {
-            let named = rerun.iter().any(|j| j == job);
-            (named || (get(switch) == "true" && rerun.is_empty())) && no_legs(get(list))
+        .filter(|(switch, _, job)| rerun.iter().any(|j| j == job) || (get(switch) == "true" && rerun.is_empty()))
+        .filter_map(|(switch, list, job)| {
+            let why = no_legs(get(list))?;
+            Some(format!(
+                "job {job} runs ({switch}={}) but its matrix output {list} {why}",
+                get(switch)
+            ))
         })
-        .map(|(switch, list, job)| format!("job {job} runs ({switch}={}) but its matrix output {list} is empty", get(switch)))
         .collect();
     if gaps.is_empty() {
         Ok(())
@@ -1678,6 +1691,12 @@ mod partition_tests {
         // A rerun that names a job with no legs is red whatever the switch says (a failed-only round after a failed `app` leg that planned none).
         let named = on(&[("any_app", "false"), ("apps", "[]"), ("rerun_jobs", r#"["app"]"#)]);
         assert!(matrix_gaps(&named).unwrap_err().contains("job app runs"));
+        // Lists that nobody can read say neither which jobs rerun nor that there are legs.
+        let unread = on(&[("any_app", "false"), ("apps", "[]"), ("rerun_jobs", r#"["app""#)]);
+        assert!(matrix_gaps(&unread).unwrap_err().contains("rerun_jobs"));
+        let unread = on(&[("crates", "true"), ("crate_legs", "[{")]);
+        let e = matrix_gaps(&unread).unwrap_err();
+        assert!(e.contains("job crate runs") && e.contains("no JSON list"), "{e}");
     }
 
     /// Every matrix ci.yml reads from the plan has its guard entry: a new `fromJSON(needs.plan.outputs.<list>)` matrix without one fails here.

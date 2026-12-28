@@ -305,6 +305,36 @@ fn a_test_only_change_keeps_the_lint_and_format_phases() {
     assert_eq!(p["graph"]["crates"]["narrow"]["phases"], json!([]));
 }
 
+/// A project is narrowed by its contract. One that cannot be read, or whose lines cannot be, gives no narrowing: the project runs whole.
+#[test]
+fn a_project_whose_contract_cannot_be_read_runs_whole() {
+    let (g, mut w) = (graph(), world());
+    let mut decl = ProjectDecl::default();
+    decl.tests.runners.insert("vitest".into(), vec!["crates/**/*.spec.ts".into()]);
+    w.decls.insert("crates".into(), decl);
+    let mut r = Reached::default();
+    r.nodes.insert("crates".into(), hit(Reach::Test, true, false));
+    r.targets.insert("crates".into(), ["nextest:paddock-proc".to_string()].into());
+    let of = |r: &Reached, text: &str| {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("crates")).unwrap();
+        std::fs::write(d.path().join("crates/paddock.ci.json"), text).unwrap();
+        let p = plan(r, &w, &g, d.path(), &lint());
+        assert_eq!(p["crates"], true, "it runs");
+        p["graph"].get("crates").cloned()
+    };
+    assert!(of(&r, r#"{"fmt": ["cargo fmt"]}"#).is_some(), "control: narrowed");
+    assert_eq!(of(&r, "{"), None);
+    // A line of one phase that cannot be read, beside the phase that has the file.
+    r.test_files.insert("crates".into(), ["crates/a.spec.ts".to_string()].into());
+    let unit = r#""unit": ["npx ng test --watch=false"]"#;
+    assert!(of(&r, &format!("{{{unit}}}")).is_some(), "control: narrowed to the file");
+    assert_eq!(
+        of(&r, &format!(r#"{{{unit}, "other": ["cd $HOME", "npx ng test --watch=false"]}}"#)),
+        None
+    );
+}
+
 #[test]
 fn an_app_workflows_affected_run_carries_its_lint_its_tests_and_its_host_tests() {
     // Review round 2, P2-1 and P2-3: debrief.yml runs its Rust lint, its Rust tests with the graph's filterset, and its macOS tests

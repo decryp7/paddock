@@ -792,6 +792,121 @@ fn a_corrupt_or_foreign_record_is_a_miss() {
     assert_eq!(decide(&[a], &cfg(), &class, "", &s, NOW, OK).0[0], Decision::Run(Why::Miss));
 }
 
+/// A record that cannot be read is no miss: the tests run, and the pass of this run doesn't replace it.
+#[test]
+fn a_record_that_cannot_be_read_runs_its_tests_and_a_damaged_one_is_a_miss() {
+    let (_d, s) = scratch();
+    let class = RunnerClass::here();
+    let a = cand("crates/a", "h");
+    let r = rec(&a, &class, NOW - 60);
+    s.put_many(std::slice::from_ref(&r)).unwrap();
+    let file = s.path(&r.target, &class, &r.key);
+    let ask = || decide(std::slice::from_ref(&a), &cfg(), &class, "", &s, NOW, OK);
+    assert!(matches!(ask().0[0], Decision::Reuse(_)), "control");
+    std::fs::write(&file, [0xff, 0xfe]).unwrap();
+    assert_eq!(ask().0[0], Decision::Run(Why::Miss), "bytes that are no text are no record");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let (decided, notice) = ask();
+    assert!(
+        matches!(&decided[0], Decision::Run(Why::Off(why)) if why.contains("cannot be read")),
+        "{decided:?}"
+    );
+    assert!(notice.is_some_and(|n| n.contains("the store lookup failed for 1 of 1 keys")));
+}
+
+/// What the store holds is counted whole, or what is missing in the count is named.
+#[test]
+#[cfg(unix)]
+fn the_audit_and_the_eviction_name_what_they_could_not_read_or_remove() {
+    let (_d, s) = scratch();
+    let class = RunnerClass::here();
+    let (a, b) = (rec(&cand("crates/a", "h"), &class, NOW), rec(&cand("crates/b", "h"), &class, NOW));
+    s.put_many(&[a.clone(), b.clone()]).unwrap();
+    let later = 4_000_000_000;
+    let usage = s.usage();
+    assert_eq!((usage.records, usage.unread.len()), (2, 0), "control");
+    let folder = |r: &Record| s.path(&r.target, &class, &r.key).parent().unwrap().to_path_buf();
+    assert_ne!(folder(&a), folder(&b), "each target has a folder of its own");
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!("this user may pass over the rights of a folder", "run it as another user");
+    }
+    {
+        let _shut = paddock_testkit::shut_folder(&folder(&a), 0o000);
+        let usage = s.usage();
+        assert_eq!((usage.records, usage.unread.len()), (1, 1), "{:?}", usage.unread);
+        let shown = super::cmd::audit(&s).text;
+        assert!(
+            shown.contains("::warning::") && shown.contains(&folder(&a).display().to_string()),
+            "{shown}"
+        );
+    }
+    let _shut = paddock_testkit::shut_folder(&folder(&a), 0o500);
+    let (gone, stay) = s.evict(later, super::store::EVICT_AFTER);
+    assert_eq!((gone, stay.len()), (1, 1), "{stay:?}");
+}
+
+#[test]
+#[cfg(unix)]
+fn an_os_build_that_uname_does_not_say_is_not_known() {
+    assert!(!super::cmd::os_build_by("uname").contains("not known"), "control");
+    for silent in ["paddock-no-such-program", "false"] {
+        assert_eq!(super::cmd::os_build_by(silent), "not known");
+    }
+}
+
+/// The answers of a store on this machine that says `200` with `body` to everything.
+fn s3_that_says(body: &str) -> (tempfile::TempDir, paddock_testkit::net::BrokenServer, super::s3::S3Store) {
+    let server = paddock_testkit::net::broken_server(paddock_testkit::net::Mode::Answer(body.into()));
+    let d = tempfile::tempdir().unwrap();
+    let mut s = s3_with(&server.addr().to_string(), None);
+    s.scratch = d.path().join("scratch");
+    std::fs::create_dir(&s.scratch).unwrap();
+    (d, server, s)
+}
+
+#[test]
+fn a_listing_that_is_no_listing_is_not_an_empty_one() {
+    let listed = |body| s3_that_says(body).2.list("v1/");
+    let one = "<ListBucketResult><Contents><Key>v1/a.json</Key></Contents></ListBucketResult>";
+    assert_eq!(listed(one).unwrap(), ["v1/a.json"]);
+    assert_eq!(listed("<ListBucketResult></ListBucketResult>").unwrap(), [""; 0], "control: none");
+    for body in ["", "<html>a proxy</html>"] {
+        assert!(listed(body).unwrap_err().0.contains("holds no listing"), "{body}");
+    }
+}
+
+/// curl may write the answer, and nobody may read it: neither a miss nor an empty body.
+#[test]
+#[cfg(unix)]
+fn an_answer_of_the_store_that_cannot_be_read_is_an_error() {
+    use std::os::unix::fs::PermissionsExt;
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+    }
+    let (_d, _server, s) = s3_that_says("<ListBucketResult></ListBucketResult>");
+    let write_only = |file: std::path::PathBuf| {
+        std::fs::write(&file, "").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o200)).unwrap();
+    };
+    let class = RunnerClass::here();
+    let a = cand("crates/a", "h");
+    let ask = || decide(std::slice::from_ref(&a), &cfg(), &class, "", &s, NOW, OK).0;
+    assert_eq!(ask()[0], Decision::Run(Why::Miss), "control: a body that is no record");
+    write_only(s.body_path(0));
+    let decided = ask();
+    assert!(
+        matches!(&decided[0], Decision::Run(Why::Off(why)) if why.contains("cannot be read")),
+        "{decided:?}"
+    );
+    assert!(s.list("v1/").is_ok(), "control");
+    write_only(s.scratch.join(format!("{}-list", std::process::id())));
+    assert!(s.list("v1/").unwrap_err().0.contains("cannot be read"));
+    write_only(s.scratch.join(format!("{}-put", std::process::id())));
+    let e = s.probe("t").unwrap_err().0;
+    assert!(e.contains("cannot be read"), "{e}");
+}
+
 #[test]
 fn eviction_removes_old_records_only() {
     let (_d, s) = scratch();
@@ -802,9 +917,9 @@ fn eviction_removes_old_records_only() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    assert_eq!(s.evict(real_now, super::store::EVICT_AFTER), 0);
-    assert_eq!(s.evict(real_now + 31 * 24 * 3600, super::store::EVICT_AFTER), 1);
-    assert_eq!(s.usage().1, 0);
+    assert_eq!(s.evict(real_now, super::store::EVICT_AFTER), (0, Vec::new()));
+    assert_eq!(s.evict(real_now + 31 * 24 * 3600, super::store::EVICT_AFTER), (1, Vec::new()));
+    assert_eq!(s.usage().records, 0);
 }
 
 #[test]

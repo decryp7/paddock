@@ -2,7 +2,9 @@
 //! (the graphs, the apps, the request). The plan itself is the repository model's (`repo_model`, `plan_graph`; user decision 178,
 //! 2026-11-30: one planner); the rule tables this file once held are deleted. The CI matrix, the nextest narrowing and `--ci` are in
 //! `plan_ci` and `plan_cmd`.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+use paddock_env::{There, there};
 use paddock_repo_graph::{CargoCli, FileSource, Graph, GraphError, History, cargo_graph, npm_graph};
 use regex::Regex;
 use serde_json::{Value, json};
@@ -234,16 +236,20 @@ pub fn read_graph(root: &Path, history: &dyn History) -> Result<RepoGraph, Graph
     for (ws, contract) in crate::os_placement::workspaces(&files) {
         let declared = match ws.strip_prefix("apps/") {
             Some(app) => configs.get(app).is_some_and(|c: &Value| c.get("hostTests").is_some()),
-            None => match disk.read_to_string(&contract) {
-                Ok(text) => crate::ci_run::contract::parse_text(&text)
-                    .map_err(|reason| GraphError::Read {
-                        path: contract.clone(),
-                        reason,
-                    })?
-                    .get("hostTests")
-                    .is_some(),
-                Err(_) => false,
-            },
+            None => {
+                let unread = |reason: String| GraphError::Read {
+                    path: contract.clone(),
+                    reason,
+                };
+                match there(std::fs::read_to_string(root.join(&contract))) {
+                    There::Yes(text) => crate::ci_run::contract::parse_text(&text)
+                        .map_err(unread)?
+                        .get("hostTests")
+                        .is_some(),
+                    There::No => false,
+                    There::NotKnown(why) => return Err(unread(why.to_string())),
+                }
+            }
         };
         if declared {
             host.of.insert(ws, (contract, OnceLock::new()));
@@ -720,6 +726,27 @@ mod tests {
                 other => panic!("{contract}: {other:?}"),
             }
         }
+    }
+
+    /// Only a contract that is missing says that the project places no test on a system of its own.
+    #[test]
+    fn a_contract_of_the_root_that_cannot_be_read_stops_the_plan() {
+        let contract = "crates/paddock.ci.json";
+        let read = |make: &dyn Fn(&Path)| {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(d.path().join("crates")).unwrap();
+            make(&d.path().join(contract));
+            read_graph(d.path(), &Tracked(vec![contract.into()])).err()
+        };
+        for make in [&(|p: &Path| std::fs::create_dir(p).unwrap()) as &dyn Fn(&Path), &|p| {
+            std::fs::write(p, [0xff, 0xfe]).unwrap()
+        }] {
+            match read(make) {
+                Some(GraphError::Read { path, .. }) => assert_eq!(path, contract),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(read(&|_| {}).is_none(), "control: a missing one is no exception");
     }
 
     /// A repository whose HEAD commits `.gitea/workflows/ci.yml`.

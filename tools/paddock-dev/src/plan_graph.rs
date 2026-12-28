@@ -16,11 +16,14 @@
 //!
 //! The one planner (user decision 178, 2026-11-30): `docs/repo-graph.toml` `[planner]` ([`crate::repo_inputs::planner`]) holds only the
 //! lint phases; there is no switch back to the rule tables.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::ci_run::select::{Narrow, narrow_lines};
+use crate::log_text::or_warn;
 use crate::plan::RepoGraph;
 use crate::plan_ci::LINUX;
 use crate::repo_model::World;
+use paddock_env::{There, there};
 use paddock_repo_graph::GraphError;
 use paddock_repo_graph::model::glob;
 use paddock_repo_graph::model::{Alters, Reached, Selection, selection};
@@ -124,7 +127,8 @@ fn narrowed(id: &str, s: &Selection, reached: &Reached, world: &World, contract:
     if !files.is_empty() {
         let mut placed: BTreeSet<&str> = BTreeSet::new();
         for (phase, lines) in phases_of(contract) {
-            let Ok(lines) = crate::ci_run::expand(&lines) else { continue };
+            // conformance: dropped-error — the project then runs whole, and `./dev ci run` stops at the same line and says why
+            let Ok(lines) = crate::ci_run::expand(&lines) else { return None };
             for (runner, list) in &files {
                 let one = BTreeMap::from([(runner.clone(), list.clone())]);
                 if narrow_lines(&lines, &one).1 > 0 {
@@ -304,8 +308,15 @@ pub fn plan(reached: &Reached, world: &World, graph: &RepoGraph, root: &Path, li
     }
     for (_, id) in PROJECT_KEYS.iter().filter(|(_, id)| *id != "conformance") {
         if let Some(s) = sel.get(*id).filter(|s| !s.skip() && !s.full) {
-            let contract = crate::ci_run::contract::load(root, id).unwrap_or(Value::Null);
-            if let Some(d) = narrowed(id, s, reached, world, &contract, lint) {
+            let contract = match there(crate::ci_run::contract::path_of(root, id).metadata()) {
+                // Not every project has one: such a one is narrowed by its tests alone.
+                There::No => Some(Value::Null),
+                There::Yes(_) | There::NotKnown(_) => or_warn(
+                    crate::ci_run::contract::load(root, id),
+                    &format!("plan: what {id} could leave out is not known, so it runs whole"),
+                ),
+            };
+            if let Some(d) = contract.and_then(|c| narrowed(id, s, reached, world, &c, lint)) {
                 detail.insert(id.to_string(), d);
             }
         }

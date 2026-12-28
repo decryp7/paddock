@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 // ci-runs-reader: plan: the base of a diff is the last green push run of main (what to test, not whether to release)
 //! `dev plan`: the command line of the CI planner, formerly the entry points of the retired `scripts/affected.mjs`:
 //!
@@ -23,6 +24,7 @@
 use crate::git::Git;
 use crate::host_tests::HostTests;
 use crate::http::Http;
+use crate::log_text::or_warn;
 use crate::plan::{Request, planned, planned_with_graph};
 use crate::plan_ci::{
     BaseInput, MatrixOpts, USAGE, choose_base, ci_outputs, coverage_run, full_os, matrix, member_run, only_app, package_filters,
@@ -31,7 +33,9 @@ use crate::plan_ci::{
 use crate::plan_since::{APP_WORKFLOWS, GiteaRuns, SincePlan};
 use crate::run_scope::{ExpectedMap, PlannedLegs, Scope, ci_scope, expected_of, load_model, scope_of};
 use crate::wait::CurlHttp;
+use paddock_ci_config::jobs::JobModel;
 use paddock_cli::{CliError, Report};
+use paddock_env::{There, there};
 use paddock_repo_graph::GitHistory;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,7 +45,7 @@ use std::path::{Path, PathBuf};
 /// A planner failure. In a workflow (`GITHUB_ACTIONS`) an `::error::` annotation with the cause and the next step goes first (ER-27).
 fn fail(message: impl Into<String>) -> CliError {
     let message = message.into();
-    if std::env::var("GITHUB_ACTIONS").is_ok_and(|v| v == "true") {
+    if crate::process_env::var("GITHUB_ACTIONS").as_deref() == Some("true") {
         eprintln!(
             "::error::dev plan: {message}. Run `./dev plan` with the same arguments and environment locally to see it again; the usage is in the log below."
         );
@@ -167,7 +171,7 @@ fn append(path: &str, text: &str) -> Result<(), CliError> {
 }
 
 fn env_var(k: &str) -> Option<String> {
-    std::env::var(k).ok()
+    crate::process_env::var(k)
 }
 
 /// `dev plan`: `args` are the arguments after `plan`.
@@ -185,7 +189,7 @@ pub fn command(args: &[String], root: Option<PathBuf>) -> Result<Report, CliErro
     if let Some(id) = a.since_run {
         let plan = read_since_run(&root, &env, id).map_err(fail)?;
         let v = plan.to_json();
-        return Ok(Report::new(v.clone(), serde_json::to_string_pretty(&v).unwrap_or_default()));
+        return Ok(Report::new(v.clone(), format!("{v:#}")));
     }
     if a.ci {
         return ci(&root, &env, a.app.as_deref());
@@ -218,14 +222,14 @@ fn hash(root: &Path, nodes: Option<&str>) -> Result<Report, CliError> {
     let history = GitHistory::new(root);
     let graph = crate::plan::read_graph(root, &history).map_err(|e| fail(e.to_string()))?;
     let world = crate::repo_model::build_world(root, &history, &graph, None).map_err(fail)?;
-    let text = |f: &str| std::fs::read_to_string(root.join(f)).ok();
+    let text = crate::repo_model::hash::text_in(root);
     let tree = crate::repo_model::hash::Tree {
         files: &world.files,
         text: &text,
     };
-    let vars: Vec<(String, String)> = crate::process_env::vars().collect();
+    let vars = crate::repo_model::hash::env_pairs();
     let ctx = crate::repo_model::hash::HashEnv {
-        env: &env_var,
+        env: &crate::repo_model::hash::env_text,
         vars: &vars,
         os: std::env::consts::OS,
     };
@@ -553,7 +557,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             crate::log_text::oline(&format!("::notice::{line}"))
         }
     }
-    log(&serde_json::to_string_pretty(&plan).unwrap_or_default());
+    log(&format!("{plan:#}"));
     if let Some(app) = app {
         if !graph.apps.contains(app) {
             return Err(fail(format!("unknown app {app} (no apps/{app}/paddock.ci.json)")));
@@ -654,7 +658,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     if reused {
         outputs.push(("rerun_jobs".into(), "[]".into()));
     }
-    let model = scope_model(root);
+    let model = scope_model(root, &log);
     let os_legs = crate::plan_ci::os_legs();
     let filter_of = |p: &Value, k: &str| p["filters"][k].as_str().unwrap_or("").to_string();
     let mut ran = if reused {
@@ -728,7 +732,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     // ADR 0123 §3: the display name of every job the run should have, rendered by the job model over the legs this plan emitted.
     let empty: Vec<Value> = Vec::new();
     let expected = expected_names(
-        root,
+        &model,
         &outputs,
         &PlannedLegs {
             crate_legs: emitted_legs.get("crate").unwrap_or(&empty),
@@ -857,7 +861,7 @@ fn workspace_legs_of(
             if key == "crates" { "crate" } else { "paddock-dev" },
             crate::plan_graph::legs_oses(&legs_of),
         );
-        outputs.push((name.into(), serde_json::to_string(&legs_of).unwrap_or_default()));
+        outputs.push((name.into(), serde_json::json!(legs_of).to_string()));
     }
     Ok(WorkspaceLegs {
         outputs,
@@ -869,23 +873,26 @@ fn workspace_legs_of(
 }
 
 /// The job model of ci.yml, which names the jobs of a scope (ADR 0123). A workflow that cannot be read or modelled gives an empty model
-/// (the warning is [`expected_names`]'s): the scope then names no per-runner or reference-app job and the line expects no job names, so
-/// a reader reports the run as not measured (ER-33), never a pass.
-fn scope_model(root: &Path) -> paddock_ci_config::jobs::JobModel {
-    load_model(root).unwrap_or(paddock_ci_config::jobs::JobModel { jobs: Vec::new() })
+/// and a warning: the scope then names no per-runner or reference-app job, so a reader reports the run as not measured (ER-33), never a
+/// pass.
+fn scope_model(root: &Path, log: &dyn Fn(&str)) -> JobModel {
+    load_model(root).unwrap_or_else(|e| {
+        log(&format!(
+            "::warning::dev plan: {e}; the scope line names no job, so a reader reports them as not measured"
+        ));
+        JobModel { jobs: Vec::new() }
+    })
 }
 
-/// The jobs the run should have by display name ([`expected_of`]); empty for a run that ran nothing. A workflow that cannot be read or
-/// modelled gives an empty map and a warning: the scope reader then reports the run's job names as not measured (ER-33), never a pass.
-fn expected_names(root: &Path, outputs: &[(String, String)], planned: &PlannedLegs, log: &dyn Fn(&str)) -> ExpectedMap {
-    load_model(root)
-        .and_then(|m| expected_of(&m, outputs, planned))
-        .unwrap_or_else(|e| {
-            log(&format!(
-                "::warning::dev plan: {e}; the scope line expects no job names, so a reader reports them as not measured"
-            ));
-            ExpectedMap::new()
-        })
+/// The jobs the run should have by display name ([`expected_of`]); empty for a run that ran nothing. Legs that the model cannot name give
+/// an empty map and a warning: the scope reader then reports the run's job names as not measured (ER-33), never a pass.
+fn expected_names(model: &JobModel, outputs: &[(String, String)], planned: &PlannedLegs, log: &dyn Fn(&str)) -> ExpectedMap {
+    expected_of(model, outputs, planned).unwrap_or_else(|e| {
+        log(&format!(
+            "::warning::dev plan: {e}; the scope line expects no job names, so a reader reports them as not measured"
+        ));
+        ExpectedMap::new()
+    })
 }
 
 /// The repository graph's reach of a request (ADR 0117): the model of the head and the reach of its changed files.
@@ -906,18 +913,28 @@ pub(crate) const PADDOCK_DEV_CONTRACT: &str = "tools/paddock-dev/paddock.ci.json
 
 /// The `hostTests` of the contract at `path` (from the repository root); `None` when the file or the field is absent.
 pub(crate) fn read_host_tests(root: &Path, path: &str, derived: &crate::host_tests::Derived) -> Result<Option<HostTests>, String> {
-    let Ok(text) = std::fs::read_to_string(root.join(path)) else {
-        return Ok(None);
+    let text = match there(std::fs::read_to_string(root.join(path))) {
+        There::Yes(text) => text,
+        There::No => return Ok(None),
+        There::NotKnown(why) => {
+            return Err(format!(
+                "{path} cannot be read ({why}), so which tests belong to one system is not known"
+            ));
+        }
     };
     let contract = crate::ci_run::contract::parse(path, &text)?;
     crate::host_tests::read(&contract, path, derived)
 }
 
-/// The workflow file a run names (`ci.yml`), from this checkout; `None` for a name that is not a plain file name.
+/// The workflow file a run names (`ci.yml`), from this checkout; `None` for a name that is not a plain file name, and, after a warning,
+/// for a file that cannot be read.
 fn workflow_text(root: &Path, file: &str) -> Option<String> {
     let plain = !file.is_empty() && file.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
     plain
-        .then(|| std::fs::read_to_string(root.join(".gitea/workflows").join(file)).ok())
+        .then(|| {
+            let read = std::fs::read_to_string(root.join(".gitea/workflows").join(file));
+            or_warn(read, &format!("dev plan: what {file} holds is not known"))
+        })
         .flatten()
 }
 
@@ -1039,7 +1056,7 @@ fn since_app_with(
             profile.full_input
         )));
     }
-    eprintln!("{}", serde_json::to_string_pretty(&plan.to_json()).unwrap_or_default());
+    eprintln!("{:#}", plan.to_json());
     write_ci(env, &plan.app_outputs(), &plan.summary())?;
     Ok(Report::new(plan.to_json(), "true".to_string()))
 }
@@ -1098,7 +1115,7 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
         },
     )
     .map_err(fail)?;
-    let model = scope_model(root);
+    let model = scope_model(root, &|l| crate::log_text::eline(l));
     let need = scope_of(&model, &everything, &need_legs, true, &crate::plan_ci::os_legs(), &[]);
     eprintln!(
         "{}",
@@ -1117,7 +1134,7 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
         return Ok(Report::new(serde_json::json!({ "sinceRun": id, "everything": why }), String::new()));
     }
     let outputs = plan.ci_outputs(&legs, &mut |w| println!("{w}"));
-    eprintln!("{}", serde_json::to_string_pretty(&plan.to_json()).unwrap_or_default());
+    eprintln!("{:#}", plan.to_json());
     write_ci(env, &outputs, &plan.summary())?;
     Ok(Report::new(plan.to_json(), String::new()))
 }
@@ -1498,13 +1515,24 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let outputs = [("conformance".to_string(), "true".to_string())];
         let warned = std::cell::RefCell::new(String::new());
-        let got = expected_names(root.path(), &outputs, &PlannedLegs::default(), &|w| warned.borrow_mut().push_str(w));
+        let model = scope_model(root.path(), &|w| warned.borrow_mut().push_str(w));
+        let got = expected_names(&model, &outputs, &PlannedLegs::default(), &|_| {});
         assert!(got.is_empty());
         assert!(
             warned.borrow().starts_with("::warning::dev plan: ") && warned.borrow().contains("not measured"),
             "{}",
             warned.borrow()
         );
+    }
+
+    #[test]
+    fn the_host_tests_of_a_contract_that_cannot_be_read_are_an_error_and_of_a_missing_one_none() {
+        let d = tempfile::tempdir().unwrap();
+        let read = || read_host_tests(d.path(), "c.json", &Default::default());
+        assert_eq!(read().map(|r| r.is_none()), Ok(true), "control: a missing one");
+        std::fs::create_dir(d.path().join("c.json")).unwrap();
+        let e = read().err().unwrap();
+        assert!(e.contains("c.json cannot be read") && e.contains("is not known"), "{e}");
     }
 
     /// The planner asks the server for older file versions only in a partial clone (`filter: blob:none` sets `remote.origin.promisor`):

@@ -14,6 +14,7 @@
 use super::World;
 use crate::input_hash::{Exec, toolchain};
 use paddock_cli::CliError;
+use paddock_env::{There, there};
 use paddock_repo_graph::model::glob;
 use paddock_repo_graph::model::hash::{HashInputs, build_script_vars, canonical, dependencies, files_of, read_set};
 use sha2::{Digest, Sha256};
@@ -35,8 +36,33 @@ pub struct NodeHash {
 pub struct Tree<'a> {
     /// The tracked files.
     pub files: &'a [String],
-    /// A tracked file's text at HEAD (`None`: absent).
-    pub text: &'a dyn Fn(&str) -> Option<String>,
+    /// A tracked file's text at HEAD (`None`: absent), or why it cannot be read.
+    pub text: &'a dyn Fn(&str) -> Result<Option<String>, String>,
+}
+
+/// [`Tree::text`] of the checkout at `root`.
+pub fn text_in(root: &Path) -> impl Fn(&str) -> Result<Option<String>, String> + '_ {
+    move |file| match there(std::fs::read_to_string(root.join(file))) {
+        There::Yes(text) => Ok(Some(text)),
+        There::No => Ok(None),
+        There::NotKnown(why) => Err(why.to_string()),
+    }
+}
+
+/// A name or a value of the environment as a hash holds it: one that is not Unicode stands there in its escaped form. Left out, it would
+/// give the hash of an environment without it.
+fn whole(text: std::ffi::OsString) -> String {
+    text.into_string().unwrap_or_else(|raw| format!("{raw:?}"))
+}
+
+/// One variable of this process for [`HashEnv::env`].
+pub fn env_text(name: &str) -> Option<String> {
+    std::env::var_os(name).map(whole)
+}
+
+/// This process's environment for [`HashEnv::vars`].
+pub fn env_pairs() -> Vec<(String, String)> {
+    std::env::vars_os().map(|(name, value)| (whole(name), whole(value))).collect()
 }
 
 /// The folder a runner configuration file configures: its own folder, without the `.config` of nextest's.
@@ -198,6 +224,18 @@ pub fn node_hashes(
         .filter_map(|f| lines.get(f))
         .map(|l| format!("{l}\n"))
         .collect();
+    // Every text that goes into a hash, read before the first one: a hash without a text that cannot be read would be that of another tree.
+    let mut texts: BTreeMap<String, String> = BTreeMap::new();
+    let scripts = needed.iter().flat_map(|n| dependencies(model, n).into_iter().chain([n.clone()]));
+    let scripts = scripts.filter_map(|n| n.strip_prefix("crate:").map(|dir| format!("{dir}/build.rs")));
+    for file in scripts.chain(contracts.iter().cloned()).collect::<BTreeSet<String>>() {
+        let read = (tree.text)(&file).map_err(|why| {
+            CliError::failure(format!(
+                "::error::input hash: {file} cannot be read: {why}. Next step: make it readable, then run this again."
+            ))
+        })?;
+        texts.extend(read.map(|text| (file, text)));
+    }
     let lines_of = |paths: &[String]| -> String { paths.iter().filter_map(|p| lines.get(p)).map(|l| format!("{l}\n")).collect() };
     let mut done: BTreeMap<String, NodeHash> = BTreeMap::new();
     // Dependencies first: a node's text holds the hashes of its direct dependencies; the order is by depth, a cycle is cut at the
@@ -252,8 +290,8 @@ pub fn node_hashes(
         for c in &crates {
             if let Some(dir) = c.strip_prefix("crate:") {
                 let script = format!("{dir}/build.rs");
-                if let Some(text) = (tree.text)(&script) {
-                    for name in build_script_vars(&text) {
+                if let Some(text) = texts.get(&script) {
+                    for name in build_script_vars(text) {
                         if let Some(v) = env(&name).filter(|v| !v.is_empty()) {
                             vars_set.insert(format!("{name}={v}"));
                         }
@@ -264,7 +302,11 @@ pub fn node_hashes(
         let cfgs = runner_configs_for(&configs, &files);
         let contract: Vec<String> = runner_configs_for(&contracts, &files)
             .iter()
-            .filter_map(|c| (tree.text)(c).map(|t| format!("{c}: {}", t.split_whitespace().collect::<Vec<_>>().join(" "))))
+            .filter_map(|c| {
+                texts
+                    .get(c)
+                    .map(|t| format!("{c}: {}", t.split_whitespace().collect::<Vec<_>>().join(" ")))
+            })
             .collect();
         let inputs = HashInputs {
             node: id.to_string(),
@@ -399,9 +441,9 @@ mod tests {
     fn hashes(r: &Run, ids: &[&str]) -> BTreeMap<String, NodeHash> {
         let w = world();
         let text = |f: &str| match f {
-            "crates/a/build.rs" => Some("println!(\"cargo:rerun-if-env-changed=PADDOCK_SETUP_PRODUCT\");".to_string()),
-            "crates/a/paddock.ci.json" => Some(r.contract.to_string()),
-            _ => None,
+            "crates/a/build.rs" => Ok(Some("println!(\"cargo:rerun-if-env-changed=PADDOCK_SETUP_PRODUCT\");".to_string())),
+            "crates/a/paddock.ci.json" => Ok(Some(r.contract.to_string())),
+            _ => Ok(None),
         };
         let tree = Tree {
             files: &w.files,
@@ -494,11 +536,49 @@ mod tests {
         assert_eq!((count("ls-tree"), count("status"), count("-vV")), (1, 1, 1), "{calls:?}");
     }
 
+    /// A hash without a text that is there would be the hash of another tree, and a pass stored for that one would be reused. Crate `a`
+    /// builds on `b`, so a script of `b` that cannot be read stops the hash of `a` too.
+    #[test]
+    fn a_text_that_cannot_be_read_stops_the_hash_and_a_missing_one_does_not() {
+        let (fake, w) = (Fake::new(), world());
+        let hash = |root: &std::path::Path| {
+            let ctx = HashEnv {
+                env: &|_| None,
+                vars: &[],
+                os: "macos",
+            };
+            let tree = Tree {
+                files: &w.files,
+                text: &text_in(root),
+            };
+            node_hashes(&fake, &ctx, root, &w, &tree, &["crate:crates/a".to_string()])
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(hash(tmp.path()).is_ok(), "control: no file is there");
+        for file in ["crates/a/build.rs", "crates/b/build.rs", "crates/a/paddock.ci.json"] {
+            let tmp = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(tmp.path().join(file).parent().unwrap()).unwrap();
+            std::fs::write(tmp.path().join(file), [0xff, 0xfe]).unwrap();
+            let e = hash(tmp.path()).unwrap_err().to_string();
+            assert!(e.contains(&format!("{file} cannot be read")) && e.contains("Next step"), "{e}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_value_that_is_not_unicode_goes_into_the_hash_in_its_escaped_form() {
+        use std::os::unix::ffi::OsStringExt;
+        let raw = |bytes: &[u8]| whole(std::ffi::OsString::from_vec(bytes.to_vec()));
+        assert_eq!(raw(b"plain"), "plain");
+        assert_ne!(raw(&[0xff]), raw(&[0xfe]));
+        assert!(!raw(&[0xff]).is_empty());
+    }
+
     #[test]
     fn a_node_the_model_lacks_is_an_error_naming_it() {
         let fake = Fake::new();
         let w = world();
-        let text = |_: &str| None;
+        let text = |_: &str| Ok(None);
         let tree = Tree {
             files: &w.files,
             text: &text,

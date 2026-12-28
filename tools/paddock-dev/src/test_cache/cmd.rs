@@ -13,6 +13,7 @@ use super::key::{RunnerClass, Target};
 use super::store::{FsStore, Lookup, Record, Store};
 use super::{Candidate, Decision, decide, read_allowed, write_allowed};
 use crate::git::Git;
+use crate::log_text::or_warn;
 use clap::Args;
 use paddock_ci_config::settings::{PADDOCK_JOB_NAME, PADDOCK_RUN_ATTEMPT};
 use paddock_cli::{CliError, Exit, Report};
@@ -208,15 +209,14 @@ pub fn candidates_in(root: &Path, w: &World, workspace: &str, os: &str) -> Resul
         )));
     }
     let world = &w.world;
-    let text = |f: &str| std::fs::read_to_string(root.join(f)).ok();
+    let text = crate::repo_model::hash::text_in(root);
     let tree = crate::repo_model::hash::Tree {
         files: &world.files,
         text: &text,
     };
-    let vars: Vec<(String, String)> = crate::process_env::vars().collect();
-    let env = |k: &str| std::env::var(k).ok();
+    let vars = crate::repo_model::hash::env_pairs();
     let ctx = crate::repo_model::hash::HashEnv {
-        env: &env,
+        env: &crate::repo_model::hash::env_text,
         vars: &vars,
         os,
     };
@@ -252,7 +252,7 @@ fn filter_of(a: &TestCacheArgs) -> String {
 }
 
 fn env_get(k: &str) -> Option<String> {
-    std::env::var(k).ok()
+    crate::process_env::var(k)
 }
 
 /// `ci test-cache <action>`. The actions a CI step runs to use the cache (`selfcheck`, `plan`, `record`) end exit 0 with the typed
@@ -325,8 +325,13 @@ fn command_of(a: &TestCacheArgs) -> Result<Report, CliError> {
     }
 }
 
-fn audit(store: &FsStore) -> Report {
-    let (bytes, n, oldest) = store.usage();
+pub(super) fn audit(store: &FsStore) -> Report {
+    let super::store::Usage {
+        bytes,
+        records: n,
+        oldest,
+        unread,
+    } = store.usage();
     let age = oldest.map_or("no record".to_string(), |o| {
         format!("oldest {} days old", now().saturating_sub(o) / 86400)
     });
@@ -335,9 +340,13 @@ fn audit(store: &FsStore) -> Report {
     } else {
         ""
     };
+    let missing: String = unread
+        .iter()
+        .map(|why| format!("\n::warning::ci test-cache audit: not counted, it cannot be read: {why}."))
+        .collect();
     Report::new(
-        serde_json::json!({"records": n, "bytes": bytes}),
-        format!("test-cache store: {n} records, {bytes} bytes, {age}{warn}"),
+        serde_json::json!({"records": n, "bytes": bytes, "unread": unread.len()}),
+        format!("test-cache store: {n} records, {bytes} bytes, {age}{warn}{missing}"),
     )
 }
 
@@ -593,14 +602,22 @@ fn not_measured_packages(env: &dyn Fn(&str) -> Option<String>, text: &mut Vec<St
 
 /// The runner's OS build as observed (`uname -sr`): reported in each record, never keyed (decision D5).
 fn os_build() -> String {
-    let mut cmd = paddock_proc::command("uname");
+    os_build_by("uname")
+}
+
+/// [`os_build`] by the program `uname`; "not known", after a warning, when it doesn't answer.
+pub(super) fn os_build_by(uname: &str) -> String {
+    let mut cmd = paddock_proc::command(uname);
     cmd.arg("-sr");
-    run_bounded(cmd, Limits::hang_guarded())
-        .ok()
-        .filter(|o| o.success())
-        .and_then(|o| o.stdout().text().ok())
-        .map(|text| text.trim().to_string())
-        .unwrap_or_default()
+    let asked = || {
+        let out = run_bounded(cmd, Limits::hang_guarded()).map_err(|e| e.to_string())?;
+        if !out.success() {
+            return Err(format!("`uname -sr` failed: {}", out.stderr().shown()));
+        }
+        let text = out.stdout().text().map_err(|cut| cut.to_string())?;
+        Ok(text.trim().to_string())
+    };
+    or_warn(asked(), "test-cache: the OS build that the records name is not known").unwrap_or_else(|| "not known".into())
 }
 
 /// One nextest run of `asked` (every package when `whole`), its output and whether it succeeded.

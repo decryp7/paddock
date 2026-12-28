@@ -53,6 +53,7 @@ impl Record {
 
     /// The record out of `text`, when it is a pass record of this schema for exactly this key, target and class.
     pub fn parse(text: &str, key: &str, target: &str, class: &RunnerClass) -> Option<Record> {
+        // conformance: dropped-error — a text that is no record is a miss: the tests run, and their pass is written over it
         let v: Value = serde_json::from_str(text).ok()?;
         let ok = v["schema"] == json!(SCHEMA)
             && v["key"] == json!(key)
@@ -79,10 +80,12 @@ impl Record {
 
     /// The one line the plan log prints for a reused target (§5): the target, the key, the run it rests on.
     pub fn line(&self) -> String {
-        let when = i64::try_from(self.at)
-            .ok()
-            .and_then(|s| jiff::Timestamp::from_second(s).ok())
-            .map_or_else(|| format!("unix {}", self.at), |t| t.strftime("%Y-%m-%d").to_string());
+        let at = i64::try_from(self.at).map(jiff::Timestamp::from_second);
+        let when = match at {
+            Ok(Ok(t)) => t.strftime("%Y-%m-%d").to_string(),
+            // conformance: dropped-error — the line then shows the number itself, which is no date
+            Ok(Err(_)) | Err(_) => format!("unix {}", self.at),
+        };
         let job = if self.job.is_empty() {
             String::new()
         } else {
@@ -207,57 +210,87 @@ impl FsStore {
         FsStore { dir: dir.to_path_buf() }
     }
 
-    fn path(&self, target: &str, class: &RunnerClass, key: &str) -> PathBuf {
+    pub(super) fn path(&self, target: &str, class: &RunnerClass, key: &str) -> PathBuf {
         self.dir.join(rel_path(target, class, key))
     }
 
-    /// Removes the records older than `after` and returns how many went. Anything in the folder that is not a record file is left alone.
-    pub fn evict(&self, now: u64, after: Duration) -> usize {
+    /// Removes the records older than `after`: how many went, and why each other one that should have been looked at or removed stays.
+    /// Anything in the folder that is not a record file is left alone.
+    pub fn evict(&self, now: u64, after: Duration) -> (usize, Vec<String>) {
+        let (files, mut stay) = self.files();
         let mut gone = 0;
-        for f in self.files() {
-            let at = std::fs::metadata(&f)
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-            if at.is_some_and(|a| now.saturating_sub(a.as_secs()) > after.as_secs()) && std::fs::remove_file(&f).is_ok() {
-                gone += 1;
+        for f in files {
+            if now.saturating_sub(f.written) <= after.as_secs() {
+                continue;
+            }
+            match std::fs::remove_file(&f.path) {
+                Ok(()) => gone += 1,
+                Err(why) => stay.push(format!("{}: {why}", f.path.display())),
             }
         }
-        gone
+        (gone, stay)
     }
 
-    /// Every record file below the schema folder.
-    fn files(&self) -> Vec<PathBuf> {
-        let mut out = Vec::new();
+    /// Every record file below the schema folder, and what of it could not be read, each with why.
+    fn files(&self) -> (Vec<RecordFile>, Vec<String>) {
+        let (mut files, mut unread) = (Vec::new(), Vec::new());
         let mut todo = vec![self.dir.join(format!("v{SCHEMA}"))];
-        while let Some(d) = todo.pop() {
-            let Ok(rd) = std::fs::read_dir(&d) else { continue };
-            for e in rd.flatten() {
-                let p = e.path();
-                // What cannot be looked at is no record that can be read: the tests run then.
-                if matches!(there(p.metadata()), There::Yes(m) if m.is_dir()) {
-                    todo.push(p);
-                } else if p.extension().is_some_and(|x| x == "json") {
-                    out.push(p);
+        while let Some(dir) = todo.pop() {
+            let entries = match there(crate::look::listing(&dir)) {
+                There::Yes(entries) => entries,
+                There::No => continue,
+                There::NotKnown(why) => {
+                    unread.push(format!("{}: {why}", dir.display()));
+                    continue;
+                }
+            };
+            for path in entries.iter().map(std::fs::DirEntry::path) {
+                let looked = path.metadata().and_then(|m| Ok((m.is_dir(), m.len(), crate::look::written(&m)?)));
+                match there(looked) {
+                    There::Yes((true, ..)) => todo.push(path),
+                    There::Yes((false, bytes, written)) if path.extension().is_some_and(|x| x == "json") => {
+                        files.push(RecordFile { path, bytes, written });
+                    }
+                    // No record; or it went since the listing.
+                    There::Yes(_) | There::No => {}
+                    There::NotKnown(why) => unread.push(format!("{}: {why}", path.display())),
                 }
             }
         }
-        out
+        (files, unread)
     }
 
-    /// The size in bytes and the oldest write time (Unix seconds) of the store, for `audit`.
-    pub fn usage(&self) -> (u64, usize, Option<u64>) {
-        let (mut bytes, mut n, mut oldest) = (0, 0, None::<u64>);
-        for f in self.files() {
-            let Ok(m) = std::fs::metadata(&f) else { continue };
-            bytes += m.len();
-            n += 1;
-            if let Some(t) = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) {
-                oldest = Some(oldest.map_or(t.as_secs(), |o| o.min(t.as_secs())));
-            }
+    /// What the store holds, for `audit`.
+    pub fn usage(&self) -> Usage {
+        let (files, unread) = self.files();
+        Usage {
+            bytes: files.iter().map(|f| f.bytes).sum(),
+            records: files.len(),
+            oldest: files.iter().map(|f| f.written).min(),
+            unread,
         }
-        (bytes, n, oldest)
     }
+}
+
+/// A record file as the disk has it.
+struct RecordFile {
+    path: PathBuf,
+    bytes: u64,
+    /// When it was written, Unix seconds.
+    written: u64,
+}
+
+/// What a store holds.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Usage {
+    /// The size of its records.
+    pub bytes: u64,
+    /// How many there are.
+    pub records: usize,
+    /// When the oldest was written, Unix seconds.
+    pub oldest: Option<u64>,
+    /// What could not be read and is in no number, each with why.
+    pub unread: Vec<String>,
 }
 
 impl Store for FsStore {
@@ -281,9 +314,13 @@ impl Store for FsStore {
         lookups
             .iter()
             .map(|l| {
-                Ok(std::fs::read_to_string(self.path(&l.target, &l.class, &l.key))
-                    .ok()
-                    .and_then(|text| Record::parse(&text, &l.key, &l.target, &l.class)))
+                let path = self.path(&l.target, &l.class, &l.key);
+                match there(std::fs::read(&path)) {
+                    // Bytes that are no text are no record: a miss, like any other damage, so the next pass is written over them.
+                    There::Yes(bytes) => Ok(Record::parse(&String::from_utf8_lossy(&bytes), &l.key, &l.target, &l.class)),
+                    There::No => Ok(None),
+                    There::NotKnown(why) => Err(StoreError(format!("{} cannot be read: {why}", path.display()))),
+                }
             })
             .collect()
     }
@@ -295,7 +332,7 @@ impl Store for FsStore {
                 let p = self.path(&r.target, &r.class, &r.key);
                 // `paddock_env::write_atomic` (C169): a reader never sees half a record, and two writers of one key, in one process or
                 // two worktrees, leave one whole file.
-                paddock_env::write_atomic(&p, serde_json::to_string(&r.json()).unwrap_or_default().as_bytes(), false)
+                paddock_env::write_atomic(&p, r.json().to_string().as_bytes(), false)
                     .map_err(|e| StoreError(format!("{} cannot be written: {e}", p.display())))
             })
             .collect()
