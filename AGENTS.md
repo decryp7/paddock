@@ -504,6 +504,10 @@ Run these as well as the touched-file checks, on the merged tree when you hand b
 - `(cd conformance && npm test)`: the full conformance tests.
 - `./dev ci conformance-args` prints the conformance line of `.gitea/workflows/ci.yml`; run that line over the whole tree, not only the touched files.
 - `./dev conformance $(./dev ci conformance-args --host rust)` (zsh: `${=...}`) runs the whole-tree Rust checks (C186 among them) that the JavaScript line does not; run it too.
+- After a change to Rust code in `crates/` or `tools/paddock-dev`: C202 for the forms that need the types, which neither the lines above nor the push check run, only CI:
+  `./dev check dropped-errors --target-dir "$(./dev worktree build-dir crates)/dropped-errors"` for `crates/`, and
+  `./dev check dropped-errors --tool --target-dir "$(./dev worktree build-dir paddock-dev)/dropped-errors"` for the tool. On the Mac the first run took 54 s and 33 s, a later
+  one after a changed line 3 to 15 s, and up to 62 s while a landing's jobs ran beside it (28 December 2026). `--windows` reads what Windows builds.
 - `./dev gates check`: the gate register (an ignored test needs its gates.toml entry).
 - After a change to any `Cargo.toml`: `cargo metadata --locked --format-version 1 >/dev/null` in its workspace and in each workspace whose Cargo.lock lists the changed crate (`grep -l 'name = "<crate>"' $(git ls-files '*Cargo.lock')`, run in each lockfile's folder).
 - When your branch touches a shared crate or changes what an inactive app builds (the planner's reach names a release app through a shared crate or an
