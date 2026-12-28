@@ -27,6 +27,7 @@ mod page;
 mod roadmap;
 mod settings;
 mod sight;
+mod still;
 mod store;
 mod time;
 mod view;
@@ -42,11 +43,12 @@ pub use page::{Attribute, Frame, Html, Script};
 pub use roadmap::{Fault, NOTE_MAX, Refusal, Roadmap};
 pub use settings::{Dates, Days, Limits, Settings};
 pub use sight::{Blind, Branch, Line, Record, Seen, Sight, Text};
+pub use still::idle;
 pub use store::{
     DONE_FILE, Error, NOTES_FOLDER, OPEN_FILE, Push, SETTINGS_FILE, Snapshot, Store, Written,
 };
 pub use time::Now;
 /// A date or a moment as the files hold it.
 pub use toml::value::Datetime;
-pub use view::{Filter, Overview, Warning, idle, overview, show, warnings};
+pub use view::{Filter, Overview, Warning, overview, show, warnings};
 pub use ways::{Stand, Way};

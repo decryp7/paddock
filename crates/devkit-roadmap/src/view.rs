@@ -4,9 +4,10 @@ use crate::entry::{Entry, State};
 use crate::roadmap::{Roadmap, counts};
 use crate::settings::Settings;
 use crate::sight::Sight;
+use crate::still::idle;
 use crate::time::{Now, length, seconds};
 use crate::watch::{some, watch};
-use crate::ways::{Stand, to_clear, to_next};
+use crate::ways::{Stand, to_next};
 use serde_json::{Value, json};
 
 /// The most warnings the page prints; the rest is a count.
@@ -126,62 +127,10 @@ fn work(map: &Roadmap, settings: &Settings, sight: &dyn Sight) -> (Vec<Warning>,
 }
 
 /// The entries with a branch, the one that moved longest ago first.
-fn cards(map: &Roadmap) -> Vec<&Entry> {
+pub(crate) fn cards(map: &Roadmap) -> Vec<&Entry> {
     let mut cards: Vec<&Entry> = map.open().iter().filter(|e| !e.branch.is_empty()).collect();
     cards.sort_by_key(|e| e.moved.and_then(|m| seconds(&m, 0)).unwrap_or(i64::MIN));
     cards
-}
-
-/// Cleared work that lies still or was changed after its review, and what could not be measured. Cheap enough to follow every write.
-pub fn idle(map: &Roadmap, sight: &dyn Sight) -> (Vec<Warning>, Vec<String>) {
-    let (mut found, mut unread) = (Vec::new(), Vec::new());
-    let cards = cards(map);
-    let landing: Vec<&&Entry> = cards.iter().filter(|e| e.state == State::Landing).collect();
-    if !landing.is_empty() {
-        let runs = sight.landing();
-        if let Err(why) = &runs {
-            unread.push(format!("the landing ({why})"));
-        }
-        for e in landing {
-            let Some(cleared) = &e.cleared else { continue };
-            let holds: Vec<_> = e
-                .branch
-                .iter()
-                .map(|b| (b, sight.holds(b, &cleared.head)))
-                .collect();
-            let unknown = holds
-                .iter()
-                .find_map(|(b, h)| Some((*b, h.as_ref().err()?)));
-            if let Some((branch, why)) = unknown {
-                unread.push(format!("{branch} against its cleared commit ({why})"));
-            }
-            let good = holds.iter().find(|(_, h)| *h == Ok(true)).map(|(b, _)| *b);
-            // A clearance that could not be compared may still hold, so work that lies still is named all the same.
-            if let Some(branch) = good.or(unknown.map(|(b, _)| b)) {
-                if runs == Ok(None) {
-                    found.push(Warning {
-                        rule: "cleared",
-                        text: format!(
-                            "{} is cleared and no landing runs: {}",
-                            e.id,
-                            sight.land_command(branch)
-                        ),
-                    });
-                }
-            } else if !e.branch.is_empty() {
-                found.push(Warning {
-                    rule: "cleared",
-                    text: format!(
-                        "{} is cleared for an older commit ({}): review again, then {}",
-                        e.id,
-                        cleared.head,
-                        to_clear(e.id)
-                    ),
-                });
-            }
-        }
-    }
-    (found, unread)
 }
 
 /// The page. `head` is what the store knows: changes that are not on the server and files that are not committed; `broken` is what is
