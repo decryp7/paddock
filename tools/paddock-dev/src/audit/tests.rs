@@ -45,6 +45,7 @@ fn finding(id: &str, package: &str) -> Finding {
         path: format!("app 0.1.0 > {package} 1.0.0"),
         title: "a title".into(),
         fix: Fix::NotInRange,
+        entry: Entry::None,
     }
 }
 
@@ -94,6 +95,102 @@ fn a_cargo_deny_line_that_cannot_be_read_is_not_measured_and_named() {
         panic!("an unreadable advisory line was skipped")
     };
     assert!(why.why.contains("RUSTSEC-2020-0071"), "{why}");
+}
+
+/// What cargo-deny 0.20.2 printed for crates/ on 28 December 2026 with RUSTSEC-2026-0724 in `ignore` (roadmap 1847), trimmed; and for an entry that
+/// matches nothing, with `unused-ignored-advisory = "deny"`.
+const IGNORED: &str = r#"{"fields":{"code":"advisory-ignored","labels":[{"column":11,"line":12,"message":"advisory ignored here","span":"RUSTSEC-2026-0724"},{"column":41,"line":12,"message":"ignore reason","span":"until Tauri is removed"}],"message":"advisory ignored","severity":"note"},"type":"diagnostic"}"#;
+const ZBUS: &str = r#"{"fields":{"advisory":{"id":"RUSTSEC-2026-0724","package":"zbus"},"code":"vulnerability","graphs":[{"Krate":{"name":"zbus","version":"5.19.0"},"parents":[{"Krate":{"name":"app","version":"0.1.0"}}]}],"message":"A message can cut a program off","severity":"note"},"type":"diagnostic"}"#;
+const UNNEEDED: &str = r#"{"fields":{"code":"advisory-not-detected","labels":[{"column":11,"line":12,"message":"no crate matched advisory criteria","span":"RUSTSEC-2026-0724"},{"column":41,"line":12,"message":"ignore reason","span":"until Tauri is removed"}],"message":"advisory was not encountered","severity":"error"},"type":"diagnostic"}"#;
+
+fn deny_lines(diagnostics: &[&str], errors: u32) -> Measure {
+    let summary = format!(r#"{{"fields":{{"advisories":{{"errors":{errors},"helps":0,"notes":2,"warnings":0}}}},"type":"summary"}}"#);
+    parse_deny("cargo crates/Cargo.lock", &format!("{}\n{summary}", diagnostics.join("\n")))
+}
+
+fn zbus_as(severity: &str, id: &str) -> String {
+    ZBUS.replace(r#""severity":"note""#, &format!(r#""severity":"{severity}""#))
+        .replace("RUSTSEC-2026-0724", id)
+}
+
+#[test]
+fn a_finding_deny_toml_accepts_passes_and_is_named_with_its_reason() {
+    let head = deny_lines(&[IGNORED, ZBUS], 0);
+    let nightly = Verdict::nightly("cargo crates/Cargo.lock", &head);
+    let landing = Verdict::compare("cargo crates/Cargo.lock", &head, &mut || panic!("nothing to compare"));
+    for (v, mode) in [(nightly, Mode::Nightly), (landing, Mode::Compare)] {
+        assert!(v.clean(), "{v:?}");
+        let text = lines(&v, mode, true);
+        assert_eq!(text.len(), 1, "{text:?}");
+        for part in [
+            "::warning::RUSTSEC-2026-0724 hits zbus 5.19.0",
+            "accepted",
+            "crates/deny.toml",
+            "until Tauri is removed",
+        ] {
+            assert!(text[0].contains(part), "{part} missing from {}", text[0]);
+        }
+        let r = super::report(&v, mode, true, 1);
+        assert!(r.text.contains("1 allowed by an exception"), "{}", r.text);
+        assert_eq!(r.data["allowed"][0]["id"], "RUSTSEC-2026-0724");
+    }
+}
+
+#[test]
+fn an_accepted_finding_hides_no_other_advisory_of_the_same_crate_or_another() {
+    let same_crate = zbus_as("error", "RUSTSEC-2027-0001");
+    let other_crate = same_crate.replace("zbus", "time");
+    let v = Verdict::nightly("s", &deny_lines(&[IGNORED, ZBUS, &same_crate, &other_crate], 2));
+    let new: Vec<_> = v.new.iter().map(|f| (f.id.as_str(), f.package.as_str())).collect();
+    assert_eq!(new, [("RUSTSEC-2027-0001", "zbus"), ("RUSTSEC-2027-0001", "time")]);
+    assert_eq!((v.accepted.len(), exit_of(&v, true)), (1, Exit::Findings.code()));
+}
+
+/// A change that takes the entry away and leaves the hole is red, although main's lockfile has the same hole: main accepted it, by the entry.
+#[test]
+fn an_accepted_finding_of_main_does_not_excuse_a_change_that_removes_the_entry() {
+    let open = zbus_as("error", "RUSTSEC-2026-0724");
+    let v = Verdict::compare("s", &deny_lines(&[&open], 1), &mut || deny_lines(&[IGNORED, ZBUS], 0));
+    assert_eq!((v.new.len(), v.existing.len()), (1, 0));
+}
+
+#[test]
+fn an_entry_that_is_no_longer_needed_is_a_finding_that_says_to_remove_it() {
+    let v = Verdict::nightly("s", &deny_lines(&[UNNEEDED], 1));
+    assert_eq!(exit_of(&v, true), Exit::Findings.code());
+    let text = lines(&v, Mode::Nightly, true);
+    assert_eq!(text.len(), 1, "{text:?}");
+    for part in ["::error::", "RUSTSEC-2026-0724", "crates/deny.toml", "Next step: remove the entry"] {
+        assert!(text[0].contains(part), "{part} missing from {}", text[0]);
+    }
+    assert!(!text[0].contains("add RUSTSEC"), "{}", text[0]);
+    // The change that repairs the last use has to take the entry out too: main still needs it.
+    let landing = Verdict::compare("s", &deny_lines(&[UNNEEDED], 1), &mut || deny_lines(&[IGNORED, ZBUS], 0));
+    assert_eq!(landing.new.len(), 1);
+}
+
+#[test]
+fn an_entry_whose_finding_was_not_printed_is_not_measured() {
+    let nameless = IGNORED.replace(r#""span":"RUSTSEC-2026-0724""#, r#""span":null"#);
+    for said in [vec![IGNORED], vec![nameless.as_str(), ZBUS]] {
+        assert!(matches!(deny_lines(&said, 0), Measure::NotMeasured(_)), "{said:?}");
+    }
+}
+
+/// cargo-deny prints an accepted finding only at the log level `info`.
+#[test]
+fn the_audit_asks_cargo_deny_for_what_it_accepts() {
+    struct Argv(Mutex<Vec<String>>);
+    impl Runner for Argv {
+        fn run(&self, _: &Path, argv: &[String], _: &[(String, String)]) -> Ran {
+            *self.0.lock().unwrap() = argv.to_vec();
+            deny_ran(None)
+        }
+    }
+    let r = Argv(Mutex::new(vec![]));
+    audit_target(&r, &head(), &cargo_target("crates"), &npm(), &advisories());
+    let argv = r.0.lock().unwrap().join(" ");
+    assert!(argv.contains("--log-level info") && argv.ends_with("check advisories"), "{argv}");
 }
 
 #[test]

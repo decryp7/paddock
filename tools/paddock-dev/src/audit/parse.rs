@@ -22,6 +22,19 @@ pub struct Finding {
     pub title: String,
     /// Whether a fixed version is available inside the allowed range (npm's `fixAvailable`): what ends an exception (user decision 526).
     pub fix: Fix,
+    /// What `ignore` in the deny.toml beside the lockfile says about it (cargo only).
+    pub entry: Entry,
+}
+
+/// What a deny.toml's `ignore` says about a finding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Entry {
+    /// No entry names it.
+    None,
+    /// An entry accepts it, with this reason.
+    Accepts(String),
+    /// The finding is the entry itself: no package has the advisory it names (`unused-ignored-advisory = "deny"`).
+    Unneeded,
 }
 
 /// What npm's `fixAvailable` says about a vulnerable package. An exception has no date; this is the condition that ends it.
@@ -139,10 +152,20 @@ fn cargo_path(graph: &Value) -> String {
     chain.join(" > ")
 }
 
+/// The advisory and the reason of the `ignore` entry that a diagnostic points at: its first two labels (cargo-deny 0.20.2).
+fn ignore_entry(fields: &Value) -> Option<(String, String)> {
+    let span = |label: &str| fields.pointer(label).and_then(Value::as_str).map(str::to_string);
+    let reason = span("/labels/1/span").unwrap_or_else(|| "no reason given".to_string());
+    Some((span("/labels/0/span")?, reason))
+}
+
 /// `cargo deny --format json check advisories`: the JSON lines on stderr (stdout when a version prints them there). Only
-/// diagnostics of severity `error` count, as in the blocking `cargo deny check` (a `warn` setting stays a warning).
+/// diagnostics of severity `error` count, as in the blocking `cargo deny check` (a `warn` setting stays a warning), and those that an
+/// `ignore` entry accepts ([`Entry::Accepts`]), which cargo-deny prints as notes.
 pub fn parse_deny(source: &str, text: &str) -> Measure {
     let mut found: Vec<Finding> = Vec::new();
+    let mut entries: BTreeMap<String, String> = BTreeMap::new();
+    let mut notes: Vec<Finding> = Vec::new();
     let mut summary_errors: Option<u64> = None;
     let mut last_error_log = String::new();
     for line in text.lines().filter(|l| l.trim_start().starts_with('{')) {
@@ -164,11 +187,35 @@ pub fn parse_deny(source: &str, text: &str) -> Measure {
             }
             Some("diagnostic") => {
                 let Some(f) = fields else { continue };
-                if f.get("severity").and_then(Value::as_str) != Some("error") {
-                    continue;
-                }
+                let severity = f.get("severity").and_then(Value::as_str);
                 let code = f.get("code").and_then(Value::as_str).unwrap_or_default();
                 let advisory = f.get("advisory");
+                let unneeded = code == "advisory-not-detected" && severity == Some("error");
+                if code == "advisory-ignored" || unneeded {
+                    let Some((id, reason)) = ignore_entry(f) else {
+                        return Measure::NotMeasured(format!("cargo deny named no advisory for an `ignore` entry: {}", line.trim()).into());
+                    };
+                    if unneeded {
+                        found.push(Finding {
+                            source: source.to_string(),
+                            id,
+                            package: String::new(),
+                            version: String::new(),
+                            path: String::new(),
+                            title: reason,
+                            fix: Fix::Unknown,
+                            entry: Entry::Unneeded,
+                        });
+                    } else {
+                        entries.insert(id, reason);
+                    }
+                    continue;
+                }
+                let into = match severity {
+                    Some("error") => &mut found,
+                    Some("note") => &mut notes,
+                    _ => continue,
+                };
                 if advisory.is_none() && code != "yanked" {
                     continue;
                 }
@@ -192,9 +239,10 @@ pub fn parse_deny(source: &str, text: &str) -> Measure {
                     path: graph.map(cargo_path).unwrap_or_default(),
                     title: f.get("message").and_then(Value::as_str).unwrap_or_default().to_string(),
                     fix: Fix::Unknown,
+                    entry: Entry::None,
                 };
-                if !found.contains(&finding) {
-                    found.push(finding);
+                if !into.contains(&finding) {
+                    into.push(finding);
                 }
             }
             _ => {}
@@ -212,7 +260,20 @@ pub fn parse_deny(source: &str, text: &str) -> Measure {
         Some(n) if n > 0 && found.is_empty() => {
             Measure::NotMeasured(format!("cargo deny counted {n} advisory errors but printed no advisory diagnostic").into())
         }
-        Some(_) => Measure::Found(found),
+        Some(_) => {
+            for (id, reason) in entries {
+                let accepted = notes.iter().filter(|f| f.id == id).cloned();
+                let before = found.len();
+                found.extend(accepted.map(|f| Finding {
+                    entry: Entry::Accepts(reason.clone()),
+                    ..f
+                }));
+                if found.len() == before {
+                    return Measure::NotMeasured(format!("cargo deny accepted {id} but did not print what it hits").into());
+                }
+            }
+            Measure::Found(found)
+        }
     }
 }
 
@@ -332,6 +393,7 @@ pub fn parse_npm(source: &str, text: &str, level: &str) -> Measure {
                 version: via.get("range").and_then(Value::as_str).unwrap_or_default().to_string(),
                 title: via.get("title").and_then(Value::as_str).unwrap_or_default().to_string(),
                 fix: fix_of(entry),
+                entry: Entry::None,
                 package,
             };
             if !found.contains(&finding) {

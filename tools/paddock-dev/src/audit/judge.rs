@@ -3,7 +3,7 @@
 //! findings is kept: main's findings are measured again on the merge base's lockfiles each time, so no list can grow silently (ER-46).
 
 use super::allow::Exception;
-use super::parse::{Finding, Fix, Measure, Unmeasured};
+use super::parse::{Entry, Finding, Fix, Measure, Unmeasured};
 use std::collections::BTreeSet;
 
 /// The judgement of one lockfile's audit.
@@ -17,31 +17,50 @@ pub struct Verdict {
     pub not_measured: Vec<(String, Unmeasured)>,
     /// Findings an approved exception covers: they warn and do not fail.
     pub allowed: Vec<(Finding, Exception)>,
+    /// Findings that `ignore` in a deny.toml accepts: they warn and do not fail.
+    pub accepted: Vec<Finding>,
     /// Exceptions whose CONDITION has come (user decision 526: they have no date): a fixed version is available in the allowed range,
     /// or the advisory no longer applies. Each with the reason; it fails until the entry is removed.
     pub ended: Vec<(Exception, String)>,
 }
 
+/// The findings that a deny.toml accepts, and the others.
+fn by_entry(found: &[Finding]) -> (Vec<Finding>, Vec<Finding>) {
+    found.iter().cloned().partition(|f| matches!(f.entry, Entry::Accepts(_)))
+}
+
 impl Verdict {
-    /// The verdict of a nightly run on main: every finding is new, nothing is compared.
+    /// The verdict of a nightly run on main: every finding that no deny.toml accepts is new, nothing is compared.
     pub fn nightly(source: &str, head: &Measure) -> Verdict {
         match head {
-            Measure::Found(f) => Verdict {
-                new: f.clone(),
-                ..Verdict::default()
-            },
+            Measure::Found(f) => {
+                let (accepted, new) = by_entry(f);
+                Verdict {
+                    new,
+                    accepted,
+                    ..Verdict::default()
+                }
+            }
             Measure::NotMeasured(why) => Verdict::missing(source, why.clone()),
         }
     }
 
-    /// The verdict of a train or branch run: `base` is asked only when the change has findings (nothing to compare otherwise).
+    /// The verdict of a train or branch run: `base` is asked only when the change has findings that its deny.toml doesn't accept.
     pub fn compare(source: &str, head: &Measure, base: &mut dyn FnMut() -> Measure) -> Verdict {
-        let found = match head {
-            Measure::Found(f) if f.is_empty() => return Verdict::default(),
-            Measure::Found(f) => f,
+        let (accepted, found) = match head {
+            Measure::Found(f) => by_entry(f),
             Measure::NotMeasured(why) => return Verdict::missing(source, why.clone()),
         };
-        match base() {
+        let compared = if found.is_empty() {
+            Verdict::default()
+        } else {
+            Verdict::against(source, &found, base())
+        };
+        Verdict { accepted, ..compared }
+    }
+
+    fn against(source: &str, found: &[Finding], base: Measure) -> Verdict {
+        match base {
             Measure::NotMeasured(why) => Verdict::missing(
                 source,
                 Unmeasured {
@@ -53,7 +72,8 @@ impl Verdict {
                 },
             ),
             Measure::Found(b) => {
-                let on_base: BTreeSet<_> = b.iter().map(Finding::key).collect();
+                // What main's deny.toml accepts is no finding of main: a change that removes the entry and keeps the hole is red.
+                let on_base: BTreeSet<_> = by_entry(&b).1.iter().map(Finding::key).collect();
                 let (existing, new): (Vec<Finding>, Vec<Finding>) = found.iter().cloned().partition(|f| on_base.contains(&f.key()));
                 Verdict {
                     new,
@@ -75,6 +95,7 @@ impl Verdict {
     pub fn merge(&mut self, other: Verdict) {
         self.new.extend(other.new);
         self.existing.extend(other.existing);
+        self.accepted.extend(other.accepted);
         self.not_measured.extend(other.not_measured);
     }
 
@@ -172,9 +193,16 @@ pub enum Mode {
     Compare,
 }
 
+/// The folder of a cargo finding's lockfile, where its deny.toml is.
+fn cargo_dir(f: &Finding) -> &str {
+    f.source.rsplit_once('/').map_or(".", |(d, _)| d.trim_start_matches("cargo "))
+}
+
 fn exception_step(f: &Finding) -> String {
-    if f.source.starts_with("cargo ") {
-        let dir = f.source.rsplit_once('/').map_or(".", |(d, _)| d.trim_start_matches("cargo "));
+    if f.entry == Entry::Unneeded {
+        format!("remove the entry for {} from `ignore` in {}/deny.toml", f.id, cargo_dir(f))
+    } else if f.source.starts_with("cargo ") {
+        let dir = cargo_dir(f);
         format!(
             "decide it: add {} to `ignore` in {dir}/deny.toml with a reason and no date (needs the user's approval, ER-46), or fix it with `cargo update -p {}` in {dir}",
             f.id, f.package
@@ -188,6 +216,15 @@ fn exception_step(f: &Finding) -> String {
 }
 
 fn describe(f: &Finding) -> String {
+    if f.entry == Entry::Unneeded {
+        return format!(
+            "{} in `ignore` of {}/deny.toml is no longer needed (cargo deny finds no package with it in {}; its reason was: {})",
+            f.id,
+            cargo_dir(f),
+            f.source,
+            f.title
+        );
+    }
     let version = if f.version.is_empty() {
         String::new()
     } else {
@@ -234,6 +271,14 @@ pub fn lines(v: &Verdict, mode: Mode, enforce: bool) -> Vec<String> {
             e.reason,
             e.approved_by,
             e.approved
+        ));
+    }
+    for f in &v.accepted {
+        let Entry::Accepts(reason) = &f.entry else { continue };
+        out.push(format!(
+            "::warning::{}; accepted by `ignore` in {}/deny.toml, so it does not fail. Reason: {reason}",
+            describe(f),
+            cargo_dir(f)
         ));
     }
     for f in &v.existing {
