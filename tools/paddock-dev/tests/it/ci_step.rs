@@ -125,6 +125,35 @@ fn every_exit_code_is_the_commands_own() {
     }
 }
 
+/// A slow disk only takes longer, also when a test looks: here the file of the tools' facts answers 11 s after the step's end, longer than the
+/// 10 s that a person waits. The disk of a runner stood still for 14 s (run 12858), and the test above met the message about it.
+#[cfg(unix)]
+#[test]
+fn a_record_whose_disk_is_slow_is_whole_and_nothing_is_said() {
+    let job = Job::new();
+    let (slow, over) = (job.dir.path().join("slow"), job.dir.path().join("over"));
+    let (file, ends) = (slow.clone(), over.clone());
+    let disk = std::thread::spawn(move || {
+        paddock_testkit::wait::wait_until("the step is over", || ends.try_exists().unwrap());
+        let since = std::time::Instant::now();
+        // conformance: expiry-under-test — within these 11 s the launcher must not give up its record
+        paddock_testkit::wait::wait_until("the time that a person waits is over", || {
+            // clock: data — how slow the disk is; a slow machine only makes it slower
+            since.elapsed() > std::time::Duration::from_secs(11)
+        });
+        // Whoever reads it now finds its end; opened both ways, so that this ends too when the step has given up and nobody reads it.
+        drop(std::fs::File::options().read(true).write(true).open(file).unwrap());
+    });
+    let facts = paddock_run::programs::FACTS_FILE_VAR;
+    let script = format!(r#"rm -f "${facts}"; mkfifo "$0"; ln -s "$0" "${facts}"; touch "$1"; exit 3"#);
+    let mut step = job.step(true, &["--", "sh", "-c", &script]);
+    let out = step.args([&slow, &over]).output().unwrap();
+    disk.join().unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+    assert_eq!(end_of(&job.steps()[0]), (Left::Code(3), Outcome::Failed));
+}
+
 /// A crash is a 32-bit code there; a launcher that kept the low byte would make some of them a success.
 #[cfg(windows)]
 #[test]
