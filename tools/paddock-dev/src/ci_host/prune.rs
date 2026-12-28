@@ -195,7 +195,7 @@ pub(crate) fn incremental_folders(dir: &Path) -> (Vec<PathBuf>, Vec<String>) {
             Ok(all) => {
                 for (_, e) in all.into_iter().filter(|(is_dir, _)| *is_dir) {
                     let name = e.file_name();
-                    if name == "incremental" || Path::new(&name) == safe_remove::going(Path::new("incremental")) {
+                    if name == "incremental" || safe_remove::is_going(Path::new(&name)) {
                         found.push(e.path());
                     } else {
                         stack.push(e.path());
@@ -222,8 +222,14 @@ pub fn cap_folder(env: &HashMap<String, String>, dir: &Path, max: u64, out: &mut
     };
     let parent = dir.parent().unwrap_or(Path::new(""));
     // What a removal that was stopped left of it counts for nobody's cap, and nobody may make the folder again.
-    if let Err(e) = safe_remove::remove_under(parent, &safe_remove::going(dir), home.as_deref()) {
-        note(out, &format!("::warning::prune: the rest of an earlier removal stays: {e}"));
+    if let Err(e) = safe_remove::remove_rests(parent, dir, home.as_deref()) {
+        note(
+            out,
+            &format!(
+                "::warning::prune: whether an earlier removal left something beside {} is not known, or it stays: {e}",
+                dir.display()
+            ),
+        );
     }
     match there(std::fs::symlink_metadata(dir)) {
         There::Yes(m) if m.is_dir() => {}
@@ -946,7 +952,8 @@ mod tests {
     #[test]
     fn a_folder_that_cannot_be_looked_at_is_not_one_that_is_missing() {
         assert!(prune(Path::new("a\0b"), "1").1.contains("is not known, so it stays"));
-        assert_eq!(prune(Path::new("not-there"), "1").1, "");
+        let d = crate::ci_host::canonical_tempdir();
+        assert_eq!(prune(&d.path().join("ci/not-there"), "1").1, "");
         let (found, unread) = agent_candidates(Path::new("a\0b"), Path::new("not-there"), "debrief");
         assert!(found.is_empty() && !unread.is_empty(), "{unread:?}");
         let (found, unread) = agent_candidates(Path::new("not-there"), Path::new("not-there"), "debrief");

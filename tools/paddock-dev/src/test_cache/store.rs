@@ -218,13 +218,21 @@ impl FsStore {
     /// Anything in the folder that is not a record file is left alone.
     pub fn evict(&self, now: u64, after: Duration) -> (usize, Vec<String>) {
         let (files, mut stay) = self.files();
-        let mut gone = 0;
+        let (gone, more) = Self::delete_old(files, now, after);
+        stay.extend(more);
+        (gone, stay)
+    }
+
+    pub(super) fn delete_old(files: Vec<RecordFile>, now: u64, after: Duration) -> (usize, Vec<String>) {
+        let (mut gone, mut stay) = (0, Vec::new());
         for f in files {
             if now.saturating_sub(f.written) <= after.as_secs() {
                 continue;
             }
             match std::fs::remove_file(&f.path) {
                 Ok(()) => gone += 1,
+                // Another process clears the store too.
+                Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
                 Err(why) => stay.push(format!("{}: {why}", f.path.display())),
             }
         }
@@ -284,11 +292,11 @@ impl FsStore {
 }
 
 /// A record file as the disk has it.
-struct RecordFile {
-    path: PathBuf,
-    bytes: u64,
+pub(super) struct RecordFile {
+    pub(super) path: PathBuf,
+    pub(super) bytes: u64,
     /// When it was written, Unix seconds.
-    written: u64,
+    pub(super) written: u64,
 }
 
 /// What a store holds.

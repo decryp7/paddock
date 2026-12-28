@@ -150,8 +150,8 @@ pub fn keep_bounded(
         purged += ensure_real_dir(&dir)?;
     }
     // What a clearing that was stopped left: a lane that stays under its cap would keep it for ever.
-    let rest = crate::safe_remove::going(&registry);
-    crate::safe_remove::remove_in_mount(mount, &rest, home).map_err(|e| format!("could not clear {} ({e})", rest.display()))?;
+    crate::safe_remove::remove_rests(kept, &registry, home)
+        .map_err(|e| format!("could not clear what is left of {} ({e})", registry.display()))?;
     let (crates, bytes) = measure(&registry, entries)?;
     let mut outcome = if crates > 0 { Outcome::Hit } else { Outcome::Miss };
     if bytes > cap {

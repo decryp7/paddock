@@ -361,6 +361,10 @@ pub(super) fn run_locked(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, no
         let test_tmp = f.path.parent().is_some_and(|p| p.ends_with(TEST_TMP_CONTAINER));
         match (&f.record, &f.record_error) {
             (_, Some(why)) => t.keep(&f.path, why),
+            // The record can have gone first; the name says that it may go.
+            (None, None) if test_tmp && crate::safe_remove::is_going(&f.path) => {
+                t.one(What::TestTmp, "test leftovers", &f.path, false);
+            }
             (None, None) if test_tmp => t.keep(&f.path, "no owner record says whose it is"),
             (None, None) => {
                 t.one(What::Build, "build folder", &f.path, false);
@@ -603,6 +607,31 @@ mod tests {
             "{logged:?}"
         );
         assert!(done().is_some());
+    }
+
+    /// A stop can take the owner record and cargo's marks first. Then the name is all that says what it is, and nothing of it stays, no empty
+    /// folder with cargo's locks either. The same folders under another name are somebody's.
+    #[cfg(not(windows))]
+    #[test]
+    fn what_a_stopped_delete_left_goes_whole_in_every_place() {
+        let (_d, mut a) = setup();
+        let root = a.common.roots[0].clone();
+        let at = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86_400);
+        let rests = ["x.going", "gen-check/x.going", "tt/x.going"].map(|n| root.join(n));
+        let others = ["x", "gen-check/x", "tt/x"].map(|n| root.join(n));
+        for dir in rests.iter().chain(&others) {
+            std::fs::create_dir_all(dir.join("debug")).unwrap();
+            for f in ["debug/data", "notes"] {
+                std::fs::write(dir.join(f), "x").unwrap();
+            }
+            for f in ["debug/data", "notes", "debug", ""] {
+                paddock_env::file_time::set_modified(&dir.join(f), at).unwrap();
+            }
+        }
+        a.apply = true;
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        assert_eq!(rests.map(|p| p.try_exists().unwrap()), [false; 3], "{}", r.text);
+        assert_eq!(others.map(|p| p.join("notes").try_exists().unwrap()), [true; 3], "{}", r.text);
     }
 
     /// The message of the clean that could not finish is gone the next day, and for a week the folder is only a young one.

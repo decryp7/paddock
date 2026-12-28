@@ -566,6 +566,8 @@ mod tests {
             ("git-0123456789abcdef.part-7", true),
             ("git-0123456789abcdef.broken-20260101000000", true),
             ("git-0123456789abcdef.removing-7", true),
+            ("git-0123456789abcdef.removing-7.going", true),
+            ("git-0123456789abcdef.removing-7.2.going", true),
             ("git-0123456789abcdef", false),
             ("git-0123456789abcdef.old", false),
             ("git-0123456789abcdeg.part-7", false),

@@ -151,6 +151,19 @@ fn beside(target: &Path, number: &str) -> PathBuf {
     target.with_file_name(name)
 }
 
+const NUMBERS: [&str; 3] = ["", ".2", ".3"];
+
+/// The name that the folder called `name` had before a delete gave it another; `name` itself when none did.
+pub fn before_going(name: &str) -> &str {
+    let Some(name) = name.strip_suffix(GOING) else { return name };
+    NUMBERS[1..].iter().find_map(|number| name.strip_suffix(number)).unwrap_or(name)
+}
+
+/// All the names that [`going`] can have.
+pub fn rests(target: &Path) -> [PathBuf; 3] {
+    NUMBERS.map(|number| beside(target, number))
+}
+
 /// Whether a delete gave the folder its name.
 pub fn is_going(folder: &Path) -> bool {
     folder.file_name().is_some_and(|n| n.to_string_lossy().ends_with(GOING))
@@ -160,7 +173,7 @@ pub fn is_going(folder: &Path) -> bool {
 /// later folder of this name, so there are three.
 fn take_rests(target: &Path) -> io::Result<PathBuf> {
     let mut free = None;
-    for rest in ["", ".2", ".3"].map(|number| beside(target, number)) {
+    for rest in rests(target) {
         match super::delete_folder(&rest) {
             Ok(()) => free = free.or(Some(rest)),
             // Not there, or there can be none.
@@ -229,13 +242,21 @@ fn in_place(kind: io::ErrorKind) -> bool {
 /// - A worktree's build and test folders: `./dev disk clean` (`safe_remove/leftover.rs`).
 /// - An entry of the deps cache or the tool store: their own evictions.
 /// - A job's socket folder: the sweep of each job (`ci_isolation/tmpdir.rs`).
-/// - A run's logs, an old `incremental` folder, a job's copy of Git, a CI leftover: their sweeps list every folder, or go by how its name
-///   begins.
+/// - A run's logs, an old `incremental` folder, a job's copy of Git, a test's or CI job's temp folder: their sweeps list every folder, or go
+///   by how its name begins ([`before_going`] where the end counts too).
 ///
-/// Without a sweep, as before: the scratch folder of a mutants run that was stopped, and a download folder.
+/// Without a sweep, as before: the scratch folder of a mutants run that was stopped, and a download folder. Their names hold a process id
+/// without its start, so nothing can tell that the process is gone.
 pub fn remove_under(root: &Path, target: &Path, home: Option<&Path>) -> Result<bool, RemoveError> {
     check_root(root, home).map_err(RemoveError::Refused)?;
     remove_below(root, target, Way::ByRename)
+}
+
+/// Removes only what a stopped removal left of `target`, also while `target` is there again. For a caller that counts what is there and may
+/// not remove it.
+pub fn remove_rests(root: &Path, target: &Path, home: Option<&Path>) -> Result<(), RemoveError> {
+    check_root(root, home).map_err(RemoveError::Refused)?;
+    remove_below(root, target, Way::OnlyRests).map(drop)
 }
 
 /// [`remove_under`] that deletes a folder where it is: for a folder that has been moved away already.
@@ -275,6 +296,8 @@ enum Way {
     ByRename,
     /// It has been moved away already.
     InPlace,
+    /// Not the folder, only what a stopped removal left of it.
+    OnlyRests,
 }
 
 fn remove_below(root: &Path, target: &Path, way: Way) -> Result<bool, RemoveError> {
@@ -326,6 +349,9 @@ fn remove_below(root: &Path, target: &Path, way: Way) -> Result<bool, RemoveErro
             Err(e) => return Err(RemoveError::Failed(e.to_string())),
         }
     }
+    if way == Way::OnlyRests {
+        return take_rests(target).map(|_| false).map_err(|e| RemoveError::Failed(e.to_string()));
+    }
     let meta = match std::fs::symlink_metadata(target) {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -342,7 +368,7 @@ fn remove_below(root: &Path, target: &Path, way: Way) -> Result<bool, RemoveErro
     } else if meta.is_dir() {
         // A Windows junction is a directory to `symlink_metadata`: remove_dir_all removes the junction, not its target.
         match way {
-            Way::ByRename => delete_whole_folder(target),
+            Way::ByRename | Way::OnlyRests => delete_whole_folder(target),
             Way::InPlace => super::delete_folder(target),
         }
     } else {
@@ -516,6 +542,14 @@ mod tests {
             assert_eq!(remove(&root, &gone, None), Ok(false));
             assert_eq!(rests.each_ref().map(|r| r.try_exists().unwrap()), [false; 3]);
         }
+        // The folder that is there stays, and its rests go.
+        let rests = super::rests(&root.join("a"));
+        for rest in &rests {
+            std::fs::create_dir_all(rest).unwrap();
+        }
+        assert_eq!(remove_rests(&root, &root.join("a"), None), Ok(()));
+        assert_eq!(rests.map(|r| r.try_exists().unwrap()), [false; 3]);
+        assert!(root.join("a/b/f").try_exists().unwrap());
     }
 
     /// A leftover that nobody can delete, and a name with no room for the ending, keep no folder.

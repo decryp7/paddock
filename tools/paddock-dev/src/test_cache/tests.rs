@@ -933,6 +933,22 @@ fn a_new_record_takes_the_old_ones_out_of_every_schema() {
     assert_eq!(there, [false, false, true, true]);
 }
 
+/// Two processes clear the store at once: a record that the other one took is no fault. One that can't be deleted is.
+#[test]
+fn a_record_that_somebody_else_deleted_is_no_fault() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir(d.path().join("folder.json")).unwrap();
+    let old = |name: &str| super::store::RecordFile {
+        path: d.path().join(name),
+        bytes: 1,
+        written: 0,
+    };
+    let clear = |f| FsStore::delete_old(vec![f], u64::MAX, super::store::EVICT_AFTER);
+    assert_eq!(clear(old("gone.json")), (0, Vec::new()));
+    let (gone, stay) = clear(old("folder.json"));
+    assert!(gone == 0 && stay.len() == 1 && stay[0].contains("folder.json"), "{stay:?}");
+}
+
 #[test]
 fn eviction_removes_old_records_only() {
     let (_d, s) = scratch();
