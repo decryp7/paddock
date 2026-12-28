@@ -503,6 +503,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "devkit-next"
+version = "0.1.0"
+dependencies = [
+ "devkit-roadmap",
+ "paddock-workspace-hack",
+ "serde_json",
+]
+
+[[package]]
 name = "devkit-roadmap"
 version = "0.1.0"
 dependencies = [
@@ -2289,6 +2298,7 @@ dependencies = [
  "clap",
  "ctrlc",
  "devkit-build-sweep",
+ "devkit-next",
  "devkit-roadmap",
  "jiff",
  "libc",

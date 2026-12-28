@@ -21,6 +21,7 @@ on:
       - tools/paddock-dev/**
       - crates/Cargo.toml
       - crates/devkit-build-sweep/**
+      - crates/devkit-next/**
       - crates/devkit-roadmap/**
       - crates/paddock-approvals/**
       - crates/paddock-ci-config/**

@@ -182,12 +182,22 @@ pub fn tested_apps(server: &str, repo: &str, workflow: &str, run: u64) -> std::c
 /// The nightly hold of a landing ([`nightly_hold`], user decision 359) from `server`'s `repo`, with the fix branches recorded in `root`'s
 /// state folder and the rule's presence read from `root`'s history; without `GITEA_TOKEN` it is not measured, never clear.
 pub fn landing_nightly_hold(server: &str, repo: &str, root: &std::path::Path) -> nightly_hold::Hold {
-    let latest = match (token(), dispatch_guards::apps_on_main(root)) {
-        (Err(e), _) => Err(nightly_hold::Unread::of(no_token(&e))),
+    nightly_hold_through(&mut CurlHttp, server, repo, token().map_err(|e| no_token(&e)), root)
+}
+
+/// [`landing_nightly_hold`] through `http`, with this token or why there is none.
+pub fn nightly_hold_through(
+    http: &mut dyn crate::http::Http,
+    server: &str,
+    repo: &str,
+    token: Result<String, String>,
+    root: &std::path::Path,
+) -> nightly_hold::Hold {
+    let latest = match (token, dispatch_guards::apps_on_main(root)) {
+        (Err(why), _) => Err(nightly_hold::Unread::of(why)),
         (_, Err(why)) => Err(nightly_hold::Unread::of(&why)),
         (Ok(token), Ok(apps)) => {
-            let mut http = CurlHttp;
-            let mut client = Client::new(&mut http, server, repo, &token);
+            let mut client = Client::new(http, server, repo, &token);
             nightly_hold::latest_for_hold(&mut client, &apps, (time::now_secs() as u64) * 1000)
         }
     };

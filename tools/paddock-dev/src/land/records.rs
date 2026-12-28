@@ -145,6 +145,23 @@ pub struct Ends {
     pub ends: Vec<End>,
     /// The lines that could not be read, by number, and why; a landing is missing with each.
     pub unread: Vec<String>,
+    /// For each of them, how many of `ends` stand before it.
+    pub gaps: Vec<usize>,
+}
+
+impl Ends {
+    /// The newest end of `branch` that is not older than `since` (seconds since the Unix epoch). An error when a line that could be a newer
+    /// one can't be read: the lines are in the order of time, so what stands before an older end is older too.
+    pub fn last_of(&self, branch: &str, since: i64) -> Result<Option<&End>, &str> {
+        let found = self.ends.iter().rposition(|e| e.branch == branch && e.ended >= since);
+        let from = found
+            .map_or_else(|| self.ends.iter().rposition(|e| e.ended < since), Some)
+            .map_or(0, |n| n + 1);
+        match self.gaps.iter().position(|gap| *gap >= from) {
+            Some(n) => Err(&self.unread[n]),
+            None => Ok(found.map(|n| &self.ends[n])),
+        }
+    }
 }
 
 /// Every end recorded in the file at `path`; none when there is no file yet.
@@ -162,7 +179,10 @@ pub fn ended(path: &Path) -> Result<Ends, String> {
         }
         match end_of(line) {
             Ok(end) => out.ends.push(end),
-            Err(why) => out.unread.push(format!("line {} of {name}: {why}", n + 1)),
+            Err(why) => {
+                out.unread.push(format!("line {} of {name}: {why}", n + 1));
+                out.gaps.push(out.ends.len());
+            }
         }
     }
     Ok(out)
@@ -450,5 +470,44 @@ mod tests {
         assert!(!first.is_char_boundary(52));
         trim(&path, cap).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), second);
+    }
+
+    /// `t` is an end of `b` at that time, `x` one of another branch, `?` a line that can't be read.
+    #[test]
+    fn a_damaged_line_hides_only_what_could_be_newer() {
+        let ends = |lines: &[(&str, i64)]| {
+            let mut out = Ends::default();
+            for (what, ended) in lines {
+                if *what == "?" {
+                    out.unread.push("damaged".into());
+                    out.gaps.push(out.ends.len());
+                    continue;
+                }
+                out.ends.push(End {
+                    branch: if *what == "t" { "b" } else { "x" }.into(),
+                    head: "1a2b3c4".into(),
+                    outcome: "stopped".into(),
+                    run: None,
+                    ended: *ended,
+                    land_run: None,
+                });
+            }
+            out
+        };
+        type Row<'a> = (&'a [(&'a str, i64)], Result<Option<i64>, &'a str>);
+        let rows: [Row<'_>; 7] = [
+            (&[], Ok(None)),
+            (&[("t", 4), ("t", 9), ("x", 10)], Ok(Some(9))),
+            (&[("t", 4)], Ok(None)),
+            (&[("?", 0), ("x", 4)], Ok(None)),
+            (&[("?", 0), ("t", 9)], Ok(Some(9))),
+            (&[("x", 4), ("?", 0), ("x", 9)], Err("damaged")),
+            (&[("t", 9), ("?", 0)], Err("damaged")),
+        ];
+        for (lines, expected) in rows {
+            let read = ends(lines);
+            let last = read.last_of("b", 5).map(|e| e.map(|e| e.ended));
+            assert_eq!(last, expected, "{lines:?}");
+        }
     }
 }

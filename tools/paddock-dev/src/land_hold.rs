@@ -129,6 +129,14 @@ pub fn probe_at(path: &Path) -> Landing {
     }
 }
 
+/// The branches that the running landing wrote down; `None` when it wrote none or they cannot be read.
+pub fn branches(root: &Path) -> Option<Vec<String>> {
+    // conformance: dropped-error — "not said" is the answer then, and the caller takes it for any branch
+    let text = std::fs::read_to_string(info_path(&lock_path(root))).ok()?;
+    let names: Vec<String> = text.split_whitespace().map(str::to_string).collect();
+    (!names.is_empty()).then_some(names)
+}
+
 fn info_path(lock: &Path) -> PathBuf {
     let mut s = lock.as_os_str().to_os_string();
     s.push(".info");

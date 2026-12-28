@@ -52,6 +52,7 @@ jiff = { version = "0.2", default-features = false, features = ["std"] }
 # ci_host/build_folder and pre_push/exec: the switch that makes cargo mark what a build uses of a kept folder.
 devkit-build-sweep = { path = "../../crates/devkit-build-sweep" }
 # roadmap: the entries, their files, the limits and the page; this tool adds the repository, the worktrees and the landings.
+devkit-next = { path = "../../crates/devkit-next" }
 devkit-roadmap = { path = "../../crates/devkit-roadmap" }
 paddock-approvals = { path = "../../crates/paddock-approvals" }
 paddock-ci-config = { path = "../../crates/paddock-ci-config" }

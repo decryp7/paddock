@@ -168,6 +168,7 @@ uses = ["ci"]
 modules = [
     "land",
     "mutants_gate",
+    "next",
     "overview",
     "pre_push",
 ]

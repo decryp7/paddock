@@ -317,7 +317,7 @@ pub(crate) struct Here {
 
 impl Here {
     /// The repository of the current folder and its roadmap.
-    pub(super) fn open() -> Result<Here, CliError> {
+    pub(crate) fn open() -> Result<Here, CliError> {
         let repo = repo()?;
         let store = own::find(&repo)?.ok_or_else(|| {
             CliError::failure("This repository has no roadmap.").with_hint(format!(
@@ -349,6 +349,17 @@ impl Here {
             eprintln!("::warning::roadmap: the landing goes on without it: {}", e.text());
             None
         })
+    }
+
+    /// The entries as they are, with what landed meanwhile closed here only: it writes nothing.
+    pub(crate) fn look(&self) -> Result<(Roadmap, Settings), String> {
+        let seen = self.store.read().map_err(|e| own::told(e).text())?;
+        if let Some(broken) = seen.broken {
+            return Err(broken.to_string());
+        }
+        let mut map = seen.roadmap;
+        map.landed(&self.landings().map_err(|e| e.text())?, &self.now);
+        Ok((map, seen.settings))
     }
 
     /// The entries as they are, after what landed meanwhile was closed.

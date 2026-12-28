@@ -1,0 +1,289 @@
+// ci-runs-reader: `./dev next` reads the runs of a few branches through the one Gitea reader; no pass/fail verdict on a commit
+//! What `./dev next` sees: the facts of [`devkit_next`], each from the place that owns it. It changes nothing.
+//!
+//! What git or the server says never stands in a fact. The fact has a reason of our own, and the foreign words are kept, masked, for
+//! somebody who asks for them ([`Place::words`]).
+
+use crate::ci_runs::client::{Client, RunInfo, encode_path};
+use crate::ci_runs::nightly_hold::Hold;
+use crate::http::Http;
+use crate::land::records;
+use crate::land_hold::{self, Landing as Lock};
+use crate::overview::read::safe;
+use crate::runs::watch::{Here, Watcher};
+use crate::worktree::git::{Folder, Repo, WorktreeInfo, canonical, worktrees};
+use devkit_next::{Eyes, Fact, Landing, Nightly, RedRun, Steps, Without};
+use devkit_roadmap::Sight;
+use paddock_run::mask::Secrets;
+use std::cell::{OnceCell, RefCell};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// `name:branch` in the roadmap is a branch of another repository.
+const ELSEWHERE: &str = "its branch is in another repository";
+const UNREAD: &str = "the commands that run here can't all be read";
+/// A machine that records no commands knows only that one runs.
+const NO_FOLDER: &str = "a command runs and its folder isn't recorded (`record = true` in the config.toml of `run` records it)";
+
+/// How long all questions to the server may take together: a person waits for the page, which then names what was not read.
+pub const TIME: Duration = Duration::from_secs(20);
+
+/// Where the facts are.
+pub struct Place<'a> {
+    /// The repository.
+    pub repo: Repo,
+    /// The landing's own judgement of a cleared commit.
+    pub sight: &'a dyn Sight,
+    /// The folder of the logs of running commands.
+    pub runs: PathBuf,
+    /// The CI server.
+    pub server: Server<'a>,
+    /// What the project says it doesn't have.
+    pub without: Without,
+    /// What must not stand in a text.
+    pub secrets: Secrets,
+    /// What was looked at once already.
+    pub seen: Seen,
+}
+
+/// The CI server.
+pub struct Server<'a> {
+    /// Its address.
+    pub address: String,
+    /// The repository on it, `owner/name`.
+    pub repo: String,
+    /// The token, or why there is none.
+    pub token: Result<String, String>,
+    /// The connection.
+    pub http: RefCell<Box<dyn Http + 'a>>,
+}
+
+/// What is read once for all entries, and the foreign words.
+#[derive(Default)]
+pub struct Seen {
+    commands: OnceCell<Result<Here, String>>,
+    checkouts: OnceCell<Result<Vec<WorktreeInfo>, String>>,
+    words: RefCell<Vec<String>>,
+}
+
+impl Place<'_> {
+    /// What git, the server or this machine said where a fact is not known: foreign text, masked and each on one line.
+    pub fn words(&self) -> Vec<String> {
+        self.seen.words.borrow().clone()
+    }
+
+    /// Our own reason for the fact; what was said is kept.
+    pub fn lost<T>(&self, reason: &'static str, said: &str) -> Fact<T> {
+        let line = format!("{reason}: {}", safe(&self.secrets, said));
+        let mut words = self.seen.words.borrow_mut();
+        if !words.contains(&line) {
+            words.push(line);
+        }
+        Fact::NotKnown(reason)
+    }
+
+    /// The newest runs of `branch`.
+    fn runs_of(&self, branch: &str) -> Result<Vec<RunInfo>, String> {
+        let token = self.server.token.as_ref().map_err(String::clone)?;
+        let mut http = self.server.http.borrow_mut();
+        let mut client = Client::new(&mut **http, &self.server.address, &self.server.repo, token);
+        let page = client.runs_page_where(1, &format!("branch={}", encode_path(branch)))?;
+        if let Some(other) = page.runs.iter().find(|r| r.head_branch != branch) {
+            return Err(format!(
+                "asked for the runs of {branch}, it gave run {} of another branch",
+                other.id
+            ));
+        }
+        Ok(page.runs)
+    }
+}
+
+impl Eyes for Place<'_> {
+    fn landing(&self) -> Fact<Landing> {
+        if self.without.landing {
+            return Fact::HasNone;
+        }
+        match land_hold::probe(&self.repo.primary) {
+            Lock::None => Fact::Is(Landing::None),
+            Lock::Running(_) => Fact::Is(Landing::Runs(land_hold::branches(&self.repo.primary))),
+            Lock::Unreadable(why) => self.lost("the lock of the landings can't be read", &why),
+        }
+    }
+
+    fn nightly(&self) -> Fact<Nightly> {
+        if self.without.nightly {
+            return Fact::HasNone;
+        }
+        let mut http = self.server.http.borrow_mut();
+        let token = self.server.token.clone();
+        let hold = crate::ci_runs::nightly_hold_through(&mut **http, &self.server.address, &self.server.repo, token, &self.repo.primary);
+        match nightly_of(hold) {
+            Ok(nightly) => Fact::Is(nightly),
+            Err(why) => self.lost("the newest nightly can't be judged", &why),
+        }
+    }
+
+    fn holds(&self, branch: &str, commit: &str) -> Fact<bool> {
+        if elsewhere(branch) {
+            return Fact::NotKnown(ELSEWHERE);
+        }
+        match self.sight.holds(branch, commit) {
+            Ok(holds) => Fact::Is(holds),
+            Err(why) => self.lost("the branch can't be compared with the cleared commit", &why),
+        }
+    }
+
+    fn stopped(&self, branch: &str, since: i64) -> Fact<Option<i64>> {
+        if self.without.landing {
+            return Fact::HasNone;
+        }
+        let reason = "the record of the landings can't be read";
+        let ends = match records::ended(&records::file_of(&self.repo.primary)) {
+            Ok(ends) => ends,
+            Err(why) => return self.lost(reason, &why),
+        };
+        match ends.last_of(branch, since) {
+            Err(why) => self.lost(reason, why),
+            Ok(None) => Fact::Is(None),
+            Ok(Some(end)) => match end.outcome.as_str() {
+                "landed" => Fact::Is(None),
+                "stopped" | "skipped" => Fact::Is(Some(end.ended)),
+                other => self.lost(reason, &format!("a landing that ended as {other}")),
+            },
+        }
+    }
+
+    fn red(&self, branch: &str) -> Fact<Option<RedRun>> {
+        if self.without.server {
+            return Fact::HasNone;
+        }
+        if elsewhere(branch) {
+            return Fact::NotKnown(ELSEWHERE);
+        }
+        let head = match self.repo.git().commit_id(&format!("refs/remotes/origin/{branch}")) {
+            Ok(Some(head)) => head,
+            // Never pushed, so the server has run nothing of it.
+            Ok(None) => return Fact::Is(None),
+            Err(why) => return self.lost("git can't say where the branch is", &why),
+        };
+        match self.runs_of(branch).and_then(|runs| red_at(&runs, &head)) {
+            Ok(red) => Fact::Is(red),
+            Err(why) if self.server.token.is_err() => self.lost("GITEA_TOKEN is not set", &why),
+            Err(why) => self.lost("the server's list of runs can't be used", &why),
+        }
+    }
+
+    fn command(&self, branch: &str) -> Fact<bool> {
+        if elsewhere(branch) {
+            return Fact::NotKnown(ELSEWHERE);
+        }
+        let checkouts = self.seen.checkouts.get_or_init(|| worktrees(&self.repo).map_err(|e| e.to_string()));
+        let checkouts = match checkouts {
+            Ok(all) => all,
+            Err(why) => return self.lost("git can't say where the branch is checked out", why),
+        };
+        let root = match checkouts.iter().find(|w| w.branch.as_deref() == Some(branch)) {
+            Some(w) => match &w.folder {
+                Folder::There => canonical(Path::new(&w.path)),
+                Folder::Gone | Folder::NoGit => return Fact::Is(false),
+                Folder::NotKnown(why) => return self.lost("the checkout of the branch can't be looked at", why),
+            },
+            None => return Fact::Is(false),
+        };
+        match crate::wait_lock::waits_in(&crate::wait_lock::dir_for(&self.repo.common_dir), &root) {
+            Ok(true) => return Fact::Is(true),
+            Ok(false) => {}
+            Err(why) => return self.lost("the lock of the waits can't be read", &why.to_string()),
+        }
+        let commands = self.seen.commands.get_or_init(|| Watcher::default().look(&self.runs));
+        match commands {
+            Err(why) => self.lost(UNREAD, why),
+            Ok(here) => match runs_in(here, &root) {
+                Ok(runs) => Fact::Is(runs),
+                Err((reason, why)) => self.lost(reason, &why),
+            },
+        }
+    }
+
+    fn helpers(&self) -> Fact<usize> {
+        Fact::NotKnown("this command can't see the helpers of a session")
+    }
+}
+
+/// The landing's answer about the nightly; an error when it had none.
+fn nightly_of(hold: Hold) -> Result<Nightly, String> {
+    match hold {
+        Hold::Clear(_) => Ok(Nightly::Clear),
+        Hold::Held { run, jobs, .. } => Ok(Nightly::Holds { run, jobs: jobs.len() }),
+        Hold::NotMeasured(why) => Err(why),
+    }
+}
+
+/// Git allows no colon in the name of a branch.
+fn elsewhere(branch: &str) -> bool {
+    branch.contains(':')
+}
+
+/// Whether one of the commands runs in the folder `root`; an error, with our reason first, when none is seen there and one may be missing.
+fn runs_in(here: &Here, root: &Path) -> Result<bool, (&'static str, String)> {
+    let mut unread = here.unread.first().map(|why| (UNREAD, why.clone()));
+    for command in &here.commands {
+        match &command.facts.folder {
+            Some(folder) if canonical(Path::new(folder)).starts_with(root) => return Ok(true),
+            Some(_) => {}
+            None => unread = unread.or_else(|| Some((NO_FOLDER, command.log.display().to_string()))),
+        }
+    }
+    unread.map_or(Ok(false), Err)
+}
+
+/// The oldest red run at the commit `head` that is the newest of its workflow. A newer run that goes on, or one of another commit, says that
+/// the red one is not the last word.
+fn red_at(runs: &[RunInfo], head: &str) -> Result<Option<RedRun>, String> {
+    let newest = |r: &&RunInfo| !runs.iter().any(|o| o.workflow() == r.workflow() && o.id > r.id);
+    let mut red: Option<RedRun> = None;
+    for run in runs.iter().filter(newest).filter(|r| r.finished() && r.head_sha == head) {
+        match run.conclusion.as_str() {
+            "failure" | "timed_out" => {}
+            "success" | "cancelled" | "skipped" | "neutral" => continue,
+            other => return Err(format!("run {} ended as {other:?}", run.id)),
+        }
+        if red.as_ref().is_none_or(|r| run.id < r.run) {
+            // conformance: dropped-error — a time that is none leaves the age out of the line; the finding stands without it
+            let since = crate::rfc3339::parse_ms(&run.created_at).map(|ms| (ms / 1000.0) as i64);
+            red = Some(RedRun { run: run.id, since });
+        }
+    }
+    Ok(red)
+}
+
+/// The commands of this tool.
+pub struct Commands;
+
+impl Steps for Commands {
+    fn land(&self, branch: &str, commit: &str) -> Option<String> {
+        let plain = commit.bytes().all(|b| b.is_ascii_hexdigit()) && crate::ci_runs::trial::valid_branch(branch);
+        plain.then(|| format!("./dev land {branch}@{commit}"))
+    }
+    fn clear(&self, entry: u32) -> String {
+        format!("./dev roadmap cleared {entry} --head <commit> --review <file>")
+    }
+    fn show(&self, entry: u32) -> String {
+        format!("./dev roadmap show {entry}")
+    }
+    fn why_red(&self, run: u64) -> String {
+        format!("./dev ci triage {run}")
+    }
+    fn nightly(&self) -> String {
+        "./dev ci fix-items --nightly names the jobs; record each pushed fix with ./dev ci nightly-ack".into()
+    }
+    fn overview(&self) -> String {
+        "./dev roadmap".into()
+    }
+    fn again(&self) -> String {
+        "./dev next --why".into()
+    }
+}
+
+#[cfg(test)]
+mod tests;

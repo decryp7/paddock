@@ -181,6 +181,18 @@ struct Written {
     unread: Vec<Safe>,
 }
 
+/// A text from outside as it may stand on the page: on one line, without colours and characters that nobody sees, masked, cut. The
+/// mask comes after what is taken out, for that can stand in the middle of a secret, and before the cut, which could leave half of one.
+pub fn safe(secrets: &Secrets, text: &str) -> Safe {
+    let seen = |c: char| match c {
+        '\n' | '\t' => Some(' '),
+        '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' => None,
+        c => (!c.is_control()).then_some(c),
+    };
+    let line: String = crate::log_text::plain(text).chars().filter_map(seen).collect();
+    secrets.text(line.trim()).cut(WIDE)
+}
+
 impl<'a> Place<'a> {
     /// The place, with the values of `vars` whose name says secret, and the token, hidden in every text.
     pub fn new(
@@ -202,16 +214,9 @@ impl<'a> Place<'a> {
         }
     }
 
-    /// A text from outside as it may stand on the page: on one line, without colours and characters that nobody sees, masked, cut. The
-    /// mask comes after what is taken out, for that can stand in the middle of a secret, and before the cut, which could leave half of one.
+    /// [`safe`] with the secrets of this place.
     pub fn safe(&self, text: &str) -> Safe {
-        let seen = |c: char| match c {
-            '\n' | '\t' => Some(' '),
-            '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' => None,
-            c => (!c.is_control()).then_some(c),
-        };
-        let line: String = crate::log_text::plain(text).chars().filter_map(seen).collect();
-        self.secrets.text(line.trim()).cut(WIDE)
+        safe(&self.secrets, text)
     }
 
     fn known<T>(&self, value: Result<T, String>) -> Known<T> {

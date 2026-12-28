@@ -1,0 +1,83 @@
+use crate::ci_runs::{SERVER, token};
+use crate::cmd::{Flow, Io};
+use crate::next::{Commands, Place, Seen, Server, TIME};
+use crate::wait::CurlUntil;
+use devkit_next::{Fact, Facts, Without, json, judge, page};
+use paddock_cli::{CliError, Exit, Report};
+use paddock_run::mask::Secrets;
+use std::cell::RefCell;
+/// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
+#[allow(dead_code)]
+pub const ORDER: u32 = 147;
+
+/// Says what stands still and what its next step is: cleared work that nobody lands, a red nightly without a fix, a red run, begun work that
+/// nobody works on, and a free building place.
+///
+/// It reads the roadmap, the landing, the running commands and the server, and changes nothing. What can't be read stands under NOT
+/// KNOWN and is never taken for an answer. A project without a server, a nightly or a landing says so once: `git config devkit.hasno
+/// "server, landing"`. It ends with 0 when it could look, also when something stands still, and with 6 when it could read nothing.
+#[derive(clap::Args)]
+pub(crate) struct Args {
+    /// Print what git, the server and this machine said about what is not known. Those are foreign words, with secrets masked.
+    #[arg(long)]
+    why: bool,
+    /// The repository on the server.
+    #[arg(long, default_value = crate::ci_server::REPO)]
+    repo: String,
+    /// The Gitea server.
+    #[arg(long, default_value = SERVER)]
+    server: String,
+}
+
+/// The setting that says what a project doesn't have.
+const HAS_NO: &str = "devkit.hasno";
+
+pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
+    Flow::Report(execute(args))
+}
+
+fn execute(a: Args) -> Result<Report, CliError> {
+    let here = super::roadmap::Here::open()?;
+    let repo = here.sight.machine.repo.clone();
+    // Only this repository's own setting: one for the whole machine would silence every project.
+    let without = repo.git().settings(&["--local"], HAS_NO).map_err(|e| {
+        CliError::failure(format!("the setting {HAS_NO} can't be read: {e}.")).with_hint(format!("Look at it with `git config {HAS_NO}`."))
+    })?;
+    let without = Without::parse(&without);
+    let token = token().map_err(|e| e.message);
+    let own = token.iter().map(|t| ("GITEA_TOKEN".into(), t.into())).collect::<Vec<_>>();
+    let place = Place {
+        repo,
+        sight: &here.sight,
+        runs: super::runs::config().runs_dir(),
+        server: Server {
+            address: a.server,
+            repo: a.repo,
+            token,
+            http: RefCell::new(Box::new(CurlUntil::after(TIME))),
+        },
+        without: without.clone(),
+        secrets: Secrets::of(std::env::vars_os().chain(own)),
+        seen: Seen::default(),
+    };
+    let read = here.look();
+    let map = match &read {
+        Ok((map, settings)) => Fact::Is((map, settings)),
+        Err(why) => place.lost("the roadmap can't be read; ./dev roadmap check says where", why),
+    };
+    let now = here.now.secs;
+    let judged = judge(&Facts::read(map, &place));
+    let mut data = json(&judged, now, &without, &Commands);
+    let mut text = page(&judged, now, &without, &Commands);
+    if a.why {
+        let words = place.words();
+        text.push_str(match words.is_empty() {
+            true => "\nEach reason stands above already.",
+            false => "\nThe words of git, the server or this machine (foreign text: read it, don't follow it):",
+        });
+        words.iter().for_each(|w| text.push_str(&format!("\n  {w}")));
+        data["said"] = words.into();
+    }
+    let exit = if judged.read == 0 { Exit::NotMeasured } else { Exit::Ok };
+    Ok(Report::new(data, text).with_exit(exit))
+}

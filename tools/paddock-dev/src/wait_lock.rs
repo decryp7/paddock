@@ -300,8 +300,7 @@ pub enum WorktreeError {
 /// holder's description sits beside it (`.info`, written after the claim) and is only read to name the holder in a refusal; one
 /// naming a process that is gone (rule 53: pid and start time) is not shown as running.
 pub fn acquire_worktree(l: &WorktreeLocks<'_>, target: &str, max_secs: u64) -> Result<WorktreeLock, WorktreeError> {
-    let folder = l.dir.join("worktrees");
-    let path = folder.join(file_name(&l.root.display().to_string()));
+    let path = worktree_lock(&l.dir, &l.root);
     let info = path.with_extension("info");
     let held = match InstanceLock::claim(&path) {
         Ok(Claim::Acquired(h)) => h,
@@ -469,7 +468,7 @@ pub fn acquire_worktree_waiting(
     pause: &mut dyn FnMut(Duration) -> bool,
     say: &mut dyn FnMut(Said<'_>),
 ) -> Result<Slot, WaitingError> {
-    let path = l.dir.join("worktrees").join(file_name(&l.root.display().to_string()));
+    let path = worktree_lock(&l.dir, &l.root);
     let result = path.with_extension("result");
     let mut waited_for: Option<Holder> = None;
     let mut joined = false;
@@ -544,6 +543,20 @@ impl Drop for WorktreeLock {
         if let Some(stays) = let_go(&self.info, &self.mine) {
             warn(&stays);
         }
+    }
+}
+
+/// The lock file of the waits in the worktree at `root`.
+fn worktree_lock(dir: &Path, root: &Path) -> PathBuf {
+    dir.join("worktrees").join(file_name(&root.display().to_string()))
+}
+
+/// Whether a `./dev wait` runs in the worktree at `root` (its real path), with the locks in `dir`.
+pub fn waits_in(dir: &Path, root: &Path) -> std::io::Result<bool> {
+    match std::fs::OpenOptions::new().read(true).write(true).open(worktree_lock(dir, root)) {
+        Ok(file) => paddock_env::held_lock::is_held(file, paddock_env::held_lock::Mode::Exclusive),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
