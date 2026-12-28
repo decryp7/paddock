@@ -58,17 +58,24 @@ fn sweep_folder(folder: &Path, unused: Unused, going: &Path) -> Result<Option<St
             unused.days + 1
         )));
     }
+    if idle.is_empty() {
+        return Ok(Some(format!(
+            "each of its {units} units was used on one of the last {} days on which it was used",
+            unused.days
+        )));
+    }
     let of = format!(
         "{} of {units} units were used on none of the last {} days on which it was used",
         idle.len(),
         unused.days
     );
-    if idle.is_empty() || !unused.delete {
+    if !unused.delete {
         let size = size(&idle, LOOK)?;
         return Ok(Some(format!(
             "{of}: {size}. Nothing was deleted (`delete=off` in kept-folders.txt)"
         )));
     }
+    // clock: matter — a job isn't held up by its clean-up; what is left goes on another day, and the line says how many
     let end = Instant::now() + DELETE;
     let (all, mut gone, mut stay) = (idle.len(), 0, Vec::new());
     for unit in idle {
@@ -98,6 +105,7 @@ fn remove(unit: Idle, going: &Path) -> Result<(), String> {
 
 /// How much `units` hold, in words.
 fn size(units: &[Idle], limit: Duration) -> Result<String, String> {
+    // clock: matter — a job isn't held up to count bytes; the sum says that it is not the whole
     let end = Instant::now() + limit;
     let mut sum = 0;
     for unit in units {

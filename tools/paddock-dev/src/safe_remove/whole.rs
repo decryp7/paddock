@@ -71,7 +71,7 @@ pub fn delete_together(parts: &[PathBuf], going: &Path) -> Result<(), Left> {
         match std::fs::rename(part, away.join(n.to_string())) {
             Ok(()) => {}
             Err(why) if n == 0 => {
-                return Err(Left::Whole(match std::fs::remove_dir(&away) {
+                return Err(Left::Whole(match delete_folder(&away) {
                     Ok(()) => why,
                     Err(also) => Error::other(format!("{why}; the empty folder {} stays too: {also}", away.display())),
                 }));

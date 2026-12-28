@@ -316,6 +316,7 @@ mod tests {
         let debug = d.path().join("debug");
         unit(&debug.join(".fingerprint/a-b-0123456789abcdef"), now, now);
         std::fs::create_dir_all(debug.join("build/a-b-0123456789abcdef")).unwrap();
+        // conformance: layout-guess — this test makes the old layout by hand, to read it
         std::fs::create_dir_all(debug.join("deps")).unwrap();
         for file in [
             "liba_b-0123456789abcdef.rlib",
@@ -323,6 +324,7 @@ mod tests {
             "app.dll",
             "x-0123.d",
         ] {
+            // conformance: layout-guess — this test makes the old layout by hand, to read it
             std::fs::write(debug.join("deps").join(file), "x").unwrap();
         }
         std::fs::write(debug.join("a-b"), "a finished program").unwrap();
