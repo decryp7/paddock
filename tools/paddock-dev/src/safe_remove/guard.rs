@@ -174,10 +174,19 @@ pub fn is_going(folder: &Path) -> bool {
 fn take_rests(target: &Path) -> io::Result<PathBuf> {
     let mut free = None;
     for rest in rests(target) {
-        match super::delete_folder(&rest) {
-            Ok(()) => free = free.or(Some(rest)),
+        let there = match std::fs::symlink_metadata(&rest) {
+            Ok(_) => true,
             // Not there, or there can be none.
-            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidFilename) => free = free.or(Some(rest)),
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidFilename) => false,
+            Err(e) => {
+                let why = format!("whether {} is left of an earlier removal is not known: {e}", rest.display());
+                return Err(io::Error::new(e.kind(), why));
+            }
+        };
+        match if there { super::delete_folder(&rest) } else { Ok(()) } {
+            Ok(()) => free = free.or(Some(rest)),
+            // Somebody else has deleted it.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => free = free.or(Some(rest)),
             Err(e) => eprintln!(
                 "::warning::safe-remove: {} is left of an earlier removal and stays: {e}. Next step: delete it by hand",
                 rest.display()
@@ -186,7 +195,7 @@ fn take_rests(target: &Path) -> io::Result<PathBuf> {
     }
     free.ok_or_else(|| {
         io::Error::other(format!(
-            "it is as it was: the rests of three earlier removals beside it can't be deleted; the warnings name them. Delete {} by hand",
+            "it is as it was: what three earlier removals left beside it can't be deleted; the warnings name it. Delete {} by hand",
             going(target).display()
         ))
     })
@@ -356,8 +365,13 @@ fn remove_below(root: &Path, target: &Path, way: Way) -> Result<bool, RemoveErro
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             if way == Way::ByRename && !is_going(target) {
-                // conformance: dropped-error — the folder is gone, which is the goal; a rest that stays has had its warning
-                take_rests(target).ok();
+                // The folder is gone, which is the goal.
+                if let Err(e) = take_rests(target) {
+                    eprintln!(
+                        "::warning::safe-remove: {} is gone, and what is left of it may stay: {e}",
+                        target.display()
+                    );
+                }
             }
             return Ok(false);
         }
@@ -527,6 +541,13 @@ mod tests {
             assert!(!rest.try_exists().unwrap());
             assert_eq!(root.join("a").try_exists().unwrap(), target == rest, "a rest goes alone");
         }
+    }
+
+    /// Nobody could look, so no rest is named that perhaps doesn't exist, and the folder stays.
+    #[test]
+    fn rests_that_nobody_can_look_for_are_not_known() {
+        let why = take_rests(Path::new("a\0b")).unwrap_err().to_string();
+        assert!(why.contains("is not known") && !why.contains("by hand"), "{why}");
     }
 
     /// The usual case: the folder was moved away and is gone, and nobody will make it again.
