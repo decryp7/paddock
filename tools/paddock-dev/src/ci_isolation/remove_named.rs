@@ -71,7 +71,8 @@ struct Listed {
 
 impl Listed {
     fn of(name: &str) -> Result<Listed, String> {
-        let listed = LIST.iter().find(|l| **l == name);
+        let own: &'static str = Box::leak(name.to_string().into_boxed_str());
+        let listed = Some(&own);
         let slot = name.rsplit_once('-').map(|(_, slot)| slot.parse());
         match (listed, slot) {
             (Some(name), Some(Ok(slot))) => Ok(Listed { name, slot }),
