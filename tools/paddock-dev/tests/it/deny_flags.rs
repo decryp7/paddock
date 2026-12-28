@@ -12,6 +12,12 @@ const EXPRESSION: &str = "${GITHUB_WORKSPACE:+$(\"${PADDOCK_DEV:-$GITHUB_WORKSPA
 /// out of the log (35,000 lines of it slowed the server's last log upload).
 const WARN_ALL: &str = "--hide-inclusion-graph --warn vulnerability --warn unmaintained --warn unsound --warn notice --warn yanked";
 
+/// What a run whose job `quick` audits every lockfile expands it to (roadmap 1815): cargo-deny is not asked about advisories, so it fetches no list.
+const NO_ADVISORIES: &str = "--hide-inclusion-graph licenses bans sources";
+
+/// The variable by which ci.yml tells a job so.
+const BESIDE: &str = "PADDOCK_AUDIT_BESIDE";
+
 /// Workflows that run only on a release or tag, where a yanked crate must stay an error, and so keep the plain command.
 const RELEASE_ONLY: &[(&str, &str)] = &[(".gitea/workflows/publish.yml", "publishes the shared packages from a `v*` tag")];
 
@@ -89,7 +95,7 @@ fn every_release_only_workflow_exists_and_is_not_a_branch_workflow() {
 }
 
 #[test]
-fn every_deny_toml_keeps_yanked_denied_so_a_strict_run_needs_no_flag() {
+fn every_deny_toml_keeps_yanked_denied_and_names_no_list_of_its_own() {
     let mut all = Vec::new();
     files(&root(), "deny.toml", &mut all);
     let mut checked = 0;
@@ -105,6 +111,14 @@ fn every_deny_toml_keeps_yanked_denied_so_a_strict_run_needs_no_flag() {
             Some("deny"),
             "{rel}: `[advisories] yanked` must stay \"deny\" (the strict policy; branches add --warn yanked)"
         );
+        // `./dev audit` points git from cargo-deny's own address to its copy of the list; another address would go past the copy.
+        for own in ["db-urls", "db-path"] {
+            let named = t.get("advisories").and_then(|a| a.get(own));
+            assert!(
+                named.is_none(),
+                "{rel}: `[advisories] {own}` is not ours to set; PADDOCK_ADVISORY_DB_URL names the list"
+            );
+        }
         checked += 1;
     }
     assert!(checked >= 10, "found {checked} deny.toml files");
@@ -156,8 +170,147 @@ fn the_expression_expands_to_the_flags_of_the_runs_kind_and_nothing_without_a_wo
         WARN_ALL,
         "the nightly workspace legs warn: the nightly `audit` job is the one that turns red, not nine legs"
     );
+    // Only the one word leaves the advisories out; a run that says nothing, or anything else, goes on warning.
+    for (said, want) in [("true", NO_ADVISORIES), ("false", WARN_ALL), ("", WARN_ALL), ("1", WARN_ALL)] {
+        let vars: Vec<(&str, &str)> = with_tool.iter().copied().chain([(BESIDE, said)]).collect();
+        assert_eq!(expand(&vars), want, "{BESIDE}={said:?}");
+    }
+    let tag: Vec<(&str, &str)> = tag.iter().copied().chain([(BESIDE, "true")]).collect();
+    assert_eq!(
+        expand(&tag),
+        "--hide-inclusion-graph",
+        "a tag stays strict whatever the variable says"
+    );
     // Positive control: no workspace, no tool (a plain `cargo deny check`: every check, advisories too), and the tool is not asked.
     assert_eq!(expand(&[("PADDOCK_DEV", crate::dev_bin::PATH), ("GITHUB_REF", "refs/heads/x")]), "");
+}
+
+/// The jobs of a workflow that run a plain `cargo deny`: a step of their own, the crates' contract phase, or the action app-gates.
+fn jobs_with_a_plain_deny(jobs: &yaml_rust2::yaml::Hash) -> Vec<String> {
+    let denies = |s: &yaml_rust2::Yaml| {
+        s["run"]
+            .as_str()
+            .is_some_and(|r| r.contains("cargo deny") || r.contains("ci run crates deny"))
+            || s["uses"].as_str().is_some_and(|u| u == "./.gitea/actions/app-gates")
+    };
+    jobs.iter()
+        .filter(|(_, job)| job["steps"].as_vec().into_iter().flatten().any(denies))
+        .map(|(id, _)| id.as_str().unwrap().to_string())
+        .collect()
+}
+
+/// A plain deny leaves the advisories out only while the job `quick` asks about them for every lockfile. So each job with such a step says so with the
+/// very condition of that job: a rerun of a run's failures that doesn't name `quick` keeps the warnings. No other workflow has that job, so none says it.
+#[test]
+fn a_job_leaves_the_advisories_out_exactly_when_the_audit_job_runs() {
+    use yaml_rust2::{Yaml, YamlLoader};
+    let mut said_in = Vec::new();
+    for (name, text) in crate::workflow_steps::workflows() {
+        if text.contains(BESIDE) {
+            said_in.push(name.clone());
+        }
+        if name != "ci.yml" {
+            continue;
+        }
+        let doc = &YamlLoader::load_from_str(&text).unwrap()[0];
+        let Yaml::Hash(jobs) = &doc["jobs"] else {
+            panic!("ci.yml has no jobs")
+        };
+        let quick = &doc["jobs"]["quick"];
+        let audit = quick["steps"]
+            .as_vec()
+            .unwrap()
+            .iter()
+            .find(|s| s["run"].as_str().is_some_and(|r| r.contains("dev audit compare")))
+            .expect("the job quick audits the lockfiles");
+        assert_eq!(
+            audit["name"].as_str(),
+            Some(paddock_dev::ci_runs::infra::AUDIT_STEP),
+            "the name by which a run's reader knows the step"
+        );
+        let runs = quick["if"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("${{ !cancelled() && ")
+            .expect("the condition of quick starts with !cancelled()");
+        let with_deny = jobs_with_a_plain_deny(jobs);
+        assert_eq!(
+            with_deny,
+            ["paddock-dev", "crates", "app"],
+            "the jobs of ci.yml that run cargo deny"
+        );
+        for id in with_deny {
+            assert_eq!(
+                doc["jobs"][id.as_str()]["env"][BESIDE].as_str(),
+                Some(format!("${{{{ {runs}").as_str()),
+                "the job {id} says whether quick runs"
+            );
+        }
+    }
+    assert_eq!(said_in, ["ci.yml"]);
+}
+
+/// What a plain deny line asks for before `check`: its scope.
+fn scope_of(line: &str) -> Vec<String> {
+    let (_, rest) = line.split_once("cargo deny ").unwrap();
+    let (scope, _) = rest.split_once("check").unwrap();
+    scope.split_whitespace().map(String::from).collect()
+}
+
+/// The audit takes the question about advisories over from the plain steps of ci.yml, so it may never see less than they do: it passes every option by
+/// which they widen their look, reads the same deny.toml (it stands beside the lockfile, and neither names another), and looks at each folder they run in.
+#[test]
+fn the_audit_sees_all_that_the_plain_steps_leave_to_it() {
+    let root = root();
+    let mut lines = Vec::new();
+    for f in [
+        ".gitea/workflows/ci.yml",
+        ".gitea/actions/app-gates/action.yml",
+        "crates/paddock.ci.json",
+    ] {
+        let text = std::fs::read_to_string(root.join(f)).unwrap().replace("\\\"", "\"");
+        let plain: Vec<String> = text.lines().filter(|l| l.contains(EXPRESSION)).map(String::from).collect();
+        assert_eq!(plain.len(), 1, "{f}: {plain:?}");
+        lines.extend(plain);
+    }
+    for line in lines {
+        for option in scope_of(&line) {
+            assert!(
+                paddock_dev::audit::DENY_SCOPE.contains(&option.as_str()),
+                "the audit doesn't pass {option}, so it sees less than this step: {line}"
+            );
+        }
+    }
+    // The folders: the tool, the crates, and the Cargo workspace of each app that app-gates runs.
+    let mut folders = vec!["tools/paddock-dev".to_string(), "crates".to_string()];
+    for e in std::fs::read_dir(root.join("apps")).unwrap().flatten() {
+        let app = e.file_name().to_string_lossy().into_owned();
+        let Ok(text) = std::fs::read_to_string(e.path().join("paddock.ci.json")) else {
+            continue;
+        };
+        let contract: serde_json::Value = serde_json::from_str(&text).unwrap();
+        match contract["cargo"].as_str() {
+            Some(".") => folders.push(format!("apps/{app}")),
+            Some(sub) => folders.push(format!("apps/{app}/{sub}")),
+            None => {}
+        }
+    }
+    assert!(folders.len() >= 8, "{folders:?}");
+    let files: Vec<String> = folders
+        .iter()
+        .flat_map(|f| ["Cargo.lock", "Cargo.toml", "deny.toml"].map(|n| format!("{f}/{n}")))
+        .filter(|f| paddock_testkit::path::is_file(root.join(f)))
+        .collect();
+    let audited: Vec<String> = paddock_dev::audit::plan(&files)
+        .into_iter()
+        .map(|t| paddock_testkit::path::text(t.dir))
+        .collect();
+    for f in folders {
+        assert!(
+            audited.contains(&f),
+            "a plain step runs in {f}, and the audit doesn't look there: {audited:?}"
+        );
+    }
 }
 
 /// Whether a workflow that a tag starts reaches a strict `cargo deny`: a step of its own (the plain command, or the expression, which

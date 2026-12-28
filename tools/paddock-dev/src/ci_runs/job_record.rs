@@ -508,7 +508,7 @@ pub fn steps_in_log(log: &str, name: &str, run: u64, attempt: u64, step_ran: boo
     let ours = format!("ci-{run}-{of}-");
     let mut ids = std::collections::BTreeSet::new();
     let mut of: std::collections::BTreeMap<Span, read::StepRecord> = std::collections::BTreeMap::new();
-    let (mut missing, mut damaged) = (Vec::new(), 0);
+    let (mut missing, mut damaged) = (Vec::new(), read::Untaken::default());
     for l in lines {
         let Some(text) = l.strip_prefix(IN_LOG) else { continue };
         if let Some(said) = text.strip_prefix(NOT_IN_LOG) {
@@ -517,9 +517,12 @@ pub fn steps_in_log(log: &str, name: &str, run: u64, attempt: u64, step_ran: boo
             }
             continue;
         }
-        let Ok(line) = Line::parse(text.as_bytes()) else {
-            damaged += 1;
-            continue;
+        let line = match Line::parse(text.as_bytes()) {
+            Ok(line) => line,
+            Err(why) => {
+                damaged.add(&why);
+                continue;
+            }
         };
         if !line.place.trace.as_str().starts_with(&ours) {
             return Err(format!(
@@ -537,9 +540,7 @@ pub fn steps_in_log(log: &str, name: &str, run: u64, attempt: u64, step_ran: boo
         });
         step.lines.push(line);
     }
-    if damaged > 0 {
-        missing.push(format!("{damaged} lines of its record in its log cannot be read"));
-    }
+    missing.extend(damaged.text("its record in its log"));
     Ok(read::RunRecord::new(of.into_values().collect(), missing))
 }
 
@@ -787,6 +788,13 @@ mod tests {
         // A line that is damaged on its way, and more of them than are taken.
         let run = steps_in_log(&format!("{log}{IN_LOG}{{\"half\n"), JOB, 77, 1, true).unwrap();
         assert_eq!(run.parts().1[1], "1 lines of its record in its log cannot be read");
+        // A line of a newer tool is not damaged.
+        let newer = format!("{log}{IN_LOG}{{\"@t\":\"2026-12-28T00:00:00.000000Z\",\"V\":99}}\n");
+        let run = steps_in_log(&newer, JOB, 77, 1, true).unwrap();
+        assert!(
+            run.parts().1[1].contains("(the line has format version 99, this reader knows "),
+            "{run:?}"
+        );
         for n in 0..MOST_MISSING + 5 {
             paddock_run::launch::not_recorded(dir.path(), &trace, &format!("Test {n}"), "no thread", &Default::default()).unwrap();
         }

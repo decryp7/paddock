@@ -30,7 +30,7 @@ impl Scope {
         let mut a: Vec<String> = ["deny", "--workspace", "check"].iter().map(|s| s.to_string()).collect();
         a.extend(crate::deny_policy::PUSH_FLAGS.iter().map(|s| s.to_string()));
         if matches!(self, Scope::WithoutAdvisories { .. }) {
-            a.extend(["licenses", "bans", "sources"].iter().map(|s| s.to_string()));
+            a.extend(crate::deny_policy::OTHER_CHECKS.iter().map(|s| s.to_string()));
         }
         a
     }

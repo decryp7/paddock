@@ -86,6 +86,7 @@ pub const S3_ENDPOINT_NAME: &str = "PADDOCK_SCCACHE_S3_ENDPOINT";
 #[rustfmt::skip]
 pub const DECLARED: &[Decl] = &[
     d("PADDOCK_ACCEPT_NOT_MEASURED", Exact("1"), Machine, None, "A gate that could not be measured passes anyway (the push gate's escape, logged)."),
+    d("PADDOCK_ADVISORY_DB_URL", Text, Repository, None, "Where `./dev audit` fetches the list of known holes (RustSec's advisory-db): a mirror's https:// address, without a user or password. Unset: GitHub, as cargo-deny itself."),
     d("PADDOCK_AGENT_ID", Text, Handoff, None, "The agent's id, written into a new worktree's owner note."),
     d("PADDOCK_AGENT_TYPE", Text, Handoff, None, "The agent's role, written into a new worktree's owner note."),
     d("PADDOCK_ALLOW_SPARSE", Switch, Machine, None, "Lets a gate run in a sparse checkout (a detached review copy)."),
@@ -93,6 +94,7 @@ pub const DECLARED: &[Decl] = &[
     d("PADDOCK_APPROVAL_STAGE_FROM_REF", Text, Handoff, None, "The ref CI runs on, from which the approval stage is derived when no stage is given."),
     d("PADDOCK_ARCHIVE", Path, Handoff, None, "The archive a host tool unpacks (set by setup-rust for its child)."),
     d("PADDOCK_ARCHIVE_TO", Path, Handoff, None, "The folder a host tool unpacks into (set by setup-rust for its child)."),
+    d("PADDOCK_AUDIT_BESIDE", Exact("true"), Handoff, None, "`true`: the job `quick` of this run audits every lockfile, so a plain `cargo deny` step leaves the advisories out."),
     d("PADDOCK_AUDIT_ENFORCE", Switch, Handoff, None, "The member audits fail instead of warn."),
     d("PADDOCK_BASE_REF", Text, Handoff, None, "The base a CI run compares with; part of the scope a verdict is reused under."),
     d("PADDOCK_BROWSER_NO_SANDBOX", Switch, TestOnly, None, "Passed to the orphan guardian test's child: a browser without its sandbox."),
@@ -302,6 +304,7 @@ const fn str_eq(a: &str, b: &str) -> bool {
 
 named!(
     PADDOCK_ACCEPT_NOT_MEASURED,
+    PADDOCK_ADVISORY_DB_URL,
     PADDOCK_AGENT_ID,
     PADDOCK_AGENT_TYPE,
     PADDOCK_ALLOW_SPARSE,
@@ -309,6 +312,7 @@ named!(
     PADDOCK_APPROVAL_STAGE_FROM_REF,
     PADDOCK_ARCHIVE,
     PADDOCK_ARCHIVE_TO,
+    PADDOCK_AUDIT_BESIDE,
     PADDOCK_AUDIT_ENFORCE,
     PADDOCK_BASE_REF,
     PADDOCK_BROWSER_NO_SANDBOX,

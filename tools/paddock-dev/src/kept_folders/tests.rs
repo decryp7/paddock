@@ -235,6 +235,44 @@ fn a_folder_named_by_the_worktree_key_goes_with_it_though_its_record_is_missing_
     assert_eq!(ev.removed.len(), 1, "{ev:?}");
 }
 
+/// A record that cannot be read (a damaged one, so on every system) says that somebody owns the folder: nobody writes over it, and neither the
+/// plan nor the drop takes the folder. The worktree's other folder goes all the same.
+#[test]
+fn a_folder_whose_owner_record_cannot_be_read_is_nobodys_to_take() {
+    let d = tempfile::tempdir().unwrap();
+    let wt = d.path().join("wt/alpha");
+    std::fs::create_dir_all(&wt).unwrap();
+    let keyed = d.path().join("gen-check").join(worktree_key(&wt));
+    std::fs::create_dir_all(&keyed).unwrap();
+    std::fs::write(record::path_of(&keyed), "= = =").unwrap();
+    // Only a hash names this one, so nothing else than its record or that name leads to it.
+    let tmp = test_tmp_folder(d.path(), &wt);
+    std::fs::create_dir_all(&tmp).unwrap();
+    std::fs::write(record::path_of(&tmp), "= = =").unwrap();
+    let good = d.path().join("alpha-crates");
+    record_owner(&good, "dev:test", &wt).unwrap();
+
+    let why = record_owner(&keyed, "someone:else", &wt).unwrap_err();
+    assert!(why.contains("unreadable") && why.contains("run this again"), "{why}");
+    let plan = plan_for_worktree(d.path(), &wt);
+    let done = evict_with(d.path(), &wt, Ok(vec![]));
+    for (ev, next) in [
+        (plan, "before the drop"),
+        (done, "delete the folder by hand when no program uses it"),
+    ] {
+        let removed: Vec<_> = ev.removed.iter().map(|e| &e.path).collect();
+        assert_eq!(removed, [&good], "{ev:?}");
+        let mut kept: Vec<_> = ev.kept.iter().map(|(p, _)| p).collect();
+        kept.sort();
+        assert_eq!(kept, [&keyed, &tmp], "{ev:?}");
+        assert!(ev.kept.iter().all(|(_, why)| why.contains(next) && !why.contains('\n')), "{ev:?}");
+    }
+    assert!(!good.try_exists().unwrap());
+    for dir in [&keyed, &tmp] {
+        assert_eq!(std::fs::read_to_string(record::path_of(dir)).unwrap(), "= = =");
+    }
+}
+
 #[test]
 fn a_folder_that_stays_is_named_with_its_reason_in_the_plan_and_the_eviction() {
     // `build/notify-9-crates` and the like: named after the worktree, no owner record, so nothing proves them its.

@@ -3,7 +3,7 @@
 //! findings is kept: main's findings are measured again on the merge base's lockfiles each time, so no list can grow silently (ER-46).
 
 use super::allow::Exception;
-use super::parse::{Finding, Fix, Measure};
+use super::parse::{Finding, Fix, Measure, Unmeasured};
 use std::collections::BTreeSet;
 
 /// The judgement of one lockfile's audit.
@@ -14,7 +14,7 @@ pub struct Verdict {
     /// Findings the merge base has too.
     pub existing: Vec<Finding>,
     /// `(source, why)` of an audit that did not look, on the change or on the merge base.
-    pub not_measured: Vec<(String, String)>,
+    pub not_measured: Vec<(String, Unmeasured)>,
     /// Findings an approved exception covers: they warn and do not fail.
     pub allowed: Vec<(Finding, Exception)>,
     /// Exceptions whose CONDITION has come (user decision 526: they have no date): a fixed version is available in the allowed range,
@@ -30,7 +30,7 @@ impl Verdict {
                 new: f.clone(),
                 ..Verdict::default()
             },
-            Measure::NotMeasured(why) => Verdict::missing(source, why),
+            Measure::NotMeasured(why) => Verdict::missing(source, why.clone()),
         }
     }
 
@@ -39,15 +39,18 @@ impl Verdict {
         let found = match head {
             Measure::Found(f) if f.is_empty() => return Verdict::default(),
             Measure::Found(f) => f,
-            Measure::NotMeasured(why) => return Verdict::missing(source, why),
+            Measure::NotMeasured(why) => return Verdict::missing(source, why.clone()),
         };
         match base() {
             Measure::NotMeasured(why) => Verdict::missing(
                 source,
-                &format!(
-                    "the merge base could not be audited, so the {} finding(s) cannot be compared: {why}",
-                    found.len()
-                ),
+                Unmeasured {
+                    why: format!(
+                        "the merge base could not be audited, so the {} finding(s) cannot be compared: {why}",
+                        found.len()
+                    ),
+                    not_reached: why.not_reached,
+                },
             ),
             Measure::Found(b) => {
                 let on_base: BTreeSet<_> = b.iter().map(Finding::key).collect();
@@ -61,9 +64,9 @@ impl Verdict {
         }
     }
 
-    fn missing(source: &str, why: &str) -> Verdict {
+    fn missing(source: &str, why: Unmeasured) -> Verdict {
         Verdict {
-            not_measured: vec![(source.to_string(), why.to_string())],
+            not_measured: vec![(source.to_string(), why)],
             ..Verdict::default()
         }
     }
@@ -85,7 +88,7 @@ impl Verdict {
         let sort = |findings: Vec<Finding>,
                     allowed: &mut Vec<(Finding, Exception)>,
                     ended: &mut Vec<(Exception, String)>,
-                    not_measured: &mut Vec<(String, String)>| {
+                    not_measured: &mut Vec<(String, Unmeasured)>| {
             let mut keep = Vec::new();
             for f in findings {
                 match covering(&f) {
@@ -105,7 +108,8 @@ impl Verdict {
                             format!(
                                 "npm audit does not say whether a fix exists for {} ({}): fixAvailable is missing or unreadable",
                                 f.package, f.id
-                            ),
+                            )
+                            .into(),
                         ));
                         keep.push(f);
                     }
@@ -141,6 +145,15 @@ impl Verdict {
             self.ended
                 .push((e, "no lockfile reports the advisory any more, so it no longer applies".to_string()));
         }
+    }
+
+    /// Whether the run fails for one reason only: a server that an audit asks was not reached. A finding, or one audit that didn't look for another cause,
+    /// is no such run.
+    pub fn only_not_reached(&self) -> bool {
+        self.new.is_empty()
+            && self.ended.is_empty()
+            && !self.not_measured.is_empty()
+            && self.not_measured.iter().all(|(_, w)| w.not_reached)
     }
 
     /// Whether the run passes when it is enforced: nothing new, everything measured, and no exception ended. An ended exception
@@ -186,6 +199,10 @@ fn describe(f: &Finding) -> String {
     )
 }
 
+/// What an enforced audit ends with when it failed only because a server it asks was not reached ([`Verdict::only_not_reached`]). The one producer;
+/// `ci_runs::infra` reads it, and one rerun of the job is then the way on.
+pub const NOT_REACHED: &str = "infra: the audit did not reach a server it asks";
+
 /// The annotation lines of a verdict. `enforce` false is report-only (ER-41): a finding that would fail becomes a warning that
 /// says so.
 pub fn lines(v: &Verdict, mode: Mode, enforce: bool) -> Vec<String> {
@@ -227,8 +244,15 @@ pub fn lines(v: &Verdict, mode: Mode, enforce: bool) -> Vec<String> {
     }
     for (source, why) in &v.not_measured {
         out.push(format!(
-            "::{level}::{tag}audit of {source} NOT MEASURED: {why}. A missing measurement never counts as a pass. Next step: run `./dev audit` again where the tool and the network work."
+            "::{level}::{tag}audit of {source} NOT MEASURED: {why}. A missing measurement never counts as a pass. Next step: repair what it says, then run `./dev audit` again."
         ));
     }
-    out
+    if enforce && v.only_not_reached() {
+        out.push(format!(
+            "::error::{NOT_REACHED}, and found nothing else. Next step: run this job again, once."
+        ));
+    }
+    // A title, a path or the answer of a server comes from outside: with a line break in it, it could begin a line that is read as ours.
+    let one_line = |l: String| l.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    out.into_iter().map(one_line).collect()
 }

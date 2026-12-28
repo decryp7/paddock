@@ -27,6 +27,8 @@ pub const KEY_STARTED: &str = "scheduled_clean_started";
 const KEY_OLD_CHECKOUTS: &str = "last_clean_started";
 /// How far ahead of the clock a heavy step puts that time, so that no old checkout cleans for as long after the last heavy step.
 const OLD_HOLD_SECS: u64 = 30 * 86_400;
+/// The `meta` key of the time a heavy step last named a lock that cannot be read ([`Outcome::LockNotKnown`]).
+const KEY_LOCK_SAID: &str = "clean_lock_not_known_said";
 
 /// A stamp this far ahead of now is no fault of the clock worth a clean.
 pub const AHEAD_SECS: u64 = 3_600;
@@ -136,8 +138,8 @@ pub struct Deps<'a> {
     pub stamps: &'a dyn Fn() -> Result<Stamps, String>,
     /// Whether the running tool is main's: `Err` says why not, or why that is not known.
     pub landed: &'a dyn Fn() -> Result<(), String>,
-    /// Whether no clean holds the lock now.
-    pub lock_free: &'a dyn Fn() -> bool,
+    /// Whether no clean holds the lock now (`Err`: that is not known, and why).
+    pub lock_free: &'a dyn Fn() -> Result<bool, String>,
     /// Starts the detached clean and gives its pid.
     pub spawn: &'a dyn Fn(&Why) -> Result<u32, String>,
 }
@@ -157,6 +159,8 @@ pub enum Outcome {
     NotLanded(String, Why),
     /// A clean was started (pid).
     Started(u32, Why),
+    /// Whether another clean holds the lock is not known, and why: said once a day.
+    LockNotKnown(String),
     /// The state could not be read or the clean not started: warned once, the command goes on.
     Failed(String),
 }
@@ -182,8 +186,11 @@ pub fn trigger(env: &dyn Fn(&str) -> Option<String>, test_run: bool, d: &Deps<'_
     if let Err(not) = (d.landed)() {
         return Outcome::NotLanded(not, why);
     }
-    if !(d.lock_free)() {
-        return Outcome::Busy;
+    match (d.lock_free)() {
+        Ok(true) => {}
+        Ok(false) => return Outcome::Busy,
+        // Said by the step itself: no clean starts, so no log would ever tell why.
+        Err(why) => return Outcome::LockNotKnown(why),
     }
     match (d.spawn)(&why) {
         Ok(pid) => Outcome::Started(pid, why),
@@ -218,9 +225,15 @@ pub fn start_detached(cmd: &mut std::process::Command) -> Result<std::process::C
 }
 
 /// Tries the lock the clean holds for its whole run; free means this call could take it (and it is given back at once).
-pub fn lock_is_free(dir: &Path) -> bool {
-    // A lock that cannot be made (no folder, no permission) is not free: nothing is started on a guess.
-    take_lock(dir).is_ok()
+/// `Err`: that is not known (its file cannot be read, or none can be made), so nothing is started, and somebody has to hear why.
+pub fn lock_is_free(dir: &Path) -> Result<bool, String> {
+    use crate::wait_lock::LockError;
+    match take_lock(dir) {
+        Ok(_) => Ok(true),
+        Err(LockError::Held { .. }) => Ok(false),
+        Err(LockError::NotKnown(why)) => Err(why),
+        Err(LockError::Io(e)) => Err(format!("the lock cannot be taken: {e}")),
+    }
 }
 
 /// Reads the stamps from the index file: none when there is no index yet (a machine that never cleaned), `Err` when it exists and
@@ -284,9 +297,23 @@ fn on_heavy_step_as(root: &Path, env: &std::collections::HashMap<String, String>
         ),
         Outcome::NotLanded(not, why) => eprintln!("disk clean: due ({why}), not started: {not}."),
         Outcome::Failed(_) => return warn_once(outcome),
+        Outcome::LockNotKnown(why) if first_today(&index, d.now) => {
+            eprintln!("::warning::disk clean (scheduled): not started: {why}. This command goes on; this is said once a day.");
+        }
         _ => {}
     }
     outcome
+}
+
+/// Whether the lock that cannot be read has not been named within the last day, and marks it as named now. Only main's tool gets here. Where
+/// the mark cannot be read or written it is named again: too often is better than never.
+fn first_today(index: &Path, now: u64) -> bool {
+    let said = Index::open_read_only(index).ok().and_then(|i| i.meta(KEY_LOCK_SAID).ok().flatten());
+    if said.is_some_and(|t| t <= now && now - t < 86_400) {
+        return false;
+    }
+    let _ = Index::open(index).and_then(|i| i.set_meta(KEY_LOCK_SAID, now));
+    true
 }
 
 /// The file the scheduled clean writes its log to (overwritten by the next one), in the folder the index lives in.
@@ -344,6 +371,11 @@ pub fn run_scheduled(
             let msg = format!("disk clean (scheduled): another clean holds the lock (pid {pid}); nothing to do.");
             note(&msg);
             return Ok(Report::new(serde_json::json!({"skipped": "lock held", "pid": pid}), msg));
+        }
+        Err(LockError::NotKnown(why)) => {
+            let msg = format!("::warning::disk clean (scheduled): nothing was cleaned: {why}.");
+            note(&msg);
+            return Ok(Report::new(serde_json::json!({"skipped": "lock not known", "why": why}), msg));
         }
         Err(LockError::Io(e)) => return Err(CliError::failure(format!("disk clean (scheduled): the lock cannot be taken: {e}"))),
     };
@@ -448,7 +480,7 @@ mod tests {
             assert!(why.contains("cannot read which folders are in use"), "{why}");
         }
         let spawn = |_: &Why| -> Result<u32, String> { panic!("started off Unix") };
-        let (stamps, free) = (|| Ok(Stamps::default()), || true);
+        let (stamps, free) = (|| Ok(Stamps::default()), || Ok(true));
         let o = trigger(
             &no_env,
             false,
@@ -556,7 +588,7 @@ mod tests {
                 &Deps {
                     now: NOW,
                     stamps: &|| Ok(Stamps::default()),
-                    lock_free: &|| true,
+                    lock_free: &|| Ok(true),
                     landed: &|| landed.map_err(str::to_string),
                     spawn: &spawn,
                 },
@@ -586,9 +618,64 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let first = take_lock(d.path()).unwrap();
         assert!(take_lock(d.path()).is_err());
-        assert!(!lock_is_free(d.path()));
+        assert_eq!(lock_is_free(d.path()), Ok(false));
         drop(first);
-        assert!(lock_is_free(d.path()));
+        assert_eq!(lock_is_free(d.path()), Ok(true));
+    }
+
+    /// A lock file that cannot be read (it is no text, on every system) keeps the clean from starting. The step that would start it
+    /// says so, and so does the log of a scheduled clean, which is no failure. Removing it, as the text says, lets the next one run.
+    #[test]
+    fn a_lock_that_cannot_be_read_stops_the_clean_and_is_named() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("dev-targets");
+        let index = root.join(".paddock-disk.sqlite");
+        let lock = lock_dir_of(&index).join(crate::wait_lock::file_name("disk-clean"));
+        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        std::fs::write(&lock, b"\xff").unwrap();
+        let named = |why: &str| {
+            assert!(
+                why.contains(&*lock.to_string_lossy()) && why.contains("delete it and try again"),
+                "{why}"
+            )
+        };
+        let free = || lock_is_free(&lock_dir_of(&index));
+        named(&free().unwrap_err());
+        if cfg!(unix) {
+            let o = trigger(
+                &no_env,
+                false,
+                &Deps {
+                    now: NOW,
+                    stamps: &|| Ok(Stamps::default()),
+                    landed: &|| Ok(()),
+                    lock_free: &free,
+                    spawn: &|_| panic!("started"),
+                },
+            );
+            assert!(matches!(&o, Outcome::LockNotKnown(_)), "{o:?}");
+        }
+        // The step names it once a day.
+        let day = 86_400;
+        let said = [NOW, NOW + 1, NOW + day - 1, NOW + day, NOW + day + 1].map(|at| first_today(&index, at));
+        assert_eq!(said, [true, false, false, true, false]);
+        let args = super::super::clean::CleanArgs {
+            common: CommonArgs {
+                roots: vec![root.clone()],
+                index: Some(index.clone()),
+                jobs: Some(1),
+                ..CommonArgs::default()
+            },
+            apply: true,
+            dry_run: false,
+            scheduled: true,
+        };
+        let mut logged = Vec::new();
+        let r = run_scheduled(&args, &|_| None, &mut |l| logged.push(l.to_string())).unwrap();
+        named(&r.text);
+        assert_eq!(logged, [r.text]);
+        std::fs::remove_file(&lock).unwrap();
+        assert_eq!(free(), Ok(true));
     }
 
     /// The positive control for the skips: the very same facts do start a clean when nothing skips it.
@@ -612,7 +699,7 @@ mod tests {
     fn an_unreadable_index_warns_and_starts_nothing() {
         let w = world();
         let bad = || Err("the index is locked".to_string());
-        let free = || true;
+        let free = || Ok(true);
         let spawn = |_: &Why| -> Result<u32, String> { panic!("started") };
         let o = trigger(
             &no_env,

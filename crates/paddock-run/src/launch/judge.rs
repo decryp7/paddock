@@ -78,7 +78,7 @@ impl Finding {
             ),
         };
         if ends {
-            format!("{what}; the step is ended with everything it started")
+            format!("{what}{}", super::output::ENDED)
         } else {
             format!("{what} (the judge only reports)")
         }

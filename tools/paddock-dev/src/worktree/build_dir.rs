@@ -57,8 +57,7 @@ pub fn folder(repo: &Repo, workspace: &str, env: &dyn Fn(&str) -> Option<String>
     let owner = env(PADDOCK_AGENT_ID.name)
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "worktree-build".to_string());
-    crate::kept_folders::record_owner(&dir, &owner, &worktree)
-        .map_err(|e| CliError::failure(e).with_hint("Check the dev-targets folder is writable."))?;
+    crate::kept_folders::record_owner(&dir, &owner, &worktree).map_err(CliError::failure)?;
     Ok((worktree, dir))
 }
 

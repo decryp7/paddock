@@ -433,7 +433,7 @@ pub struct FailedJob {
 }
 
 /// Whether `log` goes on from the last FLAKY test in a summary to the end of that step. Later steps may have passed: they end without a line.
-fn step_ended(log: &str) -> bool {
+pub(crate) fn step_ended(log: &str) -> bool {
     let after = &log[log.rfind("FLKY-FL").or_else(|| log.rfind(" tests run:")).unwrap_or(0)..];
     after.contains("##[error]Process completed with exit code")
         || matches!(job_record::log_shows(Some(after)), job_record::LogShows::Failure(_))

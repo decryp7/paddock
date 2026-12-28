@@ -721,6 +721,33 @@ fn what_could_not_be_read_on_this_machine_is_named() {
     assert!(unread.len() == 1 && unread[0].as_str().starts_with("the commits: "), "{unread:?}");
 }
 
+/// The last line of a step is no error, also where the failed test is known.
+#[test]
+fn a_last_line_that_is_no_error_does_not_stand_as_one() {
+    let w = world();
+    w.runs(&[run(9007, "feat/leap", 1, "failure")]);
+    let log = [
+        "    Starting 2 tests across 1 binary",
+        "        FAIL [   0.010s] (1/2) shop::it cart::pays",
+        "     Summary [   0.100s] 2 tests run: 1 passed, 1 failed, 0 skipped",
+        "the cleaner was here",
+        "##[error]Process completed with exit code 1.",
+    ];
+    w.red_job(9007, "crates", &log_of(&log));
+    let job = w.facts().errors[&9007].clone().unwrap().jobs.remove(0);
+    assert_eq!(job.failed.len(), 1, "{job:?}");
+    let error = job.error.unwrap_err();
+    assert!(
+        error.as_str().starts_with("no error found; it ended with: the cleaner was here"),
+        "{error}"
+    );
+    // The control: a line that says only that the tests failed is an error all the same, beside the test's name.
+    let log = log.map(|l| l.replace("the cleaner was here", "error: test run failed"));
+    w.red_job(9007, "crates", &log_of(&log.each_ref().map(String::as_str)));
+    let error = w.facts().errors[&9007].clone().unwrap().jobs.remove(0).error.unwrap();
+    assert!(error.as_str().starts_with("error: test run failed"), "{error}");
+}
+
 #[test]
 fn more_runs_than_one_page_wait_and_each_is_there() {
     let w = world();

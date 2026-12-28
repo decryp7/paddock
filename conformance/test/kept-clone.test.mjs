@@ -7,7 +7,7 @@ import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readF
 import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { parseSteps } from '../src/util/workflows.mjs';
-import { makeTempDir, PADDOCK } from './helpers.mjs';
+import { makeTempDir, PADDOCK, QUIET_GITCONFIG } from './helpers.mjs';
 
 // clock: expires — the fake git hangs on `fetch`; the test checks that this limit ends it, so it is no hang guard and not a register class (ER-12)
 const HUNG_FETCH_LIMIT_S = 2;
@@ -48,6 +48,7 @@ function buildFixture() {
   const root = realpathSync(makeTempDir('paddock-kept-template-'));
   roots.push(root);
   mkdirSync(join(root, 'home'));
+  writeFileSync(join(root, 'home', '.gitconfig'), QUIET_GITCONFIG);
   const work = join(root, 'work-repo');
   mkdirSync(work);
   git(work, root, 'init', '-q');
@@ -118,6 +119,12 @@ test('no profile excludes a whole top-level folder or a whole apps/<x>: those ar
     .filter((d) => d.kind === 'exclude')
     .filter((d) => /^[^/]+\/?$/.test(d.parts[1]) || /^apps\/(\*|[^/]+)\/?$/.test(d.parts[1]));
   assert.deepEqual(whole.map((d) => d.line), []);
+});
+
+test('the git of the fixture starts no background maintenance, whose lock file a clone made meanwhile would copy', () => {
+  const fx = fixture();
+  const get = (key) => spawnSync('git', ['config', '--get', key], { cwd: fx.work, encoding: 'utf8', env: ENV(fx.root) }).stdout.trim();
+  assert.deepEqual([get('maintenance.auto'), get('gc.auto')], ['false', '0']);
 });
 
 // The tests below each build a folder of their own (a copy of the template) and run the job in a process of its own, so the file runs them

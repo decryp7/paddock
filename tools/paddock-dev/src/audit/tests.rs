@@ -73,7 +73,7 @@ fn cargo_deny_that_printed_no_summary_is_not_measured() {
     let Measure::NotMeasured(why) = parse_deny("s", text) else {
         panic!("looked")
     };
-    assert!(why.contains("network is unreachable"), "{why}");
+    assert!(why.why.contains("network is unreachable"), "{why}");
     assert!(
         matches!(parse_deny("s", ""), Measure::NotMeasured(_)),
         "no output at all is not a pass"
@@ -93,7 +93,7 @@ fn a_cargo_deny_line_that_cannot_be_read_is_not_measured_and_named() {
     let Measure::NotMeasured(why) = parse_deny("s", &text) else {
         panic!("an unreadable advisory line was skipped")
     };
-    assert!(why.contains("RUSTSEC-2020-0071"), "{why}");
+    assert!(why.why.contains("RUSTSEC-2020-0071"), "{why}");
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn npm_that_answered_with_an_error_or_no_json_is_not_measured() {
     let Measure::NotMeasured(why) = parse_npm("n", offline, "high") else {
         panic!("looked")
     };
-    assert!(why.contains("registry.npmjs.org"), "{why}");
+    assert!(why.why.contains("registry.npmjs.org"), "{why}");
     assert!(matches!(parse_npm("n", "npm error network", "high"), Measure::NotMeasured(_)));
     assert!(matches!(parse_npm("n", "{}", "high"), Measure::NotMeasured(_)));
 }
@@ -232,7 +232,7 @@ fn a_tool_that_did_not_look_is_not_measured_on_the_change_or_on_the_base() {
     let v = Verdict::compare("s", &head, &mut || Measure::NotMeasured("no history".into()));
     assert!(v.new.is_empty() && v.existing.is_empty(), "no guess about the finding");
     assert_eq!(v.not_measured.len(), 1);
-    assert!(v.not_measured[0].1.contains("no history") && v.not_measured[0].1.contains("cannot be compared"));
+    assert!(v.not_measured[0].1.why.contains("no history") && v.not_measured[0].1.why.contains("cannot be compared"));
 }
 
 #[test]
@@ -295,6 +295,111 @@ fn exit_codes_new_findings_fail_not_measured_is_its_own_code_and_report_only_pas
     assert_eq!(exit_of(&missing, false), Exit::Ok.code(), "report-only");
 }
 
+/// The checkout, as the fakes name it.
+fn head() -> std::path::PathBuf {
+    paddock_testkit::path::abs(["head"])
+}
+
+/// An advisory list that nobody reads: the runners here answer from a table.
+fn advisories() -> Result<Advisories, Unmeasured> {
+    let folder = tempfile::tempdir().unwrap();
+    Ok(Advisories {
+        env: vec![],
+        list: list::List {
+            copy: folder.path().join("1.git"),
+            address: list::SOURCE.into(),
+            entries: 1,
+            newest: jiff::Timestamp::UNIX_EPOCH,
+            tries: 1,
+            _folder: folder,
+        },
+    })
+}
+
+/// A run that ends before its audit asks for no list.
+fn no_fetch() -> Result<Advisories, Unmeasured> {
+    panic!("the advisory list was asked for")
+}
+
+/// The three error answers of npm 11.19.1, tried by hand on 28 December 2026: no connection, an answer of a busy server, no lockfile.
+/// The 403 and the answer without JSON are made up.
+#[test]
+fn an_npm_registry_that_was_not_reached_is_told_from_an_error_of_our_own() {
+    let empty = r#""error": {"summary": "", "detail": ""}"#;
+    let refused = r#""message": "request to http://127.0.0.1:9/x failed, reason: connect ECONNREFUSED 127.0.0.1:9""#;
+    for (answer, not_reached, says) in [
+        (format!("{{{refused}, {empty}}}"), true, "connect ECONNREFUSED"),
+        (
+            format!(r#"{{"message": "503 Service Unavailable - POST http://x", "statusCode": 503, {empty}}}"#),
+            true,
+            "503 Service Unavailable",
+        ),
+        (
+            format!(r#"{{"message": "403 Forbidden - POST http://x", "statusCode": 403, {empty}}}"#),
+            false,
+            "403 Forbidden",
+        ),
+        (
+            r#"{"error": {"code": "ENOLOCK", "summary": "This command requires an existing lockfile.", "detail": "Try"}}"#.into(),
+            false,
+            "requires an existing lockfile",
+        ),
+        ("npm error network".into(), false, "no JSON"),
+    ] {
+        let Measure::NotMeasured(why) = parse_npm("n", &answer, "high") else {
+            panic!("{answer}")
+        };
+        assert_eq!(why.not_reached, not_reached, "{answer}");
+        assert!(why.why.contains(says), "{why}");
+    }
+}
+
+/// The line that lets a landing repeat the job stands there only when a server that was not reached is all that went wrong.
+#[test]
+fn the_audit_says_not_reached_only_when_nothing_else_is_wrong() {
+    let away = || Verdict::nightly("cargo a", &Measure::NotMeasured(Unmeasured::not_reached("no answer")));
+    let and = |other: Verdict| {
+        let mut v = away();
+        v.merge(other);
+        v
+    };
+    let says = |v: &Verdict, enforce| lines(v, Mode::Compare, enforce).iter().any(|l| l.contains(NOT_REACHED));
+    assert!(says(&away(), true));
+    assert!(says(&and(away()), true));
+    assert!(
+        !says(&away(), false),
+        "report-only: the job is green, so there is nothing to repeat"
+    );
+    assert!(!says(&Verdict::default(), true));
+    let found = Verdict::nightly("s", &Measure::Found(vec![npm_finding()]));
+    assert!(!says(&and(found), true), "a finding stays red");
+    assert!(!says(&and(Verdict::nightly("s", &Measure::NotMeasured("too old".into()))), true));
+    // Through the merge base, too.
+    let base = Verdict::compare("s", &Measure::Found(vec![npm_finding()]), &mut || {
+        Measure::NotMeasured(Unmeasured::not_reached("no answer"))
+    });
+    assert!(says(&base, true));
+}
+
+/// What the registry's server answers is text from outside. With a line break in it, it could begin a line that looks like one of ours.
+#[test]
+fn text_from_outside_never_begins_a_line_of_its_own() {
+    let forged = format!("::error::{NOT_REACHED}, and found nothing else.");
+    let answer = json!({"message": format!("403 Forbidden\r\n{forged}"), "statusCode": 403, "error": {"summary": "", "detail": ""}});
+    let mut v = Verdict::nightly("npm package-lock.json", &parse_npm("n", &answer.to_string(), "high"));
+    let mut finding = npm_finding();
+    finding.title = format!("title\n{forged}");
+    v.merge(Verdict::nightly("n", &Measure::Found(vec![finding])));
+    let out = lines(&v, Mode::Compare, true);
+    assert_eq!(out.len(), 2, "{out:?}");
+    for l in out {
+        assert!(
+            l.contains(&forged) && !l.starts_with(&forged) && !l.contains(char::is_control),
+            "{l:?}"
+        );
+    }
+}
+
 /// A runner answering from a table, matching on the folder it runs in.
 struct Fake {
     answers: Vec<(&'static str, Ran)>,
@@ -302,7 +407,7 @@ struct Fake {
 }
 
 impl Runner for Fake {
-    fn run(&self, dir: &Path, argv: &[String]) -> Ran {
+    fn run(&self, dir: &Path, argv: &[String], _: &[(String, String)]) -> Ran {
         self.ran_in.lock().unwrap().push(format!("{} @ {}", argv[0], dir.display()));
         let d = dir.display().to_string();
         self.answers
@@ -366,7 +471,7 @@ fn judge_all_audits_the_tree_and_then_the_merge_base_once_and_cleans_up() {
     let key: &'static str = Box::leak(dir.path().display().to_string().into_boxed_str());
     let runner = Fake {
         answers: vec![
-            ("/head/", deny_ran(Some("RUSTSEC-2026-0543"))),
+            ("head", deny_ran(Some("RUSTSEC-2026-0543"))),
             (key, deny_ran(Some("RUSTSEC-2026-0543"))),
         ],
         ran_in: Mutex::new(vec![]),
@@ -377,7 +482,7 @@ fn judge_all_audits_the_tree_and_then_the_merge_base_once_and_cleans_up() {
         result: Ok(dir.path().to_path_buf()),
     };
     let targets = [cargo_target("crates"), cargo_target("apps/dyno")];
-    let v = judge_all(&runner, Path::new("/head/"), &targets, &npm(), Some(&base));
+    let v = judge_all(&runner, &head(), &targets, &npm(), &advisories(), Some(&base));
     assert_eq!(v.existing.len(), 2, "both workspaces have it on main too");
     assert!(v.clean());
     assert_eq!((base.prepared.get(), base.released.get()), (1, 1), "extracted once, removed once");
@@ -395,7 +500,14 @@ fn a_merge_base_that_cannot_be_looked_at_is_not_measured() {
         released: Cell::new(0),
         result: Ok("a\0b".into()),
     };
-    let v = judge_all(&runner, Path::new("head"), &[cargo_target("crates")], &npm(), Some(&base));
+    let v = judge_all(
+        &runner,
+        Path::new("head"),
+        &[cargo_target("crates")],
+        &npm(),
+        &advisories(),
+        Some(&base),
+    );
     assert!(v.new.is_empty(), "{:?}", v.new);
     assert!(
         format!("{:?}", v.not_measured).contains("whether the merge base has"),
@@ -411,7 +523,7 @@ fn a_lockfile_the_change_adds_has_no_base_so_its_findings_are_new_not_unmeasured
     let key: &'static str = Box::leak(dir.path().display().to_string().into_boxed_str());
     let runner = Fake {
         answers: vec![
-            ("/head/", deny_ran(Some("RUSTSEC-2026-0543"))),
+            ("head", deny_ran(Some("RUSTSEC-2026-0543"))),
             (key, deny_ran(Some("RUSTSEC-2026-0543"))),
         ],
         ran_in: Mutex::new(vec![]),
@@ -422,7 +534,7 @@ fn a_lockfile_the_change_adds_has_no_base_so_its_findings_are_new_not_unmeasured
         result: Ok(dir.path().to_path_buf()),
     };
     let targets = [cargo_target("crates"), cargo_target("apps/dyno")];
-    let v = judge_all(&runner, Path::new("/head/"), &targets, &npm(), Some(&base));
+    let v = judge_all(&runner, &head(), &targets, &npm(), &advisories(), Some(&base));
     assert!(v.not_measured.is_empty(), "{:?}", v.not_measured);
     assert_eq!(
         (v.new.len(), v.existing.len()),
@@ -440,7 +552,7 @@ fn a_lockfile_the_change_adds_has_no_base_so_its_findings_are_new_not_unmeasured
 #[test]
 fn judge_all_does_not_extract_the_merge_base_when_nothing_is_found() {
     let runner = Fake {
-        answers: vec![("/head/", deny_ran(None))],
+        answers: vec![("head", deny_ran(None))],
         ran_in: Mutex::new(vec![]),
     };
     let base = FakeBase {
@@ -448,7 +560,7 @@ fn judge_all_does_not_extract_the_merge_base_when_nothing_is_found() {
         released: Cell::new(0),
         result: Err("unused".into()),
     };
-    let v = judge_all(&runner, Path::new("/head/"), &[cargo_target("crates")], &npm(), Some(&base));
+    let v = judge_all(&runner, &head(), &[cargo_target("crates")], &npm(), &advisories(), Some(&base));
     assert!(v.clean());
     assert_eq!((base.prepared.get(), base.released.get()), (0, 0));
 }
@@ -456,7 +568,7 @@ fn judge_all_does_not_extract_the_merge_base_when_nothing_is_found() {
 #[test]
 fn judge_all_without_a_merge_base_is_not_measured_and_a_missing_tool_is_not_a_pass() {
     let runner = Fake {
-        answers: vec![("/head/", deny_ran(Some("RUSTSEC-2026-0543")))],
+        answers: vec![("head", deny_ran(Some("RUSTSEC-2026-0543")))],
         ran_in: Mutex::new(vec![]),
     };
     let base = FakeBase {
@@ -464,30 +576,30 @@ fn judge_all_without_a_merge_base_is_not_measured_and_a_missing_tool_is_not_a_pa
         released: Cell::new(0),
         result: Err("origin/main is not fetched".into()),
     };
-    let v = judge_all(&runner, Path::new("/head/"), &[cargo_target("crates")], &npm(), Some(&base));
-    assert!(!v.clean() && v.not_measured[0].1.contains("origin/main is not fetched"));
+    let v = judge_all(&runner, &head(), &[cargo_target("crates")], &npm(), &advisories(), Some(&base));
+    assert!(!v.clean() && v.not_measured[0].1.why.contains("origin/main is not fetched"));
     // cargo-deny not installed: the runner could not start it.
     let none = Fake {
         answers: vec![],
         ran_in: Mutex::new(vec![]),
     };
-    let v = judge_all(&none, Path::new("/head/"), &[cargo_target("crates")], &npm(), None);
+    let v = judge_all(&none, &head(), &[cargo_target("crates")], &npm(), &advisories(), None);
     assert!(!v.clean() && v.new.is_empty());
 }
 
 #[test]
 fn judge_all_in_a_nightly_run_fails_on_a_new_advisory_and_passes_without_it() {
     let with = Fake {
-        answers: vec![("/head/", deny_ran(Some("RUSTSEC-2026-0543")))],
+        answers: vec![("head", deny_ran(Some("RUSTSEC-2026-0543")))],
         ran_in: Mutex::new(vec![]),
     };
     let without = Fake {
-        answers: vec![("/head/", deny_ran(None))],
+        answers: vec![("head", deny_ran(None))],
         ran_in: Mutex::new(vec![]),
     };
     let t = [cargo_target("crates")];
-    assert_eq!(judge_all(&with, Path::new("/head/"), &t, &npm(), None).new.len(), 1);
-    assert!(judge_all(&without, Path::new("/head/"), &t, &npm(), None).clean());
+    assert_eq!(judge_all(&with, &head(), &t, &npm(), &advisories(), None).new.len(), 1);
+    assert!(judge_all(&without, &head(), &t, &npm(), &advisories(), None).clean());
 }
 
 #[test]
@@ -517,7 +629,7 @@ fn the_plan_audits_a_lockfile_only_with_its_manifest_and_deny_toml_and_skips_gol
 fn npm_audit_leaves_dev_dependencies_out_by_default_and_audits_them_when_asked() {
     struct Args(Mutex<Vec<String>>);
     impl Runner for Args {
-        fn run(&self, _: &Path, argv: &[String]) -> Ran {
+        fn run(&self, _: &Path, argv: &[String], _: &[(String, String)]) -> Ran {
             *self.0.lock().unwrap() = argv.to_vec();
             Ran {
                 code: Some(0),
@@ -532,16 +644,17 @@ fn npm_audit_leaves_dev_dependencies_out_by_default_and_audits_them_when_asked()
         file: "package-lock.json".into(),
     };
     let r = Args(Mutex::new(vec![]));
-    audit_target(&r, Path::new("/x"), &t, &npm());
+    audit_target(&r, &head(), &t, &npm(), &advisories());
     assert!(r.0.lock().unwrap().contains(&"--omit=dev".to_string()));
     audit_target(
         &r,
-        Path::new("/x"),
+        &head(),
         &t,
         &Npm {
             level: "high".into(),
             omit_dev: false,
         },
+        &advisories(),
     );
     assert!(!r.0.lock().unwrap().contains(&"--omit=dev".to_string()));
 }
@@ -606,7 +719,7 @@ fn an_unreadable_fix_condition_is_not_measured_and_never_a_pass() {
     let mut v = Verdict::nightly("npm package-lock.json", &found(vec![fixable(npm_finding(), Fix::Unknown)]));
     v.apply_exceptions(&[exception()]);
     assert!(!v.clean() && v.allowed.is_empty() && v.not_measured.len() == 1, "{v:?}");
-    assert!(v.not_measured[0].1.contains("fixAvailable"));
+    assert!(v.not_measured[0].1.why.contains("fixAvailable"));
 }
 
 #[test]
@@ -701,7 +814,7 @@ fn every_shared_report_fixture_is_is_read_as_recorded() {
         let name = c["name"].as_str().unwrap();
         let m = parse_npm("n", &text_of(&c), "high");
         match (c.get("notMeasured").and_then(Value::as_str), m) {
-            (Some(why), Measure::NotMeasured(got)) => assert!(got.contains(why), "{name}: wanted {why:?}, got {got:?}"),
+            (Some(why), Measure::NotMeasured(got)) => assert!(got.why.contains(why), "{name}: wanted {why:?}, got {got:?}"),
             (Some(why), Measure::Found(f)) => panic!("{name}: wanted not measured ({why}), found {f:?}"),
             (None, Measure::Found(f)) => {
                 let want: Vec<String> = c["ids"]
@@ -790,14 +903,14 @@ fn report_only_a_broken_allow_file_and_an_unlistable_repository_do_not_turn_the_
         ran_in: Mutex::new(vec![]),
     };
     let gone = dir.path().join("no-such-folder");
-    let r = run(&none, &gone, &npm(), false, None).unwrap();
+    let r = run(&none, &gone, &npm(), false, &no_fetch, None).unwrap();
     assert_eq!(r.exit.code(), Exit::Ok.code());
     assert!(
         r.text.starts_with("::warning::report-only, would fail: audit did not run"),
         "{}",
         r.text
     );
-    assert!(run(&none, &gone, &npm(), true, None).is_err());
+    assert!(run(&none, &gone, &npm(), true, &no_fetch, None).is_err());
 }
 
 #[test]
@@ -817,12 +930,12 @@ fn the_json_report_lists_the_allowed_and_the_ended() {
 #[test]
 fn an_npm_severity_npm_does_not_define_is_not_measured_and_a_missing_one_too() {
     let unknown = npm_json("catastrophic");
-    assert!(matches!(parse_npm("n", &unknown, "high"), Measure::NotMeasured(w) if w.contains("severity")));
+    assert!(matches!(parse_npm("n", &unknown, "high"), Measure::NotMeasured(w) if w.why.contains("severity")));
     let none = npm_json("high")
         .replace(r#""severity":"high","isDirect":false"#, r#""isDirect":false"#)
         .replace(r#","severity":"high","range""#, r#","range""#);
     assert!(
-        matches!(parse_npm("n", &none, "high"), Measure::NotMeasured(w) if w.contains("severity")),
+        matches!(parse_npm("n", &none, "high"), Measure::NotMeasured(w) if w.why.contains("severity")),
         "{none}"
     );
 }

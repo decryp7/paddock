@@ -148,10 +148,11 @@ pub fn measure(text: &str) -> Measured {
         ));
     };
     if let Some(e) = report.get("error").filter(|e| truthy(e)) {
-        let why = [e.get("summary"), e.get("code")]
+        // A request that got no answer has an empty summary; what happened then stands in `message`.
+        let why = [e.get("summary"), e.get("code"), report.get("message")]
             .into_iter()
             .flatten()
-            .find(|v| !v.is_null())
+            .find(|v| !v.is_null() && v.as_str() != Some(""))
             .map_or("an error".to_string(), |v| js_text(Some(v)));
         return Measured::NotMeasured(format!("npm audit answered with {why}"));
     }
@@ -313,7 +314,7 @@ pub fn run(
         }
         None => {
             let argv: Vec<String> = ["npm", "audit", "--omit=dev", "--json"].iter().map(|s| (*s).to_string()).collect();
-            let r = runner.run(cwd, &argv);
+            let r = runner.run(cwd, &argv, &[]);
             if r.code.is_none() {
                 return ended(
                     Exit::NotMeasured,

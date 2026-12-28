@@ -1,0 +1,35 @@
+2026-12-26T13:54:07.1205095Z Job: quick
+2026-12-26T13:54:08.4377918Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-26T13:54:32.1016350Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-26T13:54:32.1128030Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-26T13:54:32.1230383Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-26T13:54:32.2199240Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-26T13:54:33.2444297Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "5eebadea36ff9b902985795c3d873dead66b0b6d"
+2026-12-26T13:54:33.3940285Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-5eebadea36ff9b902985795c3d873dead66b0b6d"
+2026-12-26T13:54:33.7746980Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-5eebadea36ff9b902985795c3d873dead66b0b6d"
+2026-12-26T13:54:33.8897614Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../dev" ci build-jobs "$SPLIT"
+2026-12-26T13:54:34.1363198Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-26T13:54:34.1486951Z ::group::Run set -euo pipefail
+2026-12-26T13:54:35.2295276Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-26T13:54:35.2796450Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev" ci build-jobs
+2026-12-26T13:54:35.4689643Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-26T13:54:35.6766131Z ::group::Run if [ -n "${PADDOCK_DEV:-}" ]; then DEVCMD=("$PADDOCK_DEV"); else DEVCMD=(bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev"); fi
+2026-12-26T13:54:35.8831147Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3): the
+2026-12-26T13:54:37.3866308Z ::group::Run ./.gitea/actions/old-versions
+2026-12-26T13:54:37.3971161Z ::group::Run "${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "$BASE"
+2026-12-26T13:54:38.5170376Z ::group::Run ./.gitea/actions/keychain
+2026-12-26T13:54:38.5332696Z ::group::Run set -euo pipefail
+2026-12-26T13:54:55.3989467Z ::group::Run enforce=()
+2026-12-26T13:55:15.7006025Z ::error::audit of cargo tools/paddock-dev/Cargo.lock NOT MEASURED: cargo deny printed no summary (failed to fetch advisory database https://gitea.invalid/RustSec/advisory-db with cli: failed to fetch latest changes: ["-C", "/usr/local/cargo/advisory-dbs/advisory-db-3157b0e258782691", "fetch", "--depth=1", "-u", "origin", "+main:main"]
+2026-12-26T13:55:15.7006979Z audit: 10 lockfile(s), 0 new, 0 already on main, 0 allowed by an exception, 0 exception(s) ended, 1 not measured; enforced
+2026-12-26T13:55:15.7975018Z ##[error]Process completed with exit code 6.
+2026-12-26T13:55:15.8770947Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-26T13:55:15.9058376Z ::group::Run # Without sccache there are no statistics, so no tool is fetched or built for it.
+2026-12-26T13:55:16.7474245Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2026-12-26T13:55:17.5194708Z ::group::Run ./.gitea/actions/job-record
+2026-12-26T13:55:17.5505287Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-26T13:55:18.0246292Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-26T13:55:18.8041045Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-26T13:55:19.6126359Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-26T13:55:19.6128023Z Cleaning up container for job quick checks (C99, audit)
+2026-12-26T13:55:22.2734028Z Job failed

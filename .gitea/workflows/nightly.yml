@@ -734,6 +734,8 @@ jobs:
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       PADDOCK_AUDIT_ENFORCE: ${{ vars.PADDOCK_AUDIT_ENFORCE }}
+      # Where the audit fetches the list of known holes; not set: GitHub (docs/ci-schedules.md "Dependency audits").
+      PADDOCK_ADVISORY_DB_URL: ${{ vars.PADDOCK_ADVISORY_DB_URL }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

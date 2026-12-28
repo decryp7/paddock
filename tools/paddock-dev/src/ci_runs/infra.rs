@@ -24,6 +24,9 @@
 //!   shows git failing to fetch the missing blobs from the server (`could not fetch <sha> from promisor remote` after an `RPC failed` or
 //!   `early EOF`), and no step of ours ran. The same text printed by a step of ours (a test that quotes it) stays [`Fault::Real`].
 //!
+//! - **The audit did not reach a server it asks** ([`audit_not_reached`], run 12482): the audit's step is the only failed one, and the log has the one line
+//!   `./dev audit` ends with when it found nothing and looked at nothing for that reason alone.
+//!
 //! - **A follow-on of an infra fault** ([`follows`], user decision 305, run 9859): a job that fails only to report that another job of the
 //!   run failed. A release workflow's last job (`installers verdict`, the `release-verdict` action) ends its run with
 //!   `::error::installers: build FAILED (<app>); see the bundle jobs` when the installers job failed, and a caller job (`installers`)
@@ -84,6 +87,13 @@ pub const CHECKOUT_LOST_WHAT: &str = "infra: the checkout lost its connection to
 /// the job's own work began, and said so in one verdict line ([`crate::start_check::VERDICT`], the one producer).
 pub const START_CHECK_WHAT: &str = "infra: start check failed (the machine was not healthy when the job started)";
 
+/// What a job whose audit did not reach a server it asks is called in a report: RustSec's list or npm's registry ([`crate::audit::NOT_REACHED`], the one
+/// producer of the line).
+pub const AUDIT_NOT_REACHED_WHAT: &str = crate::audit::NOT_REACHED;
+
+/// The step of ci.yml's job `quick` that runs `./dev audit compare`.
+pub const AUDIT_STEP: &str = "Audit against the merge base";
+
 /// The runner's last line when it finished a job and reported it green.
 pub const SUCCEEDED_LINE: &str = "Job succeeded";
 
@@ -141,7 +151,7 @@ impl Fault {
     pub fn reruns_alone(&self) -> bool {
         matches!(
             self,
-            Fault::Infra(STATE_MISMATCH_WHAT | DISK_ACCESS_WHAT | CHECKOUT_LOST_WHAT) | Fault::RunnerLost(_)
+            Fault::Infra(STATE_MISMATCH_WHAT | DISK_ACCESS_WHAT | CHECKOUT_LOST_WHAT | AUDIT_NOT_REACHED_WHAT) | Fault::RunnerLost(_)
         )
     }
 
@@ -214,6 +224,8 @@ pub fn classify(job: &TimedJob, log: Option<&str>) -> Fault {
         Fault::Infra(DISK_ACCESS_WHAT)
     } else if checkout_lost_server(job, log) {
         Fault::Infra(CHECKOUT_LOST_WHAT)
+    } else if audit_not_reached(job, log) {
+        Fault::Infra(AUDIT_NOT_REACHED_WHAT)
     } else {
         Fault::Real
     }
@@ -346,20 +358,29 @@ pub fn start_check_failed(job: &TimedJob, log: Option<&str>) -> bool {
         let s = s.to_ascii_lowercase();
         START_CHECK_STEPS.iter().any(|k| s.contains(k))
     };
-    !job.failed_steps.is_empty()
-        && job.failed_steps.iter().all(known)
-        && log.is_some_and(|l| {
-            l.lines().any(|line| {
-                let line = plain(line);
-                let rest = line
-                    .split_once(' ')
-                    .filter(|(t, _)| t.ends_with('Z'))
-                    .map_or(line.as_str(), |(_, rest)| rest);
-                rest.strip_prefix("::error::")
-                    .or_else(|| rest.strip_prefix("##[error]"))
-                    .is_some_and(|e| e.starts_with(crate::start_check::VERDICT))
-            })
+    !job.failed_steps.is_empty() && job.failed_steps.iter().all(known) && says(log, crate::start_check::VERDICT)
+}
+
+/// Whether `log` has the error annotation `verdict` at the start of a line, after the runner's own timestamp and nothing else.
+fn says(log: Option<&str>, verdict: &str) -> bool {
+    log.is_some_and(|l| {
+        l.lines().any(|line| {
+            let line = plain(line);
+            let rest = line
+                .split_once(' ')
+                .filter(|(t, _)| t.ends_with('Z'))
+                .map_or(line.as_str(), |(_, rest)| rest);
+            rest.strip_prefix("::error::")
+                .or_else(|| rest.strip_prefix("##[error]"))
+                .is_some_and(|e| e.starts_with(verdict))
         })
+    })
+}
+
+/// The audit's step is the only failed one, and the log has the line with which `./dev audit` says that a server it asks was not reached and that this is
+/// all that went wrong. The audit decides that on its own typed answers; a finding, or a list that is too old, gives no such line.
+pub fn audit_not_reached(job: &TimedJob, log: Option<&str>) -> bool {
+    matches!(job.failed_steps.as_slice(), [one] if one == AUDIT_STEP) && says(log, crate::audit::NOT_REACHED)
 }
 
 /// A shape of a failed job: its steps and log say whether it is this one.
@@ -382,7 +403,7 @@ type Entry = (Shape, &'static str, Landing);
 /// Every infra shape of this module and what a passed rerun of it does for a landing. One table, read by the verdict reader's earlier
 /// attempts through [`rerun_accepts`] (ER-22), and a test that every `*_WHAT` of the module is in it. A shape alone never accepts: the
 /// verdict reader reads the job's own record first, and a failing record stays red.
-const RERUN_TABLE: [Entry; 8] = [
+const RERUN_TABLE: [Entry; 9] = [
     (
         state_mismatch,
         STATE_MISMATCH_WHAT,
@@ -400,6 +421,13 @@ const RERUN_TABLE: [Entry; 8] = [
         CHECKOUT_LOST_WHAT,
         Landing::Counts(
             "git's own error shows the server connection died in the checkout, before any step of ours ran; the failed steps are the checkout and the actions that need its files",
+        ),
+    ),
+    (
+        audit_not_reached,
+        AUDIT_NOT_REACHED_WHAT,
+        Landing::Counts(
+            "the audit says itself that a server it asks was not reached and that nothing else is wrong; it judged no lockfile it could not look at, and the passed rerun looked at all of them",
         ),
     ),
     (
@@ -726,7 +754,7 @@ mod tests {
     }
 
     /// ER-8 for a landing: only these shapes count after a passed rerun. A new `*_WHAT` of this module must be in the table (so it must
-    /// decide), and the counting ones are exactly these three.
+    /// decide), and the counting ones are exactly these four.
     #[test]
     fn every_infra_shape_decides_whether_its_rerun_counts_for_a_landing() {
         let src = include_str!("infra.rs");
@@ -754,11 +782,41 @@ mod tests {
             .filter(|e| matches!(e.2, Landing::Counts(_)))
             .map(|e| e.1)
             .collect();
-        assert_eq!(counting, [STATE_MISMATCH_WHAT, START_CHECK_WHAT, CHECKOUT_LOST_WHAT]);
+        assert_eq!(
+            counting,
+            [STATE_MISMATCH_WHAT, START_CHECK_WHAT, CHECKOUT_LOST_WHAT, AUDIT_NOT_REACHED_WHAT]
+        );
         // The one declaration-only entry: its shape matches no job (a reader that reached it would count it).
         let job = job(&[], &[]);
         let silent: Vec<&str> = RERUN_TABLE.iter().filter(|e| !(e.0)(&job, Some("x"))).map(|e| e.1).collect();
         assert!(silent.contains(&RUNNER_LOST_WHAT), "{silent:?}");
+    }
+
+    #[test]
+    fn an_audit_that_did_not_reach_its_server_is_rerun_alone_and_nothing_else_is_taken_for_it() {
+        let line = format!(
+            "{}, and found nothing else. Next step: run this job again, once.",
+            crate::audit::NOT_REACHED
+        );
+        let log = format!("{BODY}2026-12-26T02:00:00.0Z ::error::{line}\n");
+        let steps = ["Set up job", "C99", AUDIT_STEP];
+        let audit = job(&steps, &[AUDIT_STEP]);
+        assert_eq!(classify(&audit, Some(&log)), Fault::Infra(AUDIT_NOT_REACHED_WHAT));
+        assert!(Fault::Infra(AUDIT_NOT_REACHED_WHAT).reruns_alone());
+        assert_eq!(rerun_accepts(&audit, Some(&log)), Some(AUDIT_NOT_REACHED_WHAT));
+        // The text of a finding or of a list that is too old, no log, a second failed step, another step, and the line printed inside other output.
+        let other =
+            format!("{BODY}2026-12-26T02:00:00.0Z ::error::audit of cargo crates/Cargo.lock NOT MEASURED: the list is 9 days old\n");
+        let quoted = format!("{BODY}2026-12-26T02:00:00.0Z test output: ::error::{line}\n");
+        for (what, job, log) in [
+            ("other cause", &audit, Some(other.as_str())),
+            ("no log", &audit, None),
+            ("quoted", &audit, Some(quoted.as_str())),
+            ("two failed", &job(&steps, &["C99", AUDIT_STEP]), Some(log.as_str())),
+            ("another step", &job(&steps, &["C99"]), Some(log.as_str())),
+        ] {
+            assert_eq!(classify(job, log), Fault::Real, "{what}");
+        }
     }
 
     #[test]

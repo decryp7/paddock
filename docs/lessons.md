@@ -6047,6 +6047,11 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   through `TestCommand` without the variable now; only the worktree fixture keeps a file of its own, which starts with `process::GITCONFIG`.
 - **Check:** C123 refuses `GIT_CONFIG_GLOBAL` given to a child in Rust test code, unless `conformance: test-env` and a reason stand beside it. Not
   covered: JavaScript and shell tests, and a plain `command("git")` in a test, which reads the machine's own git config.
+- **Third sight (2026-12-27, run 12801, roadmap 1846):** `conformance/test/kept-clone.test.mjs`, whose git has a HOME of its own. Shown on Linux (run 12806): the
+  lock was there after 240 of 960 commits, after none of 960 with the two settings; and beside a maintenance that comes and goes, 1 of 150 clones
+  failed with run 12801's error and 19 copied the lock. The JavaScript tests that commit get the settings from `conformance/test/helpers.mjs` now. git takes
+  them away from the side that receives a local push, so a test that pushes keeps them in a config file: `kept-clone.test.mjs`, and
+  `run-latest.test.sh`, the one shell test that commits. No check for these: they go with 1707.
 
 ## A control measured on Windows showed a design's count was wrong: measure a positive control once on the real OS before it goes into a design (2026-12-02, fix/pitcrew-pipe-owner, ER-33, ER-28)
 The pipe-owner design expected 42 pipe instances after 40 rounds in which the server end dropped without `DisconnectNamedPipe` while the clients kept their handles, from the vendor text ("an instance exists as long as a server or client process has an open handle"). The control test of the first CI trial (run 9595, Windows) got 2: `GetNamedPipeHandleState` stops counting an instance when its server end is closed, whatever a client holds. The test with the disconnect was green, but would have been green without it. The earlier fake that freed the count on drop was the same mistake in the other direction: an author's assumption about the OS written into a test double. The disconnect's real job (fact 2) is to finish a pending write that holds the server handle (T4), and the old 33-handle stop (ratchet I26) is the instance cap of 33 with live server ends (probe `i26_...`), not kept client handles.
@@ -6295,3 +6300,56 @@ failed start, the next start of the app, "Clear" in Settings.
 
 **Enforced by:** `Leftover`, which has to be used, and a test at each delete that this change repaired. No check finds a new place that deletes without
 asking; what is still open is in roadmap 1839.
+
+## One fetch failed, and a landing stopped (2026-12-28, roadmap 1815; ER-20, ER-33)
+
+**What happened.** The audit started `cargo deny` once per lockfile, and each start fetched the same list of security advisories from GitHub. In run 12482
+one of those fetches failed, so the audit had not measured one lockfile and `./dev land` stopped for a person. The repair fetches the list once and lets
+the audit answer for the plain deny steps too. A review then found that those steps had asked with every feature and the audit had not: a dependency
+behind a switched-off feature would have been seen by nobody until the tag.
+
+**What we learned.**
+- When one step takes over the question of another, compare the two calls option by option, and let a test hold it.
+- A program that knows that only the network failed says so in its type and in one line. Its caller then needs no guess from the text of git.
+
+**Enforced by:** `the_audit_sees_all_that_the_plain_steps_leave_to_it` in `tools/paddock-dev/tests/it/deny_flags.rs` for the options and the folders, and the
+tests of `Unmeasured` and of `ci_runs/infra.rs`. No check compares two other steps that take over from each other.
+
+## A clean-up took what it couldn't read for old, empty or nobody's (2026-12-28, roadmap 1850; ER-21, ER-33)
+
+**What happened.** Seven places of the developer tool dropped a read error and went on with a number or an empty text. A time that couldn't be read became 0,
+so a folder counted as unused since the older time in its record. An unreadable list of ignored files became an empty one and was written over. An unreadable lock was a
+lock whose owner is gone, and could be taken. The review then found that some of our new messages named a next step that didn't work: "delete the record",
+where the worktree was gone and nothing would ever come back to the folder.
+
+**What we learned.**
+- The value that stands for "not known" decides what happens. 0 is "long ago" to whoever deletes what is old, and "" is "nobody". Hand on the error.
+- Add a line to a file of the user by appending it, not by writing the whole file again: then no fault in the reading can cost the other lines.
+- What stays because it can't be read stays for ever if nobody hears of it. Say its path, the cause and how a person clears it. A limit that leaves
+  such things out says "at least".
+- Try each next step in the very situation that prints it. The same fault needs another step when the thing it belongs to is gone.
+- "Gone" is not "empty" either: whoever takes "gone" for the old empty file deletes the new one that somebody made in between.
+- Look at who asks "is it free?" too. A refusal that was read as "busy" would have ended the daily clean without a word.
+
+**Enforced by:** `state::mtime` and `LockError::NotKnown`, which a caller has to answer, and a test for each of the seven faults. Nothing finds a new one;
+what is still open is in roadmap 1835.
+
+## A view said "not full" of a time that nobody had looked at (2026-12-28, roadmap 1830; ER-21, ER-33)
+
+**What happened.** `./dev runs log <run> --errors` got sentences about the machines, the disk and the tests that could not look. Two reviews found the
+same fault in them several times: a number or a sentence was right about what had been read, and silent about what had not. Four examples: the disk's
+longest answer without the readings that had none; "not full at any of its readings" across 21 seconds without a reading (run 12655); a machine
+whose record was cut and looked calm; a closing line that a test had printed and that counted as the step's own.
+
+**What we learned.**
+- For every sentence a view prints, write down what it says when the reading is missing, cut, late or partly there. Do it before the first review.
+- Beside a smallest or largest value stands how many readings did not have one.
+- A place in a log does not prove who wrote a line: nextest prints the output of a failed test again, behind its sum. Ask for something that only the
+  writer can print.
+- Call a line an error only when it is known as one. A list of lines to pass over is never complete: the last line of a step was taken for its error
+  again inside the repair of that very fault.
+- A view that shows the first lines of something says how many more there are. In run 12822 a check named eight places, the view showed two, and two
+  were passed on as all of them.
+
+**Enforced by:** `FirstError`, which keeps an error apart from "no error found", and tests of these sentences in
+`tools/paddock-dev/src/runs/` (`machines.rs`, `programs.rs`, `log_tests.rs`) and in `ci_runs/step/looks.rs`. No check finds a new sentence that leaves it out.

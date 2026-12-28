@@ -9,17 +9,23 @@
 
 use paddock_testkit::TestCommand;
 
-fn run_suite(file: &str, env: &str) {
+fn repo() -> std::path::PathBuf {
+    paddock_env::winpath::real(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
+}
+
+/// `suite` is written as `repo().join("<file>")`: `plan_reach` reads these literals and holds that a change to the file plans this test.
+fn run_suite(suite: &std::path::Path, env: &str) {
     if !crate::check::has_node() {
         paddock_testkit::not_measured!("node is not installed", "install node, then run this test again");
     }
-    let repo = paddock_env::winpath::real(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap();
     let out = TestCommand::new("node")
-        .args(["--test", &format!("conformance/test/{file}")])
+        .arg("--test")
+        .arg(suite)
         .env(env, crate::dev_bin::PATH)
-        .current_dir(&repo)
+        .current_dir(repo())
         .output()
         .expect("node starts");
+    let file = suite.display();
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(out.status.success(), "{file} against the built tool failed:\n{text}");
     assert!(
@@ -30,10 +36,10 @@ fn run_suite(file: &str, env: &str) {
 
 #[test]
 fn the_kept_clone_cases_of_the_conformance_suite_pass_against_the_built_tool() {
-    run_suite("kept-clone.test.mjs", "KEPT_CLONE_CMD");
+    run_suite(&repo().join("conformance/test/kept-clone.test.mjs"), "KEPT_CLONE_CMD");
 }
 
 #[test]
 fn the_job_isolation_cases_of_the_conformance_suite_pass_against_the_built_tool() {
-    run_suite("job-isolation.test.mjs", "ISOLATION_CMD");
+    run_suite(&repo().join("conformance/test/job-isolation.test.mjs"), "ISOLATION_CMD");
 }

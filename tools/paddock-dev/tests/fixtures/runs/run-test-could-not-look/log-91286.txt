@@ -50,6 +50,9 @@
 2026-12-27T02:58:40.6842199Z [32;1m Stress test[0m [   0.329s] iteration [1m1[0m/[1m1[0m: [1m20[0m tests run: [1m20[0m [32;1mpassed[0m, [1m5482[0m [33;1mskipped[0m
 2026-12-27T02:58:40.6842253Z [32;1m     Summary[0m [   0.329s] [1m1[0m/[1m1[0m stress run iteration: [1m1[0m [32;1mpassed[0m
 2026-12-27T02:58:40.7349271Z ::group::Run mkdir -p "$RUNNER_TEMP/run-test-results"
+2026-12-27T02:58:40.8328115Z test-results: collected /workspace/***/paddock/tools/paddock-dev/target/nextest/ci/junit.xml as /tmp/run-test-results/junit.xml
+2026-12-27T02:58:40.8328353Z test-results: paddock-dev deps_cache::tests::an_entry_whose_files_cannot_be_counted_stays: root may read it (next: run it as another user)
+2026-12-27T02:58:40.8328396Z test-results: paddock-dev deps_cache::tests::eviction_passes_by_an_entry_that_cannot_be_removed: root may remove it (next: run it as another user)
 2026-12-27T02:58:40.8328490Z ::error::not measured: 2 tests (paddock-dev deps_cache::tests::an_entry_whose_files_cannot_be_counted_stays, paddock-dev deps_cache::tests::eviction_passes_by_an_entry_that_cannot_be_removed). Next step: give the test what its reason above names, or run it where that exists
 2026-12-27T02:58:40.8537672Z ##[error]Process completed with exit code 6.
 2026-12-27T02:58:40.8571480Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
