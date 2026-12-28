@@ -38,6 +38,8 @@ pub struct Place {
     pub watcher: Option<Process>,
     /// Set while nobody may be woken.
     pub paused: Option<Pause>,
+    /// How many jobs the session had scheduled for itself at the end of its last turn. They may wake it too.
+    pub jobs: Option<usize>,
 }
 
 impl Place {
@@ -76,6 +78,8 @@ pub enum Event {
     TurnEnded {
         /// How many helpers.
         helpers: Fact<usize>,
+        /// How many jobs the session has scheduled for itself; `None`: not known.
+        jobs: Option<usize>,
         /// The process that watches from now on, if the session may be watched.
         watcher: Process,
     },
@@ -114,8 +118,9 @@ pub fn step(
         Some(mut held) if held.process == asker.process => {
             held.session.clone_from(&asker.session);
             match event {
-                Event::TurnEnded { watcher, .. } => {
+                Event::TurnEnded { watcher, jobs, .. } => {
                     held.watcher = Some(watcher);
+                    held.jobs = jobs;
                     held.paused = None;
                 }
                 Event::Paused(why) => held.paused = Some(why),
@@ -125,9 +130,9 @@ pub fn step(
         }
         place => match may_take(place.as_ref(), runs, asker, &event) {
             Answer::Mine => {
-                let watcher = match event {
-                    Event::TurnEnded { watcher, .. } => Some(watcher),
-                    _ => None,
+                let (watcher, jobs) = match event {
+                    Event::TurnEnded { watcher, jobs, .. } => (Some(watcher), jobs),
+                    _ => (None, None),
                 };
                 let mine = Place {
                     session: asker.session.clone(),
@@ -135,6 +140,7 @@ pub fn step(
                     since: now,
                     watcher,
                     paused: None,
+                    jobs,
                 };
                 (Some(mine), Answer::Mine)
             }

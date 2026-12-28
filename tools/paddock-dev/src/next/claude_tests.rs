@@ -1,0 +1,168 @@
+use super::*;
+use devkit_next::helpers as working;
+
+const SECRET: &str = "seven-bells-and-a-gale";
+
+/// The fields that a real window sent on 29 December 2026.
+fn stop(tasks: &str, jobs: &str) -> String {
+    format!(
+        r#"{{"background_tasks": {tasks}, "context_window": {{}}, "cwd": "/Users/...", "effort": {{}}, "hook_event_name": "Stop",
+        "last_assistant_message": "{SECRET}", "model": "m", "permission_mode": "default", "prompt_id": "p",
+        "scratchpad_dir": "/Users/...", "session_crons": {jobs}, "session_id": "abc123", "stop_hook_active": true,
+        "transcript_path": "{SECRET}"}}"#
+    )
+}
+
+fn task(kind: &str, status: &str) -> String {
+    format!(r#"{{"id": "task-001", "type": "{kind}", "status": "{status}", "description": "{SECRET}", "agent_type": "scout"}}"#)
+}
+
+/// How many helpers and scheduled jobs a `Stop` tells of.
+fn told(input: &str) -> (Fact<usize>, Fact<usize>) {
+    let heard = heard(input).unwrap();
+    assert!(heard.session == "abc123" && !format!("{heard:?}").contains(SECRET));
+    match heard.what {
+        Happened::TurnEnded { helpers, jobs } => (helpers, jobs),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn helpers_at_work_are_counted_and_programs_are_not() {
+    let rows: [(&[(&str, &str)], Result<usize, &str>); 9] = [
+        (&[], Ok(0)),
+        (&[("shell", "running"), ("monitor", "running"), ("MCP task", "?")], Ok(0)),
+        (&[("subagent", "running"), ("shell", "running"), ("subagent", "running")], Ok(2)),
+        (&[("workflow", "running"), ("cloud session", "running")], Ok(2)),
+        // Whoever counts one at work needs no more.
+        (&[("subagent", "running"), ("teammate", "running")], Ok(1)),
+        (&[("teammate", "running")], Err("wait for a message")),
+        (&[("subagent", "paused")], Err("a status that nobody")),
+        (&[("subagent", "")], Err("a status that nobody")),
+        (&[("subagent", "running"), ("local_dream", "running")], Err("a kind that nobody")),
+    ];
+    for (tasks, expected) in rows {
+        let all: Vec<String> = tasks.iter().map(|(kind, status)| task(kind, status)).collect();
+        let (helpers, jobs) = told(&stop(&format!("[{}]", all.join(",")), "[]"));
+        assert_eq!(jobs, Fact::Is(0));
+        match expected {
+            Ok(count) => assert_eq!(helpers, Fact::Is(count), "{tasks:?}"),
+            Err(why) => assert!(helpers.not_known().unwrap().contains(why), "{helpers:?}"),
+        }
+    }
+    for lost in ["null", "{}", r#"[{"id": "t"}]"#] {
+        assert!(told(&stop(lost, "[]")).0.not_known().is_some(), "{lost}");
+    }
+    let job = format!(r#"{{"id": "cron-001", "schedule": "0 9 * * 1-5", "recurring": true, "prompt": "{SECRET}"}}"#);
+    assert_eq!(told(&stop("[]", &format!("[{job}, {job}]"))).1, Fact::Is(2));
+    assert!(told(&stop("[]", "null")).1.not_known().is_some());
+}
+
+#[test]
+fn a_person_and_the_limit_stop_the_wake_ups_and_other_ends_do_not() {
+    let rows = [
+        ("StopFailure", r#""error": "rate_limit""#, Ok(Happened::Paused(Pause::Limit))),
+        ("StopFailure", r#""error": "server_error""#, Ok(Happened::Nothing)),
+        ("StopFailure", r#""error": 7"#, Err("`error`")),
+        (
+            "Interrupt",
+            r#""source": "user", "reason": "stop""#,
+            Ok(Happened::Paused(Pause::Stopped)),
+        ),
+        ("Interrupt", r#""source": "session""#, Ok(Happened::Nothing)),
+        ("Interrupt", r#""source": "system""#, Ok(Happened::Nothing)),
+        ("Interrupt", r#""source": "moon""#, Err("`source`")),
+        ("Interrupt", r#""reason": "stop""#, Err("`source`")),
+    ];
+    for (event, more, expected) in rows {
+        let input = format!(
+            r#"{{"session_id": "abc123", "hook_event_name": "{event}", {more}, "error_details": "{SECRET}", "last_assistant_message": "{SECRET}"}}"#
+        );
+        match (heard(&input), expected) {
+            (Ok(heard), Ok(what)) => assert_eq!((heard.session.as_str(), heard.what), ("abc123", what), "{more}"),
+            (Err(why), Err(field)) => assert!(why.contains(field) && !why.contains(SECRET), "{why}"),
+            (said, _) => panic!("{more}: {said:?}"),
+        }
+    }
+}
+
+#[test]
+fn another_input_is_refused_and_its_words_are_not_repeated() {
+    let whole = stop("[]", "[]");
+    let rows = [
+        (whole.replace("\"Stop\"", "\"SubagentStop\""), "hook_event_name"),
+        (whole.replace("\"abc123\"", "7"), "session_id"),
+        (whole.replace("abc123", ""), "session_id"),
+        (whole[..whole.len() - 1].to_string(), "not JSON"),
+        (String::new(), "not JSON"),
+    ];
+    for (input, expected) in rows {
+        let why = heard(&input).unwrap_err();
+        assert!(why.contains(expected) && !why.contains(SECRET), "{why}");
+    }
+    let odd = paddock_testkit::never_panics(&paddock_testkit::corpus(whole.as_bytes()), |t| {
+        let said = heard(&String::from_utf8_lossy(t));
+        assert!(!format!("{said:?}").contains(SECRET));
+    });
+    assert!(odd.is_empty());
+}
+
+/// Two sessions, and the second one is ours.
+fn list(more: &str) -> String {
+    format!(
+        r#"[{{"pid": 1, "sessionId": "other", "kind": "interactive", "cwd": "/main", "status": "idle"}},
+        {{"pid": 2, "sessionId": "abc123", "name": "{SECRET}", {more}}}]"#
+    )
+}
+
+/// What the list says of the session's turn, and whether it may be woken.
+#[test]
+fn an_open_question_holds_the_wake_up_back_and_an_unknown_answer_too() {
+    let end = |helpers| Fact::Is(TurnEnd { at: 100, helpers });
+    let rows = [
+        (list(r#""status": "idle""#), Some(0), Some(true)),
+        (list(r#""status": "busy""#), None, Some(true)),
+        (list(r#""status": "waiting""#), None, Some(false)),
+        (list(r#""status": "asleep""#), None, None),
+        (list(r#""status": null"#), None, None),
+        (list(r#""status": "idle""#).replace("abc123", "gone"), None, None),
+        ("no list".into(), None, None),
+        ("{}".into(), None, None),
+    ];
+    let judged = |list: &Sessions| {
+        let one = Claude {
+            session: "abc123",
+            end: end(Fact::Is(0)),
+            list,
+        };
+        (working(&one, 100).is().copied(), list.may_wake("abc123").is().copied())
+    };
+    for (text, helpers, may) in rows {
+        assert_eq!(judged(&Sessions::parse(Ok(&text))), (helpers, may), "{text}");
+    }
+    assert_eq!(judged(&Sessions::parse(Err("claude didn't answer"))), (None, None));
+}
+
+#[test]
+fn only_a_window_in_the_main_checkout_is_watched() {
+    let main = |folder: &Path| match folder.to_str() {
+        Some("/main") => Fact::Is(true),
+        Some("/lost") => Fact::NotKnown("git doesn't answer"),
+        _ => Fact::Is(false),
+    };
+    let rows = [
+        (r#""kind": "interactive", "cwd": "/main""#, Some(true)),
+        (r#""kind": "interactive", "cwd": "/trees/work""#, Some(false)),
+        (r#""kind": "interactive", "cwd": "/lost""#, None),
+        (r#""kind": "interactive""#, None),
+        (r#""kind": "headless", "cwd": "/main""#, Some(false)),
+        (r#""cwd": "/main""#, None),
+    ];
+    for (more, expected) in rows {
+        let said = Sessions::parse(Ok(&list(more))).may_be_watched("abc123", main);
+        assert_eq!(said.is().copied(), expected, "{more}");
+        assert_eq!(said.not_known().is_some(), expected.is_none(), "{more}");
+    }
+    let said = Sessions::parse(Ok("[]")).may_be_watched("abc123", main);
+    assert!(said.not_known().is_some());
+}

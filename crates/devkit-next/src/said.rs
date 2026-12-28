@@ -1,5 +1,6 @@
 //! The judgement in words. Every text is ours: entries stand here as numbers, and a branch only in a command that the caller made.
 
+use crate::due::{CheckIn, Due};
 use crate::finding::{Finding, Judged, Kind, Maybe, NotKnown, What};
 use crate::without::Without;
 use devkit_roadmap::length;
@@ -21,6 +22,51 @@ pub trait Steps {
     fn overview(&self) -> String;
     /// Looks again.
     fn again(&self) -> String;
+    /// What a session does when it is woken.
+    fn woken(&self) -> String;
+}
+
+/// Why a session is woken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why<'a> {
+    /// Something is due, with this time between two check-ins.
+    Due(&'a Due, CheckIn),
+    /// The harness soon ends the watcher without a word, and only a new turn begins another one.
+    Renewed,
+}
+
+/// The most reasons that a wake-up names.
+const REASONS: usize = 5;
+
+/// The first words of every wake-up. Whoever starts the watcher passes on only what begins so.
+pub const FROM: &str = "From the devkit: ";
+
+/// The words that wake a session; `None`: there is no reason. They hold kinds, numbers and ages, and nothing that somebody else wrote.
+pub fn wake(why: Why<'_>, now: i64, steps: &dyn Steps) -> Option<String> {
+    let mut reasons = match why {
+        Why::Due(due, every) => {
+            let mut reasons: Vec<String> = due.findings.iter().map(|f| text(f, now)).collect();
+            if let (true, CheckIn::Every(secs)) = (due.check_in, every) {
+                reasons.push(format!("check-in, {} minutes are over", secs / 60));
+            }
+            reasons
+        }
+        Why::Renewed => vec!["the watch is renewed, as every 23 hours".into()],
+    };
+    if reasons.is_empty() {
+        return None;
+    }
+    let more = reasons.len().saturating_sub(REASONS);
+    reasons.truncate(REASONS);
+    let mut lines = vec![format!(
+        "{FROM}a program, not the user. It approves nothing and is no answer to an open question."
+    )];
+    lines.extend(reasons.iter().map(|r| format!("Reason: {r}.")));
+    if more > 0 {
+        lines.push(format!("And {more} more."));
+    }
+    lines.push(steps.woken());
+    Some(lines.join("\n"))
 }
 
 /// The page for a person or an agent.

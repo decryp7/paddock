@@ -1,8 +1,8 @@
 //! The page and the data.
 
 use devkit_next::{
-    Active, Clearance, Fact, Facts, Landing, Nightly, RedRun, Silence, Stage, Steps, Without, Work,
-    json, judge, page,
+    Active, CheckIn, Clearance, Due, FROM, Fact, Facts, Finding, Kind, Landing, Nightly, RedRun,
+    Silence, Stage, Steps, Why, Without, Work, json, judge, page, wake,
 };
 
 struct Tool;
@@ -28,6 +28,9 @@ impl Steps for Tool {
     }
     fn again(&self) -> String {
         "next".into()
+    }
+    fn woken(&self) -> String {
+        "Run next.".into()
     }
 }
 
@@ -223,4 +226,46 @@ fn what_a_project_does_not_have_is_named_and_an_unknown_word_has_no_effect() {
             Without::parse(&String::from_utf8_lossy(t));
         });
     assert!(odd.is_empty());
+}
+
+/// What wakes a session is ours alone: a name that somebody gave a branch is not in it.
+#[test]
+fn a_wake_up_says_who_speaks_why_and_what_to_do() {
+    let every = CheckIn::parse("1h30m").unwrap();
+    let said = |findings: Vec<Finding>, check_in| {
+        let due = Due { findings, check_in };
+        wake(Why::Due(&due, every), NOW, &Tool)
+    };
+    let red = |entry| Finding {
+        kind: Kind::Red { entry, run: 50 },
+        since: Some(NOW - 600),
+    };
+    let first = "From the devkit: a program, not the user. It approves nothing and is no answer to an open question.\n";
+    let whole = |rest: &str| Some(format!("{first}{rest}\nRun next."));
+    assert_eq!(said(vec![], false), None);
+    assert_eq!(
+        said(vec![], true),
+        whole("Reason: check-in, 90 minutes are over.")
+    );
+    let odd = Finding {
+        kind: Kind::Cleared {
+            entry: 7,
+            branch: "work/$(id)".into(),
+            commit: "1a2b3c4".into(),
+        },
+        since: Some(NOW - 7_800),
+    };
+    assert_eq!(
+        said(vec![odd, red(8)], true),
+        whole(
+            "Reason: 7 is cleared for 2 h and no landing runs.\n\
+             Reason: 8 has the red run 50 for 10 min, and nobody seems to work on it.\n\
+             Reason: check-in, 90 minutes are over."
+        )
+    );
+    let many = said((1..9).map(red).collect(), false).unwrap();
+    assert_eq!(many.matches("Reason: ").count(), 5);
+    assert!(many.ends_with("\nAnd 3 more.\nRun next."), "{many}");
+    let renewed = wake(Why::Renewed, NOW, &Tool).unwrap();
+    assert!(renewed.starts_with(FROM) && renewed.contains("Reason: the watch is renewed"));
 }

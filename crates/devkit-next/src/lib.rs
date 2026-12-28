@@ -7,6 +7,7 @@
 //! - [`due`]: what somebody is woken for now, with every brake, and [`Record`]: what was seen and said, which the caller keeps.
 //! - [`step`]: which session is watched ([`Place`]), after each thing that a session says about itself.
 //! - [`page`] and [`json`]: the same for a person and for a program. The commands on it are the caller's ([`Steps`]).
+//! - [`wake`]: the few lines that wake a session.
 //! - [`Session`] and [`helpers`]: how many helpers work in a session of agents. The adapter of a harness is the caller's.
 //! - [`Without`]: what a project says it doesn't have.
 //!
@@ -30,6 +31,6 @@ pub use finding::{Finding, Judged, Kind, Maybe, NotKnown, What, judge};
 pub use kept::Unread;
 pub use place::{Answer, Asker, Event, Pause, Place, Process, step};
 pub use record::Record;
-pub use said::{Steps, json, page};
+pub use said::{FROM, Steps, Why, json, page, wake};
 pub use sign::{Run, Session, Silence, TurnEnd, helpers};
 pub use without::Without;

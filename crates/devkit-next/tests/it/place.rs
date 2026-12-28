@@ -29,12 +29,14 @@ fn held() -> Place {
         since: NOW - 900,
         watcher: Some(process(80)),
         paused: None,
+        jobs: None,
     }
 }
 
 fn ended(helpers: Fact<usize>) -> Event {
     Event::TurnEnded {
         helpers,
+        jobs: Some(2),
         watcher: WATCHER,
     }
 }
@@ -153,6 +155,8 @@ fn a_pause_lasts_until_a_turn_ends_normally() {
         place = step(place, Fact::Is(true), &me, event.clone(), NOW).0;
         let now = place.as_ref().unwrap();
         assert_eq!((now.watcher, now.paused), (watcher, paused), "{event:?}");
+        let turn = matches!(event, Event::TurnEnded { .. });
+        assert_eq!(now.jobs, turn.then_some(2), "{event:?}");
     }
     // A new holder begins without a watcher of the old one.
     let (moved, _) = step(place, Fact::Is(true), &asker("neap", 8), Event::Here, NOW);

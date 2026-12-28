@@ -399,6 +399,9 @@ impl Steps for Commands {
     fn again(&self) -> String {
         "./dev next --why".into()
     }
+    fn woken(&self) -> String {
+        "Run `./dev next` and go on as \"When the devkit wakes you\" in AGENTS.md says.".into()
+    }
 }
 
 pub mod claude;

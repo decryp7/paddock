@@ -89,6 +89,7 @@ fn a_change_waits_for_the_one_before_it() {
             since: NOW,
             watcher: None,
             paused: None,
+            jobs: None,
         };
         folder.write(PLACE, &first.render().unwrap()).unwrap();
         drop(held);
