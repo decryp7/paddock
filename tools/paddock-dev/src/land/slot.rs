@@ -360,6 +360,8 @@ pub struct Slot {
     cfg: Vec<String>,
     /// The size limit of each build folder ([`BUILD_CAP_BYTES`]; a test sets a small one).
     cap: u64,
+    /// Which files the landing left was asked before its CI wait ([`Slot::record_untracked`]), with or without an answer.
+    listed: bool,
     /// The slot was given up unused: dropping it writes no end and cuts nothing, the record stays what the last user left.
     skipped: bool,
 }
@@ -445,6 +447,7 @@ pub fn claim(repo: &Repo, root: &Path, branch: &str, target: &str, run: &str, en
             dev_targets: env.dev_targets.clone(),
             cap: BUILD_CAP_BYTES,
             cfg: cfg.clone(),
+            listed: false,
             skipped: false,
         };
         if made {
@@ -485,10 +488,10 @@ pub fn claim(repo: &Repo, root: &Path, branch: &str, target: &str, run: &str, en
                     let next = if w.starts_with("a process") || w.starts_with("the process list") {
                         "close what runs there or try again later".to_string()
                     } else {
+                        let at = crate::ci_tool::quote(&path.display().to_string());
                         format!(
-                            "read it, then `./dev worktree release {}` and `./dev worktree drop {}`",
-                            path.display(),
-                            path.display()
+                            "look at it with `git -C {at} status`. Files that git doesn't track: save what you need and delete them, and the slot is \
+                             used again. Anything else: `./dev worktree release {at}`, then `./dev worktree drop {at}`, which names what still holds it"
                         )
                     };
                     why.push(format!("{name} holds work land did not leave: {w}; {next}"));
@@ -594,14 +597,17 @@ impl Slot {
             heads,
             untracked: None,
         };
+        self.listed = false;
         self.switch(target)
     }
 
     /// Records the untracked files the landing has made so far (generator output of the push check), before it waits for CI: a file that
     /// appears later is foreign to the next use or to a second round.
     pub fn record_untracked(&mut self) {
-        let listed = self.list_files();
-        self.say(listed);
+        self.listed = true;
+        if let Err(e) = self.list_files() {
+            eprintln!("{}", self.files_not_known(&e));
+        }
         self.say(write_record(&self.record, &self.rec));
     }
 
@@ -610,6 +616,16 @@ impl Slot {
         self.rec.untracked = None;
         self.rec.untracked = Some(untracked_in(&self.git())?);
         Ok(())
+    }
+
+    fn files_not_known(&self, e: &str) -> String {
+        format!(
+            "::warning::land: which files the landing left in slot {k} is not known: {e}. They stay, and no landing uses this slot while it holds a \
+             file that git neither tracks nor ignores. Next step: `git -C {path} status` lists them; save what you need and delete them, then the \
+             slot is used again",
+            k = self.k,
+            path = crate::ci_tool::quote(&self.path.display().to_string())
+        )
     }
 
     fn say(&self, recorded: Result<(), String>) {
@@ -637,13 +653,13 @@ impl Slot {
         }
         self.skipped = true;
         self.rec.state = State::Ended;
-        // A list recorded before the CI wait stays: a file saved while CI ran is not the landing's, so the next claim finds it foreign. Only a
-        // landing that never recorded one (it ended before its push check) takes the files as they are now.
+        // What was asked before the CI wait stays, also when it got no answer: a file saved while CI ran is not the landing's, so the next claim
+        // finds it foreign. Only a landing that never asked (it ended before its push check) takes the files as they are now.
         let mut lines = Vec::new();
-        if self.rec.untracked.is_none()
+        if !self.listed
             && let Err(e) = self.list_files()
         {
-            lines.push(self.not_recorded(&e));
+            lines.push(self.files_not_known(&e));
         }
         if let Err(e) = write_record(&self.record, &self.rec) {
             lines.push(format!("::warning::land: the end of slot {} could not be recorded: {e}", self.k));

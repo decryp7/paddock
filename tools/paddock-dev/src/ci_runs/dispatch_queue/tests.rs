@@ -134,12 +134,10 @@ fn a_ticket_that_cannot_be_opened_is_not_passed_over() {
         admitted: true,
         label: "theirs".into(),
     };
-    let path = q.dir.join(theirs.file_name());
-    std::fs::create_dir(&path).unwrap();
+    assert!(q.scan(&mine.path).unwrap().live.is_empty());
+    std::fs::create_dir(q.dir.join(theirs.file_name())).unwrap();
     let why = q.scan(&mine.path).unwrap_err();
     assert!(why.contains(&theirs.file_name()) && why.contains("is not known"), "{why}");
-    std::fs::remove_dir(&path).unwrap();
-    assert!(q.scan(&mine.path).unwrap().live.is_empty());
 }
 
 #[test]

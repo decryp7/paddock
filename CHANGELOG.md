@@ -4,6 +4,17 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The developer tool: the run readers and the landing say what they could not read (roadmap 1865, part 4)
+
+- `./dev ci`, `./dev land` and `./dev wait` print a warning with the reason for each thing they could not read and go on without. Before, a run,
+  a log or a file that could not be read counted as one that isn't there.
+- `./dev ci dispatch --trial` stops at a ticket that it can't open. It was passed over, so a third trial could start.
+- A `./dev ci rule54` run whose running file can't be read counts as running, never as none.
+- `./dev ci triage` says when it isn't known whether a flaky test failed on the baseline too (`also_on_baseline` is `null` with `--json`).
+- `./dev ci trial-verdict` says "not measured" for a failed trial whose jobs can't be listed. It said red.
+- `./dev rules number` stops when a file of the tree can't be read. It left the file out, with the placeholders in it.
+- The push check and the landing name the state of a working tree "unknown" when git can't read a part of it. It could look like that of a clean tree.
+
 ### The developer tool: a check for thrown-away errors (roadmap 1835, part 1)
 
 - Conformance C202 now reads the developer tool too, one top module after the other. A module is held by `deny(clippy::let_underscore_must_use)` at its
