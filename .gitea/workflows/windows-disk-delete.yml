@@ -1,0 +1,138 @@
+# Deletes our grown build folders on the Windows runner (roadmap 1862, the user's yes of 28 December 2026). On a chore/ branch that never lands.
+# Which folders may go stands in tools/paddock-dev/src/ci_isolation/remove_named.rs. A dry run unless `mode` is `delete`.
+# The job takes no slot of its own: the command takes the lock of each folder's slot, and a busy slot is skipped. A slot whose holder died looks
+# free although its job still runs, so a delete also needs that no other CI run is unfinished.
+# The account's name is taken out of everything that ./dev prints here.
+name: windows-disk-delete
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "The commit that was reviewed, all 40 digits. Another one is refused."
+        required: true
+      names:
+        description: "The folders, full names with a space between them."
+        required: true
+      mode:
+        description: "look: a dry run. delete: the folders go."
+        required: true
+        type: choice
+        options: [look, delete]
+        default: look
+      dispatch_id:
+        description: "Set by ./dev ci dispatch: the token it finds this run by. Leave empty."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  # `./dev runs watch` asks which runs are unfinished.
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  remove:
+    name: remove build folders (windows-latest)
+    runs-on: windows-latest
+    # The command starts no further folder after 45 minutes, but one folder may take longer than that. How long 194 GiB take is not measured. If
+    # the job is ended all the same, the lines of the finished folders are in the log, and the next run finishes the rest.
+    timeout-minutes: 180
+    env:
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .cargo
+            .gitea
+            conformance
+            scripts
+            tools
+            crates
+            docs/benchmarks
+          filter: blob:none
+
+      # Git's bash from a private copy of the installed Git, before the first bash step.
+      - uses: ./.gitea/actions/git-private
+        with:
+          scope: kept
+
+      - uses: ./.gitea/actions/job-tmpdir
+
+      - name: Only the reviewed commit
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::commit is not 40 hex digits. Next: pass the whole number of the reviewed commit"; exit 1; }
+          here=$(git rev-parse HEAD) || exit 1
+          echo "this run: $here, reviewed: $COMMIT"
+          [ "$here" = "$COMMIT" ] || { echo "::error::this is not the reviewed commit. Next: have $here reviewed, or put the branch back to the reviewed one"; exit 1; }
+          # The later steps send what ./dev says through this.
+          account=${USERPROFILE##*[\\/]}
+          [[ "$account" =~ ^[A-Za-z0-9._\ -]+$ ]] || { echo "::error::the account's name is not known, so it could not be hidden. Nothing was done"; exit 1; }
+          printf 's/%s/<account>/Ig\n' "${account//./\\.}" > "$RUNNER_TEMP/hide.sed"
+
+      - name: Build this commit's ./dev
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+        run: |
+          set -o pipefail
+          ./dev ci build-jobs 1 2>&1 | sed -u -f "$RUNNER_TEMP/hide.sed"
+
+      - name: No other CI run
+        env:
+          GITEA_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -o pipefail
+          rc=0
+          said=$(./dev runs watch --once 2>&1 | sed -u -f "$RUNNER_TEMP/hide.sed") || rc=$?
+          ci=$(printf '%s\n' "$said" | sed -n '/^CI/,$p')
+          printf '%s\n' "$ci"
+          # Only this one answer lets a delete go on: the server was read, and the one unfinished run is this one.
+          runs=$(printf '%s\n' "$ci" | sed -n 's/^  run \([0-9][0-9]*\) .*/\1/p')
+          if [ "$rc" = 0 ] && [[ "$ci" =~ ^CI,\ asked\ [^$'\n']*,\ running:\ 1$'\n' ]] && [ "$runs" = "$GITHUB_RUN_ID" ]; then
+            echo "no other CI run is unfinished"
+          elif [ "$MODE" = delete ]; then
+            echo "::error::another CI run is unfinished, or that could not be read (exit $rc). Nothing was deleted. Next: wait for it, then start again"
+            exit 1
+          else
+            echo "::notice::a delete would stop here: another CI run is unfinished, or that could not be read (exit $rc)"
+          fi
+
+      - name: Remove the named folders
+        env:
+          NAMES: ${{ inputs.names }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          case "$NAMES" in *[!a-z0-9\ -]*) echo "::error::names holds something else than names and spaces"; exit 2;; esac
+          read -ra names <<< "$NAMES"
+          for n in "${names[@]}"; do case "$n" in -*) echo "::error::'$n' is an option, not a folder"; exit 2;; esac; done
+          apply=()
+          [ "$MODE" != delete ] || apply=(--apply)
+          df -h /c
+          set -o pipefail
+          rc=0
+          ./dev ci isolation remove-named "${names[@]}" --minutes 45 ${apply[@]+"${apply[@]}"} 2>&1 | sed -u -f "$RUNNER_TEMP/hide.sed" || rc=$?
+          df -h /c
+          case $rc in
+            0) echo "the command ended with 0 ($MODE): see the line of each folder";;
+            5) echo "::error::a folder was skipped or left, see the lines";;
+            6) echo "::error::a folder or the CI home could not be looked at, see the lines";;
+            *) echo "::error::the command ended with $rc";;
+          esac
+          exit $rc
+
+      - uses: ./.gitea/actions/job-tmpdir
+        if: always()
+        with:
+          mode: remove
