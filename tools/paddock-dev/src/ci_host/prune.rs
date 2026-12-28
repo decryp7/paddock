@@ -900,7 +900,7 @@ mod tests {
         if !paddock_testkit::file_rights_hold() {
             paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
         }
-        let (_d, dir) = scratch();
+        let (d, dir) = scratch();
         big(&dir, "debug", 100);
         big(&dir, "secret", 1);
         let shut = paddock_testkit::shut_folder(&dir.join("secret"), 0o000);
@@ -915,6 +915,8 @@ mod tests {
             "{out}"
         );
         drop(shut);
+        // The cap has renamed the folder, and nothing of it stays on the machine.
+        d.close().unwrap();
     }
 
     /// The places where agents' build folders lie: one that can't be looked at is named, and so is a size that is only a part.

@@ -2687,13 +2687,10 @@ mod tests {
                 said.push(l)
             });
             let left = ["a", "a.going/in/log", "b", "newest"].map(|p| d.path().join(p).try_exists().unwrap());
-            if left[1] {
-                // Its rights come back by the path they were taken at.
-                std::fs::rename(d.path().join("a.going"), d.path().join("a")).unwrap();
-            }
             drop(shut);
             assert!(said.len() == 1 && said[0].contains("a.going"), "{said:?}");
             assert_eq!(left, [false, true, false, true]);
+            d.close().unwrap();
         }
 
         /// A run that cannot say that it uses its folder (a file in the folder's place) hears why.

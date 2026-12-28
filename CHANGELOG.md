@@ -19,6 +19,8 @@ Conventional Commits; one semver tag for the whole repo.
   refuses the order), and says after how long it ended or that it is still there. It named a program after 0.9 s and looked no more. Why `du.exe` was still there in CI run 12987 is not known: on Windows 1,200 ends took 5 ms at
   most. Why the test's end had left it there is known: Git's bash starts its programs outside of the job that nextest gives a test.
 - C201 and C186 print the right rule number: C201 printed the number of a decision, C186 one of the playbook. A check that belongs to no rule prints none.
+- Every `./dev` command and option that our documents, scripts, workflows and code name exists: a test asks the command line's own definition. It found
+  three that didn't (`run-test --app`, `golden confirm`, `check --commits`); their texts are repaired.
 
 ### CI runners: idle job slots are emptied before a job is refused for the disk (roadmap 1714, part 1)
 

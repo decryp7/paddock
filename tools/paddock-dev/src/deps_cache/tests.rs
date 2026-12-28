@@ -343,13 +343,10 @@ fn eviction_passes_by_an_entry_that_cannot_be_removed() {
     big_entry(&c, d.path(), "node-modules-new", 100);
     let there = |n: &str| at(n).try_exists().unwrap();
     let (rest, whole) = (there("node-modules-old.going/payload"), there("node-modules-old"));
-    if rest {
-        // Its rights come back by the path they were taken at.
-        std::fs::rename(at("node-modules-old.going"), at("node-modules-old")).unwrap();
-    }
     drop(shut);
     assert!(rest && !whole && there("node-modules-new"));
     assert!(!there("node-modules-mid"), "the next one goes instead");
+    d.close().unwrap();
 }
 
 #[test]

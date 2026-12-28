@@ -657,16 +657,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn what_cannot_be_deleted_is_left_under_the_other_name() {
-        use std::os::unix::fs::PermissionsExt;
-        let (_d, root) = tree();
-        let rights = |p: &Path, mode| std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode));
-        rights(&root.join("a/b"), 0o555).unwrap();
-        if std::fs::write(root.join("a/b/probe"), "").is_ok() {
+        if !paddock_testkit::file_rights_hold() {
             paddock_testkit::not_measured!("this user may write everywhere (root)", "run it as an ordinary user");
         }
+        let (_d, root) = tree();
+        let shut = paddock_testkit::shut_folder(&root.join("a/b"), 0o555);
         let got = remove_under(&root, &root.join("a"), None);
+        drop(shut);
         assert!(!root.join("a").try_exists().unwrap(), "{got:?}");
-        rights(&root.join("a.going/b"), 0o755).unwrap();
         assert!(
             matches!(&got, Err(RemoveError::Failed(why)) if why.contains("what is left of it is in")),
             "{got:?}"
