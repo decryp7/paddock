@@ -1,6 +1,6 @@
 # Amendment to ADR 0062 section 3a (2026-12-28): one copy of the advisory list per audit, in place of `db-urls`
 
-- Status: Proposed 2026-12-28 (roadmap 1815).
+- Status: Accepted (user, 28 December 2026; roadmap 1815).
 - Amends: section 3a, "RustSec advisory database (L1)", and that part of WP-1c. The rest of section 3a (npm audit records, the rules of a release run)
   is untouched and not built.
 

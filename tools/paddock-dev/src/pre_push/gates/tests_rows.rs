@@ -1,7 +1,7 @@
 // Extracted from gates.rs (user decision 417): one file per gate row, so a row changes in one place.
 use super::super::skip::{NotHere, SkipReason};
 use super::{
-    Change, Facts, Gate, Need, Planned, app_of_workspace, build_dir, dev_run, gate, inactive_app, is_gate_workspace, strs,
+    Change, Facts, Gate, Need, Planned, app_of_workspace, build_dir, dev_run, gate, inactive_app, is_gate_workspace, named_build_dir, strs,
     touched_workspaces,
 };
 use serde_json::Value;
@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 /// `docs/test-cache.toml` has recorded two clean shadow runs; until then every package runs and the passes are recorded (shadow). The build
 /// folder goes in as cargo configuration (`--build-dir`), never as `CARGO_TARGET_DIR` (sccache hashes it).
 pub(super) fn test_cache_args(ws: &str, facts: &Facts, filter: &str) -> Vec<String> {
-    let dir = (facts.target_dir.is_some() || facts.kept_targets.is_some()).then(|| build_dir(facts, ws, None));
+    let dir = named_build_dir(facts, ws);
     test_cache_command(ws, dir.as_deref(), facts.nextest_config.get(ws).map(String::as_str), filter)
 }
 

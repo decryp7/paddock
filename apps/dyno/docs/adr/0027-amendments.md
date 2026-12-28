@@ -78,7 +78,7 @@ What the install does about what it can control (rule 55: one implementation, `p
   version and architecture in the signed trusted comment, so no older family-signed helper passes. The source and signature check
   runs before the helper prepares any folder or writes its configuration.
 
-## Proposed, 2026-12-26 (roadmap 1806): an update leaves the switch of the helper as it is
+## Accepted (user, 28 December 2026), written 2026-12-26 (roadmap 1806): an update leaves the switch of the helper as it is
 
 Until now every install ended with the helper switched on, also an update of one that the person had switched off in the system's settings.
 
@@ -99,7 +99,7 @@ Until now every install ended with the helper switched on, also an update of one
   helper sets itself.
 - Windows: an update that is refused before it touched the service also reads who may change the service itself. Rights that somebody changed are
   a proof, and the service is removed. Rights that can't be read are none; the message says so.
-- Two limits are proposed as they are. Another version that writes its registration between this install's write and its look right afterwards
+- Two limits were not put to the user on their own. Another version that writes its registration between this install's write and its look right afterwards
   counts as "not what was written", so its registration goes. And on macOS, when the folder of the program is missing, only the nearest folder
   that is there is judged, not the ones above it.
 

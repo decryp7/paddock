@@ -177,6 +177,9 @@ package. The repro tests are cherry-picked from `test/live-loss-repros`. Days ar
 - **Test first:** the two-takers, unsignallable-owner and live-owner-under-another-TZ repros. The stamp-equality repro is dropped: the stamp stops being an identity. New:
   `an_orphaned_install_still_holds_the_lock`, `nothing_started_after_release_has_descriptor_9`, `without_perl_the_old_lock_works`.
 - **Windows:** whether Git for Windows' `perl` can lock an inherited descriptor is not measured. The package's first step is that test; if it fails, Windows keeps (1) and the `mkdir` lock.
+  **Proposed amendment, 27 December 2026 (roadmap 1778):** it can, but such a lock counts inside one copy of Git only, and CI jobs use copies of their own. "Dead when we hold the kernel lock" then
+  took over from a living owner (3 of 3, run 12774). So on Windows neither (1), (2) nor the `mkdir` record is used: the whole install runs under a lock that Windows keeps
+  (`dev`, `toolchain_under_lock`), held by a program that lives as long as the install. macOS and Linux keep P6 as written.
 - **Transition:** none to end: the `mkdir` record is the fallback without `perl`.
 - **Size:** 1 to 1.75 (guess).
 

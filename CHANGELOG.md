@@ -19,6 +19,25 @@ Conventional Commits; one semver tag for the whole repo.
 - A new test file of `tests/it` that reads the repository, makes no folder and starts no program is refused until the profile has it. What this
   check does not see stands at `only_reads_the_tree`: an audit beside other tests, for example, still has to be named by hand.
 
+### One build of the developer tool per machine, and one build folder per worktree (roadmap 1778 and 1783)
+
+- `./dev`, Windows: the lock on building the tool holds for the whole machine, also between two copies of Git. Before, two CI jobs built the same tool at
+  the same time, over 3 minutes in a landing that changes it. A lock that can't be asked for ends the run; it is never taken for a free one.
+- `./dev`, Windows: one install of a compiler at a time on the whole machine. Before, a waiting run could take over from one that was still at work.
+  An older `./dev` doesn't know this lock: beside one, two installs are still possible.
+- `./dev`, when it has waited too long for a lock, names the process that holds it, or says that it isn't known.
+- `./dev` refuses a downloaded tool that doesn't fit its checksum, as before, and now says how long it is and what the server said about it.
+- `./dev` says when a build waits for another one's folder, and for how long. Without a folder for the lock it builds nothing.
+- `./dev ci run-test` runs its job with main's published tool, also on a branch that changes the tool: the job no longer builds a second one first.
+  The log and the result say whose tool ran. `--own-tool` takes the branch's own; a `measure/*` branch can't, and without main's tool it isn't started.
+- A `measure/*` branch starts no tool of its own in any CI job: `./dev` ends there before it builds or starts one, and `./dev ci dispatch` refuses such a
+  branch. This stops a mistake, not a person: a branch brings its own workflow file.
+- `./dev check --pre-push` in a worktree builds in the worktree's own recorded folders, the ones `./dev worktree build-dir` names. Before, it built in
+  `target` inside the worktree, everything a second time beside the builder's. `target` folders that are there already stay until the clean-up takes them.
+- `./dev worktree build-dir` also takes a workspace's path: `tools/paddock-dev` is `paddock-dev`.
+- Nightly: `C100` and the five fuzz jobs fetch `./dev` instead of building it, and so does Debrief's licence job. The fuzz jobs use the nightly compiler
+  only for the fuzzing. A test finds a job that starts `./dev` without the key for it.
+
 ### The developer tool: what can't be read isn't deleted, replaced or taken over (roadmap 1850)
 
 - A folder stays when the kind of something in it can't be read, because a git repository may be in it. It also stays when nobody can say where the

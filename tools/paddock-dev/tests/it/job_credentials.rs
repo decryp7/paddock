@@ -417,6 +417,40 @@ pub fn problems(doc: &Yaml, shared: &Shared) -> Found {
     found
 }
 
+/// Jobs that build `./dev` from source although they may download it: `<file> <job>`. All are Debrief's and run only while Debrief is active
+/// (docs/ci-active-apps.toml); they run `./dev` under a compiler that the store has no tool for. The list only shrinks.
+const BUILDS_ITS_TOOL: [&str; 4] = [
+    "debrief-bench.yml bench",
+    "debrief-bench.yml store-bench",
+    "debrief-corpus.yml evtx",
+    "debrief-fuzz.yml fuzz",
+];
+
+/// The jobs of a workflow that start `./dev` and whose first step to do so has no key for the store: they build the tool from source, about 3
+/// minutes each. A job that never downloads (`PADDOCK_DEV_DOWNLOAD: "0"`, the checks before a release) does that on purpose. Returns how many
+/// jobs start `./dev` and the names of those without the key.
+fn without_the_key(doc: &Yaml, shared: &Shared) -> (usize, Vec<String>) {
+    let starts_dev = Regex::new(r#"(?:^|[\s"'/])\.?/?dev["']?\s"#).unwrap();
+    let (mut seen, mut out) = (0, Vec::new());
+    for (id, job) in doc["jobs"].as_hash().into_iter().flatten() {
+        let steps = list(&job["steps"]);
+        let first = shared
+            .leaves(steps)
+            .into_iter()
+            .find(|l| starts_dev.is_match(&code_of(l.step["run"].as_str().unwrap_or_default())));
+        let Some(first) = first else { continue };
+        seen += 1;
+        let never = |y: &Yaml| y["env"]["PADDOCK_DEV_DOWNLOAD"].as_str() == Some("0");
+        let held = [&doc["env"], &job["env"], &steps[first.at]]
+            .iter()
+            .any(|y| secrets(y).contains(DOWNLOAD));
+        if !held && !never(doc) && !never(job) {
+            out.push(id.as_str().unwrap_or("?").to_string());
+        }
+    }
+    (seen, out)
+}
+
 /// Whether a step is exactly one `./dev` command: nothing chained to it, piped from it or substituted into it.
 fn one_dev_command(run: &str) -> bool {
     let run = run.trim();
@@ -506,6 +540,43 @@ fn no_workflow_shows_a_credential_to_the_packages_it_runs() {
     assert!(gone.is_empty(), "no longer found, remove it from {OPEN_LIST}: {gone:?}");
     let missed: Vec<_> = EXPECTED.iter().filter(|e| !jobs.contains(**e)).collect();
     assert!(missed.is_empty(), "not judged: {missed:?}; judged: {jobs:?}");
+}
+
+/// Nightly 12570 built `./dev` in six jobs, 19 minutes of Linux work: C100 had no key, and the five fuzz jobs ran `./dev` under the nightly
+/// compiler, for which the store has no tool.
+#[test]
+fn every_job_that_starts_dev_can_fetch_it() {
+    let shared = Shared::of_the_tree();
+    let (mut seen, mut found) = (0, Vec::new());
+    for (file, text) in crate::workflow_steps::workflows() {
+        let (n, jobs) = without_the_key(&parse(&text), &shared);
+        seen += n;
+        found.extend(jobs.into_iter().map(|j| format!("{file} {j}")));
+    }
+    assert!(seen > 40, "only {seen} jobs start ./dev: the scan is broken");
+    assert_eq!(
+        found, BUILDS_ITS_TOOL,
+        "give the job's first step that starts ./dev `PADDOCK_DEV_TOKEN: ${{{{ secrets.BUILD_INPUTS_TOKEN }}}}`; a job that has it now leaves BUILDS_ITS_TOOL"
+    );
+}
+
+/// The control: the real nightly and fuzz workflows without their key, and a job that takes it only after its first `./dev`.
+#[test]
+fn a_job_without_the_key_is_found() {
+    let shared = Shared::of_the_tree();
+    let found = |text: &str| without_the_key(&parse(text), &shared).1;
+    let texts: BTreeMap<String, String> = crate::workflow_steps::workflows().into_iter().collect();
+    let key = "PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}";
+    assert_eq!(found(&texts["app-fuzz.yml"].replace(key, "A: b")), ["fuzz"]);
+    assert!(found(&texts["nightly.yml"].replace(key, "A: b")).contains(&"c100".to_string()));
+    let job = |first: &str, second: &str| {
+        format!(
+            "jobs:\n  a:\n    steps:\n      - run: ./dev x\n        env: {{ {first} }}\n      - run: ./dev y\n        env: {{ {second} }}\n"
+        )
+    };
+    let with = "T: '${{ secrets.BUILD_INPUTS_TOKEN }}'";
+    assert_eq!(found(&job("", with)), ["a"]);
+    assert!(found(&job(with, "")).is_empty());
 }
 
 /// The findings of the list's text, without what closes them.

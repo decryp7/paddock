@@ -75,6 +75,13 @@ test('a job that builds from source never touches the cache: a download-saved bi
   assert.notEqual(run(root, ['no-download']).status, 0, 'a token and downloads on: the tool may be downloaded');
 });
 
+test('a job that runs main\'s tool and no other takes none from the cache and saves none', () => {
+  const r = run(fixture(), ['key'], { PADDOCK_DEV_EXACT_HASH: HASH });
+  assert.equal(r.status, 0, r.text);
+  assert.equal(r.out.usable, 'false');
+  assert.equal(r.out.key, undefined);
+});
+
 test('a checkout with uncommitted tool inputs is not cached: usable is false, never a made-up key', () => {
   const r = run(fixture({ state: 'dirty' }), ['key']);
   assert.equal(r.out.usable, 'false');

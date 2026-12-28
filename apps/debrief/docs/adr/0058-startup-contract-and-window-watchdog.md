@@ -1,6 +1,6 @@
 # 58. Start-up contract and window watchdog
 
-- Status: Proposed (2026-10-24)
+- Status: Overtaken by the removal of the web parts, roadmap 1706 (user, 28 December 2026). Proposed 2026-10-24.
 - Date: 2026-10-24
 - Related: Paddock rules 5, 10, 12, 17, 19, 34 and 40; Paddock lessons "Never await IPC or the backend before the first
   paint" and "Never show an empty window while the UI loads"; ADR 0050 (dialog windows); ADR 0016 (one error contract)

@@ -1,6 +1,6 @@
 # Amendment to ADR 0087 (2026-11-13, draft): the test VM runs tests the way the Windows CI runner does
 
-- Status: Proposed 2026-11-13. Nothing here is built. ADR 0087 (accepted 2026-11-10) is on
+- Status: Overtaken by the removal of the local test machines, `6c03e7eb5b` (user, 28 December 2026). Proposed 2026-11-13. Nothing here is built. ADR 0087 (accepted 2026-11-10) is on
   `origin/docs/adr-windows-gate-ratchets` (`db7782e01`) only; this amendment changes its §8 ("Not covered"), which lists
   "the runner account" as a difference only CI sees, and adds a step to its §1.1 guest part.
 - Related: ER-9 (fix locally first), ER-14 (never touch the CI runner PC from an agent), ER-33 (a probe must show it can

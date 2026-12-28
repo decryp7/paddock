@@ -1094,9 +1094,9 @@ and `expected.json`; the whole-tree answers are a ceiling per check and file, si
 `./dev check shell-baseline`. The other checks, the engine and the helpers they share stay in JavaScript until WP-10 of
 docs/plans/ci-in-rust.md (register entry `conformance-check-host`); C139 is the one check left with a module in both hosts.
 
-## Amendment (2026-12-20, Proposed): `PADDOCK_DEV_DOWNLOAD` has three meanings; `local` separates them
+## Amendment (2026-12-20, Overtaken: user, 28 December 2026): `PADDOCK_DEV_DOWNLOAD` has three meanings; `local` separates them
 
-Proposed in the branch `perf/bundle-legs-prebuilt-tool`; it changes nothing until it is accepted by the person who accepts this ADR.
+Status: Overtaken by the removal of the demo installers from CI on 23 December 2026 (user, 28 December 2026). The code for the value is still there. Proposed in the branch `perf/bundle-legs-prebuilt-tool`.
 The ADR's own text asks for a fresh build in release and tag jobs only (section 5, "releases build from source without shared caches";
 Decisions taken, item 2: "release and tag jobs always build fresh"). The variable `PADDOCK_DEV_DOWNLOAD=0` however stands for three
 things at once, and one value cannot say which is meant:
@@ -1133,9 +1133,9 @@ Not decided here: the Linux bundle legs build the tool with the garage image's `
 pinned 1.100.0, so their installers are built with another compiler than the tests run with and their tool hash is not the one the plan
 job caches; that is a separate item before the first app release, and it is not changed by this amendment.
 
-## Amendment (2026-12-21, Proposed): the Linux installer legs use the CI image and its pinned Rust
+## Amendment (2026-12-21, Overtaken: user, 28 December 2026): the Linux installer legs use the CI image and its pinned Rust
 
-Proposed in the branch `fix/bundle-pinned-compiler`, by the coordinator on 2026-12-21. It answers the item "Not decided here" at the end
+Status: Overtaken by the removal of the demo workflows on 23 December 2026 (user, 28 December 2026). For the real apps the question comes again with the new installer builder. Proposed in the branch `fix/bundle-pinned-compiler`, by the coordinator on 2026-12-21. It answers the item "Not decided here" at the end
 of the amendment of 2026-12-20.
 
 - **What was found.** The Linux legs of ci.yml's `bundle` job and of `shell-demo-release.yml` and `workbench-demo-release.yml` ran in the
@@ -1168,9 +1168,9 @@ of the amendment of 2026-12-20.
   The `gates` jobs of `shell-demo-release.yml` and `workbench-demo-release.yml` moved to the CI image with the installers and set no
   override. `debrief-fuzz.yml` sets a dated nightly on purpose.
 
-## Amendment (2026-12-24, Proposed): the release path runs the one implementation; no shell twin is left
+## Amendment (2026-12-24, Accepted: user, 28 December 2026): the release path runs the one implementation; no shell twin is left
 
-Proposed (roadmap entry 1132, design part 11). The code is on main since `d5ac22f513`; the acceptance by the user is still open.
+Status: Accepted (user, 28 December 2026; roadmap entry 1132, design part 11). The code is on main since `d5ac22f513`.
 It supersedes the sentence of the amendment of 2026-11-12 that lets an action keep its shell steps for release, rule 54 and tag
 runs "until the release-path lane" (G.7's guard), and the plan's WP-1 text that names `conformance/ci/kit.sh` as the switch.
 

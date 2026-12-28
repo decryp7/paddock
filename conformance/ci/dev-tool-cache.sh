@@ -158,6 +158,11 @@ cmd_key() {
     echo "- dev-tool cache: not used (this job builds ./dev from source: PADDOCK_DEV_DOWNLOAD=0, or no read token in this step's environment, or PADDOCK_DEV_FRESH=1)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
     return 0
   fi
+  if [ -n "${PADDOCK_DEV_EXACT_HASH:-}" ]; then
+    echo "dev-tool-cache: this job runs main's tool $PADDOCK_DEV_EXACT_HASH from main's store and no other, so no cached binary is restored or saved."
+    out usable false
+    return 0
+  fi
   # `./dev --wrapper-hash` prints the hash and `clean` or `dirty` on standard output (two lines; the inputs line is on standard error).
   # Reading line 2 and 3 here once made every Linux job miss the cache without a word (run 8509). A shape that is not exactly that is
   # an error, never a quiet miss (ER-33): the tool then builds in every job and the cost is invisible.

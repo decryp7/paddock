@@ -142,11 +142,15 @@ fn place_new(bin: &Path, path: &Path) -> std::io::Result<()> {
     })
 }
 
-/// Whether `root` is one of the cache's folders: its builds (`bin`, `bin-source`) or a run's own holds (`held`). A program started from
+/// The folders of the cache that hold programs: what was built or downloaded (`bin`), what main's store gave to a job that may use nothing
+/// else (`bin-main`), what a release built from source (`bin-source`), and the runs' own holds (`held`).
+const FOLDERS: [&str; 4] = ["bin", "bin-main", "bin-source", "held"];
+
+/// Whether `root` is one of the cache's folders: its programs or a run's own holds (`held`). A program started from
 /// a hold (a detached run its parent started from the parent's own hold, user decision 323) holds itself again, so it does not lose
 /// its binary when the parent ends and releases its hold.
 fn in_cache_roots(home: &Path, root: &Path) -> bool {
-    ["bin", "bin-source", "held"].iter().any(|b| root == home.join(b))
+    FOLDERS.iter().any(|b| root == home.join(b))
 }
 
 /// The cache entry `bin` sits in (`<home>/bin*/<entry>/<tool>`): the folder under `held/` its holds go in, which `./dev`'s prune
@@ -372,7 +376,7 @@ pub fn hold_self(env: &HashMap<String, String>) -> Option<&'static Path> {
         .get_or_init(|| {
             let me = std::env::current_exe().ok()?;
             let home = home(env).ok()?;
-            let cached = ["bin", "bin-source", "held"].iter().any(|b| me.starts_with(home.join(b)));
+            let cached = FOLDERS.iter().any(|b| me.starts_with(home.join(b)));
             if !cached {
                 return None;
             }

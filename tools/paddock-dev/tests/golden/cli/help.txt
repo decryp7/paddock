@@ -1143,6 +1143,9 @@ Options:
       --rehearsal
           Take the path of a release tag without a tag: `./dev` is built from source, no shared cache is read, and the run fails when that did not happen. Nothing is signed, published or tagged. Use it on a branch that changes what the shared CI steps do on a release
 
+      --own-tool
+          Run the job with the branch's own `./dev`, built from source, instead of main's published one. Only for a branch that changes the tool together with something the job reads with it (an action, a register, `paddock.ci.json`). Refused on a `measure/*` branch
+
       --new
           Instead of one named test: the Rust tests this branch adds or renamed since `--base`, run on Linux and on Windows from the pushed branch head, each repeated `--stress` times (default 20 with `--new`), one run per workspace and system (`run_test::new`). Nothing found exits 0; too many or unreadable is not measured
 

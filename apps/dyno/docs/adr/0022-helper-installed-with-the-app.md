@@ -1,6 +1,6 @@
 # 22. The privileged helper is installed with the app, from a protected folder
 
-- Status: Proposed for Dyno 1.1 (deferred from 1.0 on 2026-10-28: the user chose no helper in 1.0). Dyno 1.0 ships
+- Status: Overtaken by ADR 0027 (user, 28 December 2026). Proposed for Dyno 1.1 (deferred from 1.0 on 2026-10-28: the user chose no helper in 1.0). Dyno 1.0 ships
   without the privileged helper. It runs with the user's rights only, is signed with the family updater key, and
   updates per user through the normal Tauri updater. The design below, including the decisions it records for "1.0"
   (D1, D2, D5, D6), now applies to Dyno 1.1 and must be confirmed again for it.

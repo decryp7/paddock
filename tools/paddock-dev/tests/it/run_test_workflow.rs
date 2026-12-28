@@ -812,6 +812,48 @@ fn the_proof_step_refuses_a_job_that_ran_as_a_branch_does() {
     }
 }
 
+/// `ci run-test` asks the store for the files that `dev` downloads and main's CI writes.
+#[test]
+fn the_store_is_the_one_that_dev_reads_and_mains_ci_writes() {
+    use paddock_dev::ci_runs::run_test::{Os, TOOL_STORE};
+    let text = |p: &str| std::fs::read_to_string(repo_root().join(p)).unwrap();
+    let store = TOOL_STORE.strip_suffix("/paddock-dev").unwrap();
+    let line = format!("_main=${{PADDOCK_DEV_PACKAGES:-{}/{store}}}", paddock_dev::ci_server::REAL);
+    assert!(text("dev").contains(&line), "{line}");
+    for os in [Os::Linux, Os::Macos, Os::Windows] {
+        let file = format!("{}:{}", os.input(), os.tool_file());
+        assert!(text("conformance/ci/dev-tool-publish.sh").contains(&file), "{file}");
+    }
+}
+
+/// Main's tool reaches every `./dev` of the job, and a measurement branch without it stops before anything of the branch runs.
+#[cfg(unix)]
+#[test]
+fn a_measurement_branch_without_mains_tool_stops_at_the_input_check() {
+    let real = workflow();
+    let doc = &YamlLoader::load_from_str(&real).unwrap()[0];
+    let env = &doc["jobs"]["run-test"]["env"];
+    assert_eq!(env["PADDOCK_DEV_EXACT_HASH"].as_str(), Some("${{ inputs.tool_hash }}"));
+    assert_eq!(env["OWN_TOOL"].as_str(), Some("${{ inputs.own_tool }}"));
+    let check = |git_ref: &str, hash: &str| {
+        run_step(
+            "Check the inputs",
+            "unused",
+            &[
+                ("WORKSPACE", "crates"),
+                ("STRESS", "1"),
+                ("FILTER", "test(=a)"),
+                ("GITHUB_REF", git_ref),
+                ("PADDOCK_DEV_EXACT_HASH", hash),
+            ],
+        )
+    };
+    let (ok, said) = check("refs/heads/measure/x", "");
+    assert!(!ok && said.contains("runs only with main's tool"), "{said}");
+    assert!(check("refs/heads/measure/x", "ab12").0);
+    assert!(check("refs/heads/fix/x", "").0);
+}
+
 /// A rehearsal that was asked for and did not reach the job's environment, or runs on a real tag, stops before anything else.
 #[cfg(unix)]
 #[test]

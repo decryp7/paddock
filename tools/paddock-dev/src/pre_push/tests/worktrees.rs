@@ -73,7 +73,7 @@ fn a_pushed_commit_is_checked_out_in_a_throw_away_worktree_that_is_removed() {
 fn a_kept_build_folder_per_workspace_is_used_when_the_caller_sets_none() {
     let mut f = facts();
     f.target_dir = None;
-    f.kept_targets = Some("/work/pre-push/targets/".into());
+    f.builds = BuildsIn::Shared("/work/pre-push/targets".into());
     let planned = plan_gates(&plan(), &change(&["crates/a.rs", "apps/dyno/src/a.rs"]), &f);
     let args = |id: &str| run_gates(&planned).into_iter().find(|g| g.id == id).unwrap().args.join(" ");
     assert!(args("clippy crates").contains("--config build.target-dir='/work/pre-push/targets/crates'"));
@@ -330,10 +330,20 @@ fn every_building_row_locks_the_folder_cargo_builds_in() {
         }
     }
     let change = change(&["crates/a.rs", "apps/dyno/src/a.rs", "tools/paddock-dev/src/a.rs"]);
-    for (target_dir, kept) in [(None, None), (Some("/t/"), None), (None, Some("/kept/"))] {
+    let own = BuildsIn::Worktree {
+        dev_targets: "/dev-targets".into(),
+        worktree: "/dev-targets/wt/one".into(),
+    };
+    for (target_dir, kept) in [
+        (None, BuildsIn::Checkout),
+        (Some("/t/"), BuildsIn::Checkout),
+        (Some("/t/"), own.clone()),
+        (None, BuildsIn::Shared("/kept/".into())),
+        (None, own),
+    ] {
         let mut f = facts();
         f.target_dir = target_dir.map(String::from);
-        f.kept_targets = kept.map(String::from);
+        f.builds = kept.clone();
         let planned = plan_gates(&plan(), &change, &f);
         let building: Vec<&Gate> = run_gates(&planned)
             .into_iter()
