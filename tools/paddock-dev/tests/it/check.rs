@@ -1196,3 +1196,21 @@ fn the_shared_file_list_is_what_git_tracks_and_untracked_files_come_by_a_second_
     let named = lister_run(Some(vec!["u/c.rs".into()]), d.path());
     assert_eq!(named, vec![pair("u/c.rs", "tracked")], "a --files run reads the file it names");
 }
+
+/// A check whose title names its rule has that number in its rule field: C187 kept 0 after its rule got the number 105, and
+/// `./dev conformance --json` and every finding said "rule 0".
+#[test]
+fn a_check_whose_title_names_a_rule_has_that_number_in_its_rule_field() {
+    let mut named = 0;
+    let wrong: Vec<String> = registry()
+        .iter()
+        .filter_map(|c| {
+            let digits: String = c.title().split_once("(rule ")?.1.chars().take_while(char::is_ascii_digit).collect();
+            let rule: u32 = digits.parse().ok()?;
+            named += 1;
+            (c.rule() != rule).then(|| format!("{}: the title says rule {rule}, the field says {}", c.id(), c.rule()))
+        })
+        .collect();
+    assert!(named > 0, "no title names a rule: the test looked at nothing");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
