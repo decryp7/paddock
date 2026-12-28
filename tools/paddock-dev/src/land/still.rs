@@ -46,7 +46,7 @@ pub fn still_to_add(root: &Path, branch: &str, main: Option<&str>) -> Result<Vec
     let rules = git.text_at(head, RULES_FILE)?.unwrap_or_default();
     let unnumbered = placeholders(&rules);
     if !unnumbered.is_empty() {
-        to_add.push(format!("the numbers of the new rules {}", unnumbered.join(", ")));
+        to_add.push(format!("a number for each new rule: {}", unnumbered.join(", ")));
     }
     let used = paddock_approvals::used_up(&growth_at(&git, main)?, &growth_at(&git, head)?);
     if !used.is_empty() {
@@ -101,7 +101,7 @@ mod tests {
         let ask = |branch: &str, main: Option<&str>| still_to_add(dir, branch, main);
         assert_eq!(ask("ready", None).unwrap(), Vec::<String>::new());
         assert_eq!(ask("behind", None).unwrap(), [format!("a merge of main {}", short(&main))]);
-        assert_eq!(ask("rules", None).unwrap(), ["the numbers of the new rules NEW-look-twice"]);
+        assert_eq!(ask("rules", None).unwrap(), ["a number for each new rule: NEW-look-twice"]);
         assert_eq!(ask("used", None).unwrap(), ["the removal of the used-up growth records of C1"]);
         // Against the main that land names, a main that has moved since adds nothing.
         let old = git(&["rev-parse", "behind"]).trim().to_string();
