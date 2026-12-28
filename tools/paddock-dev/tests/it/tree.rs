@@ -630,7 +630,7 @@ fn debrief_yml_takes_a_rerun_of_its_failures() {
         .replace("\r\n", "\n");
     let wf = paddock_dev::plan_gitea::workflow_jobs(&text).expect("debrief.yml splits into jobs (no YAML-anchor look-alikes)");
     let templates = name_templates(&text);
-    let needs = job_needs(&text);
+    let needs = job_needs(&text).unwrap();
     let app = APP_WORKFLOWS.iter().find(|a| a.file == "debrief.yml").unwrap();
     for (key, body) in &wf.jobs {
         assert!(templates.iter().any(|(k, _)| k == key), "{key} has a name");

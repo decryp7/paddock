@@ -209,19 +209,8 @@ pub fn candidates_in(root: &Path, w: &World, workspace: &str, os: &str) -> Resul
         )));
     }
     let world = &w.world;
-    let text = crate::repo_model::hash::text_in(root);
-    let tree = crate::repo_model::hash::Tree {
-        files: &world.files,
-        text: &text,
-    };
-    let vars = crate::repo_model::hash::env_pairs();
-    let ctx = crate::repo_model::hash::HashEnv {
-        env: &crate::repo_model::hash::env_text,
-        vars: &vars,
-        os,
-    };
     let nodes: Vec<String> = ts.iter().map(|t| t.node.clone()).collect();
-    let hashes = crate::repo_model::hash::node_hashes(&crate::input_hash::Real, &ctx, root, world, &tree, &nodes)?;
+    let hashes = crate::repo_model::hash::of_checkout(&crate::input_hash::Real, root, world, os, &nodes)?;
     let covered = super::cover_blind(blind_reads(&w.graph.cargo, world.model.blind()), &world.test_reads);
     let blind = super::spread_blind(&world.model, &covered.open);
     ts.into_iter()
@@ -1112,7 +1101,7 @@ fn shadow_run(a: &TestCacheArgs, root: &Path) -> Result<Report, CliError> {
             run.conclusion
         ));
     }
-    let jobs = match client.timed_jobs(id) {
+    let jobs = match client.all_jobs(id) {
         Ok(Some(j)) => j,
         Ok(None) => return not_measured(format!("run {id} has no job list")),
         Err(e) => return not_measured(format!("the jobs of run {id} could not be read: {e}")),

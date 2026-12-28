@@ -41,28 +41,12 @@ pub struct Tree<'a> {
 }
 
 /// [`Tree::text`] of the checkout at `root`.
-pub fn text_in(root: &Path) -> impl Fn(&str) -> Result<Option<String>, String> + '_ {
+fn text_in(root: &Path) -> impl Fn(&str) -> Result<Option<String>, String> + '_ {
     move |file| match there(std::fs::read_to_string(root.join(file))) {
         There::Yes(text) => Ok(Some(text)),
         There::No => Ok(None),
         There::NotKnown(why) => Err(why.to_string()),
     }
-}
-
-/// A name or a value of the environment as a hash holds it: one that is not Unicode stands there in its escaped form. Left out, it would
-/// give the hash of an environment without it.
-fn whole(text: std::ffi::OsString) -> String {
-    text.into_string().unwrap_or_else(|raw| format!("{raw:?}"))
-}
-
-/// One variable of this process for [`HashEnv::env`].
-pub fn env_text(name: &str) -> Option<String> {
-    std::env::var_os(name).map(whole)
-}
-
-/// This process's environment for [`HashEnv::vars`].
-pub fn env_pairs() -> Vec<(String, String)> {
-    std::env::vars_os().map(|(name, value)| (whole(name), whole(value))).collect()
 }
 
 /// The folder a runner configuration file configures: its own folder, without the `.config` of nextest's.
@@ -150,6 +134,26 @@ pub struct HashEnv<'a> {
     pub vars: &'a [(String, String)],
     /// The operating system the hash is for.
     pub os: &'a str,
+}
+
+/// The hashes of `nodes` in the checkout at `root`, with the environment of this process: the one way from a checkout to a hash.
+pub fn of_checkout(
+    exec: &dyn Exec,
+    root: &Path,
+    world: &World,
+    os: &str,
+    nodes: &[String],
+) -> Result<BTreeMap<String, NodeHash>, CliError> {
+    let ctx = HashEnv {
+        env: &crate::process_env::env_text,
+        vars: &crate::process_env::env_pairs(),
+        os,
+    };
+    let tree = Tree {
+        files: &world.files,
+        text: &text_in(root),
+    };
+    node_hashes(exec, &ctx, root, world, &tree, nodes)
 }
 
 type Build<'a> = dyn Fn(&str, &BTreeMap<String, NodeHash>) -> (String, bool) + 'a;
@@ -541,18 +545,7 @@ mod tests {
     #[test]
     fn a_text_that_cannot_be_read_stops_the_hash_and_a_missing_one_does_not() {
         let (fake, w) = (Fake::new(), world());
-        let hash = |root: &std::path::Path| {
-            let ctx = HashEnv {
-                env: &|_| None,
-                vars: &[],
-                os: "macos",
-            };
-            let tree = Tree {
-                files: &w.files,
-                text: &text_in(root),
-            };
-            node_hashes(&fake, &ctx, root, &w, &tree, &["crate:crates/a".to_string()])
-        };
+        let hash = |root: &std::path::Path| of_checkout(&fake, root, &w, "macos", &["crate:crates/a".to_string()]);
         let tmp = tempfile::tempdir().unwrap();
         assert!(hash(tmp.path()).is_ok(), "control: no file is there");
         for file in ["crates/a/build.rs", "crates/b/build.rs", "crates/a/paddock.ci.json"] {
@@ -566,12 +559,36 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn a_value_that_is_not_unicode_goes_into_the_hash_in_its_escaped_form() {
+    fn a_variable_that_is_not_unicode_changes_the_hash_of_a_checkout() {
         use std::os::unix::ffi::OsStringExt;
-        let raw = |bytes: &[u8]| whole(std::ffi::OsString::from_vec(bytes.to_vec()));
-        assert_eq!(raw(b"plain"), "plain");
-        assert_ne!(raw(&[0xff]), raw(&[0xfe]));
-        assert!(!raw(&[0xff]).is_empty());
+        const NAME: &str = "PADDOCK_SETUP_PRODUCT";
+        const ROOT: &str = "PADDOCK_TEST_HASH_ROOT";
+        // This test starts itself, once for each value: the environment is the process's own.
+        if let Some(root) = std::env::var_os(ROOT) {
+            let node = "crate:crates/a".to_string();
+            let all = of_checkout(&Fake::new(), Path::new(&root), &world(), "macos", std::slice::from_ref(&node)).unwrap();
+            println!("hash={}", all[&node].hash);
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("crates/a")).unwrap();
+        let script = format!("println!(\"cargo:rerun-if-env-changed={NAME}\");");
+        std::fs::write(tmp.path().join("crates/a/build.rs"), script).unwrap();
+        let hash = |value: Option<&[u8]>| {
+            let mut own = paddock_testkit::process::TestCommand::new(std::env::current_exe().unwrap());
+            own.args(["--exact", "--nocapture"])
+                .arg("repo_model::hash::tests::a_variable_that_is_not_unicode_changes_the_hash_of_a_checkout")
+                .env(ROOT, tmp.path());
+            if let Some(value) = value {
+                own.env(NAME, std::ffi::OsString::from_vec(value.to_vec()));
+            }
+            let out = own.output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout).into_owned();
+            let hash = said.lines().find_map(|l| l.split_once("hash=")).map(|(_, hash)| hash.to_string());
+            hash.unwrap_or_else(|| panic!("{said}{}", String::from_utf8_lossy(&out.stderr)))
+        };
+        let hashes = [None, Some(b"plain".as_slice()), Some(&[0xff]), Some(&[0xfe])].map(hash);
+        assert_eq!(hashes.iter().collect::<BTreeSet<_>>().len(), 4, "each its own: {hashes:?}");
     }
 
     #[test]

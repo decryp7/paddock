@@ -127,8 +127,8 @@ fn narrowed(id: &str, s: &Selection, reached: &Reached, world: &World, contract:
     if !files.is_empty() {
         let mut placed: BTreeSet<&str> = BTreeSet::new();
         for (phase, lines) in phases_of(contract) {
-            // conformance: dropped-error — the project then runs whole, and `./dev ci run` stops at the same line and says why
-            let Ok(lines) = crate::ci_run::expand(&lines) else { return None };
+            let not_known = format!("dev plan: {id} runs whole: the lines of its phase `{phase}` are not known");
+            let lines = crate::log_text::or_warn(crate::ci_run::expand(&lines), &not_known)?;
             for (runner, list) in &files {
                 let one = BTreeMap::from([(runner.clone(), list.clone())]);
                 if narrow_lines(&lines, &one).1 > 0 {

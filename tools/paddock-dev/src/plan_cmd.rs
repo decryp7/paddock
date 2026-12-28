@@ -222,18 +222,7 @@ fn hash(root: &Path, nodes: Option<&str>) -> Result<Report, CliError> {
     let history = GitHistory::new(root);
     let graph = crate::plan::read_graph(root, &history).map_err(|e| fail(e.to_string()))?;
     let world = crate::repo_model::build_world(root, &history, &graph, None).map_err(fail)?;
-    let text = crate::repo_model::hash::text_in(root);
-    let tree = crate::repo_model::hash::Tree {
-        files: &world.files,
-        text: &text,
-    };
-    let vars = crate::repo_model::hash::env_pairs();
-    let ctx = crate::repo_model::hash::HashEnv {
-        env: &crate::repo_model::hash::env_text,
-        vars: &vars,
-        os: std::env::consts::OS,
-    };
-    let hashes = crate::repo_model::hash::node_hashes(&crate::input_hash::Real, &ctx, root, &world, &tree, &nodes)?;
+    let hashes = crate::repo_model::hash::of_checkout(&crate::input_hash::Real, root, &world, std::env::consts::OS, &nodes)?;
     let lines: Vec<String> = hashes
         .values()
         .map(|h| format!("{} {}{}", h.hash, h.node, if h.dirty { " (uncommitted changes)" } else { "" }))

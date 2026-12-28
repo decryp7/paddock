@@ -25,6 +25,7 @@
 //!
 //! The pure core is here ([`nextest_failures`], [`classify`], [`SincePlan`]); [`GiteaRuns`] reads a run through the Gitea API.
 
+use crate::ci_runs::client::{Client, TimedJob};
 use crate::http::Http;
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
@@ -505,31 +506,24 @@ pub fn is_plan_name(name: &str) -> bool {
     name == "plan" || name.starts_with("plan ")
 }
 
-/// The `needs:` of each job of a workflow (`needs: [plan, rust-lint]` or `needs: plan`), in file order.
-pub fn job_needs(workflow: &str) -> Vec<(String, Vec<String>)> {
+/// The `needs:` of each job of a workflow (`needs: [plan, rust-lint]` or `needs: plan`), in file order. A workflow that cannot be split
+/// into jobs, and a `needs:` in another form, is an error: the job would seem to need nothing.
+pub fn job_needs(workflow: &str) -> Result<Vec<(String, Vec<String>)>, String> {
     static NEEDS: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^ {4}needs: *(?:\[([^\]]*)\]|([A-Za-z0-9_-]+))\s*$"));
-    workflow_jobs(workflow)
-        .map(|w| {
-            w.jobs
-                .into_iter()
-                .map(|(k, text)| {
-                    let needs = NEEDS
-                        .captures(&text)
-                        .map(|m| {
-                            m.get(1)
-                                .or(m.get(2))
-                                .map_or("", |x| x.as_str())
-                                .split(',')
-                                .map(|n| n.trim().to_string())
-                                .filter(|n| !n.is_empty())
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    (k, needs)
-                })
-                .collect()
+    let jobs = workflow_jobs(workflow).ok_or("it cannot be split into its jobs")?.jobs;
+    jobs.into_iter()
+        .map(|(job, text)| {
+            let needs = match NEEDS.captures(&text) {
+                Some(m) => m.get(1).or(m.get(2)).map_or("", |x| x.as_str()),
+                None if text.lines().any(|l| l.starts_with("    needs:")) => {
+                    return Err(format!("the `needs:` of its job {job} is neither a name nor a list in brackets"));
+                }
+                None => "",
+            };
+            let needs = needs.split(',').map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+            Ok((job, needs.collect()))
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 /// A matrix leg of a failed job, read from its display name (`crate (macos-latest)`, `app dyno (ubuntu-latest, e2e-1)`,
@@ -597,32 +591,21 @@ pub struct RunJob {
     pub failed_steps: Vec<String>,
 }
 
-impl RunJob {
-    /// The jobs of a `GET .../actions/runs/<id>/jobs` answer.
-    pub fn list(body: &Value) -> Vec<RunJob> {
-        body["jobs"]
-            .as_array()
-            .map(|jobs| {
-                jobs.iter()
-                    .map(|j| RunJob {
-                        id: j["id"].as_u64().unwrap_or(0),
-                        name: j["name"].as_str().unwrap_or("").to_string(),
-                        outcome: JobOutcome::from_api(j["conclusion"].as_str().or(j["status"].as_str()).unwrap_or("")),
-                        failed_steps: j["steps"]
-                            .as_array()
-                            .map(|s| {
-                                s.iter()
-                                    .filter(|s| s["conclusion"] == "failure")
-                                    .filter_map(|s| s["name"].as_str().map(str::to_string))
-                                    .collect()
-                            })
-                            .unwrap_or_default(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+impl From<TimedJob> for RunJob {
+    fn from(j: TimedJob) -> RunJob {
+        RunJob {
+            id: j.id,
+            name: j.name,
+            outcome: match j.outcome {
+                JobOutcome::Unfinished => JobOutcome::from_api(&j.status),
+                ended => ended,
+            },
+            failed_steps: j.failed_steps,
+        }
     }
+}
 
+impl RunJob {
     /// Whether the job reruns on its own: a failure, a cancel, a job that never finished or ended in a word this reader does not
     /// know. A pass does not; a skipped job does not on its own either: it reruns only after a job it needs
     /// ([`SincePlan::add_skipped_dependents`]).
@@ -855,6 +838,7 @@ impl SincePlan {
             None => Err("the run has no plan job".into()),
         };
         let declared = match plan_log.as_deref().map(crate::run_scope::read) {
+            Ok(Some(Ok(line))) if line.expected.is_empty() => Err("the scope line of the plan job's log names no job".into()),
             Ok(Some(line)) => line.map(|d| d.expected),
             Ok(None) => Err("the plan job's log has no scope line".into()),
             Err(why) => Err(format!("the plan job's log could not be read ({why})")),
@@ -916,8 +900,27 @@ impl SincePlan {
 
     /// Adds the jobs that were skipped because a job they `need` failed (Debrief's installers and real-app smoke after a failed
     /// `rust-lint`): they never ran, so they rerun whole after it. Repeated until nothing is added; the plan job is not a
-    /// reason (its failure plans everything).
-    pub fn add_skipped_dependents(&mut self, jobs: &[RunJob], needs: &[(String, Vec<String>)]) {
+    /// reason (its failure plans everything). A skipped job that neither the scope line nor `templates` knows may be one of them:
+    /// everything reruns.
+    pub fn add_skipped_dependents(&mut self, jobs: &[RunJob], templates: &[(String, String)], needs: &[(String, Vec<String>)]) {
+        if self.reruns.is_empty() {
+            return;
+        }
+        let mut skipped = Vec::new();
+        for j in jobs.iter().filter(|j| j.outcome == JobOutcome::Skipped) {
+            let (key, leg) = match crate::run_scope::lookup(&self.expected, &j.name, None) {
+                Some(found) => (found.job, found.leg),
+                // A job whose matrix was never made keeps the name that the workflow wrote.
+                None => match templates.iter().find(|(_, name)| *name == j.name) {
+                    Some((key, _)) => (key.clone(), None),
+                    None => {
+                        self.everything = Some(format!("which job the skipped \"{}\" was is not known", j.name));
+                        return;
+                    }
+                },
+            };
+            skipped.push((j, key, leg));
+        }
         let never: &[&str] = APP_WORKFLOWS
             .iter()
             .find(|a| a.file == self.workflow)
@@ -925,19 +928,13 @@ impl SincePlan {
         loop {
             let failed: BTreeSet<String> = self.reruns.iter().filter_map(|r| r.key.clone()).collect();
             let mut added = false;
-            for j in jobs.iter().filter(|j| j.outcome == JobOutcome::Skipped) {
-                if self.reruns.iter().any(|r| r.id == j.id) {
+            for (j, key, leg) in &skipped {
+                if never.contains(&key.as_str()) || self.reruns.iter().any(|r| r.id == j.id) {
                     continue;
                 }
-                let Some(key) = crate::run_scope::lookup(&self.expected, &j.name, None)
-                    .map(|f| f.job)
-                    .filter(|k| !never.contains(&k.as_str()))
-                else {
-                    continue;
-                };
                 let Some(need) = needs
                     .iter()
-                    .find(|(k, _)| *k == key)
+                    .find(|(k, _)| k == key)
                     .and_then(|(_, n)| n.iter().find(|n| *n != "plan" && failed.contains(*n)))
                 else {
                     continue;
@@ -945,8 +942,8 @@ impl SincePlan {
                 self.reruns.push(Rerun {
                     id: j.id,
                     name: j.name.clone(),
-                    leg: leg_of(&key, crate::run_scope::lookup(&self.expected, &j.name, None).and_then(|f| f.leg)),
-                    key: Some(key),
+                    leg: leg_of(key, *leg),
+                    key: Some(key.clone()),
                     scope: Scope::Job(format!("it did not run: {need}, which it needs, failed")),
                     vitest: Vec::new(),
                 });
@@ -1199,7 +1196,8 @@ impl SincePlan {
 /// Reads a run through the Gitea API (`/api/v1/repos/<repo>/actions/...`). The token travels in a header only.
 pub struct GiteaRuns<'a> {
     http: &'a mut dyn Http,
-    api: String,
+    server: String,
+    repo: String,
     token: String,
 }
 
@@ -1208,37 +1206,34 @@ impl<'a> GiteaRuns<'a> {
     pub fn new(http: &'a mut dyn Http, server: &str, repo: &str, token: String) -> GiteaRuns<'a> {
         GiteaRuns {
             http,
-            api: format!("{}/api/v1/repos/{repo}/actions", server.trim_end_matches('/')),
+            server: server.to_string(),
+            repo: repo.to_string(),
             token,
         }
     }
 
-    /// The run's details (`status`, `path`, `head_sha`).
-    pub fn run(&mut self, id: u64) -> Result<Value, String> {
-        self.http.get_json(&format!("{}/runs/{id}", self.api), &self.token)
+    fn api(&self) -> String {
+        format!("{}/api/v1/repos/{}/actions", self.server.trim_end_matches('/'), self.repo)
     }
 
-    /// Every job of the run, page by page (the server caps a page at 50).
+    /// The run's details (`status`, `path`, `head_sha`).
+    pub fn run(&mut self, id: u64) -> Result<Value, String> {
+        self.http.get_json(&format!("{}/runs/{id}", self.api()), &self.token)
+    }
+
+    /// Every job of the run ([`Client::all_jobs`]); a list that is not whole is an error.
     pub fn jobs(&mut self, id: u64) -> Result<Vec<RunJob>, String> {
-        let mut out = Vec::new();
-        for page in 1..=20 {
-            let body = self
-                .http
-                .get_json(&format!("{}/runs/{id}/jobs?limit=50&page={page}", self.api), &self.token)?;
-            let jobs = RunJob::list(&body);
-            let got = jobs.len();
-            out.extend(jobs);
-            let total = body["total_count"].as_u64().unwrap_or(0) as usize;
-            if got == 0 || out.len() >= total {
-                return Ok(out);
-            }
-        }
-        Err("the run has more than 1000 jobs".into())
+        let jobs = Client::new(self.http, &self.server, &self.repo, &self.token).all_jobs(id)?;
+        Ok(jobs
+            .ok_or("the server has no list of them")?
+            .into_iter()
+            .map(RunJob::from)
+            .collect())
     }
 
     /// A job's log.
     pub fn log(&mut self, job: u64) -> Result<String, String> {
-        self.http.get_text(&format!("{}/jobs/{job}/logs", self.api), &self.token)
+        self.http.get_text(&format!("{}/jobs/{job}/logs", self.api()), &self.token)
     }
 }
 
@@ -1265,6 +1260,12 @@ pub fn since_run(
     let all = jobs.len();
     let failed = jobs.iter().filter(|j| j.reruns()).count();
     log(&format!("run {id} ({path}): {all} jobs, {failed} failed"));
+    let ended = run["conclusion"].as_str().unwrap_or(status);
+    if failed == 0 && matches!(ended, "failure" | "cancelled") {
+        return Err(format!(
+            "run {id} ended with {ended}, and its list of {all} jobs names none that failed, so what to rerun is not known. Next step: look at the run on the server, and start a full run"
+        ));
+    }
     let started = std::time::Instant::now();
     let plan = SincePlan::new(&run, &jobs, &templates, &mut |job| {
         let text = runs.log(job);
@@ -1281,14 +1282,20 @@ pub fn since_run(
         started.elapsed().as_secs_f64()
     ));
     let mut plan = plan;
-    if text.is_none() && !plan.reruns.is_empty() && jobs.iter().any(|j| j.outcome == JobOutcome::Skipped) {
-        plan.everything.get_or_insert(format!(
-            "which skipped jobs need a failed one is not known: there is no readable {file} here"
-        ));
-    }
+    let needs = match text.as_deref() {
+        // No job was skipped, or none failed: nobody asks what a job needs.
+        _ if plan.reruns.is_empty() || !jobs.iter().any(|j| j.outcome == JobOutcome::Skipped) => Ok(Vec::new()),
+        None => Err(format!("there is no readable {file} here")),
+        Some(text) => job_needs(text).map_err(|why| format!("{file}: {why}")),
+    };
+    let needs = needs.unwrap_or_else(|why| {
+        plan.everything
+            .get_or_insert(format!("which skipped jobs need a failed one is not known: {why}"));
+        Vec::new()
+    });
     if plan.everything.is_none() {
         let before = plan.reruns.len();
-        plan.add_skipped_dependents(&jobs, &text.as_deref().map(job_needs).unwrap_or_default());
+        plan.add_skipped_dependents(&jobs, &templates, &needs);
         if plan.reruns.len() > before {
             log(&format!(
                 "{} skipped job(s) rerun after the jobs they need",
@@ -1515,8 +1522,21 @@ mod tests {
         assert_eq!(job_key("no header"), None);
     }
 
+    /// The jobs of a recorded answer, as [`GiteaRuns::jobs`] reads them from a server that gives it.
+    fn list(recorded: &str) -> Vec<RunJob> {
+        let mut page: Value = serde_json::from_str(recorded).unwrap();
+        page["total_count"] = json!(page["jobs"].as_array().unwrap().len());
+        let mut http = Fake {
+            answers: vec![("/runs/1/jobs?limit=50&page=1".into(), Ok(page))],
+            texts: vec![],
+            urls: vec![],
+        };
+        let mut runs = GiteaRuns::new(&mut http, "https://example.invalid", "o/r", String::new());
+        runs.jobs(1).unwrap()
+    }
+
     fn jobs() -> Vec<RunJob> {
-        RunJob::list(&serde_json::from_str(JOBS).unwrap())
+        list(JOBS)
     }
 
     fn job(id: u64) -> RunJob {
@@ -1590,8 +1610,10 @@ mod tests {
             Err(StepProblem::Other(_))
         ));
         let log = include_str!("../tests/ci-runs/nextest-run9001-crates-coverage-flaky-only.log");
-        let jobs: Value = serde_json::from_str(include_str!("../tests/ci-runs/run-9001-jobs.json")).unwrap();
-        let job = RunJob::list(&jobs).into_iter().next().unwrap();
+        let job = list(include_str!("../tests/ci-runs/run-9001-jobs.json"))
+            .into_iter()
+            .next()
+            .unwrap();
         assert_eq!(job.failed_steps, vec![COVERAGE.to_string()]);
         // The floor never ran after the FLAKY test (the executor stopped at nextest's exit 100): not measured, naming it.
         assert!(
@@ -2145,7 +2167,7 @@ mod tests {
     const DEBRIEF_YML: &str = "name: debrief\non:\n  push:\njobs:\n  plan:\n    name: plan\n  rust-lint:\n    name: rust format + clippy\n    needs: [plan]\n  rust-test:\n    name: rust tests\n    needs: [plan]\n  rust-test-macos:\n    name: rust tests (macOS)\n    needs: [plan]\n  plugin-sdk:\n    name: plugin SDK templates\n    needs: [plan]\n  licences:\n    name: licences, notices + commits\n    needs: [plan]\n  frontend:\n    name: frontend build, lint + unit tests\n    needs: [plan]\n  e2e:\n    name: end-to-end (shard ${{ matrix.shard }}/4)\n    needs: [plan]\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.plan.outputs.e2e_shards) }}\n  tauri-smoke:\n    name: real-app smoke (${{ matrix.os }})\n    needs: [plan, rust-lint]\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest, macos-latest]\n  bundle:\n    name: bundle (${{ matrix.os }})\n    needs: [plan, rust-lint]\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest, macos-latest]\n  keychain:\n    name: C99 (no Keychain in a macOS build)\n    needs: [plan]\n  release:\n    name: release\n    needs: [plan, bundle, tauri-smoke, rust-lint, rust-test, rust-test-macos, plugin-sdk, licences, frontend, e2e, keychain]\n  nightly-mark:\n    name: nightly-mark\n    needs: [rust-lint, rust-test, rust-test-macos, plugin-sdk, licences, frontend, e2e, tauri-smoke, bundle]\n";
 
     fn debrief_jobs() -> Vec<RunJob> {
-        RunJob::list(&serde_json::from_str(DEBRIEF_JOBS).unwrap())
+        list(DEBRIEF_JOBS)
     }
 
     fn debrief_run(event: &str) -> Value {
@@ -2194,7 +2216,7 @@ mod tests {
         };
         let mut p = SincePlan::new(&debrief_run(event), jobs, &templates, &mut logs);
         if p.everything.is_none() {
-            p.add_skipped_dependents(jobs, &job_needs(DEBRIEF_YML));
+            p.add_skipped_dependents(jobs, &templates, &job_needs(DEBRIEF_YML).unwrap());
         }
         p
     }
@@ -2377,7 +2399,7 @@ mod tests {
         );
         assert!(vitest_failures("nothing").unwrap_err().contains("0 vitest summaries"));
         assert_eq!(
-            job_needs(DEBRIEF_YML).into_iter().find(|(k, _)| k == "bundle").unwrap().1,
+            job_needs(DEBRIEF_YML).unwrap().into_iter().find(|(k, _)| k == "bundle").unwrap().1,
             ["plan", "rust-lint"]
         );
     }
@@ -2452,11 +2474,12 @@ mod tests {
             let mut jobs: Vec<RunJob> = jobs()
                 .into_iter()
                 .filter(|j| !j.name.starts_with('C') && !j.name.starts_with("endpoint"))
+                // The run is of a day when ci.yml still had this job.
+                .filter(|j| j.name != "reference apps in WebKit (macOS)")
                 .collect();
             let plan = jobs.iter().find(|j| is_plan_name(&j.name)).unwrap().id;
-            for j in jobs.iter_mut().filter(|j| j.outcome == JobOutcome::Skipped) {
-                j.outcome = JobOutcome::from_api(skipped);
-            }
+            let known = jobs.iter_mut().find(|j| j.outcome == JobOutcome::Passed && j.id != plan);
+            known.unwrap().outcome = JobOutcome::from_api(skipped);
             let list: Vec<Value> = jobs
                 .iter()
                 .map(|j| json!({"id": j.id, "name": j.name, "conclusion": j.outcome.as_api(), "steps": []}))
@@ -2489,10 +2512,82 @@ mod tests {
         assert_eq!(everything("success", None), None, "nothing was skipped");
     }
 
+    /// A list of jobs that is not whole, and a red run whose list names no failed job: neither says that nothing is to rerun.
+    #[test]
+    fn a_job_list_that_is_not_whole_or_names_no_failure_of_a_red_run_is_an_error() {
+        let failed = json!({"id": 1, "name": "crate (x)", "conclusion": "failure", "steps": []});
+        let green = |n: u64| json!({"id": n, "name": "ui", "conclusion": "success", "steps": []});
+        let ask = |ended: &str, one: Value, two: Value| {
+            let mut run = run_7821();
+            run["conclusion"] = json!(ended);
+            let mut http = Fake {
+                answers: vec![
+                    ("/runs/7821".into(), Ok(run)),
+                    ("/runs/7821/jobs?limit=50&page=1".into(), Ok(one)),
+                    ("/runs/7821/jobs?limit=50&page=2".into(), Ok(two)),
+                ],
+                texts: vec![],
+                urls: vec![],
+            };
+            let mut runs = GiteaRuns::new(&mut http, "https://example.invalid", "o/r", String::new());
+            since_run(&mut runs, 7821, &|_| None, &mut |_| {}).map(|p| p.reruns.len())
+        };
+        let page: Vec<Value> = (2..52).map(green).collect();
+        let whole = |jobs: Vec<Value>| json!({"total_count": 51, "jobs": jobs});
+        assert_eq!(ask("failure", whole(page.clone()), whole(vec![failed.clone()])), Ok(1), "control");
+        for (what, one, two) in [
+            ("no list", json!({"total_count": 39}), json!({})),
+            ("null", json!({"total_count": 39, "jobs": null}), json!({})),
+            ("page 2 empty", whole(page.clone()), whole(vec![])),
+            ("no count", json!({"jobs": page}), json!({"jobs": [failed]})),
+        ] {
+            let e = ask("failure", one, two).unwrap_err();
+            assert!(
+                e.contains("the jobs of run 7821 could not be read") && e.contains("never as a whole"),
+                "{what}: {e}"
+            );
+        }
+        let passed = json!({"total_count": 1, "jobs": [green(2)]});
+        assert_eq!(ask("success", passed.clone(), json!({})), Ok(0), "control: a green run");
+        for ended in ["failure", "cancelled"] {
+            let e = ask(ended, passed.clone(), json!({})).unwrap_err();
+            assert!(e.contains(&format!("ended with {ended}")) && e.contains("Next step"), "{e}");
+        }
+    }
+
+    /// `ci scope` writes a scope line without jobs for a workflow that it cannot model.
+    #[test]
+    fn a_skipped_job_that_nobody_can_name_reruns_everything() {
+        let jobs = debrief_with(&[(41004, "success", &[]), (41002, "failure", &["Clippy (workspace)"])]);
+        let line = crate::run_scope::app_scope("debrief.yml", "debrief", true, true, false, false, &["chromium".to_string()]).line();
+        let why = |jobs: &[RunJob], log: String| plan_debrief_with("schedule", jobs, Ok(log)).everything.unwrap_or_default();
+        let nameless = why(&jobs, format!("Job: plan\n{MODE_LINE}true\n{line}\n"));
+        assert!(nameless.contains("names no job"), "{nameless}");
+        let good = plan_log("false", Some("true"));
+        assert_eq!(why(&jobs, good.clone()), "", "control: every skipped job has its name");
+        let mut other = jobs.clone();
+        let skipped = other.iter_mut().find(|j| j.outcome == JobOutcome::Skipped).unwrap();
+        skipped.name = "a job nobody declared".into();
+        let unknown = why(&other, good);
+        assert!(unknown.contains("the skipped \"a job nobody declared\""), "{unknown}");
+    }
+
+    #[test]
+    fn the_needs_of_a_workflow_in_another_form_are_not_known() {
+        let needs = |line: &str| job_needs(&format!("on: push\njobs:\n  a:\n    steps: []\n  b:\n{line}    steps: []\n"));
+        assert_eq!(needs("    needs: a\n").unwrap()[1].1, ["a"]);
+        assert_eq!(needs("").unwrap()[1].1, [""; 0]);
+        assert!(needs("    needs:\n      - a\n").unwrap_err().contains("its job b"));
+        assert!(job_needs("on: push\n").is_err());
+    }
+
     #[test]
     fn the_run_is_read_page_by_page_and_an_unfinished_run_is_refused() {
-        let all = jobs();
+        let mut all = jobs();
         assert_eq!(all.len(), 39);
+        // The recorded run fits on one page: green copies fill it and begin a second.
+        let green = all.iter().find(|j| j.outcome == JobOutcome::Passed).unwrap().clone();
+        all.extend((1..=20).map(|id| RunJob { id, ..green.clone() }));
         let page = |from: usize, to: usize| {
             let list: Vec<Value> = all[from..to]
                 .iter()
@@ -2503,8 +2598,8 @@ mod tests {
         let mut http = Fake {
             answers: vec![
                 ("/runs/7821".into(), Ok(run_7821())),
-                ("/runs/7821/jobs?limit=50&page=1".into(), page(0, 30)),
-                ("/runs/7821/jobs?limit=50&page=2".into(), page(30, all.len())),
+                ("/runs/7821/jobs?limit=50&page=1".into(), page(0, 50)),
+                ("/runs/7821/jobs?limit=50&page=2".into(), page(50, all.len())),
             ],
             texts: vec![("/jobs/33271/logs".into(), Ok(CRATE_MACOS.into()))],
             urls: vec![],
@@ -2514,7 +2609,7 @@ mod tests {
         let plan = since_run(&mut runs, 7821, &|_| None, &mut |l| lines.push(l.to_string())).unwrap();
         assert_eq!(plan.reruns.len() + plan.not_rerun, all.len());
         assert!(
-            lines[0].starts_with("run 7821 (ci.yml@refs/heads/train/x): 39 jobs, 16 failed"),
+            lines[0].starts_with("run 7821 (ci.yml@refs/heads/train/x): 59 jobs, 16 failed"),
             "{lines:?}"
         );
         assert!(lines.iter().any(|l| l.contains("job 33261: its log could not be read")));
