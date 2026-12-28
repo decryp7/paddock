@@ -63,8 +63,16 @@ pub fn flags(kind: RunKind) -> Vec<&'static str> {
     std::iter::once(HIDE_INCLUSION_GRAPH).chain(more).collect()
 }
 
-/// The advisory lints of cargo-deny 0.20 (`cargo deny check advisories`).
-pub const ADVISORY_LINTS: [&str; 5] = ["vulnerability", "unmaintained", "unsound", "notice", "yanked"];
+/// The advisory lints of cargo-deny 0.20 (`cargo deny check advisories`). `advisory-not-detected` is an `ignore` entry that nobody needs any more: the list
+/// changes outside, so only the audit is red for it too.
+pub const ADVISORY_LINTS: [&str; 6] = [
+    "vulnerability",
+    "unmaintained",
+    "unsound",
+    "notice",
+    "yanked",
+    "advisory-not-detected",
+];
 
 /// What the push hook's deny row adds when it does run the advisories (Pitwall only): a yanked version is a warning on a push (user decision 227).
 pub const PUSH_FLAGS: [&str; 2] = ["--warn", "yanked"];

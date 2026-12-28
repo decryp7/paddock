@@ -10,7 +10,7 @@ const EXPRESSION: &str = "${GITHUB_WORKSPACE:+$(\"${PADDOCK_DEV:-$GITHUB_WORKSPA
 
 /// What a branch or nightly run expands the expression to (user decision 569): every advisory lint warns; the inclusion graph is left
 /// out of the log (35,000 lines of it slowed the server's last log upload).
-const WARN_ALL: &str = "--hide-inclusion-graph --warn vulnerability --warn unmaintained --warn unsound --warn notice --warn yanked";
+const WARN_ALL: &str = "--hide-inclusion-graph --warn vulnerability --warn unmaintained --warn unsound --warn notice --warn yanked --warn advisory-not-detected";
 
 /// What a run whose job `quick` audits every lockfile expands it to (roadmap 1815): cargo-deny is not asked about advisories, so it fetches no list.
 const NO_ADVISORIES: &str = "--hide-inclusion-graph licenses bans sources";
