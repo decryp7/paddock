@@ -14,6 +14,7 @@
 //! with its gates off is "not held" (ER-33), never a pass.
 
 use super::Row;
+use paddock_env::{There, there};
 use paddock_proc::{Presence, ProcessId, StartTime};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -143,10 +144,19 @@ impl Running {
     }
 }
 
-/// The running file of `sha`, if there is one (`Some` with no owner and no runs when it cannot be parsed: it counts as running).
+/// The running file of `sha`, if there is one (`Some` with no owner and no runs when it cannot be read: it counts as running).
 pub fn running(state: &Path, sha: &str) -> Option<Running> {
-    let text = std::fs::read_to_string(running_path(state, sha)).ok()?;
-    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let path = running_path(state, sha);
+    let said = match there(std::fs::read_to_string(&path)) {
+        There::Yes(text) => serde_json::from_str(&text).map_err(|e| e.to_string()),
+        There::No => return None,
+        There::NotKnown(e) => Err(e.to_string()),
+    };
+    let not_known = format!(
+        "what the `ci rule54` run in {} does is not known, so it counts as running",
+        path.display()
+    );
+    let v: Value = crate::log_text::or_warn(said, &not_known).unwrap_or(Value::Null);
     let owner = match (v["owner"]["pid"].as_u64(), v["owner"]["start"].as_u64()) {
         (Some(pid), Some(start)) => u32::try_from(pid)
             .ok()

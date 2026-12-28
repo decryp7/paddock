@@ -36,6 +36,7 @@ use crate::http::Http;
 use crate::land_hold::Landing;
 use crate::wait::{Clock, MAX_LIMIT, MIN_INTERVAL, Outcome, Poll, Probe, SystemClock, fmt_duration, parse_duration, wait_for};
 use paddock_ci_config::jobs::{MatrixValues, runner_jobs, triggers};
+use paddock_env::{There, there};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -442,19 +443,23 @@ pub fn run(
         }
     }
     let offline = offline_class(http, target, &wanted).unwrap_or_else(|why| {
-        let _ = writeln!(
+        paddock_cli::note(
             log,
-            "::warning::dispatch: whether a runner for {} is offline is not known: {why}. The dispatch goes on.",
-            req.workflow
+            &format!(
+                "::warning::dispatch: whether a runner for {} is offline is not known: {why}. The dispatch goes on.",
+                req.workflow
+            ),
         );
         None
     });
     if let Some((class, runners)) = offline {
-        let _ = writeln!(
+        paddock_cli::note(
             log,
-            "::error::dispatch: not dispatching {}: runner offline: {runners} (the {} runner; the server lists it offline). Nothing would finish: bring it back online (Gitea's Actions settings, or the machine), then dispatch again.",
-            req.workflow,
-            class.name()
+            &format!(
+                "::error::dispatch: not dispatching {}: runner offline: {runners} (the {} runner; the server lists it offline). Nothing would finish: bring it back online (Gitea's Actions settings, or the machine), then dispatch again.",
+                req.workflow,
+                class.name()
+            ),
         );
         return Ok(Dispatched::RunnerOffline { runners });
     }
@@ -469,7 +474,7 @@ pub fn run(
 }
 
 /// The other unfinished runs whose workflow file uses a single-machine class that `wanted` names, as `<id> (<workflow>, <status>) on
-/// <classes>`, newest first; a workflow file that is not in this checkout cannot be classified and is not listed. `Err`: the run list
+/// <classes>`, newest first; one whose workflow file cannot be classified (it is not in this checkout) is listed with the reason. `Err`: the run list
 /// could not be read.
 pub fn in_flight(client: &mut Client<'_>, wanted: &BTreeSet<RunnerClass>, read: ReadWorkflow<'_>) -> Result<Vec<String>, String> {
     if wanted.is_empty() {
@@ -478,7 +483,17 @@ pub fn in_flight(client: &mut Client<'_>, wanted: &BTreeSet<RunnerClass>, read: 
     Ok(unfinished_runs(client)?
         .iter()
         .filter_map(|run| {
-            let theirs = classes_of(run.workflow(), read).ok()?;
+            let theirs = match classes_of(run.workflow(), read) {
+                Ok(theirs) => theirs,
+                Err(why) => {
+                    return Some(format!(
+                        "{} ({}, {}; on which runner is not known: {why})",
+                        run.id,
+                        run.workflow(),
+                        run.status
+                    ));
+                }
+            };
             let shared: Vec<&str> = theirs.intersection(wanted).map(|c| c.name()).collect();
             (!shared.is_empty()).then(|| format!("{} ({}, {}) on {}", run.id, run.workflow(), run.status, shared.join(" and ")))
         })
@@ -495,27 +510,31 @@ fn log_in_flight(
     log: &mut dyn Write,
 ) {
     if wanted.is_empty() {
-        let _ = writeln!(log, "dispatch: {workflow} uses no single-machine runner (Linux only)");
+        paddock_cli::note(log, &format!("dispatch: {workflow} uses no single-machine runner (Linux only)"));
         return;
     }
     let classes = wanted.iter().map(|c| c.name()).collect::<Vec<_>>().join(" and ");
     let mut client = Client::new(http, target.server, target.repo, target.token);
     match in_flight(&mut client, wanted, read) {
         Ok(runs) if runs.is_empty() => {
-            let _ = writeln!(log, "dispatch: {workflow}: no other run is in flight on {classes}");
+            paddock_cli::note(log, &format!("dispatch: {workflow}: no other run is in flight on {classes}"));
         }
         Ok(runs) => {
-            let _ = writeln!(
+            paddock_cli::note(
                 log,
-                "dispatch: {workflow}: {} other run(s) in flight on {classes}: {}; not waiting, the runner queues its own jobs",
-                runs.len(),
-                runs.join(", ")
+                &format!(
+                    "dispatch: {workflow}: {} other run(s) in flight on {classes}: {}; not waiting, the runner queues its own jobs",
+                    runs.len(),
+                    runs.join(", ")
+                ),
             );
         }
         Err(e) => {
-            let _ = writeln!(
+            paddock_cli::note(
                 log,
-                "::warning::dispatch: {workflow}: the runs in flight on {classes} could not be read ({e}); dispatching without the list"
+                &format!(
+                    "::warning::dispatch: {workflow}: the runs in flight on {classes} could not be read ({e}); dispatching without the list"
+                ),
             );
         }
     }
@@ -552,12 +571,14 @@ pub fn yield_to_trains(
             let waited = clock.elapsed() - before;
             if let Some(who) = &probe.behind {
                 let last = probe.behind_last.as_deref().filter(|l| l != who);
-                let _ = writeln!(
+                paddock_cli::note(
                     log,
-                    "dispatch: {} waited {} behind {who}{}",
-                    req.workflow,
-                    fmt_duration(waited),
-                    last.map(|l| format!(", last behind {l}")).unwrap_or_default()
+                    &format!(
+                        "dispatch: {} waited {} behind {who}{}",
+                        req.workflow,
+                        fmt_duration(waited),
+                        last.map(|l| format!(", last behind {l}")).unwrap_or_default()
+                    ),
                 );
             }
             Ok(Ok(waited))
@@ -566,13 +587,15 @@ pub fn yield_to_trains(
             Ok(Err(service_down(&req.workflow, health.as_deref(), req.max, log)))
         }
         Outcome::TimedOut { last, max } => {
-            let _ = writeln!(
+            paddock_cli::note(
                 log,
-                "::error::dispatch: not dispatching {} on {}: {last} after {} (--max). Next: {}.",
-                req.workflow,
-                req.git_ref,
-                fmt_duration(max),
-                probe.next_step()
+                &format!(
+                    "::error::dispatch: not dispatching {} on {}: {last} after {} (--max). Next: {}.",
+                    req.workflow,
+                    req.git_ref,
+                    fmt_duration(max),
+                    probe.next_step()
+                ),
             );
             Ok(Err(Dispatched::StillBusy { last }))
         }
@@ -601,10 +624,12 @@ pub fn request_classes(req: &Request, read: ReadWorkflow<'_>) -> Result<BTreeSet
 fn service_down(workflow: &str, health: Option<&Health<'_>>, max: Duration, log: &mut dyn Write) -> Dispatched {
     let last = health.map(|h| h.down_now().join("; ")).unwrap_or_default();
     let next = health.and_then(Health::next_step).unwrap_or_else(|| "run the command again".into());
-    let _ = writeln!(
+    paddock_cli::note(
         log,
-        "::error::dispatch: not dispatching {workflow}: {last} for the whole --max ({}). Next: {next}.",
-        fmt_duration(max)
+        &format!(
+            "::error::dispatch: not dispatching {workflow}: {last} for the whole --max ({}). Next: {next}.",
+            fmt_duration(max)
+        ),
     );
     Dispatched::ServiceDown { last }
 }
@@ -619,12 +644,14 @@ fn send(http: &mut dyn Http, target: &Target<'_>, req: &Request, waited: Duratio
     );
     let inputs: serde_json::Map<String, Value> = req.inputs.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
     http.post_json(&url, target.token, &json!({"ref": req.git_ref, "inputs": inputs}))?;
-    let _ = writeln!(
+    paddock_cli::note(
         log,
-        "dispatch: dispatched {} on {} after waiting {}",
-        req.workflow,
-        req.git_ref,
-        fmt_duration(waited)
+        &format!(
+            "dispatch: dispatched {} on {} after waiting {}",
+            req.workflow,
+            req.git_ref,
+            fmt_duration(waited)
+        ),
     );
     Ok(Dispatched::Yes { waited })
 }
@@ -766,9 +793,29 @@ pub fn new_dispatch_id(kind: &RunKind, landing: bool) -> String {
 /// Whether `workflow` declares the [`DISPATCH_ID`] input of `workflow_dispatch` (only then is it sent: a server may refuse an
 /// input the workflow does not declare).
 pub fn declares_dispatch_id(workflow: &str, read: ReadWorkflow<'_>) -> bool {
-    read(workflow)
-        .and_then(|text| triggers(&text).ok())
-        .is_some_and(|t| t.takes_input(DISPATCH_ID))
+    takes_input(workflow, read, DISPATCH_ID)
+}
+
+/// The text of the workflow file `name` of the checkout at `root`, for a [`ReadWorkflow`]. One that cannot be read counts as missing, and a
+/// warning says why.
+pub fn workflow_text(root: &std::path::Path, name: &str) -> Option<String> {
+    let path = root.join(".gitea/workflows").join(name);
+    match there(std::fs::read_to_string(&path)) {
+        There::Yes(text) => Some(text),
+        There::No => None,
+        There::NotKnown(e) => {
+            crate::log_text::eline(&format!("::warning::{} cannot be read: {e}", path.display()));
+            None
+        }
+    }
+}
+
+/// Whether `workflow` declares the `workflow_dispatch` input `input`. One whose triggers cannot be read counts as taking none, and a warning
+/// says why.
+pub fn takes_input(workflow: &str, read: ReadWorkflow<'_>, input: &str) -> bool {
+    let Some(text) = read(workflow) else { return false };
+    let read = triggers(&text).map_err(|problems| problems.iter().map(|p| p.message.as_str()).collect::<Vec<_>>().join("; "));
+    crate::log_text::or_warn(read, &format!("whether {workflow} takes `{input}` is not known")).is_some_and(|t| t.takes_input(input))
 }
 
 /// The inputs of a dispatch and the token it carries, if the workflow declares one.
@@ -1224,6 +1271,14 @@ mod tests {
         let (url, body) = &http.posts[0];
         assert!(url.ends_with("/actions/workflows/mac.yml/dispatches"), "{url}");
         assert_eq!(body, &json!({"ref": "main", "inputs": {"gates": "on"}}));
+    }
+
+    #[test]
+    fn a_run_whose_workflow_cannot_be_read_is_named_among_those_in_flight() {
+        let mut http = Script::new(vec![runs(&[(7970, "gone.yml", "in_progress")])]);
+        let (r, log, _) = go(&mut http, "mac.yml", "1m");
+        assert!(matches!(r, Ok(Dispatched::Yes { .. })), "{log}");
+        assert!(log.contains("7970 (gone.yml, in_progress; on which runner is not known: "), "{log}");
     }
 
     #[test]

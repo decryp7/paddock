@@ -150,6 +150,7 @@ pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
         r"^\s*(Job: |plan (scope|verdict): |Starting \d+ tests?|(FAIL|TIMEOUT|TMT|SIG\w*|FLAKY|FLKY\S*|TRY \d+ (FAIL|TIMEOUT|PASS|SIG\w*))\b|(PASS|LEAK)\s+\[[^\]]*\]\s+{iteration}|repeat error: |.*\bpanicked at |Summary \[|Stress test \[|.*tests? (were |was )?not run|Cancelling due to|##\[error\]|::error::|error\[E\d+\]: |(Success|Failure|Skipped|Cancelled) - |Cleaning up container for job|Job (succeeded|failed))",
         iteration = crate::nextest_log::ITERATION
     ));
+    // conformance: dropped-error — the pattern is fixed, and the tests of this function are red when it is none
     let Ok(keep) = keep else { return String::new() };
     // (pattern, replacement), in order. Runner work folders name the runner and the disk: `/Volumes/<disk>/gitea-runners/<runner>`;
     // any other folder on a named disk (the CI home `/Volumes/<disk>/ci/home/...`) names the disk too. Home folders name the user:

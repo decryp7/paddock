@@ -1326,6 +1326,16 @@ fn a_running_record_whose_owner_is_gone_is_read_from_the_dispatched_runs_and_a_l
     assert!(r.going(&ProcessId::presence));
 }
 
+/// A running file that can't be read may belong to a run that goes on.
+#[test]
+fn a_running_file_that_cannot_be_read_counts_as_running() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(record::running(dir.path(), TIP), None);
+    std::fs::create_dir_all(record::running_path(dir.path(), TIP)).unwrap();
+    let r = record::running(dir.path(), TIP).expect("not known is no `none`");
+    assert!(r.runs.is_empty() && r.going(&|_| paddock_proc::Presence::Gone));
+}
+
 pub(super) const TIP: &str = "0123456789abcdef0123456789abcdef01234567";
 
 #[test]

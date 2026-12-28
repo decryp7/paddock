@@ -6,6 +6,7 @@
 //! (nothing in the tool sees them). A record that cannot be written is a warning: it never stops a landing.
 
 use super::{Ended, events::Events};
+use paddock_env::{There, there};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::Path;
@@ -48,7 +49,11 @@ pub const CAP_BYTES: u64 = 1 << 20;
 
 /// Cuts the file at `path` to its newest whole lines, about half of `cap`, when it is over `cap`; the file is replaced atomically.
 fn trim(path: &Path, cap: u64) -> Result<(), String> {
-    let Ok(meta) = std::fs::metadata(path) else { return Ok(()) };
+    let meta = match there(std::fs::metadata(path)) {
+        There::Yes(meta) => meta,
+        There::No => return Ok(()),
+        There::NotKnown(e) => return Err(format!("{} cannot be looked at: {e}", path.display())),
+    };
     if meta.len() <= cap {
         return Ok(());
     }
@@ -203,6 +208,13 @@ mod tests {
 
     fn events(now_us: u64) -> Events {
         Events::new("land-t".into(), Box::new(move || now_us), None, Box::new(|_| ()))
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_looked_at_is_not_a_missing_one() {
+        assert!(trim(Path::new("a\0b"), CAP_BYTES).unwrap_err().contains("cannot be looked at"));
+        let d = tempfile::tempdir().unwrap();
+        trim(&d.path().join("none"), CAP_BYTES).unwrap();
     }
 
     #[test]

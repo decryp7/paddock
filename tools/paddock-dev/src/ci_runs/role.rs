@@ -111,7 +111,7 @@ pub fn of_env(env: &dyn Fn(&str) -> Option<String>) -> Role {
 
 /// Whether the run this process is in is the main role's (a push to main): what the check layer, which cannot use this module, is told.
 pub fn on_main_env() -> bool {
-    of_env(&|k| std::env::var(k).ok()) == Role::Main
+    of_env(&crate::process_env::var) == Role::Main
 }
 
 /// The line the plan job logs: the role the run was read as and the facts it was read from.

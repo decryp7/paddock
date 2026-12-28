@@ -87,7 +87,7 @@ pub fn decide(guard: Guard, finding: &Finding, override_reason: Option<&str>, lo
     let row = |result: &str, detail: &str, overridden: Option<&str>| serde_json::json!({"guard": name, "result": result, "detail": detail, "overridden": overridden});
     let (result, why, next) = match finding {
         Finding::Pass(seen) => {
-            let _ = writeln!(log, "dispatch guard {name}: pass: {seen}");
+            paddock_cli::note(log, &format!("dispatch guard {name}: pass: {seen}"));
             return Decision::Go(row("pass", seen, None));
         }
         Finding::Refuse { why, next } => ("refuse", why.clone(), next.clone()),
@@ -98,15 +98,17 @@ pub fn decide(guard: Guard, finding: &Finding, override_reason: Option<&str>, lo
         ),
     };
     if let Some(reason) = override_reason {
-        let _ = writeln!(
+        paddock_cli::note(
             log,
-            "::warning::dispatch guard {name}: overridden by the coordinator ({} \"{reason}\"): {why}",
-            guard.override_flag()
+            &format!(
+                "::warning::dispatch guard {name}: overridden by the coordinator ({} \"{reason}\"): {why}",
+                guard.override_flag()
+            ),
         );
         return Decision::Go(row(result, &why, Some(reason)));
     }
     let message = format!("dispatch: refused by guard {name}: {why}. Next: {next}.");
-    let _ = writeln!(log, "::error::{message}");
+    paddock_cli::note(log, &format!("::error::{message}"));
     Decision::Stop {
         not_measured: matches!(finding, Finding::NotMeasured(_)),
         message,
@@ -326,10 +328,23 @@ pub fn red_chain(runs: &[TrainRun]) -> Option<(&TrainRun, u64)> {
 /// changes; the full run before landing stays mandatory whatever this says (ER-10).
 pub fn without_round(finding: Finding, revert: Result<Option<String>, String>, round_full: Result<Option<String>, String>) -> Finding {
     let Finding::Refuse { why, .. } = &finding else { return finding };
-    let allowed = match (revert, round_full) {
-        (Ok(Some(w)), _) => w,
-        (_, Ok(Some(w))) => w,
-        _ => return finding,
+    let mut unread = Vec::new();
+    let mut allowed = None;
+    for said in [revert, round_full] {
+        match said {
+            Ok(found) => allowed = allowed.or(found),
+            Err(e) => unread.push(e),
+        }
+    }
+    let Some(allowed) = allowed else {
+        if unread.is_empty() {
+            return finding;
+        }
+        let Finding::Refuse { why, next } = finding else { return finding };
+        return Finding::Refuse {
+            why: format!("{why} (whether the round would add nothing is not known: {})", unread.join("; ")),
+            next,
+        };
     };
     Finding::Pass(format!(
         "{why}, but no failed-only round is needed: {allowed}; the full run before landing is this run (ER-10)"
@@ -626,21 +641,17 @@ pub fn read_train(client: &mut Client, workflow: &str, branch: &str) -> Result<V
 /// A run's kind from its plan job's `plan mode: full=` line: `full=true` a full run, `false` a narrowed one; `None` when the job or
 /// its log cannot be read or has no such line.
 fn kind_from_plan_log(client: &mut Client, run: u64) -> Option<RunKind> {
-    let jobs = client.timed_jobs(run).ok()??;
+    let not_known = format!("whether run {run} was a full one is not known");
+    let jobs = crate::log_text::or_warn(client.timed_jobs(run), &not_known)??;
     let plan = jobs.iter().find(|j| j.name.starts_with("plan"))?;
-    let log = client.log(plan.id).ok()??;
-    match read_marker(&log)? {
-        Ok(true) => Some(RunKind::Full),
-        Ok(false) => Some(RunKind::Part),
-        Err(_) => None,
-    }
+    let log = crate::log_text::or_warn(client.log(plan.id), &not_known)??;
+    let full = crate::log_text::or_warn(read_marker(&log)?, &not_known)?;
+    Some(if full { RunKind::Full } else { RunKind::Part })
 }
 
 /// Whether `workflow` takes the `since_run` input (its failures can be rerun alone): only such a workflow has the failed-first guard.
 pub fn takes_since_run(workflow: &str, read: ReadWorkflow<'_>) -> bool {
-    read(workflow)
-        .and_then(|text| paddock_ci_config::jobs::triggers(&text).ok())
-        .is_some_and(|t| t.takes_input("since_run"))
+    super::dispatch::takes_input(workflow, read, "since_run")
 }
 
 /// The apps of main (`apps/<app>/paddock.ci.json` at `origin/main`): a nightly ran on main, so the hold reads main's apps, whatever

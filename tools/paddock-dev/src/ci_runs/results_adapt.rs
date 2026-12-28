@@ -7,6 +7,7 @@
 use super::results::{Line, Outcome, RESULTS_FILE, Tool, artifact_name, write_lines};
 use clap::{Args, Subcommand};
 use paddock_cli::{CliError, Report};
+use paddock_env::{There, there};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -441,18 +442,22 @@ pub struct WriteArgs {
 /// marker is missing, so nothing proves it fresh (ER-33).
 fn stale(file: &std::path::Path, marker: Option<&std::path::Path>) -> Option<String> {
     let marker = marker?;
-    let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    let Some(start) = modified(marker) else {
-        return Some(format!(
-            "{} left out: no job start marker ({}), so nothing proves it is this job's",
-            file.display(),
-            marker.display()
-        ));
+    let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified());
+    let start = match modified(marker) {
+        Ok(start) => start,
+        Err(e) => {
+            return Some(format!(
+                "{} left out: no job start marker ({}: {e}), so nothing proves it is this job's",
+                file.display(),
+                marker.display()
+            ));
+        }
     };
-    match modified(file) {
-        Some(t) if t >= start => None,
-        Some(_) => Some(format!("{} left out: older than the job's start", file.display())),
-        None => None, // not there: the read below skips it
+    match there(modified(file)) {
+        There::Yes(t) if t >= start => None,
+        There::Yes(_) => Some(format!("{} left out: older than the job's start", file.display())),
+        There::No => None, // the read below skips it
+        There::NotKnown(e) => Some(format!("{} left out: whether it is this job's is not known: {e}", file.display())),
     }
 }
 
@@ -469,18 +474,26 @@ pub fn write_with(a: &WriteArgs, runner_temp: Option<&std::path::Path>) -> Resul
     if a.runner_reports
         && let Some(folder) = runner_temp.map(crate::ci_build_jobs::test_results_folder)
     {
-        let mut found: Vec<PathBuf> = std::fs::read_dir(folder)
-            .map(|d| {
-                d.flatten()
-                    .map(|e| e.path())
-                    .filter(|p| {
-                        p.file_name()
-                            .and_then(|n| n.to_str())
-                            .is_some_and(|n| n.starts_with("playwright-") && n.ends_with(".json"))
-                    })
-                    .collect()
+        let listed = match there(crate::look::listing(&folder)) {
+            There::Yes(entries) => entries,
+            There::No => Vec::new(),
+            There::NotKnown(e) => {
+                crate::log_text::eline(&format!(
+                    "::warning::test-results: the browser reports in {} are not in the results: {e}",
+                    folder.display()
+                ));
+                Vec::new()
+            }
+        };
+        let mut found: Vec<PathBuf> = listed
+            .iter()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("playwright-") && n.ends_with(".json"))
             })
-            .unwrap_or_default();
+            .collect();
         found.sort();
         playwright.extend(found);
     }
@@ -718,6 +731,10 @@ mod tests {
             "{}",
             r.text
         );
+        // One whose time cannot be read is not taken for fresh, and the report says so.
+        let no_name = std::path::Path::new("a\0b.xml");
+        assert!(stale(no_name, Some(&d.join(".job-start"))).is_some_and(|w| w.contains("is not known")));
+        assert_eq!(stale(&d.join("none.xml"), Some(&d.join(".job-start"))), None, "the read skips it");
     }
 
     #[test]

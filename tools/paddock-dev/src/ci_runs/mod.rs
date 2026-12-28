@@ -155,7 +155,7 @@ pub(crate) fn append(path: &str, text: &str) -> Result<(), CliError> {
 /// never green.
 pub fn landing_verdict(server: &str, repo: &str, workflow: &str, sha: &str, root: &std::path::Path) -> verdict::Verdict {
     match token() {
-        Err(_) => verdict::Verdict::NotMeasured("GITEA_TOKEN is not set, so the runs cannot be read".into()),
+        Err(e) => verdict::Verdict::NotMeasured(no_token(&e)),
         Ok(token) => {
             let mut http = CurlHttp;
             let mut client = Client::new(&mut http, server, repo, &token);
@@ -167,19 +167,23 @@ pub fn landing_verdict(server: &str, repo: &str, workflow: &str, sha: &str, root
 /// The apps run `run` of `workflow` tested (its declared scope's `app <app> (...)` legs), for the landing's rule 54 reading (user decision 382).
 /// Without a token or a readable scope it is empty: nothing is assumed tested (ER-33), so a gates-off record is then not held.
 pub fn tested_apps(server: &str, repo: &str, workflow: &str, run: u64) -> std::collections::BTreeSet<String> {
-    let Ok(token) = token() else {
-        return std::collections::BTreeSet::new();
-    };
-    let mut http = CurlHttp;
-    let mut client = Client::new(&mut http, server, repo, &token);
-    verdict::apps_tested_by(&mut client, workflow, run).unwrap_or_default()
+    let tested = token().map_err(|e| no_token(&e)).and_then(|token| {
+        let mut http = CurlHttp;
+        let mut client = Client::new(&mut http, server, repo, &token);
+        verdict::apps_tested_by(&mut client, workflow, run)
+    });
+    crate::log_text::or_warn(
+        tested,
+        &format!("which apps run {run} tested is not known, so none counts as tested"),
+    )
+    .unwrap_or_default()
 }
 
 /// The nightly hold of a landing ([`nightly_hold`], user decision 359) from `server`'s `repo`, with the fix branches recorded in `root`'s
 /// state folder and the rule's presence read from `root`'s history; without `GITEA_TOKEN` it is not measured, never clear.
 pub fn landing_nightly_hold(server: &str, repo: &str, root: &std::path::Path) -> nightly_hold::Hold {
     let latest = match (token(), dispatch_guards::apps_on_main(root)) {
-        (Err(_), _) => Err(nightly_hold::Unread::of("GITEA_TOKEN is not set, so the runs cannot be read")),
+        (Err(e), _) => Err(nightly_hold::Unread::of(no_token(&e))),
         (_, Err(why)) => Err(nightly_hold::Unread::of(&why)),
         (Ok(token), Ok(apps)) => {
             let mut http = CurlHttp;
@@ -204,8 +208,12 @@ pub fn cancel_by_id(id: u64) -> Result<String, String> {
     cancel::cancel_run(&mut http, SERVER, crate::ci_server::REPO, &token, id).map(|d| d.line())
 }
 
+fn no_token(e: &CliError) -> String {
+    format!("{}, so the runs cannot be read", e.message.trim_end_matches('.'))
+}
+
 pub(crate) fn token() -> Result<String, CliError> {
-    token_from(std::env::var("GITEA_TOKEN").ok())
+    token_from(crate::process_env::var("GITEA_TOKEN"))
 }
 
 pub(crate) fn token_from(value: Option<String>) -> Result<String, CliError> {
@@ -219,11 +227,16 @@ pub(crate) fn find_root(start: &std::path::Path) -> Option<PathBuf> {
     crate::ci_run::find_root(start)
 }
 
+/// The folder containing `.git`, from the current folder upwards.
+pub(crate) fn root_here() -> Option<PathBuf> {
+    crate::log_text::or_warn(std::env::current_dir(), "the current folder is not known").and_then(|d| find_root(&d))
+}
+
 /// The verdict of `workflow` on `sha` from the family's server: the one reader (`ci verdict` and the pre-push shortcut). Without a
 /// token it is NotMeasured, never green.
 pub fn ci_verdict(workflow: &str, sha: &str) -> verdict::Verdict {
     match token() {
-        Err(_) => verdict::Verdict::NotMeasured("GITEA_TOKEN is not set, so the runs cannot be read".into()),
+        Err(e) => verdict::Verdict::NotMeasured(no_token(&e)),
         Ok(token) => {
             let mut http = CurlHttp;
             let mut client = Client::new(&mut http, SERVER, crate::ci_server::REPO, &token);

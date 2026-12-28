@@ -1416,7 +1416,7 @@ fn a_flaky_failure_is_still_red_and_blamed_unless_it_also_failed_on_main() {
         real::blame_of(&Status::Flaky {
             count: 2,
             runs: 9,
-            also_on_baseline: false
+            also_on_baseline: Ok(false)
         }),
         Blame::Flaky
     );
@@ -1424,24 +1424,34 @@ fn a_flaky_failure_is_still_red_and_blamed_unless_it_also_failed_on_main() {
         real::blame_of(&Status::Flaky {
             count: 2,
             runs: 9,
-            also_on_baseline: true
+            also_on_baseline: Ok(true)
         }),
         Blame::OnMain
     );
-    assert_eq!(real::blame_of(&Status::FlakyThisRun { also_on_baseline: false }), Blame::Flaky);
-    assert_eq!(real::blame_of(&Status::FlakyThisRun { also_on_baseline: true }), Blame::OnMain);
+    assert_eq!(
+        real::blame_of(&Status::FlakyThisRun {
+            also_on_baseline: Ok(false)
+        }),
+        Blame::Flaky
+    );
+    assert_eq!(
+        real::blame_of(&Status::FlakyThisRun {
+            also_on_baseline: Ok(true)
+        }),
+        Blame::OnMain
+    );
     assert_eq!(real::blame_of(&Status::OnBaseline), Blame::OnMain);
     assert_eq!(
         real::blame_of(&Status::Failed {
             history: Some((3, 154)),
-            also_on_baseline: false
+            also_on_baseline: Ok(false)
         }),
         Blame::New
     );
     assert_eq!(
         real::blame_of(&Status::Failed {
             history: None,
-            also_on_baseline: true
+            also_on_baseline: Ok(true)
         }),
         Blame::OnMain
     );

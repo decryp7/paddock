@@ -37,6 +37,7 @@
 //! Refusals: no force, no ref deletion, no landing without a green verdict and rule 54 held; a red or anything not measured stops the
 //! queue and touches nothing more. `--dry-run` prints the plan and changes nothing on origin or in a worktree. Every step writes a
 //! start and an end event with one id and UTC times ([`events`], ER-27).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod events;
 pub mod preflight;
@@ -1624,6 +1625,7 @@ impl Overlap {
         ev.note(&format!("overlap: waiting for the preparation of {} to end", r.branch));
         let (res, left) = match r.handle.join() {
             Ok(done) => done,
+            // conformance: dropped-error — what a panic carries has no text to show; its message stands in the error output already
             Err(_) => {
                 ev.end(
                     r.span,
@@ -1718,8 +1720,10 @@ impl Overlap {
 impl Drop for Overlap {
     fn drop(&mut self) {
         if let Some(r) = self.running.take() {
-            // silent: the queue is already ending; the join only keeps the thread from outliving it
-            let _ = r.handle.join();
+            let next = r.branch;
+            if r.handle.join().is_err() {
+                eprintln!("::warning::land: the preparation of {next} panicked, and the queue ends");
+            }
         }
     }
 }
@@ -2108,7 +2112,8 @@ pub fn plan_one(ports: &mut dyn Ports, ev: &mut Events, branch: &str, place: usi
                         "verdict: none ({why}); the last full run {} is red: a failed-only round (since_run={}) first, then one full ci.yml run",
                         due.run, due.run
                     ),
-                    _ => format!("verdict: none ({why}): dispatch one full ci.yml run and wait"),
+                    Ok(None) => format!("verdict: none ({why}): dispatch one full ci.yml run and wait"),
+                    Err(e) => format!("verdict: none ({why}); whether a failed-only round comes first is not known: {e}"),
                 },
                 CiState::NotMeasured(why) => format!("verdict: not measured ({why})"),
             });

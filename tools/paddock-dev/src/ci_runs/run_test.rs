@@ -380,8 +380,11 @@ pub type ReadAtRef<'a> = &'a dyn Fn(&str) -> Result<Option<String>, String>;
 
 /// Whether the workflow file declares the input `name`.
 fn declares(workflow: &str, name: &str) -> bool {
-    yaml_rust2::YamlLoader::load_from_str(workflow)
-        .is_ok_and(|docs| docs.iter().any(|d| !d["on"]["workflow_dispatch"]["inputs"][name].is_badvalue()))
+    crate::log_text::or_warn(
+        yaml_rust2::YamlLoader::load_from_str(workflow),
+        &format!("whether the workflow takes `{name}` is not known"),
+    )
+    .is_some_and(|docs| docs.iter().any(|d| !d["on"]["workflow_dispatch"]["inputs"][name].is_badvalue()))
 }
 
 /// Whether the ref's tree can run the request, and then whether its workflow can be told to use main's tool: it has the workflow, the workspace is a Cargo workspace, and the workspace's nextest
@@ -870,11 +873,12 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
     let jobs = client
         .timed_jobs(run)?
         .ok_or_else(|| format!("the server has no job list for run {run}"))?;
-    let artifact = client
-        .run_artifacts(run, ARTIFACT)
-        .ok()
-        .flatten()
-        .map(|a| a.iter().any(|x| x.name == ARTIFACT));
+    let artifact = crate::log_text::or_warn(
+        client.run_artifacts(run, ARTIFACT),
+        &format!("whether run {run} has kept its results is not known"),
+    )
+    .flatten()
+    .map(|a| a.iter().any(|x| x.name == ARTIFACT));
     let Some(job) = test_job(&jobs) else {
         return Ok(RunReport {
             run,
@@ -1222,12 +1226,12 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
     let hint = "Run `./dev ci run-test --help`.";
     let started = std::time::Instant::now();
     let req = parse(a).map_err(|e| CliError::usage(e).with_hint(hint))?;
-    let token = super::token_from(std::env::var("GITEA_TOKEN").ok())
+    let token = super::token_from(crate::process_env::var("GITEA_TOKEN"))
         .map_err(|e| e.with_hint("The dispatch needs a token that can write Actions."))?;
     let root = a
         .root
         .clone()
-        .or_else(|| std::env::current_dir().ok().and_then(|d| super::find_root(&d)))
+        .or_else(super::root_here)
         .ok_or_else(|| CliError::usage("not inside a repository checkout.").with_hint("Pass --root <checkout>."))?;
     let git = crate::git::Git::new(&root);
     let at = format!("refs/remotes/origin/{}", req.git_ref);

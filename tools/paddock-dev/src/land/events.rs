@@ -99,11 +99,9 @@ impl Inner {
         }
         let line = Value::Object(m).to_string();
         if let Some(path) = file {
-            if let Some(dir) = path.parent() {
-                // silent: the console line below still says it; a log that cannot be written never stops a landing
-                let _ = std::fs::create_dir_all(dir);
-            }
-            match std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            // A log that cannot be written never stops a landing: the console says so, and shows its lines too.
+            let made = path.parent().map_or(Ok(()), std::fs::create_dir_all);
+            match made.and_then(|()| std::fs::OpenOptions::new().create(true).append(true).open(path)) {
                 Ok(mut f) => {
                     if let Err(e) = writeln!(f, "{line}") {
                         (self.console)(&format!("::warning::land: the event log {} cannot be written: {e}", path.display()));

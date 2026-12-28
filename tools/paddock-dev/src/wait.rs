@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 // ci-runs-reader: wait --ci-run: waits for one run to finish; no pass/fail on a commit
 //! `dev wait`: one bounded wait for agents and scripts (ER-21, ER-27).
 //!
@@ -218,13 +219,13 @@ fn wait_until(
         if now >= until {
             let elapsed = clock.elapsed().saturating_sub(began);
             let detail = format!("the time {} has come", probe.text);
-            let _ = writeln!(log, "wait: done after {}: {detail}", fmt_duration(elapsed));
+            paddock_cli::note(log, &format!("wait: done after {}: {detail}", fmt_duration(elapsed)));
             return Ok((Outcome::Done { detail, elapsed }, String::new()));
         }
         let stop = until.min(deadline);
         if now >= stop {
             let last = format!("before {}", probe.text);
-            let _ = writeln!(log, "wait: limit {} reached; last seen: {last}", fmt_duration(max));
+            paddock_cli::note(log, &format!("wait: limit {} reached; last seen: {last}", fmt_duration(max)));
             return Ok((Outcome::TimedOut { last, max }, probe.next_step()));
         }
         // One stretch to `stop` (or to the first report), then the wall clock is read again.
@@ -362,13 +363,15 @@ pub enum Outcome {
 
 /// Polls `probe` every `interval` until it is done, failed or `max` passes, writing phase lines to `log`.
 pub fn wait_for(probe: &mut dyn Probe, clock: &mut dyn Clock, max: Duration, interval: Duration, log: &mut dyn Write) -> Outcome {
-    let _ = writeln!(
+    paddock_cli::note(
         log,
-        "wait: waiting for {} (max {} from now, every {}; waiter pid {})",
-        probe.describe(),
-        fmt_duration(max),
-        fmt_duration(interval),
-        std::process::id()
+        &format!(
+            "wait: waiting for {} (max {} from now, every {}; waiter pid {})",
+            probe.describe(),
+            fmt_duration(max),
+            fmt_duration(interval),
+            std::process::id()
+        ),
     );
     let mut last: String;
     let mut errors = 0u32;
@@ -386,30 +389,33 @@ pub fn wait_for(probe: &mut dyn Probe, clock: &mut dyn Clock, max: Duration, int
         let looked = probe.poll();
         let before = std::mem::replace(&mut mark, clock.elapsed());
         for note in probe.take_notes() {
-            let _ = writeln!(log, "wait: {note}");
+            paddock_cli::note(log, &format!("wait: {note}"));
         }
         // Any answer ends an outage, a finished run included: say how long the server was gone.
         // A hold (`Poll::Held`) is no answer: the outage goes on.
+        // conformance: dropped-error — the match below says why a look failed
         if matches!(looked, Ok(Poll::Done(_) | Poll::Failed(_) | Poll::Pending(_)))
             && let Some(at) = first_error.take()
         {
             since_hold = 0;
             held = Duration::ZERO;
-            let _ = writeln!(
+            paddock_cli::note(
                 log,
-                "wait: the server answers again after {} of failed looks ({errors} looks)",
-                fmt_duration(clock.elapsed().saturating_sub(at))
+                &format!(
+                    "wait: the server answers again after {} of failed looks ({errors} looks)",
+                    fmt_duration(clock.elapsed().saturating_sub(at))
+                ),
             );
         }
         match looked {
             Ok(Poll::Done(detail)) => {
                 let elapsed = clock.elapsed();
-                let _ = writeln!(log, "wait: done after {}: {detail}", fmt_duration(elapsed));
+                paddock_cli::note(log, &format!("wait: done after {}: {detail}", fmt_duration(elapsed)));
                 return Outcome::Done { detail, elapsed };
             }
             Ok(Poll::Failed(detail)) => {
                 let elapsed = clock.elapsed();
-                let _ = writeln!(log, "wait: ended after {}, not well: {detail}", fmt_duration(elapsed));
+                paddock_cli::note(log, &format!("wait: ended after {}, not well: {detail}", fmt_duration(elapsed)));
                 return Outcome::Failed { detail, elapsed };
             }
             Ok(Poll::Pending(detail)) => {
@@ -438,10 +444,9 @@ pub fn wait_for(probe: &mut dyn Probe, clock: &mut dyn Clock, max: Duration, int
                 since_hold += 1;
                 let at = *first_error.get_or_insert(clock.elapsed());
                 let since = clock.elapsed().saturating_sub(at);
-                let _ = writeln!(
+                paddock_cli::note(
                     log,
-                    "wait: look failed ({errors}, {} into the outage): {error}",
-                    fmt_duration(since)
+                    &format!("wait: look failed ({errors}, {} into the outage): {error}", fmt_duration(since)),
                 );
                 last = format!("look failed: {error}");
                 let broken = |by_bound: bool| Outcome::Broken {
@@ -476,11 +481,11 @@ pub fn wait_for(probe: &mut dyn Probe, clock: &mut dyn Clock, max: Duration, int
         }
         let now = clock.elapsed();
         if now >= max {
-            let _ = writeln!(log, "wait: limit {} reached; last seen: {last}", fmt_duration(max));
+            paddock_cli::note(log, &format!("wait: limit {} reached; last seen: {last}", fmt_duration(max)));
             return Outcome::TimedOut { last, max };
         }
         if now >= next_report {
-            let _ = writeln!(log, "wait: still waiting after {}: {last}", fmt_duration(now));
+            paddock_cli::note(log, &format!("wait: still waiting after {}: {last}", fmt_duration(now)));
             next_report = now + REPORT_EVERY;
         }
         // Never sleep past the limit, so the timeout is reported at `max`, not up to one interval later.
@@ -687,10 +692,12 @@ fn line_probe<'a>(args: &WaitArgs, files: &'a dyn Files, log: &mut dyn Write) ->
     let what = format!("a line matching /{text}/");
     let start = read_start(files, &path, &pattern, args.include_past).map_err(CliError::failure)?;
     if let Some(line) = &start.past {
-        let _ = writeln!(
+        paddock_cli::note(
             log,
-            "wait: a line matching /{pattern}/ is already in {} (\"{line}\"); it does not count as the signal, only lines written from now on do. Next: add --include-past if an old line should count",
-            path.display()
+            &format!(
+                "wait: a line matching /{pattern}/ is already in {} (\"{line}\"); it does not count as the signal, only lines written from now on do. Next: add --include-past if an old line should count",
+                path.display()
+            ),
         );
     }
     Ok(Some(LineProbe::at(files, path, pattern, what, start.offset)))
@@ -1104,9 +1111,7 @@ impl CurlOnce {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("cannot start curl: {e}"))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(CurlOnce::config(method, url, token, accept, body).as_bytes());
-        }
+        let told = tell(&mut child, &CurlOnce::config(method, url, token, accept, body));
         let out = child.wait_with_output().map_err(|e| format!("curl failed: {e}"))?;
         if !out.status.success() {
             // An empty token would match between every character.
@@ -1122,8 +1127,17 @@ impl CurlOnce {
                 truncate(body.trim(), 200)
             ));
         }
+        told?;
         Ok(out.stdout)
     }
+}
+
+/// Gives curl its settings and closes its input. An error counts only when curl then ends well: else its own words say more.
+fn tell(curl: &mut std::process::Child, settings: &str) -> Result<(), String> {
+    let Some(mut stdin) = curl.stdin.take() else { return Ok(()) };
+    stdin
+        .write_all(settings.as_bytes())
+        .map_err(|e| format!("curl did not read its settings: {e}"))
 }
 
 impl Http for CurlOnce {
@@ -1163,13 +1177,11 @@ impl Http for CurlOnce {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("cannot start curl: {e}"))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let mut config = curl_config::line("url", url);
-            if !token.is_empty() {
-                config.push_str(&curl_config::line("header", &format!("Authorization: token {token}")));
-            }
-            let _ = stdin.write_all(config.as_bytes());
+        let mut config = curl_config::line("url", url);
+        if !token.is_empty() {
+            config.push_str(&curl_config::line("header", &format!("Authorization: token {token}")));
         }
+        let told = tell(&mut child, &config);
         let out = child.wait_with_output().map_err(|e| format!("curl failed: {e}"))?;
         if !out.status.success() {
             return Err(format!(
@@ -1178,6 +1190,7 @@ impl Http for CurlOnce {
                 truncate(String::from_utf8_lossy(&out.stderr).trim(), 200)
             ));
         }
+        told?;
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         let (code, location) = text.split_once(' ').unwrap_or((text.as_str(), ""));
         Ok((code.starts_with('3') && !location.is_empty()).then(|| location.to_string()))
@@ -1391,7 +1404,7 @@ impl CurlHttp {
             &GOOD_ANSWERS,
             Box::new(std::thread::sleep),
             Box::new(|line| {
-                let _ = writeln!(std::io::stderr(), "http: {line}");
+                paddock_cli::note(&mut std::io::stderr(), &format!("http: {line}"));
             }),
         )
     }
@@ -1500,7 +1513,8 @@ pub struct Env<'a> {
 
 /// Runs the command against the real machine.
 pub fn command(args: &WaitArgs) -> Result<Report, CliError> {
-    let var = |k: &str| std::env::var(k).ok();
+    let var = crate::process_env::var;
+    let here = repo_here();
     let presence = |id: ProcessId| id.presence();
     // One look per poll: the probe holds through a refusal itself, in step with `--max` and its clock.
     let mut http = CurlOnce;
@@ -1514,8 +1528,8 @@ pub fn command(args: &WaitArgs) -> Result<Report, CliError> {
         alive: Box::new(ProcessId::presence),
         process: &ProcessId::of,
         look: &paddock_proc::presence,
-        locks: real_locks(&presence),
-        worktree: real_worktree_locks(&presence),
+        locks: here.as_ref().and_then(|h| real_locks(h, &presence)),
+        worktree: here.as_ref().and_then(|h| real_worktree_locks(h, &presence)),
         health: args.ci_run.map(|_| Health::new(services, &mut reach)),
     };
     run_with(args, env, &mut SystemClock::new(), &mut std::io::stderr())
@@ -1537,10 +1551,25 @@ fn absolute(p: &Path) -> String {
     crate::worktree::git::canonical(&abs).display().to_string()
 }
 
-/// The lock folder under the current repository's git common directory, or `None` outside a repository.
-fn real_locks<'a>(presence: &'a dyn Fn(ProcessId) -> Presence) -> Option<crate::wait_lock::Locks<'a>> {
-    let cwd = std::env::current_dir().ok()?;
-    let repo = crate::worktree::git::Repo::discover(&cwd).ok()?;
+/// The repository this wait runs in and its worktree's root. Without one there is no lock to take, and a line says why.
+fn repo_here() -> Option<(crate::worktree::git::Repo, PathBuf)> {
+    let look = || {
+        let cwd = std::env::current_dir().map_err(|e| format!("the current folder is not known ({e})"))?;
+        let repo = crate::worktree::git::Repo::discover(&cwd)?;
+        let root = crate::worktree::git::git_at(&cwd).text(&["rev-parse", "--show-toplevel"])?;
+        Ok::<_, String>((repo, crate::worktree::git::canonical(Path::new(root.trim()))))
+    };
+    look()
+        .inspect_err(|why| eprintln!("wait: no lock of this repository ({why}); waiting without one"))
+        // conformance: dropped-error — the line above has just said it
+        .ok()
+}
+
+/// The lock folder under the repository's git common directory.
+fn real_locks<'a>(
+    (repo, _): &(crate::worktree::git::Repo, PathBuf),
+    presence: &'a dyn Fn(ProcessId) -> Presence,
+) -> Option<crate::wait_lock::Locks<'a>> {
     Some(crate::wait_lock::Locks {
         dir: crate::wait_lock::dir_for(&repo.common_dir),
         me: ProcessId::of(std::process::id())?,
@@ -1549,20 +1578,20 @@ fn real_locks<'a>(presence: &'a dyn Fn(ProcessId) -> Presence) -> Option<crate::
 }
 
 /// The one-wait-per-worktree lock: keyed by the worktree root the wait runs in (`git rev-parse --show-toplevel`, canonical), kept in the
-/// same folder as the per-target locks. `None` outside a repository.
-fn real_worktree_locks<'a>(presence: &'a dyn Fn(ProcessId) -> Presence) -> Option<crate::wait_lock::WorktreeLocks<'a>> {
-    let cwd = std::env::current_dir().ok()?;
-    let repo = crate::worktree::git::Repo::discover(&cwd).ok()?;
-    let root = crate::worktree::git::git_at(&cwd).text(&["rev-parse", "--show-toplevel"]).ok()?;
+/// same folder as the per-target locks.
+fn real_worktree_locks<'a>(
+    (repo, root): &(crate::worktree::git::Repo, PathBuf),
+    presence: &'a dyn Fn(ProcessId) -> Presence,
+) -> Option<crate::wait_lock::WorktreeLocks<'a>> {
     Some(crate::wait_lock::WorktreeLocks {
         dir: crate::wait_lock::dir_for(&repo.common_dir),
-        root: crate::worktree::git::canonical(Path::new(root.trim())),
+        root: root.clone(),
         me: ProcessId::of(std::process::id())?,
         now_unix: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs()),
         // Self-declared like the worktree tool's caller (README: the guard hook passes it); none is the coordinator.
-        owner: std::env::var(paddock_ci_config::settings::PADDOCK_AGENT_ID.name).unwrap_or_default(),
+        owner: crate::process_env::var(paddock_ci_config::settings::PADDOCK_AGENT_ID.name).unwrap_or_default(),
         presence,
     })
 }
@@ -1633,7 +1662,7 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
             None if (env.look)(pid) != Presence::Gone => {}
             None => {
                 // Already gone: said and done before any queueing.
-                let _ = writeln!(log, "wait: pid {pid} is not running; nothing to wait for");
+                paddock_cli::note(log, &format!("wait: pid {pid} is not running; nothing to wait for"));
                 return Ok(Report::new(
                     json!({"kind": "pid", "result": "done", "detail": "not running at the start"}),
                     format!("pid {pid} is not running."),
@@ -1659,6 +1688,7 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
     let slot = env.worktree.as_ref().map(|l| {
         let mut pause = |d: Duration| {
             if let Some(probe) = early.as_mut()
+                // conformance: dropped-error — it looks again in the next pause, and the wait itself says a look that failed
                 && let Ok(Poll::Done(detail)) = probe.poll()
             {
                 seen_while_queued = Some(detail);
@@ -1702,13 +1732,13 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
                     h.id.pid()
                 ),
             };
-            let _ = writeln!(log, "{line}");
+            paddock_cli::note(log, &line);
         })
     });
     if let Some(found) = seen_while_queued {
         let elapsed = clock.elapsed();
         let detail = format!("{found} (seen while queued for this worktree's running wait)");
-        let _ = writeln!(log, "wait: done after {}: {detail}", fmt_duration(elapsed));
+        paddock_cli::note(log, &format!("wait: done after {}: {detail}", fmt_duration(elapsed)));
         return finish(kind_of(args), (Outcome::Done { detail, elapsed }, String::new()), log);
     }
     let _worktree = match slot {
@@ -1728,17 +1758,17 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
             )));
         }
         Some(Err(crate::wait_lock::WaitingError::Io(e))) => {
-            let _ = writeln!(log, "wait: no worktree lock ({e}); waiting without one");
+            paddock_cli::note(log, &format!("wait: no worktree lock ({e}); waiting without one"));
             None
         }
         Some(Ok(crate::wait_lock::Slot::Joined { holder, result })) => {
             let elapsed = clock.elapsed();
             let detail = format!("{} (shared by the joined wait, pid {})", result.detail, holder.id.pid());
             let outcome = if result.ok {
-                let _ = writeln!(log, "wait: done after {}: {detail}", fmt_duration(elapsed));
+                paddock_cli::note(log, &format!("wait: done after {}: {detail}", fmt_duration(elapsed)));
                 Outcome::Done { detail, elapsed }
             } else {
-                let _ = writeln!(log, "wait: ended after {}, not well: {detail}", fmt_duration(elapsed));
+                paddock_cli::note(log, &format!("wait: ended after {}, not well: {detail}", fmt_duration(elapsed)));
                 Outcome::Failed { detail, elapsed }
             };
             // The kind is the wait's own, as for a line seen while queued: how it ended (shared, seen while queued, looked itself) is in the
@@ -1761,7 +1791,7 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
                 format!("pid {pid}")
             };
             let msg = format!("::error::wait: {who} already waits for {target}; a second waiter on one event is refused (ER-32).");
-            let _ = writeln!(log, "{msg}");
+            paddock_cli::note(log, &msg);
             return Err(CliError::failure(msg).with_hint(format!(
                 "Next: let {who} finish (it ends at its own --max), or stop it, then run `./dev wait` again; never start a second waiter. Lock file: {} (delete it only if {who} is gone).",
                 path.display()
@@ -1769,11 +1799,11 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
         }
         Some(Err(crate::wait_lock::LockError::NotKnown(why))) => {
             let msg = format!("wait: {why}.");
-            let _ = writeln!(log, "::error::{msg}");
+            paddock_cli::note(log, &format!("::error::{msg}"));
             return Err(CliError::failure(msg));
         }
         Some(Err(crate::wait_lock::LockError::Io(e))) => {
-            let _ = writeln!(log, "wait: no waiter lock ({e}); waiting without one");
+            paddock_cli::note(log, &format!("wait: no waiter lock ({e}); waiting without one"));
             None
         }
         Some(Ok(l)) => Some(l),
@@ -1791,7 +1821,7 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
             let why = format!(
                 "pid {pid} cannot be identified because its start time cannot be read; wait on something else (a log line with --file, a CI run)"
             );
-            let _ = writeln!(log, "::error::wait: {why}");
+            paddock_cli::note(log, &format!("::error::wait: {why}"));
             return Err(CliError::failure(format!("{why}.")));
         };
         run_probe(&mut *probe, &mut health, clock, max, interval, log)
@@ -1854,7 +1884,10 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
         if let Some(r) = shared
             && let Err(e) = l.share(&r)
         {
-            let _ = writeln!(log, "wait: the result was not shared with joined waits ({e}); they look themselves");
+            paddock_cli::note(
+                log,
+                &format!("wait: the result was not shared with joined waits ({e}); they look themselves"),
+            );
         }
     }
     finish(kind, (outcome, next), log)
@@ -1896,7 +1929,7 @@ fn finish(kind: &str, (outcome, next): (Outcome, String), log: &mut dyn Write) -
             format!("Done after {}: {detail}", fmt_duration(elapsed)),
         )),
         Outcome::Failed { detail, .. } => {
-            let _ = writeln!(log, "::error::wait: {detail}");
+            paddock_cli::note(log, &format!("::error::wait: {detail}"));
             Err(CliError::failure(format!("{detail}.")).with_hint("Read the run's log for the failing step."))
         }
         Outcome::TimedOut { last, max } => {
@@ -1907,7 +1940,7 @@ fn finish(kind: &str, (outcome, next): (Outcome, String), log: &mut dyn Write) -
                 fmt_duration(max),
                 std::process::id()
             );
-            let _ = writeln!(log, "{msg} Next: {next}");
+            paddock_cli::note(log, &format!("{msg} Next: {next}"));
             Err(CliError::failure(msg).with_hint(format!("Next: {next}.")))
         }
         Outcome::Broken {
@@ -1919,7 +1952,7 @@ fn finish(kind: &str, (outcome, next): (Outcome, String), log: &mut dyn Write) -
             looks,
         } => {
             let msg = broken_message(&error, elapsed, failed_for, held, looks, by_bound);
-            let _ = writeln!(log, "{msg}");
+            paddock_cli::note(log, &msg);
             Err(CliError::failure(msg).with_hint("Fix the cause above, then run the wait again."))
         }
     }

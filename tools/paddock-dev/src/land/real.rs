@@ -200,15 +200,12 @@ pub fn push_check_detail(log: &str) -> String {
 }
 
 /// The run a successful `ci dispatch` printed (its last `run <id>` line).
-fn run_of(ran: &Ran) -> Option<u64> {
+fn run_of(ran: &Ran, what: &str) -> Result<u64, String> {
     if ran.code != Some(0) {
-        return None;
+        return Err(ran.why(what));
     }
-    ran.whole()
-        .ok()?
-        .lines()
-        .rev()
-        .find_map(|l| l.trim().strip_prefix("run ").and_then(|n| n.trim().parse::<u64>().ok()))
+    let run = |l: &str| l.trim().strip_prefix("run ").and_then(|n| n.trim().parse::<u64>().ok());
+    ran.whole()?.lines().rev().find_map(run).ok_or_else(|| ran.why(what))
 }
 
 /// The arguments of `ci fix-items` for a landing: the note outside every worktree (`--note`), never docs/lessons.md of the landing's
@@ -352,6 +349,14 @@ impl Real {
     }
 
     /// Tells the slot a commit was made in it (the merge of main, the numbering, the growth release), so its next use knows it for land's own.
+    /// Puts the landing worktree back after `why`, so the next landing finds it clean. The answer is `why`, and what stayed if that failed too.
+    fn put_back(&mut self, step: &str, wt: &Path, why: String) -> String {
+        match self.git_ok(step, wt, &["reset", "--hard", "HEAD"]) {
+            Ok(_) => why,
+            Err(e) => format!("{why}; the landing worktree {} could not be put back either: {e}", wt.display()),
+        }
+    }
+
     fn note_commit(&mut self) {
         if let Some(s) = self.slot.as_mut() {
             s.note_head();
@@ -543,7 +548,7 @@ impl Real {
     /// The worktree root, through the worktree tool's own resolver (`paddock.worktreeRoot`, then its setting).
     fn worktree_root(&mut self) -> Result<PathBuf, String> {
         let repo = crate::worktree::git::Repo::discover(&self.root).map_err(|e| format!("the repository cannot be found: {e}"))?;
-        crate::worktree::ops::resolve_root(&repo, None, &|k| std::env::var(k).ok()).map_err(|e| e.text().to_string())
+        crate::worktree::ops::resolve_root(&repo, None, &crate::process_env::var).map_err(|e| e.text().to_string())
     }
 }
 
@@ -732,11 +737,14 @@ impl Ports for Real {
             cmd.args(args).current_dir(&wt).env("GIT_TERMINAL_PROMPT", "0");
             let out = paddock_proc::run_bounded(cmd, limits).map_err(|e| format!("git could not run: {e}"))?;
             let note = format!("$ git {}\n{}{}\n", args.join(" "), out.stdout().shown(), out.stderr().shown());
-            // silent: the step log is a record; the answer goes back to the caller either way
-            let _ = std::fs::OpenOptions::new().create(true).append(true).open(&log).and_then(|mut f| {
+            // The answer goes back to the caller either way.
+            let logged = std::fs::OpenOptions::new().create(true).append(true).open(&log).and_then(|mut f| {
                 use std::io::Write;
                 f.write_all(note.as_bytes())
             });
+            if let Err(e) = logged {
+                eprintln!("::warning::land: the log {} cannot be written: {e}", log.display());
+            }
             Ok(GitRan::of(&out))
         };
         let mut maker = MergeMaker {
@@ -759,14 +767,12 @@ impl Ports for Real {
                 Ok(Merge::Made(head))
             }
             Merged::Refused(ran) => {
-                let conflicted = self
-                    .git_ok("conflicts", &wt, &["diff", "--name-only", "--diff-filter=U"])
-                    .unwrap_or_default();
+                let conflicted = self.git_ok("conflicts", &wt, &["diff", "--name-only", "--diff-filter=U"]);
                 // The merge is undone, so the worktree is left as it was: the queue goes on past a conflict (user decision 772 b), and
                 // the next landing uses this worktree again only when it is clean.
                 let aborted = self.git_ok("merge-abort", &wt, &["merge", "--abort"]);
                 let left = left_clean(self, &wt);
-                match (conflicted.is_empty(), aborted, left) {
+                match (conflicted, aborted, left) {
                     (_, Err(e), _) => Err(format!(
                         "git merge refused ({}) and `git merge --abort` failed: {e}; the landing worktree {} needs a look",
                         ran.err.trim(),
@@ -776,8 +782,15 @@ impl Ports for Real {
                         "the merge was aborted but the landing worktree {} is not clean: {e}",
                         wt.display()
                     )),
-                    (true, Ok(_), Ok(())) => Err(format!("git merge refused: {} (log {})", ran.err.trim(), log.display())),
-                    (false, Ok(_), Ok(())) => Ok(Merge::Conflict(conflicted.lines().collect::<Vec<_>>().join(", "))),
+                    (Err(e), Ok(_), Ok(())) => Err(format!(
+                        "git merge refused: {} (log {}); whether files conflict is not known: {e}",
+                        ran.err.trim(),
+                        log.display()
+                    )),
+                    (Ok(files), Ok(_), Ok(())) if files.is_empty() => {
+                        Err(format!("git merge refused: {} (log {})", ran.err.trim(), log.display()))
+                    }
+                    (Ok(files), Ok(_), Ok(())) => Ok(Merge::Conflict(files.lines().collect::<Vec<_>>().join(", "))),
                 }
             }
         }
@@ -878,11 +891,7 @@ impl Ports for Real {
         drop(remote);
         let plan = match numbered {
             Ok((plan, _)) => plan,
-            Err(e) => {
-                // silent: the numbering's own error is returned; the tree is put back so the next landing finds it clean
-                let _ = self.git_ok("number-reset", &wt, &["reset", "--hard", "HEAD"]);
-                return Err(e);
-            }
+            Err(e) => return Err(self.put_back("number-reset", &wt, e)),
         };
         if plan.numbered.is_empty() {
             return Ok(Numbering {
@@ -907,11 +916,7 @@ impl Ports for Real {
         };
         match finish(self) {
             Ok(h) => Ok(Numbering { head: h, assigned }),
-            Err(e) => {
-                // silent: the failure above is returned; the tree is put back so the next landing finds it clean
-                let _ = self.git_ok("number-reset", &wt, &["reset", "--hard", "HEAD"]);
-                Err(e)
-            }
+            Err(e) => Err(self.put_back("number-reset", &wt, e)),
         }
     }
 
@@ -967,11 +972,7 @@ impl Ports for Real {
         };
         match finish(self) {
             Ok(h) => Ok(Released { head: h, removed }),
-            Err(e) => {
-                // silent: the failure above is returned; the tree is put back so the next landing finds it clean
-                let _ = self.git_ok("release-reset", &wt, &["reset", "--hard", "HEAD"]);
-                Err(e)
-            }
+            Err(e) => Err(self.put_back("release-reset", &wt, e)),
         }
     }
 
@@ -1059,7 +1060,7 @@ impl Ports for Real {
         for line in super::stale_base_lines(&ran.shown()) {
             eprintln!("land: {line}");
         }
-        run_of(&ran).ok_or_else(|| ran.why("ci dispatch"))
+        run_of(&ran, "ci dispatch")
     }
 
     fn wait_budget(&self) -> Duration {
@@ -1083,7 +1084,7 @@ impl Ports for Real {
             Limits::new(budget + Duration::from_secs(120)),
         )?;
         // A run that ended red ends the wait non-zero too: it ended, and the verdict reader judges it.
-        if ran.whole().is_ok_and(|text| text.contains(&format!("run {run} finished:"))) {
+        if ran.whole()?.contains(&format!("run {run} finished:")) {
             let args = ["runs", "log", &run.to_string(), "--warnings"];
             // clock: matter — the landing goes on without the warnings; they are only shown
             let said = self.own(&format!("warnings-{run}"), &wt, &args, Limits::new(WARNINGS_MOST));
@@ -1133,7 +1134,7 @@ impl Ports for Real {
         let max = crate::wait::fmt_duration(self.max);
         let args = super::dispatch_args(branch, &max, Some(since));
         let ran = self.own("round", &wt, &args.iter().map(String::as_str).collect::<Vec<_>>(), self.at_most())?;
-        run_of(&ran).ok_or_else(|| ran.why("ci dispatch (failed-only round)"))
+        run_of(&ran, "ci dispatch (failed-only round)")
     }
 
     fn run_green(&mut self, run: u64) -> Result<bool, String> {
@@ -1222,6 +1223,7 @@ impl Ports for Real {
             .rev()
             .find_map(|l| {
                 serde_json::from_str::<serde_json::Value>(l.trim())
+                    // conformance: dropped-error — the other lines are no JSON; without a line that is, the error below shows what there was
                     .ok()
                     .filter(serde_json::Value::is_object)
             })
@@ -1344,9 +1346,9 @@ impl Ports for Real {
     }
 
     fn front_there(&self) -> Option<PathBuf> {
-        // Where that cannot be looked at, the landing tries it and says why it did not go.
         self.front
             .clone()
+            // conformance: dropped-error — then the landing tries it, and says why it did not go
             .filter(|dir| paddock_run::front::is_installed(dir).unwrap_or(true))
     }
 
@@ -1437,11 +1439,17 @@ impl Ports for Real {
     }
 
     fn tool_hash_at(&mut self, rev: &str) -> Result<String, String> {
-        let env = |k: &str| std::env::var(k).ok();
         let vars: Vec<(String, String)> = crate::process_env::vars().collect();
-        input_hash::compute_at(&input_hash::Real, &env, &vars, &self.root, "tools/paddock-dev", rev)
-            .map(|h| h.hash)
-            .map_err(|e| format!("the hash of the tool at {rev} could not be computed: {}", e.text()))
+        input_hash::compute_at(
+            &input_hash::Real,
+            &crate::process_env::var,
+            &vars,
+            &self.root,
+            "tools/paddock-dev",
+            rev,
+        )
+        .map(|h| h.hash)
+        .map_err(|e| format!("the hash of the tool at {rev} could not be computed: {}", e.text()))
     }
 
     fn leftover_worktree(&mut self) -> Option<String> {
@@ -1537,7 +1545,7 @@ mod tests {
         let gone = d.path().join("gone.log");
         assert!(ran(Some(0), &gone).whole().unwrap_err().contains("gone.log"));
         assert!(ran(Some(0), &gone).shown().contains("cannot be read"));
-        assert_eq!(run_of(&ran(Some(0), &gone)), None);
+        assert!(run_of(&ran(Some(0), &gone), "ci dispatch").unwrap_err().contains("gone.log"));
     }
 
     /// `main` with `a.txt` changed after the branch `fix/x` (which changed `b.txt`) and `fix/y` (which changed `a.txt` the other way)

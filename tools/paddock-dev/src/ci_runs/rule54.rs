@@ -373,8 +373,11 @@ pub fn phase_trial_skip(root: &std::path::Path, rev: &str) -> Option<String> {
     let register = Register::read(&AtRev {
         git: &git,
         rev: rev.to_string(),
-    })
-    .ok()?;
+    });
+    let register = crate::log_text::or_warn(
+        register,
+        "whether a phase lets the branch's own CI trial go is not known, so it is asked for",
+    )?;
     register.phase.map(|p| {
         format!(
             "phase {} (user decision 432, switch decided in decision {}): no per-member CI trials, the train's own full run covers the members",
@@ -596,6 +599,7 @@ pub fn sole_nextest(failed_steps: &[String], log: Option<&str>) -> bool {
     let [_] = failed_steps else { return false };
     match crate::plan_since::composite_annotations(log) {
         Ok(errs) => matches!(errs.as_slice(), [e] if e.starts_with("failed (exit ") && e.contains("cargo nextest run")),
+        // conformance: dropped-error — the job is then not accepted, and its red stands
         Err(_) => false,
     }
 }
@@ -657,6 +661,7 @@ pub fn read_run(client: &mut Client, run: u64) -> Result<RunRead, String> {
     let any_infra = faults.iter().any(Fault::is_infra);
     let mut failed = Vec::new();
     for ((j, log, note), classified) in read_jobs.into_iter().zip(faults) {
+        // conformance: dropped-error — a job whose tests are not known is never accepted, so its red stands
         let nextest = log.as_deref().and_then(|l| crate::nextest_log::read(l).ok());
         let flaky = nextest.as_ref().is_some_and(|n| !n.flaky.is_empty());
         let tests = nextest.map(|n| n.failed.into_iter().collect::<Vec<_>>());
@@ -954,11 +959,11 @@ pub fn execute(
     for t in targets {
         let mut row = Row::new(&t.app, Some(&t.workflow), Verdict::NotMeasured("not started".into()));
         row.gates = t.gates_on(gates);
-        let _ = writeln!(log, "rule54: {}: dispatching {} on {git_ref}", t.app, t.workflow);
+        paddock_cli::note(log, &format!("rule54: {}: dispatching {} on {git_ref}", t.app, t.workflow));
         match ports.dispatch(t, git_ref, gates && t.takes_gates) {
             Sent::Yes { run } => {
                 row.run = Some(run);
-                let _ = writeln!(log, "rule54: {}: run {run}", t.app);
+                paddock_cli::note(log, &format!("rule54: {}: run {run}", t.app));
                 ports.sent(t, run, row.gates);
             }
             Sent::Busy(why) => row.verdict = Verdict::NotMeasured(format!("not dispatched: the runner stayed busy ({why})")),
@@ -1004,10 +1009,12 @@ pub fn execute(
                     _ => None,
                 };
                 let what = alone.map_or_else(|| "its failed jobs".to_string(), |id| format!("job {id} alone"));
-                let _ = writeln!(
+                paddock_cli::note(
                     log,
-                    "rule54: {}: run {run} failed only on an infra fault ({why}); rerunning {what} once",
-                    t.app
+                    &format!(
+                        "rule54: {}: run {run} failed only on an infra fault ({why}); rerunning {what} once",
+                        t.app
+                    ),
                 );
                 if let Err(e) = ports.rerun_failed(run, read.attempt, alone) {
                     break Verdict::NotMeasured(format!(
@@ -1019,10 +1026,10 @@ pub fn execute(
             }
             break verdict;
         };
-        let _ = writeln!(log, "rule54: {}", row.line());
+        paddock_cli::note(log, &format!("rule54: {}", row.line()));
     }
     for row in rows.iter().filter(|r| r.run.is_none()) {
-        let _ = writeln!(log, "rule54: {}", row.line());
+        paddock_cli::note(log, &format!("rule54: {}", row.line()));
     }
     rows
 }
@@ -1054,6 +1061,7 @@ pub fn untouched_since(plan: &Result<Value, String>, app: &str) -> bool {
                 && p["crates"] != Value::Bool(true)
                 && !p["apps"].as_array().into_iter().flatten().any(|a| a.as_str() == Some(app))
         }
+        // conformance: dropped-error — a no: the app is then built again
         Err(_) => false,
     }
 }
@@ -1110,7 +1118,10 @@ pub fn landing_state_with(
             continue;
         }
         for earlier in &history.earlier {
-            let Ok(Some(old)) = record::entries(state, earlier) else { continue };
+            let not_used = format!("the rule 54 record of the earlier tip {} is not used", crate::git::short(earlier));
+            let Some(Some(old)) = crate::log_text::or_warn(record::entries(state, earlier), &not_used) else {
+                continue;
+            };
             let Some(entry) = old.get(app).filter(|e| e.holds()) else {
                 continue;
             };
@@ -1139,7 +1150,8 @@ pub fn landing_state_with(
 fn earlier_tips(root: &std::path::Path, state: &std::path::Path, tip: &str) -> Vec<String> {
     let git = crate::git::Git::new(root);
     let range = format!("origin/main..{tip}");
-    let Ok(log) = git.text(&["rev-list", "--first-parent", &format!("--max-count={MAX_HISTORY}"), &range]) else {
+    let log = git.text(&["rev-list", "--first-parent", &format!("--max-count={MAX_HISTORY}"), &range]);
+    let Some(log) = crate::log_text::or_warn(log, "the earlier tips are not known, so none of their rule 54 records is used") else {
         return Vec::new();
     };
     log.lines()
@@ -1358,7 +1370,7 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
     let root = a
         .root
         .clone()
-        .or_else(|| std::env::current_dir().ok().and_then(|d| super::find_root(&d)))
+        .or_else(super::root_here)
         .ok_or_else(|| usage("not inside a repository checkout.").with_hint("Pass --root <checkout>."))?;
     let max = crate::wait::parse_duration(&a.max).map_err(usage)?;
     if max.is_zero() || max > crate::wait::MAX_LIMIT {

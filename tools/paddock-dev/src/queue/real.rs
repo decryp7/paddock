@@ -149,12 +149,17 @@ pub const APPROVERS: &[&str] = &["review-bot"];
 pub fn blame_of(status: &Status) -> Blame {
     match status {
         Status::New => Blame::New,
+        // conformance: dropped-error — one whose baseline is not known is not taken for main's; the triage says why
         Status::Flaky {
-            also_on_baseline: true, ..
+            also_on_baseline: Ok(true),
+            ..
         }
-        | Status::FlakyThisRun { also_on_baseline: true }
+        | Status::FlakyThisRun {
+            also_on_baseline: Ok(true),
+        }
         | Status::Failed {
-            also_on_baseline: true, ..
+            also_on_baseline: Ok(true),
+            ..
         }
         | Status::OnBaseline => Blame::OnMain,
         // Failed on every attempt: the flake history beside it does not make it anyone else's.
@@ -638,7 +643,10 @@ pub fn app_workflows(ls_tree: &str, show: &mut dyn FnMut(&str) -> Option<String>
     for line in ls_tree.lines() {
         let Some(app) = line.strip_prefix("apps/") else { continue };
         let wf = show(&format!("apps/{app}/paddock.ci.json"))
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|t| {
+                let not_known = format!("whether {app} has a workflow of its own is not known");
+                crate::log_text::or_warn(serde_json::from_str::<serde_json::Value>(&t), &not_known)
+            })
             .and_then(|v| v["workflow"].as_str().map(str::to_string));
         if let Some(wf) = wf.filter(|w| !w.is_empty() && w.ends_with(".yml") && !w.contains('/')) {
             out.insert(app.to_string(), wf);
@@ -961,7 +969,8 @@ impl Train for GitTrain {
         // The apps and their workflows are read from main: a pull request cannot take its own app out of the gates.
         let ls = self.ok(&["ls-tree", "--name-only", main, "apps/"])?;
         let apps = app_workflows(&ls, &mut |path| {
-            let (ok, text) = self.git(&["show", &format!("{main}:{path}")]).ok()?;
+            let shown = self.git(&["show", &format!("{main}:{path}")]);
+            let (ok, text) = crate::log_text::or_warn(shown, &format!("what {path} says on main is not known"))?;
             ok.then_some(text)
         });
         Ok(select_workflows(&apps, &reached))
@@ -1128,7 +1137,7 @@ pub fn dispatch_held(
     let local = dispatch::LocalLanding::of_repo(d.root.to_path_buf());
     let mut req = dispatch::parse_request(workflow, d.git_ref, &kv, &format!("{}s", d.max_wait.as_secs().max(1)), None, local)?;
     let root = d.root.to_path_buf();
-    let read = move |name: &str| std::fs::read_to_string(root.join(".gitea/workflows").join(name)).ok();
+    let read = move |name: &str| dispatch::workflow_text(&root, name);
     if let Err(stop) = dispatch_guards::check_train(http, &d.target, d.root, &read, &req, Default::default(), log) {
         return Ok(Sent::Refused {
             why: stop.message,
@@ -1174,19 +1183,20 @@ pub fn failures_of(report: &triage::Report, run: u64, http: &mut dyn Http, serve
     let mut files: BTreeMap<String, Vec<String>> = BTreeMap::new();
     // The run's plan job log holds its scope line (the display names of its jobs with their app and projects), read once per run.
     let mut runs = crate::plan_since::GiteaRuns::new(http, server, repo, token.to_string());
-    let jobs = runs.jobs(run).unwrap_or_default();
+    let not_known = format!("which files and projects the failures of run {run} name is not known whole");
+    let jobs = crate::log_text::or_warn(runs.jobs(run), &not_known).unwrap_or_default();
     let expected = jobs
         .iter()
         .find(|j| crate::plan_since::is_plan_name(&j.name))
-        .and_then(|j| runs.log(j.id).ok())
+        .and_then(|j| crate::log_text::or_warn(runs.log(j.id), &not_known))
         .and_then(|log| crate::run_scope::read(&log))
-        .and_then(Result::ok)
+        .and_then(|scope| crate::log_text::or_warn(scope, &not_known))
         .map(|d| d.expected)
         .unwrap_or_default();
     if report.rows.iter().any(|r| is_gate(&r.job)) {
         for r in report.rows.iter().filter(|r| is_gate(&r.job)) {
             if let Some(j) = jobs.iter().find(|j| j.name == r.job)
-                && let Ok(log) = runs.log(j.id)
+                && let Some(log) = crate::log_text::or_warn(runs.log(j.id), &not_known)
             {
                 files.insert(
                     r.job.clone(),

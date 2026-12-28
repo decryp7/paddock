@@ -5,7 +5,7 @@
 use super::StepArgs;
 use crate::ci_runs::green::step_ended;
 use crate::ci_runs::job_record::{LogShows, log_shows};
-use crate::log_text::{error_line, write_line};
+use crate::log_text::error_line;
 use crate::nextest_log::{self, Bound};
 use paddock_env::not_measured::{self, Read};
 use paddock_env::{There, there};
@@ -211,10 +211,7 @@ pub(super) fn cannot_ask(why: &str, must: bool) -> Option<i32> {
 /// Prints the lines as they are, because the runner reads `::error::` only at the start of one. Where the errors are closed, nobody listens any
 /// more, and the exit code says it.
 fn print(lines: &[String]) {
-    let mut err = std::io::stderr().lock();
-    for line in lines {
-        let _ = write_line(&mut err, line);
-    }
+    lines.iter().for_each(|line| crate::log_text::eline(line));
 }
 
 /// The lines about the tests that could not look, and the step's exit code. A command that failed keeps its own code: that is the first thing

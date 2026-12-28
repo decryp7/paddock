@@ -306,10 +306,13 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
         }
         match client.attempt_jobs(r.id, None) {
             Ok(Some(jobs)) => report.cancelled_not_read += usize::from(jobs.iter().any(|j| app_job(app, &j.name))),
-            Ok(None) | Err(_) => report.not_measured.push(NotMeasured {
+            other => report.not_measured.push(NotMeasured {
                 run: r.id,
                 job: "(a cancelled run's job list)".into(),
-                why: "whether the cancelled run has jobs of the app could not be read".into(),
+                why: format!(
+                    "whether the cancelled run has jobs of the app could not be read: {}",
+                    other.err().unwrap_or_else(|| "the server has no job list for it".into())
+                ),
             }),
         }
     }
@@ -891,6 +894,10 @@ mod tests {
         f.json(&jobs_url(116), jobs(&[(1161, "crate (macos-latest)", "cancelled")]));
         let r = measure(&mut f);
         assert_eq!(r.cancelled_not_read, 2, "runs 108 (own) and 115 (shared, with an app job)");
+        f.error(&jobs_url(116), "HTTP 500");
+        let r = measure(&mut f);
+        let n = r.not_measured.iter().find(|n| n.run == 116).unwrap();
+        assert!(n.why.contains("HTTP 500"), "{}", n.why);
     }
 
     #[test]

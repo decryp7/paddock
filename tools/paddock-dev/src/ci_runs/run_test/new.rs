@@ -573,7 +573,7 @@ pub fn command(a: &RunTestArgs) -> Result<Report, CliError> {
     let root = a
         .root
         .clone()
-        .or_else(|| std::env::current_dir().ok().and_then(|d| crate::ci_runs::find_root(&d)))
+        .or_else(crate::ci_runs::root_here)
         .ok_or_else(|| CliError::usage("not inside a repository checkout.").with_hint("Pass --root <checkout>."))?;
     let git = Git::new(&root);
     let branch = super::branch(&a.git_ref).map_err(CliError::usage)?;

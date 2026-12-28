@@ -88,6 +88,7 @@ impl Recorder {
             Err(why) => {
                 launch::say(&format!("this step is not recorded: {why}"));
                 // Also where the records are read, when the job says where that is.
+                // conformance: dropped-error — it doesn't, and the line above has said why there is no record
                 if let (Ok(temp), Ok(trace)) = (var(get, "RUNNER_TEMP"), trace(get)) {
                     let folder = Path::new(&temp).join(super::job_record::ARTIFACT_PREFIX);
                     if let Err(why) = launch::not_recorded(&folder, &trace, step, &why, &secrets()) {
@@ -294,6 +295,7 @@ fn measured(files: Vec<(Asked, PathBuf)>, sum: impl Fn(&Path) -> Sum + Send + 's
     });
     let got = gather(files.len(), || {
         // clock: matter — checksums must not hold the job; one that is missing is said
+        // conformance: dropped-error — "it was not read in time" below is this error
         answers.recv_timeout(until.saturating_duration_since(Instant::now())).ok()
     });
     let mut out = Vec::new();
@@ -315,6 +317,7 @@ fn measured(files: Vec<(Asked, PathBuf)>, sum: impl Fn(&Path) -> Sum + Send + 's
             });
             continue;
         };
+        // conformance: dropped-error — said above
         let answer = answer.and_then(Result::ok);
         out.push(Made::File {
             file: name,
@@ -413,8 +416,8 @@ fn tree_key(root: &Path, title: &Title, argv: &[String], dir: &Path) -> Option<R
 
 /// `dev ci step`: the exit code of the command, whatever became of its record.
 pub fn run(args: &StepArgs) -> i32 {
-    let get = |name: &str| std::env::var(name).ok();
-    let dir = std::env::current_dir().unwrap_or_default();
+    let get = crate::process_env::var;
+    let dir = crate::log_text::or_warn(std::env::current_dir(), "the folder of this step is not known").unwrap_or_default();
     let held = |argv: &[String]| {
         if args.obey_file_rights {
             crate::child_env::obeying_file_rights(argv)
@@ -498,7 +501,7 @@ fn code_of(ended: &Ended) -> i32 {
 fn command_of(argv: &[String]) -> Command {
     let (program, args) = argv.split_first().map_or(("", argv), |(p, a)| (p.as_str(), a));
     let found = cfg!(windows).then(|| {
-        let env = |name: &str| std::env::var(name).ok();
+        let env = crate::process_env::var;
         let extensions = crate::pathfind::extensions(env("PATHEXT").as_deref());
         let bare = Path::new(program).extension().is_none() && !program.contains(['/', '\\']);
         bare.then(|| crate::pathfind::find_program(&env("PATH")?, program, true, &extensions))?

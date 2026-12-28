@@ -451,6 +451,7 @@ const MOST_MISSING: usize = 100;
 /// server takes no artifact from a job once it is cancelled, but goes on taking its log.
 fn steps_for_the_log(dir: &Path, get: &dyn Fn(&str) -> Option<String>) -> String {
     // Outside a job there is no record, and a job without one has nothing to say here. One that cannot be read has.
+    // conformance: dropped-error — it is the one sentence that this is no job
     let Ok(trace) = super::step::trace(get) else {
         return String::new();
     };
@@ -551,7 +552,7 @@ pub fn record_step_ran(steps: &[(String, Option<f64>)], skipped: &[String]) -> b
 
 /// `dev ci job-record steps`.
 pub fn steps(a: &StepsArgs) -> Report {
-    steps_for(a, &|name| std::env::var(name).ok())
+    steps_for(a, &crate::process_env::var)
 }
 
 /// [`steps`] in the job that `get` describes.
@@ -562,18 +563,22 @@ pub(crate) fn steps_for(a: &StepsArgs, get: &dyn Fn(&str) -> Option<String>) -> 
 
 /// `dev ci job-record write`.
 pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
-    let get = |name: &str| std::env::var(name).ok();
-    let root = || crate::ci_run::find_root(&std::env::current_dir().ok()?);
-    let tools = paddock_run::launch::is_on(get).then(|| tools_at(root().as_deref())).flatten();
+    let get = crate::process_env::var;
+    let tools = paddock_run::launch::is_on(get)
+        .then(|| tools_at(super::root_here().as_deref()))
+        .flatten();
     write_for(a, tools, &get)
 }
 
 /// The versions of the tools that the settings at `root` name; null when the settings cannot be read, `None` when they name none.
 fn tools_at(root: Option<&Path>) -> Option<Value> {
-    match root.map(crate::run_settings::Settings::read) {
-        Some(Ok(settings)) => versions(&settings.tools),
-        _ => Some(Value::Null),
-    }
+    let settings = root.and_then(|r| {
+        crate::log_text::or_warn(
+            crate::run_settings::Settings::read(r),
+            "job-record: the versions of the job's tools are not measured",
+        )
+    });
+    settings.map_or(Some(Value::Null), |s| versions(&s.tools))
 }
 
 /// How long the versions of the job's tools may take together.
@@ -585,37 +590,49 @@ fn versions(tools: &[String]) -> Option<Value> {
     let asked: Vec<_> = tools
         .iter()
         .map(|tool| {
-            let tool = tool.clone();
-            std::thread::spawn(move || {
-                let mut c = paddock_proc::command(&tool);
-                // rustup would fetch a compiler that this job never needed.
-                c.arg("--version").env("RUSTUP_AUTO_INSTALL", "0");
-                // clock: matter — a number for a reader; one that is late is shown as not measured
-                let out = match paddock_proc::run_bounded(c, paddock_proc::Limits::new(VERSIONS).max_output(1 << 12)) {
-                    Err(paddock_proc::RunError::NotFound(_)) => return None,
-                    out => out.ok(),
-                };
-                let text = out.filter(|o| o.success()).and_then(|o| o.stdout().text().ok());
-                let version = text.as_deref().and_then(|t| t.lines().next()).map(|line| {
-                    let line = line.trim();
-                    let line = line.strip_prefix(&format!("{tool} ")).unwrap_or(line);
-                    line.chars().take(80).collect::<String>()
-                });
-                Some((tool, Value::from(version)))
-            })
+            let asked = tool.clone();
+            (tool, std::thread::spawn(move || version(&asked)))
         })
         .collect();
-    let all: serde_json::Map<String, Value> = asked.into_iter().filter_map(|t| t.join().ok().flatten()).collect();
+    // One whose thread broke is not measured: the panic's own message says why.
+    let all: serde_json::Map<String, Value> = asked
+        .into_iter()
+        .filter_map(|(tool, answer)| Some((tool.clone(), answer.join().unwrap_or_else(|_| Some(Value::Null))?)))
+        .collect();
     (!all.is_empty()).then_some(Value::Object(all))
+}
+
+/// The first line that `tool` answers to `--version`: null when it gives none, which a line says; `None` when there is no such tool.
+fn version(tool: &str) -> Option<Value> {
+    let mut c = paddock_proc::command(tool);
+    // rustup would fetch a compiler that this job never needed.
+    c.arg("--version").env("RUSTUP_AUTO_INSTALL", "0");
+    // clock: matter — a number for a reader; one that is late is shown as not measured
+    let text = match paddock_proc::run_bounded(c, paddock_proc::Limits::new(VERSIONS).max_output(1 << 12)) {
+        Err(paddock_proc::RunError::NotFound(_)) => return None,
+        Err(e) => Err(e.to_string()),
+        Ok(out) if !out.success() => Err(format!("{tool} --version ended with {:?}", out.outcome)),
+        Ok(out) => out.stdout().text().map(|t| t.to_string()).map_err(|e| e.to_string()),
+    };
+    let text = crate::log_text::or_warn(text, &format!("job-record: the version of {tool} is not measured"));
+    let version = text.as_deref().and_then(|t| t.lines().next()).map(|line| {
+        let line = line.trim();
+        let line = line.strip_prefix(&format!("{tool} ")).unwrap_or(line);
+        line.chars().take(80).collect::<String>()
+    });
+    Some(Value::from(version))
 }
 
 /// What each cache step of the job found, by the cache's name; null for one that was not asked or whose answer is not one we know.
 fn caches(dir: &Path) -> Option<Value> {
-    let text = match std::fs::read_to_string(dir.join(CACHES_FILE)) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        // It is there and cannot be read: not the same as a job without caches.
-        Err(_) => return Some(Value::Null),
+    let text = match there(std::fs::read_to_string(dir.join(CACHES_FILE))) {
+        There::Yes(text) => text,
+        There::No => return None,
+        // Not the same as a job without caches.
+        There::NotKnown(e) => {
+            crate::log_text::eline(&format!("::warning::job-record: what the caches found is not measured: {e}"));
+            return Some(Value::Null);
+        }
     };
     let word = |r: super::cache_audit::Report| match r.outcome.as_str() {
         "exact" if r.key == "kept-folder" => Some((r.name, Some("kept on this machine"))),
@@ -648,8 +665,13 @@ pub(crate) fn write_for(a: &WriteArgs, tools: Option<Value>, get: &dyn Fn(&str) 
         )));
     }
     // The numbers this job kept (`sccache-stats`: memory peak, oom kills, cache hits), so the record has them when the log is cut.
-    let kept = std::fs::read_to_string(a.dir.join(crate::ci_host::sccache_stats::METRICS_FILE)).ok();
-    let mut kept: serde_json::Map<String, Value> = kept.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let kept = match there(std::fs::read_to_string(a.dir.join(crate::ci_host::sccache_stats::METRICS_FILE))) {
+        There::Yes(text) => serde_json::from_str(&text).map_err(|e| e.to_string()),
+        There::No => Ok(serde_json::Map::new()),
+        There::NotKnown(e) => Err(e.to_string()),
+    };
+    let mut kept: serde_json::Map<String, Value> =
+        crate::log_text::or_warn(kept, "job-record: the numbers this job kept are not in its record").unwrap_or_default();
     kept.extend(caches(&a.dir).map(|c| ("caches".to_string(), c)));
     kept.extend(tools.map(|t| ("tools".to_string(), t)));
     let metrics = (!kept.is_empty()).then_some(Value::Object(kept));
@@ -675,6 +697,7 @@ pub(crate) fn write_for(a: &WriteArgs, tools: Option<Value>, get: &dyn Fn(&str) 
         // The program records of this job's own steps go up with it; what an earlier job left in the folder does not. The upload keeps the
         // paths below the folder they share, so the record stays at the top.
         let programs = super::step::trace(get)
+            // conformance: dropped-error — it is the one sentence that this is no job
             .ok()
             .map(|t| a.dir.join(t.as_str()))
             .filter(|d| match there(d.metadata()) {

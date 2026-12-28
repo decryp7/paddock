@@ -41,6 +41,7 @@ use crate::wait::{Clock, Outcome, Poll, Probe, fmt_duration};
 use paddock_ci_config::settings::declared::PADDOCK_CI_QUEUE_ROOT;
 use paddock_ci_config::settings::{EnvFn, Settings};
 use paddock_env::held_lock::{HeldLock, Mode};
+use paddock_env::{There, there};
 use paddock_proc::{ProcessId, StartTime};
 use std::fs::File;
 use std::io::Write;
@@ -55,7 +56,7 @@ const SUFFIX: &str = ".ticket";
 
 /// What `PADDOCK_CI_QUEUE_ROOT` names, else `ci-dispatch-queue` beside the train reservation's folder.
 pub fn queue_root() -> Option<PathBuf> {
-    let env = |k: &str| std::env::var(k).ok();
+    let env = crate::process_env::var;
     if let Some(p) = Settings::new(&EnvFn(&env)).get(PADDOCK_CI_QUEUE_ROOT) {
         return Some(PathBuf::from(p));
     }
@@ -207,14 +208,21 @@ impl Queue {
                 continue;
             }
             // Opened to be locked, never read or written.
-            let Ok(file) = File::options().write(true).open(&path) else {
+            let file = match there(File::options().write(true).open(&path)) {
+                There::Yes(file) => file,
                 // Removed by its holder between the listing and now.
-                continue;
+                There::No => continue,
+                There::NotKnown(e) => {
+                    return Err(format!(
+                        "{}: whether its holder still waits is not known: {e}. Next: look at this file; when no `./dev ci dispatch` runs here, delete it",
+                        path.display()
+                    ));
+                }
             };
             match HeldLock::try_lock(file, Mode::Exclusive) {
                 Ok(Some(_held)) => {
                     // Nobody holds it: its holder ended. We hold the lock now, so no one else acts on this file.
-                    let _ = std::fs::remove_file(&path);
+                    remove_ticket(&path);
                     scan.taken_over.push(seen);
                 }
                 Ok(None) => scan.live.push(seen),
@@ -263,10 +271,20 @@ impl Ticket {
     }
 }
 
+/// Removes the file of a ticket whose lock this process holds. One that stays names nobody once the lock is free: the next scan takes it over.
+fn remove_ticket(path: &Path) {
+    if let There::NotKnown(e) = there(std::fs::remove_file(path)) {
+        crate::log_text::eline(&format!(
+            "::warning::dispatch: the ticket {} could not be removed: {e}; the next dispatch tries again",
+            path.display()
+        ));
+    }
+}
+
 impl Drop for Ticket {
     fn drop(&mut self) {
         if !self.kept {
-            let _ = std::fs::remove_file(&self.path);
+            remove_ticket(&self.path);
         }
     }
 }
@@ -435,11 +453,13 @@ pub fn wait_turn(
     match wait_held(&mut probe, health, clock, limit, interval, log) {
         Outcome::Done { .. } => Ok(Ok(clock.elapsed() - before)),
         Outcome::TimedOut { last, max } => {
-            let _ = writeln!(
+            paddock_cli::note(
                 log,
-                "::error::dispatch: the trial queue gave no turn within {} (the backstop of a wait, not --max): {last}. Next: {}.",
-                fmt_duration(max),
-                probe.next_step()
+                &format!(
+                    "::error::dispatch: the trial queue gave no turn within {} (the backstop of a wait, not --max): {last}. Next: {}.",
+                    fmt_duration(max),
+                    probe.next_step()
+                ),
             );
             Ok(Err(Dispatched::StillBusy { last }))
         }

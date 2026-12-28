@@ -215,6 +215,7 @@ pub fn of_texts(files: &[(String, String)]) -> Vec<Marker> {
     let mut out = Vec::new();
     for (rel, text) in files {
         for (i, l) in text.lines().enumerate() {
+            // conformance: dropped-error — a marker that is none there has no end, so the one that stands there today counts as new
             if let Some(Ok((end, reason))) = parse_line(l) {
                 out.push(Marker {
                     file: rel.clone(),

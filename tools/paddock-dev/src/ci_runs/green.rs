@@ -601,8 +601,11 @@ pub fn read_failures(
             // "infra: runner <name> lost" or "infra: runner lost disk access" (it is still red;
             // the train tools rerun it alone once, `ci rule54`). The one classifier decides (`infra::Classifier`).
             None => {
-                let log = read.as_ref().ok().and_then(|l| l.as_deref());
-                match classifier.classify(client, j, log) {
+                let log = read.unwrap_or_else(|why| {
+                    notice(&format!("job {:?}: its log could not be read: {why}", j.name));
+                    None
+                });
+                match classifier.classify(client, j, log.as_deref()) {
                     fault @ (super::infra::Fault::RunnerLost(_)
                     | super::infra::Fault::Infra(super::infra::DISK_ACCESS_WHAT | super::infra::START_CHECK_WHAT)) => {
                         red.push(format!("job {:?}: {fault}", j.name))
@@ -616,7 +619,7 @@ pub fn read_failures(
                             id: j.id,
                             url: j.html_url.clone(),
                             failed_steps: j.failed_steps.clone(),
-                            log: read.ok().flatten(),
+                            log,
                             // per-item: the server has no bulk artifact call; one list per failed job, which is a few a run.
                             results: results::fetch(client, run.id, attempt, &j.name),
                         })
@@ -1441,12 +1444,7 @@ pub fn touched_by_landing(client: &mut Client, runs: &Runs, repo: &dyn LandingRe
 
 /// What git said, or nothing after a warning: without it a base may be missed, and then more runs.
 fn or_more_runs<T>(said: Result<T, String>) -> Option<T> {
-    said.inspect_err(|why| {
-        crate::log_text::eline(&format!(
-            "::warning::the search for a base misses one answer of git, so more may run: {why}"
-        ));
-    })
-    .ok()
+    crate::log_text::or_warn(said, "the search for a base misses one answer of git, so more may run")
 }
 
 /// The commits that `git rev-list` prints for `args`.
@@ -1519,8 +1517,9 @@ pub fn push_before(env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     if env("GITHUB_EVENT_NAME").as_deref() != Some("push") {
         return None;
     }
-    let text = std::fs::read_to_string(env("GITHUB_EVENT_PATH")?).ok()?;
-    let event: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let not_known = "main's tip before this push is not known, so its first-parent line is searched";
+    let text = crate::log_text::or_warn(std::fs::read_to_string(env("GITHUB_EVENT_PATH")?), not_known)?;
+    let event: serde_json::Value = crate::log_text::or_warn(serde_json::from_str(&text), not_known)?;
     event.get("before")?.as_str().map(str::to_string)
 }
 
@@ -1555,8 +1554,8 @@ pub fn plan_touched_range(root: &std::path::Path, base: &str, head: &str) -> Opt
         base: Some(base.to_string()),
         head: head.to_string(),
     };
-    planned_with_graph(root, &history, &req)
-        .ok()
+    let not_known = format!("what {}..{} touches is not known", crate::git::short(base), crate::git::short(head));
+    crate::log_text::or_warn(planned_with_graph(root, &history, &req), &not_known)
         .map(|(graph, plan)| Touched::from_plan(&plan).with_graph(&graph))
 }
 
@@ -1569,11 +1568,17 @@ pub fn candidate_line(root: &std::path::Path, sha: &str, runs: &Runs) -> Vec<Str
     main_line(root, sha, false, None, &runs.main_tips())
 }
 
+/// [`Runs::read`], or nothing after a warning: no base is found then, which is the safe side.
+pub(super) fn runs_of(client: &mut Client, workflow: &str) -> Option<Runs> {
+    crate::log_text::or_warn(
+        Runs::read(client, workflow),
+        &format!("the runs of {workflow} are not known, so no base is found among them"),
+    )
+}
+
 /// [`candidate_line`] with the runs read here, once; empty when they cannot be read (no base is found: the safe side).
 pub fn candidate_line_of(client: &mut Client, workflow: &str, root: &std::path::Path, sha: &str) -> Vec<String> {
-    Runs::read(client, workflow)
-        .map(|runs| candidate_line(root, sha, &runs))
-        .unwrap_or_default()
+    runs_of(client, workflow).map_or_else(Vec::new, |runs| candidate_line(root, sha, &runs))
 }
 
 /// The touched reader of `ci verdict` without `--landing` and of the planner's base search: [`touched_since_base`] over the
@@ -1585,7 +1590,7 @@ pub fn touched_in(client: &mut Client, workflow: &str, root: &std::path::Path, s
     let runs = match runs {
         Some(r) => r,
         None => {
-            own = Runs::read(client, workflow).ok()?;
+            own = runs_of(client, workflow)?;
             &own
         }
     };
@@ -1614,7 +1619,7 @@ impl LandingRepo for Checkout<'_> {
 /// The touched reader of every landing verdict (`ci verdict --landing`, `./dev land`, `ci landing-held`, `ci fix-items`, the queue, a
 /// push's reuse): [`touched_by_landing`] over the checkout at `root`. Every other reader keeps [`touched_in`].
 pub fn landing_touched_in(client: &mut Client, workflow: &str, root: &std::path::Path, sha: &str) -> Option<Touched> {
-    let runs = Runs::read(client, workflow).ok()?;
+    let runs = runs_of(client, workflow)?;
     landing_touched_with(client, &runs, root, sha)
 }
 

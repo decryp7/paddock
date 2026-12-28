@@ -123,6 +123,25 @@ fn a_ticket_name_says_who_holds_it_and_reads_back() {
     assert_eq!(Seen::parse("x.ticket"), None);
 }
 
+/// A ticket that can't be opened may have a holder that waits: it is no free turn.
+#[test]
+fn a_ticket_that_cannot_be_opened_is_not_passed_over() {
+    let (_dir, q) = queue();
+    let mine = q.join("fix/mine", 10, me()).unwrap();
+    let theirs = Seen {
+        seq: 0,
+        holder: other(77),
+        admitted: true,
+        label: "theirs".into(),
+    };
+    let path = q.dir.join(theirs.file_name());
+    std::fs::create_dir(&path).unwrap();
+    let why = q.scan(&mine.path).unwrap_err();
+    assert!(why.contains(&theirs.file_name()) && why.contains("is not known"), "{why}");
+    std::fs::remove_dir(&path).unwrap();
+    assert!(q.scan(&mine.path).unwrap().live.is_empty());
+}
+
 #[test]
 fn only_a_builders_trial_is_queued_not_a_member_trial_or_a_train() {
     assert!(is_builder_trial("trial/fix/x") && is_builder_trial("refs/heads/trial/x"));

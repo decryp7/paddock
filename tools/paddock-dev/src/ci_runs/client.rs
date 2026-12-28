@@ -769,7 +769,13 @@ impl<'a> Client<'a> {
         }
         let gap = match list.window {
             Some((from, to)) => {
-                items.retain(|i| list.created(i).is_ok_and(|at| (from..=to).contains(&at)));
+                let mut inside = Vec::new();
+                for item in items {
+                    if (from..=to).contains(&list.created(&item)?) {
+                        inside.push(item);
+                    }
+                }
+                items = inside;
                 items.sort_by_key(|i| i["id"].as_u64());
                 items.dedup_by_key(|i| i["id"].as_u64());
                 None
@@ -1161,6 +1167,12 @@ mod tests {
         let odd = serde_json::json!({"total_count": 120, "jobs": [{"id": 77, "run_id": 1}]});
         let e = ask(&mut listed(120).with(&page(2), odd)).unwrap_err();
         assert!(e.contains("77") && e.contains("no time"), "{e}");
+        // In the middle of a page, where no look for the window's ends reads it.
+        let mut f = listed(120);
+        let mut body = f.get_json(&page(2), "t").unwrap();
+        body["jobs"][20] = serde_json::json!({"id": 78, "run_id": 1});
+        let e = ask(&mut f.with(&page(2), body)).unwrap_err();
+        assert!(e.contains("78") && e.contains("no time"), "{e}");
     }
 
     /// What the page needs of these lists is all of them, or an error: the jobs of a run and the runs of a state have the same reader.

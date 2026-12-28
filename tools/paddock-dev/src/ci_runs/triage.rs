@@ -104,21 +104,21 @@ pub enum Status {
         count: usize,
         /// Runs of the app in the window.
         runs: usize,
-        /// Whether it also failed on the baseline run.
-        also_on_baseline: bool,
+        /// Whether it also failed on the baseline run, or why that is not known.
+        also_on_baseline: Result<bool, String>,
     },
     /// It passed on its retry in this run and the flake history does not list it (a shared job has none): the run's own outcome.
     FlakyThisRun {
-        /// Whether it also failed on the baseline run.
-        also_on_baseline: bool,
+        /// Whether it also failed on the baseline run, or why that is not known.
+        also_on_baseline: Result<bool, String>,
     },
     /// It failed on every attempt in this run. The flake history, when the flake history lists the test, is shown beside it and never
     /// turns the failure into FLAKY: only a pass on a retry in this run does.
     Failed {
         /// Flake history: runs it was listed in and runs examined.
         history: Option<(usize, usize)>,
-        /// Whether it also failed on the baseline run.
-        also_on_baseline: bool,
+        /// Whether it also failed on the baseline run, or why that is not known.
+        also_on_baseline: Result<bool, String>,
     },
     /// Nothing proves new or old, with the reason.
     Unknown(String),
@@ -157,7 +157,7 @@ pub fn status_of(job: &str, test: &Test, baseline: Option<&Baseline>, flaky: &Fl
         Some(Some(JobState::Failed(Ok(names)))) => Ok(name.is_none_or(|n| names.contains(n))),
     };
     if let Some((count, runs)) = name.and_then(|n| flaky.get(n)) {
-        let also_on_baseline = matches!(on_baseline, Ok(true));
+        let also_on_baseline = on_baseline;
         return if passed_on_retry {
             Status::Flaky {
                 count: *count,
@@ -174,13 +174,22 @@ pub fn status_of(job: &str, test: &Test, baseline: Option<&Baseline>, flaky: &Fl
     // The run's own outcome: a pass on the retry is FLAKY even where no flake history exists (shared jobs, run 9001).
     if passed_on_retry && name.is_some() {
         return Status::FlakyThisRun {
-            also_on_baseline: matches!(on_baseline, Ok(true)),
+            also_on_baseline: on_baseline,
         };
     }
     match on_baseline {
         Ok(true) => Status::OnBaseline,
         Ok(false) => Status::New,
         Err(why) => Status::Unknown(why),
+    }
+}
+
+/// What stands behind a result about the baseline run.
+fn there_too(also_on_baseline: &Result<bool, String>) -> String {
+    match also_on_baseline {
+        Ok(true) => ", also failed on the baseline".into(),
+        Ok(false) => String::new(),
+        Err(why) => format!(", whether it failed on the baseline is not known: {why}"),
     }
 }
 
@@ -227,21 +236,15 @@ impl Status {
                 runs,
                 also_on_baseline,
             } => {
-                format!(
-                    "FLAKY ({count} of {runs} runs){}",
-                    if *also_on_baseline { ", also failed on the baseline" } else { "" }
-                )
+                format!("FLAKY ({count} of {runs} runs){}", there_too(also_on_baseline))
             }
             Status::FlakyThisRun { also_on_baseline } => format!(
                 "FLAKY (passed on its retry in this run; no flake history){}",
-                if *also_on_baseline { ", also failed on the baseline" } else { "" }
+                there_too(also_on_baseline)
             ),
             Status::Failed { history, also_on_baseline } => {
                 let hist = history.map_or(String::new(), |(c, r)| format!(" (flaky history: {c} of {r} runs)"));
-                format!(
-                    "FAILED{hist}{}",
-                    if *also_on_baseline { ", also failed on the baseline" } else { "" }
-                )
+                format!("FAILED{hist}{}", there_too(also_on_baseline))
             }
             Status::Unknown(_) => "UNKNOWN".into(),
             Status::Infra(_) => "INFRA".into(),
@@ -384,13 +387,13 @@ impl Report {
                     "baseline_run": self.older.get(&r.job).map(|o| o.1).or(self.baseline.as_ref().map(|b| b.0)),
                 });
                 if let Status::Flaky { count, runs, also_on_baseline } = &r.status {
-                    v["flaky"] = json!({"count": count, "runs": runs, "also_on_baseline": also_on_baseline});
+                    v["flaky"] = json!({"count": count, "runs": runs, "also_on_baseline": also_on_baseline.as_ref().ok()});
                 }
                 if let Status::FlakyThisRun { also_on_baseline } = &r.status {
-                    v["flaky"] = json!({"this_run": true, "also_on_baseline": also_on_baseline});
+                    v["flaky"] = json!({"this_run": true, "also_on_baseline": also_on_baseline.as_ref().ok()});
                 }
                 if let Status::Failed { history: Some((count, runs)), also_on_baseline } = &r.status {
-                    v["flaky_history"] = json!({"count": count, "runs": runs, "also_on_baseline": also_on_baseline});
+                    v["flaky_history"] = json!({"count": count, "runs": runs, "also_on_baseline": also_on_baseline.as_ref().ok()});
                 }
                 match (&r.status, &r.test) {
                     (Status::Unknown(w), _) | (_, Test::Unread(w)) => v["why"] = json!(w),
@@ -703,7 +706,8 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
             // 10144): one INFRA row. Any other job that never ran has nothing to triage.
             match (j.outcome == JobOutcome::Failed).then(|| read_job_ends(client, &mut classifier, &run, j)) {
                 Some(Ok((n, r, f))) if f.is_infra() => failed.push((j, Ok(n), r, f)),
-                _ => skipped_jobs += 1,
+                Some(Err(why)) => failed.push((j, Err(why), BTreeSet::new(), Fault::Real)),
+                Some(Ok(_)) | None => skipped_jobs += 1,
             }
             continue;
         }
@@ -928,7 +932,7 @@ mod tests {
             Status::Flaky {
                 count: 3,
                 runs: 40,
-                also_on_baseline: false
+                also_on_baseline: Ok(false)
             }
         );
         let b = base(&[("j", names(&["t"]))]);
@@ -937,9 +941,27 @@ mod tests {
             Status::Flaky {
                 count: 3,
                 runs: 40,
-                also_on_baseline: true
+                also_on_baseline: Ok(true)
             }
         );
+    }
+
+    /// "Not on the baseline" and "the baseline can't tell" are two answers.
+    #[test]
+    fn a_flaky_test_says_when_its_baseline_is_not_known() {
+        let flaky: Flaky = [("t".to_string(), (3, 40))].into();
+        for retried in [true, false] {
+            let b = base(&[("j", JobState::Failed(Err("its log is gone".into())))]);
+            let s = status_of("j", &named("t"), Some(&b), &flaky, retried);
+            assert!(
+                s.word(true, Some(9)).contains("is not known: its log is gone"),
+                "{}",
+                s.word(true, Some(9))
+            );
+            let b = base(&[("j", JobState::Passed)]);
+            let s = status_of("j", &named("t"), Some(&b), &flaky, retried);
+            assert!(!s.word(true, Some(9)).contains("baseline"), "{}", s.word(true, Some(9)));
+        }
     }
 
     #[test]
@@ -952,7 +974,7 @@ mod tests {
             s,
             Status::Failed {
                 history: Some((3, 154)),
-                also_on_baseline: false
+                also_on_baseline: Ok(false)
             }
         );
         assert_eq!(s.word(true, Some(9)), "FAILED (flaky history: 3 of 154 runs)");
@@ -1025,7 +1047,12 @@ mod tests {
         assert_eq!(retried_ok(&f), BTreeSet::from([name.clone()]));
         let b = base(&[("j", JobState::Passed)]);
         let s = status_of("j", &named(&name), Some(&b), &Flaky::new(), true);
-        assert_eq!(s, Status::FlakyThisRun { also_on_baseline: false });
+        assert_eq!(
+            s,
+            Status::FlakyThisRun {
+                also_on_baseline: Ok(false)
+            }
+        );
         assert_eq!(s.kind(), "flaky");
         assert_eq!(s.word(true, None), "FLAKY (passed on its retry in this run; no flake history)");
         // Positive control: the same test without the passing retry is NEW.

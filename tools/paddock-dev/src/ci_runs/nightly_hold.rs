@@ -247,8 +247,11 @@ pub fn judge(
             (Some(id), Ok(Some((a, reason)))) if a == id => Hold::Clear(format!(
                 "nightly run {id} cannot be judged ({why}); the landing goes on a recorded reason for that run only: {reason}"
             )),
-            (Some(id), _) => Hold::NotMeasured(format!(
-                "{why}. Next: fix what stops it, or record a reason for this run only and the landing goes: `./dev ci nightly-ack --unmeasured \"<why it cannot be judged>\" --run {id}`"
+            (Some(id), recorded) => Hold::NotMeasured(format!(
+                "{why}{}. Next: fix what stops it, or record a reason for this run only and the landing goes: `./dev ci nightly-ack --unmeasured \"<why it cannot be judged>\" --run {id}`",
+                recorded.err().map_or_else(String::new, |e| format!(
+                    " (and whether a reason is recorded for it is not known: {e})"
+                ))
             )),
             (None, _) => Hold::NotMeasured(format!(
                 "{why}. Next: the runs of the server must be readable (GITEA_TOKEN, the network); no run is known to record a reason for"

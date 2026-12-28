@@ -1,5 +1,6 @@
 //! What a run of a check is about ([`Subject`]): the commit and its tree, or the working tree as it is now (repo layer: the push gate, the
 //! generator checks, the conformance host and `ci landing-held` all name their subject through it).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::git::Git;
 use paddock_cli::Subject;
@@ -30,21 +31,64 @@ pub fn subject_of(root: &Path, sha: Option<&str>) -> Subject {
 }
 
 /// The head and a SHA-256 of the working tree's state (`git diff HEAD` and the untracked files' names): what a generator check
-/// that reads files is a check of. A git that cannot answer gives `unknown`, which no consumer matches to a commit.
+/// that reads files is a check of. When git cannot answer one of them, both are `unknown`, which matches no commit and no other state, and a
+/// warning says why: a digest of only the answers there were would look like that of a clean tree.
 pub fn working_tree(root: &Path) -> Subject {
     use sha2::{Digest, Sha256};
     let git = crate::git::Git::new(root);
-    let head = git
-        .text(&["rev-parse", "HEAD"])
-        .map(|t| t.trim().to_string())
-        .unwrap_or_else(|_| "unknown".into());
-    let mut h = Sha256::new();
-    for args in [&["diff", "HEAD"][..], &["ls-files", "--others", "--exclude-standard"][..]] {
-        h.update(git.text(args).unwrap_or_default());
-    }
-    let hex = crate::input_hash::hex(&h.finalize());
+    let state = || {
+        let head = git.text(&["rev-parse", "HEAD"])?.trim().to_string();
+        let mut h = Sha256::new();
+        for args in [&["diff", "HEAD"][..], &["ls-files", "--others", "--exclude-standard"][..]] {
+            h.update(git.text(args)?);
+        }
+        Ok::<_, crate::git::GitError>((head, crate::input_hash::hex(&h.finalize())))
+    };
+    let (head, hex) = state().unwrap_or_else(|why| {
+        crate::log_text::eline(&format!(
+            "::warning::the state of the files in {} is not known: {why}",
+            root.display()
+        ));
+        ("unknown".into(), "unknown".into())
+    });
     Subject::Files {
         head: paddock_cli::outcome::Sha::new(head),
         digest: paddock_cli::outcome::Sha256::new(hex),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The state of a tree of which git can say only a part is not that of a clean one.
+    #[test]
+    fn a_working_tree_that_git_cannot_read_has_no_known_state() {
+        let d = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = crate::git_env::git().args(args).current_dir(d.path()).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-q"]);
+        std::fs::write(d.path().join("a"), "a").unwrap();
+        git(&["add", "a"]);
+        let id = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        git(&[&id[..], &["commit", "-q", "-m", "chore: base"]].concat());
+        let state = || match working_tree(d.path()) {
+            Subject::Files { head, digest } => (head.as_str().to_string(), digest.as_str().to_string()),
+            other => panic!("{other:?}"),
+        };
+        let clean = state();
+        assert!(clean.0.len() == 40 && clean.1.len() == 64, "{clean:?}");
+        // The head can still be read, what differs from it cannot.
+        std::fs::write(d.path().join(".git/index"), "junk").unwrap();
+        assert_eq!(state(), ("unknown".to_string(), "unknown".to_string()));
     }
 }

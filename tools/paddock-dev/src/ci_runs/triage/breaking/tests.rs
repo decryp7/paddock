@@ -217,7 +217,9 @@ fn a_flaky_failure_is_not_new_and_gets_no_breaking_commit_search() {
     let mut r = report(&mut f, 7963);
     for row in &mut r.rows {
         if row.test == Test::Named(CHALLENGE.into()) {
-            row.status = Status::FlakyThisRun { also_on_baseline: false };
+            row.status = Status::FlakyThisRun {
+                also_on_baseline: Ok(false),
+            };
         }
     }
     let (found, _, _) = search(f, &r);
@@ -228,7 +230,9 @@ fn a_flaky_failure_is_not_new_and_gets_no_breaking_commit_search() {
         rows: vec![Row {
             job: MAC.into(),
             test: Test::Named(CHALLENGE.into()),
-            status: Status::FlakyThisRun { also_on_baseline: false },
+            status: Status::FlakyThisRun {
+                also_on_baseline: Ok(false),
+            },
         }],
         ..r
     };

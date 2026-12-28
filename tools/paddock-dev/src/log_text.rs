@@ -43,6 +43,18 @@ pub fn eline(line: &str) {
     if write_line(&mut std::io::stderr().lock(), line).is_err() {}
 }
 
+/// The answer of a look, or `None` after a warning that says what is not known now, and why. For a look without which the caller goes on in a
+/// known way; one that decides whether something is deleted or lands gives its error back instead.
+pub fn or_warn<T>(said: Result<T, impl std::fmt::Display>, not_known: &str) -> Option<T> {
+    match said {
+        Ok(answer) => Some(answer),
+        Err(why) => {
+            eline(&format!("::warning::{not_known}: {why}"));
+            None
+        }
+    }
+}
+
 /// A whole line on standard output (a workflow command or an answer line).
 pub fn oline(line: &str) {
     if write_line(&mut std::io::stdout().lock(), line).is_err() {}

@@ -115,8 +115,8 @@ fn failed(dir: &Path, e: &std::io::Error, tool: Option<super::results::Tool>, cx
 fn subfolders(dir: &Path, tool: Option<super::results::Tool>, cx: &mut Cx) -> Vec<PathBuf> {
     cx.folders += 1;
     let mut out: Vec<PathBuf> = Vec::new();
-    for_each_entry(dir, tool, cx, |e, is_dir, _| {
-        if is_dir {
+    for_each_entry(dir, tool, cx, |e, kind, _| {
+        if kind.is_dir() {
             out.push(e.path());
         }
     });
@@ -128,8 +128,8 @@ fn subfolders(dir: &Path, tool: Option<super::results::Tool>, cx: &mut Cx) -> Ve
 fn list(dir: &Path, prefix: &str, suffix: &str, tool: Option<super::results::Tool>, into: &mut BTreeMap<PathBuf, PathBuf>, cx: &mut Cx) {
     cx.folders += 1;
     let mut hits = Vec::new();
-    for_each_entry(dir, tool, cx, |e, is_dir, name| {
-        if !is_dir && name.starts_with(prefix) && name.ends_with(suffix) && e.file_type().is_ok_and(|t| t.is_file()) {
+    for_each_entry(dir, tool, cx, |e, kind, name| {
+        if kind.is_file() && name.starts_with(prefix) && name.ends_with(suffix) {
             hits.push(e.path());
         }
     });
@@ -140,9 +140,14 @@ fn list(dir: &Path, prefix: &str, suffix: &str, tool: Option<super::results::Too
     }
 }
 
-/// `f(entry, is_dir, name)` for every entry of `dir`. A folder or an entry that exists and cannot be read goes to [`failed`] (an entry that
+/// `f(entry, kind, name)` for every entry of `dir`. A folder or an entry that exists and cannot be read goes to [`failed`] (an entry that
 /// vanished is quiet).
-fn for_each_entry(dir: &Path, tool: Option<super::results::Tool>, cx: &mut Cx, mut f: impl FnMut(&std::fs::DirEntry, bool, &str)) {
+fn for_each_entry(
+    dir: &Path,
+    tool: Option<super::results::Tool>,
+    cx: &mut Cx,
+    mut f: impl FnMut(&std::fs::DirEntry, std::fs::FileType, &str),
+) {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) => {
@@ -155,7 +160,7 @@ fn for_each_entry(dir: &Path, tool: Option<super::results::Tool>, cx: &mut Cx, m
             Ok(e) => match e.file_type() {
                 Ok(kind) => {
                     let name = e.file_name();
-                    f(&e, kind.is_dir(), name.to_str().unwrap_or(""));
+                    f(&e, kind, name.to_str().unwrap_or(""));
                 }
                 Err(err) => failed(&e.path(), &err, tool, cx),
             },

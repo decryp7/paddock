@@ -75,8 +75,9 @@ pub(super) fn clean_of_flaky(client: &mut Client, run: u64) -> Result<usize, Str
         Ok(None) => return Err(format!("run {run} has no job list on the server")),
         Err(e) => return Err(format!("the jobs of run {run} could not be listed: {e}")),
     };
-    // The attempt names the job's record; a run the server cannot give again is read as its first attempt.
-    let attempt = client.run(run).ok().flatten().map_or(1, |r| r.run_attempt.max(1));
+    // The attempt names the job's record; a run the server has no longer is read as its first attempt.
+    let again = client.run(run).map_err(|e| format!("run {run} could not be read again: {e}"))?;
+    let attempt = again.map_or(1, |r| r.run_attempt.max(1));
     let mut read = 0;
     for job in jobs
         .iter()
@@ -152,7 +153,7 @@ pub fn decide_with(
         &mut |c, s| {
             // The run list is read once for every candidate, so the decisions of one commit are made once for the whole push.
             if runs.is_none() {
-                runs = super::green::Runs::read(c, workflow).ok();
+                runs = super::green::runs_of(c, workflow);
             }
             super::green::landing_touched_with(c, runs.as_ref()?, root, s)
         },
@@ -279,6 +280,18 @@ mod tests {
     fn ask(f: &mut Fake, current: Option<u64>) -> Reuse {
         let mut c = Client::new(f, "https://gitea.invalid", "decryp7/paddock", "t");
         decide_with(&mut c, "ci.yml", SHA, current, std::path::Path::new("."), None)
+    }
+
+    /// The attempt names the records that are read: a run whose attempt can't be read is not reused on those of its first.
+    #[test]
+    fn a_run_whose_attempt_cannot_be_read_is_not_reused() {
+        let runs = || vec![run(7, "workflow_dispatch", "train/x", "success")];
+        let mut f = server(runs(), &[7], 7, &[(71, Some("ok\n"))]);
+        assert!(matches!(ask(&mut f, Some(9)), Reuse::Skip { run: 7, .. }));
+        let mut f = server(runs(), &[7], 7, &[(71, Some("ok\n"))]);
+        f.error(&format!("{API}/runs/7"), "HTTP 500");
+        let r = ask(&mut f, Some(9));
+        assert!(matches!(&r, Reuse::Run(why) if why.contains("HTTP 500")), "{r:?}");
     }
 
     #[test]

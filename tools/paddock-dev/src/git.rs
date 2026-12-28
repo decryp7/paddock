@@ -1,6 +1,7 @@
 //! Running git for the rest of paddock-dev (core layer). [`Git`] is the bounded reader of the merge check: a failure names the
 //! command and git's own words (ER-27), so a caller can turn it into "not measured" (ADR 0089) instead of an empty answer;
 //! [`git_text`] is the planner's lighter one (no answer on any failure) and [`state_dir`] finds the folder of a checkout's gate logs.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::git_ask;
 use paddock_ci_config::settings::PADDOCK_PREPUSH_STATE;
@@ -117,6 +118,7 @@ pub fn merge_tree_args(exe: Option<&str>, a: &str, b: &str, flags: &[&str]) -> V
 
 /// The tool's own program for a merge driver: this process's executable, `None` in a test program (see `tool_cache::self_exe`).
 pub fn driver_exe() -> Option<String> {
+    // conformance: dropped-error — without the drivers the files they are for conflict, and a conflict is said
     crate::tool_cache::self_exe().ok().and_then(|p| p.to_str().map(String::from))
 }
 
@@ -526,6 +528,7 @@ impl<'a> Git<'a> {
             return Some(hit.clone());
         }
         let spec = format!("{rev}^{{tree}}");
+        // conformance: dropped-error — the caller then asks git itself, which says why when it can't either
         let entries = self.with_objects(|r| r.walk(&spec)).ok()??;
         let map: Listing = std::rc::Rc::new(entries.into_iter().map(|e| (e.path, (e.mode, e.oid))).collect());
         if is_full_id(rev) {

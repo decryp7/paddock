@@ -379,8 +379,13 @@ fn write_record(path: &Path, rec: &Record) -> Result<(), String> {
     paddock_env::write_atomic(path, rec.render().as_bytes(), false).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn read_record(path: &Path) -> Option<Record> {
-    std::fs::read_to_string(path).ok().and_then(|t| Record::parse(&t))
+/// The record at `path`; `None` when there is none, or a text that is not one.
+fn read_record(path: &Path) -> Result<Option<Record>, String> {
+    match there(std::fs::read_to_string(path)) {
+        There::Yes(text) => Ok(Record::parse(&text)),
+        There::No => Ok(None),
+        There::NotKnown(e) => Err(format!("its record {} cannot be read: {e}", path.display())),
+    }
 }
 
 /// Takes the first slot that is free and is land's own, switches it to `target` and returns it. A held, foreign, unreadable or busy slot is
@@ -414,12 +419,13 @@ pub fn claim(repo: &Repo, root: &Path, branch: &str, target: &str, run: &str, en
         let (lock, path, made) = match taken {
             Taken::Held => {
                 why.push(match read_record(&record_path) {
-                    Some(r) if r.state == State::Ended => format!(
+                    Ok(Some(r)) if r.state == State::Ended => format!(
                         "{name} is held, though its last landing ({}) has ended: the disk clean looks at a build folder of it, or a landing just begins",
                         r.branch
                     ),
-                    Some(r) => format!("{name} is held by another landing (landing {})", r.branch),
-                    None => format!("{name} is held by another landing"),
+                    Ok(Some(r)) => format!("{name} is held by another landing (landing {})", r.branch),
+                    Ok(None) => format!("{name} is held by another landing"),
+                    Err(e) => format!("{name} is held by another landing ({e})"),
                 });
                 continue;
             }
@@ -469,24 +475,26 @@ pub fn claim(repo: &Repo, root: &Path, branch: &str, target: &str, run: &str, en
                     continue;
                 }
             };
-            let old = read_record(&record_path);
-            let verdict = match inside {
+            let judged = match inside {
                 Some(w) => Err(w),
-                None => judge(old.as_ref(), &tree),
+                None => read_record(&record_path).and_then(|old| judge(old.as_ref(), &tree).map(|()| old)),
             };
-            if let Err(w) = verdict {
-                let next = if w.starts_with("a process") || w.starts_with("the process list") {
-                    "close what runs there or try again later".to_string()
-                } else {
-                    format!(
-                        "read it, then `./dev worktree release {}` and `./dev worktree drop {}`",
-                        path.display(),
-                        path.display()
-                    )
-                };
-                why.push(format!("{name} holds work land did not leave: {w}; {next}"));
-                continue;
-            }
+            let old = match judged {
+                Ok(old) => old,
+                Err(w) => {
+                    let next = if w.starts_with("a process") || w.starts_with("the process list") {
+                        "close what runs there or try again later".to_string()
+                    } else {
+                        format!(
+                            "read it, then `./dev worktree release {}` and `./dev worktree drop {}`",
+                            path.display(),
+                            path.display()
+                        )
+                    };
+                    why.push(format!("{name} holds work land did not leave: {w}; {next}"));
+                    continue;
+                }
+            };
             let mut heads = old.map(|r| r.heads).unwrap_or_default();
             heads.push(tree.head.clone());
             slot.rec = new_record(heads);
@@ -592,8 +600,29 @@ impl Slot {
     /// Records the untracked files the landing has made so far (generator output of the push check), before it waits for CI: a file that
     /// appears later is foreign to the next use or to a second round.
     pub fn record_untracked(&mut self) {
-        self.rec.untracked = untracked_in(&self.git()).ok();
-        let _ = write_record(&self.record, &self.rec);
+        let listed = self.list_files();
+        self.say(listed);
+        self.say(write_record(&self.record, &self.rec));
+    }
+
+    /// Takes the files that are there now for the landing's. Without a list every one of them is foreign to the next use.
+    fn list_files(&mut self) -> Result<(), String> {
+        self.rec.untracked = None;
+        self.rec.untracked = Some(untracked_in(&self.git())?);
+        Ok(())
+    }
+
+    fn say(&self, recorded: Result<(), String>) {
+        if let Err(e) = recorded {
+            eprintln!("{}", self.not_recorded(&e));
+        }
+    }
+
+    fn not_recorded(&self, e: &str) -> String {
+        format!(
+            "::warning::land: what the landing did in slot {} is not recorded whole, so the next one may not use that slot: {e}",
+            self.k
+        )
     }
 
     /// The landing is over: the record says so with the files it left, and each build folder of the slot is cut to its limit while the lock
@@ -610,33 +639,43 @@ impl Slot {
         self.rec.state = State::Ended;
         // A list recorded before the CI wait stays: a file saved while CI ran is not the landing's, so the next claim finds it foreign. Only a
         // landing that never recorded one (it ended before its push check) takes the files as they are now.
-        if self.rec.untracked.is_none() {
-            self.rec.untracked = untracked_in(&self.git()).ok();
+        let mut lines = Vec::new();
+        if self.rec.untracked.is_none()
+            && let Err(e) = self.list_files()
+        {
+            lines.push(self.not_recorded(&e));
         }
         if let Err(e) = write_record(&self.record, &self.rec) {
-            return vec![format!("::warning::land: the end of slot {} could not be recorded: {e}", self.k)];
+            lines.push(format!("::warning::land: the end of slot {} could not be recorded: {e}", self.k));
+            return lines;
         }
-        crate::merge_check::ready_check::scratch::cap_builds_of(&self.path, self.cap, self.dev_targets.as_deref())
+        lines.extend(crate::merge_check::ready_check::scratch::cap_builds_of(
+            &self.path,
+            self.cap,
+            self.dev_targets.as_deref(),
+        ));
+        lines
     }
 
     /// Records the commit land itself just made in the slot (the merge of main, the numbering, the growth release; only land's own commits
     /// are named, never one found there), so the next use knows it.
     pub fn note_head(&mut self) {
-        let Ok(sha) = self.git().text(&["rev-parse", "HEAD"]) else {
-            return;
+        let sha = match self.git().text(&["rev-parse", "HEAD"]) {
+            Ok(sha) => sha,
+            Err(e) => return self.say(Err(format!("git rev-parse HEAD: {e}"))),
         };
         let sha = sha.trim().to_string();
         if !self.rec.knows(&sha) {
             self.rec.heads.push(sha);
-            let _ = write_record(&self.record, &self.rec);
+            self.say(write_record(&self.record, &self.rec));
         }
     }
 }
 
 impl Drop for Slot {
-    /// A slot dropped without [`Slot::finish`] (an early return, a panic) ends the same way; its lines are lost, so `finish` is the way.
+    /// A slot dropped without [`Slot::finish`] (an early return, a panic) ends the same way; its lines go to the error output, not into the landing's log.
     fn drop(&mut self) {
-        let _ = self.end();
+        self.end().iter().for_each(|line| eprintln!("{line}"));
     }
 }
 

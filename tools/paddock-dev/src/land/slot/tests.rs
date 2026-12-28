@@ -713,6 +713,35 @@ fn a_file_saved_while_ci_ran_is_foreign_to_the_next_claim_and_what_was_recorded_
     );
 }
 
+/// A folder stands where the record belongs: whether the slot is land's own is not known, so it is not used, and nothing in it changes.
+#[test]
+fn a_slot_whose_record_cannot_be_read_is_not_used_and_says_why() {
+    let f = fixture();
+    git_in(&f.main, &["config", SETTING, "1"]);
+    drop(slot_of(f.claim("one", &f.b)));
+    let record = land_record_path(&f.repo(), 1);
+    std::fs::remove_file(&record).unwrap();
+    std::fs::create_dir(&record).unwrap();
+    let why = busy_of(f.claim("two", &f.b));
+    assert!(why[0].contains("its record") && why[0].contains("cannot be read"), "{why:?}");
+}
+
+/// Without the list of what the landing left, the record holds none, so no file of somebody is taken for the landing's.
+#[test]
+fn files_that_cannot_be_listed_at_the_end_are_said_and_leave_no_list() {
+    let f = fixture();
+    let slot = slot_of(f.claim("one", &f.b));
+    let index = git_in(slot.path(), &["rev-parse", "--absolute-git-dir"]);
+    std::fs::write(Path::new(index.trim()).join("index"), "junk").unwrap();
+    let lines = slot.finish();
+    assert!(
+        lines[0].contains("is not recorded whole") && lines[0].contains("git ls-files"),
+        "{lines:?}"
+    );
+    let rec = Record::parse(&std::fs::read_to_string(land_record_path(&f.repo(), 1)).unwrap()).unwrap();
+    assert!(rec.state == State::Ended && rec.untracked.is_none(), "{rec:?}");
+}
+
 fn claim_with_line_endings(f: &Fixture, line_endings: &dyn Fn(&Path) -> Vec<String>) -> Claimed {
     let none = || Ok(Vec::new());
     let env = Env {

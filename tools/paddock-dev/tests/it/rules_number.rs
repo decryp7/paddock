@@ -216,3 +216,21 @@ fn a_file_that_changed_under_the_plan_stops_the_write() {
         "no file was half written"
     );
 }
+
+/// A file that can't be read may hold a new rule: the numbering stops. One that is deleted, or is no text, is passed over.
+#[cfg(unix)]
+#[test]
+fn a_tracked_file_that_cannot_be_read_stops_the_numbering() {
+    let d = repo();
+    std::fs::write(d.path().join("AGENTS.md"), b"\xff\xfe rule NEW-alpha").unwrap();
+    std::fs::remove_file(d.path().join("crates/x/src/lib.rs")).unwrap();
+    let files = read_tree(d.path()).unwrap();
+    assert!(!files.contains_key("AGENTS.md") && !files.contains_key("crates/x/src/lib.rs"));
+    assert!(files.contains_key(RULES_FILE));
+    // A link to itself: nobody can say what is there.
+    let doc = d.path().join("AGENTS.md");
+    std::fs::remove_file(&doc).unwrap();
+    std::os::unix::fs::symlink(&doc, &doc).unwrap();
+    let why = read_tree(d.path()).unwrap_err();
+    assert!(why.contains("AGENTS.md cannot be read"), "{why}");
+}

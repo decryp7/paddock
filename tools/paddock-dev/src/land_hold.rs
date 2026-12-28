@@ -10,7 +10,9 @@
 //! system cannot lock, the folder cannot be written) is "unreadable", and a dispatch treats that as a landing (ER-33: fail closed).
 //!
 //! It does not stop a run that is already on the runner: a dispatch that was sent before the landing started keeps its place.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+use paddock_env::{There, there};
 use paddock_proc::{Claim, InstanceLock};
 use std::path::{Path, PathBuf};
 
@@ -137,13 +139,13 @@ fn describe(branches: &[String]) -> String {
     branches.join(" ")
 }
 
-/// The branches the holder wrote, or "a landing" when they cannot be read.
+/// The branches the holder wrote, or "a landing" when it wrote none, with the reason when they cannot be read.
 fn holder_name(lock: &Path) -> String {
-    std::fs::read_to_string(info_path(lock))
-        .ok()
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| "a landing".to_string())
+    match there(std::fs::read_to_string(info_path(lock))) {
+        There::Yes(text) if !text.trim().is_empty() => text.trim().to_string(),
+        There::Yes(_) | There::No => "a landing".to_string(),
+        There::NotKnown(e) => format!("a landing (its branches are not known: {e})"),
+    }
 }
 
 #[cfg(test)]
@@ -168,6 +170,22 @@ mod tests {
         assert_eq!(probe(d.path()), Landing::Running("fix/a feat/b".to_string()));
         drop(hold);
         paddock_testkit::lock::await_free("the landing lock", || probe(d.path()) != Landing::None);
+    }
+
+    #[test]
+    fn a_holder_whose_branches_cannot_be_read_is_a_landing_and_says_why() {
+        let d = repo();
+        let Taken::Held(_hold) = take(d.path(), &["fix/a".to_string()], false) else {
+            panic!("the lock was free");
+        };
+        // A folder stands where the names belong.
+        let info = info_path(&lock_path(d.path()));
+        std::fs::remove_file(&info).unwrap();
+        std::fs::create_dir(&info).unwrap();
+        let Landing::Running(who) = probe(d.path()) else {
+            panic!("it is held")
+        };
+        assert!(who.starts_with("a landing (its branches are not known: "), "{who}");
     }
 
     #[test]

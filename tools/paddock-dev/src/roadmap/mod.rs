@@ -7,6 +7,7 @@
 //!   a measurement branch (`measure/*`) never lands, so it takes no place and has no entry;
 //!   **`worktree drop`** of a pushed branch hands it back; **`land`** takes the cleared commit from the entry and closes it.
 //! - A roadmap that cannot be written never stops a worktree or a landing: it is said on standard error and the work goes on.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::git::Git;
 use crate::git_ask::Ancestry;
@@ -247,11 +248,17 @@ pub fn before_add(repo: &Repo, branch: &str, owner: &str, named: Named<'_>, now:
         Err(other) => {
             // The limit holds by the last good version even when nothing can be written. Nothing else it says may refuse: the entry
             // that is meant can be part of the edit that is broken.
-            if let Ok(last) = store.read()
-                && named.urgent.is_none()
-                && !named.entry.is_some_and(|id| last.roadmap.get(id).is_some_and(|e| e.state.active()))
-            {
-                last.roadmap.may_build(branch, &last.settings.limits).map_err(refused)?;
+            match store.read() {
+                Ok(last)
+                    if named.urgent.is_none() && !named.entry.is_some_and(|id| last.roadmap.get(id).is_some_and(|e| e.state.active())) =>
+                {
+                    last.roadmap.may_build(branch, &last.settings.limits).map_err(refused)?;
+                }
+                Ok(_) => {}
+                Err(e) => eprintln!(
+                    "::warning::roadmap: whether the place in building is free is not known: {}",
+                    told(e).text()
+                ),
             }
             eprintln!("{}", goes_on("the worktree", &told(other)));
             Ok(None)
@@ -292,9 +299,19 @@ pub struct Held {
     head: String,
 }
 
-/// The branch and commit of the worktree at `path`; `None` for a review copy without a branch.
+/// The branch and commit of the worktree at `path`; `None` for a review copy without a branch. When git can't say it, a warning does: the
+/// entry of that branch then stays where it is.
 pub fn held_by(path: &Path) -> Option<Held> {
-    let text = git_at(path).text(&["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]).ok()?;
+    let text = match git_at(path).text(&["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]) {
+        Ok(text) => text,
+        Err(e) => {
+            eprintln!(
+                "::warning::roadmap: which branch {} holds is not known, so no entry is handed back for it: {e}",
+                path.display()
+            );
+            return None;
+        }
+    };
     let mut lines = text.lines();
     let (head, branch) = (lines.next()?.to_string(), lines.next()?.to_string());
     (branch != "HEAD").then_some(Held { branch, head })

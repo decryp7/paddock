@@ -17,9 +17,11 @@
 //! `./dev land` calls the same planning on the merged tree ([`number_tree`]), so a placeholder never reaches main.
 //! The planning ([`plan`]) is pure: a map of path to text and the taken numbers in, the new texts out. C31 refuses what a hand edit leaves behind: a
 //! `rule NEW-<slug>` citation with no `NEW-<slug>.` placeholder in docs/rules.md.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::input_hash::Exec;
 use paddock_cli::{CliError, Report};
+use paddock_env::{There, there};
 use regex::Regex;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -253,11 +255,15 @@ pub fn read_tree(root: &Path) -> Result<BTreeMap<String, String>, String> {
             continue;
         }
         let path = root.join(rel);
-        let Ok(meta) = std::fs::metadata(&path) else { continue };
-        if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
-            continue;
+        let unread = |e: std::io::Error| format!("{rel} cannot be read ({e}), so whether a rule's name stands in it is not known");
+        match there(std::fs::metadata(&path)) {
+            There::Yes(meta) if meta.is_file() && meta.len() <= MAX_FILE_BYTES => {}
+            // Deleted and not committed yet, a folder, or too large.
+            There::Yes(_) | There::No => continue,
+            There::NotKnown(e) => return Err(unread(e)),
         }
-        if let Ok(text) = std::fs::read_to_string(&path) {
+        // A file that is no text holds no rule.
+        if let Ok(text) = String::from_utf8(std::fs::read(&path).map_err(unread)?) {
             files.insert(rel.to_string(), text);
         }
     }

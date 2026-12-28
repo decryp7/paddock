@@ -473,6 +473,13 @@ pub enum RanProblem {
     Missing(String),
 }
 
+impl std::fmt::Display for RanProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::NotRun(why) | Self::Missing(why)) = self;
+        f.write_str(why)
+    }
+}
+
 /// "Ran means ran": every job the scope line expects ([`Declared::expected`], the display names the planner rendered from the job
 /// model) has a job of exactly that name in the run, and none of them was skipped or cancelled: a missing `3/3` partition is missing.
 /// A failed one is left to the run's own conclusion (red). Only ci.yml's jobs are mapped; another workflow's declaration has no job

@@ -289,7 +289,10 @@ fn a_full_run_goes_without_a_round_after_a_clean_revert_or_when_the_round_would_
     assert!(matches!(without_round(refused.clone(), Ok(None), full), Finding::Pass(_)));
     // Positive control: neither applies, or neither can be told: the refusal stands (never a pass on what could not be read).
     assert_eq!(without_round(refused.clone(), Ok(None), Ok(None)), refused);
-    assert_eq!(without_round(refused.clone(), Err("no git".into()), Err("no API".into())), refused);
+    let Finding::Refuse { why, .. } = without_round(refused.clone(), Err("no git".into()), Err("no API".into())) else {
+        panic!()
+    };
+    assert!(why.contains("is not known: no git; no API"), "{why}");
     // A pass or a not-measured finding is left as it is.
     let pass = Finding::Pass("green".into());
     assert_eq!(without_round(pass.clone(), revert_ok(), Ok(None)), pass);

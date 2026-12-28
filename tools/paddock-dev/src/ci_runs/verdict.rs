@@ -232,14 +232,21 @@ pub(super) fn read_earlier(client: &mut Client, run: &RunInfo) -> Earlier {
                         // A job the start check stopped has a failed step and no record that says otherwise: the one table says which
                         // shapes a passed rerun settles, and every shape of it but a state mismatch is read here (a failing record above stays red).
                         None => {
+                            let mut unread = String::new();
                             if let Some(what) = super::infra::rerun_accepts(j, log)
                                 && what != super::infra::STATE_MISMATCH_WHAT
-                                && let Ok(true) = passed_later(client, run, &j.name, &mut latest)
                             {
-                                accepted.push(rerun_note(run, j, n, what));
-                                continue;
+                                match passed_later(client, run, &j.name, &mut latest) {
+                                    Ok(true) => {
+                                        accepted.push(rerun_note(run, j, n, what));
+                                        continue;
+                                    }
+                                    Ok(false) => {}
+                                    Err(e) => unread = format!("; the deciding attempt cannot be read: {e}"),
+                                }
                             }
-                            return was(&format!(" ({})", steps.err().unwrap_or_else(|| "its log shows a failure".into())));
+                            let why = steps.err().unwrap_or_else(|| "its log shows a failure".into());
+                            return was(&format!(" ({why}{unread})"));
                         }
                     }
                 }
@@ -353,19 +360,19 @@ fn read_mode_plain(client: &mut Client, run: &RunInfo) -> ModeRead {
     let scope = scope_mode(run, &jobs, &log);
     // A scope line that cannot be read refuses a tag on either basis (final review P2-2): a tag rests only on a run whose declared
     // scope was read and covers every OS (ER-15).
-    let tag_refusal = match run_scope::read(&log) {
-        Some(Ok(d)) => d.complete_for_tag().err(),
+    let (tag_refusal, declared) = match run_scope::read(&log) {
+        Some(Ok(d)) => (d.complete_for_tag().err(), Some(d)),
         Some(Err(e)) => {
             eprintln!(
                 "::warning::run {}: its plan job's scope line cannot be read ({e}): a tag cannot rest on it",
                 run.id
             );
-            Some(format!("its plan job's scope line cannot be read ({e})"))
+            (Some(format!("its plan job's scope line cannot be read ({e})")), None)
         }
-        None => None,
+        None => (None, None),
     };
     // The active apps (crate::active_apps): a run that left apps out says which, so its verdict never reads as theirs.
-    if let Some(Ok(d)) = run_scope::read(&log)
+    if let Some(d) = &declared
         && !d.inactive.is_empty()
     {
         eprintln!(
@@ -375,12 +382,12 @@ fn read_mode_plain(client: &mut Client, run: &RunInfo) -> ModeRead {
             crate::active_apps::FILE
         );
     }
-    let landing = landing_of(run, &jobs, &log);
-    let base = run_scope::read(&log)
-        .and_then(Result::ok)
+    let landing = declared.as_ref().and_then(|d| landing_of(run, &jobs, d));
+    let base = declared
+        .as_ref()
         .filter(|d| d.workflow == run.workflow())
-        .and_then(|d| d.base);
-    let expected = run_scope::read(&log).and_then(Result::ok).map(|d| d.expected).unwrap_or_default();
+        .and_then(|d| d.base.clone());
+    let expected = declared.map(|d| d.expected).unwrap_or_default();
     ModeRead {
         tag_refusal,
         landing,
@@ -393,27 +400,28 @@ fn read_mode_plain(client: &mut Client, run: &RunInfo) -> ModeRead {
 /// The run's `expected` map (its plan job's scope line, ADR 0123 §3), read once per run from the plan job's log. Empty when the run has
 /// no plan job or its line cannot be read: a reader then cannot place a job by name and reports it as not measured.
 pub(super) fn run_expected(client: &mut Client, jobs: &[super::client::TimedJob]) -> run_scope::ExpectedMap {
+    let not_known = "which jobs the run expected is not known";
     jobs.iter()
         .find(|j| crate::plan_since::is_plan_name(&j.name))
-        .and_then(|plan| client.log(plan.id).ok().flatten())
+        .and_then(|plan| crate::log_text::or_warn(client.log(plan.id), not_known).flatten())
         .and_then(|log| run_scope::read(&log))
-        .and_then(Result::ok)
+        .and_then(|scope| crate::log_text::or_warn(scope, not_known))
         .map(|d| d.expected)
         .unwrap_or_default()
 }
 
 /// `Some(base)` when the run's declared scope is not complete but a landing may rest on it (`Declared::lands`) and every job it
 /// declared ran (a run still going is not checked yet: the decision waits for it).
-fn landing_of(run: &RunInfo, jobs: &[super::client::TimedJob], log: &str) -> Option<Option<String>> {
-    let d = run_scope::read(log)?.ok()?;
+fn landing_of(run: &RunInfo, jobs: &[super::client::TimedJob], d: &run_scope::Declared) -> Option<Option<String>> {
     if d.workflow != run.workflow() || d.complete().is_ok() || d.lands().is_err() {
         return None;
     }
     if run.finished() {
         let pairs: Vec<(String, JobOutcome)> = jobs.iter().map(|j| (j.name.clone(), j.outcome.clone())).collect();
-        run_scope::check_ran(&d, &pairs).ok()?;
+        let ran = run_scope::check_ran(d, &pairs);
+        crate::log_text::or_warn(ran, &format!("no landing may rest on run {}", run.id))?;
     }
-    Some(d.base)
+    Some(d.base.clone())
 }
 
 /// Reads the runs listed for `sha` (up to four pages of 50) and decides.
@@ -485,7 +493,9 @@ pub fn trial_run(client: &mut Client, workflow: &str, branch: &str, member_sha: 
         only_run,
         &|app| own_workflow(&root, app),
         &mut |client, run| {
-            let parents = client.commit_parents(&run.head_sha).ok().flatten()?;
+            let parents = client.commit_parents(&run.head_sha);
+            let not_known = format!("the parents of {} are not known", crate::git::short(&run.head_sha));
+            let parents = crate::log_text::or_warn(parents, &not_known).flatten()?;
             green::plan_touched_range(&root, parents.first()?, &run.head_sha)
         },
     )
@@ -494,7 +504,8 @@ pub fn trial_run(client: &mut Client, workflow: &str, branch: &str, member_sha: 
 /// The workflow that carries an app's whole CI when it is not a leg of ci.yml: `workflow` of `apps/<app>/paddock.ci.json` read from `root`
 /// (Debrief's `debrief.yml`; ADR 0014's last amendment). `None` for an app that is a leg of ci.yml, or whose contract cannot be read.
 pub fn own_workflow(root: &std::path::Path, app: &str) -> Option<String> {
-    let contract = crate::ci_run::contract::load(root, app).ok()?;
+    let not_known = format!("whether {app} has a workflow of its own is not known, so its leg is looked for in the shared one");
+    let contract = crate::log_text::or_warn(crate::ci_run::contract::load(root, app), &not_known)?;
     contract["workflow"]
         .as_str()
         .filter(|w| !w.is_empty() && w.ends_with(".yml") && !w.contains('/'))
@@ -738,8 +749,15 @@ fn graded_failures(
     touched: &mut dyn FnMut(&mut Client, &RunInfo) -> Option<Touched>,
 ) -> Result<(), Trial> {
     let red = |why: String| Trial::Red { run: run.id, reason: why };
-    let Ok(Some(jobs)) = client.timed_jobs(run.id) else {
-        return Err(red("a job of the run failed".into()));
+    let jobs = match client.timed_jobs(run.id) {
+        Ok(Some(jobs)) => jobs,
+        Ok(None) => return Err(red("a job of the run failed".into())),
+        Err(e) => {
+            return Err(Trial::NotMeasured(format!(
+                "run {}: a job failed; which one is not known: {e}",
+                run.id
+            )));
+        }
     };
     let expected = run_expected(client, &jobs);
     match green::read_failures(client, run, &jobs, &expected, &mut |c| touched(c, run)) {
@@ -1111,10 +1129,12 @@ fn last_full(
     first_parent: &[String],
     touched: &mut dyn FnMut(&mut Client, &str) -> Option<Touched>,
 ) -> Option<String> {
-    green::find_base_for(client, workflow, first_parent, tag, touched)
-        .ok()
-        .flatten()
-        .map(|b| b.sha)
+    crate::log_text::or_warn(
+        green::find_base_for(client, workflow, first_parent, tag, touched),
+        "the last commit of main with a complete green run is not known",
+    )
+    .flatten()
+    .map(|b| b.sha)
 }
 
 /// The verdict as the shared outcome (ADR 0089 amendment, WP-T4): a green full run is [`Outcome::KnownCommit`] with the run as its
@@ -2879,7 +2899,12 @@ mod tests {
         let log = "Job: c\nFailure - Main checks\nCleaning up container for job c\n";
         let mut f = trial_with(Some(log), Some(conf_record(9, "success", &[])));
         assert!(matches!(ask_trial(&mut f), Trial::Red { run: 9, .. }));
-        // Control: a failed trial whose jobs the server cannot list stays red, as before.
+        // A job list that cannot be read now is not measured: asked again, it may say that nothing real failed.
+        let mut f = trial_with(None, None);
+        f.error(&format!("{API}/runs/9/jobs?limit=50&page=1"), "HTTP 500");
+        let t = ask_trial(&mut f);
+        assert!(matches!(&t, Trial::NotMeasured(w) if w.contains("HTTP 500")), "{t:?}");
+        // Control: a failed trial of which the server has no job list stays red, as before.
         let mut f = trial_server(vec![trial_run(9, TRIAL_HEAD, "completed", "failure")], &[(TRIAL_HEAD, MEMBER)]);
         assert!(matches!(ask_trial(&mut f), Trial::Red { run: 9, .. }));
     }

@@ -165,10 +165,8 @@ pub const INACTIVE_NOTICE: &str = "::notice::skipped: inactive app ";
 /// `None` otherwise, and for a set that cannot be read (the run proceeds: fail open, and the train check still decides).
 pub fn inactive(event: &str, app: Option<&str>, set: Result<crate::active_apps::ActiveApps, String>) -> Option<Decision> {
     let app = app.filter(|a| !a.is_empty() && event == "schedule")?;
-    match set {
-        Ok(set) if !set.active.contains(app) => Some(Decision::Inactive { app: app.to_string() }),
-        _ => None,
-    }
+    let set = crate::log_text::or_warn(set, &format!("whether {app} is active is not known, so its run goes on"))?;
+    (!set.active.contains(app)).then(|| Decision::Inactive { app: app.to_string() })
 }
 
 /// The notice a skipped run's gate logs; [`read_past`] looks for it to tell a skipped run from a measured one.

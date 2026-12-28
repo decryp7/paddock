@@ -313,9 +313,9 @@ pub fn run(
     skipped: Vec<Row>,
     plan: &str,
 ) -> Result<Report, CliError> {
-    let token = super::super::token_from(std::env::var("GITEA_TOKEN").ok())
+    let token = super::super::token_from(crate::process_env::var("GITEA_TOKEN"))
         .map_err(|e| e.with_hint("The dispatch needs a token that can write Actions and push the throwaway ref."))?;
-    let scratch = crate::places::trial_dir(root, a.trial_dir.as_deref(), &|k| std::env::var(k).ok())?;
+    let scratch = crate::places::trial_dir(root, a.trial_dir.as_deref(), &crate::process_env::var)?;
     let url = format!("{}/{}.git", a.server.trim_end_matches('/'), a.repo);
     let fail = |why: String| {
         eprintln!("::error::rule54: {why}");
@@ -404,7 +404,7 @@ pub fn finished(server: &str, repo: &str, register: Result<&Register, &String>, 
     let mut row = Row::new(&t.app, Some(&t.workflow), super::Verdict::NotMeasured(String::new()));
     row.run = Some(run);
     row.gates = gates;
-    row.verdict = match (super::super::token_from(std::env::var("GITEA_TOKEN").ok()), register) {
+    row.verdict = match (super::super::token_from(crate::process_env::var("GITEA_TOKEN")), register) {
         (Err(e), _) => super::Verdict::NotMeasured(format!("run {run} not read: {}", e.message)),
         (_, Err(e)) => super::Verdict::NotMeasured(format!("run {run} not judged: the rule 54 register cannot be read ({e})")),
         (Ok(token), Ok(register)) => match read_run(&mut Client::new(&mut CurlHttp, server, repo, &token), run) {
