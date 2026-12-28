@@ -567,7 +567,7 @@ pub(super) fn newest_night(client: &mut Client, scheduled: bool) -> Result<Optio
                 Fate::Running | Fate::Judge => {}
             }
             let jobs = client
-                .timed_jobs(r.id)
+                .all_jobs(r.id)
                 .map_err(&at)?
                 .ok_or_else(|| at(format!("run {} has no job list", r.id)))?;
             let red = !failed_jobs(&jobs).is_empty();
@@ -642,7 +642,7 @@ pub fn read_train(client: &mut Client, workflow: &str, branch: &str) -> Result<V
 /// its log cannot be read or has no such line.
 fn kind_from_plan_log(client: &mut Client, run: u64) -> Option<RunKind> {
     let not_known = format!("whether run {run} was a full one is not known");
-    let jobs = crate::log_text::or_warn(client.timed_jobs(run), &not_known)??;
+    let jobs = crate::log_text::or_warn(client.all_jobs(run), &not_known)??;
     let plan = jobs.iter().find(|j| j.name.starts_with("plan"))?;
     let log = crate::log_text::or_warn(client.log(plan.id), &not_known)??;
     let full = crate::log_text::or_warn(read_marker(&log)?, &not_known)?;

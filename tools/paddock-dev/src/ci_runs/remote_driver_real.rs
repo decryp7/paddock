@@ -140,7 +140,7 @@ impl Ports for RealPorts {
 
     fn job_log(&mut self, run: u64) -> Result<Option<String>, String> {
         self.client_run(|c| {
-            let Some(jobs) = c.timed_jobs(run)? else { return Ok(None) };
+            let Some(jobs) = c.all_jobs(run)? else { return Ok(None) };
             let Some(job) = jobs.first() else { return Ok(None) };
             c.log(job.id)
         })

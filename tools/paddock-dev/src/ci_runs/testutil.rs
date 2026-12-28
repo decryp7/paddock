@@ -5,6 +5,9 @@ use crate::http::Http;
 use serde_json::Value;
 use std::collections::HashMap;
 
+/// The recordings that hold the first 50 jobs only, from before the recorder read every page: they are served as a run of 50 jobs.
+const CUT: [&str; 4] = ["8226", "9021", "9103", "10023"];
+
 /// Recorded replies: JSON by URL, job logs by job id, and job logs that fail.
 #[derive(Default)]
 pub struct Fake {
@@ -41,18 +44,19 @@ impl Fake {
                     serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap(),
                 );
             } else if let Some(id) = n.strip_prefix("jobs-").and_then(|r| r.strip_suffix(".json")) {
-                f.json(
-                    &format!("{api}/runs/{id}/jobs?limit=50&page=1"),
-                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap(),
-                );
+                let mut recorded: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                if CUT.contains(&id) {
+                    recorded["total_count"] = recorded["jobs"].as_array().unwrap().len().into();
+                }
+                f.jobs(&format!("{api}/runs/{id}"), &recorded);
             } else if let Some((run, attempt)) = n
                 .strip_prefix("attempt-")
                 .and_then(|r| r.strip_suffix(".json"))
                 .and_then(|r| r.split_once('-'))
             {
-                f.json(
-                    &format!("{api}/runs/{run}/attempts/{attempt}/jobs?limit=50&page=1"),
-                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap(),
+                f.jobs(
+                    &format!("{api}/runs/{run}/attempts/{attempt}"),
+                    &serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap(),
                 );
             } else if let Some(sha) = n.strip_prefix("commit-").and_then(|r| r.strip_suffix(".json")) {
                 f.json(
@@ -96,6 +100,29 @@ impl Fake {
             }
         }
         f
+    }
+
+    /// The job list of `run` says from now on that it holds one more job than it shows.
+    pub fn cut_jobs(&mut self, run: u64) {
+        let of = format!("/runs/{run}/jobs?");
+        let mut cut = 0;
+        for (_, body) in self.json.iter_mut().filter(|(url, _)| url.contains(&of)) {
+            body["total_count"] = (body["total_count"].as_u64().unwrap() + 1).into();
+            cut += 1;
+        }
+        assert!(cut > 0, "run {run} has a job list to cut");
+    }
+
+    /// Answer the job list below `of` with the recorded one, in pages as the server gives it.
+    fn jobs(&mut self, of: &str, body: &Value) {
+        let jobs = body["jobs"].as_array().unwrap();
+        for page in 0..jobs.len().div_ceil(50).max(1) {
+            let part: Vec<&Value> = jobs.iter().skip(page * 50).take(50).collect();
+            self.json(
+                &format!("{of}/jobs?limit=50&page={}", page + 1),
+                serde_json::json!({"total_count": body["total_count"], "jobs": part}),
+            );
+        }
     }
 
     /// Answer `url` with `body`.

@@ -166,6 +166,7 @@ fn a_run_that_did_not_run_the_job_is_passed_over_and_counted() {
     let r = report(&mut f, 7963);
     let mut jobs: Value = serde_json::from_str(include_str!("../../../../tests/ci-triage/jobs-7961.json")).unwrap();
     jobs["jobs"].as_array_mut().unwrap().retain(|j| j["name"] != LINUX);
+    jobs["total_count"] = jobs["jobs"].as_array().unwrap().len().into();
     f.json(&format!("{API}/runs/7961/jobs?limit=50&page=1"), jobs);
     let (found, _, lines) = search(f, &r);
     let Answer::Found {

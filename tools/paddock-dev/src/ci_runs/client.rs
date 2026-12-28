@@ -848,23 +848,21 @@ impl<'a> Client<'a> {
         self.retry(|c| c.http.get_bytes(&url, &c.token, max_bytes))
     }
 
-    /// The jobs of a run's last attempt, all of them or an error; `Ok(None)` when the server has no job list (404).
+    /// The jobs of a run's last attempt, all of them or an error; `Ok(None)` when the server has no job list (404), which is not the same as a
+    /// run without a job.
     pub fn all_jobs(&mut self, run: u64) -> Result<Option<Vec<TimedJob>>, String> {
-        let raw = self.whole(&self.jobs_of(run, None))?;
-        Ok(raw.map(|jobs| jobs.iter().map(TimedJob::from_json).collect()))
-    }
-
-    /// [`Client::attempt_jobs`] of the last attempt.
-    pub fn timed_jobs(&mut self, run: u64) -> Result<Option<Vec<TimedJob>>, String> {
         self.attempt_jobs(run, None)
     }
 
-    /// The jobs of one attempt of a run (`None`: the last one, which `/jobs` lists). `Ok(None)` is a 404: the server has no such list,
-    /// which is not the same as a run with no jobs. **A list that does not fit its `total_count` comes as it is:** the readers of a landing's
-    /// verdict ask here, and what they do then is theirs to settle. Any other caller asks [`Client::all_jobs`].
+    /// [`Client::all_jobs`] of the attempt `attempt`; `None` is the last one.
     pub fn attempt_jobs(&mut self, run: u64, attempt: Option<u64>) -> Result<Option<Vec<TimedJob>>, String> {
-        let read = self.read_once(&self.jobs_of(run, attempt))?;
-        Ok(read.map(|r| r.items.iter().map(TimedJob::from_json).collect()))
+        let raw = self.raw_jobs(run, attempt)?;
+        Ok(raw.map(|jobs| jobs.iter().map(TimedJob::from_json).collect()))
+    }
+
+    /// [`Client::attempt_jobs`] as the server wrote them, for the recorder.
+    pub(super) fn raw_jobs(&mut self, run: u64, attempt: Option<u64>) -> Result<Option<Vec<Value>>, String> {
+        self.whole(&self.jobs_of(run, attempt))
     }
 
     fn jobs_of(&self, run: u64, attempt: Option<u64>) -> List<'static> {
@@ -1102,6 +1100,44 @@ mod tests {
         let mut j = named(&jobs_7880(), 34496).clone();
         j.end = j.start;
         assert!(!j.is_caller() && j.never_ran());
+    }
+
+    /// A run that goes on gets more jobs. Each answer counts the ones there were at that moment, so its list is whole too; only one that grows
+    /// at every look never is.
+    #[test]
+    fn the_jobs_of_a_run_that_goes_on_are_a_whole_list() {
+        struct Going {
+            jobs: u64,
+            grows: u64,
+        }
+        impl Http for Going {
+            fn get_json(&mut self, url: &str, _: &str) -> Result<Value, String> {
+                let page: u64 = url.rsplit('=').next().unwrap().parse().unwrap();
+                let of: Vec<Value> = (1..=self.jobs)
+                    .skip((page as usize - 1) * 50)
+                    .take(50)
+                    .map(|id| serde_json::json!({"id": id, "name": "j", "status": "queued"}))
+                    .collect();
+                let body = serde_json::json!({"total_count": self.jobs, "jobs": of});
+                if self.grows > 0 {
+                    self.grows -= 1;
+                    self.jobs += 1;
+                }
+                Ok(body)
+            }
+        }
+        let ask = |jobs: u64, grows: u64| {
+            let mut http = Going { jobs, grows };
+            let mut client = Client::new(&mut http, "https://gitea.invalid", "o/r", "t");
+            client.all_jobs(1).map(|list| list.unwrap().len() as u64)
+        };
+        for jobs in [0, 1, 49, 50, 51, 99, 100, 101] {
+            assert_eq!(ask(jobs, 0), Ok(jobs));
+            // The new job is in the answer when a later page showed it.
+            let got = ask(jobs, 1).unwrap();
+            assert!(got == jobs || got == jobs + 1, "{jobs}: {got}");
+        }
+        assert!(ask(120, 1000).unwrap_err().contains("never as a whole"));
     }
 
     /// A list of `n` jobs, one a minute from minute 0, as the server pages it.

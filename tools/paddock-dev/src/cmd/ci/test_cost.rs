@@ -65,7 +65,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             CliError::failure(format!("run {run} could not be read: {e}"))
                 .with_hint("Check GITEA_TOKEN, the server and the run id, then run it again.")
         };
-        let jobs = client.timed_jobs(run).map_err(fail)?.ok_or_else(|| fail("no such run".into()))?;
+        let jobs = client.all_jobs(run).map_err(fail)?.ok_or_else(|| fail("no such run".into()))?;
         for job in jobs {
             match client.log(job.id) {
                 Ok(Some(text)) => texts.push((format!("job {} ({})", job.id, job.name), text)),

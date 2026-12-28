@@ -571,7 +571,7 @@ fn baseline_jobs(
     log: &mut dyn FnMut(&str),
 ) -> Result<(BTreeMap<String, JobState>, Older), String> {
     let jobs = client
-        .timed_jobs(run.id)?
+        .all_jobs(run.id)?
         .ok_or_else(|| format!("the server has no job list for run {}", run.id))?;
     let mut listed: BTreeMap<u64, Vec<TimedJob>> = BTreeMap::new();
     let mut out = BTreeMap::new();
@@ -600,7 +600,7 @@ fn baseline_jobs(
             i += 1;
             if let std::collections::btree_map::Entry::Vacant(e) = listed.entry(r.id) {
                 log(&format!("job \"{name}\": {why}; reading the jobs of main run {}", r.id));
-                let Some(js) = client.timed_jobs(r.id)? else { continue };
+                let Some(js) = client.all_jobs(r.id)? else { continue };
                 e.insert(js);
             }
             if let InRun::Result(s) = job_in(client, &r, &listed[&r.id], name, log) {
@@ -683,7 +683,7 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
         ));
     }
     let jobs = client
-        .timed_jobs(run.id)?
+        .all_jobs(run.id)?
         .ok_or_else(|| format!("the server has no job list for run {}", run.id))?;
     let mut skipped_jobs = 0;
     // Jobs whose own result record counts an out-of-memory kill: a failure of exit 137 or "Killed" there is this, not a failed test.

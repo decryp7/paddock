@@ -10,6 +10,7 @@
 //! [`Fake::from_dir`](super::testutil::Fake::from_dir). `--name <shape>` records into `tests/fixtures/runs/<shape>/`, the shapes the
 //! replay suite reads (`ci_runs::replay`, docs/testing/ci-replay.md). Read-only on the server.
 
+use super::client::Client;
 use crate::http::Http;
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
@@ -215,6 +216,15 @@ pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
     out
 }
 
+/// Every job of an attempt of run `id` (`None`: the last one) in one answer, however many pages the server gives it in; the stand-in server of
+/// the replays serves it in pages again.
+fn job_list(http: &mut dyn Http, server: &str, repo: &str, token: &str, id: u64, attempt: Option<u64>) -> Result<Value, String> {
+    let jobs = Client::new(http, server, repo, token)
+        .raw_jobs(id, attempt)?
+        .ok_or_else(|| format!("the server has no job list for run {id}"))?;
+    Ok(serde_json::json!({"total_count": jobs.len(), "jobs": jobs}))
+}
+
 /// What a recording of runs holds, ready to write: file name and content.
 pub fn record(
     http: &mut dyn Http,
@@ -235,7 +245,7 @@ pub fn record(
     let mut run_objects = Vec::new();
     for id in runs {
         let mut run = http.get_json(&format!("{api}/runs/{id}"), token)?;
-        let mut jobs = http.get_json(&format!("{api}/runs/{id}/jobs?limit=50&page=1"), token)?;
+        let mut jobs = job_list(http, server, repo, token, *id, None)?;
         let logged: Vec<u64> = jobs["jobs"]
             .as_array()
             .map(|a| {
@@ -258,7 +268,7 @@ pub fn record(
         let attempts = run["run_attempt"].as_u64().unwrap_or(1);
         for n in 1..attempts {
             // per-item: one list per earlier attempt; a rerun has one or two.
-            let mut earlier = http.get_json(&format!("{api}/runs/{id}/attempts/{n}/jobs?limit=50&page=1"), token)?;
+            let mut earlier = job_list(http, server, repo, token, *id, Some(n))?;
             // The log of each failed job of that attempt: the verdict reads it to tell a lost report from a failure (user decision 137).
             let failed: Vec<u64> = earlier["jobs"]
                 .as_array()

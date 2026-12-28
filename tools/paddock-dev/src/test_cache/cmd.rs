@@ -1095,7 +1095,7 @@ fn shadow_run(a: &TestCacheArgs, root: &Path) -> Result<Report, CliError> {
             run.conclusion
         ));
     }
-    let jobs = match client.timed_jobs(id) {
+    let jobs = match client.all_jobs(id) {
         Ok(Some(j)) => j,
         Ok(None) => return not_measured(format!("run {id} has no job list")),
         Err(e) => return not_measured(format!("the jobs of run {id} could not be read: {e}")),

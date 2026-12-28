@@ -234,7 +234,9 @@ pub fn read_past(client: &mut Client, workflow: &str) -> Result<Vec<Past>, Strin
             .iter()
             .filter(|r| r.workflow() == workflow && r.finished() && r.conclusion != "cancelled")
         {
-            let jobs = client.timed_jobs(r.id)?.unwrap_or_default();
+            let jobs = client
+                .all_jobs(r.id)?
+                .ok_or_else(|| format!("the server has no job list for run {}", r.id))?;
             let mut train_skip = false;
             for j in jobs.iter().filter(|j| j.outcome == JobOutcome::Passed) {
                 let gate = j
@@ -609,11 +611,11 @@ mod tests {
             |id: u64, step: &str| json!({"id": id, "name": "gate", "conclusion": "success", "runner_id": 1, "steps": [{"name": step}]});
         http.json(
             &format!("{api}/runs/30/jobs?limit=50&page=1"),
-            json!({"jobs": [job(300, "Run ./.gitea/actions/plan")]}),
+            json!({"total_count": 1, "jobs": [job(300, "Run ./.gitea/actions/plan")]}),
         );
         http.json(
             &format!("{api}/runs/27/jobs?limit=50&page=1"),
-            json!({"jobs": [job(270, "Run ./.gitea/actions/plan")]}),
+            json!({"total_count": 1, "jobs": [job(270, "Run ./.gitea/actions/plan")]}),
         );
         http.log(
             300,
@@ -643,16 +645,26 @@ mod tests {
         );
         http.json(
             &format!("{api}/runs/30/jobs?limit=50&page=1"),
-            json!({"jobs": [{"id": 300, "name": "gate", "conclusion": "success", "runner_id": 1, "steps": [{"name": "Run ./.gitea/actions/plan"}]}]}),
+            json!({"total_count": 1, "jobs": [{"id": 300, "name": "gate", "conclusion": "success", "runner_id": 1, "steps": [{"name": "Run ./.gitea/actions/plan"}]}]}),
         );
         http.log(
             300,
             "::notice::skipped: train train/x in CI (runs ci.yml 1); runs on the next schedule after it lands\n",
         );
-        let mut client = Client::new(&mut http, "https://gitea.invalid", "o/r", "t");
-        let d = decide_scheduled(&mut client, "schedule", "nightly.yml", now(), 36.0);
+        let decide = |http: &mut Fake| {
+            let mut client = Client::new(http, "https://gitea.invalid", "o/r", "t");
+            decide_scheduled(&mut client, "schedule", "nightly.yml", now(), 36.0)
+        };
+        let d = decide(&mut http);
         assert!(!d.skip(), "{d:?}");
         assert!(d.annotation().unwrap().contains("never skipped twice"), "{d:?}");
+        // Which jobs the last run had is not known: it isn't taken for one that measured something, and the workflow runs.
+        http.cut_jobs(30);
+        let d = decide(&mut http);
+        assert!(!d.skip() && d.annotation().unwrap().contains("never as a whole"), "{d:?}");
+        http.remove_json(&format!("{api}/runs/30/jobs?limit=50&page=1"));
+        let d = decide(&mut http);
+        assert!(!d.skip() && d.annotation().unwrap().contains("no job list"), "{d:?}");
     }
 
     #[test]
