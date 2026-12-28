@@ -405,7 +405,7 @@ fn the_option_tool_asks_for_the_tool() {
         (&["--tool"][..], "`./dev check dropped-errors --tool` again"),
         (&[], "`./dev check dropped-errors` again"),
     ] {
-        let out = paddock_testkit::TestCommand::new(env!("CARGO_BIN_EXE_paddock-dev"))
+        let out = crate::dev_bin::command()
             .args(["check", "dropped-errors", "--root"])
             .arg(d.path())
             .args(more)
