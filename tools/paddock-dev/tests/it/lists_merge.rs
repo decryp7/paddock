@@ -2,7 +2,7 @@
 //!
 //! Two branches that each retire a check change neighbouring lines of the same lists, which git reports as a conflict although there is
 //! nothing to decide. The control shows the plain merge conflicting; with the driver the merge of the two retirements is the list without
-//! either check. The attributes are read from the real `.gitattributes` through git itself (ER-42); the scratch repository is a copy of a
+//! either check. That the real `.gitattributes` names the driver is judged in `merge_attributes.rs`; the scratch repository is a copy of a
 //! template built once per machine (rule 102).
 // windows-twin: none: git runs the driver through `sh` with a Unix path of the binary (as append_merge.rs)
 #![cfg(unix)]
@@ -118,20 +118,6 @@ fn merged(attribute: &str, driver: bool) -> (bool, tempfile::TempDir) {
 
 fn read(scratch: &tempfile::TempDir, path: &str) -> String {
     std::fs::read_to_string(scratch.path().join("repo").join(path)).unwrap()
-}
-
-#[test]
-fn the_real_gitattributes_gives_the_generated_lists_the_lists_driver() {
-    let root = crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
-    for path in [TOOLING, CONTRACT, INDEX, README] {
-        let out = git(&root, &["check-attr", "merge", "--", path]);
-        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        assert_eq!(
-            text.rsplit(": ").next().unwrap(),
-            "lists",
-            "{path} must be listed in .gitattributes with merge=lists"
-        );
-    }
 }
 
 #[test]

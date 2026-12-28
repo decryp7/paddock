@@ -10,8 +10,10 @@ Conventional Commits; one semver tag for the whole repo.
   test counts as passed there, and before, nobody said so: in the nightly's coverage of the shared crates, for example. The exit code of the
   step stays as it was. When the answer can't be read, the step says that it is not known.
   The step "Orphan guardian as a user" does the same for its tests.
-- The profile `member-audits` of the developer tool has 99 more tests, which judge the files of the repository. Before, a fault in one of them
-  showed only in CI. The audits of a push take about 1 s longer. A new test file that only reads the repository is refused until the profile has it.
+- A push runs 104 more tests of the profile `member-audits` of the developer tool: the audits that judge files of the repository, and the controls
+  beside them. Before, a fault in one of these files showed only in CI. The audits of a push take about 1 s longer.
+- A new test file of `tests/it` that reads the repository, makes no folder and starts no program is refused until the profile has it. What this
+  check does not see stands at `only_reads_the_tree`: an audit beside other tests, for example, still has to be named by hand.
 
 ### A program that can't be ended is named, and nobody waits for it without an end (roadmap 1814)
 

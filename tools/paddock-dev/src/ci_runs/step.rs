@@ -328,7 +328,8 @@ pub fn records(get: &dyn Fn(&str) -> Option<String>, root: &Path) -> Option<Box<
 
 /// Runs `phase`, the lines of a `ci run`, and then prints which of its tests could not look, as [`run`] does it for one command; the exit code
 /// stays the phase's own. `phase` calls what it is given on the command of each line. Every phase of a CI job is asked, whatever its caller
-/// says it is for (roadmap 1849): one without tests says nothing. Outside a job only a phase of the kind test is.
+/// says it is for (roadmap 1849). One without tests says nothing, unless the file can't be made: then it, too, says that the answer is not
+/// known. `RUNNER_TEMP` tells a job; without it only a phase of the kind test is asked.
 pub fn asking(kind: Work, get: &dyn Fn(&str) -> Option<String>, phase: &mut dyn FnMut(Tell<'_>) -> i32) -> i32 {
     let in_job = var(get, "RUNNER_TEMP").is_ok();
     let asked = StepArgs {

@@ -448,3 +448,24 @@ fn the_control_sees_every_job_that_may_be_linux_without_a_container() {
     assert_eq!((called(""), called(", default: ''")), (1, 1), "such an image may be empty");
     assert_eq!((called(", required: true"), called(", default: 'a/b:1'")), (0, 0));
 }
+
+/// The clock mark is for the tests of the kept clone: a job that set it would bound each phase by the general limit until a mark that never comes.
+#[test]
+fn no_workflow_or_action_sets_the_clock_mark_of_a_test() {
+    let (mut read, mut seen, mut stack) = (0, Vec::new(), vec![root().join(".gitea")]);
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if paddock_testkit::path::is_dir(&path) {
+                stack.push(path);
+                continue;
+            }
+            read += 1;
+            if String::from_utf8_lossy(&std::fs::read(&path).unwrap()).contains("PADDOCK_KEPT_CLONE_CLOCK_MARK") {
+                seen.push(path);
+            }
+        }
+    }
+    assert!(read > 20, "only {read} files of .gitea were read");
+    assert!(seen.is_empty(), "these set the tests' clock mark: {seen:?}");
+}

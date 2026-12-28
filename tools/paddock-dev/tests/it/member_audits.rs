@@ -6,6 +6,7 @@
 //! selection into a failure there.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use paddock_dev::check::lex;
 use paddock_dev::pre_push::gates::{AUDIT_PROFILE, split_audit_filter};
 use regex::Regex;
 use std::path::Path;
@@ -70,18 +71,29 @@ fn selected(clauses: &[(bool, String)]) -> impl Fn(&str) -> bool + use<> {
 }
 
 /// Whether the source of a test module reads the repository, and makes no folder and starts no program: then its tests judge the files of the
-/// tree, and another change can turn them red. It reads words. Its limit: a module that does both is not seen (its audits are clauses of
-/// their own in the profile), and neither is one that takes the repository's folder from a helper with another name.
+/// tree, and another change can turn them red. It looks for words in the code, not in its comments. What it does not see:
+/// - an audit in a module that also makes folders or starts programs (such an audit has a clause of its own in the profile);
+/// - a module that reaches the repository only through a helper or macro with another name, or whose texts hold one of the words;
+/// - a module in a folder below `tests/it`, and the tests of the tool's own `src`.
 fn only_reads_the_tree(source: &str) -> bool {
-    let has = |words: &[&str]| words.iter().any(|w| source.contains(w));
-    has(&["CARGO_MANIFEST_DIR", "repo_root()"]) && !has(&["tempdir", "TestCommand", "command(", "dev_bin::"])
+    let code = lex::blank_ranges(source, &lex::rust::comment_ranges(source));
+    let has = |words: &[&str]| words.iter().any(|w| code.contains(w));
+    // `tests/it` lies four folders below the repository.
+    has(&["CARGO_MANIFEST_DIR", "repo_root()", "include_str!(\"../../../../"]) && !has(&["tempdir", "TestCommand", "command(", "dev_bin::"])
 }
 
-/// Nobody has to remember the profile (roadmap 1848): a new module of source audits is refused here until a clause takes all of it. The cost
-/// classes `graph_` and `tree_` stay out, because a push leaves them to CI.
+/// A new module that [`only_reads_the_tree`] sees is refused here until a clause takes all of it (roadmap 1848). An audit that it does not see
+/// has to be named in the profile by hand. The cost classes `graph_` and `tree_` stay out, because a push leaves them to CI.
 #[test]
 fn every_module_that_only_reads_the_tree_is_in_the_profile() {
     assert!(only_reads_the_tree(r#"fn f() { read(env!("CARGO_MANIFEST_DIR")) }"#));
+    assert!(only_reads_the_tree(
+        r#"const CI: &str = include_str!("../../../../.gitea/workflows/ci.yml");"#
+    ));
+    assert!(only_reads_the_tree(
+        "// It makes no tempdir and starts no command().\nfn f() { env!(\"CARGO_MANIFEST_DIR\") }"
+    ));
+    assert!(!only_reads_the_tree("// It reads CARGO_MANIFEST_DIR.\nfn f() {}"));
     assert!(!only_reads_the_tree(
         r#"fn f() { env!("CARGO_MANIFEST_DIR"); tempfile::tempdir() }"#
     ));

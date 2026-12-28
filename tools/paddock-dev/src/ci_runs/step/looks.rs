@@ -1,6 +1,6 @@
 //! Which tests of a test step could not look (roadmap 1826). nextest counts such a test as passed; the test says so in the file that
-//! [`not_measured::VAR`] names ([`paddock_env::not_measured`]). `ci step --kind test` names a file of its own, reads it when the command has
-//! ended and prints the tests. With `--must-look` a step whose tests did not all look is not measured, never passed (ER-33).
+//! [`not_measured::VAR`] names ([`paddock_env::not_measured`]). `ci step --kind test`, a phase of `ci run` and `ci guardian-as-user` name a
+//! file of their own, read it when the tests have ended and print them. With `--must-look` a step whose tests did not all look is not measured, never passed (ER-33).
 
 use super::StepArgs;
 use crate::log_text::{error_line, write_line};
@@ -26,6 +26,8 @@ pub(super) struct Looks {
 
 impl Looks {
     /// What the step asks its tests. `None`: nothing, because it runs no tests or because the job named a file that a later step reads.
+    /// A step with `--must-look` reads a named file whole: inside a phase of `ci run` it would answer for the lines before it too, and both
+    /// would name its tests. No contract has such a line.
     ///
     /// # Errors
     /// The file cannot be made.
@@ -134,6 +136,27 @@ mod tests {
             records: vec![test("a"), test("b"), test("a")],
             unreadable: 0,
         }
+    }
+
+    /// Another job on the machine may have had the same process id.
+    #[test]
+    fn what_an_earlier_step_left_in_the_file_is_not_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let args = StepArgs {
+            name: None,
+            kind: Work::Test,
+            made: Vec::new(),
+            must_look: true,
+            command: Vec::new(),
+        };
+        let get = |name: &str| (name == "RUNNER_TEMP").then(|| temp.path().display().to_string());
+        let ask = || Looks::of(&args, &get).unwrap().unwrap();
+        let earlier = ask();
+        std::fs::write(&earlier.file, "a line of a test\n").unwrap();
+        assert_eq!(earlier.after(0), NOT_MEASURED);
+        let now = ask();
+        assert_eq!(now.file, earlier.file);
+        assert_eq!(now.after(0), 0);
     }
 
     #[test]
