@@ -246,6 +246,14 @@ pub(super) mod tests {
 
     const MS: fn(u64) -> Duration = Duration::from_millis;
 
+    /// What the disk answers, however long it takes: a reading can come before the first test and in the middle of one.
+    fn answer_of(disk: &Disk) -> Reading<DiskAnswer> {
+        wait_for("an answer of the disk", || match disk.read().0 {
+            Err(Unread::NoLook) | Ok(DiskAnswer::NotYet(_)) => None,
+            said => Some(said),
+        })
+    }
+
     /// What each history since the last reading says. The times are given, none is waited for.
     #[test]
     fn a_reading_says_the_longest_answer_and_the_one_that_is_missing() {
@@ -317,10 +325,7 @@ pub(super) mod tests {
         let path = dir.path().join("disk.tmp");
         // clock: data — how often it asks; the test waits for the answer
         let disk = Disk::start(path, dir.path().into(), MS(2));
-        let answer = wait_for("an answer of the disk", || match disk.read().0 {
-            Err(Unread::NoLook) | Ok(DiskAnswer::NotYet(_)) => None,
-            said => Some(said),
-        });
+        let answer = answer_of(&disk);
         assert!(
             matches!(answer, Ok(DiskAnswer::After(micros)) if micros > 0),
             "{answer:?}"
@@ -369,7 +374,8 @@ pub(super) mod tests {
         assert_eq!(names(), 0);
     }
 
-    /// A file that is there is somebody's: it is neither written nor deleted, and the reading says that it failed.
+    /// A file that is there is somebody's: it is neither written nor deleted, and the reading says that it failed. The disk is always slow here:
+    /// it goes on only when a reading has met the test that has no answer yet, and that reading is not the answer.
     #[test]
     fn a_file_that_is_there_already_is_left_alone() {
         let dir = tempfile::tempdir().unwrap();
@@ -377,13 +383,18 @@ pub(super) mod tests {
         std::fs::write(&path, "mine").unwrap();
         assert!(answers(&path, File::sync_data).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
+        let (goes_on, waits) = channel::<()>();
+        let ask = move || {
+            assert!(waits.recv().is_err());
+            answers(&path, File::sync_data)
+        };
         // clock: data — how often it asks; the test waits for the answer
-        let disk = Disk::start(path, dir.path().into(), MS(2));
-        let said = wait_for("a failed test", || match disk.read().0 {
-            Err(Unread::NoLook) => None,
-            said => Some(said),
+        let disk = Disk::asking(MS(2), ask, || Ok(1));
+        wait_for("a test without an answer", || {
+            matches!(disk.read().0, Ok(DiskAnswer::NotYet(_))).then_some(())
         });
-        assert_eq!(said, Err(Unread::Failed));
+        drop(goes_on);
+        assert_eq!(answer_of(&disk), Err(Unread::Failed));
         assert!(disk.end().is_some());
     }
 
