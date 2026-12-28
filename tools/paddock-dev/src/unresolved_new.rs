@@ -3,11 +3,12 @@
 //! and four `tree::graph_` tests of paddock-dev fail; no check of the push saw it, because the push of a change with no Rust file ran
 //! none of those tests and `./dev check --pre-push` does not run them (about 185 s plus a build).
 //!
-//! The row reads the planner's own model ([`crate::repo_model::build_world_in_part`], the answer `./dev plan --explain` uses; no second reader)
+//! The row reads the planner's own model ([`crate::repo_model::build_world_with`], the answer `./dev plan --explain` uses; no second reader)
 //! at the range's merge base and at its tip, and compares their unresolved references. A reference the tip has and the base has not is
 //! red, with its file, line, the import and the next step; one main already has does not block. No compile, no test: the model is
-//! built from git's objects. A side that cannot be read is not measured (exit 6), never a pass. One exception (roadmap 1869): a file that the
-//! merge base could not read and that the range changes. Else no branch could repair it; the tip must be whole, and a warning names the file.
+//! built from git's objects. A side that cannot be read is not measured (exit 6), never a pass. One exception (roadmap 1869): a file that is no
+//! text on the merge base and that the range changes. Else no branch could repair it. The base is read without the text of that file, so every
+//! other file is compared as always; the file's own references at the tip can't be, so each is named in a warning. The tip must be whole.
 
 use crate::input_hash::{Exec, Real};
 use crate::plan::read_graph;
@@ -124,36 +125,67 @@ pub struct Read {
     pub unresolved: Vec<Unresolved>,
     /// The files that could not be read.
     pub holes: Vec<ExtractError>,
+    /// The files that git did read and that are no text.
+    pub no_text: BTreeSet<String>,
 }
+
+/// What the model says at a revision, read without the text of some files.
+pub type ReadSide<'a> = dyn Fn(&str, &BTreeSet<String>) -> Result<Read, String> + 'a;
 
 /// The merge base as a side.
+#[derive(Debug)]
 struct Base {
     known: Vec<Unresolved>,
-    /// The files that the range changes, when it changes every file that could not be read on the base; with the warning about them.
-    repaired: Option<(Vec<String>, String)>,
+    /// The files that are no text there and that the range changes, each with its reason: the model is one without what stands in them.
+    repaired: BTreeMap<String, String>,
 }
 
-/// The merge base as a side. Files that could not be read there make it not measured, unless the range changes all of them, and so do they when
-/// `changed` is not known. A reader that fails gives nothing of its other files either, so then only the changed files can be compared.
-fn base_side(read: Read, changed: &dyn Fn() -> Result<Vec<String>, String>) -> Result<Base, String> {
-    let Some(hole) = crate::repo_model::hole(&read.holes) else {
-        return Ok(Base {
-            known: read.unresolved,
-            repaired: None,
-        });
-    };
-    let changed = changed().map_err(|why| format!("{hole}; whether the range changes that file is not known: {why}"))?;
-    if !read.holes.iter().all(|e| changed.contains(&e.file)) {
-        return Err(hole);
+/// The merge base as a side. A file that could not be read there makes it not measured, unless git read it, it is no text and the range changes
+/// it: then `read` is asked again without its text, since a reader that fails says nothing of any file. Where `changed` is not known, or a
+/// file could not be read for another reason, the hole stays.
+fn base_side(
+    read: &dyn Fn(&BTreeSet<String>) -> Result<Read, String>,
+    changed: &dyn Fn() -> Result<Vec<String>, String>,
+) -> Result<Base, String> {
+    let mut repaired: BTreeMap<String, String> = BTreeMap::new();
+    // Ends: each turn adds a file of the range, or is the last one.
+    loop {
+        let side = read(&repaired.keys().cloned().collect())?;
+        let Some(hole) = crate::repo_model::hole(&side.holes) else {
+            return Ok(Base {
+                known: side.unresolved,
+                repaired,
+            });
+        };
+        let changed = changed().map_err(|why| format!("{hole}; whether the range changes that file is not known: {why}"))?;
+        let repairs = |e: &ExtractError| changed.contains(&e.file) && side.no_text.contains(&e.file) && !repaired.contains_key(&e.file);
+        if !side.holes.iter().all(repairs) {
+            return Err(hole);
+        }
+        repaired.extend(side.holes.into_iter().map(|e| (e.file, e.reason)));
     }
-    let warning = format!(
-        "::warning::unresolved-imports: on the merge base {hole}. The range changes what could not be read there, so the check goes on with the \
-         files that the range changes; references in other files are not compared."
-    );
-    Ok(Base {
-        known: read.unresolved,
-        repaired: Some((changed, warning)),
-    })
+}
+
+/// The warnings about the files that the range repairs: one for each, then one for each reference in them that resolves to nothing at the tip.
+fn repaired_text(repaired: &BTreeMap<String, String>, apart: &[Unresolved], text_of: &dyn Fn(&str) -> Option<String>) -> String {
+    let mut lines: Vec<String> = repaired
+        .iter()
+        .map(|(file, why)| {
+            format!("::warning::unresolved-imports: on the merge base {why}, so what {file} referred to there is not known. Every other file is compared.")
+        })
+        .collect();
+    // per-item: one finding names its own file and line, and these are the references of the few files that a range repairs
+    lines.extend(apart.iter().map(|u| {
+        let line = text_of(&u.referrer).map_or(1, |t| line_of(u, &t));
+        format!(
+            "::warning file={},line={line}::unresolved-imports: not compared, so it may be new: {} ({}){}",
+            u.referrer,
+            u.reference,
+            u.why,
+            advice(u)
+        )
+    }));
+    lines.join("\n")
 }
 
 /// Whether the tree of `rev` has `file`; `Err`: git's own words.
@@ -222,17 +254,21 @@ fn world_unresolved(
     graph: &crate::plan::RepoGraph,
     rev: &str,
     at_tip: &dyn Fn(&str) -> Result<bool, String>,
+    without: &BTreeSet<String>,
 ) -> Result<Read, String> {
-    let world = crate::repo_model::build_world_in_part(root, history, graph, Some(rev))?;
+    let bulk = crate::repo_model::GitBulk::new(root, Some(rev)).reading_as_empty(without);
+    let (world, _) = crate::repo_model::build_world_with(root, history, graph, Some(rev), &bulk)?;
+    let unresolved = world.model.unresolved().into_iter().cloned().collect();
     Ok(Read {
-        unresolved: world.model.unresolved().into_iter().cloned().collect(),
+        unresolved,
         holes: holes(world.errors, at_tip),
+        no_text: bulk.no_text(),
     })
 }
 
 /// The check over the checkout at `root`: the range's merge base and tip, the files the range renamed (one `git diff -M`), and `read_side`,
 /// which gives what the model says at a revision (the planner's own, [`world_unresolved`]).
-pub fn command_with(root: &Path, range: &str, read_side: &dyn Fn(&str) -> Result<Read, String>) -> Result<Report, CliError> {
+pub fn command_with(root: &Path, range: &str, read_side: &ReadSide<'_>) -> Result<Report, CliError> {
     let (a, b) = ends(range)?;
     let git = crate::git::Git::new(root);
     let merge_base = git
@@ -243,24 +279,15 @@ pub fn command_with(root: &Path, range: &str, read_side: &dyn Fn(&str) -> Result
         (Ok(m), Ok(t)) => git.changed_paths(m, t),
         (Err(e), _) | (_, Err(e)) => Err(e.clone()),
     };
-    let base = merge_base.as_ref().map_err(Clone::clone).and_then(|r| read_side(r));
-    let base = base.and_then(|read| base_side(read, &changed));
-    let tip_side = tip
+    let base = merge_base
         .as_ref()
         .map_err(Clone::clone)
-        .and_then(|r| read_side(r))
+        .and_then(|r| base_side(&|without| read_side(r, without), &changed));
+    let mut tip_side = tip
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|r| read_side(r, &BTreeSet::new()))
         .and_then(|read| side_of(&read.holes, read.unresolved));
-    let (base_side, warning) = match (base, &tip_side) {
-        (Ok(base), Ok(at_tip)) => {
-            let mut known = base.known;
-            let warning = base.repaired.map(|(changed, warning)| {
-                known.extend(at_tip.iter().filter(|u| !changed.contains(&u.referrer)).cloned());
-                warning
-            });
-            (Ok(known), warning)
-        }
-        (base, _) => (base.map(|b| b.known), None),
-    };
     // The renames of the range, one call: a file that only moved keeps what the base knew of it. Unreadable: not measured.
     let renames: Result<BTreeMap<String, String>, String> = match (&merge_base, &tip) {
         (Ok(m), Ok(t)) => git
@@ -284,14 +311,25 @@ pub fn command_with(root: &Path, range: &str, read_side: &dyn Fn(&str) -> Result
         }
     };
     let at = tip.unwrap_or_else(|_| b.to_string());
-    let judged = judge(base_side, tip_side, &renames, &|f| {
-        Real.run("git", &["show", &format!("{at}:{f}")], root, None).ok()
-    });
-    let Some(warning) = warning else { return judged };
-    judged
-        .map(|report| Report {
-            text: format!("{warning}\n{}", report.text),
-            ..report
+    let text_of = |f: &str| Real.run("git", &["show", &format!("{at}:{f}")], root, None).ok();
+    let (known, repaired) = match base {
+        Ok(base) => (Ok(base.known), base.repaired),
+        Err(why) => (Err(why), BTreeMap::new()),
+    };
+    if repaired.is_empty() {
+        return judge(known, tip_side, &renames, &text_of);
+    }
+    let now: BTreeSet<&str> = repaired.keys().map(|f| renames.get(f).unwrap_or(f).as_str()).collect();
+    let apart: Vec<Unresolved> = match &mut tip_side {
+        Ok(at_tip) => at_tip.extract_if(.., |u| now.contains(u.referrer.as_str())).collect(),
+        Err(_) => Vec::new(),
+    };
+    let warning = repaired_text(&repaired, &apart, &text_of);
+    judge(known, tip_side, &renames, &text_of)
+        .map(|report| {
+            let mut data = report.json().clone();
+            data["notCompared"] = json!(apart.len());
+            Report::new(data, format!("{warning}\n{}, {} not compared", report.text, apart.len()))
         })
         .map_err(|e| CliError {
             message: format!("{warning}\n{}", e.message),
@@ -313,8 +351,8 @@ pub fn command(range: &str, root: Option<PathBuf>) -> Result<Report, CliError> {
     let tip = ends(range)?.1;
     // per-item: one question for each hole, and a range removes a workspace once in months
     let at_tip = |file: &str| in_tree(&root, tip, file);
-    command_with(&root, range, &|rev| match &graph {
-        Ok(g) => world_unresolved(&root, &history, g, rev, &at_tip),
+    command_with(&root, range, &|rev, without| match &graph {
+        Ok(g) => world_unresolved(&root, &history, g, rev, &at_tip, without),
         Err(e) => Err(format!("the repository graph: {e}")),
     })
 }
@@ -558,8 +596,8 @@ mod tests {
 
     /// The model of the checkout at a revision as the check reads it, over a stand-in that counts each spec's computed imports there
     /// (the planner's own count is tested above): `git ls-tree` and `git show` of that revision, so base and tip really are two trees.
-    fn read_at(root: &Path) -> impl Fn(&str) -> Result<Read, String> + '_ {
-        move |rev| {
+    fn read_at(root: &Path) -> impl Fn(&str, &BTreeSet<String>) -> Result<Read, String> + '_ {
+        move |rev, _| {
             let names = Real
                 .run("git", &["ls-tree", "-r", "--name-only", rev], root, None)
                 .map_err(|e| e.to_string())?;
@@ -580,7 +618,7 @@ mod tests {
             }
             Ok(Read {
                 unresolved: out,
-                holes: Vec::new(),
+                ..Read::default()
             })
         }
     }
@@ -693,6 +731,11 @@ mod tests {
         put(lib, b"const T: &str = include_str!(\"lib.rs\"); // \xff\n");
         // Main has a reference that resolves to nothing already; it stays known although the base's reader failed.
         put("tools/x/src/old.rs", b"const T: &str = include_str!(\"gone.txt\");\n");
+        put(
+            "tools/x/src/user.rs",
+            b"const T: &str = include_str!(\"data.txt\");\nconst L: &str = include_str!(\"lib.rs\");\n",
+        );
+        put("tools/x/src/data.txt", b"text\n");
         git(&["init", "-q", "-b", "main"]);
         commit("broken");
         put("README.md", b"text\n");
@@ -702,41 +745,99 @@ mod tests {
         put(lib, b"const T: &str = include_str!(\"lib.rs\");\n");
         commit("repaired");
         put(lib, b"const T: &str = include_str!(\"nowhere.txt\");\n");
-        commit("with-a-new-one");
+        commit("with-an-odd-one");
+        // Beside the repair: a file that the range doesn't touch loses what it names, and one that it touches keeps its old fault.
+        git(&["checkout", "-q", "repaired"]);
+        git(&["rm", "-q", "tools/x/src/data.txt"]);
+        put("tools/x/src/old.rs", b"const T: &str = include_str!(\"gone.txt\"); // touched\n");
+        commit("repaired-and-deleted");
+        // A workflow that is text and no YAML: only a file that is no text is left out.
+        let flow = ".gitea/workflows/x.yml";
+        put(flow, b"jobs: [\n");
+        commit("no-yaml");
+        put(flow, b"jobs: {}\n");
+        commit("yaml");
+        // Repaired under another name.
+        let odd = |name: &str, end: &[u8]| {
+            let body = "// a line that both have, so that git sees a rename\n".repeat(9);
+            put(
+                &format!("tools/x/src/{name}.rs"),
+                &[body.as_bytes(), b"const T: &str = include_str!(\"gone.txt\"); // ", end].concat(),
+            );
+        };
+        odd("before", b"\xff\n");
+        commit("odd");
+        std::fs::remove_file(dir.path().join("tools/x/src/before.rs")).unwrap();
+        odd("after", b"\n");
+        commit("renamed");
+        // The same unreadable text with another mode: the range changes the file and repairs nothing.
+        git(&["checkout", "-q", "broken"]);
+        git(&["update-index", "--chmod=+x", lib]);
+        git(&["commit", "-q", "-m", "x"]);
+        git(&["branch", "other-mode"]);
         let run = |range: &str| command(range, Some(dir.path().to_path_buf()));
+        let counts = |r: &Report| ["new", "onBase", "notCompared"].map(|k| r.json()[k].as_u64());
         let ok = run("broken..repaired").unwrap();
-        assert_eq!(ok.json()["new"], 0);
+        assert_eq!(counts(&ok), [Some(0), Some(1), Some(0)]);
         assert!(ok.text.contains("::warning::") && ok.text.contains(lib), "{}", ok.text);
-        let e = run("broken..with-a-new-one").err().unwrap();
-        assert_eq!(e.exit, Exit::Refused);
+        // A reference in the repaired file itself may stand on main: it is named, and counted apart.
+        let odd = run("broken..with-an-odd-one").unwrap();
+        assert_eq!(counts(&odd), [Some(0), Some(1), Some(1)]);
         assert!(
-            e.message.contains("nowhere.txt") && !e.message.contains("gone.txt"),
+            odd.text.contains("::warning file=tools/x/src/lib.rs,line=1::") && odd.text.contains("nowhere.txt"),
             "{}",
-            e.message
+            odd.text
         );
-        for range in ["broken..untouched", "broken..still-broken"] {
+        assert_eq!(counts(&run("odd..renamed").unwrap()), [Some(0), Some(2), Some(1)]);
+        // Every other file is judged as without a repair, and the refusal still names the repair first.
+        let e = run("broken..repaired-and-deleted").err().unwrap();
+        assert_eq!(e.exit, Exit::Refused);
+        let says = |what: &str| e.message.contains(what);
+        assert!(e.message.starts_with("::warning::") && says(lib), "{}", e.message);
+        assert!(says("user.rs") && says("data.txt") && !says("gone.txt"), "{}", e.message);
+        assert_eq!(e.message.matches("::error ").count(), 1, "{}", e.message);
+        for (range, named) in [
+            ("broken..untouched", lib),
+            ("broken..still-broken", lib),
+            ("broken..other-mode", lib),
+            ("no-yaml..yaml", flow),
+        ] {
             let e = run(range).err().unwrap_or_else(|| panic!("{range} passed"));
-            assert_eq!(e.exit, Exit::NotMeasured, "{range}");
-            assert!(e.message.contains(lib), "{range}: {}", e.message);
+            assert_eq!(e.exit, Exit::NotMeasured, "{range}: {}", e.message);
+            assert!(e.message.contains(named), "{range}: {}", e.message);
         }
     }
 
     #[test]
-    fn a_hole_of_the_base_stays_when_the_changed_files_are_not_known() {
-        let hole = ExtractError {
-            extractor: "code",
-            file: "a.rs".into(),
-            reason: "not UTF-8".into(),
+    fn a_hole_of_the_base_stays_unless_the_range_changes_every_file_that_is_no_text() {
+        // The base holds `broken`; a reader names the first of them that is not left out. Those in `unread` git could not read.
+        let asked = |broken: &[&str], unread: &[&str], changed: Result<Vec<String>, String>| {
+            let read = |without: &BTreeSet<String>| {
+                let first = broken.iter().find(|f| !without.contains(**f));
+                let hole = first.map(|f| ExtractError {
+                    extractor: "code",
+                    file: f.to_string(),
+                    reason: "a reason".into(),
+                });
+                Ok(Read {
+                    holes: hole.into_iter().collect(),
+                    no_text: first.filter(|f| !unread.contains(f)).map(|f| f.to_string()).into_iter().collect(),
+                    ..Read::default()
+                })
+            };
+            base_side(&read, &|| changed.clone())
         };
-        let read = || Read {
-            unresolved: vec![],
-            holes: vec![hole.clone()],
-        };
-        let why = base_side(read(), &|| Err("git gave no answer".into())).err().unwrap();
-        assert!(why.contains("a.rs") && why.contains("git gave no answer"), "{why}");
-        assert!(
-            base_side(read(), &|| Ok(vec!["a.rs".into()])).unwrap().repaired.is_some(),
-            "the control"
-        );
+        let files = |f: &[&str]| Ok(f.iter().map(|f| f.to_string()).collect::<Vec<_>>());
+        let both = asked(&["a.rs", "b.rs"], &[], files(&["b.rs", "a.rs"])).unwrap();
+        assert_eq!(both.repaired.into_keys().collect::<Vec<_>>(), ["a.rs", "b.rs"]);
+        for (broken, unread, changed, named) in [
+            (&["a.rs"][..], &[][..], files(&["b.rs"]), "a.rs"),
+            (&["a.rs", "b.rs"], &[], files(&["a.rs"]), "b.rs"),
+            (&["a.rs"], &["a.rs"], files(&["a.rs"]), "a.rs"),
+            (&["a.rs"], &[], Err("git gave no answer".into()), "git gave no answer"),
+        ] {
+            let why = asked(broken, unread, changed).unwrap_err();
+            assert!(why.contains(named), "{why}");
+        }
     }
 }

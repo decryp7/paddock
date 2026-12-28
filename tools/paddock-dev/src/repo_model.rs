@@ -49,6 +49,10 @@ pub struct GitBulk {
     trees: RefCell<BTreeMap<String, String>>,
     /// The blob of each file of a listed revision ([`GitBulk::tracked_at`]).
     blobs: RefCell<BTreeMap<String, HashMap<String, String>>>,
+    /// The files whose text reads as empty ([`GitBulk::reading_as_empty`]).
+    empty: BTreeSet<String>,
+    /// The files whose bytes were read and are no text.
+    no_text: RefCell<BTreeSet<String>>,
 }
 
 impl GitBulk {
@@ -61,6 +65,8 @@ impl GitBulk {
             root: root.to_path_buf(),
             trees: RefCell::default(),
             blobs: RefCell::default(),
+            empty: BTreeSet::new(),
+            no_text: RefCell::default(),
         }
     }
 
@@ -74,7 +80,22 @@ impl GitBulk {
             root: root.to_path_buf(),
             trees: RefCell::default(),
             blobs: RefCell::default(),
+            empty: BTreeSet::new(),
+            no_text: RefCell::default(),
         }
+    }
+
+    /// The same reader, to which the text of `files` is empty: a model of the tree without what stands in them. They stay in the tree, so
+    /// what other files say of them still resolves. [`GitBulk::bytes_at`] still gives their bytes.
+    #[must_use]
+    pub fn reading_as_empty(mut self, files: &BTreeSet<String>) -> GitBulk {
+        self.empty = files.clone();
+        self
+    }
+
+    /// The files that were read so far and are no text. One whose reading failed is not among them.
+    pub fn no_text(&self) -> BTreeSet<String> {
+        self.no_text.borrow().clone()
     }
 
     /// How many requests git answered, each a wait on its pipe (a budget test reads it).
@@ -186,13 +207,24 @@ impl BulkRead for GitBulk {
                 self.bytes_all(&items)
             }
         };
-        raw.into_iter().zip(paths).map(|(r, p)| text_of(p, r)).collect()
+        let text = |(r, p): (RawRead, &String)| match self.empty.contains(p) {
+            true => Ok(Some(String::new())),
+            false => {
+                if matches!(&r, Ok(Some(b)) if std::str::from_utf8(b).is_err()) {
+                    self.no_text.borrow_mut().insert(p.clone());
+                }
+                text_of(p, r)
+            }
+        };
+        raw.into_iter().zip(paths).map(text).collect()
     }
 
     fn ids(&self, paths: &[String]) -> Option<Vec<Option<String>>> {
         let blobs = self.blobs.borrow();
         let of = blobs.get(self.rev.as_ref()?)?;
-        Some(paths.iter().map(|p| of.get(p).cloned()).collect())
+        // What is kept for a blob is what the blob says, so one that reads as empty has no name here.
+        let named = |p: &String| of.get(p).filter(|_| !self.empty.contains(p)).cloned();
+        Some(paths.iter().map(named).collect())
     }
 }
 

@@ -11,7 +11,9 @@ Conventional Commits; one semver tag for the whole repo.
 - `./dev land` starts the CI run of a branch that holds main and needs no commit first, and runs the push check beside it. A red push check cancels that run,
   and says how it ended when it was over already. A run that this landing did not start is left alone and named.
 - `./dev ci dispatch --landing` starts no run while `./dev land` would still add a commit to the branch, and names the commit.
-- A branch that repairs a source file that can't be read on main can be pushed. `./dev check unresolved` refused it.
+- A branch that repairs a source file that is no text on main can be pushed. `./dev check unresolved` refused it. Every other file is compared as
+  always; what stands in the repaired file can't be, so the check names each open reference in it.
+- The push prints the warnings of its green rows, at most five for each row. They stood only in the row's log.
 - C201 and C186 print the right rule number: C201 printed the number of a decision, C186 one of the playbook. A check that belongs to no rule prints none.
 
 ### CI runners: idle job slots are emptied before a job is refused for the disk (roadmap 1714, part 1)
