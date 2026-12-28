@@ -625,10 +625,3 @@ reason = "the demos left CI with the move to GPUI (23 December 2026): no release
 owner = "ADR 0060 WP-6"
 since = 2026-12-23
 approved = "user"
-
-[[register_growth]]
-check = "C173"
-by = "user"
-date = "2026-12-28"
-count = 1
-digest = "40fab05109e75c70a9feba4f691800575f5a612366ccc508d9c2016e088261dc"
