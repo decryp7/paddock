@@ -23,7 +23,7 @@
 use super::Step;
 use crate::cargo_target::{REMAP_TABLE, REMAP_TARGET};
 use clap::Args as ClapArgs;
-use devkit_build_sweep::count::{Count, count};
+use devkit_build_sweep::units::{Count, count};
 use paddock_ci_config::settings::sccache::release_run;
 use paddock_ci_config::settings::{EnvMap, PADDOCK_BUILD_FOLDER, PADDOCK_BUILD_FOLDER_KEPT};
 use paddock_env::{Os, There, there, winpath};
@@ -368,7 +368,7 @@ mod tests {
             line(true).unwrap(),
             "build folder target-a-s1: 0 units, 0 used by this job, 0 of them built by it"
         );
-        let unit = folder.join("debug/build/a/01/fingerprint");
+        let unit = folder.join("debug/build/a/0123456789abcdef/fingerprint");
         std::fs::create_dir_all(&unit).unwrap();
         for file in ["lib-a", "lib-a.json"] {
             std::fs::write(unit.join(file), "x").unwrap();
@@ -400,7 +400,7 @@ mod tests {
             .filter_map(|l| l.split_once('='))
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
-        let unit = Path::new(&env[PADDOCK_BUILD_FOLDER.name]).join("debug/build/a/01/fingerprint");
+        let unit = Path::new(&env[PADDOCK_BUILD_FOLDER.name]).join("debug/build/a/0123456789abcdef/fingerprint");
         std::fs::create_dir_all(&unit).unwrap();
         for file in ["lib-a", "lib-a.json"] {
             std::fs::write(unit.join(file), "x").unwrap();

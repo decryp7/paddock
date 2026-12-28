@@ -1,8 +1,9 @@
 //! The pinned cargo marks what a build uses, in both layouts, and a mark never hides a changed source. When a new Rust turns this red, the
 //! marks have stopped or mean something else: see `marks.rs`, "When a new cargo drops it", before the pin moves.
 
-use devkit_build_sweep::count::{self, Count};
 use devkit_build_sweep::marks::VARIABLE;
+use devkit_build_sweep::units::{self, Count};
+use devkit_build_sweep::unused::{self, Idle};
 use paddock_env::file_time::set_modified;
 use paddock_testkit::process::TestCommand;
 use std::path::{Path, PathBuf};
@@ -203,7 +204,7 @@ fn build_and_mark(old_layout: bool) {
         "{units:?}"
     );
     // The job's log line says the same.
-    let said = count::count(&toy.root.join("target"), start, Duration::from_secs(60)).unwrap();
+    let said = units::count(&toy.root.join("target"), start, Duration::from_secs(60)).unwrap();
     assert_eq!(
         said,
         Count {
@@ -224,6 +225,84 @@ fn build_and_mark(old_layout: bool) {
         said.contains("Compiling a ") && said.contains("Compiling b "),
         "{said}"
     );
+}
+
+/// Gives the build folder three earlier days of use and says what a look finds unused.
+fn idle(toy: &Toy) -> Vec<Idle> {
+    let target = toy.root.join("target");
+    let now = SystemTime::now();
+    let since = now.duration_since(SystemTime::UNIX_EPOCH).unwrap();
+    let today = since.as_secs() / DAY.as_secs();
+    let days: String = (1..=3)
+        .map(|before| format!("{}\n", today - before))
+        .collect();
+    std::fs::write(target.join(unused::DAYS), days).unwrap();
+    unused::look_and_note_day(&target, 3, now, Duration::from_secs(60))
+        .unwrap()
+        .unwrap()
+        .idle
+}
+
+/// Deletes the first `steps` places of each unit, as a sweep that is stopped there.
+fn delete(units: Vec<Idle>, steps: usize) {
+    for unit in units {
+        let gone = unit.go(|places| {
+            for place in places.iter().take(steps) {
+                let gone = match place.symlink_metadata() {
+                    Ok(about) if about.is_dir() => std::fs::remove_dir_all(place),
+                    Ok(_) => std::fs::remove_file(place),
+                    Err(why) => Err(why),
+                };
+                gone.map_err(|why| why.to_string())?;
+            }
+            Ok(())
+        });
+        gone.unwrap();
+    }
+}
+
+/// After a sweep a build of the same thing builds nothing, and a sweep that was stopped at any step leaves a folder that cargo can use.
+fn build_and_sweep(old_layout: bool) {
+    let toy = Toy::new(old_layout);
+    let old = SystemTime::now() - 10 * DAY;
+    Toy::set_times(&toy.root, old);
+    let release = ["build", "--release", "-p", "a"];
+    toy.cargo(true, &["build"]);
+    toy.cargo(true, &["test", "--no-run", "-p", "b"]);
+    toy.cargo(true, &release);
+    Toy::set_times(&toy.root.join("target"), old);
+
+    // Only the program is used, so the test program goes, and with it what the compiler keeps for the next build of our own crates.
+    toy.cargo(true, &["build"]);
+    let units = toy.units().len();
+    delete(idle(&toy), usize::MAX);
+    assert_eq!(units - toy.units().len(), 1, "the test program");
+    let said = toy.cargo(true, &["build"]);
+    assert!(!said.contains("Compiling"), "{said}");
+    toy.cargo(true, &["test", "--no-run", "-p", "b"]);
+
+    // Nothing of the debug build is used. Each of its units is stopped at the same step: nothing gone, the fingerprint, one more, all.
+    for steps in [0, 1, 2, usize::MAX] {
+        toy.cargo(true, &release);
+        Toy::set_times(&toy.root.join("target"), old);
+        toy.cargo(true, &release);
+        let units = idle(&toy);
+        assert!(units.len() >= 5, "{units:?}");
+        delete(units, steps);
+        let said = toy.cargo(true, &["build"]);
+        assert_eq!(said.contains("Compiling a "), steps > 0, "{steps}: {said}");
+        toy.cargo(true, &["test", "--no-run", "-p", "b"]);
+    }
+}
+
+#[test]
+fn build_a_sweep_of_the_new_layout_costs_no_build_of_what_was_used() {
+    build_and_sweep(false);
+}
+
+#[test]
+fn build_a_sweep_of_the_old_layout_costs_no_build_of_what_was_used() {
+    build_and_sweep(true);
 }
 
 #[test]

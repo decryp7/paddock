@@ -13,6 +13,13 @@ Conventional Commits; one semver tag for the whole repo.
   build folder under its name, and every later build in it failed. The slot's next sweep takes what a stopped one left.
 - `PADDOCK_CI_MIN_FREE_GB` is gone. A runner that sets it can drop the line; it changes nothing any more.
 
+### Kept build folders: each job says which build files nobody uses any more (roadmap 1879)
+
+- At the end of a CI job on the Mac or the Windows PC its log says how many units of its build folder no job used on the last 3 days on which the folder
+  was used, and how much space they take. **Nothing is deleted yet:** `delete=off` in the line `target` of `conformance/ci/kept-folders.txt`.
+- With `delete=on` these units go, each one whole and its fingerprint first, so a job that is ended half way leaves a folder that cargo can use.
+- No unit goes when the marks can't be trusted: no older unit was marked lately, or a new unit was built on one without a mark. The log says which.
+
 ### Kept build folders: cargo marks what a build uses (roadmap 1714, part 2)
 
 - In a build folder that is kept (the CI jobs on the Mac and the Windows PC, the push check) cargo sets the time of each unit that a build uses, with

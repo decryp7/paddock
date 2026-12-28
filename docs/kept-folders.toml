@@ -332,7 +332,7 @@ key = "the slot (sN) and the job; the sccache folder per lane"
 lock = "an exclusive OS file lock per slot, held by a detached holder for the whole job (`dev ci slot`); a job's own home on a Linux container"
 owner = "the CI kit (`./dev ci isolation`, ci_host/*)"
 cap = "per-folder caps by the CI host's prune (ci_host/prune.rs cap_folder) and sccache's LRU"
-eviction = "the slot sweep at each job's start and end (sweep_slot): folders unused for 14 days, and, when a job would find less disk free than it needs (PADDOCK_DISK_REFUSE_GIB), all of the idle slots and then of its own; the host prune; `disk clean` never touches a slot"
+eviction = "the slot sweep at each job's start and end (sweep_slot): folders unused for 14 days, and, when a job would find less disk free than it needs (PADDOCK_DISK_REFUSE_GIB), all of the idle slots and then of its own; the host prune; in a build folder, at the end of the job that used it, the units that no job used on the last days on which the folder was used (ci_isolation/unused.rs; the days, and whether anything is deleted, are in conformance/ci/kept-folders.txt: `delete=off` only says how much it would be); `disk clean` never touches a slot"
 sites = []
 
 [[entry]]

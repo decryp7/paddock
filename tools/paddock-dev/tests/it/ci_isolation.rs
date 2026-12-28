@@ -333,6 +333,131 @@ fn a_disk_that_cannot_be_measured_is_said_so_and_empties_no_slot() {
     assert!(idle.try_exists().unwrap());
 }
 
+/// A build folder of the job's own slot: unit 1 was used today, units 2 and 3 were not on any of the last days.
+struct BuildFolder {
+    path: PathBuf,
+    /// Where the files of units 1, 2 and 3 are.
+    units: [PathBuf; 3],
+}
+
+impl BuildFolder {
+    fn new(h: &Host, name: &str, days_before: u64) -> BuildFolder {
+        use paddock_env::file_time::set_modified;
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+        let path = h.ci.join(name);
+        let now = SystemTime::now();
+        let day = Duration::from_secs(24 * 3600);
+        let units = ["1", "2", "3"].map(|n| path.join("debug/build/a").join(format!("{n:0>16}")));
+        for (unit, marked) in units.iter().zip([now, now - 30 * day, now - 30 * day]) {
+            let print = unit.join("fingerprint");
+            std::fs::create_dir_all(&print).unwrap();
+            for (file, text, time) in [
+                ("lib-a", "0100000000000000", marked),
+                ("lib-a.json", "{\"deps\":[]}", now - 40 * day),
+            ] {
+                std::fs::write(print.join(file), text).unwrap();
+                set_modified(&print.join(file), time).unwrap();
+            }
+            for dir in [&print, unit] {
+                set_modified(dir, now - 40 * day).unwrap();
+            }
+        }
+        std::fs::write(path.join("debug/.cargo-lock"), "").unwrap();
+        let today = now.duration_since(UNIX_EPOCH).unwrap().as_secs() / day.as_secs();
+        let days: String = (1..=days_before).map(|n| format!("{}\n", today - n)).collect();
+        std::fs::write(path.join(".devkit-used-days"), days).unwrap();
+        BuildFolder { path, units }
+    }
+
+    fn stay(&self) -> [bool; 3] {
+        self.units.each_ref().map(|u| u.join("fingerprint/lib-a").try_exists().unwrap())
+    }
+}
+
+/// One job on a host whose table says `unused`: what its release says of the build folder. `more` is set for the release.
+fn job_with_a_build_folder(h: &Host, folder: &Path, more: &[(&str, &str)]) -> String {
+    std::fs::write(&h.env_file, "").unwrap();
+    assert!(h.run(&["acquire"], &[], false).status.success());
+    let mut envs = vec![
+        ("PADDOCK_BUILD_FOLDER", folder.to_str().unwrap()),
+        ("__CARGO_TEST_CHANNEL_OVERRIDE_DO_NOT_USE_THIS", "nightly"),
+    ];
+    envs.extend(more);
+    let rel = h.run(&["release"], &envs, true);
+    let said = text(&rel.stderr);
+    assert!(rel.status.success(), "a sweep never fails a job: {said}");
+    said
+}
+
+#[test]
+fn a_job_deletes_the_units_that_no_job_uses_any_more() {
+    let d = tempfile::tempdir().unwrap();
+    let h = Host::new(d.path(), "target target-{name}-{slot} slot unused-days=3 delete=on\n");
+    let f = BuildFolder::new(&h, "target-app-s1", 3);
+    let said = job_with_a_build_folder(&h, &f.path, &[]);
+    assert!(
+        said.contains("2 of 3 units were used on none of the last 3 days") && said.contains("; 2 were deleted\n"),
+        "{said}"
+    );
+    assert_eq!(f.stay(), [true, false, false], "{said}");
+    assert_eq!(std::fs::read_dir(h.ci.join(".going/s1")).unwrap().count(), 0, "{said}");
+    // The same day again: nothing to say.
+    let said = job_with_a_build_folder(&h, &f.path, &[]);
+    assert!(!said.contains("build folder"), "{said}");
+}
+
+/// Each of these keeps every unit, and the job says why.
+#[test]
+fn a_job_deletes_no_unit_without_a_reason() {
+    use paddock_env::held_lock::{HeldLock, Mode};
+    let on = "target target-{name}-{slot} slot unused-days=3 delete=on\n";
+    let off = "target target-{name}-{slot} slot unused-days=3 delete=off\n";
+    let d = tempfile::tempdir().unwrap();
+    let case = |name: &str, table: &str, folder: &str, days: u64, prepare: &dyn Fn(&BuildFolder) -> Option<HeldLock>| {
+        let root = d.path().join(name);
+        std::fs::create_dir(&root).unwrap();
+        let h = Host::new(&root, table);
+        let f = BuildFolder::new(&h, folder, days);
+        let _held = prepare(&f);
+        // The other slots keep their folders, so only this step could take something.
+        let said = job_with_a_build_folder(&h, &f.path, &[("PADDOCK_CI_KEEP_SLOTS", "3")]);
+        assert_eq!(f.stay(), [true; 3], "{name}: {said}");
+        said
+    };
+    let nothing = |_: &BuildFolder| None;
+    let said = case("off", off, "target-app-s1", 3, &nothing);
+    assert!(
+        said.contains("2 of 3 units") && said.contains("Nothing was deleted (`delete=off`"),
+        "{said}"
+    );
+    let said = case("days", on, "target-app-s1", 2, &nothing);
+    assert!(said.contains("days of use counted so far: 3. On day 4 "), "{said}");
+    let said = case("slot", on, "target-app-s2", 3, &nothing);
+    assert!(
+        said.contains("no unused build file goes: it is no kept build folder of this job's slot"),
+        "{said}"
+    );
+    let said = case("lock", on, "target-app-s1", 3, &|f| {
+        let lock = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(f.path.join("debug/.cargo-lock"));
+        HeldLock::try_lock(lock.unwrap(), Mode::Exclusive).unwrap()
+    });
+    assert!(
+        said.contains("no unused build file goes: ") && said.contains("is held by a build"),
+        "{said}"
+    );
+    let said = case("days unread", on, "target-app-s1", 3, &|f| {
+        std::fs::write(f.path.join(".devkit-used-days"), "x\n").unwrap();
+        None
+    });
+    assert!(
+        said.contains("no unused build file goes: ") && said.contains("Delete it, then the days are counted"),
+        "{said}"
+    );
+}
+
 /// Idle slots are emptied below the very level at which a job is refused (roadmap 1714): they were emptied below 30 GiB only, so with
 /// 30 to 50 GiB free every job was refused and nothing went.
 #[test]

@@ -1089,6 +1089,7 @@ dependencies = [
  "paddock-env",
  "paddock-testkit",
  "paddock-workspace-hack",
+ "serde_json",
  "tempfile",
 ]
 
