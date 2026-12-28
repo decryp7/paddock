@@ -52,8 +52,8 @@ pub trait Ops: Send + Sync {
     fn is_symlink(&self, p: &Path) -> bool;
     /// `pwd -P`: the physical path of a folder.
     fn canonical(&self, p: &Path) -> io::Result<PathBuf>;
-    /// An id of the volume `p` is on; `None` when it cannot be read.
-    fn volume_of(&self, p: &Path) -> Option<String>;
+    /// An id of the volume `p` is on; `Err`: why it cannot be read.
+    fn volume_of(&self, p: &Path) -> Result<String, String>;
     /// `mkdir -p`.
     fn create_dir_all(&self, p: &Path) -> io::Result<()>;
     /// `rm -rf target`, guarded by `root` ([`safe_remove`]).
@@ -78,26 +78,31 @@ pub struct RealOps {
 
 impl Ops for RealOps {
     fn is_symlink(&self, p: &Path) -> bool {
-        std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+        match there(std::fs::symlink_metadata(p)) {
+            There::Yes(m) => m.file_type().is_symlink(),
+            // The physical path is asked next, and fails with the reason when the folder can't be looked at.
+            There::No | There::NotKnown(_) => false,
+        }
     }
 
     fn canonical(&self, p: &Path) -> io::Result<PathBuf> {
         paddock_env::winpath::real(p)
     }
 
-    fn volume_of(&self, p: &Path) -> Option<String> {
+    fn volume_of(&self, p: &Path) -> Result<String, String> {
+        let told = |why: io::Error| format!("the volume of {} cannot be read: {why}", p.display());
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            std::fs::metadata(p).ok().map(|m| m.dev().to_string())
+            std::fs::metadata(p).map(|m| m.dev().to_string()).map_err(told)
         }
         #[cfg(not(unix))]
         {
             // The drive (or share) of the physical path: the part before the first separator, lower-cased.
-            let c = paddock_env::winpath::real(p).ok()?;
-            match c.components().next()? {
-                std::path::Component::Prefix(pre) => Some(pre.as_os_str().to_string_lossy().to_lowercase()),
-                _ => None,
+            let c = paddock_env::winpath::real(p).map_err(told)?;
+            match c.components().next() {
+                Some(std::path::Component::Prefix(pre)) => Ok(pre.as_os_str().to_string_lossy().to_lowercase()),
+                _ => Err(format!("{} names no volume", c.display())),
             }
         }
     }
@@ -279,11 +284,8 @@ pub fn run_with(
             move |_| {
                 ops.create_dir_all(&root)
                     .map_err(|e| format!("cannot create {}: {e}", root.display()))?;
-                match (ops.volume_of(&ws), ops.volume_of(&root)) {
-                    (Some(a), Some(b)) if !a.is_empty() && a == b => Ok(()),
-                    (Some(_), Some(_)) => Err(String::new()),
-                    _ => Err("a volume could not be read".to_string()),
-                }
+                let (a, b) = (ops.volume_of(&ws)?, ops.volume_of(&root)?);
+                if !a.is_empty() && a == b { Ok(()) } else { Err(String::new()) }
             },
         )
     };
@@ -333,12 +335,13 @@ pub fn run_with(
             let (cloned, before_mark) = cloned;
             match cloned {
                 Ok(()) => {
-                    let head = ops
-                        .git(
-                            &["-C".into(), stable_text.clone(), "rev-parse".into(), "HEAD".into()],
-                            &Arc::default(),
-                        )
-                        .unwrap_or_default();
+                    let head = match ops.git(
+                        &["-C".into(), stable_text.clone(), "rev-parse".into(), "HEAD".into()],
+                        &Arc::default(),
+                    ) {
+                        Ok(head) => head,
+                        Err(why) => format!("a commit that is not known ({why})"),
+                    };
                     let why = if why.is_empty() { "no message".to_string() } else { why };
                     step.say(format!(
                         "stable-workspace: could not move the checkout ({why}); a clone at {stable_text} is at {head} instead."
@@ -481,10 +484,10 @@ mod tests {
         fn canonical(&self, p: &Path) -> io::Result<PathBuf> {
             Ok(p.to_path_buf())
         }
-        fn volume_of(&self, p: &Path) -> Option<String> {
+        fn volume_of(&self, p: &Path) -> Result<String, String> {
             let (a, b) = self.volumes.unwrap_or((Some("1"), Some("1")));
             let v = if p.starts_with("/work") { a } else { b };
-            v.map(str::to_string)
+            v.map(str::to_string).ok_or_else(|| "no volume here".to_string())
         }
         fn create_dir_all(&self, p: &Path) -> io::Result<()> {
             if let Some(gate) = &self.stall {
@@ -698,6 +701,8 @@ mod tests {
                 !f.did().iter().any(|l| l.starts_with("mv ")),
                 "{unreadable:?}: an unknown volume is never the same"
             );
+            let none = unreadable.0.is_none() || unreadable.1.is_none();
+            assert_eq!(out.contains("no volume here"), none, "{unreadable:?}: {out}");
         }
     }
 
@@ -759,7 +764,7 @@ mod tests {
             fn canonical(&self, p: &Path) -> io::Result<PathBuf> {
                 self.0.canonical(p)
             }
-            fn volume_of(&self, p: &Path) -> Option<String> {
+            fn volume_of(&self, p: &Path) -> Result<String, String> {
                 self.0.volume_of(p)
             }
             fn create_dir_all(&self, p: &Path) -> io::Result<()> {
@@ -857,7 +862,7 @@ mod tests {
             fn canonical(&self, p: &Path) -> io::Result<PathBuf> {
                 self.0.canonical(p)
             }
-            fn volume_of(&self, p: &Path) -> Option<String> {
+            fn volume_of(&self, p: &Path) -> Result<String, String> {
                 self.0.volume_of(p)
             }
             fn create_dir_all(&self, p: &Path) -> io::Result<()> {

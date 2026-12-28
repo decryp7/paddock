@@ -249,15 +249,21 @@ pub fn cmd_path(ctx: &Ctx, args: &[String], io: &mut Sinks<'_>) -> R<()> {
     if lay.is_slot() && slot_name == "s1" && !made && !lay.layout.contains("{src}") {
         let old = lay.layout.replace("-{slot}", "").replace("{name}", name);
         let from = Path::new(&home).join(&old);
-        // One that cannot be looked at stays where it is; this job then starts with a cold folder.
-        let is_plain_dir = matches!(there(from.symlink_metadata()), There::Yes(m) if m.is_dir());
-        if old != rel && is_plain_dir {
-            if let Some(parent) = target.parent() {
-                let _ = std::fs::create_dir_all(parent);
+        let parent = target.parent().unwrap_or(Path::new(&home));
+        let moved = from.symlink_metadata().and_then(|m| {
+            // A link or a file of that name is no old folder.
+            if old == rel || !m.is_dir() {
+                return Ok(false);
             }
-            if std::fs::rename(&from, &target).is_ok() {
-                io.say(format!("job-isolation: moved {old} to {rel} (kept folders are per slot now)"));
-            }
+            std::fs::create_dir_all(parent)?;
+            std::fs::rename(&from, &target).map(|()| true)
+        });
+        match there(moved) {
+            There::Yes(true) => io.say(format!("job-isolation: moved {old} to {rel} (kept folders are per slot now)")),
+            There::Yes(false) | There::No => {}
+            There::NotKnown(why) => io.say(format!(
+                "job-isolation: {old} is not used, this job starts with an empty {rel}: {why}"
+            )),
         }
     }
     std::fs::create_dir_all(&target).map_err(|e| Stop::die(format!("cannot create {}: {e}", target.display())))?;

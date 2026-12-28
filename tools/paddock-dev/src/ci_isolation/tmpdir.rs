@@ -11,6 +11,7 @@
 
 use super::home::job_temp;
 use super::{Ctx, R, Sinks, Stop};
+use crate::look::listing;
 use paddock_ci_config::settings::{PADDOCK_INTERNAL_TMP_ROOT, PADDOCK_JOB_TEMP, PADDOCK_SOCKET_BASE, PADDOCK_SOCKET_ROOT};
 use paddock_env::{There, there};
 use std::io::Write;
@@ -38,47 +39,55 @@ fn internal_root(ctx: &Ctx) -> String {
 
 /// The user id of this process (`id -u`: no `unsafe` needed).
 #[cfg(unix)]
-fn my_uid() -> Option<u32> {
-    static UID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
-    *UID.get_or_init(|| {
-        let out = paddock_proc::command("id").arg("-u").output().ok()?;
-        if !out.status.success() {
-            eprintln!(
-                "::warning::tmpdir: `id -u` failed ({}): {}. The folder's owner is then not checked.",
+fn my_uid() -> Result<u32, String> {
+    static UID: std::sync::OnceLock<Result<u32, String>> = std::sync::OnceLock::new();
+    let asked = || {
+        let out = paddock_proc::command("id")
+            .arg("-u")
+            .output()
+            .map_err(|why| format!("`id -u` could not be started: {why}"))?;
+        let said = String::from_utf8_lossy(&out.stdout);
+        said.trim().parse().map_err(|why| {
+            format!(
+                "`id -u` ({}) said {:?}, which is no user ({why}): {}",
                 out.status,
+                said.trim(),
                 String::from_utf8_lossy(&out.stderr).trim()
-            );
-            return None;
-        }
-        String::from_utf8_lossy(&out.stdout).trim().parse().ok()
-    })
+            )
+        })
+    };
+    UID.get_or_init(asked).clone()
 }
 
-fn owned_by_me(meta: &std::fs::Metadata) -> bool {
+fn owned_by_me(meta: &std::fs::Metadata) -> Result<bool, String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        my_uid().is_some_and(|u| u == meta.uid())
+        Ok(my_uid()? == meta.uid())
     }
     #[cfg(not(unix))]
     {
         let _ = meta;
-        true
+        Ok(true)
     }
 }
 
-/// A folder of this mechanism that may be used or removed: a real folder (not a link) of this user, directly under the root, `pd-*`.
-fn ours(ctx: &Ctx, b: &str) -> bool {
-    if b.is_empty() {
-        return false;
-    }
-    let Ok(meta) = std::fs::symlink_metadata(b) else { return false };
-    if !meta.is_dir() || !owned_by_me(&meta) {
-        return false;
-    }
+/// A folder of this mechanism that may be used or removed: a real folder (not a link) of this user, directly under the root, `pd-*`. `Err`: that
+/// is not known.
+fn ours(ctx: &Ctx, b: &str) -> Result<bool, String> {
     let root = socket_root(ctx);
-    b.strip_prefix(&format!("{root}/"))
-        .is_some_and(|rest| rest.starts_with("pd-") && !rest.contains('/'))
+    let named = b
+        .strip_prefix(&format!("{root}/"))
+        .is_some_and(|rest| rest.starts_with("pd-") && !rest.contains('/'));
+    if !named {
+        return Ok(false);
+    }
+    let told = |why: String| format!("whether {b} is a folder of this user is not known: {why}");
+    match there(std::fs::symlink_metadata(b)) {
+        There::Yes(meta) => Ok(meta.is_dir() && owned_by_me(&meta).map_err(told)?),
+        There::No => Ok(false),
+        There::NotKnown(why) => Err(told(why.to_string())),
+    }
 }
 
 /// On macOS: does `diskutil` say the volume holding the folder is not internal? The one rule is `ci_host::boot_volume` (ER-22): the
@@ -157,9 +166,9 @@ fn internal_job_temp(ctx: &Ctx, t: &str) -> R<String> {
         std::fs::create_dir_all(&d)?;
         set_private(&d)
     })();
-    if made.is_err() {
+    if let Err(why) = made {
         return Err(die(format!(
-            "cannot make the internal job folder {d}; make {iroot} writable (or set PADDOCK_INTERNAL_TMP_ROOT)"
+            "cannot make the internal job folder {d} ({why}); make {iroot} writable (or set PADDOCK_INTERNAL_TMP_ROOT)"
         )));
     }
     std::fs::write(format!("{iroot}/{hash}.owner"), format!("{t}\n"))
@@ -229,7 +238,7 @@ pub fn setup(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     }
     let root = socket_root(ctx);
     let base = if let Some(b) = ctx.get(PADDOCK_SOCKET_BASE.name) {
-        if !ours(ctx, b) {
+        if !ours(ctx, b).map_err(die)? {
             return Err(die(format!(
                 "PADDOCK_SOCKET_BASE={b} is not a folder of this job (a real folder of this user under {root}, named pd-*)"
             )));
@@ -275,9 +284,20 @@ fn stop_sccache_in(ctx: &Ctx, folder: &str) -> Result<(), String> {
     }
     // The first pinned copy in the tool cache, whatever its version (the shell twin does the same), else the one on `PATH`.
     let pinned = ctx.get("RUNNER_TOOL_CACHE").and_then(|t| {
-        let mut found: Vec<_> = std::fs::read_dir(Path::new(t).join("sccache"))
-            .ok()?
-            .flatten()
+        let copies = Path::new(t).join("sccache");
+        let listed = match there(listing(&copies)) {
+            There::Yes(listed) => listed,
+            There::No => return None,
+            There::NotKnown(why) => {
+                eprintln!(
+                    "::warning::job-tmpdir: the kept copies of sccache in {} cannot be listed ({why}); the one on PATH is asked",
+                    copies.display()
+                );
+                return None;
+            }
+        };
+        let mut found: Vec<_> = listed
+            .iter()
             .map(|e| e.path().join("sccache"))
             // One that cannot be looked at cannot be started either; then the one on `PATH` is asked.
             .filter(|p| matches!(there(p.metadata()), There::Yes(m) if m.is_file()))
@@ -287,7 +307,13 @@ fn stop_sccache_in(ctx: &Ctx, folder: &str) -> Result<(), String> {
     });
     let mut cmd = paddock_proc::command(pinned.as_deref().unwrap_or(Path::new("sccache")));
     cmd.arg("--stop-server").env(crate::sccache_endpoint::SOCKET_ENV, &socket);
-    let _ = paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded());
+    // How it ended says nothing: it fails too when the server has ended already, which is the usual case.
+    if let Err(why) = paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded()) {
+        eprintln!(
+            "::warning::job-tmpdir: whether a compile cache server still runs on {} is not known, sccache could not be asked to stop it ({why}). Next step: look for `sccache` on the runner and end it by hand",
+            socket.display()
+        );
+    }
     Ok(())
 }
 
@@ -368,7 +394,7 @@ fn remove_sockets(ctx: &Ctx, base: &str) -> R<()> {
         There::No => return Ok(()),
         There::NotKnown(e) => return Err(die(not_looked_at(base, "it is there", &e))),
     }
-    if !ours(ctx, base) {
+    if !ours(ctx, base).map_err(die)? {
         return Err(die(format!(
             "will not remove {base}: not a folder of this job (a real folder of this user under {}, named pd-*)",
             socket_root(ctx)
@@ -452,8 +478,13 @@ pub fn sweep(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
             continue;
         };
         let b = format!("{root}/{b}");
-        if !ours(ctx, &b) {
-            continue;
+        match ours(ctx, &b) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(why) => {
+                io.say(format!("::warning::job-tmpdir: {b} stays: {why}"));
+                continue;
+            }
         }
         let owner = match owner_that_is_gone(&b, &Path::new(&b).join(".owner")) {
             Ok(Some(owner)) => stop_sccache_in(ctx, &b).map(|()| owner),
@@ -880,5 +911,21 @@ mod tests {
         let (code, _, err) = go(&ctx(&[]), &["tmpdir", "nope"]);
         assert_eq!(code, 1);
         assert!(err.contains("::error::job-tmpdir: usage"), "{err}");
+    }
+
+    /// Nothing can look at a path with a zero byte in it.
+    #[test]
+    fn a_socket_folder_that_cannot_be_looked_at_is_neither_ours_nor_a_strangers() {
+        let c = ctx(&[("PADDOCK_SOCKET_ROOT", "/sockets")]);
+        assert!(ours(&c, "/sockets/pd-a\0b").unwrap_err().contains("is not known"));
+        for not in [
+            "",
+            "/sockets/pd-nonexistent",
+            "/sockets/other",
+            "/elsewhere/pd-a\0b",
+            "/sockets/pd-a/b",
+        ] {
+            assert_eq!(ours(&c, not), Ok(false), "{not:?}");
+        }
     }
 }

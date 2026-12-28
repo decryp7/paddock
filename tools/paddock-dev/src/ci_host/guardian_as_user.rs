@@ -128,6 +128,7 @@ pub const STAND_IN_ENV: &str = PADDOCK_STAND_IN_BIN.name;
 /// target is [`STAND_IN_BIN`].
 pub fn stand_in_of(build_output: &str) -> Option<String> {
     build_output.lines().find_map(|l| {
+        // conformance: dropped-error — cargo writes other lines between its JSON; a build in which none names the program is said by the caller
         let v: serde_json::Value = serde_json::from_str(l.trim()).ok()?;
         (v["reason"] == "compiler-artifact" && v["target"]["name"] == STAND_IN_BIN)
             .then(|| v["executable"].as_str().map(str::to_string))
@@ -198,10 +199,10 @@ pub fn run_with(machine: &dyn Machine, env: &HashMap<String, String>, out: &mut 
     let mut uid: u32 = match step.var(PADDOCK_TEST_UID.name).map(str::parse) {
         None => 65534,
         Some(Ok(u)) => u,
-        Some(Err(_)) => {
+        Some(Err(why)) => {
             return step.fail(
                 format!(
-                    "PADDOCK_TEST_UID is '{}', not a user id.",
+                    "PADDOCK_TEST_UID is '{}', not a user id ({why}).",
                     step.var(PADDOCK_TEST_UID.name).unwrap_or("")
                 ),
                 "set it to a number, or leave it unset (65534, nobody).",

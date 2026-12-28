@@ -4,25 +4,25 @@ use super::home::{ci_home, slot};
 use super::table::{Kept, expand_dirs, glob_match, glob_of};
 use super::{Ctx, R, Stop};
 use paddock_ci_config::settings::{PADDOCK_CI_KEEP_SLOTS, PADDOCK_CI_ORPHAN_DAYS, PADDOCK_CI_SLOTS};
-use paddock_env::winpath;
+use paddock_env::{There, there, winpath};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-/// Every kept folder of slot `n` (all names and sources), found through [`glob_of`], one per folder.
-pub fn slot_folders(kept: &Kept, home: &Path, n: u32) -> Vec<PathBuf> {
+/// Every kept folder of slot `n` (all names and sources), found through [`glob_of`], one per folder. `unread`: [`expand_dirs`].
+pub fn slot_folders(kept: &Kept, home: &Path, n: u32, unread: &mut Vec<String>) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for l in kept.slot_layouts() {
-        found.extend(expand_dirs(home, &glob_of(&l.layout, &format!("s{n}"), false)));
+        found.extend(expand_dirs(home, &glob_of(&l.layout, &format!("s{n}"), false), unread));
     }
     found
 }
 
 /// Kept folders of the old unslotted layout (a slot layout without its `-{slot}`; names that end in a slot are the new layout's).
-pub fn legacy_folders(kept: &Kept, home: &Path) -> Vec<PathBuf> {
+pub fn legacy_folders(kept: &Kept, home: &Path, unread: &mut Vec<String>) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for l in kept.slot_layouts() {
         let unslotted = l.layout.replace("-{slot}", "");
-        for f in expand_dirs(home, &glob_of(&unslotted, "", false)) {
+        for f in expand_dirs(home, &glob_of(&unslotted, "", false), unread) {
             let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if ends_in_slot(name) {
                 continue;
@@ -40,10 +40,10 @@ fn ends_in_slot(name: &str) -> bool {
 }
 
 /// Folders of a retired layout (amendment §1) that no current layout owns, for slot `n`.
-pub fn retired_folders(kept: &Kept, home: &Path, n: u32) -> Vec<PathBuf> {
+pub fn retired_folders(kept: &Kept, home: &Path, n: u32, unread: &mut Vec<String>) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for r in kept.retired.iter().filter(|r| r.contains("{slot}")) {
-        for f in expand_dirs(home, &glob_of(r, &format!("s{n}"), false)) {
+        for f in expand_dirs(home, &glob_of(r, &format!("s{n}"), false), unread) {
             let rel = f
                 .strip_prefix(home)
                 .map(|p| p.to_string_lossy().replace('\\', "/"))
@@ -74,25 +74,36 @@ pub fn keep_slots(ctx: &Ctx) -> R<u32> {
 }
 
 /// Is the folder's time stamp older than `days` days (what `find -mtime +days` asks: whole days of age above `days`)?
-pub fn old(folder: &Path, days: u64, now: SystemTime) -> bool {
-    let Ok(modified) = std::fs::metadata(folder).and_then(|m| m.modified()) else {
-        return false;
-    };
+///
+/// # Errors
+/// Its time can't be read.
+pub fn old(folder: &Path, days: u64, now: SystemTime) -> std::io::Result<bool> {
+    let modified = std::fs::metadata(folder)?.modified()?;
     let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
-    age.as_secs() / 86_400 > days
+    Ok(age.as_secs() / 86_400 > days)
 }
 
-/// What a sweep removes now from slot `n`: `(folder, why)`. With `all`, every folder (the disk is below its floor); for a slot above
+/// What a sweep removes, and what it can't tell.
+#[derive(Debug, Default)]
+pub struct Due {
+    /// `(folder, why)`.
+    pub folders: Vec<(PathBuf, String)>,
+    /// A sentence for each folder that stays because it can't be looked at, or in which one more may lie.
+    pub unread: Vec<String>,
+}
+
+/// What a sweep removes now from slot `n`. With `all`, every folder (the disk is below its floor); for a slot above
 /// the kept slots, every folder; else the folders no job used for `PADDOCK_CI_ORPHAN_DAYS` (default 14). Folders of a retired
 /// layout are due at once, whatever their age (amendment §1). The old unslotted layout's folders belong to slot 1.
-pub fn due(ctx: &Ctx, kept: &Kept, home: &Path, n: u32, all: bool, now: SystemTime) -> R<Vec<(PathBuf, String)>> {
+pub fn due(ctx: &Ctx, kept: &Kept, home: &Path, n: u32, all: bool, now: SystemTime) -> R<Due> {
     let keep = keep_slots(ctx)?;
     let days = ctx.digits(PADDOCK_CI_ORPHAN_DAYS.name).unwrap_or(14);
-    let mut folders = slot_folders(kept, home, n);
+    let mut unread = Vec::new();
+    let mut folders = slot_folders(kept, home, n, &mut unread);
     if n == 1 {
-        folders.extend(legacy_folders(kept, home));
+        folders.extend(legacy_folders(kept, home, &mut unread));
     }
-    let retired = retired_folders(kept, home, n);
+    let retired = retired_folders(kept, home, n, &mut unread);
     for r in &retired {
         if !folders.contains(r) {
             folders.push(r.clone());
@@ -106,14 +117,22 @@ pub fn due(ctx: &Ctx, kept: &Kept, home: &Path, n: u32, all: bool, now: SystemTi
             "the disk is below its free floor".to_string()
         } else if n > keep {
             format!("slot s{n} is above the {keep} kept slots")
-        } else if old(&f, days, now) {
-            format!("no job used it for {days} days")
         } else {
-            continue;
+            match there(old(&f, days, now)) {
+                There::Yes(true) => format!("no job used it for {days} days"),
+                There::Yes(false) | There::No => continue,
+                There::NotKnown(why) => {
+                    unread.push(format!("{} stays: when a job last used it is not known ({why})", f.display()));
+                    continue;
+                }
+            }
         };
         out.push((f, why));
     }
-    Ok(out)
+    // Several layouts look into the same folders.
+    unread.sort();
+    unread.dedup();
+    Ok(Due { folders: out, unread })
 }
 
 /// `real` (a canonical folder, `/` separators) relative to `home`, or `None` when it is not under it. On Windows the drive letter's
@@ -137,20 +156,31 @@ pub fn owns_rel(kept: &Kept, rel: &str, slot: &str, only: &str) -> bool {
     })
 }
 
-/// `owns <folder> [<kind>]`: exit 0 when the folder is a kept folder (of that kind) of this job's slot; 1 otherwise, with no output.
+/// `owns <folder> [<kind>]`: exit 0 when the folder is a kept folder (of that kind) of this job's slot; 1 otherwise, with no output. It says why
+/// when it can't tell.
 pub fn cmd_owns(ctx: &Ctx, args: &[String]) -> R<()> {
     let refuse = || Stop::silent(1);
     let dir = paddock_env::winpath::from_git_bash(args.first().map(String::as_str).unwrap_or(""), super::home::os_of(ctx.windows));
     let only = args.get(1).map(String::as_str).unwrap_or("");
-    let meta = std::fs::symlink_metadata(&dir).map_err(|_| refuse())?;
-    if dir.is_empty() || !meta.is_dir() {
+    if dir.is_empty() {
         return Err(refuse());
     }
-    let s = slot(ctx).map_err(|_| refuse())?;
+    let unknown = |why: &dyn std::fmt::Display| {
+        Stop::line(
+            1,
+            format!("job-isolation: whether {dir} is a kept folder of this job is not known: it cannot be looked at ({why})"),
+        )
+    };
+    match there(std::fs::symlink_metadata(&dir)) {
+        There::Yes(m) if m.is_dir() => {}
+        There::Yes(_) | There::No => return Err(refuse()),
+        There::NotKnown(why) => return Err(unknown(&why)),
+    }
+    let s = slot(ctx)?;
     let home = ci_home(ctx)?;
     let path = Path::new(&dir);
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let real_parent = winpath::real_for_tools(parent).map_err(|_| refuse())?;
+    let real_parent = winpath::real_for_tools(parent).map_err(|why| unknown(&why))?;
     let name = path.file_name().ok_or_else(refuse)?;
     let real = format!("{}/{}", real_parent.trim_end_matches('/'), name.to_string_lossy());
     let rel = rel_under_home(&home, &real, ctx.windows).ok_or_else(refuse)?;
@@ -231,7 +261,10 @@ mod tests {
             ],
         );
         let k = kept();
-        let got: Vec<String> = slot_folders(&k, d.path(), 1).iter().map(|p| rel(p, d.path())).collect();
+        let got: Vec<String> = slot_folders(&k, d.path(), 1, &mut Vec::new())
+            .iter()
+            .map(|p| rel(p, d.path()))
+            .collect();
         assert_eq!(
             got,
             ["target-a-0123456789-s1", "target-a-b-0123456789-s1", "src/x-s1", "sccache-s1"]
@@ -251,7 +284,7 @@ mod tests {
             ],
         );
         let c = ctx(&[]);
-        let due = due(&c, &kept(), d.path(), 1, false, SystemTime::now()).unwrap();
+        let due = due(&c, &kept(), d.path(), 1, false, SystemTime::now()).unwrap().folders;
         let n = names(&due, d.path());
         let mut got: Vec<&str> = n.iter().map(|(f, _)| f.as_str()).collect();
         got.sort_unstable();
@@ -270,17 +303,17 @@ mod tests {
         aged(&d.path().join("target-a-b-0123456789-s1"), 20);
         let c = ctx(&[("PADDOCK_CI_KEEP_SLOTS", "1")]);
         let now = SystemTime::now();
-        let one = names(&due(&c, &kept(), d.path(), 1, false, now).unwrap(), d.path());
+        let one = names(&due(&c, &kept(), d.path(), 1, false, now).unwrap().folders, d.path());
         assert_eq!(
             one,
             [("target-a-b-0123456789-s1".to_string(), "no job used it for 14 days".to_string())]
         );
-        let two = names(&due(&c, &kept(), d.path(), 2, false, now).unwrap(), d.path());
+        let two = names(&due(&c, &kept(), d.path(), 2, false, now).unwrap().folders, d.path());
         assert_eq!(two[0].1, "slot s2 is above the 1 kept slots");
-        let all = names(&due(&c, &kept(), d.path(), 2, true, now).unwrap(), d.path());
+        let all = names(&due(&c, &kept(), d.path(), 2, true, now).unwrap().folders, d.path());
         assert_eq!(all[0].1, "the disk is below its free floor");
         // A fresh folder of a kept slot is not due.
-        assert!(due(&ctx(&[]), &kept(), d.path(), 2, false, now).unwrap().is_empty());
+        assert!(due(&ctx(&[]), &kept(), d.path(), 2, false, now).unwrap().folders.is_empty());
     }
 
     #[test]
@@ -288,7 +321,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         make(d.path(), &["sccache", "src/x", "src/x-s3"]);
         let k = kept();
-        let l: Vec<String> = legacy_folders(&k, d.path()).iter().map(|p| rel(p, d.path())).collect();
+        let l: Vec<String> = legacy_folders(&k, d.path(), &mut Vec::new())
+            .iter()
+            .map(|p| rel(p, d.path()))
+            .collect();
         assert!(
             l.contains(&"sccache".to_string()) && l.contains(&"src/x".to_string()) && !l.iter().any(|n| n.ends_with("s3")),
             "{l:?}"
@@ -300,12 +336,15 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let now = SystemTime::now();
         aged(d.path(), 14);
-        assert!(old(d.path(), 13, now), "14 days and a minute old is above 13 whole days");
-        assert!(!old(d.path(), 14, now), "...but not above 14: find -mtime +14 wants 15 whole days");
+        assert!(old(d.path(), 13, now).unwrap(), "14 days and a minute old is above 13 whole days");
+        assert!(
+            !old(d.path(), 14, now).unwrap(),
+            "...but not above 14: find -mtime +14 wants 15 whole days"
+        );
         aged(d.path(), 15);
-        assert!(old(d.path(), 14, now));
+        assert!(old(d.path(), 14, now).unwrap());
         aged(d.path(), 2);
-        assert!(!old(d.path(), 14, now));
+        assert!(!old(d.path(), 14, now).unwrap());
     }
 
     #[test]
@@ -323,5 +362,30 @@ mod tests {
             keep_slots(&ctx(&[("PADDOCK_CI_SLOTS", "3"), ("PADDOCK_CI_KEEP_SLOTS", "x")])).unwrap(),
             3
         );
+    }
+
+    /// Nothing can look at a path with a zero byte in it.
+    #[test]
+    fn what_a_sweep_cannot_look_at_stays_and_is_named() {
+        let bad = Path::new("a\0b");
+        assert!(old(bad, 14, SystemTime::now()).is_err());
+        let due = due(&ctx(&[]), &kept(), bad, 1, true, SystemTime::now()).unwrap();
+        assert!(due.folders.is_empty() && !due.unread.is_empty(), "{due:?}");
+        assert!(
+            due.unread.is_sorted() && due.unread.windows(2).all(|two| two[0] != two[1]),
+            "{due:?}"
+        );
+    }
+
+    /// "No" is said without a word; "not known" is not that no.
+    #[test]
+    fn owns_says_why_when_it_cannot_look() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().display().to_string();
+        let c = ctx(&[("PADDOCK_CI_HOME", &home), ("PADDOCK_CI_SLOT", "s1"), ("RUNNER_OS", "macOS")]);
+        let owns = |dir: &str| crate::ci_isolation::testkit::go(&c, &["owns", dir, "target"]);
+        assert_eq!(owns(&format!("{home}/target-x-s1")), (1, String::new(), String::new()));
+        let (code, out, err) = owns("a\0b");
+        assert!((code, out.as_str()) == (1, "") && err.contains("is not known"), "{err}");
     }
 }

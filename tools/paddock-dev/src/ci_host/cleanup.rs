@@ -29,9 +29,11 @@
 
 use super::Step;
 use crate::ci_tool::ToolCall;
+use crate::look::listing;
 use crate::safe_remove;
 use clap::Args as ClapArgs;
 use paddock_ci_config::settings::{PADDOCK_JOB_TEMP, PADDOCK_PS};
+use paddock_cli::note;
 use paddock_env::{There, there};
 use paddock_proc::{Presence, ProcessId, StartTime};
 use regex::Regex;
@@ -161,8 +163,8 @@ fn matching(table: Vec<Proc>, re: &Regex, own: u32) -> Vec<Proc> {
 
 /// The command over the real machine.
 pub fn run(env: &HashMap<String, String>, windows: bool, args: &Args, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
-    let cwd = std::env::current_dir().unwrap_or_default();
-    run_with(env, windows, args, &OsProcs { env }, &cwd, std::process::id(), out, err)
+    let cwd = std::env::current_dir();
+    run_with(env, windows, args, &OsProcs { env }, cwd.as_deref(), std::process::id(), out, err)
 }
 
 /// The command over an explicit process table and folder (tests).
@@ -172,7 +174,7 @@ pub fn run_with(
     windows: bool,
     args: &Args,
     procs: &dyn Procs,
-    cwd: &Path,
+    cwd: Result<&Path, &std::io::Error>,
     own_pid: u32,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -181,7 +183,7 @@ pub fn run_with(
     let valid = id.chars().next().is_some_and(|c| c.is_ascii_lowercase())
         && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     if !valid {
-        let _ = writeln!(err, "host-cleanup: --id <app id> is needed (lower-case letters, digits, dashes)");
+        note(err, "host-cleanup: --id <app id> is needed (lower-case letters, digits, dashes)");
         return 2;
     }
     let prefix = args
@@ -190,7 +192,7 @@ pub fn run_with(
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| format!("{id}-"));
     if prefix.contains('/') || prefix.contains('\\') || prefix == "." || prefix == ".." {
-        let _ = writeln!(err, "host-cleanup: the temp prefix must be a plain name start");
+        note(err, "host-cleanup: the temp prefix must be a plain name start");
         return 2;
     }
     let mut step = Step {
@@ -234,9 +236,11 @@ pub fn run_with(
                     "skipped the process pattern '{p}': it is not a valid regular expression ({e})"
                 )),
             },
-            Err(_) => step.warn(format!(
+            // It says no without a word.
+            Err(why) if why.is_empty() => step.warn(format!(
                 "skipped the process pattern '{p}': it is not anchored on a folder of this job ({{tmp}}, {{build}} or {{slot}})"
             )),
+            Err(why) => step.warn(format!("skipped the process pattern '{p}': {why}")),
         }
     }
     // The leak check: what this job started and the clean-up could not end.
@@ -273,31 +277,50 @@ pub fn run_with(
         if let Some(target) = step.var("CARGO_TARGET_DIR").map(PathBuf::from) {
             remove_all(&mut step, &target, &["dist", "debug"], home.as_deref());
         }
-        remove_all(
-            &mut step,
-            cwd,
-            &["dist", "app/dist", "app/coverage", "app/playwright-report"],
-            home.as_deref(),
-        );
+        match cwd {
+            Ok(cwd) => remove_all(
+                &mut step,
+                cwd,
+                &["dist", "app/dist", "app/coverage", "app/playwright-report"],
+                home.as_deref(),
+            ),
+            Err(why) => step.warn(format!(
+                "the build outputs in the current folder stay: which folder that is, is not known ({why})"
+            )),
+        }
     }
     0
 }
 
 /// Removes `<tmp>/<prefix>*` (files and folders, never a link's target).
 fn sweep_temp(step: &mut Step<'_>, tmp: &Path, prefix: &str, home: Option<&Path>) {
-    let mut names: Vec<String> = std::fs::read_dir(tmp)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().to_string())
-        .filter(|n| n.starts_with(prefix))
+    let listed = match there(listing(tmp)) {
+        There::Yes(listed) => listed,
+        There::No => return,
+        There::NotKnown(why) => {
+            step.warn(format!(
+                "{} cannot be listed ({why}); the temp folders in it are left to the runner",
+                tmp.display()
+            ));
+            return;
+        }
+    };
+    let mut found: Vec<PathBuf> = listed
+        .iter()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(prefix))
+        .map(std::fs::DirEntry::path)
         .collect();
-    names.sort();
-    for n in names {
-        let p = tmp.join(&n);
-        // A link is left as it is: the shell's `[ ! -L ]`.
-        if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
-            continue;
+    found.sort();
+    for p in found {
+        match there(std::fs::symlink_metadata(&p)) {
+            // A link is left as it is: the shell's `[ ! -L ]`.
+            There::Yes(m) if m.file_type().is_symlink() => continue,
+            There::Yes(_) => {}
+            There::No => continue,
+            There::NotKnown(why) => {
+                step.warn(format!("{} stays: it cannot be looked at ({why})", p.display()));
+                continue;
+            }
         }
         if let Err(e) = safe_remove::remove_under(tmp, &p, home) {
             step.warn(format!("could not remove {}: {e}", p.display()));
@@ -440,7 +463,7 @@ mod tests {
 
     fn go(sc: &Scene, a: &Args, procs: &dyn Procs) -> (i32, String, String) {
         let (mut o, mut e) = (Vec::new(), Vec::new());
-        let code = run_with(&sc.env, false, a, procs, &sc.cwd, 1, &mut o, &mut e);
+        let code = run_with(&sc.env, false, a, procs, Ok(&sc.cwd), 1, &mut o, &mut e);
         (code, String::from_utf8(o).unwrap(), String::from_utf8(e).unwrap())
     }
 
@@ -677,5 +700,33 @@ mod tests {
         assert!(procs.end(id));
         let status = child.wait().unwrap();
         assert!(!status.success(), "ended by a signal: {status:?}");
+    }
+
+    /// The part that can't be done is said, and the rest goes on.
+    #[test]
+    fn a_folder_that_is_not_known_or_cannot_be_listed_stops_nothing_else() {
+        let sc = scene();
+        let mut a = args("pitwall", &[]);
+        a.build_outputs = true;
+        std::fs::create_dir_all(sc.tmp.join("pitwall-1")).unwrap();
+        let mut said = Vec::new();
+        let why = std::io::Error::other("it was deleted");
+        let code = run_with(&sc.env, false, &a, &Fake::new(&[]), Err(&why), 1, &mut said, &mut Vec::new());
+        let said = String::from_utf8(said).unwrap();
+        assert!(
+            code == 0 && said.contains("stay: which folder that is, is not known (it was deleted)"),
+            "{said}"
+        );
+        assert!(!sc.tmp.join("pitwall-1").try_exists().unwrap(), "{said}");
+        // Nothing can look at a path with a zero byte in it.
+        let mut out = Vec::new();
+        let mut step = Step {
+            env: &sc.env,
+            out: &mut out,
+            windows: false,
+            name: "host-cleanup",
+        };
+        sweep_temp(&mut step, Path::new("a\0b"), "pitwall-", None);
+        assert!(String::from_utf8(out).unwrap().contains("cannot be listed"));
     }
 }

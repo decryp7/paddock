@@ -1376,10 +1376,10 @@ impl Step<'_> {
 /// `dev ci setup-rust` for the real process. Returns the exit code.
 pub fn run(args: &SetupRustArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let env: HashMap<String, String> = crate::process_env::vars().collect();
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let tables = ci_isolation::find_tables(None, &env, &cwd);
-    let exe = crate::tool_cache::self_exe().unwrap_or_default();
-    let mut ctx = Ctx::new(env, tables, exe);
+    let mut ctx = match Ctx::here(env, None) {
+        Ok(ctx) => ctx,
+        Err(stop) => return ci_isolation::said(stop, &mut Sinks { out, err }),
+    };
     ctx.windows |= ctx.get(PADDOCK_CI_ASSUME_WINDOWS.name) == Some("1");
     run_with(ctx, args, out, err)
 }

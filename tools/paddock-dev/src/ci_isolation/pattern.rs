@@ -73,17 +73,15 @@ pub fn slot_anchored(pat: &str, kept: &Kept) -> bool {
     false
 }
 
-/// Would the regex match the slot holder's command line as this job starts it (Unix and Windows spellings of its paths)?
-fn holder_matches(ctx: &Ctx, re: &str) -> bool {
-    let Ok(re) = Regex::new(re) else { return false };
+/// Would the regex match the slot holder's command line as this job starts it (Unix and Windows spellings of its paths)? One that is no regular
+/// expression matches nothing; whoever uses it says so.
+fn holder_matches(ctx: &Ctx, re: &str) -> R<bool> {
+    let Ok(re) = Regex::new(re) else { return Ok(false) };
     let temp = ctx
         .get(PADDOCK_JOB_TEMP.name)
         .or_else(|| ctx.get("RUNNER_TEMP"))
         .unwrap_or("/job-temp");
-    let home = ci_home(ctx)
-        .ok()
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| "/ci-home".to_string());
+    let home = ci_home(ctx)?;
     let back = |s: &str| s.replace('/', "\\");
     for t in [temp.to_string(), back(temp)] {
         for h in [home.clone(), back(&home)] {
@@ -91,11 +89,11 @@ fn holder_matches(ctx: &Ctx, re: &str) -> bool {
                 "{h}/tools/paddock-dev/bin/0/paddock-dev ci slot hold --max 4 --owner {t} --root {h} --poll-ms 500 --max-hold-secs 12600"
             );
             if re.is_match(&line) {
-                return true;
+                return Ok(true);
             }
         }
     }
-    false
+    Ok(false)
 }
 
 /// `pattern <regex>`: a process pattern with `{tmp}`, `{build}` and `{slot}` filled in. Refused (exit 1, nothing on standard output)
@@ -117,7 +115,7 @@ pub fn cmd_pattern(ctx: &Ctx, args: &[String], io: &mut Sinks<'_>) -> R<()> {
         scoped = true;
     }
     if pat.contains("{slot}") {
-        let s = slot(ctx).map_err(|_| refuse())?;
+        let s = slot(ctx)?;
         if !slot_anchored(&pat, &ctx.kept()?) {
             return Err(refuse());
         }
@@ -130,7 +128,7 @@ pub fn cmd_pattern(ctx: &Ctx, args: &[String], io: &mut Sinks<'_>) -> R<()> {
     }
     // Never the slot's own holder: its command line names the job's temp folder (--owner) and the CI home (--root), so a pattern such
     // as "{tmp}" alone would end it and free the slot in the middle of the job.
-    if holder_matches(ctx, &pat) {
+    if holder_matches(ctx, &pat)? {
         return Err(Stop::line(
             1,
             format!("job-isolation: the pattern '{given}' would also match this job's slot holder (`ci slot hold --owner <job temp>`)"),
@@ -193,5 +191,13 @@ mod tests {
         assert_eq!(code, 0);
         assert_eq!(out.trim(), "[/\\\\]w[/\\\\]abc[/\\\\]tmp[/\\\\]dyno-it-plugins-[A-Za-z0-9]+");
         assert_eq!(go(&c, &["pattern", "gitea-runner"]).0, 1, "names none of the job's folders");
+    }
+
+    /// Without the CI home nobody can tell whether the pattern would match the slot's holder.
+    #[test]
+    fn a_pattern_is_refused_while_the_ci_home_is_not_known() {
+        let c = ctx(&[("PADDOCK_JOB_TEMP", "/w/abc/tmp"), ("PADDOCK_CI_HOME", "a\0b")]);
+        let (code, out, err) = go(&c, &["pattern", "{tmp}/x"]);
+        assert!((code, out.as_str()) == (1, "") && err.contains("PADDOCK_CI_HOME"), "{err}");
     }
 }

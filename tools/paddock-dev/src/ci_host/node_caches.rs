@@ -204,7 +204,17 @@ fn tag_run(step: &mut Step<'_>, args: &Args) -> i32 {
     };
     let angular = ws.join(&args.angular_dir).join(".angular");
     let link = angular.join("cache");
-    if let Ok(meta) = std::fs::symlink_metadata(&link) {
+    let found = match there(std::fs::symlink_metadata(&link)) {
+        There::Yes(meta) => Some(meta),
+        There::No => None,
+        There::NotKnown(why) => {
+            return step.fail(
+                format!("whether {} is there is not known: {why}.", link.display()),
+                "look at it on this runner; a tag must not read a kept Angular cache.",
+            );
+        }
+    };
+    if let Some(meta) = found {
         let was_link = meta.file_type().is_symlink();
         // As the shell twin names it: relative to the workspace.
         let shown_link = format!("{}/.angular/cache", args.angular_dir);
@@ -255,7 +265,10 @@ pub fn note_cache(temp: &Path, name: &str, held: std::io::Result<bool>) -> std::
     let outcome = match held {
         Ok(true) => "exact",
         Ok(false) => "miss",
-        Err(_) => "unread",
+        Err(why) => {
+            eprintln!("node-caches: what the kept {name} cache holds is not known: {why}");
+            "unread"
+        }
     };
     let line = format!("cache-report: name={name} outcome={outcome} saved=n/a key=kept-folder\n");
     std::fs::create_dir_all(&dir)?;
@@ -501,5 +514,16 @@ mod tests {
         let (code, out) = go(&env, false, "", &links);
         assert_eq!(code, 1);
         assert!(out.contains("::error::job-isolation:"), "{out}");
+    }
+
+    /// Nothing can look at a path with a zero byte in it: it may be the link to a kept cache.
+    #[test]
+    fn a_tag_run_does_not_go_on_beside_a_cache_it_cannot_look_at() {
+        let (d, mut env) = setup();
+        env.insert("GITHUB_REF".into(), "refs/tags/debrief-v1.0.0".into());
+        env.insert("RUNNER_TEMP".into(), d.path().join("tmp").display().to_string());
+        env.insert("GITHUB_RUN_ID".into(), "77".into());
+        let (code, out) = go(&env, false, "a\0b", &RecordingLinks::default());
+        assert!(code != 0 && out.contains("is there is not known"), "{out}");
     }
 }

@@ -19,6 +19,7 @@
 
 use crate::ci_tool::ToolCall;
 use clap::{Args as ClapArgs, Subcommand};
+use paddock_cli::note;
 use paddock_env::{There, there};
 use std::collections::HashMap;
 use std::io::Write;
@@ -54,8 +55,8 @@ pub enum BootVolumeCommand {
 pub trait Probe {
     /// Whether `p` is a folder.
     fn is_dir(&self, p: &str) -> bool;
-    /// `cd <p> && pwd -P`: the physical path of a folder; `None` when it cannot be entered.
-    fn physical(&self, p: &str) -> Option<String>;
+    /// `cd <p> && pwd -P`: the physical path of a folder; `Err`: why it cannot be entered.
+    fn physical(&self, p: &str) -> Result<String, String>;
     /// The mount point `df -P <dir>` names (the text after its fifth field on the second line); `None` when it names none. A probe
     /// that fails says how in `notes` (ER-27), as the shell's `probe` does.
     fn mount_of(&self, dir: &str, notes: &mut Vec<String>) -> Option<String>;
@@ -109,11 +110,14 @@ pub fn mount_from_df(text: &str) -> Option<String> {
 /// "internal" (false).
 pub fn volume_is_external(probe: &dyn Probe, folder: &str, notes: &mut Vec<String>) -> bool {
     let base = nearest_existing(probe, folder);
-    let Some(dir) = probe.physical(&base) else {
-        notes.push(format!(
-            "boot-volume: cannot judge {folder}: its folder {base} cannot be entered; treated as internal"
-        ));
-        return false;
+    let dir = match probe.physical(&base) {
+        Ok(dir) => dir,
+        Err(why) => {
+            notes.push(format!(
+                "boot-volume: cannot judge {folder}: its folder {base} cannot be entered ({why}); treated as internal"
+            ));
+            return false;
+        }
     };
     let Some(mount) = probe.mount_of(&dir, notes) else {
         notes.push(format!("boot-volume: cannot judge {dir}: df names no mount; treated as internal"));
@@ -139,7 +143,14 @@ pub fn boot_volume_temp(probe: &dyn Probe, folder: Option<&str>, tmpdir: Option<
     }
     let user = probe.user_temp(&mut notes).unwrap_or_default();
     let user = user.strip_suffix('/').unwrap_or(&user).to_string();
-    if user.starts_with('/') && probe.is_dir(&user) && probe.physical(&user).is_some() && !volume_is_external(probe, &user, &mut notes) {
+    let entered = |user: &str, notes: &mut Vec<String>| match probe.physical(user) {
+        Ok(_) => true,
+        Err(why) => {
+            notes.push(format!("boot-volume: {user} cannot be entered ({why})"));
+            false
+        }
+    };
+    if user.starts_with('/') && probe.is_dir(&user) && entered(&user, &mut notes) && !volume_is_external(probe, &user, &mut notes) {
         notes.push(format!(
             "boot-volume: using {user} instead of {dir}: {dir} is on an external volume, where macOS (TCC, Removable Volumes) prompts for or denies programs that are their own responsible process"
         ));
@@ -189,8 +200,10 @@ impl Probe for RealProbe<'_> {
         }
     }
 
-    fn physical(&self, p: &str) -> Option<String> {
-        paddock_env::winpath::real(Path::new(p)).ok().map(|c| c.display().to_string())
+    fn physical(&self, p: &str) -> Result<String, String> {
+        paddock_env::winpath::real(Path::new(p))
+            .map(|c| c.display().to_string())
+            .map_err(|why| why.to_string())
     }
 
     fn mount_of(&self, dir: &str, notes: &mut Vec<String>) -> Option<String> {
@@ -226,16 +239,16 @@ pub fn run_with(probe: &dyn Probe, tmpdir: Option<&str>, command: &BootVolumeCom
             let mut notes = Vec::new();
             let external = volume_is_external(probe, folder, &mut notes);
             for n in notes {
-                let _ = writeln!(err, "{n}");
+                note(err, &n);
             }
             i32::from(!external)
         }
         BootVolumeCommand::Temp { folder } => {
             let (dir, notes) = boot_volume_temp(probe, folder.as_deref(), tmpdir);
             for n in notes {
-                let _ = writeln!(err, "{n}");
+                note(err, &n);
             }
-            let _ = writeln!(out, "{dir}");
+            note(out, &dir);
             0
         }
     }
@@ -268,8 +281,11 @@ mod tests {
         fn is_dir(&self, p: &str) -> bool {
             self.dirs.contains(p)
         }
-        fn physical(&self, p: &str) -> Option<String> {
-            self.dirs.contains(p).then(|| p.to_string())
+        fn physical(&self, p: &str) -> Result<String, String> {
+            self.dirs
+                .contains(p)
+                .then(|| p.to_string())
+                .ok_or_else(|| "no such folder".to_string())
         }
         fn mount_of(&self, dir: &str, _notes: &mut Vec<String>) -> Option<String> {
             self.mounts.get(dir).filter(|m| !m.is_empty()).cloned()
@@ -308,7 +324,7 @@ mod tests {
         assert!(!ext);
         assert_eq!(
             notes,
-            ["boot-volume: cannot judge /x: its folder / cannot be entered; treated as internal"]
+            ["boot-volume: cannot judge /x: its folder / cannot be entered (no such folder); treated as internal"]
         );
         let nomount = Fake::default().folder("/a", "");
         let (ext, notes) = external(&nomount, "/a");

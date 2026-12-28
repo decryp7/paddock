@@ -23,6 +23,7 @@
 //! (`git`, `curl`, `tar`, `sccache`, `ps`, PowerShell) run through [`ToolCall`](crate::ci_tool::ToolCall); a process is ended
 //! through `paddock_proc` after the identity check (rule 53). The folders of the job (its slot, the kept folders) come from
 //! `ci isolation` in process.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod boot_volume;
 pub mod build_folder;
@@ -41,6 +42,8 @@ use crate::ci_isolation::{self, Ctx, Sinks};
 use crate::log_text::error_line;
 use clap::Subcommand;
 use paddock_ci_config::settings::PADDOCK_CI_ASSUME_WINDOWS;
+use paddock_cli::note;
+use paddock_env::{There, there};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -119,7 +122,14 @@ impl Step<'_> {
 
     /// One line on standard output.
     pub fn say(&mut self, text: impl AsRef<str>) {
-        let _ = writeln!(self.out, "{}", text.as_ref());
+        note(self.out, text.as_ref());
+    }
+
+    /// What a program wrote, as it is.
+    pub fn show(&mut self, log: &[u8]) {
+        if !log.is_empty() {
+            self.say(String::from_utf8_lossy(log).trim_end_matches('\n'));
+        }
     }
 
     /// `::warning::<step>: <msg>`.
@@ -159,9 +169,10 @@ pub fn isolation(env: &HashMap<String, String>, windows: bool, args: &[&str]) ->
 
 /// `dev ci isolation <args>` in process: the exit code, standard output and standard error (each without the last newline).
 pub fn isolation_full(env: &HashMap<String, String>, windows: bool, args: &[&str]) -> (i32, String, String) {
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let tables = ci_isolation::find_tables(None, env, &cwd);
-    let mut ctx = Ctx::new(env.clone(), tables, crate::tool_cache::self_exe().unwrap_or_default());
+    let mut ctx = match Ctx::here(env.clone(), None) {
+        Ok(ctx) => ctx,
+        Err(stop) => return (stop.code, String::new(), stop.text),
+    };
     ctx.windows |= windows;
     let (mut o, mut e) = (Vec::new(), Vec::new());
     let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
@@ -203,15 +214,16 @@ pub fn tail_flat(text: &str, n: usize) -> String {
 
 /// A file with an execute bit (any file on Windows).
 pub fn is_executable(p: &Path) -> bool {
+    // What cannot be looked at cannot be started either.
+    let There::Yes(meta) = there(p.metadata()) else { return false };
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
     }
     #[cfg(not(unix))]
     {
-        // What cannot be looked at cannot be started either.
-        matches!(paddock_env::there(p.metadata()), paddock_env::There::Yes(m) if m.is_file())
+        meta.is_file()
     }
 }
 

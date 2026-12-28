@@ -24,7 +24,7 @@ use super::Step;
 use crate::cargo_target::{REMAP_TABLE, REMAP_TARGET};
 use clap::Args as ClapArgs;
 use paddock_ci_config::settings::PADDOCK_BUILD_FOLDER_KEPT;
-use paddock_env::{Os, winpath};
+use paddock_env::{Os, There, there, winpath};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -120,7 +120,17 @@ pub fn run_with(
         }
     };
     let config = ws.join(".cargo").join("config.toml");
-    if !std::fs::read_to_string(&config).is_ok_and(|t| includes_ci_toml(&t)) {
+    let included = match there(std::fs::read_to_string(&config)) {
+        There::Yes(text) => includes_ci_toml(&text),
+        There::No => false,
+        There::NotKnown(why) => {
+            return step.fail(
+                format!("{} cannot be read: {why}", config.display()),
+                "make it a text file that the runner's user can read.",
+            );
+        }
+    };
+    if !included {
         return step.fail(
             format!(
                 "{} must include the job's build folder: include = [{{ path = \"ci.toml\", optional = true }}]",
@@ -358,5 +368,15 @@ mod tests {
         assert_eq!(code, 1);
         assert_eq!(out.lines().filter(|l| l.starts_with("::error::build-folder:")).count(), 1, "{out}");
         assert!(out.contains("Next step:"), "{out}");
+    }
+
+    /// A folder stands in the file's place, because no user can read that as a file.
+    #[test]
+    fn a_cargo_config_that_cannot_be_read_is_not_one_without_the_include() {
+        let (d, ws) = fixture(true);
+        std::fs::remove_file(ws.join(".cargo/config.toml")).unwrap();
+        std::fs::create_dir(ws.join(".cargo/config.toml")).unwrap();
+        let (code, out, _, _) = go(d.path(), &ws, "macOS", "spotter-rust", "s1");
+        assert!(code != 0 && out.contains("config.toml cannot be read"), "{out}");
     }
 }

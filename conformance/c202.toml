@@ -9,8 +9,6 @@ not_held = [
     "ci_build_env",
     "ci_build_jobs",
     "ci_dyno_linux_units",
-    "ci_host",
-    "ci_isolation",
     "ci_old_versions",
     "ci_run",
     "ci_runs",

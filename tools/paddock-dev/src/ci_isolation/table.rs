@@ -5,6 +5,8 @@
 //! SHA-256 of the canonical source root) and `{slot}` (`s1`, `s2`, ...). [`glob_of`] is the only function that reads a layout
 //! as a glob, so a placeholder cannot be handled by one reader and forgotten by another (the review P1 of the amendment).
 
+use crate::look::listing;
+use paddock_env::{There, there};
 use regex::Regex;
 use std::path::{Path, PathBuf};
 
@@ -159,17 +161,27 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
-/// The folders under `home` that a glob (with `/` separators) names, sorted. Only real folders, never a link (a link is not ours).
-pub fn expand_dirs(home: &Path, glob: &str) -> Vec<PathBuf> {
+/// The folders under `home` that a glob (with `/` separators) names, sorted. Only real folders, never a link (a link is not ours). `unread` gets
+/// a sentence for each place that can't be looked at: there may be one more in it.
+pub fn expand_dirs(home: &Path, glob: &str, unread: &mut Vec<String>) -> Vec<PathBuf> {
+    let mut told = |path: &Path, why: std::io::Error| unread.push(format!("{} cannot be looked at ({why})", path.display()));
     let mut found = vec![home.to_path_buf()];
     for segment in glob.split('/').filter(|s| !s.is_empty()) {
         let mut next = Vec::new();
         for base in &found {
             if segment.contains(['*', '?']) {
-                let Ok(entries) = std::fs::read_dir(base) else { continue };
+                let entries = match there(listing(base)) {
+                    There::Yes(entries) => entries,
+                    There::No => continue,
+                    There::NotKnown(why) => {
+                        told(base, why);
+                        continue;
+                    }
+                };
                 let mut names: Vec<String> = entries
-                    .flatten()
-                    .filter_map(|e| e.file_name().into_string().ok())
+                    .iter()
+                    // A name that is no text is none of ours.
+                    .filter_map(|e| e.file_name().to_str().map(str::to_string))
                     // A leading dot is matched only by a pattern that starts with a literal dot, as the shell does.
                     .filter(|n| (!n.starts_with('.') || segment.starts_with('.')) && glob_match(segment, n))
                     .collect();
@@ -181,10 +193,15 @@ pub fn expand_dirs(home: &Path, glob: &str) -> Vec<PathBuf> {
         }
         found = next;
     }
+    found.retain(|p| match there(std::fs::symlink_metadata(p)) {
+        There::Yes(m) => m.is_dir(),
+        There::No => false,
+        There::NotKnown(why) => {
+            told(p, why);
+            false
+        }
+    });
     found
-        .into_iter()
-        .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()))
-        .collect()
 }
 
 /// The pattern of a layout for slot `n` as a regular expression over the whole path under the CI home, strictly: `{name}` is
@@ -340,8 +357,21 @@ mod tests {
         std::fs::create_dir_all(d.path().join("src/b-s1")).unwrap();
         std::fs::write(d.path().join("src/file-s1"), "").unwrap();
         std::fs::create_dir_all(d.path().join("src/c-s2")).unwrap();
-        let found = expand_dirs(d.path(), "src/*-s1");
+        let found = expand_dirs(d.path(), "src/*-s1", &mut Vec::new());
         assert_eq!(found, [d.path().join("src/a-s1"), d.path().join("src/b-s1")]);
-        assert!(expand_dirs(d.path(), "nothing/*-s1").is_empty());
+        assert!(expand_dirs(d.path(), "nothing/*-s1", &mut Vec::new()).is_empty());
+    }
+
+    /// Nothing can look at a path with a zero byte in it.
+    #[test]
+    fn a_place_that_cannot_be_looked_at_is_named_and_none_is_not() {
+        let mut unread = Vec::new();
+        assert!(expand_dirs(Path::new("a\0b"), "src/*-s1", &mut unread).is_empty());
+        assert!(unread.len() == 1 && unread[0].contains("cannot be looked at"), "{unread:?}");
+        let mut unread = Vec::new();
+        assert!(expand_dirs(Path::new("a\0b"), "sccache-s1", &mut unread).is_empty());
+        assert_eq!(unread.len(), 1, "{unread:?}");
+        let mut unread = Vec::new();
+        assert!(expand_dirs(Path::new("/nonexistent"), "src/*-s1", &mut unread).is_empty() && unread.is_empty());
     }
 }

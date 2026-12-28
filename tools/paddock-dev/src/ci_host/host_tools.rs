@@ -182,7 +182,7 @@ fn install_in(step: &mut Step<'_>, pin: &Pin, asset: &Asset, dest: &Path, work: 
     let mut log = Vec::new();
     let curl = ToolCall::new("curl").args(["-fsSL"]).pass(NETWORK_ENV.iter().copied());
     let ran = crate::download::fetch(step.env, &curl, url, &file, &mut crate::wait::SystemClock::new(), &mut log);
-    step.out.write_all(&log).ok();
+    step.show(&log);
     match ran {
         Ok(()) => {}
         Err(crate::download::Failed::Tries { how, stderr, tries }) => {
@@ -223,7 +223,7 @@ fn install_in(step: &mut Step<'_>, pin: &Pin, asset: &Asset, dest: &Path, work: 
     };
     let mut log = Vec::new();
     let ran = extract.run(step.env, &mut log);
-    step.out.write_all(&log).ok();
+    step.show(&log);
     match ran {
         Ok(r) if r.success => {}
         Ok(r) => {

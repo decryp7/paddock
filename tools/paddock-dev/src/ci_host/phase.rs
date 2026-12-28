@@ -114,7 +114,8 @@ impl Held {
             s.closed
         };
         if let (true, Some(id)) = (ended_at_once, id) {
-            let _ = paddock_proc::kill_tree(id);
+            // `kill_tree` itself writes the warning about what it did not see end.
+            drop(paddock_proc::kill_tree(id));
         }
     }
 
@@ -324,7 +325,13 @@ pub fn bounded_marked<T: Send + 'static>(
     f: impl FnOnce(Arc<Held>) -> Result<T, String> + Send + 'static,
 ) -> (Result<T, Phase>, bool) {
     if let Some(mark) = mark {
-        let _ = std::fs::remove_file(mark.file);
+        match there(std::fs::remove_file(mark.file)) {
+            There::Yes(()) | There::No => {}
+            There::NotKnown(why) => step.warn(format!(
+                "the mark {} of an earlier phase stays ({why}), so the time of '{label}' may count from it",
+                mark.file.display()
+            )),
+        }
     }
     let mut from = Instant::now();
     step.say(format!("{}: {label} ...", step.name));
@@ -332,7 +339,9 @@ pub fn bounded_marked<T: Send + 'static>(
     let held = Arc::new(Held::default());
     let mine = held.clone();
     std::thread::spawn(move || {
-        let _ = tx.send(f(mine));
+        if tx.send(f(mine)).is_err() {
+            // The phase was given up, and its caller has said so: nobody waits for this answer any more.
+        }
     });
     let mut quiet = Quiet::new(limit);
     let mut seen = false;
@@ -927,5 +936,13 @@ mod tests {
             "these tests bound work with a phase from its start: use `bounded_marked` with a ClockMark (`hang_flow` in kept_clone.rs) so a \
              slow-starting stand-in cannot meet the limit, or add `// conformance: no-clock-mark - <reason>` inside the test: {bad:?}"
         );
+    }
+
+    /// A folder stands in the mark's place: it can't be removed as a file.
+    #[test]
+    fn a_mark_that_stays_is_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let (r, _, said) = marked(dir.path(), HUNG_TEST_GENERAL_LIMIT, |_| Ok(()));
+        assert!(r.is_ok() && said.contains("of an earlier phase stays"), "{said}");
     }
 }

@@ -28,8 +28,9 @@
 
 use super::phase::{ClockMark, Held, Phase, bounded_marked};
 use super::{Step, folder_name, isolation_full};
-use crate::ci_isolation::home;
+use crate::ci_isolation::{git_copies::is_link, home};
 use crate::ci_tool::{NETWORK_ENV, Ran, ToolCall};
+use crate::fan_out::held;
 use crate::git_ask;
 use crate::safe_remove;
 use clap::Args as ClapArgs;
@@ -38,6 +39,7 @@ use paddock_ci_config::settings::{
     PADDOCK_KEPT_CLONE_TIMEOUT_CLEAN, PADDOCK_KEPT_CLONE_TIMEOUT_CREATE, PADDOCK_KEPT_CLONE_TIMEOUT_FETCH, PADDOCK_KEPT_CLONE_TIMEOUT_LINK,
     PADDOCK_KEPT_CLONE_TIMEOUT_RESOLVE, PADDOCK_KEPT_CLONE_TIMEOUT_VERIFY,
 };
+use paddock_cli::note;
 use paddock_env::{There, there};
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -165,19 +167,15 @@ impl Kc {
     /// Takes a phase's output as the step's: its error output replaces the last phase's, its log lines are appended. A command the
     /// phase still runs writes into `phase` only, after this.
     fn adopt(&self, phase: &PhaseOut) {
-        let err = phase.err.lock().map(|e| e.clone()).unwrap_or_default();
-        if let Ok(mut e) = self.own.err.lock() {
-            *e = err;
-        }
-        let log = phase.log.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default();
-        if let Ok(mut l) = self.own.log.lock() {
-            l.extend_from_slice(&log);
-        }
+        let err = held(&phase.err).clone();
+        *held(&self.own.err) = err;
+        let log = std::mem::take(&mut *held(&phase.log));
+        held(&self.own.log).extend_from_slice(&log);
     }
 
     /// The error output so far (outside a phase, or the last phase's).
     fn err_text(&self) -> String {
-        self.own.err.lock().map(|e| e.clone()).unwrap_or_default()
+        held(&self.own.err).clone()
     }
 
     /// `Err` once this thread's phase was abandoned: every git command, removal and file write of a phase asks first.
@@ -194,11 +192,11 @@ impl Kc {
         if text.as_ref().is_empty() {
             return;
         }
-        if let Ok(mut e) = self.out().err.lock() {
-            e.push_str(text.as_ref());
-            if !text.as_ref().ends_with('\n') {
-                e.push('\n');
-            }
+        let out = self.out();
+        let mut e = held(&out.err);
+        e.push_str(text.as_ref());
+        if !text.as_ref().ends_with('\n') {
+            e.push('\n');
         }
     }
 
@@ -242,7 +240,7 @@ impl Kc {
     /// Runs one git command with the guard of [`KeptClone::git`].
     fn started(&self, noisy: bool, args: &[&str]) -> Result<Ran, String> {
         self.live()?;
-        let held = PHASE_HELD.with(|h| h.borrow().clone()).unwrap_or_default();
+        let programs = PHASE_HELD.with(|h| h.borrow().clone()).unwrap_or_default();
         let mut call = ToolCall::new("git")
             .args(["-c".to_string(), format!("core.hooksPath={}", self.hooks.display())])
             .args(args.iter().map(|a| a.to_string()))
@@ -250,7 +248,7 @@ impl Kc {
             .pass(["GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH"])
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_NO_REPLACE_OBJECTS", "1")
-            .held_by(held.clone());
+            .held_by(programs.clone());
         if let Some(limit) = IN_PHASE.with(std::cell::Cell::get) {
             call = call.stall(limit);
         }
@@ -266,9 +264,7 @@ impl Kc {
         let ran = if noisy {
             let mut buf = Vec::new();
             let ran = call.run(&self.env, &mut buf);
-            if let Ok(mut log) = self.out().log.lock() {
-                log.extend_from_slice(&buf);
-            }
+            held(&self.out().log).extend_from_slice(&buf);
             ran
         } else {
             call.run(&self.env, &mut io::sink())
@@ -280,7 +276,7 @@ impl Kc {
             }
             Err(e) => {
                 // The phase itself says that it was given up; that is no output of git's.
-                if !held.given_up() {
+                if !programs.given_up() {
                     self.note(&e);
                 }
                 Err(e)
@@ -374,8 +370,13 @@ pub fn glob_look(base: &Path, pattern: &str) -> (Vec<PathBuf>, Vec<String>) {
         for dir in paths {
             let (path, look) = if seg.contains('*') {
                 let look = std::fs::read_dir(&dir).map(|list| {
-                    let read = list.filter_map(|e| e.map_err(|why| told(&dir, why)).ok());
-                    let mut names: Vec<_> = read.map(|e| e.file_name()).collect();
+                    let mut names = Vec::new();
+                    for e in list {
+                        match e {
+                            Ok(e) => names.push(e.file_name()),
+                            Err(why) => told(&dir, why),
+                        }
+                    }
                     names.retain(|n| segment_matches(seg, &n.to_string_lossy()));
                     names.sort();
                     names.into_iter().map(|n| dir.join(n)).collect()
@@ -424,9 +425,6 @@ fn clone_kib_of(counts: &str) -> u64 {
 /// They point to a kept folder outside the clone and are removed by themselves first: a clean must never reach the target through them.
 /// `Err` when a folder on the way cannot be read: a link may be in it.
 fn angular_cache_links(stable: &Path) -> Result<Vec<PathBuf>, String> {
-    fn is_link(p: &Path, meta: &std::fs::Metadata) -> bool {
-        meta.file_type().is_symlink() || (cfg!(windows) && std::fs::read_link(p).is_ok())
-    }
     fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> Result<(), String> {
         let told = |p: &Path, e: std::io::Error| format!("{} cannot be read: {e}", p.display());
         let entries = match there(std::fs::read_dir(dir).and_then(Iterator::collect::<std::io::Result<Vec<_>>>)) {
@@ -442,10 +440,10 @@ fn angular_cache_links(stable: &Path) -> Result<Vec<PathBuf>, String> {
                 There::NotKnown(e) => return Err(told(&p, e)),
             };
             let name = e.file_name();
-            if name == "cache" && dir.file_name().is_some_and(|d| d == ".angular") && is_link(&p, &meta) {
+            if name == "cache" && dir.file_name().is_some_and(|d| d == ".angular") && is_link(&meta) {
                 out.push(p.clone());
             }
-            if depth < 6 && meta.is_dir() && !is_link(&p, &meta) && name != "node_modules" && name != ".git" {
+            if depth < 6 && meta.is_dir() && !is_link(&meta) && name != "node_modules" && name != ".git" {
                 walk(&p, depth + 1, out)?;
             }
         }
@@ -500,7 +498,22 @@ pub fn run(env: &HashMap<String, String>, windows: bool, args: &Args, out: &mut 
     let hint = "list and end processes using the CI home's src folder on the runner (a git or an editor left from an earlier job), then re-run the job.";
 
     // --- the profile ---
-    let excludes = excludes_of(&std::fs::read_to_string(&profiles).unwrap_or_default(), &profile);
+    let declared = match there(std::fs::read_to_string(&profiles)) {
+        There::Yes(text) => text,
+        There::No => String::new(),
+        // 'full' leaves nothing out, whatever the file says.
+        There::NotKnown(_) if profile == "full" => String::new(),
+        There::NotKnown(why) => {
+            return step.fail(
+                format!(
+                    "what profile '{profile}' leaves out is not known: {} cannot be read: {why}.",
+                    profiles.display()
+                ),
+                "give the runner's user the right to read it.",
+            );
+        }
+    };
+    let excludes = excludes_of(&declared, &profile);
     if profile != "full" && excludes.is_empty() {
         return step.fail(
             format!(
@@ -555,8 +568,18 @@ pub fn run(env: &HashMap<String, String>, windows: bool, args: &Args, out: &mut 
     let code = run_inner(
         &mut step, kc, args, &profile, &excludes, &ws, &ws_text, started, limit, max_mib, hint, err,
     );
-    let _ = std::fs::remove_dir(&hooks);
+    if let Err(why) = std::fs::remove_dir(&hooks) {
+        step.warn(format!("the empty hooks folder {} stays: {why}", hooks.display()));
+    }
     code
+}
+
+/// What the last phase's commands wrote as errors.
+fn show(err: &mut dyn Write, kc: &Kc) {
+    let text = kc.err_text();
+    if !text.is_empty() {
+        note(err, text.trim_end_matches('\n'));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -583,7 +606,7 @@ fn run_inner(
         (Ok(s), Ok(u)) => (s, u),
         (a, b) => {
             let why = a.err().or(b.err()).unwrap_or_default();
-            let _ = write!(err, "{}", kc.err_text());
+            show(err, &kc);
             return step.fail(
                 format!("cannot read the commit and the origin of the work folder {ws_text} ({why})."),
                 "run this step after actions/checkout, in the job's checkout.",
@@ -596,7 +619,7 @@ fn run_inner(
     let headers = match headers {
         Ok(found) => found,
         Err(why) => {
-            let _ = write!(err, "{}", kc.err_text());
+            show(err, &kc);
             return step.fail(
                 format!("cannot read the login of the work folder {ws_text} ({why})."),
                 "run `git config --list` in that folder: it names what git cannot read.",
@@ -637,17 +660,23 @@ fn run_inner(
                 "{}; building from the work folder (the compile cache misses the workspace crates).",
                 $why
             ));
-            flow.apply_profile(&flow.ws.clone()).ok();
+            if let Err(why) = flow.apply_profile(&flow.ws) {
+                step.warn(format!(
+                    "the paths that profile '{profile}' leaves out may stay in the work folder: {why}"
+                ));
+            }
             match flow.kc.git(true, &["-C", &flow.ws_text, "read-tree", "-mu", "HEAD"]) {
                 Ok(t) => {
                     if !t.is_empty() {
                         step.say(t);
                     }
                 }
-                Err(_) => {
+                Err(why) => {
                     flow.flush(step);
                     step.say(flow.kc.err_text().trim_end().to_string());
-                    step.warn("could not expand the work folder to the profile; steps that read paths outside the bootstrap will fail.");
+                    step.warn(format!(
+                        "could not expand the work folder to the profile ({why}); steps that read paths outside the bootstrap will fail."
+                    ));
                 }
             }
             flow.flush(step);
@@ -667,12 +696,12 @@ fn run_inner(
     let stable_text = match resolved {
         Ok((path, notes)) => {
             if !notes.is_empty() {
-                let _ = writeln!(err, "{notes}");
+                note(err, &notes);
             }
             path
         }
         Err(Failed(why)) => {
-            let _ = writeln!(err, "{why}");
+            note(err, &why);
             fallback!("no kept folder of this job's slot (see the message above)");
         }
         Err(Hung) => {
@@ -691,11 +720,15 @@ fn run_inner(
             Err(why) => fallback!(why),
         };
     if healthy {
-        let kib = flow
-            .kc
-            .git(false, &["-C", &stable_text, "count-objects", "-v"])
-            .map(|t| clone_kib_of(&t))
-            .unwrap_or(0);
+        let kib = match flow.kc.git(false, &["-C", &stable_text, "count-objects", "-v"]) {
+            Ok(counts) => clone_kib_of(&counts),
+            Err(why) => {
+                step.warn(format!(
+                    "how large the clone at {stable_text} is, is not known ({why}); it is used even if it is over its limit of {max_mib} MiB."
+                ));
+                0
+            }
+        };
         let foreign = match flow.foreign_key() {
             Ok(bad) if bad.is_empty() => None,
             Ok(bad) => Some(format!(
@@ -727,7 +760,9 @@ fn run_inner(
             flow.sha,
             flow.kc.last_lines()
         ));
-        flow.remove_locks();
+        for why in flow.remove_locks() {
+            step.warn(why);
+        }
         mode_created = true;
         if flow.create(step, err).is_err() {
             fallback!(format!(
@@ -743,11 +778,10 @@ fn run_inner(
             ));
         }
     }
-    let files = flow
-        .kc
-        .git(true, &["-C", &stable_text, "ls-files", "-v"])
-        .map(|t| t.lines().filter(|l| !l.starts_with('S')).count())
-        .unwrap_or(0);
+    let files = match flow.kc.git(true, &["-C", &stable_text, "ls-files", "-v"]) {
+        Ok(list) => list.lines().filter(|l| !l.starts_with('S')).count().to_string(),
+        Err(why) => format!("not known how many ({why})"),
+    };
     flow.flush(step);
 
     // --- hand over ---
@@ -801,8 +835,10 @@ fn link_work_folder(kc: &Kc, ws: &Path, stable: &Path) -> Result<(), String> {
         windows: kc.windows,
     };
     if let Err(e) = kc.live().and_then(|()| super::links::Links::link_dir(&linked, stable, ws)) {
-        let _ = std::fs::rename(&old, ws);
         kc.note(format!("cannot link {} to {}: {e}", ws.display(), stable.display()));
+        if let Err(why) = std::fs::rename(&old, ws) {
+            kc.note(format!("the work folder is now {}, it cannot be moved back: {why}", old.display()));
+        }
         return Err(e);
     }
     if let Err(e) = kc.remove(parent, &old) {
@@ -841,14 +877,8 @@ impl Flow {
 
     /// Moves the `run:` lines of the noisy git commands to the job log.
     fn flush(&self, step: &mut Step<'_>) {
-        let text = self
-            .kc
-            .own
-            .log
-            .lock()
-            .map(|mut l| String::from_utf8_lossy(&std::mem::take(&mut *l)).into_owned())
-            .unwrap_or_default();
-        for line in text.lines() {
+        let log = std::mem::take(&mut *held(&self.kc.own.log));
+        for line in String::from_utf8_lossy(&log).lines() {
             step.say(line);
         }
     }
@@ -863,9 +893,7 @@ impl Flow {
         f: impl FnOnce(&Kc) -> Result<T, String> + Send + 'static,
     ) -> Result<T, Soft> {
         let limit = phase_limit(&self.kc.env, id, self.limit);
-        if let Ok(mut e) = self.kc.own.err.lock() {
-            e.clear();
-        }
+        held(&self.kc.own.err).clear();
         let out = Arc::new(PhaseOut::default());
         let (kc, mine) = (self.kc.clone(), out.clone());
         // The phase's thread writes only to `out`: what it wrote by now becomes the step's, anything it writes after that goes nowhere.
@@ -936,11 +964,14 @@ impl Flow {
                 ));
             }
         }
-        Ok(self.kc.git(false, &["-C", &t, "rev-parse", "--git-dir"]).is_ok()
-            && self
-                .kc
-                .git(false, &["-C", &t, "config", "remote.origin.url"])
-                .is_ok_and(|u| u == self.url))
+        // A clone that git refuses is made again; a git that gave no answer has refused nothing.
+        let answer = |question: &[&str]| {
+            self.kc
+                .asked(&t, |run| run(question))
+                .map(|said| (said.code == Some(0)).then(|| said.out.trim().to_string()))
+                .map_err(|why| format!("whether {t} is a usable clone is not known: {why}"))
+        };
+        Ok(answer(&["rev-parse", "--git-dir"])?.is_some() && answer(&["config", "remote.origin.url"])?.as_ref() == Some(&self.url))
     }
 
     /// The first local config key outside the allow-list (empty when there is none), or why the settings could not be read.
@@ -1019,14 +1050,13 @@ impl Flow {
             std::fs::write(stable.join(".git").join("paddock-kept-clone"), "1\n").map_err(|e| e.to_string())
         });
         if r.is_err() {
-            let _ = write!(err, "{}", self.kc.err_text());
+            show(err, &self.kc);
         }
         r
     }
 
     /// Clean (a reused clone), fetch, check out, verify; each phase bounded. `true` when the clone is at the commit.
     fn bring_up(&self, step: &mut Step<'_>, created: bool) -> bool {
-        let t = self.stable_text();
         let make = |f: fn(&Flow) -> Result<(), String>| {
             let flow = Flow {
                 kc: self.kc.clone(),
@@ -1046,7 +1076,6 @@ impl Flow {
         if !created && self.phase(step, PhaseId::Clean, "clean", make(Flow::clean)).is_err() {
             return false;
         }
-        let _ = &t;
         self.phase(step, PhaseId::Fetch, &format!("fetch {}", self.sha), make(Flow::fetch))
             .is_ok()
             && self.phase(step, PhaseId::Checkout, "check out", make(Flow::checkout)).is_ok()
@@ -1185,26 +1214,29 @@ impl Flow {
         Ok(())
     }
 
-    /// Stale `.git` locks (an earlier job's git that died), at most three levels deep.
-    fn remove_locks(&self) {
-        fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-            let Ok(rd) = std::fs::read_dir(dir) else { return };
-            for e in rd.flatten() {
-                let p = e.path();
-                let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
-                if m.is_file() && p.extension().is_some_and(|x| x == "lock") {
-                    out.push(p);
-                } else if m.is_dir() && !m.file_type().is_symlink() && depth < 3 {
-                    walk(&p, depth + 1, out);
+    /// Stale `.git` locks (an earlier job's git that died), at most three levels deep. Returns a sentence for each place in which one may stay.
+    fn remove_locks(&self) -> Vec<String> {
+        let dotgit = self.stable.join(".git");
+        let mut stay = Vec::new();
+        let mut look = vec![(dotgit.clone(), 1)];
+        while let Some((path, depth)) = look.pop() {
+            let below = std::fs::symlink_metadata(&path).and_then(|m| {
+                let enter = m.is_dir() && depth <= 3;
+                let lock = m.is_file() && path.extension().is_some_and(|x| x == "lock");
+                Ok((lock, if enter { crate::look::listing(&path)? } else { Vec::new() }))
+            });
+            match there(below) {
+                There::Yes((true, _)) => {
+                    if let Err(why) = self.kc.remove(&dotgit, &path) {
+                        stay.push(format!("the git lock {} stays: {why}", path.display()));
+                    }
                 }
+                There::Yes((false, below)) => look.extend(below.iter().map(|e| (e.path(), depth + 1))),
+                There::No => {}
+                There::NotKnown(why) => stay.push(format!("a git lock may stay: {} cannot be read: {why}", path.display())),
             }
         }
-        let dotgit = self.stable.join(".git");
-        let mut locks = Vec::new();
-        walk(&dotgit, 1, &mut locks);
-        for l in locks {
-            let _ = self.kc.remove(&dotgit, &l);
-        }
+        stay
     }
 }
 
@@ -1526,5 +1558,53 @@ mod tests {
         git(Actions::new().exit(3));
         let why = flow.verify().unwrap_err();
         assert!(why.contains("could not be read") && why.contains('3'), "{why}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_clone_that_git_did_not_judge_is_not_a_broken_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        let stable = dir.path().join("clone");
+        std::fs::create_dir_all(stable.join(".git")).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(stable.join(".git/paddock-kept-clone"), "1\n").unwrap();
+        let mut flow = flow_of(kc_with_git(&bin, &[]));
+        flow.stable = stable;
+        let git = |answer| paddock_testkit::StandIn::new(&bin, "git").answers(answer).install().unwrap();
+        git(paddock_testkit::Actions::new().stderr("fatal: not a git repository").exit(128));
+        assert_eq!(flow.healthy(), Ok(false), "git says no");
+        std::fs::remove_file(bin.join("git")).unwrap();
+        std::fs::create_dir(bin.join("git")).unwrap();
+        let mut env = flow.kc.env.clone();
+        env.insert("PATH".into(), bin.display().to_string());
+        flow.kc = kc_with_git(&bin, &[]);
+        let kc = Arc::get_mut(&mut flow.kc).unwrap();
+        kc.env = env;
+        let why = flow.healthy().unwrap_err();
+        assert!(why.contains("is not known"), "{why}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_that_may_stay_is_named_and_the_others_go() {
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+        }
+        let dir = crate::ci_host::canonical_tempdir();
+        let mut flow = flow_of(kc_with_git(dir.path(), &[]));
+        flow.stable = dir.path().join("clone");
+        let git = flow.stable.join(".git");
+        std::fs::create_dir_all(git.join("refs/heads")).unwrap();
+        std::fs::create_dir_all(git.join("shut")).unwrap();
+        for lock in ["index.lock", "refs/heads/main.lock", "shut/a.lock"] {
+            std::fs::write(git.join(lock), "").unwrap();
+        }
+        let shut = paddock_testkit::shut_folder(&git.join("shut"), 0o000);
+        let said = flow.remove_locks();
+        assert!(said.len() == 1 && said[0].contains("shut cannot be read"), "{said:?}");
+        assert!(!git.join("index.lock").try_exists().unwrap() && !git.join("refs/heads/main.lock").try_exists().unwrap());
+        drop(shut);
+        assert!(flow.remove_locks().is_empty() && !git.join("shut/a.lock").try_exists().unwrap());
     }
 }

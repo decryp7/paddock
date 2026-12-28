@@ -22,6 +22,7 @@ use super::Step;
 use crate::safe_remove::{self, RemoveError};
 use clap::Args as ClapArgs;
 use paddock_ci_config::settings::{PADDOCK_BUILD_FOLDER, PADDOCK_CI_SLOT, PADDOCK_PRUNE_UNIT};
+use paddock_cli::note;
 use paddock_env::{There, there};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -72,22 +73,34 @@ pub struct AgentArgs {
 /// file). Links are never followed. Folder and link lengths are not content and are not counted: GNU `du --apparent-size` counts
 /// folders as 0 and BSD `du -A` counts them rounded up per entry, so this sums the file
 /// lengths itself. Folders take no allocated bytes here either: ext4 gives each one 4 KiB, which made a folder of empty folders
-/// 20 KiB (CI run 8138).
-pub fn sizes(dir: &Path) -> (u64, u64) {
+/// 20 KiB (CI run 8138). What goes away meanwhile counts for nothing.
+fn sizes(dir: &Path) -> Sizes {
     let mut seen: HashSet<(u64, u64)> = HashSet::new();
-    let (mut allocated, mut apparent) = (0u64, 0u64);
+    let mut of = Sizes::default();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
-        let Ok(meta) = std::fs::symlink_metadata(&d) else { continue };
-        count(Entry::of(&meta), &mut seen, &mut allocated, &mut apparent);
-        if meta.is_dir() && !meta.file_type().is_symlink() {
-            let Ok(entries) = std::fs::read_dir(&d) else { continue };
-            for e in entries.flatten() {
-                stack.push(e.path());
+        let below = std::fs::symlink_metadata(&d).and_then(|meta| {
+            count(Entry::of(&meta), &mut seen, &mut of.allocated, &mut of.apparent);
+            if meta.is_dir() { crate::look::listing(&d) } else { Ok(Vec::new()) }
+        });
+        match there(below) {
+            There::Yes(below) => stack.extend(below.iter().map(std::fs::DirEntry::path)),
+            There::No => {}
+            There::NotKnown(why) => {
+                of.unread.get_or_insert_with(|| format!("{} cannot be read: {why}", d.display()));
             }
         }
     }
-    (allocated, apparent)
+    of
+}
+
+/// What [`sizes`] found.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Sizes {
+    allocated: u64,
+    apparent: u64,
+    /// The first thing that could not be read and why: the folder holds at least the two numbers then.
+    unread: Option<String>,
 }
 
 /// What [`sizes`] reads of one entry: a plain value, so a test can give a folder the 8 blocks ext4 gives it on any file system.
@@ -148,12 +161,12 @@ fn count(e: Entry, seen: &mut HashSet<(u64, u64)>, allocated: &mut u64, apparent
 }
 
 /// The folder's size in the cap's unit: the larger of the allocated size and the length of the files, in whole units (rounded
-/// down, as the script's integer division was). `kb` counts kilobytes, else gigabytes of 1 048 576 KB.
-pub fn size_in_units(dir: &Path, kb: bool) -> u64 {
-    let (allocated, apparent) = sizes(dir);
+/// down, as the script's integer division was). `kb` counts kilobytes, else gigabytes of 1 048 576 KB. With it, why the folder may hold more.
+fn size_in_units(dir: &Path, kb: bool) -> (u64, Option<String>) {
+    let of = sizes(dir);
     let kib = |b: u64| b.div_ceil(1024);
-    let used = kib(allocated).max(kib(apparent));
-    used / if kb { 1 } else { 1_048_576 }
+    let used = kib(of.allocated).max(kib(of.apparent));
+    (used / if kb { 1 } else { 1_048_576 }, of.unread)
 }
 
 fn cap_in_units(env: &HashMap<String, String>) -> bool {
@@ -195,30 +208,48 @@ pub(crate) fn incremental_folders(dir: &Path) -> (Vec<PathBuf>, Vec<String>) {
     (found, unread)
 }
 
-/// The cap itself: messages on `out`, `Err` only for a refusal of the guard.
+/// The cap itself: messages on `out`, `Err` only for a refusal of the guard. A folder of which a part can't be read stays when what was read is
+/// under the cap.
 pub fn cap_folder(env: &HashMap<String, String>, dir: &Path, max: u64, out: &mut dyn Write) -> Result<(), RemoveError> {
     let kb = cap_in_units(env);
     let home = home_of(env);
-    let md = std::fs::symlink_metadata(dir);
-    if !md.is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
+    let unknown = |why: &str| {
+        format!(
+            "::warning::prune: whether {} is over its cap of {max} is not known, so it stays: {why}. Next step: give this user the right to read it, or delete it by hand",
+            dir.display()
+        )
+    };
+    match there(std::fs::symlink_metadata(dir)) {
+        There::Yes(m) if m.is_dir() => {}
+        There::Yes(_) | There::No => return Ok(()),
+        There::NotKnown(why) => {
+            note(out, &unknown(&why.to_string()));
+            return Ok(());
+        }
+    }
+    let (size, unread) = size_in_units(dir, kb);
+    if size < max {
+        if let Some(why) = unread {
+            note(out, &unknown(&why));
+        }
         return Ok(());
     }
-    let size = size_in_units(dir, kb);
-    if size >= max {
-        let _ = writeln!(out, "prune: {} is {size} (cap {max}); removing incremental caches", dir.display());
-        let (caches, unread) = incremental_folders(dir);
-        for why in unread {
-            let _ = writeln!(out, "::warning::prune: {why}, so an incremental folder in it stays");
-        }
-        for f in caches {
-            if let Err(e) = safe_remove::remove_under(dir, &f, home.as_deref()) {
-                let _ = writeln!(out, "::warning::prune: could not remove {}: {e}", f.display());
-            }
+    note(
+        out,
+        &format!("prune: {} is {size} (cap {max}); removing incremental caches", dir.display()),
+    );
+    let (caches, unread) = incremental_folders(dir);
+    for why in unread {
+        note(out, &format!("::warning::prune: {why}, so an incremental folder in it stays"));
+    }
+    for f in caches {
+        if let Err(e) = safe_remove::remove_under(dir, &f, home.as_deref()) {
+            note(out, &format!("::warning::prune: could not remove {}: {e}", f.display()));
         }
     }
-    let size = size_in_units(dir, kb);
+    let (size, _) = size_in_units(dir, kb);
     if size >= max {
-        let _ = writeln!(out, "prune: still {size}; removing {}", dir.display());
+        note(out, &format!("prune: still {size}; removing {}", dir.display()));
         let parent = dir.parent().unwrap_or(Path::new(""));
         safe_remove::remove_under(parent, dir, home.as_deref())?;
     }
@@ -227,20 +258,17 @@ pub fn cap_folder(env: &HashMap<String, String>, dir: &Path, max: u64, out: &mut
 
 /// `dev ci prune-folder`.
 pub fn run_folder(env: &HashMap<String, String>, a: &FolderArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
-    let Ok(max) = a.max_gb.parse::<u64>().map_err(|_| ()).and_then(|n| {
-        if a.max_gb.bytes().all(|b| b.is_ascii_digit()) {
-            Ok(n)
-        } else {
-            Err(())
+    let max = match a.max_gb.parse::<u64>() {
+        Ok(n) if a.max_gb.bytes().all(|b| b.is_ascii_digit()) => n,
+        _ => {
+            note(err, &format!("prune: the cap must be a whole number, got '{}'", a.max_gb));
+            return 2;
         }
-    }) else {
-        let _ = writeln!(err, "prune: the cap must be a whole number, got '{}'", a.max_gb);
-        return 2;
     };
     match cap_folder(env, &a.folder, max, out) {
         Ok(()) => 0,
         Err(e) => {
-            let _ = writeln!(out, "::warning::prune: {} was not removed: {e}", a.folder.display());
+            note(out, &format!("::warning::prune: {} was not removed: {e}", a.folder.display()));
             0
         }
     }
@@ -269,11 +297,14 @@ pub fn run_ci(env: &HashMap<String, String>, windows: bool, a: &CiArgs, out: &mu
             return 0;
         }
     };
-    if step.isolation(&["owns", &dir, "target"]).is_err() {
+    if let Err(why) = step.isolation(&["owns", &dir, "target"]) {
         let slot = step.var(PADDOCK_CI_SLOT.name).unwrap_or("<slot>").to_string();
-        step.say(format!(
-            "prune: {dir} is not a kept build folder of this job's slot (target-<name>-{slot} in the CI home); leaving it alone"
-        ));
+        // It says no without a word.
+        step.say(if why.is_empty() {
+            format!("prune: {dir} is not a kept build folder of this job's slot (target-<name>-{slot} in the CI home); leaving it alone")
+        } else {
+            format!("prune: leaving {dir} alone: {why}")
+        });
         return 0;
     }
     let real = match paddock_env::winpath::real(Path::new(&dir)) {
@@ -302,19 +333,30 @@ fn like_prefix(name: &str, prefix: &str) -> bool {
     name.to_lowercase().starts_with(&prefix.to_lowercase())
 }
 
-/// The folders agents left, from the home folder and the repository's `target`.
-pub fn agent_candidates(home: &Path, repo: &Path, app: &str) -> Vec<(PathBuf, PathBuf)> {
+/// The folders agents left, from the home folder and the repository's `target`, and a sentence for each place that can't be looked at: it stays,
+/// and one more may lie in it.
+fn agent_candidates(home: &Path, repo: &Path, app: &str) -> (Vec<(PathBuf, PathBuf)>, Vec<String>) {
     const PROTECTED: [&str; 5] = ["debug", "release", "rust-analyzer", "doc", "tmp"];
     let mut found = Vec::new();
-    let dirs = |root: &Path| -> Vec<PathBuf> {
-        let mut v: Vec<PathBuf> = std::fs::read_dir(root)
-            .into_iter()
-            .flatten()
-            .flatten()
-            // What cannot be looked at is no candidate, so it stays.
-            .filter(|e| matches!(there(e.path().metadata()), There::Yes(m) if m.is_dir()))
-            .map(|e| e.path())
-            .collect();
+    let mut unread = Vec::new();
+    let mut dirs = |root: &Path| -> Vec<PathBuf> {
+        let mut told = |path: &Path, why: std::io::Error| unread.push(format!("{} cannot be read ({why})", path.display()));
+        let mut v: Vec<PathBuf> = match there(crate::look::listing(root)) {
+            There::Yes(listed) => listed.iter().map(std::fs::DirEntry::path).collect(),
+            There::No => Vec::new(),
+            There::NotKnown(why) => {
+                told(root, why);
+                Vec::new()
+            }
+        };
+        v.retain(|path| match there(path.metadata()) {
+            There::Yes(m) => m.is_dir(),
+            There::No => false,
+            There::NotKnown(why) => {
+                told(path, why);
+                false
+            }
+        });
         v.sort();
         v
     };
@@ -331,7 +373,7 @@ pub fn agent_candidates(home: &Path, repo: &Path, app: &str) -> Vec<(PathBuf, Pa
             found.push((target.clone(), d));
         }
     }
-    found
+    (found, unread)
 }
 
 /// Whether `name` belongs to a build still in use.
@@ -345,22 +387,43 @@ pub fn run_agent(env: &HashMap<String, String>, a: &AgentArgs, out: &mut dyn Wri
     let valid = a.app.chars().next().is_some_and(|c| c.is_ascii_lowercase())
         && a.app.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     if !valid {
-        let _ = writeln!(
+        note(
             err,
-            "prune-agent-builds: --app must be lower-case letters, digits and dashes, starting with a letter, got '{}'",
-            a.app
+            &format!(
+                "prune-agent-builds: --app must be lower-case letters, digits and dashes, starting with a letter, got '{}'",
+                a.app
+            ),
         );
         return 2;
     }
     let Some(home) = home_of(env) else {
-        let _ = writeln!(err, "prune-agent-builds: HOME is not set");
+        note(err, "prune-agent-builds: HOME is not set");
         return 2;
     };
-    let repo = a.repo.clone().unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    let repo = match a.repo.clone().map_or_else(std::env::current_dir, Ok) {
+        Ok(repo) => repo,
+        Err(why) => {
+            note(
+                err,
+                &format!("prune-agent-builds: the current folder is not known ({why}). Name the repository with --repo."),
+            );
+            return 2;
+        }
+    };
     let mut code = 0;
-    for (root, dir) in agent_candidates(&home, &repo, &a.app) {
-        let (_, apparent) = sizes(&dir);
-        let gb = apparent as f64 / 1_073_741_824.0;
+    let (found, unread) = agent_candidates(&home, &repo, &a.app);
+    for why in unread {
+        note(err, &format!("::warning::prune-agent-builds: {why}"));
+    }
+    for (root, dir) in found {
+        let of = sizes(&dir);
+        if let Some(why) = of.unread {
+            note(
+                err,
+                &format!("::warning::prune-agent-builds: {} holds more than shown: {why}", dir.display()),
+            );
+        }
+        let gb = of.apparent as f64 / 1_073_741_824.0;
         let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let keep = is_kept(&name, &a.app, &a.keep);
         let action = if !a.remove {
@@ -370,33 +433,34 @@ pub fn run_agent(env: &HashMap<String, String>, a: &AgentArgs, out: &mut dyn Wri
         } else {
             "removing"
         };
-        let _ = writeln!(out, "{gb:>8.1} GB  {action:<9} {}", dir.display());
+        note(out, &format!("{gb:>8.1} GB  {action:<9} {}", dir.display()));
         if a.remove && !keep {
             // The candidates are direct children of the home folder named `.<app>-target*` or of the repository's target folder,
             // so the home check is off for this one command (its root is the home folder).
             if let Err(e) = safe_remove::remove_under(&root, &dir, None) {
-                let _ = writeln!(err, "::warning::prune-agent-builds: could not remove {}: {e}", dir.display());
+                note(
+                    err,
+                    &format!("::warning::prune-agent-builds: could not remove {}: {e}", dir.display()),
+                );
                 code = 1;
             }
         }
     }
     match free_gb(&repo) {
-        Some(g) => {
-            let _ = writeln!(out, "Free on {}: {g:.1} GB", repo.display());
+        Ok(g) => {
+            note(out, &format!("Free on {}: {g:.1} GB", repo.display()));
         }
-        None => {
-            let _ = writeln!(out, "Free on {}: unknown", repo.display());
+        Err(why) => {
+            note(out, &format!("Free on {}: not known ({why})", repo.display()));
         }
     }
     code
 }
 
-/// The free space of the drive `p` is on, in GB (1 073 741 824 bytes); `None` where it cannot be read.
-pub fn free_gb(p: &Path) -> Option<f64> {
+/// The free space of the drive `p` is on, in GB (1 073 741 824 bytes).
+fn free_gb(p: &Path) -> Result<f64, String> {
     // The one reader of the machine's disk (decision 805).
-    crate::env_health::read::free_bytes(p, "df")
-        .ok()
-        .map(|b| b as f64 / 1_073_741_824.0)
+    crate::env_health::read::free_bytes(p, "df").map(|b| b as f64 / 1_073_741_824.0)
 }
 
 #[cfg(test)]
@@ -777,5 +841,35 @@ mod tests {
             };
             assert_eq!(run_agent(&env, &a, &mut o, &mut e), 2, "{bad:?}");
         }
+    }
+
+    /// A part that can't be read may hold anything: the folder is neither under the cap nor over it.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_of_which_a_part_cannot_be_read_stays_and_says_so() {
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+        }
+        let (_d, dir) = scratch();
+        big(&dir, "debug", 100);
+        big(&dir, "secret", 1);
+        let shut = paddock_testkit::shut_folder(&dir.join("secret"), 0o000);
+        let (code, out, _) = prune(&dir, "10000");
+        assert_eq!(code, 0);
+        assert!(out.contains("is not known, so it stays") && out.contains("secret"), "{out}");
+        assert!(dir.join("debug/blob").try_exists().unwrap());
+        drop(shut);
+        assert_eq!(prune(&dir, "10000").1, "");
+    }
+
+    /// Nothing can look at a path with a zero byte in it.
+    #[test]
+    fn a_folder_that_cannot_be_looked_at_is_not_one_that_is_missing() {
+        assert!(prune(Path::new("a\0b"), "1").1.contains("is not known, so it stays"));
+        assert_eq!(prune(Path::new("/nonexistent"), "1").1, "");
+        let (found, unread) = agent_candidates(Path::new("a\0b"), Path::new("/nonexistent"), "debrief");
+        assert!(found.is_empty() && !unread.is_empty(), "{unread:?}");
+        let (found, unread) = agent_candidates(Path::new("/nonexistent"), Path::new("/nonexistent"), "debrief");
+        assert!(found.is_empty() && unread.is_empty(), "{unread:?}");
     }
 }

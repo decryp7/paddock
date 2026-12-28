@@ -76,11 +76,17 @@ struct Stamp {
 }
 
 impl Stamp {
-    fn of(m: &std::fs::Metadata) -> Stamp {
-        Stamp {
-            modified: m.modified().ok(),
-            created: m.created().ok(),
-        }
+    /// # Errors
+    /// A time that the file system keeps can't be read.
+    fn of(m: &std::fs::Metadata) -> std::io::Result<Stamp> {
+        Ok(Stamp {
+            modified: Some(m.modified()?),
+            created: match m.created() {
+                Ok(at) => Some(at),
+                Err(e) if e.kind() == std::io::ErrorKind::Unsupported => None,
+                Err(e) => return Err(e),
+            },
+        })
     }
 
     /// The later of the two: a copy and an unpacked archive keep an old changed time, and only the creation time says they are new.
@@ -98,7 +104,7 @@ fn expired(stamps: &[Stamp], now: SystemTime, days: u64) -> bool {
     !stamps.is_empty() && stamps.iter().all(|s| s.newest().is_some_and(|t| older_than(t, now, days)))
 }
 
-fn is_link(m: &std::fs::Metadata) -> bool {
+pub(crate) fn is_link(m: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -124,7 +130,7 @@ fn stamps_below(p: &Path, budget: usize) -> Result<Vec<Stamp>, String> {
             There::No => continue,
             There::NotKnown(e) => return Err(told(e)),
         };
-        out.push(Stamp::of(&m));
+        out.push(Stamp::of(&m).map_err(told)?);
         if m.is_dir() && !is_link(&m) {
             let listed = std::fs::read_dir(&at).and_then(|rd| rd.map(|e| Ok(e?.path())).collect::<std::io::Result<Vec<_>>>());
             match there(listed) {
@@ -162,8 +168,9 @@ fn lock_name(name: &str) -> String {
 }
 
 /// The action's lock (git-private.ps1 opens it with no sharing, so this open fails while a job holds it, and a job waits while it is
-/// held here); `None` while it is held. The script runs on Windows only, so other systems have nobody to share with.
-fn try_lock(path: &Path) -> Option<std::fs::File> {
+/// held here); `None` while it is held. The script runs on Windows only, so other systems have nobody to share with. `Err`: whether a job holds it
+/// is not known.
+fn try_lock(path: &Path) -> Result<Option<std::fs::File>, String> {
     let mut o = std::fs::File::options();
     o.read(true).write(true).create(true).truncate(false);
     #[cfg(windows)]
@@ -171,7 +178,16 @@ fn try_lock(path: &Path) -> Option<std::fs::File> {
         use std::os::windows::fs::OpenOptionsExt;
         o.share_mode(0);
     }
-    o.open(path).ok()
+    /// `ERROR_SHARING_VIOLATION`: somebody has it open.
+    const HELD: i32 = 32;
+    match o.open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if cfg!(windows) && e.raw_os_error() == Some(HELD) => Ok(None),
+        Err(e) => Err(format!(
+            "whether a job uses it is not known, its lock {} cannot be opened: {e}",
+            path.display()
+        )),
+    }
 }
 
 /// What a look at a copy that may go ends in.
@@ -188,13 +204,17 @@ enum Claim<L> {
 }
 
 /// Looks, takes the lock without waiting, and looks again: a job may have taken the copy between the first look and the lock.
-fn claim<L>(mut unused: impl FnMut() -> Result<bool, String>, lock: impl FnOnce() -> Option<L>) -> Claim<L> {
+fn claim<L>(mut unused: impl FnMut() -> Result<bool, String>, lock: impl FnOnce() -> Result<Option<L>, String>) -> Claim<L> {
     match unused() {
         Ok(true) => {}
         Ok(false) => return Claim::InUse,
         Err(why) => return Claim::NotKnown(why),
     }
-    let Some(held) = lock() else { return Claim::Held };
+    let held = match lock() {
+        Ok(Some(held)) => held,
+        Ok(None) => return Claim::Held,
+        Err(why) => return Claim::NotKnown(why),
+    };
     match unused() {
         Ok(true) => Claim::Free(held),
         Ok(false) => Claim::InUse,
@@ -521,7 +541,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("f"), "x").unwrap();
         let m = std::fs::metadata(d.path().join("f")).unwrap();
-        let read = Stamp::of(&m);
+        let read = Stamp::of(&m).unwrap();
         assert_eq!((read.modified, read.created), (m.modified().ok(), m.created().ok()));
         assert_eq!(stamps_below(d.path(), 10).map(|s| s.len()), Ok(2));
         assert_eq!(stamps_below(d.path(), 1), Err("it holds more than 1 entries".into()));
@@ -570,16 +590,20 @@ mod tests {
     #[test]
     fn a_copy_taken_between_the_look_and_the_lock_is_kept() {
         let mut looks = [true, false].into_iter();
-        assert_eq!(claim(|| Ok(looks.next().unwrap()), || Some(())), Claim::InUse);
-        assert_eq!(claim(|| Ok(true), || None::<()>), Claim::Held);
-        assert_eq!(claim(|| Ok(true), || Some(())), Claim::Free(()));
+        assert_eq!(claim(|| Ok(looks.next().unwrap()), || Ok(Some(()))), Claim::InUse);
+        assert_eq!(claim(|| Ok(true), || Ok(None::<()>)), Claim::Held);
+        assert_eq!(
+            claim(|| Ok(true), || Err::<Option<()>, _>("no right".into())),
+            Claim::NotKnown("no right".into())
+        );
+        assert_eq!(claim(|| Ok(true), || Ok(Some(()))), Claim::Free(()));
         assert_eq!(
             claim::<()>(|| Ok(false), || panic!("no lock is taken for a copy in use")),
             Claim::InUse
         );
         let mut looks = [Ok(true), Err("it cannot be read".to_string())].into_iter();
         assert_eq!(
-            claim(|| looks.next().unwrap(), || Some(())),
+            claim(|| looks.next().unwrap(), || Ok(Some(()))),
             Claim::NotKnown("it cannot be read".into())
         );
     }
@@ -653,7 +677,7 @@ mod tests {
         let (r, temp) = runner(d.path());
         let stale = copy(&r, "git-8888", true);
         long_unused(&stale);
-        let held = try_lock(&r.join("paddock-git/git-8888.lock")).expect("free");
+        let held = try_lock(&r.join("paddock-git/git-8888.lock")).unwrap().expect("free");
         let said = run(&temp, None);
         assert!(stale.try_exists().unwrap() && said.contains("holds its lock"), "{said}");
         drop(held);
@@ -957,5 +981,24 @@ mod tests {
             .filter(|e| paddock_testkit::path::is_dir(e.path()))
             .collect();
         assert!(left.is_empty(), "a failed copy is left behind: {left:?}");
+    }
+
+    /// A folder stands in the lock's place: nobody can open that for writing, and it says nothing about a job.
+    #[test]
+    fn a_copy_whose_lock_cannot_be_opened_stays_with_the_reason() {
+        let d = tempfile::tempdir().unwrap();
+        let (r, temp) = runner(d.path());
+        let stale = copy(&r, "git-9999", true);
+        long_unused(&stale);
+        let lock = r.join("paddock-git").join(lock_name("git-9999"));
+        std::fs::create_dir(&lock).unwrap();
+        let said = run(&temp, None);
+        assert!(
+            stale.try_exists().unwrap() && said.contains("whether a job uses it is not known"),
+            "{said}"
+        );
+        std::fs::remove_dir(&lock).unwrap();
+        let said = run(&temp, None);
+        assert!(!stale.try_exists().unwrap(), "{said}");
     }
 }
