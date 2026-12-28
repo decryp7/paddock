@@ -1976,6 +1976,9 @@ fn dry_run(planned: &[gates::Planned]) -> Report {
     Report::new(json!({ "dry_run": true, "gates": data }), text)
 }
 
+/// How many warnings of one row a push shows: its table has some thirty rows, and the log holds them all.
+const WARNINGS_OF_A_ROW: usize = 5;
+
 /// The table, one line per row, then what CI runs that this gate does not, and the exit code (see the module doc). A failure's line
 /// carries its cause and next step.
 pub fn render(head: &str, rows: &[(String, Row)]) -> Report {
@@ -1994,6 +1997,7 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
     let mut inactive = 0;
     let mut data = Vec::new();
     let mut ended: Vec<String> = Vec::new();
+    let mut warned = std::collections::BTreeSet::new();
     let (mut unmeasured_ids, mut failed_ids): (Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new());
     for (id, v) in rows {
         let reason = v.reason();
@@ -2058,6 +2062,20 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
         for o in &v.flaky_outside {
             text.push_str(&format!("  {}\n", flaky::line(o)));
         }
+        // What the row's command warned about. Several rows say the same of the machine: that is shown at the first of them.
+        let fresh: Vec<&String> = v.warnings.iter().filter(|w| warned.insert(w.as_str())).collect();
+        let mut warnings: Vec<String> = fresh
+            .iter()
+            .take(WARNINGS_OF_A_ROW)
+            .map(|w| w.chars().take(400).collect())
+            .collect();
+        if fresh.len() > WARNINGS_OF_A_ROW {
+            let log = v.log.as_deref().unwrap_or("its log");
+            warnings.push(format!("and {} more warnings in {log}", fresh.len() - WARNINGS_OF_A_ROW));
+        }
+        for w in &warnings {
+            text.push_str(&format!("  {w}\n"));
+        }
         // Tests this machine could not run and CI does ([`Row::ci_owned`]): said with the row, never counted as passed (ER-33).
         if !v.ci_owned.is_empty() {
             text.push_str(&format!(
@@ -2067,6 +2085,9 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
             ));
         }
         let mut row = json!({"id": id, "verdict": kind});
+        if !warnings.is_empty() {
+            row["warnings"] = json!(warnings);
+        }
         if let Some(s) = &v.skip {
             row["skip_reason"] = json!(s.code());
         }

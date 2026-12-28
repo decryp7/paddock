@@ -204,6 +204,8 @@ pub struct Row {
     pub reused: Option<super::reuse::Reused>,
     /// The file that holds the whole output of the step, when it ran (ER-27: the JSON reader names it beside the cause).
     pub log: Option<String>,
+    /// The `::warning::` lines of that output: a passed row shows nothing else of it (roadmap 1869).
+    pub warnings: Vec<String>,
     /// Why the row was skipped: set for a skipped row and only for one (`Row::skipped` takes nothing but a [`SkipReason`]).
     pub skip: Option<SkipReason>,
 }
@@ -244,6 +246,7 @@ impl Row {
             ci_owned: Vec::new(),
             reused: None,
             log: None,
+            warnings: Vec::new(),
             skip: None,
         }
     }
@@ -521,8 +524,28 @@ pub fn decide_with(gate: &Gate, exec: &dyn Exec, limits: Limits, subject: &Subje
             row
         }
     };
+    row.warnings = log.as_deref().map(warnings_in).unwrap_or_default();
     row.log = log;
     row
+}
+
+/// The `::warning` lines of the log at `path`, each once. A log that cannot be read is one itself: what a step warned about is then not known.
+fn warnings_in(path: &str) -> Vec<String> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) => {
+            return vec![format!(
+                "::warning::what this row warned about is not known, its log cannot be read: {path}: {e}"
+            )];
+        }
+    };
+    let mut found: Vec<String> = Vec::new();
+    for line in String::from_utf8_lossy(&bytes).lines().map(str::trim) {
+        if line.starts_with("::warning") && !found.iter().any(|f| f == line) {
+            found.push(line.to_string());
+        }
+    }
+    found
 }
 
 /// The failed host-test `row` read against the change's reach (ER-12, user decision 292, [`super::flaky`]): FLAKY tests outside it
@@ -1993,6 +2016,21 @@ mod tests {
                 )
                 .expect("the row ran");
             assert!(done.success, "{}", done.how);
+        }
+
+        /// A green row says nothing but its warnings; one whose log is gone says that they are not known.
+        #[test]
+        fn a_row_keeps_the_warnings_of_its_command_and_says_when_they_are_not_known() {
+            let d = tempfile::tempdir().unwrap();
+            let said = "echo '::warning::one'; echo ' ::warning file=a.rs,line=2::two'; echo '::warning::one'; echo 'no ::warning:: this'";
+            let row = decide(&gate("tests crates", said), &real(d.path()), &test_subject());
+            assert_eq!(row.kind(), Kind::Passed, "{}", row.reason());
+            assert_eq!(row.warnings, ["::warning::one", "::warning file=a.rs,line=2::two"]);
+            let gone = warnings_in(d.path().join("gone.log").to_str().unwrap());
+            assert!(
+                gone.len() == 1 && gone[0].contains("not known") && gone[0].contains("gone.log"),
+                "{gone:?}"
+            );
         }
 
         /// A log that a full disk cut says so where the row is read, and the row's result is still the command's.

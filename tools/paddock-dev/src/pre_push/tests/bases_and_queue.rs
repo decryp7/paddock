@@ -561,3 +561,37 @@ fn a_gate_ref_push_has_its_own_message_and_is_accepted_only_while_a_slow_run_is_
     let reservation = super::super::nothing_to_check(&Shape::Reservation);
     assert!(reservation.text.contains("reservations"));
 }
+
+/// A push shows what its green rows warned about: at most five lines for each row, and what several rows say alike only once.
+#[test]
+fn the_table_shows_the_warnings_of_a_green_row_bounded_and_each_once() {
+    let row = |warnings: Vec<String>| {
+        let mut r = Row::remote_pass("fmt crates", &test_subject(), 1, 1.0);
+        r.warnings = warnings;
+        r.log = Some("/logs/one.log".into());
+        r
+    };
+    let many: Vec<String> = (0..7).map(|n| format!("::warning::number {n}")).collect();
+    let rows = [
+        ("fmt crates".to_string(), row(many)),
+        (
+            "fmt ui".to_string(),
+            row(vec!["::warning::number 0".into(), "::warning::its own".into()]),
+        ),
+    ];
+    let report = render("h", &rows);
+    let lines: Vec<&str> = report.text.lines().filter(|l| l.contains("warning")).map(str::trim).collect();
+    assert_eq!(
+        lines,
+        [
+            "::warning::number 0",
+            "::warning::number 1",
+            "::warning::number 2",
+            "::warning::number 3",
+            "::warning::number 4",
+            "and 2 more warnings in /logs/one.log",
+            "::warning::its own",
+        ]
+    );
+    assert_eq!(report.json()["gates"][1]["warnings"], json!(["::warning::its own"]));
+}
