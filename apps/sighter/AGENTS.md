@@ -4,7 +4,7 @@ Sighter finds UI elements by sight: a recorder, a labelling and training studio,
 query. The stack follows the Paddock family: a Rust core, a Tauri 2 shell and an Angular UI. **No product code exists
 yet**; the design is `docs/proposal.md` (open questions pending). Read it and `docs/suite-lessons.md` before building.
 
-<!-- paddock:block rules rev=8c6f082b -->
+<!-- paddock:block rules rev=ffc0d246 -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -735,7 +735,8 @@ cannot be read is `not measured` too; a failed test stays failed. **One case is 
 of `crates/` that nextest ran in the `real-browser` group (`crates/.config/nextest.toml`, the one list; the record carries the group) does not block: the row names it as `CI-owned`, never as passed,
 and no pass is stored for the row, the run or the package. CI's crate jobs run these tests on every OS and fail without the browser (`tests/it/browser_tests_in_ci.rs` holds ci.yml to that). C188 (a gate, first green run ci.yml trial run 10163 on trial/chore/c188-blocking (2026-12-12)) flags a `NOT MEASURED` print in Rust test code that does not go through the kit.
 *Why:* the store-worker test fell to its early return under nextest after the Debrief test setup (feat/dev-debrief-test-setup) and nobody noticed; only its run time, 0.03 s instead of 1.4 s, gave it away.
-Status: in force for the rows named; CI's own nextest steps do not read the file yet (docs/lessons.md, "A test that could not measure").
+Status: in force for the rows named. In CI, `./dev ci step --kind test`, every phase of `./dev ci run` and `./dev ci guardian-as-user` name such tests with their reasons, and the step stays green; with
+`ci step --must-look` it ends "not measured" (docs/lessons.md, "A test that could not measure").
 
 ### Waiting (user decision 260, 2026-12-04)
 110. **At most one `./dev wait` runs in a worktree at a time** (user decision 260, 2026-12-04; ER-32, ER-51, rule 53). A running wait holds
@@ -897,6 +898,16 @@ installing a pending update stays outside: it runs after all steps, because a st
 Check: no check yet; one that flags a direct call is still to be built. Main does not meet it yet: `paddock-shell` removes the marker and flushes the notifications
 directly (the flush after the update), Debrief removes its marker after its steps with no limit, and Pitwall and Dyno write to disk in their own handlers. Status:
 in force (user decision 873, 2026-12-22; decision 870 of 2026-12-22).
+
+138. **In our tools and the crates below them a wait ends when the thing ends or when nothing moves any more; a fixed time that ends one says why it is
+the matter, `// clock: matter — <why>`** (ER-12). A slow machine then only takes longer: work never fails because it was slow. What ends when nothing moves needs no reason:
+`Limits::hang_guarded()`, `ToolCall`, `LockWait`, `wait_gone`. A good reason names what the time is: the longest that a person gave, the time to end by itself before it is ended, a
+number for a record that goes without it, a walk that refuses to delete when it takes longer. "It should be done by then" is none. A wait that ends without an answer says "not known",
+never "no". Check: C201 (a gate) reads `product_areas` of `conformance/c201.toml`; the other crates follow with roadmap 1731, the tests with 1571. Not seen, by design (it reads the text
+line by line): a time compared as `now > until`, one inside a program's arguments (`curl --max-time`),
+`Instant::now().checked_add(..)`, a pause times a count of tries, a constant handed to a function of our own (it says why where it stands), and whether the reason is a good one. It replaces
+the time limits of about 100 program calls and answers a class that came back again and again (ER-12): a busy machine turned "slow" into "failed". Status: proposed (roadmap 1807, decision of
+27 December 2026).
 <!-- /paddock:block rules -->
 
 ## Sighter-specific rules
