@@ -29,7 +29,8 @@ fn told(input: &str) -> (Fact<usize>, Fact<usize>) {
 
 #[test]
 fn helpers_at_work_are_counted_and_programs_are_not() {
-    let rows: [(&[(&str, &str)], Result<usize, &str>); 9] = [
+    type Row = (&'static [(&'static str, &'static str)], Result<usize, &'static str>);
+    let rows: [Row; 9] = [
         (&[], Ok(0)),
         (&[("shell", "running"), ("monitor", "running"), ("MCP task", "?")], Ok(0)),
         (&[("subagent", "running"), ("shell", "running"), ("subagent", "running")], Ok(2)),

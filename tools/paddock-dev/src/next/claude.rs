@@ -112,7 +112,7 @@ impl Sessions {
     pub fn parse(list: Result<&str, &'static str>) -> Sessions {
         Sessions(list.and_then(|text| match serde_json::from_str(text) {
             Ok(Value::Array(list)) => Ok(list),
-            // The parser's words could repeat what stands in the list.
+            // conformance: dropped-error — it is said as not known; the parser's words could repeat what stands in the list
             _ => Err("the list of the sessions can't be read"),
         }))
     }
