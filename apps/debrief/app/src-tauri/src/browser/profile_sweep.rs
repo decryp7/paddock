@@ -1,4 +1,4 @@
-//! Which throwaway browser profiles the start-up sweep must keep (ADR NEW-owned-records, P2). A profile folder's name carries the
+//! Which throwaway browser profiles the start-up sweep must keep (ADR 0136, P2). A profile folder's name carries the
 //! process that made it (`chromium_driver::launch::profile_owner`); a profile whose owner may still run stays whatever its age,
 //! because the folder's own change time does not move while a browser writes below it. A name without an owner (an older
 //! folder, or any other name) goes by age alone, as before. Only the main instance sweeps (`app_dirs::sweep_in_background`).

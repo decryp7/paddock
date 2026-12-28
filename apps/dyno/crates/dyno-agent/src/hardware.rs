@@ -76,7 +76,7 @@ struct ReadFacts {
     inside_gap: bool,
 }
 
-/// The one decision of a request for a read (ADR NEW-guard-order, option B: user, 2026-12-03, in chat). A request "at most once in
+/// The one decision of a request for a read (ADR 0135, option B: user, 2026-12-03, in chat). A request "at most once in
 /// its gap" never causes a read inside the gap, whether the read it follows has ended or not (run 9602); a request with no gap that
 /// meets a running read is not lost (the change it is about may be newer than that read). Pure; [`Reread::begin`] applies it.
 /// [`Answer::Start`]: nothing runs and the gap is over, a read starts. [`Answer::Remember`]: a read runs and the request has no gap
@@ -579,7 +579,7 @@ mod tests {
         );
     }
 
-    /// Every combination of the two rules that judge a request (ADR NEW-guard-order, user decision 2026-12-03, option B), written out by
+    /// Every combination of the two rules that judge a request (ADR 0135, user decision 2026-12-03, option B), written out by
     /// hand: a request inside its gap never causes a read, running or not (run 9602); a request with no gap is remembered while a
     /// read runs and starts one when idle.
     #[test]

@@ -1,5 +1,5 @@
 //! The `./dev` toolchain install lock (`toolchain_lock` and the functions it uses) keeps a live owner's lock and takes a dead one
-//! (user decision 194, package P6 of the reviewed ADR NEW-owned-records; reproductions of its case E11 and its review findings 1 to 4).
+//! (user decision 194, package P6 of the reviewed ADR 0136; reproductions of its case E11 and its review findings 1 to 4).
 //!
 //! The script under test is the real `./dev`: its functions are cut out of it by their own first line and the next line that is exactly
 //! `}`, so the tests read what ships (ER-42: no copy to drift). Nothing here touches the real `RUSTUP_HOME`, `HOME` or `rustup`: the

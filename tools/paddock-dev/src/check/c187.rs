@@ -1,5 +1,5 @@
 //! C187: a function that deletes state does not also judge a process by a bare pid or a recorded start, and a lock file is not made by
-//! `create_new(true)` (rule 105, user decision 194, 2026-12-01; ER-11, ER-21, ER-33, ER-51; ADR NEW-owned-records, package
+//! `create_new(true)` (rule 105, user decision 194, 2026-12-01; ER-11, ER-21, ER-33, ER-51; ADR 0136, package
 //! P12). ER-21 class: **a free lock or a dead pid proves that the holder is gone, not that the state is disposable**. Eleven reproduced
 //! losses had one shape (docs/lessons.md, "State that only its owner's clean exit removes": Debrief's `sweep_scratch`, the browser profile
 //! sweep, the debrief-agent lock, the status row, the sccache start lock, the toolchain lock, the sockets, the tool holds,
@@ -47,7 +47,7 @@ use paddock_repo_graph::model::os::is_test_file;
 use proc_macro2::{TokenStream, TokenTree};
 use syn::visit::Visit;
 
-/// The rule field: the rule is `NEW-owned-records` until the train numbers it, so the field is 0 and the message names the rule.
+/// The rule field: still 0, although the rule has its number (105) by now; the message names the rule.
 const RULE: u32 = 0;
 
 /// Calls that delete state.

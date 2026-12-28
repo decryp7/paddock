@@ -371,7 +371,7 @@ fn sweep_with(
             continue;
         };
         let verdict = if namespace == Some(own) && own != "0" {
-            // NEW-owned-records P10: on Linux a recorded start that says gone while the pid still runs may be a clock step (a container's
+            // ADR 0136 P10: on Linux a recorded start that says gone while the pid still runs may be a clock step (a container's
             // small pids are always alive), so it counts only over a week.
             match presence(pid, written_ms) {
                 paddock_proc::Presence::Gone
@@ -961,7 +961,7 @@ mod tests {
         }
     }
 
-    /// P10 (NEW-owned-records, E17): a hold of this namespace whose recorded start says gone while the pid is alive (a Linux clock step
+    /// P10 (ADR 0136, E17): a hold of this namespace whose recorded start says gone while the pid is alive (a Linux clock step
     /// moves the start of a live process) is kept for a week and counted live, removed over a week; off Linux the recorded start stays
     /// the judge. Injected: the recorded look says gone, the plain look says running.
     #[test]

@@ -25,7 +25,7 @@ pub fn owner_after_open_failed(code: u32) -> Owner {
 }
 
 /// The name of a session: `<prefix><pid>[-s<start>]-<target>-<n>`. `start` is its owner's start in microseconds when the owner's
-/// start could be read; with it a reused pid is told from the owner (ADR NEW-owned-records P9, P11: A9).
+/// start could be read; with it a reused pid is told from the owner (ADR 0136 P9, P11: A9).
 pub fn session_name_for(prefix: &str, pid: u32, start_us: Option<u64>, target: u32, n: u64) -> String {
     match start_us {
         Some(us) => format!("{prefix}{pid}-s{us}-{target}-{n}"),
@@ -92,7 +92,7 @@ mod tests {
         assert_eq!(owner_after_open_failed(1), Owner::Unknown);
     }
 
-    /// ADR NEW-owned-records P11, A9: a session name that carries its owner's start (`-s<microseconds>`) belongs to a process
+    /// ADR 0136 P11, A9: a session name that carries its owner's start (`-s<microseconds>`) belongs to a process
     /// that is gone when a process now holding the pid started at another time: the pid was reused.
     #[test]
     fn a_reused_pid_does_not_keep_an_etw_session() {

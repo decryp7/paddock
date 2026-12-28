@@ -759,7 +759,7 @@ mod tests {
         assert!(d.file_name().unwrap().to_string_lossy().starts_with("chromium-driver-"));
     }
 
-    /// A new profile names this process: the sweep keeps what a live owner made (ADR NEW-owned-records, P2).
+    /// A new profile names this process: the sweep keeps what a live owner made (ADR 0136, P2).
     #[test]
     fn a_new_profile_names_this_process() {
         let base = tempfile::tempdir().unwrap();

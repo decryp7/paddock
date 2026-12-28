@@ -1,7 +1,7 @@
 import { parseJobs, parseSteps } from './workflows.mjs';
 
 // The one way a Windows job gets Git's bash: the shared action that puts a private copy of the installed Git first on PATH
-// (`.gitea/actions/git-private`, ADR NEW-windows-private-git). No workflow names Git's folder itself.
+// (`.gitea/actions/git-private`, ADR 0138). No workflow names Git's folder itself.
 const GIT_BASH_ACTION = /(^|\/)\.gitea\/actions\/git-private$/;
 const GIT_FOLDER = /Program\s?Files(\s*\(x86\))?%?[\\/]+Git\b/i;
 const NOT_WINDOWS = /runner\.os\s*(==\s*'(Linux|macOS)'|!=\s*'Windows')/;

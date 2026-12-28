@@ -3447,7 +3447,7 @@ mod sync_static {
     }
 
     /// A register with one eager prerequisite whose setup leaves nothing (`./dev --version`), so what is observed is that sync-member made
-    /// the tree ready before its rows and never ran them on a tree that is not (ADR NEW-worktree-ready, WP-2).
+    /// the tree ready before its rows and never ran them on a tree that is not (ADR 0134, WP-2).
     const DEMO_REGISTER: &str = "version = 1\n[[prerequisite]]\nid = \"demo\"\nwhat = \"d\"\nscope = \"worktree\"\nwhen = \"eager\"\ncost = \"fast\"\nprovides = [\"made.txt\"]\ncheck = \"files\"\nsetup = \"./dev --version\"\nlock = \"none\"\nowner = \"test\"\n";
 
     #[test]

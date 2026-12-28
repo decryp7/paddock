@@ -164,7 +164,7 @@ pub(super) fn merged_and_checked(cx: &Cx, root: &Path, git: &Git, sha: &str) -> 
     let fork = git
         .merge_base(cx.base_sha, sha)
         .and_then(|found| found.ok_or_else(|| "the branch and the base have no common commit".to_string()));
-    // The merged tree is made ready before its rows read it, as `merge sync-member` does (ADR NEW-worktree-ready, WP-2; ER-45: a row
+    // The merged tree is made ready before its rows read it, as `merge sync-member` does (ADR 0134, WP-2; ER-45: a row
     // never prepares anything): the eager prerequisites and what the generators the branch's change makes due `need`. A tree that is not
     // ready is not measured, with the cause, and its rows are not run.
     let (lines, _, blocked) = sync_member::prepare(root, git, cx.base_sha, cx.ready);

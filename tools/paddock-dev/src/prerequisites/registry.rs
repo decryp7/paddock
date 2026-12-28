@@ -1,4 +1,4 @@
-//! The prerequisite register `docs/prerequisites.toml` (ADR NEW-worktree-ready, option B): what a worktree needs before its checks can
+//! The prerequisite register `docs/prerequisites.toml` (ADR 0134, option B): what a worktree needs before its checks can
 //! be measured, one entry each, with what it provides, how to tell it is there, the command that makes it and who owns it. Parsed once
 //! into typed values at the edge (parse, don't validate); `./dev worktree ready` and the generators' `needs` read only these types.
 

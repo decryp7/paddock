@@ -289,7 +289,7 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
             let fork = git
                 .merge_base(&basis, &train_tip)
                 .and_then(|found| found.ok_or_else(|| "the member and the train have no common commit".to_string()));
-            // The merged tree is made ready before its rows read it (ADR NEW-worktree-ready, WP-2): a row never prepares anything.
+            // The merged tree is made ready before its rows read it (ADR 0134, WP-2): a row never prepares anything.
             let (lines, data, blocked) = prepare(&root, &git, &train_tip, ready);
             ready_text = lines;
             ready_data = data;

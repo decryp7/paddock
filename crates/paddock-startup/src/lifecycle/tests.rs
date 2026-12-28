@@ -560,7 +560,7 @@ fn pruning_removes_only_dead_pid_folders() {
     );
 }
 
-/// ADR NEW-owned-records P9 (E16): `instances/<pid>/` is disposable, but a start time that moved (a stepped clock, a
+/// ADR 0136 P9 (E16): `instances/<pid>/` is disposable, but a start time that moved (a stepped clock, a
 /// rounding the tolerance does not cover) must not read a live process as a reused pid: a live pid keeps its folder.
 #[test]
 fn a_start_time_that_moved_keeps_a_live_instance() {
