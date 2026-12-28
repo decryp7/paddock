@@ -1,6 +1,6 @@
 # 23. A full chat in the Playground: text, images, speech input and MCP tools
 
-- Status: Proposed (2026-11-05), revision 3 (2026-11-07). WP-2a and WP-4a are built on branches; the rest is docs only. The user's decisions D2 to D8 are
+- Status: Accepted (user, 28 December 2026) for what the chat can do; its window follows the plan for GPUI. Proposed 2026-11-05, revision 3 (2026-11-07). A part is on `main`; speech input isn't finished. The user's decisions D2 to D8 are
   recorded below (2026-11-05). Revision 2 corrects the Dyno facts (Dyno 1.1.0 has a listener), re-sizes the work packages and
   splits them so the chat with Dyno's tools comes first; the order and the base list are in the plan
   [`docs/plans/pitwall-1-1.md`](../plans/pitwall-1-1.md). Not yet independently reviewed.
@@ -66,6 +66,9 @@ Shared changes, each a real gap:
 
 Logic stays in Rust: the loop, approvals, limits, capability checks, image handling and transcription requests. Angular shows
 what the engine reports and sends the user's choices.
+
+(Changed 28 December 2026: this record says what the chat can do. How its window is made follows the plan for GPUI (roadmap 934), so what is said
+here about Angular and `ui/` doesn't bind the new window.)
 
 The host lives in the **app** process (`pitwall-app`), not in `pitwall-server`. The server keeps its proof that a request
 handler cannot open a connection (ADR 0001), other programs' API requests never reach MCP, the service (LocalSystem on
@@ -511,7 +514,7 @@ Done in this revision, from revision 1's "Not finished" list:
 Found in this revision: Decision 7 step 3 (the pasted key in the OS store) met the Keychain finding on ad-hoc macOS builds;
 the user chose an owner-only file on macOS (2026-11-07), in line with ADR 0057.
 
-Still to do: an independent review of this ADR before it is Accepted.
+Still to do: an independent review of this ADR, before the building goes on (changed 28 December 2026).
 
 ## Revision 3 (2026-11-07)
 

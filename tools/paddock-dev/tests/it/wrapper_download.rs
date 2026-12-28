@@ -17,6 +17,8 @@ use std::thread::JoinHandle;
 #[derive(Clone)]
 enum Reply {
     Body(Vec<u8>),
+    /// A body with one more header line.
+    With(&'static str, Vec<u8>),
     /// Accepts the connection and never answers.
     Hang,
     /// Answers with this status line (for example `401 Unauthorized`) and no body.
@@ -56,6 +58,14 @@ impl Server {
                 match routes.iter().find(|(p, _)| *p == path).map(|(_, r)| r.clone()) {
                     Some(Reply::Body(body)) => {
                         let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                        let _ = c.write_all(&body);
+                    }
+                    Some(Reply::With(header, body)) => {
+                        let _ = write!(
+                            c,
+                            "HTTP/1.1 200 OK\r\n{header}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
                         let _ = c.write_all(&body);
                     }
                     Some(Reply::Hang) => hung.push(c),
@@ -255,7 +265,34 @@ fn a_download_whose_checksum_differs_is_refused_and_built_instead() {
     let (code, out, err) = s.run(&server, &[("PADDOCK_DEV_DOWNLOAD", "1")]);
     assert_eq!((code, out.trim()), (0, "built-by-shim"), "{err}");
     assert!(err.contains("::warning::") && err.contains("checksum"), "{err}");
+    // How long it is and what the server said of it: enough to see that something on the way changed it.
+    let bytes = body.len();
+    let said = format!("{bytes} bytes arrived; the server said: Content-Length: {bytes}. Next:");
+    assert!(err.contains(&said), "{err}");
     s.assert_clean();
+}
+
+/// What a server says goes into the log as one line of plain text, and a checksum file that holds none is not quoted there.
+#[test]
+fn a_strange_header_and_a_checksum_file_without_a_checksum_do_not_reach_the_log_as_they_are() {
+    let s = setup();
+    let body = published_tool(&s.hash);
+    let name = "paddock-dev-test-host";
+    for sum in ["<!DOCTYPE html>\n", "::error::not-a-checksum\n", "abc\n", ""] {
+        let server = Server::start(vec![
+            (s.route(name), Reply::With("Via: 1.1 \u{1b}[31mproxy", body.clone())),
+            (s.route(&format!("{name}.sha256")), Reply::Body(sum.into())),
+        ]);
+        let (code, out, err) = s.run(&server, &[("PADDOCK_DEV_DOWNLOAD", "1")]);
+        assert_eq!((code, out.trim()), (0, "built-by-shim"), "{err}");
+        assert!(err.contains("the published one says nothing readable: "), "{sum:?}: {err}");
+        assert!(err.contains("the server said: Via: 1.1 [31mproxy, Content-Length: "), "{err}");
+        assert!(
+            !err.contains('\u{1b}') && !err.contains("DOCTYPE") && !err.contains("not-a-checksum"),
+            "{err}"
+        );
+        std::fs::remove_dir_all(s.scratch.path().join("home/bin")).unwrap();
+    }
 }
 
 #[test]
@@ -432,6 +469,158 @@ fn a_shell_trace_of_a_download_never_prints_the_token() {
     assert!(out.status.success(), "{err}");
     assert!(err.contains("HTTP 401") && err.contains("a read token was sent"), "{err}");
     assert!(!err.contains("trace-secret-token-9876"), "the token reached the trace");
+}
+
+// ---- one tool and no other: `PADDOCK_DEV_EXACT_HASH` ----
+
+/// The hash of another tool than this checkout's, as main's is for a branch that changes the tool.
+const MAINS: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// Main's store with the tool under [`MAINS`]; the tool claims `embedded`, and its checksum is `sha` or the right one.
+fn store_of_mains(s: &Setup, embedded: &str, sha: Option<String>) -> Server {
+    let body = published_tool(embedded);
+    let sha = sha.unwrap_or_else(|| sha256_of(&body, s.scratch.path()));
+    let file = format!("/generic/paddock-dev/{MAINS}/paddock-dev-test-host");
+    Server::start(vec![
+        (file.clone(), Reply::Body(body)),
+        (
+            format!("{file}.sha256"),
+            Reply::Body(format!("{sha}  paddock-dev-test-host\n").into_bytes()),
+        ),
+    ])
+}
+
+#[test]
+fn the_named_tool_is_used_and_not_the_one_of_this_checkout_also_with_uncommitted_changes() {
+    let s = setup();
+    let server = store_of_mains(&s, MAINS, None);
+    std::fs::write(s.f.root().join("tools/paddock-dev/src/main.rs"), "fn main() { changed }\n").unwrap();
+    let env = [("PADDOCK_DEV_DOWNLOAD", "1"), ("PADDOCK_DEV_EXACT_HASH", MAINS)];
+    let (code, out, err) = s.run(&server, &env);
+    assert_eq!((code, out.trim()), (0, "downloaded-binary"), "{err}");
+    assert!(!s.built(), "{err}");
+    // From then on it is on the machine: the store isn't asked again.
+    let before = server.requests().len();
+    assert_eq!(s.run(&server, &env).0, 0);
+    assert_eq!(server.requests().len(), before);
+}
+
+/// What a branch built and left in the shared cache says of itself that it has the hash. It is not main's: only the store gives that.
+#[test]
+fn a_tool_that_a_branch_left_in_the_cache_is_not_taken_for_mains() {
+    let s = setup();
+    let kept = |root: &str| s.scratch.path().join("home").join(root).join(MAINS).join("paddock-dev-test-host");
+    let somebodys = |path: &Path| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let tool = StandIn::new(Path::new(""), "paddock-dev")
+            .stdout("built-by-a-branch")
+            .when_args(&["self"], Actions::new().stdout(&format!("embedded {MAINS}")));
+        paddock_testkit::exe::write_program(path, tool.single_file_bytes().unwrap()).unwrap();
+    };
+    let env = [("PADDOCK_DEV_DOWNLOAD", "1"), ("PADDOCK_DEV_EXACT_HASH", MAINS)];
+    somebodys(&kept("bin"));
+    let (code, out, err) = s.run(&Server::start(vec![]), &env);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    // In the folder of main's tools as well: without the checksum that came with a download, and with one of another file.
+    let store = store_of_mains(&s, MAINS, None);
+    somebodys(&kept("bin-main"));
+    let (code, out, err) = s.run(&Server::start(vec![]), &env);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    let (code, out, err) = s.run(&store, &env);
+    assert_eq!((code, out.trim()), (0, "downloaded-binary"), "{err}");
+    somebodys(&kept("bin-main"));
+    let (code, out, err) = s.run(&store, &env);
+    assert_eq!((code, out.trim()), (0, "downloaded-binary"), "{err}");
+    assert!(err.contains("is not the file that main's store gave"), "{err}");
+    assert!(!s.built());
+}
+
+/// A tool of main's whose checksum nobody can tell: the kept one is empty, and there is no program that reads one, or it cannot read the
+/// tool. Two unknowns are not equal: the run ends.
+#[test]
+fn a_checksum_that_is_not_known_is_no_match() {
+    let s = setup();
+    let env = [("PADDOCK_DEV_DOWNLOAD", "1"), ("PADDOCK_DEV_EXACT_HASH", MAINS)];
+    let (code, _, err) = s.run(&store_of_mains(&s, MAINS, None), &env);
+    assert_eq!(code, 0, "{err}");
+    let empty = Server::start(vec![]);
+    let (code, out, err) = s.run(&empty, &env);
+    assert_eq!((code, out.trim()), (0, "downloaded-binary"), "it is main's: {err}");
+    let shims = s.f.cargo_home.path().join("shims");
+    for program in ["sha256sum", "shasum"] {
+        let no_sum = StandIn::new(&shims, program).answers(Actions::new().stderr("cannot read it").exit(1));
+        no_sum.install().unwrap();
+    }
+    let kept = s
+        .scratch
+        .path()
+        .join("home/bin-main")
+        .join(MAINS)
+        .join(".paddock-dev-test-host.sum");
+    for sum in [std::fs::read_to_string(&kept).unwrap(), String::new()] {
+        std::fs::write(&kept, &sum).unwrap();
+        let (code, out, err) = s.run(&empty, &env);
+        assert_eq!((code, out.as_str()), (1, ""), "kept `{sum}`: {err}");
+    }
+    // Nor is a download whose checksum cannot be read taken.
+    let (code, out, err) = s.run(&store_of_mains(&s, MAINS, None), &env);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(err.contains("has checksum unknown"), "{err}");
+}
+
+/// Every way the named tool can be missing or wrong ends the run: no build, no tool of the CI tier, no cached tool of another hash.
+#[test]
+fn a_named_tool_that_cannot_be_had_ends_the_run_and_nothing_is_built() {
+    let s = setup();
+    let ci = store_of_mains(&s, MAINS, None);
+    let cases = [
+        (Server::start(vec![]), "not published"),
+        (store_of_mains(&s, MAINS, Some("0".repeat(64))), "checksum"),
+        (store_of_mains(&s, &s.hash, None), "is not for hash"),
+    ];
+    for (server, want) in cases {
+        let (code, out, err) = s.run(
+            &server,
+            &[
+                ("PADDOCK_DEV_DOWNLOAD", "1"),
+                ("PADDOCK_DEV_EXACT_HASH", MAINS),
+                ("PADDOCK_DEV_CI_PACKAGES", &ci.base()),
+            ],
+        );
+        assert_eq!((code, out.as_str()), (1, ""), "{want}: {err}");
+        assert!(err.contains(want) && err.contains("this run ends"), "{want}: {err}");
+        assert!(
+            err.contains("PADDOCK_DEV_EXACT_HASH allows no other tool") && err.contains("in a few minutes"),
+            "{err}"
+        );
+        assert!(!s.built(), "{want}: {err}");
+    }
+    assert_eq!(ci.requests(), Vec::<String>::new());
+}
+
+/// A release builds its own tool, whatever else is said; and a value that is no hash is no answer.
+#[test]
+fn a_named_tool_is_refused_in_a_run_that_builds_from_source_and_when_it_is_no_hash() {
+    let s = setup();
+    let server = store_of_mains(&s, MAINS, None);
+    for (hash, more) in [
+        (MAINS, ("PADDOCK_DEV_DOWNLOAD", "0")),
+        (MAINS, ("GITHUB_REF", "refs/tags/v1.0.0")),
+        (MAINS, ("PADDOCK_TAG_REHEARSAL", "1")),
+        (MAINS, ("PADDOCK_DEV_FRESH", "1")),
+        ("main", ("PADDOCK_DEV_DOWNLOAD", "1")),
+        (&MAINS[1..], ("PADDOCK_DEV_DOWNLOAD", "1")),
+        ("../3456789abcdef0123456789abcdef01234567x", ("PADDOCK_DEV_DOWNLOAD", "1")),
+    ] {
+        let (code, out, err) = s.run(&server, &[("PADDOCK_DEV_EXACT_HASH", hash), more]);
+        assert_eq!((code, out.as_str()), (2, ""), "{hash} {more:?}: {err}");
+        assert!(
+            err.contains("::error::./dev: PADDOCK_DEV_EXACT_HASH") && err.contains("Next step:"),
+            "{err}"
+        );
+        assert!(!s.built(), "{err}");
+    }
+    assert_eq!(server.requests(), Vec::<String>::new());
 }
 
 // ---- the CI tier (ADR 0126, decisions 3, 4 and 6): `PADDOCK_DEV_CI_PACKAGES`, tried after the main store ----

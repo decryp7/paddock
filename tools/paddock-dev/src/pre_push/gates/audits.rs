@@ -83,12 +83,7 @@ pub(super) fn member_audits(change: &Change, facts: &Facts) -> Planned {
     };
     // The build folder goes in as cargo configuration, never as `CARGO_TARGET_DIR` (sccache hashes it: crate::cargo_target). `cargo nextest`
     // is not a builtin cargo subcommand, so `with_target_dir` would not place it; nextest takes `--config` itself, after `run`.
-    let dir = match (&facts.target_dir, &facts.kept_targets) {
-        (Some(d), _) => Some(d.trim_end_matches('/').to_string()),
-        (None, Some(k)) => Some(format!("{}/tools-paddock-dev", k.trim_end_matches('/'))),
-        (None, None) => None,
-    };
-    if let Some(dir) = dir {
+    if let Some(dir) = super::named_build_dir(facts, "tools/paddock-dev") {
         g.args.splice(2..2, ["--config".to_string(), cargo_target::config_value(&dir)]);
     }
     if !facts.member_gate {

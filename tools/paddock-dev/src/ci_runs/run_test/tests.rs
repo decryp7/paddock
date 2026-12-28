@@ -13,6 +13,7 @@ fn args(os: Os, ws: &str, filter: &str, stress: u32, git_ref: &str, max: &str) -
         filter: Some(filter.into()),
         stress: Some(stress),
         rehearsal: false,
+        own_tool: false,
         git_ref: git_ref.into(),
         max: max.into(),
         repo: "example/paddock".into(),
@@ -31,7 +32,7 @@ fn a_request_is_checked_and_its_inputs_are_the_declared_ones_in_order() {
     assert_eq!(r.git_ref, "fix/x");
     assert_eq!(r.workspace, "tools/paddock-dev");
     assert_eq!(r.max, Duration::from_secs(7200));
-    let inputs = r.inputs();
+    let inputs = r.inputs(&Tool::Mains("ab12".into()));
     assert_eq!(inputs.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), INPUTS);
     assert_eq!(
         inputs,
@@ -40,10 +41,137 @@ fn a_request_is_checked_and_its_inputs_are_the_declared_ones_in_order() {
             ("workspace", "tools/paddock-dev"),
             ("filter", "test(=a::b)"),
             ("stress", "3"),
-            ("rehearsal", "false")
+            ("rehearsal", "false"),
+            ("tool_hash", "ab12"),
+            ("own_tool", "")
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()))
     );
+}
+
+/// Whose tool each kind of run gets, and what a measurement branch is told: it never runs with its own.
+#[test]
+fn a_run_uses_mains_tool_and_a_measurement_branch_never_another_one() {
+    let main = || Ok("ab12".to_string());
+    let no_main = || Err("origin/main is unknown here".to_string());
+    let yes = |_: &str| Ok(true);
+    let no = |_: &str| Ok(false);
+    let down = |_: &str| Err("no answer".to_string());
+    type Main<'a> = &'a dyn Fn() -> Result<String, String>;
+    type Store<'a> = &'a dyn Fn(&str) -> Result<bool, String>;
+    let choose = |git_ref: &str, knows: bool, main: Main<'_>, store: Store<'_>| {
+        let mut a = ok_args();
+        a.git_ref = git_ref.into();
+        choose_tool(&parse(&a).unwrap(), knows, main, &mut |h| store(h))
+    };
+    let cases: [(bool, Main<'_>, Store<'_>, Option<&str>); 5] = [
+        (true, &main, &yes, None),
+        (
+            true,
+            &main,
+            &no,
+            Some("isn't published for windows yet: start it again in a few minutes"),
+        ),
+        (true, &main, &down, Some("is not known: no answer")),
+        (true, &no_main, &yes, Some("origin/main is unknown here")),
+        (false, &main, &yes, Some("merge origin/main into the branch")),
+    ];
+    for (knows, main, store, why) in cases {
+        let (fix, measure) = (choose("fix/x", knows, main, store), choose("measure/x", knows, main, store));
+        assert_eq!(choose("trial/measure/x", knows, main, store).is_ok(), measure.is_ok());
+        match why {
+            None => {
+                assert_eq!(fix, Ok(Tool::Mains("ab12".into())));
+                assert_eq!(measure, fix);
+            }
+            Some(why) => {
+                assert!(matches!(&fix, Ok(Tool::Own(w)) if w.contains(why)), "{why}: {fix:?}");
+                assert!(measure.unwrap_err().contains(why), "{why}");
+            }
+        }
+    }
+}
+
+/// A branch may ask for its own tool, and nobody then asks for main's; a measurement branch may not, in either of the two ways.
+#[test]
+fn a_branch_may_ask_for_its_own_tool_and_a_measurement_branch_may_not() {
+    let nobody = || -> Result<String, String> { panic!("main's tool was asked for") };
+    for flag in ["--own-tool", "--rehearsal"] {
+        let mut a = ok_args();
+        a.own_tool = flag == "--own-tool";
+        a.rehearsal = flag == "--rehearsal";
+        let got = choose_tool(&parse(&a).unwrap(), true, &nobody, &mut |_| panic!("the store was asked"));
+        assert!(matches!(got, Ok(Tool::Own(_))), "{got:?}");
+        for git_ref in ["measure/x", "refs/heads/trial/measure/x"] {
+            a.git_ref = git_ref.into();
+            let e = parse(&a).unwrap_err();
+            assert!(e.contains(flag) && e.contains("write the proof as a test of the function"), "{e}");
+        }
+    }
+}
+
+#[test]
+fn only_an_answer_of_the_store_says_whether_the_tool_is_there() {
+    for os in [Os::Linux, Os::Macos, Os::Windows] {
+        for (answer, want) in [
+            (Ok("sum  file".to_string()), Ok(true)),
+            (Err("curl: (22) The requested URL returned error: 404 ".to_string()), Ok(false)),
+            (Err("curl: (22) The requested URL returned error: 401 ".to_string()), Err(())),
+        ] {
+            let mut store = Store {
+                answer,
+                asked: String::new(),
+            };
+            let got = is_published(&mut store, "https://gitea.invalid/", "t", os, "ab12");
+            assert_eq!(got.map_err(|_| ()), want);
+            let file = os.tool_file();
+            assert_eq!(
+                store.asked,
+                format!("https://gitea.invalid/api/packages/paddock-build-inputs/generic/paddock-dev/ab12/{file}.sha256")
+            );
+        }
+    }
+}
+
+/// A branch whose actions need the branch's own tool sees a red run in which nothing started: it is told what may be the way.
+#[test]
+fn a_run_in_which_no_test_started_names_the_own_tool_as_a_way() {
+    let mut f = served(GREEN, "success", false);
+    let mut report = read(&mut client(&mut f), 7, 2).unwrap();
+    let mains = Tool::Mains("ab12".into());
+    report.verdict = Verdict::Red;
+    assert_eq!(own_tool_hint(&mains, "fix/x", &report), None, "its tests ran");
+    report.stress = StressLog::default();
+    let hint = own_tool_hint(&mains, "fix/x", &report).unwrap();
+    assert!(hint.contains("run it again with --own-tool"), "{hint}");
+    let hint = own_tool_hint(&mains, "measure/x", &report).unwrap();
+    assert!(hint.contains("a measurement branch cannot use its own"), "{hint}");
+    assert_eq!(own_tool_hint(&Tool::Own("why".into()), "fix/x", &report), None);
+}
+
+/// A store with one answer.
+struct Store {
+    answer: Result<String, String>,
+    asked: String,
+}
+
+impl crate::http::Http for Store {
+    fn get_json(&mut self, _: &str, _: &str) -> Result<serde_json::Value, String> {
+        unreachable!()
+    }
+    fn get_text(&mut self, url: &str, _: &str) -> Result<String, String> {
+        self.asked = url.to_string();
+        self.answer.clone()
+    }
+}
+
+/// The step's own text and a test's output are no answer.
+#[test]
+fn whose_tool_ran_is_read_from_the_line_that_the_job_printed() {
+    let log = "2026-12-27T10:00:00.1Z   echo \"::notice::run-test: ./dev is $whose\"\n\
+               2026-12-27T10:00:01.1Z ::notice::run-test: ./dev is main's tool ab12\n";
+    assert_eq!(tool_line(log).as_deref(), Some("main's tool ab12"));
+    assert_eq!(tool_line("    ::notice::run-test: ./dev is x\n"), None);
 }
 
 #[test]
@@ -51,7 +179,10 @@ fn a_rehearsal_is_sent_and_a_branch_whose_workflow_does_not_know_it_is_refused()
     let mut a = ok_args();
     a.rehearsal = true;
     let req = parse(&a).unwrap();
-    assert!(req.inputs().contains(&("rehearsal".to_string(), "true".to_string())));
+    assert!(
+        req.inputs(&Tool::Own("why".into()))
+            .contains(&("rehearsal".to_string(), "true".to_string()))
+    );
     let read = |wf: &'static str| {
         move |p: &str| {
             let text = match p {
@@ -63,7 +194,9 @@ fn a_rehearsal_is_sent_and_a_branch_whose_workflow_does_not_know_it_is_refused()
         }
     };
     let new = "on:\n  workflow_dispatch:\n    inputs:\n      rehearsal:\n        type: boolean\n";
-    assert_eq!(check_tree(&read(new), &req), Ok(()));
+    assert_eq!(check_tree(&read(new), &req), Ok(false));
+    let both = "on:\n  workflow_dispatch:\n    inputs:\n      tool_hash:\n        type: string\n      rehearsal:\n        type: boolean\n";
+    assert_eq!(check_tree(&read(both), &req), Ok(true), "it can be told to use main's tool");
     // An input the workflow does not declare is not seen by it: the run would be an ordinary one and read as a rehearsal (ER-33).
     for old in [
         "on:\n  workflow_dispatch:\n    inputs:\n      os:\n",
@@ -74,7 +207,7 @@ fn a_rehearsal_is_sent_and_a_branch_whose_workflow_does_not_know_it_is_refused()
         assert!(e.contains("--rehearsal"), "{e}");
     }
     // Without the flag such a branch still runs.
-    assert_eq!(check_tree(&read("on: {}\n"), &parse(&ok_args()).unwrap()), Ok(()));
+    assert_eq!(check_tree(&read("on: {}\n"), &parse(&ok_args()).unwrap()), Ok(false));
 }
 
 #[test]
@@ -217,7 +350,7 @@ fn the_tree_must_have_the_workflow_a_cargo_workspace_and_a_ci_profile() {
     let wf = (".gitea/workflows/run-test.yml", "on: workflow_dispatch");
     let manifest = ("crates/Cargo.toml", "[workspace]\nmembers = []\n");
     let ci = ("crates/.config/nextest.toml", "[profile.ci]\nretries = 1\n");
-    assert_eq!(check_tree(&tree(&[wf, manifest, ci]), &req), Ok(()));
+    assert_eq!(check_tree(&tree(&[wf, manifest, ci]), &req), Ok(false));
     let cases: [(&[(&str, &str)], &str); 5] = [
         (&[manifest, ci], "run-test.yml is not on fix/x"),
         (&[wf, ci], "crates/Cargo.toml is not on fix/x"),

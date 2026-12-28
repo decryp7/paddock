@@ -1,6 +1,6 @@
 # Amendment to ADR 0087 (2026-11-16, draft): the other-OS member gate runs on the real CI runners
 
-- Status: Proposed 2026-11-16. **Decided by the user on 2026-11-16: real runners**, as merge queues and merge trains do. The step
+- Status: Overtaken by the change of 2026-11-25, named below (user, 28 December 2026). Proposed 2026-11-16. **Decided by the user on 2026-11-16: real runners**, as merge queues and merge trains do. The step
   is built and report-only (ER-41).
 - **Superseded 2026-11-25 (user decision):** the step never ran (it needed `PADDOCK_TRIAL_DIR` and stayed report-only) and is
   removed with `merge_check/other_os.rs`. The member gate (`./dev check --pre-push --member-gate`) now runs the full nextest `ci`

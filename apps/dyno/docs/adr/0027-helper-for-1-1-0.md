@@ -13,7 +13,7 @@
 - Related:
   - Amends ADR [0016](0016-privileged-helper-install-and-ipc.md) (install on a click and the closed request list stay; the
     single authorised user, the per-user token and the private `dyno-ipc` are replaced) and ADR
-    [0022](0022-helper-installed-with-the-app.md) (Proposed, revision 3). This record is the 1.1.0 plan; it adopts 0022's
+    [0022](0022-helper-installed-with-the-app.md) (revision 3, overtaken by this record). This record is the 1.1.0 plan; it adopts 0022's
     read set, scope and trust rules, and defers 0022's packaging and helper-run updates (D1).
   - Keeps ADR [0006](0006-privileged-helper-and-observe-only.md) point 3 (the app and the agent never run elevated) and ADR
     [0021](0021-monitoring-only.md) (monitoring only: the helper changes nothing except installing or removing itself and the
@@ -64,7 +64,7 @@ The helper answers C1 to C10. C11 to C14 stay outside it (section 6, D6).
 - `crates/paddock-ipc`: endpoints with an SDDL (Pitcrew's service pipe: `SY`, `BA`, `OW`, `IU`) and `peer_uid`. Dyno still runs
   on its copy `dyno-ipc`, registered in `docs/known-copies.toml` with `delete_by = "dyno-v1.1.0"`.
 - `crates/paddock-runtime` (pinned catalogue, `paddock-download` with hashing while writing) and `paddock-net` (opt-in egress).
-- ADR 0022 (Proposed): the read requests `Processes`, `Traffic`, `Counters`, `MemoryModules` with caps, field allow-list and
+- ADR 0022 (overtaken by this record): the read requests `Processes`, `Traffic`, `Counters`, `MemoryModules` with caps, field allow-list and
   path redaction; scope U3 and the policy file; the protected-location rule; `HelperState`; per-machine packaging; helper-run
   updates with a Dyno-only key (open P1: "Keep the family key for now" makes `Update` unsafe).
 

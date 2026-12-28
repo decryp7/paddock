@@ -1,7 +1,7 @@
 # 30. Every unexplained browser abort names the causes it ruled out, in one driver
 
-- Status: Proposed (2026-10-29). Decisions 1 to 3 after review; sub-decision 4 (reload once) Proposed until a Windows CI
-  failure shows "network service restarted"
+- Status: Accepted (user, 28 December 2026): decisions 1 to 3. Sub-decision 4 (reload once) is dropped. Decision 5 was not part of the
+  question. Proposed 2026-10-29.
 - Date: 2026-10-29
 - Related: rule 40 / ER-21 (recurring bugs mean a missing design rule), ER-12 (no retries for flaky tests), ER-14 (tests
   touch only what they started), rules 42/43 (share first); `docs/plans/shared-next.md` X14 (`paddock-chromium` replaces
@@ -57,17 +57,13 @@ real-browser tests take turns (1 of 13 Windows jobs since the first-navigation f
    change or go between Chrome versions; a browser that does not answer it gives "unknown") and costs about 24 ms on a
    loaded Mac (measured in review). The page looks the service up right before each load and again after an
    unexplained abort, each bounded by what is left of the load's time budget. Nothing is cached: a cached process would
-   blame a restart while the page sat idle on a later abort, which is exactly the false evidence sub-decision 4 must
-   never see.
+   blame a restart while the page sat idle on a later abort, which would be false evidence.
 3. **Each named cause has a real-browser test that drives it on purpose,** with no timing: the network service is
    ended while the first request is held at a local server (`a_load_the_network_service_lost_names_the_restart`; before
    the kill the test checks that the process is a descendant of the browser it launched, ER-14), and a 204 never blames
    the service (`an_answered_abort_never_blames_the_network_service`). Pure parts have unit tests.
-4. **Sub-decision, Proposed: reload once after a loss.** When the service restarted under a load, `Page::navigate` loads
-   the page once more within the same budget. This is product behaviour on a detected browser-internal cause, not a
-   test retry. It is held back until a Windows CI failure shows "network service restarted": then it is the measured
-   cause and the reload lands. A reload sends the same GET twice; the driver only ever reads pages, but a server that
-   counts requests sees two.
+4. **Dropped, 28 December 2026: reload once after a loss.** It was never built. A second try could hide a real fault. And the cause that it
+   was meant for was not the one: in CI run 7158 the load was lost while the network service stayed the same process ([ADR 0033](0033-processes-by-identity-never-by-a-bare-pid.md)).
 5. **One driver.** Mechanisms like these live in `paddock-chromium` only. Spotter and Debrief get them by moving onto
    `paddock-chromium` (X14), not by another hand copy.
 
@@ -75,7 +71,7 @@ real-browser tests take turns (1 of 13 Windows jobs since the first-navigation f
 
 - **Diagnostics first (chosen):** decisions 1 to 3 land now; the next Windows failure says whether the service restarted.
 - **Reload right away:** would make the Windows leg green if the guess is right, and hide the cause if it is wrong.
-  Kept as sub-decision 4.
+  It was sub-decision 4, which is dropped.
 - **Serialise the real-browser tests** with a nextest test group (`max-threads = 1`), as Spotter does: the data (4 of 8
   failures with four browsers at once, 1 of 13 taking turns) says concurrency matters. It treats the test, not the
   product, and runs the four tests one after another; a fallback if the cause turns out to be load.

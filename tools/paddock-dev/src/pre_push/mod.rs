@@ -40,6 +40,7 @@ pub mod xwin_env;
 
 /// How many earlier runs' log folders are kept beside the current one.
 const KEEP_RUN_LOGS: usize = 20;
+pub mod build_folders;
 pub mod deny;
 pub mod detached_slow;
 pub mod exec;
@@ -60,6 +61,7 @@ pub mod row_timings;
 pub mod skip;
 pub mod train_split;
 
+use self::build_folders::BuildsIn;
 use crate::git::{Git, state_dir};
 use crate::git_ask::Ancestry;
 use crate::plan::{Request, planned_with_graph};
@@ -639,13 +641,15 @@ fn command_in(
         .map_err(not_known("which commit is checked out"))?;
     let clean = uncommitted(&root)? == 0;
     let _checkout;
-    let mut kept_targets = None;
+    // Where the rows build when the caller names no folder.
+    let builds;
     let work = match pushed.first() {
         Some(sha) if head_sha.as_deref() == Some(sha.as_str()) && clean => {
             notes.push(format!(
                 "checking the pushed commit {} (it is HEAD of a clean tree)",
                 &sha[..sha.len().min(12)]
             ));
+            builds = build_folders::of_tree(&root, &|k| env.get(k).cloned())?;
             root.clone()
         }
         Some(sha) => {
@@ -663,13 +667,14 @@ fn command_in(
                 c.path.display(),
                 base.join("targets").display()
             ));
-            kept_targets = Some(base.join("targets").to_string_lossy().to_string());
+            builds = BuildsIn::Shared(base.join("targets"));
             let p = c.path.clone();
             _checkout = c;
             p
         }
         None => {
             notes.push("checking the working tree as it is, not a pushed commit (the hook checks the commit being pushed)".into());
+            builds = build_folders::of_tree(&root, &|k| env.get(k).cloned())?;
             root.clone()
         }
     };
@@ -729,7 +734,7 @@ fn command_in(
             "the self-check rows (gates-register, goldens) run with the tree's own tool {t} (decision 766 a)"
         ));
     }
-    facts.kept_targets = kept_targets;
+    facts.builds = builds;
     // The member gate's tests narrow each workspace to the packages the change reaches, exactly as CI's member run does (one copy).
     facts.test_filters = gates::workspaces(&plan)
         .into_iter()
@@ -839,6 +844,7 @@ fn command_in(
     if args.dry_run {
         return Ok(dry_run(&planned));
     }
+    build_folders::record(&facts.builds, &planned)?;
     // The gates run on the real machine, or on the executor a test gives: in a unit test the dev binary the gates start is the
     // test harness itself (exec.rs, `harness_as_gate`).
     let ex: &dyn exec::Exec = given.unwrap_or(&real);
@@ -989,9 +995,9 @@ fn command_in(
     log_queue_times(&state, checked.as_deref(), &base, &timings);
     // The kept build folders of the throw-away worktrees stay bounded (kept.rs): stale incremental state goes, a folder a build
     // holds is skipped.
-    if let Some(targets) = &facts.kept_targets {
+    if let BuildsIn::Shared(targets) = &facts.builds {
         let mut said = Vec::new();
-        kept::prune_all(&env, Path::new(targets), std::time::SystemTime::now(), &mut said);
+        kept::prune_all(&env, targets, std::time::SystemTime::now(), &mut said);
         for line in String::from_utf8_lossy(&said).lines() {
             eprintln!("pre-push: {line}");
         }
@@ -2315,7 +2321,7 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         conformance_env: None,
         windows_clippy: windows,
         member_gate: false,
-        kept_targets: None,
+        builds: BuildsIn::Checkout,
         pitwall_tests: tests,
         dev_exe: ex.dev_program(),
         tree_exe: None,

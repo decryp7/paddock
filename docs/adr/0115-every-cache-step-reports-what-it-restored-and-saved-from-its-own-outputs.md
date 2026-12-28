@@ -1,6 +1,6 @@
 # 0115. Every cache step reports what it restored and saved, from its own outputs
 
-- Status: Proposed 2026-11-22 (the fix in the same change is user-approved 2026-11-22; ER-21 asks for this redesign with it).
+- Status: Accepted (user, 28 December 2026). Proposed 2026-11-22 (the fix in the same change is user-approved 2026-11-22; ER-21 asks for this redesign with it).
 - Date: 2026-11-22
 - Related: ER-21 (a recurring class gets a redesign), ER-27 (logs explain failures), ER-33 (a check needs a positive control; "not
   measured" is not a pass), ER-37 (common practice), ER-41 (new checks start report-only), ER-44 (a complete fix); ADR 0111 (keyed

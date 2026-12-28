@@ -1,6 +1,6 @@
 # 2. Declarative view contributions: plugins describe, host apps render
 
-- Status: proposed (2026-10-23)
+- Status: Accepted (user, 28 December 2026). Proposed 2026-10-23.
 - Related: ADR 0001; `@decryp7/paddock-ui` (Angular); Pacenotes architecture-direction ("plugins never ship web code")
 
 ## Context
@@ -11,9 +11,9 @@ no-`innerHTML` rule, theming, accessibility and the "Angular does not re-impleme
 
 ## Decision
 
-A plugin returns a **`ViewDoc`**: pure data, validated in Rust (`paddock-view`), rendered by a generic Angular
-`<pd-view>` component set in `@decryp7/paddock-ui`, with every text bound as text, never HTML. The same JSON schema is
-mirrored in `paddock-ui`'s TypeScript types in the same change (AGENTS.md contract rule).
+A plugin returns a **`ViewDoc`**: pure data, validated in Rust (`paddock-view`) and drawn by one shared GPUI part of the app, with
+every text shown as text, never as markup. (Changed 28 December 2026: this said an Angular component set, `<pd-view>`. GPUI draws the page,
+not Angular; the plan for the move, roadmap 934, counts on this record. No plugin changes for it, because a plugin only sends data.)
 
 ```rust
 pub struct ViewDoc { pub schema: u16, pub title: String, pub root: Node, pub etag: u64 }
@@ -22,7 +22,7 @@ pub enum Node {
     Text { text: String, tone: Tone, style: TextStyle },          // plain text; Markdown is NOT supported
     Table(Table), Tree(Tree), Graph(Graph), Diagram(Diagram),
     Form(Form), ReviewList(ReviewList), Matrix(Matrix),
-    Chart(ChartSpec),            // data series + kind; the host draws with ECharts
+    Chart(ChartSpec),            // data series + kind; the host draws it
     Badge { text: String, tone: Tone }, Progress { value: f32, label: String },
     Empty { icon: Icon, title: String, hint: String, action: Option<ActionRef> },
     NeedsAi(NeedsAi),            // the standard "Needs local AI" state (ADR 0004); the host shows the reason and its own Open AI settings
@@ -51,8 +51,8 @@ opens in the OS browser; paths in forms are `GrantRef`s chosen via the host's di
 form never auto-submits. Views are read-only unless the plugin has the matching permission; write-capable actions are marked
 `writes: true` in the manifest so the UI can badge them and Pacenotes never exposes them over MCP.
 
-**Theming and a11y:** nodes carry semantic tone (`Neutral | Info | Good | Warn | Bad`), never colours; the renderer maps to CSS
-custom properties and the CVD-validated palette. Every interactive node has a text label.
+**Theming and a11y:** nodes carry semantic tone (`Neutral | Info | Good | Warn | Bad`), never colours; the renderer maps it to the
+app's theme and the CVD-validated palette. Every interactive node has a text label.
 
 ## Consequences
 
@@ -63,4 +63,4 @@ custom properties and the CVD-validated palette. Every interactive node has a te
 
 ## Open questions
 
-Graph layout: host-side layered layout (elkjs) vs plugin-supplied coordinates for large diagrams; draw.io round-trip stays a plugin concern.
+Graph layout: a layered layout made by the host vs plugin-supplied coordinates for large diagrams; draw.io round-trip stays a plugin concern.

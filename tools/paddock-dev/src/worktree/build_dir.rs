@@ -27,6 +27,18 @@ pub fn worktree_of(repo: &Repo, cwd: &Path) -> Result<PathBuf, CliError> {
     Ok(top)
 }
 
+/// The name of a workspace in the name of its build folder, from its path in the repository: `apps/debrief` is `debrief`, `tools/paddock-dev` is
+/// `paddock-dev`, `apps/shell-demo/src-tauri` is `shell-demo-src-tauri`. A name stays as it is, so the push check and a builder who types one
+/// share a folder.
+pub fn workspace_name(workspace: &str) -> String {
+    let path = workspace.trim_end_matches('/');
+    ["apps/", "tools/"]
+        .iter()
+        .find_map(|group| path.strip_prefix(group))
+        .unwrap_or(path)
+        .replace('/', "-")
+}
+
 /// The folder for `workspace` in `worktree` under `dev_targets`: `<dev-targets>/<worktree key>-<workspace>`.
 pub fn folder_for(dev_targets: &Path, worktree: &Path, workspace: &str) -> PathBuf {
     dev_targets.join(format!("{}-{workspace}", crate::kept_folders::worktree_key(worktree)))
@@ -36,6 +48,7 @@ pub fn folder_for(dev_targets: &Path, worktree: &Path, workspace: &str) -> PathB
 /// `build-dir` prints and what other commands that build for the worktree (`./dev debrief test-setup`) use, so the folder has one
 /// derivation (ER-22).
 pub fn folder(repo: &Repo, workspace: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<(PathBuf, PathBuf), CliError> {
+    let workspace = &workspace_name(workspace);
     check_name(workspace)?;
     let cwd = std::env::current_dir().map_err(|e| CliError::failure(format!("Cannot read the current folder: {e}.")))?;
     let worktree = worktree_of(repo, &cwd)?;
@@ -98,7 +111,8 @@ fn own_build_folder(dir: &Path, dev_targets: &Path) -> Result<Option<PathBuf>, S
 }
 
 /// `build-dir <workspace>`: makes the folder, gives it the owner record that links it to the current worktree (an existing record is
-/// only touched) and prints its path, nothing else, so `--config build.target-dir="$(./dev worktree build-dir crates)"` works.
+/// only touched) and prints its path, nothing else, for `--config "build.target-dir='$(./dev worktree build-dir crates)'"`
+/// (cargo refuses the path without the inner quotes).
 /// With `windows_lint` it prints the folder of the Windows lint inside it.
 pub fn run(repo: &Repo, workspace: &str, windows_lint: bool, env: &dyn Fn(&str) -> Option<String>) -> Result<Report, CliError> {
     let (worktree, mut dir) = folder(repo, workspace, env)?;

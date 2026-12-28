@@ -58,16 +58,16 @@ id = "worktree-build"
 path = "<dev-targets>/<worktree key>-<workspace> (printed by `./dev worktree build-dir <workspace>`; with `--windows-lint` the folder `xwin` in it), and any folder directly in <dev-targets> that a `./dev run -- cargo ...` names as its build folder"
 shared_by = "one worktree and one workspace of it (the folder an agent hands cargo as `--config build.target-dir`)"
 key = "the worktree (kept_folders::worktree_key: its folder name and a hash of its resolved path) and the workspace name"
-lock = "cargo's own build lock for one build; one agent builds in its worktree"
-owner = "./dev worktree build-dir, or ./dev run for a folder named by hand that has no record yet (owner record kind build, link = the worktree)"
+lock = "cargo's own build lock for one build; one agent builds in its worktree; rows of a push check that share a folder take turns through the push's folder lock"
+owner = "./dev worktree build-dir, the push check of a worktree's clean HEAD or of its working tree (pre_push/build_folders.rs), or ./dev run for a folder named by hand that has no record yet (owner record kind build, link = the worktree)"
 cap = "none per folder; ./dev health warns at 70% disk naming the biggest kept folders and prunes the oldest build output at 85% (decision 805); ./dev disk check warns under 200 GiB free and refuses a heavy step under 50 GiB; the landing step drops a train's worktrees with their folders (user decision 235, 2026-12-03: 267 of 280 were never dropped, about 520 GiB went by hand)"
 eviction = "./dev worktree drop, clean and `clean --landed` remove it through the owner record (kept_folders::evict_for_worktree); ./dev disk clean removes it after 7 days without a write (safe_remove/leftover.rs)"
 per_worktree = true
-sites = ["tools/paddock-dev/src/worktree/build_dir.rs"]
+sites = ["tools/paddock-dev/src/worktree/build_dir.rs", "tools/paddock-dev/src/pre_push/build_folders.rs"]
 
 [[entry]]
 id = "ready-check-lane-builds"
-path = "a `merge ready-check` lane's build folders, one per workspace: <dev-targets>/wt/ready-check-lane-<k>/<workspace>/target, and its gen-check workspace folders and `worktree build-dir` folders (entries gen-check and worktree-build, found by their owner records)"
+path = "a `merge ready-check` lane's build folders, one per workspace: its `worktree build-dir` folders (entry worktree-build), where its rows build, and its gen-check workspace folders (entry gen-check), both found by their owner records; and <dev-targets>/wt/ready-check-lane-<k>/<workspace>/target, where the rows built before roadmap 1783"
 shared_by = "one lane and one workspace: the branches one `merge ready-check` run checks in that lane, then the next run that takes the lane (user decision 368: only a lane's first build is cold)"
 key = "the lane and the workspace; never shared by the lanes, because cargo judges a path crate fresh by mtimes and `reset --hard` keeps the mtime of a file it does not rewrite, so a folder another lane built could pass for this lane's tree (the gen-check defect, train ai)"
 lock = "the lane's lock (`<git common dir>/paddock/ready-check/lane-<k>.lock`, paddock_proc::InstanceLock), held by the run for the lane's whole use: the reset, the merge, every row's build and use, and the cap; cargo's own lock beneath it"
@@ -128,8 +128,8 @@ sites = []
 [[entry]]
 id = "pre-push-targets"
 path = "<worktree root>/pre-push/targets/<workspace> (and <workspace>/xwin for the Windows lint)"
-shared_by = "every agent's push gate"
-key = "the workspace; every push builds a throw-away checkout of the pushed commit, so its files are newer than any earlier build and cargo's mtime check always rebuilds them (the gen-check defect cannot occur)"
+shared_by = "the push gate of every commit that is not a worktree's clean HEAD"
+key = "the workspace; such a push builds a throw-away checkout of the pushed commit, so its files are newer than any earlier build and cargo's mtime check always rebuilds them (the gen-check defect cannot occur)"
 lock = "one lock file per build folder (build-locks/), taken for the whole row, waited for outside the heavy slot (exec.rs lock_build_folder); cargo's own lock beneath it"
 owner = "./dev check --pre-push (pre_push/kept.rs)"
 cap = "20 GiB per folder (kept::CAP_GB, the CI host runners' cap_folder: incremental caches first, then the folder)"
@@ -171,10 +171,10 @@ sites = ["tools/paddock-dev/src/ci_runs/fix_items.rs"]
 
 [[entry]]
 id = "dev-tool-cache"
-path = "<PADDOCK_DEV_HOME or ~/.paddock-dev>/{bin,bin-source,held,locks,tools}/"
+path = "<PADDOCK_DEV_HOME or ~/.paddock-dev>/{bin,bin-main,bin-source,held,locks,tools}/"
 shared_by = "every worktree and job of the user on this host"
 key = "the hash of the tool's inputs (and, for the build folder, the compiler): content, never a time"
-lock = "one kernel file lock per hash for the whole build (`./dev`, locks/build-<hash>.lock), an atomic rename to publish, and a hard link held by each run that starts a cached tool (tool_cache::hold)"
+lock = "one kernel file lock per hash for the whole build (`./dev`, locks/build-<root>-<hash>.lock, on Windows one that Windows itself keeps, so it holds between copies of Git; <lock>.holder names the process that has it, for a person only), an atomic rename to publish, and a hard link held by each run that starts a cached tool (tool_cache::hold)"
 owner = "./dev (the wrapper) and tool_cache.rs"
 cap = "the newest-used entries (prune_cache keeps a fixed count); an entry used within a day is never pruned"
 eviction = "prune_cache in ./dev on every build, after `self sweep-holds` removed the holds whose run is gone (pid plus start time, tool_cache::sweep_holds; also swept by every new hold), judged only for holds of this machine's boot and pid namespace (named in the hold's name); a hold of another namespace, an old name without one, or an id that cannot be read goes only after a week; a hold that cannot be verified stays and is counted"
@@ -185,7 +185,7 @@ id = "dev-self-build"
 path = "<tools/paddock-dev>/target/rustc-<compiler> (PADDOCK_DEV_TARGET_DIR/rustc-<compiler> in a CI job)"
 shared_by = "one worktree (the default is inside the checkout); a CI job's own tools folder when PADDOCK_DEV_TARGET_DIR is set (ADR 0111)"
 key = "the worktree (by place) and the compiler (a folder per rustc, run 8027)"
-lock = "the per-hash build lock of dev-tool-cache for the whole build, then cargo's lock; no two jobs share the folder (ADR 0111)"
+lock = "the per-hash build lock of dev-tool-cache for the whole build, then the folder's own (.paddock-dev.lock in it, for two hashes that share it), then cargo's"
 owner = "./dev (the wrapper)"
 cap = ""
 eviction = "a folder of a compiler no longer installed goes a week after its last build; the folder of a dropped worktree goes with the worktree"
