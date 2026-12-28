@@ -810,34 +810,38 @@ mod tests {
 
     #[test]
     fn a_hole_of_the_base_stays_unless_the_range_changes_every_file_that_is_no_text() {
-        // The base holds `broken`; a reader names the first of them that is not left out. Those in `unread` git could not read.
-        let asked = |broken: &[&str], unread: &[&str], changed: Result<Vec<String>, String>| {
+        // The base holds `broken`: one reader names the first of them that is not left out, or several name theirs at once. Those in `unread`
+        // git could not read.
+        let asked = |at_once: bool, broken: &[&str], unread: &[&str], changed: Result<Vec<String>, String>| {
             let read = |without: &BTreeSet<String>| {
-                let first = broken.iter().find(|f| !without.contains(**f));
-                let hole = first.map(|f| ExtractError {
+                let most = if at_once { broken.len() } else { 1 };
+                let named: Vec<&&str> = broken.iter().filter(|f| !without.contains(**f)).take(most).collect();
+                let hole = |f: &&&str| ExtractError {
                     extractor: "code",
                     file: f.to_string(),
                     reason: "a reason".into(),
-                });
+                };
                 Ok(Read {
-                    holes: hole.into_iter().collect(),
-                    no_text: first.filter(|f| !unread.contains(f)).map(|f| f.to_string()).into_iter().collect(),
+                    holes: named.iter().map(hole).collect(),
+                    no_text: named.iter().filter(|f| !unread.contains(f)).map(|f| f.to_string()).collect(),
                     ..Read::default()
                 })
             };
             base_side(&read, &|| changed.clone())
         };
         let files = |f: &[&str]| Ok(f.iter().map(|f| f.to_string()).collect::<Vec<_>>());
-        let both = asked(&["a.rs", "b.rs"], &[], files(&["b.rs", "a.rs"])).unwrap();
-        assert_eq!(both.repaired.into_keys().collect::<Vec<_>>(), ["a.rs", "b.rs"]);
-        for (broken, unread, changed, named) in [
-            (&["a.rs"][..], &[][..], files(&["b.rs"]), "a.rs"),
-            (&["a.rs", "b.rs"], &[], files(&["a.rs"]), "b.rs"),
-            (&["a.rs"], &["a.rs"], files(&["a.rs"]), "a.rs"),
-            (&["a.rs"], &[], Err("git gave no answer".into()), "git gave no answer"),
-        ] {
-            let why = asked(broken, unread, changed).unwrap_err();
-            assert!(why.contains(named), "{why}");
+        for at_once in [false, true] {
+            let both = asked(at_once, &["a.rs", "b.rs"], &[], files(&["b.rs", "a.rs"])).unwrap();
+            assert_eq!(both.repaired.into_keys().collect::<Vec<_>>(), ["a.rs", "b.rs"]);
+            for (broken, unread, changed, named) in [
+                (&["a.rs"][..], &[][..], files(&["b.rs"]), "a.rs"),
+                (&["a.rs", "b.rs"], &[], files(&["a.rs"]), "b.rs"),
+                (&["a.rs"], &["a.rs"], files(&["a.rs"]), "a.rs"),
+                (&["a.rs"], &[], Err("git gave no answer".into()), "git gave no answer"),
+            ] {
+                let why = asked(at_once, broken, unread, changed).unwrap_err();
+                assert!(why.contains(named), "{at_once}: {why}");
+            }
         }
     }
 }
