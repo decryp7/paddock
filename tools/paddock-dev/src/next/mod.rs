@@ -251,7 +251,7 @@ fn red_at(runs: &[RunInfo], head: &str) -> Result<Option<RedRun>, String> {
             other => return Err(format!("run {} ended as {other:?}", run.id)),
         }
         if red.as_ref().is_none_or(|r| run.id < r.run) {
-            // conformance: dropped-error — a time that is none leaves the age out of the line; the finding stands without it
+            // A time that is none leaves the age out of the line; the finding stands without it.
             let since = crate::rfc3339::parse_ms(&run.created_at).map(|ms| (ms / 1000.0) as i64);
             red = Some(RedRun { run: run.id, since });
         }
