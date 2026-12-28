@@ -2041,24 +2041,6 @@ fn kept_hang_env(id: &'static str) -> Vec<(&'static str, String)> {
     ]
 }
 
-#[test]
-fn kept_clone_no_workflow_or_action_sets_the_clock_mark() {
-    // The clock mark is for tests: a job that set it would bound each phase by the general limit until a mark that never comes.
-    let mut seen = Vec::new();
-    let mut stack = vec![repo().join(".gitea")];
-    while let Some(dir) = stack.pop() {
-        for e in std::fs::read_dir(&dir).unwrap().flatten() {
-            let p = e.path();
-            if paddock_testkit::path::is_dir(&p) {
-                stack.push(p);
-            } else if std::fs::read_to_string(&p).is_ok_and(|t| t.contains("PADDOCK_KEPT_CLONE_CLOCK_MARK")) {
-                seen.push(p.display().to_string());
-            }
-        }
-    }
-    assert!(seen.is_empty(), "a workflow or action sets the tests' clock mark: {seen:?}");
-}
-
 /// One phase hangs (a git that sleeps on that phase's command) and only that phase has a short limit (1 s): it ends in a warning naming
 /// it, the job never fails, and no other phase can meet a limit (they keep the default, 900 s). The hanging git writes the clock mark
 /// as it starts (`PADDOCK_KEPT_CLONE_CLOCK_MARK`, ADR 0103 "Hang-point signal") and the 1 s counts from it on both sides, so the
@@ -2406,7 +2388,11 @@ fn guardian_machine(fx: &Fx, proc_exit: i32) {
     // cargo's artifact line; the nextest archive and the nextest run are the other two calls. All are recorded in `calls`, as `shim` does.
     let calls = || Actions::new().appends_with(&fx.p("calls").display().to_string(), "{name} {args} token={env:GITHUB_TOKEN}\n");
     let stand_in = fx.p("crates/target/debug/paddock-stand-in").display().to_string();
-    let run = calls().stdout_with("nextest tests: {args}");
+    // One of the tests could not look.
+    let blind = r#"{{"test":"leak::a","package":"parts","reason":"no gauge","next":"install one"}}"#;
+    let run = calls()
+        .stdout_with("nextest tests: {args}")
+        .appends_with("{env:PADDOCK_NOT_MEASURED_FILE}", &format!("{blind}\n"));
     let run = if proc_exit == 0 {
         run
     } else {
@@ -2532,8 +2518,13 @@ fn guardian_as_user_archives_the_unit_tests_and_runs_the_guardian_cases_under_ne
     let red = guardian_rust(&|fx| guardian_machine(fx, 3));
     assert_eq!(red.code, 1, "{red:?}");
     assert!(red.stdout.contains("The guardian's log:\nguardian said no"), "{red:?}");
-    // Neither run leaves its private folder behind.
+    // Neither run leaves its private folder behind, and each names the test that could not look.
     for run in [&seen, &red] {
+        assert!(
+            run.stdout.contains("could not look: parts leak::a: no gauge. Next: install one")
+                && run.stdout.contains("::warning::not measured: 1 tests (parts leak::a)"),
+            "{run:?}"
+        );
         assert!(!run.tree.iter().any(|l| l.contains("guardian-as-user.")), "{run:?}");
     }
     assert_eq!(red.stdout.lines().filter(|l| l.starts_with("::error::")).count(), 1, "{red:?}");

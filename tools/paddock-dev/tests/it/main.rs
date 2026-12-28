@@ -112,6 +112,7 @@ mod lists_merge;
 mod locks;
 mod locks_guard;
 mod member_audits;
+mod merge_attributes;
 mod merge_check;
 mod merge_one_path;
 mod merge_reland;

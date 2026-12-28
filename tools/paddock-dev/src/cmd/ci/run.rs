@@ -1,4 +1,5 @@
 use crate::ci_run;
+use crate::ci_runs::step;
 use crate::cmd::{Flow, Io};
 /// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
 #[allow(dead_code)]
@@ -15,5 +16,5 @@ pub(crate) struct Args {
 
 pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
     let a = args.inner;
-    Flow::Exit(ci_run::run(&a, &crate::ci_runs::step::records, io.out, io.err))
+    Flow::Exit(ci_run::run(&a, &step::records, &step::asking, io.out, io.err))
 }

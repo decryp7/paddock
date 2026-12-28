@@ -18,6 +18,32 @@ Conventional Commits; one semver tag for the whole repo.
   `ci_setup_windows.rs`, `cmd/ci/setup_windows_tests_.rs` (the command keeps its name) and `merge_check/lost_test_check.rs`; `host_tests` is a folder now.
 - The variables of the setup tests, `PADDOCK_SETUP_*`, are declared in `paddock-ci-config`. No check had seen that they were not.
 
+### A CI step names its tests that could not look, and a push runs more of the source audits (roadmap 1849 and 1848)
+
+- `./dev ci run <project> <phase>` in a CI job now names each test that could not look, with its reason, as `./dev ci step --kind test` does. Such a
+  test counts as passed there, and before, nobody said so: in the nightly's coverage of the shared crates, for example. The exit code of the
+  step stays as it was. When the answer can't be read, the step says that it is not known.
+  The step "Orphan guardian as a user" does the same for its tests. Run 12837 named 17 tests of the shared crates this way, all on Linux.
+- 15 of these 17 can look now: `--obey-file-rights` of `./dev ci step` and `./dev ci run` takes root's right to pass over the rights of a file from the
+  command. The shared crates' tests on Linux use it, in their job, in the coverage and in `run-test.yml`, and so do the developer tool's, which had it as a line of shell.
+  Two still can't: `leak::a_killed_test_leaves_no_run_and_no_command_behind` needs another user than root (the guardian step runs it as one), and
+  `shim::a_front_that_gets_no_helper_leaves_a_line_too` can't look on Linux at all, whoever runs it.
+- A push runs 104 more tests of the profile `member-audits` of the developer tool: the audits that judge files of the repository, and the controls
+  beside them. Before, a fault in one of these files showed only in CI. The audits of a push take about 1 s longer.
+- A new test file of `tests/it` that reads the repository, makes no folder and starts no program is refused until the profile has it. What this
+  check does not see stands at `only_reads_the_tree`: an audit beside other tests, for example, still has to be named by hand.
+
+### The known hole in zbus 5 is repaired in our lock files, and accepted until RustSec's list says so (roadmap 1847)
+
+- `zbus` 5.19.1 in every lock file that had 5.19.0 (`crates`, Debrief, Dyno and its fuzz tests, Pitcrew, Pitwall, Spotter, the Shell demo). On Linux, a message on
+  D-Bus could cut a program off from it until the program restarted (RUSTSEC-2026-0724); nothing was read or changed.
+- `deny.toml` of these seven workspaces accepts RUSTSEC-2026-0724, by the user decision of 28 December 2026 (roadmap 1847), only until RustSec's list names 5.19.1
+  as repaired (advisory-db PR 3841). The entry then turns the audit red and is removed: `unused-ignored-advisory = "deny"`. Every other known hole, in zbus too,
+  still turns the audit red.
+- `field-offset` 0.3.8 in place of 0.3.6, which was withdrawn because safe code could keep a reference to memory that is gone. GTK uses it, only on Linux.
+- `./dev audit nightly` and `compare` name a finding that a `deny.toml` accepts, with its reason, as a warning. Before, they said nothing about it. An entry
+  that is no longer needed is a finding that says to remove it. When cargo-deny counts notes that the audit can't match to an entry, the audit is not measured.
+
 ### One build of the developer tool per machine, and one build folder per worktree (roadmap 1778 and 1783)
 
 - `./dev`, Windows: the lock on building the tool holds for the whole machine, also between two copies of Git. Before, two CI jobs built the same tool at

@@ -748,19 +748,23 @@ fn steps(folder: &Path, trace: &str) -> Vec<StepRecord> {
     run.parts().0.to_vec()
 }
 
-/// The same while they are written: the file of a step is there before its first line is, and then holds nothing yet.
+/// The same while they are written: the file of a step is there before its first line is, and then holds nothing yet. While no file is there
+/// nothing is read: one could come between the two looks.
 fn steps_so_far(folder: &Path, trace: &str) -> Vec<StepRecord> {
     let files = std::fs::read_dir(folder.join(trace)).unwrap();
     let paths = files.map(|f| f.unwrap().path());
     // Only the records: the file that tests the disk comes and goes meanwhile.
-    let mut records = paths.filter(|p| {
+    let records = paths.filter(|p| {
         p.file_name()
             .unwrap()
             .to_string_lossy()
             .starts_with("programs-")
     });
     // Asked at the file itself: on Windows the folder's list learns the size of an open file late.
-    if records.all(|p| std::fs::metadata(p).unwrap().len() > 0) {
+    let sizes: Vec<u64> = records
+        .map(|p| std::fs::metadata(p).unwrap().len())
+        .collect();
+    if !sizes.is_empty() && !sizes.contains(&0) {
         steps(folder, trace)
     } else {
         Vec::new()
@@ -998,26 +1002,13 @@ fn child() {
             }
             0
         }
-        // It takes its own folder away, and ends once two samples lie behind that.
+        // It takes its own folder away, and ends once a sample behind that has the disk's answer.
         "removes its folder" => {
             std::fs::remove_dir(std::env::current_dir().unwrap()).unwrap();
             let record = PathBuf::from(std::env::var_os(DEAF).unwrap());
-            let samples = || {
-                let of = |file: PathBuf| {
-                    std::fs::read_to_string(file)
-                        .unwrap_or_default()
-                        .matches("\"Event\":\"sample\"")
-                        .count()
-                };
-                let inside = std::fs::read_dir(&record)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Result::ok);
-                inside.map(|e| of(e.path())).sum::<usize>()
-            };
-            let then = samples();
-            paddock_testkit::wait::wait_until("two samples of the folder that is gone", || {
-                samples() >= then + 2
+            let (records, trace) = (record.parent().unwrap(), record.file_name().unwrap());
+            paddock_testkit::wait::wait_until("a sample of the folder that is gone", || {
+                free_rooms(records, trace.to_str().unwrap()).contains(&Err(Unread::Failed))
             });
             0
         }
@@ -1058,7 +1049,7 @@ fn child() {
             .unwrap();
             0
         }
-        // Until the helper and a sample are in the record.
+        // Until the helper and a sample with everything that the tests read are in the record.
         "leaves"
         | "leaves and fails"
         | "leaves one with its output"
@@ -1078,7 +1069,7 @@ fn child() {
                     .filter_map(|l| Line::parse(l.as_bytes()).ok())
                     .collect();
                 let has = |f: &dyn Fn(&Event) -> bool| lines.iter().any(|l| f(&l.event));
-                has(&|e| matches!(e, Event::Sample(_)))
+                has(&|e| matches!(e, Event::Sample(s) if says_all(s)))
                     && has(&|e| matches!(e, Event::ProgramStart(p) if p.process.pid() == helper))
             });
             if what == "leaves and fails" { 3 } else { 0 }
@@ -1237,6 +1228,17 @@ fn launched_to(
     stopped: bool,
 ) -> (Ended, StepRecord) {
     let dir = tempfile::tempdir().unwrap();
+    launched_in(dir.path(), target, what, limit, stopped)
+}
+
+/// [`launched_to`], with its record below `dir`.
+fn launched_in(
+    dir: &Path,
+    target: Arc<dyn Target>,
+    what: &str,
+    limit: Option<Duration>,
+    stopped: bool,
+) -> (Ended, StepRecord) {
     let step = Step {
         target,
         limit,
@@ -1248,7 +1250,7 @@ fn launched_to(
         answer: ReuseAnswer::Miss(MissReason::NoRecord),
     };
     let record = Record {
-        folder: dir.path().to_path_buf(),
+        folder: dir.to_path_buf(),
         trace: Id::new("ci-1-1-job").unwrap(),
         parent: Some(Span::step(id(7, 70), 3)),
         job: Some(title("job (linux, 1/2)")),
@@ -1269,10 +1271,10 @@ fn launched_to(
     });
     // The last test of the disk may still be on its way; on Windows its file has its name until then.
     paddock_testkit::wait::wait_until("the record alone, without the facts file", || {
-        let left = std::fs::read_dir(dir.path().join("ci-1-1-job")).unwrap();
+        let left = std::fs::read_dir(dir.join("ci-1-1-job")).unwrap();
         left.count() == 1
     });
-    let mut all = steps(dir.path(), "ci-1-1-job");
+    let mut all = steps(dir, "ci-1-1-job");
     assert_eq!(all.len(), 1);
     let step = all.remove(0);
     assert!(step.whole(), "{:?}", step.why);
@@ -1348,9 +1350,37 @@ fn a_steps_result_and_its_tools_facts_are_in_the_record() {
     );
 }
 
+/// Whether a reading has the disk's free room, and more than one program and thread of the step.
+fn says_all(s: &crate::programs::Sample) -> bool {
+    s.disk_free_bytes.is_ok_and(|b| b > 0)
+        && s.step_programs.is_ok_and(|n| n > 1)
+        && s.step_threads.is_ok_and(|n| n > 1)
+}
+
+/// The disk is always slow here: it says its free room only when a reading without it stands behind the helper in the record. The step goes on
+/// until a reading has all.
 #[test]
 fn a_helper_goes_on_after_a_good_step_and_ends_with_a_failed_one() {
-    let (_, r) = launched("leaves", None, false);
+    let dir = tempfile::tempdir().unwrap();
+    let slow = disk::tests::hang(disk::tests::Asked::Room, dir.path());
+    let records = dir.path().to_path_buf();
+    let disk = std::thread::spawn(move || {
+        paddock_testkit::wait::wait_until("a reading without the free room", || {
+            let there = records.join("ci-1-1-job").try_exists().unwrap();
+            let steps = there.then(|| steps_so_far(&records, "ci-1-1-job"));
+            // The first line can be half written still.
+            let mut begun = steps.iter().flatten().filter(|s| !s.lines.is_empty());
+            begun.any(|step| {
+                let own = step_pid(step);
+                let helper = |l: &&Line| matches!(&l.event, Event::ProgramStart(p) if p.process.pid() != own);
+                let mut behind = step.lines.iter().skip_while(|l| !helper(l));
+                behind.any(|l| matches!(&l.event, Event::Sample(s) if s.disk_free_bytes.is_err()))
+            })
+        });
+        drop(slow);
+    });
+    let (_, r) = launched_in(dir.path(), Arc::new(Own), "leaves", None, false);
+    disk.join().unwrap();
     let [(helper, end)] = programs_of(&r)[..] else {
         panic!("{r:?}")
     };
@@ -1360,19 +1390,10 @@ fn a_helper_goes_on_after_a_good_step_and_ends_with_a_failed_one() {
     );
     assert!(helper.confirmed_running(), "the helper still runs");
     kill_tree(helper);
-    assert!(
-        r.lines.iter().any(|l| matches!(l.event, Event::Sample(_))),
-        "the machine was looked at"
-    );
-    let sampled = |s: &crate::programs::Sample| {
-        s.disk_free_bytes.is_ok_and(|b| b > 0)
-            && s.step_programs.is_ok_and(|n| n > 1)
-            && s.step_threads.is_ok_and(|n| n > 1)
-    };
     let seen = r
         .lines
         .iter()
-        .any(|l| matches!(&l.event, Event::Sample(s) if sampled(s)));
+        .any(|l| matches!(&l.event, Event::Sample(s) if says_all(s)));
     assert!(seen, "{r:?}");
     assert!(step_end(&r).used.idle_ms.is_ok());
     let (_, r) = launched("leaves and fails", None, false);
@@ -1931,7 +1952,22 @@ fn a_helper_started_during_a_stop_is_gone_afterwards() {
     assert_eq!(ended.by, By::Stop(15));
 }
 
-/// The free space of a sample is that of the disk the step works on: asked at the step's own folder, not at some other one.
+/// The free room of each sample of the run `trace` so far.
+fn free_rooms(records: &Path, trace: &str) -> Vec<crate::programs::Reading<u64>> {
+    if !records.join(trace).try_exists().unwrap() {
+        return Vec::new();
+    }
+    let all = steps_so_far(records, trace);
+    let lines = all.iter().flat_map(|s| &s.lines);
+    let room = |l: &Line| match &l.event {
+        Event::Sample(s) => Some(s.disk_free_bytes),
+        _ => None,
+    };
+    lines.filter_map(room).collect()
+}
+
+/// The free space of a sample is that of the disk the step works on: asked at the step's own folder, not at some other one. The disk is
+/// always slow here: it answers only when the folder is gone and four samples without an answer lie behind that.
 #[cfg(unix)]
 #[test]
 fn the_disk_of_a_sample_is_asked_at_the_steps_folder() {
@@ -1949,20 +1985,29 @@ fn the_disk_of_a_sample_is_asked_at_the_steps_folder() {
     record.trace = Id::new("disk").unwrap();
     // clock: data — how often a sample is taken; the command ends when one is there
     record.sample = Duration::from_millis(50);
-    let Ok(ended) = run(step, Some(record), &mut || None) else {
+    let slow = disk::tests::hang(disk::tests::Asked::Room, &records);
+    let over = Arc::new(AtomicBool::new(false));
+    let (is_over, seen) = (Arc::clone(&over), records.clone());
+    let disk = std::thread::spawn(move || {
+        let mut gone_at = None;
+        paddock_testkit::wait::wait_until("four samples without an answer", || {
+            let taken = free_rooms(&seen, "disk").len();
+            if gone_at.is_none() && !folder.try_exists().unwrap() {
+                gone_at = Some(taken);
+            }
+            gone_at.is_some_and(|n| taken >= n + 4) || is_over.load(Ordering::SeqCst)
+        });
+        drop(slow);
+    });
+    let ended = run(step, Some(record), &mut || None);
+    over.store(true, Ordering::SeqCst);
+    disk.join().unwrap();
+    let Ok(ended) = ended else {
         panic!("it did not run")
     };
     assert_eq!(ended.by, By::Itself);
-    let read = read_folder(&records, &Id::new("disk").unwrap()).unwrap();
-    let last = read.parts().0[0]
-        .lines
-        .iter()
-        .rev()
-        .find_map(|l| match &l.event {
-            Event::Sample(s) => Some(s.disk_free_bytes),
-            _ => None,
-        });
-    assert_eq!(last, Some(Err(Unread::Failed)));
+    let rooms = free_rooms(&records, "disk");
+    assert!(rooms.contains(&Err(Unread::Failed)), "{rooms:?}");
 }
 
 /// What the wait for room could not do is in the record, not only on the screen (ER-33): who else waits was not seen, and a late step

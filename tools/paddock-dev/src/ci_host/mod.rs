@@ -82,14 +82,14 @@ pub enum HostStep {
     HostCleanup(cleanup::Args),
 }
 
-/// Runs a host step for the real process.
-pub fn run(step: &HostStep, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+/// Runs a host step for the real process; `ask` names the tests of a step that could not look.
+pub fn run(step: &HostStep, ask: crate::child_env::Ask<'_>, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let env: HashMap<String, String> = crate::process_env::vars().collect();
     let windows = cfg!(windows) || env.get(PADDOCK_CI_ASSUME_WINDOWS.name).is_some_and(|v| v == "1");
     match step {
         HostStep::StableWorkspace(a) => stable_workspace::run(&env, windows, a, out),
         HostStep::NodeCaches(a) => node_caches::run(&env, windows, a, out),
-        HostStep::GuardianAsUser(_) => guardian_as_user::run(&env, out),
+        HostStep::GuardianAsUser(_) => guardian_as_user::run(&env, ask, out),
         HostStep::HostTools => host_tools::run(&env, windows, out),
         HostStep::KeptClone(a) => kept_clone::run(&env, windows, a, out, err),
         HostStep::SccacheStats => sccache_stats::run(&env, out),

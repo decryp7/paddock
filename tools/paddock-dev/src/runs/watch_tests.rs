@@ -18,11 +18,26 @@ use std::time::Duration;
 /// 2026-12-23T10:00:00Z.
 const START: i64 = 1_798_020_000_000_000;
 
+/// Whether the first of `all` has all that a command shows. Its processes, its command line and what it says stand in three files that three
+/// writers fill, in any order.
+fn is_whole(all: &[Local]) -> bool {
+    all.first()
+        .is_some_and(|l| l.cores.is_some() && l.said.is_some() && l.facts.command.is_some())
+}
+
+/// The commands, once the first one is whole.
+fn shown(watcher: &mut Watcher, runs: &std::path::Path) -> Vec<Local> {
+    paddock_testkit::wait::wait_for("the command with its line and its record", || {
+        let all = watcher.look(runs).unwrap().commands;
+        is_whole(&all).then_some(all)
+    })
+}
+
 #[test]
 fn a_command_is_shown_while_it_runs_and_not_after() {
     let dir = tempfile::tempdir().unwrap();
     let runs = dir.path();
-    let make = |agent: &'static str| {
+    let make = |runs: &std::path::Path, agent: &'static str| {
         RunLog::create(
             "land-1",
             runs,
@@ -41,8 +56,8 @@ fn a_command_is_shown_while_it_runs_and_not_after() {
         quiet_max_secs: None,
         held_secs: None,
     };
-    make("over").finish(&Default::default(), &end);
-    let log = make("pre-push-5");
+    make(runs, "over").finish(&Default::default(), &end);
+    let log = make(runs, "pre-push-5");
     let record = Record {
         folder: record_of(log.path()),
         trace: Id::new("land-1").unwrap(),
@@ -70,10 +85,24 @@ fn a_command_is_shown_while_it_runs_and_not_after() {
     });
     log.write(Stream::Out, b"building\nhalf a li");
     let mut watcher = Watcher::default();
-    let found = paddock_testkit::wait::wait_for("the command with its line and its record", || {
-        let all = watcher.look(runs).unwrap().commands;
+    let found = shown(&mut watcher, runs);
+    // The same record while the file of the command line is still to come: a look then is no whole one.
+    let other = tempfile::tempdir().unwrap();
+    let late = make(other.path(), "pre-push-5");
+    late.write(Stream::Out, b"building\n");
+    let (from, to) = (record_of(log.path()).join("land-1"), record_of(late.path()).join("land-1"));
+    std::fs::create_dir_all(&to).unwrap();
+    for file in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+        if file.file_name().to_string_lossy().starts_with("programs-") {
+            std::fs::copy(file.path(), to.join(file.file_name())).unwrap();
+        }
+    }
+    let mut early = Watcher::default();
+    let early = paddock_testkit::wait::wait_for("the command without its line", || {
+        let all = early.look(other.path()).unwrap().commands;
         all.first().is_some_and(|l| l.cores.is_some() && l.said.is_some()).then_some(all)
     });
+    assert!(!is_whole(&early), "{early:?}");
     assert_eq!(found.len(), 1, "one is over: {found:?}");
     let l = &found[0];
     assert_eq!((l.agent.as_str(), l.run.as_str(), l.start), ("pre-push-5", "land-1", START));

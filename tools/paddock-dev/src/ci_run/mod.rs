@@ -14,13 +14,14 @@
 //! What it adds (ER-27, ER-32, ER-33): every line is logged with its duration and how it ended (`ran:`, with the NTSTATUS in hex for
 //! a Windows crash code), a failure is one `::error::` line with the line, the folder and the next step, no line runs unbounded
 //! (`--max-secs`, a line's whole process tree is ended at the limit through `paddock_proc`), a phase that does not exist is an error,
-//! and a Ctrl+C or SIGTERM ends the running line's tree. The conformance project's `conformance` field becomes
+//! and a Ctrl+C or SIGTERM ends the running line's tree. At its end a phase names its tests that could not look ([`Ask`]). The conformance project's `conformance` field becomes
 //! `PADDOCK_CONFORMANCE_ARGS` (the JavaScript host's list) and `PADDOCK_CONFORMANCE_RUST_ARGS` (the Rust host's) for every line (the one copy of the check list). `E2E_INDEX` is derived from `E2E_SHARD` (`i/N`
 //! gives `i`; empty without a shard), as the end-to-end step did, and the download credential of `./dev` (`PADDOCK_DEV_TOKEN`) is not passed on. `export` in one line does not carry to the next (each line is its own shell, as before).
 
 pub mod contract;
 pub mod select;
 
+use crate::child_env::{Ask, Tell};
 use crate::log_text::{describe_status, error_line};
 use clap::Args;
 use paddock_ci_config::settings::{PADDOCK_CONFORMANCE_ARGS, PADDOCK_CONFORMANCE_RUST_ARGS, PADDOCK_DEV_TOKEN, PADDOCK_GATE_TARGET_DIR};
@@ -56,6 +57,9 @@ pub struct RunArgs {
     /// What the lines are for, in the record of a job that keeps one: setup, compile, test, check, installer or other.
     #[arg(long, value_parser = work, default_value = "other")]
     pub kind: Work,
+    /// As in `ci step`: the system refuses the lines what the rights of a file forbid, also where the job is root on Linux.
+    #[arg(long)]
+    pub obey_file_rights: bool,
     /// The repository root (default: the folder with a `.git` above the current one).
     #[arg(long)]
     pub root: Option<PathBuf>,
@@ -88,6 +92,8 @@ pub(crate) struct Job<'a> {
     pub stop: &'a Arc<AtomicBool>,
     /// Who writes the lines down.
     pub recorder: Option<&'a dyn Records>,
+    /// Told to the command of each line.
+    pub tell: Tell<'a>,
 }
 
 /// One step of a phase.
@@ -155,10 +161,10 @@ pub fn find_root(start: &Path) -> Option<PathBuf> {
 }
 
 /// `dev ci run`: a CI step's contract (plain lines, `::error::` on failure, the failing line's exit code).
-pub fn run(args: &RunArgs, records: FindRecords<'_>, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+pub fn run(args: &RunArgs, records: FindRecords<'_>, ask: Ask<'_>, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let env: HashMap<String, String> = crate::process_env::vars().collect();
     let stop = crate::stop_signals::stop_flag();
-    run_with(args, &env, &stop, records, out, err)
+    run_with(args, &env, &stop, records, ask, out, err)
 }
 
 /// [`run`] with the environment and the stop flag given (tests).
@@ -167,6 +173,7 @@ pub fn run_with(
     env: &HashMap<String, String>,
     stop: &Arc<AtomicBool>,
     records: FindRecords<'_>,
+    ask: Ask<'_>,
     out: &mut dyn Write,
     _err: &mut dyn Write,
 ) -> i32 {
@@ -262,14 +269,18 @@ pub fn run_with(
         print_lines(&lines, out);
         return 0;
     }
-    let recorder = records(&|name| env.get(name).cloned(), &root);
-    let job = Job {
-        root: &root,
-        env: &child_env,
-        stop,
-        recorder: recorder.as_deref(),
-    };
-    execute(args, &job, &lines, out)
+    let get = |name: &str| env.get(name).cloned();
+    let recorder = records(&get, &root);
+    ask(args.kind, &get, &mut |tell| {
+        let job = Job {
+            root: &root,
+            env: &child_env,
+            stop,
+            recorder: recorder.as_deref(),
+            tell,
+        };
+        execute(args, &job, &lines, out)
+    })
 }
 
 /// The lines, one per line with the folder each runs in (`--list`).
@@ -285,7 +296,13 @@ pub(crate) fn print_lines(lines: &[Line], out: &mut dyn Write) {
 /// Runs the lines in order, each logged with its duration and end; the first failing line's exit code (`args.project` and `args.phase` name
 /// the run in its messages).
 pub(crate) fn execute(args: &RunArgs, job: &Job<'_>, lines: &[Line], out: &mut dyn Write) -> i32 {
-    let Job { root, env, stop, recorder } = *job;
+    let Job {
+        root,
+        env,
+        stop,
+        recorder,
+        tell,
+    } = *job;
     let started = Instant::now();
     let (mut ran, mut failed, mut first_code) = (0usize, 0usize, 0i32);
     let count = lines.iter().filter(|l| matches!(l, Line::Cmd { .. })).count();
@@ -334,6 +351,8 @@ pub(crate) fn execute(args: &RunArgs, job: &Job<'_>, lines: &[Line], out: &mut d
             env,
             max_secs: args.max_secs,
             stop,
+            tell,
+            obey_file_rights: args.obey_file_rights,
         };
         let (code, how) = shell.run_line(&run_text, recorder, Title::given(Some(&title)), args.kind, out);
         ran += 1;
@@ -397,12 +416,16 @@ pub fn with_build_folder(line: &str, folder: &str) -> String {
     format!("{PREFIX} --config '{value}'{rest}")
 }
 
-/// The command that runs one line: `bash -euo pipefail -c <text>`, in `dir`, with the job's environment.
+/// The command that runs one line: `bash -euo pipefail -c <text>`, in `dir`, with the job's environment; `obey`: held to the rights of files.
 /// `env` is the whole environment; the one clearing function keeps its restricting variables as the job has them (ER-47) before
 /// the rest is set.
-fn line_command(text: &str, dir: &Path, env: &HashMap<String, String>) -> std::process::Command {
-    let mut cmd = paddock_proc::command("bash");
-    cmd.args(["-euo", "pipefail", "-c", text]).current_dir(dir);
+fn line_command(text: &str, dir: &Path, env: &HashMap<String, String>, obey: bool) -> std::process::Command {
+    let mut argv = ["bash", "-euo", "pipefail", "-c", text].map(String::from).to_vec();
+    if obey {
+        argv = crate::child_env::obeying_file_rights(&argv);
+    }
+    let mut cmd = paddock_proc::command(&argv[0]);
+    cmd.args(&argv[1..]).current_dir(dir);
     paddock_env::clear_env_from(&mut cmd, &[], |k| env.get(k).map(std::ffi::OsString::from));
     cmd.envs(env);
     // The prompt policy last (ER-47, named: paddock_env::command::no_prompts): no standard input, no toolchain auto-install.
@@ -416,6 +439,8 @@ struct Shell<'a> {
     env: &'a HashMap<String, String>,
     max_secs: u64,
     stop: &'a Arc<AtomicBool>,
+    tell: Tell<'a>,
+    obey_file_rights: bool,
 }
 
 impl Shell<'_> {
@@ -424,7 +449,8 @@ impl Shell<'_> {
     fn run_line(&self, text: &str, recorder: Option<&dyn Records>, title: Title, work: Work, out: &mut dyn Write) -> (i32, String) {
         let _ = writeln!(out, "::group::{text}");
         let _ = out.flush();
-        let cmd = line_command(text, self.dir, self.env);
+        let mut cmd = line_command(text, self.dir, self.env, self.obey_file_rights);
+        (self.tell)(&mut cmd);
         let start = Instant::now();
         let program = cmd.get_program().to_string_lossy().into_owned();
         let step = Step {
@@ -500,7 +526,7 @@ mod line_command_tests {
         env.insert("PATH".into(), "/bin".into());
         env.insert("PADDOCK_DEV_DOWNLOAD".into(), "0".into());
         env.insert("CARGO_NET_OFFLINE".into(), "true".into());
-        let cmd = line_command("echo hi", Path::new("."), &env);
+        let cmd = line_command("echo hi", Path::new("."), &env, false);
         let got: Vec<(String, String)> = cmd
             .get_envs()
             .filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))
@@ -517,7 +543,7 @@ mod line_command_tests {
         // The job's own environment says rustup may install: the policy still pins the ban (a caller opts in on the command).
         let mut env: HashMap<String, String> = HashMap::new();
         env.insert("RUSTUP_AUTO_INSTALL".into(), "1".into());
-        let cmd = line_command("cat; echo done", Path::new("."), &env);
+        let cmd = line_command("cat; echo done", Path::new("."), &env, false);
         let got: Vec<(String, String)> = cmd
             .get_envs()
             .filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))

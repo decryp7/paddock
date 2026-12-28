@@ -8,5 +8,5 @@ pub const ORDER: u32 = 190;
 pub(crate) use ci_host::HostStep as Steps;
 
 pub(crate) fn run(a: Steps, io: &mut Io<'_>) -> Flow {
-    Flow::Exit(ci_host::run(&a, io.out, io.err))
+    Flow::Exit(ci_host::run(&a, &crate::ci_runs::step::asking, io.out, io.err))
 }

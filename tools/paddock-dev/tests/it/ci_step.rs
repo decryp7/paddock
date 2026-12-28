@@ -125,6 +125,46 @@ fn every_exit_code_is_the_commands_own() {
     }
 }
 
+/// A slow disk only takes longer, also when a test looks: here the file of the tools' facts answers 11 s after the step's end, longer than the
+/// 10 s that a person waits. The disk of a runner stood still for 14 s (run 12858), and the test above met the message about it.
+#[cfg(unix)]
+#[test]
+fn a_record_whose_disk_is_slow_is_whole_and_nothing_is_said() {
+    let job = Job::new();
+    let (slow, over) = (job.dir.path().join("slow"), job.dir.path().join("over"));
+    let (file, ends) = (slow.clone(), over.clone());
+    let disk = std::thread::spawn(move || {
+        paddock_testkit::wait::wait_until("the step is over", || ends.try_exists().unwrap());
+        let since = std::time::Instant::now();
+        // conformance: expiry-under-test — within these 11 s the launcher must not give up its record
+        paddock_testkit::wait::wait_until("the time that a person waits is over", || {
+            // clock: data — how slow the disk is; a slow machine only makes it slower
+            since.elapsed() > std::time::Duration::from_secs(11)
+        });
+        // Whoever reads it now finds its end; opened both ways, so that this ends too when the step has given up and nobody reads it.
+        drop(std::fs::File::options().read(true).write(true).open(file).unwrap());
+    });
+    let facts = paddock_run::programs::FACTS_FILE_VAR;
+    let script = format!(r#"rm -f "${facts}"; mkfifo "$0"; ln -s "$0" "${facts}"; touch "$1"; exit 3"#);
+    let mut step = job.step(true, &["--", "sh", "-c", &script]);
+    let out = step.args([&slow, &over]).output().unwrap();
+    disk.join().unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+    assert_eq!(end_of(&job.steps()[0]), (Left::Code(3), Outcome::Failed));
+}
+
+/// A test that asks for a wait that is no time is told so, once, and gets the usual one.
+#[test]
+fn a_wait_for_the_record_that_is_no_time_is_said() {
+    let job = Job::new();
+    let mut step = job.step(true, &["--", "bash", "-c", "exit 3"]);
+    let out = step.env("DEVKIT_RUN_DISK_WAIT", "soon").output().unwrap();
+    let said = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{said}");
+    assert_eq!(said.matches("the usual wait for a step's record applies").count(), 1, "{said}");
+}
+
 /// A crash is a 32-bit code there; a launcher that kept the low byte would make some of them a success.
 #[cfg(windows)]
 #[test]
@@ -177,6 +217,68 @@ fn a_step_names_the_tests_that_could_not_look_and_is_not_measured_when_all_must(
     }
 }
 
+/// `ci run` runs the coverage of `crates` in several lines (roadmap 1849). Whatever its caller says the phase is for, its tests that could not
+/// look are named, once at its end, and its exit code stays its own.
+#[test]
+fn a_phase_names_the_tests_that_could_not_look_and_keeps_its_code() {
+    let job = Job::new();
+    std::fs::create_dir(job.dir.path().join("temp")).unwrap();
+    std::fs::create_dir(job.repo().join("crates")).unwrap();
+    // A real test that nobody asks passes too.
+    let blind = |test: &str| {
+        format!(
+            r#"printf '{{"test":"{test}","package":"parts","reason":"no gauge","next":"install one"}}\n' >> "${{PADDOCK_NOT_MEASURED_FILE:-/dev/null}}""#
+        )
+    };
+    let (a, b) = (blind("t::a"), blind("t::b"));
+    let both = [
+        "could not look: parts t::a: no gauge. Next: install one",
+        "could not look: parts t::b: no gauge. Next: install one",
+        "::warning::not measured: 2 tests (parts t::a, parts t::b); such a test counts as passed here",
+    ];
+    let gone = "::warning::not measured: which tests could not look is not known";
+    for (lines, want, said) in [
+        (vec!["true", "true"], 0, &[][..]),
+        (vec![&a, "true", &b], 0, &both[..]),
+        (vec![&a, &b, "exit 100", "true"], 100, &both[..]),
+        (vec![&a, r#"rm "$PADDOCK_NOT_MEASURED_FILE""#], 0, &[gone, "it is gone"][..]),
+        (
+            vec![r#"rm "$PADDOCK_NOT_MEASURED_FILE"; mkdir "$PADDOCK_NOT_MEASURED_FILE""#],
+            0,
+            &[gone][..],
+        ),
+        (vec![r#"echo torn >> "$PADDOCK_NOT_MEASURED_FILE""#], 0, &["1 line(s)"][..]),
+    ] {
+        let contract = serde_json::json!({ "coverage": lines }).to_string();
+        std::fs::write(job.repo().join("crates/paddock.ci.json"), contract).unwrap();
+        for (recorded, kind) in [(true, &["--kind", "test"][..]), (false, &["--kind", "test"]), (true, &[])] {
+            let mut run = job.ci(recorded);
+            run.args(["run", "crates", "coverage"]).args(kind);
+            let out = run.env_remove("PADDOCK_NOT_MEASURED_FILE").output().unwrap();
+            let err = text(&out.stderr);
+            assert_eq!(
+                out.status.code(),
+                Some(want),
+                "{lines:?} recorded {recorded}: {}{err}",
+                text(&out.stdout)
+            );
+            for line in said {
+                assert_eq!(err.matches(line).count(), 1, "{lines:?} recorded {recorded} {kind:?}: {err}");
+            }
+            assert_eq!(err.contains("not measured"), !said.is_empty(), "{lines:?}: {err}");
+        }
+    }
+    // Outside a job there is no folder for the file: a phase of tests says so, another has none to ask.
+    std::fs::write(job.repo().join("crates/paddock.ci.json"), r#"{"coverage":["true"]}"#).unwrap();
+    for (kind, said) in [("test", 1), ("check", 0)] {
+        let mut run = job.ci(false);
+        run.args(["run", "crates", "coverage", "--kind", kind]).env_remove("RUNNER_TEMP");
+        let out = run.env_remove("PADDOCK_NOT_MEASURED_FILE").output().unwrap();
+        let err = text(&out.stderr);
+        assert_eq!((out.status.code(), err.matches(gone).count()), (Some(0), said), "{kind}: {err}");
+    }
+}
+
 /// `run-test` names the file itself, and a later step of its job reads it.
 #[test]
 fn a_file_that_the_job_names_is_left_to_the_job() {
@@ -193,6 +295,36 @@ fn a_file_that_the_job_names_is_left_to_the_job() {
         assert_eq!(text(&out.stderr).contains("not measured"), must, "{}", text(&out.stderr));
     }
     assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 2);
+}
+
+/// Only Linux' root needs `setpriv`. The one found here says that it was asked and runs nothing; the job of paddock-dev on Linux is root's.
+#[cfg(unix)]
+#[test]
+fn only_a_root_that_must_obey_file_rights_starts_its_command_through_setpriv() {
+    let job = Job::new();
+    let bin = job.dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let asked = paddock_testkit::Actions::new().stdout_with("asked: {args}");
+    paddock_testkit::StandIn::new(&bin, "setpriv").answers(asked).install().unwrap();
+    std::fs::create_dir(job.repo().join("crates")).unwrap();
+    std::fs::write(job.repo().join("crates/paddock.ci.json"), r#"{"coverage":["echo ran"]}"#).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let root = cfg!(target_os = "linux") && paddock_proc::effective_uid() == 0;
+    let step = (["step"], ["--", "bash", "-c", "echo ran"].as_slice());
+    let phase = (["run"], ["crates", "coverage"].as_slice());
+    for (name, rest) in [step, phase] {
+        for obey in [true, false] {
+            let mut c = job.ci(true);
+            c.args(name).args(obey.then_some("--obey-file-rights")).args(rest);
+            let out = c.env("PATH", &path).output().unwrap();
+            let said = text(&out.stdout);
+            assert!(out.status.success(), "{said}{}", text(&out.stderr));
+            let asked =
+                said.contains("asked: --bounding-set=-dac_override,-dac_read_search --inh-caps=-dac_override,-dac_read_search -- bash ");
+            assert_eq!(asked, root && obey, "{name:?} {obey}: {said}");
+            assert_eq!(said.lines().any(|l| l == "ran"), !asked, "{name:?} {obey}: {said}");
+        }
+    }
 }
 
 /// The key of its record is missing then; the step itself is not touched.

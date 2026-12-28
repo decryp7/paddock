@@ -3,8 +3,8 @@
 //! Two branches that each add an entry at the same place conflict under git's plain merge (both inserted at one point). The driver runs
 //! `git merge-file` and resolves only a conflict hunk whose base side is empty (both sides only added), keeping ours then theirs. Any
 //! other overlap (the same entry edited, a heading changed, an entry deleted beside an append) stays a real conflict. The controls run
-//! the same merges without the driver and show the conflict, so each fixture is known to reproduce it (ER-33). The attribute is read
-//! from the real `.gitattributes` through git itself (ER-42); the scratch repositories are copies of templates built once per machine
+//! the same merges without the driver and show the conflict, so each fixture is known to reproduce it (ER-33). That the real `.gitattributes`
+//! names the driver is judged in `merge_attributes.rs`; the scratch repositories are copies of templates built once per machine
 //! (rule 102).
 // windows-twin: none: git runs the driver through `sh` with a Unix path of the binary (as lessons_merge.rs)
 #![cfg(unix)]
@@ -41,19 +41,6 @@ fn git(cwd: &Path, args: &[&str]) -> Output {
 fn ok(cwd: &Path, args: &[&str]) {
     let out = git(cwd, args);
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-}
-
-/// The merge driver name the real repository's `.gitattributes` gives CHANGELOG.md (`unspecified` when it has none).
-fn real_driver() -> String {
-    real_driver_of(FILE)
-}
-
-/// The same for any path.
-fn real_driver_of(file: &str) -> String {
-    let root = crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
-    let out = git(&root, &["check-attr", "merge", "--", file]);
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    text.rsplit(": ").next().unwrap().to_string()
 }
 
 /// A repository with `main` at `base` and branches `a` and `b`, one commit each from `main`, built once per machine for a case.
@@ -103,11 +90,6 @@ fn merged_of(file: &str, attr: &str, case: &str, base: &str, a: &str, b: &str, d
 
 fn top(base: &str, entry: &str) -> String {
     base.replace("## Unreleased\n\n", &format!("## Unreleased\n\n{entry}"))
-}
-
-#[test]
-fn the_real_gitattributes_gives_the_changelog_the_append_driver() {
-    assert_eq!(real_driver(), "append", "{FILE} must be listed in .gitattributes with merge=append");
 }
 
 #[test]
@@ -243,15 +225,6 @@ const RULES: &str = "docs/rules.md";
 const RULES_BASE: &str = "# Rules\n\n## Old section\n1. **An old rule.** Status: in force.\n";
 
 #[test]
-fn the_real_gitattributes_gives_the_rules_file_the_append_driver() {
-    assert_eq!(
-        real_driver_of(RULES),
-        "append",
-        "{RULES} must be listed in .gitattributes with merge=append"
-    );
-}
-
-#[test]
 fn control_without_the_driver_two_new_rules_at_the_end_conflict() {
     let (a, b) = (
         format!("{RULES_BASE}\n## A\nNEW-a. **Rule a.**\n"),
@@ -309,15 +282,6 @@ fn two_new_rules_in_the_shape_of_the_real_rules_file_merge_clean_on_the_real_tex
 /// ever added or removed whole.
 const LAYERS: &str = "tools/paddock-dev/layers.toml";
 const LAYERS_BASE: &str = "[[layer]]\nname = \"core\"\nmodules = [\n    \"a\",\n    \"d\",\n]\n";
-
-#[test]
-fn the_real_gitattributes_gives_layers_toml_the_union_merge() {
-    assert_eq!(
-        real_driver_of(LAYERS),
-        "union",
-        "{LAYERS} must be listed in .gitattributes with merge=union"
-    );
-}
 
 #[test]
 fn control_without_the_union_two_modules_added_at_one_place_conflict() {

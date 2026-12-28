@@ -560,6 +560,7 @@ Options:
       --list                 Print the lines of the phase, one per line with the folder they run in, and run nothing. The run's selection (`PADDOCK_PLAN_SELECTION`) does not narrow the list: it is what the contract declares
       --max-secs <MAX_SECS>  The most seconds one line may run before its process tree is ended [default: 10800]
       --kind <KIND>          What the lines are for, in the record of a job that keeps one: setup, compile, test, check, installer or other [default: other]
+      --obey-file-rights     As in `ci step`: the system refuses the lines what the rights of a file forbid, also where the job is root on Linux
       --root <ROOT>          The repository root (default: the folder with a `.git` above the current one)
   -h, --help                 Print help
 
@@ -572,12 +573,13 @@ Arguments:
   <COMMAND>...  The command and its arguments, as they are: no shell reads them
 
 Options:
-      --json         Write exactly one JSON object to standard output (errors included)
-      --name <NAME>  The step's name in the record; without one the record says that it has none. The command never stands in its place
-      --kind <KIND>  What the step is for: setup, compile, test, check, installer or other [default: other]
-      --made <MADE>  A file the command makes for others (an installer, a package), as a pattern from the repository's root: its name, size and SHA-256 go into the record once the command has ended well. May be given more than once
-      --must-look    Every test of the step must have looked at what it checks: when one could not, or nobody can tell, a success ends with 6 (not measured). Without it a step of the kind test only names them
-  -h, --help         Print help
+      --json              Write exactly one JSON object to standard output (errors included)
+      --name <NAME>       The step's name in the record; without one the record says that it has none. The command never stands in its place
+      --kind <KIND>       What the step is for: setup, compile, test, check, installer or other [default: other]
+      --made <MADE>       A file the command makes for others (an installer, a package), as a pattern from the repository's root: its name, size and SHA-256 go into the record once the command has ended well. May be given more than once
+      --must-look         Every test of the step must have looked at what it checks: when one could not, or nobody can tell, a success ends with 6 (not measured). Without it a step of the kind test only names them
+      --obey-file-rights  The system refuses the command what the rights of a file forbid, also where the job is root on Linux, which else may read and write every file. The tests of a lost right need it. The files stay root's. For a user, and on another system, it changes nothing
+  -h, --help              Print help
 
 === ci stable-workspace
 Moves the checkout to a fixed folder of the job's slot in the CI home and leaves a link at the old path (a clone where it cannot move), sets PADDOCK_WORKSPACE (the port of the stable-workspace action). Never fails the job

@@ -5,6 +5,7 @@
 
 pub(crate) mod looks;
 
+use crate::child_env::Tell;
 use crate::ci_run::Records;
 use crate::run_settings::Settings;
 use crate::stop_signals::Told;
@@ -45,6 +46,10 @@ pub struct StepArgs {
     /// measured). Without it a step of the kind test only names them.
     #[arg(long)]
     pub must_look: bool,
+    /// The system refuses the command what the rights of a file forbid, also where the job is root on Linux, which else may read and write every
+    /// file. The tests of a lost right need it. The files stay root's. For a user, and on another system, it changes nothing.
+    #[arg(long)]
+    pub obey_file_rights: bool,
     /// The command and its arguments, as they are: no shell reads them.
     #[arg(last = true, required = true)]
     pub command: Vec<String>,
@@ -325,6 +330,33 @@ pub fn records(get: &dyn Fn(&str) -> Option<String>, root: &Path) -> Option<Box<
     Some(Box::new(Recorder::here(get, Some(root), "the lines of ci run")?))
 }
 
+/// Runs `phase`, the lines of a `ci run`, and then prints which of its tests could not look, as [`run`] does it for one command; the exit code
+/// stays the phase's own. `phase` calls what it is given on the command of each line. Every phase of a CI job is asked, whatever its caller
+/// says it is for (roadmap 1849). One without tests says nothing, unless the file can't be made: then it, too, says that the answer is not
+/// known. `RUNNER_TEMP` tells a job; without it only a phase of the kind test is asked.
+pub fn asking(kind: Work, get: &dyn Fn(&str) -> Option<String>, phase: &mut dyn FnMut(Tell<'_>) -> i32) -> i32 {
+    let in_job = var(get, "RUNNER_TEMP").is_ok();
+    let asked = StepArgs {
+        name: None,
+        kind: if in_job { Work::Test } else { kind },
+        made: Vec::new(),
+        must_look: false,
+        obey_file_rights: false,
+        command: Vec::new(),
+    };
+    let looks = Looks::of(&asked, get).unwrap_or_else(|why| {
+        // It gives a code only to a step that must look.
+        looks::cannot_ask(&why, asked.must_look);
+        None
+    });
+    let code = phase(&|command| {
+        if let Some(looks) = &looks {
+            looks.tell(command);
+        }
+    });
+    looks.map_or(code, |looks| looks.after(code))
+}
+
 /// What no line of a record may hold: a step of a job is a process of its own, whose environment is the job's.
 fn secrets() -> Secrets {
     Secrets::of(paddock_env::vars())
@@ -383,7 +415,14 @@ fn tree_key(root: &Path, title: &Title, argv: &[String], dir: &Path) -> Option<R
 pub fn run(args: &StepArgs) -> i32 {
     let get = |name: &str| std::env::var(name).ok();
     let dir = std::env::current_dir().unwrap_or_default();
-    let program = args.command.first().cloned().unwrap_or_default();
+    let held = |argv: &[String]| {
+        if args.obey_file_rights {
+            crate::child_env::obeying_file_rights(argv)
+        } else {
+            argv.to_vec()
+        }
+    };
+    let program = held(&args.command).first().cloned().unwrap_or_default();
     let title = Title::given(args.name.as_deref());
     let looks = match Looks::of(args, &get) {
         Ok(looks) => looks,
@@ -393,7 +432,7 @@ pub fn run(args: &StepArgs) -> i32 {
         },
     };
     let command = |argv: &[String]| {
-        let mut command = command_of(argv);
+        let mut command = command_of(&held(argv));
         if let Some(looks) = &looks {
             looks.tell(&mut command);
         }

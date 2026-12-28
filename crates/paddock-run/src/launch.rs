@@ -79,6 +79,26 @@ const NOTICED: Duration = Duration::from_secs(1);
 const LOOK_BELOW: Duration = Duration::from_millis(50);
 /// What the end of a step may wait for its record.
 const LAST_LINES: Duration = Duration::from_secs(5);
+
+/// [`LAST_LINES`], or as long as a test asks for: it reads the record right after the end, and on a machine that stands still the short wait is
+/// over first. Only a build for tests reads the variable.
+fn last_lines() -> Duration {
+    static LINES: OnceLock<Duration> = OnceLock::new();
+    *LINES.get_or_init(|| {
+        let asked = crate::boot::env_get(crate::disk::WAIT_VAR);
+        match crate::disk::wait(cfg!(feature = "test-support"), asked.as_deref()) {
+            Ok(asked) => asked.max(LAST_LINES),
+            Err(why) => {
+                // Not every program that runs steps reads the settings, which say it too.
+                say(&format!(
+                    "{}: {why}; the usual wait for a step's record applies",
+                    crate::disk::WAIT_VAR
+                ));
+                LAST_LINES
+            }
+        }
+    })
+}
 /// How long a disk that was silent before is waited for again.
 const AGAIN: Duration = Duration::from_secs(2);
 /// What measuring the files that a step made may take, after the step's end is written.
@@ -1307,7 +1327,7 @@ impl Watch {
     }
 
     fn last_look(&self) -> Result<Last, RecvTimeoutError> {
-        self.ask(LAST_LINES * 2, Ask::Last)
+        self.ask(last_lines() * 2, Ask::Last)
     }
 
     /// Why the record is not whole, and whether that was given up because its disk does not answer; `silent`: it was known not to.
@@ -1323,7 +1343,7 @@ impl Watch {
                     false,
                 ),
                 None if there => (
-                    Err(late("its first lines were not written", LAST_LINES * 2)),
+                    Err(late("its first lines were not written", last_lines() * 2)),
                     true,
                 ),
                 None => (
@@ -1335,7 +1355,7 @@ impl Watch {
         let (say, answer) = channel();
         let ask = self.ask.lock().unwrap_or_else(PoisonError::into_inner);
         // One that is gone gives no answer, and that is said below.
-        let most = if silent { AGAIN } else { LAST_LINES * 2 };
+        let most = if silent { AGAIN } else { last_lines() * 2 };
         paddock_env::nobody_waits(ask.send(Ask::Finish(Box::new(end), EndTimes::of(most), say)));
         // clock: matter — the record must not hold the step's end; what is missing is said
         let mut said = answer.recv_timeout(most);
@@ -1343,7 +1363,7 @@ impl Watch {
         // conformance: dropped-error — it stays in `said`, and the match below says it
         if let Ok(None) = said {
             // clock: matter — the same, with the time to measure what the step made
-            said = answer.recv_timeout(LAST_LINES + MADE_TIME);
+            said = answer.recv_timeout(last_lines() + MADE_TIME);
         }
         match said {
             Ok(whole) => (whole.unwrap_or(Ok(())), false),
@@ -1567,7 +1587,7 @@ impl Watcher {
                 self.writer.fact(&line, until);
             }
             // The launcher's time began anew with the answer above.
-            most = LAST_LINES;
+            most = last_lines();
         }
         paddock_env::nobody_waits(say.send(Some(self.writer.close(last, most))));
     }

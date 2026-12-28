@@ -164,7 +164,7 @@ Licence expressions (packages):
 - fallible-streaming-iterator 0.1.9 — MIT OR Apache-2.0 [MIT-205]
 - fastrand 2.5.0 — Apache-2.0 OR MIT [MIT-47]
 - fdeflate 0.3.7 — MIT OR Apache-2.0 [MIT-115]
-- field-offset 0.3.6 — MIT OR Apache-2.0 [MIT-222]
+- field-offset 0.3.8 — MIT OR Apache-2.0 [MIT-222]
 - filetime 0.2.29 — MIT OR Apache-2.0 [MIT-127]
 - flate2 1.1.10 — MIT OR Apache-2.0 [MIT-26]
 - fnv 1.0.7 — Apache-2.0  OR  MIT [MIT-181]
@@ -608,9 +608,9 @@ Licence expressions (packages):
 - xattr 1.6.1 — MIT OR Apache-2.0 [MIT-118]
 - yoke 0.8.4 — Unicode-3.0 [Unicode-3.0-2]
 - yoke-derive 0.8.4 — Unicode-3.0 [Unicode-3.0-2]
-- zbus 5.19.0 — MIT [MIT-155]
+- zbus 5.19.1 — MIT [MIT-155]
 - zbus-secret-service-keyring-store 1.0.1 — MIT OR Apache-2.0 [MIT-171]
-- zbus_macros 5.19.0 — MIT [MIT-155]
+- zbus_macros 5.19.1 — MIT [MIT-155]
 - zbus_names 4.3.5 — MIT [MIT-155]
 - zcheapstr 1.1.0 — MIT [MIT-54]
 - zerocopy 0.8.63 — BSD-2-Clause OR Apache-2.0 OR MIT [MIT-154]
@@ -8413,7 +8413,7 @@ Used by (1):
 ### MIT-155
 
 Used by (5):
-  zbus 5.19.0, zbus_macros 5.19.0, zbus_names 4.3.5, zvariant 5.15.1, zvariant_derive 5.15.1
+  zbus 5.19.1, zbus_macros 5.19.1, zbus_names 4.3.5, zvariant 5.15.1, zvariant_derive 5.15.1
 
     Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
 
@@ -10271,7 +10271,7 @@ Used by (1):
 ### MIT-222
 
 Used by (1):
-  field-offset 0.3.6
+  field-offset 0.3.8
 
     MIT License
 

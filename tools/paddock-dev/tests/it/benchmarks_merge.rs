@@ -3,8 +3,8 @@
 //! The file is append-only results that conflicted on most trains. Git's built-in `merge=union` keeps both sides but, measured here by
 //! the control, glues the second heading to the first section's last line (the blank line both sides added is one shared line: the same
 //! drop that the lessons log lost four times, docs/lessons.md 2026-11-21). So the file takes the repository's existing driver
-//! (`merge=lessons`, `./dev merge lessons-driver`), which runs git's union merge and puts the blank line back. The attribute is read
-//! from the real `.gitattributes` through git itself (ER-42); the scratch repository is a copy of a template built once per machine
+//! (`merge=lessons`, `./dev merge lessons-driver`), which runs git's union merge and puts the blank line back. That the real `.gitattributes`
+//! names the driver is judged in `merge_attributes.rs`; the scratch repository is a copy of a template built once per machine
 //! (rule 102).
 // windows-twin: none: git runs the driver through `sh` with a Unix path of the binary (as lessons_merge.rs)
 #![cfg(unix)]
@@ -37,14 +37,6 @@ fn git(cwd: &Path, args: &[&str]) -> Output {
 fn ok(cwd: &Path, args: &[&str]) {
     let out = git(cwd, args);
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-}
-
-/// The merge driver name the real repository's `.gitattributes` gives docs/benchmarks.md (`unspecified` when it has none).
-fn real_driver() -> String {
-    let root = crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
-    let out = git(&root, &["check-attr", "merge", "--", FILE]);
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    text.rsplit(": ").next().unwrap().to_string()
 }
 
 /// Two branches `a` and `b` that each append a results section, from `main`, one commit each: built once per machine for an attribute
@@ -94,15 +86,6 @@ fn glued(text: &str) -> bool {
 }
 
 #[test]
-fn the_real_gitattributes_gives_benchmarks_the_lessons_driver() {
-    assert_eq!(
-        real_driver(),
-        "lessons",
-        "{FILE} must be listed in .gitattributes with merge=lessons"
-    );
-}
-
-#[test]
 fn control_gits_built_in_union_keeps_both_sections_but_glues_the_second_heading() {
     let (clean, text) = merged("union", false);
     assert!(clean);
@@ -118,7 +101,7 @@ fn control_gits_built_in_union_keeps_both_sections_but_glues_the_second_heading(
 
 #[test]
 fn the_repositorys_driver_keeps_both_sections_and_the_blank_line_before_each_heading() {
-    let (clean, text) = merged(&real_driver(), true);
+    let (clean, text) = merged(&crate::merge_attributes::driver_of(FILE), true);
     assert!(clean, "the merge conflicted:\n{text}");
     assert!(!glued(&text), "a heading is glued:\n{text}");
     let want = format!("{BASE}\n## New A\n| case | ms |\n|---|---|\n| a | 2 |\n\n## New B\n| case | ms |\n|---|---|\n| b | 2 |\n");
@@ -127,7 +110,7 @@ fn the_repositorys_driver_keeps_both_sections_and_the_blank_line_before_each_hea
 
 #[test]
 fn a_clone_without_the_driver_conflicts_loudly_never_drops_a_side() {
-    let (clean, text) = merged(&real_driver(), false);
+    let (clean, text) = merged(&crate::merge_attributes::driver_of(FILE), false);
     assert!(!clean, "a missing driver must not merge silently:\n{text}");
     assert!(text.contains("<<<<<<<"), "{text}");
 }
@@ -138,7 +121,7 @@ fn a_clone_without_the_driver_conflicts_loudly_never_drops_a_side() {
 fn trial_merge(with_tool_arguments: bool) -> (bool, String) {
     let scratch = tempfile::tempdir().unwrap();
     let work = scratch.path().join("work");
-    copy_tree(&template_for(&real_driver()), &work);
+    copy_tree(&template_for(&crate::merge_attributes::driver_of(FILE)), &work);
     let bare = scratch.path().join("bare.git");
     ok(
         scratch.path(),
