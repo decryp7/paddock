@@ -396,3 +396,22 @@ fn the_command_reads_what_windows_builds_when_it_is_asked_to_and_waits_for_anoth
         );
     }
 }
+
+/// The word on the command line chooses the area: a folder without either workspace can't be read, and the refusal names the command that was run.
+#[test]
+fn the_option_tool_asks_for_the_tool() {
+    let d = tempfile::tempdir().unwrap();
+    for (more, again) in [
+        (&["--tool"][..], "`./dev check dropped-errors --tool` again"),
+        (&[], "`./dev check dropped-errors` again"),
+    ] {
+        let out = paddock_testkit::TestCommand::new(env!("CARGO_BIN_EXE_paddock-dev"))
+            .args(["check", "dropped-errors", "--root"])
+            .arg(d.path())
+            .args(more)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.code() == Some(7) && said.contains(again), "{more:?}: {said}");
+    }
+}

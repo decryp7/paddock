@@ -6247,8 +6247,8 @@ a delete, a clean or a skipped check.
 - A copy that can be cut off gets its "finished" sign last.
 - A reason without a next step leaves the person alone. The place that knows what failed writes both.
 
-**Enforced by:** conformance C204 for the questions to git in `tools/paddock-dev`, and the tests at each place. Nothing finds a new file look that
-drops its error in that tool: C202 reads `crates/` only.
+**Enforced by:** conformance C204 for the questions to git in `tools/paddock-dev`, and the tests at each place. Since roadmap 1835 C202
+finds a new file look that drops its error in that tool, in the modules that are held.
 
 ## An answer with too few places tells something untrue (2026-12-27, roadmap 1822; ER-21, ER-33)
 

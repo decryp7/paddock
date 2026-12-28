@@ -293,8 +293,10 @@ mod tests {
         s.roots.insert(0, d.path().join("not-there"));
         let snap = scan(&s, Sizes::Skip, None, &mut |_| {});
         assert_eq!(snap.folders.len(), 3);
-        assert_eq!(snap.notes.len(), 1, "{:?}", snap.notes);
-        assert!(snap.notes[0].contains("cannot be listed"), "{:?}", snap.notes);
+        // Windows has a second note: no list of the running programs.
+        let named: Vec<_> = snap.notes.iter().filter(|n| n.contains("cannot be listed")).collect();
+        assert!(matches!(named[..], [n] if n.starts_with("a\0b: ")), "{:?}", snap.notes);
+        assert!(!snap.notes.iter().any(|n| n.contains("not-there")), "{:?}", snap.notes);
     }
 
     /// A folder whose own time cannot be read (a zero byte in the name, on every system) is in the list with the reason, whether it has a record or

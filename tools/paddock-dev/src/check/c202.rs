@@ -7,7 +7,7 @@
 //! So each holds its part. Clippy's lint holds `let _ =`, and this check holds that every crate root, and every top module of the tool, denies it. The ban in `crates/clippy.toml` holds
 //! `Path::exists`, `is_file`, `is_dir` and `is_symlink`, tests included, but not in the five `crates/*/fuzz` workspaces: Clippy doesn't run there.
 //! This check holds `.ok()`, the `let Ok(..)` forms, `Err(_)`, an `Ok(..)` whose other answers nobody names, a folder's listing that is
-//! flattened, and `is_ok()` or `is_err()` straight behind a look at the disk ([`LOOKS`]).
+//! flattened, and `is_ok()` or `is_err()` straight behind a look at the disk ([`LOOKS`]). The tool's own `look::listing` counts as `read_dir`.
 //!
 //! **Four more forms need the types:** `unwrap_or`, `unwrap_or_default`, `is_ok_and` and `map_or` stand on an `Option` too, where nothing is lost.
 //! `./dev check dropped-errors` asks Clippy for those on a `Result` and judges them with the functions of this file ([`types`]); CI runs it on
@@ -18,8 +18,8 @@
 //! of every shipped build: it can't hold without `test` or a feature `test-support`), parsed with `syn`. A site is `.ok()` (also `Result::ok`
 //! handed on as a function, and `.ok()` in a macro's arguments), `let Ok(..) = .. else`, `if let Ok(..)`, `while let Ok(..)`, `Err(_)` in a
 //! pattern (also `Err(..)` and `Err(_name)`), and an `Ok(..)` in a `match` or in `matches!` when no `Err(..)` stands at the same place and no arm
-//! gives the rest a name that is read: `_ => ..`, `Some(_) => ..` and `(_, _) => ..` end the error. So is `.flatten()` on a chain that names `read_dir`, or on a name that was bound
-//! from one in the same function: it leaves out the folder, or the entry, that could not be read. It passes when
+//! gives the rest a name that is read: `_ => ..`, `Some(_) => ..` and `(_, _) => ..` end the error. So is `.flatten()` on a chain that names `read_dir`, on a name that was bound
+//! from one in the same function, or on what a closure behind `map`, `flat_map` or `and_then` of one was given: it leaves out the folder, or the entry, that could not be read. It passes when
 //!
 //! 1. the function whose result is dropped is one of [`CONVERSIONS`]: its error says only that the value in hand has not the form, which is
 //!    what `None` says too. The list is closed: a call that is not on it is refused, and so is a value whose maker is not seen; or
@@ -34,7 +34,7 @@
 //! as well, in every file below `crates/`, tests and examples included: without one, nobody learns that a banned call stands there.
 //!
 //! **Blind spots, by design (it reads names, not types):** a function that is called like a conversion and does more (`text.parse::<Table>()`);
-//! `let _r = r`; the `let` and `match` forms, `flatten` and `is_ok` in a macro's arguments; a listing that another function gave; `fs::write(..).is_err()`; `std::matches!`, `look() == Ok(1)`, and a result that gets a name and
+//! `let _r = r`; the `let` and `match` forms, `flatten` and `is_ok` in a macro's arguments; a listing that another function gave ([`LISTS`] has the names that count); `fs::write(..).is_err()`; `std::matches!`, `look() == Ok(1)`, and a result that gets a name and
 //! is dropped later; `text.parse().map(read)`, whose error counts as that of the conversion; of an error that a `match` names in part
 //! (`Err(Gone) => .., _ => ..`, `Err(e) if gone(&e) => .., _ => ..`), the rest; `(.., Ok(n))` beside `(_, _, Err(e))`, which is reported although the
 //! error is read. A file that does not parse or can't be read is a finding: it was not looked at. The four forms by type are seen only where
@@ -49,9 +49,8 @@
 //! not held is one finding with the number of its places, so a new crate can't forget the line.
 //!
 //! **The developer tool** is held top module by top module: the same line stands at the head of the module's own file (`<name>.rs` or
-//! `<name>/mod.rs`), and there is no list. [`CONFIG`] holds one number, how many are not held yet. It is exactly the number there is, and never
-//! more than at the merge base. So a new module is held from its first day, a module can't lose its line, and the number can't go up. `lib.rs`
-//! is one of them: the line there would hold for all. The bans of the tool's own `clippy.toml` need no reason here.
+//! `<name>/mod.rs`). [`CONFIG`] names those that are not held yet: exactly those, and none that it lacks at the merge base. So a new module is
+//! held from its first day, a module can't lose its line, and the list only gets shorter. `lib.rs` is one of them: the line there would hold for all. The bans of the tool's own `clippy.toml` need no reason here.
 //!
 //! One in, one out: it takes the place of the planned C93 and its register `crates/wiring.toml`, which nothing read. Rust host only.
 
@@ -141,19 +140,22 @@ pub const CONVERSIONS: [(&str, &str); 12] = [
     ),
 ];
 
-/// Looks at the disk. An `is_ok()` or `is_err()` straight behind one of them says "it isn't there" for every other error too.
-pub const LOOKS: [&str; 7] = [
+/// Looks at the disk. An `is_ok()` or `is_err()` straight behind one of them says "it isn't there" for every other error too. `read` alone is
+/// also the name of a lock's and a stream's method, so only the function counts.
+pub const LOOKS: [&str; 9] = [
     "metadata",
     "symlink_metadata",
     "read_dir",
     "read_link",
-    "read",
+    "fs::read",
     "read_to_string",
     "try_exists",
+    "listing",
+    "written",
 ];
 
-/// The function and the method that list a folder.
-const READ_DIR: &str = "read_dir";
+/// The functions and the method that list a folder; `listing` is the tool's own (`crate::look`).
+pub const LISTS: [&str; 2] = ["read_dir", "listing"];
 
 /// Methods that only borrow the result.
 const BORROWS: [&str; 3] = ["as_ref", "as_deref", "as_mut"];
@@ -166,9 +168,10 @@ const FIX_LIFTED: &str =
     "Say why the failure does not matter at this place: `#[expect(clippy::let_underscore_must_use, reason = \"..\")]`.";
 const FIX_BAN: &str = "Say why this place may: `#[expect(clippy::disallowed_methods, reason = \"..\")]`, on the smallest statement, because it hides every other banned call in it.";
 const FIX_LIFTED_ROOT: &str = "Remove it: the whole of it would drop errors without a word again. A single place that may says so with `#[expect(.., reason = \"..\")]`.";
-const FIX_HEAD: &str = "Write `#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]` at the head of the new module (`<name>.rs` or `<name>/mod.rs`), or give the line back to the one that lost it, and repair what Clippy and this check then name. The number never goes up.";
-const FIX_NUMBER: &str = "Write the smaller number there, in the same change: what is held stays held.";
-const FIX_CONFIG: &str = "Write one line, `not_held = <number>`. Without the file every module has to be held.";
+const FIX_HEAD: &str = "Write `#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]` at the head of the new module (`<name>.rs` or `<name>/mod.rs`), or give the line back to the one that lost it, and repair what Clippy and this check then name. The list never gets a new name: a module that is only renamed gets the line in the same change.";
+const FIX_NAMES: &str = "Take the name out of the list, in the same change: what is held stays held.";
+const FIX_CONFIG: &str =
+    "Write `not_held = [..]` with one name a line, in the order of the alphabet. Without the file every module has to be held.";
 const FIX_ROOT: &str = "Write `#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]` at the head of the file: Clippy then refuses `let _ =` on a result that nobody looked at, and this check names every other place of the crate.";
 
 /// Which form threw the error away.
@@ -295,22 +298,24 @@ fn maker(e: &syn::Expr) -> Maker {
     }
 }
 
-/// The function that a path calls: with its type where [`CONVERSIONS`] names it so, else its last segment.
+/// The function that a path calls: with its type or module where [`CONVERSIONS`] or [`LOOKS`] names it so, else its last segment.
 fn called(path: &syn::Path) -> Maker {
     let mut names = path.segments.iter().rev().map(|s| s.ident.to_string());
     let Some(name) = names.next() else { return Maker::NotShown };
     let whole = names.next().map(|of| format!("{of}::{name}"));
-    Maker::Call(whole.filter(|w| CONVERSIONS.iter().any(|(c, _)| c == w)).unwrap_or(name))
+    let known = |w: &String| CONVERSIONS.iter().any(|(c, _)| c == w) || LOOKS.contains(&w.as_str());
+    Maker::Call(whole.filter(known).unwrap_or(name))
 }
 
 /// Whether the value is, or goes on from, the listing of a folder: `fs::read_dir(d)?.map(..)`, `there(dir.read_dir())`, `match read_dir(d) { .. }`.
 fn from_a_listing(mut e: &syn::Expr) -> bool {
+    let lists = |name: &syn::Ident| LISTS.iter().any(|l| name == l);
     loop {
         e = match e {
-            syn::Expr::MethodCall(m) if m.method == READ_DIR => return true,
+            syn::Expr::MethodCall(m) if lists(&m.method) => return true,
             syn::Expr::MethodCall(m) => &m.receiver,
             syn::Expr::Call(c) => {
-                return matches!(&*c.func, syn::Expr::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == READ_DIR))
+                return matches!(&*c.func, syn::Expr::Path(p) if p.path.segments.last().is_some_and(|s| lists(&s.ident)))
                     || c.args.iter().any(from_a_listing);
             }
             syn::Expr::Try(t) => &t.expr,
@@ -631,12 +636,14 @@ impl Walk {
     /// Of `read_dir(d).into_iter().flatten().flatten()` only the first: whoever repairs it repairs both.
     fn flatten(&mut self, m: &syn::ExprMethodCall) {
         let named = flattened_name(&m.receiver).is_some_and(|name| self.listings.contains(&name));
-        let chain = || {
-            let before = m.receiver.to_token_stream();
-            has_word(before.clone(), READ_DIR) && !has_word(before, "flatten")
-        };
-        if named || chain() {
-            self.site(m.method.span().start().line, Form::Listing, Maker::Call(READ_DIR.into()));
+        let before = m.receiver.to_token_stream();
+        let list = LISTS.into_iter().find(|l| has_word(before.clone(), l));
+        if named || list.is_some() && !has_word(before, "flatten") {
+            self.site(
+                m.method.span().start().line,
+                Form::Listing,
+                Maker::Call(list.unwrap_or(LISTS[0]).into()),
+            );
         }
     }
 
@@ -818,7 +825,17 @@ impl<'ast> Visit<'ast> for Walk {
             self.site(m.method.span().start().line, Form::Asked, of);
         }
         self.perhaps(&m.method, m.method.span(), maker(&m.receiver));
+        // What the closure is given is the listing itself.
+        let around = self.listings.clone();
+        if ["map", "flat_map", "and_then"].iter().any(|name| m.method == name) {
+            for a in &m.args {
+                if let syn::Expr::Closure(c) = a {
+                    c.inputs.iter().for_each(|given| self.named(given, &m.receiver));
+                }
+            }
+        }
         syn::visit::visit_expr_method_call(self, m);
+        self.listings = around;
     }
 
     fn visit_expr_path(&mut self, p: &'ast syn::ExprPath) {
@@ -1068,7 +1085,7 @@ fn judge_lifted(rel: &str, scanned: &Scanned) -> Vec<Finding> {
 /// The developer tool. It is one crate, and each of its top modules is held by itself.
 const TOOL: &str = "tools/paddock-dev";
 
-/// How many top modules of the tool are not held yet.
+/// The names of the top modules of the tool that are not held yet.
 pub const CONFIG: &str = "conformance/c202.toml";
 
 /// Whether the file is code of the developer tool.
@@ -1141,62 +1158,83 @@ fn not_held(root: &str, name: &str, places: usize) -> Finding {
     finding(root, 1, message, FIX_ROOT)
 }
 
-/// What [`CONFIG`] says.
+/// The names that [`CONFIG`] holds.
 ///
 /// # Errors
-/// It is no table with this one number.
-fn allowed(text: &str) -> Result<usize, String> {
+/// It is no table with this one list, each name once and in order.
+fn listed(text: &str) -> Result<Vec<String>, String> {
     let table: toml::Table = text.parse().map_err(|why: toml::de::Error| why.message().to_string())?;
     if let Some(other) = table.keys().find(|key| *key != "not_held") {
         return Err(format!("nothing here is called `{other}`"));
     }
-    let number = table
+    let names = table
         .get("not_held")
-        .and_then(toml::Value::as_integer)
-        .ok_or("it lacks the number `not_held`")?;
-    usize::try_from(number).map_err(|_| format!("{number} is no number of modules"))
+        .and_then(toml::Value::as_array)
+        .ok_or("it lacks the list `not_held`")?;
+    let name = |v: &toml::Value| {
+        v.as_str()
+            .map(String::from)
+            .ok_or_else(|| format!("`not_held` holds {}, which is no name", v.type_str()))
+    };
+    let not_held = names.iter().map(name).collect::<Result<Vec<_>, _>>()?;
+    match not_held.windows(2).find(|two| two[0] >= two[1]) {
+        Some(two) => Err(format!(
+            "`{}` stands behind `{}`: each name once, in the order of the alphabet",
+            two[1], two[0]
+        )),
+        None => Ok(not_held),
+    }
 }
 
-/// The number of top modules of the tool that are not held may only go down, so that a new one is held from its first day and an old one
-/// can't lose its mark: it is what stands in [`CONFIG`], and that is never more than at the merge base.
-fn judge_number(ctx: &Ctx, not_held: &[&str]) -> Vec<Finding> {
+/// The top modules of the tool that are not held are those that [`CONFIG`] names, and it names none that it lacks at the merge base: so a new
+/// one is held from its first day and an old one can't lose its mark, also when another one goes in the same change.
+fn judge_list(ctx: &Ctx, not_held: &[&str]) -> Vec<Finding> {
     let broken = |why: String| {
-        let message = format!("how many modules of {TOOL} may be not held is not known: {why}");
+        let message = format!("which modules of {TOOL} may be not held is not known: {why}");
         vec![finding(CONFIG, 1, message, FIX_CONFIG).with_outcome(Outcome::NotMeasured)]
     };
     let text = ctx.read(CONFIG);
     let may = match &text {
         None if ctx.exists(CONFIG) => return broken("the file can't be read".into()),
-        None => 0,
-        Some(text) => match allowed(text) {
-            Ok(number) => number,
+        None => Vec::new(),
+        Some(text) => match listed(text) {
+            Ok(names) => names,
             Err(why) => return broken(why),
         },
     };
-    let (are, mut out) = (not_held.len(), Vec::new());
-    if are > may {
-        let message = format!(
-            "top modules of {TOOL} that are not held: {are} ({}), and {may} may be. A new one has no mark, or one lost it",
-            not_held.join(", ")
-        );
-        out.push(finding(CONFIG, 1, message, FIX_HEAD));
-    } else if are < may {
-        let message = format!("top modules of {TOOL} that are not held: {are}, and this still allows {may}");
-        out.push(finding(CONFIG, 1, message, FIX_NUMBER));
-    }
+    let mut out = Vec::new();
+    let mut say = |names: Vec<&str>, what: &str, fix| {
+        if !names.is_empty() {
+            out.push(finding(
+                CONFIG,
+                1,
+                format!("top modules of {TOOL} {what}: {}", names.join(", ")),
+                fix,
+            ));
+        }
+    };
+    let new = not_held.iter().copied().filter(|name| !may.iter().any(|m| m == name));
+    say(
+        new.collect(),
+        "that are not held and don't stand here, so they are new, renamed or lost their line",
+        FIX_HEAD,
+    );
+    let done = may.iter().map(String::as_str).filter(|name| !not_held.contains(name));
+    say(done.collect(), "that stand here and are held or gone", FIX_NAMES);
     if ctx.is_in_memory() || text.is_none() || !is_work_tree(ctx.root()) {
         return out;
     }
     // Absent at the base is the change that brings the file.
     match text_at_base(ctx.root(), &ctx.base_ref(), CONFIG) {
         Ok((_, None)) => {}
-        Ok((_, Some(before))) => match allowed(&before) {
-            Ok(before) if may > before => {
-                let message =
-                    format!("{may} modules may be not held here, and {before} where this branch began: the number only goes down");
-                out.push(finding(CONFIG, 1, message, FIX_HEAD).as_base_growth());
+        Ok((_, Some(before))) => match listed(&before) {
+            Ok(before) => {
+                let grown: Vec<&str> = may.iter().filter(|name| !before.contains(name)).map(String::as_str).collect();
+                if !grown.is_empty() {
+                    let message = format!("names that this list lacks where this branch began: {}", grown.join(", "));
+                    out.push(finding(CONFIG, 1, message, FIX_HEAD).as_base_growth());
+                }
             }
-            Ok(_) => {}
             Err(why) => out.push(unmeasured(ctx, &Unmeasured::BaselineUnparsed(why))),
         },
         Err(why) => out.push(unmeasured(ctx, &why)),
@@ -1206,7 +1244,7 @@ fn judge_number(ctx: &Ctx, not_held: &[&str]) -> Vec<Finding> {
 
 /// The base could not be compared with.
 fn unmeasured(ctx: &Ctx, why: &Unmeasured) -> Finding {
-    unmeasured_finding(ctx.in_ci(), "C202", RULE, CONFIG, "the number of modules that are not held", why)
+    unmeasured_finding(ctx.in_ci(), "C202", RULE, CONFIG, "the list of modules that are not held", why)
 }
 
 /// Where the module `name` that `rel` declares lies, without the end `.rs` or `/`.
@@ -1316,14 +1354,14 @@ impl Check for C202 {
                 ),
                 ("crates/paddock-a/src/fake.rs", "fn a() {\n    look().ok();\n}\n"),
                 ("crates/paddock-b/src/lib.rs", "fn no_lint_at_the_head() {}\n"),
-                // One module of the tool that is held and drops an error, and two that are not held where one may be.
+                // One module of the tool that is held and drops an error, and two that are not held where one stands in the list.
                 (
                     "tools/paddock-dev/src/held.rs",
                     "#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]\nfn a() {\n    look().ok();\n}\n",
                 ),
                 ("tools/paddock-dev/src/later.rs", "fn a() {\n    look().ok();\n}\n"),
                 ("tools/paddock-dev/src/new/mod.rs", "fn a() {}\n"),
-                (CONFIG, "not_held = 1\n"),
+                (CONFIG, "not_held = [\"later\"]\n"),
                 (
                     "crates/paddock-b/tests/it/main.rs",
                     "#[allow(clippy::disallowed_methods)]\nfn a() {}\n#[expect(clippy::disallowed_methods, reason = \"measured\")]\nfn b() {}\n",
@@ -1336,10 +1374,10 @@ impl Check for C202 {
     fn run(&self, ctx: &Ctx) -> CheckOutput {
         // Some files only (`--files`): the rest of their crates is read too, for the heads and for the modules that only tests see.
         let asked = ctx.files();
-        let of_the_number = asked.iter().any(|f| f == CONFIG);
+        let of_the_list = asked.iter().any(|f| f == CONFIG);
         let asked: BTreeSet<&str> = asked.iter().map(String::as_str).filter(|f| read(f)).collect();
         let mut reached: BTreeSet<&str> = asked.iter().map(|f| crate_of(f)).collect();
-        if of_the_number {
+        if of_the_list {
             reached.extend(TOOL.rsplit('/').next());
         }
         let read_in = read_crates(ctx, &reached);
@@ -1347,8 +1385,8 @@ impl Check for C202 {
         let mut parts: BTreeMap<(&str, Option<&str>), Vec<&File>> = BTreeMap::new();
         let mut probes = 0;
         for file in read_in.product() {
-            // For the number the head of every module counts as read.
-            probes += usize::from(asked.contains(&*file.rel) || of_the_number && of_the_tool(&file.rel));
+            // For the list the head of every module counts as read.
+            probes += usize::from(asked.contains(&*file.rel) || of_the_list && of_the_tool(&file.rel));
             parts.entry(part_of(&file.rel)).or_default().push(file);
         }
         // The top modules of the tool: how many there are, and those that are not held.
@@ -1381,8 +1419,8 @@ impl Check for C202 {
                 }
             }
         }
-        if modules > 0 || of_the_number {
-            findings.extend(judge_number(ctx, &not_held_yet));
+        if modules > 0 || of_the_list {
+            findings.extend(judge_list(ctx, &not_held_yet));
         }
         // The bans hold in tests, examples and helpers too, and so does the reason.
         for f in ctx.files().iter().filter(|f| f.starts_with("crates/") && f.ends_with(".rs")) {

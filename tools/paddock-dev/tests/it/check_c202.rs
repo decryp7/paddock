@@ -58,7 +58,7 @@ fn sites(body: &str) -> Vec<(usize, Form, Option<String>)> {
 #[test]
 fn each_form_is_a_site_and_names_whose_result_it_was() {
     for (body, form, of) in [
-        ("std::fs::read(p).ok()", Form::Ok, Some("read")),
+        ("std::fs::read(p).ok()", Form::Ok, Some("fs::read")),
         ("Checkout::of(tree).ok()", Form::Ok, Some("of")),
         ("child.wait().ok();", Form::Ok, Some("wait")),
         ("a.and_then(Result::ok)", Form::Ok, None),
@@ -227,11 +227,25 @@ fn each_form_is_a_site_and_names_whose_result_it_was() {
             Some("read_dir"),
         ),
         // "It isn't there" for every other error too.
+        (
+            "for e in crate::look::listing(d).into_iter().flatten() {}",
+            Form::Listing,
+            Some("listing"),
+        ),
+        ("let all = listing(d)?; all.iter().flatten()", Form::Listing, Some("read_dir")),
+        (
+            "fs::read_dir(d).into_iter().flat_map(|l| l.flatten())",
+            Form::Listing,
+            Some("read_dir"),
+        ),
+        ("fs::read_dir(d).map(|l| l.flatten().count())", Form::Listing, Some("read_dir")),
         ("d.metadata().is_ok()", Form::Asked, Some("metadata")),
         ("d.symlink_metadata().is_err()", Form::Asked, Some("symlink_metadata")),
         ("fs::read_dir(d).is_ok()", Form::Asked, Some("read_dir")),
         ("fs::read_link(d).is_ok()", Form::Asked, Some("read_link")),
-        ("std::fs::read(d).is_err()", Form::Asked, Some("read")),
+        ("std::fs::read(d).is_err()", Form::Asked, Some("fs::read")),
+        ("look::listing(d).is_ok()", Form::Asked, Some("listing")),
+        ("look::written(&m).is_err()", Form::Asked, Some("written")),
         ("fs::read_to_string(d).map(f).is_ok()", Form::Asked, Some("read_to_string")),
         ("d.try_exists().is_ok()", Form::Asked, Some("try_exists")),
     ] {
@@ -299,6 +313,10 @@ fn a_conversion_a_borrow_and_the_error_itself_pass() {
         "let Ok(m) = syn::parse2::<syn::Meta>(ts) else { return };",
         "let Ok(n) = n.try_into() else { return };",
         "maybe.flatten()",
+        "ws.read().is_ok()",
+        "stream.read(&mut b).is_err()",
+        "all.map(|l| l.flatten())",
+        "let l = fs::read_dir(d)?; all.map(|l| l.flatten())",
         "all.iter().map(f).flatten()",
         "for e in fs::read_dir(d)? { e?; }",
         "let all = fs::read_dir(d)?; let all = maybe(); all.flatten()",
@@ -487,16 +505,16 @@ fn a_name_of_another_function_is_no_listing() {
 
 const TOOL: &str = "tools/paddock-dev/src";
 
-/// The findings of a tool with these modules, each as its file from `src/` and its text, that may have so many not held.
-fn of_the_tool(modules: &[(&str, &str)], number: Option<&str>) -> Vec<(String, usize, String)> {
+/// The findings of a tool with these modules, each as its file from `src/` and its text, beside the list of those that are not held.
+fn of_the_tool(modules: &[(&str, &str)], list: Option<&str>) -> Vec<(String, usize, String)> {
     let mut files: Vec<(String, &str)> = modules.iter().map(|(f, text)| (format!("{TOOL}/{f}"), *text)).collect();
-    files.extend(number.map(|text| (CONFIG.to_string(), text)));
+    files.extend(list.map(|text| (CONFIG.to_string(), text)));
     found(&files.iter().map(|(f, text)| (f.as_str(), *text)).collect::<Vec<_>>())
 }
 
-/// Held and not held modules, against the number.
+/// Held and not held modules, against the list.
 #[test]
-fn the_number_of_modules_that_are_not_held_is_the_one_that_is_written_down() {
+fn the_modules_that_are_not_held_are_those_that_the_list_names() {
     let (good, bad) = (format!("{HEAD}fn f() {{}}\n"), "fn f() {\n    look().ok();\n}\n");
     let dropped = format!("{HEAD}{bad}");
     let two = [
@@ -505,59 +523,78 @@ fn the_number_of_modules_that_are_not_held_is_the_one_that_is_written_down() {
         ("b/part.rs", bad),
         ("lib.rs", "mod a;\nmod b;\n"),
     ];
-    assert_eq!(of_the_tool(&two, Some("not_held = 2\n")), [], "what is not held is only counted");
-    for (number, says) in [
-        (
-            Some("not_held = 1\n"),
-            "top modules of tools/paddock-dev that are not held: 2 (b, lib), and 1 may be. A new one has no mark, or one lost it",
-        ),
-        (None, "that are not held: 2 (b, lib), and 0 may be"),
-        (Some("not_held = 3\n"), "that are not held: 2, and this still allows 3"),
-        (Some("not_held = -1\n"), "-1 is no number of modules"),
-        (Some("not_held = \"2\"\n"), "it lacks the number"),
-        (Some("held = 2\n"), "nothing here is called `held`"),
-        (Some("not_held = \n"), "is not known"),
+    assert_eq!(
+        of_the_tool(&two, Some("not_held = [\"b\", \"lib\"]\n")),
+        [],
+        "what is not held is only named"
+    );
+    let new = "that are not held and don't stand here, so they are new, renamed or lost their line: ";
+    let done = "that stand here and are held or gone: ";
+    let red = |list: Option<&str>| {
+        let got = of_the_tool(&two, list);
+        assert!(got.iter().all(|f| f.0 == CONFIG), "{list:?}: {got:?}");
+        got.into_iter().map(|f| f.2).collect::<Vec<_>>()
+    };
+    let ends = |list: Option<&str>, says: &[String]| {
+        let got = red(list);
+        let same = got.len() == says.len() && got.iter().zip(says).all(|(got, says)| got.ends_with(says));
+        assert!(same, "{list:?}: {got:?}");
+    };
+    // Only the names that are wrong are said, never all.
+    ends(Some("not_held = [\"lib\"]\n"), &[format!("{new}b")]);
+    ends(None, &[format!("{new}b, lib")]);
+    ends(Some("not_held = [\"a\", \"b\", \"gone\", \"lib\"]\n"), &[format!("{done}a, gone")]);
+    // One goes and another one comes: a number would stay right.
+    ends(Some("not_held = [\"a\", \"lib\"]\n"), &[format!("{new}b"), format!("{done}a")]);
+    for (list, says) in [
+        ("not_held = 2\n", "it lacks the list"),
+        ("not_held = [\"lib\", \"b\"]\n", "`b` stands behind `lib`"),
+        ("not_held = [\"b\", \"b\"]\n", "`b` stands behind `b`"),
+        ("held = []\n", "nothing here is called `held`"),
+        ("not_held = \n", "is not known"),
     ] {
-        let got = of_the_tool(&two, number);
-        assert!(
-            got.len() == 1 && got[0].0 == CONFIG && got[0].2.contains(says),
-            "{number:?}: {got:?}"
-        );
+        let got = red(Some(list));
+        assert!(got.len() == 1 && got[0].contains(says), "{list:?}: {got:?}");
     }
     // The mark stands at the head of the module's own file, nowhere below it.
     let below = [("a/mod.rs", bad), ("a/part.rs", dropped.as_str())];
-    assert_eq!(of_the_tool(&below, Some("not_held = 1\n")), []);
+    assert_eq!(of_the_tool(&below, Some("not_held = [\"a\"]\n")), []);
     let held = [
         ("a/mod.rs", good.as_str()),
         ("a/part.rs", bad),
         ("b.rs", good.as_str()),
         ("b/part/deep.rs", bad),
     ];
-    let got: Vec<(String, usize)> = of_the_tool(&held, Some("not_held = 0\n")).into_iter().map(|f| (f.0, f.1)).collect();
+    let got: Vec<(String, usize)> = of_the_tool(&held, Some("not_held = []\n"))
+        .into_iter()
+        .map(|f| (f.0, f.1))
+        .collect();
     assert_eq!(got, [(format!("{TOOL}/a/part.rs"), 2), (format!("{TOOL}/b/part/deep.rs"), 2)]);
     // Without its own file nobody knows whether it is held.
-    let headless = of_the_tool(&[("a/part.rs", "fn f() {}\n")], Some("not_held = 0\n"));
+    let headless = of_the_tool(&[("a/part.rs", "fn f() {}\n")], Some("not_held = []\n"));
     assert!(
         headless.len() == 1 && headless[0].2.contains("this module is held is not known"),
         "{headless:?}"
     );
     // The whole mark taken back.
     let lifted = format!("{HEAD}#![allow(clippy::let_underscore_must_use, reason = \"nobody waits\")]\nfn f() {{}}\n");
-    let got = of_the_tool(&[("a.rs", &lifted)], Some("not_held = 0\n"));
+    let got = of_the_tool(&[("a.rs", &lifted)], Some("not_held = []\n"));
     assert!(
         got.len() == 1 && got[0].1 == 2 && got[0].2.contains("for the whole module"),
         "{got:?}"
     );
 }
 
-/// The number of a commit is compared with the one before it.
+/// The list of a commit is compared with the one before it: it gets no new name, also when another one goes.
 #[test]
-fn the_number_never_goes_up() {
-    for (before, now, red) in [
-        (None, 2, None),
-        (Some(1), 2, Some("2 modules may be not held here, and 1 where this branch began")),
-        (Some(2), 2, None),
-        (Some(3), 2, None),
+fn the_list_never_gets_a_new_name() {
+    let list = |names: &[&str]| format!("not_held = {names:?}\n");
+    for (before, red) in [
+        (None, None),
+        (Some(vec!["a"]), Some("lacks where this branch began: b")),
+        (Some(vec!["a", "gone"]), Some("lacks where this branch began: b")),
+        (Some(vec!["a", "b"]), None),
+        (Some(vec!["a", "b", "c"]), None),
     ] {
         let d = tempfile::tempdir().unwrap();
         let write = |rel: &str, text: &str| {
@@ -572,11 +609,11 @@ fn the_number_never_goes_up() {
         };
         git(d.path(), &["init", "-q", "-b", "main"]);
         write("a.md", "");
-        if let Some(n) = before {
-            write(CONFIG, &format!("not_held = {n}\n"));
+        if let Some(names) = &before {
+            write(CONFIG, &list(names));
         }
         commit();
-        write(CONFIG, &format!("not_held = {now}\n"));
+        write(CONFIG, &list(&["a", "b"]));
         for m in ["a", "b"] {
             write(&format!("{TOOL}/{m}.rs"), "fn f() {}\n");
         }
@@ -586,20 +623,36 @@ fn the_number_never_goes_up() {
         let r = run_checks_at(&o, &registry(), Stage::Landing).unwrap();
         let got: Vec<&str> = r.findings.iter().map(|f| f.message.as_str()).collect();
         match red {
-            None => assert_eq!(got, [] as [&str; 0], "{before:?} to {now}"),
-            Some(says) => assert!(got.len() == 1 && got[0].contains(says), "{before:?} to {now}: {got:?}"),
+            None => assert_eq!(got, [] as [&str; 0], "{before:?}"),
+            Some(says) => assert!(got.len() == 1 && got[0].ends_with(says), "{before:?}: {got:?}"),
         }
     }
 }
 
-/// Asked for one file of the tool, or for the number alone, the check still counts every module.
+/// A list that is there and can't be read (a folder in its place, for root too) is not an empty one: that is "not measured", no finding.
+#[test]
+fn a_list_that_cannot_be_read_is_not_measured() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join(CONFIG)).unwrap();
+    std::fs::create_dir_all(d.path().join(TOOL)).unwrap();
+    std::fs::write(d.path().join(TOOL).join("a.rs"), "fn f() {}\n").unwrap();
+    assert!(std::fs::read(d.path().join(CONFIG)).is_err(), "the look fails here");
+    let r = run_checks_at(&options(d.path(), "fixture"), &registry(), Stage::Landing).unwrap();
+    let said: Vec<_> = r.findings.iter().map(|f| (f.message.as_str(), f.outcome)).collect();
+    assert!(
+        matches!(said[..], [(says, Some(Outcome::NotMeasured))] if says.ends_with("is not known: the file can't be read")),
+        "{said:?}"
+    );
+}
+
+/// Asked for one file of the tool, or for the list alone, the check still counts every module.
 #[test]
 fn a_run_over_some_files_counts_every_module() {
     let d = tempfile::tempdir().unwrap();
     for (rel, text) in [
         (format!("{TOOL}/a.rs"), format!("{HEAD}fn f() {{}}\n")),
         (format!("{TOOL}/b.rs"), "fn f() {}\n".into()),
-        (CONFIG.into(), "not_held = 0\n".into()),
+        (CONFIG.into(), "not_held = []\n".into()),
         ("crates/a/src/lib.rs".into(), format!("{HEAD}fn f() {{}}\n")),
     ] {
         let to = d.path().join(rel);
@@ -854,18 +907,18 @@ fn live_c202_every_held_module_of_the_tool_is_red_with_one_dropped_error() {
     for (file, text) in held {
         let planted = format!("{text}\nfn planted() {{\n    look().ok();\n}}\n");
         let line = planted.lines().count() - 1;
-        let red = of_the_tool(&[(file, &planted)], Some("not_held = 0\n"));
+        let red = of_the_tool(&[(file, &planted)], Some("not_held = []\n"));
         assert!(red.iter().any(|f| f.0.ends_with(file) && f.1 == line), "{file}: {red:?}");
         let unmarked = text.replace(HEAD.trim_end(), "");
-        let red = of_the_tool(&[(file, &unmarked)], Some("not_held = 0\n"));
+        let red = of_the_tool(&[(file, &unmarked)], Some("not_held = []\n"));
         assert!(
-            red.iter().any(|f| f.0 == CONFIG && f.2.contains("not held: 1 (")),
+            red.iter().any(|f| f.0 == CONFIG && f.2.contains("lost their line: ")),
             "{file}: {red:?}"
         );
     }
 }
 
-/// Every crate of this working tree denies the lint, as many modules of the tool as its number says do, and none of them drops an error
+/// Every crate of this working tree denies the lint, the modules of the tool that the list leaves out do, and none of them drops an error
 /// without its reason.
 #[test]
 fn live_c202_no_crate_has_a_finding() {

@@ -2,17 +2,15 @@
 //! Unicode instead of panicking like `std::env::vars`, which Clippy forbids) and [`var`] for a single one.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
-use crate::say::say;
-
 pub use paddock_env::{vars, vars_skipping as skipping};
 
 /// The variable `name` as text; `None` when it is not set. One whose value is not valid Unicode counts as not set, because nobody can use it
 /// as text, and a line on standard error names it. `paddock_env::var` says that in the log, and this tool has none.
 pub fn var(name: &str) -> Option<String> {
     text_or(std::env::var_os(name), || {
-        say(
+        paddock_cli::note(
             &mut std::io::stderr().lock(),
-            format_args!("warning: the value of the environment variable {name} is not valid Unicode, so it counts as not set"),
+            &format!("warning: the value of the environment variable {name} is not valid Unicode, so it counts as not set"),
         );
     })
 }
@@ -49,5 +47,25 @@ mod tests {
         assert_eq!(said.get(), 0, "one that is not set needs no word");
         assert_eq!(read(Some(not_unicode())), None);
         assert_eq!(said.get(), 1);
+    }
+
+    /// The word itself, on the error output of a program whose environment holds such a value: this test, started once more.
+    #[test]
+    fn the_variable_is_named_on_the_error_output() {
+        const NAME: &str = "NO_TEXT_IN_THIS_TEST";
+        if std::env::var_os(NAME).is_some() {
+            assert_eq!(var(NAME), None);
+            return;
+        }
+        let again = paddock_testkit::TestCommand::new(std::env::current_exe().unwrap())
+            .args(["--exact", "process_env::tests::the_variable_is_named_on_the_error_output"])
+            .env(NAME, not_unicode())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&again.stderr);
+        assert!(
+            again.status.success() && said.contains(&format!("environment variable {NAME} is not valid Unicode")),
+            "{said}"
+        );
     }
 }

@@ -7,8 +7,8 @@ Conventional Commits; one semver tag for the whole repo.
 ### The developer tool: a check for thrown-away errors (roadmap 1835, part 1)
 
 - Conformance C202 now reads the developer tool too, one top module after the other. A module is held by `deny(clippy::let_underscore_must_use)` at its
-  own head: then an error that is dropped in it, in one of its files too, is red. `conformance/c202.toml` holds how many modules are not held yet
-  (84 of 136); the number has to be right and only goes down.
+  own head: then an error that is dropped in it, in one of its files too, is red. `conformance/c202.toml` names the modules that are not
+  held yet, 84 of 136 at the start. The list has to be right and gets no new name.
 - C202 also refuses `.flatten()` over the entries of a folder and `.is_ok()` or `.is_err()` of a look at the disk, in the shared crates as well. A
   conversion of text, such as `Regex::new` or `try_into`, passes.
 - `./dev check dropped-errors --tool` looks for the forms that need the types in the developer tool; CI runs it on every system.

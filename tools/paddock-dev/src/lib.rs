@@ -151,7 +151,6 @@ pub mod rules_number;
 pub mod run_settings;
 pub mod run_step;
 pub mod runs;
-pub mod say;
 pub mod scaffold;
 pub mod sccache_answer;
 pub mod sccache_endpoint;
