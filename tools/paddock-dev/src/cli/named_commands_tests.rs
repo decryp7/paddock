@@ -110,6 +110,15 @@ fn one_command(text: &str) -> String {
     out + rest
 }
 
+/// How a script names the tool in quotes: a path or a variable (`"$root/dev"`, `"$dev"`), the variable of a CI job, the array of the cache script. With
+/// each stands what comes before it.
+const QUOTED: &[(&str, &[&str])] = &[
+    ("dev\" ", &["/", "$"]),
+    ("PADDOCK_DEV\" ", &["$"]),
+    ("PADDOCK_DEV}\" ", &["${"]),
+    ("dev[@]}\" ", &["${"]),
+];
+
 /// The mentions in `text`.
 fn mentions(text: &str, kind: Kind) -> Vec<Mention> {
     let mut out = Vec::new();
@@ -117,15 +126,18 @@ fn mentions(text: &str, kind: Kind) -> Vec<Mention> {
         let last = lead.trim_end().rsplit(' ').next().unwrap_or_default();
         last.is_empty() || last.contains('=') || BEFORE.iter().any(|w| last.ends_with(w))
     };
-    let plain = text.match_indices("dev ");
-    // `"$root/dev" ci host-tools`: the path in quotes, only in scripts.
-    let quoted = text.match_indices("dev\" ").filter(|_| kind == Kind::Script);
-    for (at, found) in plain.chain(quoted) {
+    let plain = text.match_indices("dev ").map(|(at, found)| (at, found, &[][..]));
+    // Only in scripts.
+    let quoted = QUOTED
+        .iter()
+        .filter(|_| kind == Kind::Script)
+        .flat_map(|(name, after)| text.match_indices(name).map(move |(at, found)| (at, found, *after)));
+    for (at, found, after) in plain.chain(quoted) {
         let before = &text[..at];
         let on_line = &before[before.rfind('\n').map_or(0, |n| n + 1)..];
         let rest = &text[at + found.len()..];
-        let (span, line) = if found.ends_with("\" ") {
-            if !on_line.ends_with(['/', '$']) {
+        let (span, line) = if !after.is_empty() {
+            if !after.iter().any(|sign| on_line.ends_with(sign)) {
                 continue;
             }
             let lead = on_line.rsplit_once('"').map_or("", |(lead, _)| lead).trim_end();
@@ -365,6 +377,10 @@ fn a_wrong_command_is_found_where_a_command_stands() {
         "x=$(\"$root/dev\" ci scope --workflwo \"$W\")\n",
         "\"$dev\" ci scope --workflow \"$W\" --aap x\n",
         "./dev merge check \\\n  --rnge x\n",
+        "  \"$PADDOCK_DEV\" ci setup-rsut --sccache-backend \"$B\"\n",
+        "if [ -n x ]; then \"${PADDOCK_DEV}\" ci setup-rsut; fi\n",
+        "  said=\"$(\"${dev[@]}\" self hsah --json 2>\"$log\")\" || exit 1\n",
+        "  if ! lines=\"$(\"${dev[@]}\" --wrapper-hsah 2>\"$errlog\")\"; then\n",
     ] {
         assert!(
             matches!(said(wrong, Kind::Script)[..], [Said::Wrong(_)]),
@@ -377,6 +393,8 @@ fn a_wrong_command_is_found_where_a_command_stands() {
         "./dev ci scope --workflow \"$W\" || echo --none\n",
         "./dev merge check \\\n  --range x\ngit --other\n",
         "./dev merge check # not --all\n",
+        "  \"$PADDOCK_DEV\" ci setup-rust --sccache-backend \"$B\"\n",
+        "  hash=\"$(\"${dev[@]}\" --wrapper-hash 2>\"$log\" | sed -n 1p)\"\n",
     ] {
         assert_eq!(said(right, Kind::Script), [Said::Right], "a script: {right}");
     }
@@ -418,7 +436,7 @@ fn every_dev_command_that_our_texts_name_exists() {
         }
         let bytes = std::fs::read(repo.join(path)).unwrap_or_else(|e| panic!("{path} is tracked and can't be read: {e}"));
         let text = String::from_utf8_lossy(&bytes);
-        if !text.contains("dev ") && !text.contains("dev\" ") {
+        if !text.contains("dev ") && !QUOTED.iter().any(|(name, _)| text.contains(name)) {
             continue;
         }
         read += 1;
@@ -453,7 +471,7 @@ fn every_dev_command_that_our_texts_name_exists() {
     assert!(
         wrong.is_empty(),
         "{} of our texts name a command that doesn't exist:\n{}\nName the one that exists. If the text tells of an old one, or `./dev` is no \
-         command there, write it without `./dev`.",
+         command there, write it without `./dev`, or put the command in backticks.",
         wrong.len(),
         wrong.join("\n")
     );

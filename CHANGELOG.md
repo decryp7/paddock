@@ -16,6 +16,14 @@ Conventional Commits; one semver tag for the whole repo.
 - Tried against the records of five real days: both red nightlies and all six free building places were named (docs/benchmarks.md).
 - The judgement is a crate of its own, `devkit-next`: it takes facts and gives findings, and knows no server, no git and no agent. It also has the brakes for a watcher that is not built yet: how long something stands before it is said, twice at most, 20 a day, and the time of the check-in (`devkit.checkin`).
 
+### Tests: no git tidies up in the background (roadmap 1886)
+
+- The git of a test starts no maintenance any more, whether the test uses our test kit or not: the root `.cargo/config.toml` switches it off, and
+  the repositories of the templates have it in their own file. Such a maintenance took folders away while a test copied its repository, which
+  turned landings and nightlies red by chance. A test that wants it switches it on with `git -c maintenance.auto=true`.
+- `paddock_testkit::git_fixture::LF_CONFIG` is called `REPO_CONFIG`, because it says more than the line ends now.
+- The test of the `./dev` commands in our texts also reads scripts that call the tool as `"$PADDOCK_DEV"` or `"${dev[@]}"`.
+
 ### The developer tool: small repairs (roadmap 1867, 1877, 1881, 1869, 1875, 1871, 1872, 1870)
 
 - A `./dev wait` for an event that another worktree waits for joins that wait and ends with the event. It was refused, and `./dev land`, which waits

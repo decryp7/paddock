@@ -7,7 +7,7 @@ use crate::runs::watch::Local;
 use devkit_next::Without;
 use devkit_roadmap::{Branch, Line, Seen as Answer, Text};
 use paddock_run::launch::LocalFacts;
-use paddock_testkit::git_fixture::{LF_CONFIG, copy_tree, template};
+use paddock_testkit::git_fixture::{REPO_CONFIG, copy_tree, template};
 use serde_json::{Value, json};
 
 const HEAD: &str = "1111111111111111111111111111111111111111";
@@ -54,7 +54,7 @@ fn world() -> World {
     let of = template("next-tide-tables", include_str!("tests.rs"), |dir, _| {
         git(dir, &["init", "-q", "-b", "feat/tide"]);
         let mut config = std::fs::read_to_string(dir.join(".git/config")).unwrap();
-        config.push_str(LF_CONFIG);
+        config.push_str(REPO_CONFIG);
         config.push_str("[user]\n\tname = Ann Tide\n\temail = ann@example.invalid\n");
         std::fs::write(dir.join(".git/config"), config).unwrap();
         git(dir, &["commit", "-q", "--allow-empty", "--no-verify", "-m", "first tables"]);

@@ -22,6 +22,18 @@ rustflags = ["-C", "target-feature=+crt-static"]
 # (`paddock_run::programs::tell`); a test that needs a file names its own.
 [env]
 DEVKIT_FACTS_FILE = { value = "", force = true }
+# No git that a test starts tidies up in the background. `git commit`, `fetch` and others leave `git maintenance run --auto --detach` behind; it
+# repacks when the first two digits of the objects' names happen to be right, and takes folders away while a test copies the repository (run
+# 13108, the fourth sight; docs/lessons.md, 2026-12-29). Two holes:
+# - git takes these variables away from the side that receives a local push. A repository from a template has the settings in its own file
+#   (`paddock_testkit::git_fixture::REPO_CONFIG`); another one that a test pushes to needs `lf_only`.
+# - Code that sets a `GIT_CONFIG_COUNT` of its own, or empties the environment, replaces them. `TestCommand` gives its programs the same settings.
+# `GIT_CONFIG_GLOBAL` would close the first hole, but it hides the `.gitconfig` of a home folder that a test gives (C123).
+GIT_CONFIG_COUNT = { value = "2", force = true }
+GIT_CONFIG_KEY_0 = { value = "maintenance.auto", force = true }
+GIT_CONFIG_VALUE_0 = { value = "false", force = true }
+GIT_CONFIG_KEY_1 = { value = "gc.auto", force = true }
+GIT_CONFIG_VALUE_1 = { value = "0", force = true }
 
 # Cargo marks each unit that a build uses, so that build output nobody uses can go (roadmap 1714). A stable cargo passes over this table unless
 # the variable in crates/devkit-build-sweep/src/marks.rs is set, and only a build in a kept folder sets it, never a release. That file has the

@@ -4,7 +4,7 @@
 use super::*;
 use crate::ci_runs::testutil::Fake;
 use paddock_run::capture::{Keep, RunEnd, RunLog};
-use paddock_testkit::git_fixture::{LF_CONFIG, copy_tree, template_with};
+use paddock_testkit::git_fixture::{REPO_CONFIG, copy_tree, template_with};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Stdio;
@@ -77,7 +77,7 @@ fn by_hand(inputs: &str) -> String {
 fn repository(dir: &Path, _: &Path, inputs: &[&str]) {
     git(dir, &["init", "-q", "-b", "main"], "");
     let mut config = std::fs::read_to_string(dir.join(".git/config")).unwrap();
-    config.push_str(LF_CONFIG);
+    config.push_str(REPO_CONFIG);
     config.push_str("[user]\n\tname = Ann Tide\n\temail = ann@example.invalid\n");
     std::fs::write(dir.join(".git/config"), config).unwrap();
     let secs: i64 = inputs[0].parse().unwrap();
