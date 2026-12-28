@@ -64,6 +64,7 @@ impl Session for Claude<'_> {
             Ok(list) => serde_json::from_str::<Value>(list),
             Err(why) => return Fact::NotKnown(why),
         };
+        // conformance: dropped-error — it is said as not known; the parser's words could repeat what stands in the list
         let Ok(Value::Array(list)) = list else {
             return Fact::NotKnown("the list of the sessions can't be read");
         };

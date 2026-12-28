@@ -118,9 +118,9 @@ impl Place<'_> {
     }
 
     fn no_runs<T>(&self, why: &str) -> Fact<T> {
-        let reason = match self.server.token {
-            Ok(_) => "the server's list of runs can't be used",
-            Err(_) => "GITEA_TOKEN is not set",
+        let reason = match self.server.token.is_ok() {
+            true => "the server's list of runs can't be used",
+            false => "GITEA_TOKEN is not set",
         };
         self.lost(reason, why)
     }

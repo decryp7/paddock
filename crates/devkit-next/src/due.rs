@@ -59,6 +59,7 @@ impl CheckIn {
 
 /// A time from `least` seconds to 12 hours; `None`: it is no time or another one.
 pub(crate) fn time(text: &str, least: i64) -> Option<i64> {
+    // conformance: dropped-error — it repeats the text of the setting; the callers say what is allowed instead
     let time = paddock_env::parse_duration(text).ok()?;
     let secs = i64::try_from(time.as_secs()).ok()?;
     (least..=720 * MINUTE).contains(&secs).then_some(secs)
