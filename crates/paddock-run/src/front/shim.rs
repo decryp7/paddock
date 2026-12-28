@@ -8,10 +8,12 @@ use crate::boot::{self, env_get, to_errors};
 use crate::clock::SystemClock;
 use crate::exit;
 use crate::front::judge;
+use crate::front::lines::{self, Lines};
 use crate::front::project;
 use crate::front::record::{Beside, Ended, Gap, Typed};
 use crate::front::resolve::{Own, PASSED_VAR, find_real};
 use crate::front::settings;
+use crate::launch::last_lines;
 use crate::log::Field;
 use crate::mask::Secrets;
 use crate::programs::{RECORD_VAR, RUN_ID_VAR};
@@ -150,6 +152,9 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
             return exit::NOT_FOUND;
         }
     };
+    #[cfg(not(unix))]
+    crate::front::record::quiet_panics();
+    let mut lines = Lines::default();
     let cwd = boot::here();
     // Before the switches below: they are about the record.
     let judged = judge::judge(tool, args, &cwd, &env_get);
@@ -158,19 +163,24 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
         Ok(Some(denial)) => {
             to_errors(&judge::refusal(tool, &denial));
             let folder = cwd.display().to_string();
-            let what = [("Rule", &*denial.rule), ("Tool", tool), ("Folder", &folder)];
-            note("a command rule refused a typed command", &what);
+            let about = format!("a command rule refused this `{tool}`");
+            lines.add(about, move || {
+                let what = [("Rule", &*denial.rule), ("Tool", tool), ("Folder", &folder)];
+                note("a command rule refused a typed command", &what)
+            });
+            settle(lines);
             return exit::NOT_ALLOWED;
         }
         Err(why) => {
             to_errors(&hidden(&judge::unjudged(tool, &why)));
-            aside(move || {
-                note("no command rule judged a typed command", &[("Error", &why)]);
+            let about = format!("no command rule judged this `{tool}`");
+            aside(&mut lines, about, move || {
+                note("no command rule judged a typed command", &[("Error", &why)])
             });
         }
     }
     let mut real = real_command(&real, argv0, args, &own);
-    let unknown = std::cell::Cell::new(false);
+    let unknown = std::cell::Cell::new(None);
     let recorded_here = || {
         boot::records(&env_get).unwrap_or_else(|why| {
             eprintln!(
@@ -179,8 +189,7 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
                     "front: `{tool}` runs and is not recorded: {why}. Next: put that file right"
                 ))
             );
-            unknown.set(true);
-            aside(move || note("a typed command is not recorded", &[("Error", &why)]));
+            unknown.set(Some(why));
             false
         })
     };
@@ -189,12 +198,16 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
         part_of(&env_get).is_some(),
         &|| records(tool) && recorded_here(),
     );
-    if unknown.get() {
+    if let Some(why) = unknown.take() {
+        let about = format!("this `{tool}` is not recorded");
+        aside(&mut lines, about, move || {
+            note("a typed command is not recorded", &[("Error", &why)])
+        });
         // So nothing below it is recorded either, and no front there has to say it again.
         real.env(RECORD_VAR, "0");
     }
     if plan == Plan::Straight {
-        return straight(real);
+        return straight(real, lines);
     }
     let run_id = boot::run_id(&env_get, &SystemClock, std::process::id());
     real.env(RUN_ID_VAR, &run_id);
@@ -203,7 +216,7 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
     }
     let typed = args.iter().map(|a| a.to_string_lossy().into_owned());
     let record = record_of(tool, typed.collect(), cwd, run_id.clone());
-    recorded(real, record, move |why| missing(&run_id, why))
+    recorded(tool, real, lines, record, move |why| missing(&run_id, why))
 }
 
 /// The call of the real tool: the caller's words, what else the caller left it, and which fronts it came through.
@@ -230,31 +243,57 @@ fn cannot_run(cmd: &Command, why: &std::io::Error) -> String {
     format!("front: cannot run {real}: {why}. Next: check that the file is executable")
 }
 
-/// The real tool with nothing in between. On Unix the shim becomes the tool (`exec`): the same process, signals and exit status.
-fn straight(mut cmd: Command) -> i32 {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        let e = cmd.exec();
-        to_errors(&cannot_run(&cmd, &e));
-        exit::NOT_RUNNABLE
+/// The moment until which a person may be made to wait for what is still to be written.
+fn at_most() -> Instant {
+    // clock: matter — a disk that does not answer must not hold a command that a person typed; what may be missing is said
+    Instant::now() + last_lines()
+}
+
+/// Waits for `lines`, and says which of them the log may lack.
+fn settle(lines: Lines) {
+    lines.settle(at_most(), &tell);
+}
+
+/// A line of the front itself on the command's errors.
+fn tell(line: &str) {
+    to_errors(&hidden(line));
+}
+
+/// The real tool with nothing in between. On Unix the shim becomes the tool (`exec`): the same process, signals and exit status. Nothing of it
+/// is left after that, so `lines` are waited for before; a helper writes them, so that is seldom any.
+#[cfg(unix)]
+fn straight(mut cmd: Command, lines: Lines) -> i32 {
+    use std::os::unix::process::CommandExt;
+    settle(lines);
+    let e = cmd.exec();
+    to_errors(&cannot_run(&cmd, &e));
+    exit::NOT_RUNNABLE
+}
+
+/// The real tool, which starts at once; `lines` are waited for after it.
+#[cfg(not(unix))]
+fn straight(real: Command, lines: Lines) -> i32 {
+    let code = waited_for(real);
+    settle(lines);
+    code
+}
+
+/// Runs the real tool in this console to its end: its exit code.
+#[cfg(not(unix))]
+fn waited_for(mut cmd: Command) -> i32 {
+    // A Ctrl-C goes to every program of the console, and what it means is the tool's to say. Only by a handler: the way that needs none is
+    // handed on to the tool, which would then not hear it either.
+    if let Err(e) = ctrlc::set_handler(|| {}) {
+        eprintln!(
+            "front: a Ctrl-C may end this front before {} has ended: {e}",
+            cmd.get_program().display()
+        );
     }
-    #[cfg(not(unix))]
-    {
-        // A Ctrl-C goes to every program of the console, and what it means is the tool's to say. Only by a handler: the way that needs none is
-        // handed on to the tool, which would then not hear it either.
-        if let Err(e) = ctrlc::set_handler(|| {}) {
-            eprintln!(
-                "front: a Ctrl-C may end this front before {} has ended: {e}",
-                cmd.get_program().display()
-            );
-        }
-        match cmd.status() {
-            Ok(s) => exit::describe_status(Some(s)).0,
-            Err(e) => {
-                to_errors(&cannot_run(&cmd, &e));
-                exit::NOT_RUNNABLE
-            }
+    match cmd.status() {
+        Ok(s) => exit::describe_status(Some(s)).0,
+        Err(e) => {
+            to_errors(&cannot_run(&cmd, &e));
+            exit::NOT_RUNNABLE
         }
     }
 }
@@ -265,8 +304,9 @@ fn is_step(tool: &str) -> bool {
     tool != "git"
 }
 
-/// The session of a record: what the program that installed this folder told the front of itself, and the machine's settings.
-fn session_of(run_id: &str) -> Session {
+/// The session of a record: what the program that installed this folder told the front of itself, and the machine's settings. A write into
+/// its log is waited for `log_waits` long at least.
+fn session_of(run_id: &str, log_waits: Duration) -> Session {
     let (around, wrong) = match std::env::current_exe() {
         Ok(exe) => {
             let exe = paddock_env::winpath::real_or_given(&exe);
@@ -279,7 +319,8 @@ fn session_of(run_id: &str) -> Session {
             )),
         ),
     };
-    let (cfg, mut warnings) = boot::config(&around);
+    let (mut cfg, mut warnings) = boot::config(&around);
+    cfg.disk_wait = cfg.disk_wait.max(log_waits);
     warnings.extend(wrong);
     // The front is silent: the tool's own output is all there is to see.
     boot::session_with(cfg, &warnings, run_id, Arc::new(|_: &str| {}))
@@ -297,7 +338,8 @@ fn record_of(
     let me = ProcessId::of(std::process::id());
     move |ended| {
         let me = me.ok_or("this process cannot be looked at")?;
-        let h = session_of(&run_id);
+        // The record is what counts here: a line of the log does not hold it for longer than usual.
+        let h = session_of(&run_id, Duration::ZERO);
         let _mark = is_step(tool).then(|| begin(&h, &tool.into()));
         let typed = Typed::begin(&h, tool, &args, &cwd, me)?;
         // Nobody sends an end when the front itself fails; then there is none to write.
@@ -305,42 +347,51 @@ fn record_of(
     }
 }
 
-/// Does `work` beside this process: a typed command does not wait for a line of ours, and on Unix the process stays one thread, without
-/// which it gets no helper for its record. Without a helper it is waited for, a moment at most.
-fn aside(work: impl FnOnce() + Clone + Send + 'static) {
+/// Has `write` put a line that tells `about` into the log beside this process: a typed command does not wait for a line of ours, and on Unix
+/// the process stays one thread, without which it gets no helper for its record. Without a helper the line is one of `lines`; on Unix it is
+/// waited for at once, so that the next one may get a helper.
+fn aside(
+    lines: &mut Lines,
+    about: String,
+    write: impl FnOnce() -> Result<(), String> + Clone + Send + 'static,
+) {
     #[cfg(unix)]
     {
-        let again = work.clone();
-        if crate::front::helper::beside(move |_| again()).is_ok() {
+        let (told, again) = (about.clone(), write.clone());
+        if crate::front::helper::beside(move |_| settle_in_a_helper(told, again)).is_ok() {
             return;
         }
     }
-    waited_for(work);
+    lines.add(about, write);
+    #[cfg(unix)]
+    settle(std::mem::take(lines));
 }
 
-/// Does `work` on a thread, and waits a moment at most: a disk that does not answer must not hold a typed command.
-fn waited_for(work: impl FnOnce() + Send + 'static) {
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "the work writes a line into a log; when it is late or fails there is no other place to say it, because the output belongs to the tool"
-    )]
-    // clock: matter — a log must not hold a command that a person typed
-    let _ = crate::front::record::on_its_thread(work).recv_timeout(LAST_LINES);
+/// Writes one line in a helper, whose words nobody reads, because the tool has the screen: a line that is lost here stays unsaid.
+#[cfg(unix)]
+fn settle_in_a_helper(about: String, write: impl FnOnce() -> Result<(), String> + Send + 'static) {
+    let mut lines = Lines::default();
+    lines.add(about, write);
+    // clock: matter — a disk that does not answer must not keep a helper for ever
+    lines.settle(Instant::now() + BESIDE, &tell);
 }
 
 /// Keeps in the troubleshooting log what the command rules did.
-fn note(text: &'static str, fields: &[(&str, &str)]) {
-    let h = session_of(&boot::run_id(&env_get, &SystemClock, std::process::id()));
-    let fields: Vec<_> = fields
-        .iter()
-        .map(|(name, value)| (*name, Field::from(h.own(value))))
-        .collect();
-    h.log.warn("run.rules", text, &fields);
+///
+/// # Errors
+///
+/// Why the log may lack it.
+fn note(text: &'static str, fields: &[(&str, &str)]) -> Result<(), String> {
+    let run_id = boot::run_id(&env_get, &SystemClock, std::process::id());
+    in_the_log(&run_id, "run.rules", text, fields)
 }
 
 /// Keeps in the troubleshooting log that a typed command is not on record, or not whole, so that a view can say so.
-fn missing(run_id: &str, gap: &Gap) {
-    let h = session_of(run_id);
+///
+/// # Errors
+///
+/// Why the log may lack it.
+fn missing(run_id: &str, gap: &Gap) -> Result<(), String> {
     let (source, text, why) = match gap {
         Gap::Missing(why) => (NOT_RECORDED, "a typed command is not on record", why),
         Gap::NoCode(why) => (
@@ -349,8 +400,24 @@ fn missing(run_id: &str, gap: &Gap) {
             why,
         ),
     };
-    h.log
-        .warn(source, text, &[("Error", Field::from(h.own(why)))]);
+    in_the_log(run_id, source, text, &[("Error", why)])
+}
+
+/// Writes one line into the troubleshooting log. How long it is waited for is said by whoever asks for it; the log gives up no sooner than a
+/// helper does.
+fn in_the_log(
+    run_id: &str,
+    source: &str,
+    text: &'static str,
+    fields: &[(&str, &str)],
+) -> Result<(), String> {
+    let h = session_of(run_id, BESIDE);
+    let fields: Vec<_> = fields
+        .iter()
+        .map(|(name, value)| (*name, Field::from(h.own(value))))
+        .collect();
+    h.log.warn(source, text, &fields);
+    h.log_lacks().map_or(Ok(()), Err)
 }
 
 /// The source of the log lines about typed commands that are not on record.
@@ -358,57 +425,59 @@ pub const NOT_RECORDED: &str = "run.front";
 /// The source of the log lines about typed commands whose record lacks the exit code: on Linux before 6.15 that is every one.
 pub const NO_CODE: &str = "run.front.code";
 
-/// Runs `real` in this process's place, with `record` beside it; `gap` is told when the record is not whole. Returns only when `real` did not
-/// start.
+/// Runs `real` in this process's place, with `record` beside it; `gap` writes down that the record of `tool` is not whole. Returns only when
+/// `real` did not start.
 #[cfg(unix)]
 fn recorded(
+    tool: &'static str,
     real: Command,
+    mut lines: Lines,
     record: impl FnOnce(&Receiver<Ended>) -> Result<(), Gap> + Send + 'static,
-    gap: impl FnOnce(&Gap) + Clone + Send + 'static,
+    gap: impl FnOnce(&Gap) -> Result<(), String> + Clone + Send + 'static,
 ) -> i32 {
     let begun = Instant::now();
     let without = gap.clone();
-    let helped = crate::front::helper::beside(move |tool| {
+    let helped = crate::front::helper::beside(move |typed| {
         let beside = Beside::start(record);
-        let how = tool.end();
+        let how = typed.end();
         let took = begun.elapsed();
         let how = how
             .map(|status| exit::describe_status(Some(status)).0)
             .map_err(|why| why.to_string());
-        beside.finish(Ended { how, took }, LAST_LINES, gap);
+        // clock: matter — the same; the gap is then said in the log
+        if let Err(why) = beside.finish(Ended { how, took }, Instant::now() + BESIDE) {
+            settle_in_a_helper(lines::about(tool, &why), move || gap(&why));
+        }
     });
     if let Err(why) = helped {
         let why = Gap::Missing(format!("no helper could be started: {why}"));
-        waited_for(move || without(&why));
+        lines.add(lines::about(tool, &why), move || without(&why));
     }
-    straight(real)
+    straight(real, lines)
 }
 
-/// Runs `real` with `record` beside it, on a thread; `gap` is told when the record is not whole. The exit code.
+/// Runs `real` with `record` beside it, on a thread; `gap` writes down that the record of `tool` is not whole. The exit code.
 #[cfg(not(unix))]
 fn recorded(
+    tool: &'static str,
     real: Command,
+    lines: Lines,
     record: impl FnOnce(&Receiver<Ended>) -> Result<(), Gap> + Send + 'static,
-    gap: impl FnOnce(&Gap) + Send + 'static,
+    gap: impl FnOnce(&Gap) -> Result<(), String> + Send + 'static,
 ) -> i32 {
-    crate::front::record::quiet_panics();
     let beside = Beside::start(record);
     let begun = Instant::now();
-    let code = straight(real);
-    let took = begun.elapsed();
-    beside.finish(
-        Ended {
-            how: Ok(code),
-            took,
-        },
-        LAST_LINES,
-        gap,
-    );
+    let code = waited_for(real);
+    let end = Ended {
+        how: Ok(code),
+        took: begun.elapsed(),
+    };
+    lines::after_the_tool(tool, (beside, end), gap, lines, at_most(), &tell);
     code
 }
 
-/// What the end of a record may take. Beside a helper nobody waits for it; on Windows the caller does.
-const LAST_LINES: Duration = Duration::from_millis(if cfg!(unix) { 30_000 } else { 100 });
+/// What a write beside the command may take where nobody waits for it: in the helper.
+const BESIDE: Duration = Duration::from_secs(30);
 
 #[cfg(test)]
 mod tests {
@@ -439,19 +508,25 @@ mod tests {
         let (say, said) = std::sync::mpsc::channel();
         let gone = attached_command("/no/such/tool");
         let code = recorded(
+            "tool",
             gone,
+            Lines::default(),
             |_| Ok(()),
             move |gap| {
                 if let Gap::Missing(why) = gap {
                     say.send(why.clone()).unwrap();
                 }
+                Ok(())
             },
         );
         assert_eq!(code, exit::NOT_RUNNABLE);
         let why = said.recv().unwrap();
         assert!(why.contains("no helper could be started"), "{why}");
         let (say, said) = std::sync::mpsc::channel();
-        aside(move || say.send(()).unwrap());
+        aside(&mut Lines::default(), "a test".into(), move || {
+            say.send(()).unwrap();
+            Ok(())
+        });
         said.recv().unwrap();
     }
 

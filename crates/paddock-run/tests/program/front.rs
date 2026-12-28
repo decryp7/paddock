@@ -200,10 +200,52 @@ fn rules_that_cannot_be_read_stop_no_typed_command() {
             && err.lines().count() == 1,
         "{err}"
     );
-    // The line is written beside the command, which does not wait for it.
-    paddock_testkit::wait::wait_until("the log says that nobody judged it", || {
-        own_log(&f).contains("no command rule judged")
-    });
+    let logged = || own_log(&f).contains("no command rule judged");
+    if cfg!(windows) {
+        // Nothing of the front is left that could still write it.
+        assert!(logged(), "{err}");
+    } else {
+        // A helper writes it beside the command, and can outlive it.
+        wait_until("the log says that nobody judged it", logged);
+    }
+}
+
+/// A line that the troubleshooting log refuses is said where the front still has the screen, with the system's reason. On macOS and Linux it is
+/// the tool's by the time a helper finds out about an unjudged command.
+#[test]
+fn a_line_that_the_log_refuses_is_said() {
+    let f = front(Some(Actions::new().exit(7)));
+    // A folder stands where the log should be.
+    let log = f.w.path("log-folder");
+    std::fs::create_dir_all(&log).unwrap();
+    let why = std::fs::OpenOptions::new().append(true).open(&log);
+    let why = why.unwrap_err().to_string();
+    let no_log = ("DEVKIT_RUN_LOG_FILE", log.to_str().unwrap());
+    let lost = |env: &[(&str, &str)], rules: &str| {
+        let (code, err) = typed(&f, &rules_in(&f, rules), &["test"], env);
+        let lines = err.lines().filter(|l| l.starts_with("front: "));
+        let lost: Vec<String> = lines.map(String::from).collect();
+        for line in &lost {
+            assert!(
+                line.contains("the troubleshooting log may lack a line: ") && line.contains(&why),
+                "{err}"
+            );
+        }
+        (code, lost.concat())
+    };
+    let (code, said) = lost(&[AGENT, no_log], RULES);
+    assert_eq!(code, 77);
+    assert!(
+        said.contains("a command rule refused this `cargo`"),
+        "{said}"
+    );
+    let (code, said) = lost(&[AGENT, no_log], "damaged");
+    assert_eq!(code, 7);
+    let about = "no command rule judged this `cargo`";
+    assert_eq!(said.contains(about), cfg!(windows), "{said}");
+    // The controls: a log that takes the line, and a command about which there is none.
+    assert_eq!(lost(&[AGENT], RULES), (77, String::new()));
+    assert_eq!(lost(&[no_log], RULES), (7, String::new()));
 }
 
 /// Whoever read the errors can be gone. What the front then does is what it would have done: it refuses, runs the tool, or says by its
@@ -347,6 +389,14 @@ fn a_command_that_runs_is_on_record() {
     });
     f.w.release();
     assert_eq!(g.finish().code(), Some(3));
+    if cfg!(windows) {
+        // The front was the last that could write it. On Unix a helper does it later (`shim`).
+        let ends = below(&runs).into_iter().filter_map(|(log, _)| {
+            let end = paddock_run::capture::read_end_of(&log).unwrap();
+            end.map(|end| end.exit)
+        });
+        assert_eq!(ends.collect::<Vec<_>>(), [3]);
+    }
 }
 
 #[cfg(windows)]

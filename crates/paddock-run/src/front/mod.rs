@@ -6,8 +6,9 @@
 //! front.
 //!
 //! - **On Unix the front becomes the tool**, the same process. On Windows it waits for it in the same console and passes its exit code on.
-//! - **The record is made beside it** ([`record`]; on Unix by a helper that outlives the front, `helper`) and can never stop or hold it. A
-//!   record that could not be made leaves a line in the troubleshooting log ([`shim::NOT_RECORDED`]).
+//! - **The record is made beside it** ([`record`]; on Unix by a helper that outlives the front, `helper`) and can never stop it or hold its
+//!   start. A record that could not be made leaves a line in the troubleshooting log ([`shim::NOT_RECORDED`]); where the front still has the
+//!   screen, it says when that log may lack a line (`lines`).
 //! - Where the machine records nothing, the tool runs with nothing beside it.
 //! - **A coding agent is refused** what the command rules of the repository forbid ([`judge`]); nobody else is asked.
 //! - Nested: when `DEVKIT_RUN_HELD` names a live holder, the tool runs as a part of that step (the same rule as `run`).
@@ -21,6 +22,7 @@ pub mod coverage;
 mod helper;
 pub(crate) mod install;
 pub(crate) mod judge;
+mod lines;
 pub(crate) mod project;
 mod record;
 pub(crate) mod resolve;

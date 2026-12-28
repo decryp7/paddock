@@ -79,14 +79,14 @@ const GRACE: Duration = Duration::from_secs(10);
 const NOTICED: Duration = Duration::from_secs(1);
 /// How often the programs below a stopped command are looked for.
 const LOOK_BELOW: Duration = Duration::from_millis(50);
-/// What the end of a step may wait for its record.
+/// What the end of a step may wait for its record, and the end of a typed command for its record and the lines about it.
 const LAST_LINES: Duration = Duration::from_secs(5);
 
 /// [`LAST_LINES`], or longer under test: a test reads the record right after the end, and on a machine that stands still the short wait is
 /// over first. One that starts the program asks for it by the variable, which only a build for tests reads; the tests of this crate, which run
 /// steps in their own process, have it. A test about the short wait hands it to [`run_waiting`], or asks for it by `wait_as_a_person` when the
 /// step is started by other code.
-fn last_lines() -> Duration {
+pub(crate) fn last_lines() -> Duration {
     #[cfg(test)]
     if !AS_A_PERSON.get() {
         return crate::disk::LONGEST;

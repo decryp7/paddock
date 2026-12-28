@@ -814,7 +814,10 @@ fn a_silent_troubleshooting_log_does_not_hold_a_step() {
     assert!(made.unwrap().success());
     let env = [("DEVKIT_RUN_LOG_FILE", log.to_str().unwrap())];
     let err = a_step_with_a_silent_file(&r, &log, "exit 0", &env);
-    assert!(err.contains("not in its troubleshooting log"), "{err}");
+    assert!(
+        err.contains("the troubleshooting log of this run is not whole: a write into "),
+        "{err}"
+    );
     // The mark that says "this step runs" waits its turn behind the log and not in the step's way. Its lock is free, so nobody is shown it.
     let marks = std::fs::read_dir(r.w.root().join("running")).unwrap();
     assert_eq!(marks.count(), 1);
@@ -849,7 +852,10 @@ fn a_silent_history_does_not_hold_a_step() {
     let line = r#"rm -f "$SILENT"; mkfifo "$SILENT""#;
     let env = [("DEVKIT_RUN_ROW", "tests x")];
     let err = a_step_with_a_silent_file(&r, &history, line, &env);
-    assert!(err.contains("not in its troubleshooting log"), "{err}");
+    assert!(
+        err.contains("the troubleshooting log of this run is not whole: a write into "),
+        "{err}"
+    );
     let lost = "the history of what this step takes is not whole: its time: not done within 2 s";
     assert!(err.contains(lost), "{err}");
 }
