@@ -11,6 +11,7 @@ use crate::ci_tool::{ToolCall, tail};
 use crate::pathfind::on_path;
 use crate::run_step::{CAP_GRACE, QUEUE_STALL, ROW_CAP};
 use paddock_cli::{CheckId, Finding, Outcome, Reason, Subject, ToolVersion, UnixSeconds, measure};
+use paddock_env::{There, there};
 use paddock_proc::waiting_lock::{LockWait, NamedLock, NotTaken};
 use paddock_run::launch::{By, LogFile, Target};
 use paddock_run::program::{Around, Job};
@@ -1158,7 +1159,8 @@ fn folder_bytes(dir: &Path) -> u64 {
 }
 
 /// Deletes all but the newest `keep` run folders under `root` (each push run has its own log folder): a folder at a time, by exact
-/// path, through the one guarded remover. Best effort: a folder that cannot be removed stays.
+/// path, through the one guarded remover. Best effort: a folder that cannot be removed stays. So does one of which it cannot be read whether
+/// its run still goes on; that is said on the error output.
 pub fn prune_run_logs(root: &Path, keep: usize) {
     prune_run_logs_aged(root, &Retention::newest_only(keep));
 }
@@ -1173,6 +1175,7 @@ pub fn prune_run_logs_aged(root: &Path, keep: &Retention) {
         &|pid| paddock_proc::presence(pid),
         cfg!(target_os = "linux"),
         std::time::SystemTime::now(),
+        &mut |line| eprintln!("::warning::run logs: {line}"),
     );
 }
 
@@ -1183,35 +1186,59 @@ fn prune_run_logs_with(
     alive: &dyn Fn(u32) -> paddock_proc::Presence,
     linux: bool,
     now: std::time::SystemTime,
+    say: &mut dyn FnMut(String),
 ) {
     let now_ms = now
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-    // A folder whose owner (the pid that made it) still runs is a push in progress: never pruned, whatever its age.
-    let owner_runs = |dir: &Path| -> bool {
+    // A folder whose owner (the pid that made it) still runs is a push in progress: never pruned, whatever its age. `Err`: that is not known.
+    let owner_runs = |dir: &Path| -> std::io::Result<bool> {
         let file = dir.join("owner");
-        let Ok(text) = std::fs::read_to_string(&file) else { return false };
-        let Some(pid) = text.lines().next().and_then(|l| l.trim().parse::<u32>().ok()) else {
-            return false;
+        let text = match there(std::fs::read_to_string(&file)) {
+            There::Yes(text) => text,
+            // `claim_run_logs` writes it right after it has made the folder: without one it is a folder from before there were owners, or one
+            // that could not be claimed, and nothing else ever says who has it.
+            There::No => return Ok(false),
+            There::NotKnown(e) => return Err(e),
         };
-        let written_ms = std::fs::metadata(&file)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        let written_ms = std::fs::metadata(&file)?
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        let within_a_week = now_ms.saturating_sub(written_ms) <= crate::tool_cache::FOREIGN_HOLD_MAX_AGE_MS;
+        let Some(pid) = text.split_once('\n').and_then(|(l, _)| l.trim().parse::<u32>().ok()) else {
+            // `claim_run_logs` makes the file and then fills it, so a full disk leaves it empty or cut while the run goes on: a number without
+            // the end of its line may be the start of another. No run lasts a week.
+            return Ok(within_a_week);
+        };
         // Gone only when the process table says so; unreadable counts as running (never pruned on a failed read).
         // NEW-owned-records P10: on Linux a recorded start that says gone while the pid runs may be a clock step: kept for a week.
-        recorded(pid, written_ms) != paddock_proc::Presence::Gone
-            || (linux
-                && alive(pid) != paddock_proc::Presence::Gone
-                && now_ms.saturating_sub(written_ms) <= crate::tool_cache::FOREIGN_HOLD_MAX_AGE_MS)
+        Ok(recorded(pid, written_ms) != paddock_proc::Presence::Gone
+            || (linux && alive(pid) != paddock_proc::Presence::Gone && within_a_week))
     };
-    let Ok(read) = std::fs::read_dir(root) else { return };
-    let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = read
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-        .collect();
+    const NEXT: &str = "Give this user the right to read it, or delete it by hand when no push and no landing runs";
+    let read = match there(std::fs::read_dir(root)) {
+        There::Yes(read) => read,
+        There::No => return,
+        There::NotKnown(e) => {
+            return say(format!(
+                "{} cannot be listed ({e}), so nothing in it is removed. {NEXT}",
+                root.display()
+            ));
+        }
+    };
+    let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for e in read {
+        let seen = e.and_then(|e| Ok((e.file_type()?.is_dir(), e.metadata()?.modified()?, e.path())));
+        match there(seen) {
+            There::Yes((true, time, path)) => dirs.push((time, path)),
+            There::Yes(_) | There::No => {}
+            There::NotKnown(e) => say(format!(
+                "something in {} cannot be looked at ({e}), so it stays. {NEXT}",
+                root.display()
+            )),
+        }
+    }
     dirs.sort();
     // The sizes are measured only when there is a limit to hold (the push gate's folders are not walked).
     let sizes: Vec<(std::time::SystemTime, u64)> = dirs
@@ -1220,18 +1247,36 @@ fn prune_run_logs_with(
         .collect();
     for i in retention_drops(&sizes, keep, now) {
         let d = &dirs[i].1;
-        if owner_runs(d) {
-            continue;
+        match owner_runs(d) {
+            Ok(false) => {}
+            Ok(true) => continue,
+            Err(e) => {
+                say(format!(
+                    "whether the run of {} still goes on is not known, its owner file cannot be read ({e}), so it stays. {NEXT}",
+                    d.display()
+                ));
+                continue;
+            }
         }
         let _ = crate::safe_remove::remove_under(root, d, None);
     }
 }
 
-/// Marks `dir` (this run's log folder) as a push in progress: its owner file holds this process's pid. Best effort.
+/// Marks `dir` (this run's log folder) as a push in progress: its owner file holds this process's pid. Best effort: without it the run goes on, and
+/// that is said on the error output.
 pub fn claim_run_logs(dir: &Path) {
-    if std::fs::create_dir_all(dir).is_ok() {
-        let _ = std::fs::write(dir.join("owner"), format!("{}\n", std::process::id()));
+    if let Err(e) = claim(dir) {
+        eprintln!(
+            "::warning::run logs: {} does not say that this run uses it ({e}), so a later push may remove it while this run goes on. Next step: \
+             make room there and see that this user may write there",
+            dir.display()
+        );
     }
+}
+
+fn claim(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join("owner"), format!("{}\n", std::process::id()))
 }
 
 /// A token no other run has: process id and clock.
@@ -1671,7 +1716,7 @@ mod tests {
         };
         let running = |_: u32, _: i64| paddock_proc::Presence::Running;
         let alive = |_: u32| paddock_proc::Presence::Running;
-        prune_run_logs_with(root.path(), &keep, &running, &alive, false, now);
+        prune_run_logs_with(root.path(), &keep, &running, &alive, false, now, &mut |l| panic!("{l}"));
         assert!(oldest.try_exists().unwrap(), "its owner still runs: never removed");
         assert!(
             !b.try_exists().unwrap() && !c.try_exists().unwrap(),
@@ -1687,7 +1732,7 @@ mod tests {
         let n = again.path().join("n");
         std::fs::create_dir(&n).unwrap();
         std::fs::write(n.join("events.clef"), vec![b'x'; 60]).unwrap();
-        prune_run_logs_with(again.path(), &keep, &running, &alive, false, now);
+        prune_run_logs_with(again.path(), &keep, &running, &alive, false, now, &mut |l| panic!("{l}"));
         assert!(!d.try_exists().unwrap() && n.try_exists().unwrap());
     }
 
@@ -2456,6 +2501,91 @@ mod tests {
             );
         }
 
+        /// What the owner file says and what happens to a folder beyond the newest: one that cannot be read (a folder in its place, on every system)
+        /// stays and is named, an empty one or one without a pid stays for a week, and none at all, or a pid that is gone, lets it go. One that
+        /// stays never keeps the others.
+        #[test]
+        fn a_run_folder_whose_owner_cannot_be_read_stays_and_is_named() {
+            let day = 24 * 3600;
+            let now = std::time::SystemTime::now();
+            let d = tempfile::tempdir().unwrap();
+            let make = |name: &str, owner: Option<&str>, age: u64| {
+                let dir = d.path().join(name);
+                std::fs::create_dir(&dir).unwrap();
+                let at = now - Duration::from_secs(age);
+                match owner {
+                    Some("<unread>") => std::fs::create_dir(dir.join("owner")).unwrap(),
+                    Some(text) => {
+                        std::fs::write(dir.join("owner"), text).unwrap();
+                        let file = std::fs::File::options().write(true).open(dir.join("owner")).unwrap();
+                        file.set_modified(at).unwrap();
+                    }
+                    None => {}
+                }
+                paddock_testkit::file_time::set_folder_time(&dir, at);
+            };
+            for (name, owner, age, _) in RUNS {
+                make(name, owner, age * day);
+            }
+            make("newest", None, 0);
+            let gone = |_: u32| paddock_proc::Presence::Gone;
+            let mut said = Vec::new();
+            let keep = Retention::newest_only(1);
+            prune_run_logs_with(d.path(), &keep, &|_, _| paddock_proc::Presence::Gone, &gone, false, now, &mut |l| {
+                said.push(l)
+            });
+            for (name, _, _, stays) in RUNS {
+                assert_eq!(d.path().join(name).try_exists().unwrap(), stays, "{name}: {said:?}");
+            }
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert!(said[0].contains("unread") && said[0].contains("delete it by hand"), "{said:?}");
+        }
+
+        /// Name, owner file, age in days, and whether it stays.
+        const RUNS: [(&str, Option<&str>, u64, bool); 9] = [
+            ("unread", Some("<unread>"), 30, true),
+            ("empty", Some(""), 6, true),
+            ("no-pid", Some("x\n"), 6, true),
+            ("empty-old", Some(""), 8, false),
+            ("no-pid-old", Some("x\n"), 8, false),
+            // Cut after two digits of a longer pid.
+            ("cut", Some("42"), 6, true),
+            ("cut-old", Some("42"), 8, false),
+            ("missing", None, 6, false),
+            ("gone", Some("4242\n"), 6, false),
+        ];
+
+        /// A run that cannot say that it uses its folder (a file in the folder's place) hears why.
+        #[test]
+        fn a_run_folder_that_cannot_be_claimed_is_an_error() {
+            let d = tempfile::tempdir().unwrap();
+            let dir = d.path().join("run_folder");
+            claim(&dir).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(dir.join("owner")).unwrap(),
+                format!("{}\n", std::process::id())
+            );
+            std::fs::write(d.path().join("file"), "x").unwrap();
+            assert!(claim(&d.path().join("file")).is_err());
+        }
+
+        /// A log folder that cannot be listed (a file in its place) is named; one that is not there is no news.
+        #[test]
+        fn a_folder_of_run_logs_that_cannot_be_listed_is_named() {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::write(d.path().join("file"), "x").unwrap();
+            let gone = |_: u32| paddock_proc::Presence::Gone;
+            for (root, lines) in [("file", 1), ("none", 0)] {
+                let mut said = Vec::new();
+                let (root, now) = (d.path().join(root), std::time::SystemTime::now());
+                let keep = Retention::newest_only(1);
+                prune_run_logs_with(&root, &keep, &|_, _| paddock_proc::Presence::Gone, &gone, false, now, &mut |l| {
+                    said.push(l)
+                });
+                assert_eq!(said.len(), lines, "{said:?}");
+            }
+        }
+
         /// P10 (NEW-owned-records, E17): a run folder whose owner's recorded start says gone while its pid runs is kept for a week and
         /// pruned over it, on Linux only. Injected: recorded says gone, the plain look says running.
         #[test]
@@ -2485,6 +2615,7 @@ mod tests {
                     alive,
                     linux,
                     std::time::SystemTime::now(),
+                    &mut |l| panic!("{l}"),
                 );
                 old.try_exists().unwrap()
             };

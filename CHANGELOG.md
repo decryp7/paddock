@@ -19,6 +19,23 @@ Conventional Commits; one semver tag for the whole repo.
 - A new test file of `tests/it` that reads the repository, makes no folder and starts no program is refused until the profile has it. What this
   check does not see stands at `only_reads_the_tree`: an audit beside other tests, for example, still has to be named by hand.
 
+### The developer tool: what can't be read isn't deleted, replaced or taken over (roadmap 1850)
+
+- A folder stays when the kind of something in it can't be read, because a git repository may be in it. It also stays when nobody can say where the
+  home folder really is.
+- `./dev worktree add` and `./dev disk adopt` leave a `.git/info/exclude` that can't be read alone. Before, the user's lines went. The tool's line is now added at
+  the end, so a link in the file's place, its rights and lines that aren't UTF-8 stay.
+- An owner record that can't be read is no longer replaced. `./dev worktree build-dir`, the generators and `./dev disk record` stop and say what to do.
+  `./dev run`, `./dev disk adopt` and a CI job name it and go on. `./dev worktree drop` lists the folder as kept, also the one for test files.
+- A lock file that can't be read counts as held, whatever its age, and the message says when a person may delete it. The daily clean and the scheduled
+  prune then don't start, and the step that would have started them says why (for the clean once a day). A lock that is gone when it is looked at is no
+  longer taken for an empty one: two waiters could both get it.
+- A build folder whose time can't be read no longer counts as unused since the time in its record. It stays and is listed with the reason.
+- The CI runners' store of built tools keeps an entry whose time or size can't be read, names it, and says that the store holds "at least" so many
+  bytes. A store that can't be listed is named too.
+- The log folder of a push or a landing stays when it can't be read whose it is. Where the file that says so is empty or cut, it stays for a week. A run that
+  can't write that file says so.
+
 ### The record of a run says how long the disk took to answer (roadmap 1830)
 
 - `paddock-run`: while a step is recorded, a thread of its own writes one small file about every 5 s in the folder of that record and waits until

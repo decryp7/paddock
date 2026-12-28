@@ -30,7 +30,7 @@ use crate::disk::record;
 use crate::worktree::git::{Repo, git_at, key, worktrees};
 use crate::worktree::owners::OwnerStore;
 use crate::worktree::procs;
-use paddock_env::winpath;
+use paddock_env::{There, there, winpath};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -81,15 +81,17 @@ pub fn check_limited(path: &Path, roots: &[PathBuf], processes: ProcessFolders, 
     if procs::any_inside(&folders, path) || procs::any_inside(&folders, &real) {
         return Err("a process has its current folder inside".into());
     }
-    let repos = find_repos(&real, limit, entries)?;
+    let repos = find_repos(&real, limit, entries, &std::fs::DirEntry::file_type)?;
     for r in &repos {
-        if test_tmp && paddock_env::test_fixture::is_marked(r) {
+        if test_tmp && paddock_env::test_fixture::is_marked(&r.path) {
             continue;
         }
         repo_proof(r, &real)?;
     }
-    let linked_worktree = std::fs::symlink_metadata(real.join(".git")).is_ok_and(|m| m.is_file());
-    Ok(Proof { linked_worktree, repos })
+    Ok(Proof {
+        linked_worktree: repos.iter().any(|r| r.linked && r.path == real),
+        repos: repos.into_iter().map(|r| r.path).collect(),
+    })
 }
 
 /// The home folder as the environment names it, when it does.
@@ -121,7 +123,16 @@ fn under_root(path: &Path, roots: &[PathBuf], home: Option<&Path>) -> Result<Pat
         ));
     }
     // The home folder in the same spelling as the roots (a link in it must not hide it).
-    let home_real = home.and_then(|h| winpath::real_verbatim(h).ok());
+    let home_real = match home.map(|h| (h, there(winpath::real_verbatim(h)))) {
+        Some((_, There::Yes(real))) => Some(real),
+        Some((h, There::NotKnown(e))) => {
+            return Err(format!(
+                "where the home folder {} really is cannot be read ({e}), so whether a root is above it is not known; repair that folder or HOME and run it again",
+                h.display()
+            ));
+        }
+        None | Some((_, There::No)) => None,
+    };
     let home = home_real.as_deref().or(home);
     let allowed = roots
         .iter()
@@ -136,28 +147,52 @@ fn under_root(path: &Path, roots: &[PathBuf], home: Option<&Path>) -> Result<Pat
     Ok(real)
 }
 
+/// A folder that holds a `.git`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct RepoDir {
+    path: PathBuf,
+    /// Its `.git` is a file: a linked worktree.
+    linked: bool,
+}
+
 /// Every folder at or below `dir` that holds a `.git` entry. Symlinks are not followed and `.git` folders are not entered; a
-/// walk that runs out of time or entries is a refusal.
-fn find_repos(dir: &Path, limit: Duration, max_entries: u64) -> Result<Vec<PathBuf>, Refusal> {
+/// walk that runs out of time or entries, or meets something it cannot look at, is a refusal. `kind` says what an entry is (a test's own
+/// one fails).
+fn find_repos(
+    dir: &Path,
+    limit: Duration,
+    max_entries: u64,
+    kind: &dyn Fn(&std::fs::DirEntry) -> std::io::Result<std::fs::FileType>,
+) -> Result<Vec<RepoDir>, Refusal> {
+    let unread = |p: &Path, what: &str, e: std::io::Error| {
+        format!(
+            "{} {what} ({e}), so whether a git repository is in it is not known; give this user the right to read it, or delete it by hand",
+            p.display()
+        )
+    };
     // clock: matter — a walk that takes longer is a refusal, so nothing is deleted
     let deadline = Instant::now() + limit;
     let mut seen = 0u64;
     let mut repos = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
-        let entries = std::fs::read_dir(&d).map_err(|e| format!("{} cannot be read ({e})", d.display()))?;
+        let entries = std::fs::read_dir(&d).map_err(|e| unread(&d, "cannot be read", e))?;
         for entry in entries {
-            let entry = entry.map_err(|e| format!("{} cannot be listed ({e})", d.display()))?;
+            let entry = entry.map_err(|e| unread(&d, "cannot be listed", e))?;
             seen += 1;
             if seen > max_entries || (seen.is_multiple_of(512) && Instant::now() >= deadline) {
                 return Err("looking for git repositories inside took too long, so none can be ruled out".into());
             }
             let p = entry.path();
+            let kind = kind(&entry).map_err(|e| unread(&p, "cannot be looked at", e))?;
             if entry.file_name() == ".git" {
-                repos.push(d.clone());
+                repos.push(RepoDir {
+                    path: d.clone(),
+                    linked: kind.is_file(),
+                });
                 continue;
             }
-            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            if kind.is_dir() {
                 stack.push(p);
             }
         }
@@ -172,7 +207,8 @@ fn git_fail(repo: &Path, what: &str, e: impl std::fmt::Display) -> Refusal {
 
 /// The proof for one repository or worktree: clean, no stash, a remote, nothing unpushed; a linked worktree is also unlocked and
 /// unclaimed.
-fn repo_proof(repo_dir: &Path, top: &Path) -> Result<(), Refusal> {
+fn repo_proof(repo: &RepoDir, top: &Path) -> Result<(), Refusal> {
+    let (repo_dir, linked) = (repo.path.as_path(), repo.linked);
     let git = git_at(repo_dir);
     let named = |m: &str| {
         format!(
@@ -208,7 +244,6 @@ fn repo_proof(repo_dir: &Path, top: &Path) -> Result<(), Refusal> {
     if remotes.trim().is_empty() {
         return Err(named("it has no remote branch, so nothing in it is known to be pushed"));
     }
-    let linked = std::fs::symlink_metadata(repo_dir.join(".git")).is_ok_and(|m| m.is_file());
     // A linked worktree shares its branches with the primary: only its HEAD is its own. A full repository answers for all its branches.
     let scope = if linked { "HEAD" } else { "--branches" };
     let ahead = git
@@ -499,8 +534,36 @@ mod tests {
         std::fs::create_dir_all(root.join("a/b/c/.git")).unwrap();
         std::fs::create_dir_all(root.join("a/x")).unwrap();
         std::fs::write(root.join("a/x/.git"), "gitdir: /nowhere").unwrap();
-        let found = find_repos(&root, WALK_LIMIT, WALK_ENTRIES).unwrap();
-        assert_eq!(found, vec![root.join("a/b/c"), root.join("a/x")]);
+        let found = find_repos(&root, WALK_LIMIT, WALK_ENTRIES, &std::fs::DirEntry::file_type).unwrap();
+        let found: Vec<_> = found.into_iter().map(|r| (r.path, r.linked)).collect();
+        assert_eq!(found, [(root.join("a/b/c"), false), (root.join("a/x"), true)]);
+    }
+
+    /// An entry whose kind cannot be read may be a folder with a repository in it, and a `.git` of unknown kind may be a linked worktree's:
+    /// nothing is ruled out, and the refusal names it. The reader is the test's own, so it fails on every system and for root too.
+    #[test]
+    fn an_entry_whose_kind_cannot_be_read_is_a_refusal() {
+        let (_d, root) = setup();
+        std::fs::create_dir_all(root.join("a/b/.git")).unwrap();
+        for unread in ["b", ".git"] {
+            let kind = |e: &std::fs::DirEntry| match e.file_name() == unread {
+                true => Err(std::io::Error::other("the disk is slow")),
+                false => e.file_type(),
+            };
+            let why = find_repos(&root, WALK_LIMIT, WALK_ENTRIES, &kind).unwrap_err();
+            for part in [unread, "the disk is slow", "is not known; give this user"] {
+                assert!(why.contains(part), "{part}: {why}");
+            }
+        }
+    }
+
+    /// A home folder that cannot be resolved (a name with a zero byte, for root too) may be below a root by its real path.
+    #[test]
+    fn a_home_folder_that_cannot_be_resolved_is_a_refusal() {
+        let (_d, root) = setup();
+        let inside = recorded(&root, "build");
+        let why = under_root(&inside, std::slice::from_ref(&root), Some(Path::new("a\0b"))).unwrap_err();
+        assert!(why.contains("home folder") && why.contains("is not known"), "{why}");
     }
 
     #[test]

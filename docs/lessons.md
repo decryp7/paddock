@@ -6296,6 +6296,25 @@ behind a switched-off feature would have been seen by nobody until the tag.
 **Enforced by:** `the_audit_sees_all_that_the_plain_steps_leave_to_it` in `tools/paddock-dev/tests/it/deny_flags.rs` for the options and the folders, and the
 tests of `Unmeasured` and of `ci_runs/infra.rs`. No check compares two other steps that take over from each other.
 
+## A clean-up took what it couldn't read for old, empty or nobody's (2026-12-28, roadmap 1850; ER-21, ER-33)
+
+**What happened.** Seven places of the developer tool dropped a read error and went on with a number or an empty text. A time that couldn't be read became 0,
+so a folder counted as unused since the older time in its record. An unreadable list of ignored files became an empty one and was written over. An unreadable lock was a
+lock whose owner is gone, and could be taken. The review then found that some of our new messages named a next step that didn't work: "delete the record",
+where the worktree was gone and nothing would ever come back to the folder.
+
+**What we learned.**
+- The value that stands for "not known" decides what happens. 0 is "long ago" to whoever deletes what is old, and "" is "nobody". Hand on the error.
+- Add a line to a file of the user by appending it, not by writing the whole file again: then no fault in the reading can cost the other lines.
+- What stays because it can't be read stays for ever if nobody hears of it. Say its path, the cause and how a person clears it. A limit that leaves
+  such things out says "at least".
+- Try each next step in the very situation that prints it. The same fault needs another step when the thing it belongs to is gone.
+- "Gone" is not "empty" either: whoever takes "gone" for the old empty file deletes the new one that somebody made in between.
+- Look at who asks "is it free?" too. A refusal that was read as "busy" would have ended the daily clean without a word.
+
+**Enforced by:** `state::mtime` and `LockError::NotKnown`, which a caller has to answer, and a test for each of the seven faults. Nothing finds a new one;
+what is still open is in roadmap 1835.
+
 ## A view said "not full" of a time that nobody had looked at (2026-12-28, roadmap 1830; ER-21, ER-33)
 
 **What happened.** `./dev runs log <run> --errors` got sentences about the machines, the disk and the tests that could not look. Two reviews found the
