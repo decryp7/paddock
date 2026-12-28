@@ -1002,26 +1002,13 @@ fn child() {
             }
             0
         }
-        // It takes its own folder away, and ends once two samples lie behind that.
+        // It takes its own folder away, and ends once a sample behind that has the disk's answer.
         "removes its folder" => {
             std::fs::remove_dir(std::env::current_dir().unwrap()).unwrap();
             let record = PathBuf::from(std::env::var_os(DEAF).unwrap());
-            let samples = || {
-                let of = |file: PathBuf| {
-                    std::fs::read_to_string(file)
-                        .unwrap_or_default()
-                        .matches("\"Event\":\"sample\"")
-                        .count()
-                };
-                let inside = std::fs::read_dir(&record)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Result::ok);
-                inside.map(|e| of(e.path())).sum::<usize>()
-            };
-            let then = samples();
-            paddock_testkit::wait::wait_until("two samples of the folder that is gone", || {
-                samples() >= then + 2
+            let (records, trace) = (record.parent().unwrap(), record.file_name().unwrap());
+            paddock_testkit::wait::wait_until("a sample of the folder that is gone", || {
+                free_rooms(records, trace.to_str().unwrap()).contains(&Err(Unread::Failed))
             });
             0
         }
@@ -1965,7 +1952,22 @@ fn a_helper_started_during_a_stop_is_gone_afterwards() {
     assert_eq!(ended.by, By::Stop(15));
 }
 
-/// The free space of a sample is that of the disk the step works on: asked at the step's own folder, not at some other one.
+/// The free room of each sample of the run `trace` so far.
+fn free_rooms(records: &Path, trace: &str) -> Vec<crate::programs::Reading<u64>> {
+    if !records.join(trace).try_exists().unwrap() {
+        return Vec::new();
+    }
+    let all = steps_so_far(records, trace);
+    let lines = all.iter().flat_map(|s| &s.lines);
+    let room = |l: &Line| match &l.event {
+        Event::Sample(s) => Some(s.disk_free_bytes),
+        _ => None,
+    };
+    lines.filter_map(room).collect()
+}
+
+/// The free space of a sample is that of the disk the step works on: asked at the step's own folder, not at some other one. The disk is
+/// always slow here: it answers only when the folder is gone and four samples without an answer lie behind that.
 #[cfg(unix)]
 #[test]
 fn the_disk_of_a_sample_is_asked_at_the_steps_folder() {
@@ -1983,20 +1985,29 @@ fn the_disk_of_a_sample_is_asked_at_the_steps_folder() {
     record.trace = Id::new("disk").unwrap();
     // clock: data — how often a sample is taken; the command ends when one is there
     record.sample = Duration::from_millis(50);
-    let Ok(ended) = run(step, Some(record), &mut || None) else {
+    let slow = disk::tests::hang(disk::tests::Asked::Room, &records);
+    let over = Arc::new(AtomicBool::new(false));
+    let (is_over, seen) = (Arc::clone(&over), records.clone());
+    let disk = std::thread::spawn(move || {
+        let mut gone_at = None;
+        paddock_testkit::wait::wait_until("four samples without an answer", || {
+            let taken = free_rooms(&seen, "disk").len();
+            if gone_at.is_none() && !folder.try_exists().unwrap() {
+                gone_at = Some(taken);
+            }
+            gone_at.is_some_and(|n| taken >= n + 4) || is_over.load(Ordering::SeqCst)
+        });
+        drop(slow);
+    });
+    let ended = run(step, Some(record), &mut || None);
+    over.store(true, Ordering::SeqCst);
+    disk.join().unwrap();
+    let Ok(ended) = ended else {
         panic!("it did not run")
     };
     assert_eq!(ended.by, By::Itself);
-    let read = read_folder(&records, &Id::new("disk").unwrap()).unwrap();
-    let last = read.parts().0[0]
-        .lines
-        .iter()
-        .rev()
-        .find_map(|l| match &l.event {
-            Event::Sample(s) => Some(s.disk_free_bytes),
-            _ => None,
-        });
-    assert_eq!(last, Some(Err(Unread::Failed)));
+    let rooms = free_rooms(&records, "disk");
+    assert!(rooms.contains(&Err(Unread::Failed)), "{rooms:?}");
 }
 
 /// What the wait for room could not do is in the record, not only on the screen (ER-33): who else waits was not seen, and a late step
