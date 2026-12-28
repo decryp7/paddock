@@ -78,6 +78,16 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
 /// `ci dispatch`: waits while a run shares the workflow's single-machine runner class, then dispatches.
 fn execute(a: &Args) -> Result<Report, CliError> {
     let hint = "Run `./dev ci dispatch --help`.";
+    // Its own tool would do each step of such a run, and it may lack the guard that the branch measures.
+    if let Some(why) = a
+        .trial
+        .iter()
+        .chain(&a.git_ref)
+        .find_map(|r| crate::trailers::measurement_refusal(r))
+    {
+        return Err(CliError::usage(format!("not dispatched: {why}"))
+            .with_hint("To run its tests on a CI machine: `./dev ci run-test`, which uses main's tool for the job's own steps."));
+    }
     let token =
         token_from(std::env::var("GITEA_TOKEN").ok()).map_err(|e| e.with_hint("The dispatch needs a token that can write Actions."))?;
     let root = a
@@ -509,6 +519,23 @@ mod tests {
     struct Cli {
         #[command(flatten)]
         args: Args,
+    }
+
+    /// Refused before anything is read or sent, by any workflow.
+    #[test]
+    fn a_measurement_branch_is_not_dispatched() {
+        for words in [
+            &["ci.yml", "--trial", "measure/x"][..],
+            &["ci.yml", "--ref", "measure/x"],
+            &["run-test.yml", "--ref", "refs/heads/trial/measure/x"],
+        ] {
+            let cli = Cli::try_parse_from(["x"].iter().chain(words).chain(&["--max", "1h", "--root", "/nowhere"])).unwrap();
+            let e = execute(&cli.args).unwrap_err().text();
+            assert!(
+                e.contains("not dispatched") && e.contains("is a measurement branch"),
+                "{words:?}: {e}"
+            );
+        }
     }
 
     fn request() -> dispatch::Request {

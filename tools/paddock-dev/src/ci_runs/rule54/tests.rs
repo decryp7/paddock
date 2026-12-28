@@ -196,15 +196,15 @@ fn a_script_line_that_mentions_an_error_annotation_is_not_the_first_error() {
                2026-12-06T12:00:01.0Z error[E0433]: failed to resolve: use of undeclared type `CacheReason`\n\
                2026-12-06T12:00:02.0Z ::error::failed (exit 101): cargo nextest run\n";
     assert_eq!(
-        first_error(Some(log), Some(&step)),
+        first_error(Some(log), Some(&step)).to_string(),
         "error[E0433]: failed to resolve: use of undeclared type `CacheReason`"
     );
     // An annotation that starts its line still counts, and a log with only the script line finds nothing (ER-33).
     let own = "2026-12-06T12:00:01.0Z ::error::cannot find module\n";
-    assert_eq!(first_error(Some(own), Some(&step)), "cannot find module");
+    assert_eq!(first_error(Some(own), Some(&step)).to_string(), "cannot find module");
     let only_script = "2026-12-06T12:00:01.0Z x \"::error::rustup is not installed\"; exit 1; }\n";
     assert_eq!(
-        first_error(Some(only_script), Some(&step)),
+        first_error(Some(only_script), Some(&step)).to_string(),
         "first error not found (step \"Run app-gates\")"
     );
 }

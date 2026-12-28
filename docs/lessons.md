@@ -6266,6 +6266,25 @@ And a removed unit file was taken for a service that doesn't run.
 **Enforced by:** the types `Answer` and `CanStart`, whose callers match every case, and the tests of each place. No check finds a new `bool` for three
 answers.
 
+## A lock that held only inside one copy of a program (2026-12-27, roadmap 1778; ER-28, ER-33, ER-51)
+
+**What happened.** On Windows two CI jobs built the same `./dev` at the same time, although the build has a lock. Git's Unix layer keeps such a lock in
+a list of its own installation, and since each job may have its own copy of Git, each copy had a lock of its own. The lock on installing a compiler was
+worse: it took "I got the kernel lock" for "the other one is gone" and took over from a living run, 3 times of 3 on a Windows runner (run 12774). No
+compiler folder that was damaged by it is known. The old locks had tests, but only for macOS and Linux: none
+ever ran on Windows, the one system where they didn't hold.
+
+**What we learned.**
+- When a job gets a private copy of a program, ask what that program shares between its processes: locks, sockets, lists of processes. That is now split.
+- Test a lock on each system that relies on it. A test that is left out on Windows says nothing about Windows, and nobody sees that it is missing.
+- Test it with the two sides started the way two jobs start them, not twice from one shell.
+- "I got the lock" proves that the other is gone only where both ask the same lock keeper, and the run that is judged holds it during the whole work.
+- A checksum that can't be read is not equal to another one that can't be read. Two empty texts are, so ask first whether there is an answer.
+- A guard in one step of a workflow is passed by the steps that always run, and by the next workflow. It belongs in the program that all of them start.
+
+**Enforced by:** `tools/paddock-dev/tests/it/dev_lock.rs`, which on Windows runs with two copies of Git and says "not measured" where there is only one.
+No check finds a new `flock` in another script.
+
 ## A folder was deleted although somebody might still use it (2026-12-27, roadmap 1814; ER-21, ER-28)
 
 **What happened.** The wait for a program that can't be ended got an end, and the code after it had always read "the wait is over" as "the program is gone".
@@ -6295,3 +6314,42 @@ behind a switched-off feature would have been seen by nobody until the tag.
 
 **Enforced by:** `the_audit_sees_all_that_the_plain_steps_leave_to_it` in `tools/paddock-dev/tests/it/deny_flags.rs` for the options and the folders, and the
 tests of `Unmeasured` and of `ci_runs/infra.rs`. No check compares two other steps that take over from each other.
+
+## A clean-up took what it couldn't read for old, empty or nobody's (2026-12-28, roadmap 1850; ER-21, ER-33)
+
+**What happened.** Seven places of the developer tool dropped a read error and went on with a number or an empty text. A time that couldn't be read became 0,
+so a folder counted as unused since the older time in its record. An unreadable list of ignored files became an empty one and was written over. An unreadable lock was a
+lock whose owner is gone, and could be taken. The review then found that some of our new messages named a next step that didn't work: "delete the record",
+where the worktree was gone and nothing would ever come back to the folder.
+
+**What we learned.**
+- The value that stands for "not known" decides what happens. 0 is "long ago" to whoever deletes what is old, and "" is "nobody". Hand on the error.
+- Add a line to a file of the user by appending it, not by writing the whole file again: then no fault in the reading can cost the other lines.
+- What stays because it can't be read stays for ever if nobody hears of it. Say its path, the cause and how a person clears it. A limit that leaves
+  such things out says "at least".
+- Try each next step in the very situation that prints it. The same fault needs another step when the thing it belongs to is gone.
+- "Gone" is not "empty" either: whoever takes "gone" for the old empty file deletes the new one that somebody made in between.
+- Look at who asks "is it free?" too. A refusal that was read as "busy" would have ended the daily clean without a word.
+
+**Enforced by:** `state::mtime` and `LockError::NotKnown`, which a caller has to answer, and a test for each of the seven faults. Nothing finds a new one;
+what is still open is in roadmap 1835.
+
+## A view said "not full" of a time that nobody had looked at (2026-12-28, roadmap 1830; ER-21, ER-33)
+
+**What happened.** `./dev runs log <run> --errors` got sentences about the machines, the disk and the tests that could not look. Two reviews found the
+same fault in them several times: a number or a sentence was right about what had been read, and silent about what had not. Four examples: the disk's
+longest answer without the readings that had none; "not full at any of its readings" across 21 seconds without a reading (run 12655); a machine
+whose record was cut and looked calm; a closing line that a test had printed and that counted as the step's own.
+
+**What we learned.**
+- For every sentence a view prints, write down what it says when the reading is missing, cut, late or partly there. Do it before the first review.
+- Beside a smallest or largest value stands how many readings did not have one.
+- A place in a log does not prove who wrote a line: nextest prints the output of a failed test again, behind its sum. Ask for something that only the
+  writer can print.
+- Call a line an error only when it is known as one. A list of lines to pass over is never complete: the last line of a step was taken for its error
+  again inside the repair of that very fault.
+- A view that shows the first lines of something says how many more there are. In run 12822 a check named eight places, the view showed two, and two
+  were passed on as all of them.
+
+**Enforced by:** `FirstError`, which keeps an error apart from "no error found", and tests of these sentences in
+`tools/paddock-dev/src/runs/` (`machines.rs`, `programs.rs`, `log_tests.rs`) and in `ci_runs/step/looks.rs`. No check finds a new sentence that leaves it out.

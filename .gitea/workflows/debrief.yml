@@ -654,6 +654,8 @@ jobs:
 
       # build-jobs logs the host's load (`./dev ci build-jobs`); a tag's tools below may compile.
       - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       # cargo-deny comes with the image; cargo-about does not. Pinned: the committed notices are its output, and a new
       # release can find more licence texts (0.9.3 found five more than 0.9.2 on 2026-10-28); bump it together with

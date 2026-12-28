@@ -4,6 +4,77 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### One build of the developer tool per machine, and one build folder per worktree (roadmap 1778 and 1783)
+
+- `./dev`, Windows: the lock on building the tool holds for the whole machine, also between two copies of Git. Before, two CI jobs built the same tool at
+  the same time, over 3 minutes in a landing that changes it. A lock that can't be asked for ends the run; it is never taken for a free one.
+- `./dev`, Windows: one install of a compiler at a time on the whole machine. Before, a waiting run could take over from one that was still at work.
+  An older `./dev` doesn't know this lock: beside one, two installs are still possible.
+- `./dev`, when it has waited too long for a lock, names the process that holds it, or says that it isn't known.
+- `./dev` refuses a downloaded tool that doesn't fit its checksum, as before, and now says how long it is and what the server said about it.
+- `./dev` says when a build waits for another one's folder, and for how long. Without a folder for the lock it builds nothing.
+- `./dev ci run-test` runs its job with main's published tool, also on a branch that changes the tool: the job no longer builds a second one first.
+  The log and the result say whose tool ran. `--own-tool` takes the branch's own; a `measure/*` branch can't, and without main's tool it isn't started.
+- A `measure/*` branch starts no tool of its own in any CI job: `./dev` ends there before it builds or starts one, and `./dev ci dispatch` refuses such a
+  branch. This stops a mistake, not a person: a branch brings its own workflow file.
+- `./dev check --pre-push` in a worktree builds in the worktree's own recorded folders, the ones `./dev worktree build-dir` names. Before, it built in
+  `target` inside the worktree, everything a second time beside the builder's. `target` folders that are there already stay until the clean-up takes them.
+- `./dev worktree build-dir` also takes a workspace's path: `tools/paddock-dev` is `paddock-dev`.
+- Nightly: `C100` and the five fuzz jobs fetch `./dev` instead of building it, and so does Debrief's licence job. The fuzz jobs use the nightly compiler
+  only for the fuzzing. A test finds a job that starts `./dev` without the key for it.
+
+### The developer tool: what can't be read isn't deleted, replaced or taken over (roadmap 1850)
+
+- A folder stays when the kind of something in it can't be read, because a git repository may be in it. It also stays when nobody can say where the
+  home folder really is.
+- `./dev worktree add` and `./dev disk adopt` leave a `.git/info/exclude` that can't be read alone. Before, the user's lines went. The tool's line is now added at
+  the end, so a link in the file's place, its rights and lines that aren't UTF-8 stay.
+- An owner record that can't be read is no longer replaced. `./dev worktree build-dir`, the generators and `./dev disk record` stop and say what to do.
+  `./dev run`, `./dev disk adopt` and a CI job name it and go on. `./dev worktree drop` lists the folder as kept, also the one for test files.
+- A lock file that can't be read counts as held, whatever its age, and the message says when a person may delete it. The daily clean and the scheduled
+  prune then don't start, and the step that would have started them says why (for the clean once a day). A lock that is gone when it is looked at is no
+  longer taken for an empty one: two waiters could both get it.
+- A build folder whose time can't be read no longer counts as unused since the time in its record. It stays and is listed with the reason.
+- The CI runners' store of built tools keeps an entry whose time or size can't be read, names it, and says that the store holds "at least" so many
+  bytes. A store that can't be listed is named too.
+- The log folder of a push or a landing stays when it can't be read whose it is. Where the file that says so is empty or cut, it stays for a week. A run that
+  can't write that file says so.
+
+### The record of a run says how long the disk took to answer (roadmap 1830)
+
+- `paddock-run`: while a step is recorded, a thread of its own writes one small file about every 5 s in the folder of that record and waits until
+  the disk has it. Each reading of the machine holds the longest answer since the one before (`DiskAnswerMicros`), or how long there has been none
+  (`DiskAnswered` is false). Nobody waits for that thread: a disk that hangs holds up neither the readings nor a stop nor the step's end.
+  The launcher's process itself may stay in the system until the disk answers; that is not tried.
+- `paddock-run`: the same thread asks for the free room of the disk, and a thread of its own writes the step's file of what else was busy. Before,
+  the thread that takes the readings did both, so a disk that hung could hold it up.
+- New event `cut`: the step's last lines may be missing, or a part of its output is lost. Before, only a line in the log said so. The step now
+  also hears of it when its own log or the run log could not be written; a run log that fails after the step's end is said by `run` alone.
+- What the watcher waits for at a step's end shares one time, which is over before the launcher stops waiting (it was 13.5 s against 10 s).
+- The record's format is version 3. Versions 1 and 2 are still read; there the time of the disk is "not offered". An older tool refuses
+  a record of version 3: `./dev runs log --program` names both versions. In an older `./dev runs watch`, and where a record comes through the job's
+  log, it only says that lines cannot be read. From now on these two name the version as well.
+- `./dev runs log <run> --program` shows the longest answer of the record's disk in each step, and in how many readings it is not measured.
+- `./dev runs log <run> --errors` shows how every machine of the run was while a test failed: processors, memory, disk, and a time of 20 s or more
+  without a reading. One sentence says whether this machine was full, or was not and another one was, and for how long nobody looked at it. It
+  names no cause: that two machines share a computer stands in no record. "Full" is the rule of the wait before a heavy step (`room::Limits`), and
+  the line says of what: memory or processors. A number that only some readings have, and a record that is not whole, are said as that. A
+  machine on which no step with a record was under way then is said to be one that nobody looked at.
+- What a failed test said is cut after 3 lines, as before; now the view says how many more there are.
+- `./dev runs log <run> --errors` names the tests that could not look, each with its reason, also in a run where nothing failed. A job that ended
+  because it could not look is "not measured", and one whose end the server calls by an unknown word is "not known"; both were "failed".
+  Where a log stops too early, has no whole closing line, or a closing line names a test that has no line of its own (a test can print one, too), it
+  is "not known whether every test could look". The first line also counts the jobs that passed. In `--json`, `failed` holds
+  only jobs that failed; the others are in `notMeasuredOrNotKnown`, the tests in `tests`.
+- The first error of a failed step is the first error that a compiler or a linter gives with its place, and the place stands behind it (roadmap
+  1804); then the first line that says what failed: `error: `, such as a linker's, `npm error `, or the launcher's reason (it cannot run the
+  command, or the step hung and was ended). Before, it was the step's last line, for example a warning of cargo about something else. Any other
+  last line is no longer called the error: the view says "no error found; it ended with: ..", looks for no earlier run with the same line, and
+  the overview page shows it as not known. A line that says only that something failed (npm's, `failed (exit 1): ..`, a linker's or a build
+  script's, a step that hung) is shown, but not called the same failure as another, and "why it is red is not measured" stands below it.
+- `./dev runs log <run> --errors` counts no job that only calls others (`onlyCallOthers` in `--json`): the jobs it calls are in the list
+  themselves. `--program` says for the least memory, the programs and the threads, too, how many readings do not have them.
+
 ### A program that can't be ended is named, and nobody waits for it without an end (roadmap 1814)
 
 - `paddock-proc`: `Supervised::kill`, `terminate` and dropping one waited without an end for a program that can't be ended, for example one that hangs in

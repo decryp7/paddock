@@ -1,0 +1,33 @@
+2026-12-27T09:07:14.4959936Z Job: conformance
+2026-12-27T09:07:18.3017929Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-27T09:08:47.0623103Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-27T09:08:47.0844457Z ::group::Run set -euo pipefail
+2026-12-27T09:08:47.8874705Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-27T09:08:47.9143035Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-27T09:08:48.1121589Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-27T09:08:49.0046846Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "afd0ff344ad5b5740d2fddbdd8ca74c53072b8f3"
+2026-12-27T09:08:49.4765526Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-afd0ff344ad5b5740d2fddbdd8ca74c53072b8f3"
+2026-12-27T09:08:50.3274280Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-afd0ff344ad5b5740d2fddbdd8ca74c53072b8f3"
+2026-12-27T09:08:50.6172257Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev" ci build-jobs
+2026-12-27T09:08:51.1935282Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-27T09:08:51.8766643Z ::group::Run if [ -n "${PADDOCK_DEV:-}" ]; then DEVCMD=("$PADDOCK_DEV"); else DEVCMD=(bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev"); fi
+2026-12-27T09:08:52.3828093Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3): the
+2026-12-27T09:09:00.9701236Z ::group::Run ./.gitea/actions/old-versions
+2026-12-27T09:09:01.0036848Z ::group::Run "${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "$BASE"
+2026-12-27T09:09:03.3350750Z ::group::Run ./dev ci step --name "Install (yaml for C111, from the root package-lock.json)" --kind setup -- npm ci --ignore-scripts -w conformance
+2026-12-27T09:09:05.9523857Z ::group::Run ./dev ci run conformance tests --kind test
+2026-12-27T09:11:35.4374979Z [32;1m    Starting[0m [1m24[0m tests across [1m3[0m binaries ([1m5529[0m tests [33;1mskipped[0m)
+2026-12-27T09:11:36.8020122Z [32;1m     Summary[0m [   1.365s] [1m24[0m tests run: [1m24[0m [32;1mpassed[0m, [1m5529[0m [33;1mskipped[0m
+2026-12-27T09:11:36.8846561Z ::group::Run ./dev ci run conformance paddock --kind check
+2026-12-27T09:13:16.4278851Z ::group::Run ./dev gates check
+2026-12-27T09:13:27.1188348Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-27T09:13:27.1358599Z ::group::Run # Without sccache there are no statistics, so no tool is fetched or built for it.
+2026-12-27T09:13:27.5496071Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2026-12-27T09:13:28.1368516Z ::group::Run ./.gitea/actions/job-record
+2026-12-27T09:13:28.1601680Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-27T09:13:28.6834736Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-27T09:13:29.9133163Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-27T09:13:30.3782885Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-27T09:13:32.3262204Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-27T09:13:32.3265118Z Cleaning up container for job conformance (checks, release scripts)
+2026-12-27T09:13:35.9781363Z Job succeeded

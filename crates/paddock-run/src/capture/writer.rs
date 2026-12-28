@@ -392,6 +392,21 @@ impl RunLog {
         self.shared.lock().held()
     }
 
+    /// Why the log has not got all of the output, as far as that is seen by now: what still waits for the disk can fail later, and then only
+    /// [`RunLog::finish`] says so.
+    pub fn cut(&self) -> Option<String> {
+        let q = self.shared.lock();
+        let given_up = || {
+            (q.lost.bytes > 0).then(|| {
+                format!(
+                    "{} bytes did not fit into the memory while the disk was slow",
+                    q.lost.bytes
+                )
+            })
+        };
+        q.lost.why.clone().or_else(given_up)
+    }
+
     /// The run is being stopped, or its disk has kept it waiting already: no output waits for the disk from now on, and [`RunLog::finish`] waits only for
     /// a moment.
     pub fn let_go(&self) {
@@ -778,6 +793,29 @@ mod tests {
         stop.join().unwrap();
         let why = end.why.unwrap();
         assert!(why.contains("had not taken it 2 s after the stop"), "{why}");
+    }
+
+    /// A disk that is too slow for too long costs output without any error of its own, and that is told as well.
+    #[test]
+    fn output_that_was_left_out_is_told_before_the_end() {
+        let (go, wait) = std::sync::mpsc::channel();
+        let disk = Disk {
+            to: Arc::default(),
+            go: wait,
+            fails: false,
+        };
+        let log = RunLog::over("x".into(), true, disk, Secrets::default()).unwrap();
+        log.let_go();
+        log.write(Stream::Out, &vec![b'a'; BUFFER / 2]);
+        assert_eq!(log.cut(), None, "there is room for it");
+        log.write(Stream::Out, &vec![b'a'; BUFFER / 2]);
+        let why = log.cut().unwrap();
+        let bytes = BUFFER / 2;
+        assert!(
+            why.starts_with(&format!("{bytes} bytes did not fit")),
+            "{why}"
+        );
+        drop(go);
     }
 
     /// The end of a stuck log is waited for once: what is let go of the log afterwards waits no second time.

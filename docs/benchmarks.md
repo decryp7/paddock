@@ -101,6 +101,42 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-27, one small file flushed to the disk (feat/record-machine-at-red, roadmap 1830)
+
+- **Commit:** a program of its own, written before the code on 4c828ee225; it does what `answers` in `crates/paddock-run/src/launch/disk.rs` does.
+- **Machine:** Mac mini M4 Pro, 14 cores; the disk of the worktrees, 73 % full.
+- **Command:** 60 times: make a file, write 4096 bytes, flush, delete. `sync_data` is the full flush of macOS (`F_FULLFSYNC`).
+- **Runs:** 60 writes each; two rounds.
+- **Numbers:**
+
+  | Flush | Median | Longest | Processor time of one | One every 5 s, of one processor |
+  |---|---|---|---|---|
+  | `sync_data` | 3.5 to 3.6 ms | 4.1 to 31.9 ms | 1.1 to 1.45 ms | 0.022 to 0.029 % |
+  | `fsync` | 1.3 to 1.4 ms | not kept | 1.0 to 1.3 ms | 0.021 to 0.026 % |
+
+- **On the runners:** CI run 12822 of a07e3010c2, from the record in each job's artifact (`DiskAnswerMicros` and `DiskAnswered` of its `sample`
+  lines); the other jobs of the run ran beside them. A reading holds the longest answer since the one before.
+
+  | Job | Readings | Median | Longest | Without an answer | Time under way | Growth |
+  |---|---|---|---|---|---|---|
+  | crate (ubuntu-latest) | 20 in 164 s | 24.6 ms | 155 ms | 0 | 0.47 % | 20 KB/h |
+  | paddock-dev (ubuntu-latest, 1/3) | 29 in 265 s | 15.3 ms | 261 ms | 0 | 0.56 % | 18 KB/h |
+  | paddock-dev (ubuntu-latest, 2/3) | 27 in 217 s | 15.3 ms | 154 ms | 0 | 0.52 % | 20 KB/h |
+  | paddock-dev (ubuntu-latest, 3/3) | 23 in 200 s | 18.6 ms | 475 ms | 1 | 0.87 % | 19 KB/h |
+  | crate (windows-latest) | 11 in 83 s | 7.8 ms | 591 ms | 0 | 0.96 % | 21 KB/h |
+  | paddock-dev (windows-latest) | 49 in 310 s | 9.3 ms | 1798 ms | 0 | 0.98 % | 25 KB/h |
+  | crate (macos-latest) | 7 in 62 s | 13.4 ms | 20 ms | 0 | 0.15 % | 18 KB/h |
+  | paddock-dev (macos-latest) | 40 in 228 s | 8.6 ms | 65 ms | 0 | 0.21 % | 28 KB/h |
+
+  "Growth" is what the two new values add to the record, uncompressed. "Time under way" is the sum of these answers against the time of the steps: a
+  test is one thread that mostly waits for the disk.
+- **Notes:** the processor time of a test of the disk on Linux and Windows is not measured: no record holds it, and no test in the repository measures
+  it. There is an upper bound: one thread does the test, so its processor time is never more than the time of the test. That time covers the whole
+  round: make the file, take its name away, write, flush and close. "Time under way" is not that bound, because a reading holds only the longest of
+  its tests, and up to three fit into it. If every test of a reading took as long as its longest, the tests of run 12822 took at most 1.2 to 2.5 %
+  of the time on Linux and 2.1 to 2.4 % on Windows. The bound leaves out what the system does for the flush in threads of its own, the question for
+  the free room, and the time after a step's last reading. It does not show that the share is below 1 % of one processor.
+
 ### 2026-12-26, `./dev check dropped-errors`, C202 by type (feat/c202-more-forms, roadmap 1780)
 
 - **Commit:** in CI d41e86747c (trial 12423, merged as 6c174bc5bd); on the Mac, with and without `--windows`, 43df922283.
@@ -5534,3 +5570,33 @@ agents (1-minute load 11 to 27), so the times are an indication; the numbers of 
 - The chain test alone: 48 of 120 runs left a damaged file; without the children's profiles 0 of 120.
 - `./dev coverage-profiles` over the profiles of a suite (7147 files, 2.2 GB, load 24 to 34, runs 12602 and 12604): 4.4 to 5.0 s in 4 calls; the
   same merge with `llvm-profdata` alone 4.0 to 4.8 s.
+
+## One build of `./dev` for two jobs on the Windows runner (2026-12-27, roadmap 1778)
+
+In the first two rows two jobs ran at the same time and built two different tools in one folder. In the last row two jobs needed the same new tool.
+The times are those the jobs print themselves. The runner says no load average, only the free memory: about 25 GB of it in both jobs of the last row,
+read after the build and the wait.
+
+| Runs | Lock | First job | Second job |
+| --- | --- | --- | --- |
+| 12772 | the old one | built in 724 s, other jobs beside it | not looked at |
+| 12774 | the old one | built in 895 s, other jobs beside it | not looked at |
+| 12795 and 12796 | the one that Windows keeps | built in 151 s | waited 147 s and used that tool; built nothing |
+
+- The first two rows had more work beside them, so their 724 and 895 s don't compare with the 151 s. What is shown is the second job: one build, not two.
+
+**`ci run-test` with main's tool (2026-12-28).** One small test of `crates`, three times in each run, `fix/one-tool-build` at `988c5d90ac`, main's tool `e0351fef92`. No
+other job ran on Windows; each run started after the one before it had ended.
+
+| Run | System | Main's tool | From the start of the job to the first passed test | Whole job |
+| --- | --- | --- | --- | --- |
+| 12844 | Windows | downloaded "in 1 s" | 56 s | 78 s |
+| 12845 | Windows | already there: no download and no build in the log | 43 s | 64 s |
+| 12846 | Linux | downloaded "in 2 s" | 49 s | 54 s |
+| 12847 | Linux, branch `measure/1778-mains-tool` | downloaded "in 1 s" | 49 s | 54 s |
+
+- The build that this saves took 151 s on Windows (run 12795, above). That is the build alone, not the time to the first test.
+- 12844 compiled two crates for its test and 12845 none, so their 13 s are not the download alone.
+- Free memory on Windows: 25.8 GB at the start of 12844, 25.7 GB at the start of 12845. Load on Linux: 7.4 at the start of 12846, 5.3 at the start of 12847.
+- The first try (run 12794, 27 December) ended after 39 s: the web server in front of the store had changed the tool on the way, and its checksum didn't
+  fit. The server was repaired on 28 December.

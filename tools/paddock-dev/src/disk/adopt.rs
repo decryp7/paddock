@@ -105,9 +105,17 @@ pub fn run(a: &AdoptArgs, env: &dyn Fn(&str) -> Option<String>) -> Result<Report
             wts.push(wt);
             continue;
         }
-        if matches!(record::read(&path), Ok(Some(_))) {
-            wts.push(wt);
-            continue;
+        match record::read(&path) {
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                wts.push(wt);
+                continue;
+            }
+            Err(why) => {
+                text.push_str(&not_recorded(&path, &why));
+                wts.push(wt);
+                continue;
+            }
         }
         let mut r = Record::new(Kind::Worktree, &owner);
         r.branch = wt.branch.clone();
@@ -125,6 +133,10 @@ pub fn run(a: &AdoptArgs, env: &dyn Fn(&str) -> Option<String>) -> Result<Report
     }
     for f in found.folders {
         if f.record.is_some() || worktree_paths.contains(&key(&f.path)) {
+            continue;
+        }
+        if let Some(why) = &f.record_error {
+            text.push_str(&not_recorded(&f.path, why));
             continue;
         }
         let name = f.path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -149,6 +161,12 @@ pub fn run(a: &AdoptArgs, env: &dyn Fn(&str) -> Option<String>) -> Result<Report
         written.len()
     ));
     Ok(Report::new(json!({"dry_run": a.dry_run, "written": written}), text))
+}
+
+/// The line for a folder whose record cannot be read: it is not replaced.
+fn not_recorded(dir: &Path, why: &str) -> String {
+    let whose = crate::kept_folders::not_known_whose(dir, why, crate::kept_folders::Next::Again);
+    format!("not recorded {}: {whose}\n", dir.display())
 }
 
 fn write_one(

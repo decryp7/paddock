@@ -289,6 +289,7 @@ pub fn run(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, note: &mut dyn F
     let _lock = self_clean::take_lock(&self_clean::lock_dir_of(&index)).map_err(|e| match e {
         LockError::Held { pid, .. } => CliError::refused(format!("Another clean or prune is running (pid {pid})."))
             .with_hint("Run this again when it has ended; its log is disk-clean-last.log or health-prune-last.log beside the index."),
+        LockError::NotKnown(why) => CliError::refused(format!("Nothing was cleaned: {why}.")),
         LockError::Io(e) => CliError::failure(format!("The clean's lock cannot be taken: {e}")),
     })?;
     run_locked(a, env, note)

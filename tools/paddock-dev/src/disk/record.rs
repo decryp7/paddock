@@ -3,6 +3,8 @@
 //! cache that can be rebuilt from the records.
 
 use crate::worktree::note::{format_utc, now_secs, parse_utc};
+use paddock_env::{There, there};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// The record's file name.
@@ -133,7 +135,11 @@ impl Record {
 
     /// Reads a record from its text; the error says what is wrong.
     pub fn parse(text: &str) -> Result<Record, String> {
-        let table: toml::Table = text.parse().map_err(|e| format!("not TOML: {e}"))?;
+        let table: toml::Table = text.parse().map_err(|e: toml::de::Error| {
+            // On one line, because it goes into `::warning::` lines: where it is, and what is wrong.
+            let whole = e.to_string();
+            format!("not TOML: {}: {}", whole.lines().next().unwrap_or_default(), e.message())
+        })?;
         let s = |k: &str| table.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
         let kind = Kind::parse(&s("kind")).ok_or_else(|| format!("unknown kind `{}`", s("kind")))?;
         let time = |k: &str| parse_utc(&s(k)).ok_or_else(|| format!("`{k}` is not a UTC time"));
@@ -191,24 +197,31 @@ pub fn touch(dir: &Path) -> bool {
 }
 
 /// Makes git ignore the record in every worktree of the repository, so it never shows as an untracked file: one line in
-/// `<common-dir>/info/exclude`.
+/// `<common-dir>/info/exclude`. The file is the user's: the line is added at its end in one write, so what is there stays whatever happens,
+/// and so do a link in its place and its rights. One that cannot be read is left alone.
 pub fn exclude_in_repo(common_dir: &Path) -> Result<(), String> {
     let file = common_dir.join("info").join("exclude");
     let line = format!("/{FILE}");
-    let current = std::fs::read_to_string(&file).unwrap_or_default();
-    if current.lines().any(|l| l.trim() == line) {
+    let current = match there(std::fs::read(&file)) {
+        There::Yes(bytes) => bytes,
+        There::No => Vec::new(),
+        There::NotKnown(e) => {
+            return Err(format!(
+                "cannot read {}: {e}; it is left as it is. Next step: make it a file that this user may read, then run this again",
+                file.display()
+            ));
+        }
+    };
+    if current.split(|b| *b == b'\n').any(|l| l.trim_ascii() == line.as_bytes()) {
         return Ok(());
     }
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     }
-    let mut text = current;
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
-    }
-    text.push_str(&line);
-    text.push('\n');
-    std::fs::write(&file, text).map_err(|e| format!("cannot write {}: {e}", file.display()))
+    let gap = if current.is_empty() || current.ends_with(b"\n") { "" } else { "\n" };
+    let end = std::fs::OpenOptions::new().append(true).create(true).open(&file);
+    end.and_then(|mut f| f.write_all(format!("{gap}{line}\n").as_bytes()))
+        .map_err(|e| format!("cannot write {}: {e}", file.display()))
 }
 
 #[cfg(test)]
@@ -274,5 +287,55 @@ mod tests {
         exclude_in_repo(dir.path()).unwrap();
         let text = std::fs::read_to_string(dir.path().join("info/exclude")).unwrap();
         assert_eq!(text.matches(FILE).count(), 1);
+    }
+
+    /// The user's own lines stay, byte for byte, also those that are not UTF-8 (git takes them), and a second call adds nothing.
+    #[test]
+    fn the_exclude_line_goes_below_the_users_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("info/exclude");
+        std::fs::create_dir(dir.path().join("info")).unwrap();
+        for (before, gap) in [(&b"mine\n/caf\xe9"[..], "\n"), (b"mine\n", ""), (b"", "")] {
+            std::fs::write(&file, before).unwrap();
+            for _ in 0..2 {
+                exclude_in_repo(dir.path()).unwrap();
+                let want = [before, format!("{gap}/{FILE}\n").as_bytes()].concat();
+                assert_eq!(std::fs::read(&file).unwrap(), want);
+            }
+        }
+    }
+
+    /// Something that cannot be read where the file should be is no empty file. A folder there does it on every system.
+    #[test]
+    fn an_exclude_file_that_cannot_be_read_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("info/exclude")).unwrap();
+        let why = exclude_in_repo(dir.path()).unwrap_err();
+        assert!(
+            why.contains("cannot read") && why.contains("make it a file that this user may read"),
+            "{why}"
+        );
+        // The step that the text names works.
+        std::fs::rename(dir.path().join("info/exclude"), dir.path().join("elsewhere")).unwrap();
+        std::fs::write(dir.path().join("info/exclude"), "mine\n").unwrap();
+        exclude_in_repo(dir.path()).unwrap();
+    }
+
+    /// The same with a file that this user may write and not read: before, its lines went.
+    #[cfg(unix)]
+    #[test]
+    fn an_exclude_file_that_may_only_be_written_keeps_its_lines() {
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may read a file without rights", "run it as another user");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("info/exclude");
+        std::fs::create_dir(dir.path().join("info")).unwrap();
+        std::fs::write(&file, "mine\n").unwrap();
+        let shut = paddock_testkit::shut_folder(&file, 0o200);
+        let said = exclude_in_repo(dir.path());
+        drop(shut);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine\n");
+        assert!(said.unwrap_err().contains("cannot read"));
     }
 }

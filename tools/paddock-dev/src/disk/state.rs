@@ -113,16 +113,15 @@ pub struct Inspected {
     pub last_used: u64,
     /// The facts the state came from.
     pub facts: Facts,
-    /// That the worktree the folder serves could not be looked at, and why. The state is then [`State::Unsaved`] at best.
+    /// What about the folder, or the worktree it serves, could not be looked at, and why. No state that a removal takes then.
     pub unread: Option<String>,
 }
 
-pub(crate) fn mtime(dir: &Path) -> u64 {
-    std::fs::metadata(dir)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs())
+/// When something was last made or removed directly in `dir`. `Err`: that is not known, which is not "long ago".
+pub(crate) fn mtime(dir: &Path) -> std::io::Result<u64> {
+    let time = std::fs::metadata(dir)?.modified()?;
+    // A time before 1970 is as old as it gets.
+    Ok(time.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()))
 }
 
 /// What git says about a worktree folder.
@@ -189,15 +188,20 @@ fn git_facts(dir: &Path, rec: &Record, ctx: &Context) -> GitFacts {
 
 /// Gathers the facts of a folder and classifies it. `rec` is its record (`None`: an orphan).
 pub fn inspect(dir: &Path, rec: Option<&Record>, ctx: &Context) -> Inspected {
+    // 0 is shown as "-", and `unread` says why.
+    let (written, mut unread) = match mtime(dir) {
+        Ok(t) => (t, None),
+        Err(e) => (0, Some(format!("when it was last written to cannot be read ({e})"))),
+    };
     let Some(rec) = rec else {
         return Inspected {
             state: State::Orphan,
-            last_used: mtime(dir),
+            last_used: written,
             facts: Facts::default(),
-            unread: None,
+            unread,
         };
     };
-    let last_used = rec.last_used.max(mtime(dir));
+    let last_used = rec.last_used.max(written);
     let recent = ctx.now.saturating_sub(last_used) < ctx.live_secs;
     let mut facts = Facts {
         has_record: true,
@@ -205,7 +209,6 @@ pub fn inspect(dir: &Path, rec: Option<&Record>, ctx: &Context) -> Inspected {
         ..Facts::default()
     };
     // A worktree is judged by its own git state; a build folder or scratch by the worktree it serves, when it names one.
-    let mut unread = None;
     let judged: Option<PathBuf> = match rec.kind {
         Kind::Worktree => Some(dir.to_path_buf()),
         _ if rec.link.is_empty() => None,
@@ -230,8 +233,12 @@ pub fn inspect(dir: &Path, rec: Option<&Record>, ctx: &Context) -> Inspected {
         }
         None => facts.no_git_work = rec.kind != Kind::Worktree && unread.is_none(),
     }
+    let state = match classify(&facts) {
+        s if unread.is_some() && s.reclaimable() => State::Unsaved,
+        s => s,
+    };
     Inspected {
-        state: classify(&facts),
+        state,
         last_used,
         facts,
         unread,
@@ -270,6 +277,68 @@ mod tests {
             let seen = inspect(d.path(), Some(&rec), &ctx);
             assert_eq!(seen.state, state, "{link:?}");
             assert_eq!(seen.unread.is_some(), state == State::Unsaved, "{link:?}: {:?}", seen.unread);
+        }
+    }
+
+    /// A folder whose time cannot be read (a name with a zero byte, for root too) is not an old one: no state that a removal takes, with the
+    /// reason. One whose time can be read is as before (the control).
+    #[test]
+    fn a_folder_whose_time_cannot_be_read_is_not_an_old_one() {
+        let d = tempfile::tempdir().unwrap();
+        let nowhere = Path::new("a\0b");
+        assert!(mtime(nowhere).is_err() && mtime(d.path()).unwrap() > 0);
+        let ctx = Context {
+            now: u64::MAX,
+            live_secs: 1,
+            process_folders: Some(Vec::new()),
+        };
+        let rec = Record::new(Kind::Build, "builder:test");
+        for (dir, record, state) in [
+            (nowhere, Some(&rec), State::Unsaved),
+            (nowhere, None, State::Orphan),
+            (d.path(), Some(&rec), State::StalePushed),
+            (d.path(), None, State::Orphan),
+        ] {
+            let seen = inspect(dir, record, &ctx);
+            assert_eq!(seen.state, state, "{dir:?}");
+            assert_eq!(seen.unread.is_some(), dir == nowhere, "{dir:?}: {:?}", seen.unread);
+        }
+    }
+
+    /// The same for a folder that serves a clean, pushed worktree: git finds nothing to lose there, and only the time that cannot be read keeps it
+    /// from counting as done.
+    #[test]
+    fn a_folder_of_a_finished_worktree_whose_time_cannot_be_read_is_unsaved() {
+        let d = tempfile::tempdir().unwrap();
+        let git = git_at(d.path());
+        for args in [
+            &["init", "-q"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "x",
+            ],
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        ] {
+            git.text(args).unwrap();
+        }
+        let ctx = Context {
+            now: u64::MAX,
+            live_secs: 1,
+            process_folders: Some(Vec::new()),
+        };
+        let mut rec = Record::new(Kind::Build, "builder:test");
+        rec.link = d.path().display().to_string();
+        for (dir, state) in [(d.path(), State::Merged), (Path::new("a\0b"), State::Unsaved)] {
+            assert_eq!(inspect(dir, Some(&rec), &ctx).state, state, "{dir:?}");
         }
     }
 

@@ -750,12 +750,17 @@ fn steps(folder: &Path, trace: &str) -> Vec<StepRecord> {
 
 /// The same while they are written: the file of a step is there before its first line is, and then holds nothing yet.
 fn steps_so_far(folder: &Path, trace: &str) -> Vec<StepRecord> {
-    let mut files = std::fs::read_dir(folder.join(trace)).unwrap();
+    let files = std::fs::read_dir(folder.join(trace)).unwrap();
+    let paths = files.map(|f| f.unwrap().path());
+    // Only the records: the file that tests the disk comes and goes meanwhile.
+    let mut records = paths.filter(|p| {
+        p.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("programs-")
+    });
     // Asked at the file itself: on Windows the folder's list learns the size of an open file late.
-    let begun = |f: std::io::Result<std::fs::DirEntry>| {
-        std::fs::metadata(f.unwrap().path()).unwrap().len() > 0
-    };
-    if files.all(begun) {
+    if records.all(|p| std::fs::metadata(p).unwrap().len() > 0) {
         steps(folder, trace)
     } else {
         Vec::new()
@@ -797,6 +802,7 @@ fn a_long_step_gets_back_the_room_of_each_line_that_is_on_the_disk() {
         step_threads: Ok(1),
         all_programs: Err(Unread::NotOffered),
         all_threads: Ok(1),
+        disk_answer: Ok(crate::programs::DiskAnswer::After(1)),
     };
     let line = a_line("one", Event::Sample(sample));
     let size = line.text().len() + 1;
@@ -831,6 +837,7 @@ fn a_step_with_very_many_lines_keeps_its_end_and_counts_what_is_left_out() {
         step_threads: Ok(1),
         all_programs: Err(Unread::NotOffered),
         all_threads: Ok(1),
+        disk_answer: Ok(crate::programs::DiskAnswer::After(1)),
     };
     for _ in 0..20_000 {
         writer.line(&a_line("one", Event::Sample(sample)));
@@ -1260,11 +1267,11 @@ fn launched_to(
     let ended = run(step, Some(record), &mut stop).unwrap_or_else(|e| match e {
         NotRun::Unrecorded(_, why) | NotRun::NoStart(_, why) => panic!("{why}"),
     });
-    let left: Vec<PathBuf> = std::fs::read_dir(dir.path().join("ci-1-1-job"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
-    assert_eq!(left.len(), 1, "the facts file is taken away: {left:?}");
+    // The last test of the disk may still be on its way; on Windows its file has its name until then.
+    paddock_testkit::wait::wait_until("the record alone, without the facts file", || {
+        let left = std::fs::read_dir(dir.path().join("ci-1-1-job")).unwrap();
+        left.count() == 1
+    });
     let mut all = steps(dir.path(), "ci-1-1-job");
     assert_eq!(all.len(), 1);
     let step = all.remove(0);
@@ -1379,6 +1386,15 @@ fn a_helper_goes_on_after_a_good_step_and_ends_with_a_failed_one() {
     });
 }
 
+/// What a record says of the output that is not there.
+fn cuts(of: &StepRecord) -> Vec<Cut> {
+    let cut = |l: &Line| match &l.event {
+        Event::Fact(Fact::Cut(cut)) => Some(*cut),
+        _ => None,
+    };
+    of.lines.iter().filter_map(cut).collect()
+}
+
 /// A helper that still has the step's output can hold back the command's last lines, so the log says it, beside the helper's name.
 #[test]
 fn an_output_that_is_still_held_open_at_the_end_is_said() {
@@ -1402,6 +1418,9 @@ fn an_output_that_is_still_held_open_at_the_end_is_said() {
             held,
             "{said}"
         );
+        // The record says it too, for whoever has no log.
+        let want: &[Cut] = if held { &[Cut::MayMissLast] } else { &[] };
+        assert_eq!(cuts(&r), want, "{what}");
     }
 }
 
@@ -2210,6 +2229,9 @@ fn a_log_that_cannot_be_written_costs_the_log_and_not_the_step() {
     );
     assert!(target.fault().is_some());
     assert_eq!(std::fs::read(&path).unwrap(), b"");
+    // Nobody can read it in the log itself.
+    let all = steps(&dir.path().join("records"), "push-1");
+    assert_eq!(cuts(&all[0]), [Cut::Lost]);
 }
 
 /// A record of the run `trace` that asks for nothing but itself.
@@ -2322,6 +2344,8 @@ fn output_that_could_not_be_passed_on_is_said() {
             is_said,
             "{kind:?}: {said}"
         );
+        let want: &[Cut] = if is_said { &[Cut::Lost] } else { &[] };
+        assert_eq!(cuts(&steps(dir.path(), "one")[0]), want, "{kind:?}");
     }
 }
 
@@ -2568,40 +2592,39 @@ fn a_good_step_says_who_goes_on_and_that_it_is_not_known_of_others() {
     assert!(said.contains("is not known: no answer"), "{said}");
 }
 
-/// The step's own file of what else was busy is not worth a step, but a line that is missing there is said.
+/// The step's own file of what else was busy is not worth a step, but a line that is missing there is said. That nothing is said of a file with
+/// every line is tested at `Local::end`, which has the time for it: a step waits only a moment.
 #[test]
 fn a_line_that_is_not_in_the_steps_own_file_is_said() {
-    for (folder, said_so) in [("log", 0), (local::faults::FULL, 1)] {
-        let dir = tempfile::tempdir().unwrap();
-        let target = Arc::new(Errors::default());
-        let step = Step {
-            target: target.clone(),
-            ..Step::new(me("three"), "cc", title("build"), Work::Test)
-        };
-        let record = Record {
-            folder: dir.path().join(folder),
-            trace: Id::new("one").unwrap(),
-            parent: None,
-            job: None,
-            sample: HANG_GUARD,
-            judge: None,
-            listed: Arc::new(|_| true),
-            key: None,
-            local: Some(LocalCommand {
-                shown: "cc".into(),
-                repeat: crate::safe::Repeat::Masked,
-            }),
-            about: About::default(),
-            made: None,
-        };
-        let Ok(ended) = run(step, Some(record), &mut || None) else {
-            panic!("{folder}: it did not run")
-        };
-        assert_eq!(ended.status.and_then(|s| s.code()), Some(3));
-        let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
-        let what = "a line is not in this step's own file of what else was busy: ";
-        assert_eq!(said.matches(what).count(), said_so, "{folder}: {said}");
-    }
+    let dir = tempfile::tempdir().unwrap();
+    let target = Arc::new(Errors::default());
+    let step = Step {
+        target: target.clone(),
+        ..Step::new(me("three"), "cc", title("build"), Work::Test)
+    };
+    let record = Record {
+        folder: dir.path().join(local::faults::FULL),
+        trace: Id::new("one").unwrap(),
+        parent: None,
+        job: None,
+        sample: HANG_GUARD,
+        judge: None,
+        listed: Arc::new(|_| true),
+        key: None,
+        local: Some(LocalCommand {
+            shown: "cc".into(),
+            repeat: crate::safe::Repeat::Masked,
+        }),
+        about: About::default(),
+        made: None,
+    };
+    let Ok(ended) = run(step, Some(record), &mut || None) else {
+        panic!("it did not run")
+    };
+    assert_eq!(ended.status.and_then(|s| s.code()), Some(3));
+    let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+    let what = "lines are missing from this step's own file of what else was busy: ";
+    assert_eq!(said.matches(what).count(), 1, "{said}");
 }
 
 /// A person can close the reader of our lines (`run … 2>&1 | head`). Nobody is left to tell, and the step must still be seen to.
@@ -2937,6 +2960,111 @@ fn watcher(target: &Arc<dyn Target>, judge: Option<Limits>) -> (tempfile::TempDi
     (dir, ends, watcher)
 }
 
+/// Everything the watcher waits for at a step's end comes one after the other, and the last wait is over before the launcher stops waiting.
+#[test]
+fn the_waits_at_the_end_are_over_before_the_launchers() {
+    for most in [AGAIN, LAST_LINES * 2] {
+        let now = Instant::now();
+        let times = EndTimes::from(now, most);
+        let ends = [times.key, times.facts, times.local, times.record].map(|t| t.at);
+        assert!(now < ends[0] && ends.is_sorted_by(|a, b| a < b));
+        assert!(ends[3] < now + most, "{most:?}");
+    }
+}
+
+/// The time of the launcher is the one that counts, for a key that never comes, for a file whose disk hangs and for the record.
+#[test]
+fn the_watcher_waits_as_long_as_the_launcher_says() {
+    let target = Arc::new(Errors::default());
+    let to: Arc<dyn Target> = target.clone();
+    let (dir, _ends, mut watcher) = watcher(&to, None);
+    let command = LocalCommand {
+        shown: "cc".into(),
+        repeat: crate::safe::Repeat::Masked,
+    };
+    let mut local = Local::start(&dir.path().join("local.clef"), &command, dir.path(), 5).unwrap();
+    let (stuck, reader) = record::Lines::stuck();
+    local.writes_to(stuck);
+    watcher.local = Some(local);
+    let still_there = watcher.writer.answered_by_another();
+    let (hold, held) = channel::<()>();
+    watcher.key = Some(Box::new(move || {
+        let _ = held.recv();
+        None
+    }));
+    let (ask, asked) = channel();
+    let (say, answer) = channel();
+    let end = Finish {
+        end: good(),
+        left: Vec::new(),
+        left_as: Outcome::Released,
+        still: Vec::new(),
+        totals: None,
+        facts: Vec::new(),
+    };
+    // clock: expires — the key that never comes
+    let times = EndTimes::of(Duration::from_millis(400));
+    ask.send(Ask::Finish(Box::new(end), times, say)).unwrap();
+    let watches = std::thread::spawn(move || watcher.watch(&asked));
+    let end = paddock_testkit::wait::recv("the end", &answer);
+    let late = end.unwrap().unwrap_err();
+    drop((hold, reader, still_there));
+    watches.join().unwrap();
+    let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+    assert!(said.contains("was not worked out within 0.1 s"), "{said}");
+    // What the waits before it have left; a busy machine leaves less.
+    let busy = "own file of what else was busy: it was not written within 0";
+    assert!(said.contains(busy), "{said}");
+    assert!(late.starts_with("it was not written within 0"), "{late}");
+}
+
+/// Facts that find no room wait for the disk as long as the launcher gives them, and not for a time of their own.
+#[test]
+fn the_facts_of_the_tools_wait_for_the_disk_as_long_as_the_launcher_says() {
+    let target = Arc::new(Errors::default());
+    let to: Arc<dyn Target> = target.clone();
+    let (_dir, _ends, mut watcher) = watcher(&to, None);
+    let (file, mut disk) = record::held_file();
+    watcher.writer = record::Writer::start(file).unwrap();
+    let fact = Reuse {
+        key: crate::programs::Key::new("ab12").unwrap(),
+        kind: Slug::new("test-pass").unwrap(),
+        answer: ReuseAnswer::Hit(None),
+    };
+    let line = crate::programs::FactLine {
+        at: 5,
+        fact: Fact::Reuse(fact),
+    };
+    // More than may wait for the disk at once.
+    let line = format!("{}\n", line.text());
+    let many = crate::programs::WAITING / 4 / line.len();
+    std::fs::write(&watcher.facts, line.repeat(many)).unwrap();
+    let end = Finish {
+        end: good(),
+        left: Vec::new(),
+        left_as: Outcome::Released,
+        still: Vec::new(),
+        totals: None,
+        facts: Vec::new(),
+    };
+    let (ask, asked) = channel();
+    let (say, answer) = channel();
+    ask.send(Ask::Finish(Box::new(end), EndTimes::of(HANG_GUARD), say))
+        .unwrap();
+    let since = Instant::now();
+    let watches = std::thread::spawn(move || watcher.watch(&asked));
+    paddock_testkit::wait::wait_until("the disk has taken nothing for a while", || {
+        // clock: data — longer than the time that the facts once had for themselves; a slow machine only makes it longer
+        since.elapsed() > LAST_LINES + AGAIN
+    });
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut disk, &mut text).unwrap();
+    let end = paddock_testkit::wait::recv("the end", &answer);
+    assert_eq!(end, Some(Ok(())));
+    watches.join().unwrap();
+    assert_eq!(text.matches("test-pass").count(), many);
+}
+
 /// After the look that finds the command ended, the watcher only waits for the end: it doesn't look at the machine either. When the launcher
 /// is gone and nobody will ask for the end, it stops.
 #[test]
@@ -2975,7 +3103,8 @@ fn the_watcher_waits_for_the_end_without_a_look() {
                 facts: Vec::new(),
             };
             let (say, answer) = channel();
-            ask.send(Ask::Finish(Box::new(end), say)).unwrap();
+            ask.send(Ask::Finish(Box::new(end), EndTimes::of(HANG_GUARD), say))
+                .unwrap();
             assert_eq!(answer.recv().unwrap(), Some(Ok(())));
             let all = steps(dir.path(), "miss");
             let [step] = &all[..] else { panic!("one step") };
@@ -3201,4 +3330,92 @@ fn a_finding_ends_the_step_only_where_the_settings_say_so() {
     let (said, ended, end) = still_step(lock, Some(limits), Some(line));
     assert_eq!((ended.by, end.outcome), (By::Itself, Outcome::Ok), "{said}");
     assert!(said.contains("the judge only reports"), "{said}");
+}
+
+/// A disk that refuses the test's file: the reading says that it failed, a line says why, and the step's result is its own.
+#[test]
+fn a_disk_that_cannot_be_tested_is_said_and_costs_the_step_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    disk::tests::hang(disk::tests::Asked::File, dir.path())
+        .send(std::io::ErrorKind::StorageFull)
+        .unwrap();
+    let mut record = plain_record(dir.path(), "full");
+    // clock: data — how often a sample is taken; the test waits for the sample itself
+    record.sample = Duration::from_millis(20);
+    let said = Arc::new(Errors::default());
+    let step = Step {
+        target: said.clone(),
+        ..Step::new(me("sleep"), "cc", title("build"), Work::Test)
+    };
+    let failed = |of: &StepRecord| {
+        of.lines
+            .iter()
+            .any(|l| matches!(&l.event, Event::Sample(s) if s.disk_answer == Err(Unread::Failed)))
+    };
+    let mut stop = || {
+        let seen = steps_so_far(dir.path(), "full");
+        seen.first().is_some_and(failed).then_some(15)
+    };
+    let Ok(ended) = run(step, Some(record), &mut stop) else {
+        panic!("it did not run")
+    };
+    assert_eq!(ended.by, By::Stop(15));
+    let said = String::from_utf8(said.0.lock().unwrap().clone()).unwrap();
+    let why = std::io::Error::from(std::io::ErrorKind::StorageFull).to_string();
+    let line = format!("is not known for a part of this step: {why}");
+    assert_eq!(said.matches(&line).count(), 1, "{said}");
+}
+
+/// A disk that does not answer: the readings go on and say so, and neither a stop nor the end of the step waits for it.
+#[test]
+fn a_disk_that_hangs_holds_up_no_reading_no_stop_and_no_end() {
+    a_disk_hangs(disk::tests::Asked::File);
+}
+
+/// The same for the question for its free room.
+#[test]
+fn a_disk_that_does_not_say_its_free_room_holds_up_no_reading_no_stop_and_no_end() {
+    a_disk_hangs(disk::tests::Asked::Room);
+}
+
+fn a_disk_hangs(asked: disk::tests::Asked) {
+    use crate::programs::DiskAnswer;
+    let dir = tempfile::tempdir().unwrap();
+    let goes_on = disk::tests::hang(asked, dir.path());
+    let mut record = plain_record(dir.path(), "hangs");
+    // clock: data — how often a sample is taken; the test waits for the samples themselves
+    record.sample = Duration::from_millis(20);
+    let step = Step::new(me("sleep"), "cc", title("build"), Work::Test);
+    let samples = |of: &StepRecord| -> Vec<u64> {
+        let open = |l: &Line| match &l.event {
+            Event::Sample(s) => match s.disk_answer {
+                Ok(DiskAnswer::NotYet(micros)) => {
+                    assert_eq!(s.disk_free_bytes, Err(Unread::NoLook));
+                    Some(micros)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        of.lines.iter().filter_map(open).collect()
+    };
+    // Stopped once two readings say that there is no answer yet.
+    let mut stop = || {
+        let seen = steps_so_far(dir.path(), "hangs");
+        (seen.first().is_some_and(|s| samples(s).len() >= 2)).then_some(15)
+    };
+    let Ok(ended) = run(step, Some(record), &mut stop) else {
+        panic!("it did not run")
+    };
+    assert_eq!(ended.by, By::Stop(15));
+    assert!(disk::tests::is_met(dir.path()), "the disk was asked");
+    let record = steps(dir.path(), "hangs").remove(0);
+    assert!(record.whole(), "{:?}", record.why);
+    let without = samples(&record);
+    assert!(
+        without.is_sorted() && without[0] < without[1],
+        "{without:?}"
+    );
+    // It hung until here.
+    drop(goes_on);
 }

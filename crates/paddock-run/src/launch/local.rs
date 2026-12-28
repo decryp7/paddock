@@ -2,6 +2,7 @@
 //! else kept the machine busy, by name (decision 1677 of 2026-12-23). The record itself knows neither, so nothing that sends one can send these.
 //! CI and everything that goes to a server get no such file: [`super::Record::local`] is `None` there.
 
+use super::record::Lines;
 use crate::programs::{Id, Span, file_of};
 use crate::safe::{Repeat, Safe};
 use crate::timefmt::rfc3339_micros;
@@ -23,16 +24,15 @@ pub fn local_file_of(folder: &Path, trace: &Id, span: &Span) -> PathBuf {
     file_of(folder, trace, span).with_file_name(format!("local-{}.clef", span.as_str()))
 }
 
-/// The open file and what the machine's processes had used at the last look.
+/// The way to the file, and what the machine's processes had used at the last look. A thread of its own writes: no look waits for the disk. What
+/// waits for a disk that hangs is a line each [`EVERY`].
 pub(super) struct Local {
-    file: File,
+    lines: Lines,
     /// Every program of the machine; an empty list when they could not be read.
     list: Box<dyn FnMut() -> Table + Send>,
     /// `None`: it could not be read, so the next one has nothing to be compared with.
     before: Option<Table>,
     at: Instant,
-    /// Why a line is not in it, the first time.
-    fault: Option<String>,
 }
 
 /// Each process by its number and start, with its name, its processor time in milliseconds and its memory in bytes.
@@ -64,32 +64,34 @@ impl Local {
     ) -> std::io::Result<Local> {
         #[cfg(test)]
         faults::at(path);
-        let mut new = File::options();
+        let file = File::options().write(true).create_new(true).open(path)?;
+        #[cfg(test)]
+        let file = faults::filled(file, path);
         let mut local = Local {
-            file: new.write(true).create_new(true).open(path)?,
+            lines: Lines::start(file, "launch-local")?,
             list: programs_of_the_machine(),
             before: None,
             at: Instant::now(),
-            fault: None,
         };
-        #[cfg(test)]
-        faults::fill(&mut local.file, path);
         local.line(at, command_line(command, folder));
         local.before = local.table();
         Ok(local)
     }
 
-    /// Why a line is not in it.
-    pub fn fault(&self) -> Option<&str> {
-        self.fault.as_deref()
+    /// From now on its lines go there.
+    #[cfg(test)]
+    pub fn writes_to(&mut self, lines: Lines) {
+        self.lines = lines;
     }
 
-    /// A lost line costs only itself.
-    fn line(&mut self, at: u64, mut line: Value) {
+    /// Why lines are not in it. Waits up to `most` for the disk.
+    pub fn end(self, most: Duration) -> Option<String> {
+        self.lines.end(most).err()
+    }
+
+    fn line(&self, at: u64, mut line: Value) {
         line["@t"] = json!(rfc3339_micros(at));
-        if let Err(e) = writeln!(self.file, "{line}") {
-            self.fault.get_or_insert_with(|| e.to_string());
-        }
+        self.lines.write(line.to_string());
     }
 
     /// Writes which other programs were the busiest since the last time, when it is time for that. `own` are the step's.
@@ -292,10 +294,12 @@ pub(crate) mod faults {
         ANSWERS.lock().unwrap().push(folder.into());
     }
 
-    pub fn fill(file: &mut File, path: &Path) {
+    /// `file`, or one that takes no line.
+    pub fn filled(file: File, path: &Path) -> File {
         if path.iter().any(|part| part == FULL) {
-            *file = File::open(path).unwrap();
+            return File::open(path).unwrap();
         }
+        file
     }
 
     pub fn at(path: &Path) {
@@ -312,6 +316,7 @@ pub(crate) mod faults {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paddock_testkit::HANG_GUARD;
 
     #[test]
     fn the_busiest_are_summed_by_name_without_the_steps_own() {
@@ -368,7 +373,14 @@ mod tests {
         local.at = Instant::now().checked_sub(EVERY).unwrap_or(local.at);
         local.look(6, &[]);
         local.look(7, &[]);
-        let text = std::fs::read_to_string(&path).unwrap() + "{\"Event\":\"comm";
+        // A thread of its own writes.
+        let whole = |lines: usize| {
+            paddock_testkit::wait::wait_for("the lines are in the file", || {
+                let text = std::fs::read_to_string(&path).unwrap();
+                (text.matches('\n').count() >= lines).then_some(text)
+            })
+        };
+        let text = whole(2) + "{\"Event\":\"comm";
         assert_eq!(
             text.matches("\"busiest\"").count(),
             1,
@@ -384,9 +396,9 @@ mod tests {
             local.at = Instant::now().checked_sub(EVERY).unwrap_or(local.at);
             local.look(8, &[]);
             assert_eq!(local.before.is_some(), read);
-            assert!(local.fault().is_none());
         }
-        let all = std::fs::read_to_string(&path).unwrap();
+        let all = whole(4);
+        assert_eq!(local.end(HANG_GUARD), None);
         assert_eq!(all.matches("busiest not measured").count(), 2, "{all}");
         assert_eq!(all.matches("\"busiest\"").count(), 1, "{all}");
         assert_eq!(read_local(&all).bytes, read_local(&text).bytes);
