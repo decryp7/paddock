@@ -779,8 +779,9 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
     };
     let ran = results.map(|r| ran_names(&r));
     // A test's failure is the error, else what the step said.
-    let job_error = job_failed
-        .then(|| first_failure(&stress).unwrap_or_else(|| super::step_log::first_error(log.as_deref(), job.failed_spans.first())));
+    let job_error = job_failed.then(|| {
+        first_failure(&stress).unwrap_or_else(|| super::step_log::first_error(log.as_deref(), job.failed_spans.first()).to_string())
+    });
     // Every test has all its passes: when the job failed, it failed for the tests that could not look (`ci test-results collect`).
     let whole = job_failed && gap.is_none() && stress.summary.is_some() && every_one_passed(&stress, asked);
     let verdict = match (&log, &job.outcome) {

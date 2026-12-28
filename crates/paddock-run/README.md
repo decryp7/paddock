@@ -106,6 +106,19 @@ and after 33 minutes a line says so.
 A program that is paused anywhere in the step excuses a silence, and when that lasts for the whole limit without a break, one line says so. On
 Windows we do not ask whether a program is paused (it could be read from the wait reason "Suspended" of its threads): there it is a silence.
 
+## How long the disk takes
+
+While a step is recorded, a small file is written and flushed about every 5 seconds beside the record (`src/launch/disk.rs`), on a thread of its own.
+Each reading of the machine says the longest answer since the one before, or for how long there has been none. The time holds the wait for a
+processor too, so on a machine that is full it says less about the disk. What it does not say:
+
+- when the step ends while a test has no answer, the time after the last reading is not in the record;
+- another disk than that of the record's folder is not tested;
+- the free room of the disk is asked in the same thread. While the disk does not answer, the reading has no free room and says how long that lasts;
+- a disk that hangs in a flush may keep the launcher's process in the system after the step has ended, until the disk answers. That is not tried;
+- the step's own log (`LogFile`) and the record are written without a flush, by other threads. Whether such a write hangs together with
+  the flush is not tried either.
+
 ## The front of a tool
 
 `run front install <dir>` writes the links (copies on Windows) and never replaces a file it did not write. Nothing puts `<dir>` on a `PATH`

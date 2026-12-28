@@ -101,6 +101,42 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-27, one small file flushed to the disk (feat/record-machine-at-red, roadmap 1830)
+
+- **Commit:** a program of its own, written before the code on 4c828ee225; it does what `answers` in `crates/paddock-run/src/launch/disk.rs` does.
+- **Machine:** Mac mini M4 Pro, 14 cores; the disk of the worktrees, 73 % full.
+- **Command:** 60 times: make a file, write 4096 bytes, flush, delete. `sync_data` is the full flush of macOS (`F_FULLFSYNC`).
+- **Runs:** 60 writes each; two rounds.
+- **Numbers:**
+
+  | Flush | Median | Longest | Processor time of one | One every 5 s, of one processor |
+  |---|---|---|---|---|
+  | `sync_data` | 3.5 to 3.6 ms | 4.1 to 31.9 ms | 1.1 to 1.45 ms | 0.022 to 0.029 % |
+  | `fsync` | 1.3 to 1.4 ms | not kept | 1.0 to 1.3 ms | 0.021 to 0.026 % |
+
+- **On the runners:** CI run 12822 of a07e3010c2, from the record in each job's artifact (`DiskAnswerMicros` and `DiskAnswered` of its `sample`
+  lines); the other jobs of the run ran beside them. A reading holds the longest answer since the one before.
+
+  | Job | Readings | Median | Longest | Without an answer | Time under way | Growth |
+  |---|---|---|---|---|---|---|
+  | crate (ubuntu-latest) | 20 in 164 s | 24.6 ms | 155 ms | 0 | 0.47 % | 20 KB/h |
+  | paddock-dev (ubuntu-latest, 1/3) | 29 in 265 s | 15.3 ms | 261 ms | 0 | 0.56 % | 18 KB/h |
+  | paddock-dev (ubuntu-latest, 2/3) | 27 in 217 s | 15.3 ms | 154 ms | 0 | 0.52 % | 20 KB/h |
+  | paddock-dev (ubuntu-latest, 3/3) | 23 in 200 s | 18.6 ms | 475 ms | 1 | 0.87 % | 19 KB/h |
+  | crate (windows-latest) | 11 in 83 s | 7.8 ms | 591 ms | 0 | 0.96 % | 21 KB/h |
+  | paddock-dev (windows-latest) | 49 in 310 s | 9.3 ms | 1798 ms | 0 | 0.98 % | 25 KB/h |
+  | crate (macos-latest) | 7 in 62 s | 13.4 ms | 20 ms | 0 | 0.15 % | 18 KB/h |
+  | paddock-dev (macos-latest) | 40 in 228 s | 8.6 ms | 65 ms | 0 | 0.21 % | 28 KB/h |
+
+  "Growth" is what the two new values add to the record, uncompressed. "Time under way" is the sum of these answers against the time of the steps: a
+  test is one thread that mostly waits for the disk.
+- **Notes:** the processor time of a test of the disk on Linux and Windows is not measured: no record holds it, and no test in the repository measures
+  it. There is an upper bound: one thread does the test, so its processor time is never more than the time of the test. That time covers the whole
+  round: make the file, take its name away, write, flush and close. "Time under way" is not that bound, because a reading holds only the longest of
+  its tests, and up to three fit into it. If every test of a reading took as long as its longest, the tests of run 12822 took at most 1.2 to 2.5 %
+  of the time on Linux and 2.1 to 2.4 % on Windows. The bound leaves out what the system does for the flush in threads of its own, the question for
+  the free room, and the time after a step's last reading. It does not show that the share is below 1 % of one processor.
+
 ### 2026-12-26, `./dev check dropped-errors`, C202 by type (feat/c202-more-forms, roadmap 1780)
 
 - **Commit:** in CI d41e86747c (trial 12423, merged as 6c174bc5bd); on the Mac, with and without `--windows`, 43df922283.

@@ -5,7 +5,7 @@
 
 use crate::ci_runs::client::ListedJob;
 use crate::ci_runs::logfind;
-use crate::ci_runs::step_log::{StepSpan, first_error, step_lines};
+use crate::ci_runs::step_log::{FirstError, StepSpan, first_error, placed_error, step_lines};
 use crate::looked::Looked;
 use std::collections::BTreeSet;
 
@@ -21,7 +21,7 @@ const NAMED: usize = 5;
 pub struct Failure {
     /// The tests that failed or passed only at another try.
     pub tests: BTreeSet<String>,
-    /// Its first error without its numbers; empty when none was found.
+    /// Its first error without its numbers; empty when none says why.
     pub error: String,
 }
 
@@ -38,16 +38,12 @@ pub fn without_numbers(text: &str) -> String {
     out
 }
 
-/// The first error of a step that a compiler or a linter gives with its place (` --> src/a.rs:3:5`), with the file and without the numbers: the
-/// line that says how many errors there were is the same for all of them.
-fn placed_error(log: &str, step: &StepSpan) -> Option<String> {
+/// The first error of a step with its place, with the file and without the numbers: the line that says how many errors there were is the same
+/// for all of them.
+fn placed(log: &str, step: &StepSpan) -> Option<String> {
     let lines = step_lines(log, step)?;
-    lines.windows(3).find_map(|l| {
-        let error = l[0].trim_start();
-        let place = l[1..].iter().find_map(|l| l.trim_start().strip_prefix("--> "))?;
-        let starts = error.starts_with("error: ") || error.starts_with("error[");
-        starts.then(|| without_numbers(&format!("{error} at {}", place.replace('\\', "/"))))
-    })
+    let (error, place) = placed_error(&lines)?;
+    Some(without_numbers(&format!("{error} at {}", place.replace('\\', "/"))))
 }
 
 impl Failure {
@@ -55,19 +51,14 @@ impl Failure {
     pub fn of(log: &str, step: Option<&StepSpan>) -> Failure {
         let found = logfind::read_so_far(log);
         let tests = [found.failed, found.vitest_failed, found.flaky];
-        // A line that says only that a command, a build or a test run failed is the same for every fault.
-        let general = [
-            "first error not found",
-            "failed (exit ",
-            "error: test run failed",
-            "error: could not compile",
-            "error: aborting due to",
-            "error: process didn't exit successfully",
-        ];
-        let first = || Some(without_numbers(&first_error(Some(log), step))).filter(|e| !general.iter().any(|g| e.starts_with(g)));
+        // Two steps did not fail the same way because both say that they failed, or because both ended with the same line.
+        let first = || match first_error(Some(log), step) {
+            FirstError::Cause(e) => Some(without_numbers(&e)),
+            FirstError::Failed(_) | FirstError::NotFound(_) => None,
+        };
         Failure {
             tests: tests.into_iter().flatten().collect(),
-            error: step.and_then(|s| placed_error(log, s)).or_else(first).unwrap_or_default(),
+            error: step.and_then(|s| placed(log, s)).or_else(first).unwrap_or_default(),
         }
     }
 
@@ -202,6 +193,47 @@ mod tests {
         // Not even with the same linker's line, which is the same whatever it missed.
         let linker = "error: linking with `cc` failed: exit status: 1";
         assert!(!of(linker).same(&of(linker)), "{:?}", of(linker));
+        // Nor two that end with the same line of cargo and name no error at all.
+        let last = |log: &str| {
+            let step = StepSpan {
+                name: "Gates".into(),
+                started: Some("2026-12-09T01:00:00Z".into()),
+                completed: Some("2026-12-09T01:00:09Z".into()),
+            };
+            Failure::of(
+                &format!("2026-12-09T01:00:02.0Z {log}\n2026-12-09T01:00:02.0Z ##[error]Process completed with exit code 1.\n"),
+                Some(&step),
+            )
+        };
+        let cargo = "warning: `x` (manifest) generated 1 warning";
+        assert_eq!(last(cargo), Failure::default());
+        assert!(!last(cargo).same(&last(cargo)));
+        // Two faults of npm 11, two steps that hung, and the same command of `./dev ci run` (runs 11855, 11921 and 12411).
+        let npm = |package: &str, said: &str| {
+            last(
+                &[
+                    &format!("{said} is wrong"),
+                    "npm error Lifecycle script `test` failed with error:",
+                    "npm error code 1",
+                    &format!("npm error path /a/{package}"),
+                    &format!("npm error workspace {package}@1.0.0"),
+                    &format!("npm error location /a/{package}"),
+                    "npm error command failed",
+                    &format!("npm error command sh -c echo {said} is wrong && exit 1"),
+                ]
+                .join("\n2026-12-09T01:00:02.0Z "),
+            )
+        };
+        assert!(!npm("cart", "the cart").same(&npm("lamp", "the lamp")));
+        let hung = |secs: u32| {
+            last(&format!(
+                "launcher: stuck? nothing printed, no processor time, nothing read or written for {secs} s; the step is ended with everything it started"
+            ))
+        };
+        assert!(!hung(900).same(&hung(901)));
+        let command =
+            last("::error::command failed (exit 1): npm run test:scripts (in ui) Next step: run `npm run test:scripts` in ui to reproduce");
+        assert!(!command.same(&command), "{command:?}");
         // The control: an error that says what is wrong is recognised.
         let what = "error[E0463]: can't find crate for `duckdb`";
         assert!(of(what).same(&of(what)));

@@ -18,6 +18,7 @@ use super::page::{DAYS, LANDINGS, bars, shown_runs};
 use crate::ci_runs::client::{Client, JobTimes, ListedJob, RunInfo};
 use crate::ci_runs::dispatch::{DISPATCH_ID, DispatchTag, RunKind};
 use crate::ci_runs::infra::Fault;
+use crate::ci_runs::step_log::FirstError;
 use crate::ci_runs::{fix_items, nightly_hold, role, tested};
 use crate::git::Git;
 use crate::http::Http;
@@ -536,7 +537,8 @@ fn errors(p: &Place<'_>, run: u64, earlier: &Result<Vec<ListedJob>, String>) -> 
             step: j.step.map(|s| p.safe(&s)).ok_or_else(|| "the server lists no failed step".into()),
             error: match j.error {
                 Ok(error) if j.nothing_found => Err(p.safe(&format!("its log names no test and no error that says why ({error})"))),
-                error => error.map(|e| p.safe(&e)).map_err(|e| p.safe(&e)),
+                Ok(FirstError::Cause(error) | FirstError::Failed(error)) => Ok(p.safe(&error)),
+                Ok(FirstError::NotFound(why)) | Err(why) => Err(p.safe(&why)),
             },
             failed: p.all(&j.failed),
             flaky: p.all(&j.flaky),

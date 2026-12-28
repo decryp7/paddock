@@ -19,6 +19,41 @@ Conventional Commits; one semver tag for the whole repo.
 - A new test file of `tests/it` that reads the repository, makes no folder and starts no program is refused until the profile has it. What this
   check does not see stands at `only_reads_the_tree`: an audit beside other tests, for example, still has to be named by hand.
 
+### The record of a run says how long the disk took to answer (roadmap 1830)
+
+- `paddock-run`: while a step is recorded, a thread of its own writes one small file about every 5 s in the folder of that record and waits until
+  the disk has it. Each reading of the machine holds the longest answer since the one before (`DiskAnswerMicros`), or how long there has been none
+  (`DiskAnswered` is false). Nobody waits for that thread: a disk that hangs holds up neither the readings nor a stop nor the step's end.
+  The launcher's process itself may stay in the system until the disk answers; that is not tried.
+- `paddock-run`: the same thread asks for the free room of the disk, and a thread of its own writes the step's file of what else was busy. Before,
+  the thread that takes the readings did both, so a disk that hung could hold it up.
+- New event `cut`: the step's last lines may be missing, or a part of its output is lost. Before, only a line in the log said so. The step now
+  also hears of it when its own log or the run log could not be written; a run log that fails after the step's end is said by `run` alone.
+- What the watcher waits for at a step's end shares one time, which is over before the launcher stops waiting (it was 13.5 s against 10 s).
+- The record's format is version 3. Versions 1 and 2 are still read; there the time of the disk is "not offered". An older tool refuses
+  a record of version 3: `./dev runs log --program` names both versions. In an older `./dev runs watch`, and where a record comes through the job's
+  log, it only says that lines cannot be read. From now on these two name the version as well.
+- `./dev runs log <run> --program` shows the longest answer of the record's disk in each step, and in how many readings it is not measured.
+- `./dev runs log <run> --errors` shows how every machine of the run was while a test failed: processors, memory, disk, and a time of 20 s or more
+  without a reading. One sentence says whether this machine was full, or was not and another one was, and for how long nobody looked at it. It
+  names no cause: that two machines share a computer stands in no record. "Full" is the rule of the wait before a heavy step (`room::Limits`), and
+  the line says of what: memory or processors. A number that only some readings have, and a record that is not whole, are said as that. A
+  machine on which no step with a record was under way then is said to be one that nobody looked at.
+- What a failed test said is cut after 3 lines, as before; now the view says how many more there are.
+- `./dev runs log <run> --errors` names the tests that could not look, each with its reason, also in a run where nothing failed. A job that ended
+  because it could not look is "not measured", and one whose end the server calls by an unknown word is "not known"; both were "failed".
+  Where a log stops too early, has no whole closing line, or a closing line names a test that has no line of its own (a test can print one, too), it
+  is "not known whether every test could look". The first line also counts the jobs that passed. In `--json`, `failed` holds
+  only jobs that failed; the others are in `notMeasuredOrNotKnown`, the tests in `tests`.
+- The first error of a failed step is the first error that a compiler or a linter gives with its place, and the place stands behind it (roadmap
+  1804); then the first line that says what failed: `error: `, such as a linker's, `npm error `, or the launcher's reason (it cannot run the
+  command, or the step hung and was ended). Before, it was the step's last line, for example a warning of cargo about something else. Any other
+  last line is no longer called the error: the view says "no error found; it ended with: ..", looks for no earlier run with the same line, and
+  the overview page shows it as not known. A line that says only that something failed (npm's, `failed (exit 1): ..`, a linker's or a build
+  script's, a step that hung) is shown, but not called the same failure as another, and "why it is red is not measured" stands below it.
+- `./dev runs log <run> --errors` counts no job that only calls others (`onlyCallOthers` in `--json`): the jobs it calls are in the list
+  themselves. `--program` says for the least memory, the programs and the threads, too, how many readings do not have them.
+
 ### A program that can't be ended is named, and nobody waits for it without an end (roadmap 1814)
 
 - `paddock-proc`: `Supervised::kill`, `terminate` and dropping one waited without an end for a program that can't be ended, for example one that hangs in
