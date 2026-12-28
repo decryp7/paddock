@@ -1026,6 +1026,22 @@ mod tests {
         );
     }
 
+    /// Both logs, this one and the shape of the JavaScript host, name the rule of a finding, and none for the number 0.
+    #[test]
+    fn a_finding_of_no_rule_names_none() {
+        let mut r = run_over_unlisted(None, &[]);
+        r.findings = vec![
+            Finding::error("S1", 0, "a.rs", 1, "of no rule.", "f"),
+            Finding::error("S1", 12, "b.rs", 1, "of one.", "f"),
+        ];
+        for text in [r.text(), report::format_text(&r)] {
+            assert!(
+                text.contains("::S1 of no rule.") && text.contains("::S1 (rule 12) of one."),
+                "{text}"
+            );
+        }
+    }
+
     #[test]
     fn a_scoped_run_fails_closed_on_an_unlistable_folder_and_names_it() {
         let r = run_over_unlisted(Some(vec!["a.rs".into()]), &["elsewhere"]);

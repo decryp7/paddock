@@ -1200,7 +1200,7 @@ fn the_shared_file_list_is_what_git_tracks_and_untracked_files_come_by_a_second_
 /// Every check, as its id and rule number: the ones of this tool, and the ones that are still JavaScript.
 fn rule_numbers() -> Vec<(String, u32)> {
     let mut all: Vec<(String, u32)> = registry().iter().map(|c| (c.id().to_string(), c.rule())).collect();
-    let rule = regex::Regex::new(r"\brule: (\d+)").unwrap();
+    let rule = regex::Regex::new(r"\b(?:rule: |RULE = )(\d+)").unwrap();
     for file in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/src/checks")).unwrap() {
         let file = file.unwrap();
         let name = file.file_name().into_string().unwrap();
@@ -1208,7 +1208,12 @@ fn rule_numbers() -> Vec<(String, u32)> {
             continue;
         };
         let text = std::fs::read_to_string(file.path()).unwrap();
+        let before = all.len();
         all.extend(rule.captures_iter(&text).map(|c| (id.to_string(), c[1].parse().unwrap())));
+        assert!(
+            all.len() > before,
+            "{name} names its rule number in a way that this test does not read"
+        );
     }
     all
 }
@@ -1242,6 +1247,20 @@ fn every_rule_number_that_a_check_prints_is_a_rule_and_that_rule_knows_the_check
     assert!(paddock_dev::rules_number::numbered(&rules).len() > 80);
     let wrong = wrong_rule_numbers(&checks, &rules);
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A check of no rule of docs/rules.md has the number 0: `list` printed "(rule 0)" for each.
+#[test]
+fn the_list_of_checks_names_no_rule_0() {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = paddock_dev::check::conformance::run(&["list".to_string()], &mut out, &mut err, &|_| None, false);
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+    assert!(
+        registry().iter().any(|c| c.rule() == 0) && out.contains(" (rule "),
+        "the test looks at nothing"
+    );
+    assert!(!out.contains("(rule 0)"), "{out}");
 }
 
 /// A check whose title names its rule has that number in its rule field: C187 kept 0 after its rule got the number 105, and
