@@ -546,3 +546,51 @@ fn a_pushs_build_folder_goes_the_way_of_every_build_folder() {
     assert!(said.len() == 1 && said[0].contains("the second list"), "{said:?}");
     assert!(folder.join("root/debug").try_exists().unwrap());
 }
+
+/// Whether an entry of git is a leftover of a push is not known: it stays and is named, and the others go. Everything stays when the entries or
+/// the folder of the worktrees cannot be looked at.
+#[cfg(unix)]
+#[test]
+fn the_sweep_names_what_it_cannot_look_at_and_goes_on() {
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!("this user may pass over the rights of a folder", "run it as another user");
+    }
+    let runs = Runs::new();
+    let trees: Vec<PathBuf> = (0..2)
+        .map(|_| {
+            let (run, _) = runs.start(NEAR);
+            let tree = run.path.clone();
+            std::mem::forget(run);
+            tree
+        })
+        .collect();
+    let there = |n: usize| trees[n].try_exists().unwrap();
+    let sweep = || sweep_stale(&runs.main(), &runs.trees(), NEAR, &|_, _| false);
+    let entries = runs.main().join(".git/worktrees");
+    let rights = paddock_testkit::shut_folder(&entries, 0o300);
+    let (count, said) = sweep();
+    drop(rights);
+    assert!(count == 0 && there(0) && there(1), "{said:?}");
+    assert!(said.join(" ").contains("were not looked for"), "{said:?}");
+    let own = std::fs::read_dir(&entries)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path().join("gitdir"))
+        .find(|f| {
+            let name = trees[0].file_name().unwrap().to_str().unwrap();
+            std::fs::read_to_string(f).unwrap().contains(name)
+        })
+        .unwrap();
+    let text = std::fs::read(&own).unwrap();
+    std::fs::remove_file(&own).unwrap();
+    std::fs::create_dir(&own).unwrap();
+    let (count, said) = sweep();
+    assert!(count == 1 && there(0) && !there(1), "{said:?}");
+    assert!(
+        said.join(" ").contains("whether its worktree is a leftover of a push is not known"),
+        "{said:?}"
+    );
+    crate::safe_remove::delete_folder(&own).unwrap();
+    std::fs::write(&own, text).unwrap();
+    assert!(sweep().0 == 1 && !there(0), "with the entry back it goes");
+}

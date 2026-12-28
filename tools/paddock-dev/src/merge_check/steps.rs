@@ -109,7 +109,12 @@ pub(super) fn check(req: &Request) -> Result<Checked, CliError> {
                     ),
                 }
             }
-            if let Some(Ok(Some(notice))) = merge.parents.first().map(|t| stale_base::unknown(&git, t, &merge.target_name)) {
+            let base_known = merge
+                .parents
+                .first()
+                .map_or(Ok(None), |t| stale_base::unknown(&git, t, &merge.target_name));
+            let notice = base_known.unwrap_or_else(|why| Some(format!("::warning::whether the train's base is known is not known: {why}")));
+            if let Some(notice) = notice {
                 steps.push(
                     "stale-base",
                     Some(generator_step::Step {
@@ -193,24 +198,24 @@ pub(super) fn synced_ref(root: &std::path::Path, merge: &Merge, member: &str) ->
         .sync_ref
         .clone()
         .filter(|r| crate::trailers::split_sync_ref(r).is_some_and(|(_, sha)| member.starts_with(sha)));
+    let not_known = format!("which branch {} belongs to is not known whole", short(member));
     let pointing = || -> Option<String> {
-        let out = Git::new(root)
-            .text(&[
-                "for-each-ref",
-                "--points-at",
-                member,
-                "--format=%(refname)",
-                "refs/remotes/origin/sync/",
-                "refs/heads/sync/",
-            ])
-            .ok()?;
-        out.lines()
+        let out = Git::new(root).text(&[
+            "for-each-ref",
+            "--points-at",
+            member,
+            "--format=%(refname)",
+            "refs/remotes/origin/sync/",
+            "refs/heads/sync/",
+        ]);
+        crate::log_text::or_warn(out, &not_known)?
+            .lines()
             .filter_map(|l| l.strip_prefix("refs/remotes/origin/").or_else(|| l.strip_prefix("refs/heads/")))
             .find(|r| crate::trailers::split_sync_ref(r).is_some_and(|(_, sha)| member.starts_with(sha)))
             .map(str::to_string)
     };
     let from_parent = || -> Option<String> {
-        let sub = Git::new(root).text(&["show", "-s", "--format=%s", member]).ok()?;
+        let sub = crate::log_text::or_warn(Git::new(root).text(&["show", "-s", "--format=%s", member]), &not_known)?;
         let m = sub.trim().rsplit_once(" into sync/")?.1.trim();
         (!m.is_empty() && !m.contains(char::is_whitespace)).then(|| crate::trailers::sync_ref(m, member))
     };

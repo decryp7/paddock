@@ -68,6 +68,7 @@ fn script(text: &str) -> Vec<String> {
     let call = Regex::new(
         r#"(?:^|[^.\w$])(?:it|test)(?:\.(?:only|skip|fixme|fails|concurrent|todo))?\s*\(\s*(?:'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)"|`((?:\\.|[^`\\])*)`)"#,
     );
+    // conformance: dropped-error — the pattern is fixed, and the tests of this function are red when it is none
     let Ok(call) = call else { return Vec::new() };
     let mut out = Vec::new();
     for line in text.lines() {

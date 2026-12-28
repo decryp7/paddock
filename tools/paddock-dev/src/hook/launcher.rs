@@ -41,7 +41,7 @@ pub fn dest_of(home: &Path) -> PathBuf {
 
 /// Runs the command for the real machine: the repository from `--root` or the current folder, the home from the environment.
 pub fn command(a: &LauncherArgs) -> Result<Report, CliError> {
-    let cwd = std::env::current_dir().unwrap_or_default();
+    let cwd = crate::repo_root::here()?;
     let root = match &a.root {
         Some(r) => r.clone(),
         None => PathBuf::from(

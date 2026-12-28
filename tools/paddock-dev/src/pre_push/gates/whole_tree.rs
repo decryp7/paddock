@@ -47,6 +47,7 @@ fn reaches_dev(i: &Input) -> bool {
 /// True when `file` is a declared input that reaches the project `paddock-dev` itself (not merely every project), or when the declarations
 /// cannot be read (fail closed).
 pub fn reaches_dev_project(file: &str, declared: &Result<Inputs, String>) -> bool {
+    // conformance: dropped-error — the tests run then, and they read the same declarations
     let Ok(declared) = declared else { return true };
     declared
         .inputs_of(file)
@@ -58,6 +59,7 @@ pub fn reaches_dev_project(file: &str, declared: &Result<Inputs, String>) -> boo
 /// delete, declarations that cannot be read): then the classes run (ER-33, fail closed). A file counts when it is one of
 /// [`WHOLE_TREE_INPUTS`], a manifest, or a file of a declared input of `docs/repo-graph.toml` that reaches paddock-dev, Cargo or all.
 pub fn reaches_whole_tree(change: &Change, declared: &Result<Inputs, String>) -> bool {
+    // conformance: dropped-error — the tests run then, and they read the same declarations
     let Ok(declared) = declared else { return true };
     change.base.is_none()
         || change.files.is_empty()

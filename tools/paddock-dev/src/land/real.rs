@@ -348,7 +348,6 @@ impl Real {
         Ok(held)
     }
 
-    /// Tells the slot a commit was made in it (the merge of main, the numbering, the growth release), so its next use knows it for land's own.
     /// Puts the landing worktree back after `why`, so the next landing finds it clean. The answer is `why`, and what stayed if that failed too.
     fn put_back(&mut self, step: &str, wt: &Path, why: String) -> String {
         match self.git_ok(step, wt, &["reset", "--hard", "HEAD"]) {
@@ -357,6 +356,7 @@ impl Real {
         }
     }
 
+    /// Tells the slot a commit was made in it (the merge of main, the numbering, the growth release), so its next use knows it for land's own.
     fn note_commit(&mut self) {
         if let Some(s) = self.slot.as_mut() {
             s.note_head();
@@ -1439,10 +1439,10 @@ impl Ports for Real {
     }
 
     fn tool_hash_at(&mut self, rev: &str) -> Result<String, String> {
-        let vars: Vec<(String, String)> = crate::process_env::vars().collect();
+        let vars = crate::process_env::env_pairs();
         input_hash::compute_at(
             &input_hash::Real,
-            &crate::process_env::var,
+            &crate::process_env::env_text,
             &vars,
             &self.root,
             "tools/paddock-dev",
@@ -1546,6 +1546,12 @@ mod tests {
         assert!(ran(Some(0), &gone).whole().unwrap_err().contains("gone.log"));
         assert!(ran(Some(0), &gone).shown().contains("cannot be read"));
         assert!(run_of(&ran(Some(0), &gone), "ci dispatch").unwrap_err().contains("gone.log"));
+        std::fs::write(&log, "run 7\n").unwrap();
+        assert_eq!(run_of(&ran(Some(0), &log), "ci dispatch"), Ok(7));
+        assert!(
+            run_of(&ran(Some(1), &log), "ci dispatch").is_err(),
+            "a dispatch that ended badly has started no run to wait for"
+        );
     }
 
     /// `main` with `a.txt` changed after the branch `fix/x` (which changed `b.txt`) and `fix/y` (which changed `a.txt` the other way)
@@ -1982,6 +1988,10 @@ mod tests {
             "",
             "the merge was undone"
         );
+        // Which files conflict is not known: git reads the file order only when it shows a difference.
+        git_in(dir, &["config", "diff.orderFile", "no-such-file"]);
+        let why = p.merge_main("fix/y", &main).unwrap_err();
+        assert!(why.contains("whether files conflict is not known"), "{why}");
     }
 
     /// Decision 811 through the real path: a landing tree whose register carries a record that main carries too, and one of its own.

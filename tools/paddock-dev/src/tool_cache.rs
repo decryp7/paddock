@@ -505,8 +505,8 @@ pub fn release_self() {
 /// next step.
 pub fn main_hash(root: &Path) -> Result<String, String> {
     use crate::input_hash::{Real, compute_at};
-    let env = crate::process_env::var;
-    let vars: Vec<(String, String)> = crate::process_env::vars().collect();
+    let env = crate::process_env::env_text;
+    let vars = crate::process_env::env_pairs();
     compute_at(&Real, &env, &vars, root, "tools/paddock-dev", "origin/main")
         .map(|h| h.hash)
         .map_err(|e| {

@@ -55,6 +55,15 @@ pub fn or_warn<T>(said: Result<T, impl std::fmt::Display>, not_known: &str) -> O
     }
 }
 
+/// Adds `line` to the log `path`, whose folder is made first. Nothing is decided by that log, so a line that cannot be kept is only a warning.
+pub fn keep(path: &std::path::Path, line: impl std::fmt::Display) {
+    let kept = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| paddock_env::append_line(path, line));
+    or_warn(kept, &format!("a line of {} is not kept", path.display()));
+}
+
 /// A whole line on standard output (a workflow command or an answer line).
 pub fn oline(line: &str) {
     if write_line(&mut std::io::stdout().lock(), line).is_err() {}

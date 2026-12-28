@@ -1269,3 +1269,51 @@ fn graph_a_push_from_a_worktree_builds_in_the_worktrees_own_recorded_folder() {
     let record = crate::disk::record::read(&own).unwrap().expect("the folder has an owner record");
     assert_eq!(record.link, crate::worktree::git::key(&wt), "so it goes with the worktree");
 }
+
+/// A record that is there and cannot be read proves nothing, and the reason stands in the trail.
+#[test]
+fn a_pass_record_that_cannot_be_read_is_no_pass_and_the_trail_says_why() {
+    use known::Scope;
+    let (_d, r, _one, two) = repo();
+    let l = fake(None, Err("no run"));
+    let pushed = std::slice::from_ref(&two);
+    let file = state(&r).join("records").join(format!("{two}.json"));
+    known::write_record(&r, &state(&r), &two, "origin/main", &["goldens".into()], 7, &pass_for(&r, &two)).unwrap();
+    assert!(known::has_record(&r, &state(&r), &two), "the control");
+    let unread = |what: &str| {
+        let (found, trail) = known::find(&r, &state(&r), None, pushed, &["origin/main"], &l);
+        assert!(found.is_none(), "{what}: {trail:?}");
+        assert!(
+            trail[0].contains("the pass record") && trail[0].contains("cannot be read"),
+            "{what}: {trail:?}"
+        );
+        assert!(!known::has_record(&r, &state(&r), &two), "{what}");
+        assert!(
+            known::reusable_rows(&r, &state(&r), &two, "origin/main", Scope::Land).is_none(),
+            "{what}"
+        );
+    };
+    std::fs::write(&file, "{ cut").unwrap();
+    unread("cut");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    unread("a folder in its place");
+}
+
+/// What an app declares is not known: its Windows lint runs, and an app without a contract has none.
+#[test]
+fn an_app_whose_contract_cannot_be_read_gets_its_windows_lint() {
+    let d = tempfile::tempdir().unwrap();
+    let app = d.path().join("apps/x");
+    std::fs::create_dir_all(&app).unwrap();
+    let plan = serde_json::json!({ "packages": { "apps/x": ["x-app"] } });
+    let lints = || {
+        let env = std::collections::HashMap::new();
+        super::super::read_facts(d.path(), &plan, &env, &super::Fake::default())
+            .windows_clippy
+            .len()
+    };
+    assert_eq!(lints(), 0, "it has none");
+    std::fs::write(app.join("paddock.ci.json"), "{ cut").unwrap();
+    assert_eq!(lints(), 1);
+}

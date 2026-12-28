@@ -3,6 +3,7 @@
 //! The engine of the command rules is [`paddock_run::rules`]; here stand this repository's rules (`.agent-commands.toml`) and what
 //! puts the hooks in place: [`install`] the program and the shim, [`launcher`] the script launcher. The shim
 //! `tools/githooks/claude-pre-tool-use` never goes through the `./dev` wrapper, which costs 150 ms or more per call.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod install;
 pub mod launcher;
@@ -26,7 +27,7 @@ pub fn pre_tool_use(stdin: &mut dyn Read, out: &mut dyn Write, err: &mut dyn Wri
             }
         }),
         Err(e) => {
-            let _ = writeln!(err, "{e}. Nothing runs until .agent-commands.toml is right.");
+            paddock_cli::note(err, &format!("{e}. Nothing runs until .agent-commands.toml is right."));
             2
         }
     }

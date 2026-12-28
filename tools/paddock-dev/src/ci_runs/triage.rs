@@ -1371,6 +1371,24 @@ mod tests {
         assert_eq!(r.json()["complete"], false);
     }
 
+    /// A failed job that never ran is left out only when its log says nothing went wrong; one that cannot be read is not known.
+    #[test]
+    fn an_unreadable_log_of_a_failed_job_that_never_ran_is_unknown_and_not_left_out() {
+        let recorded = include_str!("../../tests/ci-triage/jobs-7963.json");
+        let mut body: serde_json::Value = serde_json::from_str(recorded).unwrap();
+        let jobs = body["jobs"].as_array_mut().unwrap();
+        jobs.iter_mut().find(|j| j["id"] == 36182).unwrap()["runner_id"] = 0.into();
+        let mut f = fake();
+        f.json(
+            "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/7963/jobs?limit=50&page=1",
+            body,
+        );
+        f.fail(36182, "curl exited with 22: 500");
+        let r = triage_with(f, 7963, Some(7941));
+        let mac = r.rows.iter().find(|x| x.job == MAC).unwrap_or_else(|| panic!("{:?}", r.rows));
+        assert!(matches!(&mac.status, Status::Unknown(_)), "{mac:?}");
+    }
+
     fn history_request() -> Request {
         Request {
             run: 7963,

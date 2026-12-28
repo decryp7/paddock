@@ -49,6 +49,7 @@ pub enum Verdict {
 
 /// Grades the whole output `log` of a failed `tests <ws>` row.
 pub fn grade(g: &Grading, log: &str) -> Verdict {
+    // conformance: dropped-error — the row stays failed, and shows its log
     let Ok(n) = nextest_log::read(log) else {
         return Verdict::NotFlakyOnly;
     };

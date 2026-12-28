@@ -2,6 +2,8 @@
 //! ago": beside [`paddock_env::there`], which sorts such an error into "not there" and "not known".
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+use crate::log_text::eline;
+use paddock_env::{There, there};
 use std::fs::{DirEntry, Metadata};
 use std::io;
 use std::path::Path;
@@ -24,10 +26,29 @@ pub fn written(of: &Metadata) -> io::Result<u64> {
     Ok(of.modified()?.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs()))
 }
 
+/// The text of `path`, or `None` when there is no such file. One that can't be read counts as missing for a caller that goes on without it, and a
+/// warning says why.
+pub fn text(path: &Path) -> Option<String> {
+    match there(std::fs::read_to_string(path)) {
+        There::Yes(text) => Some(text),
+        There::No => None,
+        There::NotKnown(e) => {
+            eline(&format!("::warning::{} cannot be read: {e}", path.display()));
+            None
+        }
+    }
+}
+
+/// Removes `path`, a file that this process made and is done with. One that stays is named in a warning.
+pub fn done_with(path: &Path) {
+    if let There::NotKnown(e) = there(std::fs::remove_file(path)) {
+        eline(&format!("::warning::{} stays, it cannot be removed: {e}", path.display()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use paddock_env::{There, there};
 
     #[test]
     fn a_listing_is_whole_or_an_error() {
@@ -53,5 +74,17 @@ mod tests {
             paddock_env::file_time::set_modified(&file, time).unwrap();
             assert_eq!(written(&file.metadata().unwrap()).unwrap(), want);
         }
+    }
+
+    #[test]
+    fn a_text_that_is_not_there_or_cannot_be_read_is_none() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("a");
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(text(&file).as_deref(), Some("x"));
+        assert_eq!((text(d.path()), text(&d.path().join("none"))), (None, None));
+        done_with(&file);
+        assert!(!file.try_exists().unwrap());
+        done_with(&file);
     }
 }

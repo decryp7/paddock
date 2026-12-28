@@ -243,7 +243,7 @@ impl<F: FnMut(&[&str]) -> Result<Ran, String>> MergeMaker<F> {
                     .chain(tail.iter().copied())
                     .collect();
                 let ran = (self.git)(&args);
-                let _ = std::fs::remove_file(&file);
+                crate::look::done_with(&file);
                 ran
             }
         }

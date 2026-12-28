@@ -12,6 +12,7 @@
 //!
 //! What it cannot see: the runner's own connection (the log and the job's result: runs 10725 and 10726) and a fault in the middle of a
 //! run (run 10722). One look at the start proves only what it looked at.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod world;
 
@@ -132,32 +133,33 @@ pub fn command(
     let reg = match crate::prerequisites::registry::load(root) {
         Ok(Some(r)) => r,
         Ok(None) => {
-            let _ = writeln!(
+            paddock_cli::note(
                 err,
-                "::error::start-check: {} declares no register. Next step: run it inside the repository.",
-                root.display()
+                &format!(
+                    "::error::start-check: {} declares no register. Next step: run it inside the repository.",
+                    root.display()
+                ),
             );
             return 1;
         }
         Err(e) => {
-            let _ = writeln!(err, "::error::start-check: {e}");
+            paddock_cli::note(err, &format!("::error::start-check: {e}"));
             return 1;
         }
     };
     let mut verdict_given = false;
     let mut each = |l: &Line| {
         for t in render_line(&reg, l, verdict_given) {
-            let _ = writeln!(out, "{t}");
+            paddock_cli::note(out, &t);
         }
-        let _ = out.flush();
         verdict_given |= l.stops();
     };
     match run_with(&reg, needs, world, &mut each) {
         Ok(lines) => i32::from(lines.iter().any(Line::stops)),
         Err(e) => {
-            let _ = writeln!(
+            paddock_cli::note(
                 err,
-                "::error::start-check: {e}. Next step: name a start entry of docs/prerequisites.toml in `--needs`."
+                &format!("::error::start-check: {e}. Next step: name a start entry of docs/prerequisites.toml in `--needs`."),
             );
             1
         }

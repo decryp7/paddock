@@ -65,8 +65,8 @@ pub fn command_json(req: &Request, out: &mut dyn std::io::Write, err: &mut dyn s
             for (k, v) in steps.data() {
                 object[k] = v;
             }
-            let _ = writeln!(out, "{object}");
-            let _ = writeln!(err, "error: {text}");
+            paddock_cli::note(out, &format!("{object}"));
+            paddock_cli::note(err, &format!("error: {text}"));
             Exit::Findings.code()
         }
     }

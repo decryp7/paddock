@@ -140,12 +140,15 @@ fn truthy(v: &Value) -> bool {
 /// What `npm audit --json` said, from its text. Not JSON, an `error` object, no `vulnerabilities` object, no dependencies at all and an
 /// advisory of an unknown severity are all "did not look", never a pass (ER-33).
 pub fn measure(text: &str) -> Measured {
-    let Ok(report) = serde_json::from_str::<Value>(text) else {
-        let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-        return Measured::NotMeasured(format!(
-            "npm audit printed no JSON ({})",
-            lines[lines.len().saturating_sub(2)..].join(" | ")
-        ));
+    let report = match serde_json::from_str::<Value>(text) {
+        Ok(report) => report,
+        Err(e) => {
+            let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+            return Measured::NotMeasured(format!(
+                "npm audit printed no JSON ({}): {e}",
+                lines[lines.len().saturating_sub(2)..].join(" | ")
+            ));
+        }
     };
     if let Some(e) = report.get("error").filter(|e| truthy(e)) {
         // A request that got no answer has an empty summary; what happened then stands in `message`.

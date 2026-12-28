@@ -207,16 +207,22 @@ fn remove_tree(main: &Path, tree: &Path, builds: Builds) -> Vec<String> {
         )];
     }
     let git = Git::new(main);
-    // It fails for a worktree that is not locked; the removal below says what goes wrong.
-    let _ = git.text(&["worktree", "unlock", &p]);
+    // It fails for a worktree that is not locked, and is said only when the removal fails too.
+    let unlocked = git.text(&["worktree", "unlock", &p]);
     let removed = git.text(&["worktree", "remove", "--force", &p]);
     match tree.try_exists() {
         Ok(false) => {}
         Ok(true) => {
-            return vec![format!(
-                "{p} stays, with its build folder, and a later push tries again: {}",
-                removed.map_or_else(|e| e.to_string(), |_| "git named no error".into())
-            )];
+            let why: Vec<String> = [unlocked, removed]
+                .into_iter()
+                .filter_map(|of_git| of_git.err().map(|e| e.to_string()))
+                .collect();
+            let why = if why.is_empty() {
+                "git named no error".into()
+            } else {
+                why.join("; ")
+            };
+            return vec![format!("{p} stays, with its build folder, and a later push tries again: {why}")];
         }
         Err(e) => return vec![format!("whether {p} is gone is not known ({e}): its build folder stays")],
     }
@@ -287,16 +293,42 @@ fn sweep_stale(main: &Path, trees: &Path, builds: Builds, alive: &dyn Fn(u32, u6
         Err(why) => return (0, vec![format!("leftover pre-push worktrees were not looked for: {why}")]),
     };
     let admin = common.join("worktrees");
+    let nothing = |what: &Path, e: std::io::Error| {
+        let line = format!(
+            "leftover pre-push worktrees were not looked for: {} cannot be looked at: {e}",
+            what.display()
+        );
+        (0, vec![line])
+    };
+    let entries = match there(crate::look::listing(&admin)) {
+        There::Yes(entries) => entries,
+        There::No => return (0, Vec::new()),
+        There::NotKnown(e) => return nothing(&admin, e),
+    };
+    let real_trees = match there(winpath::real(trees)) {
+        There::Yes(real) => real,
+        There::No => return (0, Vec::new()),
+        There::NotKnown(e) => return nothing(trees, e),
+    };
     let (mut swept, mut said) = (0, Vec::new());
-    for entry in std::fs::read_dir(&admin).into_iter().flatten().flatten() {
-        let Ok(gitdir) = std::fs::read_to_string(entry.path().join("gitdir")) else {
-            continue;
+    for entry in entries {
+        let gitdir = match there(std::fs::read_to_string(entry.path().join("gitdir"))) {
+            There::Yes(gitdir) => gitdir,
+            There::No => continue,
+            There::NotKnown(e) => {
+                said.push(format!(
+                    "git's entry {} stays: whether its worktree is a leftover of a push is not known: {e}",
+                    entry.path().display()
+                ));
+                continue;
+            }
         };
         let wt = PathBuf::from(gitdir.trim()).parent().map(Path::to_path_buf).unwrap_or_default();
         let ours = wt
             .parent()
+            // conformance: dropped-error — `trees` was just resolved, so a folder that cannot be is another one
             .and_then(|p| winpath::real(p).ok())
-            .is_some_and(|p| Some(p) == winpath::real(trees).ok())
+            .is_some_and(|p| p == real_trees)
             && wt
                 .file_name()
                 .is_some_and(|n| stale_trees(&[n.to_string_lossy().to_string()], alive).len() == 1);
@@ -405,7 +437,8 @@ impl Detached {
             let nm = main.join("node_modules");
             // One that cannot be looked at is linked too: what reads through the link says why.
             if !matches!(there(nm.metadata()), There::No) {
-                let _ = std::os::unix::fs::symlink(&nm, this.path.join("node_modules"));
+                let linked = std::os::unix::fs::symlink(&nm, this.path.join("node_modules"));
+                crate::log_text::or_warn(linked, &format!("{} has no node_modules", this.path.display()));
             }
         }
         Ok(this)
@@ -427,10 +460,10 @@ struct RealLookups {
 
 impl known::Lookups for RealLookups {
     fn ls_remote(&self, remote: &str) -> Option<String> {
-        crate::git::Git::new(&self.root)
+        let listed = crate::git::Git::new(&self.root)
             .with_own_environment()
-            .text(&["ls-remote", "--", remote])
-            .ok()
+            .text(&["ls-remote", "--", remote]);
+        crate::log_text::or_warn(listed, &format!("pre-push: which branches {remote} has is not known"))
     }
     fn ci_green(&self, sha: &str) -> Result<u64, String> {
         match crate::ci_runs::ci_verdict(known::CI_WORKFLOW, sha) {
@@ -474,15 +507,11 @@ struct OnceLookups<'a> {
 
 impl known::Lookups for OnceLookups<'_> {
     fn ls_remote(&self, remote: &str) -> Option<String> {
-        if let Ok(m) = self.listings.lock()
-            && let Some(l) = m.get(remote)
-        {
+        if let Some(l) = crate::fan_out::held(&self.listings).get(remote) {
             return l.clone();
         }
         let l = self.inner.ls_remote(remote);
-        if let Ok(mut m) = self.listings.lock() {
-            m.insert(remote.to_string(), l.clone());
-        }
+        crate::fan_out::held(&self.listings).insert(remote.to_string(), l.clone());
         l
     }
     fn ci_green(&self, sha: &str) -> Result<u64, String> {
@@ -520,7 +549,9 @@ fn command_in(
     let shape = if args.refs_from_stdin {
         push_shape::classify(stdin, &|sha| {
             // Of an object whose kind is not known, the whole gate is asked.
-            Git::new(root).text(&["cat-file", "-t", sha]).is_ok_and(|t| t.trim() == "blob")
+            let kind = Git::new(root).text(&["cat-file", "-t", sha]);
+            crate::log_text::or_warn(kind, &format!("pre-push: what {sha} is, is not known, so the whole gate runs"))
+                .is_some_and(|t| t.trim() == "blob")
         })
     } else {
         push_shape::by_hand(args.names_its_rows())
@@ -725,7 +756,7 @@ fn command_in(
     facts.conformance_env = if args.dry_run {
         None
     } else {
-        node_env_problem(cfg!(windows) && work != root, &|p| std::fs::read_to_string(work.join(p)).ok())
+        node_env_problem(cfg!(windows) && work != root, &|p| crate::look::text(&work.join(p)))
     };
     facts.member_gate = args.member_gate;
     facts.tree_exe = args.tree_tool.as_ref().map(|p| p.display().to_string());
@@ -860,6 +891,7 @@ fn command_in(
     if let Err(why) = &readiness {
         eprintln!("pre-push: the tree is not made ready here ({why}): the rows read it as it is");
     }
+    // conformance: dropped-error — said in the line above
     if let Ok(ready) = readiness {
         let p = crate::prerequisites::before_rows::prepare(
             "pre-push",
@@ -1053,6 +1085,7 @@ fn command_in(
 fn record_extras(passed: &[String], goldens: &Result<Vec<String>, String>) -> Value {
     match goldens {
         Ok(ids) if passed.iter().any(|g| g == "goldens") => json!({ "goldens_ids": ids }),
+        // conformance: dropped-error — the goldens row said it, and a record that names none lets no push skip the row
         _ => json!({}),
     }
 }
@@ -1269,7 +1302,8 @@ fn reuse_for(
 fn say_growth(root: &Path, env: &dyn Fn(&str) -> Option<String>) {
     // Longer than a whole folder takes (0.5 s for 14 GiB, 2026-12-23), so that only a disk in trouble ends it.
     const LIMIT: Duration = Duration::from_secs(5);
-    let Ok(targets) = crate::places::dev_targets(root, env) else {
+    let targets = crate::places::dev_targets(root, env);
+    let Some(targets) = crate::log_text::or_warn(targets, "pre-push: how much the build folders grew is not known") else {
         return;
     };
     let folders = crate::kept_folders::folders_of(&targets, root);
@@ -1294,8 +1328,7 @@ fn log_queue_times(state: &Path, sha: Option<&str>, base: &str, timings: &std::c
         base,
         timings.len()
     );
-    let _ = std::fs::create_dir_all(state);
-    let _ = paddock_env::append_line(&state.join("queue-times.log"), line);
+    crate::log_text::keep(&state.join("queue-times.log"), line);
 }
 
 /// One not-measured row per pushed commit beyond the first: a run checks a single commit, so the others are never passed.
@@ -1838,11 +1871,10 @@ pub fn accept_not_measured(rows: &mut [(String, Row)], accept: &[String], state:
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
-            std::env::var("USER").unwrap_or_default()
+            crate::process_env::var("USER").unwrap_or_default()
         );
-        let _ = std::fs::create_dir_all(state);
-        let _ = paddock_env::append_line(&state.join("overrides.log"), line);
-        v.excused_by = Some(std::env::var("USER").unwrap_or_else(|_| "a person".into()));
+        crate::log_text::keep(&state.join("overrides.log"), line);
+        v.excused_by = Some(crate::process_env::var("USER").unwrap_or_else(|| "a person".into()));
     }
 }
 
@@ -2208,6 +2240,7 @@ fn discover(root: &Path, base: &str, files: &[String], pushed: &[String]) -> Res
         ));
         changed.extend(names(&["diff", "--name-only", "--no-renames", "-z", &mb, tip])?);
         changed.extend(commit_files(&mb, tip)?);
+        // conformance: dropped-error — the row runs, and says what it cannot measure
         moved = reader.moves(&[&mb, tip]).map_or(true, |m| !m.is_empty());
         if count(&mb, tip)? > 0 {
             ranges.push(format!("{mb}..{tip}"));
@@ -2224,6 +2257,7 @@ fn discover(root: &Path, base: &str, files: &[String], pushed: &[String]) -> Res
             changed.extend(names(&["diff", "--name-only", "--no-renames", "-z", &mb])?);
             changed.extend(commit_files(&mb, "HEAD")?);
             changed.extend(names(&["ls-files", "-z", "--others", "--exclude-standard"])?);
+            // conformance: dropped-error — the row runs, and says what it cannot measure
             moved = reader.moves(&[&mb]).map_or(true, |m| !m.is_empty());
             let dirty = uncommitted(root)?;
             if dirty > 0 {
@@ -2277,16 +2311,23 @@ fn plan_request(root: &Path, base: &str, files: &[String], pushed: &[String], ch
     })
 }
 
-/// An app's CI contract (`apps/<app>/paddock.ci.json`), `None` when it is missing or not JSON.
-fn app_contract(root: &Path, app: &str) -> Option<Value> {
-    crate::ci_run::contract::load(root, app).ok()
+/// An app's CI contract (`apps/<app>/paddock.ci.json`), `None` when it has none. `Err` says why it is not known.
+fn app_contract(root: &Path, app: &str) -> Result<Option<Value>, String> {
+    use crate::ci_run::contract::{load, path_of};
+    if matches!(there(path_of(root, app).metadata()), There::No) {
+        return Ok(None);
+    }
+    load(root, app).map(Some)
 }
 
 /// The nextest configuration file (`nextestConfig`, repository-relative) the contract of the app that owns workspace `ws` names: the one
 /// reader of it, for the push gate's facts and the remote gate job alike (ER-22).
 pub fn nextest_config_of(root: &Path, ws: &str) -> Option<String> {
     let app = ws.strip_prefix("apps/").and_then(|r| r.split('/').next())?;
-    app_contract(root, app)?["nextestConfig"].as_str().map(str::to_string)
+    let not_known = format!("which nextest configuration {app} has is not known");
+    crate::log_text::or_warn(app_contract(root, app), &not_known)??["nextestConfig"]
+        .as_str()
+        .map(str::to_string)
 }
 
 /// What the repository says that the plan does not: the conformance contract's check list, the apps that lint Windows, the CI image.
@@ -2298,7 +2339,11 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         let Some(app) = ws.strip_prefix("apps/").and_then(|r| r.split('/').next()) else {
             continue;
         };
-        let contract = app_contract(root, app);
+        let not_known = format!("what {app} declares is not known, so its Windows lint runs");
+        let Some(contract) = crate::log_text::or_warn(app_contract(root, app), &not_known) else {
+            windows.insert(ws);
+            continue;
+        };
         if let Some(cfg) = contract.as_ref().and_then(|c| c["nextestConfig"].as_str()) {
             nextest_config.insert(ws.clone(), cfg.to_string());
         }
@@ -2306,15 +2351,20 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
             windows.insert(ws);
         }
     }
-    let mut tests: Vec<String> = std::fs::read_dir(root.join("apps/pitwall/scripts/ci"))
-        .map(|d| {
-            d.flatten()
-                .map(|e| e.file_name().to_string_lossy().to_string())
-                .filter(|n| n.ends_with(".test.mjs"))
-                .map(|n| format!("scripts/ci/{n}"))
-                .collect()
-        })
-        .unwrap_or_default();
+    let scripts = "apps/pitwall/scripts/ci";
+    let mut tests: Vec<String> = match there(crate::look::listing(&root.join(scripts))) {
+        There::Yes(entries) => entries
+            .iter()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.ends_with(".test.mjs"))
+            .map(|n| format!("scripts/ci/{n}"))
+            .collect(),
+        There::No => Vec::new(),
+        There::NotKnown(e) => {
+            crate::log_text::eline(&format!("::warning::which tests {scripts} has is not known: {e}"));
+            Vec::new()
+        }
+    };
     tests.sort();
     Facts {
         conformance: Some(ci),
@@ -2387,7 +2437,7 @@ fn node_env_problem(windows_throwaway: bool, read: &dyn Fn(&str) -> Option<Strin
     if windows_throwaway {
         return Some("the throw-away worktree has no node_modules (it is linked in on Unix only, not on Windows)".into());
     }
-    let json = |p: &str| read(p).and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let json = |p: &str| crate::log_text::or_warn(serde_json::from_str::<Value>(&read(p)?), &format!("what {p} says is not known"));
     let Some(installed) = json("node_modules/.package-lock.json") else {
         return Some("node_modules/.package-lock.json cannot be read (nothing is installed here)".into());
     };
@@ -2428,8 +2478,7 @@ fn log_known(state: &Path, pushed: &[String], remote: Option<&str>, trail: &[Str
         remote.unwrap_or("-"),
         trail.join(" | ")
     );
-    let _ = std::fs::create_dir_all(state);
-    let _ = paddock_env::append_line(&state.join("known-commits.log"), line);
+    crate::log_text::keep(&state.join("known-commits.log"), line);
 }
 
 #[cfg(test)]

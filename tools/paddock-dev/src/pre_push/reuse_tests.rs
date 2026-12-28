@@ -580,6 +580,23 @@ fn eviction_drops_old_records_and_keeps_the_newest() {
     assert!(d.path().join("notes.txt").try_exists().unwrap());
 }
 
+/// One that cannot be removed stays, and the others go; a store that cannot be listed loses nothing.
+#[test]
+fn eviction_leaves_what_it_cannot_remove_and_goes_on() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir(d.path().join("a-folder.json")).unwrap();
+    std::fs::write(d.path().join("k0.json"), "{}").unwrap();
+    let later = std::time::SystemTime::now() + MAX_AGE + Duration::from_secs(60);
+    assert_eq!(
+        evict(d.path(), later, MAX_AGE, 100),
+        1,
+        "the file goes, the folder is no file to remove"
+    );
+    assert!(d.path().join("a-folder.json").try_exists().unwrap());
+    assert_eq!(evict(&d.path().join("none"), later, MAX_AGE, 100), 0);
+    assert_eq!(evict(Path::new("a\0b"), later, MAX_AGE, 100), 0);
+}
+
 // The member gate on a train (user, 2026-11-25): each member's author ran the same gate on the member branch, in their own worktree;
 // the integrator's run on the train head, in another worktree, reuses a member's green row when the train's inputs of that row are
 // the ones the member passed, and runs it again otherwise. The records are shared through the store, as the real store in the

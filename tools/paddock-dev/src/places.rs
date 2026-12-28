@@ -18,6 +18,7 @@
 //! Each fails closed with the next step when it cannot be derived. The one other copy of the rule is the hooks'
 //! `.claude/hooks/lib/paddockpaths.py` (hooks run before any binary is built; docs/known-copies.toml, `dev-places`;
 //! .claude/hooks/paddockpaths-parity.test.sh runs both on one table). The layout itself is described once, in docs/dev-setup.md.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::worktree::git::Repo;
 use clap::Args;
@@ -43,7 +44,7 @@ pub fn trial_dir(from: &Path, flag: Option<&Path>, env: &dyn Fn(&str) -> Option<
         Ok(repo) => repo.git().setting(&[], "paddock.trialDir").map_err(|why| {
             CliError::failure(format!("The folder for trials is not known: {why}.")).with_hint("Pass --trial-dir <folder>.")
         })?,
-        // Outside a repository there is no setting of it.
+        // conformance: dropped-error — outside a repository there is no setting of it; `dev_targets` below asks git the same and says what it said
         Err(_) => None,
     };
     trial_dir_of(flag, config, env(TRIAL_DIR_ENV), || {
@@ -79,10 +80,14 @@ pub fn trial_dir_of(
 pub fn dev_targets(from: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, CliError> {
     match Repo::discover(from) {
         Ok(repo) => dev_targets_in(&repo, env),
-        Err(_) => dev_targets_of(
+        Err(outside) => dev_targets_of(
             set(env),
             env(PADDOCK_WORKTREE_ROOT.name).filter(|v| !v.is_empty()).map(PathBuf::from),
-        ),
+        )
+        .map_err(|mut e| {
+            e.message = format!("{} (no repository was asked: {outside})", e.message);
+            e
+        }),
     }
 }
 
@@ -149,7 +154,11 @@ fn pinned_worktree_root(_from: &Path) -> Result<Option<PathBuf>, CliError> {
 /// Where a release of a program that is never installed is kept by hand: `<dev-targets>/tools-local/<name>-<version>/<name>`. `None`: the
 /// dev-targets folder is not known.
 pub fn local_tool(from: &Path, env: &dyn Fn(&str) -> Option<String>, name: &str, version: &str) -> Option<PathBuf> {
-    let kept = dev_targets(from, env).ok()?.join("tools-local").join(format!("{name}-{version}"));
+    let targets = crate::log_text::or_warn(
+        dev_targets(from, env),
+        &format!("whether {name} is kept on this machine is not known"),
+    )?;
+    let kept = targets.join("tools-local").join(format!("{name}-{version}"));
     Some(kept.join(name).with_extension(std::env::consts::EXE_EXTENSION))
 }
 
@@ -287,7 +296,7 @@ pub struct PlacesArgs {
 
 /// The refusal of `--pinned`: one `::error::` line with the cause and the next step on `err`, nothing on standard output, exit 2.
 fn pinned_refused(why: &str, err: &mut dyn std::io::Write) -> Report {
-    let _ = writeln!(err, "::error::{why}");
+    paddock_cli::note(err, &format!("::error::{why}"));
     Report::new(json!({ "error": why }), String::new()).with_exit(paddock_cli::Exit::Usage)
 }
 
@@ -302,7 +311,7 @@ pub fn command(a: &PlacesArgs) -> Result<Report, CliError> {
     {
         return Ok(pinned_refused(why, &mut std::io::stderr()));
     }
-    let layout = Layout::derive(&from, &|k| std::env::var(k).ok(), a.pinned);
+    let layout = Layout::derive(&from, &crate::process_env::var, a.pinned);
     if let Some(name) = &a.get {
         let p = layout.get(name)?;
         return Ok(Report::new(

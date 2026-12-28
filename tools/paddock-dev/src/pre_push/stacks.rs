@@ -211,8 +211,7 @@ pub fn capture(
             Err(e) => text.push_str(&format!("(could not run: {e})\n")),
         }
     }
-    let _ = std::fs::create_dir_all(dir);
-    let note = match std::fs::write(&file, &text) {
+    let note = match std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&file, &text)) {
         Ok(()) => format!(
             "{} process(es) looked at{unknown}, stacks by {}; written to {}",
             pids.len(),

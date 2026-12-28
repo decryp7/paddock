@@ -47,9 +47,10 @@ fn tally(git: &Git, rev: &str, strict: &BTreeSet<String>, lenient: &BTreeSet<Str
         }
     }
     for f in lenient.iter().filter(|f| !strict.contains(*f)) {
-        if let Ok(Some(text)) = git.text_at(rev, f)
-            && let Ok(names) = testnames::names(f, &text)
-        {
+        let Some(bytes) = git.file_at(rev, f)? else { continue };
+        let Ok(text) = String::from_utf8(bytes) else { continue };
+        // conformance: dropped-error — a fixture that is no source has no tests; a file of tests that does not parse is strict
+        if let Ok(names) = testnames::names(f, &text) {
             add(f, names);
         }
     }
@@ -235,5 +236,23 @@ mod tests {
         assert!(changed_by_a_side("a.rs", &changed, &[&other]));
         assert!(changed_by_a_side("b.rs", &changed, &[&other]));
         assert!(!changed_by_a_side("c.rs", &changed, &[&other]));
+    }
+
+    /// A fixture that git cannot read may hold the tests that are looked for: that is an error, and one that is no source has none.
+    #[test]
+    fn a_fixture_that_git_cannot_read_is_an_error_and_not_a_file_without_tests() {
+        let d = tempfile::tempdir().unwrap();
+        let run = |args: &[&str]| crate::git::git_text(d.path(), args).unwrap_or_else(|| panic!("git {args:?}"));
+        run(&["init", "-q"]);
+        std::fs::write(d.path().join("a.rs"), "#[test]\nfn one() {}\n").unwrap();
+        std::fs::write(d.path().join("b.rs"), b"\xff\xfe").unwrap();
+        run(&["add", "."]);
+        let tree = run(&["write-tree"]).trim().to_string();
+        let lenient: BTreeSet<String> = ["a.rs".to_string(), "b.rs".to_string()].into();
+        let tally = |rev: &str| super::tally(&Git::new(d.path()), rev, &BTreeSet::new(), &lenient);
+        assert_eq!(tally(&tree).unwrap().of("one"), 1);
+        // The repository is gone: git answers nothing any more.
+        std::fs::rename(d.path().join(".git"), d.path().join("away")).unwrap();
+        assert!(tally(&tree).is_err());
     }
 }

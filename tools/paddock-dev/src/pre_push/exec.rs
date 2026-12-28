@@ -8,6 +8,8 @@ use super::skip::{NotHere, SkipReason};
 use super::stacks;
 use super::watchdog::{Observation, StepInfo, StepWatch, Stuck, WATCH_POLL, Watchdog, phase_line, stuck_how};
 use crate::ci_tool::{ToolCall, tail};
+use crate::fan_out::held;
+use crate::log_text::or_warn;
 use crate::pathfind::on_path;
 use crate::run_step::{CAP_GRACE, QUEUE_STALL, ROW_CAP};
 use paddock_cli::{CheckId, Finding, Outcome, Reason, Subject, ToolVersion, UnixSeconds, measure};
@@ -19,7 +21,7 @@ use paddock_run::runner::{Given, Over, RunOpts as StepOpts};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The name the summary gives the row cap as the guard that ended a step.
@@ -480,14 +482,16 @@ pub fn decide_with(gate: &Gate, exec: &dyn Exec, limits: Limits, subject: &Subje
             let full = done.log.as_ref().map_or(String::new(), |l| format!(" Full output: {l}."));
             // A failed step that ran nextest names its failed tests and first panic, read from its whole output by the one nextest
             // reader (ER-42): the tail alone often ends in the summary, and the exit code says nothing (member gates, 2026-11-24).
-            let text = done
-                .log
-                .as_ref()
-                .filter(|_| !done.success)
-                .and_then(|l| std::fs::read(l).ok())
-                .map(|b| String::from_utf8_lossy(&b).into_owned());
+            let (text, unread) = match done.log.as_ref().filter(|_| !done.success).map(std::fs::read) {
+                Some(Ok(b)) => (Some(String::from_utf8_lossy(&b).into_owned()), None),
+                Some(Err(e)) => (None, Some(e)),
+                None => (None, None),
+            };
             let seen = text.as_deref().and_then(crate::nextest_log::seen);
             let mut cause = format!("{} ({})", gate.rerun(), done.how);
+            if let Some(e) = unread {
+                cause.push_str(&format!("; what failed in it is not known, its log cannot be read: {e}"));
+            }
             if let Some(s) = &seen {
                 if !s.failed.is_empty() {
                     cause.push_str(&format!("; failed tests: {}", s.failed.join(", ")));
@@ -746,7 +750,7 @@ impl Turns {
     /// is left.
     fn next(&self, planned: &[Planned], opts: &RunOpts) -> Option<(usize, Option<Start>)> {
         let heavy = |i: usize| matches!(&planned[i], Planned::Run(g) if g.heavy);
-        let mut st = self.state.lock().ok()?;
+        let mut st = held(&self.state);
         loop {
             if st.queue.is_empty() {
                 return None;
@@ -782,10 +786,11 @@ impl Turns {
             }
             // Only heavy rows are left and the static rows have not ended: woken when one does; the timeout only re-reads the stop flag.
             // clock: matter — how often the stop is looked at; it ends nothing
-            st = match self.changed.wait_timeout(st, Duration::from_millis(500)) {
-                Ok((g, _)) => g,
-                Err(_) => return None,
-            };
+            st = self
+                .changed
+                .wait_timeout(st, Duration::from_millis(500))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
         }
     }
 
@@ -794,9 +799,9 @@ impl Turns {
         if !heavy {
             return;
         }
-        if let Ok(mut st) = self.state.lock() {
-            st.in_flight = st.in_flight.saturating_sub(1);
-        }
+        let mut st = held(&self.state);
+        st.in_flight = st.in_flight.saturating_sub(1);
+        drop(st);
         self.changed.notify_all();
     }
 
@@ -805,18 +810,18 @@ impl Turns {
         if !is_static_first(planned) || is_heavy_work(planned) {
             return;
         }
-        if let Ok(mut st) = self.state.lock() {
-            st.static_pending = st.static_pending.saturating_sub(1);
-            if matches!(row.kind(), Kind::Failed | Kind::Broken) && st.static_red.is_none() {
-                st.static_red = Some(row_id(planned).to_string());
-            }
+        let mut st = held(&self.state);
+        st.static_pending = st.static_pending.saturating_sub(1);
+        if matches!(row.kind(), Kind::Failed | Kind::Broken) && st.static_red.is_none() {
+            st.static_red = Some(row_id(planned).to_string());
         }
+        drop(st);
         self.changed.notify_all();
     }
 
     /// The most heavy steps that were in flight at once.
     fn peak(&self) -> usize {
-        self.state.lock().map_or(0, |st| st.peak)
+        held(&self.state).peak
     }
 }
 
@@ -863,27 +868,21 @@ pub fn run_all_detailed(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts) ->
                             ),
                             Start::StaticRed(red) => Row::skipped(SkipReason::NotHere(NotHere::StaticRed(red))),
                             Start::Go(limits, in_flight) => {
-                                if let Ok(mut m) = concurrency.lock() {
-                                    m.insert(g.id.clone(), in_flight);
-                                }
+                                held(&concurrency).insert(g.id.clone(), in_flight);
                                 let key = match opts.reuse.map(|r| r.lookup(g)) {
                                     Some(super::reuse::Lookup::Hit(green)) => {
                                         turns.end(g.heavy);
                                         let row = Row::reused(&g.id, opts.subject, green);
                                         turns.settled(&planned[i], &row);
-                                        if let Ok(mut slot) = results[i].lock() {
-                                            *slot = Some(row);
-                                        }
+                                        *held(&results[i]) = Some(row);
                                         continue;
                                     }
                                     Some(super::reuse::Lookup::Miss(k)) => k,
                                     None => None,
                                 };
                                 let mut seen = |d: &Done| {
-                                    if let Some(t) = d.timing
-                                        && let Ok(mut m) = timings.lock()
-                                    {
-                                        m.insert(g.id.clone(), t);
+                                    if let Some(t) = d.timing {
+                                        held(&timings).insert(g.id.clone(), t);
                                     }
                                 };
                                 let row = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -907,9 +906,7 @@ pub fn run_all_detailed(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts) ->
                         Planned::Broken { cause, next, .. } => Row::broken(cause.clone(), next.clone()),
                     };
                     turns.settled(&planned[i], &v);
-                    if let Ok(mut slot) = results[i].lock() {
-                        *slot = Some(v);
-                    }
+                    *held(&results[i]) = Some(v);
                 }
             });
         }
@@ -918,7 +915,7 @@ pub fn run_all_detailed(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts) ->
         .iter()
         .zip(results)
         .map(|(p, r)| {
-            let v = r.into_inner().ok().flatten().unwrap_or_else(|| {
+            let v = r.into_inner().unwrap_or_else(PoisonError::into_inner).unwrap_or_else(|| {
                 Row::not_measured(
                     "the gate never ran",
                     "re-run `./dev check --pre-push`; if it happens again, report it",
@@ -929,8 +926,8 @@ pub fn run_all_detailed(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts) ->
         .collect();
     RunDetail {
         rows,
-        timings: timings.into_inner().unwrap_or_default(),
-        concurrency: concurrency.into_inner().unwrap_or_default(),
+        timings: timings.into_inner().unwrap_or_else(PoisonError::into_inner),
+        concurrency: concurrency.into_inner().unwrap_or_else(PoisonError::into_inner),
         peak_heavy: turns.peak(),
     }
 }
@@ -1043,6 +1040,7 @@ impl RealExec {
         };
         // A Windows Clippy row runs plain `cargo clippy --target ...` with the environment `cargo xwin env` printed once (under one lock):
         // `cargo xwin` itself would rewrite the user's shared cache folder at every start, and the rows start together.
+        // conformance: dropped-error — `run` asked the same before, and without an answer the row did not come here
         let xwin = self.xwin_prepared(gate).ok().flatten();
         let gate_args = match xwin.as_ref().and_then(|_| super::xwin_env::plain_cargo_args(&gate_args)) {
             Some(plain) => plain,
@@ -1064,7 +1062,7 @@ impl RealExec {
         // A row that runs nextest tells its tests where to record that they could not measure (`paddock_env::not_measured`); the gate
         // reads the file when the run ends ([`decide_with`]). The file is the run's own: an earlier run's is cleared first.
         if let Some(file) = self.not_measured_file(gate) {
-            let _ = std::fs::remove_file(&file);
+            crate::look::done_with(&file);
             call = call.env(paddock_env::not_measured::VAR, file.to_string_lossy().to_string());
         }
         // A cargo gate that names its build folder as configuration never also gets it as a variable (the variable would win over
@@ -1146,16 +1144,27 @@ pub fn retention_drops(entries: &[(std::time::SystemTime, u64)], r: &Retention, 
     dropped.iter().enumerate().filter(|(_, d)| **d).map(|(i, _)| i).collect()
 }
 
-/// The bytes under `dir` (files only; a link is not followed). Best effort: what cannot be read counts as nothing.
-fn folder_bytes(dir: &Path) -> u64 {
-    let Ok(read) = std::fs::read_dir(dir) else { return 0 };
-    read.flatten()
-        .map(|e| match e.file_type() {
-            Ok(t) if t.is_dir() => folder_bytes(&e.path()),
-            Ok(t) if t.is_file() => e.metadata().map_or(0, |m| m.len()),
-            _ => 0,
-        })
-        .sum()
+/// The bytes under `dir` (files only; a link is not followed), and what of it could not be read: the real size is then larger.
+fn folder_bytes(dir: &Path) -> (u64, Vec<String>) {
+    let (mut bytes, mut unread, mut todo) = (0, Vec::new(), vec![dir.to_path_buf()]);
+    while let Some(dir) = todo.pop() {
+        let mut look = || -> std::io::Result<()> {
+            for e in std::fs::read_dir(&dir)? {
+                let e = e?;
+                let kind = e.file_type()?;
+                if kind.is_dir() {
+                    todo.push(e.path());
+                } else if kind.is_file() {
+                    bytes += e.metadata()?.len();
+                }
+            }
+            Ok(())
+        };
+        if let There::NotKnown(e) = there(look()) {
+            unread.push(format!("{}: {e}", dir.display()));
+        }
+    }
+    (bytes, unread)
 }
 
 /// Deletes all but the newest `keep` run folders under `root` (each push run has its own log folder): a folder at a time, by exact
@@ -1243,7 +1252,20 @@ fn prune_run_logs_with(
     // The sizes are measured only when there is a limit to hold (the push gate's folders are not walked).
     let sizes: Vec<(std::time::SystemTime, u64)> = dirs
         .iter()
-        .map(|(t, d)| (*t, if keep.max_bytes.is_some() { folder_bytes(d) } else { 0 }))
+        .map(|(time, dir)| {
+            let (bytes, unread) = if keep.max_bytes.is_some() {
+                folder_bytes(dir)
+            } else {
+                (0, Vec::new())
+            };
+            if let Some(why) = unread.first() {
+                say(format!(
+                    "the size of {} is not known whole ({why}), so more may stay than the limit allows. {NEXT}",
+                    dir.display()
+                ));
+            }
+            (*time, bytes)
+        })
         .collect();
     for i in retention_drops(&sizes, keep, now) {
         let d = &dirs[i].1;
@@ -1329,8 +1351,12 @@ impl Exec for RealExec {
     }
 
     fn load(&self) -> Option<f64> {
-        let ran = ToolCall::new("uptime").run(&self.env, &mut std::io::sink()).ok()?;
-        parse_load(&ran.stdout.ok()?)
+        let ran = ToolCall::new("uptime").run(&self.env, &mut std::io::sink());
+        // Windows has no such program, and there is nothing to repair there.
+        if cfg!(windows) {
+            return None;
+        }
+        parse_load(&or_warn(ran.and_then(|r| r.stdout), "the load of this machine is not known")?)
     }
 
     fn run(&self, gate: &Gate, limits: Limits) -> Result<Done, String> {
@@ -1341,10 +1367,11 @@ impl Exec for RealExec {
         crate::test_cost::charge_argv("pre_push::exec (gate row)", &gate.program, &gate.args)?;
         // A Windows Clippy row whose environment could not be prepared is not measured, with the cause.
         self.xwin_prepared(gate)?;
-        let _ = std::fs::create_dir_all(&self.logs);
+        std::fs::create_dir_all(&self.logs).map_err(|e| format!("the folder of the logs cannot be made ({}: {e})", self.logs.display()))?;
         let log = self.logs.join(format!("{}.log", log_name(&gate.id)));
-        // Best-effort: the .id file only helps a reader; a failed write never stops the gate.
-        let _ = std::fs::write(log.with_extension("id"), format!("{}\n", gate.id));
+        // The .id file only helps a reader; a failed write never stops the gate.
+        let named = std::fs::write(log.with_extension("id"), format!("{}\n", gate.id));
+        or_warn(named, &format!("the file that names the row of {} is not written", log.display()));
         // Each step has a name of its own for heavy (`pre-push-<pid>-<n>`), and its log is new: nothing an earlier or another push
         // wrote can be read for this step's lines.
         let name = step_name();
@@ -1374,7 +1401,7 @@ impl Exec for RealExec {
         // Which build folder the row holds and how long it waited for it, beside its log (user decision 756b): a row that waits
         // inside cargo for a folder another row builds in shows here which folder it locked (best-effort, like the .id file).
         if let Some(dir) = gate.build_dir.as_deref().filter(|_| gate.heavy) {
-            let _ = std::fs::write(
+            let written = std::fs::write(
                 log.with_extension("folder"),
                 format!(
                     "build folder {dir}; held: {}; waited for it {:.1} s\n",
@@ -1382,6 +1409,7 @@ impl Exec for RealExec {
                     lock_wait.as_secs_f64()
                 ),
             );
+            or_warn(written, &format!("the build folder of {} is not written beside its log", gate.id));
         }
         let kept = Arc::new(LogFile::new(file));
         let info = StepInfo {
@@ -1402,10 +1430,8 @@ impl Exec for RealExec {
             started: Some({
                 let (root, started) = (Arc::clone(&root), Arc::clone(&started));
                 Box::new(move |id| {
-                    let _ = started.set(Instant::now());
-                    if let Ok(mut r) = root.lock() {
-                        *r = id;
-                    }
+                    started.get_or_init(Instant::now);
+                    *held(&root) = id;
                 })
             }),
         };
@@ -1425,14 +1451,14 @@ impl Exec for RealExec {
             let watcher = s.spawn(move || self.watch_step(watch, log, root, done, stuck, started, progress));
             let over = crate::run_step::run(&self.root, &self.env, &self.around, job, &self.stop);
             done.store(true, Ordering::SeqCst);
-            (over, watcher.join().ok().flatten())
+            (over, watcher.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
         });
         let (over, watch) = ran;
         // The one place the step's end becomes the row's; every later decision reads `ending`.
         let (mut how, mut ending) = end_of(&over)?;
         let mut success = over.end.exit == 0;
         // The watchdog or the row cap ended the tree: say so, whatever the OS reported (a signal), so the row is "not measured".
-        if let Some((s, last_line)) = stuck.lock().ok().and_then(|mut g| g.take()) {
+        if let Some((s, last_line)) = stuck.into_inner().unwrap_or_else(PoisonError::into_inner) {
             success = false;
             if s.guard == ROW_CAP_GUARD {
                 // The row cap reads as a timeout (it is one), not as a stall.
@@ -1468,7 +1494,7 @@ impl Exec for RealExec {
         }
         eprintln!("{line}");
         // The rows of one push run side by side and share the file.
-        let _ = paddock_env::append_line(&self.logs.join("phases.log"), &line);
+        crate::log_text::keep(&self.logs.join("phases.log"), &line);
         let text = crate::ci_tool::read_tail(&log, crate::ci_tool::FILE_TAIL_BYTES);
         let last = tail(
             &if gate.progress == Progress::CargoJson {
@@ -1521,7 +1547,7 @@ impl RealExec {
     fn lock_build_folder(&self, dir: &str, id: &str, stall: Duration) -> Result<(BuildLock, Duration), (Duration, String)> {
         let path = self.build_lock_path(dir);
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            std::fs::create_dir_all(parent).map_err(|e| (Duration::ZERO, format!("{} cannot be made: {e}", parent.display())))?;
         }
         let began = Instant::now();
         let mut said = false;
@@ -1592,14 +1618,14 @@ impl RealExec {
                 continue;
             }
             last_check = Instant::now();
-            let Some(id) = root.lock().ok().and_then(|r| *r) else {
-                continue;
-            };
+            let Some(id) = *held(root) else { continue };
             counter.read_new(log);
             let tail = crate::ci_tool::read_tail(log, 4096);
             let last_line = tail.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
             let now = Instant::now();
             let active_for = started.get().map_or(Duration::ZERO, |from| now.saturating_duration_since(*from));
+            // conformance: dropped-error — a length not known is no news of the step: its processor time still counts, and one that is ended is not measured
+            let log_len = std::fs::metadata(log).map_or(0, |m| m.len());
             let verdict = if let Some(over) = row_cap_verdict(active_for, self.row_cap) {
                 Some(over)
             } else {
@@ -1607,7 +1633,7 @@ impl RealExec {
                     w.check(&Observation {
                         now,
                         active_for,
-                        log_len: std::fs::metadata(log).map_or(0, |m| m.len()),
+                        log_len,
                         last_line: &last_line,
                         progress: counter.events(),
                         units: counter.units().0,
@@ -1628,9 +1654,7 @@ impl RealExec {
                     last_line
                 );
                 self.capture_then_kill(id, &s, log);
-                if let Ok(mut g) = stuck.lock() {
-                    *g = Some((s, last_line));
-                }
+                *held(stuck) = Some((s, last_line));
                 return w;
             }
         }
@@ -1739,6 +1763,26 @@ mod tests {
         std::fs::write(n.join("events.clef"), vec![b'x'; 60]).unwrap();
         prune_run_logs_with(again.path(), &keep, &running, &alive, false, now, &mut |l| panic!("{l}"));
         assert!(!d.try_exists().unwrap() && n.try_exists().unwrap());
+    }
+
+    /// What is under a folder that cannot be read is not counted as nothing without a word.
+    #[cfg(unix)]
+    #[test]
+    fn a_size_that_is_not_known_whole_names_what_could_not_be_read() {
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a folder", "run it as another user");
+        }
+        let d = tempfile::tempdir().unwrap();
+        let shut = d.path().join("shut");
+        std::fs::create_dir(&shut).unwrap();
+        for file in [d.path().join("a"), shut.join("b")] {
+            std::fs::write(file, "12345").unwrap();
+        }
+        assert_eq!(folder_bytes(d.path()), (10, Vec::new()));
+        let _rights = paddock_testkit::shut_folder(&shut, 0o300);
+        let (bytes, unread) = folder_bytes(d.path());
+        assert!(bytes == 5 && unread.len() == 1 && unread[0].contains("shut"), "{unread:?}");
+        assert_eq!(folder_bytes(&d.path().join("none")), (0, Vec::new()));
     }
 
     #[test]
@@ -2294,6 +2338,21 @@ mod tests {
             let cmd = format!("{}; exit 100", records("a::b").replace("; exit 0", ""));
             let row = decide(&tests_row("tests crates", &cmd), &ex, &test_subject());
             assert_eq!(row.kind(), Kind::Failed, "{}", row.reason());
+        }
+
+        /// Without its log nobody can say which tests failed: the row says that, and stays failed.
+        #[test]
+        fn a_failed_row_whose_log_cannot_be_read_says_so() {
+            let d = tempfile::tempdir().unwrap();
+            let ex = real(d.path());
+            let cmd = format!("rm '{}'/*.log; exit 100", ex.logs.display());
+            let g = Gate {
+                heavy: false,
+                ..gate("member-audits", &cmd)
+            };
+            let row = decide(&g, &ex, &test_subject());
+            assert_eq!(row.kind(), Kind::Failed);
+            assert!(row.reason().contains("its log cannot be read"), "{}", row.reason());
         }
 
         /// A `tests crates` row (a failed run: exit 100) whose output is `log`, graded against `reach` (user decision 292, ER-12).

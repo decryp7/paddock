@@ -1,5 +1,6 @@
 //! How this tool starts a long step: as a step of `run` in its own process ([`run`]), which writes the run log, watches for a hang and says how it
 //! ended. Here stand what `run` cannot know (this repository's folders, [`around`]) and the limits of a push row.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_ci_config::settings::PADDOCK_QUEUE_STALL;
 use paddock_env::{There, there};
@@ -43,7 +44,9 @@ pub fn queue_stall(env: &HashMap<String, String>) -> Duration {
 
 /// The worktree `cwd` stands in; `None` outside a repository.
 pub fn top(cwd: &Path) -> Option<PathBuf> {
-    let top = crate::worktree::git::git_at(cwd).text(&["rev-parse", "--show-toplevel"]).ok()?;
+    let top = crate::worktree::git::git_at(cwd).text(&["rev-parse", "--show-toplevel"]);
+    // conformance: dropped-error — a step may run outside a repository, and has no folder of ours then
+    let top = top.ok()?;
     Some(PathBuf::from(top.trim()))
 }
 
@@ -52,7 +55,9 @@ pub fn top(cwd: &Path) -> Option<PathBuf> {
 /// step runs in.
 pub fn around(cwd: &Path, env: &HashMap<String, String>) -> Around {
     let get = |k: &str| env.get(k).cloned();
-    let dev_targets = crate::places::dev_targets(cwd, &get).ok();
+    let dev_targets = crate::places::dev_targets(cwd, &get);
+    // conformance: dropped-error — `run` then keeps its state and its logs in the user's own folder, and prints where
+    let dev_targets = dev_targets.ok();
     let mut set = Vec::new();
     let top = top(cwd);
     if let Some(top) = &top {
@@ -68,9 +73,10 @@ pub fn around(cwd: &Path, env: &HashMap<String, String>) -> Around {
     let own = top
         .filter(|t| !matches!(there(t.join(crate::run_settings::RUNS).metadata()), There::No))
         .and_then(|t| {
-            crate::run_settings::Settings::read(&t)
-                .map_err(|e| eprintln!("::warning::run: {e}. The usual limits hold, and the judge only reports."))
-                .ok()
+            crate::log_text::or_warn(
+                crate::run_settings::Settings::read(&t),
+                "run: the usual limits hold, and the judge only reports",
+            )
         });
     let below = |name: &str| dev_targets.as_ref().map(|d| d.join(name));
     Around {

@@ -66,6 +66,24 @@ fn self_hash_prints_one_object_with_the_hash_and_the_compiler() {
     let (code, out, _) = dev_in(Some(&root), &["self", "hash"]);
     assert_eq!(code, 0);
     assert!(out.starts_with("hash "));
+    // A value that is not Unicode is one all the same: the hash is another one, and a compiler named so is not the usual one.
+    #[cfg(unix)]
+    let odd: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(vec![b'-', 0xff]);
+    #[cfg(windows)]
+    let odd: std::ffi::OsString = std::os::windows::ffi::OsStringExt::from_wide(&[0x2D, 0xD800]);
+    let with = |name: &str| {
+        let mut cmd = crate::dev_bin::command();
+        let out = cmd
+            .args(["--json", "self", "hash"])
+            .current_dir(&root)
+            .env(name, &odd)
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let flags = with("RUSTFLAGS");
+    assert!(flags["ok"] == true && flags["hash"] != v["hash"], "{flags}");
+    assert_eq!(with("RUSTC")["ok"], false);
 }
 
 #[test]
