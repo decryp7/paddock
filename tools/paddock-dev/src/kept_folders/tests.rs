@@ -75,6 +75,10 @@ fn test_code_comments_and_strings_do_not_count_as_deriving_a_root() {
         matches_rust("#[cfg(test)]\nmod tests { fn t() {} }\nfn f() { dev_targets(a); }\n"),
         "code after a test module still counts"
     );
+    assert!(
+        matches_rust("fn f() { places::dev_targets_in(&repo, a); }\n"),
+        "the root of a repository that is known"
+    );
     assert!(!matches_text("# PADDOCK_DEV_TARGET_DIR is read below\n"), "a script comment");
     assert!(matches_text("x=\"${SCCACHE_DIR:-t}\"\n"));
 }
