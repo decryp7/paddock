@@ -18,16 +18,14 @@
 //!
 //! **Only for a build folder that is kept.** What is released or signed is built by a plain stable cargo, without [`VARIABLE`].
 //!
-//! **The option goes in as configuration** ([`CONFIG`]), never as `CARGO_UNSTABLE_MTIME_ON_USE`: sccache puts every variable whose name starts
+//! **The option goes in as configuration:** `mtime-on-use = true` in the table `[unstable]` of the repository's `.cargo/config.toml`, which a
+//! cargo without [`VARIABLE`] passes over in silence. Never as `CARGO_UNSTABLE_MTIME_ON_USE`: sccache puts every variable whose name starts
 //! with `CARGO_` into its key, so nothing would be found in the cache (measured with sccache 0.22.0 on 28 December 2026: a hit with the
 //! configuration, a miss with the variable). [`VARIABLE`] starts with `__CARGO` and isn't in the key.
 //!
-//! **When a new cargo drops it,** the marks stop without a word. The test `real_cargo.rs` goes red with that cargo, before a new pin lands. The
+//! **When a new cargo drops it,** the marks stop without a word. The test `real_cargo.rs` goes red with that cargo, before a new pin lands, and each job
+//! that sees no mark warns in its log. The
 //! way back is to read cargo's messages (`--message-format json` names every unit, also the ready ones) and to keep marks of our own.
 
 /// The variable that opens cargo's unstable options, and its value.
 pub const VARIABLE: (&str, &str) = ("__CARGO_TEST_CHANNEL_OVERRIDE_DO_NOT_USE_THIS", "nightly");
-
-/// The option as cargo takes it behind `--config`; in a configuration file it is `mtime-on-use = true` in the table `[unstable]`. Without
-/// [`VARIABLE`] cargo passes over it in silence.
-pub const CONFIG: &str = "unstable.mtime-on-use=true";

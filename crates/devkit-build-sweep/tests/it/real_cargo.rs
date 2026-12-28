@@ -1,11 +1,24 @@
 //! The pinned cargo marks what a build uses, in both layouts, and a mark never hides a changed source. When a new Rust turns this red, the
 //! marks have stopped or mean something else: see `marks.rs`, "When a new cargo drops it", before the pin moves.
 
-use devkit_build_sweep::marks::{CONFIG, VARIABLE};
+use devkit_build_sweep::count::{self, Count};
+use devkit_build_sweep::marks::VARIABLE;
 use paddock_env::file_time::set_modified;
 use paddock_testkit::process::TestCommand;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
+
+/// The repository's own configuration, which switches the option on.
+const REPOSITORY: &str = include_str!("../../../../.cargo/config.toml");
+
+/// Its table `[unstable]`; empty when there is none.
+fn unstable_table() -> &'static str {
+    let Some(at) = REPOSITORY.find("\n[unstable]\n") else {
+        return "";
+    };
+    let table = &REPOSITORY[at + 1..];
+    &table[..table.find("\n[").unwrap_or(table.len())]
+}
 
 const OLD_LAYOUT: &str = "__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT";
 const DAY: Duration = Duration::from_secs(24 * 3600);
@@ -57,6 +70,7 @@ impl Toy {
         let dir = paddock_testkit::tempdir();
         let root = dir.path().to_path_buf();
         for (file, text) in [
+            (".cargo/config.toml", unstable_table()),
             (
                 "Cargo.toml",
                 "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"3\"\n",
@@ -104,7 +118,7 @@ impl Toy {
             cmd.env(OLD_LAYOUT, "1");
         }
         if marks {
-            cmd.args(["--config", CONFIG]).env(VARIABLE.0, VARIABLE.1);
+            cmd.env(VARIABLE.0, VARIABLE.1);
         }
         let out = cmd.output().unwrap();
         let said = String::from_utf8_lossy(&out.stderr).into_owned();
@@ -187,6 +201,16 @@ fn build_and_mark(old_layout: bool) {
         ),
         (3, 1, 1),
         "{units:?}"
+    );
+    // The job's log line says the same.
+    let said = count::count(&toy.root.join("target"), start, Duration::from_secs(60)).unwrap();
+    assert_eq!(
+        said,
+        Count {
+            units: 5,
+            used: 4,
+            built: 1
+        }
     );
 
     // A source that was changed after the build and is older than the mark is built again.

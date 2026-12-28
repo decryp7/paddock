@@ -11,10 +11,10 @@ publish = ["decryp7"]
 doctest = false # doctests are off (crates/README.md, "Doctests")
 
 [dependencies]
+paddock-env = { workspace = true }
 paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
 
 [dev-dependencies]
-paddock-env = { workspace = true }
 paddock-testkit = { workspace = true }
 tempfile = "3"
 
