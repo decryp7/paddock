@@ -142,7 +142,8 @@ struct Base {
 
 /// The merge base as a side. A file that could not be read there makes it not measured, unless git read it, it is no text and the range changes
 /// it: then `read` is asked again without its text, since a reader that fails says nothing of any file. Where `changed` is not known, or a
-/// file could not be read for another reason, the hole stays.
+/// file could not be read for another reason, the hole stays. A reader that needs the text (a workflow, `paddock.ci.json`) fails again, and the
+/// first reason is the true one.
 fn base_side(
     read: &dyn Fn(&BTreeSet<String>) -> Result<Read, String>,
     changed: &dyn Fn() -> Result<Vec<String>, String>,
@@ -157,8 +158,13 @@ fn base_side(
                 repaired,
             });
         };
+        if let Some((file, why)) = side.holes.iter().find_map(|e| repaired.get_key_value(&e.file)) {
+            return Err(format!(
+                "{why}, and this check can't compare the rest of the tree without {file}. So no branch that repairs it passes here: ask the user how the repair may land"
+            ));
+        }
         let changed = changed().map_err(|why| format!("{hole}; whether the range changes that file is not known: {why}"))?;
-        let repairs = |e: &ExtractError| changed.contains(&e.file) && side.no_text.contains(&e.file) && !repaired.contains_key(&e.file);
+        let repairs = |e: &ExtractError| changed.contains(&e.file) && side.no_text.contains(&e.file);
         if !side.holes.iter().all(repairs) {
             return Err(hole);
         }
@@ -206,7 +212,7 @@ pub fn judge(
             Exit::NotMeasured,
             format!("::error::unresolved-imports: the model of the {side} could not be read: {why}"),
         )
-        .with_hint("This is not a finding in your change; fix what the message names and push again.")
+        .with_hint("This is not a finding in your change; do what the message says and push again.")
     };
     let base = base.map_err(|e| not_measured("merge base", e))?;
     let head = head.map_err(|e| not_measured("pushed tip", e))?;
@@ -307,7 +313,7 @@ pub fn command_with(root: &Path, range: &str, read_side: &ReadSide<'_>) -> Resul
         Ok(r) => r,
         Err(why) => {
             return Err(CliError::new(Exit::NotMeasured, format!("::error::unresolved-imports: {why}"))
-                .with_hint("This is not a finding in your change; fix what the message names and push again."));
+                .with_hint("This is not a finding in your change; do what the message says and push again."));
         }
     };
     let at = tip.unwrap_or_else(|_| b.to_string());
@@ -770,6 +776,11 @@ mod tests {
         std::fs::remove_file(dir.path().join("tools/x/src/before.rs")).unwrap();
         odd("after", b"\n");
         commit("renamed");
+        // A workflow that is no text: without its text it is no workflow either.
+        put(flow, b"jobs: {} # \xff\n");
+        commit("no-text-flow");
+        put(flow, b"jobs: {}\n");
+        commit("text-flow");
         // The same unreadable text with another mode: the range changes the file and repairs nothing.
         git(&["checkout", "-q", "broken"]);
         git(&["update-index", "--chmod=+x", lib]);
@@ -787,6 +798,14 @@ mod tests {
             odd.text.contains("::warning file=tools/x/src/lib.rs,line=1::") && odd.text.contains("nowhere.txt"),
             "{}",
             odd.text
+        );
+        let e = run("no-text-flow..text-flow").err().unwrap();
+        assert_eq!(e.exit, Exit::NotMeasured);
+        let says = |what: &str| e.message.contains(what);
+        assert!(
+            says("x.yml is not UTF-8 text") && says("ask the user") && !says("empty"),
+            "{}",
+            e.message
         );
         assert_eq!(counts(&run("odd..renamed").unwrap()), [Some(0), Some(2), Some(1)]);
         // Every other file is judged as without a repair, and the refusal still names the repair first.
