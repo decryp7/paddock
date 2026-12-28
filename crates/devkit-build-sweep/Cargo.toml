@@ -1,0 +1,24 @@
+[package]
+name = "devkit-build-sweep"
+version = "0.1.0"
+description = "Keeps cargo build folders that outlive a build small: the switch that makes cargo itself mark every unit a build uses, so that unused ones can be told from the rest."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = ["decryp7"]
+
+[lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
+[dependencies]
+paddock-env = { workspace = true }
+paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
+
+[dev-dependencies]
+paddock-testkit = { workspace = true }
+tempfile = "3"
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root; `[]` says the blind reads touch no repository file: they read the small workspace the test writes itself.
+test-reads = []

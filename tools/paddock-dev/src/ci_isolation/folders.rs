@@ -33,6 +33,12 @@ pub fn legacy_folders(kept: &Kept, home: &Path, unread: &mut Vec<String>) -> Vec
     found
 }
 
+/// Where the folders of slot `n` are deleted ([`crate::safe_remove::whole`]). No layout begins with a dot, so nobody takes what is in it for a
+/// kept folder.
+pub fn going(home: &Path, n: u32) -> PathBuf {
+    home.join(".going").join(format!("s{n}"))
+}
+
 /// `...-s<digits>`: the new layout's names.
 fn ends_in_slot(name: &str) -> bool {
     name.rsplit_once("-s")
@@ -92,9 +98,10 @@ pub struct Due {
     pub unread: Vec<String>,
 }
 
-/// What a sweep removes now from slot `n`. With `all`, every folder (the disk is below its floor); for a slot above
-/// the kept slots, every folder; else the folders no job used for `PADDOCK_CI_ORPHAN_DAYS` (default 14). Folders of a retired
-/// layout are due at once, whatever their age (amendment §1). The old unslotted layout's folders belong to slot 1.
+/// What a sweep removes now from slot `n`. With `all`, every folder (too little disk is free); for a slot above
+/// the kept slots, every folder; else the folders no job used for `PADDOCK_CI_ORPHAN_DAYS` (default 14). What an earlier
+/// removal left, and folders of a retired layout, are due at once, whatever their age (amendment §1). The old unslotted layout's
+/// folders belong to slot 1.
 pub fn due(ctx: &Ctx, kept: &Kept, home: &Path, n: u32, all: bool, now: SystemTime) -> R<Due> {
     due_with(ctx, kept, home, n, all, &|folder, days| old(folder, days, now))
 }
@@ -115,11 +122,19 @@ fn due_with(ctx: &Ctx, kept: &Kept, home: &Path, n: u32, all: bool, old: &dyn Fn
         }
     }
     let mut out = Vec::new();
+    let going = going(home, n);
+    match crate::safe_remove::whole::leftovers(&going) {
+        Ok(rests) => out.extend(rests.into_iter().map(|f| (f, "the rest of a removal that stopped".to_string()))),
+        Err(why) => unread.push(format!(
+            "{} cannot be looked at ({why}), where removals put what they delete",
+            going.display()
+        )),
+    }
     for f in folders {
         let why = if retired.contains(&f) {
             "retired layout: no current layout names it".to_string()
         } else if all {
-            "the disk is below its free floor".to_string()
+            "too little disk is free".to_string()
         } else if n > keep {
             format!("slot s{n} is above the {keep} kept slots")
         } else {
@@ -251,6 +266,19 @@ mod tests {
         v.iter().map(|(f, w)| (rel(f, home), w.clone())).collect()
     }
 
+    /// It is due whatever its age and the slot, so the next sweep takes it.
+    #[test]
+    fn the_rest_of_a_removal_that_stopped_is_due_in_its_own_slot() {
+        let d = tempfile::tempdir().unwrap();
+        make(d.path(), &[".going/s2/1-1/inside", "sccache-s2"]);
+        let due = |n| due(&ctx(&[]), &kept(), d.path(), n, false, SystemTime::now()).unwrap();
+        assert_eq!(
+            names(&due(2).folders, d.path()),
+            [(".going/s2/1-1".to_string(), "the rest of a removal that stopped".to_string())]
+        );
+        assert!(due(1).folders.is_empty());
+    }
+
     #[test]
     fn slot_folders_read_src_as_a_star_and_see_every_name() {
         let d = tempfile::tempdir().unwrap();
@@ -316,7 +344,7 @@ mod tests {
         let two = names(&due(&c, &kept(), d.path(), 2, false, now).unwrap().folders, d.path());
         assert_eq!(two[0].1, "slot s2 is above the 1 kept slots");
         let all = names(&due(&c, &kept(), d.path(), 2, true, now).unwrap().folders, d.path());
-        assert_eq!(all[0].1, "the disk is below its free floor");
+        assert_eq!(all[0].1, "too little disk is free");
         // A fresh folder of a kept slot is not due.
         assert!(due(&ctx(&[]), &kept(), d.path(), 2, false, now).unwrap().folders.is_empty());
     }

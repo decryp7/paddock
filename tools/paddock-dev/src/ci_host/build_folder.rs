@@ -23,7 +23,9 @@
 use super::Step;
 use crate::cargo_target::{REMAP_TABLE, REMAP_TARGET};
 use clap::Args as ClapArgs;
-use paddock_ci_config::settings::PADDOCK_BUILD_FOLDER_KEPT;
+use devkit_build_sweep::count::{Count, count};
+use paddock_ci_config::settings::sccache::release_run;
+use paddock_ci_config::settings::{EnvMap, PADDOCK_BUILD_FOLDER, PADDOCK_BUILD_FOLDER_KEPT};
 use paddock_env::{Os, There, there, winpath};
 use std::collections::HashMap;
 use std::io::Write;
@@ -57,6 +59,43 @@ pub fn ci_toml_text(target_dir: Option<&str>, build_folder: &str) -> String {
 pub fn includes_ci_toml(config: &str) -> bool {
     // The pattern is a constant, so it always compiles; a failure would read as "does not include", which fails the step safely.
     regex::Regex::new(r#"(?m)^include = \[.*\{ *path *= *"ci\.toml", *optional *= *true *\}"#).is_ok_and(|re| re.is_match(config))
+}
+
+/// The file whose time says since when this job uses its kept build folder.
+fn began_file(step: &Step<'_>) -> Option<PathBuf> {
+    step.var("RUNNER_TEMP").map(|temp| Path::new(temp).join("build-folder-began"))
+}
+
+/// How long the units are counted at most: it is a line of the log, which no job waits for.
+const COUNT_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// What this job used of its kept build folder: a line for its log. `None` where cargo sets no marks (a container, a release).
+pub(super) fn used_line(step: &Step<'_>) -> Option<String> {
+    step.var(devkit_build_sweep::marks::VARIABLE.0)?;
+    let folder = PathBuf::from(step.var(PADDOCK_BUILD_FOLDER.name)?);
+    let began = || {
+        let file = began_file(step).ok_or("RUNNER_TEMP is not set, so when this job began to use it is not known")?;
+        let time = file.metadata().and_then(|m| m.modified());
+        time.map_err(|why| format!("when this job began to use it is not known: {}: {why}", file.display()))
+    };
+    let name = folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy();
+    Some(match began().and_then(|since| count(&folder, since, COUNT_LIMIT)) {
+        Ok(count) => said(&name, &count),
+        Err(why) => format!("build folder {name}: what this job used of it is not measured: {why}"),
+    })
+}
+
+/// The line for `count`. A build mostly uses units of the builds before it, so a job that marked none of them says what that can mean.
+fn said(folder: &str, count: &Count) -> String {
+    let Count { units, used, built } = count;
+    let line = format!("build folder {folder}: {units} units, {used} used by this job, {built} of them built by it");
+    if units == built || used > built {
+        return line;
+    }
+    format!(
+        "{line}. No unit of an earlier build carries a mark of this job: no cargo build ran here, everything was built again (a new compiler), \
+         or cargo sets no marks any more (crates/devkit-build-sweep/src/marks.rs, \"When a new cargo drops it\")"
+    )
 }
 
 /// The command over the real machine.
@@ -180,6 +219,19 @@ pub fn run_with(
     {
         return step.fail(e, "run this step in a runner job.");
     }
+    // Cargo marks what this job uses of the folder, so that the rest can go one day. Not in a release, which a plain cargo builds.
+    if os != "Linux" && release_run(&EnvMap(env)).is_none() {
+        let (name, value) = devkit_build_sweep::marks::VARIABLE;
+        if let Err(e) = step.append_to("GITHUB_ENV", &format!("{name}={value}")) {
+            return step.fail(e, "run this step in a runner job.");
+        }
+        // A missing file costs one line of the log, which then says so.
+        if let Some(file) = began_file(&step)
+            && let Err(why) = std::fs::write(&file, "")
+        {
+            step.warn(format!("{} cannot be written: {why}", file.display()));
+        }
+    }
     step.say(format!("build folder: {dir}"));
     0
 }
@@ -211,6 +263,10 @@ mod tests {
     }
 
     fn go(d: &Path, ws: &Path, os: &str, name: &str, slot: &str) -> (i32, String, String, Option<String>) {
+        go_with(d, ws, os, name, slot, &[])
+    }
+
+    fn go_with(d: &Path, ws: &Path, os: &str, name: &str, slot: &str, more: &[(&str, &str)]) -> (i32, String, String, Option<String>) {
         let mut env: HashMap<String, String> = [
             ("RUNNER_OS", os.to_string()),
             ("HOME", d.join("home").display().to_string()),
@@ -219,6 +275,7 @@ mod tests {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
         .collect();
+        env.extend(more.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         if !slot.is_empty() {
             env.insert("PADDOCK_CI_SLOT".into(), slot.into());
         }
@@ -264,8 +321,11 @@ mod tests {
         );
         assert_eq!(
             env,
-            format!("PADDOCK_BUILD_FOLDER={kept}\n{}=1\n", PADDOCK_BUILD_FOLDER_KEPT.name),
-            "a kept folder says so: incremental builds pay there"
+            format!(
+                "PADDOCK_BUILD_FOLDER={kept}\n{}=1\n__CARGO_TEST_CHANNEL_OVERRIDE_DO_NOT_USE_THIS=nightly\n",
+                PADDOCK_BUILD_FOLDER_KEPT.name
+            ),
+            "a kept folder says so: incremental builds pay there, and cargo marks what it uses"
         );
         assert!(paddock_testkit::path::is_dir(Path::new(&kept)));
         assert_eq!(out, format!("build folder: {kept}\n"));
@@ -274,6 +334,110 @@ mod tests {
             env2.contains("/.paddock-ci/target-spotter-rust-s2\n"),
             "a concurrent job builds in its own slot: {env2}"
         );
+    }
+
+    /// The line of a job's log: the number, or why there is none; nothing where cargo sets no marks.
+    #[test]
+    fn a_job_says_what_it_used_of_its_kept_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().join("target-a-s1");
+        let line = |marks: bool| {
+            let mut env = HashMap::from([
+                ("PADDOCK_BUILD_FOLDER".to_string(), folder.display().to_string()),
+                ("RUNNER_TEMP".to_string(), d.path().display().to_string()),
+            ]);
+            if marks {
+                env.insert(devkit_build_sweep::marks::VARIABLE.0.into(), "nightly".into());
+            }
+            let mut out = Vec::new();
+            used_line(&Step {
+                env: &env,
+                out: &mut out,
+                windows: cfg!(windows),
+                name: "t",
+            })
+        };
+        assert_eq!(line(false), None);
+        let said = line(true).unwrap();
+        assert!(
+            said.contains("is not measured: when this job began to use it is not known"),
+            "{said}"
+        );
+        std::fs::write(d.path().join("build-folder-began"), "").unwrap();
+        assert_eq!(
+            line(true).unwrap(),
+            "build folder target-a-s1: 0 units, 0 used by this job, 0 of them built by it"
+        );
+        let unit = folder.join("debug/build/a/01/fingerprint");
+        std::fs::create_dir_all(&unit).unwrap();
+        for file in ["lib-a", "lib-a.json"] {
+            std::fs::write(unit.join(file), "x").unwrap();
+        }
+        assert_eq!(
+            line(true).unwrap(),
+            "build folder target-a-s1: 1 units, 1 used by this job, 1 of them built by it"
+        );
+    }
+
+    /// A job that finds units of earlier builds and marks none says so, whether it built something or not.
+    #[test]
+    fn a_job_without_a_mark_on_an_older_unit_says_what_that_can_mean() {
+        let none = |units, used, built| said("t", &Count { units, used, built }).contains("No unit of an earlier build");
+        assert!(none(5, 0, 0) && none(5, 2, 2));
+        assert!(!none(5, 3, 2) && !none(5, 5, 0) && !none(2, 2, 2) && !none(0, 0, 0));
+    }
+
+    /// The first step of a job and its last one, one after the other: what the first leaves is what the last one needs.
+    #[cfg(unix)]
+    #[test]
+    fn the_last_step_of_a_job_says_what_was_used_since_its_first() {
+        let (d, ws) = fixture(true);
+        let temp = d.path().display().to_string();
+        let (code, out, written, _) = go_with(d.path(), &ws, "macOS", "dyno", "s1", &[("RUNNER_TEMP", &temp)]);
+        assert_eq!(code, 0, "{out}");
+        let mut env: HashMap<String, String> = written
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let unit = Path::new(&env[PADDOCK_BUILD_FOLDER.name]).join("debug/build/a/01/fingerprint");
+        std::fs::create_dir_all(&unit).unwrap();
+        for file in ["lib-a", "lib-a.json"] {
+            std::fs::write(unit.join(file), "x").unwrap();
+        }
+        // The step only looks for sccache here: without a server of the job's own it starts none.
+        paddock_testkit::StandIn::new(d.path(), "sccache")
+            .answers(paddock_testkit::Actions::new().exit(1))
+            .install()
+            .unwrap();
+        env.extend([
+            ("PATH".to_string(), temp.clone()),
+            ("RUNNER_TEMP".to_string(), temp),
+            ("PADDOCK_CGROUP_DIR".to_string(), d.path().join("no-cgroup").display().to_string()),
+        ]);
+        let mut out = Vec::new();
+        assert_eq!(crate::ci_host::sccache_stats::run(&env, &mut out), 0);
+        let out = String::from_utf8(out).unwrap();
+        let line = "build folder target-dyno-s1: 1 units, 1 used by this job, 1 of them built by it\n";
+        assert!(out.contains(line), "{out}");
+    }
+
+    /// What is released or signed is built by a plain stable cargo.
+    #[test]
+    fn a_release_in_a_kept_folder_does_not_open_cargos_unstable_options() {
+        let (d, ws) = fixture(true);
+        for release in [
+            ("GITHUB_REF", "refs/tags/dyno-v1.0.0"),
+            ("PADDOCK_TAG_REHEARSAL", "1"),
+            ("PADDOCK_DEV_DOWNLOAD", "0"),
+        ] {
+            let (code, out, env, _) = go_with(d.path(), &ws, "macOS", "dyno", "s1", &[release]);
+            assert_eq!(code, 0, "{out}");
+            assert!(
+                env.contains(PADDOCK_BUILD_FOLDER_KEPT.name) && !env.contains("__CARGO"),
+                "{release:?}: {env}"
+            );
+        }
     }
 
     #[test]

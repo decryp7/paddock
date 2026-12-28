@@ -82,8 +82,8 @@ function host() {
   chmodSync(dev, 0o755);
   const log = join(root, 'dev.log');
   writeFileSync(log, '');
-  // The disk is faked too (ER-14): a df that reports 1000 GB free, and no free-disk floor, so acquire never reads or
-  // depends on the real disk of the machine running the tests (a Mac with 17 GB free failed eight tests). The floor tests
+  // The disk is faked too (ER-14): a df that reports 1000 GB free, and no level to refuse at, so acquire never reads or
+  // depends on the real disk of the machine running the tests (a Mac with 17 GB free failed eight tests). The disk tests
   // set both explicitly.
   // The jobs' socket folders (job-tmpdir.sh) under the fake host, never the real /tmp.
   const sockets = join(root, 'sockets');
@@ -97,7 +97,7 @@ function host() {
     mkdirSync(temp, { recursive: true });
     const envFile = join(root, 'work', id, 'github-env');
     writeFileSync(envFile, '');
-    const base = { PATH: '/usr/bin:/bin', HOME: join(root, 'home'), RUNNER_OS: 'macOS', RUNNER_TEMP: temp, GITHUB_ENV: envFile, GITHUB_RUN_ID: '7', GITHUB_JOB: id, PADDOCK_DEV: dev, FAKE_DEV_LOG: log, PADDOCK_SLOT_WAIT_TRIES: '0', PADDOCK_DF: df, PADDOCK_CI_MIN_FREE_GB: '0', PADDOCK_DISK_WARN_GIB: '0', PADDOCK_DISK_REFUSE_GIB: '0', PADDOCK_DISK_INDEX: join(root, 'disk-index.sqlite'), PADDOCK_SOCKET_ROOT: sockets, ...extra };
+    const base = { PATH: '/usr/bin:/bin', HOME: join(root, 'home'), RUNNER_OS: 'macOS', RUNNER_TEMP: temp, GITHUB_ENV: envFile, GITHUB_RUN_ID: '7', GITHUB_JOB: id, PADDOCK_DEV: dev, FAKE_DEV_LOG: log, PADDOCK_SLOT_WAIT_TRIES: '0', PADDOCK_DF: df, PADDOCK_DISK_WARN_GIB: '0', PADDOCK_DISK_REFUSE_GIB: '0', PADDOCK_DISK_INDEX: join(root, 'disk-index.sqlite'), PADDOCK_SOCKET_ROOT: sockets, ...extra };
     const exec = (args, more = {}) => isolation(args, { ...base, ...more });
     const exported = () => Object.fromEntries(read(envFile).split('\n').filter(Boolean).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
     /** Runs a command with what acquire exported, as the job's later steps see it. */
@@ -385,47 +385,47 @@ test('disk: kept folders no job used for PADDOCK_CI_ORPHAN_DAYS (folders no work
   assert.ok(existsSync(join(h.ci, 'tools')), 'shared stores are not swept');
 });
 
-test('disk: below the free-disk floor acquire removes idle slots\' kept folders, highest first, never a held slot\'s; still below, it fails and frees its slot', { skip: NOT_MEASURED }, () => {
+test('disk: below the level that refuses a job acquire removes idle slots\' kept folders, highest first, never a held slot\'s; still below, it fails and frees its slot', { skip: NOT_MEASURED }, () => {
   const h = host();
-  // A df whose free space is 10 GB while target-big-s4 exists, 100 GB after (or always 10 GB with FAKE_FULL).
+  // A df whose free space is 40 GiB while target-big-s4 exists, 100 GiB after (or always 40 GiB with FAKE_FULL).
   const df = join(h.root, 'df');
-  writeFileSync(df, `#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted"\nif [ -n "\${FAKE_FULL:-}" ] || [ -d "${join(h.ci, 'target-big-s4')}" ]; then gb=10; else gb=100; fi\necho "disk 1 1 $((gb * 1048576)) 1% /"\n`);
+  writeFileSync(df, `#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted"\nif [ -n "\${FAKE_FULL:-}" ] || [ -d "${join(h.ci, 'target-big-s4')}" ]; then gb=40; else gb=100; fi\necho "disk 1 1 $((gb * 1048576)) 1% /"\n`);
   chmodSync(df, 0o755);
-  const env = { PADDOCK_DF: df, PADDOCK_CI_MIN_FREE_GB: '30' };
+  const env = { PADDOCK_DF: df, PADDOCK_DISK_REFUSE_GIB: '50' };
   const b = h.job('b'.repeat(16), env);
   b.exec(['acquire']); // s1
   const c = h.job('c'.repeat(16), env);
-  c.exec(['acquire']); // s2, held while the floor is enforced
+  c.exec(['acquire']); // s2, held while idle slots are emptied
   mkdirSync(join(h.ci, 'target-big-s4'), { recursive: true });
   mkdirSync(join(h.ci, 'target-mid-s2'), { recursive: true });
   const a = h.job('a'.repeat(16), env);
   const r = a.exec(['acquire']);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stderr, /10 GB free on the CI home's disk, below the floor of 30 GB/);
+  assert.match(r.stderr, /40\.0 GiB free on the CI home's disk, below the 50\.0 GiB a job needs/);
   assert.equal(a.exported().PADDOCK_CI_SLOT, 's3');
   assert.ok(!existsSync(join(h.ci, 'target-big-s4')), 'the idle slot s4\'s folders went, under its lock');
   assert.ok(existsSync(join(h.ci, 'target-mid-s2')), 'held by a running job: kept');
   const full = h.job('f'.repeat(16), { ...env, FAKE_FULL: '1' });
   const rf = full.exec(['acquire']);
   assert.notEqual(rf.status, 0);
-  assert.match(rf.stderr, /still only 10 GB free .* Free disk on the host, then re-run the job/);
+  assert.match(rf.stderr, /::error::disk: only 40\.0 GiB free on /);
   assert.match(a.exec(['status']).stdout, /s4 free/, 'the failed job gave its slot back');
 });
 
-test('disk: the floor comes from PADDOCK_CI_MIN_FREE_GB (default 30 GB) and acquire refuses below it, on a faked disk', { skip: NOT_MEASURED }, () => {
+test('disk: the level comes from PADDOCK_DISK_REFUSE_GIB (default 50 GiB) and acquire refuses below it, on a faked disk', { skip: NOT_MEASURED }, () => {
   const h = host();
-  // A disk that always has 20 GB free, nothing to sweep: the floor alone decides.
+  // A disk that always has 20 GiB free, nothing to sweep: the level alone decides.
   const df = join(h.root, 'df-20');
   writeFileSync(df, '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted"\necho "disk 1 1 $((20 * 1048576)) 1% /"\n');
   chmodSync(df, 0o755);
-  const run = (id, floor) => h.job(id.repeat(16), { PADDOCK_DF: df, PADDOCK_CI_MIN_FREE_GB: floor }).exec(['acquire']);
+  const run = (id, level) => h.job(id.repeat(16), { PADDOCK_DF: df, PADDOCK_DISK_REFUSE_GIB: level }).exec(['acquire']);
   const unset = run('a', '');
-  assert.notEqual(unset.status, 0, 'no floor given: the default of 30 GB applies');
-  assert.match(unset.stderr, /still only 20 GB free .*\(floor 30 GB\)/);
+  assert.notEqual(unset.status, 0, 'no level given: the default of 50 GiB applies');
+  assert.match(unset.stderr, /only 20\.0 GiB free .*refusal level of 50\.0 GiB/);
   const above = run('b', '21');
-  assert.notEqual(above.status, 0, 'one GB short of the floor refuses');
-  assert.match(above.stderr, /still only 20 GB free .*\(floor 21 GB\)/);
-  assert.equal(run('c', '20').status, 0, 'exactly at the floor is enough');
+  assert.notEqual(above.status, 0, 'one GiB short of the level refuses');
+  assert.match(above.stderr, /only 20\.0 GiB free .*refusal level of 21\.0 GiB/);
+  assert.equal(run('c', '20').status, 0, 'exactly at the level is enough');
   assert.equal(run('d', '0').status, 0);
 });
 

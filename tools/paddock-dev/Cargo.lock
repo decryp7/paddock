@@ -494,6 +494,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "devkit-build-sweep"
+version = "0.1.0"
+dependencies = [
+ "paddock-env",
+ "paddock-workspace-hack",
+]
+
+[[package]]
 name = "devkit-roadmap"
 version = "0.1.0"
 dependencies = [
@@ -2279,6 +2287,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "ctrlc",
+ "devkit-build-sweep",
  "devkit-roadmap",
  "jiff",
  "libc",

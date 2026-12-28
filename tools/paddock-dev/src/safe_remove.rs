@@ -26,6 +26,7 @@ mod guard;
 pub mod leftover;
 mod made_again;
 mod rest;
+pub mod whole;
 
 use crate::disk::record;
 use crate::worktree::git::{Repo, git_at, key, worktrees};
@@ -436,6 +437,7 @@ mod tests {
         says(only_a_tests_own(&outside).unwrap_err());
         says(remove_with(&outside, &roots, Ok(vec![])).unwrap_err());
         says(remove_under(&roots[0], &outside, None).unwrap_err().to_string());
+        says(whole::delete_whole(&outside, &roots[0].join("going")).unwrap_err().to_string());
         let repo = Repo {
             common_dir: outside.join(".git"),
             primary: outside.clone(),

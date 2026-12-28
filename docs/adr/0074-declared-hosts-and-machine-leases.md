@@ -86,7 +86,7 @@ fact that will drift; "fine" reads the machine or a declared list.
 | `.gitea/actions/stable-workspace` | work folder and CI home on one volume | broken (I4), guarded by `c2179dba0` (falls back to a cold build) |
 | `conformance/ci/job-tmpdir.sh` | macOS `TMPDIR` on the internal disk when the work volume is external (reads `diskutil`) | fine (reads the machine) |
 | `.gitea/actions/setup-rust` sccache size and backend | `PADDOCK_CI_SCCACHE_GB` (40) / `PADDOCK_CI_SLOTS` per runner env; in a container the local backend at `/sccache` for every job | at risk; broken in kind on Linux (I7) |
-| `job-isolation.sh` free-disk floor, orphan age | `PADDOCK_CI_MIN_FREE_GB` (30), per runner env | at risk |
+| `job-isolation.sh` free-disk level, orphan age | `PADDOCK_DISK_REFUSE_GIB` (50; until 28 December 2026 `PADDOCK_CI_MIN_FREE_GB`, 30), per runner env | at risk |
 | ADR 0025 §8 vs `build-jobs.sh` | "one job per Linux host" vs "d-gtr9, capacity 4" | broken (I7): the job list shows four |
 | `apps/pitcrew/crates/pitcrew-core/src/layout.rs` | writes a runner's `workdir_parent` under the runner's own folder | at risk (I4, I9: the folder's volume is not chosen by any rule) |
 | add-runners runbook (`docs/pitcrew-autoscale`, not on main) | hand steps per host | at risk |
