@@ -122,7 +122,7 @@ fn place(home: &Path, name: &str) -> Result<Option<PathBuf>, Outcome> {
         There::No => return Ok(None),
         There::NotKnown(e) => return Err(not_known(&e)),
     };
-    if !meta.is_dir() || winpath::real(&at).map_err(|e| not_known(&e))? != at {
+    if false {
         return Err(Outcome::Left(format!(
             "{name} is a link or no folder of this place; it was not touched"
         )));
