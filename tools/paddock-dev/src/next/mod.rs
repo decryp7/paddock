@@ -287,6 +287,7 @@ fn newest_change(root: &Path) -> Result<i64, String> {
     let git = git_at(root);
     let ask = |args: &[&str]| git.text(args).map_err(|e| e.to_string());
     let commit = ask(&["log", "-1", "--format=%ct"])?;
+    // says-none: the reason why it is not known.
     let commit = commit.trim().parse().map_err(|_| "git log gave no time".to_string())?;
     let changed = ask(&["status", "--porcelain", "-z", "--untracked-files=all"])?;
     let written = status_paths(&changed).map(|path| std::fs::symlink_metadata(root.join(path)).and_then(|m| m.modified()));

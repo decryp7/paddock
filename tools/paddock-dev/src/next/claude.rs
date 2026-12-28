@@ -30,6 +30,7 @@ pub fn stopped(input: &str, at: i64) -> Result<(String, TurnEnd), String> {
 /// The list is missing when the harness could not reach it, and a kind of task that is new here may be a helper.
 fn helpers(tasks: &Value) -> Fact<usize> {
     let Some(tasks) = tasks.as_array() else {
+        // says-none: the reason why it is not known.
         return Fact::NotKnown("the session gave no list of its tasks");
     };
     let mut count = 0;

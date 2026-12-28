@@ -93,6 +93,7 @@ fn execute(a: Args) -> Result<Report, CliError> {
     // Until there is a watcher, a good value does nothing either.
     if check_in_set {
         let wrong = check_in_wrong.map_or(String::new(), |why| format!("; {why}"));
+        // says-none: no part of the devkit checks in; that is a fact about this version.
         check_in_wrong = Some(format!("nothing checks in yet{wrong}"));
     }
     let read = here.look();
@@ -106,6 +107,7 @@ fn execute(a: Args) -> Result<Report, CliError> {
     let mut text = page(&judged, now, &without, &Commands);
     for (key, wrong) in [(SILENCE, silence_wrong), (CHECK_IN, check_in_wrong)] {
         if let Some(why) = wrong {
+            // says-none: the setting was read, or `why` says that it could not be.
             text.push_str(&format!("\nThe setting {key} has no effect: {why}."));
             data["settingsWithoutEffect"][key] = why.into();
         }
