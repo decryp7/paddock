@@ -1467,11 +1467,13 @@ fn an_output_that_is_still_held_open_at_the_end_is_said() {
 /// A command that the system does not end holds no step for ever: the step has the result it would have had, and says who may still run.
 #[test]
 fn a_step_whose_command_does_not_end_is_over_with_its_own_result() {
-    // The second time after a fault of the launcher's own.
-    for fault in [false, true] {
+    // Once after a fault of the launcher's own, and once with the command itself still there: it had its wait and gets no second one.
+    for (fault, runs) in [(false, false), (true, false), (false, true)] {
         let target = Arc::new(Errors::default());
         STAYS.set(true);
-        LEFTOVER.set(Some(Leftover::NotKnown("told to end".into())));
+        if !runs {
+            LEFTOVER.set(Some(Leftover::NotKnown("told to end".into())));
+        }
         let mut step = Step {
             target: target.clone(),
             limit: Some(Duration::ZERO),
@@ -1489,7 +1491,13 @@ fn a_step_whose_command_does_not_end_is_over_with_its_own_result() {
         };
         assert_eq!((ended.by, ended.status), (By::Limit, None));
         let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
-        assert!(said.contains("is not known: told to end"), "{said}");
+        assert_eq!(said.contains("is not known: told to end"), !runs, "{said}");
+        assert_eq!(
+            said.contains("1 of the step's programs did not end"),
+            runs,
+            "{said}"
+        );
+        assert!(!said.contains("told to end once more"), "{said}");
         assert!(said.contains(": a line about the wait"), "{said}");
     }
 }

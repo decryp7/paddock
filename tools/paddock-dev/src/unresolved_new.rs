@@ -158,15 +158,19 @@ fn base_side(
                 repaired,
             });
         };
+        let no_way = |file: &str, why: &str| {
+            format!(
+                "{why}, and this check can't compare the rest of the tree without {file}. So a branch that repairs it can't pass here: push again, and if it says the same, ask the user how the repair may land"
+            )
+        };
         if let Some((file, why)) = side.holes.iter().find_map(|e| repaired.get_key_value(&e.file)) {
-            return Err(format!(
-                "{why}, and this check can't compare the rest of the tree without {file}. So no branch that repairs it passes here: ask the user how the repair may land"
-            ));
+            return Err(no_way(file, why));
         }
         let changed = changed().map_err(|why| format!("{hole}; whether the range changes that file is not known: {why}"))?;
         let repairs = |e: &ExtractError| changed.contains(&e.file) && side.no_text.contains(&e.file);
         if !side.holes.iter().all(repairs) {
-            return Err(hole);
+            let stuck = side.holes.iter().find(|e| changed.contains(&e.file) && !repairs(e));
+            return Err(stuck.map_or(hole, |e| no_way(&e.file, &e.reason)));
         }
         repaired.extend(side.holes.into_iter().map(|e| (e.file, e.reason)));
     }
@@ -212,7 +216,7 @@ pub fn judge(
             Exit::NotMeasured,
             format!("::error::unresolved-imports: the model of the {side} could not be read: {why}"),
         )
-        .with_hint("This is not a finding in your change; do what the message says and push again.")
+        .with_hint("This is not a finding in your change. Take the step that the message names; where it names none, repair what it names and push again.")
     };
     let base = base.map_err(|e| not_measured("merge base", e))?;
     let head = head.map_err(|e| not_measured("pushed tip", e))?;
@@ -313,7 +317,7 @@ pub fn command_with(root: &Path, range: &str, read_side: &ReadSide<'_>) -> Resul
         Ok(r) => r,
         Err(why) => {
             return Err(CliError::new(Exit::NotMeasured, format!("::error::unresolved-imports: {why}"))
-                .with_hint("This is not a finding in your change; do what the message says and push again."));
+                .with_hint("This is not a finding in your change. Take the step that the message names; where it names none, repair what it names and push again."));
         }
     };
     let at = tip.unwrap_or_else(|_| b.to_string());
@@ -860,6 +864,8 @@ mod tests {
             ] {
                 let why = asked(at_once, broken, unread, changed).unwrap_err();
                 assert!(why.contains(named), "{at_once}: {why}");
+                // The range changes the file and it stays a hole (a workflow with broken YAML): no push of it helps.
+                assert_eq!(why.contains("ask the user"), !unread.is_empty(), "{at_once}: {why}");
             }
         }
     }

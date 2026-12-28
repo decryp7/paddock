@@ -411,6 +411,8 @@ fn run_waiting(
             };
             Watch::start(lines, watcher)
         });
+    // Now: it is not to be had any more once the command has been reaped.
+    let root = child.process();
     let mut turn = Turn {
         child: &mut child,
         stop: &mut *stop,
@@ -442,6 +444,7 @@ fn run_waiting(
     let fault = looped.is_err();
     let status = looped.unwrap_or_else(|_| turn.wait_plainly());
     let mut by = turn.by;
+    let gave_up = turn.gave_up;
     let (unread, below_unread) = (turn.unread.take(), turn.below_unread);
     let below = std::mem::take(&mut turn.below);
     let quiet = turn.still.map(|s| s.longest_quiet(since(begun)));
@@ -462,7 +465,6 @@ fn run_waiting(
         other => (Vec::new(), other),
     };
     let seen = watched.as_ref().map_or(&[][..], |w| &w.known);
-    let root = child.process();
     let mut blind: Vec<ProcessId> = Vec::new();
     for id in seen.iter().chain(&below) {
         if Some(*id) != root && !left.contains(id) && !blind.contains(id) {
@@ -518,7 +520,8 @@ fn run_waiting(
     }
     // Nobody could be told while the step's own lines are stuck, so then nobody waits either.
     let leftover = if through {
-        outlast::waited_for(&outlast::ThisStep::now(stop), leftover, &mut |line| {
+        let on = outlast::ThisStep::now(stop, &tell);
+        outlast::waited_for(&on, leftover, root.filter(|_| gave_up), &mut |line| {
             tell(line)
         })
     } else {
@@ -1026,7 +1029,8 @@ impl Turn<'_, '_> {
     /// Waits for the end of the command that was told to end: the person hears after 10 s whom the step waits for, and the wait gives up when
     /// nothing has moved for 5 minutes ([`Supervised::wait_told`]).
     fn wait_told(&mut self) {
-        let name = self.child.process().map_or_else(|| "?".into(), named);
+        let root = self.child.process();
+        let name = root.map_or_else(|| "?".into(), named);
         let (output, target) = (self.output, self.target);
         let mut say = |line: &str| {
             if !output.is_writing() {
@@ -1038,6 +1042,9 @@ impl Turn<'_, '_> {
         if STAYS.get() {
             say("a line about the wait");
             self.gave_up = true;
+            // The step's end then finds the command itself, unless the test says whom.
+            let told = LEFTOVER.take();
+            LEFTOVER.set(told.or(root.map(|id| Leftover::Programs(vec![id], None))));
         }
     }
 }

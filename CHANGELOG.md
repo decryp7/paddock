@@ -15,8 +15,8 @@ Conventional Commits; one semver tag for the whole repo.
   always; what stands in the repaired file can't be, so the check names each open reference in it.
 - The push prints the warnings of its green rows; they stood only in the row's log. A row with more than five shows how many there are and its log. A
   row that rests on an earlier run shows none, and `./dev land` keeps them in the log of its push check.
-- `./dev run` tells a program that is still there at a step's end to end once more, waits for it, and says after how long it ended or that it is still
-  there. It named a program after 0.9 s and looked no more. Why `du.exe` was still there in CI run 12987 is not known: on Windows 1,200 ends took 5 ms at
+- `./dev run` tells a program that is still there at a step's end to end once more, waits up to 30 s for it (10 s when the system
+  refuses the order), and says after how long it ended or that it is still there. It named a program after 0.9 s and looked no more. Why `du.exe` was still there in CI run 12987 is not known: on Windows 1,200 ends took 5 ms at
   most. Why the test's end had left it there is known: Git's bash starts its programs outside of the job that nextest gives a test.
 - C201 and C186 print the right rule number: C201 printed the number of a decision, C186 one of the playbook. A check that belongs to no rule prints none.
 
