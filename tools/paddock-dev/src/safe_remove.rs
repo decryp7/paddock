@@ -19,6 +19,7 @@
 //! A fact that cannot be established is a refusal, never a pass: an unreadable process list (every process list on Windows),
 //! a git error, a repository without any remote, a walk that hit its limit. `tests/it/safe_remove_lint.rs` fails when other
 //! code in `tools/` deletes folders without going through here (apart from the listed callers that adopt it later).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod away;
 mod guard;
@@ -114,8 +115,8 @@ fn under_root(path: &Path, roots: &[PathBuf], home: Option<&Path>) -> Result<Pat
     let real = winpath::real_verbatim(path).map_err(|e| format!("its real path cannot be resolved ({e})"))?;
     let parent_real = path
         .parent()
-        .and_then(|p| winpath::real_verbatim(p).ok())
-        .ok_or_else(|| "its parent cannot be resolved".to_string())?;
+        .ok_or_else(|| "it has no parent folder".to_string())
+        .and_then(|p| winpath::real_verbatim(p).map_err(|e| format!("its parent cannot be resolved ({e})")))?;
     if real.parent() != Some(parent_real.as_path()) || real.file_name() != path.file_name() {
         return Err(format!(
             "its real path is another one: {} (a symlink on the way, or another spelling)",
@@ -134,15 +135,29 @@ fn under_root(path: &Path, roots: &[PathBuf], home: Option<&Path>) -> Result<Pat
         None | Some((_, There::No)) => None,
     };
     let home = home_real.as_deref().or(home);
+    let mut unread = Vec::new();
     let allowed = roots
         .iter()
-        .filter_map(|r| winpath::real_verbatim(r).ok())
+        .filter_map(|r| match there(winpath::real_verbatim(r)) {
+            There::Yes(real) => Some(real),
+            There::No => None,
+            There::NotKnown(e) => {
+                unread.push(format!("{} ({e})", r.display()));
+                None
+            }
+        })
         // The same root and containment rules as `remove_under`: a root that is a drive root, a top-level folder or the home folder
         // (or above it) allows nothing, and names and drive letters compare without case where the file system does.
         .filter(|r| check_root(r, home).is_ok())
         .any(|r| strictly_under(&r, &real, Rules::host()) == Ok(true));
     if !allowed {
-        return Err("it is not strictly below an allowed root".into());
+        return Err(match &unread[..] {
+            [] => "it is not strictly below an allowed root".into(),
+            unread => format!(
+                "it is not strictly below an allowed root that can be read; not read: {}. Give this user the right to look there, or delete it by hand",
+                unread.join(", ")
+            ),
+        });
     }
     Ok(real)
 }
@@ -324,18 +339,34 @@ pub(crate) fn delete_folder(path: &Path) -> std::io::Result<()> {
 /// real worktrees for its own (all were put back). Every removal asks this right before it deletes, in the tests of this crate and in each
 /// program that a test starts ([`crate::ci_server::under_test`]); outside a test run it allows everything.
 pub(crate) fn only_a_tests_own(path: &Path) -> Result<(), Refusal> {
-    let env = |k: &str| std::env::var(k).ok();
+    let env = crate::process_env::var;
     if !crate::ci_server::under_test(&env) {
         return Ok(());
     }
     // A started program has a temp folder of its own; the one of its test, around it, is named to git by the kit (`TestCommand`).
     let of_the_test = env(crate::ci_server::TEST_RUN_VAR).and_then(|_| env("GIT_CEILING_DIRECTORIES"));
-    // The nearest folder that is there: a path of a test may name one that is not.
-    let around = path.ancestors().skip(1).find_map(|p| winpath::real(p).ok());
+    // The nearest folder that is there: a path of a test may name one that is not. One that can't be looked at may be a link to elsewhere.
+    let mut around = None;
+    for p in path.ancestors().skip(1) {
+        match there(winpath::real(p)) {
+            There::Yes(real) => {
+                around = Some(real);
+                break;
+            }
+            There::No => {}
+            There::NotKnown(e) => {
+                return Err(format!(
+                    "where {} really is is not known ({e}), and this is a test run, which deletes only below the temp folder",
+                    p.display()
+                ));
+            }
+        }
+    }
     #[expect(clippy::disallowed_methods, reason = "the temporary folder is the place this guard compares with")]
     let temp = winpath::real(&std::env::temp_dir()).map_err(|e| format!("the temp folder cannot be resolved ({e})"))?;
     // Only when it is around the program's own: a person may have set that variable for git, to a folder of the machine.
     let of_the_test = of_the_test
+        // conformance: dropped-error — without it only the program's own temp folder counts, which allows less
         .and_then(|t| winpath::real(Path::new(&t)).ok())
         .filter(|t| temp.starts_with(t));
     if around.is_some_and(|p| p.starts_with(&temp) || of_the_test.is_some_and(|t| p.starts_with(t))) {
@@ -452,6 +483,34 @@ mod tests {
         record::write(&root, &Record::new(Kind::Build, "x")).unwrap();
         assert!(check_with(&root, &roots(&d), Ok(vec![])).unwrap_err().contains("allowed root"));
         assert!(paddock_testkit::path::is_dir(&outside) && paddock_testkit::path::is_dir(&root));
+    }
+
+    /// A root that can't be resolved (a name with a zero byte, for root too) allows nothing and is named; another one still allows its own.
+    #[test]
+    fn a_root_that_cannot_be_resolved_is_named_and_hides_no_other() {
+        let (d, root) = setup();
+        let unread = PathBuf::from("a\0b");
+        assert!(
+            matches!(there(winpath::real_verbatim(&unread)), There::NotKnown(_)),
+            "the look fails here"
+        );
+        let inside = recorded(&root, "build");
+        assert!(under_root(&inside, &[unread.clone(), root], None).is_ok());
+        let outside = recorded(d.path(), "elsewhere");
+        let why = under_root(&outside, &[unread], None).unwrap_err();
+        assert!(why.contains("allowed root") && why.contains("a\0b"), "{why}");
+    }
+
+    /// A folder on the way that can't be looked at may be a link to somebody's folder: a test run doesn't go by the one above it.
+    #[test]
+    fn a_test_deletes_nothing_behind_a_folder_that_cannot_be_looked_at() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(
+            only_a_tests_own(&d.path().join("not-made/x")).is_ok(),
+            "one that isn't there is no danger"
+        );
+        let why = only_a_tests_own(&d.path().join("a\0b/x")).unwrap_err();
+        assert!(why.contains("is not known"), "{why}");
     }
 
     #[test]

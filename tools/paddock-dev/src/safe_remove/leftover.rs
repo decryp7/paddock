@@ -21,6 +21,7 @@ use crate::disk::measure::{disk_bytes, link_id};
 use crate::disk::record::{self, Kind};
 use crate::env_health::folders::{CargoLocks, hold_locks};
 use crate::kept_folders::{TEST_TMP_CONTAINER, TEST_TMP_OWNER, lanes};
+use crate::look::{listing, written};
 use crate::worktree::git::git_at;
 use crate::worktree::{expiry, procs};
 use paddock_env::{There, there, winpath};
@@ -137,6 +138,7 @@ struct Ready {
 fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>, real_run: bool) -> Result<Ready, Stays> {
     let kept = Stays::Kept;
     let real = under_root(path, roots, home_dir().as_deref()).map_err(kept)?;
+    // conformance: dropped-error — `under_root` has just found the one around it, and has named the others when it found none
     let roots: Vec<PathBuf> = roots.iter().filter_map(|r| winpath::real_verbatim(r).ok()).collect();
     let root = roots.iter().find(|r| real.starts_with(r)).cloned();
     let root = root.ok_or_else(|| kept("its root cannot be resolved".into()))?;
@@ -186,6 +188,7 @@ fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>, re
     }
 
     // Nobody builds for a worktree that is gone. A folder without a record may be anybody's.
+    // conformance: dropped-error — one that can't be looked at counts as there, and `in_use` below then keeps the folder and says why
     let gone = worktree.as_deref().is_some_and(|w| matches!(w.try_exists(), Ok(false)));
     let whole = what == What::TestTmp || gone || npm;
     // What is there now; a file that comes later is not in it.
@@ -231,6 +234,7 @@ pub fn looked_through(dir: &Path) -> Result<u64, String> {
 
 /// [`looked_through`]; `None`: not known.
 pub fn bytes_in(dir: &Path) -> Option<u64> {
+    // conformance: dropped-error — only a size that is shown, as "not known"; nothing is removed by it
     looked_through(dir).ok()
 }
 
@@ -265,7 +269,13 @@ fn ours(what: What<'_>, real: &Path, roots: &[PathBuf]) -> Result<Option<PathBuf
     let read = |dir: &Path| record::read(dir).map_err(|e| Stays::Kept(format!("its owner record is unreadable ({e})")));
     let link = |r: record::Record| (!r.link.is_empty()).then(|| PathBuf::from(r.link));
     if let What::InWorktree(w) = what {
-        if read(w)?.is_none_or(|r| r.kind != Kind::Worktree) || !w.join(".git").symlink_metadata().is_ok_and(|m| m.is_file()) {
+        let recorded = read(w)?.is_some_and(|r| r.kind == Kind::Worktree);
+        let linked = match there(w.join(".git").symlink_metadata()) {
+            There::Yes(m) => m.is_file(),
+            There::No => false,
+            There::NotKnown(e) => return Err(Stays::Kept(format!("whether it is in a linked worktree is not known ({e})"))),
+        };
+        if !(linked && recorded) {
             return not("it is in no linked worktree of ours");
         }
         in_worktree(w, real)?;
@@ -330,12 +340,6 @@ fn in_worktree(worktree: &Path, output: &Path) -> Result<(), Stays> {
     Ok(())
 }
 
-fn written(m: &std::fs::Metadata) -> u64 {
-    let t = m.modified().ok();
-    // A time that cannot be had counts as now.
-    t.map_or(u64::MAX, |t| t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()))
-}
-
 /// What is in the worktree at `dir`, with the bytes at and below `count`; `None` when it was used within [`IDLE_SECS`] before `now`.
 pub fn idle_worktree(dir: &Path, count: &Path, now: u64) -> Result<Option<Walked>, String> {
     let since = now.saturating_sub(IDLE_SECS) + 1;
@@ -352,9 +356,14 @@ fn last_checkout(dir: &Path) -> Result<u64, String> {
     let text = std::fs::read_to_string(&file).map_err(|e| unread(&file, e))?;
     let git = dir.join(text.trim().strip_prefix("gitdir:").unwrap_or_default().trim());
     let head = git.join("HEAD");
-    let head = written(&head.symlink_metadata().map_err(|e| unread(&head, e))?);
-    // A repository can be set to keep no log.
-    Ok(head.max(git.join("logs/HEAD").symlink_metadata().map_or(0, |m| written(&m))))
+    let at = head.symlink_metadata().and_then(|m| written(&m)).map_err(|e| unread(&head, e))?;
+    let log = git.join("logs/HEAD");
+    match there(log.symlink_metadata().and_then(|m| written(&m))) {
+        There::Yes(logged) => Ok(at.max(logged)),
+        // A repository can be set to keep no log.
+        There::No => Ok(at),
+        There::NotKnown(e) => Err(unread(&log, e)),
+    }
 }
 
 /// What a walk through a folder found.
@@ -374,7 +383,7 @@ fn walk(dir: &Path, count: &Path, since: u64, limit: Duration, max_entries: u64)
     // clock: matter — a walk that takes longer is an error, so nothing is deleted
     let end = Instant::now() + limit;
     let start = dir.symlink_metadata().map_err(|e| unread(dir, e))?;
-    if written(&start) >= since {
+    if written(&start).map_err(|e| unread(dir, e))? >= since {
         return Ok(None);
     }
     let on = volume(dir, &start);
@@ -395,7 +404,7 @@ fn walk(dir: &Path, count: &Path, since: u64, limit: Duration, max_entries: u64)
             }
             let m = e.metadata().map_err(|err| unread(&e.path(), err))?;
             // Making a link writes the folder that holds it; the link's own time says nothing more.
-            if !m.is_symlink() && written(&m) >= since {
+            if !m.is_symlink() && written(&m).map_err(|err| unread(&e.path(), err))? >= since {
                 return Ok(None);
             }
             if counted && link_id(&m).is_none_or(|id| names.insert(id)) {
@@ -433,7 +442,7 @@ fn outside_of(git: &Path, roots: &[PathBuf]) -> Result<Option<String>, String> {
     )]
     temp.push(std::env::temp_dir());
     let base = git.parent().unwrap_or(git);
-    let inside = |p: &str| {
+    let inside = |p: &str| -> Result<bool, String> {
         let mut plain = PathBuf::new();
         for c in base.join(p).components() {
             match c {
@@ -443,22 +452,32 @@ fn outside_of(git: &Path, roots: &[PathBuf]) -> Result<Option<String>, String> {
                 c => plain.push(c),
             }
         }
-        let real = winpath::real(&plain).unwrap_or(plain);
-        temp.iter()
-            .any(|t| real.starts_with(t) || winpath::real(t).is_ok_and(|t| real.starts_with(t)))
+        let real = match there(winpath::real(&plain)) {
+            There::Yes(real) => real,
+            There::No => plain,
+            There::NotKnown(e) => return Err(format!("where {} really is is not known ({e})", plain.display())),
+        };
+        Ok(temp
+            .iter()
+            // conformance: dropped-error — a temp folder that can't be resolved has only the one name, and what is elsewhere stays
+            .any(|t| real.starts_with(t) || winpath::real(t).is_ok_and(|t| real.starts_with(t))))
     };
     let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("{} cannot be read ({e})", p.display()));
-    let leads = |what: &str, to: &str| (!inside(to)).then(|| format!("{what} {to}"));
+    let leads = |what: &str, to: &str| inside(to).map(|inside| (!inside).then(|| format!("{what} {to}")));
     let kind = git.metadata().map_err(|e| format!("{} cannot be looked at ({e})", git.display()))?;
     if !kind.is_dir() {
         let text = read(git)?;
         let to = text.trim().strip_prefix("gitdir:").ok_or("its `.git` file names no repository")?;
-        return Ok(leads("it belongs to", to.trim()));
+        return leads("it belongs to", to.trim());
     }
     let trees = git.join("worktrees");
-    // The walk before has read this folder; one that cannot be read has kept everything by now.
-    for t in std::fs::read_dir(&trees).into_iter().flatten().flatten() {
-        if let Some(why) = leads("it has a worktree at", read(&t.path().join("gitdir"))?.trim()) {
+    let own = match there(listing(&trees)) {
+        There::Yes(own) => own,
+        There::No => Vec::new(),
+        There::NotKnown(e) => return Err(format!("{} cannot be listed ({e})", trees.display())),
+    };
+    for t in own {
+        if let Some(why) = leads("it has a worktree at", read(&t.path().join("gitdir"))?.trim())? {
             return Ok(Some(why));
         }
     }
@@ -480,7 +499,7 @@ fn outside_of(git: &Path, roots: &[PathBuf]) -> Result<Option<String>, String> {
         let value = value.trim();
         let path = value.strip_prefix("file://").unwrap_or(value);
         let server = path.contains("://") || path.split('/').next().is_some_and(|h| h.contains(':'));
-        if server || !inside(path) {
+        if server || !inside(path)? {
             return Ok(Some(format!("it is connected to {value}")));
         }
     }

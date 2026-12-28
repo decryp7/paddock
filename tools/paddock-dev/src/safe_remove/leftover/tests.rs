@@ -631,6 +631,26 @@ fn one_new_file_at_any_depth_or_a_checkout_keeps_the_folder() {
     }
 }
 
+/// The log of checkouts can't be looked at (a file stands where its folder was, for root too): how old the worktree is, is not known. One that
+/// keeps no log has only its `HEAD` (the control).
+#[cfg(unix)]
+#[test]
+fn a_log_of_checkouts_that_cannot_be_read_keeps_the_folder() {
+    let w = world("w");
+    let git = w.primary.join(".git/worktrees/w");
+    std::fs::rename(git.join("logs"), git.join("elsewhere")).unwrap();
+    assert!(last_checkout(&w.wt()).is_ok());
+    put(&git.join("logs"), "");
+    let look = git.join("logs/HEAD").symlink_metadata();
+    assert!(look.is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound), "the look fails here");
+    let got = w.remove(TARGET);
+    assert!(
+        matches!(&got, Err(Stays::Kept(why)) if why.contains("its age is not known")),
+        "{got:?}"
+    );
+    assert!(w.at(TARGET).try_exists().unwrap());
+}
+
 #[cfg(unix)]
 #[test]
 fn a_folder_or_lock_that_cannot_be_read_is_not_known_to_be_old_or_free() {
@@ -839,6 +859,15 @@ fn a_test_leftover_stays_when_a_repository_in_it_leads_outside() {
     assert!(outside_of(&repo, &roots).unwrap().unwrap().contains("/srv/a"));
     std::fs::remove_file(repo.join("worktrees/a/gitdir")).unwrap();
     assert!(outside_of(&repo, &roots).is_err());
+    // Neither its list of worktrees nor where it leads can be looked at (a file for a folder, a zero byte in a name: for root too).
+    std::fs::rename(repo.join("worktrees"), repo.join("elsewhere")).unwrap();
+    assert_eq!(outside_of(&repo, &roots), Ok(None), "the control: nothing leads outside");
+    put(&repo.join("worktrees"), "");
+    assert!(std::fs::read_dir(repo.join("worktrees")).is_err(), "the look fails here");
+    assert!(outside_of(&repo, &roots).unwrap_err().contains("cannot be listed"));
+    std::fs::rename(repo.join("worktrees"), repo.join("a-file")).unwrap();
+    put(&repo.join("config"), "[remote \"o\"]\n\turl = ../a\0b\n");
+    assert!(outside_of(&repo, &roots).unwrap_err().contains("is not known"));
     let linked = repo.join("linked/.git");
     put(&linked, "gitdir: /srv/work/.git/worktrees/a\n");
     assert!(outside_of(&linked, &roots).unwrap().unwrap().contains("/srv/work"));
