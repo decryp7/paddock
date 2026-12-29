@@ -32,7 +32,8 @@
 //! **captured** `PATH` (with the captured `PATHEXT` on Windows), except `cargo`, `rustc` and `rustup`, which start through the
 //! toolchain links (`cargo` is the cargo that runs the tests: `CARGO`, else the toolchain's own from `rustc --print sysroot`),
 //! never rustup's proxy, which puts all of `$CARGO_HOME/bin` in front of its child's PATH. [`TestCommand::path_first`] and `env("PATH", ..)` change only the child's own lookups, never which program
-//! starts: to start a stand-in, name it by its path.
+//! starts: to start a stand-in, name it by its path. A folder of fronts ([`paddock_env::fronts`]) is passed over: a front finds its real
+//! tool on the `PATH` of its caller, and the curated one may not have it.
 //!
 //! A child [`TestCommand::spawn`] starts is a [`TestChild`], which ends that child through its handle when it drops. What the child
 //! starts below it is not the testkit's to end (it has no `paddock_proc`): start the command through
@@ -1314,6 +1315,19 @@ fn count_look() {
     LOOKS.with(|c| c.set(c.get() + 1));
 }
 
+/// Whether a program found in `dir` is a front, which finds the real one on its caller's `PATH` only. The child has a shorter one, so the
+/// search goes on. A folder of which that is not known counts as one, and is said.
+fn holds_fronts(dir: &Path) -> bool {
+    count_look();
+    paddock_env::fronts::are_in(dir).unwrap_or_else(|why| {
+        log_once(&format!(
+            "TestCommand: passes over {}: whether its programs are fronts is not known: {why}",
+            dir.display()
+        ));
+        true
+    })
+}
+
 /// [`resolve`] on `machine`'s `PATH` and `PATHEXT`.
 pub(crate) fn resolve_on(program: &OsStr, machine: &Ambient) -> OsString {
     resolve(program, machine.path.as_deref(), machine.var("PATHEXT"))
@@ -1384,6 +1398,9 @@ pub(crate) fn resolve_all(
                 let candidate = dir.join(&name);
                 count_look();
                 if finds_file(&candidate) {
+                    if holds_fronts(&dir) {
+                        break;
+                    }
                     out[i] = Some(candidate.into_os_string());
                     break;
                 }

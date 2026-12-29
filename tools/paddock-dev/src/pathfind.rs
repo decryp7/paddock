@@ -83,7 +83,7 @@ pub fn extensions(pathext: Option<&str>) -> Vec<String> {
 
 /// The first `name` (with each of `extensions` on Windows) in an absolute folder of `path`, in order. Empty and relative entries are
 /// ignored: a relative one would be read against the folder the probe runs in, which is the tagged tree. On Unix the file must be
-/// executable.
+/// executable. A front is passed over ([`paddock_env::fronts`]): it finds its real tool on its caller's `PATH`, and a child may get another.
 pub fn find_program(path: &str, name: &str, windows: bool, extensions: &[String]) -> Option<PathBuf> {
     for dir in std::env::split_paths(path) {
         if dir.as_os_str().is_empty() || !dir.is_absolute() {
@@ -97,7 +97,10 @@ pub fn find_program(path: &str, name: &str, windows: bool, extensions: &[String]
         // One that cannot be looked at cannot be run either: the search goes on, as a shell's does.
         let is_file = |p: &Path| matches!(there(p.metadata()), There::Yes(m) if m.is_file());
         if let Some(found) = candidates.into_iter().find(|p| is_file(p) && (windows || is_executable(p))) {
-            return Some(found);
+            // conformance: dropped-error — a folder of which that is not known is passed over: its program could be a front that finds nothing
+            if !paddock_env::fronts::are_in(&dir).unwrap_or(true) {
+                return Some(found);
+            }
         }
     }
     None
@@ -168,6 +171,26 @@ mod tests {
         touch(d.path(), "a-tool", 0o755);
         assert!(on_path(&env, "a-tool"));
         assert!(!on_path(&std::collections::HashMap::new(), "a-tool"), "no PATH, nothing is on it");
+    }
+
+    #[test]
+    fn a_front_is_passed_over_for_the_real_program() {
+        let d = tempfile::tempdir().unwrap();
+        let (fronts, real) = (d.path().join("fronts"), d.path().join("real"));
+        for dir in [&fronts, &real] {
+            std::fs::create_dir(dir).unwrap();
+            touch(dir, "node.exe", 0o755);
+        }
+        let found = |dirs: &[&Path]| find_program(&joined(dirs), "node", true, &extensions(None));
+        assert_eq!(found(&[&fronts, &real]), Some(fronts.join("node.exe")));
+        let mark = fronts.join(paddock_env::fronts::FILE);
+        std::fs::write(&mark, "{}").unwrap();
+        assert_eq!(found(&[&fronts, &real]), Some(real.join("node.exe")));
+        assert_eq!(found(&[&fronts]), None, "a front alone is not the program");
+        // Something else under that name: not known, so passed over too.
+        std::fs::remove_file(&mark).unwrap();
+        std::fs::create_dir(&mark).unwrap();
+        assert_eq!(found(&[&fronts, &real]), Some(real.join("node.exe")));
     }
 
     fn joined(dirs: &[&Path]) -> String {

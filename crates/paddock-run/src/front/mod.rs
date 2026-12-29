@@ -93,16 +93,11 @@ pub(crate) fn real_name(dir: &Path) -> Result<PathBuf, String> {
 ///
 /// When that cannot be looked at, or something else has the name of the last file.
 pub fn is_installed(dir: &Path) -> std::io::Result<bool> {
-    match there(std::fs::metadata(dir.join(settings::FILE))) {
-        There::Yes(file) if file.is_file() => Ok(true),
-        There::Yes(_) => Err(std::io::Error::other(format!(
-            "{} is there and is no file",
-            settings::FILE
-        ))),
-        // "Not there" is also the answer when a link on the way leads nowhere, such as to a disk that is away.
-        There::No => real_name(dir).map(|_| false).map_err(std::io::Error::other),
-        There::NotKnown(e) => Err(e),
+    if paddock_env::fronts::are_in(dir)? {
+        return Ok(true);
     }
+    // "Not there" is also the answer when a link on the way leads nowhere, such as to a disk that is away.
+    real_name(dir).map(|_| false).map_err(std::io::Error::other)
 }
 
 #[cfg(test)]
