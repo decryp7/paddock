@@ -7,12 +7,15 @@
 //! of code that deletes or ends things never starts there ([`CLEAN_UP`]).
 //!
 //! With `--mac`, Linux and Windows start only what has no whole result on this very commit yet.
-use super::new::{Cell, Did, NewTest, Outcome, filter_for};
-use super::{CouldNotLook, Os, RunReport, Unlisted, WORKFLOW, read};
+use super::new::{Cell, Did, NewTest, Outcome, added_tests, filter_for};
+use super::{CouldNotLook, Os, RunReport, RunTestArgs, Unlisted, WORKFLOW, read};
 use crate::ci_runs::client::{Client, RunInfo, TimedJob};
+use crate::git::Git;
 use crate::job_outcome::JobOutcome;
 use crate::nextest_list::Place;
+use paddock_cli::CliError;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 /// The most pages of runs that are read of one branch (50 runs each).
 const PAGES: u32 = 20;
@@ -449,6 +452,61 @@ pub fn before(client: &mut Client, run: &RunInfo, os: Os) -> Result<Option<Befor
         red: tests.iter().filter(|(_, r)| r.failed() > 0).map(|(id, _)| id.clone()).collect(),
         passed: tests.iter().map(|(id, r)| (id.clone(), r.passed)).collect(),
     }))
+}
+
+/// [`past`] from the server that `a` names.
+///
+/// # Errors
+/// There is no token for it.
+pub fn past_of(
+    a: &RunTestArgs,
+    max: Duration,
+    git: &Git<'_>,
+    branch: &str,
+    head: &str,
+    tests: &[NewTest],
+    stress: u32,
+) -> Result<Past, CliError> {
+    let token = crate::ci_runs::token_from(crate::process_env::var("GITEA_TOKEN"))?;
+    let mut http = crate::wait::begin(max).http;
+    let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
+    Ok(past(&mut client, a.mac, git, branch, head, tests, stress))
+}
+
+/// What the earlier runs of the branch did on each system. Linux and Windows are asked only with `--mac`, whose own work is the Mac's: what has
+/// a whole result on this commit isn't run again there. What can't be read of them is simply run.
+pub fn past(client: &mut Client, mac: bool, git: &Git<'_>, branch: &str, head: &str, tests: &[NewTest], stress: u32) -> Past {
+    let mut runs = match runs_of(client, branch) {
+        Ok(runs) => runs,
+        Err(why) => {
+            return Past {
+                ci: BTreeMap::new(),
+                mac: Err(why),
+            };
+        }
+    };
+    runs.retain(|r| r.finished());
+    let mut ci = BTreeMap::new();
+    for os in [Os::Linux, Os::Windows].into_iter().filter(|_| mac) {
+        // per-item: the runs of this commit, two or three
+        let here = runs.iter().filter(|r| r.head_sha == head).map(|r| before(client, r, os));
+        let whole = here.filter_map(|b| b.map(|b| b.and_then(|b| b.stands_for(head, stress))).transpose());
+        let done = plan(tests, whole, |_| Ok(BTreeSet::new()));
+        let not_known = format!("what ran on {} is not known, so all of it runs", os.input());
+        ci.extend(crate::log_text::or_warn(done, &not_known).map(|p| (os.input(), p)));
+    }
+    // per-item: newest first, and only until each test is decided
+    let before = runs.iter().map(|r| before(client, r, Os::Macos));
+    let mac = plan_mac(tests, before.filter_map(Result::transpose), |then| {
+        if !git.has_commit(then)? {
+            return Err(format!(
+                "the commit {then} that ran there is not in this checkout (`git fetch origin {then}`)"
+            ));
+        }
+        let changed = added_tests(git, then, head)?;
+        Ok(changed.new.iter().map(NewTest::id).collect())
+    });
+    Past { ci, mac }
 }
 
 impl Did {

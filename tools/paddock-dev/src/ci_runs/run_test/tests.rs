@@ -1047,7 +1047,7 @@ fn what_the_earlier_runs_did_comes_from_the_server_and_the_branchs_own_commits()
             ("not-measured.jsonl", b""),
         ];
         f.zip(&format!("{api}/artifacts/5/zip"), zip_of_all(&entries, true));
-        super::new::past(&mut client(&mut f), mac, &git, "fix/x", &head, &tests, 1)
+        super::work::past(&mut client(&mut f), mac, &git, "fix/x", &head, &tests, 1)
     };
     let paths = |t: Vec<&super::new::NewTest>| t.iter().map(|t| t.path.clone()).collect::<Vec<_>>();
     let start = |p: &super::work::Plan| paths(p.start.iter().map(|(t, _)| t).collect());

@@ -19,9 +19,8 @@
 //! as measured only on macOS, whose tools are the user's own, and only when another system looked. Left out, and printed: every unchanged
 //! test of a changed file, a move and every script test. No test changed at all exits 0; changed test files with nothing new exit 6.
 
-use super::work::{self, Before, Id, Past, Work};
+use super::work::{self, Before, Id, Work};
 use super::{CouldNotLook, Os, RunReport, RunTestArgs, StressLog, Verdict};
-use crate::ci_runs::client::Client;
 use crate::git::Git;
 use crate::merge_check::testnames;
 use crate::nextest_list::{Listing, Place};
@@ -795,12 +794,7 @@ pub fn command(a: &RunTestArgs) -> Result<Report, CliError> {
         let exit = if left.is_empty() { Exit::Ok } else { Exit::NotMeasured };
         return Ok(Report::new(json!({"new": 0, "left_out": found.left_out}), text.trim_end()).with_exit(exit));
     }
-    let past = {
-        let token = crate::ci_runs::token_from(crate::process_env::var("GITEA_TOKEN"))?;
-        let mut http = crate::wait::begin(max).http;
-        let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
-        past(&mut client, a.mac, &git, &branch, &head, &found.new, stress)
-    };
+    let past = work::past_of(a, max, &git, &branch, &head, &found.new, stress)?;
     let works = work::works(&found.new, stress, a.mac, &past);
     // Each system goes through its own list of runs, all inside the one deadline: a slow one never holds the others up, and one command takes
     // one place of a system's runner.
@@ -833,42 +827,6 @@ pub fn command(a: &RunTestArgs) -> Result<Report, CliError> {
     });
     let (lines, exit) = end(&found, &works, &cells, mac);
     Ok(Report::new(json!({"results": lines}), lines.join("\n")).with_exit(exit))
-}
-
-/// What the earlier runs of the branch did on each system. Linux and Windows are asked only with `--mac`, whose own work is the Mac's: what has
-/// a whole result on this commit isn't run again there. What can't be read of them is simply run.
-pub(super) fn past(client: &mut Client, mac: bool, git: &Git<'_>, branch: &str, head: &str, tests: &[NewTest], stress: u32) -> Past {
-    let mut runs = match work::runs_of(client, branch) {
-        Ok(runs) => runs,
-        Err(why) => {
-            return Past {
-                ci: BTreeMap::new(),
-                mac: Err(why),
-            };
-        }
-    };
-    runs.retain(|r| r.finished());
-    let mut ci = BTreeMap::new();
-    for os in [Os::Linux, Os::Windows].into_iter().filter(|_| mac) {
-        // per-item: the runs of this commit, two or three
-        let here = runs.iter().filter(|r| r.head_sha == head).map(|r| work::before(client, r, os));
-        let whole = here.filter_map(|b| b.map(|b| b.and_then(|b| b.stands_for(head, stress))).transpose());
-        let plan = work::plan(tests, whole, |_| Ok(BTreeSet::new()));
-        let not_known = format!("what ran on {} is not known, so all of it runs", os.input());
-        ci.extend(crate::log_text::or_warn(plan, &not_known).map(|p| (os.input(), p)));
-    }
-    // per-item: newest first, and only until each test is decided
-    let before = runs.iter().map(|r| work::before(client, r, Os::Macos));
-    let mac = work::plan_mac(tests, before.filter_map(Result::transpose), |then| {
-        if !git.has_commit(then)? {
-            return Err(format!(
-                "the commit {then} that ran there is not in this checkout (`git fetch origin {then}`)"
-            ));
-        }
-        let changed = added_tests(git, then, head)?;
-        Ok(changed.new.iter().map(NewTest::id).collect())
-    });
-    Past { ci, mac }
 }
 
 /// The ordinary `run-test` on `os` that makes `run`.
