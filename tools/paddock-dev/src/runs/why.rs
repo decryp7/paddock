@@ -8,12 +8,12 @@
 use super::landing_events::{self, LandingSpan};
 use super::log::stamped;
 use super::model::Micros;
+use super::needs::{Declaration, declarations, declared};
 use super::schedule::{self, Cause, Change, Job, Waits, what_if};
 use super::worklog::{self, Kinds};
 use crate::ci_runs::client::{Client, ListedJob, RunInfo};
 use crate::looked::Looked;
 use crate::run_settings::Settings;
-use paddock_ci_config::jobs::runner_jobs;
 use paddock_cli::outcome::Measured;
 use paddock_env::{There, there};
 use regex::Regex;
@@ -133,35 +133,6 @@ pub fn landing_files(land_dir: &Path) -> LandingFiles {
     out
 }
 
-/// What the workflow says of one of its jobs.
-struct Declaration {
-    id: String,
-    name: Regex,
-    /// How much of the name is written out: the more, the surer the match.
-    known: usize,
-    needs: Vec<String>,
-    optional: bool,
-}
-
-static EXPRESSION: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\$\{\{.*?\}\}").ok());
-
-fn declarations(workflow: &str) -> Result<Vec<Declaration>, String> {
-    let jobs = runner_jobs(workflow).map_err(|p| p.first().map_or_else(String::new, |p| p.message.clone()))?;
-    let expression = EXPRESSION.as_ref().ok_or("the pattern of an expression")?;
-    jobs.into_iter()
-        .map(|j| {
-            let words: Vec<String> = expression.split(&j.name).map(regex::escape).collect();
-            Ok(Declaration {
-                name: Regex::new(&format!("^{}$", words.join(".*"))).map_err(|e| e.to_string())?,
-                known: words.iter().map(String::len).sum(),
-                id: j.id,
-                needs: j.needs,
-                optional: j.optional,
-            })
-        })
-        .collect()
-}
-
 /// What a job is beside its times.
 struct About {
     /// Its id in the workflow; empty for a neighbour's.
@@ -261,19 +232,19 @@ impl World {
     }
 
     /// Adds a job that ran; one that was skipped, or that waits or runs still, has no place in a schedule.
-    fn add(&mut self, j: &ListedJob, past: bool, declared: Option<&[Declaration]>, record_step: &str) {
+    fn add(&mut self, j: &ListedJob, past: bool, in_file: Option<&[Declaration]>, record_step: &str) {
         let t = &j.times;
         let (Some(pool), Some(start), Some(end)) = (&t.runner, t.started, t.completed) else {
             return;
         };
-        let of = declared.and_then(|d| d.iter().filter(|d| d.name.is_match(&t.name)).max_by_key(|d| d.known));
+        let of = in_file.and_then(|d| declared(d, &t.name));
         self.about.push(About {
             id: of.map_or_else(String::new, |d| d.id.clone()),
             steps: t.steps.iter().filter_map(|s| Some((s.started?, s.name.clone()))).collect(),
             unrecorded: t.conclusion == "success" && t.steps.iter().any(|s| s.name == record_step && s.conclusion == "skipped"),
         });
         // What a neighbour's job waited for is not read, and an earlier attempt is over: both stand where they were.
-        let fixed = past || declared.is_none();
+        let fixed = past || in_file.is_none();
         self.jobs.push(Job {
             id: t.id,
             run: j.run,
