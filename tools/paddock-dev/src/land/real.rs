@@ -14,7 +14,7 @@
 //! Every child's whole output goes to a kept log file of its step under `<state>/land/<run id>/`, which the step's events name.
 
 use super::slot;
-use super::{CiState, Due, Faults, Front, Gates, Held, Merge, Numbering, Ports, RecordStart, Released, Rule54, preflight};
+use super::{CiState, Due, Faults, Front, Gates, Held, Merge, NoRun, Numbering, Ports, RecordStart, Released, Rule54, preflight};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::{dispatch_guards, rule54, verdict};
 use crate::ci_tool::build_limits;
@@ -202,12 +202,81 @@ pub fn push_check_detail(log: &str) -> String {
 }
 
 /// The run a successful `ci dispatch` printed (its last `run <id>` line).
-fn run_of(ran: &Ran, what: &str) -> Result<u64, String> {
+fn run_of(ran: &Ran, what: &str) -> Result<u64, NoRun> {
+    let no = || NoRun {
+        why: ran.why(what),
+        // Without a word of its own (it was ended, its log can't be read) nobody knows how far it came.
+        perhaps_sent: ran.code.is_none()
+            || !ran
+                .whole()
+                .is_ok_and(|t| !t.lines().any(|l| l.starts_with(crate::ci_runs::dispatch::PERHAPS_SENT))),
+    };
     if ran.code != Some(0) {
-        return Err(ran.why(what));
+        return Err(no());
     }
     let run = |l: &str| l.trim().strip_prefix("run ").and_then(|n| n.trim().parse::<u64>().ok());
-    ran.whole()?.lines().rev().find_map(run).ok_or_else(|| ran.why(what))
+    let text = ran.whole().map_err(|why| NoRun { why, perhaps_sent: true })?;
+    // It ended well, so it was sent.
+    text.lines().rev().find_map(run).ok_or_else(|| NoRun {
+        perhaps_sent: true,
+        ..no()
+    })
+}
+
+/// How long a step may take.
+#[derive(Clone, Copy)]
+enum Time {
+    /// These limits.
+    Limits(Limits),
+    /// It waits on the server and was told this `--max`. It ends itself with its reason; its warnings are shown at once.
+    Told(Duration),
+}
+
+impl From<Limits> for Time {
+    fn from(limits: Limits) -> Time {
+        Time::Limits(limits)
+    }
+}
+
+impl Time {
+    fn limits(self) -> Limits {
+        match self {
+            Time::Limits(limits) => limits,
+            // clock: matter — the command's own `--max`, and time for it to say so
+            Time::Told(max) => Limits::new(max.saturating_add(Duration::from_secs(600))),
+        }
+    }
+}
+
+/// Runs `run`, whose output goes to `log`, and shows each warning in it on this console at once: such a step can take hours.
+fn warned_of<T>(log: &Path, say: &(dyn Fn(&str) + Sync), run: impl FnOnce() -> T) -> T {
+    use std::io::Read as _;
+    let (ended, wait) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            let (mut seen, mut file) = (super::Warnings::default(), None);
+            loop {
+                // An error of this channel is its end.
+                let last = wait.recv_timeout(Duration::from_secs(1)) != Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+                if file.is_none() {
+                    // conformance: dropped-error — the step makes the file; who reads the whole log afterwards says what is wrong with it
+                    file = std::fs::File::open(log).ok();
+                }
+                let mut more = Vec::new();
+                // conformance: dropped-error — as above
+                let _ = file.as_mut().map(|f| f.read_to_end(&mut more));
+                for line in seen.in_piece(&String::from_utf8_lossy(&more)) {
+                    say(&line);
+                }
+                if last {
+                    return;
+                }
+            }
+        });
+        let out = run();
+        drop(ended);
+        out
+    })
 }
 
 /// The arguments of `ci fix-items` for a landing: the note outside every worktree (`--note`), never docs/lessons.md of the landing's
@@ -386,7 +455,9 @@ impl Real {
     /// Runs `program args` in `cwd`, its whole output into the next step log, within `limits`. Prompts are off (a fetch or push never
     /// waits on a password prompt); the environment is the caller's, so `GITEA_TOKEN` reaches the tool's own commands and never a
     /// command line.
-    fn child(&mut self, name: &str, program: &Path, args: &[&str], cwd: &Path, limits: Limits) -> Result<Ran, String> {
+    fn child(&mut self, name: &str, program: &Path, args: &[&str], cwd: &Path, time: impl Into<Time>) -> Result<Ran, String> {
+        let time = time.into();
+        let limits = time.limits();
         self.seq += 1;
         std::fs::create_dir_all(&self.logs).map_err(|e| format!("{}: {e}", self.logs.display()))?;
         let log = self.logs.join(format!("{:02}-{name}.log", self.seq));
@@ -420,7 +491,12 @@ impl Real {
                 log.display()
             );
         }
-        let waited = run_waited(cmd, limits, Sink::File(log.clone())).map_err(|e| format!("{name} could not start: {e}"))?;
+        let run = || run_waited(cmd, limits, Sink::File(log.clone()));
+        let waited = match time {
+            Time::Told(_) => warned_of(&log, &|line| eprintln!("land: {line}"), run),
+            Time::Limits(_) => run(),
+        }
+        .map_err(|e| format!("{name} could not start: {e}"))?;
         self.last_log = Some(log.clone());
         let code = match waited.outcome {
             ProcOutcome::Exited(s) => Some(s.code().unwrap_or(-1)),
@@ -457,14 +533,14 @@ impl Real {
         crate::git::push_settled(&ran.why(what), reference, head, has)
     }
 
-    fn own(&mut self, name: &str, cwd: &Path, args: &[&str], limits: Limits) -> Result<Ran, String> {
+    fn own(&mut self, name: &str, cwd: &Path, args: &[&str], time: impl Into<Time>) -> Result<Ran, String> {
         let tool = self.tool.clone();
         self.used(format!(
             "this run's own tool (main's) {} ({})",
             input_hash::EMBEDDED.unwrap_or("of unknown hash"),
             tool.display()
         ));
-        self.child(name, &tool, args, cwd, limits)
+        self.child(name, &tool, args, cwd, time)
     }
 
     fn used(&mut self, what: String) {
@@ -510,9 +586,9 @@ impl Real {
     }
 
     /// Runs the merged tree's own tool (decision 766 a).
-    fn tree_run(&mut self, name: &str, cwd: &Path, args: &[&str], limits: Limits) -> Result<Ran, String> {
+    fn tree_run(&mut self, name: &str, cwd: &Path, args: &[&str], time: impl Into<Time>) -> Result<Ran, String> {
         let bin = self.tree_tool()?;
-        self.child(name, &bin, args, cwd, limits)
+        self.child(name, &bin, args, cwd, time)
     }
 
     fn rev(&mut self, rev: &str) -> Result<String, String> {
@@ -1058,7 +1134,7 @@ impl Ports for Real {
         }
     }
 
-    fn dispatch(&mut self, branch: &str, _head: &str) -> Result<u64, String> {
+    fn dispatch(&mut self, branch: &str, _head: &str) -> Result<u64, NoRun> {
         // What the landing made in the slot so far is its own; a file that appears while CI runs is foreign.
         if let Some(s) = self.slot.as_mut() {
             s.record_untracked();
@@ -1069,12 +1145,8 @@ impl Ports for Real {
             "dispatch",
             &wt,
             &args.iter().map(String::as_str).collect::<Vec<_>>(),
-            self.at_most(),
+            Time::Told(self.max),
         )?;
-        // The dispatch's output goes to its log file; the one warning that says the landing's base is old is also for this console.
-        for line in super::stale_base_lines(&ran.shown()) {
-            eprintln!("land: {line}");
-        }
         run_of(&ran, "ci dispatch")
     }
 
@@ -1101,8 +1173,7 @@ impl Ports for Real {
             &format!("wait-{run}"),
             &wt,
             &["wait", "--ci-run", &run.to_string(), "--max", &max],
-            // clock: matter — the wait's own `--max`, and time for it to say so
-            Limits::new(budget + Duration::from_secs(120)),
+            Time::Told(budget),
         )?;
         // A run that ended red ends the wait non-zero too: it ended, and the verdict reader judges it.
         if ran.whole()?.contains(&format!("run {run} finished:")) {
@@ -1146,14 +1217,19 @@ impl Ports for Real {
         Ok(held.is_some())
     }
 
-    fn dispatch_round(&mut self, branch: &str, _head: &str, since: u64) -> Result<u64, String> {
+    fn dispatch_round(&mut self, branch: &str, _head: &str, since: u64) -> Result<u64, NoRun> {
         // What the landing made in the slot so far is its own; a file that appears while CI runs is foreign.
         if let Some(s) = self.slot.as_mut() {
             s.record_untracked();
         }
         let wt = self.wt()?.to_path_buf();
         let args = self.landing_run(branch, Some(since));
-        let ran = self.own("round", &wt, &args.iter().map(String::as_str).collect::<Vec<_>>(), self.at_most())?;
+        let ran = self.own(
+            "round",
+            &wt,
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+            Time::Told(self.max),
+        )?;
         run_of(&ran, "ci dispatch (failed-only round)")
     }
 
@@ -1210,9 +1286,9 @@ impl Ports for Real {
 
     fn rerun(&mut self, run: u64) -> Result<(), String> {
         let token = self.client_token()?;
-        let mut http = CurlHttp;
+        let mut begun = crate::wait::begin(self.max);
         let (attempt, alone) = {
-            let mut client = Client::new(&mut http, &self.server, &self.repo, &token);
+            let mut client = Client::new(&mut begun.http, &self.server, &self.repo, &token);
             let info = client.run(run)?.ok_or_else(|| format!("the server has no run {run}"))?;
             let read = rule54::read_run(&mut client, run)?;
             // A job whose own state or runner was at fault is rerun alone (Gitea's per-job rerun), as `ci rule54` does.
@@ -1222,7 +1298,17 @@ impl Ports for Real {
             };
             (info.run_attempt, alone)
         };
-        rule54::rerun_failed_jobs(&mut http, &self.server, &self.repo, &token, run, attempt, alone, self.max)
+        rule54::rerun_failed_jobs(
+            &mut begun.http,
+            &self.server,
+            &self.repo,
+            &token,
+            run,
+            attempt,
+            alone,
+            &mut begun.clock,
+            begun.until,
+        )
     }
 
     fn rule54_gates(&mut self, branch: &str, _head: &str, run: u64) -> Result<Gates, String> {
@@ -1274,8 +1360,7 @@ impl Ports for Real {
             "rule54",
             &wt,
             &["ci", "rule54", "--train", &train, "--max", &max, flag],
-            // clock: matter — the command's own `--max`, and time for it to say so
-            Limits::new(self.max + Duration::from_secs(600)),
+            Time::Told(self.max),
         ) {
             Ok(r) => r,
             Err(e) => return Rule54::NotMeasured(e),
@@ -1567,13 +1652,53 @@ mod tests {
         let gone = d.path().join("gone.log");
         assert!(ran(Some(0), &gone).whole().unwrap_err().contains("gone.log"));
         assert!(ran(Some(0), &gone).shown().contains("cannot be read"));
-        assert!(run_of(&ran(Some(0), &gone), "ci dispatch").unwrap_err().contains("gone.log"));
+        assert!(run_of(&ran(Some(0), &gone), "ci dispatch").unwrap_err().why.contains("gone.log"));
         std::fs::write(&log, "run 7\n").unwrap();
         assert_eq!(run_of(&ran(Some(0), &log), "ci dispatch"), Ok(7));
         assert!(
             run_of(&ran(Some(1), &log), "ci dispatch").is_err(),
             "a dispatch that ended badly has started no run to wait for"
         );
+        // Whether it may have been sent all the same: by the command's own word, or because it had none.
+        let perhaps = |code, text: &str| {
+            std::fs::write(&log, text).unwrap();
+            run_of(&ran(code, &log), "ci dispatch").unwrap_err().perhaps_sent
+        };
+        assert!(!perhaps(Some(1), "::error::dispatch: not dispatched: the runner stayed busy\n"));
+        let said = format!("::error::dispatch: no run\n{}fix/x\n", crate::ci_runs::dispatch::PERHAPS_SENT);
+        assert!(perhaps(Some(6), &said), "it says so");
+        assert!(perhaps(None, "dispatch: waiting\n"), "it was ended");
+        assert!(perhaps(Some(0), "dispatched\n"), "it ended well, without a run");
+        assert!(
+            run_of(&ran(Some(1), &gone), "ci dispatch").unwrap_err().perhaps_sent,
+            "nobody can read it"
+        );
+    }
+
+    /// A warning is on the console while the step still runs, not hours later.
+    #[test]
+    fn a_warning_of_a_step_is_shown_while_the_step_runs() {
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("01-dispatch.log");
+        let shown = std::sync::Mutex::new(Vec::new());
+        let say = |line: &str| shown.lock().unwrap().push(line.to_string());
+        let out = warned_of(&log, &say, || {
+            std::fs::write(&log, "dispatched\n::warning::wait: the run is late\n").unwrap();
+            paddock_testkit::wait::wait_until("the warning", || !shown.lock().unwrap().is_empty());
+            7
+        });
+        assert_eq!(out, 7);
+        assert_eq!(*shown.lock().unwrap(), ["::warning::wait: the run is late"]);
+        // One that comes with the end is shown too.
+        warned_of(&log, &say, || std::fs::write(&log, "::warning::last\n").unwrap());
+        assert_eq!(shown.lock().unwrap().last().unwrap(), "::warning::last");
+    }
+
+    #[test]
+    fn a_step_with_a_max_of_its_own_gets_time_to_say_why_it_ended() {
+        let most = |t: Time| t.limits().timeout;
+        assert!(most(Time::Told(Duration::from_secs(3600))) > Duration::from_secs(3600));
+        assert_eq!(most(Limits::new(Duration::from_secs(9)).into()), Duration::from_secs(9));
     }
 
     /// `main` with `a.txt` changed after the branch `fix/x` (which changed `b.txt`) and `fix/y` (which changed `a.txt` the other way)

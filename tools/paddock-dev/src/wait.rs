@@ -52,6 +52,10 @@ pub const REPORT_EVERY: Duration = Duration::from_secs(30);
 pub const MAX_CONSECUTIVE_ERRORS: u32 = 5;
 /// The longest pause between two looks while the server does not answer: the interval doubles per failed look up to this.
 pub const MAX_OUTAGE_PAUSE: Duration = Duration::from_secs(60);
+/// The shortest pause after a look that is counted: a short fault of this machine is given 20 s before [`MAX_CONSECUTIVE_ERRORS`] is reached.
+const FEW_PAUSE: Duration = Duration::from_secs(5);
+/// When it is said that something comes unusually late ([`Policy::soon`]). It ends nothing.
+pub const UNUSUAL_AFTER: Duration = Duration::from_secs(300);
 /// The longest `--max` accepted: a day. Longer means the caller should not be waiting in a loop.
 pub const MAX_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
 /// The shortest poll interval, so a typo cannot spin a core.
@@ -98,6 +102,53 @@ impl Clock for SystemClock {
     fn now_unix(&self) -> Option<u64> {
         use paddock_env::clock::Clock as _;
         Some(paddock_env::clock::SystemClock.unix_secs())
+    }
+}
+
+/// The last moment of a command: its `--max`, on the command's own clock. Only [`begin`] makes one, and it can only be made earlier: so each
+/// wait and each question inside the command ends with the command, and none has a time of its own beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Until(Duration);
+
+impl Until {
+    /// The moment on the command's clock, as [`wait_for`] takes it.
+    pub fn on_clock(self) -> Duration {
+        self.0
+    }
+    /// What is left.
+    pub fn left(self, clock: &dyn Clock) -> Duration {
+        self.0.saturating_sub(clock.elapsed())
+    }
+    /// In `most` from now, or this moment when it comes first.
+    #[must_use]
+    pub fn sooner(self, clock: &dyn Clock, most: Duration) -> Until {
+        Until(self.0.min(clock.elapsed().saturating_add(most)))
+    }
+    /// For a test with a clock of its own.
+    #[cfg(test)]
+    pub(crate) fn test(at: Duration) -> Until {
+        Until(at)
+    }
+}
+
+/// What a command waits and asks with, all three with one end.
+pub struct Begun {
+    /// The command's clock.
+    pub clock: SystemClock,
+    /// Its last moment, for every wait on that clock.
+    pub until: Until,
+    /// Its questions to the server; none goes on longer.
+    pub http: CurlUntil,
+}
+
+/// Begins a command's `--max`, now.
+pub fn begin(max: Duration) -> Begun {
+    let now = Instant::now();
+    Begun {
+        clock: SystemClock(now),
+        until: Until(max),
+        // Too far away for this clock is no end.
+        http: CurlUntil(now.checked_add(max)),
     }
 }
 
@@ -233,6 +284,9 @@ pub struct Policy {
     /// With `outlasts`: a failed look that keeps the count of [`MAX_CONSECUTIVE_ERRORS`] looks all the same (a 401 before any good look:
     /// Gitea refused valid tokens for 2.5 minutes, runs 9284 to 9321, but a wrong token is not worth the whole `--max`).
     pub few_looks: fn(&str) -> bool,
+    /// What is waited for comes within seconds. So the looks grow rarer the longer it takes, and after [`UNUSUAL_AFTER`] a warning says what
+    /// to do.
+    pub soon: bool,
 }
 
 fn never(_: &str) -> bool {
@@ -249,6 +303,7 @@ impl Policy {
             outlasts: false,
             permanent: never,
             few_looks: always,
+            soon: false,
         }
     }
     /// For a question to the CI server about something that is there or will be: a server that is away is waited out. A forbidden token and
@@ -258,6 +313,14 @@ impl Policy {
             outlasts: true,
             permanent: |e| matches!(http_status(e), Some(403 | 404)),
             few_looks: |e| http_status(e) == Some(401) || is_refused(e) || never_asked(e),
+            soon: false,
+        }
+    }
+    /// [`Policy::server`] for something that the server shows within seconds: a run just dispatched, a rerun just asked for.
+    pub const fn soon() -> Policy {
+        Policy {
+            soon: true,
+            ..Policy::server()
         }
     }
 }
@@ -333,6 +396,8 @@ pub fn wait_for(probe: &mut dyn Probe, clock: &mut dyn Clock, max: Duration, int
             std::process::id()
         ),
     );
+    let begun = clock.elapsed();
+    let mut warned = false;
     let mut last: String;
     let mut errors = 0u32;
     // Failed looks of the count-only kind in a row (a probe that waits a server out counts these apart, so one 401 after timeouts is one).
@@ -373,7 +438,12 @@ pub fn wait_for(probe: &mut dyn Probe, clock: &mut dyn Clock, max: Duration, int
             Ok(Poll::Pending(detail)) => {
                 errors = 0;
                 few = 0;
-                pause = interval;
+                pause = if probe.policy().soon {
+                    // A twentieth of the time so far: about 40 looks in the first minute, and 60 more until 20 minutes.
+                    (clock.elapsed().saturating_sub(begun) / 20).min(MAX_OUTAGE_PAUSE).max(interval)
+                } else {
+                    interval
+                };
                 last = detail;
             }
             Ok(Poll::Held(detail)) => {
@@ -409,10 +479,24 @@ pub fn wait_for(probe: &mut dyn Probe, clock: &mut dyn Clock, max: Duration, int
                         .saturating_mul(1 << (errors - 1).min(6))
                         .min(MAX_OUTAGE_PAUSE)
                         .max(interval);
+                } else if policy.outlasts {
+                    pause = interval.max(FEW_PAUSE);
                 }
             }
         }
         let now = clock.elapsed();
+        if probe.policy().soon && !warned && now.saturating_sub(begun) >= UNUSUAL_AFTER {
+            warned = true;
+            paddock_cli::note(
+                log,
+                &format!(
+                    "::warning::wait: {} usually takes seconds, and {} have passed: {last}. It is still looked for. Next: {}",
+                    probe.describe(),
+                    fmt_duration(now.saturating_sub(begun)),
+                    probe.next_step()
+                ),
+            );
+        }
         if now >= max {
             paddock_cli::note(log, &format!("wait: limit {} reached; last seen: {last}", fmt_duration(max)));
             return Outcome::TimedOut { last, max };
@@ -778,7 +862,7 @@ impl Probe for RunEndProbe<'_> {
     }
 }
 
-fn truncate(s: &str, max: usize) -> String {
+pub(crate) fn truncate(s: &str, max: usize) -> String {
     // A control character (an escape sequence in a log line) never reaches the terminal.
     let clean = |c: char| if c.is_control() { ' ' } else { c };
     if s.chars().count() <= max {
@@ -1026,10 +1110,13 @@ impl CurlOnce {
         .to_vec();
         args.extend(SILENT_SERVER.map(String::from));
         args.extend(["--max-filesize".into(), max_bytes.to_string()]);
-        if let Some(seconds) = most {
-            args.extend(["--max-time".into(), seconds.to_string()]);
-        }
+        args.extend(CurlOnce::whole_time(most));
         args
+    }
+
+    fn whole_time(most: Option<u32>) -> Vec<String> {
+        most.map(|seconds| vec!["--max-time".into(), seconds.to_string()])
+            .unwrap_or_default()
     }
 
     /// One request through curl; a body is sent as JSON through the config on standard input (never an argument). It goes on while bytes come:
@@ -1112,6 +1199,7 @@ impl Http for CurlOnce {
             .args(["-q", "-sS", "-o", "/dev/null", "-w", "%{http_code} %{redirect_url}", "-K", "-"])
             .args(SILENT_SERVER)
             .args(["--connect-timeout", CONNECT_TIMEOUT_SECS])
+            .args(CurlOnce::whole_time(self.most()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1138,7 +1226,7 @@ impl Http for CurlOnce {
 
     fn send_json(&mut self, method: &str, url: &str, token: &str, body: Option<&Value>) -> Result<Value, String> {
         let text = body.map(Value::to_string);
-        let answer = CurlOnce::request(method, url, token, "application/json", text.as_deref(), 16 << 20, None)?;
+        let answer = CurlOnce::request(method, url, token, "application/json", text.as_deref(), 16 << 20, self.most())?;
         if answer.iter().all(u8::is_ascii_whitespace) {
             return Ok(Value::Null);
         }
@@ -1187,6 +1275,17 @@ fn curl_exit(error: &str) -> Option<u32> {
 /// (6 resolve, 7 connect, 28 timeout, 52 empty reply, 56 receive; the 2026-11-27 18:00 outage was connect timeouts).
 fn is_blip(error: &str) -> bool {
     http_status(error).is_some_and(|s| s >= 500) || curl_exit(error).is_some_and(|c| matches!(c, 6 | 7 | 28 | 52 | 56))
+}
+
+/// Whether a write that failed surely did nothing: the server said no (4xx), or the question never reached it. After anything else, such as a
+/// proxy's 502, a line that broke or no answer at all, it may have done it all the same.
+pub(crate) fn surely_not_done(error: &str) -> bool {
+    match (http_status(error), curl_exit(error)) {
+        (Some(status), _) => (400..500).contains(&status) && status != 408,
+        // Its settings, the address, no such host, no connection.
+        (None, Some(code)) => matches!(code, 1..=3 | 5..=7),
+        (None, None) => error.starts_with("cannot start curl"),
+    }
 }
 
 /// A failure on this side: curl didn't start, or it refused what we told it (1 protocol, 2 start, 3 address). An answer that is no JSON is the
@@ -1307,25 +1406,39 @@ impl<H: Http> Http for Retrying<'_, H> {
     }
 }
 
-/// The real HTTP for every caller: [`CurlOnce`] under [`Retrying`], the good-answer count shared by the whole process.
+/// The real HTTP for every caller without a last moment: [`CurlOnce`] under [`Retrying`], the good-answer count shared by the whole process.
 pub struct CurlHttp;
 
-/// [`CurlHttp`] for reads that must be over at a given moment, pauses and curl's own time included. It cannot write.
-pub struct CurlUntil(Instant);
+/// [`CurlHttp`] for questions that must be over at a given moment, pauses and curl's own time included (`None`: no such moment). A write that
+/// this cuts off may have reached the server all the same.
+pub struct CurlUntil(Option<Instant>);
 
 impl CurlUntil {
     /// From now on, for `most`.
     pub fn after(most: Duration) -> CurlUntil {
         // clock: matter — a person waits for the page, which then names what was not read
-        CurlUntil(Instant::now() + most)
+        CurlUntil(Instant::now().checked_add(most))
+    }
+
+    /// One try per question, with the same last moment: for a wait that itself asks again.
+    fn once(&self) -> CurlOnce {
+        CurlOnce { until: self.0 }
     }
 
     fn layer(&self) -> Retrying<'static, CurlOnce> {
         let until = self.0;
-        let mut layer = CurlHttp::retrying();
-        layer.inner.until = Some(until);
-        // clock: matter — a person waits for the page, which then names what was not read
-        layer.time_for = Box::new(move |pause| Instant::now() + pause < until);
+        let begun = Instant::now();
+        let mut layer = Retrying::new(
+            self.once(),
+            &GOOD_ANSWERS,
+            Box::new(std::thread::sleep),
+            Box::new(|line| {
+                paddock_cli::note(&mut std::io::stderr(), &format!("http: {line}"));
+            }),
+            Box::new(move || begun.elapsed()),
+        );
+        // clock: matter — the caller's own last moment: a person waits for the page, or it is the command's `--max`
+        layer.time_for = Box::new(move |pause| until.is_none_or(|until| Instant::now() + pause < until));
         layer
     }
 }
@@ -1346,20 +1459,11 @@ impl Http for CurlUntil {
     fn get_bytes(&mut self, url: &str, token: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
         self.layer().get_bytes(url, token, max_bytes)
     }
-}
-
-impl CurlHttp {
-    fn retrying() -> Retrying<'static, CurlOnce> {
-        let begun = Instant::now();
-        Retrying::new(
-            CurlOnce::default(),
-            &GOOD_ANSWERS,
-            Box::new(std::thread::sleep),
-            Box::new(|line| {
-                paddock_cli::note(&mut std::io::stderr(), &format!("http: {line}"));
-            }),
-            Box::new(move || begun.elapsed()),
-        )
+    fn get_redirect(&mut self, url: &str, token: &str) -> Result<Option<String>, String> {
+        self.layer().get_redirect(url, token)
+    }
+    fn send_json(&mut self, method: &str, url: &str, token: &str, body: Option<&Value>) -> Result<Value, String> {
+        self.layer().send_json(method, url, token, body)
     }
 }
 
@@ -1376,25 +1480,25 @@ fn together<T: Send>(urls: &[String], read: impl Fn(&str) -> Result<T, String> +
 
 impl Http for CurlHttp {
     fn get_json(&mut self, url: &str, token: &str) -> Result<Value, String> {
-        CurlHttp::retrying().get_json(url, token)
+        CurlUntil(None).get_json(url, token)
     }
     fn get_json_many(&mut self, urls: &[String], token: &str) -> Vec<Result<Value, String>> {
-        together(urls, |u| CurlHttp::retrying().get_json(u, token))
+        CurlUntil(None).get_json_many(urls, token)
     }
     fn get_text_many(&mut self, urls: &[String], token: &str) -> Vec<Result<String, String>> {
-        together(urls, |u| CurlHttp::retrying().get_text(u, token))
+        CurlUntil(None).get_text_many(urls, token)
     }
     fn get_text(&mut self, url: &str, token: &str) -> Result<String, String> {
-        CurlHttp::retrying().get_text(url, token)
+        CurlUntil(None).get_text(url, token)
     }
     fn get_bytes(&mut self, url: &str, token: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
-        CurlHttp::retrying().get_bytes(url, token, max_bytes)
+        CurlUntil(None).get_bytes(url, token, max_bytes)
     }
     fn get_redirect(&mut self, url: &str, token: &str) -> Result<Option<String>, String> {
-        CurlHttp::retrying().get_redirect(url, token)
+        CurlUntil(None).get_redirect(url, token)
     }
     fn send_json(&mut self, method: &str, url: &str, token: &str, body: Option<&Value>) -> Result<Value, String> {
-        CurlOnce::default().send_json(method, url, token, body)
+        CurlUntil(None).send_json(method, url, token, body)
     }
 }
 
@@ -1469,11 +1573,9 @@ pub fn command(args: &WaitArgs) -> Result<Report, CliError> {
     let var = crate::process_env::var;
     let here = repo_here();
     let presence = |id: ProcessId| id.presence();
+    let mut begun = begin(parse_duration(&args.max).map_err(usage)?);
     // One look per poll: the probe holds through a refusal itself, in step with `--max` and its clock.
-    // clock: matter — the caller's `--max`: a server that holds one look can't hold the wait longer
-    // conformance: dropped-error — the wait reads `--max` itself before its first look, and says what is wrong with it
-    let until = parse_duration(&args.max).ok().and_then(|max| Instant::now().checked_add(max));
-    let mut http = CurlOnce { until };
+    let mut http = begun.http.once();
     let mut reach = crate::health::CurlReach;
     let vars: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
     let services = wait_services(&args.server, &vars);
@@ -1488,7 +1590,7 @@ pub fn command(args: &WaitArgs) -> Result<Report, CliError> {
         worktree: here.as_ref().and_then(|h| real_worktree_locks(h, &presence)),
         health: args.ci_run.map(|_| Health::new(services, &mut reach)),
     };
-    run_with(args, env, &mut SystemClock::new(), &mut std::io::stderr())
+    run_with(args, env, &mut begun.clock, &mut std::io::stderr())
 }
 
 /// The services a `--ci-run` wait holds on: Gitea only. Reading a run's state needs nothing else, so RustFS being down must not
@@ -2342,6 +2444,40 @@ mod tests {
         let e = CurlUntil::after(Duration::from_secs(1)).get_json(&url, "").unwrap_err();
         assert!(is_down(&e) && e.contains("kept failing"), "{e}");
         assert!(begun.elapsed() < paddock_proc::STALL, "{:?}", begun.elapsed());
+        // A command's `--max` ends its writes and its other questions as well. The answer to a write is lost then, not the write.
+        let mut command = begin(Duration::from_secs(1));
+        let e = command.http.post_json(&url, "", &json!({})).unwrap_err();
+        assert!(!surely_not_done(&e), "{e}");
+        command.http.get_redirect(&url, "").unwrap_err();
+        assert!(begun.elapsed() < paddock_proc::STALL, "{:?}", begun.elapsed());
+    }
+
+    /// The end of a command only ever comes nearer.
+    #[test]
+    fn a_last_moment_is_the_commands_and_can_only_come_sooner() {
+        let s = Duration::from_secs;
+        let mut clock = FakeClock::default();
+        clock.sleep(s(40));
+        let until = Until::test(s(60));
+        assert_eq!(until.left(&clock), s(20));
+        assert_eq!(until.sooner(&clock, s(5)).on_clock(), s(45));
+        assert_eq!(until.sooner(&clock, s(500)), until);
+        clock.sleep(s(100));
+        assert_eq!(until.left(&clock), Duration::ZERO);
+        assert_eq!(until.sooner(&clock, s(5)), until, "no time comes back");
+    }
+
+    /// Nothing listens for a moment, or curl can't start: five looks a second apart would end a wait of hours after four seconds.
+    #[test]
+    fn a_look_that_is_counted_is_not_repeated_at_once() {
+        let mut http = FakeHttp {
+            answers: vec![Err("cannot start curl: too many open files".into())],
+            urls: vec![],
+        };
+        let mut probe = CiRunProbe::new(&mut http, "https://ci.example", "o/r", 77, "tok".into());
+        let (o, log, clock) = go(&mut probe, 3600, 1);
+        assert!(matches!(o, Outcome::Broken { .. }), "{o:?}\n{log}");
+        assert_eq!(clock.sleeps, [Duration::from_secs(5); 4], "20 seconds in all");
     }
 
     /// The real bulk reader (`get_json_many`) asks together: three requests are held by the server until all three have arrived, so a

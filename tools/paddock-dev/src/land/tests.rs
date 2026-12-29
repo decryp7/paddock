@@ -81,7 +81,7 @@ struct Fake {
     /// The budget each wait was given, in order.
     budgets: Vec<Duration>,
     faults: VecDeque<Faults>,
-    dispatch: Result<u64, String>,
+    dispatch: Result<u64, NoRun>,
     /// What the server answers to a cancel.
     cancel: Result<String, String>,
     /// The red run a failed-only round would rerun (decision 759), when one is due.
@@ -308,7 +308,7 @@ impl Ports for Fake {
         self.log("verdict");
         next(&mut self.ci)
     }
-    fn dispatch(&mut self, branch: &str, _: &str) -> Result<u64, String> {
+    fn dispatch(&mut self, branch: &str, _: &str) -> Result<u64, NoRun> {
         self.log(format!("dispatch {branch}"));
         self.dispatch.clone()
     }
@@ -344,7 +344,7 @@ impl Ports for Fake {
         self.log(format!("only-main {} {}", &from[..1], &to[..1]));
         Ok(self.only_main)
     }
-    fn dispatch_round(&mut self, branch: &str, _: &str, since: u64) -> Result<u64, String> {
+    fn dispatch_round(&mut self, branch: &str, _: &str, since: u64) -> Result<u64, NoRun> {
         self.log(format!("round {branch} since {since}"));
         Ok(11)
     }
@@ -769,6 +769,29 @@ fn a_wait_has_the_landings_whole_max_is_not_repeated_and_names_the_exact_next_co
     let Ended::Stopped { next, .. } = &e else { unreachable!() };
     assert!(next.contains("./dev land fix/x"), "{next}");
     assert_eq!(f.calls.iter().filter(|c| *c == "wait 5").count(), 1, "{:?}", f.calls);
+    assert_eq!(f.budgets, [f.wait_total], "the whole of it");
+}
+
+/// A run that is there, or may be, and that nobody saw: the next step never says that sending again is safe.
+#[test]
+fn a_dispatch_whose_run_is_not_known_says_to_look_for_it_first() {
+    for perhaps_sent in [true, false] {
+        let mut f = Fake {
+            ci: VecDeque::from([CiState::NoRun("no run of this head".into())]),
+            dispatch: Err(NoRun {
+                why: "ci dispatch ended exit 6: the run with dispatch id 0123456789abcdef.full.landing was not found".into(),
+                perhaps_sent,
+            }),
+            ..Fake::default()
+        };
+        let e = land(&mut f);
+        assert_eq!(stopped_at(&e), Some((Step::Dispatch, StopKind::NotMeasured)), "{e:?}");
+        let Ended::Stopped { next, why, .. } = &e else { unreachable!() };
+        assert!(why.contains("0123456789abcdef.full.landing"), "{why}");
+        assert_eq!(next.contains("don't dispatch or land again yet"), perhaps_sent, "{next}");
+        assert_eq!(next.contains("safe to repeat"), !perhaps_sent, "{next}");
+        assert!(next.contains("./dev land"), "{next}");
+    }
 }
 
 #[test]
@@ -2458,7 +2481,16 @@ fn the_stale_base_warning_of_a_dispatch_is_found_in_its_output_for_the_console()
     };
     let warning = search.stale_warning().unwrap();
     let output = format!("landing run: testing the diff\n{warning}\nrun 12\n");
-    assert_eq!(stale_base_lines(&output), vec![warning.as_str()]);
+    assert_eq!(Warnings::default().in_piece(&output), [warning.as_str()]);
     // Positive control: a dispatch whose base is main's newest prints none.
-    assert!(stale_base_lines("landing run: testing the diff from abc\nrun 12\n").is_empty());
+    assert!(
+        Warnings::default()
+            .in_piece("landing run: testing the diff from abc\nrun 12\n")
+            .is_empty()
+    );
+    // A line that comes in two pieces is shown once, whole.
+    let (a, b) = output.split_at(output.find(&warning).unwrap() + 15);
+    let mut seen = Warnings::default();
+    assert!(seen.in_piece(a).is_empty());
+    assert_eq!(seen.in_piece(b), [warning]);
 }

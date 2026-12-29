@@ -7,6 +7,7 @@ use super::time::ts;
 use crate::http::Http;
 use crate::job_outcome::JobOutcome;
 use crate::plan_since::{GiteaRuns, RunJob};
+use crate::wait::truncate;
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -82,15 +83,18 @@ pub struct RunsPage {
 }
 
 impl RunsPage {
-    /// The page of a `GET .../runs` answer (`Null`: an empty page).
-    fn from_json(body: &Value) -> RunsPage {
-        RunsPage {
-            runs: body["workflow_runs"]
-                .as_array()
-                .map(|a| a.iter().map(RunInfo::from_json).collect())
-                .unwrap_or_default(),
+    /// The page of a `GET .../runs` answer. An answer without a list is no empty list.
+    fn from_json(body: &Value) -> Result<RunsPage, String> {
+        let Some(runs) = body["workflow_runs"].as_array() else {
+            return Err(format!(
+                "the server's answer holds no list of runs: {}",
+                truncate(&body.to_string(), 200)
+            ));
+        };
+        Ok(RunsPage {
+            runs: runs.iter().map(RunInfo::from_json).collect(),
             total: body["total_count"].as_u64().unwrap_or(0),
-        }
+        })
     }
 }
 
@@ -600,7 +604,7 @@ impl<'a> Client<'a> {
         // The list of a repository is there, however short: a missing one is a wrong name or a token without access, not "no runs" (ER-33).
         let body = self.retry(|c| c.http.get_json(&url, &c.token))?;
         let body = body.ok_or("the server shows no list of runs here: a wrong repository name, or a token without access to it")?;
-        Ok(RunsPage::from_json(&body))
+        RunsPage::from_json(&body)
     }
 
     /// Pages `pages` of the run list, asked together ([`Http::get_json_many`]): one result per page, in order, an empty page for a
@@ -612,8 +616,11 @@ impl<'a> Client<'a> {
             .get_json_many(&urls, &self.token)
             .into_iter()
             .map(|r| match r {
-                Ok(body) => Ok(RunsPage::from_json(&body)),
-                Err(e) if is_not_found(&e) => Ok(RunsPage::from_json(&Value::Null)),
+                Ok(body) => RunsPage::from_json(&body),
+                Err(e) if is_not_found(&e) => Ok(RunsPage {
+                    runs: Vec::new(),
+                    total: 0,
+                }),
                 Err(e) => Err(e),
             })
             .collect()

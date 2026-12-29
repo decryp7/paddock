@@ -67,13 +67,52 @@ pub fn dispatch_args(branch: &str, main: Option<&str>, max: &str, since: Option<
     args.extend(["--max".to_string(), max.to_string()]);
     args
 }
-/// The stale-base warnings in the output of a dispatch ([`crate::ci_runs::green::STALE_BASE_MARK`]: one function words them for the dispatch
-/// and the plan), for the console of `./dev land`, whose dispatch output goes to a file.
-pub fn stale_base_lines(output: &str) -> Vec<&str> {
-    output
-        .lines()
-        .filter(|l| l.contains(crate::ci_runs::green::STALE_BASE_MARK))
-        .collect()
+/// The warnings of a step, for the console of `./dev land` while the step's output goes to a file: an old base, or a run that nobody finds.
+#[derive(Default)]
+pub struct Warnings {
+    /// The end of what was read, until its line is whole.
+    rest: String,
+}
+
+impl Warnings {
+    /// The whole warning lines in `more`, the next piece of the output.
+    pub fn in_piece(&mut self, more: &str) -> Vec<String> {
+        self.rest.push_str(more);
+        let whole = self.rest.rfind('\n').map_or(0, |at| at + 1);
+        let lines: String = self.rest.drain(..whole).collect();
+        lines.lines().filter(|l| l.contains("::warning::")).map(str::to_string).collect()
+    }
+}
+
+/// Why a dispatch gave no run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoRun {
+    /// What the command said.
+    pub why: String,
+    /// It was sent, or may have been: another one could be a second run of the same commit.
+    pub perhaps_sent: bool,
+}
+
+impl From<String> for NoRun {
+    fn from(why: String) -> NoRun {
+        NoRun { why, perhaps_sent: false }
+    }
+}
+
+fn no_run(step: Step, branch: &str) -> impl Fn(NoRun) -> Stop + '_ {
+    move |no: NoRun| {
+        if !no.perhaps_sent {
+            return not_measured(step)(no.why);
+        }
+        stop(
+            step,
+            StopKind::NotMeasured,
+            no.why,
+            format!(
+                "don't dispatch or land again yet: look on the server's Actions page for the run with the dispatch id above in its title. When it is there, `./dev land {branch}` waits on it. When it is not there although the server answers well, `./dev land {branch}` starts one"
+            ),
+        )
+    }
 }
 
 use std::fmt;
@@ -372,7 +411,7 @@ pub trait Ports {
     /// The landing verdict of `head`, and any run of it still going.
     fn ci_state(&mut self, head: &str) -> CiState;
     /// Dispatches one full `ci.yml` run on `branch` (at `head`): the run id.
-    fn dispatch(&mut self, branch: &str, head: &str) -> Result<u64, String>;
+    fn dispatch(&mut self, branch: &str, head: &str) -> Result<u64, NoRun>;
     /// Cancels `run`, which this landing started: what the server answered.
     fn cancel(&mut self, run: u64) -> Result<String, String>;
     /// Waits for `run` to end (one wait, ended at `budget` at the latest).
@@ -388,7 +427,7 @@ pub trait Ports {
     /// the walk rule 54's member records use ([`crate::ci_runs::rule54::member::chain`]).
     fn only_main_merges(&mut self, from: &str, to: &str) -> Result<bool, String>;
     /// Dispatches the failed-only round of `branch` (`since_run` = `since`): the run id.
-    fn dispatch_round(&mut self, branch: &str, head: &str, since: u64) -> Result<u64, String>;
+    fn dispatch_round(&mut self, branch: &str, head: &str, since: u64) -> Result<u64, NoRun>;
     /// Whether finished `run` ended green.
     fn run_green(&mut self, run: u64) -> Result<bool, String>;
     /// Why `run` failed.
@@ -1846,7 +1885,7 @@ fn dispatch_full(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &st
     let run = traced(ports, ev, Step::Dispatch, branch, &what, |p| {
         p.dispatch(branch, head)
             .map(|r| (r, format!("run {r}")))
-            .map_err(not_measured(Step::Dispatch))
+            .map_err(no_run(Step::Dispatch, branch))
     })?;
     ev.ci_run(branch);
     Ok(run)
@@ -1979,7 +2018,7 @@ fn failed_only_round(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head:
         |p| {
             p.dispatch_round(branch, head, red)
                 .map(|r| (r, format!("round {r}")))
-                .map_err(not_measured(Step::Round))
+                .map_err(no_run(Step::Round, branch))
         },
     )?;
     ev.ci_run(branch);

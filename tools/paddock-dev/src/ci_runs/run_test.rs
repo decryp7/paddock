@@ -1224,8 +1224,9 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
         return new::command(a);
     }
     let hint = "Run `./dev ci run-test --help`.";
-    let started = std::time::Instant::now();
     let req = parse(a).map_err(|e| CliError::usage(e).with_hint(hint))?;
+    // One end for the whole command: the waits, the questions and the search.
+    let mut begun = crate::wait::begin(req.max);
     let token = super::token_from(crate::process_env::var("GITEA_TOKEN"))
         .map_err(|e| e.with_hint("The dispatch needs a token that can write Actions."))?;
     let root = a
@@ -1243,7 +1244,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
         })?;
     let knows_input = check_tree(&|p| git.text_at(&at, p), &req).map_err(|e| CliError::usage(e).with_hint(hint))?;
     let tool = choose_tool(&req, knows_input, &|| crate::tool_cache::main_hash(&root), &mut |hash| {
-        is_published(&mut crate::wait::CurlHttp, &a.server, &token, req.os, hash)
+        is_published(&mut begun.http, &a.server, &token, req.os, hash)
     })
     .map_err(|e| CliError::failure(format!("not dispatched: {e}.")).with_hint(hint))?;
     // ER-27: one start and one end line, sharing the request as their key.
@@ -1251,6 +1252,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
     let key = format!("{} {} on {} x{}{path}", req.os.input(), req.what(), req.git_ref, req.stress);
     eprintln!("run-test: the job runs with {tool}");
     eprintln!("run-test: start {key} (max {}, {})", crate::wait::fmt_duration(req.max), utc_now());
+    let started = std::time::Instant::now();
     let end = |outcome: &str| {
         eprintln!(
             "run-test: end {key}: {outcome} after {} ({})",
@@ -1258,15 +1260,15 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
             utc_now()
         );
     };
-    let left = |what: &str| {
-        req.max.checked_sub(started.elapsed()).filter(|d| !d.is_zero()).ok_or_else(|| {
+    let left = |clock: &crate::wait::SystemClock, what: &str| {
+        Some(begun.until.left(clock)).filter(|d| !d.is_zero()).ok_or_else(|| {
             end("not measured");
             CliError::failure(format!("--max {} passed before {what}.", crate::wait::fmt_duration(req.max)))
                 .with_hint("Run it again with a longer --max.")
         })
     };
     // The train always goes first (as `ci dispatch`): a train's CI sequence holds the runners while its reservation is held.
-    match super::reservation::wait_real(left("the train reservation was free")?, &mut std::io::stderr()) {
+    match super::reservation::wait_real(left(&begun.clock, "the train reservation was free")?, &mut std::io::stderr()) {
         Ok(super::reservation::Free::Yes { .. }) => {}
         Ok(super::reservation::Free::StillHeld { holder }) => {
             end("not dispatched");
@@ -1280,7 +1282,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
             return Err(CliError::failure(e).with_hint("Set PADDOCK_TRAIN_CI_LOCK_ROOT, or check `./dev places`."));
         }
     }
-    let mut http = crate::wait::CurlHttp;
+    left(&begun.clock, "the dispatch")?;
     let d = crate::queue::real::HeldDispatch {
         target: super::dispatch::Target {
             server: &a.server,
@@ -1289,18 +1291,16 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
         },
         root: &root,
         git_ref: &req.git_ref,
-        max_wait: left("the dispatch")?,
-        find_max: left("the dispatch")?,
-        find_interval: super::dispatch::FIND_INTERVAL,
+        until: begun.until,
     };
     let mut reach = crate::health::CurlReach;
     let mut health = crate::health::Health::new(crate::health::real_services(&a.server, "run-test", false), &mut reach);
     let sent = crate::queue::real::dispatch_held(
-        &mut http,
+        &mut begun.http,
         &d,
         WORKFLOW,
         &req.inputs(&tool),
-        &mut super::dispatch::system_clock(),
+        &mut begun.clock,
         Some(&mut health),
         &mut std::io::stderr(),
     );
@@ -1317,7 +1317,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
         }
         Ok(crate::queue::ports::Sent::Lost(why)) => {
             end("not measured");
-            return Err(CliError::failure(format!("dispatched, but its run was not found: {why}."))
+            return Err(CliError::failure(format!("{why}."))
                 .with_hint("Do not dispatch again: find the run with the dispatch id in its title on the server's Actions page."));
         }
         Err(e) => {
@@ -1328,15 +1328,9 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
     };
     // The handle first, so a caller that is stopped during the wait still has it (ER-51).
     println!("run {run}");
-    let within = left("the run was started")?;
-    let mut probe = crate::wait::CiRunProbe::new(&mut http, &a.server, &a.repo, run, token.clone());
-    match crate::wait::wait_for(
-        &mut probe,
-        &mut super::dispatch::system_clock(),
-        within,
-        POLL,
-        &mut std::io::stderr(),
-    ) {
+    left(&begun.clock, "the run was started")?;
+    let mut probe = crate::wait::CiRunProbe::new(&mut begun.http, &a.server, &a.repo, run, token.clone());
+    match crate::wait::wait_for(&mut probe, &mut begun.clock, begun.until.on_clock(), POLL, &mut std::io::stderr()) {
         crate::wait::Outcome::Done { .. } | crate::wait::Outcome::Failed { .. } => {}
         crate::wait::Outcome::TimedOut { last, .. } => {
             end("not measured");
@@ -1353,7 +1347,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
         }
     }
     let read = if req.rehearsal { read_rehearsal } else { read };
-    let report = read(&mut Client::new(&mut http, &a.server, &a.repo, &token), run, req.stress).map_err(|e| {
+    let report = read(&mut Client::new(&mut begun.http, &a.server, &a.repo, &token), run, req.stress).map_err(|e| {
         end("not measured");
         CliError::failure(format!("run {run} could not be read: {e}.")).with_hint("Check the network, then read the run on the server.")
     })?;

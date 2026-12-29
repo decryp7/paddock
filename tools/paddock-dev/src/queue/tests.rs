@@ -3034,9 +3034,7 @@ fn adapter_dispatch(server: &mut Server, root: &Path, git_ref: &str) -> (Result<
         target,
         root,
         git_ref,
-        max_wait: std::time::Duration::from_secs(60),
-        find_max: std::time::Duration::from_secs(30),
-        find_interval: std::time::Duration::from_secs(5),
+        until: crate::wait::Until::test(std::time::Duration::from_secs(60)),
     };
     let mut log = Vec::new();
     let mut clock = StepClock(std::time::Duration::ZERO);
@@ -3095,9 +3093,7 @@ fn the_real_adapter_waits_for_a_landing_that_holds_the_lock_before_it_sends_a_st
             },
             root: root.path(),
             git_ref: "run-test/x",
-            max_wait: std::time::Duration::from_secs(60),
-            find_max: std::time::Duration::from_secs(30),
-            find_interval: std::time::Duration::from_secs(5),
+            until: crate::wait::Until::test(std::time::Duration::from_secs(60)),
         };
         let mut log = Vec::new();
         let mut clock = StepClock(std::time::Duration::ZERO);

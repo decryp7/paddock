@@ -7,9 +7,8 @@ use crate::active_apps::{ActiveApps, FILE as ACTIVE_FILE};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::dispatch;
 use crate::http::Http;
-use crate::queue::ports::Sent;
-use crate::queue::real::{Child, GitTrain, HeldDispatch, dispatch_held};
-use crate::wait::{CurlHttp, Outcome, Poll, Probe, wait_for};
+use crate::queue::real::{Child, GitTrain, HeldDispatch, Posted, post_held};
+use crate::wait::{Clock, CurlHttp, Outcome, Poll, Probe, Until, wait_for};
 use paddock_cli::{CliError, Exit, Report};
 use serde_json::json;
 use std::path::Path;
@@ -147,7 +146,7 @@ struct AttemptProbe<'a, 'b> {
 
 impl Probe for AttemptProbe<'_, '_> {
     fn policy(&self) -> crate::wait::Policy {
-        crate::wait::Policy::server()
+        crate::wait::Policy::soon()
     }
     fn describe(&self) -> String {
         format!("run {} to start attempt {}", self.run, self.after + 1)
@@ -182,10 +181,10 @@ pub struct HttpPorts<'a> {
     pub token: &'a str,
     /// The checkout whose workflow files are read.
     pub root: &'a Path,
-    /// The longest one wait takes.
-    pub max: Duration,
-    /// When the command started (monotonic): the wait phase's one deadline is counted from it.
-    pub started: std::time::Instant,
+    /// The command's clock and its one last moment, for every dispatch, search, wait and rerun.
+    pub clock: &'a mut dyn Clock,
+    /// See `clock`.
+    pub until: Until,
     /// The state folder and the tip whose running record names each dispatched run ([`super::record::dispatched`]).
     pub record: Option<(&'a Path, &'a str)>,
 }
@@ -202,7 +201,7 @@ impl Ports for HttpPorts<'_> {
         }
     }
 
-    fn dispatch(&mut self, t: &Target, git_ref: &str, gates: bool) -> Sent {
+    fn dispatch(&mut self, t: &Target, git_ref: &str, gates: bool) -> Posted {
         let d = HeldDispatch {
             target: dispatch::Target {
                 server: self.server,
@@ -211,31 +210,43 @@ impl Ports for HttpPorts<'_> {
             },
             root: self.root,
             git_ref,
-            max_wait: self.max,
-            find_max: self.max,
-            find_interval: dispatch::FIND_INTERVAL,
+            until: self.until,
         };
         let inputs = crate::ci_runs::rule54::dispatch_inputs(t, gates);
-        let mut clock = dispatch::system_clock();
         let mut reach = crate::health::CurlReach;
         let mut health = crate::health::Health::new(crate::health::real_services(self.server, "rule54", false), &mut reach);
-        match dispatch_held(
+        match post_held(
             self.http,
             &d,
             &t.workflow,
             &inputs,
-            &mut clock,
+            self.clock,
             Some(&mut health),
             &mut std::io::stderr(),
         ) {
-            Ok(sent) => sent,
-            Err(e) => Sent::Refused { why: e, measured: false },
+            Ok(posted) => posted,
+            Err(e) => Posted::Refused { why: e, measured: false },
         }
+    }
+
+    fn find(&mut self, wanted: &[dispatch::Token], enough: dispatch::Enough) -> Result<dispatch::FoundRuns, String> {
+        let target = dispatch::Target {
+            server: self.server,
+            repo: self.repo,
+            token: self.token,
+        };
+        let until = match enough {
+            // So that a run that nobody finds holds up no other.
+            dispatch::Enough::All => self.until.sooner(self.clock, crate::wait::UNUSUAL_AFTER),
+            dispatch::Enough::One => self.until,
+        };
+        dispatch::find_runs(self.http, &target, wanted, enough, self.clock, until, &mut std::io::stderr())
     }
 
     fn wait(&mut self, run: u64, within: Duration) -> Waited {
         let mut probe = crate::wait::CiRunProbe::new(self.http, self.server, self.repo, run, self.token.to_string());
-        match wait_for(&mut probe, &mut dispatch::system_clock(), within, INTERVAL, &mut std::io::stderr()) {
+        let until = self.until.sooner(self.clock, within).on_clock();
+        match wait_for(&mut probe, self.clock, until, INTERVAL, &mut std::io::stderr()) {
             // A run that finished badly is read by `read`; only a wait that did not see it finish is unfinished.
             Outcome::Done { .. } | Outcome::Failed { .. } => Waited::Finished,
             Outcome::TimedOut { last, max } => Waited::Unfinished(format!("{last} after {} (--max)", crate::wait::fmt_duration(max))),
@@ -244,7 +255,7 @@ impl Ports for HttpPorts<'_> {
     }
 
     fn elapsed(&mut self) -> Duration {
-        self.started.elapsed()
+        self.clock.elapsed()
     }
 
     fn read(&mut self, run: u64) -> Result<super::RunRead, String> {
@@ -252,12 +263,22 @@ impl Ports for HttpPorts<'_> {
     }
 
     fn rerun_failed(&mut self, run: u64, after_attempt: u64, job: Option<u64>) -> Result<(), String> {
-        rerun_failed_jobs(self.http, self.server, self.repo, self.token, run, after_attempt, job, self.max)
+        rerun_failed_jobs(
+            self.http,
+            self.server,
+            self.repo,
+            self.token,
+            run,
+            after_attempt,
+            job,
+            self.clock,
+            self.until,
+        )
     }
 }
 
 /// Reruns the failed jobs of `run` (or `job` alone) through the run's own rerun URL, and returns once the server shows the next attempt
-/// (at most `within`, the caller's `--max`). The one rerun of an infra fault, shared by `ci rule54` and `./dev land` (ER-22): only this run's own
+/// (at most until the caller's last moment). The one rerun of an infra fault, shared by `ci rule54` and `./dev land` (ER-22): only this run's own
 /// URL on the configured server is posted to (ER-51: the handle, never "the newest run").
 #[allow(clippy::too_many_arguments)]
 pub fn rerun_failed_jobs(
@@ -268,28 +289,32 @@ pub fn rerun_failed_jobs(
     run: u64,
     after_attempt: u64,
     job: Option<u64>,
-    within: Duration,
+    clock: &mut dyn Clock,
+    until: Until,
 ) -> Result<(), String> {
     let url = super::super::rerun_url(server, repo, run, job);
-    http.post_json(&url, token, &json!({}))?;
+    // An answer that got lost: the next attempt shows whether it was asked for, and nothing is asked for twice.
+    let (until, doubt) = match http.post_json(&url, token, &json!({})) {
+        Ok(_) => (until, None),
+        Err(why) if crate::wait::surely_not_done(&why) => return Err(why),
+        Err(why) => (until.sooner(clock, crate::wait::UNUSUAL_AFTER), Some(why)),
+    };
+    let begun = clock.elapsed();
     let mut client = Client::new(http, server, repo, token);
     let mut probe = AttemptProbe {
         client: &mut client,
         run,
         after: after_attempt,
     };
-    match wait_for(
-        &mut probe,
-        &mut dispatch::system_clock(),
-        within,
-        Duration::from_secs(5),
-        &mut std::io::stderr(),
-    ) {
+    match wait_for(&mut probe, clock, until.on_clock(), dispatch::FIND_INTERVAL, &mut std::io::stderr()) {
         Outcome::Done { .. } => Ok(()),
         Outcome::Failed { detail, .. } => Err(detail),
         Outcome::TimedOut { last, .. } => Err(format!(
-            "whether the rerun started is not known, the server did not show it within {}: {last}",
-            crate::wait::fmt_duration(within)
+            "whether the rerun started is not known, the server did not show it within {}: {last}{}",
+            crate::wait::fmt_duration(clock.elapsed().saturating_sub(begun)),
+            doubt
+                .map(|why| format!(" (the answer to asking for it got lost: {why})"))
+                .unwrap_or_default()
         )),
         Outcome::Broken { error, .. } => Err(error),
     }
@@ -309,6 +334,7 @@ pub fn run(
     skipped: Vec<Row>,
     plan: &str,
 ) -> Result<Report, CliError> {
+    let mut begun = crate::wait::begin(max);
     let token = super::super::token_from(crate::process_env::var("GITEA_TOKEN"))
         .map_err(|e| e.with_hint("The dispatch needs a token that can write Actions and push the throwaway ref."))?;
     let scratch = crate::places::trial_dir(
@@ -355,15 +381,14 @@ pub fn run(
     // The clone is done with: the dispatches below wait for runners and another agent's trial must not wait behind them (ER-43).
     g.release_clone();
     eprintln!("rule54: pushed {git_ref} at {}", head.get(..9).unwrap_or(&head));
-    let mut http = CurlHttp;
     let mut ports = HttpPorts {
-        http: &mut http,
+        http: &mut begun.http,
         server: &a.server,
         repo: &a.repo,
         token: &token,
         root,
-        max,
-        started: std::time::Instant::now(),
+        clock: &mut begun.clock,
+        until: begun.until,
         record: Some((&state, tip)),
     };
     let mut rows = execute(targets, git_ref, gates, max, &mut ports, register, &mut std::io::stderr());

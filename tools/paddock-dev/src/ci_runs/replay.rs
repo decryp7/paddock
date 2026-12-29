@@ -1178,14 +1178,17 @@ fn a_recorded_trains_rule54_is_dispatched_beside_its_ci_run_and_another_tips_is_
     let (mut f, unfinished) = server_at(at, BU_THROWAWAY, BU_THROWAWAY_HEAD);
     assert_eq!(unfinished, [10475], "the moment holds the train's run and no rule 54 run yet");
     let (r, log) = dispatch_on(&mut f, "shell-demo-release.yml", BU_THROWAWAY);
-    assert!(matches!(r, Dispatched::Yes { waited } if waited.is_zero()), "{r:?}: {log}");
+    assert!(
+        matches!(r, Dispatched::Yes { waited, doubt: None } if waited.is_zero()),
+        "{r:?}: {log}"
+    );
     assert_eq!(f.posted().len(), 1, "one dispatch was sent");
     let other = BU_THROWAWAY.replace("397be9cfa", "8a44698a7");
     let (mut f, _) = server_at(at, &other, BU_THROWAWAY_HEAD);
     let (r, log) = dispatch_on(&mut f, "shell-demo-release.yml", &other);
     // Decision 783: the dispatcher waits for no run on a runner; it names the one in flight.
     assert!(
-        matches!(r, Dispatched::Yes { waited } if waited.is_zero()),
+        matches!(r, Dispatched::Yes { waited, doubt: None } if waited.is_zero()),
         "another tip goes at once too: {r:?}: {log}"
     );
     assert!(
@@ -1205,7 +1208,10 @@ fn a_recorded_train_is_dispatched_at_once_whatever_runs_on_the_runners() {
         let (mut f, unfinished) = server_at(at, BU_TRAIN, head);
         assert!(unfinished.contains(&10478) && unfinished.contains(&10479), "{unfinished:?}");
         let (r, log) = dispatch_on(&mut f, "ci.yml", BU_TRAIN);
-        assert!(matches!(r, Dispatched::Yes { waited } if waited.is_zero()), "{head}: {r:?}: {log}");
+        assert!(
+            matches!(r, Dispatched::Yes { waited, doubt: None } if waited.is_zero()),
+            "{head}: {r:?}: {log}"
+        );
         assert_eq!(f.posted().len(), 1, "one dispatch was sent: {log}");
     }
 }

@@ -135,10 +135,12 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     if a.landing {
         lands_as_it_is(&root, &git_ref, a.main.as_deref())?;
     }
+    let max = crate::wait::parse_duration(&a.max).map_err(|e| CliError::usage(e).with_hint(hint))?;
+    // One end for everything this command waits for and asks. A builder's trial begins it when its turn has come.
+    let mut begun = crate::wait::begin(max);
     let waits = a.trial.is_some() || !crate::ci_runs::role::of_dispatch(&git_ref, a.landing).goes_first();
-    let wait_for_trains = || -> Result<(), CliError> {
-        let max = crate::wait::parse_duration(&a.max).map_err(|e| CliError::usage(e).with_hint(hint))?;
-        match reservation::wait_real(max, &mut std::io::stderr()) {
+    let wait_for_trains = |left: std::time::Duration| -> Result<(), CliError> {
+        match reservation::wait_real(left, &mut std::io::stderr()) {
             Ok(reservation::Free::Yes { .. }) => Ok(()),
             Ok(reservation::Free::StillHeld { holder }) => Err(CliError::failure(format!(
                 "not dispatched: a train's CI sequence holds the runners ({holder})."
@@ -177,11 +179,12 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         // elsewhere). All of it comes before the trial ref is pushed, so a trial that never gets its turn leaves nothing on origin.
         if dispatch_queue::is_builder_trial(&probe_req.git_ref) {
             turn = Some(wait_for_turn(&probe_req, branch, &a.server, &a.repo, &token, &mut health)?);
+            begun = crate::wait::begin(max);
         } else {
-            wait_for_trains()?;
+            wait_for_trains(begun.until.left(&begun.clock))?;
             let mut log = std::io::stderr();
             match dispatch::yield_to_trains(
-                &mut CurlHttp,
+                &mut begun.http,
                 &dispatch::Target {
                     server: &a.server,
                     repo: &a.repo,
@@ -192,7 +195,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
                     classes: &probe_classes,
                     read: &read,
                 },
-                &mut dispatch::system_clock(),
+                &mut begun.clock,
                 &mut log,
                 None,
             ) {
@@ -205,7 +208,9 @@ fn execute(a: &Args) -> Result<Report, CliError> {
                     return Err(CliError::failure(format!("not dispatched: {last}."))
                         .with_hint("Wait for that train run with `./dev wait --ci-run <id> --max <duration>`, then dispatch again."));
                 }
-                Ok(Err(dispatch::Dispatched::Yes { .. })) => unreachable!("yield_to_trains never sends"),
+                Ok(Err(dispatch::Dispatched::Yes { .. })) => {
+                    unreachable!("yield_to_trains never sends")
+                }
                 Err(e) => {
                     eprintln!("::error::dispatch: {e}");
                     return Err(CliError::failure(e).with_hint("Check the workflow name, GITEA_TOKEN's scope and the network."));
@@ -281,17 +286,15 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     // Guard A6 (ER-51): the run is found by the token this dispatch sends, never as "the newest run".
     let dispatch_id = declare_token(&mut req, a.landing, &read).map_err(|e| CliError::usage(e).with_hint(hint))?;
     if waits && trial.is_none() {
-        wait_for_trains()?;
+        wait_for_trains(begun.until.left(&begun.clock))?;
     }
-    let mut http = CurlHttp;
-    let mut clock = dispatch::system_clock();
     // ER-51: one of the two callers of the raw dispatch; the run it starts is then found by its dispatch token (find_run below).
     #[expect(
         clippy::disallowed_methods,
         reason = "`./dev ci dispatch` holds the run it starts: find_run by the dispatch token"
     )]
     let result = dispatch::run(
-        &mut http,
+        &mut begun.http,
         &dispatch::Target {
             server: &a.server,
             repo: &a.repo,
@@ -299,11 +302,12 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         },
         &req,
         &read,
-        &mut clock,
+        &mut begun.clock,
         &mut std::io::stderr(),
         Some(&mut health),
     );
-    // A trial that was not dispatched leaves no `trial/<branch>` behind (best effort; `ci trial-prune` catches the rest).
+    // A trial that was not dispatched leaves no `trial/<branch>` behind (best effort; `ci trial-prune` catches the rest). One that may run
+    // keeps it.
     if let Some((g, trial_ref)) = &trial
         && !matches!(result, Ok(dispatch::Dispatched::Yes { .. }))
         && let Err(e) = crate::queue::real::CloneHold::take(&g.scratch, g.push_hold).and_then(|_held| trial::delete(g, trial_ref))
@@ -311,14 +315,21 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         eprintln!("::warning::trial: {trial_ref} could not be deleted after the dispatch failed ({e}); run `./dev ci trial-prune`");
     }
     match result {
-        Ok(dispatch::Dispatched::Yes { waited }) => {
+        Ok(dispatch::Dispatched::Yes { waited, doubt }) => {
             let sent = format!(
-                "Dispatched {} on {} after waiting {}.",
+                "{} {} on {} after waiting {}.",
+                if doubt.is_some() { "Perhaps dispatched" } else { "Dispatched" },
                 req.workflow,
                 req.git_ref,
                 crate::wait::fmt_duration(waited)
             );
             let Some(id) = dispatch_id else {
+                if let Some(why) = doubt {
+                    return Err(not_known(
+                        &format!("whether {} was dispatched is not known: {why}", req.workflow),
+                        &req.git_ref,
+                    ));
+                }
                 eprintln!(
                     "::warning::dispatch: {} declares no {} input, so its run cannot be found by a token; add the input and its run-name line (guard A6)",
                     req.workflow,
@@ -334,32 +345,27 @@ fn execute(a: &Args) -> Result<Report, CliError> {
                 repo: &a.repo,
                 token: &token,
             };
+            let sought = dispatch::Token {
+                workflow: req.workflow.clone(),
+                id: id.clone(),
+                doubt,
+            };
             let found = dispatch::find_run(
-                &mut http,
+                &mut begun.http,
                 &target,
-                &req.workflow,
-                &id,
-                &mut clock,
-                req.max,
-                dispatch::FIND_INTERVAL,
+                &sought,
+                &mut begun.clock,
+                begun.until,
                 &mut std::io::stderr(),
             );
             match found {
-                Ok(Some(run)) => Ok(Report::new(
+                Ok(run) => Ok(Report::new(
                     serde_json::json!({"dispatched": true, "waitedMs": waited.as_millis() as u64, "run": run, "dispatchId": id, "guards": guards}),
                     format!("{sent}\nrun {run}"),
                 )),
-                Ok(None) | Err(_) => {
-                    let why = match found {
-                        Err(e) => e,
-                        _ => format!("no run showed it within {}", crate::wait::fmt_duration(req.max)),
-                    };
-                    eprintln!("::error::dispatch: {sent} Its run with dispatch id {id} was not found: {why}. Do not dispatch again.");
-                    Err(CliError::new(
-                        Exit::NotMeasured,
-                        format!("dispatched, but the run with dispatch id {id} was not found ({why})."),
-                    )
-                    .with_hint("Do not dispatch again: find the run in Gitea's Actions list by `[dispatch <id>]` in its title."))
+                Err(why) => {
+                    eprintln!("::error::dispatch: {sent} {why}. Do not dispatch again.");
+                    Err(not_known(&why, &req.git_ref))
                 }
             }
         }
@@ -376,6 +382,13 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             Err(CliError::failure(e).with_hint("Check the workflow name, GITEA_TOKEN's scope and the network."))
         }
     }
+}
+
+/// A dispatch whose run nobody has seen. `./dev land` knows it by [`dispatch::PERHAPS_SENT`], and says then that nothing is sent again.
+fn not_known(why: &str, git_ref: &str) -> CliError {
+    eprintln!("{}{git_ref}", dispatch::PERHAPS_SENT);
+    CliError::new(Exit::NotMeasured, format!("{why}."))
+        .with_hint("Do not dispatch again: look for the run in Gitea's Actions list by `[dispatch <id>]` in its title.")
 }
 
 /// Takes a builder trial's turn in the queue ([`dispatch_queue`]): joins it, waits for the turn (printing its place and what it waits
