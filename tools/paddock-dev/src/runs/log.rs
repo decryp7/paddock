@@ -18,7 +18,7 @@ use crate::ci_runs::job_record::{ARTIFACT_PREFIX, MAX_ARTIFACT_BYTES, record_ste
 use crate::ci_runs::{
     logfind,
     step::looks::{Blinds, blinds},
-    step_log::{FirstError, StepSpan, exit_line, first_error, not_measured, step_lines},
+    step_log::{self, FirstError, StepSpan, exit_line, first_error, not_measured, script_group, step_lines},
 };
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
@@ -870,14 +870,9 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
 fn script_of(log: &str, step: &StepSpan) -> Option<String> {
     let lines = step_lines(log, step)?;
     let left = exit_line(&lines)?;
-    let at = lines[..left].iter().rposition(|l| l.trim_start().starts_with("::group::Run "))?;
-    let first = lines[at].trim_start().strip_prefix("::group::Run ")?;
-    // The script ends where the runner names its shell; without that line, what follows is not known to be script.
-    let after = &lines[at + 1..];
-    let script = after
-        .iter()
-        .position(|l| l.starts_with("shell: "))
-        .map_or(&after[..0], |end| &after[..end]);
+    let group = script_group(&lines[..left])?;
+    let first = lines[group.at].trim_start().strip_prefix(step_log::SCRIPT)?;
+    let script = group.shell.map_or(&[][..], |shell| &lines[group.at + 1..shell]);
     std::iter::once(first)
         .chain(script.iter().map(String::as_str))
         .map(str::trim)

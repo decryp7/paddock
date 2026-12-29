@@ -39,6 +39,9 @@ use std::time::{Duration, Instant};
 /// A line's limit when the caller sets none: well above the longest gate (the crates coverage run), well below a job's own limit.
 pub const DEFAULT_MAX_SECS: u64 = 10_800;
 
+/// What the line about a command that failed begins with, up to how it ended. It names no cause: who looks for one reads it by this.
+pub const COMMAND_FAILED: &str = "command failed (";
+
 /// `dev ci run`.
 #[derive(Args, Debug)]
 pub struct RunArgs {
@@ -334,7 +337,7 @@ pub(crate) fn execute(args: &RunArgs, job: &Job<'_>, lines: &[Line], out: &mut d
                     Err(e) => Some(format!("whether the folder is in this checkout is not known ({e})")),
                 };
                 if let Some(why) = missing {
-                    let cause = format!("ci run {} {}: command failed (exit 1): cd {dir}", args.project, args.phase);
+                    let cause = format!("ci run {} {}: {COMMAND_FAILED}exit 1): cd {dir}", args.project, args.phase);
                     note(out, &error_line(&cause, &why));
                     return 1;
                 }
@@ -373,7 +376,7 @@ pub(crate) fn execute(args: &RunArgs, job: &Job<'_>, lines: &[Line], out: &mut d
                 first_code = code;
             }
             let shown = if cwd.is_empty() { ".".to_string() } else { cwd.clone() };
-            let cause = format!("command failed ({how}): {text} (in {shown})");
+            let cause = format!("{COMMAND_FAILED}{how}): {text} (in {shown})");
             let next = format!(
                 "run `{text}` in {shown} to reproduce, or `./dev ci run {} {}`",
                 args.project, args.phase

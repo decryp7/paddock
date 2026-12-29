@@ -40,6 +40,8 @@ pub struct StepSpan {
 const CLIP: usize = 160;
 /// The runner's own line for a `run:` step that exited with a code.
 const RUNNER_EXIT: &str = "Process completed with exit code ";
+/// What the runner's group with a script begins with; the script's first line follows.
+pub const SCRIPT: &str = "::group::Run ";
 /// What `./dev` prints after a command that failed, with its exit code.
 const WRAPPER: &str = "failed (exit ";
 
@@ -168,11 +170,42 @@ fn says_something(line: &str) -> bool {
     }
 }
 
-/// What the script of the step printed: the runner shows the script itself and its settings before that.
+/// The group in which the runner shows a script and its settings before it runs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptGroup {
+    /// The line that opens it.
+    pub at: usize,
+    /// The line where the runner names its shell: the script ends before it. Without one nobody knows what of the group is script.
+    pub shell: Option<usize>,
+    /// The first line behind the group, when it was closed.
+    pub end: Option<usize>,
+}
+
+/// The last group among `lines` in which the runner shows a script. A command can print a group that begins the same, so one that names a shell
+/// goes before one that doesn't.
+pub fn script_group(lines: &[String]) -> Option<ScriptGroup> {
+    let groups = lines.iter().enumerate().filter(|(_, l)| l.trim_start().starts_with(SCRIPT));
+    let mut groups = groups.map(|(at, _)| {
+        let after = |find: &str| lines[at + 1..].iter().position(|l| l.starts_with(find)).map(|n| at + 1 + n);
+        let end = after("::endgroup::");
+        let next = after("::group::").unwrap_or(lines.len()).min(end.unwrap_or(lines.len()));
+        ScriptGroup {
+            at,
+            shell: after("shell: ").filter(|shell| *shell < next),
+            end: end.map(|end| end + 1),
+        }
+    });
+    let last = groups.next_back()?;
+    Some(if last.shell.is_some() {
+        last
+    } else {
+        groups.rfind(|g| g.shell.is_some()).unwrap_or(last)
+    })
+}
+
+/// What the script of the step printed.
 fn printed(body: &[String]) -> &[String] {
-    let script = body.iter().rposition(|l| l.starts_with("::group::Run "));
-    let end = script.and_then(|at| body[at..].iter().position(|l| l.starts_with("::endgroup::")).map(|n| at + n + 1));
-    &body[end.unwrap_or(0)..]
+    &body[script_group(body).and_then(|g| g.end).unwrap_or(0)..]
 }
 
 /// The last line of `body` that says something. PowerShell writes the words of an error, then `At <place>` and lines that begin with `+`: the
@@ -199,7 +232,7 @@ fn error_in(step: &str, lines: &[String]) -> Option<FirstError> {
     };
     if let Some(t) = own(false) {
         // `./dev ci run` names the command that failed.
-        return if t.trim_start().starts_with("command failed (") {
+        return if t.trim_start().starts_with(crate::ci_run::COMMAND_FAILED) {
             failed(clip(t))
         } else {
             cause(clip(t))
@@ -228,9 +261,13 @@ fn error_in(step: &str, lines: &[String]) -> Option<FirstError> {
         return failed(with_code(clip(l)));
     }
     let code = code?;
-    Some(FirstError::NotFound(match last_said(printed(body)) {
-        Some(last) => with_code(format!("no error found; it ended with: {}", clip(last))),
-        None => format!("no error found: step {step:?} exited with code {code} and printed nothing"),
+    let printed = printed(body);
+    let none = format!("no error found: step {step:?} exited with code {code} and printed");
+    let mark = printed.iter().find(|l| !l.trim().is_empty());
+    Some(FirstError::NotFound(match (last_said(printed), mark) {
+        (Some(last), _) => with_code(format!("no error found; it ended with: {}", clip(last))),
+        (None, Some(mark)) => format!("{none} only marks for the CI, the first one {}", clip(mark)),
+        (None, None) => format!("{none} nothing"),
     }))
 }
 
@@ -619,6 +656,35 @@ mod tests {
         let silent = "2026-12-09T01:00:02.0Z ##[error]Process completed with exit code 2.\n";
         assert_eq!(
             first_error(Some(silent), Some(&s)),
+            "no error found: step \"Gates\" exited with code 2 and printed nothing"
+        );
+    }
+
+    /// A command can print what looks like the runner's own group. Only the runner's names its shell.
+    #[test]
+    fn a_group_that_the_command_printed_is_not_the_runners_script() {
+        let s = step("Gates", "2026-12-09T01:00:00Z", "2026-12-09T01:00:09Z");
+        let read = |printed: &[&str]| {
+            let script = ["::group::Run ./dev ci run", "./dev ci run", "shell: bash -e {0}", "::endgroup::"];
+            let all = script
+                .iter()
+                .chain(printed)
+                .chain(&["##[error]Process completed with exit code 2."]);
+            let log: String = all.map(|l| format!("2026-12-09T01:00:01.0Z {l}\n")).collect();
+            first_error(Some(&log), Some(&s))
+        };
+        let group = ["::group::Run the tests", "::endgroup::"];
+        assert_eq!(
+            read(&[&["3 of 7 are wrong"], &group[..]].concat()),
+            "no error found; it ended with: 3 of 7 are wrong (step \"Gates\" exited with code 2)"
+        );
+        // It printed something, only nothing that says what is wrong.
+        assert_eq!(
+            read(&group),
+            "no error found: step \"Gates\" exited with code 2 and printed only marks for the CI, the first one ::group::Run the tests"
+        );
+        assert_eq!(
+            read(&["", " "]),
             "no error found: step \"Gates\" exited with code 2 and printed nothing"
         );
     }

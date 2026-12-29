@@ -268,6 +268,17 @@ fn the_script_shown_is_the_one_that_failed_and_not_a_neighbours() {
     assert_eq!(shown(&mut f, &log), None);
 }
 
+/// A command can print a group that begins as the runner's does. Only the runner's names its shell.
+#[test]
+fn the_script_shown_is_the_runners_and_not_a_group_that_the_command_printed() {
+    let mut f = red_run();
+    let own = "::group::Run cargo build --locked\n2026-12-23T10:00:55.1000000Z cargo build --locked\n2026-12-23T10:00:55.2000000Z shell: bash {0}\n\
+        2026-12-23T10:00:55.3000000Z ::endgroup::\n2026-12-23T10:00:56.0000000Z ::group::Run of the tests\n2026-12-23T10:00:57.0000000Z ::endgroup::";
+    f.log(1, &RED_LOG.replace("::group::Run cargo build --locked", own));
+    let (_, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
+    assert!(text.contains("its script begins with: cargo build --locked"), "{text}");
+}
+
 /// Many scripts begin with a comment or with `set`: the command is the first line that does something.
 #[test]
 fn the_line_shown_is_no_comment_and_no_setting_of_the_shell() {
