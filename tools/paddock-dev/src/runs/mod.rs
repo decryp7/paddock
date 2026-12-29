@@ -17,12 +17,14 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod adapt_ci;
+pub mod dev_waits;
 pub mod landing_events;
 pub mod log;
 #[cfg(test)]
 mod log_tests;
 mod machines;
 pub mod model;
+pub mod needs;
 pub mod programs;
 pub mod report;
 pub mod reused;

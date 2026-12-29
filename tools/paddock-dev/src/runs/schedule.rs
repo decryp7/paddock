@@ -116,8 +116,15 @@ pub struct Link {
 /// slot, or to the needed job that ended last. A slot that a job of another run left is named as the cause, and the chain goes on with
 /// the needed job, so it stays inside the run.
 pub fn chain(jobs: &[Job], run: u64) -> Vec<Link> {
+    let last = of_run(jobs, run).max_by_key(|i| jobs[*i].end);
+    last.map(|last| chain_to(jobs, last)).unwrap_or_default()
+}
+
+/// The same back from the job `last`, whichever of its run it is.
+pub fn chain_to(jobs: &[Job], last: usize) -> Vec<Link> {
+    let run = jobs[last].run;
     let mut out = Vec::new();
-    let mut next = of_run(jobs, run).max_by_key(|i| jobs[*i].end);
+    let mut next = Some(last);
     let mut seen = BTreeSet::new();
     while let Some(i) = next.filter(|i| seen.insert(*i)) {
         let waited = jobs[i].start - ready(jobs, i);

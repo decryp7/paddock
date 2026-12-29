@@ -19,7 +19,8 @@ use crate::shown::{Known, Shown, count};
 pub struct Report {
     /// Which run it is, and how it ended.
     pub run: Run,
-    /// Its jobs, by their start; those without one last. The job that makes the page is not among them.
+    /// Every job of the run's newest try, by its start; those without one last. An earlier try's job that ran again is not among them, and
+    /// neither is the job that makes the page. A list that could not be read makes no report: an empty one says that the run has no job.
     pub jobs: Vec<Job>,
     /// The jobs that decided when it ended.
     pub chain: Known<Chain>,
@@ -27,25 +28,28 @@ pub struct Report {
     pub time: Known<Time>,
     /// The jobs that failed. Empty is a claim: every job that ended was looked at.
     pub failures: Known<Vec<Failure>>,
-    /// What nobody looked at or could read.
-    pub not_measured: NotMeasured,
+    /// What nobody looked at or could read. An error when nobody looked for that.
+    pub not_measured: Known<NotMeasured>,
     /// What this machine did for the run.
     pub here: Here,
     /// What it takes to do the run again.
     pub repeat: Known<Repeat>,
 }
 
-/// How a run ended. Tests that could not look don't make it red, and it is no clean pass with them either.
+/// How a run ended. Tests that could not look don't make it red, and it is no clean pass with them either; nor is it one with a job of which
+/// nobody knows why it did not run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunOutcome {
-    /// Every job is good, and every test looked.
+    /// Every job is good, and nothing is left open.
     Passed,
-    /// Every job is good, but not every test looked.
-    PassedNotAllLooked {
+    /// Every job that ran is good, and this stands beside it.
+    PassedBut {
         /// This many tests could not look, as far as it is known.
         blind: usize,
         /// Why there may be more.
         maybe_more: Option<Shown>,
+        /// This many jobs did not run, and why is not known.
+        unexplained: usize,
     },
     /// Every other ending; never [`Outcome::Passed`].
     Other(Outcome),
@@ -54,21 +58,34 @@ pub enum RunOutcome {
 impl RunOutcome {
     /// The words for it, which stand at the head of the page.
     pub fn words(&self) -> String {
-        let tests = |n| count(n, "test", "tests");
-        match self {
-            RunOutcome::Passed => Outcome::Passed.word().into(),
-            RunOutcome::PassedNotAllLooked { blind, maybe_more: None } => format!("Passed, {} could not look", tests(*blind)),
-            RunOutcome::PassedNotAllLooked { blind: 0, .. } => "Passed, but how many tests could not look is not known".into(),
-            RunOutcome::PassedNotAllLooked { blind, .. } => format!("Passed, at least {} could not look", tests(*blind)),
-            RunOutcome::Other(o) => o.word().into(),
-        }
+        let (blind, maybe_more, unexplained) = match self {
+            RunOutcome::Passed => return Outcome::Passed.word().into(),
+            RunOutcome::Other(o) => return o.word().into(),
+            RunOutcome::PassedBut {
+                blind,
+                maybe_more,
+                unexplained,
+            } => (*blind, maybe_more.is_some(), *unexplained),
+        };
+        let tests = count(blind, "test", "tests");
+        let blind = match (blind, maybe_more) {
+            (0, false) => None,
+            (0, true) => Some("how many tests could not look is not known".into()),
+            (_, false) => Some(format!("{tests} could not look")),
+            (_, true) => Some(format!("at least {tests} could not look")),
+        };
+        let left_out = (unexplained > 0).then(|| format!("why {} did not run is not known", count(unexplained, "job", "jobs")));
+        let mut words = vec![Outcome::Passed.word().to_string()];
+        words.extend(blind);
+        words.extend(left_out);
+        words.join(", ")
     }
 
     /// The colour of its mark.
     pub fn look(&self) -> &'static str {
         match self {
             RunOutcome::Passed => look::PASSED,
-            RunOutcome::PassedNotAllLooked { .. } => look::NOT_MEASURED,
+            RunOutcome::PassedBut { .. } => look::NOT_MEASURED,
             RunOutcome::Other(o) => o.look(),
         }
     }
@@ -111,13 +128,24 @@ impl Report {
                 return other(ending);
             }
         }
-        if !self.jobs.iter().any(|j| j.outcome == Outcome::Passed) {
+        // A job that only calls others did nothing itself.
+        if !self.jobs.iter().any(|j| j.outcome == Outcome::Passed && !j.calls) {
             return other(Outcome::DidNotRun(Ok("none of its jobs ran".into())));
         }
-        let (blind, maybe_more) = self.not_measured.could_not_look();
-        match (blind, &maybe_more) {
-            (0, None) => RunOutcome::Passed,
-            _ => RunOutcome::PassedNotAllLooked { blind, maybe_more },
+        let (blind, maybe_more) = match &self.not_measured {
+            Ok(looked) => looked.could_not_look(),
+            Err(why) => (0, Some(why.clone())),
+        };
+        // conformance: dropped-error — the reason stands with the job itself; here they are counted
+        let left_out = |j: &&Job| j.optional != Ok(true) && matches!(j.outcome, Outcome::DidNotRun(Err(_)));
+        let unexplained = self.jobs.iter().filter(left_out).count();
+        match (blind, &maybe_more, unexplained) {
+            (0, None, 0) => RunOutcome::Passed,
+            _ => RunOutcome::PassedBut {
+                blind,
+                maybe_more,
+                unexplained,
+            },
         }
     }
 
@@ -710,13 +738,13 @@ mod tests {
             chain: Err(no()),
             time: Err(no()),
             failures: Err(no()),
-            not_measured: NotMeasured {
+            not_measured: Ok(NotMeasured {
                 blind,
                 left_out: Vec::new(),
                 gaps: Vec::new(),
                 logs,
                 records: logs,
-            },
+            }),
             here: Here::NotAsked,
             repeat: Err(no()),
         }
@@ -739,7 +767,12 @@ mod tests {
             // It may still do anything, and the run is not over before it.
             (Open, "Not over yet", "Not over yet", "Not over yet"),
             (DidNotRun(Ok(why())), "Passed", "Passed", "Passed"),
-            (DidNotRun(Err(why())), "Passed", "Passed", "Passed"),
+            (
+                DidNotRun(Err(why())),
+                "Passed, why 1 job did not run is not known",
+                "Passed",
+                "Passed, why 1 job did not run is not known",
+            ),
         ] {
             for (optional, expected) in [(Ok(false), must), (Ok(true), may), (Err(why()), unknown)] {
                 let said = ends(vec![job(Passed, Ok(false)), job(outcome.clone(), optional.clone())]);
@@ -749,6 +782,12 @@ mod tests {
         }
         assert_eq!(ends(Vec::new()).words(), "Not known");
         assert_eq!(ends(vec![job(DidNotRun(Ok(why())), Ok(false))]).words(), "Did not run");
+        // A job that called others passed, and all that it called was left out.
+        let caller = Job {
+            calls: true,
+            ..job(Passed, Ok(false))
+        };
+        assert_eq!(ends(vec![caller, job(DidNotRun(Ok(why())), Ok(false))]).words(), "Did not run");
         // One failure decides it, whatever else is open or not known.
         let all = [Open, NotKnown(why()), Cancelled, Failed].map(|o| job(o, Ok(false)));
         assert_eq!(ends(all.into()).words(), "Failed");
@@ -775,18 +814,25 @@ mod tests {
                 ALL,
                 "Passed, at least 3 tests could not look",
             ),
-            (
-                vec![blind(0, &["cut"])],
-                ALL,
-                "Passed, but how many tests could not look is not known",
-            ),
-            (vec![], one_lost, "Passed, but how many tests could not look is not known"),
+            (vec![blind(0, &["cut"])], ALL, "Passed, how many tests could not look is not known"),
+            (vec![], one_lost, "Passed, how many tests could not look is not known"),
             (vec![blind(2, &[])], one_lost, "Passed, at least 2 tests could not look"),
         ] {
             let said = report(vec![job(Outcome::Passed, Ok(false))], of, logs).outcome();
             assert_eq!(said.words(), words);
             assert_eq!(said.look() == look::PASSED, words == "Passed", "{words}");
         }
+        // Nobody looked for such tests at all.
+        let mut nobody = report(vec![job(Outcome::Passed, Ok(false))], Vec::new(), ALL);
+        nobody.not_measured = Err("not read".into());
+        assert_eq!(nobody.outcome().words(), "Passed, how many tests could not look is not known");
+        nobody.jobs.push(job(Outcome::DidNotRun(Err("no reason".into())), Ok(false)));
+        let both = nobody.outcome();
+        assert_eq!(
+            both.words(),
+            "Passed, how many tests could not look is not known, why 1 job did not run is not known"
+        );
+        assert_eq!(both.look(), look::NOT_MEASURED);
         let red = report(vec![job(Outcome::Failed, Ok(false))], vec![blind(3, &[])], ALL).outcome();
         assert_eq!(red, RunOutcome::Other(Outcome::Failed));
     }

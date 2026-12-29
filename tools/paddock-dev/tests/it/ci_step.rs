@@ -832,9 +832,11 @@ mod processes {
             if broken {
                 std::fs::write(job.records(), "a file where the folder should be").unwrap();
             }
-            let file = job.dir.path().join("pid");
+            let (file, saw) = (job.dir.path().join("pid"), job.dir.path().join("saw"));
+            // It would end by itself too, and then without this word.
             let script = format!(
-                "trap 'exit 5' TERM; echo $$ > '{}'; n=0; while [ $n -lt 300 ]; do n=$((n+1)); sleep 0.1; done",
+                "trap 'echo yes > \"{}\"; exit 5' TERM; echo $$ > '{}'; n=0; while [ $n -lt 300 ]; do n=$((n+1)); sleep 0.1; done",
+                saw.display(),
                 file.display()
             );
             let mut child = job
@@ -846,12 +848,10 @@ mod processes {
             let command = told(&file);
             let launcher = ProcessId::of(child.id()).unwrap();
             assert_ne!(command, launcher);
-            let begun = std::time::Instant::now();
             assert!(paddock_proc::ask(launcher));
             assert_eq!(child.wait().unwrap().signal(), Some(15), "broken = {broken}");
-            assert!(!command.confirmed_running(), "broken = {broken}: the command was not told");
-            // clock: matter — the command would end by itself after 30 s
-            assert!(begun.elapsed().as_secs() < 25, "broken = {broken}: nobody was told");
+            assert!(saw.try_exists().unwrap(), "broken = {broken}: the command was not told");
+            assert!(!command.confirmed_running(), "broken = {broken}");
         }
     }
 

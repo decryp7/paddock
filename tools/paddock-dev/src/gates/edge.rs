@@ -761,31 +761,40 @@ mod tests {
     /// Main's register got broken: the branch that repairs it is compared with the one before, not with a text that no reader knows.
     #[test]
     fn the_base_of_a_repair_is_the_newest_register_that_can_be_read() {
+        use paddock_testkit::git_fixture;
+        let built = git_fixture::template("gates-broken-base", include_str!("edge.rs"), |b, _| {
+            let commit = |message: &str| {
+                let me = [
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ];
+                git(b, &[&me[..], &["commit", "-q", "-m", message]].concat());
+            };
+            git(b, &["init", "-q", "-b", "main"]);
+            git_fixture::lf_only(b);
+            std::fs::create_dir_all(b.join("docs")).unwrap();
+            for text in ["version = 1\n# whole\n", "[["] {
+                std::fs::write(b.join("docs/gates.toml"), text).unwrap();
+                git(b, &["add", "."]);
+                commit("register");
+            }
+            git(b, &["checkout", "-q", "--orphan", "broken"]);
+            commit("broken from the start");
+            git(b, &["checkout", "-q", "-b", "repair", "main"]);
+        });
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let init = [
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-        ];
-        git(root, &["init", "-q", "-b", "main"]);
-        std::fs::create_dir_all(root.join("docs")).unwrap();
-        for text in ["version = 1\n# whole\n", "[["] {
-            std::fs::write(root.join("docs/gates.toml"), text).unwrap();
-            git(root, &["add", "."]);
-            git(root, &[&init[..], &["commit", "-q", "-m", "register"]].concat());
-        }
-        git(root, &["checkout", "-q", "-b", "repair"]);
+        git_fixture::copy_tree(&built, root);
         let (base, said) = crate::log_text::heard(|| base_register(root, "main"));
         assert_eq!(base.as_deref(), Ok("version = 1\n# whole\n"));
         assert!(said.contains("::warning::") && said.contains("not valid TOML"), "{said}");
         assert!(said.contains("can grow back unseen"), "{said}");
         // No version that can be read: an error, and never an empty register.
-        git(root, &["checkout", "-q", "--orphan", "broken"]);
-        git(root, &[&init[..], &["commit", "-q", "-m", "broken from the start"]].concat());
+        git(root, &["checkout", "-q", "broken"]);
         let why = base_register(root, "broken").unwrap_err();
         assert!(why.contains("so is every version before it"), "{why}");
     }
