@@ -20,7 +20,18 @@ struct Runner {
     root: PathBuf,
     bin: PathBuf,
     calls: PathBuf,
+    /// The timeout guards that its calls started and no test has stopped yet, by port.
+    guards: std::cell::RefCell<Vec<u16>>,
     _dir: tempfile::TempDir,
+}
+
+/// A guard outlives the call that started it, so a test that fails or forgets it would leave one on the machine for hours.
+impl Drop for Runner {
+    fn drop(&mut self) {
+        for port in self.guards.take() {
+            send_stop(port).unwrap_or_else(|e| eprintln!("the guard on port {port} may still run: {e}"));
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -59,6 +70,7 @@ impl Runner {
             root,
             bin,
             calls,
+            guards: std::cell::RefCell::default(),
             _dir: dir,
         }
     }
@@ -145,7 +157,16 @@ impl Runner {
             .output()
             .unwrap();
         let out = format!("{}{}", String::from_utf8_lossy(&r.stdout), String::from_utf8_lossy(&r.stderr));
-        self.collect(r.status.code().unwrap_or(-1), out)
+        let result = self.collect(r.status.code().unwrap_or(-1), out);
+        self.guards.borrow_mut().extend(named_guard_port(&result.env));
+        result
+    }
+
+    /// Ends the guard of the call that gave `env`, which has to be there still.
+    fn stop_guard(&self, env: &str) {
+        let port = guard_port(env);
+        self.guards.borrow_mut().retain(|p| *p != port);
+        send_stop(port).expect("the guard listens");
     }
 }
 
@@ -1332,7 +1353,7 @@ fn a_container_jobs_s3_tier_is_a_sibling_of_its_lane_folder_and_never_shared_bet
             "the S3 tier is inside the LRU-evicted lane folder or shared: {dir}"
         );
         assert!(paddock_testkit::path::is_dir(Path::new(&dir)), "{dir} was made");
-        stop_guard(guard_port(&rs.env));
+        r.stop_guard(&rs.env);
         tiers.push(dir);
     }
     assert_ne!(tiers[0], tiers[1], "two lanes must not share a writable folder");
@@ -1443,8 +1464,7 @@ fn the_s3_chain_and_keys_reach_the_servers_start_and_nothing_a_later_step_sees()
         "no plain folder in the job env: {}",
         rs.env
     );
-    let port = guard_port(&rs.env);
-    stop_guard(port);
+    r.stop_guard(&rs.env);
     assert!(!rs.out.contains("test-secret") && !rs.out.contains("test-key-id"), "{}", rs.out);
 }
 
@@ -1487,7 +1507,7 @@ fn the_default_backend_is_s3() {
         start.contains("chain=disk,s3") && start.contains("bucket=sccache-paddock"),
         "the default is the S3 chain: {start}"
     );
-    stop_guard(guard_port(&rs.env));
+    r.stop_guard(&rs.env);
 }
 
 /// The default with no secret passed: the local disk, one notice naming the cause (never a failure).
@@ -1564,18 +1584,19 @@ fn server_port(env: &str) -> u16 {
 
 /// The port of the timeout guard that setup-rust started, from `$GITHUB_ENV`.
 fn guard_port(env: &str) -> u16 {
-    env.lines()
-        .find_map(|l| l.strip_prefix("PADDOCK_S3_GUARD_PORT="))
-        .unwrap_or_else(|| panic!("the job env names the guard's port:\n{env}"))
-        .parse()
-        .unwrap()
+    named_guard_port(env).unwrap_or_else(|| panic!("the job env names the guard's port:\n{env}"))
+}
+
+fn named_guard_port(env: &str) -> Option<u16> {
+    let port = env.lines().find_map(|l| l.strip_prefix("PADDOCK_S3_GUARD_PORT="))?;
+    Some(port.parse().unwrap())
 }
 
 /// What `ci sccache-stats` sends: the guard ends.
-fn stop_guard(port: u16) {
+fn send_stop(port: u16) -> std::io::Result<()> {
     use std::io::Write;
-    let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the guard listens");
-    c.write_all(b"PADDOCK-STALL-GUARD-STOP\n").unwrap();
+    let mut c = std::net::TcpStream::connect(("127.0.0.1", port))?;
+    c.write_all(b"PADDOCK-STALL-GUARD-STOP\n")
 }
 
 /// The guard setup-rust starts outlives the step, forwards nothing a later step could see a key in, and the job's log and env name it.
@@ -1587,9 +1608,20 @@ fn the_s3_guard_is_started_for_the_job_and_named_in_its_env() {
     assert_eq!(rs.code, 0, "{}", rs.out);
     assert!(rs.env.contains("PADDOCK_S3_GUARD_LOG="), "{}", rs.env);
     assert!(rs.out.contains("through the timeout guard on 127.0.0.1:"), "{}", rs.out);
-    let port = guard_port(&rs.env);
     // It is alive after the step ended: a connection is accepted (and then ends the guard).
-    stop_guard(port);
+    r.stop_guard(&rs.env);
+}
+
+/// A test that fails, or never stops its guard, leaves none on the machine: it ends with the runner.
+#[test]
+fn a_guard_that_a_test_does_not_stop_ends_with_its_runner() {
+    let r = Runner::new(Some(Fail::Never));
+    health_curl(&r, 0);
+    let port = guard_port(&r.rust(&S3_INPUT, &S3_ENV).env);
+    let listens = || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+    assert!(listens());
+    drop(r);
+    paddock_testkit::wait::wait_until("the guard ends", || !listens());
 }
 
 /// A store behind TLS cannot be guarded (the stream is opaque and the certificate would not match 127.0.0.1): the job stays on its disk.
@@ -1638,7 +1670,7 @@ fn the_guard_command_announces_its_port_and_ends_on_the_stop_request() {
         .expect("the first line is PORT <n>")
         .parse()
         .unwrap();
-    stop_guard(port);
+    send_stop(port).expect("the guard listens");
     let status = child.wait().unwrap();
     assert!(status.success(), "{status:?}");
 }
