@@ -313,7 +313,7 @@ pub fn lost_report(client: &mut Client, run: &RunInfo, attempt: u64, job: &Timed
         if mismatch {
             format!(
                 "{}: job {name:?} (job {}) is marked failed and {log_says}, and {record}; next: rerun that job alone once (Gitea's per-job rerun \
-                 of run {}: `./dev ci rule54` does it for a release run, the integrator for a train), then read its new attempt",
+                 of run {}: `./dev ci rule54` does it for a release run, whoever lands it for a landing run), then read its new attempt",
                 super::infra::STATE_MISMATCH_WHAT,
                 job.id,
                 run.id
