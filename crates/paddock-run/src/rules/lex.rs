@@ -5,6 +5,9 @@
 //! `$(...)` and backticks, `bash -c '...'`, `eval ...`, and a heredoc or here-string fed to a shell. Quoted text and heredoc
 //! bodies fed to anything else are data, never commands, so a commit message that mentions `git push -f` does not match.
 //!
+//! Shells do not agree on the letters outside ASCII: zsh takes them into a name (`größe=1`, `$größe`), bash ends the name before them. So a
+//! line has several readings ([`Script::readings`]), and what any of them runs is judged.
+//!
 //! It is not a shell. It never expands variables or globs and never fails on odd input beyond [`LexError`]; a line with such an error is
 //! refused ([`super::decide`]). Every loop is bounded by a limit with its own error: the input size (`MAX_SOURCE`, 1 MiB), the nesting
 //! depth (`MAX_DEPTH`), the number of nested pieces (`MAX_NESTED`) and the characters the `((`...`))` scans pass over
@@ -27,6 +30,17 @@ const MAX_ARITH_WORK: usize = 4 * MAX_SOURCE;
 /// The deepest the lexer's own recursion goes inside one piece of text (`$(` in `"` in `${` in `((` ...): 1 MiB of `(($(` recursed
 /// until the stack overflowed before this limit.
 const MAX_LEX_NEST: usize = 64;
+
+/// Whether a character may stand in the name of a variable, beside `_`. ASCII digits are asked too; that none stands first is the caller's.
+type InName = fn(char) -> bool;
+
+/// What the shells take for a name: zsh letters and digits of every script (it asks the system, whose tables differ a little for numbers,
+/// so both answers are here), bash and a zsh without a UTF-8 locale only those of ASCII.
+const NAMES: [InName; 3] = [
+    |c| c.is_alphanumeric(),
+    |c| c.is_alphabetic() || c.is_ascii_digit(),
+    |c| c.is_ascii_alphanumeric(),
+];
 
 /// Why a command could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -419,12 +433,32 @@ impl Simple {
 const STDIN: &[&str] = &["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"];
 
 impl Script {
-    /// Parses `src` and everything nested in it.
-    pub fn parse(src: &str) -> Result<Script, LexError> {
+    /// Parses `src` and everything nested in it, once for each way the shells read a name; readings that are the same are given once.
+    /// Whoever judges a line judges all of them.
+    pub fn readings(src: &str) -> Result<Vec<Script>, LexError> {
+        let mut all = Vec::new();
+        for in_name in NAMES {
+            let script = Script::read(src, in_name)?;
+            if !all.contains(&script) {
+                all.push(script);
+            }
+        }
+        Ok(all)
+    }
+
+    fn read(src: &str, in_name: InName) -> Result<Script, LexError> {
         let mut budget = MAX_NESTED;
         let mut items = Vec::new();
-        parse_into(src, 0, &mut budget, &mut items)?;
+        parse_into(src, in_name, 0, &mut budget, &mut items)?;
         Ok(Script { items })
+    }
+
+    /// The one reading of a line that every shell reads the same way.
+    #[cfg(test)]
+    pub fn parse(src: &str) -> Result<Script, LexError> {
+        let mut all = Script::readings(src)?;
+        assert_eq!(all.len(), 1, "the shells differ: {src:?}");
+        Ok(all.remove(0))
     }
 
     /// Every simple command, in order.
@@ -438,6 +472,7 @@ impl Script {
 
 fn parse_into(
     src: &str,
+    in_name: InName,
     depth: usize,
     budget: &mut usize,
     out: &mut Vec<Item>,
@@ -448,7 +483,7 @@ fn parse_into(
     if depth > MAX_DEPTH {
         return Err(LexError::TooDeep);
     }
-    let (toks, bodies, body_subs) = Lexer::new(src).run()?;
+    let (toks, bodies, body_subs) = Lexer::new(src, in_name).run()?;
     let mut items = Vec::new();
     let mut cur = Simple::default();
     let mut slots: Vec<usize> = Vec::new();
@@ -521,7 +556,7 @@ fn parse_into(
             }
             *budget -= 1;
             out.push(Item::Enter);
-            parse_into(&n, depth + 1, budget, out)?;
+            parse_into(&n, in_name, depth + 1, budget, out)?;
             out.push(Item::Leave);
         }
     }
@@ -544,6 +579,7 @@ enum Tok {
 
 struct Lexer {
     s: Vec<char>,
+    in_name: InName,
     i: usize,
     toks: Vec<Tok>,
     /// Heredocs whose bodies start after the next line end: (delimiter, strip leading tabs, slot, expansions run).
@@ -628,20 +664,20 @@ impl Word {
 }
 
 /// The variable's name at the start of `s`, behind a `$`: a name, or one of the shell's own (`$!`, `$$`, `$1`).
-fn var_name(s: &[char]) -> String {
+fn var_name(s: &[char], in_name: InName) -> String {
     match s.first() {
-        Some(c) if c.is_ascii_alphabetic() || *c == '_' => s
-            .iter()
-            .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
-            .collect(),
         Some(c) if c.is_ascii_digit() || "!$?#@*-".contains(*c) => c.to_string(),
+        Some(_) => s
+            .iter()
+            .take_while(|c| in_name(**c) || **c == '_')
+            .collect(),
         _ => String::new(),
     }
 }
 
 /// What `${inner}` stands for.
-fn braced(inner: &str) -> Fill {
-    let name = var_name(&inner.chars().collect::<Vec<_>>());
+fn braced(inner: &str, in_name: InName) -> Fill {
+    let name = var_name(&inner.chars().collect::<Vec<_>>(), in_name);
     match &inner[name.len()..] {
         _ if name.is_empty() => Fill::Made,
         "" => Fill::Var(name),
@@ -662,9 +698,10 @@ fn is_meta(c: char) -> bool {
 }
 
 impl Lexer {
-    fn new(src: &str) -> Lexer {
+    fn new(src: &str, in_name: InName) -> Lexer {
         Lexer {
             s: src.chars().collect(),
+            in_name,
             i: 0,
             toks: Vec::new(),
             pending: Vec::new(),
@@ -853,7 +890,7 @@ impl Lexer {
                 body.push('\n');
             }
             if expand && let Some(subs) = self.body_subs.get_mut(slot) {
-                *subs = Lexer::new(&body).substitutions_in_text()?;
+                *subs = Lexer::new(&body, self.in_name).substitutions_in_text()?;
             }
             if let Some(b) = self.bodies.get_mut(slot) {
                 *b = body;
@@ -912,7 +949,7 @@ impl Lexer {
                     self.i += 1;
                 }
                 _ => {
-                    if !(c.is_ascii_alphanumeric() || c == '_') {
+                    if !((self.in_name)(c) || c == '_') {
                         plain_prefix = false;
                     }
                     if plain_prefix && w.text.is_empty() && c.is_ascii_digit() {
@@ -997,7 +1034,7 @@ impl Lexer {
                             depth -= 1;
                             if depth == 0 {
                                 let inner: String = self.s[start..self.i - 1].iter().collect();
-                                w.hole(&format!("${{{inner}}}"), braced(&inner));
+                                w.hole(&format!("${{{inner}}}"), braced(&inner, self.in_name));
                                 return Ok(());
                             }
                         }
@@ -1008,8 +1045,8 @@ impl Lexer {
             }
             _ => {
                 self.i += 1;
-                let name = var_name(&self.s[self.i..]);
-                self.i += name.len();
+                let name = var_name(&self.s[self.i..], self.in_name);
+                self.i += name.chars().count();
                 if name.is_empty() {
                     w.text.push('$');
                 } else {
@@ -1343,6 +1380,50 @@ mod tests {
     #[test]
     fn comments_end_at_the_line_and_a_hash_inside_a_word_is_text() {
         assert_eq!(cmds("a # b c\nd x#y"), vec![vec!["a"], vec!["d", "x#y"]]);
+    }
+
+    /// Each reading of a line: its words with their open places and what fills these, `NAME=` marked.
+    fn read(src: &str) -> Vec<String> {
+        let hole = |w: &Word, h: &Hole| format!("[{} {:?}]", &w.text[h.at..h.at + h.len], h.fill);
+        let word = |w: &Word| {
+            let holes: String = w.holes.iter().map(|h| hole(w, h)).collect();
+            let set = if w.assignment { "set " } else { "" };
+            format!("{set}{}{holes}", w.text)
+        };
+        let line = |s: &Script| {
+            let words: Vec<String> = s.commands().flat_map(|c| &c.words).map(word).collect();
+            words.join("; ")
+        };
+        Script::readings(src).unwrap().iter().map(line).collect()
+    }
+
+    #[test]
+    fn a_name_with_other_letters_is_read_as_each_shell_reads_it() {
+        assert_eq!(
+            read("größe=1"),
+            ["set größe=1", "größe=1"],
+            "zsh sets it, bash looks for a command"
+        );
+        assert_eq!(
+            read("$für/x"),
+            [r#"$für/x[$für Var("für")]"#, r#"$für/x[$f Var("f")]"#],
+            "what stands behind the name is kept whole"
+        );
+        assert_eq!(
+            read("${für}"),
+            [r#"${für}[${für} Var("für")]"#, r#"${für}[${für} Made]"#],
+            "bash knows no such name, so what stands there is not known"
+        );
+        // zsh asks the system, for which a raised two is no letter and a digit of another script is one.
+        assert_eq!(
+            read("$fü²"),
+            [
+                r#"$fü²[$fü² Var("fü²")]"#,
+                r#"$fü²[$fü Var("fü")]"#,
+                r#"$fü²[$f Var("f")]"#
+            ]
+        );
+        assert_eq!(read("$f_1/ü 1ü=2 'ü'=3").len(), 1, "nothing differs here");
     }
 
     #[test]

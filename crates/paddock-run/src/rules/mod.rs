@@ -13,6 +13,9 @@
 //! continuations, `$(...)`, backticks, `bash -c` and `eval` (after any wrapper word), heredoc bodies, and variables and aliases that the
 //! line sets are read.
 //!
+//! zsh and bash do not agree which letters a variable's name may have. Such a line is judged as each of them reads it, and what either would
+//! run is refused; each reading takes the whole line for the same shell.
+//!
 //! # Structure
 //!
 //! [`input`] parses an agent's tool call, [`lex`] reads a command line and [`walk`] follows it, one file per coded rule stands behind the `Rule` trait (a new
@@ -175,14 +178,17 @@ pub fn decide(call: &ToolCall, rules: &Rules, see: &dyn See) -> Option<Denial> {
         }
     };
     match read(command, call.cwd.as_deref(), rules.starters(), see) {
-        Ok((script, steps)) => rules
-            .first(&Ask {
-                script: Some(&script),
-                steps: &steps,
-                edits: None,
-                sub,
-                beside: call.tool_name == "Monitor",
-                see,
+        Ok(readings) => readings
+            .iter()
+            .find_map(|(script, steps)| {
+                rules.first(&Ask {
+                    script: Some(script),
+                    steps,
+                    edits: None,
+                    sub,
+                    beside: call.tool_name == "Monitor",
+                    see,
+                })
             })
             .map(said),
         Err(why) => Some(unreadable(&why)),
@@ -231,21 +237,20 @@ pub fn decide_call(
     said.map(|(rule, reason)| Denial { rule, reason })
 }
 
-/// A line as the rules see it.
+/// A line as the rules see it, once for each way the shells read it ([`Script::readings`]).
 fn read(
     line: &str,
     folder: Option<&str>,
     starters: &[String],
     see: &dyn See,
-) -> Result<(Script, Vec<Step>), LexError> {
-    let script = Script::parse(line)?;
+) -> Result<Vec<(Script, Vec<Step>)>, LexError> {
     let start = Start {
         folder,
         starters,
         var: &|name| see.var(name),
     };
-    let steps = walk(&script, &start)?;
-    Ok((script, steps))
+    let followed = |script: Script| walk(&script, &start).map(|steps| (script, steps));
+    Script::readings(line)?.into_iter().map(followed).collect()
 }
 
 #[cfg(test)]
@@ -273,9 +278,21 @@ pub(crate) mod try_out {
         }
     }
 
+    /// A line that every shell reads the same way.
+    pub fn read_once(
+        line: &str,
+        folder: Option<&str>,
+        starters: &[String],
+        see: &dyn See,
+    ) -> (Script, Vec<Step>) {
+        let mut readings = read(line, folder, starters, see).unwrap();
+        assert_eq!(readings.len(), 1, "the shells differ: {line:?}");
+        readings.remove(0)
+    }
+
     /// What `question` says to `line`, typed in `/w`.
     pub fn asked<T>(line: &str, starters: &[String], question: impl FnOnce(&Ask) -> T) -> T {
-        let (script, steps) = read(line, Some("/w"), starters, &Nothing).unwrap();
+        let (script, steps) = read_once(line, Some("/w"), starters, &Nothing);
         question(&Ask {
             script: Some(&script),
             steps: &steps,

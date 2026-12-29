@@ -425,7 +425,7 @@ mod tests {
     #[test]
     fn a_number_is_ended_when_the_machine_shows_whose_it_is() {
         let judge = |line: &str, folder: Option<&str>, sub: bool| {
-            let (script, steps) = crate::rules::read(line, folder, &[], &Mine).unwrap();
+            let (script, steps) = crate::rules::try_out::read_once(line, folder, &[], &Mine);
             NoForeignKill.check(&Ask {
                 beside: false,
                 script: Some(&script),
