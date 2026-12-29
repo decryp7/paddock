@@ -739,7 +739,7 @@ fn a_run_says_how_busy_its_machines_were() {
     let of_job = |name| load.jobs.iter().find(|l| r.jobs[l.job.0].name.as_str() == name).unwrap();
     let did = of_job("crate (ubuntu-latest, 1/3)").did.as_ref().unwrap();
     let busy = did.busy.as_ref().unwrap().as_ref().unwrap();
-    assert_eq!((busy.own, busy.all, busy.seen / S), (213, 3099, 163));
+    assert_eq!((&did.own, busy.all, busy.seen / S), (&Ok(Some(206)), 3099, 163));
     assert_eq!(did.least_free, Ok(Some(30_149_705_728)));
     let cache = did.cache.as_ref().unwrap();
     assert_eq!((cache.hits, cache.misses, cache.refused), (1761, 0, Some(684)));

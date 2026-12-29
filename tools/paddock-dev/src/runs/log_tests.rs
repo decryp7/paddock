@@ -7,8 +7,10 @@ use super::log::{
 use crate::ci_runs::client::Client;
 use crate::ci_runs::job_record::{StepsArgs, WriteArgs, steps_for, write_for};
 use crate::ci_runs::testutil::{Fake, zip_of_all};
+use paddock_cli::outcome::Measured;
 use paddock_proc::{ProcessId, StartTime};
 use paddock_run::capture::{Keep, RunEnd, RunLog};
+use paddock_run::programs::read::RunRecord;
 use paddock_run::programs::{
     About, DiskAnswer, End, Event, Host, Hundredths, Id, Judge, Left, Line, Looks, Outcome, Place, Program, Room, Sample, Span, Start,
     Title, Unread, Used, Version, Work,
@@ -130,7 +132,7 @@ fn file_name() -> String {
     format!("ci-7-1-crate/programs-{}.clef", step_span().as_str())
 }
 
-fn end(left: Left, outcome: Outcome, ms: u64, cpu: Result<u64, Unread>) -> End {
+pub(super) fn end(left: Left, outcome: Outcome, ms: u64, cpu: Result<u64, Unread>) -> End {
     End {
         left,
         outcome,
@@ -216,6 +218,12 @@ fn record(cut: Option<usize>) -> String {
         place.clone(),
         Event::StepEnd(end(Left::Code(101), Outcome::Failed, 71_000, Ok(65_000))),
     ));
+    written(events, cut)
+}
+
+/// The lines of a step's record as the launcher writes them, without those from `cut` on.
+fn written(events: Vec<(Place, Event)>, cut: Option<usize>) -> String {
+    let place = events[0].0.clone();
     let mut room = Room::default();
     let mut text = Vec::new();
     for (place, event) in events {
@@ -231,6 +239,94 @@ fn record(cut: Option<usize>) -> String {
     text.push(last.text());
     text.truncate(cut.unwrap_or(text.len()));
     text.join("\n") + "\n"
+}
+
+/// A step with these programs: its own pid, their names, pids, parents (0: the step) and processor times in seconds; it used `cpu` seconds.
+fn step_of(own: u32, parent: Option<Span>, programs: &[(&str, u32, u32, u64)], cpu: Result<u64, Unread>) -> (String, String) {
+    let place = Place {
+        trace: Id::new("ci-7-1-crate").unwrap(),
+        span: Span::step(process(own), 1),
+        parent,
+        job: Some(Title::given(Some("crate"))),
+        step: Title::given(Some("Build")),
+    };
+    let start = |name: &str, pid: u32| Start {
+        program: Program::of(name, |_| true),
+        process: process(pid),
+    };
+    let mut events = vec![(place.clone(), Event::StepStart(start("cargo", own + 1), Work::Compile, about()))];
+    for (name, pid, parent, cpu) in programs {
+        let parent = if *parent == 0 {
+            place.span.clone()
+        } else {
+            Span::program(process(*parent))
+        };
+        let place = place.program(process(*pid), &parent);
+        events.push((place.clone(), Event::ProgramStart(start(name, *pid))));
+        events.push((place, Event::ProgramEnd(end(Left::Code(0), Outcome::Ok, 1000, Ok(cpu * 1000)))));
+    }
+    let name = format!("programs-{}.clef", place.span.as_str());
+    events.push((
+        place,
+        Event::StepEnd(end(Left::Code(0), Outcome::Ok, 71_000, cpu.map(|s| s * 1000))),
+    ));
+    (name, written(events, None))
+}
+
+/// The processor time that each step's programs of one name show.
+fn processor(files: &[(String, String)]) -> Vec<String> {
+    let mut run = RunRecord::default();
+    for (name, text) in files {
+        run.take(Id::new("ci-7-1-crate").as_ref(), name, || Ok(text.clone().into_bytes()));
+    }
+    let job = super::programs::view(&run);
+    let of = |s: &super::programs::StepView| s.used().map(|(name, n, cpu)| format!("{name} {n:?} {cpu:?}")).collect::<Vec<_>>();
+    job.steps.iter().flat_map(of).collect()
+}
+
+/// A program's time holds what it started, so `node` below `node` is in it already, also with another program between them.
+#[test]
+fn a_program_below_one_of_its_name_is_not_counted_twice() {
+    let nested = [("node", 20, 0, 60), ("sh", 21, 20, 50), ("node", 22, 21, 40), ("node", 23, 0, 5)];
+    let all = processor(&[step_of(10, None, &nested, Ok(70))]);
+    assert_eq!(all, ["node Value(3) Value(65000)", "sh Value(1) Value(50000)"]);
+    let circle = processor(&[step_of(10, None, &[("node", 20, 21, 6), ("sh", 21, 20, 5)], Ok(70))]);
+    assert_eq!(
+        circle,
+        ["node Value(1) Value(0)", "sh Value(1) Value(0)"],
+        "a damaged record ends too"
+    );
+}
+
+/// More than the step used can't be true: the record then says that a program stood beside the one that started it.
+#[test]
+fn a_time_above_the_steps_own_is_not_known() {
+    let beside = [("cargo", 20, 0, 60), ("cargo", 21, 0, 50), ("sh", 22, 0, 70)];
+    let [cargo, sh] = &processor(&[step_of(10, None, &beside, Ok(70))])[..] else {
+        panic!("two names")
+    };
+    assert!(
+        cargo.contains("Value(2) Not") && cargo.contains("counts some of them twice"),
+        "{cargo}"
+    );
+    assert_eq!(sh, "sh Value(1) Value(70000)");
+    let unread = processor(&[step_of(10, None, &beside, Err(Unread::Failed))]);
+    assert_eq!(unread[0], "cargo Value(2) Value(110000)", "there is nothing to compare with");
+}
+
+/// What a job's steps used is the system's count at each end; a step inside another is in that one's numbers.
+#[test]
+fn a_step_inside_another_is_said_to_be_inside() {
+    let outer = step_of(10, None, &[], Ok(70));
+    let inner = step_of(30, Some(Span::step(process(10), 1)), &[], Ok(40));
+    let mut run = RunRecord::default();
+    for (name, text) in [outer, inner] {
+        run.take(Id::new("ci-7-1-crate").as_ref(), &name, || Ok(text.into_bytes()));
+    }
+    let job = super::programs::view(&run);
+    assert_eq!(job.steps.iter().map(|s| s.inside).collect::<Vec<_>>(), [false, true]);
+    let own = super::load::did(&job).own;
+    assert_eq!(own, Measured::Value(Some(98)), "70 of 71 s");
 }
 
 fn client(f: &mut Fake) -> Client<'_> {

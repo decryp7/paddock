@@ -10,7 +10,7 @@ use paddock_cli::outcome::Measured;
 use paddock_run::programs::read::{Gap, RunRecord};
 use paddock_run::programs::{About, DiskAnswer, End, Event, Fact, Id, Left, MAX_BYTES, Outcome, Reading, Sample, Span, Unread, Version};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The programs of one name below a step. A program's processor time and memory hold everything it started, so the lines of a step are never
 /// added up: `cargo` holds its `rustc`. Each number is measured or is not, with why: one program that was not read is a gap in the
@@ -25,11 +25,21 @@ pub struct Group {
     failed: u64,
     /// The longest one.
     longest_ms: Measured<u64>,
-    /// The processor time of all.
+    /// The processor time of all. That of one holds what it started, so one below another of its name is not added a second time.
     cpu_ms: Measured<u64>,
     /// The most memory one of them held.
     peak_bytes: Measured<u64>,
 }
+
+/// Why a group has no processor time although each of its programs has one. A program that stands in the record beside the one that started it is
+/// counted twice, and the record does not say of which that is true. Two ways lead there. One that goes on after its parent ended stands below
+/// the parent's own parent (a few tenths of a percent, on every system). And a launcher from before 30 December 2026 did not know the parent of
+/// a program with a lower pid than it, when it saw both in one look: this is why it was often half as much again on Windows, which gives pids
+/// in no order.
+const MORE_THAN_THE_STEP: &str = "together more than the whole step used, so the record counts some of them twice";
+
+/// Why nothing is known of a job whose record names no step.
+pub(super) const NO_STEP: &str = "no step of it ran through the launcher";
 
 /// The programs of one name while they are counted.
 #[derive(Default)]
@@ -42,7 +52,8 @@ struct Counted {
 }
 
 impl Counted {
-    fn add(&mut self, end: &End) {
+    /// `below`: another of its name started it, or what started it.
+    fn add(&mut self, end: &End, below: bool) {
         self.count += 1;
         self.failed += u64::from(end.outcome == Outcome::Failed);
         let unread = Gap::of_end(end).map(|g| g.why());
@@ -51,12 +62,17 @@ impl Counted {
             None => value.map_or_else(|why| Measured::not(why.word()), Measured::Value),
         };
         self.longest_ms.push(read(Ok(end.duration_ms)));
-        self.cpu_ms.push(read(end.used.cpu_ms));
+        if !below {
+            self.cpu_ms.push(read(end.used.cpu_ms));
+        }
         self.peak_bytes.push(read(end.used.peak_bytes));
     }
 
-    /// The group, in a step with the gaps `of_step` and, when its end is in the record, `whole_ms` long.
-    fn group(self, program: &str, of_step: &[Gap], whole_ms: u64) -> Group {
+    /// The group, in a step with the gaps `of_step` and the end `step`, when that is in the record.
+    fn group(self, program: &str, of_step: &[Gap], step: Option<&End>) -> Group {
+        let whole_ms = step.map_or(u64::MAX, |e| e.duration_ms);
+        // conformance: dropped-error — without the step's own time there is nothing to compare with
+        let whole_cpu = step.and_then(|e| e.used.cpu_ms.ok()).unwrap_or(u64::MAX);
         let most = |all: Vec<Measured<u64>>| Measured::all(all).map(|v| v.into_iter().max().unwrap_or(0));
         let group = Group {
             program: program.into(),
@@ -64,7 +80,10 @@ impl Counted {
             failed: self.failed,
             // On Linux a start is counted from a boot time in whole seconds, so a program can seem older than its step.
             longest_ms: most(self.longest_ms).map(|ms| ms.min(whole_ms)),
-            cpu_ms: self.cpu_ms.into_iter().sum(),
+            cpu_ms: match self.cpu_ms.into_iter().sum() {
+                Measured::Value(ms) if ms > whole_cpu => Measured::not(MORE_THAN_THE_STEP),
+                ms => ms,
+            },
             peak_bytes: most(self.peak_bytes),
         };
         // Any line that is missing from the step can be one of these programs.
@@ -91,6 +110,8 @@ pub struct StepView {
     pub work: String,
     /// When it began.
     pub at: Micros,
+    /// Another step of the record started it, and what it used is in that one's numbers too.
+    pub inside: bool,
     /// How it ended; `None` when the record does not say.
     pub end: Option<End>,
     /// Its programs, the longest first.
@@ -115,6 +136,7 @@ impl StepView {
             title: title.into(),
             work: work.into(),
             at: 0,
+            inside: false,
             end: None,
             groups: Vec::new(),
             facts,
@@ -363,10 +385,21 @@ pub fn of_zip(zip: &[u8]) -> Result<JobPrograms, String> {
 pub fn view(run: &RunRecord) -> JobPrograms {
     let (recorded, missing) = run.parts();
     let mut of_step: BTreeMap<&Span, BTreeMap<&str, Counted>> = BTreeMap::new();
-    for p in run.programs() {
+    let programs = run.programs();
+    let by_span: BTreeMap<&Span, (&str, Option<&Span>)> = programs
+        .iter()
+        .map(|p| (&p.place.span, (p.start.program.as_str(), p.place.parent.as_ref())))
+        .collect();
+    for p in &programs {
+        let name = p.start.program.as_str();
+        // Those above it, up to the step. Parents in a circle end at the number of programs.
+        let first = p.place.parent.as_ref().and_then(|s| by_span.get(s));
+        let above = std::iter::successors(first, |(_, parent)| by_span.get((*parent)?)).take(programs.len());
+        let below = above.into_iter().any(|(other, _)| *other == name);
         let groups = of_step.entry(&p.step.span).or_default();
-        groups.entry(p.start.program.as_str()).or_default().add(p.end);
+        groups.entry(name).or_default().add(p.end, below);
     }
+    let spans: BTreeSet<&Span> = recorded.iter().filter_map(|s| Some(&s.place()?.span)).collect();
     let mut steps: Vec<StepView> = recorded
         .iter()
         .filter_map(|s| {
@@ -380,9 +413,8 @@ pub fn view(run: &RunRecord) -> JobPrograms {
                 _ => None,
             });
             let gaps = s.gaps();
-            let whole_ms = end.as_ref().map_or(u64::MAX, |e| e.duration_ms);
             let counted = of_step.remove(&place.span).unwrap_or_default();
-            let mut groups: Vec<Group> = counted.into_iter().map(|(name, c)| c.group(name, &gaps, whole_ms)).collect();
+            let mut groups: Vec<Group> = counted.into_iter().map(|(name, c)| c.group(name, &gaps, end.as_ref())).collect();
             // The longest first; one whose time is not measured may be the longest of all.
             let order = |g: &Group| match g.longest_ms {
                 Measured::Value(ms) => ms,
@@ -393,6 +425,7 @@ pub fn view(run: &RunRecord) -> JobPrograms {
                 title: place.step.as_str().into(),
                 work: work.into(),
                 at: micros(at),
+                inside: place.parent.as_ref().is_some_and(|p| spans.contains(p)),
                 end,
                 groups,
                 facts: s
@@ -594,8 +627,11 @@ impl JobPrograms {
         self.missing().next().is_none()
     }
 
-    /// What is missing of its record, in one line; `None` when it is whole.
+    /// Why nothing can be said of the whole job, in one line: what is missing of its record, or that it names no step.
     pub(super) fn gap(&self) -> Option<String> {
+        if self.steps.is_empty() && self.whole() {
+            return Some(NO_STEP.into());
+        }
         let mut gaps: Vec<String> = self.missing().map(Gap::why).collect();
         gaps.dedup();
         (!gaps.is_empty()).then(|| gaps.join("; "))
@@ -637,6 +673,9 @@ impl JobPrograms {
             }
         }
         out.extend(self.unrecorded());
+        if self.steps.is_empty() && self.whole() {
+            out.push(format!("not measured: {NO_STEP}"));
+        }
         out
     }
 

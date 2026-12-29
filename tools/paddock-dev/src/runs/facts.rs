@@ -765,13 +765,8 @@ impl<'a> Facts<'a> {
     fn did(&self, record: &JobPrograms) -> Used {
         let of = load::did(record);
         Used {
-            busy: self.measured(of.busy, |b| {
-                b.map(|b| BusyShare {
-                    own: b.own,
-                    all: b.all,
-                    seen: b.seen,
-                })
-            }),
+            own: self.measured(of.own, |own| own),
+            busy: self.measured(of.busy, |b| b.map(|b| BusyShare { all: b.all, seen: b.seen })),
             least_free: self.measured(of.least_free, |b| b),
             quiet: self.measured(of.quiet, |q| {
                 q.map(|(long, step)| Quiet {

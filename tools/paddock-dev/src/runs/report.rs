@@ -519,7 +519,9 @@ pub struct JobLoad {
 /// What the programs of a job did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Used {
-    /// The processors that they had busy; `None` when no step took long enough to look.
+    /// The processors that they had busy, in hundredths of one, on average over the time of its steps; `None` when these took no time.
+    pub own: Known<Option<u64>>,
+    /// Those that everything on the machine had busy; `None` when no step took long enough to look.
     pub busy: Known<Option<BusyShare>>,
     /// The least memory that was free, in bytes; `None` as above.
     pub least_free: Known<Option<u64>>,
@@ -533,12 +535,10 @@ pub struct Used {
     pub killed: Option<Shown>,
 }
 
-/// How many processors were busy, in hundredths of one, on average.
+/// How many processors of a machine were busy, with whatever ran there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BusyShare {
-    /// With the programs of the job.
-    pub own: u64,
-    /// With everything on the machine.
+    /// On average, in hundredths of one.
     pub all: u64,
     /// How much time was looked at.
     pub seen: Micros,

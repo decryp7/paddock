@@ -615,6 +615,7 @@ fn the_page_shows_how_busy_the_machines_were_and_what_the_jobs_did() {
         jobs: vec![JobLoad {
             job: JobAt(1),
             did: Ok(Used {
+                own: Ok(None),
                 busy: Ok(None),
                 least_free: Ok(None),
                 quiet: Ok(None),

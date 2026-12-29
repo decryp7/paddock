@@ -306,14 +306,15 @@ object!(Curve {
 });
 object!(JobLoad { job = "job", did = "did" });
 object!(Used {
-    busy = "processors",
+    own = "ownHundredths",
+    busy = "machine",
     least_free = "leastFreeBytes",
     quiet = "longestQuiet",
     programs = "programs",
     cache = "compileCache",
     killed = "memoryFull",
 });
-object!(BusyShare { own = "ownHundredths", all = "allHundredths", seen = "seen" });
+object!(BusyShare { all = "allHundredths", seen = "seen" });
 object!(Quiet { long = "long", step = "step" });
 object!(Program { name = "name", count = "count", took = "processorTime" });
 object!(CacheUse { hits = "hits", misses = "misses", refused = "cannotBeCached" });
