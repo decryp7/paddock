@@ -419,21 +419,32 @@ fn all_leg_problems(read: impl Fn(&str) -> String) -> Vec<String> {
             out.push(format!("{file} {step:?}: {p}"));
         }
         if run_test {
-            let line = script.lines().find(|l| l.contains("cargo nextest run")).unwrap_or_default();
-            // CI runs a named selection over the whole workspace (the crates leg's and app-gates' rerun paths), so run-test does too.
-            if !line.contains("--workspace") {
-                out.push(format!(
-                    "{file}: its nextest run does not cover the whole workspace (--workspace), as CI's selections do"
-                ));
-            }
-            // It prints passing tests' output and uploads it, so the tests must not see the credential `./dev` downloads with. The runner's
-            // cache token, which is in every step, is emptied in the step's env ([`problems`]).
-            for name in paddock_dev::ci_run::JOB_ENV_DROPPED
-                .into_iter()
-                .filter(|n| *n != "ACTIONS_RUNTIME_TOKEN")
+            // The run, and the list that is made before it: nextest starts the test programs for both.
+            for line in script
+                .lines()
+                .filter(|l| l.contains("cargo nextest ") && !l.trim_start().starts_with('#'))
             {
-                if !line.contains(&format!("env -u {name} ")) && !line.contains(&format!(" -u {name} ")) {
-                    out.push(format!("{file}: its tests see {name}; run nextest through `env -u {name}`"));
+                // CI runs a named selection over the whole workspace (the crates leg's and app-gates' rerun paths), so run-test does too.
+                if !line.contains("--workspace ") {
+                    out.push(format!(
+                        "{file}: its nextest command does not cover the whole workspace (--workspace), as CI's selections do"
+                    ));
+                }
+                if !line.contains("\"${nextest_args[@]}\"") {
+                    out.push(format!(
+                        "{file}: the workspace's flags (nextest_args) reach no cargo command here: {}",
+                        line.trim()
+                    ));
+                }
+                // It prints passing tests' output and uploads it, so the tests must not see the credential `./dev` downloads with. The
+                // runner's cache token, which is in every step, is emptied in the step's env ([`problems`]).
+                for name in paddock_dev::ci_run::JOB_ENV_DROPPED
+                    .into_iter()
+                    .filter(|n| *n != "ACTIONS_RUNTIME_TOKEN")
+                {
+                    if !line.contains(&format!(" -u {name} ")) {
+                        out.push(format!("{file}: its tests see {name}; run nextest through `env -u {name}`"));
+                    }
                 }
             }
         }
@@ -443,6 +454,75 @@ fn all_leg_problems(read: impl Fn(&str) -> String) -> Vec<String> {
 
 fn read_real(file: &str) -> String {
     std::fs::read_to_string(repo_root().join(file)).unwrap().replace("\r\n", "\n")
+}
+
+/// What is wrong with the list that `ci run-test --new` reads ([`paddock_dev::nextest_list`]): it is made before the tests run, of the same
+/// workspace, flags, profile and filter, into the file that the tool looks for, and a list that fails ends the step.
+fn list_problems(text: &str) -> Vec<&'static str> {
+    let tests = step_script(text, Some("run-test"), "Tests (stress)").unwrap();
+    let lines: Vec<&str> = tests.lines().collect();
+    let at = |what: &str| lines.iter().position(|l| l.contains(what) && !l.trim_start().starts_with('#'));
+    let (Some(list), Some(run)) = (at("cargo nextest list"), at("cargo nextest run")) else {
+        return vec!["no list, or no run"];
+    };
+    let to = format!(
+        "> \"$RUNNER_TEMP/run-test-results/{}\" || {{",
+        paddock_dev::ci_runs::run_test::LISTED
+    );
+    let mut out = Vec::new();
+    for (what, good) in [
+        ("the list is made after the run", list < run),
+        (
+            "another file, or a failure goes on",
+            lines[list].contains(&to) && lines[list].contains("exit 1; }"),
+        ),
+        ("not JSON", lines[list].contains("--message-format json")),
+    ] {
+        if !good {
+            out.push(what);
+        }
+    }
+    for same in [
+        "--workspace ",
+        "${nextest_args[@]+\"${nextest_args[@]}\"}",
+        "--profile ci",
+        "--locked",
+        "-E \"$FILTER\"",
+        "-u PADDOCK_DEV_TOKEN",
+        "-u BUILD_INPUTS_TOKEN",
+    ] {
+        if !lines[list].contains(same) || !lines[run].contains(same) {
+            out.push("the list and the run differ");
+        }
+    }
+    out
+}
+
+#[test]
+fn the_list_of_what_a_system_built_is_made_as_the_run_is() {
+    let w = workflow();
+    assert_eq!(list_problems(&w), Vec::<&str>::new());
+    let line = w.lines().find(|l| l.contains("cargo nextest list")).unwrap();
+    for (from, to, want) in [
+        ("listed.json", "tests.json", "another file, or a failure goes on"),
+        ("exit 1; }", "true; }", "another file, or a failure goes on"),
+        (" --message-format json", "", "not JSON"),
+        (" --profile ci", "", "the list and the run differ"),
+        ("-E \"$FILTER\"", "", "the list and the run differ"),
+    ] {
+        let broken = w.replace(line, &line.replace(from, to));
+        assert_ne!(broken, w, "{from}");
+        assert_eq!(list_problems(&broken), [want], "{from}");
+    }
+    assert_eq!(list_problems(&w.replace(line, "")), ["no list, or no run"]);
+}
+
+/// The step whose failure alone lets a run be "not green only because tests could not look" is one that the job has, and the only one that
+/// reads which could not.
+#[test]
+fn the_step_that_goes_red_for_a_blind_test_has_the_name_that_the_tool_looks_for() {
+    let step = step_script(&workflow(), Some("run-test"), paddock_dev::ci_runs::run_test::COLLECT_STEP).unwrap();
+    assert!(step.contains("--not-measured"), "{step}");
 }
 
 #[test]

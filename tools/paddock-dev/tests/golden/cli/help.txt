@@ -126,7 +126,7 @@ Commands:
   landing-held         May the commit land (ER-49)? Needs the complete green CI run on that exact commit, and rule 54 when it is due (user decision 550: nothing of this machine counts). Exit 0 landable, 5 refused, 6 not held (an unfinished, missing or unreadable run is never a pass)
   verdict              Is there a full green run of a workflow on a commit? The one reader of the runs for that verdict (the tag workflow asks it). A run counts if it is a push to main or its plan job logged `plan mode: full=true`; the newest full run decides. Exit 0 full green (with `--landing` also green with fix items: FLAKY tests in untouched code), 5 red, only partial runs, or fix items without `--landing` (a tag needs a run without them), 6 not measured (never a pass)
   trial-verdict        What a branch's own trial run says (the run that `ci dispatch --trial` started): `green` (exit 0), `red` (5), `running`, `no-run` or `not-measured` (6, never a pass)
-  fix-items            Records the fix items of a run that is green with fix items (FLAKY tests of crates and apps the change did not reach, ER-12) in docs/lessons.md, once whatever the number of calls: the call a landing makes on the landed commit, the queue's or an integrator's by hand. Exit 0 recorded or already recorded (or nothing to record on a plain green), 5 red or partial, 6 not measured. With `--nightly`: one fix item per red job of the newest scheduled nightly on main (or `--run`), with its first error. With `--weekly`: the same for this week's runs of the inactive apps (weekly-apps.yml and debrief.yml); exit 6 when one of them tested nothing
+  fix-items            Records the fix items of a run that is green with fix items (FLAKY tests of crates and apps the change did not reach, ER-12) in docs/lessons.md, once whatever the number of calls: the call a landing makes on the landed commit, or a person's by hand. Exit 0 recorded or already recorded (or nothing to record on a plain green), 5 red or partial, 6 not measured. With `--nightly`: one fix item per red job of the newest scheduled nightly on main (or `--run`), with its first error. With `--weekly`: the same for this week's runs of the inactive apps (weekly-apps.yml and debrief.yml); exit 6 when one of them tested nothing
   cache-audit          The cache keys of the last runs that no job ever saved, read from the `cache-report:` lines of the job logs (ADR 0115). Report-only (exit 0) unless `--fail-on-never-saved` (5); no report line in the window exits 6, check broken
   test-cache           The test-result cache (ADR 0116): `run` the nextest of a Cargo workspace with each unchanged package's pass reused, `lookup` what would be reused, or `audit` the local store. Shadow mode (report-only) until docs/test-cache.toml records two green train runs
   role                 The role of the CI run this process is in (landing, trial, main, scheduled, rule54 or other): the one reader of a run's role (`ci_runs::role`), for the workflow steps that depend on it. It prints the role, and with `GITHUB_OUTPUT` set it writes `role=<name>`
@@ -953,7 +953,7 @@ Options:
   -h, --help                     Print help
 
 === ci fix-items
-Records the fix items of a run that is green with fix items (FLAKY tests of crates and apps the change did not reach, ER-12) in docs/lessons.md, once whatever the number of calls: the call a landing makes on the landed commit, the queue's or an integrator's by hand. Exit 0 recorded or already recorded (or nothing to record on a plain green), 5 red or partial, 6 not measured. With `--nightly`: one fix item per red job of the newest scheduled nightly on main (or `--run`), with its first error. With `--weekly`: the same for this week's runs of the inactive apps (weekly-apps.yml and debrief.yml); exit 6 when one of them tested nothing
+Records the fix items of a run that is green with fix items (FLAKY tests of crates and apps the change did not reach, ER-12) in docs/lessons.md, once whatever the number of calls: the call a landing makes on the landed commit, or a person's by hand. Exit 0 recorded or already recorded (or nothing to record on a plain green), 5 red or partial, 6 not measured. With `--nightly`: one fix item per red job of the newest scheduled nightly on main (or `--run`), with its first error. With `--weekly`: the same for this week's runs of the inactive apps (weekly-apps.yml and debrief.yml); exit 6 when one of them tested nothing
 
 Usage: dev ci fix-items [OPTIONS]
 
@@ -1142,7 +1142,10 @@ Options:
           Run the job with the branch's own `./dev`, built from source, instead of main's published one. Only for a branch that changes the tool together with something the job reads with it (an action, a register, `paddock.ci.json`). Refused on a `measure/*` branch
 
       --new
-          Instead of one named test: the Rust tests this branch adds or renamed since `--base`, run on Linux and on Windows from the pushed branch head, each repeated `--stress` times (default 20 with `--new`), one run per workspace and system (`run_test::new`). Nothing found exits 0; too many or unreadable is not measured
+          Instead of one named test: the Rust tests this branch adds or renamed since `--base`, run on Linux and on Windows (and on macOS with `--mac`) from the pushed branch head, each repeated `--stress` times (default 20 with `--new`), one run per workspace and system (`run_test::new`). Nothing found exits 0; too many or unreadable is not measured
+
+      --mac
+          With `--new`: on macOS too, each test once, whatever `--stress` says. That runner is the user's own Mac, so start it once, on the head that the review has cleared
 
       --base <REV>
           With `--new`: the revision the branch is compared with (default `origin/main`)

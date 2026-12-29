@@ -8,6 +8,7 @@ fn args(os: Os, ws: &str, filter: &str, stress: u32, git_ref: &str, max: &str) -
     RunTestArgs {
         os: Some(os),
         new: false,
+        mac: false,
         base: None,
         workspace: Some(ws.into()),
         filter: Some(filter.into()),
@@ -710,6 +711,61 @@ fn a_test_that_could_not_look_is_named_and_the_run_is_not_green() {
     );
 }
 
+/// What `--new` reads beside the verdict: the list of what the system built, and whether blind tests are all that is wrong. A job is red
+/// for a blind test in the collecting step alone; with another red step something else is wrong too.
+#[test]
+fn a_run_gives_the_list_it_built_and_says_when_only_blind_tests_keep_it_from_green() {
+    const LIST: &str = r#"{"test-count": 1, "rust-suites": {"stressdemo": {"status": "listed", "testcases":
+        {"tests::flips": {"ignored": false, "filter-match": {"status": "matches"}}}}}}"#;
+    let record = "{\"test\":\"tests::flips\",\"package\":\"stressdemo\",\"reason\":\"no browser\",\"next\":\"\",\"group\":\"\"}\n";
+    let of = |conclusion: &str, red_steps: &[&str], blind: &str, listed: Option<&str>| {
+        let mut f = served(GREEN, conclusion, true);
+        let steps: Vec<_> = red_steps
+            .iter()
+            .map(|s| json!({"name": s, "number": 9, "conclusion": "failure"}))
+            .collect();
+        f.json(
+            "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/7/jobs?limit=50&page=1",
+            json!({"total_count": 1, "jobs": [{"id": 70, "name": "run-test (windows-latest)", "conclusion": conclusion, "runner_id": 3,
+                "html_url": "https://gitea.invalid/example/paddock/actions/runs/1/jobs/0", "steps": steps}]}),
+        );
+        let cases: String = ["tests::flips", "tests::ok_one"]
+            .map(|t| format!(r#"<testcase classname="stressdemo" name="{t}" time="0.008"/>"#).repeat(2))
+            .concat();
+        let xml = format!(r#"<testsuites><testsuite name="stressdemo">{cases}</testsuite></testsuites>"#);
+        let mut entries = vec![("junit.xml", xml.as_bytes()), (NOT_MEASURED, blind.as_bytes())];
+        entries.extend(listed.map(|t| (LISTED, t.as_bytes())));
+        f.zip(
+            "https://gitea.invalid/api/v1/repos/example/paddock/actions/artifacts/5/zip",
+            zip_of_all(&entries, true),
+        );
+        read(&mut client(&mut f), 7, 2).unwrap()
+    };
+    let r = of("success", &[], "", Some(LIST));
+    assert_eq!(r.built, Listing::parse(LIST));
+    assert!(r.built.is_ok() && !r.only_blind, "a green run is not blind");
+    assert!(
+        of("success", &[], "", None)
+            .built
+            .unwrap_err()
+            .contains("merge main into the branch")
+    );
+    assert!(of("success", &[], "", Some(&LIST[..40])).built.is_err());
+    for (conclusion, red_steps, blind, only) in [
+        ("failure", &[COLLECT_STEP][..], record, true),
+        ("success", &[], record, true),
+        ("failure", &["Tests (stress)", COLLECT_STEP], record, false),
+        ("failure", &[], record, false),
+        ("cancelled", &[COLLECT_STEP], record, false),
+        // A line that can't be read may be of any test.
+        ("failure", &[COLLECT_STEP], "half a li", false),
+    ] {
+        let r = of(conclusion, red_steps, blind, Some(LIST));
+        assert!(matches!(r.verdict, Verdict::NotMeasured(_)), "{conclusion} {red_steps:?}");
+        assert_eq!(r.only_blind, only, "{conclusion} {red_steps:?} {blind}");
+    }
+}
+
 /// A conclusion that says neither passed nor failed is no pass, however good the log looks (ER-33).
 #[test]
 fn a_job_whose_conclusion_is_neither_passed_nor_failed_is_not_measured() {
@@ -839,6 +895,34 @@ fn stress_is_optional_with_new_and_required_without_it() {
     assert!(with(&["--os", "linux", "--workspace", "crates", "--filter", "test(=a)"]).is_err());
     // `--new` still refuses the options of one named test
     assert!(with(&["--new", "--os", "linux"]).is_err());
+    // `--mac` belongs to `--new`; a hand-named run has `--os macos`
+    assert!(with(&["--new", "--mac"]).unwrap().a.mac && !new.a.mac);
+    assert!(
+        with(&[
+            "--mac",
+            "--os",
+            "linux",
+            "--workspace",
+            "crates",
+            "--filter",
+            "test(=a)",
+            "--stress",
+            "1"
+        ])
+        .is_err()
+    );
+}
+
+/// Before the Linux run of the same command starts: the Mac is the user's own, and a proof has a guard taken out.
+#[test]
+fn a_measurement_branch_with_mac_starts_no_run_at_all() {
+    let mut a = args(Os::Linux, "", "", 1, "measure/x", "1h");
+    (a.os, a.workspace, a.filter, a.new, a.mac) = (None, None, None, true, true);
+    a.root = Some("/nowhere".into());
+    let said = |a: &RunTestArgs| super::new::command(a).unwrap_err().text();
+    assert!(said(&a).contains("the user's own Mac"), "{}", said(&a));
+    a.mac = false;
+    assert!(!said(&a).contains("the user's own Mac"), "the control: {}", said(&a));
 }
 
 // ---- the results file wins over the log (`reconcile`) ----

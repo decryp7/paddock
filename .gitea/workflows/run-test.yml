@@ -260,6 +260,9 @@ jobs:
           export PADDOCK_NOT_MEASURED_FILE="$RUNNER_TEMP/run-test-results/not-measured.jsonl"
           : > "$PADDOCK_NOT_MEASURED_FILE"
           set -o pipefail
+          # What this system builds, in nextest's own words: `ci run-test --new` tells a test that is not built or ignored here from one that is
+          # missing. `ci step` writes no line of its own to this output.
+          env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Tests, the list" --kind compile -- cargo nextest list --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked -E "$FILTER" --message-format json > "$RUNNER_TEMP/run-test-results/listed.json" || { echo "::error::run-test: cargo nextest list failed. Next: read the build error above"; exit 1; }
           # Debrief's tests run on a virtual display, as in debrief.yml.
           # paddock-dev's and those of the shared crates run without root's right to pass over file rights, as in ci.yml.
           wrap=(); rights=()

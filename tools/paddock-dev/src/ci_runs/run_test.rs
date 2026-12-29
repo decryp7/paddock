@@ -29,6 +29,7 @@ mod tests;
 use crate::ci_runs::client::{Client, TimedJob};
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
+use crate::nextest_list::Listing;
 use paddock_cli::Exit;
 use regex::Regex;
 use serde_json::{Value, json};
@@ -49,12 +50,18 @@ pub const ARTIFACT: &str = "run-test-results";
 /// The entry of [`ARTIFACT`] in which a test that could not look says so (`paddock_env::not_measured`).
 pub const NOT_MEASURED: &str = paddock_env::not_measured::FILE_NAME;
 
+/// The entry of [`ARTIFACT`] with nextest's list of the tests that the system built ([`crate::nextest_list`]); a test holds it equal to the
+/// workflow's.
+pub const LISTED: &str = "listed.json";
+/// The step of the workflow that ends red when a test could not look, and for nothing that a test did.
+pub const COLLECT_STEP: &str = "Collect the results";
+
 /// How often the run is looked at while it runs: a poll interval, not a time limit (the one limit is --max).
 pub const POLL: Duration = Duration::from_secs(15);
 
 /// The most iterations one run takes: a bound on a typed number, not a speed limit (the job's own timeout is the backstop).
 pub const MAX_STRESS: u32 = 1000;
-/// How often `--new` repeats each new or changed test on each system when `--stress` is not given (decision 848).
+/// How often `--new` repeats each new or changed test on Linux and on Windows when `--stress` is not given (decision 848).
 pub const NEW_STRESS_DEFAULT: u32 = 20;
 
 /// The longest filterset accepted: a bound on input that goes into a workflow input.
@@ -116,12 +123,18 @@ pub struct RunTestArgs {
     /// together with something the job reads with it (an action, a register, `paddock.ci.json`). Refused on a `measure/*` branch.
     #[arg(long)]
     pub own_tool: bool,
-    /// Instead of one named test: the Rust tests this branch adds or renamed since `--base`, run on Linux and on Windows from the
-    /// pushed branch head, each repeated `--stress` times (default 20 with `--new`), one run per workspace and system (`run_test::new`). Nothing found exits 0; too many or unreadable is not measured.
+    /// Instead of one named test: the Rust tests this branch adds or renamed since `--base`, run on Linux and on Windows (and on
+    /// macOS with `--mac`) from the pushed branch head, each repeated `--stress` times (default 20 with `--new`), one run per workspace and
+    /// system (`run_test::new`). Nothing found exits 0; too many or unreadable is not measured.
     #[arg(long, conflicts_with_all = ["workspace", "filter", "os"])]
     pub new: bool,
+    /// With `--new`: on macOS too, each test once, whatever `--stress` says. That runner is the user's own Mac, so start it once, on the head
+    /// that the review has cleared.
+    // `requires` alone lets it through beside `--os`: clap drops a requirement that conflicts with what is given.
+    #[arg(long, requires = "new", conflicts_with = "os")]
+    pub mac: bool,
     /// With `--new`: the revision the branch is compared with (default `origin/main`).
-    #[arg(long, requires = "new", value_name = "REV")]
+    #[arg(long, requires = "new", conflicts_with = "os", value_name = "REV")]
     pub base: Option<String>,
     /// The pushed branch to run on (never `main`).
     #[arg(long = "ref", value_name = "BRANCH")]
@@ -660,6 +673,10 @@ pub struct RunReport {
     pub ran: Result<Vec<String>, String>,
     /// The tests that said they could not look.
     pub not_measured: CouldNotLook,
+    /// The run is not green only because some tests could not look: every test passed as often as asked, and nothing else in the job failed.
+    pub only_blind: bool,
+    /// The tests that the system built, from nextest's own list ([`LISTED`]), or why that is not known.
+    pub built: Result<Listing, String>,
     /// What the proof step of a rehearsal printed, `None` when the job log does not hold it.
     pub release_path: Option<String>,
     /// Whose `./dev` the job started, as its log says; `None`: the log does not say it.
@@ -871,6 +888,8 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             differences: Vec::new(),
             ran: Err("the run has not finished".to_string()),
             not_measured: CouldNotLook::Unknown("the run has not finished".to_string()),
+            only_blind: false,
+            built: Err("the run has not finished".to_string()),
             release_path: None,
             tool: None,
             verdict: Verdict::NotMeasured(format!("run {run} has not finished ({})", info.status)),
@@ -899,6 +918,8 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             differences: Vec::new(),
             ran: Err("the run has no job that ran".to_string()),
             not_measured: CouldNotLook::Unknown("the run has no job that ran".to_string()),
+            only_blind: false,
+            built: Err("the run has no job that ran".to_string()),
             release_path: None,
             tool: None,
             verdict: Verdict::NotMeasured(format!("run {run} has no job that ran (conclusion {:?})", info.conclusion)),
@@ -913,6 +934,7 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
     let not_measured = files
         .as_ref()
         .map_or_else(|why| CouldNotLook::Unknown(why.clone()), |zip| not_measured_of(zip));
+    let built = files.as_ref().map_err(String::clone).and_then(|zip| built_of(zip));
     let (counts, differences, gap) = match &results {
         Ok(r) => {
             let found = reconcile(&mut stress, r);
@@ -950,6 +972,8 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             (v, _) => v,
         },
     };
+    let read_whole = matches!(&not_measured, CouldNotLook::Asked(n) if !n.is_clean() && n.unreadable == 0);
+    let only_blind = read_whole && (verdict == Verdict::Green || (whole && job.failed_steps == [COLLECT_STEP]));
     let verdict = match (verdict, &not_measured) {
         (Verdict::Red, _) => Verdict::Red,
         // A job that was cut or cancelled keeps its own reason beside it.
@@ -972,6 +996,8 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
         differences,
         ran,
         not_measured,
+        only_blind,
+        built,
         release_path: log.as_deref().and_then(release_path),
         tool: log.as_deref().and_then(tool_line),
         verdict,
@@ -1045,6 +1071,17 @@ fn not_measured_of(zip: &[u8]) -> CouldNotLook {
         },
         Err(why) => CouldNotLook::Unknown(why),
     }
+}
+
+/// The tests that the system built, from the zip of [`ARTIFACT`].
+fn built_of(zip: &[u8]) -> Result<Listing, String> {
+    if !super::artifact::zip_names(zip)?.iter().any(|n| n == LISTED) {
+        return Err(format!(
+            "the run wrote no {LISTED}: its workflow is from before that list. Next: merge main into the branch and run it again"
+        ));
+    }
+    let text = super::artifact::unzip_one(zip, LISTED, super::results::MAX_FILE_BYTES)?;
+    Listing::parse(&String::from_utf8_lossy(&text))
 }
 
 /// `<n> passed, <m> not measured (<names>)`: nextest counts a test that could not look as passed, so its passes are taken off here.
@@ -1223,12 +1260,29 @@ fn utc_now() -> String {
     jiff::Timestamp::from_second(super::time::now_secs()).map_or_else(|_| "unknown time".to_string(), |t| t.to_string())
 }
 
-/// `ci run-test`: checks, dispatches through the held dispatch, prints `run <id>`, waits once within `--max` and reports.
+/// `ci run-test`: one run ([`run_one`]) with its report, or with `--new` the runs of the branch's own tests.
 pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliError> {
-    use paddock_cli::{CliError, Report};
     if a.new {
         return new::command(a);
     }
+    let (req, tool, report) = run_one(a)?;
+    let own = own_tool_hint(&tool, &req.git_ref, &report);
+    let mut text = report.text();
+    if let Some(own) = &own {
+        text.push_str(&format!("\nnext: {own}"));
+    }
+    let mut data = report.data();
+    data["next"] = json!(own);
+    data["request"] = json!({
+        "os": req.os.input(), "workspace": req.workspace, "filter": req.filter, "stress": req.stress,
+        "rehearsal": req.rehearsal, "ref": req.git_ref, "tool": tool.to_string(),
+    });
+    Ok(paddock_cli::Report::new(data, text).with_exit(report.verdict.exit()))
+}
+
+/// Checks, dispatches through the held dispatch, prints `run <id>`, waits once within `--max` and reads the run.
+fn run_one(a: &RunTestArgs) -> Result<(Request, Tool, RunReport), paddock_cli::CliError> {
+    use paddock_cli::CliError;
     let hint = "Run `./dev ci run-test --help`.";
     let req = parse(a).map_err(|e| CliError::usage(e).with_hint(hint))?;
     // One end for the whole command: the waits, the questions and the search.
@@ -1348,16 +1402,5 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
     if let Verdict::NotMeasured(why) = &report.verdict {
         eprintln!("::error::run-test: run {run} is not measured: {why}. Next: read the job log it names");
     }
-    let own = own_tool_hint(&tool, &req.git_ref, &report);
-    let mut text = report.text();
-    if let Some(own) = &own {
-        text.push_str(&format!("\nnext: {own}"));
-    }
-    let mut data = report.data();
-    data["next"] = json!(own);
-    data["request"] = json!({
-        "os": req.os.input(), "workspace": req.workspace, "filter": req.filter, "stress": req.stress,
-        "rehearsal": req.rehearsal, "ref": req.git_ref, "tool": tool.to_string(),
-    });
-    Ok(Report::new(data, text).with_exit(report.verdict.exit()))
+    Ok((req, tool, report))
 }

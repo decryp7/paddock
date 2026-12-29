@@ -1002,7 +1002,10 @@ fn a_merge_that_takes_in_two_undos_is_made_again_once() {
         follow(d, &ways(refusal).accept);
         // Another part of the check speaks of `x.txt` here, because this merge has two merge bases; only this part's answer is asked.
         let (_, text) = check(d, "both-main", "new", &["new"]);
-        assert!(text.contains("merge new:") && !text.contains("merged-revert-intake"), "{refusal}: {text}");
+        assert!(
+            text.contains("merge new:") && !text.contains("merged-revert-intake"),
+            "{refusal}: {text}"
+        );
         git(d, &["checkout", "-q", "--detach", "both"]);
         git(d, &["branch", "-q", "-D", "new"]);
     }
