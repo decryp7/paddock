@@ -215,6 +215,25 @@ fn self_sweep_holds_removes_a_dead_runs_hold_keeps_the_unreadable_and_answers_in
     assert!(held.join("notes.txt").try_exists().unwrap(), "an unreadable name stays");
 }
 
+/// Without a token nothing is known of the runs. The answer is "not measured" (6) and names what is missing.
+#[test]
+fn a_reader_of_runs_without_a_token_names_it() {
+    let sha = "a".repeat(40);
+    for args in [
+        &["ci", "verdict", "--workflow", "ci.yml", "--sha", &sha][..],
+        &["ci", "fix-items", "--workflow", "ci.yml", "--sha", &sha],
+        &["ci", "trial-verdict", "--branch", "feat/x", "--member-sha", &sha],
+    ] {
+        let out = crate::dev_bin::command().args(args).env_remove("GITEA_TOKEN").output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(6), "{args:?}: {said}");
+        assert!(
+            said.contains("GITEA_TOKEN is not set, so the runs cannot be read"),
+            "{args:?}: {said}"
+        );
+    }
+}
+
 /// A shell whose folder was deleted: a command that reads the checkout there says so, and never answers for another folder.
 #[cfg(unix)]
 #[test]
