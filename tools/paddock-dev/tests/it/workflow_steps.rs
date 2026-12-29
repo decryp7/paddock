@@ -632,11 +632,17 @@ fn the_called_page_job_runs_in_a_cancelled_run_makes_none_red_and_ends_in_time()
     let all = workflows();
     let (_, text) = all.iter().find(|(file, _)| file == "run-page.yml").unwrap();
     let doc = parse(text);
+    // Its callers hide a failure of whatever stands in this workflow, so nothing else may.
+    let jobs: Vec<&str> = doc["jobs"].as_hash().unwrap().keys().filter_map(Yaml::as_str).collect();
+    assert_eq!(jobs, ["run-page"]);
     let page = &doc["jobs"]["run-page"];
     assert_eq!(page["name"].as_str(), Some(paddock_dev::ci_runs::client::PAGE_JOB));
     assert_eq!(page["if"].as_str(), Some("always()"));
     assert_eq!(page["continue-on-error"].as_bool(), Some(true));
-    assert!((1..=10).contains(&page["timeout-minutes"].as_i64().unwrap_or(0)));
+    // The job's own limit would cancel the whole run (13778), a step's does not (13784): the steps have to end first.
+    let limit = |of: &Yaml| of["timeout-minutes"].as_i64().unwrap_or_else(|| panic!("no limit: {of:?}"));
+    let steps: i64 = page["steps"].as_vec().unwrap().iter().map(limit).sum();
+    assert!(steps > 0 && steps + 3 <= limit(page) && limit(page) <= 15, "{steps}");
     // Of a measurement branch no tool may start in CI but main's, and run-test.yml knows which one that is.
     let exact = |job: &Yaml| job["env"]["PADDOCK_DEV_EXACT_HASH"].as_str().map(str::to_string);
     assert_eq!(exact(page).as_deref(), Some("${{ inputs.tool_hash }}"));

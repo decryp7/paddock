@@ -33,6 +33,7 @@ to the run: `<repository>/actions/runs/<run>/artifacts/run-page.html` opens with
 what decided its length and what ran when. The job also runs after a red or a cancelled run. The workflows call it from
 `run-page.yml`. The server keeps the files for 90 days, Gitea's default. Only a run on main
 that takes over the results of the landing's run has none: nothing ran in it, and the landing's run has the page. The job never makes a run red, and no verdict counts it.
+Its steps have limits of 3 and 8 minutes: when they run out, the run has no page and stays what it was. (A limit of the whole job would cancel the run.)
 A landing waits for it like for every other job, because the server gives a run no result before its last job has ended.
 `./dev ci run-page --run <run> --to <folder>` makes the page of any run by hand; `./dev runs open <run>` adds the steps of the landing.
 
