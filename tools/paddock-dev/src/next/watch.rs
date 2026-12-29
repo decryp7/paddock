@@ -150,8 +150,8 @@ fn around(folder: &Folder, world: &dyn World) -> Around {
         hook: world.hook(),
         place: match folder.place() {
             Ok(place) => Fact::Is(place),
-            // conformance: dropped-error — `./dev next` reads the same file and says it
-            Err(_) => Fact::NotKnown("the file with the watched session can't be read; ./dev next says more"),
+            // conformance: dropped-error — the page of `./dev next` reads the same file and has the words
+            Err(_) => Fact::NotKnown("the file with the watched session can't be read; look at it with `./dev next`"),
         },
     }
 }
