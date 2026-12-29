@@ -1232,12 +1232,13 @@ fn the_shared_file_list_is_what_git_tracks_and_untracked_files_come_by_a_second_
     for name in ["-n.rs", "it's, too.rs"] {
         std::fs::write(d.path().join(name), "x").unwrap();
     }
-    let mut want = vec!["-n.rs", "\"it's, too.rs\""];
     #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink("t/a.rs", d.path().join("link.rs")).unwrap();
-        want.push("link.rs");
-    }
+    std::os::unix::fs::symlink("t/a.rs", d.path().join("link.rs")).unwrap();
+    let want: &[&str] = if cfg!(unix) {
+        &["-n.rs", "\"it's, too.rs\"", "link.rs"]
+    } else {
+        &["-n.rs", "\"it's, too.rs\""]
+    };
     let r = left_out(None);
     let line = r.left_out().unwrap();
     assert!(line.contains(&format!(": {}. Next: `git -C ", want.join(", "))), "{line}");
