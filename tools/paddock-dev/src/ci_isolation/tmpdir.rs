@@ -342,10 +342,19 @@ fn judge_stop(
     Err(still_there(folder, socket, &why))
 }
 
-/// Whether no program listens on `socket`. A datagram socket asks, which a listener of streams refuses as the wrong type, so nothing waits and
+/// Whether no program listens on `socket`. Where there is no file nobody does, on every system and also under a name too long for an address.
+fn nobody_listens(socket: &Path) -> std::io::Result<bool> {
+    match there(socket.symlink_metadata()) {
+        There::Yes(_) => nobody_answers(socket),
+        There::No => Ok(true),
+        There::NotKnown(e) => Err(e),
+    }
+}
+
+/// [`nobody_listens`] where there is a file. A datagram socket asks, which a listener of streams refuses as the wrong type, so nothing waits and
 /// nothing gets into its queue. A stream would not do: macOS refuses it with the same error when nobody listens and when the queue is full.
 #[cfg(unix)]
-fn nobody_listens(socket: &Path) -> std::io::Result<bool> {
+fn nobody_answers(socket: &Path) -> std::io::Result<bool> {
     match std::os::unix::net::UnixDatagram::unbound()?.connect(socket) {
         Ok(()) => Err(std::io::Error::other("something that is no compile cache server answers there")),
         Err(e) if e.raw_os_error() == Some(libc::EPROTOTYPE) => Ok(false),
@@ -356,7 +365,7 @@ fn nobody_listens(socket: &Path) -> std::io::Result<bool> {
 
 /// These folders are made on Unix only.
 #[cfg(not(unix))]
-fn nobody_listens(_: &Path) -> std::io::Result<bool> {
+fn nobody_answers(_: &Path) -> std::io::Result<bool> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
@@ -1025,6 +1034,17 @@ mod tests {
         );
         drop(listener);
         assert_eq!(ended(Outcome::fake_exit(2), "nobody there"), Ok(()));
+    }
+
+    /// An address of a socket takes about 100 bytes, and Windows has no way to ask: neither matters where there is no file.
+    #[test]
+    fn a_folder_without_a_socket_has_nothing_to_stop_on_every_system_and_under_a_long_name() {
+        let d = tempfile::tempdir().unwrap();
+        for name in ["pd-short".to_string(), format!("pd-{}", "l".repeat(120))] {
+            let folder = d.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            assert_eq!(stop_sccache_in(&ctx(&[]), &folder.display().to_string(), &mut false), Ok(()));
+        }
     }
 
     /// Fills the queue of `listener` at `socket` until the system takes no connection more, and gives what has to stay open.
