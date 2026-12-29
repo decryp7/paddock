@@ -216,23 +216,27 @@ pub fn lines(c: &mut Client<'_>, run: u64, wanted: &[String], around: Result<Opt
 type Programs = Result<JobPrograms, String>;
 
 /// What a run sent to the server, asked once: the first page of its artifacts, and which attempt it is at.
-#[derive(Default)]
 struct Sent {
-    listed: Vec<ArtifactInfo>,
-    attempt: u64,
+    listed: Result<Vec<ArtifactInfo>, String>,
+    attempt: Result<u64, String>,
 }
 
-fn sent(c: &mut Client<'_>, run: u64) -> Result<Sent, String> {
-    Ok(Sent {
-        listed: c.all_run_artifacts(run)?.unwrap_or_default(),
-        attempt: c.run(run)?.map_or(1, |r| r.run_attempt.max(1)),
-    })
+fn sent(c: &mut Client<'_>, run: u64) -> Sent {
+    let listed = c.all_run_artifacts(run).map(Option::unwrap_or_default);
+    let attempt = c.run(run).map(|r| r.map_or(1, |r| r.run_attempt.max(1)));
+    Sent {
+        listed: listed.map_err(|e| format!("the list of what the run sent cannot be read: {e}")),
+        attempt: attempt.map_err(|e| format!("which attempt the run is at cannot be read: {e}")),
+    }
 }
 
 /// The program records of `jobs`, each from the newest attempt's artifact.
 fn records(c: &mut Client<'_>, run: u64, sent: &Sent, jobs: &[&TimedJob]) -> Vec<Programs> {
     // A job that is not on the first page is asked for by name.
-    let (listed, attempt) = (&sent.listed, sent.attempt);
+    let listed = match &sent.listed {
+        Ok(listed) => listed,
+        Err(why) => return jobs.iter().map(|_| Err(why.clone())).collect(),
+    };
     // per-item: only a job without an artifact in the list is asked for, and the server has no request for several
     let found = jobs
         .iter()
@@ -242,7 +246,10 @@ fn records(c: &mut Client<'_>, run: u64, sent: &Sent, jobs: &[&TimedJob]) -> Vec
             let newest = listed.iter().filter(|a| tried(&a.name).is_some()).max_by_key(|a| tried(&a.name));
             match newest {
                 Some(a) => Ok(Some(a.clone())),
-                None => Ok(c.run_artifacts(run, &artifact_name(&j.name, attempt))?.unwrap_or_default().pop()),
+                None => {
+                    let name = artifact_name(&j.name, sent.attempt.clone()?);
+                    Ok(c.run_artifacts(run, &name)?.unwrap_or_default().pop())
+                }
             }
         })
         .collect::<Vec<Result<_, String>>>();
@@ -258,7 +265,12 @@ fn records(c: &mut Client<'_>, run: u64, sent: &Sent, jobs: &[&TimedJob]) -> Vec
         let j = without[&id];
         let ran = record_step_ran(&j.steps, &j.skipped_steps);
         let steps = match log {
-            Ok(Some(log)) => match steps_in_log(&log, &j.name, run, attempt, ran).map(|r| programs::view(&r)) {
+            Ok(Some(log)) => match sent
+                .attempt
+                .clone()
+                .and_then(|attempt| steps_in_log(&log, &j.name, run, attempt, ran))
+                .map(|r| programs::view(&r))
+            {
                 Err(why) => Err(format!("it sent no record, and {why}")),
                 Ok(none) if none == JobPrograms::default() => Err("it sent no record, and its log names no recorded step".into()),
                 Ok(steps) => Ok(steps),
@@ -297,7 +309,7 @@ pub fn programs_of(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(V
         .into_iter()
         .filter(|j| j.outcome != JobOutcome::Skipped && !j.is_caller())
         .collect();
-    let sent = sent(c, run)?;
+    let sent = sent(c, run);
     let found = records(c, run, &sent, &of);
     let (mut text, mut rows) = (Vec::new(), Vec::new());
     for (j, p) in of.iter().zip(&found) {
@@ -365,7 +377,7 @@ pub fn warnings_of(c: &mut Client<'_>, run: u64, wanted: &[String], helpers: &[S
         .collect();
     let mut compiled = BTreeMap::new();
     if !without.is_empty() {
-        let sent = sent(c, run)?;
+        let sent = sent(c, run);
         for (j, p) in without.iter().zip(records(c, run, &sent, &without)) {
             // conformance: dropped-error — the summary names a job that is not here as not measured
             if let Ok(Measured::Value(ms)) = p.map(|p| p.compile_ms()) {
@@ -409,6 +421,8 @@ pub enum Ending {
 /// Why a job is red. Every text is as the log has it: neither masked nor cut.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedJob {
+    /// Its id on the server: a run can have several jobs of one name.
+    pub id: u64,
     /// Its name.
     pub name: String,
     /// How it ended.
@@ -451,15 +465,90 @@ pub fn red_jobs(
     wanted: &[String],
     earlier: Option<&Result<Vec<ListedJob>, String>>,
 ) -> Result<RedRun, String> {
-    Ok(red_of(c, run, wanted, earlier)?.red)
+    let jobs = jobs(c, run)?;
+    Ok(red_of(&Asked::of(c, run, jobs, BTreeMap::new(), wanted, earlier)?))
 }
 
-/// [`red_jobs`], with what was read for it: every job of the run, what the run sent, and the records by the job's id.
-struct RedOf {
-    red: RedRun,
-    all: Vec<TimedJob>,
-    sent: Sent,
-    records: BTreeMap<u64, Programs>,
+/// What the server said of a run, asked once: a view reads it first, and each of its parts takes from here and asks nothing.
+pub(super) struct Asked {
+    /// The run.
+    run: u64,
+    /// All its jobs.
+    pub(super) jobs: Vec<TimedJob>,
+    /// Which of them were asked about, by their ids.
+    chosen: BTreeSet<u64>,
+    /// The logs of the red ones among these, by the job's id.
+    logs: BTreeMap<u64, Result<Option<String>, String>>,
+    /// What it sent, once a record was wanted.
+    sent: Option<Sent>,
+    /// The records that were wanted, by the job's id.
+    pub(super) records: BTreeMap<u64, Programs>,
+    /// Whether an earlier run failed the same way, for each of `logs`.
+    seen_before: BTreeMap<u64, Result<String, String>>,
+    /// Whether the machines were at fault, for each of `logs`.
+    faults: BTreeMap<u64, Result<Fault, String>>,
+}
+
+impl Asked {
+    /// All that the red ones of the jobs `wanted` need. `logs` are those that the caller has read already; the others are asked for.
+    pub(super) fn of(
+        c: &mut Client<'_>,
+        run: u64,
+        jobs: Vec<TimedJob>,
+        mut logs: BTreeMap<u64, Result<Option<String>, String>>,
+        wanted: &[String],
+        earlier: Option<&Result<Vec<ListedJob>, String>>,
+    ) -> Result<Asked, String> {
+        let chosen: BTreeSet<u64> = chosen(&jobs, |j| &j.name, wanted)?.iter().map(|j| j.id).collect();
+        let red: Vec<&TimedJob> = jobs.iter().filter(|j| chosen.contains(&j.id) && is_red(j)).collect();
+        let ids: BTreeSet<u64> = red.iter().map(|j| j.id).collect();
+        logs.retain(|id, _| ids.contains(id));
+        let missing: Vec<u64> = ids.iter().copied().filter(|id| !logs.contains_key(id)).collect();
+        c.each_log(&missing, |id, log| drop(logs.insert(id, log)));
+        let before = seen_before(c, run, &red, &logs, earlier);
+        let seen_before = red.iter().map(|j| j.id).zip(before).collect();
+        let mut machines = Classifier::default();
+        let fault = |j: &&TimedJob| match &logs[&j.id] {
+            Ok(log) => (j.id, Ok(machines.classify(c, j, log.as_deref()))),
+            Err(e) => (j.id, Err(format!("its log cannot be read: {e}"))),
+        };
+        let faults = red.iter().map(fault).collect();
+        let mut asked = Asked {
+            run,
+            jobs,
+            chosen,
+            logs,
+            sent: None,
+            records: BTreeMap::new(),
+            seen_before,
+            faults,
+        };
+        asked.read_records(c, &ids);
+        Ok(asked)
+    }
+
+    /// The jobs that were asked about: those that do work themselves, and those that only call others.
+    fn chosen(&self) -> (Vec<&TimedJob>, Vec<Caller>) {
+        let of = self.jobs.iter().filter(|j| self.chosen.contains(&j.id));
+        let (callers, own): (Vec<&TimedJob>, Vec<&TimedJob>) = of.partition(|j| j.is_caller());
+        let caller = |j: &TimedJob| Caller {
+            name: j.name.clone(),
+            good: matches!(j.outcome, JobOutcome::Passed | JobOutcome::Skipped),
+        };
+        (own, callers.into_iter().map(caller).collect())
+    }
+
+    /// Reads the records of the jobs `of` that are not here yet.
+    pub(super) fn read_records(&mut self, c: &mut Client<'_>, of: &BTreeSet<u64>) {
+        let new = |j: &&TimedJob| of.contains(&j.id) && !self.records.contains_key(&j.id);
+        let jobs: Vec<&TimedJob> = self.jobs.iter().filter(new).collect();
+        if jobs.is_empty() {
+            return;
+        }
+        let sent = self.sent.get_or_insert_with(|| sent(c, self.run));
+        let found = records(c, self.run, sent, &jobs);
+        self.records.extend(jobs.iter().map(|j| j.id).zip(found));
+    }
 }
 
 /// A job that only calls others.
@@ -471,48 +560,33 @@ pub struct Caller {
     pub good: bool,
 }
 
-/// The chosen jobs of `all` that do work themselves, and those that only call others.
-fn chosen_jobs<'a>(all: &'a [TimedJob], wanted: &[String]) -> Result<(Vec<&'a TimedJob>, Vec<Caller>), String> {
-    let (callers, own): (Vec<&TimedJob>, Vec<&TimedJob>) = chosen(all, |j| &j.name, wanted)?.into_iter().partition(|j| j.is_caller());
-    let caller = |j: &TimedJob| Caller {
-        name: j.name.clone(),
-        good: matches!(j.outcome, JobOutcome::Passed | JobOutcome::Skipped),
-    };
-    Ok((own, callers.into_iter().map(caller).collect()))
+/// Whether `j` did work and is red. An ending the server calls by a word nobody here knows is no pass either.
+fn is_red(j: &TimedJob) -> bool {
+    !j.is_caller() && matches!(j.outcome, JobOutcome::Failed | JobOutcome::Unknown(_))
 }
 
-fn red_of(c: &mut Client<'_>, run: u64, wanted: &[String], earlier: Option<&Result<Vec<ListedJob>, String>>) -> Result<RedOf, String> {
-    let all = jobs(c, run)?;
-    let (of, callers) = chosen_jobs(&all, wanted)?;
+/// Why the jobs that were asked about are red, from what was read.
+pub(super) fn red_of(asked: &Asked) -> RedRun {
+    let (of, callers) = asked.chosen();
     let count = |o: &JobOutcome| of.iter().filter(|j| j.outcome == *o).count();
-    // An ending the server calls by a word nobody here knows is no pass either.
-    let red: Vec<&TimedJob> = of
-        .iter()
-        .copied()
-        .filter(|j| matches!(j.outcome, JobOutcome::Failed | JobOutcome::Unknown(_)))
-        .collect();
-    let mut logs: BTreeMap<u64, Result<Option<String>, String>> = BTreeMap::new();
-    let ids: Vec<u64> = red.iter().map(|j| j.id).collect();
-    c.each_log(&ids, |id, log| drop(logs.insert(id, log)));
-    let (sent, records) = if red.is_empty() {
-        (Sent::default(), Vec::new())
-    } else {
-        let sent = sent(c, run)?;
-        let records = records(c, run, &sent, &red);
-        (sent, records)
-    };
-    let before = seen_before(c, run, &red, &logs, earlier);
-    let mut machines = Classifier::default();
     let mut out = Vec::new();
-    for ((j, programs), seen_before) in red.iter().zip(&records).zip(before) {
+    for j in of.iter().copied().filter(|j| is_red(j)) {
+        let read = &asked.logs[&j.id];
         let step = j.failed_spans.first();
-        let (error, tests) = match &logs[&j.id] {
-            Ok(Some(log)) => (Ok(first_error(Some(log), step)), logfind::read_so_far(log)),
-            Ok(None) => (Err("the server has no log of it".into()), logfind::Findings::default()),
-            Err(e) => (Err(format!("its log cannot be read: {e}")), logfind::Findings::default()),
+        let unread = |why: String| {
+            let tests = logfind::Findings {
+                broken: Some(why.clone()),
+                ..Default::default()
+            };
+            (Err(why), tests)
         };
-        let log = logs[&j.id].as_ref().ok().and_then(Option::as_deref);
-        let programs = match programs {
+        let (error, tests) = match read {
+            Ok(Some(log)) => (Ok(first_error(Some(log), step)), logfind::read_so_far(log)),
+            Ok(None) => unread("the server has no log of it".into()),
+            Err(e) => unread(format!("its log cannot be read: {e}")),
+        };
+        let log = read.as_ref().ok().and_then(Option::as_deref);
+        let programs = match &asked.records[&j.id] {
             Ok(p) => p
                 .out_of_memory
                 .iter()
@@ -522,11 +596,8 @@ fn red_of(c: &mut Client<'_>, run: u64, wanted: &[String], earlier: Option<&Resu
                 .collect(),
             Err(why) => vec![format!("its programs are not measured: {why}")],
         };
-        let fault = match &logs[&j.id] {
-            Ok(log) => Ok(machines.classify(c, j, log.as_deref())),
-            Err(e) => Err(format!("its log cannot be read: {e}")),
-        };
         out.push(RedJob {
+            id: j.id,
             name: j.name.clone(),
             ending: ending_of(j, log, &tests),
             blinds: log.map(blinds),
@@ -534,7 +605,7 @@ fn red_of(c: &mut Client<'_>, run: u64, wanted: &[String], earlier: Option<&Resu
             step: step.map(|s| s.name.clone()),
             error,
             script: log.zip(step).and_then(|(log, s)| script_of(log, s)),
-            seen_before,
+            seen_before: asked.seen_before[&j.id].clone(),
             red_at: log.map(|log| red_tests(log, &tests.failed, &tests.flaky)).unwrap_or_default(),
             failed: tests.failed.into_iter().chain(tests.vitest_failed).collect(),
             flaky: tests.flaky.into_iter().collect(),
@@ -542,23 +613,16 @@ fn red_of(c: &mut Client<'_>, run: u64, wanted: &[String], earlier: Option<&Resu
             tests_cut: tests.broken,
             nothing_found: log.is_some_and(|log| seen::Failure::of(log, step) == seen::Failure::default()),
             programs,
-            fault,
+            fault: asked.faults[&j.id].clone(),
         });
     }
-    let red_run = RedRun {
+    RedRun {
         jobs: of.len(),
         cancelled: count(&JobOutcome::Cancelled),
         going: count(&JobOutcome::Unfinished),
         callers,
         red: out,
-    };
-    let records = red.iter().map(|j| j.id).zip(records).collect();
-    Ok(RedOf {
-        red: red_run,
-        all,
-        sent,
-        records,
-    })
+    }
 }
 
 /// How the red job `j` ended: `tests` is what its log says of its tests.
@@ -656,34 +720,23 @@ pub(super) fn red_tests(log: &str, failed: &BTreeSet<String>, flaky: &BTreeSet<S
         .collect()
 }
 
-/// The machines of the run while the tests of `red` failed, for each of these jobs. Every job of the run is read, so it is done only when a
-/// test failed.
-fn machines_at_red(
-    c: &mut Client<'_>,
-    run: u64,
-    all: &[TimedJob],
-    sent: &Sent,
-    mut known: BTreeMap<u64, Programs>,
-    red: &[RedJob],
-) -> Vec<(Vec<String>, Value)> {
-    if red.iter().all(|j| j.red_at.is_empty()) {
-        return red.iter().map(|_| (Vec::new(), json!([]))).collect();
-    }
-    let ran: Vec<&TimedJob> = all
-        .iter()
-        .filter(|j| j.outcome != JobOutcome::Skipped && !j.is_caller() && !j.never_ran())
-        .collect();
-    let rest: Vec<&TimedJob> = ran.iter().copied().filter(|j| !known.contains_key(&j.id)).collect();
-    known.extend(rest.iter().map(|j| j.id).zip(records(c, run, sent, &rest)));
+/// The jobs that a machine worked on.
+fn that_ran(all: &[TimedJob]) -> Vec<&TimedJob> {
+    let ran = |j: &&TimedJob| j.outcome != JobOutcome::Skipped && !j.is_caller() && !j.never_ran();
+    all.iter().filter(ran).collect()
+}
+
+/// The machines of the run while the tests of `red` failed, for each of these jobs. The records of all jobs that ran have to be there.
+pub(super) fn machines_at_red(asked: &Asked, red: &[RedJob]) -> Vec<(Vec<String>, Value)> {
     let micros = |ms: Option<f64>| ms.map(|ms| (ms * 1000.0) as Micros);
-    let on: Vec<JobOn<'_>> = ran
-        .iter()
+    let on: Vec<JobOn<'_>> = that_ran(&asked.jobs)
+        .into_iter()
         .filter_map(|j| {
             Some(JobOn {
                 job: &j.name,
                 machine: j.runner.as_deref(),
                 ran: (micros(j.start), micros(j.end)),
-                record: known.get(&j.id)?.as_ref().map_err(String::as_str),
+                record: asked.records.get(&j.id)?.as_ref().map_err(String::as_str),
             })
         })
         .collect();
@@ -692,16 +745,22 @@ fn machines_at_red(
 
 /// [`red_jobs`] as `runs log --errors` prints it.
 pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value, String), String> {
-    let RedOf { red, all, sent, records } = red_of(c, run, wanted, None)?;
+    let jobs = jobs(c, run)?;
+    let mut asked = Asked::of(c, run, jobs, BTreeMap::new(), wanted, None)?;
     let RedRun {
         jobs,
         cancelled,
         going,
         callers,
         red,
-    } = red;
-    let machines = machines_at_red(c, run, &all, &sent, records, &red);
-    let (of, _) = chosen_jobs(&all, wanted)?;
+    } = red_of(&asked);
+    // Every job of the run is read for it, so only when a test failed.
+    if red.iter().any(|j| !j.red_at.is_empty()) {
+        let ran = that_ran(&asked.jobs).iter().map(|j| j.id).collect();
+        asked.read_records(c, &ran);
+    }
+    let machines = machines_at_red(&asked, &red);
+    let (of, _) = asked.chosen();
     let passed: Vec<&TimedJob> = of.iter().copied().filter(|j| j.outcome == JobOutcome::Passed).collect();
     let left_out = of.iter().filter(|j| j.outcome == JobOutcome::Skipped).count();
     let blinds = blinds_of(c, &passed, &red);

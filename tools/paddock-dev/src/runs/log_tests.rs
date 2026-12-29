@@ -1408,3 +1408,56 @@ fn a_list_of_failed_jobs_that_is_there_already_is_not_asked_for_again() {
     let not = red_jobs(&mut client(&mut f), RUN, &[], Some(&Err("HTTP 502".into()))).unwrap();
     assert_eq!(not.red[0].seen_before, Err("HTTP 502".into()));
 }
+
+/// The logs with the reason are read by then, so a server that no longer answers takes only the programs from the view.
+#[test]
+fn a_list_of_what_the_run_sent_that_cannot_be_read_leaves_the_reasons_in_the_view() {
+    let list = format!("{API}/runs/{RUN}/artifacts");
+    let mut f = red_run();
+    f.remove_json(&list);
+    f.error(&list, "HTTP 502");
+    let (_, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
+    assert!(text.contains("cannot find value `x` in this scope"), "{text}");
+    let not = "not measured: the list of what the run sent cannot be read: HTTP 502";
+    assert!(text.contains(&format!("  its programs are {not}")), "{text}");
+    let (_, text) = programs_of(&mut client(&mut f), RUN, &[]).unwrap();
+    assert_eq!(text.matches(&format!("  {not}")).count(), 3, "each job that ran: {text}");
+}
+
+/// The attempt is asked only for a job whose record is not on the list.
+#[test]
+fn a_run_that_does_not_say_its_attempt_still_shows_the_records_on_the_list() {
+    let mut f = red_run();
+    let of_run = format!("{API}/runs/{RUN}");
+    f.remove_json(&of_run);
+    f.error(&of_run, "HTTP 502");
+    let (_, text) = programs_of(&mut client(&mut f), RUN, &["linux".into(), "docs".into()]).unwrap();
+    let not = "  not measured: which attempt the run is at cannot be read: HTTP 502";
+    assert_eq!(text.matches(not).count(), 1, "only the job without a record on the list: {text}");
+    let (_, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
+    assert!(
+        text.contains("cannot find value `x` in this scope") && !text.contains("HTTP 502"),
+        "{text}"
+    );
+}
+
+/// Without its log nobody knows a failed test of the job, and "no failed test" would be a guess.
+#[test]
+fn a_red_job_without_its_log_says_that_its_tests_are_not_known() {
+    let mut f = red_run();
+    for lost in [None, Some("HTTP 502")] {
+        match lost {
+            None => f.forget_log(1),
+            Some(e) => f.fail(1, e),
+        }
+        let red = red_jobs(&mut client(&mut f), RUN, &[], None).unwrap().red;
+        let why = red[0].tests_cut.as_deref().unwrap_or_default();
+        let want = lost.map_or("the server has no log of it".into(), |e| format!("its log cannot be read: {e}"));
+        assert!(red[0].id == 1 && red[0].failed.is_empty() && why == want, "{red:?}");
+        let (said, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
+        assert!(
+            text.contains(&format!("more may have failed: {want}")) && said["failed"][0]["testsNotMeasured"] == json!(want),
+            "{said} {text}"
+        );
+    }
+}
