@@ -713,6 +713,12 @@ mod tests {
             !lifeline(Some(paddock_testkit::process::NOBODY))(),
             "a pid nobody holds: the starter is gone"
         );
+        // An identity that was read decides alone, whatever the bare number says by then.
+        let ended = |_| {
+            let start = paddock_proc::StartTime::from_micros(1);
+            Some(paddock_proc::ProcessId::new(paddock_testkit::process::NOBODY, start))
+        };
+        assert!(!lifeline_by(Some(7), ended, |_| paddock_proc::Presence::Running)(), "it has ended");
         use paddock_proc::Presence::{Gone, Running, Unknown};
         for (look, alive) in [(Gone, false), (Running, true), (Unknown, true)] {
             let seen: fn(u32) -> paddock_proc::Presence = match look {
