@@ -245,6 +245,7 @@ impl<'ast> Visit<'ast> for Singles<'_> {
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
         let n = m.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
         if let Some(k) = Walk::checked_args(&n)
+            // conformance: dropped-error — a macro without a list of expressions holds none, and a file that does not parse is a finding
             && let Ok(args) = m.parse_body_with(Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated)
         {
             for e in args.iter().take(k) {
@@ -350,6 +351,7 @@ impl<'ast> Visit<'ast> for Walk {
             .and_then(|s| Walk::checked_args(&s.ident.to_string()))
             .filter(|_| self.in_test);
         if let Some(n) = checked {
+            // conformance: dropped-error — a macro without a list of expressions holds none, and a file that does not parse is a finding
             if let Ok(args) = m.parse_body_with(Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated) {
                 let function = self.functions.last().cloned().unwrap_or_default();
                 for e in args.iter().take(n) {

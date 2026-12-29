@@ -12,6 +12,8 @@
 //! Shadow running: until the JavaScript host drops C39 and C53 (RT-5 retirement), both run in the conformance job and
 //! `tests/it/check.rs` diffs them on the tree and on `tests/fixtures/check`. The wiring is listed in the RT-5 hand-off, not done here.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod allow_list;
 pub mod base_register;
 pub mod baseline;
@@ -719,6 +721,7 @@ fn control_holds(check: &dyn Check) -> bool {
     let tree = Tree::in_memory(&c.files);
     let config = Config::bare("paddock");
     let ctx = Ctx::new(&tree, tree.files(), None, &config, None, String::new());
+    // conformance: dropped-error — the panic has printed itself, and the control then counts as failed
     let Ok(out) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check.run(&ctx))) else {
         return false;
     };

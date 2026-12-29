@@ -361,7 +361,7 @@ impl Clippy<'_> {
             .map_err(|why| format!("Clippy over {}: {why}", self.area.text()))?;
         let below = |file: &Path| -> Option<String> {
             let whole = self.workspace.join(file);
-            // conformance: dropped-error — a file elsewhere is not one of ours, and `None` says so
+            // A file elsewhere is not one of ours, and `None` says so.
             let rel = whole.strip_prefix(root).ok()?;
             Some(rel.to_str()?.replace('\\', "/"))
         };
@@ -376,6 +376,7 @@ impl Clippy<'_> {
 
 /// Writes `text` unless the file holds it: a newer file makes cargo build again.
 fn write_if_new(file: &Path, text: &str) -> std::io::Result<()> {
+    // conformance: dropped-error — what can not be read is written anew, and that says why it fails
     if matches!(std::fs::read(file), Ok(held) if held == text.as_bytes()) {
         return Ok(());
     }

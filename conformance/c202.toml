@@ -3,7 +3,6 @@
 # No name comes in, a new or renamed module is held at once. When only `lib` is left, the line moves there and to main.rs, and this file goes.
 not_held = [
     "base_ref",
-    "check",
     "ci_build_env",
     "ci_build_jobs",
     "ci_dyno_linux_units",

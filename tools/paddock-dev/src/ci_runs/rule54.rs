@@ -1437,17 +1437,20 @@ fn refuse_proof(git: &crate::git::Git<'_>, train: &str, tip: &str) -> Result<(),
     .with_hint("Push the work without the change under the item's own branch name, and give --train origin/<that branch>."))
 }
 
+/// The checkout that `--root` names, else the one the command runs in (`here`).
+fn checkout_of(named: Option<PathBuf>, here: Option<PathBuf>) -> Result<PathBuf, CliError> {
+    named
+        .or(here)
+        .ok_or_else(|| CliError::usage("not inside a repository checkout.").with_hint("Pass --root <checkout>."))
+}
+
 /// `ci rule54`.
 pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
     // Its release runs go to the macOS runner too, the user's own Mac, and under a name that no longer says what the branch is.
     if let Some(why) = crate::trailers::measurement_refusal(&a.train) {
         return Err(usage(format!("not dispatched: {why}")));
     }
-    let root = a
-        .root
-        .clone()
-        .or_else(super::root_here)
-        .ok_or_else(|| CliError::usage("not inside a repository checkout.").with_hint("Pass --root <checkout>."))?;
+    let root = checkout_of(a.root.clone(), super::root_here())?;
     let max = super::dispatch::max_of(&a.max).map_err(usage)?;
     let git = crate::git::Git::new(&root);
     let tip = tip_of(&root, &a.train).map_err(|e| {

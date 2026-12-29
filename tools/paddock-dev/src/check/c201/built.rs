@@ -68,7 +68,7 @@ fn only_with_test(raw: &[&str], masked: &[&str], at: usize) -> bool {
     let mut item: Vec<&str> = above(raw, masked, at).collect();
     item.reverse();
     item.push(raw[at]);
-    // What does not parse is no such item, and the file then counts as shipped.
+    // conformance: dropped-error — what does not parse is no such item, and the file then counts as shipped
     syn::parse_str::<syn::ItemMod>(&item.join("\n")).is_ok_and(|item| needs_test(&item.attrs))
 }
 

@@ -127,6 +127,7 @@ impl Walk<'_> {
             match t {
                 TokenTree::Group(g) => self.tokens(g.stream()),
                 TokenTree::Literal(l) => {
+                    // conformance: dropped-error — a literal that is no string holds none
                     if let Ok(syn::Lit::Str(s)) = syn::parse_str::<syn::Lit>(&l.to_string()) {
                         self.lit(l.span().start().line, s.value());
                     }

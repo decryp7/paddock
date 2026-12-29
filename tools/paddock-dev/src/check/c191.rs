@@ -352,6 +352,7 @@ fn collect_runs(node: Node, src: &str, out: &mut Vec<RunScript>) {
 /// The `run:` scripts of a YAML file (a workflow or a composite action), read with tree-sitter-yaml; `None` when the YAML does not parse.
 pub fn run_scripts(yaml: &str) -> Option<Vec<RunScript>> {
     let mut parser = Parser::new();
+    // conformance: dropped-error — the grammar is built in; without it the file counts as not parsed, and the check says so
     parser.set_language(&tree_sitter_yaml::LANGUAGE.into()).ok()?;
     let tree = parser.parse(yaml, None)?;
     if tree.root_node().has_error() {

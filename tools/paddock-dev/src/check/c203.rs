@@ -72,6 +72,7 @@ fn lets_run(ts: TokenStream, names: &BTreeSet<String>) -> bool {
         TokenTree::Literal(l) => {
             let text = l.to_string();
             text.starts_with("0o")
+                // conformance: dropped-error — a literal that is no number of this size is no mode
                 && syn::parse_str::<syn::LitInt>(&text).is_ok_and(|n| n.base10_parse::<u32>().is_ok_and(|n| n & 0o111 != 0))
         }
         TokenTree::Punct(_) => false,

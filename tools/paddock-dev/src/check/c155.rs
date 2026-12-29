@@ -247,6 +247,7 @@ impl C155 {
         let old: std::cell::RefCell<BTreeSet<String>> = Default::default();
         let entries_of = |text: &str| -> Option<Vec<String>> {
             // An older commit's contract: parsed leniently (`contract::parse_text` says why).
+            // conformance: dropped-error — `growth` takes a list of another form for one it could not compare with, and its finding says so
             let v: serde_json::Value = serde_json::from_str(text).ok()?;
             let parsed = Exceptions::parse(&v, w.contract).ok()?;
             let keys = parsed.map(|e| removal_keys(&e)).unwrap_or_default();
@@ -379,6 +380,7 @@ fn register_growth(ctx: &Ctx, register: &OsRemovals) -> Option<Finding> {
     if current.is_empty() || ctx.is_in_memory() || !baseline::is_work_tree(ctx.root()) {
         return None;
     }
+    // conformance: dropped-error — `growth` takes a list of another form for one it could not compare with, and its finding says so
     let entries_of = |text: &str| parse_os_removals(text).ok().map(|a| a.keys());
     let exact = |k: &String| k.clone();
     match baseline::growth(ctx.root(), &ctx.base_ref(), APPROVALS, &current, &entries_of, &exact, None) {

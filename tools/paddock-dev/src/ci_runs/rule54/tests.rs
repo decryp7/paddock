@@ -1322,18 +1322,56 @@ fn the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only() {
     );
 }
 
-pub(super) fn cli(args: &[&str]) -> (i32, String, String) {
+/// Runs the command on the repository at `root`, never on the checkout under test: which branches of origin hold its commit is the server's
+/// business. Without a token, else the counting run of that commit is asked for on the server (ER-14).
+pub(super) fn cli_in(root: &Path, args: &[&str]) -> (i32, String, String) {
+    let mut env = paddock_testkit::env_lock();
+    env.remove("GITEA_TOKEN");
     let mut full: Vec<String> = ["ci", "rule54", "--root"].iter().map(|s| s.to_string()).collect();
-    full.push(repo_root().to_str().unwrap().to_string());
+    full.push(root.to_str().unwrap().to_string());
     full.extend(args.iter().map(|s| s.to_string()));
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = crate::run(&full, &mut out, &mut err);
     (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
 }
 
+/// A copy of the [`template`]'s repository, committed on top of it: the contracts and release workflows of `apps`, the rule 54 register, and
+/// `active` as the set of active apps.
+pub(super) fn repo_with(apps: &[&str], active: &[&str]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path();
+    paddock_testkit::git_fixture::copy_tree(&template().join("work"), work);
+    let mut files = vec![REGISTER.to_string()];
+    for app in apps {
+        let contract = format!("apps/{app}/paddock.ci.json");
+        let own: Value = serde_json::from_str(&std::fs::read_to_string(source_path(&contract)).unwrap()).unwrap();
+        let workflow = own["workflow"].as_str().map_or(format!("{app}-release.yml"), str::to_string);
+        files.push(contract);
+        // Pacenotes has none.
+        let workflow = format!(".gitea/workflows/{workflow}");
+        if source_path(&workflow).try_exists().unwrap() {
+            files.push(workflow);
+        }
+    }
+    for file in files {
+        std::fs::create_dir_all(work.join(&file).parent().unwrap()).unwrap();
+        std::fs::copy(source_path(&file), work.join(&file)).unwrap();
+    }
+    let active: Vec<String> = active.iter().map(|a| a.to_string()).collect();
+    std::fs::write(
+        work.join(crate::active_apps::FILE),
+        active_text(crate::active_apps::TEST_FIXTURE, &active).unwrap(),
+    )
+    .unwrap();
+    git_in(work, &["add", "-A"]);
+    git_in(work, &["commit", "-q", "-m", "the release files"]);
+    dir
+}
+
 #[test]
 fn the_dry_run_prints_the_plan_in_order_pushes_and_dispatches_nothing_and_needs_no_token() {
-    let (code, out, err) = cli(&["--train", "HEAD", "--apps", "pitcrew,dyno,debrief", "--dry-run"]);
+    let repo = repo_with(&["pitcrew", "dyno", "debrief", "pacenotes"], &[]);
+    let (code, out, err) = cli_in(repo.path(), &["--train", "HEAD", "--apps", "pitcrew,dyno,debrief", "--dry-run"]);
     assert_eq!(code, 0, "{err}{out}");
     let (dyno, pitcrew) = (out.find("1. debrief").expect(&out), out.find("3. pitcrew").expect(&out));
     assert!(out.contains("2. dyno"), "{out}");
@@ -1343,7 +1381,7 @@ fn the_dry_run_prints_the_plan_in_order_pushes_and_dispatches_nothing_and_needs_
         out.contains("debrief.yml"),
         "Debrief is a target through its declared workflow: {out}"
     );
-    let (code, out2, _) = cli(&["--train", "HEAD", "--apps", "pacenotes", "--dry-run"]);
+    let (code, out2, _) = cli_in(repo.path(), &["--train", "HEAD", "--apps", "pacenotes", "--dry-run"]);
     assert_eq!(code, 0);
     assert!(
         out2.contains("pacenotes: skipped"),
@@ -1357,37 +1395,11 @@ fn the_dry_run_prints_the_plan_in_order_pushes_and_dispatches_nothing_and_needs_
 /// this commit).
 #[test]
 fn at_a_tip_with_an_active_product_the_command_keeps_its_gates_on() {
-    let dir = tempfile::tempdir().unwrap();
-    let work = dir.path().join("work");
-    paddock_testkit::git_fixture::copy_tree(&template().join("work"), &work);
-    for file in [
-        "apps/dyno/paddock.ci.json",
-        ".gitea/workflows/dyno-release.yml",
-        "docs/ci-rule54.toml",
-    ] {
-        std::fs::create_dir_all(work.join(file).parent().unwrap()).unwrap();
-        std::fs::copy(source_path(file), work.join(file)).unwrap();
-    }
-    let active = active_text(crate::active_apps::TEST_FIXTURE, &["dyno".to_string()]).unwrap();
-    std::fs::write(work.join(crate::active_apps::FILE), active).unwrap();
-    git_in(&work, &["add", "-A"]);
-    git_in(&work, &["commit", "-q", "-m", "dyno is active"]);
+    let repo = repo_with(&["dyno"], &["dyno"]);
     let plan = |app: &str| {
-        let args = [
-            "ci",
-            "rule54",
-            "--root",
-            work.to_str().unwrap(),
-            "--train",
-            "HEAD",
-            "--apps",
-            app,
-            "--dry-run",
-        ];
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = crate::run(&args.map(String::from), &mut out, &mut err);
-        assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
-        String::from_utf8(out).unwrap()
+        let (code, out, err) = cli_in(repo.path(), &["--train", "HEAD", "--apps", app, "--dry-run"]);
+        assert_eq!(code, 0, "{err}");
+        out
     };
     let product = plan("dyno");
     assert!(product.contains("dyno-release.yml gates=true"), "{product}");
@@ -1418,7 +1430,8 @@ fn a_declared_bundles_input_is_sent_true_and_a_gates_input_only_where_declared()
 
 #[test]
 fn the_dry_run_shows_debrief_with_bundles_true() {
-    let (code, out, err) = cli(&["--train", "HEAD", "--apps", "debrief", "--dry-run"]);
+    let repo = repo_with(&["debrief"], &[]);
+    let (code, out, err) = cli_in(repo.path(), &["--train", "HEAD", "--apps", "debrief", "--dry-run"]);
     assert_eq!(code, 0, "{err}{out}");
     assert!(out.contains("bundles=true"), "{out}");
     assert!(!out.contains("debrief.yml (no"), "{out}");
@@ -1426,6 +1439,8 @@ fn the_dry_run_shows_debrief_with_bundles_true() {
 
 #[test]
 fn bad_arguments_are_refused_before_anything_runs() {
+    let repo = repo_with(&["dyno"], &[]);
+    let cli = |args: &[&str]| cli_in(repo.path(), args);
     let (code, _, err) = cli(&["--train", "HEAD", "--apps", "not-an-app", "--dry-run"]);
     assert_eq!(code, Exit::Usage.code(), "{err}");
     assert!(err.contains("not an app"), "{err}");
@@ -2109,6 +2124,10 @@ fn a_commit_that_only_a_measurement_branch_holds_gets_no_release_run() {
     };
     let hint = said("HEAD").hint;
     assert!(hint.contains("give --train origin/<that branch>"), "the way out is said: {hint}");
+    let nowhere = checkout_of(None, None).unwrap_err();
+    assert!(nowhere.hint.contains("Pass --root <checkout>"), "{nowhere:?}");
+    assert_eq!(checkout_of(None, Some("here".into())).unwrap(), Path::new("here"));
+    assert_eq!(checkout_of(Some("named".into()), Some("here".into())).unwrap(), Path::new("named"));
     let said = |train: &str| said(train).text();
     let refused = |train: &str| said(train).contains("of the measurement branch");
     assert!(refused("HEAD"), "{}", said("HEAD"));

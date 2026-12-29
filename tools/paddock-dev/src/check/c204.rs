@@ -131,6 +131,7 @@ impl<'ast> Visit<'ast> for Walk {
     }
 
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
+        // conformance: dropped-error — a macro without a list of expressions holds none, and a file that does not parse is a finding
         if let Ok(parts) = m.parse_body_with(Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated) {
             if m.path.is_ident("vec") {
                 self.words(parts.iter());

@@ -24,8 +24,7 @@
 //! 1. the function whose result is dropped is one of [`CONVERSIONS`]: its error says only that the value in hand has not the form, which is
 //!    what `None` says too. The list is closed: a call that is not on it is refused, and so is a value whose maker is not seen; or
 //! 2. the result is only borrowed from a name, a field or an element (`x.as_ref().ok()`): its owner still has the error; or
-//! 3. the reason stands beside it: `// conformance: dropped-error — <why the failure does not matter here>` on the line of the site or the line
-//!    above. The report lists every such place. A comment that excuses nothing is a finding of its own.
+//! 3. the reason stands beside it, on the line of the site or the line above, in the comment that [`FIX`] shows. The report lists every such place. A comment that excuses nothing is a finding of its own.
 //!
 //! An exception to the lint needs a reason too: `#[allow(clippy::let_underscore_must_use)]`, or `expect` or `warn`, without `reason = ".."` is a
 //! finding, and at the head of a root it is one with a reason as well, because it takes the `deny` back for the whole crate. Clippy's own
@@ -939,7 +938,7 @@ fn takes_back(attr: &syn::Meta, names: &[&str], can_hold: &dyn Fn(&syn::Meta) ->
             input.parse::<Option<syn::Token![,]>>()?;
             Ok((condition, Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated(input)?))
         };
-        // conformance: dropped-error — what does not parse stops the compiler, so it lifts nothing
+        // What does not parse stops the compiler, so it lifts nothing.
         let (condition, then) = l.parse_args_with(split).ok()?;
         let holds = syn::parse2(condition).map_or(true, |cfg| can_hold(&cfg));
         return then.iter().filter(|_| holds).filter_map(|m| takes_back(m, names, can_hold)).min();
@@ -947,7 +946,7 @@ fn takes_back(attr: &syn::Meta, names: &[&str], can_hold: &dyn Fn(&syn::Meta) ->
     if !level {
         return None;
     }
-    // conformance: dropped-error — as above
+    // As above.
     let parts = l.parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated).ok()?;
     let named = |p: &syn::Meta| p.path().segments.last().is_some_and(|s| names.iter().any(|n| s.ident == n));
     let said = |p: &syn::Meta| match p {
@@ -1250,12 +1249,14 @@ fn rows(ctx: &Ctx, text: &str) -> Option<Vec<undone::Row>> {
             count: 1,
         }
     };
+    // conformance: dropped-error — `growth` takes a list of another form for one it could not compare with, and its finding says so
     Some(listed(text).ok()?.into_iter().map(row).collect())
 }
 
 /// The names that the list lacks where this branch began: growth, unless they come back by undoing what a landing did or the user approved them.
 fn judge_growth(ctx: &Ctx, may: &[String]) -> Option<Finding> {
     let exact = |name: &String| name.clone();
+    // conformance: dropped-error — `growth` takes a list of another form for one it could not compare with, and its finding says so
     match growth(ctx.root(), &ctx.base_ref(), CONFIG, may, &|text| listed(text).ok(), &exact, None) {
         Growth::Unmeasured(why) => Some(unmeasured_finding(
             ctx.must_see_its_target(),
@@ -1469,6 +1470,7 @@ impl Check for C202 {
                     finding(f, line, message, FIX_BAN)
                 })),
                 Err(why) if !read(f) => findings.push(not_read(f, why.span().start().line, &why.to_string())),
+                // conformance: dropped-error — `judge` has named the file and the reason already
                 Err(_) => {}
             }
         }

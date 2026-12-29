@@ -205,6 +205,7 @@ struct Entry {
 
 /// The baseline's entries, or `None` when the text is not JSON with a `sites` list (the run then fails closed).
 fn entries_of(raw: &str) -> Option<Vec<Entry>> {
+    // conformance: dropped-error — `None` is a finding of its own for this list, and `growth` says it of an older one
     let v = serde_json::from_str::<Value>(raw).ok()?;
     let list = v.get("sites")?.as_array()?;
     Some(

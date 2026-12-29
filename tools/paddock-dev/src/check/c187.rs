@@ -225,6 +225,7 @@ impl Walk {
                     }
                 }
                 TokenTree::Literal(l) => {
+                    // conformance: dropped-error — a literal that is no string holds none
                     if let Ok(syn::Lit::Str(s)) = syn::parse_str::<syn::Lit>(&l.to_string())
                         && let Some(f) = self.frame()
                         && is_lock_name(&s.value())
