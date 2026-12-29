@@ -106,14 +106,30 @@ fn files(dir: &Path, out: &mut Vec<std::path::PathBuf>, unread: &mut Vec<String>
     }
 }
 
-/// Every marker under [`SCAN`] in the checkout at `root`, and what is wrong with each one that is not acceptable (`file:line: why`).
-pub fn scan(root: &Path) -> (Vec<Marker>, Vec<String>) {
+/// What [`scan`] read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Scan {
+    /// The markers.
+    pub markers: Vec<Marker>,
+    /// Each marker that is not acceptable, and each folder or file that could not be read: `file:line: why`. With one of these the markers are
+    /// not all there are.
+    pub bad: Vec<String>,
+    /// How many files were looked at.
+    pub files: usize,
+}
+
+/// Every marker under [`SCAN`] in the checkout at `root`.
+pub fn scan(root: &Path) -> Scan {
     let (mut markers, mut bad) = (Vec::new(), Vec::new());
     let mut all = Vec::new();
     for d in SCAN {
+        if matches!(there(root.join(d).metadata()), There::No) {
+            bad.push(format!("{d}: there is no such folder below {}", root.display()));
+        }
         files(&root.join(d), &mut all, &mut bad);
     }
     all.sort();
+    let looked_at = all.len();
     for f in all {
         let rel = f.strip_prefix(root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
         let text = match std::fs::read_to_string(&f) {
@@ -136,7 +152,11 @@ pub fn scan(root: &Path) -> (Vec<Marker>, Vec<String>) {
             }
         }
     }
-    (markers, bad)
+    Scan {
+        markers,
+        bad,
+        files: looked_at,
+    }
 }
 
 /// The markers whose end is before `today`.
