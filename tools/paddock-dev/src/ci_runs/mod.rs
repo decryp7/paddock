@@ -15,6 +15,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod artifact;
+pub mod artifact_upload;
 pub mod cache_audit;
 pub mod cancel;
 pub mod client;
