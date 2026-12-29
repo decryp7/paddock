@@ -863,6 +863,26 @@ fn unused_clock() { let t = Instant::now(); work(); println!("{:?}", t.elapsed()
         assert!(e.contains("x.rs is no Rust") && e.contains("correct the file"), "{e}");
     }
 
+    /// What can't be read is no "0 asserts", and each refusal says what to do.
+    #[test]
+    fn a_source_that_cannot_be_read_ends_the_search_with_a_next_step() {
+        let d = tempfile::tempdir().unwrap();
+        let look = || wall_asserts_in(d.path(), &["src"]);
+        let e = look().unwrap_err();
+        assert!(
+            e.contains("src cannot be read whole") && e.contains("Next step: give this user the right"),
+            "{e}"
+        );
+        std::fs::create_dir(d.path().join("src")).unwrap();
+        assert!(look().unwrap().is_empty(), "control");
+        std::fs::write(d.path().join("src/a.rs"), b"// \xff\n").unwrap();
+        let e = look().unwrap_err();
+        assert!(
+            e.contains("a.rs cannot be read") && e.contains("Next step: make it UTF-8 text"),
+            "{e}"
+        );
+    }
+
     // Positive control (ER-33): a planted misplaced charge lands in the report file as a JSON line, a placed one is counted, and the
     // reader gives the finding back; outside this workspace's nextest nothing is written.
     #[test]

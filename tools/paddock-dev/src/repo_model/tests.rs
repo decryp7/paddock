@@ -597,6 +597,20 @@ fn a_plan_of_ref_names_asks_git_once_per_revision_whatever_the_number_of_files()
     }
 }
 
+/// Where git can't be asked at all, the plan goes on with the name and says so.
+#[test]
+fn a_revision_that_git_cannot_be_asked_about_is_said() {
+    let d = tempfile::tempdir().unwrap();
+    let (req, said) = crate::log_text::heard(|| pinned(d.path(), &request("main", "HEAD")));
+    assert_eq!((req.base.as_deref(), req.head.as_str()), (Some("main"), "HEAD"));
+    for name in ["main", "HEAD"] {
+        assert!(
+            said.contains(&format!("::warning::plan: which commit {name} is is not known")),
+            "{said}"
+        );
+    }
+}
+
 /// A revision git does not know is an error that names it as it was asked for, on both paths.
 #[test]
 fn a_revision_that_is_not_there_is_named_as_it_was_asked_for() {

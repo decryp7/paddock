@@ -49,6 +49,7 @@ pub fn done_with(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::log_text::heard;
 
     #[test]
     fn a_listing_is_whole_or_an_error() {
@@ -82,9 +83,17 @@ mod tests {
         let file = d.path().join("a");
         std::fs::write(&file, "x").unwrap();
         assert_eq!(text(&file).as_deref(), Some("x"));
-        assert_eq!((text(d.path()), text(&d.path().join("none"))), (None, None));
+        // One that isn't there is nothing to say, one that can't be read is.
+        assert_eq!(heard(|| text(&d.path().join("none"))), (None, String::new()));
+        let (none, said) = heard(|| text(d.path()));
+        assert!(
+            none.is_none() && said.starts_with("::warning::") && said.contains("cannot be read"),
+            "{said}"
+        );
         done_with(&file);
         assert!(!file.try_exists().unwrap());
-        done_with(&file);
+        assert_eq!(heard(|| done_with(&file)).1, "");
+        let said = heard(|| done_with(d.path())).1;
+        assert!(said.contains("stays, it cannot be removed"), "{said}");
     }
 }

@@ -329,9 +329,11 @@ fn a_project_whose_contract_cannot_be_read_runs_whole() {
     r.test_files.insert("crates".into(), ["crates/a.spec.ts".to_string()].into());
     let unit = r#""unit": ["npx ng test --watch=false"]"#;
     assert!(of(&r, &format!("{{{unit}}}")).is_some(), "control: narrowed to the file");
-    assert_eq!(
-        of(&r, &format!(r#"{{{unit}, "other": ["cd $HOME", "npx ng test --watch=false"]}}"#)),
-        None
+    let (whole, said) = crate::log_text::heard(|| of(&r, &format!(r#"{{{unit}, "other": ["cd $HOME", "npx ng test --watch=false"]}}"#)));
+    assert_eq!(whole, None);
+    assert!(
+        said.contains("crates runs whole: the lines of its phase `other` are not known"),
+        "{said}"
     );
 }
 
