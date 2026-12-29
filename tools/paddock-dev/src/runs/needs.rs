@@ -60,7 +60,7 @@ impl Declaration {
             let value = with.get(&found[1]).filter(|v| !v.contains("${{"));
             value.cloned().unwrap_or_else(|| found[0].to_string())
         });
-        // A pattern that can't be made rules nobody out
+        // conformance: dropped-error — a pattern that can't be made rules nobody out
         pattern(&title).map_or(true, |(p, _)| p.is_match(name))
     }
 }

@@ -189,7 +189,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let read = || {
             let mut server = read_tests::server(read_tests::PASSED, |_| {});
-            read_tests::ask_with(&mut server, |c, place| read_with_landing(c, place, read_tests::PASSED, dir.path())).unwrap()
+            read_tests::with_place(|place| {
+                let mut client = Client::new(&mut server, place.server, place.repo, "t");
+                read_with_landing(&mut client, place, read_tests::PASSED, dir.path())
+            })
         };
         assert_eq!(read().here, Here::NoLanding);
         let file = dir.path().join("land-a/events.clef");

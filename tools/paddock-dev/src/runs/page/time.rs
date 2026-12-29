@@ -32,7 +32,11 @@ fn drawn(time: &Time) -> Html {
             .map(|s| -> Html { with("small", look::QUIET, [words("longest step: "), step(s)]) });
         let name = Html::element("span", &[], [kind(&part.kind), longest.unwrap_or_default()]);
         let took = with("span", "r", words(length(part.took)));
-        let share = with("span", "r mut", words(format!("{share} %")));
+        let share = with(
+            "span",
+            "r mut",
+            words(if share < 1 { "< 1 %".into() } else { format!("{share} %") }),
+        );
         Html::element("li", &[], [name, with("span", "lane", bar), took, share])
     };
     let mut out = with("ul", "times", time.parts.iter().map(line).collect::<Html>());

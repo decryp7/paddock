@@ -35,12 +35,12 @@
 {"@t":"2026-12-22T09:02:15.062246Z","Event":"start","EventId":"land-20261222085847-87297.18","Step":"failed-only-round","Branch":"fix/ipc-slow-start-timeout"}
 {"@t":"2026-12-22T09:02:18.086124Z","Event":"end","EventId":"land-20261222085847-87297.18","Step":"failed-only-round","Branch":"fix/ipc-slow-start-timeout","Outcome":"ok"}
 {"@t":"2026-12-22T09:02:18.086269Z","Event":"run","Branch":"fix/ipc-slow-start-timeout","Run":11692}
-{"@t":"2026-12-22T09:02:18.086367Z","Event":"start","EventId":"land-20261222085847-87297.19","Step":"wait","Branch":"fix/ipc-slow-start-timeout"}
+{"@t":"2026-12-22T09:02:18.086367Z","Event":"start","EventId":"land-20261222085847-87297.19","Step":"wait","Branch":"fix/ipc-slow-start-timeout","What":"wait --ci-run 11692"}
 {"@t":"2026-12-22T09:08:23.327530Z","Event":"end","EventId":"land-20261222085847-87297.19","Step":"wait","Branch":"fix/ipc-slow-start-timeout","Outcome":"ok"}
 {"@t":"2026-12-22T09:08:23.451627Z","Event":"start","EventId":"land-20261222085847-87297.20","Step":"dispatch","Branch":"fix/ipc-slow-start-timeout"}
 {"@t":"2026-12-22T09:08:35.051273Z","Event":"end","EventId":"land-20261222085847-87297.20","Step":"dispatch","Branch":"fix/ipc-slow-start-timeout","Outcome":"ok"}
 {"@t":"2026-12-22T09:08:35.051477Z","Event":"run","Branch":"fix/ipc-slow-start-timeout","Run":11693}
-{"@t":"2026-12-22T09:08:35.051576Z","Event":"start","EventId":"land-20261222085847-87297.21","Step":"wait","Branch":"fix/ipc-slow-start-timeout"}
+{"@t":"2026-12-22T09:08:35.051576Z","Event":"start","EventId":"land-20261222085847-87297.21","Step":"wait","Branch":"fix/ipc-slow-start-timeout","What":"wait --ci-run 11693"}
 {"@t":"2026-12-22T09:27:56.023776Z","Event":"end","EventId":"land-20261222085847-87297.21","Step":"wait","Branch":"fix/ipc-slow-start-timeout","Outcome":"ok"}
 {"@t":"2026-12-22T09:27:56.024351Z","Event":"start","EventId":"land-20261222085847-87297.22","Step":"verdict","Branch":"fix/ipc-slow-start-timeout"}
 {"@t":"2026-12-22T09:28:05.036197Z","Event":"end","EventId":"land-20261222085847-87297.22","Step":"verdict","Branch":"fix/ipc-slow-start-timeout","Outcome":"ok"}

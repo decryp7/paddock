@@ -55,7 +55,7 @@
 {"@t":"2026-12-22T06:15:02.550957Z","Event":"start","EventId":"land-20261222061211-70964.29","Step":"push-check","Branch":"fix/ipc-slow-start-timeout"}
 {"@t":"2026-12-22T06:15:44.452438Z","Event":"end","EventId":"land-20261222061211-70964.21","Step":"dispatch","Branch":"fix/health-flush-progress","Outcome":"ok"}
 {"@t":"2026-12-22T06:15:44.452573Z","Event":"run","Branch":"fix/health-flush-progress","Run":11669}
-{"@t":"2026-12-22T06:15:44.452690Z","Event":"start","EventId":"land-20261222061211-70964.30","Step":"wait","Branch":"fix/health-flush-progress"}
+{"@t":"2026-12-22T06:15:44.452690Z","Event":"start","EventId":"land-20261222061211-70964.30","Step":"wait","Branch":"fix/health-flush-progress","What":"wait --ci-run 11669"}
 {"@t":"2026-12-22T06:21:18.481035Z","Event":"end","EventId":"land-20261222061211-70964.29","Step":"push-check","Branch":"fix/ipc-slow-start-timeout","Outcome":"ok"}
 {"@t":"2026-12-22T06:33:09.789931Z","Event":"end","EventId":"land-20261222061211-70964.30","Step":"wait","Branch":"fix/health-flush-progress","Outcome":"ok"}
 {"@t":"2026-12-22T06:33:09.793334Z","Event":"start","EventId":"land-20261222061211-70964.31","Step":"verdict","Branch":"fix/health-flush-progress"}
@@ -100,7 +100,7 @@
 {"@t":"2026-12-22T06:34:46.092641Z","Event":"start","EventId":"land-20261222061211-70964.50","Step":"dispatch","Branch":"fix/ipc-slow-start-timeout"}
 {"@t":"2026-12-22T06:35:45.433268Z","Event":"end","EventId":"land-20261222061211-70964.50","Step":"dispatch","Branch":"fix/ipc-slow-start-timeout","Outcome":"ok"}
 {"@t":"2026-12-22T06:35:45.433897Z","Event":"run","Branch":"fix/ipc-slow-start-timeout","Run":11672}
-{"@t":"2026-12-22T06:35:45.434108Z","Event":"start","EventId":"land-20261222061211-70964.51","Step":"wait","Branch":"fix/ipc-slow-start-timeout"}
+{"@t":"2026-12-22T06:35:45.434108Z","Event":"start","EventId":"land-20261222061211-70964.51","Step":"wait","Branch":"fix/ipc-slow-start-timeout","What":"wait --ci-run 11672"}
 {"@t":"2026-12-22T07:14:56.036284Z","Event":"end","EventId":"land-20261222061211-70964.51","Step":"wait","Branch":"fix/ipc-slow-start-timeout","Outcome":"ok"}
 {"@t":"2026-12-22T07:14:56.036820Z","Event":"start","EventId":"land-20261222061211-70964.52","Step":"verdict","Branch":"fix/ipc-slow-start-timeout"}
 {"@t":"2026-12-22T07:14:58.059530Z","Event":"end","EventId":"land-20261222061211-70964.52","Step":"verdict","Branch":"fix/ipc-slow-start-timeout","Outcome":"ok"}

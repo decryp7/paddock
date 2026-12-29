@@ -1,8 +1,9 @@
 // ci-runs-reader: the tests serve recorded runs through the one Gitea reader; no pass/fail verdict on a commit
 //! The report of two recorded runs (13480 passed, 13367 failed), and of the first one with changed jobs.
 
+use super::facts;
 use super::model::Micros;
-use super::read::{Place, report};
+use super::read::{Place, raw, report};
 use super::report::{Cause, FailedTest, Holder, Job, JobAt, Kind, OtherWork, Outcome, Report, RunOutcome, WaitedFor};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::testutil::Fake;
@@ -16,7 +17,7 @@ pub(crate) const PAGE_SHAPES: [&str; 2] = ["run-page-passed", "run-page-failed"]
 pub(crate) const PASSED: u64 = 13480;
 const FAILED: u64 = 13367;
 const S: Micros = 1_000_000;
-const SERVER: &str = "https://gitea.invalid";
+pub(crate) const SERVER: &str = "https://gitea.invalid";
 const API: &str = "https://gitea.invalid/api/v1/repos/example/paddock";
 
 fn folder(run: u64) -> PathBuf {
@@ -39,22 +40,22 @@ pub(crate) fn server(run: u64, edit: impl Fn(&mut Vec<Value>)) -> Fake {
     f
 }
 
-fn ask(f: &mut Fake, run: u64) -> Report {
-    ask_with(f, |c, place| report(c, place, run)).unwrap()
-}
-
-/// What `of` says to the recorded server and the place that every test here uses.
-pub(crate) fn ask_with<T>(f: &mut Fake, of: impl FnOnce(&mut Client<'_>, Place<'_>) -> T) -> T {
+/// What `of` says at the place that every test here uses.
+pub(crate) fn with_place<T>(of: impl FnOnce(Place<'_>) -> Result<T, String>) -> T {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let settings = Settings::read(&root).unwrap();
-    let place = Place {
+    of(Place {
         server: SERVER,
         repo: "example/paddock",
         settings: &settings,
         secrets: Secrets::default(),
         now: 1_798_550_000 * S,
-    };
-    of(&mut Client::new(f, SERVER, "example/paddock", "t"), place)
+    })
+    .unwrap()
+}
+
+fn ask(f: &mut Fake, run: u64) -> Report {
+    with_place(|place| report(&mut Client::new(f, SERVER, place.repo, "t"), place, run))
 }
 
 fn job_name<'r>(r: &'r Report, at: &JobAt) -> &'r str {
@@ -556,6 +557,31 @@ fn a_job_that_did_not_run_has_the_reason_of_its_own_file() {
         (12350, "dev-tool-prebuild (windows-latest)", "its condition in ci.yml was not met"),
     ] {
         assert_eq!(why(run, job), expected, "{run}: {job}");
+    }
+    // A plan that names none of these jobs left out only the one of its own file.
+    let mut plan = with_place(|place| {
+        raw(
+            &mut Client::new(&mut server(PASSED, |_| {}), SERVER, place.repo, "t"),
+            place,
+            PASSED,
+        )
+    })
+    .scope;
+    let named = &mut plan.as_mut().unwrap().as_mut().unwrap().expected;
+    named.remove("dev-tool-prebuild (windows-latest)");
+    assert!(named.len() > 5, "control: it is a plan");
+    let mut night = with_place(|place| raw(&mut Client::new(&mut lists(12350, |_| {}), SERVER, place.repo, "t"), place, 12350));
+    night.scope = plan;
+    let r = facts::report(&night);
+    for (name, expected) in [
+        ("installers (Dyno, no publish)", condition),
+        (
+            "dev-tool-prebuild (windows-latest)",
+            "the plan left it out: the change does not reach it",
+        ),
+    ] {
+        let job = r.jobs.iter().find(|j| j.name.as_str() == name).unwrap();
+        assert_eq!(job.outcome, Outcome::DidNotRun(Ok(expected.into())), "{name}");
     }
 }
 
