@@ -18,6 +18,7 @@
 
 pub mod adapt_ci;
 pub mod dev_waits;
+mod facts;
 pub mod landing_events;
 pub mod log;
 #[cfg(test)]
@@ -26,6 +27,7 @@ mod machines;
 pub mod model;
 pub mod needs;
 pub mod programs;
+pub mod read;
 pub mod report;
 pub mod reused;
 #[cfg(test)]
