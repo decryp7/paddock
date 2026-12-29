@@ -135,6 +135,7 @@ fn growth_in(dir: &Path, ci: bool) -> Vec<Finding> {
     growth_of("C173", dir, ci)
 }
 
+/// What the check says of the list against main: growth, or that it could not compare them. Nothing means compared, and no growth.
 fn growth_of(check: &str, dir: &Path, ci: bool) -> Vec<Finding> {
     let o = RunOptions {
         root: dir.to_path_buf(),
@@ -148,7 +149,7 @@ fn growth_of(check: &str, dir: &Path, ci: bool) -> Vec<Finding> {
         main_run: false,
     };
     let all = run_checks(&o, &registry()).unwrap().findings;
-    all.into_iter().filter(|f| f.base == Some(BaseFinding::Growth)).collect()
+    all.into_iter().filter(|f| f.base.is_some()).collect()
 }
 
 fn growth(dir: &Path) -> Vec<Finding> {
@@ -352,7 +353,9 @@ fn a_list_with_a_merge_driver_is_judged_with_it_in_a_clone_that_has_none_set() {
 #[test]
 fn a_clone_without_older_contents_gets_what_an_undo_is_judged_by() {
     let d = repo();
-    undo_all(d.path());
+    // One older commit alone: the list has changed since, so git's merge needs versions of it that no commit of the branch has.
+    git(d.path(), &["checkout", "-q", "-B", "undo", "main"]);
+    revert(d.path(), &["brief"]);
     for key in ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"] {
         git(d.path(), &["config", key, "true"]);
     }
@@ -364,6 +367,12 @@ fn a_clone_without_older_contents_gets_what_an_undo_is_judged_by() {
     );
     let clone = away.path().join("clone");
     git(&clone, &["branch", "-q", "main", "origin/main"]);
+    // The control: without the step the list can't even be compared.
+    let bare = away.path().join("bare");
+    git_fixture::copy_tree(&clone, &bare);
+    git(&bare, &["remote", "remove", "origin"]);
+    let blind = growth_in(&bare, true);
+    assert!(blind.len() == 1 && blind[0].base == Some(BaseFinding::Note), "{blind:?}");
     let out = crate::dev_bin::command()
         .args(["ci", "old-versions", "--base", "origin/main"])
         .current_dir(&clone)

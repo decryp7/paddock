@@ -161,11 +161,10 @@ impl Commit {
 /// The commits of `range`, the newest first, each with what it changed of `paths` (of everything when there are none). Commits that
 /// changed nothing of it are left out.
 fn history(git: &Git<'_>, range: &str, paths: &[String]) -> Result<Vec<Commit>, String> {
-    // `--full-history --sparse`: without them git leaves out a merge that is like one of its parents, and `land` makes such merges.
+    // `--full-history`: without it git leaves out a merge that is like one of its parents, and `land` makes such merges.
     let mut args: Vec<String> = [
         "log",
         "--full-history",
-        "--sparse",
         "--topo-order",
         "-m",
         "--raw",
@@ -326,7 +325,8 @@ impl Look<'_> {
         }
     }
 
-    /// Whether `u` lowered every one of `keys` against `parent`.
+    /// Whether `u` lowered every one of `keys` against `parent`. It decides nothing, it saves merges: undoing a commit exactly can't bring
+    /// back what that commit left alone.
     fn took_out(&self, u: &Commit, parent: &str, keys: &[&String]) -> Result<bool, String> {
         for k in keys {
             if count(&self.state(&u.id, k)?) >= count(&self.state(parent, k)?) {
