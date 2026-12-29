@@ -4,7 +4,7 @@
 
 use super::git::{Folder, Repo};
 use super::ops::{self, Agent, Caller};
-use crate::kept_folders::lanes;
+use crate::kept_folders::land_slots;
 use paddock_env::{There, there};
 use paddock_proc::{Claim, InstanceLock};
 use std::path::{Path, PathBuf};
@@ -131,11 +131,11 @@ pub struct Removed {
 /// asked here ([`crate::safe_remove::hidden_work`]).
 pub fn remove(repo: &Repo, path: &str, locked: Option<&str>) -> Result<Removed, Kept> {
     crate::safe_remove::only_a_tests_own(Path::new(path)).map_err(Kept)?;
-    let _held = match lanes::hold(Path::new(path)) {
-        Ok(lanes::Hold::Held) => return Err(Kept("a `land` run holds it".to_string())),
+    let _held = match land_slots::hold(Path::new(path)) {
+        Ok(land_slots::Hold::Held) => return Err(Kept("a `land` run holds it".to_string())),
         Err(why) => return Err(Kept(format!("whether a run holds it is not known: {why}"))),
-        Ok(lanes::Hold::Taken(l)) => Some(l),
-        Ok(lanes::Hold::NotASlot) => None,
+        Ok(land_slots::Hold::Taken(l)) => Some(l),
+        Ok(land_slots::Hold::NotASlot) => None,
     };
     // Asked before git is: a folder that git cannot look at is gone to it, and it forgets the worktree and leaves the folder.
     if let Folder::NotKnown(why) = Folder::of(Path::new(path)) {

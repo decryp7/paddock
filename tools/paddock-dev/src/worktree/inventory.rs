@@ -429,7 +429,7 @@ fn clean_rows(
         let k = r.key();
         // A landing slot is kept by design and never expires by the age of its lock (the next landing reuses it).
         // A run that holds it keeps it all the same: `pool::remove` takes the lock for the removal.
-        if crate::kept_folders::lanes::land_slot_index(Path::new(&k)).is_some() && landed.is_none() {
+        if crate::kept_folders::land_slots::land_slot_index(Path::new(&k)).is_some() && landed.is_none() {
             text.push_str(&format!(
                 "keep {k} (a landing slot is kept by design; `worktree drop` removes it)\n"
             ));
@@ -1035,7 +1035,7 @@ mod tests {
         // a held landing slot, with an old lock
         let (_d, repo, wt) = repo_with_worktree("land-1");
         old_lock(&repo, &wt);
-        let lock = crate::kept_folders::lanes::land_lock_path(&repo, 1);
+        let lock = crate::kept_folders::land_slots::land_lock_path(&repo, 1);
         std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
         let held = hold(lock);
         let clean_free = |repo: &Repo| clean_in(repo, "HEAD", false, None, &caller(), Ok(Vec::new()), &|_| None).unwrap();

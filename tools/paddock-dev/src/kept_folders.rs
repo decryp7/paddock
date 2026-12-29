@@ -18,7 +18,7 @@
 //! (`TEXT_MARKERS` in `kept_folders/register_tests.rs`).
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
-pub mod lanes;
+pub mod land_slots;
 
 use crate::disk::measure::folder_size;
 use crate::disk::record::{self, Kind, Record};

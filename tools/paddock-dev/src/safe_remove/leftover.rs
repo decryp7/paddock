@@ -20,7 +20,7 @@ use super::{ProcessFolders, WALK_ENTRIES, WALK_LIMIT, home_dir, under_root};
 use crate::disk::measure::{disk_bytes, link_id};
 use crate::disk::record::{self, Kind};
 use crate::env_health::folders::{CargoLocks, hold_locks};
-use crate::kept_folders::{TEST_TMP_CONTAINER, TEST_TMP_OWNER, lanes};
+use crate::kept_folders::{TEST_TMP_CONTAINER, TEST_TMP_OWNER, land_slots};
 use crate::look::{listing, written};
 use crate::worktree::git::git_at;
 use crate::worktree::{expiry, procs};
@@ -158,11 +158,11 @@ fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>, re
     // Before anything is held: a folder in daily use is never locked, and an old one is held for one walk and not two.
     let mut seen = old()?;
 
-    let slot = match worktree.as_deref().map(lanes::hold) {
-        Some(Ok(lanes::Hold::Held)) => return Err(kept("a `land` run holds its worktree".into())),
+    let slot = match worktree.as_deref().map(land_slots::hold) {
+        Some(Ok(land_slots::Hold::Held)) => return Err(kept("a `land` run holds its worktree".into())),
         Some(Err(why)) => return Err(kept(format!("whether a run holds its worktree is not known ({why})"))),
-        Some(Ok(lanes::Hold::Taken(l))) => Some(l),
-        Some(Ok(lanes::Hold::NotASlot)) | None => None,
+        Some(Ok(land_slots::Hold::Taken(l))) => Some(l),
+        Some(Ok(land_slots::Hold::NotASlot)) | None => None,
     };
     // Nobody builds in either: npm has no lock, and no build knows the name of a rest.
     let no_build = super::is_going(&real) || real.file_name().is_some_and(|n| n == "node_modules");
