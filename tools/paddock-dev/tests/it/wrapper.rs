@@ -856,6 +856,7 @@ esac
 here=$RUSTUP_HOME/toolchains/$name-test-host
 [ ! -d "$here" ] || [ -e "$here/{LAST_FILE}" ] || {{ echo "error: could not rename" >&2; exit 1; }}
 [ -n '{fails}' ] || mkdir -p "$here/lib/rustlib"
+[ ! -e "$RUSTUP_HOME/settings.toml" ] || cp "$RUSTUP_HOME/settings.toml" "$here/settings that count"
 {middle}
 : >"$here/{LAST_FILE}"
 [ -z "$3" ] || grep -q default_toolchain "$RUSTUP_HOME/settings.toml" 2>/dev/null || echo 'default_toolchain = "it"' >>"$RUSTUP_HOME/settings.toml"
@@ -2284,6 +2285,8 @@ fn a_default_toolchain_that_is_set_stays() {
             std::fs::read_to_string(settings).unwrap(),
             before.unwrap_or("default_toolchain = \"1.90.0-test-host\"\n")
         );
+        let counted = toolchain_folder(&f, "1.90.0-test-host").join("settings that count");
+        assert_eq!(std::fs::read_to_string(counted).ok().as_deref(), before, "in our own home");
     }
 }
 
