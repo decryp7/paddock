@@ -258,7 +258,9 @@ fn a_list_of_new_files_that_broke_off_is_no_tree() {
     assert_eq!(tree_from(&git, said(), files()).unwrap().untracked, files(), "whole lists agree");
     let why = tree_from(&git, said(), files()[..1].to_vec()).unwrap_err();
     assert!(why.contains("git status names 2 and git ls-files 1"), "{why}");
-    let why = tree_from(&git, said()[..1].to_vec(), files()).unwrap_err();
+    // By its name: on Windows files with other line endings can stand in the list too.
+    let short = said().into_iter().filter(|e| !e.ends_with("late.txt")).collect();
+    let why = tree_from(&git, short, files()).unwrap_err();
     assert!(why.contains("git status names 1 and git ls-files 2"), "{why}");
 }
 
