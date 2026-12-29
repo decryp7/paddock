@@ -1,0 +1,282 @@
+use super::super::super::machines::{Machines, RedTest};
+use super::super::sample::{drawn, job as one_job, read, report};
+use super::*;
+use crate::ci_runs::infra::{CHECKOUT_LOST_WHAT, DISK_ACCESS_WHAT};
+use crate::runs::model::Micros;
+use std::collections::BTreeMap;
+
+const S: Micros = 1_000_000;
+
+fn red(id: u64) -> RedJob {
+    RedJob {
+        id,
+        name: "tests".into(),
+        ending: Ending::Failed,
+        blinds: None,
+        url: String::new(),
+        step: Some("Tests".into()),
+        error: Ok(FirstError::Cause("error: it broke".into())),
+        script: None,
+        seen_before: Ok("not seen before in 6 of 6 runs".into()),
+        failed: Vec::new(),
+        flaky: Vec::new(),
+        red_at: Vec::new(),
+        said: BTreeMap::new(),
+        tests_cut: None,
+        nothing_found: false,
+        round: None,
+        programs: Ok(Vec::new()),
+        ended: None,
+        fault: Ok(Fault::Real),
+    }
+}
+
+/// The same job with these failed tests, each at a time of its own.
+fn with_tests(names: &[String]) -> RedJob {
+    let at = |i: usize| (i as Micros * 10 * S, i as Micros * 10 * S + S);
+    let red_at = |(i, t): (usize, &String)| RedTest {
+        test: t.clone(),
+        ran: at(i),
+    };
+    let said = |t: &String| (t.rsplit(' ').next().unwrap().into(), vec![format!("src/a.rs:1:1 of {t}")]);
+    RedJob {
+        failed: names.to_vec(),
+        red_at: names.iter().enumerate().map(red_at).collect(),
+        said: names.iter().map(said).collect(),
+        ..red(1)
+    }
+}
+
+fn names(n: usize) -> Vec<String> {
+    (1..=n).map(|i| format!("shop::it cart::test_{i:04}")).collect()
+}
+
+fn run(red: Vec<RedJob>) -> RedRun {
+    RedRun {
+        jobs: red.len(),
+        cancelled: 0,
+        going: 0,
+        callers: Vec::new(),
+        red,
+    }
+}
+
+/// The failures of one job, in a report of that job alone.
+fn failures(j: RedJob, machines: &Result<Vec<Vec<AtRed>>, String>) -> Report {
+    let ending = match &j.ending {
+        Ending::Failed => Outcome::Failed,
+        Ending::NotMeasured => Outcome::NotMeasured,
+        Ending::NotKnown(_) => Outcome::NotKnown("the server calls it \"odd\"".into()),
+    };
+    let mut report = report(vec![one_job("tests", ending)]);
+    report.failures = of(&run(vec![j]), machines, |_| Some(JobAt(0)), &Secrets::default());
+    report
+}
+
+fn not_asked() -> Result<Vec<Vec<AtRed>>, String> {
+    Err("the records were not read".into())
+}
+
+#[test]
+fn a_red_job_that_the_report_does_not_have_is_not_left_out() {
+    let red = run(vec![red(1), red(2)]);
+    let found = of(&red, &not_asked(), |id| (id == 1).then_some(JobAt(0)), &Secrets::default());
+    let why = found.unwrap_err();
+    assert_eq!(why.as_str(), "the job tests failed and is not in the list of the run's jobs");
+    let mut report = report(vec![one_job("tests", Outcome::Failed)]);
+    report.failures = Err(why);
+    assert!(read(&section(&report)).starts_with("Why jobs of this run failed is not known: the job tests"));
+}
+
+/// Without its log nothing of a job's tests is known: "0 failed" would be a lie.
+#[test]
+fn a_job_without_a_log_has_no_number_of_failed_tests() {
+    let gone = "the server has no log of it";
+    let j = RedJob {
+        error: Err(gone.into()),
+        tests_cut: Some(gone.into()),
+        fault: Err(gone.into()),
+        programs: Err("it sent no record".into()),
+        ..red(1)
+    };
+    let report = failures(j, &not_asked());
+    let f = &report.failures.as_ref().unwrap()[0];
+    let why = Shown::from(gone);
+    assert_eq!((&f.tests, &f.error), (&Err(why.clone()), &Err(why.clone())));
+    assert_eq!((&f.round, &f.machines), (&Err(why.clone()), &Err(why.clone())));
+    assert_eq!((&f.machine_fault, f.todo), (&Err(why), ToDo::NotKnown));
+    let text = read(&section(&report));
+    assert!(text.contains(&format!("Which tests failed is not known: {gone}")), "{text}");
+    assert!(text.contains("What its programs did is not known: it sent no record"), "{text}");
+    assert!(!text.contains("0 tests"), "{text}");
+}
+
+#[test]
+fn the_next_step_follows_the_surest_sign() {
+    let ended = |work: &str, judged| Some(BadEnd { work: work.into(), judged });
+    let with = |change: &dyn Fn(&mut RedJob)| {
+        let mut j = red(1);
+        change(&mut j);
+        j
+    };
+    let test = || vec!["shop::it a".to_string()];
+    let rustc = "error[E0433]: no such type";
+    let table = [
+        (with(&|_| ()), ToDo::NotKnown),
+        (with(&|j| j.failed = test()), ToDo::Test),
+        (with(&|j| j.flaky = test()), ToDo::Test),
+        (with(&|j| j.error = Ok(FirstError::Cause(rustc.into()))), ToDo::Build),
+        (with(&|j| j.ended = ended("compile", false)), ToDo::Build),
+        (with(&|j| j.ended = ended("check", false)), ToDo::Lint),
+        (with(&|j| j.ended = ended("test", false)), ToDo::NotKnown),
+        (with(&|j| (j.ended, j.failed) = (ended("test", true), test())), ToDo::Hung),
+        (
+            with(&|j| (j.fault, j.failed) = (Ok(Fault::Infra(CHECKOUT_LOST_WHAT)), test())),
+            ToDo::Network,
+        ),
+        (
+            with(&|j| (j.fault, j.failed) = (Ok(Fault::Infra(DISK_ACCESS_WHAT)), test())),
+            ToDo::Machine,
+        ),
+        (with(&|j| j.fault = Ok(Fault::RunnerLost("box".into()))), ToDo::Machine),
+        (with(&|j| j.fault = Ok(Fault::RunnerNotKnown("no answer".into()))), ToDo::NotKnown),
+        (
+            with(&|j| (j.ending, j.ended) = (Ending::NotMeasured, ended("check", false))),
+            ToDo::NotKnown,
+        ),
+    ];
+    for (j, expected) in table {
+        assert_eq!(todo(&j), expected, "{j:?}");
+    }
+}
+
+/// 1830's lines are longer than any other text, and their end is what counts. After the first times nobody works the machines out, and the
+/// page says that.
+#[test]
+fn the_machines_stand_there_whole_and_what_is_left_out_is_counted() {
+    let long = format!("linux (this job): {}; full (processors) at 6 of 22 readings", "x".repeat(300));
+    let at = |i: Micros, machines| AtRed {
+        ran: (i * S, (i + 1) * S),
+        tests: vec![format!("shop::it t{i}")],
+        machines,
+    };
+    let shown = |sentence: Option<&str>| -> Option<Machines> {
+        Some(crate::runs::machines::sample(&[&long], &["docs: it sent no record"], sentence))
+    };
+    let all = vec![
+        at(1, shown(Some("This machine was full at some of its readings."))),
+        at(3, shown(None)),
+        at(5, shown(None)),
+        at(7, None),
+        at(9, None),
+    ];
+    let report = failures(with_tests(&names(5)), &Ok(vec![all]));
+    let moments = report.failures.as_ref().unwrap()[0].machines.as_ref().unwrap();
+    assert_eq!(moments.len(), 5);
+    assert_eq!(moments[0].machines[0].as_str(), long);
+    let later = moments[4].sentence.as_ref().unwrap();
+    assert!(
+        moments[4].machines.is_empty() && later.as_str().starts_with("Nobody worked out"),
+        "{later}"
+    );
+    let text = read(&section(&report));
+    let want = format!(
+        "How the machines were while its tests failed\nFrom 00:00:01 to 00:00:02 UTC, while 1 test ran that failed\n\
+         This machine was full at some of its readings.\n{long}\nnot known of the job docs: it sent no record\nFrom 00:00:03"
+    );
+    assert!(text.contains(&want), "{text}");
+    let more = "Tests failed at 2 more times; the machines are not shown for them.";
+    assert!(text.contains(more), "{text}");
+}
+
+#[test]
+fn how_the_machines_were_is_unknown_only_when_a_test_failed() {
+    let machines = |j| failures(j, &not_asked()).failures.unwrap().remove(0).machines;
+    assert_eq!(machines(red(1)), Ok(Vec::new()));
+    assert_eq!(machines(with_tests(&names(1))), Err("the records were not read".into()));
+    let no_time = RedJob {
+        red_at: Vec::new(),
+        ..with_tests(&names(1))
+    };
+    assert_eq!(machines(no_time), Err("its log does not say when its tests ran".into()));
+}
+
+#[test]
+fn a_round_without_a_known_number_of_rounds_is_said_so() {
+    let round = |round| {
+        let j = RedJob {
+            round,
+            ..with_tests(&names(1))
+        };
+        read(&section(&failures(j, &not_asked())))
+    };
+    assert!(round(Some((3, Some(20)))).contains("The first one failed in round 3 of 20."));
+    let open = "In which round the first one failed is not known: it was round 3, and its log does not say of how many";
+    assert!(round(Some((3, None))).contains(open));
+    assert!(!round(None).contains("round"));
+}
+
+/// The first 20 failed tests in full, then names only, then a number.
+#[test]
+fn the_first_tests_are_whole_then_come_names_and_then_a_number() {
+    let text = read(&section(&failures(with_tests(&names(5840)), &not_asked())));
+    let whole = text.matches("src/a.rs:1:1 of shop::it").count();
+    let named = text.lines().filter(|l| l.starts_with("shop::it cart::test_")).count();
+    assert_eq!((whole, named), (20, 220));
+    assert!(text.contains("5,840 tests failed."), "{text}");
+    assert!(text.contains("5,620 tests are only in the log."), "{text}");
+    let one = read(&section(&failures(with_tests(&names(1)), &not_asked())));
+    let want = "1 test failed.\nshop::it cart::test_0001\nsrc/a.rs:1:1";
+    assert!(one.contains(want) && !one.contains("more"), "{one}");
+}
+
+/// A run can have any number of failures. Each red job stays, with its error and its log, and the box stays small.
+#[test]
+fn no_red_job_is_left_out_and_the_box_stays_small() {
+    for (jobs, shorter) in [(3, false), (30, true), (100, true)] {
+        let mut wordy = with_tests(&names(300));
+        wordy.error = Ok(FirstError::Cause(format!("error: {}", "é".repeat(3900))));
+        for said in wordy.said.values_mut() {
+            *said = vec!["y".repeat(if shorter { 3900 } else { 100 }); 4];
+        }
+        let all: Vec<RedJob> = (0..jobs).map(|id| RedJob { id, ..wordy.clone() }).collect();
+        let mut report = report((0..jobs).map(|_| one_job("tests", Outcome::Failed)).collect());
+        let at = |id| Some(JobAt(usize::try_from(id).unwrap()));
+        report.failures = of(&run(all), &not_asked(), at, &Secrets::default());
+        let html = section(&report);
+        assert!(html.len() <= MOST, "{jobs} jobs: {} bytes", html.len());
+        let text = drawn(&html);
+        let count = |what: &str| text.matches(what).count() as u64;
+        assert_eq!((count("Open the log"), count("300 tests failed.")), (jobs, jobs));
+        assert_eq!(count("so many failures"), if shorter { jobs } else { 0 });
+        assert!(count("error: é") >= jobs);
+    }
+}
+
+#[test]
+fn what_a_log_says_is_masked_and_never_a_tag() {
+    let secrets = Secrets::of([("MY_PASSWORD", "correct horse")]);
+    let j = RedJob {
+        step: Some("<b>Tests</b>".into()),
+        error: Ok(FirstError::Failed("error: correct horse <script>".into())),
+        ..red(1)
+    };
+    let mut report = report(vec![one_job("tests", Outcome::Failed)]);
+    report.failures = of(&run(vec![j]), &not_asked(), |_| Some(JobAt(0)), &secrets);
+    let html = drawn(&section(&report));
+    assert!(
+        html.contains("error: *** &lt;script&gt;") && html.contains("&lt;b&gt;Tests"),
+        "{html}"
+    );
+    assert!(html.contains("This line says only that something failed."), "{html}");
+    assert!(!html.contains("horse") && !html.contains("<script"), "{html}");
+}
+
+#[test]
+fn a_job_that_could_not_look_is_not_called_failed() {
+    let not = |ending| read(&section(&failures(RedJob { ending, ..red(1) }, &not_asked())));
+    assert!(not(Ending::NotMeasured).starts_with("tests could not look\n"));
+    let odd = not(Ending::NotKnown("odd".into()));
+    assert!(odd.starts_with("tests: how it ended is not known: the server calls it"), "{odd}");
+    assert!(not(Ending::Failed).starts_with("tests failed\n"));
+}

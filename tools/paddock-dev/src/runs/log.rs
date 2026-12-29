@@ -6,7 +6,7 @@
 //! ([`logfind`]). What cannot be read stands in the answer as "not measured" (ER-33).
 
 use super::landing_events::{self, LandingSpan};
-use super::machines::{self, JobOn, RedTest};
+use super::machines::{self, AtRed, JobOn, RedTest};
 use super::model::{Micros, human};
 use super::programs::{self, JobPrograms};
 use super::reused;
@@ -454,10 +454,23 @@ pub struct RedJob {
     pub tests_cut: Option<String>,
     /// Its log was read and names neither a failed test nor an error that says why.
     pub nothing_found: bool,
-    /// Its programs that did not end well, and what of them is not known.
-    pub programs: Vec<String>,
+    /// The round of a repeated test run in which its first test failed, and of how many when its log says that; `None` when they ran once.
+    pub round: Option<(u32, Option<u32>)>,
+    /// Its programs that did not end well, and what of them is not known; or why nobody knows its programs.
+    pub programs: Result<Vec<String>, String>,
+    /// The last of its steps that did not end well, by its record; `None` when that has none.
+    pub ended: Option<BadEnd>,
     /// Whether the machines were at fault; not known without its log.
     pub fault: Result<Fault, String>,
+}
+
+/// A step that did not end well.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BadEnd {
+    /// What it was for, in the word of its record (`compile`).
+    pub work: String,
+    /// The launcher ended it, because nothing moved any more or a limit was reached.
+    pub judged: bool,
 }
 
 /// Why the run is red: of each failed job the step, its error, the failed tests and the programs that failed. `earlier` is the server's list of
@@ -589,16 +602,21 @@ pub(super) fn red_of(asked: &Asked) -> RedRun {
             Err(e) => unread(format!("its log cannot be read: {e}")),
         };
         let log = read.as_ref().ok().and_then(Option::as_deref);
-        let programs = match &asked.records[&j.id] {
-            Ok(p) => p
-                .out_of_memory
-                .iter()
-                .cloned()
-                .chain(p.steps.iter().filter_map(ended_badly))
-                .chain(p.gaps())
-                .collect(),
-            Err(why) => vec![format!("its programs are not measured: {why}")],
-        };
+        let record = asked.records[&j.id].as_ref();
+        let programs = record.map_err(String::clone).map(|p| {
+            let ends = p.steps.iter().filter_map(ended_badly);
+            p.out_of_memory.iter().cloned().chain(ends).chain(p.gaps()).collect()
+        });
+        // conformance: dropped-error — `programs` says why there is no record
+        let steps = record.map_or(&[][..], |p| &p.steps);
+        let ended = steps.iter().rev().find_map(|s| {
+            use paddock_run::programs::Outcome;
+            let end = s.end.as_ref().filter(|e| e.outcome != Outcome::Ok)?;
+            Some(BadEnd {
+                work: s.work.clone(),
+                judged: end.outcome == Outcome::EndedByJudge,
+            })
+        });
         out.push(RedJob {
             id: j.id,
             name: j.name.clone(),
@@ -615,7 +633,9 @@ pub(super) fn red_of(asked: &Asked) -> RedRun {
             said: log.map(panics).unwrap_or_default(),
             tests_cut: tests.broken,
             nothing_found: log.is_some_and(|log| seen::Failure::of(log, step) == seen::Failure::default()),
+            round: log.and_then(first_red_round),
             programs,
+            ended,
             fault: asked.faults[&j.id].clone(),
         });
     }
@@ -705,6 +725,12 @@ pub(super) fn counted(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+/// The round in which the first test of a log failed.
+fn first_red_round(log: &str) -> Option<(u32, Option<u32>)> {
+    let failed = |l: &String| nextest_log::failed_try(l).is_some();
+    nextest_log::iteration_of(&log.lines().map(plain).find(failed)?)
+}
+
 /// When the first failed try of each of the tests `failed` and `flaky` ran. nextest names a failed test again after its sum; that is no try.
 pub(super) fn red_tests(log: &str, failed: &BTreeSet<String>, flaky: &BTreeSet<String>) -> Vec<RedTest> {
     let mut had = BTreeSet::new();
@@ -730,7 +756,7 @@ fn that_ran(all: &[TimedJob]) -> Vec<&TimedJob> {
 }
 
 /// The machines of the run while the tests of `red` failed, for each of these jobs. The records of all jobs that ran have to be there.
-pub(super) fn machines_at_red(asked: &Asked, red: &[RedJob]) -> Vec<(Vec<String>, Value)> {
+pub(super) fn machines_at_red(asked: &Asked, red: &[RedJob]) -> Vec<Vec<AtRed>> {
     let micros = |ms: Option<f64>| ms.map(|ms| (ms * 1000.0) as Micros);
     let on: Vec<JobOn<'_>> = that_ran(&asked.jobs)
         .into_iter()
@@ -803,7 +829,7 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
         ));
     }
     let mut rows = Vec::new();
-    for (j, (at_red, machines)) in red.iter().zip(machines) {
+    for (j, at_red) in red.iter().zip(machines) {
         let reason = match &j.error {
             Ok(error) => error.to_string(),
             Err(why) => format!("not measured: {why}"),
@@ -837,7 +863,7 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
         if let Some(why) = &j.tests_cut {
             text.push(format!("  its tests are not measured as a whole, more may have failed: {why}"));
         }
-        text.extend(at_red.iter().map(|l| format!("  {l}")));
+        text.extend(machines::lines(&at_red).iter().map(|l| format!("  {l}")));
         if j.nothing_found {
             // The job is red all the same, and its own error line above says only that something failed.
             text.push(format!(
@@ -845,7 +871,10 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
                 j.url
             ));
         }
-        text.extend(j.programs.iter().map(|l| format!("  {l}")));
+        let programs = j.programs.clone();
+        // conformance: dropped-error — the line holds the reason
+        let programs = programs.unwrap_or_else(|why| vec![format!("its programs are not measured: {why}")]);
+        text.extend(programs.iter().map(|l| format!("  {l}")));
         text.push(format!("  all of it: ./dev runs log {run} --job {:?}", j.name));
         let ending = match &j.ending {
             Ending::Failed => "failed",
@@ -857,7 +886,7 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
         rows.push(json!({
             "job": j.name, "ending": ending, "step": j.step, "reason": reason,
             "errorFound": found, "seenBefore": j.seen_before(), "failedTests": j.failed,
-            "flakyTests": j.flaky, "testsNotMeasured": j.tests_cut, "programs": j.programs, "log": j.url, "machines": machines,
+            "flakyTests": j.flaky, "testsNotMeasured": j.tests_cut, "programs": programs, "log": j.url, "machines": machines::json(&at_red),
         }));
     }
     text.push(String::new());

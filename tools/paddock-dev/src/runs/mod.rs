@@ -25,6 +25,7 @@ mod log_tests;
 mod machines;
 pub mod model;
 pub mod needs;
+pub mod page;
 pub mod programs;
 pub mod report;
 pub mod reused;

@@ -182,6 +182,15 @@ pub fn failed_try(line: &str) -> Option<(String, Option<f64>)> {
     Some((format!("{binary} {test}"), e.secs))
 }
 
+/// The stress iteration that a status line (ANSI codes removed) names, and of how many: a run that a time limits does not say that. `None` for a
+/// line of a plain run.
+pub fn iteration_of(line: &str) -> Option<(u32, Option<u32>)> {
+    static OF: LazyLock<Regex> = LazyLock::new(|| re(&format!(r"^{TOOK}\s+\[\s*(\d+)(?:/\s*(\d+))?\]")));
+    ended(line)?;
+    let c = OF.captures(&line[line.find('[')?..])?;
+    Some((c[1].parse().ok()?, c.get(2).and_then(|n| n.as_str().parse().ok())))
+}
+
 /// The last status line of each test of a log, by iteration.
 fn last_lines(log: &str) -> BTreeMap<(TestId, u32), Last> {
     let ends = log.lines().filter_map(|l| ended(&plain(l)));
