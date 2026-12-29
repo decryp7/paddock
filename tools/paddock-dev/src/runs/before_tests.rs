@@ -83,10 +83,16 @@ fn only_what_the_newest_run_that_tells_does_not_name_is_new() {
         (vec![], "no earlier run that it can be compared with has passed"),
         (vec![bare(9), bare(8)], "no earlier run has a page yet"),
         (vec![bare(9), torn(8)], "the page of run 8 can't be read: it is no JSON"),
-        (vec![docs(10), bare(9)], "its job did not run in the last 1 run with a page"),
+        (vec![docs(10), bare(9)], "its job did not run in the last run with a page"),
+        (vec![docs(10), docs(9)], "its job did not run in the last 2 runs with a page"),
     ] {
         assert_eq!(say(a, seen), why);
     }
+    // Two jobs whose machines are not known are not on the same system.
+    let mut unlabelled = (asked("c", "crate", ""), job("tool", "", &["c"]));
+    (unlabelled.0.labels, unlabelled.1.labels) = (Vec::new(), Vec::new());
+    let of_it = say(&unlabelled.0, vec![run(7, vec![unlabelled.1, job("crate", LINUX, &[])])]);
+    assert_eq!(of_it, "not 7");
     // A run that does not know everything of its own tests says nothing of one that it does not name.
     let unknown = "run 7 does not know of all its tests whether they could";
     let d = asked("d", "crate (ubuntu-latest, 1/3)", LINUX);

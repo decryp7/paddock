@@ -96,6 +96,8 @@ fn nobody(seen: &[Earlier]) -> String {
         // says-none: the server was asked for the file of each of them
         (None, 0) => "no earlier run has a page yet".into(),
         // says-none: the jobs of each of them were read
+        (None, 1) => "its job did not run in the last run with a page".into(),
+        // says-none: the same
         (None, n) => format!("its job did not run in the last {} with a page", count(n, "run", "runs")),
     }
 }
