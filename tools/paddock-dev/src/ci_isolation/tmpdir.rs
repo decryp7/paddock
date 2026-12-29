@@ -239,9 +239,10 @@ pub fn setup(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
 }
 
 /// Stops the sccache server that listens on the socket a job left in its socket folder (`paddock-sccache.sock`, user decision 677), before the
-/// folder is deleted: a server whose socket is gone keeps running and cannot be reached again. Bounded; the pinned copy of the tool cache
-/// first, else the one on `PATH`. A folder without that file has nothing to stop. `Err`: a server may still run on it, so the folder has to
-/// stay.
+/// folder is deleted: a server whose socket is gone keeps running, with the S3 key of its job, and cannot be reached again. The pinned copy of
+/// the tool cache first, else the one on `PATH`. A folder without that file has nothing to stop. `Err`: a server may still run on it, so the
+/// folder has to stay. One that did not answer until the hang detector ended the question is asked again after a day, for each question takes
+/// minutes and every job sweeps.
 fn stop_sccache_in(ctx: &Ctx, folder: &str) -> Result<(), String> {
     let socket = Path::new(folder).join(crate::sccache_endpoint::SOCKET_FILE);
     match there(socket.metadata()) {
@@ -258,6 +259,14 @@ fn stop_sccache_in(ctx: &Ctx, folder: &str) -> Result<(), String> {
     // A folder that a test run may not delete keeps its server too; the delete that follows says why.
     if crate::safe_remove::only_a_tests_own(Path::new(folder)).is_err() {
         return Ok(());
+    }
+    // clock: matter — a question that hangs holds a job up for minutes, so it is asked once a day
+    let now = std::time::SystemTime::now();
+    let hung = Path::new(folder).join(HUNG);
+    // A date that can't be read, or that is still to come, asks again: that costs time, no folder.
+    if matches!(there(hung.metadata().and_then(|m| m.modified())), There::Yes(at) if at <= now && now < at + ASK_AGAIN) {
+        let why = "it did not answer when it was asked to stop, and is asked again a day after that";
+        return Err(still_there(folder, &socket, why));
     }
     // The first pinned copy in the tool cache, whatever its version (the shell twin does the same), else the one on `PATH`.
     let pinned = ctx.get("RUNNER_TOOL_CACHE").and_then(|t| {
@@ -284,16 +293,67 @@ fn stop_sccache_in(ctx: &Ctx, folder: &str) -> Result<(), String> {
     });
     let mut cmd = paddock_proc::command(pinned.as_deref().unwrap_or(Path::new("sccache")));
     cmd.arg("--stop-server").env(crate::sccache_endpoint::SOCKET_ENV, &socket);
-    // How it ended says nothing: it fails too when the server has ended already, which is the usual case.
-    match paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded()) {
-        Ok(_) => Ok(()),
-        Err(why) => Err(format!(
-            "{folder} stays: sccache could not be asked to stop the compile cache server that may still run on {} ({why}), and nothing else \
-             reaches that server. Next step: if no `sccache` runs on the runner any more, delete the folder by hand; until then each job's sweep \
-             tries again and says this",
-            socket.display()
-        )),
+    judge_stop(
+        folder,
+        &socket,
+        paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded()),
+    )
+}
+
+/// The file in a socket folder that says when its server was asked to stop and did not answer.
+const HUNG: &str = ".stop-hung";
+const ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// What the end of `--stop-server` says of `folder`: it may go after a good end, or when nobody listens on `socket`. The client fails, too,
+/// when the server has ended already, which is the usual case.
+fn judge_stop(folder: &str, socket: &Path, ran: Result<paddock_proc::Output, paddock_proc::RunError>) -> Result<(), String> {
+    let why = match ran {
+        Ok(out) if out.success() => return Ok(()),
+        Ok(out) if !matches!(out.outcome, paddock_proc::Outcome::Exited(_)) => {
+            crate::log_text::or_warn(
+                std::fs::write(Path::new(folder).join(HUNG), ""),
+                "job-tmpdir: that this server did not answer is not recorded, so the next job asks it again and waits as long",
+            );
+            "it did not answer when it was asked to stop".to_string()
+        }
+        ran => {
+            let asked = match ran {
+                Ok(out) => format!("it did not stop: {}", crate::ci_tool::tail(&out.stderr().shown(), 3).trim()),
+                Err(why) => format!("sccache could not be asked: {why}"),
+            };
+            match nobody_listens(socket) {
+                Ok(true) => return Ok(()),
+                Ok(false) => asked,
+                Err(e) => format!("{asked}; whether it still listens is not known: {e}"),
+            }
+        }
+    };
+    Err(still_there(folder, socket, &why))
+}
+
+/// Whether no program listens on `socket`: the system refuses the connection then.
+#[cfg(unix)]
+fn nobody_listens(socket: &Path) -> std::io::Result<bool> {
+    match std::os::unix::net::UnixStream::connect(socket) {
+        Ok(_) => Ok(false),
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound) => Ok(true),
+        Err(e) => Err(e),
     }
+}
+
+/// These folders are made on Unix only.
+#[cfg(not(unix))]
+fn nobody_listens(_: &Path) -> std::io::Result<bool> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+/// That `folder` stays because of the compile cache server that may run on `socket`, and what to do.
+fn still_there(folder: &str, socket: &Path, why: &str) -> String {
+    format!(
+        "{folder} stays, for the compile cache server on {} may still run ({why}), and nothing else reaches it. Next step: look on the runner \
+         for the `sccache` that has this socket open and end it by hand; a later job's sweep then removes the folder",
+        socket.display()
+    )
 }
 
 /// That `folder` stays because whether `what` could not be found out, and what to do next.
@@ -873,16 +933,27 @@ mod tests {
         (tools.display().to_string(), calls)
     }
 
+    /// A short way to `folder`, for a test that listens on a socket below it: macOS takes no socket path over 104 bytes, and a job's temp
+    /// folder can use most of them. The folder itself stays below the temp folder, where alone a test may delete.
+    #[cfg(unix)]
+    fn short_way(folder: &str) -> (tempfile::TempDir, String) {
+        let near = tempfile::tempdir_in("/tmp").unwrap();
+        let link = near.path().join("s");
+        std::os::unix::fs::symlink(folder, &link).unwrap();
+        (near, link.display().to_string())
+    }
+
     /// The folder holds the only address of the server, so it stays while nobody could ask that server to stop.
     #[cfg(unix)]
     #[test]
     fn a_folder_stays_while_its_server_could_not_be_asked_to_stop_and_the_next_sweep_takes_it() {
         let d = tempfile::tempdir().unwrap();
         let (temp, _env_file, sockets) = job(d.path());
+        let (_near, sockets) = short_way(&sockets);
         let base = format!("{sockets}/pd-killedjb");
         std::fs::create_dir(&base).unwrap();
         std::fs::write(format!("{base}/.owner"), format!("{}\n", d.path().join("long-gone").display())).unwrap();
-        std::fs::write(format!("{base}/{}", crate::sccache_endpoint::SOCKET_FILE), "").unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind(format!("{base}/{}", crate::sccache_endpoint::SOCKET_FILE)).unwrap();
         // A file without the right to run.
         let broken = d.path().join("broken/sccache/1");
         std::fs::create_dir_all(&broken).unwrap();
@@ -901,7 +972,7 @@ mod tests {
             let (code, out, err) = go(&broken, &["tmpdir", mode]);
             assert_eq!(code, 0, "{mode} fails no job: {out}{err}");
             assert!(
-                err.contains(&format!("::warning::job-tmpdir: {base} stays: sccache could not be asked")),
+                err.contains(&format!("::warning::job-tmpdir: {base} stays, for")) && err.contains("sccache could not be asked"),
                 "{mode}: {out}{err}"
             );
             assert!(Path::new(&base).try_exists().unwrap(), "{mode}");
@@ -909,6 +980,95 @@ mod tests {
         let (tools, _calls) = fake_sccache(d.path());
         assert_eq!(go(&with(&tools), &["tmpdir", "sweep"]).0, 0);
         assert!(!Path::new(&base).try_exists().unwrap());
+    }
+
+    /// A stop that failed or hung counted as done, and the folder went with the only address of a server that may still run with the job's key.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_goes_only_when_its_server_stopped_or_nobody_listens() {
+        use paddock_proc::{Outcome, Output};
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().display().to_string();
+        let socket = d.path().join("s");
+        let ended = |outcome, words: &str| judge_stop(&folder, &socket, Ok(Output::fake(outcome, "", words)));
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        assert_eq!(ended(Outcome::fake_exit(0), ""), Ok(()));
+        let refused = ended(Outcome::fake_exit(2), "it is busy").unwrap_err();
+        assert!(
+            refused.contains("it did not stop: it is busy") && refused.contains("Next step"),
+            "{refused}"
+        );
+        assert!(!d.path().join(HUNG).try_exists().unwrap());
+        let hung = ended(Outcome::TimedOut, "").unwrap_err();
+        assert!(
+            hung.contains("did not answer") && d.path().join(HUNG).try_exists().unwrap(),
+            "{hung}"
+        );
+        drop(listener);
+        assert_eq!(ended(Outcome::fake_exit(2), "nobody there"), Ok(()));
+        // A link to itself can be followed by nobody, so whether anybody listens is not known.
+        std::fs::remove_file(&socket).unwrap();
+        std::os::unix::fs::symlink(&socket, &socket).unwrap();
+        assert!(ended(Outcome::fake_exit(2), "").unwrap_err().contains("listens is not known"));
+    }
+
+    /// Both callers keep the folder of a server that refuses; one that did not answer is not asked by every job, for each waits for minutes.
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_goes_on_keeps_its_folder_and_one_that_hung_is_asked_once_a_day() {
+        use paddock_testkit::{Actions, StandIn};
+        let d = tempfile::tempdir().unwrap();
+        let (temp, _env_file, sockets) = job(d.path());
+        let (_near, sockets) = short_way(&sockets);
+        let base = format!("{sockets}/pd-killedjb");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::write(format!("{base}/.owner"), format!("{}\n", d.path().join("long-gone").display())).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(format!("{base}/{}", crate::sccache_endpoint::SOCKET_FILE)).unwrap();
+        let (tools, calls) = fake_sccache(d.path());
+        let dir = Path::new(&tools).join("sccache").join(crate::ci_setup_rust::SCCACHE_VERSION);
+        StandIn::new(&dir, "sccache")
+            .exact_name()
+            .answers(
+                Actions::new()
+                    .appends_with(&calls.display().to_string(), "asked\n")
+                    .stderr("busy")
+                    .exit(2),
+            )
+            .install()
+            .unwrap();
+        let c = ctx(&[
+            ("RUNNER_OS", "Linux"),
+            ("RUNNER_TEMP", &temp),
+            ("PADDOCK_SOCKET_ROOT", &sockets),
+            ("PADDOCK_SOCKET_BASE", &base),
+            ("RUNNER_TOOL_CACHE", &tools),
+        ]);
+        let asked = || std::fs::read_to_string(&calls).unwrap().lines().count();
+        let stays = |mode: &str, why: &str| {
+            let (code, _, err) = go(&c, &["tmpdir", mode]);
+            assert_eq!(code, 0, "{mode} fails no job: {err}");
+            assert!(
+                err.contains(&format!("::warning::job-tmpdir: {base} stays")) && err.contains(why),
+                "{mode}: {err}"
+            );
+            assert!(Path::new(&base).try_exists().unwrap(), "{mode}");
+        };
+        stays("remove", "it did not stop: busy");
+        stays("sweep", "it did not stop: busy");
+        assert_eq!(asked(), 2);
+        let hung = Path::new(&base).join(HUNG);
+        std::fs::write(&hung, "").unwrap();
+        stays("sweep", "is asked again a day after that");
+        stays("remove", "is asked again a day after that");
+        assert_eq!(asked(), 2, "nobody asks it again on the same day");
+        let old = std::time::SystemTime::now() - ASK_AGAIN;
+        std::fs::File::options().write(true).open(&hung).unwrap().set_modified(old).unwrap();
+        drop(listener);
+        assert_eq!(go(&c, &["tmpdir", "sweep"]).0, 0);
+        assert!(
+            !Path::new(&base).try_exists().unwrap() && asked() == 3,
+            "a day later it is asked, and nobody listens"
+        );
     }
 
     /// Whose folder it is can't be told: it stays, and the sweep names it.

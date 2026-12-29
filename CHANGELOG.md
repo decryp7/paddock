@@ -35,6 +35,8 @@ Conventional Commits; one semver tag for the whole repo.
   A dry run writes no event file and is no longer named as one that wasn't read.
 - `./dev ci run --list` ends with 1 when its list could not be written whole. The guard in front of the S3 cache ends at once when nobody could be told its port, and the end of a job says when it
   could not ask its sccache server to stop, because that server holds the S3 key.
+- On a CI runner the folder with the address of a job's sccache server goes only when that server has stopped, or when nobody listens there. Before, it went also after a stop that failed, and the
+  server, which holds the S3 key, could not be reached any more. One that doesn't answer is named in each job's log and asked again after a day.
 - `./dev ci dispatch --trial` names why the queue's folder isn't known, and `PADDOCK_CI_QUEUE_ROOT` beside it.
 
 ### The code of the old landing is gone (roadmap 1556)
