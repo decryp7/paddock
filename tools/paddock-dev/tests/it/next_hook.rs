@@ -411,6 +411,36 @@ fn what_is_not_the_sessions_own_turn_takes_no_place() {
     rig.logged("ends: the harness ended the hook");
 }
 
+/// A look comes every minute. This one has an entry in building, its checkout and every setting to read.
+#[cfg(unix)]
+#[test]
+fn a_look_asks_git_each_question_once() {
+    let rig = Rig::new();
+    ok(&rig.at, &["roadmap", "add", "Tables for 2027", "--next"]);
+    ok(&rig.at, &["roadmap", "start", "1", "--branch", "tables-2027"]);
+    crate::next::silent_for_two_hours(&rig.at, "tables-2027");
+    rig.git(&rig.at, &["config", "devkit.hasno", "landing, nightly"]);
+    let (bin, asked) = (rig.side("counts"), rig.side("asked.txt"));
+    std::fs::create_dir(&bin).unwrap();
+    let exec = TestCommand::new("git").arg("--exec-path").output().unwrap();
+    let real = format!("{}/git", String::from_utf8_lossy(&exec.stdout).trim());
+    let body = format!("#!/bin/sh\necho \"$*\" >> '{}'\nexec '{real}' \"$@\"\n", asked.display());
+    paddock_testkit::exe::write_program(bin.join("git"), body.as_bytes()).unwrap();
+    let mut dev = crate::dev_bin::command();
+    let out = rig.in_session(dev.arg("next")).path_first(&bin).output().unwrap();
+    let page = String::from_utf8_lossy(&out.stdout);
+    assert!(page.contains("STAND STILL"), "{page} {}", String::from_utf8_lossy(&out.stderr));
+    let asked = std::fs::read_to_string(asked).unwrap();
+    let mut each: Vec<&str> = asked.lines().collect();
+    each.sort_unstable();
+    let twice: Vec<_> = each.windows(2).filter(|two| two[0] == two[1]).collect();
+    assert!(
+        twice.is_empty() && each.len() <= 12,
+        "{} questions, twice: {twice:#?}\n{asked}",
+        each.len()
+    );
+}
+
 /// Where the session works now says nothing about the project. `./dev` runs in the project, whose folder may have spaces in its name.
 #[test]
 fn the_line_goes_to_the_project_first() {

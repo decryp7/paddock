@@ -448,6 +448,7 @@ mod tests {
         let repo = Repo {
             common_dir: outside.join(".git"),
             primary: outside.clone(),
+            look: None,
         };
         let worktree = crate::worktree::pool::remove(&repo, &outside.display().to_string(), None);
         says(worktree.err().expect("no worktree is removed").0);

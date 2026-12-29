@@ -81,12 +81,17 @@ fn answer(io: &mut Io<'_>) -> Result<(), String> {
     let root = std::env::current_dir().map_err(|e| format!("the current folder can't be read: {e}"))?;
     // The reason lives as long as this program, which ends after one look.
     let helpers = ask.helpers.map_or_else(|why| Fact::NotKnown(why.leak()), Fact::Is);
+    let repo = Repo::discover(&root).map(Repo::for_one_look);
     let set = || {
-        let (set, wrong) = settings(&Git::new(&root), ask.last, |_| ());
+        let git = repo.as_ref().map_or_else(|_| Git::owned(&root), Repo::git);
+        let (set, wrong) = settings(&git, ask.last, |_| ());
         let wrong = wrong.iter().map(|(key, why)| format!("{key} keeps its last value: {why}"));
         (set, wrong.collect::<Vec<_>>().join("; "))
     };
-    tell(io.out, minute, set, |silence| judged(helpers, silence))
+    tell(io.out, minute, set, |silence| {
+        let repo = repo.as_ref().map_err(ToString::to_string)?;
+        judged(repo.clone(), helpers, silence)
+    })
 }
 
 /// The words that wake the session; `None`: there is no reason to.
@@ -186,8 +191,8 @@ struct Real<'a> {
 }
 
 /// What stands still, while so many `helpers` work in the session.
-fn judged(helpers: Fact<usize>, silence: Silence) -> Result<Judged, String> {
-    let here = Here::open().map_err(|e| e.text())?;
+fn judged(repo: Repo, helpers: Fact<usize>, silence: Silence) -> Result<Judged, String> {
+    let here = Here::in_repo(repo).map_err(|e| e.text())?;
     let look = super::look(&here, (SERVER, crate::ci_server::REPO), silence, helpers);
     look.map(|l| l.judged).map_err(|e| e.text())
 }

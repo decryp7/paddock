@@ -141,7 +141,7 @@ fn look(here: &Here, server: (&str, &str), silence: Silence, helpers: Fact<usize
     let place = Place {
         repo,
         sight: &here.sight,
-        runs: crate::cmd::runs::config().runs_dir(),
+        runs: crate::cmd::runs::runs_dir_of(&here.sight.machine.repo),
         server: Server {
             address: server.0.into(),
             repo: server.1.into(),
@@ -281,7 +281,7 @@ fn zoned(at: i64) -> Option<jiff::Zoned> {
 }
 
 fn execute(a: Args) -> Result<Report, CliError> {
-    let here = Here::open()?;
+    let here = Here::in_repo(crate::cmd::roadmap::repo()?.for_one_look())?;
     let repo = here.sight.machine.repo.clone();
     let env: HashMap<String, String> = crate::process_env::vars().collect();
     // A terminal that a session opened keeps the name of its process, also when that is gone. The overview is for a person too.

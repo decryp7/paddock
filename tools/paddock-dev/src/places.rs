@@ -401,6 +401,7 @@ mod tests {
         let repo = Repo {
             primary: t.path().join("gone"),
             common_dir: t.path().join("gone/.git"),
+            look: None,
         };
         assert!(repo.git().setting(&[], "paddock.worktreeRoot").is_err(), "the look fails here");
         let why = dev_targets_in(For::Reading("a test"), &repo, &|_| None).unwrap_err().to_string();

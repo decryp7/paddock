@@ -192,6 +192,9 @@ pub fn parse_moves(bytes: &[u8]) -> Result<Vec<Moved>, String> {
     Ok(out)
 }
 
+/// What git answered during one look, by the folder and the words of the question.
+pub type Answers = std::sync::Arc<std::sync::Mutex<HashMap<(PathBuf, Vec<String>), git_ask::Said>>>;
+
 /// A repository folder to run git in.
 pub struct Git<'a> {
     root: Cow<'a, Path>,
@@ -205,6 +208,8 @@ pub struct Git<'a> {
     texts: RefCell<HashMap<(String, String), Option<String>>>,
     /// Answers of the reads [`cacheable`] allows, by arguments: they depend only on immutable objects.
     memo: RefCell<HashMap<MemoKey, Vec<u8>>>,
+    /// Every answer of one look, shared by its readers ([`Git::in_a_look`]).
+    look: Option<Answers>,
     /// How many git processes this reader started (tests read it).
     starts: Cell<usize>,
     /// Blobs and trees through one shared reader (ADR 0108 G2: in process with gix, else one `cat-file` process), made on first use.
@@ -319,6 +324,7 @@ impl<'a> Git<'a> {
             own_environment: false,
             texts: RefCell::new(HashMap::new()),
             memo: RefCell::new(HashMap::new()),
+            look: None,
             starts: Cell::new(0),
             objects: RefCell::new(None),
             walks: RefCell::new(HashMap::new()),
@@ -335,6 +341,13 @@ impl<'a> Git<'a> {
     /// machine (`ls-remote`) with the user's own credentials.
     pub fn with_own_environment(mut self) -> Git<'a> {
         self.own_environment = true;
+        self
+    }
+
+    /// The same reader, as one of those that share `answers`: a question of [`git_ask`] that one of them has asked is not asked again, also
+    /// about a ref. So it is only for a look that changes nothing and is over soon. A question that failed is asked again.
+    pub fn in_a_look(mut self, answers: Answers) -> Git<'a> {
+        self.look = Some(answers);
         self
     }
 
@@ -540,6 +553,16 @@ impl<'a> Git<'a> {
     /// Asks one of the questions of [`git_ask`] with this reader. A yes that can't change ([`cacheable`]) is remembered as in [`Git::run`].
     pub(crate) fn asked<T>(&self, question: impl FnOnce(&mut git_ask::Run<'_>) -> Result<T, String>) -> Result<T, String> {
         question(&mut |args: &[&str]| {
+            let words = || (self.root.to_path_buf(), args.iter().map(ToString::to_string).collect::<Vec<_>>());
+            let known = |look: &Answers| {
+                look.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&words())
+                    .cloned()
+            };
+            if let Some(said) = self.look.as_ref().and_then(known) {
+                return Ok(said);
+            }
             let key = cacheable(args).then(|| (args.iter().map(|a| a.to_string()).collect::<Vec<_>>(), false));
             if let Some(hit) = key.as_ref().and_then(|k| self.memo.borrow().get(k).cloned()) {
                 return Ok(git_ask::Said {
@@ -550,6 +573,10 @@ impl<'a> Git<'a> {
             }
             let out = self.exec(args)?;
             let said = git_ask::Said::of(&out).map_err(|cut| self.cut(args, &cut).to_string())?;
+            if let Some(look) = self.look.as_ref().filter(|_| matches!(said.code, Some(0 | 1))) {
+                let mut answers = look.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                answers.insert(words(), said.clone());
+            }
             if let Some(k) = key.filter(|_| said.code == Some(0)) {
                 self.memo.borrow_mut().insert(k, said.out.clone().into_bytes());
             }
@@ -594,12 +621,31 @@ impl<'a> Git<'a> {
 
     /// The value of the setting `key`, or `None` when nobody set it.
     pub fn setting(&self, from: &[&str], key: &str) -> Result<Option<String>, String> {
+        if let Some(own) = self.own(from, key)? {
+            return Ok(own.last().map(|value| value.trim().to_string()));
+        }
         self.asked(|run| git_ask::setting(run, from, key))
     }
 
     /// Every value of the setting `key`, one a line.
     pub fn settings(&self, from: &[&str], key: &str) -> Result<String, String> {
+        if let Some(own) = self.own(from, key)? {
+            return Ok(own.iter().map(|value| format!("{value}\n")).collect());
+        }
         self.asked(|run| git_ask::settings(run, from, key))
+    }
+
+    /// Every value of `key`, from the one question of a look about all settings of our tools; `None`: only a question of its own can say it.
+    fn own(&self, from: &[&str], key: &str) -> Result<Option<Vec<String>>, String> {
+        if self.look.is_none() || !git_ask::is_own(key) || !matches!(from, [] | ["--local" | "--type=path"]) {
+            return Ok(None);
+        }
+        let all = self.asked(git_ask::own_settings)?;
+        let of = |v: &git_ask::Value| v.key.eq_ignore_ascii_case(key) && (from != ["--local"] || v.scope == "local");
+        let values: Vec<String> = all.into_iter().filter(of).map(|v| v.value).collect();
+        // Git itself puts the home folder and its own into such a path.
+        let odd = from == ["--type=path"] && values.iter().any(|v| v.starts_with(['~', ':', '%']));
+        Ok((!odd).then_some(values))
     }
 
     /// Whether git ignores `path`.
@@ -877,6 +923,54 @@ mod tests {
         ]);
         let sha = git(&["rev-parse", "HEAD"]);
         (d, sha)
+    }
+
+    /// The one question of a look about our settings has the answers that git gives to a question for each.
+    #[test]
+    fn a_look_asks_once_and_hears_what_git_says_each_time() {
+        let (d, sha) = one_commit();
+        let config = d.path().join(".git/config");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        let more = d.path().join("more");
+        std::fs::write(&more, "[devkit]\n\thasno = moon\n").unwrap();
+        text.push_str("[devkit]\n\tsilence = 30m\n\tsilence = ' 45m '\n\thasno = server\n\thasno = landing\n\tquiet\n\tnotes = ~/notes\n");
+        text.push_str("[Devkit]\n\tCheckIn = \"a\\nb\"\n[paddock]\n\tworktreeRoot = /srv/wt\n[paddock \"Side\"]\n\tsilence = 1h\n");
+        text.push_str("[extensions]\n\tworktreeConfig = true\n[core]\n\trepositoryformatversion = 1\n");
+        std::fs::write(&config, text).unwrap();
+        std::fs::write(d.path().join(".git/config.worktree"), "[devkit]\n\thasno = nightly\n").unwrap();
+        let (plain, look) = (Git::new(d.path()), Git::new(d.path()).in_a_look(Answers::default()));
+        let keys = ["silence", "hasno", "checkin", "quiet", "roadmap", "notes"].map(|k| format!("devkit.{k}"));
+        for key in keys.iter().map(String::as_str).chain(["paddock.worktreeRoot"]) {
+            for from in [&[][..], &["--local"]] {
+                assert_eq!(look.setting(from, key), plain.setting(from, key), "{key} {from:?}");
+                assert_eq!(look.settings(from, key), plain.settings(from, key), "{key} {from:?}");
+            }
+            if key != "devkit.notes" && key != "devkit.quiet" {
+                assert_eq!(look.settings(&["--type=path"], key), plain.settings(&["--type=path"], key), "{key}");
+            }
+        }
+        assert_eq!(look.settings(&[], "devkit.hasno").unwrap(), "server\nlanding\nnightly\n");
+        assert_eq!(look.settings(&["--local"], "devkit.hasno").unwrap(), "server\nlanding\n");
+        assert_eq!(look.starts(), 1);
+        // Only git knows the home folder.
+        let own = |git: Git<'_>| git.with_own_environment().settings(&["--type=path"], "devkit.notes").unwrap();
+        let shared = look.look.clone().unwrap();
+        assert_eq!(own(Git::new(d.path()).in_a_look(shared.clone())), own(Git::new(d.path())));
+        assert_eq!(look.setting(&[], "core.bare"), plain.setting(&[], "core.bare"));
+        // A ref too, by any reader of this look; one of the next look asks again.
+        let (one, two, next) = (
+            Git::new(d.path()).in_a_look(shared.clone()),
+            Git::new(d.path()).in_a_look(shared),
+            Git::new(d.path()),
+        );
+        assert_eq!(
+            (one.commit_id("HEAD"), two.commit_id("HEAD")),
+            (Ok(Some(sha.clone())), Ok(Some(sha.clone())))
+        );
+        assert_eq!((two.starts(), next.commit_id("HEAD"), next.starts()), (0, Ok(Some(sha)), 1));
+        let before = one.starts();
+        assert!(one.asked(|run| git_ask::branch(run)).is_ok() && one.known_commit("HEAD^{tree}^{blob}").is_err());
+        assert!(one.starts() > before);
     }
 
     /// A read whose answer depends only on object ids (a full hash, no ref or `HEAD`) runs git once per check: the detectors asked

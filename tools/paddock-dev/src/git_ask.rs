@@ -233,6 +233,47 @@ pub fn settings_like(run: &mut Run<'_>, from: &[&str], pattern: &str) -> Result<
     Ok(values)
 }
 
+/// The settings that [`own_settings`] asks for: this repository's tools' own.
+const OWN: [&str; 2] = ["devkit", "paddock"];
+
+/// Whether [`own_settings`] has the setting `key`.
+pub fn is_own(key: &str) -> bool {
+    key.split_once('.')
+        .is_some_and(|(section, _)| OWN.iter().any(|own| own.eq_ignore_ascii_case(section)))
+}
+
+/// One value of a setting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Value {
+    /// The kind of file it stands in, as git names it: `local`, `global`, `system`, `worktree`, `command`.
+    pub scope: String,
+    /// The key, its section and its name in small letters.
+    pub key: String,
+    /// What stands there; empty for a key alone.
+    pub value: String,
+}
+
+/// Every value of our tools' own settings in one question, in the order in which git reads them.
+pub fn own_settings(run: &mut Run<'_>) -> Result<Vec<Value>, String> {
+    let ours = format!("^({})\\.", OWN.join("|"));
+    let args = ["config", "--null", "--show-scope", "--get-regexp", &ours];
+    let (_, all) = yes_no(run, &args)?;
+    let mut parts = all.split_terminator('\0');
+    let mut values = Vec::new();
+    while let Some(scope) = parts.next() {
+        let set = parts
+            .next()
+            .ok_or_else(|| format!("git {} ended in the middle of a setting", args.join(" ")))?;
+        let (key, value) = set.split_once('\n').unwrap_or((set, ""));
+        values.push(Value {
+            scope: scope.into(),
+            key: key.into(),
+            value: value.into(),
+        });
+    }
+    Ok(values)
+}
+
 /// Whether git ignores `path`, tracked or not.
 pub fn ignores(run: &mut Run<'_>, path: &str) -> Result<bool, String> {
     yes_no(run, &["check-ignore", "--quiet", "--no-index", "--", path]).map(|(yes, _)| yes)
