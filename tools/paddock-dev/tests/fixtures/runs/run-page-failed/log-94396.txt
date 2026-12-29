@@ -76,6 +76,8 @@
 2026-12-29T07:08:13.7692309Z ::group::cargo fmt --all --check
 2026-12-29T07:08:13.7700134Z nextest-args: apps/dyno: no build flags
 2026-12-29T07:08:23.8793589Z ::group::cargo clippy --workspace --all-targets -- -D warnings
+2026-12-29T07:08:27.4642921Z run: Clippy waits for room: every processor is in use (0 % idle); it starts after 596 s at the latest. Running now: no step of this folder
+2026-12-29T07:09:00.4871217Z run: Clippy waited 36 s for room; other waiting steps are not seen: this runner's settings name no folder for its jobs in DEVKIT_RUN_DIR
 2026-12-29T07:09:02.5385258Z [1m[92m   Compiling[0m libm v0.2.16
 2026-12-29T07:09:35.7230917Z ::group::cargo nextest run --workspace --profile ci
 2026-12-29T07:09:39.6274941Z [1m[92m   Compiling[0m heck v0.5.0

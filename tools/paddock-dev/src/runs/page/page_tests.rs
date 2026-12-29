@@ -29,8 +29,10 @@ fn green() -> Report {
     test.waits = Ok(vec![Wait {
         from: TEN + 100 * S,
         to: Ok(TEN + 160 * S),
-        what: "building our tool".into(),
-        held_by: Ok(Holder::Job(JobAt(2))),
+        on: WaitedFor::Other(OtherWork {
+            what: "building our tool".into(),
+            held_by: Ok(Holder::Job(JobAt(2))),
+        }),
     }]);
     let mut beside = ran("lint", "linux", 60, 90);
     beside.needs = Ok(vec![JobAt(0)]);
@@ -167,7 +169,7 @@ fn the_chain_says_why_each_job_began_when_it_did_and_what_it_waited_for() {
     let text = read(&chain::section(&green()));
     assert_eq!(
         text,
-        "What decided the end time\nEach job began when the one before it was done.\n1\n2\n1\nplan · 1:00The first one.\n2\n\
+        "What decided the end time\nEach job had to wait for the one before it.\n1\n2\n1\nplan · 1:00The first one.\n2\n\
          tests · 9:00 (1:10 waiting)It needs plan. It waited 1.0 min while lint was building our tool."
     );
     let html = super::sample::drawn(&chain::section(&green()));

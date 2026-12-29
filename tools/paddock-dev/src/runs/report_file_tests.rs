@@ -48,13 +48,18 @@ fn everything() -> Report {
         }),
         Err("nobody knows".into()),
     ];
-    let wait = |held_by| Wait {
+    let other = |held_by| {
+        WaitedFor::Other(OtherWork {
+            what: "a build".into(),
+            held_by,
+        })
+    };
+    let wait = |on| Wait {
         from: 1,
         to: Err("not said".into()),
-        what: "a build".into(),
-        held_by,
+        on,
     };
-    first.waits = Ok(holders.clone().map(wait).into());
+    first.waits = Ok(holders.clone().into_iter().map(other).chain([WaitedFor::Room]).map(wait).collect());
     let place = |held_by| Cause::Place { waited: 7, held_by };
     let causes = [
         Cause::First,
@@ -195,7 +200,10 @@ fn an_unknown_value_has_its_reason_and_a_known_none_is_null() {
     assert_eq!(all["jobs"][1]["outcome"], "failed");
     assert_eq!(all["jobs"][3]["outcome"], json!({"notKnown": "an odd word"}));
     assert_eq!(all["jobs"][5]["outcome"], json!({"didNotRun": {"notKnown": "not said"}}));
-    assert_eq!(all["jobs"][0]["waits"][0]["heldBy"], json!({"ofThisRun": {"job": 3}}));
+    assert_eq!(
+        all["jobs"][0]["waits"][0]["for"]["otherJob"]["heldBy"],
+        json!({"ofThisRun": {"job": 3}})
+    );
     assert_eq!(all["failures"][0]["error"], json!({"why": "error: x"}));
     assert_eq!(all["failures"][0]["round"], json!({"nth": 3, "of": 20}));
 }

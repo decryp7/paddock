@@ -8,7 +8,8 @@
 
 use super::report::{
     Blind, Cause, Chain, Counted, Error, FailedTest, Failure, Gap, Here, Holder, Job, JobAt, Kind, LandingEnd, LastLine, LeftOut, Link,
-    Machine, Moment, NotMeasured, Outcome, Repeat, Report, Round, Run, Share, Step, Tests, Time, TimePart, ToDo, Tools, Wait,
+    Machine, Moment, NotMeasured, OtherWork, Outcome, Repeat, Report, Round, Run, Share, Step, Tests, Time, TimePart, ToDo, Tools, Wait,
+    WaitedFor,
 };
 use crate::ci_runs::role::Role;
 use crate::shown::{Known, Shown, log_text};
@@ -252,7 +253,9 @@ object!(Job {
 object!(LastLine { at = "at", text = "text", cut = "cut" });
 object!(Machine { name = "name", labels = "labels" });
 object!(Step { name = "name", outcome = "outcome", started = "started", ended = "ended" });
-object!(Wait { from = "from", to = "to", what = "what", held_by = "heldBy" });
+object!(Wait { from = "from", to = "to", on = "for" });
+object!(OtherWork { what = "what", held_by = "heldBy" });
+choice!(WaitedFor { Room = "room" } { Other(OtherWork) = "otherJob" });
 object!(Chain { links = "links", ran_on = "ranOn" });
 object!(Link { job = "job", cause = "cause" });
 object!(Time { length = "length", parts = "parts" });

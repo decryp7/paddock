@@ -104,7 +104,8 @@ pub fn section(report: &Report, rest: &Html) -> Html {
     if missing > 0 {
         let marks = count(missing, "place", "places");
         out.push(paragraph(words(format!(
-            "{marks} on this page say that something is not known, and why."
+            "{marks} on this page {} that something is not known, and why.",
+            if missing == 1 { "says" } else { "say" }
         ))));
     }
     let big = with("span", &format!("big {}", outcome.look()), icon(outcome.look()));

@@ -3,7 +3,7 @@
 
 use super::model::Micros;
 use super::read::{Place, report};
-use super::report::{Cause, Holder, Job, JobAt, Kind, Outcome, Report, RunOutcome};
+use super::report::{Cause, Holder, Job, JobAt, Kind, OtherWork, Outcome, Report, RunOutcome, WaitedFor};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::testutil::Fake;
 use crate::run_settings::Settings;
@@ -95,16 +95,22 @@ fn a_run_that_passed_says_where_its_time_went() {
             ("setup", 461),
             ("compile", 306),
             ("WaitedForJob", 216),
+            ("Other", 159),
             ("test", 152),
-            ("Other", 150),
-            ("records", 29),
+            ("records", 20),
             ("WaitedForMachine", 4)
         ])
     );
     // The wait inside the last job, for the tool that another job of this run built.
     let waits = r.jobs[chain.links[1].job.0].waits.as_ref().unwrap();
     let [wait] = waits.as_slice() else { panic!("{waits:?}") };
-    let Ok(Holder::Job(at)) = &wait.held_by else { panic!("{wait:?}") };
+    let WaitedFor::Other(OtherWork {
+        held_by: Ok(Holder::Job(at)),
+        ..
+    }) = &wait.on
+    else {
+        panic!("{wait:?}")
+    };
     assert_eq!(job_name(&r, at), "dev-tool-prebuild (windows-latest)");
     assert_eq!(r.failures, Ok(Vec::new()));
     let again = r.repeat.as_ref().unwrap();
@@ -156,12 +162,13 @@ fn a_run_that_failed_ends_its_chain_at_the_first_failure() {
     assert_eq!(
         parts(&r),
         named(&[
-            ("compile", 253),
             ("test", 232),
             ("setup", 213),
-            ("Other", 44),
-            ("records", 21),
-            ("WaitedForMachine", 7)
+            ("compile", 165),
+            // 87 s of it in the job itself, whose Clippy found every processor in use.
+            ("WaitedForMachine", 94),
+            ("Other", 52),
+            ("records", 13)
         ])
     );
 }
@@ -307,8 +314,12 @@ fn a_job_of_another_run_that_held_the_machine_is_named() {
     f.json(&url, all);
     let r = ask(&mut f, PASSED);
     let last = r.jobs.iter().find(|j| j.name.as_str() == "paddock-dev (windows-latest)").unwrap();
-    let held = &last.waits.as_ref().unwrap()[0].held_by;
-    let Ok(Holder::OtherRun { run, job }) = held else {
+    let held = &last.waits.as_ref().unwrap()[0].on;
+    let WaitedFor::Other(OtherWork {
+        held_by: Ok(Holder::OtherRun { run, job }),
+        ..
+    }) = held
+    else {
         panic!("{held:?}")
     };
     assert_eq!((*run, job.as_str()), (13479, "dev-tool-prebuild (windows-latest)"));

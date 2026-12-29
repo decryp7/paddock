@@ -39,6 +39,9 @@
 2026-12-29T06:59:11.0837140Z ::group::Run ../../dev ci step --name "Lockfile is current" --kind check -- cargo metadata --locked --format-version 1 > /dev/null || {
 2026-12-29T06:59:11.5914640Z ::group::Run ../../dev ci step --name "Format" --kind check -- cargo fmt --check
 2026-12-29T06:59:14.0314240Z ::group::Run ../../dev ci step --name "Clippy" --kind check -- cargo clippy --all-targets --locked -- -D warnings
+2026-12-29T06:59:14.0653260Z run: Clippy waits for room: another step looks for room or has just started; it starts after 599 s at the latest. Running now: no step of this folder
+2026-12-29T07:00:14.6647120Z run: Clippy waits for room: every processor is in use (2 % idle); it starts after 539 s at the latest. Running now: no step of this folder
+2026-12-29T07:00:41.8984160Z run: Clippy waited 87 s for room; other waiting steps are not seen: this runner's settings name no folder for its jobs in DEVKIT_RUN_DIR
 2026-12-29T07:00:44.3031180Z [1m[92m   Compiling[0m paddock-dev v0.1.0 (/Volumes/disk/ci/home/src/paddock-checkout-macOS-s3/tools/paddock-dev)
 2026-12-29T07:01:59.0287070Z ::group::Run ../../dev check dropped-errors --tool
 2026-12-29T07:02:24.7530960Z ::group::Run # The plan's selection has no test of this workspace (its gates still run above): nothing to test, said, never a filter that selects none.

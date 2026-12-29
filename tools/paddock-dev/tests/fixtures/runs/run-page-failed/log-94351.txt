@@ -29,6 +29,8 @@
 2026-12-29T06:58:46.8139853Z ::group::Run ./dev ci step --name "Install (yaml for C111, from the root package-lock.json)" --kind setup -- npm ci --ignore-scripts -w conformance
 2026-12-29T06:58:53.8754815Z ::group::Run ./dev ci run conformance tests --kind test
 2026-12-29T06:58:54.2709241Z ::group::npm test
+2026-12-29T06:58:57.5231606Z run: conformance tests 1/2 waits for room: every processor is in use (0 % idle); it starts after 596 s at the latest. Running now: no step of this folder
+2026-12-29T06:59:42.5968115Z run: conformance tests 1/2 waited 48 s for room; other waiting steps are not seen: this runner's settings name no folder for its jobs in DEVKIT_RUN_DIR
 2026-12-29T07:00:01.2667572Z ::group::cargo nextest run --manifest-path tools/paddock-dev/Cargo.toml --profile ci --no-tests=fail -E 'test(/^contracts::/) | test(/^audit::tests::(every_shared_|the_rust_reader_and_the_script_agree|the_families_real_list)/)'
 2026-12-29T07:00:02.1868103Z [1m[92m   Compiling[0m unicode-ident v1.0.27
 2026-12-29T07:01:45.3132131Z [32;1m    Starting[0m [1m24[0m tests across [1m3[0m binaries ([1m6084[0m tests [33;1mskipped[0m)

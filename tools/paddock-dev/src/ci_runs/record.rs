@@ -143,7 +143,7 @@ fn of_placed_error(lines: &[&str], at: usize) -> bool {
 }
 
 /// The lines at which a job goes over to other work, for the times of a run's page: groups, what `./dev` says of its waits and builds, a build.
-const WORK: &str = r"^(::group::|nextest-args: |dev: (another run is|waited|waiting,|built) )";
+const WORK: &str = r"^(::group::|nextest-args: |dev: (another run is|waited|waiting,|built) |(::warning::)?run: .+ (waits for room: |waited \d+ s for room|no room after ))";
 
 /// The lines of a job log that the nextest reader needs (`Job:` key, `Starting`, a test's end, `Summary`, errors, the line before a runner exit line), and the
 /// stress reader of `ci run-test` ([`super::run_test::read_stress`]: a test's pass in a stress iteration, `PASS [..] [i/N]`, and a panic with its

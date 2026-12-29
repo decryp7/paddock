@@ -41,6 +41,7 @@
 2026-12-29T07:01:18.0790403Z ::group::Run set -euo pipefail
 2026-12-29T07:01:18.6627236Z ::group::Run # The plan's selection has no test of this workspace (its gates still run above): nothing to test, said, never a filter that selects none.
 2026-12-29T07:01:18.9625401Z nextest-args: tools/paddock-dev: no build flags
+2026-12-29T07:01:22.5137389Z run: Tests waited 3 s for room; other waiting steps are not seen: this runner's settings name no folder for its jobs in DEVKIT_RUN_DIR
 2026-12-29T07:01:24.1529142Z [1m[92m   Compiling[0m unicode-ident v1.0.27
 2026-12-29T07:03:23.8780973Z [32;1m    Starting[0m [1m2046[0m tests across [1m3[0m binaries ([1m4062[0m tests [33;1mskipped[0m, including [1m116[0m tests via [1mprofile.ci.default-filter[0m)
 2026-12-29T07:05:29.7219994Z [32;1m     Summary[0m [ 125.843s] [1m2046[0m tests run: [1m2046[0m [32;1mpassed[0m ([1m1[0m [33;1mslow[0m), [1m4062[0m [33;1mskipped[0m

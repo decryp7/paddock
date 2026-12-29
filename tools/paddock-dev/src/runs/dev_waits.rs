@@ -1,11 +1,21 @@
-//! What our own `./dev` writes into a job's log while it waits for another job of the same machine, and what the job that it waited for writes.
-//! Pure: the lines come with their times. The words are those of the script `dev`; a test compares them with it.
+//! What our own `./dev` writes into a job's log while it waits for another job of the same machine or for room on it, and what the job that it
+//! waited for writes. Pure: the lines come with their times. The words are those of the script `dev` and of `paddock_run::room`; tests compare them.
 
 use super::model::Micros;
 use regex::Regex;
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-/// A time in which a job waited for another one.
+/// What a job waited for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum On {
+    /// What another job did (`building paddock-dev 08324d2e919f…`).
+    Work(String),
+    /// Room on the machine: its processors were in use, its memory was taken, or somebody else was to go first.
+    Room,
+}
+
+/// A time in which a job waited while a machine had it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Waited {
     /// When it began.
@@ -14,8 +24,8 @@ pub struct Waited {
     pub to: Micros,
     /// The log says when it was over.
     pub said: bool,
-    /// What the other one did (`building paddock-dev 08324d2e919f…`).
-    pub on: String,
+    /// What for.
+    pub on: On,
 }
 
 /// A piece of work that others may have waited for.
@@ -25,7 +35,7 @@ pub struct Did {
     pub from: Micros,
     /// When it ended.
     pub to: Micros,
-    /// What it was, in the words of [`Waited::on`].
+    /// What it was, in the words of [`On::Work`].
     pub what: String,
 }
 
@@ -36,12 +46,55 @@ static INSTALL: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^dev: waiting, \d+ min so far: another install of (the toolchain \S+) \(").ok());
 static BUILT: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^dev: built (\S+ [0-9a-f]{40}) in (\d+) s\b").ok());
 
+/// A step that looks for room says so at once and each minute, and at the end how long it took. A short wait has only the line of its end.
+static ROOM: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^run: (.+?) waits for room: ").ok());
+static ROOM_OVER: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"^(?:::warning::)?run: (.+?) (?:waited (\d+) s for room\b|no room after (\d+) s: )").ok());
+
 fn word(pattern: &LazyLock<Option<Regex>>, line: &str, nth: usize) -> Option<String> {
     Some(pattern.as_ref()?.captures(line)?.get(nth)?.as_str().to_string())
 }
 
-/// The waits in a log, in their order. `end` is the end of the job: a wait that nothing ends lasts until then.
+/// The waits in a log, by their beginning. `end` is the end of the job: a wait that nothing ends lasts until then.
 pub fn waits(lines: &[(Micros, String)], end: Micros) -> Vec<Waited> {
+    let mut out = for_others(lines, end);
+    out.extend(for_room(lines, end));
+    out.sort_by_key(|w| w.from);
+    out
+}
+
+fn for_room(lines: &[(Micros, String)], end: Micros) -> Vec<Waited> {
+    let mut out = Vec::new();
+    // The steps that wait now, with their first line.
+    let mut open: BTreeMap<String, Micros> = BTreeMap::new();
+    for (at, line) in lines {
+        if let Some(step) = word(&ROOM, line, 1) {
+            open.entry(step).or_insert(*at);
+        } else if let Some(step) = word(&ROOM_OVER, line, 1) {
+            let begun = open.remove(&step);
+            let took = word(&ROOM_OVER, line, 2).or_else(|| word(&ROOM_OVER, line, 3));
+            // A number too large to read is none that the step wrote; then its first line tells.
+            let took = took.and_then(|t| t.parse::<i32>().ok()).map(|t| at - Micros::from(t) * 1_000_000);
+            if let Some(from) = begun.into_iter().chain(took).min() {
+                out.push(Waited {
+                    from,
+                    to: *at,
+                    said: true,
+                    on: On::Room,
+                });
+            }
+        }
+    }
+    out.extend(open.into_values().map(|from| Waited {
+        from,
+        to: end.max(from),
+        said: false,
+        on: On::Room,
+    }));
+    out
+}
+
+fn for_others(lines: &[(Micros, String)], end: Micros) -> Vec<Waited> {
     let mut out: Vec<Waited> = Vec::new();
     // Whether the last wait still goes on, and whether its log will say when it is over.
     let (mut open, mut will_say) = (false, false);
@@ -66,7 +119,7 @@ pub fn waits(lines: &[(Micros, String)], end: Micros) -> Vec<Waited> {
                 from: *at,
                 to: end.max(*at),
                 said: false,
-                on,
+                on: On::Work(on),
             });
         }
     }
@@ -95,7 +148,7 @@ pub fn did(lines: &[(Micros, String)]) -> Vec<Did> {
 /// Whether `did` is what held up `waited`: the same work, and it went on when the wait began. The two clocks are one machine's, and the line
 /// about the work is written a moment after it.
 pub fn held(waited: &Waited, did: &Did) -> bool {
-    waited.on == did.what && (did.from - 5_000_000..=did.to).contains(&waited.from)
+    matches!(&waited.on, On::Work(on) if *on == did.what) && (did.from - 5_000_000..=did.to).contains(&waited.from)
 }
 
 #[cfg(test)]
@@ -110,7 +163,11 @@ mod tests {
     }
 
     fn short(all: &[Waited]) -> Vec<(Micros, Micros, bool, String)> {
-        let of = |w: &Waited| (w.from / S, w.to / S, w.said, w.on.replace(KEY, "KEY"));
+        let on = |w: &Waited| match &w.on {
+            On::Work(on) => on.replace(KEY, "KEY"),
+            On::Room => "room".into(),
+        };
+        let of = |w: &Waited| (w.from / S, w.to / S, w.said, on(w));
         all.iter().map(of).collect()
     }
 
@@ -146,6 +203,45 @@ mod tests {
             (vec![(1, END), (2, STILL)], vec![]),
         ] {
             assert_eq!(short(&waits(&at(&lines), 900 * S)), expected, "{lines:?}");
+        }
+    }
+
+    /// The end is what the program itself writes. Its first line comes from a run: 13367, job 94348.
+    #[test]
+    fn a_wait_for_room_is_none_for_another_job() {
+        use paddock_run::room::{Room, Why};
+        let over = |secs, late| {
+            let mut room = Room::default();
+            (room.waited, room.late) = (std::time::Duration::from_secs(secs), late);
+            room.text().unwrap_or_default()
+        };
+        let log = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/runs/run-page-failed/log-94348.txt");
+        let log = std::fs::read_to_string(log).unwrap();
+        let first = log
+            .lines()
+            .find_map(|l| Some(l.split_once(" run: Clippy waits for room: ")?.1))
+            .unwrap();
+        let begins = |step: &str| format!("run: {step} waits for room: {first}");
+        let ended = |step: &str| format!("run: {step} {}", over(87, None));
+        let late = format!("::warning::run: Clippy {}", over(600, Some(Why::First)));
+        let room = |from, to, said| (from, to, said, "room".to_string());
+        for (lines, expected) in [
+            (
+                vec![(9, begins("Clippy")), (70, begins("Clippy")), (97, ended("Clippy"))],
+                vec![room(9, 97, true)],
+            ),
+            (vec![(97, ended("Clippy"))], vec![room(10, 97, true)]),
+            (vec![(9, begins("Clippy")), (610, late)], vec![room(9, 610, true)]),
+            // Its job ended, or was stopped, while it waited.
+            (vec![(9, begins("Clippy"))], vec![room(9, 900, false)]),
+            (
+                vec![(9, begins("a b")), (20, begins("c")), (97, ended("a b")), (120, ended("c"))],
+                vec![room(9, 97, true), room(20, 120, true)],
+            ),
+            (vec![(5, format!("run: Clippy {}", over(0, None)))], vec![]),
+        ] {
+            let lines: Vec<(Micros, String)> = lines.into_iter().map(|(t, l)| (t * S, l)).collect();
+            assert_eq!(short(&waits(&lines, 900 * S)), expected, "{lines:?}");
         }
     }
 
@@ -185,5 +281,7 @@ mod tests {
         ] {
             assert!(script.contains(words), "{words}");
         }
+        let room = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/paddock-run/src/room.rs");
+        assert!(std::fs::read_to_string(room).unwrap().contains("\"waits for room: {why}; "));
     }
 }

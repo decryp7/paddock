@@ -181,10 +181,15 @@ fn run_11693_reads_as_the_table_made_by_hand() {
             .sum::<Micros>()
     };
     let all: Micros = w.chain.iter().map(|c| c.time).sum();
-    for (kind, by_hand) in [("compile", 58), ("setup", 18), ("test", 12), ("records", 7)] {
+    for (kind, by_hand) in [("compile", 58), ("setup", 18), ("test", 12)] {
         let got = total(kind) * 100 / all;
         assert!((got - by_hand).abs() <= 3, "{kind}: {got} %, by hand {by_hand} %");
     }
+    // The last steps keep records; what a job does after its last step is work of no kind.
+    assert_eq!(
+        (total("records") * 100 / all, total(crate::runs::worklog::REST) * 100 / all),
+        (3, 5)
+    );
     let text = why_text(&w);
     for says in [
         "main moved at 29m54s",
