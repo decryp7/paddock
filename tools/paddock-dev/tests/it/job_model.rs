@@ -99,6 +99,13 @@ fn the_check_reads_the_real_tree_and_finds_no_model_problem() {
     );
 }
 
+/// What the plan job's step asks: it blocks every run, so each finding of any part would stop them all.
+#[test]
+fn the_check_finds_nothing_on_the_real_tree() {
+    let found = paddock_dev::ci_job_model::findings_at(&root()).unwrap();
+    assert!(found.is_empty(), "{found:#?}");
+}
+
 /// Removal tests (ER-33): the check runs in ci.yml's plan job, and a change that deletes the line fails here.
 #[test]
 fn the_plan_job_runs_the_check_on_every_run() {
