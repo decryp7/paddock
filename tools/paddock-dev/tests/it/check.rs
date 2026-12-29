@@ -1207,7 +1207,7 @@ fn the_shared_file_list_is_what_git_tracks_and_untracked_files_come_by_a_second_
     let r = left_out(None);
     let line = r.left_out().unwrap();
     assert!(
-        line.starts_with("::warning::1 new file(s) not checked, because git doesn't track them yet: u/c.rs. Next: `git add -N <file>`"),
+        line.starts_with("::warning::1 new file(s) not checked, because git doesn't track them yet: u/c.rs. Next: `git -C "),
         "{line}"
     );
     assert!(r.text().ends_with(&line) && r.json()["newFiles"] == serde_json::json!(["u/c.rs"]));
@@ -1227,6 +1227,24 @@ fn the_shared_file_list_is_what_git_tracks_and_untracked_files_come_by_a_second_
     assert_eq!(left_out(None).left_out(), None);
     assert!(!conformance().contains("new file(s)"));
     assert!(lister_run(None, d.path()).contains(&pair("u/c.rs", "tracked")));
+
+    // Odd names: one that looks like a switch, one with a comma, and a link, which no check's tree holds. The named step takes them all.
+    for name in ["-n.rs", "it's, too.rs"] {
+        std::fs::write(d.path().join(name), "x").unwrap();
+    }
+    let mut want = vec!["-n.rs", "\"it's, too.rs\""];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("t/a.rs", d.path().join("link.rs")).unwrap();
+        want.push("link.rs");
+    }
+    let r = left_out(None);
+    let line = r.left_out().unwrap();
+    assert!(line.contains(&format!(": {}. Next: `git -C ", want.join(", "))), "{line}");
+    let mut add = vec!["-C", d.path().to_str().unwrap(), "add", "-N", "--"];
+    add.extend(r.new_files.iter().map(String::as_str));
+    git(d.path(), &add);
+    assert_eq!(left_out(None).left_out(), None);
 }
 
 /// Every check, as its id and rule number: the ones of this tool, and the ones that are still JavaScript.

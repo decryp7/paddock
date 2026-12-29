@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { main } from '../src/cli.mjs';
 import { leftOut, openTree } from '../src/util/fs.mjs';
@@ -96,7 +96,7 @@ test('the tree lists what git tracks; an ignored and an untracked file come only
     assert.deepEqual(tree.files(), ['.gitignore', 't/a.txt']);
     assert.deepEqual(tree.filesOnDisk(), ['.gitignore', 'ignored/b.txt', 't/a.txt', 'u/c.txt']);
     // A run says which new file it left out (roadmap 1892), never the ignored one, and nothing once git knows the file.
-    assert.match(leftOut(root), /^::warning::1 new file\(s\) not checked, .*: u\/c\.txt\. Next: `git add -N <file>`/);
+    assert.match(leftOut(root), /^::warning::1 new file\(s\) not checked, .*: u\/c\.txt\. Next: `git -C .* add -N -- <file>`/);
     const said = [];
     await main(['--app', 'x', '--root', root], { log() {}, err: (l) => said.push(l), env: {}, registry: [] });
     assert.deepEqual(said, [leftOut(root)]);
@@ -104,6 +104,12 @@ test('the tree lists what git tracks; an ignored and an untracked file come only
     assert.equal(leftOut(root), null);
     assert.deepEqual(tree.files(), ['.gitignore', 't/a.txt'], 'the control: read before');
     assert.deepEqual(openTree(root).files(), ['.gitignore', 't/a.txt', 'u/c.txt']);
+    put(root, { '-n.txt': 'x', "it's, too.txt": 'x' });
+    // Windows asks for a right to make a link.
+    const link = process.platform !== 'win32';
+    if (link) symlinkSync('t/a.txt', join(root, 'link.txt'));
+    assert.ok(leftOut(root).includes(`: -n.txt, "it's, too.txt"${link ? ', link.txt' : ''}. Next: `), leftOut(root));
+    assert.equal(leftOut(root).split('\n').length, 1);
     writeFileSync(join(root, '.git', 'index'), 'broken');
     assert.match(leftOut(root), /^::warning::not known which new files/);
   } finally {

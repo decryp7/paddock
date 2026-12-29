@@ -408,6 +408,44 @@ fn a_spent_record_a_branch_inherits_by_merging_main_is_not_stale_either() {
     );
 }
 
+/// Main's register at the base: broken text gives way to the version before it, whose record is used up; approvals of a form that nobody
+/// knows are said, and then no record counts, neither for growth nor as a stale one.
+#[test]
+fn a_base_register_that_cannot_be_read_uses_nothing_up_in_silence() {
+    let run = |main_gates: &str, grown: bool| {
+        let d = main_with_spent_record();
+        write(d.path(), "docs/gates.toml", main_gates);
+        git(d.path(), &["add", "."]);
+        git(d.path(), &["commit", "-q", "-m", "main's register"]);
+        git(d.path(), &["checkout", "-q", "-b", "topic"]);
+        write(d.path(), "docs/gates.toml", &spent_record());
+        if grown {
+            write(d.path(), ALLOW, &allow_text(&["scripts/old.sh", "scripts/hidden.sh"]));
+            write(d.path(), "scripts/hidden.sh", "x\n");
+        }
+        write(d.path(), "notes.txt", "x\n");
+        git(d.path(), &["add", "."]);
+        git(d.path(), &["commit", "-q", "-m", "topic"]);
+        let found = c173_run(d.path()).into_iter().filter(|f| f.severity == Severity::Error);
+        found.map(|f| f.message).collect::<Vec<_>>()
+    };
+    let no_toml = format!("{}\n[[", spent_record());
+    assert_eq!(run(&no_toml, false), Vec::<String>::new(), "the branch that repairs it lands");
+    let used = run(&no_toml, true);
+    assert!(
+        used.len() == 1 && !used[0].contains("not measured"),
+        "the record is used up: {used:?}"
+    );
+    let other_form = format!("defect = 3\n{}", spent_record());
+    for grown in [true, false] {
+        let said = run(&other_form, grown);
+        assert!(
+            said.len() == 1 && said[0].contains("not measured") && said[0].contains("is not an array of tables"),
+            "{grown}: {said:?}"
+        );
+    }
+}
+
 /// Positive control: a record the branch itself adds, with no growth behind it, is still a stale growth approval (an error at landing).
 #[test]
 fn a_record_the_branch_adds_with_no_growth_behind_it_is_still_stale() {

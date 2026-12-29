@@ -2,6 +2,7 @@
 //! the removal of used-up growth approvals. A run that somebody starts before that tests a commit that never lands (roadmap 1881: run 13046
 //! was cancelled after 8 minutes), so `./dev ci dispatch --landing` asks here first.
 
+use crate::check::base_register::register_to_compare;
 use crate::check::growth_approval::REGISTER;
 use crate::git::{Git, short};
 use crate::rules_number::{RULES_FILE, placeholders};
@@ -16,11 +17,9 @@ fn listed<'a>(ls_remote: &'a str, reference: &str) -> Option<&'a str> {
     })
 }
 
-/// The growth records of the register at `rev`; none when that commit has no register.
-fn growth_at(git: &Git<'_>, rev: &str) -> Result<Vec<GrowthRecord>, String> {
-    let Some(text) = git.text_at(rev, REGISTER)? else {
-        return Ok(Vec::new());
-    };
+/// The growth records in `text`, the register at `rev`; none when that commit has no register.
+fn growth_in(text: Option<String>, rev: &str) -> Result<Vec<GrowthRecord>, String> {
+    let Some(text) = text else { return Ok(Vec::new()) };
     let gates = paddock_approvals::parse_gates(&text).map_err(|e| format!("{REGISTER} of {}: {e}", short(rev)))?;
     Ok(gates.growth)
 }
@@ -48,7 +47,8 @@ pub fn still_to_add(root: &Path, branch: &str, main: Option<&str>) -> Result<Vec
     if !unnumbered.is_empty() {
         to_add.push(format!("a number for each new rule: {}", unnumbered.join(", ")));
     }
-    let used = paddock_approvals::used_up(&growth_at(&git, main)?, &growth_at(&git, head)?);
+    let on_main = growth_in(register_to_compare(root, main)?, main)?;
+    let used = paddock_approvals::used_up(&on_main, &growth_in(git.text_at(head, REGISTER)?, head)?);
     if !used.is_empty() {
         let checks: Vec<&str> = used.iter().map(|r| r.check.as_str()).collect();
         to_add.push(format!("the removal of the used-up growth records of {}", checks.join(", ")));
@@ -110,5 +110,17 @@ mod tests {
         assert!(ask("nobody", None).unwrap_err().contains("origin has no refs/heads/nobody"));
         let far = "1".repeat(40);
         assert!(ask("ready", Some(&far)).unwrap_err().contains("git fetch origin"));
+        // Main's register got broken: the one before it says what is used up. That of the branch is read as it is.
+        commit(REGISTER, "[[");
+        let broken = git(&["rev-parse", "main"]).trim().to_string();
+        assert_eq!(
+            ask("used", Some(&broken)).unwrap(),
+            [
+                format!("a merge of main {}", short(&broken)),
+                "the removal of the used-up growth records of C1".to_string()
+            ]
+        );
+        git(&["push", "-q", "origin", "main:broken"]);
+        assert!(ask("broken", Some(&broken)).unwrap_err().contains("not valid TOML"));
     }
 }

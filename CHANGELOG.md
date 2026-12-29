@@ -7,7 +7,13 @@ Conventional Commits; one semver tag for the whole repo.
 ### A conformance run names the new files that it left out (roadmap 1892)
 
 - `./dev conformance`, `./dev check run` and `paddock-conformance` read what git tracks. When there are new files that git doesn't track yet, one line at the end names them (20 at most) and says
-  `git add -N <file>`. Before, such a run said "0 errors", and the push refused the same files. `check run --json` lists them as `newFiles`. The result and the exit code don't change.
+  `git -C <root> add -N -- <file>`. A new link is named too, though no check reads it. Before, such a run said "0 errors", and the push refused the same files. `check run --json` lists them as `newFiles`. The result and the exit code don't change.
+
+### A register of gates that cannot be read is no empty one (roadmap 1861)
+
+- `./dev gates check`, `./dev gates ratchet --release-tag`, the growth approvals of the lists and `./dev land` read the register at the base through one function. One that is no TOML gives way to the
+  newest version before it, and a warning names that commit, so a branch that repairs the register lands. A list or an approval in a form that the reader does not know is "not measured", and the text names the
+  next step. Before, the release check compared with an empty list, a ratchet could grow unseen, and an approval that was used up could count again.
 
 ### The code of the old landing is gone (roadmap 1556)
 

@@ -73,7 +73,7 @@ pub fn check(a: &CheckArgs, dev_commands: std::collections::BTreeSet<String>, pr
     let history = edge::register_history(&root, &a.base);
     let register_text = register_text(&root)?;
     let base_register_text = edge::base_register(&root, &a.base);
-    let new_entry_findings = edge::new_entry_findings(&root, register_text.as_deref(), base_register_text.as_deref());
+    let new_entry_findings = edge::new_entry_findings(&root, register_text.as_deref(), base_register_text.as_deref().ok());
     // conformance: dropped-error — a clone that git can't answer for counts as cut: its ratchet history is then not measured
     let shallow = Git::new(&root).is_shallow().unwrap_or(true);
     let input = evaluate::Input {
@@ -236,7 +236,7 @@ pub fn ratchet(root: Option<&Path>, base: &str, tag: &str) -> Result<Report, Cli
     let root = repo_root(root)?;
     let register = register_text(&root)?;
     let base_text = edge::base_register(&root, base);
-    let refusals = super::register::release_refusals(register.as_deref(), base_text.as_deref(), tag);
+    let refusals = super::register::release_refusals(register.as_deref(), base_text.as_deref().map_err(String::as_str), tag);
     let mut text = String::new();
     for r in &refusals {
         text.push_str(&format!("::error file=docs/gates.toml::C100 ratchet {r}\n"));

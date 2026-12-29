@@ -78,19 +78,19 @@ pub fn register_at_merge_base(ctx: &Ctx, path: &str) -> Option<String> {
 
 /// What `check`'s growth finding does given the additions (`fresh` of the growth, their exact keys) and the register of this run's tree.
 pub fn standing(ctx: &Ctx, check: &str, added: &[String], reverts: &Reverts<'_>) -> Standing {
-    // On a branch (HEAD is not its own merge base) a record the base already carries is spent: it approved growth that landed, and the
-    // same digest (a count going 2 to 3 on the same key) must not approve a repeat. New growth is judged on the records the base
-    // lacks. On main the record landed with its growth, so nothing is filtered there.
-    let all = records(ctx);
-    let own = match inherited_records(ctx) {
-        Some(base) => paddock_approvals::not_used_up(&base, &all),
-        None => all,
+    // Not known which of them are used up: none counts.
+    let (own, not_known) = match own_records(ctx) {
+        Ok(own) => (own, String::new()),
+        Err(why) => (
+            Vec::new(),
+            format!(" (not measured: which records of {REGISTER} are used up, so none counts: {why})"),
+        ),
     };
     let standing = judged(check, added, &own, ctx.stage());
     let list = match (standing, reverts) {
         (Standing::Stands { detail, ask, severity }, Reverts::NeedTheUser) => {
             return Standing::Stands {
-                detail,
+                detail: detail + &not_known,
                 ask: format!("{ask} {UNDO_NEEDS_THE_USER}"),
                 severity,
             };
@@ -108,7 +108,7 @@ pub fn standing(ctx: &Ctx, check: &str, added: &[String], reverts: &Reverts<'_>)
     }
     match judged(check, &left, &own, ctx.stage()) {
         Standing::Stands { detail, ask, severity } => Standing::Stands {
-            detail: format!("{detail}{}", why_not(&back, added.len() - left.len())),
+            detail: format!("{detail}{not_known}{}", why_not(&back, added.len() - left.len())),
             ask: format!("{ask} {}", undone::HOW_TO_UNDO),
             severity,
         },
@@ -144,19 +144,44 @@ fn why_not(back: &Back, came_back: usize) -> String {
     format!(" ({some}not taken as a revert: {})", why.join("; "))
 }
 
-/// The growth records the plain merge base carries, when HEAD is not that base itself (a branch); `None` on main, or when the base
-/// cannot be read (the stricter reading: nothing is treated as spent here, for new growth).
-fn inherited_records(ctx: &Ctx) -> Option<Vec<paddock_approvals::GrowthRecord>> {
+/// The commit that this tree is compared with, and the growth records of its register: those are used up. `None` for a tree in memory and a
+/// folder that is no work tree.
+///
+/// # Errors
+/// It is not known which records are used up.
+fn used_up_at_base(ctx: &Ctx) -> Result<Option<(String, Vec<paddock_approvals::GrowthRecord>)>, String> {
     if ctx.is_in_memory() || !super::baseline::is_work_tree(ctx.root()) {
-        return None;
+        return Ok(None);
     }
-    let base = crate::base_ref::plain_merge_base(ctx.root(), &ctx.base_ref()).ok()?;
-    let head = super::baseline::git(ctx.root(), &["rev-parse", "HEAD"]).ok()?;
-    if head.trim() == base {
-        return None;
+    let base = crate::base_ref::plain_merge_base(ctx.root(), &ctx.base_ref()).map_err(|e| format!("{}: {}", e.command, e.why))?;
+    let growth = match super::base_register::register_to_compare(ctx.root(), &base)? {
+        Some(text) => {
+            parse_gates(&text)
+                .map_err(|e| format!("{REGISTER} at {}: {e}", crate::git::short(&base)))?
+                .growth
+        }
+        None => Vec::new(),
+    };
+    Ok(Some((base, growth)))
+}
+
+/// The growth records of this tree that still count. On a branch (HEAD is not its own merge base) a record that the base already carries is
+/// spent: it approved growth that landed, and the same digest (a count going 2 to 3 on the same key) must not approve a repeat. On main the
+/// record landed with its growth, so all of them count there.
+fn own_records(ctx: &Ctx) -> Result<Vec<paddock_approvals::GrowthRecord>, String> {
+    let all = records(ctx);
+    if all.is_empty() {
+        return Ok(all);
     }
-    let text = super::baseline::git(ctx.root(), &["show", &format!("{base}:{REGISTER}")]).ok()?;
-    parse_gates(&text).ok().map(|g| g.growth)
+    let Some((base, used)) = used_up_at_base(ctx)? else {
+        return Ok(all);
+    };
+    let head = super::baseline::git(ctx.root(), &["rev-parse", "HEAD"]).map_err(|(asked, why)| format!("{asked}: {}", why.trim()))?;
+    Ok(if head.trim() == base {
+        all
+    } else {
+        paddock_approvals::not_used_up(&used, &all)
+    })
 }
 
 /// [`standing`] over `records` at `stage`.
@@ -194,14 +219,21 @@ fn judged(check: &str, added: &[String], records: &[paddock_approvals::GrowthRec
 pub fn stale_finding(ctx: &Ctx, check: &str, rule: u32) -> Option<Finding> {
     // A record the merge base's register already carries is spent: its growth is in the base this tree inherits, so it is not stale for
     // the tree (on main, the base is HEAD itself). Only a record the branch adds, with no growth behind it, is (decision 811).
-    let base = register_at_merge_base(ctx, REGISTER)
-        .and_then(|t| parse_gates(&t).ok())
-        .map(|g| g.growth)
-        .unwrap_or_default();
-    let own = paddock_approvals::not_used_up(&base, &records(ctx));
-    let Standing::Stands { detail, ask, severity } = judged(check, &[], &own, ctx.stage()) else {
+    let all = records(ctx);
+    let judged_with = |used: &[_]| judged(check, &[], &paddock_approvals::not_used_up(used, &all), ctx.stage());
+    let (standing, not_known) = match used_up_at_base(ctx) {
+        Ok(base) => (judged_with(&base.map(|(_, used)| used).unwrap_or_default()), None),
+        Err(why) => (judged_with(&[]), Some(why)),
+    };
+    let Standing::Stands { detail, ask, severity } = standing else {
         return None;
     };
+    if let Some(why) = not_known {
+        let message = format!("not measured: whether the growth approval for {check} is used up: {why}");
+        let fix = "Fetch the target branch with its history (`git fetch origin main`) and run this again.";
+        let finding = Finding::error(check, rule, REGISTER, 1, message, fix).with_outcome(super::outcome::Outcome::NotMeasured);
+        return Some(at_severity(finding, severity));
+    }
     Some(at_severity(
         Finding::error(check, rule, REGISTER, 1, format!("stale growth approval{detail}"), ask),
         severity,

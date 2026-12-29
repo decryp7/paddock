@@ -13,6 +13,7 @@
 //! `tests/it/check.rs` diffs them on the tree and on `tests/fixtures/check`. The wiring is listed in the RT-5 hand-off, not done here.
 
 pub mod allow_list;
+pub mod base_register;
 pub mod baseline;
 pub mod c53_liveness;
 pub mod c53_parents;
@@ -89,6 +90,7 @@ use config::Config;
 use finding::{Finding, Severity, Waived};
 use outcome::Outcome;
 use paddock_cli::{CliError, Exit, Report};
+use paddock_env::{There, there};
 use record::{Precondition, RunRecord, Scope};
 use serde_json::{Value, json};
 use std::cell::OnceCell;
@@ -552,6 +554,8 @@ pub struct RunResult {
     pub unknown_files: Vec<String>,
     /// New files that git doesn't track yet and doesn't ignore: no check that reads the tracked files read them.
     pub new_files: Vec<String>,
+    /// The folder that the run looked at.
+    pub root: PathBuf,
 }
 
 /// A run record with the number of findings the check produced before and after waivers.
@@ -677,10 +681,21 @@ impl RunResult {
         };
         (n > 0).then(|| {
             format!(
-                "::warning::{n} new file(s) not checked, because git doesn't track them yet: {}{more}. Next: `git add -N <file>` for each that you will commit, then run this again.",
-                self.new_files[..n.min(NAMED)].join(", ")
+                "::warning::{n} new file(s) not checked, because git doesn't track them yet: {}{more}. Next: `git -C {} add -N -- <file>` for each that you will commit, then run this again.",
+                self.new_files[..n.min(NAMED)].iter().map(|f| named(f)).collect::<Vec<_>>().join(", "),
+                named(&self.root.to_string_lossy()),
             )
         })
+    }
+}
+
+/// A path in a line of text: in quotes, as JSON writes it, where a comma, a quote, a blank or a control character could be misread. The
+/// JavaScript host has the same (`named` in conformance/src/util/fs.mjs).
+fn named(path: &str) -> String {
+    if path.chars().any(|c| matches!(c, ',' | '"' | '\'' | '`' | ' ') || c.is_control()) {
+        serde_json::Value::from(path).to_string()
+    } else {
+        path.to_string()
     }
 }
 
@@ -788,7 +803,16 @@ pub fn run_checks_in_at(
                 // A run over named files has read those, and the others are none of its business.
                 if opts.files.is_none() {
                     let new: HashSet<&str> = new.into_iter().map(|(_, f)| f).collect();
-                    new_files = scoped.iter().filter(|f| new.contains(f.as_str())).cloned().collect();
+                    let seen: HashSet<&str> = scoped.iter().map(String::as_str).collect();
+                    // The tree has no links; C57 reads them from git's list. One that can't be looked at is named as well.
+                    let link = |f: &str| match there(tree.root().join(f).symlink_metadata()) {
+                        There::Yes(m) => m.is_symlink(),
+                        There::No => false,
+                        There::NotKnown(_) => true,
+                    };
+                    let left = |f: &&&str| seen.contains(**f) || link(f);
+                    new_files = new.iter().filter(left).map(|f| f.to_string()).collect();
+                    new_files.sort();
                 }
                 ctx.with_tracked(tracked)
             }
@@ -926,6 +950,7 @@ pub fn run_checks_in_at(
         runs,
         unknown_files,
         new_files,
+        root: tree.root().to_path_buf(),
     })
 }
 
