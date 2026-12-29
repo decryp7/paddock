@@ -46,6 +46,10 @@ pub struct StepArgs {
     /// measured). Without it a step of the kind test only names them.
     #[arg(long)]
     pub must_look: bool,
+    /// As --must-look, but this test (its name as nextest prints it inside the package) may say that it could not look: the machine can't show
+    /// it, and that is known. May be given more than once.
+    #[arg(long, value_name = "TEST")]
+    pub may_not_look: Vec<String>,
     /// The system refuses the command what the rights of a file forbid, also where the job is root on Linux, which else may read and write every
     /// file. The tests of a lost right need it. The files stay root's. For a user, and on another system, it changes nothing.
     #[arg(long)]
@@ -53,6 +57,13 @@ pub struct StepArgs {
     /// The command and its arguments, as they are: no shell reads them.
     #[arg(last = true, required = true)]
     pub command: Vec<String>,
+}
+
+impl StepArgs {
+    /// Whether a success counts only when the tests looked.
+    fn must(&self) -> bool {
+        self.must_look || !self.may_not_look.is_empty()
+    }
 }
 
 /// Whether the steps of a job with this role wait for room. A run that goes first (a landing's, rule 54's) does not: it holds a runner
@@ -344,12 +355,13 @@ pub fn asking(kind: Work, get: &dyn Fn(&str) -> Option<String>, phase: &mut dyn 
         kind: if in_job { Work::Test } else { kind },
         made: Vec::new(),
         must_look: false,
+        may_not_look: Vec::new(),
         obey_file_rights: false,
         command: Vec::new(),
     };
     let looks = Looks::of(&asked, get).unwrap_or_else(|why| {
         // It gives a code only to a step that must look.
-        looks::cannot_ask(&why, asked.must_look);
+        looks::cannot_ask(&why, asked.must());
         None
     });
     let code = phase(&|command| {
@@ -429,7 +441,7 @@ pub fn run(args: &StepArgs) -> i32 {
     let title = Title::given(args.name.as_deref());
     let looks = match Looks::of(args, &get) {
         Ok(looks) => looks,
-        Err(why) => match looks::cannot_ask(&why, args.must_look) {
+        Err(why) => match looks::cannot_ask(&why, args.must()) {
             Some(code) => return code,
             None => None,
         },
@@ -442,7 +454,7 @@ pub fn run(args: &StepArgs) -> i32 {
         command
     };
     let after = |code| looks.as_ref().map_or(code, |looks| looks.after(code));
-    let unrecorded = |command, told| unrecorded(command, &program, told, args.must_look, &after);
+    let unrecorded = |command, told| unrecorded(command, &program, told, args.must(), &after);
     let Some(recorder) = Recorder::here(&get, crate::ci_run::find_root(&dir).as_deref(), title.as_str()) else {
         return unrecorded(command(&args.command), None);
     };

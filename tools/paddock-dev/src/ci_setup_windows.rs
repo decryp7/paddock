@@ -56,8 +56,6 @@ pub enum Step {
     Prepare,
     /// Remove everything the tests make.
     Clean,
-    /// Read the not-measured file the test step wrote (`PADDOCK_NOT_MEASURED_FILE`) and say what was not measured: a warning, never a silent pass.
-    Report,
 }
 
 /// Arguments of `dev ci setup-windows-tests`.
@@ -504,77 +502,6 @@ pub fn prepare(
     }
 }
 
-/// The tests whose not-measured records are by design (G4, G5 and G8 of docs/plans/setup-vm-tests-unelevated.md): an unelevated token cannot show them. Any other
-/// record, and any line that cannot be read, is a finding of this step (ER-33).
-const EXPECTED_NOT_MEASURED: [&str; 3] = [
-    "windows::stop_all_ends_a_listed_program_from_the_folder_and_leaves_a_namesake_alone",
-    "windows::apply_update_refuses_a_hard_link_a_symlink_a_junction_and_a_file_larger_than_announced",
-    "windows::guard_blocks_on_the_installer_accounts_uninstall_key_only",
-];
-
-/// What the not-measured file says: the lines to print and the exit. Tests that record by design are a `::warning::` (`not measured: <n> tests (<names>)`, rule 111 and 113 in
-/// one place: the reader is `paddock_env::not_measured`) and exit 0; a record of any other test, or an unreadable line, is `not measured` (exit 6): never a pass.
-pub fn report_not_measured(read: &paddock_env::not_measured::Read) -> (Exit, Vec<String>) {
-    if read.is_clean() {
-        return (Exit::Ok, vec!["setup-windows-tests: every test measured what it asked".to_string()]);
-    }
-    let mut lines = vec![format!("::warning::{}", read.summary())];
-    for r in &read.records {
-        lines.push(format!(
-            "setup-windows-tests: {} {}: {} (next: {})",
-            r.package, r.test, r.reason, r.next
-        ));
-    }
-    let unexpected: Vec<&str> = read
-        .records
-        .iter()
-        .map(|r| r.test.as_str())
-        .filter(|t| !EXPECTED_NOT_MEASURED.iter().any(|e| t.contains(e)))
-        .collect();
-    if unexpected.is_empty() && read.unreadable == 0 {
-        return (Exit::Ok, lines);
-    }
-    lines.push(crate::log_text::error_line(
-        &format!(
-            "not measured beyond what is by design: {} (and {} unreadable line(s)).",
-            unexpected.join(", "),
-            read.unreadable
-        ),
-        "read the records above; a test that cannot look must be one of the named G tests, or be fixed",
-    ));
-    (Exit::NotMeasured, lines)
-}
-
-/// `report`: reads the file the test step wrote and prints [`report_not_measured`]; the variable not set, or the file unreadable, is not measured too.
-fn report_step(env: &HashMap<String, String>, out: &mut dyn Write) -> Report {
-    let var = paddock_env::not_measured::VAR;
-    let Some(path) = env.get(var).filter(|p| !p.is_empty()) else {
-        return not_measured(&format!(
-            "{var} is not set, so the tests could not record what they did not measure"
-        ));
-    };
-    let read = match paddock_env::not_measured::read(Path::new(path)) {
-        Ok(r) => r,
-        Err(e) => return not_measured(&format!("the not-measured file {path} could not be read ({e})")),
-    };
-    let (exit, lines) = report_not_measured(&read);
-    for l in &lines {
-        note(out, l);
-    }
-    if let Some(summary) = env.get("GITHUB_STEP_SUMMARY").filter(|p| !p.is_empty()) {
-        // The job's own summary page: what was not measured, in plain text.
-        or_warn(
-            paddock_env::append_line(Path::new(summary), lines.join("\n")),
-            "setup-windows-tests: the job's summary page does not say what was not measured",
-        );
-    }
-    Report::new(
-        json!({"outcome": if exit == Exit::Ok { "reported" } else { "not measured" }, "not_measured": read.names()}),
-        lines.last().cloned().unwrap_or_default(),
-    )
-    .with_exit(exit)
-}
-
 /// The real machine.
 struct Real {
     env: HashMap<String, String>,
@@ -768,7 +695,6 @@ pub fn command(a: &SetupWindowsTestsArgs) -> Result<Report, CliError> {
     let mut stdout = std::io::stdout();
     Ok(match a.step {
         Step::Clean => clean(&real, &env, os, &mut stdout),
-        Step::Report => report_step(&env, &mut stdout),
         Step::Prepare => {
             let temp = env.get("RUNNER_TEMP").or_else(|| env.get("TEMP")).cloned().unwrap_or_default();
             let out_dir = PathBuf::from(temp).join(format!("paddock-setup-tests-{}", std::process::id()));
@@ -1234,63 +1160,6 @@ mod tests {
             Some("C:\\t\\paddock-setup.exe")
         );
         assert_eq!(artifact_from(out, "nothing", "bin"), None);
-    }
-
-    #[test]
-    fn the_by_design_not_measured_tests_are_a_warning_and_any_other_is_red() {
-        use paddock_env::not_measured::{Read, Record};
-        let line = |test: &str| {
-            Record {
-                test: test.into(),
-                package: "paddock-setup".into(),
-                reason: "G5".into(),
-                next: "elevated machine".into(),
-                group: String::new(),
-            }
-            .line()
-        };
-        let clean = Read::of("");
-        assert_eq!(report_not_measured(&clean).0, Exit::Ok);
-        let by_design = Read::of(&format!("{}\n{}\n", line(EXPECTED_NOT_MEASURED[0]), line(EXPECTED_NOT_MEASURED[2])));
-        let (exit, lines) = report_not_measured(&by_design);
-        assert_eq!(exit, Exit::Ok);
-        assert!(
-            lines[0].starts_with("::warning::not measured: 2 tests (paddock-setup windows::stop_all_ends"),
-            "{lines:?}"
-        );
-        // Positive control (ER-33): a test that is not on the list, or a line nobody can read, turns the step not-measured, never a pass.
-        let other = Read::of(&format!(
-            "{}\n{}\n",
-            line(EXPECTED_NOT_MEASURED[0]),
-            line("windows::some_other_test")
-        ));
-        let (exit, lines) = report_not_measured(&other);
-        assert_eq!(exit, Exit::NotMeasured);
-        assert!(
-            lines.last().unwrap().contains("windows::some_other_test") && lines.last().unwrap().contains("Next step:"),
-            "{lines:?}"
-        );
-        assert_eq!(report_not_measured(&Read::of("not json\n")).0, Exit::NotMeasured);
-    }
-
-    #[test]
-    fn report_without_the_variable_or_with_an_unreadable_file_is_not_measured() {
-        let mut out = Vec::new();
-        assert_eq!(
-            report_step(&HashMap::new(), &mut out).exit,
-            Exit::NotMeasured,
-            "the step that runs the tests must set the variable"
-        );
-        let scratch = tempfile::tempdir().unwrap();
-        let dir = scratch.path().to_path_buf();
-        let env: HashMap<String, String> = [(paddock_env::not_measured::VAR.to_string(), dir.display().to_string())]
-            .into_iter()
-            .collect();
-        assert_eq!(
-            report_step(&env, &mut out).exit,
-            Exit::NotMeasured,
-            "a folder where the file should be cannot be read"
-        );
     }
 
     /// "Could not look" is not "there are none".
