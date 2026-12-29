@@ -1913,8 +1913,8 @@ mod tests {
             assert!(row.tail.contains("C100 conformance C999 is run by no reachable"), "{}", row.tail);
         }
 
-        /// A row's child keeps the caller's account (`USER`, `LOGNAME`) as CI's runner gives it (ER-47): a `tests crates`
-        /// row ran paddock-env's macOS ACL test without `USER`, so it wrote `user: allow ...` and failed (train 2026-11-26-g). A token
+        /// A row's child keeps the caller's account (`USER`, `LOGNAME`) as CI's runner gives it (ER-47): the `tests crates`
+        /// row once ran paddock-env's macOS ACL test without `USER`, so it wrote `user: allow ...` and failed (train 2026-11-26-g). A token
         /// stays out (the control).
         #[test]
         fn a_rows_child_keeps_the_callers_account_and_never_a_token() {

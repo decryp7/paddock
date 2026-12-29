@@ -91,7 +91,7 @@ fn entries_of_one_table_are_told_apart_by_id_apps_and_path() {
 }
 
 #[test]
-fn a_branch_that_adds_an_entry_without_approval_warns_at_a_push_and_fails_the_member_gate() {
+fn a_branch_that_adds_an_entry_without_approval_warns_at_a_push_and_fails_a_trial() {
     let base = parse_gates(&register(&[entry(
         "report_only",
         "C1",
@@ -114,7 +114,7 @@ fn a_branch_that_adds_an_entry_without_approval_warns_at_a_push_and_fails_the_me
         [("[[report_only]] C178".to_string(), Severity::Warning, true)]
     );
     assert_eq!(
-        severities(Stage::MemberGate),
+        severities(Stage::Trial),
         [("[[report_only]] C178".to_string(), Severity::Error, true)]
     );
     assert_eq!(
@@ -127,7 +127,7 @@ fn a_branch_that_adds_an_entry_without_approval_warns_at_a_push_and_fails_the_me
 fn an_entry_main_already_carries_without_approval_fails_at_every_stage_and_so_does_an_unreadable_base()
  {
     let both = parse_gates(&register(&[entry("report_only", "C1", None)])).unwrap();
-    for stage in [Stage::BranchPush, Stage::MemberGate, Stage::Landing] {
+    for stage in [Stage::BranchPush, Stage::Trial, Stage::Landing] {
         let on_main = judge_entries(&both, Some(&both), stage);
         assert_eq!(
             (

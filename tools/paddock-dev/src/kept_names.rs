@@ -43,7 +43,6 @@ kept! {
     Worktrees "worktrees",
     GenCheck "gen-check",
     WorktreeBuild "worktree-build",
-    ReadyCheckLaneBuilds "ready-check-lane-builds",
     LandSlotBuilds "land-slot-builds",
     WorktreeReady "worktree-ready",
     TestTmp "test-tmp",

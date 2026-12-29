@@ -435,49 +435,39 @@ fn a_branch_stacked_on_a_local_train_checks_the_trains_unpushed_commits_too() {
     assert_eq!(change.files, ["f1", "t3"].map(String::from).to_vec());
 }
 
-/// 2026-11-17: the remote's train was amended after the local train was cut (the two share t1, then differ), so `--merged` dropped
-/// the remote train and the base fell back to main: 162 commits of unrelated work. The merge base of the pushed commit and a
-/// remote main or train is on the remote too, so it is a candidate: the nearest one wins.
+/// Main that moved on since the branch was cut isn't held by the pushed commit, but the point where they part is on the remote too: it is the
+/// base (2026-11-17: with only the refs that the pushed commit holds, 162 commits of unrelated work were checked). Another branch that
+/// parted from it is no candidate.
 #[test]
-fn a_remote_train_that_diverged_still_gives_its_merge_base_as_the_base() {
+fn a_main_that_moved_on_still_gives_the_point_where_they_part_as_the_base() {
     let r = Repo::new();
     let c1 = r.commit("a");
-    r.remote("main", &c1);
-    r.git(&["checkout", "-q", "-b", "train/x"]);
-    let t1 = r.commit("t1");
-    let t2 = r.commit("t2");
-    r.git(&["checkout", "-q", "-b", "train-remote", &t1]);
-    let rt = r.commit("t2-amended");
-    r.remote("train/2026-11-17-14", &rt);
-    r.git(&["checkout", "-q", "-b", "fix", &t2]);
+    r.git(&["checkout", "-q", "-b", "fix"]);
     let f1 = r.commit("f1");
+    r.git(&["checkout", "-q", "-b", "newer", &c1]);
+    let moved = r.commit("m2");
+    r.remote("main", &moved);
     let (base, why) = r.choose(&new_ref("fix", &f1));
-    assert_eq!(base, t1, "{why}");
+    assert_eq!(base, c1, "{why}");
     assert!(
-        why.contains("merge base with origin/train/2026-11-17-14") && why.contains("fewest new commits, 2"),
+        why.contains("merge base with origin/main") && why.contains("fewest new commits, 1"),
         "{why}"
     );
-    // Positive control: without the merge-base candidates (only refs the pushed commit contains) the base is the far one, main.
-    let contained = r.git(&[
-        "for-each-ref",
-        &format!("--merged={f1}"),
-        "--format=%(refname)",
-        "refs/remotes/origin/",
-    ]);
-    assert_eq!(contained.trim(), "refs/remotes/origin/main", "the old selection sees only main");
-    // A diverged remote branch that is neither main nor a train is no candidate.
-    let r2 = Repo::new();
-    let c = r2.commit("a");
-    r2.remote("main", &c);
-    r2.git(&["checkout", "-q", "-b", "feat/x"]);
-    let x1 = r2.commit("x1");
-    r2.git(&["checkout", "-q", "-b", "feat/y", &c]);
-    let y1 = r2.commit("y1");
-    r2.remote("feat/x", &x1);
-    r2.git(&["checkout", "-q", "-b", "fix", &y1]);
-    let f = r2.commit("f");
-    let (base, why) = r2.choose(&new_ref("fix", &f));
-    assert_eq!(base, c, "{why}");
+    // A diverged remote branch that is not main is no candidate, whatever its name.
+    for other in ["feat/x", "train/x"] {
+        let r = Repo::new();
+        let c = r.commit("a");
+        r.remote("main", &c);
+        r.git(&["checkout", "-q", "-b", "shared"]);
+        let shared = r.commit("s");
+        r.git(&["checkout", "-q", "-b", "other"]);
+        let tip = r.commit("x1");
+        r.remote(other, &tip);
+        r.git(&["checkout", "-q", "-b", "fix", &shared]);
+        let f = r.commit("f");
+        let (base, why) = r.choose(&new_ref("fix", &f));
+        assert_eq!(base, c, "{other}: {why}");
+    }
 }
 
 #[test]

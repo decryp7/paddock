@@ -798,13 +798,13 @@ pub fn drop_own(
                     .map_err(|why| CliError::refused(format!("{k} would not be removed: {why}.")))?;
                 return Ok((k, None));
             }
-            // The one removal (it holds the lane or slot lock): a lock that is lifted for it is put back when git refuses.
+            // The one removal (it holds the slot lock): a lock that is lifted for it is put back when git refuses.
             let held = super::pool::remove(repo, &k, w.locked.as_deref()).map_err(|e| {
                 CliError::failure(format!("{k} was not removed: {}.", e.0))
                     .with_hint("Nothing was removed; read the reason, then drop again.")
             })?;
             map.remove(&k);
-            // The lane or slot lock goes on being held past the eviction of the kept folders below.
+            // The slot lock goes on being held past the eviction of the kept folders below.
             Ok((k, Some(held)))
         })
         .map_err(owner_failure)??;

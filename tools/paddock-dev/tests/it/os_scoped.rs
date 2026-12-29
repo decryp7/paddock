@@ -572,8 +572,8 @@ fn tree_a_register_growth_is_cleared_only_by_the_users_gates_line_that_names_exa
 }
 
 /// The stage policy on the real C155 (user decision 2026-11-27): a removal the branch adds without the user's approval is a warning at
-/// a branch push and an error at the member gate and landing; an approval the merge base already covers is a warning on a branch and
-/// an error at landing, which the integrator clears (this broke train y's trials: its 16 approvals went stale when the member landed).
+/// a branch push and an error in a trial and at landing; an approval the merge base already covers is a warning on a branch and
+/// an error at landing, which `./dev land` clears (this broke train y's trials: its 16 approvals went stale when the member landed).
 #[test]
 fn tree_stage_decides_whether_a_missing_or_stale_os_removal_approval_fails() {
     use paddock_approvals::Stage;
@@ -592,7 +592,7 @@ fn tree_stage_decides_whether_a_missing_or_stale_os_removal_approval_fails() {
             .collect()
     };
     assert_eq!(removal(Stage::BranchPush), [false], "a push may carry it: a warning");
-    assert_eq!(removal(Stage::MemberGate), [true], "the member gate refuses it");
+    assert_eq!(removal(Stage::Trial), [true], "a trial refuses it");
     assert_eq!(removal(Stage::Landing), [true], "landing refuses it");
     // The entry lands; the branch then adds its approval, which the merge base's entry already covers: stale.
     git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
@@ -612,12 +612,12 @@ fn tree_stage_decides_whether_a_missing_or_stale_os_removal_approval_fails() {
             .collect()
     };
     assert_eq!(stale(Stage::BranchPush), [false]);
-    assert_eq!(stale(Stage::MemberGate), [false]);
+    assert_eq!(stale(Stage::Trial), [false]);
     assert_eq!(stale(Stage::Landing), [true], "the integrator clears it at landing");
     // Once it has landed it is the merge base's own approval: spent, not stale, at every stage.
     git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     git(root, &["commit", "-q", "--allow-empty", "-m", "chore: after landing"]);
-    for stage in [Stage::BranchPush, Stage::MemberGate, Stage::Landing] {
+    for stage in [Stage::BranchPush, Stage::Trial, Stage::Landing] {
         assert!(stale(stage).is_empty(), "{stage:?}");
     }
 }

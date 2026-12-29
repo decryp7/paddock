@@ -90,7 +90,7 @@ fn a_row_is_slow_only_where_ci_runs_the_same_thing() {
     }
 }
 
-/// What only the member gate ran in full, and the job and step of CI that run it now. The third row, `conformance-tests` whatever changed, has
+/// What only the former member gate ran in full, and the job and step of CI that run it now. The third row, `conformance-tests` whatever changed, has
 /// its home in [`LANDING_CI_HOMES`].
 const ONLY_THE_MEMBER_GATE_RAN: [CiHome; 2] = [
     // The check of ci.yml's layout.

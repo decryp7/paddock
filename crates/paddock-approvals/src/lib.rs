@@ -9,7 +9,7 @@
 //! - One [`Verdict`] per thing that needs approval: Approved, Missing (with the line to add), Mismatch or Stale (the exception it
 //!   approves is already on the target branch, so the line goes).
 //! - One [`Stage`] policy ([`severity`]; [`Stage::from_ref`] gives the stage of a CI ref): a Missing approval on an entry the branch
-//!   itself adds is a warning at a branch push and an error at the member gate and landing; Stale is a warning on a branch and a finding at landing; Mismatch is always an error.
+//!   itself adds is a warning at a branch push and an error in a trial and at landing; Stale is a warning on a branch and a finding at landing; Mismatch is always an error.
 //!
 //! The crate never writes an approval: [`Verdict::Missing`] carries the line the approver records, nothing more (ER-39).
 //! It only removes: [`used_up`] and [`remove_records`] name and take out the growth records main already carries (decision 811).

@@ -595,9 +595,9 @@ fn eviction_leaves_what_it_cannot_remove_and_goes_on() {
     assert!(gone == 0 && stays.len() == 1, "{stays:?}");
 }
 
-// The member gate on a train (user, 2026-11-25): each member's author ran the same gate on the member branch, in their own worktree;
-// the integrator's run on the train head, in another worktree, reuses a member's green row when the train's inputs of that row are
-// the ones the member passed, and runs it again otherwise. The records are shared through the store, as the real store in the
+// Side branches merged into one (user, 2026-11-25): each author ran the same check on the side branch, in their own worktree; the run on
+// the merged head, in another worktree, reuses a side branch's green row when the inputs of that row are the ones that passed there, and
+// runs it again otherwise. The records are shared through the store, as the real store in the
 // repository's common git folder is shared by every worktree.
 
 impl Scratch {
@@ -641,7 +641,7 @@ fn tests_row(ws: &str) -> Planned {
     Planned::Run(gate(&format!("tests {ws}"), ws))
 }
 
-/// Member `a` changes `app` (which depends on `lib`), member `b` changes `other`; each runs its own member gate in its own worktree.
+/// Member `a` changes `app` (which depends on `lib`), member `b` changes `other`; each runs its own check in its own worktree.
 /// Returns the train worktree with both merged (`--no-ff`, as a train merges).
 fn train_of_two(s: &Scratch, ex: &Counting, a_passes: bool) -> PathBuf {
     let a = s.worktree("member-a", "main");
@@ -800,7 +800,7 @@ fn a_tests_row_also_keys_on_what_tests_read_outside_the_workspace() {
 }
 
 #[test]
-fn the_member_gates_test_rows_have_a_class() {
+fn the_test_rows_have_a_class() {
     let c = |id: &str, cwd: &str, ws: &[&str]| {
         let mut g = gate(id, cwd);
         g.workspaces = ws.iter().map(|w| w.to_string()).collect();
@@ -812,8 +812,8 @@ fn the_member_gates_test_rows_have_a_class() {
     assert_eq!(c("tests", "", &[]), None, "the summary row of a skip is never a run");
 }
 
-/// The member audits (ADR 0116 amendment 2026-11-26) are reused on an exact-tree repeat and run again once the tree changes: the member
-/// gate's pass is the push's as long as nothing under the tree moved.
+/// The member audits (ADR 0116 amendment 2026-11-26) are reused on an exact-tree repeat and run again once the tree changes: an
+/// earlier pass is the push's as long as nothing under the tree moved.
 #[test]
 fn the_member_audits_are_reused_on_the_same_tree_and_run_again_when_the_tree_changes() {
     let s = Scratch::new();

@@ -1379,8 +1379,8 @@ fn nearest_base(
         .filter_map(|b| or_further_back(git.commit_id(&format!("refs/remotes/{tracking_of}/{b}")), &mut notes).flatten())
         .collect();
     let prefix = format!("refs/remotes/{tracking_of}/");
-    // Every remote-tracking ref, each with whether the pushed commit contains it: a main or train the pushed commit does not contain
-    // (the train was amended or re-merged since the branch was cut) still has a merge base with it, which is on the remote too.
+    // Every remote-tracking ref, each with whether the pushed commit contains it: a main the pushed commit does not contain
+    // (it moved on since the branch was cut) still has a merge base with it, which is on the remote too.
     let merged = list(&[
         "for-each-ref",
         &format!("--merged={}", p.sha),
@@ -1396,7 +1396,7 @@ fn nearest_base(
             continue;
         }
         let contained = merged_set.contains(name);
-        if !contained && !(name == "main" || name.starts_with("train/")) {
+        if !contained && name != "main" {
             continue;
         }
         // The commit this ref contributes: itself when the pushed commit contains it, else its merge base with the pushed commit.

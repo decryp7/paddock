@@ -1226,10 +1226,10 @@ mod tests {
         })
     }
 
-    /// The C178/C179 case: a branch adds a report-only entry without `approved`. A push may carry it (a warning); the member gate and
+    /// The C178/C179 case: a branch adds a report-only entry without `approved`. A push may carry it (a warning); a trial and
     /// landing refuse it; an entry main already carries without it is refused at every stage (ER-39, ER-41).
     #[test]
-    fn a_report_only_entry_the_branch_adds_without_approval_warns_at_a_push_and_fails_the_member_gate() {
+    fn a_report_only_entry_the_branch_adds_without_approval_warns_at_a_push_and_fails_a_trial() {
         use paddock_approvals::Stage;
         let with = step_register();
         let without = with.replace("approved = \"coordinator\"\n", "");
@@ -1242,14 +1242,14 @@ mod tests {
         let base = Some(REG_HEAD);
         let push = run_approvals(&without, base, Stage::BranchPush);
         assert!(!lacks(&push) && warned(&push), "a push: warning only: {:?}", messages(&push));
-        for stage in [Stage::MemberGate, Stage::Landing] {
+        for stage in [Stage::Trial, Stage::Landing] {
             let o = run_approvals(&without, base, stage);
             assert!(lacks(&o) && !warned(&o), "{stage:?}: {:?}", messages(&o));
         }
         // Main carries the entry without approval: an error even at a push.
         assert!(lacks(&run_approvals(&without, Some(&without), Stage::BranchPush)));
         // Approved: nothing at any stage; an unknown approver is a mismatch (error) at a push too.
-        assert!(!lacks(&run_approvals(&with, base, Stage::MemberGate)) && !warned(&run_approvals(&with, base, Stage::MemberGate)));
+        assert!(!lacks(&run_approvals(&with, base, Stage::Trial)) && !warned(&run_approvals(&with, base, Stage::Trial)));
         let bad = with.replace("\"coordinator\"", "\"agent\"");
         assert!(lacks(&run_approvals(&bad, base, Stage::BranchPush)));
     }
@@ -1283,7 +1283,7 @@ mod tests {
     fn a_long_open_entry_blocks_nothing_and_a_dated_entry_is_refused() {
         use paddock_approvals::Stage;
         let old = step_register().replace("since = 2026-11-08", "since = 2025-01-01");
-        for stage in [Stage::BranchPush, Stage::MemberGate, Stage::Landing] {
+        for stage in [Stage::BranchPush, Stage::Trial, Stage::Landing] {
             let o = run_approvals(&old, Some(&old), stage);
             assert!(
                 !messages(&o).iter().any(|m| m.contains("step:tools/hooks")),

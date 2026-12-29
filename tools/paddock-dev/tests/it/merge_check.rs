@@ -889,13 +889,13 @@ fn a_range_is_not_measured_when_origin_main_cannot_be_read_and_several_merges_ea
     let (code, out) = r.check(&[&merge, "HEAD", "--no-generators"]);
     assert_eq!(code, 5, "{out}");
     assert!(out.contains("[whole-file] docs/gates.toml"), "{out}");
-    // a range cannot be combined with the member gate, and several merges refuse the options of the single form with a usage error
-    let (code, out) = r.check(&["--range", &format!("{base}..HEAD"), "--gates"]);
+    // a range and several merges refuse the options of the single form with a usage error
+    let (code, out) = r.check(&["--range", &format!("{base}..HEAD"), "--heavy-generators"]);
     assert_ne!(code, 0, "{out}");
-    let (code, out) = r.check(&[&merge, "HEAD", "--gates", "--old-base-anyway", "why"]);
+    let (code, out) = r.check(&[&merge, "HEAD", "--heavy-generators"]);
     assert_ne!(code, 0, "{out}");
     assert!(
-        out.contains("--gates") && out.contains("--old-base-anyway") && out.contains("not read for several merges"),
+        out.contains("--heavy-generators") && out.contains("not read for several merges"),
         "{out}"
     );
     assert!(!out.contains("[whole-file]"), "nothing was checked: {out}");

@@ -21,16 +21,11 @@ use regex::Regex;
 use std::path::{Path, PathBuf};
 
 /// The train code that remains, each with what removes it. Shrink-only.
-const TRAIN_CODE: &[(&str, usize, &str)] = &[
-    ("tools/paddock-dev/src/disk/state.rs", 1, "a train worktree is live (audit 2b)"),
-    ("tools/paddock-dev/src/worktree/branches.rs", 1, "tool branch prefixes (audit 2b)"),
-    ("tools/paddock-dev/src/pre_push/mod.rs", 1, "the push's candidate bases (audit 2b)"),
-    (
-        "crates/paddock-approvals/src/stage.rs",
-        1,
-        "the approval stage of a train ref is the member gate; a landing branch is the strictest, `landing` (audit 2b)",
-    ),
-];
+const TRAIN_CODE: &[(&str, usize, &str)] = &[(
+    "tools/paddock-dev/src/worktree/branches.rs",
+    1,
+    "old `train/` branches still lie in clones; goes when they are deleted",
+)];
 
 /// A train branch name tested in `text` (0-based line numbers). `rust`: skips each `#[cfg(test)]` item and comment lines.
 fn hits(text: &str, rust: bool) -> Vec<usize> {

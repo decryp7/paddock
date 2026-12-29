@@ -72,7 +72,7 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
         "worktree/pool.rs",
         WORKTREE,
         1,
-        "the one removal of a linked worktree, under the lane or slot lock; it asks",
+        "the one removal of a linked worktree, under the slot lock; it asks",
     ),
     (
         "pre_push/mod.rs",
@@ -96,7 +96,6 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("release_isolation/fixture.rs", EMPTY, 1, "a test fixture's own temp folder"),
     ("pre_push/tests/worktrees.rs", FOLDER, 3, "a unit test's own temp folders"),
     ("pre_push/tests/base_choice.rs", BRANCH, 2, "a unit test's own repository"),
-    ("merge_check/branches_open/tests.rs", BRANCH, 1, "a unit test's own repository"),
 ];
 
 /// How many deletes of each kind the code of `text` holds; a comment line is no code.

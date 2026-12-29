@@ -7,9 +7,9 @@ use crate::verdict::Verdict;
 pub enum Stage {
     /// A developer's push of a branch.
     BranchPush,
-    /// The member gate: the branch, ready to join a train.
-    MemberGate,
-    /// Landing: the train (or main) that the integrator lands.
+    /// A trial run of a branch in CI.
+    Trial,
+    /// Landing: the commit that goes to main.
     Landing,
 }
 
@@ -18,29 +18,24 @@ impl Stage {
     pub fn name(self) -> &'static str {
         match self {
             Stage::BranchPush => "branch-push",
-            Stage::MemberGate => "member-gate",
+            Stage::Trial => "trial",
             Stage::Landing => "landing",
         }
     }
 
     /// The stage a name gives, if it names one.
     pub fn parse(name: &str) -> Option<Stage> {
-        [Stage::BranchPush, Stage::MemberGate, Stage::Landing]
+        [Stage::BranchPush, Stage::Trial, Stage::Landing]
             .into_iter()
             .find(|s| s.name() == name.trim())
     }
 
-    /// The stage of the ref a CI run is on (`github.ref`): a trial or train branch is the member gate, anything else (`main`, a tag, any
-    /// other branch, an empty ref) is landing, the strictest. The one definition of the mapping; a caller reads the ref, never matches it.
+    /// The stage of the ref a CI run is on (`github.ref`): a trial branch is a trial, anything else (`main`, a tag, any other branch, an
+    /// empty ref) is landing, the strictest. The one definition of the mapping; a caller reads the ref, never matches it.
     pub fn from_ref(git_ref: &str) -> Stage {
-        let r = git_ref.trim();
-        let is_member = ["refs/heads/trial/", "refs/heads/train/"]
-            .iter()
-            .any(|p| r.strip_prefix(p).is_some_and(|rest| !rest.is_empty()));
-        if is_member {
-            Stage::MemberGate
-        } else {
-            Stage::Landing
+        match git_ref.trim().strip_prefix("refs/heads/trial/") {
+            Some(name) if !name.is_empty() => Stage::Trial,
+            _ => Stage::Landing,
         }
     }
 
@@ -49,9 +44,8 @@ impl Stage {
     pub fn or_strictest(name: Option<&str>) -> Result<Stage, String> {
         match name.map(str::trim).filter(|n| !n.is_empty()) {
             None => Ok(Stage::Landing),
-            Some(n) => Stage::parse(n).ok_or_else(|| {
-                format!("{n:?} is not a stage (branch-push, member-gate or landing)")
-            }),
+            Some(n) => Stage::parse(n)
+                .ok_or_else(|| format!("{n:?} is not a stage (branch-push, trial or landing)")),
         }
     }
 }
@@ -68,9 +62,9 @@ pub enum Severity {
 /// What `verdict` means at `stage`, or `None` when nothing is wrong.
 ///
 /// - Missing: a warning at a branch push when the branch itself adds the entry (the author may still be waiting for the approval),
-///   an error at the member gate and at landing, and an error at every stage for an entry the branch did not add (main already
+///   an error in a trial and at landing, and an error at every stage for an entry the branch did not add (main already
 ///   carries it without the approval).
-/// - Stale: a warning on a branch (the member gate included), a finding at landing, which the integrator clears.
+/// - Stale: a warning on a branch (its trial included), a finding at landing, which `./dev land` clears.
 /// - Mismatch: an error at every stage.
 pub fn severity(stage: Stage, verdict: &Verdict, added_by_branch: bool) -> Option<Severity> {
     match verdict {

@@ -101,8 +101,8 @@ pub fn lock_life(w: &WorktreeInfo, now: u64) -> Option<Life> {
 }
 
 /// Why nothing that belongs to the worktree at `dir` may go: a lock that still holds, an agent's claim, or a process in it (`open`: the
-/// paths the processes have open). `None` when it is gone or nobody holds it. What cannot be read is a reason (ER-33). A `land` or
-/// `merge ready-check` run holds a worktree through its lane ([`crate::kept_folders::lanes::hold`]), which the caller takes.
+/// paths the processes have open). `None` when it is gone or nobody holds it. What cannot be read is a reason (ER-33). A `land`
+/// run holds a worktree through its slot ([`crate::kept_folders::land_slots::hold`]), which the caller takes.
 pub fn held_reason(dir: &std::path::Path, open: &[std::path::PathBuf]) -> Option<String> {
     match dir.try_exists() {
         Ok(false) => return None,

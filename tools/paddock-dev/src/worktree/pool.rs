@@ -1,10 +1,10 @@
-//! What a pool of fixed worktrees shares (`merge ready-check` lanes, `land` slots; ER-22): take one under its lock, make it when it is not
+//! What a pool of fixed worktrees shares (the `land` slots; ER-22): take one under its lock, make it when it is not
 //! there, and clean the untracked files of an earlier user. The lock is an exclusive OS lock ([`paddock_proc::InstanceLock`]): the kernel
 //! drops it when the holder ends, however it ends, so nothing is judged from a pid read earlier (rule 53).
 
 use super::git::{Folder, Repo};
 use super::ops::{self, Agent, Caller};
-use crate::kept_folders::lanes;
+use crate::kept_folders::land_slots;
 use paddock_env::{There, there};
 use paddock_proc::{Claim, InstanceLock};
 use std::path::{Path, PathBuf};
@@ -38,7 +38,7 @@ pub fn take(
     base: &str,
     before_make: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<Taken, String> {
-    // A lane or slot that is taken is reset and cleaned: a test run takes none of the machine's.
+    // A slot that is taken is reset and cleaned: a test run takes none of the machine's.
     crate::safe_remove::only_a_tests_own(&root.join(name))?;
     let lock = match InstanceLock::claim(lock_file) {
         Ok(Claim::Acquired(l)) => l,
@@ -106,7 +106,7 @@ pub fn take(
 /// Removes the untracked files that are not ignored, nested repositories included (`-ffd`: two starts of the same flag remove a folder with
 /// its own `.git`); ignored files stay. One start. The caller owns the checkout and holds its lock.
 pub fn clean_untracked(git: &dyn Fn(&[&str]) -> Result<String, String>) -> Result<(), String> {
-    // conformance: scoped-cleanup — only a checkout a pool user holds under its lock and has judged its own (lane reset, land slot switch).
+    // conformance: scoped-cleanup — only a checkout a pool user holds under its lock and has judged its own (land slot switch).
     git(&["clean", "-ffdq"]).map(|_| ()).map_err(|e| format!("git clean: {e}"))
 }
 
@@ -114,8 +114,8 @@ pub fn clean_untracked(git: &dyn Fn(&[&str]) -> Result<String, String>) -> Resul
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kept(pub String);
 
-/// The lane or slot lock of a worktree [`remove`] took, held until this value is dropped: the caller keeps it until it is done with what
-/// belongs to the worktree (its kept build folders), so a run cannot take the lane again in between.
+/// The slot lock of a worktree [`remove`] took, held until this value is dropped: the caller keeps it until it is done with what
+/// belongs to the worktree (its kept build folders), so a run cannot take the slot again in between.
 #[must_use]
 pub struct Removed {
     _held: Option<paddock_proc::InstanceLock>,
@@ -123,7 +123,7 @@ pub struct Removed {
 
 /// THE removal of a linked worktree (ER-22; class fix of the removal paths: `worktree drop`, `clean` and
 /// `safe_remove` all end here, and the audit `only_the_pool_removes_a_worktree` refuses a second `git worktree remove` in the sources). It
-/// takes the lane or slot lock of the folder first and keeps it through the removal: a `merge ready-check` lane or a landing slot some run
+/// takes the slot lock of the folder first and keeps it through the removal: a landing slot some run
 /// holds is kept, and so is one whose state is not known (ER-33). `locked` is the git lock reason of the worktree, when it has one: the lock
 /// is lifted for the removal and put back when git refuses. No `--force`: git refuses a modified worktree. That is the second barrier, behind
 /// the caller's own look ([`crate::git::Git::uncommitted`]), and it holds only because [`crate::git_env::PLAIN`] is told to this git too: with
@@ -131,11 +131,11 @@ pub struct Removed {
 /// asked here ([`crate::safe_remove::hidden_work`]).
 pub fn remove(repo: &Repo, path: &str, locked: Option<&str>) -> Result<Removed, Kept> {
     crate::safe_remove::only_a_tests_own(Path::new(path)).map_err(Kept)?;
-    let _held = match lanes::hold(Path::new(path)) {
-        Ok(lanes::Hold::Held) => return Err(Kept("a `merge ready-check` or `land` run holds it".to_string())),
+    let _held = match land_slots::hold(Path::new(path)) {
+        Ok(land_slots::Hold::Held) => return Err(Kept("a `land` run holds it".to_string())),
         Err(why) => return Err(Kept(format!("whether a run holds it is not known: {why}"))),
-        Ok(lanes::Hold::Taken(l)) => Some(l),
-        Ok(lanes::Hold::NotALane) => None,
+        Ok(land_slots::Hold::Taken(l)) => Some(l),
+        Ok(land_slots::Hold::NotASlot) => None,
     };
     // Asked before git is: a folder that git cannot look at is gone to it, and it forgets the worktree and leaves the folder.
     if let Folder::NotKnown(why) = Folder::of(Path::new(path)) {
@@ -193,8 +193,8 @@ mod tests {
         code.matches(list).count() + code.matches(chained).count()
     }
 
-    /// Source audit (ER-21, ER-22): the removal of a linked worktree is `pool::remove`, which takes the lane or slot lock. Only the throwaway
-    /// pre-push worktrees (`pre_push/mod.rs`, `--force`, a folder of their own that no lane or slot is) and the hook rule that refuses a
+    /// Source audit (ER-21, ER-22): the removal of a linked worktree is `pool::remove`, which takes the slot lock. Only the throwaway
+    /// pre-push worktrees (`pre_push/mod.rs`, `--force`, a folder of their own that no slot is) and the hook rule that refuses a
     /// forced removal are outside it. The control: the same text in another file is found.
     #[test]
     fn only_the_pool_removes_a_worktree() {
@@ -216,7 +216,7 @@ mod tests {
         }
         assert!(
             bad.is_empty(),
-            "remove a worktree through worktree::pool::remove (it holds the lane lock): {bad:?}"
+            "remove a worktree through worktree::pool::remove (it holds the slot lock): {bad:?}"
         );
         // The control: the three shapes of a removal are seen, a comment is not.
         let one = concat!("git.text(&[\"worktree\", ", "\"remove\", &k]);");

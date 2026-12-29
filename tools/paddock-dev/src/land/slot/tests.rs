@@ -377,7 +377,7 @@ fn the_slot_count_is_a_setting_with_a_default_and_a_limit() {
 #[test]
 fn a_slot_folder_is_named_by_number_and_a_landing_worktree_of_another_name_is_none() {
     let d = tempfile::tempdir().unwrap();
-    let index = |name: &str| crate::kept_folders::lanes::land_slot_index(&d.path().join(name));
+    let index = |name: &str| crate::kept_folders::land_slots::land_slot_index(&d.path().join(name));
     assert_eq!(index("land-2"), Some(2));
     assert_eq!(index("land-main"), None);
     assert_eq!(index("land-fix-publish-credentials"), None);

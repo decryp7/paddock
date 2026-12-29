@@ -5,7 +5,7 @@
 use super::*;
 use crate::disk::record::Record;
 use crate::env_health::folders::LOCK_FILES;
-use crate::kept_folders::lanes;
+use crate::kept_folders::land_slots;
 use crate::worktree::git::Repo;
 use paddock_env::held_lock::{HeldLock, Mode};
 use paddock_testkit::git_fixture::{REPO_CONFIG, copy_tree, template};
@@ -577,7 +577,7 @@ fn a_unit_test_moves_nothing_outside_the_temp_folder() {
         bytes: 0,
         parts: Vec::new(),
         locks: CargoLocks::default(),
-        lane: None,
+        slot: None,
         free: &|_| Ok(()),
         step: &|_| {},
     };
@@ -740,7 +740,7 @@ fn locked(file: &Path) -> HeldLock {
 }
 
 #[test]
-fn a_running_build_and_a_run_that_holds_the_lane_keep_their_folders() {
+fn a_running_build_and_a_run_that_holds_the_slot_keep_their_folders() {
     let w = world("land-1");
     for kind in [TARGET, ORPHAN, RECORDED] {
         for lock in LOCK_FILES {
@@ -753,7 +753,7 @@ fn a_running_build_and_a_run_that_holds_the_lane_keep_their_folders() {
             drop(build);
         }
     }
-    let lock = lanes::land_lock_path(&Repo::discover(&w.primary).unwrap(), 1);
+    let lock = land_slots::land_lock_path(&Repo::discover(&w.primary).unwrap(), 1);
     put(&lock, "");
     let run = match paddock_proc::InstanceLock::claim(&lock).unwrap() {
         paddock_proc::Claim::Acquired(l) => l,
@@ -823,7 +823,10 @@ fn nothing_is_held_any_more_when_the_delete_begins() {
         let gone = w.remove_with(kind, &|| Ok(Vec::new()), &|p| {
             // `it` is told twice: before the last question and before its delete. By then the place of the parts is known.
             if p.ends_with("it") && looked.replace(looked.get() + 1) % 2 == 1 {
-                assert!(matches!(lanes::hold(&w.wt()), Ok(lanes::Hold::Taken(_))), "{kind}: the slot");
+                assert!(
+                    matches!(land_slots::hold(&w.wt()), Ok(land_slots::Hold::Taken(_))),
+                    "{kind}: the slot"
+                );
                 drop(locked(&lock));
             }
             // The record goes last: what a removal that ends here leaves is known by it.
