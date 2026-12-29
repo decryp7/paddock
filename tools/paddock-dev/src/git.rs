@@ -419,6 +419,14 @@ impl<'a> Git<'a> {
         self.probe(&args).map(is_it)
     }
 
+    /// The tree that undoing `undone` on top of `on` gives, as `git revert` does it, with the paths that conflict; `parent` is the undone
+    /// commit's parent. `on` may be a tree.
+    pub fn undo_on(&self, undone: &str, on: &str, parent: &str) -> Result<MergeProbe, String> {
+        let base = format!("--merge-base={undone}");
+        let flags = ["--write-tree", "-z", "--no-messages", &base];
+        self.probe(&merge_tree_args(driver_exe().as_deref(), on, parent, &flags))
+    }
+
     fn probe(&self, args: &[String]) -> Result<MergeProbe, String> {
         let out = self.run(&args.iter().map(String::as_str).collect::<Vec<_>>(), true)?;
         let text = String::from_utf8_lossy(&out).into_owned();

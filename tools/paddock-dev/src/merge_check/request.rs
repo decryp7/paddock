@@ -1,11 +1,9 @@
 // Extracted from mod.rs (user decision 417): one file per concern, so a change edits one place.
-use super::{
-    CliError, Exit, Finding, Git, Merge, Request, analyze, command, generator_step, json, not_measured, reland, reverted_base, short,
-};
+use super::{CliError, Exit, Git, Merge, Request, analyze, command, merged_intake, not_measured, reland, short};
 
-/// The `Reverted:` lines the merge commit `commit` of the repository at `root` needs, found as `--write-reverted` finds them
-/// ([`reland::lines`], the one generator). Tools that write a synthetic merge (the trial's) put them in its message, so the check
-/// judges the merge as a train merge by `merge member` would be judged (rule 114, decision 322).
+/// The `Reverted:` lines the merge commit `commit` of the repository at `root` needs
+/// ([`reland::lines`], the one generator). A tool that writes a synthetic merge (the trial's) puts them in its message (rule 114,
+/// decision 322).
 pub fn answer_lines(root: &std::path::Path, commit: &str) -> Result<Vec<String>, String> {
     let git = Git::new(root);
     let req = Request::of_commit(root, commit);
@@ -14,68 +12,15 @@ pub fn answer_lines(root: &std::path::Path, commit: &str) -> Result<Vec<String>,
 }
 
 /// The merge check of a tool's synthetic merge (the trial's), as `./dev merge check <commit>` runs it in the repository at `root`
-/// without generators or the member gate (the trial runs no code of the branch); the findings' text is the error.
+/// without generators (the trial runs no code of the branch); the findings' text is the error.
 pub fn check_synthetic(root: &std::path::Path, commit: &str) -> Result<(), String> {
-    command(&Request::of_commit(root, commit)).map(|_| ()).map_err(|e| e.message)
-}
-
-/// The step for `--write-reverted`: the lines a re-land explains, written with the message to `file`; says plainly when it tied none.
-pub(super) fn write_reverted_step(git: &Git, merge: &Merge, found: &[Finding], file: &std::path::Path) -> generator_step::Step {
-    let step = |text: Vec<String>, data: serde_json::Value, exit| generator_step::Step { text, data, exit };
-    let lines = match reland::lines(git, merge, found) {
-        Ok(l) => l,
-        Err(why) => {
-            return step(
-                vec![format!(
-                    "::warning::--write-reverted could not read the history: {why}. Next step: write the `Reverted:` lines by hand."
-                )],
-                json!({"outcome": "not measured", "why": why}),
-                Exit::Ok,
-            );
-        }
-    };
-    if lines.is_empty() {
-        return step(
-            vec![format!(
-                "--write-reverted: no finding ties to a re-land of this member (a commit `revert: reapply ...` or `Reapply \"...\"` that undoes a revert of the target and changes the file); nothing written to {}.",
-                file.display()
-            )],
-            json!({"outcome": "none", "lines": []}),
-            Exit::Ok,
-        );
-    }
-    let head = if merge.commit.is_some() {
-        merge.message.trim_end().to_string()
-    } else {
-        format!("Merge branch '{}' into {}", merge.member_name, merge.target_name)
-    };
-    // The lines join the message's trailer block when it has one (a message from `merge member` ends in its `Paddock-*` trailers):
-    // a blank line between would end that block, and git would no longer read them as trailers.
-    let gap = if merge.trailers.trim().is_empty() { "\n\n" } else { "\n" };
-    let text = format!("{head}{gap}{}\n", lines.join("\n"));
-    if let Err(e) = std::fs::write(file, &text) {
-        return step(
-            vec![format!(
-                "::error::--write-reverted could not write {}: {e}. Next step: choose a folder you can write to.",
-                file.display()
-            )],
-            json!({"outcome": "not measured", "why": e.to_string()}),
-            Exit::NotMeasured,
-        );
-    }
-    let left = found.len() - lines.len().min(found.len());
-    let mut out = vec![format!(
-        "--write-reverted: {} of {} finding(s) are the re-land's own; message with their `Reverted:` lines written to {} (use it with `git commit --amend -F` or `git merge -F`, then run the check again; the other {left} need a person):",
-        lines.len(),
-        found.len(),
-        file.display()
-    )];
-    out.extend(lines.iter().map(|l| format!("  {l}")));
-    step(
-        out,
-        json!({"outcome": "written", "file": file.display().to_string(), "lines": lines}),
-        Exit::Ok,
-    )
+    command(&Request::of_commit(root, commit))
+        .map_err(|e| e.message)
+        .and_then(|report| match report.exit {
+            Exit::Ok => Ok(()),
+            // A step after the detectors refused or could not look: its text is in the report.
+            _ => Err(report.text),
+        })
 }
 
 pub(super) fn resolve(git: &Git, req: &Request) -> Result<Merge, CliError> {
@@ -127,15 +72,11 @@ pub(super) fn resolve(git: &Git, req: &Request) -> Result<Merge, CliError> {
                 )
                 .map_err(|e| {
                     let mut err = gap(format!("{b} does not merge cleanly into {t}, so there is no result to check: {e}"));
-                    // The usual cause is a member built on a merge the target reverted: say so (report-only warnings).
-                    let names = reverted_base::Names {
-                        target: t,
-                        member: b,
-                        merged: false,
-                    };
-                    if let Some(step) = reverted_base::of_refs(git, &format!("{b} into {t}"), &first, &second, &names) {
+                    // The usual cause is a branch that holds a merge which the target undid: say so.
+                    let merge = Merge::new(vec![first.clone(), second.clone()], "", format!("{b} into {t}"));
+                    for line in merged_intake::lines(&merged_intake::of_merge(git, &merge.asked(&[]))) {
                         err.message.push('\n');
-                        err.message.push_str(&step.text.join("\n"));
+                        err.message.push_str(&line);
                     }
                     err
                 })?;

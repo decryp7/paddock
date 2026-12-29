@@ -2,8 +2,7 @@
 use super::{CliError, Exit, Report, Request, check, clean_report, findings_text, json};
 
 /// `./dev merge check`. Detector findings are an error (exit 5), so the text goes to standard error like every other failure.
-/// A stale generated file is exit 5 and a generator check that could not look is exit 6, both with their `::error::` lines; the
-/// member gate (`--gates`) adds its own rows and, once enforced, the same two exits.
+/// A stale generated file is exit 5 and a generator check that could not look is exit 6, both with their `::error::` lines.
 pub fn command(req: &Request) -> Result<Report, CliError> {
     let (label, found, steps, result) = check(req)?;
     let lines = steps.text();
@@ -29,7 +28,7 @@ pub fn command(req: &Request) -> Result<Report, CliError> {
 
 /// `./dev merge check --json`: one object on standard output. Findings are `"ok": false, "kind": "findings"` with the
 /// structured list (`kind`, `subject`, `detail`), and the text goes to standard error as without `--json`. `"generators"` holds
-/// the generator checks' results when they ran, `"gates"` the member gate's.
+/// the generator checks' results when they ran.
 pub fn command_json(req: &Request, out: &mut dyn std::io::Write, err: &mut dyn std::io::Write) -> i32 {
     match check(req) {
         Err(e) => paddock_cli::finish(paddock_cli::Format::Json, Err(e), out, err).code(),

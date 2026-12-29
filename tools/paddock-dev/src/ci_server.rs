@@ -26,7 +26,7 @@ pub const TEST_RUN_VAR: &str = PADDOCK_TEST_RUN.name;
 /// The variables only a test run carries: the kit's marker ([`TEST_RUN_VAR`], on every program a test starts) and nextest's
 /// `NEXTEST_RUN_ID` (every test process of a nextest run). `RUST_TEST_THREADS` is not one: it is a thread setting that libtest reads and
 /// cargo never sets; throttle and the shim gave it to every command they ran as its share of the cores (until user decisions 605 to 607), so
-/// `./dev merge ready-check` under throttle was taken for a test and refused the real CI server (8 branches not measured after train bl).
+/// a command under throttle was taken for a test and refused the real CI server (8 branches not measured after train bl).
 pub const TEST_MARKERS: [&str; 2] = [TEST_RUN_VAR, "NEXTEST_RUN_ID"];
 
 /// Whether this process is a test run: a unit test of this crate is a `cfg(test)` build, any other test process carries one of

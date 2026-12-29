@@ -13,8 +13,8 @@ pub(super) fn conformance_not_ready(id: &str, facts: &Facts) -> Option<Planned> 
     })
 }
 
-/// Where this run is for the approvals ([`paddock_approvals::Stage`]): a developer's push is a branch push, the member gate of
-/// `./dev merge check --gates` is the member gate, and `./dev land`'s push check and a push to main are the landing. There the base is
+/// Where this run is for the approvals ([`paddock_approvals::Stage`]): a developer's push is a branch push, and
+/// `./dev land`'s push check and a push to main are the landing. There the base is
 /// origin/main and nothing else, because nobody judges after it. The rows that judge approvals (the Rust conformance checks and C100) read it from
 /// the environment ([`crate::check::growth_approval::STAGE_ENV`]); a caller that sets nothing (CI) gets landing, the strictest.
 pub(super) fn approval_stage_env(facts: &Facts) -> Vec<(String, String)> {
@@ -50,7 +50,7 @@ pub(super) fn conformance(facts: &Facts) -> Planned {
 /// The conformance package's own tests (`cd conformance && npm test`), run through the executor as CI's conformance job does
 /// (`./dev ci run conformance tests`, the `tests` list of conformance/paddock.ci.json). In a developer's push only when the change
 /// reaches the conformance project for a reason of its own (the planner's reach, [`crate::plan::reaches_conformance`]: conformance/**,
-/// a check's declared input, a workflow); the member gate runs them whatever changed, because a test there reads the whole tree
+/// a check's declared input, a workflow); CI's conformance job runs them in every run, because a test there reads the whole tree
 /// (lib-usage.test.mjs failed on fix/spotter-release-plan-verdict, 2026-11-14, while its touched-file tests passed). User,
 /// 2026-11-24: the row was 154 of the push gate's ~575 row-minutes a day.
 ///
@@ -59,7 +59,7 @@ pub(super) fn conformance(facts: &Facts) -> Planned {
 /// docs/benchmarks.md, "Conformance tests in the push gate". A local gate has no CI run id; the benchmark section is its record.
 pub(super) fn conformance_tests(plan: &Value, facts: &Facts) -> Planned {
     let id = "conformance-tests";
-    if !facts.member_gate && !crate::plan::reaches_conformance(plan) {
+    if !crate::plan::reaches_conformance(plan) {
         return Planned::Skip {
             id: id.into(),
             reason: SkipReason::Untouched(Untouched::Conformance),

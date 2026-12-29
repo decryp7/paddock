@@ -1,6 +1,5 @@
 //! Reuse of a gate row's green result (common practice: Bazel's action cache, nx and turborepo's local task cache). An agent's own
-//! `./dev check --pre-push` pass is not checked again when the same inputs are pushed (the hook) or member-gated
-//! (`./dev merge check --gates`, which runs `check --pre-push --member-gate`): a row whose key matches an earlier green run of that
+//! `./dev check --pre-push` pass is not checked again when the same inputs are pushed (the hook): a row whose key matches an earlier green run of that
 //! row on this machine is not run, and the table says `reused (green at <time>)`.
 //!
 //! **The key** (SHA-256 over length-prefixed fields) is the row's input hash plus the tool version:
@@ -18,15 +17,12 @@
 //!   other rows of [`class_of`]) keys on the whole tree, the base it compares with (`PADDOCK_BASE_REF` or `origin/main`: its TIP for a row
 //!   that reads the base's files (`Reads::Base` in the row table, [`crate::gate_rows::ROWS`]), and `merge-base(HEAD, base)` for a row that reads only the tree,
 //!   `Reads::Tree`), the CI markers it reads and the day (waivers expire by date);
-//! - the member gate's tests (`tests <ws>`): a Cargo row's inputs plus what the tests read outside them ([`TEST_READS`]); a workspace
+//! - the host tests (`tests <ws>`): a Cargo row's inputs plus what the tests read outside them ([`TEST_READS`]); a workspace
 //!   whose tests read the whole repository ([`TESTS_READ_REPO`]) keys on the whole tree.
 //!
-//! **A train** (user, 2026-11-25): the integrator's member gate on a train head (`./dev merge check --gates`) reuses each member's own
-//! green rows, stored when the member's author ran the same gate on the member branch. A row hits when the train's inputs of that row
-//! are the ones the member passed: a workspace (and its path dependencies) that only one member touched. It runs again when its
-//! inputs differ from every member's: a workspace two members touched, a conflict resolution or a train fix commit in it, a change to
-//! what its tests read, another tool version, or a member whose own row did not pass (only passes are stored). Repository-wide rows
-//! key on the whole tree, so they always run on the combined tree (ER-8). CI's full run still covers the whole train.
+//! **A merged tree** (user, 2026-11-25): a landing's push check reuses the green rows that a branch's author stored, when the merged
+//! tree's inputs of that row are the ones that passed: a workspace (and its path dependencies) that only this branch touched. A row runs
+//! again when its inputs differ. Repository-wide rows key on the whole tree, so they always run on the merged tree (ER-8).
 //!
 //! **What is stored**: only a green result that ran: a `Clean` row this run measured (never a reused row, a failure, "not measured",
 //! a broken check, an excused row or a skipped one, inactive rows included: ADR 0089). Rows that are never [`Planned::Run`] (skipped,
@@ -39,12 +35,12 @@
 //! runs, with the cause printed). Probes never change what they check (ER-45: `RUSTUP_AUTO_INSTALL=0`).
 //!
 //! **Storage**: `<git common dir>/paddock-pre-push/reuse/<key>.json`, beside the gate's step history (`step-history.jsonl`) and
-//! pass records, so every worktree of the repository sees it: a member's worktree writes, the train's worktree reads. A shared cache
+//! pass records, so every worktree of the repository sees it. A shared cache
 //! (ER-51): its owner is this module (no other code writes or removes there), its size is bounded by [`KEEP`] records of under 1 KB
 //! each, and it is evicted after every run by age ([`MAX_AGE`]) and count ([`KEEP`]). One small file per record, written by temp file
 //! and rename.
 //!
-//! **Switch**: `--no-reuse`, or `PADDOCK_NO_REUSE=1` (which also reaches the member gate's child through the environment).
+//! **Switch**: `--no-reuse`, or `PADDOCK_NO_REUSE=1`.
 
 use super::exec::Row;
 use super::gates::Gate;
@@ -102,14 +98,14 @@ const CARGO_PER_WORKSPACE: &[&str] = &[
     ".clippy.toml",
 ];
 
-/// What the member gate's tests read outside their Cargo inputs, found by reading the tests (2026-11-25): crates' and Dyno's tests
+/// What the host tests read outside their Cargo inputs, found by reading the tests (2026-11-25): crates' and Dyno's tests
 /// compare against the shared UI package's generated files, tokens and format cases (`ui/projects/paddock-ui/...`), and Dyno's and
 /// Pitwall's tests read their release workflows (`.gitea/workflows/<app>-release.yml`). A tests row also keys on these, so another
 /// member's change there runs it again.
 pub const TEST_READS: &[&str] = &["ui/projects/paddock-ui", ".gitea"];
 
 /// Workspaces whose tests read the whole repository (the developer tool's contracts, goldens and workflow tests): their tests rows
-/// key on the whole tree, so on a train they always run.
+/// key on the whole tree, so they run again after any change.
 pub const TESTS_READ_REPO: &[&str] = &["tools/paddock-dev"];
 
 /// The variables a repository-wide row reads besides the tree (conformance's base ref and its CI markers).

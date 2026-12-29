@@ -545,22 +545,6 @@ fn a_test_only_change_names_its_package_in_the_graph_record() {
     assert_eq!(p["graph"]["crates"]["targetPackages"], json!({"crates": ["paddock-a"]}), "{p}");
 }
 
-/// The member edits only paddock-a's tests while main changes paddock-a's code: the overlap names the crate, and the `overlap-tests` row
-/// runs it. Positive control: main changing another crate overlaps nothing.
-#[test]
-fn a_member_that_edits_only_a_crates_tests_overlaps_main_changing_that_crates_code() {
-    use crate::pre_push::overlap::{Overlap, of_plans};
-    let member = crates_test_only_plan("paddock-a::it");
-    let main = json!({"all": false, "crates": true, "apps": [], "packages": {"crates": ["paddock-a", "paddock-b"]}});
-    let Overlap::Packages(got) = of_plans(&member, &main) else {
-        panic!("not measured")
-    };
-    let named = crate::plan::Members::Named(["paddock-a".to_string()].into());
-    assert_eq!(got, BTreeMap::from([("crates".to_string(), named)]), "{got:?}");
-    let other = json!({"all": false, "crates": true, "apps": [], "packages": {"crates": ["paddock-b"]}});
-    assert_eq!(of_plans(&member, &other), Overlap::Packages(BTreeMap::new()));
-}
-
 /// Decision 861 of 2026-12-21: the dev tool's whole row is a job of the counting run. `paddock-dev` declares `graph.whole`, so whatever
 /// reaches it (a plumbing change that would be its smoke set, a test-only change that would be its affected targets, its code) plans the
 /// project in full, and a change that reaches only an app does not plan it. Controls: without the declaration the same reaches narrow it

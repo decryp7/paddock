@@ -73,7 +73,7 @@ pub fn run(root: &Path, git: &Git, merge: &Merge, heavy: bool, runner: &dyn Runn
         }
     };
     // A heavy generator (it builds a workspace: minutes, and again for every merge of a train) is deferred to the one
-    // `./dev gen check --base origin/main` that runs beside the member gate: its due set is the union of every merge's, so nothing a merge
+    // `./dev gen check --base origin/main`: its due set is the union of every merge's, so nothing a merge
     // made due is left unchecked, and a stale file there still names its generator and inputs (ER-36, ER-20; docs/benchmarks.md).
     let due = reg.due(&changed);
     let deferred: Vec<String> = if heavy {
@@ -115,7 +115,7 @@ pub fn run(root: &Path, git: &Git, merge: &Merge, heavy: bool, runner: &dyn Runn
 }
 
 /// Why the checkout is not the merge result, and the next step: `None` when HEAD's tree is the merge's and nothing tracked is
-/// modified. A check that reads files (the generator checks, the member gate) is meaningless on any other checkout (ER-33).
+/// modified. A check that reads files (the generator checks) is meaningless on any other checkout (ER-33).
 pub(super) fn checkout_problem(git: &Git, merge: &Merge) -> Option<(String, String)> {
     let head_tree = match git.text(&["rev-parse", "HEAD^{tree}"]) {
         Ok(t) => t.trim().to_string(),

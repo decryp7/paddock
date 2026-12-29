@@ -4,19 +4,16 @@
 //! - `Hunks-dropped: <path>: <reason>` (a folder with a trailing slash covers the files under it)
 //! - `Reverted: <path>: <reason>` (answers a backwards finding; `Hunks-dropped` does too)
 //!
-//! and the facts `./dev merge member` writes into a train merge it makes (a user decision of 2026-11-27: readers had parsed
+//! and the facts a tool writes into a merge it makes (a user decision of 2026-11-27: readers had parsed
 //! the free-text merge subject, and that needed three fix rounds):
 //!
 //! - `Paddock-Member: <member branch>`, `Paddock-Sync-Ref: sync/<member>/<short sha>` (a sync ref was merged), `Paddock-Sync-Sha:
 //!   <full sha of the member commit>` and `Paddock-Reland: <revert sha>` (one per re-landed revert).
 //!
-//! [`merge_member`] is the ONE reader of them: every reader of a train merge (the sync-member own-revert logic, the trial reader,
-//! the stale-base check, `--write-reverted`) calls it. The trailers come from git's own parser (`%(trailers:only,unfold)` in the
+//! [`merge_member`] is the ONE reader of them: every reader of such a merge calls it. The trailers come from git's own parser (`%(trailers:only,unfold)` in the
 //! `--format` of the call that reads the commit, [`TRAILERS_FORMAT`], so no process is started for them and no regex reads the text);
 //! only a merge made by hand, without them, falls back to the old reading of its subject.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
-
-use crate::git::short;
 
 /// The `--format` placeholder that gives a commit's trailer block, as git's own parser reads it: `Key: value` lines of the last
 /// paragraph when it is a trailer block, unfolded; empty when there is none.
@@ -69,7 +66,7 @@ fn values<'t>(trailers: &'t str, key: &str) -> impl Iterator<Item = &'t str> {
 }
 
 /// The member of a train merge: the trailers first (`trailers` is the output of [`TRAILERS_FORMAT`] for the merge commit), the old
-/// reading of the merge `subject` only when `Paddock-Member` is missing (a merge made by hand, or before `merge member`).
+/// reading of the merge `subject` only when `Paddock-Member` is missing (a merge made by hand).
 pub fn merge_member(subject: &str, trailers: &str) -> MergeMember {
     let from = values(trailers, MEMBER).next();
     MergeMember {
@@ -85,26 +82,10 @@ pub fn merge_member(subject: &str, trailers: &str) -> MergeMember {
     }
 }
 
-/// The scratch ref the sync tip is pushed to for the trial: `sync/<member>/<short sha of the synced commit>`. A new commit is a new
-/// ref, so no push replaces one. `merge check --gates` finds the trial by the same name ([`crate::merge_check`]'s member trial).
-pub fn sync_ref(member: &str, synced_sha: &str) -> String {
-    format!("sync/{member}/{}", short(synced_sha))
-}
-
-/// `sync/<member>/<sha>` as `(member, sha)`: a last component of 7 to 40 hex digits (a short sha as git prints it, up to a full one;
-/// [`sync_ref`] writes nine). A flat `sync/<member>` (no sha) is `None`.
+/// `sync/<member>/<sha>` as `(member, sha)`: a last component of 7 to 40 hex digits (a short sha as git prints it, up to a full one). A flat `sync/<member>` (no sha) is `None`.
 pub fn split_sync_ref(reference: &str) -> Option<(&str, &str)> {
     let (member, sha) = reference.strip_prefix("sync/")?.rsplit_once('/')?;
     ((7..=40).contains(&sha.len()) && sha.bytes().all(|b| b.is_ascii_hexdigit()) && !member.is_empty()).then_some((member, sha))
-}
-
-/// Whether `arg` (a branch, with or without `origin/`) is in the `sync/` namespace but is not `sync/<member>/<sha>`: a flat
-/// `sync/<member>`, which clashes with the nested ref (git cannot hold a ref and a folder of one name) and, given as a member, would
-/// be written into `Paddock-Member` as it is. [`named`] and [`member_key`](crate::merge_check::trial_dispatch::member_key) read only
-/// the nested form as a sync ref.
-pub fn is_flat_sync_ref(arg: &str) -> bool {
-    let name = arg.strip_prefix("origin/").unwrap_or(arg);
-    name.starts_with("sync/") && split_sync_ref(name).is_none()
 }
 
 /// The member a ref names: the branch (`origin/` dropped), and for `sync/<member>/<hex>` the member's own branch and the ref.
@@ -119,7 +100,6 @@ pub struct Named {
 /// What `arg` (a branch, a remote branch or a `sync/<member>/<hex>` ref) names.
 pub fn named(arg: &str) -> Named {
     let name = arg.strip_prefix("origin/").unwrap_or(arg);
-    // `sync/<member>/<short sha>` is the one spelling [`sync_ref`] writes and reads.
     match split_sync_ref(name) {
         Some((member, _)) => Named {
             branch: member.to_string(),
@@ -132,7 +112,7 @@ pub fn named(arg: &str) -> Named {
     }
 }
 
-/// The trailer lines every tool-made train merge carries (`merge member`, the trial's merge, the queue's): the writer side of
+/// The trailer lines every tool-made merge carries (a landing's, a trial's): the writer side of
 /// [`merge_member`], so they cannot drift.
 pub fn member_lines(who: &Named, sha: &str, relands: &[String]) -> Vec<String> {
     let mut lines = vec![format!("{MEMBER}: {}", who.branch)];
@@ -145,7 +125,7 @@ pub fn member_lines(who: &Named, sha: &str, relands: &[String]) -> Vec<String> {
 }
 
 /// The `Reverted:` lines for a re-land: one per file the revert changed, so the merge check accepts the member's re-add of work the
-/// target took out. The one generator of them (`merge member --reland` and the trial's merge).
+/// target took out. The trial's merge writes them.
 pub fn reland_lines(revert: &str, files: &[String]) -> Vec<String> {
     files
         .iter()
@@ -261,28 +241,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_sync_name_that_is_not_member_slash_sha_is_flat() {
-        for flat in [
-            "sync/feat/x",
-            "origin/sync/feat/x",
-            "sync/feat/x/notasha",
-            "sync/x",
-            "sync/feat/x/abc123",
-        ] {
-            assert!(is_flat_sync_ref(flat), "{flat}");
-        }
-        for fine in [
-            "feat/x",
-            "origin/feat/x",
-            "synced/x",
-            "sync/feat/x/012345678",
-            "origin/sync/feat/x/0123456",
-        ] {
-            assert!(!is_flat_sync_ref(fine), "{fine}");
-        }
-    }
-
-    #[test]
     fn a_sync_ref_splits_into_member_and_sha_and_a_flat_one_does_not() {
         assert_eq!(split_sync_ref("sync/feat/x/012345678"), Some(("feat/x", "012345678")));
         assert_eq!(split_sync_ref("sync/feat/x"), None);
@@ -290,8 +248,6 @@ mod tests {
         assert_eq!(split_sync_ref("sync/feat/012345"), None, "six digits are not a short sha");
         assert_eq!(split_sync_ref(&format!("sync/feat/{}", "a".repeat(41))), None);
         assert_eq!(split_sync_ref("feat/x/012345678"), None);
-        let made = sync_ref("feat/x", "0123456789abcdef0123456789abcdef01234567");
-        assert_eq!(split_sync_ref(&made), Some(("feat/x", "012345678")));
     }
 
     #[test]

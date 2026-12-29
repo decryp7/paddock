@@ -3,8 +3,8 @@
 //!
 //! Git falls back silently to its text merge when a driver named in `.gitattributes` is not configured, so a clone that never ran
 //! `./dev hooks install` conflicted on files the drivers merge cleanly (`conformance/paddock.ci.json`, the generated lists). Every merge
-//! the tool makes ([`crate::git::merge_tree_args`] for `git merge-tree`; [`merge_prefix`] for `git merge` in a checkout: `ready-check`,
-//! `merge member`, `merge reland`, the queue) reads this table, not the clone's configuration.
+//! the tool makes ([`crate::git::merge_tree_args`] for `git merge-tree`; [`merge_prefix`] for `git merge` in a checkout: `./dev land`,
+//! the trials) reads this table, not the clone's configuration.
 
 use crate::git::Git;
 use std::path::Path;
@@ -126,49 +126,9 @@ pub fn merge_prefix(root: &Path, exe: Option<&str>) -> Result<Vec<String>, Strin
     Ok(exe.map(config_args).unwrap_or_default())
 }
 
-/// The test merge of `sha` into the checkout at `root` (`git merge --no-commit --no-ff`; what `ready-check` runs in its lane) with the
-/// drivers passed explicitly, `identity` being the `-c` pairs for the merge commit. An unknown driver is an error and nothing is merged.
-pub fn merge_no_commit(git: &Git, root: &Path, exe: Option<&str>, identity: &[&str], sha: &str) -> Result<crate::git::Out, String> {
-    let prefix = merge_prefix(root, exe)?;
-    let mut args: Vec<&str> = identity.iter().copied().chain(prefix.iter().map(String::as_str)).collect();
-    args.extend(["merge", "--no-commit", "--no-ff", sha]);
-    git.output(&args).map_err(|e| e.to_string())
-}
-
-/// The files `git merge` says it resolved from a recorded resolution (`rerere.enabled`; "Resolved '<path>' using previous resolution.")
-/// in git's output. With `rerere.autoupdate=false` (what `./dev hooks install` sets) the file is changed but not staged and the merge
-/// still stops, so a tool that reports a conflict names these files: a replayed resolution is looked at, never committed in silence.
-pub fn replayed_resolutions(git_output: &str) -> Vec<String> {
-    git_output
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("Resolved '")?.strip_suffix("' using previous resolution."))
-        .map(String::from)
-        .collect()
-}
-
-/// The sentence a conflict report adds when git replayed recorded resolutions, empty when none.
-pub fn replayed_note(git_output: &str) -> String {
-    let files = replayed_resolutions(git_output);
-    if files.is_empty() {
-        return String::new();
-    }
-    format!(
-        " git (rerere) replayed a recorded resolution in {}: it is in the file but not staged and not committed. Look at each file, then `git add` it.",
-        files.join(", ")
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn replayed_resolutions_are_named_from_gits_lines() {
-        let out = "Auto-merging a\nResolved 'docs/x.toml' using previous resolution.\nResolved 'b c' using previous resolution.\nCONFLICT (content): Merge conflict in a\n";
-        assert_eq!(replayed_resolutions(out), ["docs/x.toml", "b c"]);
-        assert!(replayed_note(out).contains("docs/x.toml, b c"));
-        assert_eq!(replayed_note("CONFLICT (content): Merge conflict in a\n"), "");
-    }
 
     /// Real inputs (ER-33): the repository's own `.gitattributes` passes, and hiding any driver it uses turns the check red.
     #[test]

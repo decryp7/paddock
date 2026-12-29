@@ -34,7 +34,7 @@ fn a_whole_row_name_and_a_first_word_both_select() {
 /// had to pass `--no-static`). A typo, a whole name of an unplanned workspace and an empty plan stay errors.
 #[test]
 fn a_known_row_kind_that_nothing_reaches_is_a_skip_with_a_reason_and_the_others_still_run() {
-    let got = select_rows(rows(), &["fmt".into(), "tests".into(), "overlap-tests".into()]).unwrap();
+    let got = select_rows(rows(), &["fmt".into(), "tests".into(), "text-audits".into()]).unwrap();
     let ids: Vec<String> = got
         .iter()
         .map(|r| match r {
@@ -42,7 +42,7 @@ fn a_known_row_kind_that_nothing_reaches_is_a_skip_with_a_reason_and_the_others_
             other => panic!("{other:?}"),
         })
         .collect();
-    assert_eq!(ids, ["fmt", "tests", "overlap-tests"]);
+    assert_eq!(ids, ["fmt", "tests", "text-audits"]);
     let reason = match &got[1] {
         Planned::Skip { reason, .. } => reason.text(),
         _ => unreachable!(),

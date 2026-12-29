@@ -33,7 +33,7 @@ pub const DEV_TARGETS_ENV: &str = PADDOCK_DEV_TARGETS.name;
 const HINT: &str = "Run `git config paddock.worktreeRoot <dev-targets>/wt` once in the main checkout (docs/dev-setup.md), or set \
                     PADDOCK_DEV_TARGETS to the folder that holds the worktrees, build folders and scratch.";
 
-/// The environment variable that names the trial scratch folder outright (`ci dispatch --trial`, `ci trial-prune`, `merge sync-member`).
+/// The environment variable that names the trial scratch folder outright (`ci dispatch --trial`, `ci trial-prune`).
 pub const TRIAL_DIR_ENV: &str = PADDOCK_TRIAL_DIR.name;
 
 /// The trial scratch folder (the tool's own clone and askpass program for trial refs): `--trial-dir`, then git config

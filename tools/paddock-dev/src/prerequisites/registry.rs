@@ -20,7 +20,7 @@ pub enum Scope {
     Start,
 }
 
-/// When `./dev worktree add` and `merge sync-member` make it.
+/// When `./dev worktree add` makes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum When {
     /// By every `worktree add` (cheap: a clone from a cache, a small file).

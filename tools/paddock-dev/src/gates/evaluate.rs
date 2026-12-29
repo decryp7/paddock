@@ -298,7 +298,7 @@ pub fn evaluate(input: &Input) -> Outcome {
     }
     out.register_errors = reg_errors.len();
     // The approvals (`approved` of every entry) have one reader and one policy: `paddock_approvals`. An entry the branch adds (the
-    // base register lacks it) without approval is a warning at a push and an error at the member gate and landing.
+    // base register lacks it) without approval is a warning at a push and an error at a landing.
     if let Some(t) = &input.register_text {
         approvals(t, input.base_register_text.as_deref(), input.stage, &mut out);
     }

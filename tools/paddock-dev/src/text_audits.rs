@@ -16,7 +16,7 @@
 //! `reads` are repository-relative paths or globs (`*` stays in a folder, `**` crosses folders, [`crate::gates::tree::glob_regex`]).
 //! Who reads the declarations: the planner puts the audits a change reaches into the plan as `textAudits` (so `./dev plan --explain`
 //! shows them), `./dev plan --ci` prints a `::notice::` for each one of an inactive app (CI runs nothing of that app: the test is NOT
-//! MEASURED there), the push and member gate run exactly those tests locally for an inactive app (`text-audits`), and conformance C189
+//! MEASURED there), the push gate runs exactly those tests locally for an inactive app (`text-audits`), and conformance C189
 //! fails when a test reads an outside path that is declared nowhere.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
@@ -192,7 +192,7 @@ pub fn from_plan(plan: &Value) -> Vec<Reached> {
 /// `contract` is the app's, for who tests it in full ([`crate::active_apps::tested_by`]).
 pub fn not_measured_line(app: &str, test: &str, files: &[String], contract: &Value) -> String {
     format!(
-        "{app}: text audit `{test}` NOT MEASURED in CI: {app} is inactive ({}), and this change touches files it reads as text: {}; the member gate and `./dev check --pre-push` run it (row `text-audits`), and in full it is run by {}",
+        "{app}: text audit `{test}` NOT MEASURED in CI: {app} is inactive ({}), and this change touches files it reads as text: {}; `./dev check --pre-push` runs it (row `text-audits`), and in full it is run by {}",
         crate::active_apps::FILE,
         files.join(", "),
         crate::active_apps::tested_by(Some(contract))

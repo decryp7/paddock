@@ -99,8 +99,7 @@ pub fn package_filter(plan: &Value, graph: &RepoGraph, cargo_dir: &str, project:
     }
 }
 
-/// The nextest filterset (`package(=a) | package(=b)`) of the named packages: the one spelling of it ([`package_filter`] and the
-/// `overlap-tests` row of `check --pre-push`).
+/// The nextest filterset (`package(=a) | package(=b)`) of the named packages: the one spelling of it ([`package_filter`]).
 pub fn package_filterset(names: &[String]) -> String {
     names.iter().map(|n| format!("package(={n})")).collect::<Vec<_>>().join(" | ")
 }

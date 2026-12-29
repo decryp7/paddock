@@ -1,5 +1,5 @@
-//! `./dev branches open` on a real git repository: one branch in main, one in an open train, one open with a green record and one open
-//! and stale, plus the budget (rule 85) and the cut-off lines `merge ready-check` prints.
+//! `./dev branches open` on a real git repository: one branch in main, one open with a green record and one open and stale, plus
+//! the budget (rule 85).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
 use std::cell::Cell;
@@ -41,7 +41,7 @@ fn commit_on(dir: &Path, parent: &str, name: &str, date: u64) -> String {
     sha
 }
 
-/// The repository: `origin/main`; `in-main` (merged into main); `train/t` with `in-train` below it; `open-green` and `open-stale` on
+/// The repository: `origin/main`; `in-main` (merged into main); `open-green` and `open-stale` on
 /// their own; and `sync/x`, a tool's ref that is never listed.
 struct Fixture {
     dir: tempfile::TempDir,
@@ -60,8 +60,6 @@ fn fixture() -> Fixture {
         NOW - 20 * DAY,
         &["update-ref", "refs/remotes/origin/main", "refs/remotes/origin/in-main"],
     );
-    commit_on(p, "origin/main", "in-train", NOW - 2 * DAY);
-    commit_on(p, "origin/in-train", "train/t", NOW - DAY);
     let green_head = commit_on(p, "origin/main", "open-green", NOW - 3 * DAY);
     commit_on(p, "origin/main", "open-stale", NOW - 12 * DAY);
     commit_on(p, "origin/main", "sync/x", NOW - DAY);
@@ -73,17 +71,12 @@ struct Counted<'a> {
     real: Real<'a>,
     green: String,
     listed: Cell<usize>,
-    merged: Cell<usize>,
 }
 
 impl Source for Counted<'_> {
     fn not_in_base(&self, base: &str) -> Result<Vec<Listed>, String> {
         self.listed.set(self.listed.get() + 1);
         self.real.not_in_base(base)
-    }
-    fn merged_into(&self, train: &str) -> Result<String, String> {
-        self.merged.set(self.merged.get() + 1);
-        self.real.merged_into(train)
     }
     fn worktrees(&self) -> Result<String, String> {
         Ok(format!(
@@ -100,6 +93,10 @@ impl Source for Counted<'_> {
     }
 }
 
+fn open_branches(src: &dyn Source, base: &str, now: u64, with_trials: bool) -> Result<Vec<Open>, String> {
+    open_among(src, &src.not_in_base(base)?, base, now, with_trials)
+}
+
 fn counted(f: &Fixture) -> Counted<'_> {
     Counted {
         real: Real {
@@ -109,7 +106,6 @@ fn counted(f: &Fixture) -> Counted<'_> {
         },
         green: f.green_head.clone(),
         listed: Cell::new(0),
-        merged: Cell::new(0),
     }
 }
 
@@ -119,7 +115,7 @@ fn only_the_open_branches_are_listed_each_with_its_standing_owner_and_record() {
     let src = counted(&f);
     let open = open_branches(&src, "origin/main", NOW, false).unwrap();
     let names: Vec<&str> = open.iter().map(|o| o.name.as_str()).collect();
-    // `in-main` is in main, `in-train` is in the open train, `train/t` and `sync/x` are the tools' refs: none is listed.
+    // `in-main` is in main, `sync/x` is a tool's ref: neither is listed.
     assert_eq!(names, ["open-green", "open-stale"], "{open:?}");
     let green = &open[0];
     assert_eq!(green.standing, Standing::Candidate);
@@ -137,25 +133,44 @@ fn only_the_open_branches_are_listed_each_with_its_standing_owner_and_record() {
     );
 }
 
-/// Positive controls (ER-33): hide each signal and its branch changes class. A record makes the stale one a candidate; a recent commit
-/// makes it work in progress; the train that holds `in-train` going away makes it open.
+/// Positive controls (ER-33): hide each signal and its branch changes class. A recent commit makes the stale one work in progress, and a branch
+/// that main loses is open.
 #[test]
 fn each_signal_moves_a_branch_between_the_classes() {
     let f = fixture();
     let src = counted(&f);
     let later = open_branches(&src, "origin/main", NOW - 11 * DAY, false).unwrap();
     assert_eq!(later.iter().find(|o| o.name == "open-stale").unwrap().standing, Standing::Working);
-    // The train ref removed: its branch is open, and unrecorded and 2 days old it is work in progress.
-    git(f.dir.path(), NOW, &["update-ref", "-d", "refs/remotes/origin/train/t"]);
+    let root = git(f.dir.path(), NOW, &["rev-parse", "origin/main~1"]);
+    git(f.dir.path(), NOW, &["update-ref", "refs/remotes/origin/main", &root]);
     let open = open_branches(&counted(&f), "origin/main", NOW, false).unwrap();
     let names: Vec<&str> = open.iter().map(|o| o.name.as_str()).collect();
-    assert_eq!(names, ["in-train", "open-green", "open-stale"], "{open:?}");
-    assert_eq!(open[0].standing, Standing::Working);
+    assert_eq!(names, ["in-main", "open-green", "open-stale"], "{open:?}");
 }
 
-/// Rule 85: one `for-each-ref` for every branch, one more for the one open train, whatever the number of branches.
+/// What `ci trial-verdict` answers, by its state and its exit code: one contradicts the other, and it is no answer.
 #[test]
-fn the_refs_cost_one_git_start_plus_one_per_open_train() {
+fn a_trial_is_green_only_when_the_state_and_the_exit_code_say_so() {
+    let said = |state: &str| format!("::notice::looked\n{{\"ok\": true, \"state\": \"{state}\"}}\n");
+    assert_eq!(trial_said(Some(0), &said("green")), Ok(true));
+    for (state, code) in [("red", 5), ("running", 6), ("no-run", 6)] {
+        assert_eq!(trial_said(Some(code), &said(state)), Ok(false), "{state}");
+    }
+    for (state, code) in [
+        ("green", Some(5)),
+        ("green", None),
+        ("red", Some(0)),
+        ("not-measured", Some(6)),
+        ("purple", Some(0)),
+    ] {
+        assert!(trial_said(code, &said(state)).is_err(), "{state} {code:?}");
+    }
+    assert!(trial_said(Some(0), "").is_err());
+}
+
+/// Rule 85: one `for-each-ref`, whatever the number of branches.
+#[test]
+fn the_refs_cost_one_git_start() {
     let f = fixture();
     for n in 0..10 {
         commit_on(f.dir.path(), "origin/main", &format!("extra-{n}"), NOW - DAY);
@@ -163,29 +178,7 @@ fn the_refs_cost_one_git_start_plus_one_per_open_train() {
     let src = counted(&f);
     let open = open_branches(&src, "origin/main", NOW, false).unwrap();
     assert_eq!(open.len(), 12);
-    assert_eq!((src.listed.get(), src.merged.get()), (1, 1));
-}
-
-#[test]
-fn the_cutoff_offers_candidates_and_asks_keep_or_drop_for_stale_ones() {
-    let f = fixture();
-    let open = open_branches(&counted(&f), "origin/main", NOW, false).unwrap();
-    let lines = cutoff_lines(&open);
-    assert_eq!(lines.len(), 2, "{lines:?}");
-    assert!(lines[0].starts_with("candidate: open-green  "), "{}", lines[0]);
-    assert!(
-        lines[0].contains("implementer:topic") && lines[0].contains("green pre-push"),
-        "{}",
-        lines[0]
-    );
-    assert!(
-        lines[1].starts_with("stale: open-stale  ") && lines[1].contains("keep or drop?"),
-        "{}",
-        lines[1]
-    );
-    assert!(lines[1].contains("git push origin --delete open-stale"), "{}", lines[1]);
-    // A working branch is neither.
-    assert!(cutoff_lines(&open_branches(&counted(&f), "origin/main", NOW - 11 * DAY, false).unwrap()).len() == 1);
+    assert_eq!(src.listed.get(), 1);
 }
 
 #[test]

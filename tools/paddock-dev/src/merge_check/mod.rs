@@ -9,8 +9,8 @@
 //! 4. files taken whole from one parent although the other changed them too ([`whole_file`]); answered by `Hunks-dropped`;
 //!    and lines the target removed since the merge base that the result brings back ([`readded`], decision 408: a merge driver
 //!    that kept a section the target reverted); answered by `Reverted: <path>: <reason>`;
-//!    (and a member built on a merge the target reverted: [`reverted_base`], a `::warning::` per merge, report-only; the push gate's
-//!    same look at each merge of the pushed range, [`merged_intake`]);
+//!    (and work that the merge loses because one of its sides had undone it: [`merged_intake`], a refusal of its own beside the
+//!    detectors);
 //! 5. a stale workspace-hack, which no merge message can excuse ([`hakari`]): the fix is `cargo hakari generate` (the check compares the
 //!    generated file only; refreshing the lockfiles is the author's step and is not verified).
 //!
@@ -41,40 +41,28 @@
 mod backwards;
 pub mod branches_open;
 mod command;
-mod gates;
 mod generated;
 pub mod generator_step;
 mod hakari;
 mod hunks;
-pub mod join_rows;
 mod lost_test_check;
 mod many;
-pub mod member;
-pub mod member_commit;
-pub mod member_rule54;
-pub mod member_slow;
-mod member_trial;
 pub mod merged_intake;
 mod readded;
-pub mod ready_check;
 mod reland;
-pub mod reland_branch;
 mod report;
 mod request;
 pub(crate) mod reverted_base;
-mod stale_base;
-mod static_rows;
 mod steps;
-pub mod sync_member;
 pub(crate) mod testnames;
 pub mod tool_merge;
-pub mod trial_dispatch;
+mod undone_work;
 mod whole_file;
 pub use command::{command, command_json};
 pub use many::{check_many, main_commit, merges_not_in};
 use report::{clean_report, findings_text, not_measured};
+use request::resolve;
 pub use request::{answer_lines, check_synthetic};
-use request::{resolve, write_reverted_step};
 use steps::check;
 
 use crate::git::{AutoMerge, Git, short};
@@ -202,6 +190,17 @@ impl Merge {
         self.target_name = target.into();
         self.member_name = member.into();
         self
+    }
+
+    /// What [`merged_intake`] is asked about this merge; `heads` are the heads of the branches it is on. A merge that conflicts has no tree.
+    fn asked<'a>(&'a self, heads: &'a [String]) -> merged_intake::Asked<'a> {
+        merged_intake::Asked {
+            label: &self.label,
+            parents: &self.parents,
+            commit: self.commit.as_deref(),
+            tree: Some(self.tree.as_str()).filter(|t| !t.is_empty()),
+            heads,
+        }
     }
 
     /// What a check of this merge is about: the merge commit and its tree, or (before it exists) the two parents joined by `+`.
@@ -373,26 +372,11 @@ pub struct Request {
     /// Also run the heavy generators the merge made due (`--heavy-generators`); by default they are named as deferred to the final
     /// `./dev gen check --base origin/main` ([`generator_step::run`]).
     pub heavy_generators: bool,
-    /// Run the member gate (`./dev check --pre-push --member-gate --base <merge>^1`) on the merge (the commit form only; the checkout must be
-    /// the merge result). ADR 0098 WP-1; blocks ([`gates::ENFORCED`] is true).
-    pub gates: bool,
-    /// Write the merge message with the `Reverted:` lines a re-land explains to this file ([`reland`]; findings only).
-    pub write_reverted: Option<PathBuf>,
-    /// `--old-base-anyway <reason>`: let a member that lacks the train's base through, and print the reason ([`stale_base`]).
-    pub old_base_anyway: Option<String>,
-    /// `--no-trial <reason>`: with `gates`, do not read the member's own CI trial run, and print the reason ([`member_trial`]).
-    pub no_trial: Option<String>,
-    /// `--no-rule54 <reason>`: with `gates`, do not require the member's rule 54 trial (the apps it reaches switched on), and print the reason ([`member_rule54`], decisions 281 and 306).
-    pub no_rule54: Option<String>,
-    /// `--gates-base <ref>`: the base the member gate measures from, instead of the merge's first parent. A member's gate plans only
-    /// that member's delta; the final gate of a train with `--gates-base origin/main` plans the whole train's rows, so the rows the push
-    /// hook will ask for already have a pass on this tree and are reused, not run again (user, 2026-11-26).
-    pub gates_base: Option<String>,
 }
 
 impl Request {
-    /// The detectors alone, on the merge `commit` of the repository at `root`: no generator check, no member gate. Whoever wants more sets
-    /// that field of it.
+    /// The detectors alone, on the merge `commit` of the repository at `root`: no generator check. Whoever wants more sets that field of
+    /// it.
     pub fn of_commit(root: &Path, commit: &str) -> Request {
         Request {
             root: Some(root.to_path_buf()),
@@ -401,17 +385,11 @@ impl Request {
             target: None,
             generators: false,
             heavy_generators: false,
-            gates: false,
-            write_reverted: None,
-            old_base_anyway: None,
-            no_trial: None,
-            no_rule54: None,
-            gates_base: None,
         }
     }
 }
 
-/// The steps after the detectors (the generator checks, the member gate), each under its own key of the JSON.
+/// The steps after the detectors (the generator checks, the undone work), each under its own key of the JSON.
 #[derive(Default)]
 struct Steps(Vec<(&'static str, generator_step::Step)>);
 
@@ -427,7 +405,7 @@ impl Steps {
         (!self.0.is_empty()).then(|| self.0.iter().map(|(_, s)| s.text.join("\n")).collect::<Vec<_>>().join("\n"))
     }
 
-    /// A stale file or a failing gate beats a step that could not look; `Ok` when none says more.
+    /// A stale file or lost work beats a step that could not look; `Ok` when none says more.
     fn exit(&self) -> Exit {
         let all: Vec<Exit> = self.0.iter().map(|(_, s)| s.exit).collect();
         [Exit::Findings, Exit::NotMeasured]
@@ -445,48 +423,9 @@ impl Steps {
 /// The merge's label, its findings, the steps after the detectors and the outcome as the wire object (with its evidence).
 type Checked = (String, Vec<Finding>, Steps, serde_json::Value);
 
-/// Runs `a` and `b` at the same time and returns both results: the member gate beside the generated-file check, so the integrator waits
-/// for the longer one. Each closure runs on a thread of its own inside one scope, so neither outlives the call.
-fn both<A: Send, B: Send>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B + Send) -> (A, B) {
-    std::thread::scope(|s| {
-        let hb = s.spawn(b);
-        let ra = a();
-        let rb = hb.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
-        (ra, rb)
-    })
-}
-
 #[cfg(test)]
 mod merge_tests {
-    use super::{Finding, Kind, Merge, both, findings_text};
-    use std::sync::{Condvar, Mutex};
-
-    /// The member gate and the generated-file check run at the same time (user, 2026-11-26): each closure announces that it started and
-    /// waits (bounded only as a hang detector, ER-12) until the other has started too. A serial `both` would never let the second start
-    /// while the first waits, so the wait would end at its bound and the assertion below would fail: the test sees overlap by construction,
-    /// not by timing. The results come back in call order.
-    #[test]
-    fn both_runs_the_two_closures_at_the_same_time_and_returns_their_results_in_order() {
-        let started = (Mutex::new(0u32), Condvar::new());
-        let meet = |me: &'static str| {
-            let mut n = started.0.lock().unwrap();
-            *n += 1;
-            started.1.notify_all();
-            let (n, timeout) = started.1.wait_timeout_while(n, paddock_testkit::HANG_GUARD, |n| *n < 2).unwrap();
-            (me, *n, timeout.timed_out())
-        };
-        let (a, b) = both(|| meet("generators"), || meet("gates"));
-        assert_eq!((a.0, b.0), ("generators", "gates"), "the results keep the call order");
-        assert!(!a.2 && !b.2, "each saw the other start while it was itself in flight: {a:?} {b:?}");
-        assert_eq!((a.1, b.1), (2, 2));
-    }
-
-    /// A panic in either closure reaches the caller (a failed step is never silently dropped).
-    #[test]
-    #[should_panic(expected = "the gates step broke")]
-    fn a_panic_in_the_second_closure_reaches_the_caller() {
-        let _ = both(|| 1, || -> u8 { panic!("the gates step broke") });
-    }
+    use super::{Finding, Kind, Merge, findings_text};
 
     #[test]
     fn a_new_merge_names_its_parents_by_short_id_and_has_no_message_or_commit() {

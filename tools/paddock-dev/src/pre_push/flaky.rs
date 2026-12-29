@@ -1,6 +1,6 @@
 //! A FLAKY test of a host-test row against the change's reach (ER-12, user decision 292, 2026-12-07).
 //!
-//! The push gate (`./dev check --pre-push`) and the member sync and gate (`merge sync-member`, `merge check --gates`) run the host tests
+//! The push gate (`./dev check --pre-push`) runs the host tests
 //! with `retries = 1` and `flaky-result = "fail"`, so a test that failed once and passed its retry ends the row non-zero. ER-12 says
 //! such a FLAKY test blocks only a change that touches the test or its source; CI already grades that
 //! ([`crate::ci_runs::green::grade_flaky`]). This is the same grade for the local rows, on the same definition of the reach

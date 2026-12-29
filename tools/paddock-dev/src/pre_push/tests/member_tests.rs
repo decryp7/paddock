@@ -27,10 +27,7 @@ fn member() -> Facts {
 /// control: a change of no input of the tool with the workspace named by packages plans no tests row for it.
 #[test]
 fn a_workspace_reached_in_full_is_tested_whole_though_no_file_of_its_own_changed() {
-    let mut dev = Facts {
-        member_gate: false,
-        ..facts()
-    };
+    let mut dev = facts();
     dev.test_filters.insert("tools/paddock-dev".into(), String::new());
     let whole = json!({"conformance": true, "apps": [], "packages": {"tools/paddock-dev": [], "crates": ["paddock-proc"]}});
     let planned = plan_gates(&whole, &change(&["dev"]), &dev);
@@ -54,14 +51,10 @@ fn a_workspace_reached_in_full_is_tested_whole_though_no_file_of_its_own_changed
     );
 }
 
-/// ER-33, build decision 255: every row that runs nextest (`tests <ws>`, the developer's push and the member gate alike; `overlap-tests <ws>`
-/// is built by the same `tests_gate`) reads the not-measured file; a row of another kind does not. Delete the flag in `tests_gate` and this goes red (call site, rule 106: `gates::tests_gate`).
+/// ER-33, build decision 255: every row that runs nextest (`tests <ws>`) reads the not-measured file; a row of another kind does not. Delete the flag in `tests_gate` and this goes red (call site, rule 106: `gates::tests_gate`).
 #[test]
 fn every_nextest_row_reads_the_not_measured_file_and_no_other_row_does() {
-    let mut facts = Facts {
-        member_gate: false,
-        ..member()
-    };
+    let mut facts = member();
     facts
         .test_filters
         .insert("tools/paddock-dev".into(), "package(=paddock-dev)".into());
@@ -80,10 +73,7 @@ fn every_nextest_row_reads_the_not_measured_file_and_no_other_row_does() {
 /// from the facts); no other row does. Delete the assignment in `tests_gate` and this goes red (call site, rule 106: `gates::tests_gate`).
 #[test]
 fn every_nextest_row_carries_the_flaky_grading_with_its_workspace_and_no_other_row_does() {
-    let mut facts = Facts {
-        member_gate: false,
-        ..member()
-    };
+    let mut facts = member();
     facts
         .test_filters
         .insert("tools/paddock-dev".into(), "package(=paddock-dev)".into());
@@ -137,16 +127,13 @@ fn the_flaky_tests_outside_the_reach_are_filed_in_the_lessons_file_once() {
 }
 
 /// User decision 164 (2026-11-29): a developer's push runs the host tests of the workspaces it touches, narrowed to the packages the
-/// plan reaches, through the same row builder as the member gate (`ci test-cache run`, so a trusted pass record is reused).
-/// A docs-only change skips them with the reason. The positive control: the member gate plans the same row for the same change.
+/// plan reaches, through the test cache (`ci test-cache run`, so a trusted pass record is reused).
+/// A docs-only change skips them with the reason.
 #[test]
 fn a_developers_push_runs_the_tests_of_the_packages_it_reaches_and_a_docs_change_skips_them() {
-    let mut dev = Facts {
-        member_gate: false,
-        ..member()
-    };
+    let mut dev = member();
     dev.test_filters.insert("tools/paddock-dev".into(), "package(=paddock-dev)".into());
-    // A manifest is a graph input (decision 450), so the row is whole here and equal to the member gate's.
+    // A manifest is a graph input (decision 450), so the row is whole here.
     let c141 = change(&["tools/paddock-dev/src/check/c141.rs", "tools/paddock-dev/Cargo.lock"]);
     let planned = plan_gates(&plan2(), &c141, &dev);
     let g = *run_gates(&planned)
@@ -164,20 +151,6 @@ fn a_developers_push_runs_the_tests_of_the_packages_it_reaches_and_a_docs_change
         !ids(&planned).contains(&"tests crates".to_string()),
         "an untouched workspace is not tested"
     );
-    // The member gate builds the very same row (ER-22: one builder).
-    let member_rows = plan_gates(
-        &plan2(),
-        &c141,
-        &Facts {
-            member_gate: true,
-            ..dev.clone()
-        },
-    );
-    let m = *run_gates(&member_rows)
-        .iter()
-        .find(|g| g.id == "tests tools/paddock-dev")
-        .expect("member row");
-    assert_eq!(m.args, g.args);
     // A docs-only change runs no test and says why.
     let docs = plan_gates(&plan2(), &change(&["tools/paddock-dev/README.md", "docs/x.md"]), &dev);
     assert!(!ids(&docs).iter().any(|i| i.starts_with("tests")), "{:?}", ids(&docs));
@@ -194,10 +167,7 @@ fn a_developers_push_runs_the_tests_of_the_packages_it_reaches_and_a_docs_change
 /// the positive control is the same change with a plan that names its packages.
 #[test]
 fn a_plan_with_no_reach_leaves_the_tests_not_measured() {
-    let dev = Facts {
-        member_gate: false,
-        ..member()
-    };
+    let dev = member();
     let blind = json!({"conformance": true, "apps": []});
     let planned = plan_gates(&blind, &change(&["tools/paddock-dev/src/check/c141.rs"]), &dev);
     assert!(
@@ -210,11 +180,9 @@ fn a_plan_with_no_reach_leaves_the_tests_not_measured() {
     assert!(ids(&seen).contains(&"tests tools/paddock-dev".to_string()), "{:?}", ids(&seen));
 }
 
-/// The train's split (ER-53): the fast set is every row but the host tests, and holds the rows the plan names (fmt, lockfiles,
-/// commit-lint, gates-register, conformance, Clippy, conformance-tests, member-audits); the slow set is the host tests alone; the two
-/// together are the plan.
+/// The slow set is the host tests alone, and a developer's push runs every other row.
 #[test]
-fn the_fast_and_slow_sets_split_the_member_gate_at_the_host_tests() {
+fn the_slow_set_is_the_host_tests_and_nothing_else() {
     use crate::pre_push::train_split::{RowSet, select};
     // The slow rows are the host tests CI runs (`tests <ws>` with a CI home); `text-audits <ws>` (an inactive app's tests that read files
     // as text) has none, so it is fast and stays required locally (decision 550).
@@ -225,7 +193,7 @@ fn the_fast_and_slow_sets_split_the_member_gate_at_the_host_tests() {
     };
     let planned = plan_gates(&plan2(), &change(FILES), &member());
     let all = ids_of_all(&planned);
-    let fast = ids_of_all(&select(planned.clone(), RowSet::Fast));
+    let fast: Vec<String> = all.iter().filter(|id| !crate::gate_rows::is_slow(id)).cloned().collect();
     let slow = ids_of_all(&select(planned, RowSet::Slow));
     assert!(!slow.is_empty() && slow.iter().all(|i| is_host_tests(i)), "{slow:?}");
     assert!(fast.iter().all(|i| !is_host_tests(i)), "{fast:?}");
@@ -288,7 +256,6 @@ fn the_planner_treats_an_inactive_apps_rows_as_the_row_table_declares() {
     use crate::gate_rows::{Inactive, ROWS};
     let off = Facts {
         inactive: Ok(BTreeSet::from(["dyno".to_string()])),
-        overlap: overlap_of("apps/dyno", &["dyno-app"]),
         ..member()
     };
     // The `text-audits` row is planned only for an audit the plan names (decision 270): name one of dyno's.
@@ -351,18 +318,13 @@ fn no_row_starts_a_container_or_a_vm_and_the_linux_rows_are_ci_owned() {
         "tools/paddock-dev/src/a.rs",
         "apps/dyno/crates/dyno-core/src/a.rs",
     ];
-    for member_gate in [false, true] {
-        let f = Facts { member_gate, ..member() };
-        let planned = plan_gates(&plan2(), &change(&files), &f);
+    {
+        let planned = plan_gates(&plan2(), &change(&files), &member());
         for g in run_gates(&planned) {
-            assert!(
-                !g.id.contains("linux"),
-                "{}: a Linux row runs on this Mac (member_gate {member_gate})",
-                g.id
-            );
+            assert!(!g.id.contains("linux"), "{}: a Linux row runs on this Mac", g.id);
             for word in std::iter::once(&g.program).chain(g.args.iter()) {
                 let base = word.rsplit('/').next().unwrap_or(word);
-                assert!(!FORBIDDEN.contains(&base), "{}: starts {base} (member_gate {member_gate})", g.id);
+                assert!(!FORBIDDEN.contains(&base), "{}: starts {base}", g.id);
             }
         }
         assert!(
@@ -421,7 +383,7 @@ fn a_touched_workspace_gets_its_ci_tests_on_the_host_with_heavys_thread_share() 
     );
     let tool = by(&planned, "tests tools/paddock-dev");
     assert!(
-        !tool.args.contains(&"--filter".to_string()) && tool.args.starts_with(&["ci".to_string(), "test-cache".to_string()]),
+        !tool.args.iter().any(|a| a.contains("package(")) && tool.args.starts_with(&["ci".to_string(), "test-cache".to_string()]),
         "{:?}",
         tool.args
     );
@@ -429,13 +391,10 @@ fn a_touched_workspace_gets_its_ci_tests_on_the_host_with_heavys_thread_share() 
 
 /// User decision 450 (2026-12-16, build decision 481b; cost-vs-catch item 4): a developer's push leaves the `graph_` and `tree_` cost
 /// classes (ADR 0121) out of `tests tools/paddock-dev` unless the change reaches the planner's or the graph's inputs
-/// ([`crate::pre_push::gates::WHOLE_TREE_INPUTS`]); the member gate keeps them. The row says so in its notice (ER-33): a narrowed row is
+/// ([`crate::pre_push::gates::WHOLE_TREE_INPUTS`]); CI's `paddock-dev` job runs them. The row says so in its notice (ER-33): a narrowed row is
 /// never a plain pass.
 fn dev_push() -> Facts {
-    let mut f = Facts {
-        member_gate: false,
-        ..member()
-    };
+    let mut f = member();
     f.test_filters.insert("tools/paddock-dev".into(), "package(=paddock-dev)".into());
     f
 }
@@ -512,14 +471,9 @@ fn a_planner_or_graph_input_brings_the_whole_tree_classes_back() {
     );
 }
 
-/// The member gate runs every test, and a workspace without the classes is never narrowed.
+/// A workspace without the classes is never narrowed.
 #[test]
-fn the_member_gate_and_other_workspaces_keep_every_test() {
-    let mut gate = member();
-    gate.member_gate = true;
-    gate.test_filters.insert("tools/paddock-dev".into(), "package(=paddock-dev)".into());
-    let planned = plan_gates(&plan2(), &change(&["tools/paddock-dev/src/light.rs"]), &gate);
-    assert!(!dev_tests_row(&planned).args.iter().any(|a| a.contains("graph_")));
+fn other_workspaces_keep_every_test() {
     let planned = plan_gates(
         &plan2(),
         &change(&["crates/paddock-proc/src/lib.rs", "tools/paddock-dev/src/light.rs"]),

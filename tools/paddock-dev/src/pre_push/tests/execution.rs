@@ -1,6 +1,6 @@
 use super::*;
 
-/// The JSON a reader gets names a failed row's cause and its step log, not the verdict alone (ER-27): `merge sync-member` read only
+/// The JSON a reader gets names a failed row's cause and its step log, not the verdict alone (ER-27): a reader once read only
 /// the verdict, so train z's failed `gates-register` printed no reason and no log. A pass carries neither.
 #[test]
 fn a_failed_row_names_its_cause_and_its_log_in_the_json() {
@@ -283,10 +283,7 @@ fn the_table_names_what_ci_runs_that_this_gate_does_not() {
 fn a_named_not_measured_gate_may_pass_and_the_use_is_logged() {
     let state = tempfile::tempdir().unwrap();
     // A developer's push, on a machine without cargo-xwin: the Windows Clippy is the one row that cannot be measured.
-    let push = Facts {
-        member_gate: false,
-        ..facts()
-    };
+    let push = facts();
     let mut rows = run_all(
         &plan_gates(&plan(), &change(&["crates/a.rs"]), &push),
         &Fake {

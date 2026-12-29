@@ -1,7 +1,6 @@
 //! The push gate's rows as shared outcomes (ADR 0089 amendment 2026-11-13, WP-T3): each row becomes a `paddock_cli::Outcome` (a
 //! pass or findings only through `measure`, with the commit and tree as evidence), the rows fold through the shared
-//! `Verdict`, and the whole run gets one outcome of its own, which is what a consumer reads with `Outcome::from_wire` (merge check
-//! `--gates`, WP-T5). A person's `--accept-not-measured` is an excuse on a not-measured item, named in the JSON, never a state.
+//! `Verdict`, and the whole run gets one outcome of its own, which is what a consumer reads with `Outcome::from_wire`. A person's `--accept-not-measured` is an excuse on a not-measured item, named in the JSON, never a state.
 //!
 //! The rows keep their own type in [`super::exec`] (they carry the tail and the next step the table prints); this is the boundary
 //! where they stop being a status a caller could have set by hand.
@@ -20,10 +19,6 @@ fn row_outcome(id: &str, row: &Row, subject: &Subject) -> (Outcome, Option<Strin
             UnixSeconds::now(),
             || Ok(vec![Finding::failing(format!("{} Next step: {}", row.reason(), row.next))]),
         ),
-        Outcome::NotMeasured(_) if row.excused_by.as_deref() == Some(super::ADVISORY) => Outcome::NotMeasured(with_next(format!(
-            "{} (advisory at a push: it does not stop the push, decision 340)",
-            row.reason()
-        ))),
         Outcome::NotMeasured(_) if row.excused_by.is_some() => Outcome::NotMeasured(Reason::new(format!(
             "{} (excused by a person's --accept-not-measured, logged)",
             row.reason()
@@ -111,14 +106,6 @@ pub fn nothing_to_check(base: &str) -> Outcome {
 pub fn reservation_push() -> Outcome {
     Outcome::NotApplicable(Reason::new(
         "the push only creates or deletes check-id reservation refs (blobs), so there was no commit to check",
-    ))
-}
-
-/// The outcome of the push of a gate ref (`gate/*`) made by a slow run already under way for that commit: the run judges the commit, the
-/// push sends nothing new, so it is not applicable, never a pass.
-pub fn gate_push() -> Outcome {
-    Outcome::NotApplicable(Reason::new(
-        "the push only sends a gate ref of a slow run already under way for that commit, so there was nothing new to check",
     ))
 }
 

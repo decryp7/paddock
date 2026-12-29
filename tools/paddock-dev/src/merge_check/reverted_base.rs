@@ -1,36 +1,18 @@
-//! A member that is built on a merge the target later reverted (report-only, ER-41). Train 12 merged and reverted
-//! feat/test-env-builder six times: five branches that had been based on it could not join train 13 (32-file conflicts), and an
-//! earlier reverted import broke another member. The check reads what the target did since the member's history parted from it
-//! (`member..target`) and finds the commits that took a merge out:
+//! The one reader of "this side undid a merge whose work the other side holds": the undos in `member..target` that take out a merge.
+//! [`super::merged_intake`] asks it for both sides of a merge and judges what it finds.
 //!
 //! - `This reverts commit <sha>` (the line `git revert` writes, also for `git revert -m` of a merge; a full or abbreviated sha);
 //! - a revert without that line, `Revert "<subject>"` (a hand-made pull-out): the commit whose subject is exactly `<subject>`
-//!   (the newest one before it) is the reverted one; if none can be found the check says NOT MEASURED, never silence (ER-33).
+//!   (the newest one before it) is the undone one; if none can be found it is said as not read, never silence (ER-33).
 //!
-//! A revert that is itself reverted (a re-land by revert-of-revert, however deep) is not live, and neither is one that a later
-//! merge of the same branch in `member..target` re-landed. A live reverted merge is a finding for the member when the member holds
-//! the merge or any commit the merge brought in (a member forked from the reverted branch itself). A member forked before the
-//! merge, or a reverted commit that is not a merge, says nothing. A reverted merge of another branch is one `::warning::` line per
-//! branch, with the next step (report-only, ER-41). A reverted merge of the member's own branch that the member has not re-applied
-//! and the merge does not name (`Paddock-Reland`) is a finding ([`own_open`]): a plain merge would keep the revert in force and lose
-//! the work silently (train bq, decision 407); `merge member` refuses it before merging ([`super::member`]).
+//! An undo that is itself undone (however deep) is not live. Whether the work is there all the same is asked of the files
+//! ([`super::undone_work`]), not here.
+//! A live undo counts when the member holds a commit of the undone work. An undone commit that is not a merge says nothing: every
+//! branch holds such a commit, so history can't tell whether its loss is meant.
 
-use super::{Merge, generator_step::Step};
 use crate::git::{Git, short};
-use crate::trailers::{self, TRAILERS_FORMAT, merge_member};
-use paddock_cli::Exit;
-use serde_json::json;
+use crate::trailers::{TRAILERS_FORMAT, merge_member};
 use std::collections::{HashMap, HashSet};
-
-/// What the member's check is about, for the wording of the next step.
-pub struct Names<'a> {
-    /// What to call the target (a branch name, or a short sha).
-    pub target: &'a str,
-    /// What to call the member.
-    pub member: &'a str,
-    /// The merge exists as a commit (the commit form) and is not about to be made.
-    pub merged: bool,
-}
 
 /// The commit names a message reverts, from git's own line `This reverts commit <hex>` (7 to 64 hex digits, as written).
 pub(crate) fn trailer_targets(message: &str) -> Vec<String> {
@@ -129,28 +111,10 @@ fn live_reverts(edges: &[(String, String)]) -> Vec<(String, String)> {
     out
 }
 
-/// One commit of `member..target`, newest first.
+/// One commit, as [`log`] reads it.
 struct Commit {
     sha: String,
-    is_merge: bool,
     message: String,
-    /// The trailer block git read from the message ([`TRAILERS_FORMAT`]).
-    trailers: String,
-}
-
-/// A reverted merge the member holds.
-struct Reverted {
-    merge: String,
-    revert: String,
-    branch: String,
-    /// The member holds commits the merge brought in but not the merge itself (it was forked from the reverted branch).
-    forked: bool,
-}
-
-/// What the look found: the merges, and the reverts it could not resolve.
-struct Found {
-    reverted: Vec<Reverted>,
-    unresolved: Vec<String>,
 }
 
 /// The full commit id `name` stands for (a full or abbreviated sha), `None` when this clone has no such commit; any other git
@@ -172,109 +136,120 @@ fn by_subject(git: &Git, from: &str, subject: &str) -> Result<Option<String>, St
         .map(|(sha, _)| sha.to_string()))
 }
 
-/// A commit's subject and the member its trailers (or, for a merge made by hand, its subject) name: one read, one reader
-/// ([`merge_member`]).
-pub(super) fn subject_and_member(git: &Git, sha: &str) -> Result<(String, trailers::MergeMember), String> {
+fn subject_and_trailers(git: &Git, sha: &str) -> Result<(String, String), String> {
     let out = git.text(&["show", "-s", &format!("--format=%s%x00{TRAILERS_FORMAT}"), sha])?;
     let (subject, block) = out.split_once('\0').unwrap_or((out.as_str(), ""));
-    let subject = subject.trim().to_string();
-    let member = merge_member(&subject, block);
-    Ok((subject, member))
+    Ok((subject.trim().to_string(), block.to_string()))
 }
 
-/// Whether `member` holds `merge` or any commit it brought in (the commits reachable from it and not from its first parent).
-fn holds(git: &Git, merge: &str, member: &str) -> Result<bool, String> {
-    let first = format!("{merge}^1");
-    let count = |not_member: bool| -> Result<usize, String> {
-        let mut args = vec!["rev-list", "--count", merge, "--not", &first];
-        if not_member {
-            args.push(member);
+/// The parent of the merge with these `parents`, `subject` and `trailers` that was there before: what an undo of the merge goes back to. It is
+/// `named` when git's line in the undo names one (`git revert -m`). Otherwise it is the first, except for a merge of main into a branch, the
+/// way `./dev land` makes them: there the branch came in, and main was there before. `None`: a merge of more than two parents.
+fn kept_parent(parents: &[String], subject: &str, trailers: &str, named: Option<&str>) -> Option<String> {
+    let [first, second] = parents else { return None };
+    let takes_main_in = || subject.contains(" into ") && matches!(merge_member(subject, trailers).branch.as_str(), "main" | "origin/main");
+    let kept = match named {
+        Some(parent) => parent,
+        None if takes_main_in() => second,
+        None => first,
+    };
+    Some(kept.to_string())
+}
+
+/// The parent that the undo of `merge` with this `message` went back to: git's `This reverts commit <merge>, reversing changes made to
+/// <parent>` (the line is wrapped, so the words are read, not the lines).
+fn went_back_to<'p>(message: &str, merge: &str, parents: &'p [String]) -> Option<&'p str> {
+    let words = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    let named = words.split("This reverts commit ").skip(1).find_map(|rest| {
+        let (undone, rest) = rest.split_once(", reversing changes made to ")?;
+        (undone.len() >= 7 && merge.starts_with(undone)).then(|| rest.chars().take_while(char::is_ascii_hexdigit).collect::<String>())
+    })?;
+    parents
+        .iter()
+        .find(|p| named.len() >= 7 && p.starts_with(&named))
+        .map(String::as_str)
+}
+
+/// Whether `tip` holds `merge` or any commit it brought in (the commits of `merge` that `kept` lacks).
+fn holds(git: &Git, merge: &str, kept: &str, tip: &str) -> Result<bool, String> {
+    let count = |not_tip: bool| -> Result<usize, String> {
+        let mut args = vec!["rev-list", "--count", merge, "--not", kept];
+        if not_tip {
+            args.push(tip);
         }
         git.text(&args)?
             .trim()
             .parse()
             .map_err(|e| format!("git rev-list --count printed no number: {e}"))
     };
-    // The commits of the merge that the member lacks are fewer than the merge's own: the member holds some of them.
+    // The commits of the merge that `tip` lacks are fewer than the merge's own: `tip` holds some of them.
     Ok(count(true)? < count(false)?)
 }
 
-/// A live revert of a merge the member holds: `(merge, revert, merge subject, branch)`.
-pub(super) type LiveRevert = (String, String, String, String);
-
-/// The live reverts of merges that `member` holds, as `(merge, revert, merge subject, branch)`, oldest revert first (the order
-/// they were made on the train): what `merge sync-member` lists. Reads the same history as the report-only step ([`run`]).
-pub(super) fn live_for_member(git: &Git, target: &str, member: &str) -> Result<Vec<LiveRevert>, String> {
-    look(git, target, member).map(|(live, _)| live)
+/// A live undo of a merge whose work the member holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct LiveRevert {
+    /// The undone merge.
+    pub merge: String,
+    /// The undo.
+    pub revert: String,
+    /// The undone merge's subject.
+    pub subject: String,
 }
 
-/// [`live_for_member`] and the reverts it could not resolve (a revert whose target this clone lacks): a reader that reports must say
-/// what it could not read (ER-33).
-pub(super) fn look(git: &Git, target: &str, member: &str) -> Result<(Vec<LiveRevert>, Vec<String>), String> {
-    let found = find(git, target, member)?;
-    let mut out = Vec::new();
-    for r in found.reverted.iter().rev() {
-        out.push((
-            r.merge.clone(),
-            r.revert.clone(),
-            subject_and_member(git, &r.merge)?.0,
-            r.branch.clone(),
-        ));
-    }
-    Ok((out, found.unresolved))
+/// The commits that `git log` lists for `revs`, newest first.
+fn log(git: &Git, revs: &[&str]) -> Result<Vec<Commit>, String> {
+    let text = git.text(&[&["log", "--format=%H%x00%B%x01"], revs].concat())?;
+    Ok(text
+        .split('\u{1}')
+        .filter_map(|rec| {
+            let (sha, message) = rec.trim_start().split_once('\0')?;
+            Some(Commit {
+                sha: sha.to_string(),
+                message: message.to_string(),
+            })
+        })
+        .collect())
 }
 
-/// Whether a commit in `after..head` re-applies `revert` (git's `This reverts commit <revert>`: the `git revert <revert>` that
-/// `merge sync-member` tells the author to run). The one reader of "already re-applied" for `sync-member` and the intake warning.
-pub(super) fn reapplied(git: &Git, revert: &str, after: &str, head: &str) -> Result<bool, String> {
-    let hits = git.text(&[
-        "log",
-        "-n",
-        "1",
-        "--format=%H",
-        "--fixed-strings",
-        "--grep",
-        &format!("This reverts commit {revert}"),
-        &format!("{after}..{head}"),
-    ])?;
-    Ok(!hits.trim().is_empty())
+/// An undo that could not be read: what it undid is not in this clone, or can't be told.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Unread {
+    /// The undo.
+    pub undo: String,
+    /// What is not known of it.
+    pub why: String,
 }
 
-fn find(git: &Git, target: &str, member: &str) -> Result<Found, String> {
+/// The live undos in `member..target` of merges whose work `member` holds, oldest undo first, and the undos that could not be read: a caller
+/// has to say those (ER-33).
+pub(super) fn look(git: &Git, target: &str, member: &str) -> Result<(Vec<LiveRevert>, Vec<Unread>), String> {
     if git.is_shallow()? {
         return Err("this clone is shallow, so the history that shows a revert may be missing (run `git fetch --unshallow`)".into());
     }
-    let log = git.text(&[
-        "log",
-        &format!("--format=%H%x00%P%x00{TRAILERS_FORMAT}%x00%B%x01"),
-        &format!("{member}..{target}"),
-    ])?;
-    let commits: Vec<Commit> = log
-        .split('\u{1}')
-        .filter_map(|rec| {
-            let mut f = rec.trim_start().splitn(4, '\0');
-            let (sha, parents, block, body) = (f.next()?, f.next()?, f.next()?, f.next()?);
-            Some(Commit {
-                sha: sha.to_string(),
-                is_merge: parents.split_whitespace().count() > 1,
-                message: body.to_string(),
-                trailers: block.to_string(),
-            })
-        })
-        .collect();
+    let commits = log(git, &[&format!("{member}..{target}")])?;
     let mut edges = Vec::new();
     let mut unresolved = Vec::new();
+    let mut unread = |undo: &str, why: String| {
+        unresolved.push(Unread {
+            undo: undo.to_string(),
+            why,
+        });
+    };
     for c in &commits {
         for name in trailer_targets(&c.message) {
             match resolve(git, &name)? {
                 Some(full) => edges.push((c.sha.clone(), full)),
-                None => unresolved.push(format!("{} reverts {name}, which this clone does not have", short(&c.sha))),
+                None => unread(&c.sha, format!("{} reverts {name}, which this clone does not have", short(&c.sha))),
             }
         }
         if let Some(s) = subject_target(&c.message) {
             match by_subject(git, &c.sha, &s)? {
                 Some(full) => edges.push((c.sha.clone(), full)),
-                None => unresolved.push(format!("{} reverts \"{s}\", and no commit has exactly that subject", short(&c.sha))),
+                None => unread(
+                    &c.sha,
+                    format!("{} reverts \"{s}\", and no commit has exactly that subject", short(&c.sha)),
+                ),
             }
         }
     }
@@ -282,196 +257,38 @@ fn find(git: &Git, target: &str, member: &str) -> Result<Found, String> {
         if let Some(name) = pull_subject_branch(&c.message) {
             match pulled_merge(git, &c.sha, &name)? {
                 Some(full) => edges.push((c.sha.clone(), full)),
-                None => unresolved.push(format!(
-                    "{} pulls {name}, and no merge of it is on the line before it",
-                    short(&c.sha)
-                )),
+                None => unread(
+                    &c.sha,
+                    format!("{} pulls {name}, and no merge of it is on the line before it", short(&c.sha)),
+                ),
             }
         }
     }
     let position: HashMap<&str, usize> = commits.iter().enumerate().map(|(i, c)| (c.sha.as_str(), i)).collect();
-    let mut reverted = Vec::new();
-    // In the order of `member..target` (newest first there), not by sha: the output order is the history's order.
+    let mut found = Vec::new();
+    // In the order the undos were made, not by sha: the output order is the history's order.
     let mut live = live_reverts(&edges);
-    live.sort_by_key(|(_, revert)| position.get(revert.as_str()).copied().unwrap_or(usize::MAX));
+    live.sort_by_key(|(_, revert)| std::cmp::Reverse(position.get(revert.as_str()).copied().unwrap_or(usize::MAX)));
     for (merge, revert) in live {
+        let Some(&at) = position.get(revert.as_str()) else { continue };
         let line = git.text(&["rev-list", "--parents", "-n", "1", &merge])?;
-        if line.split_whitespace().count() < 3 {
+        let parents: Vec<String> = line.split_whitespace().skip(1).map(str::to_string).collect();
+        if parents.len() < 2 {
             continue; // not a merge: nothing was brought in
         }
-        let branch = subject_and_member(git, &merge)?.1.branch;
-        // A later merge of the same branch (newer than the revert, in member..target) re-landed it.
-        let relanded = position.get(revert.as_str()).is_some_and(|&r| {
-            commits[..r]
-                .iter()
-                .any(|c| c.is_merge && c.sha != merge && merge_member(c.message.lines().next().unwrap_or(""), &c.trailers).branch == branch)
-        });
-        if relanded || !holds(git, &merge, member)? {
+        let (subject, block) = subject_and_trailers(git, &merge)?;
+        let named = went_back_to(&commits[at].message, &merge, &parents);
+        let Some(kept) = kept_parent(&parents, &subject, &block, named) else {
+            let why = format!("{} undoes {}, a merge of more than two parents", short(&revert), short(&merge));
+            unread(&revert, why);
             continue;
-        }
-        let forked = git.text(&["rev-list", "--count", &merge, &format!("^{member}")])?.trim() != "0";
-        reverted.push(Reverted {
-            merge,
-            revert,
-            branch,
-            forked,
-        });
-    }
-    Ok(Found { reverted, unresolved })
-}
-
-/// The live reverts of merges of the member's own branch that a plain merge of it would leave in force: the member's commits are
-/// already part of the train through the reverted merge, so the merge brings nothing back and the work stays out without a word
-/// (train bq: `feat/e2e-prod-build-all` kept 684 reverted lines). `(merge, revert, merge subject, branch)` for each one that the member
-/// has not re-applied (`This reverts commit <revert>` in `target..member`) and that `named` (the `Paddock-Reland` trailers or the
-/// `--reland` values, full shas) does not carry. A member that only holds another branch's reverted merge stays a warning.
-pub(super) fn own_open(git: &Git, target: &str, member: &str, member_name: &str, named: &[String]) -> Result<Vec<LiveRevert>, String> {
-    let mut open = Vec::new();
-    for r in look(git, target, member)?.0 {
-        if !super::sync_member::is_own(&r.3, member_name) {
-            continue;
-        }
-        let mut carried = false;
-        for n in named {
-            carried |= resolve(git, n)?.as_deref() == Some(r.1.as_str());
-        }
-        if carried {
-            continue;
-        }
-        if !reapplied(git, &r.1, target, member)? {
-            open.push(r);
-        }
-    }
-    Ok(open)
-}
-
-/// The one error line for the reverts [`own_open`] found: what happened, the revert, and the two ways out.
-pub(super) fn own_open_line(label: &str, member_name: &str, open: &[LiveRevert]) -> String {
-    let list = |f: fn(&LiveRevert) -> &str| open.iter().map(|r| short(f(r))).collect::<Vec<_>>().join(", ");
-    let first = open.first().map_or("", |r| short(&r.1));
-    format!(
-        "::error::{label}: {member_name} was merged into the train and then reverted (merge {}; revert {}), so a plain merge of it brings back nothing \
-and the work stays out. Next step: re-apply the revert in the member (`git revert {first}` on {member_name}, merge the train first), push, \
-then run `./dev merge member {member_name} --reland {first}`; or name it on a merge made by hand with a `Paddock-Reland: {first}` trailer.",
-        list(|r| &r.0),
-        list(|r| &r.1),
-    )
-}
-
-/// The step for a merge: warnings, a warning that it could not look, or nothing (`None`) when the member is clean. A member whose own
-/// merge the train reverted and that neither re-applied it nor names it (`Paddock-Reland`) is a finding, not a warning.
-pub fn run(git: &Git, merge: &Merge) -> Option<Step> {
-    let [target, member] = merge.parents.as_slice() else { return None };
-    let names = Names {
-        target: &merge.target_name,
-        member: &merge.member_name,
-        merged: merge.commit.is_some(),
-    };
-    let step = of_refs(git, &merge.label, target, member, &names);
-    let who = merge_member(merge.message.lines().next().unwrap_or(""), &merge.trailers);
-    let name = if who.branch.is_empty() {
-        merge.member_name.clone()
-    } else {
-        who.branch.clone()
-    };
-    let reported = || step.as_ref().map(|s| s.text.clone()).unwrap_or_default();
-    let open = match own_open(git, target, member, &name, &who.relands) {
-        Ok(open) => open,
-        Err(why) => {
-            let mut text = reported();
-            text.push(format!(
-                "::error::{}: whether it leaves reverted work of {name} out is NOT MEASURED: {why}. Next step: if a `Paddock-Reland` line of its \
-                 message names something else than a commit, make the merge again with the revert's commit there; otherwise run \
-                 `./dev merge check` again.",
-                merge.label
-            ));
-            return Some(Step {
-                text,
-                data: json!({"outcome": "not measured", "why": why}),
-                exit: Exit::NotMeasured,
-            });
-        }
-    };
-    if open.is_empty() {
-        return step;
-    }
-    let mut text = reported();
-    text.push(own_open_line(&merge.label, &name, &open));
-    Some(Step {
-        text,
-        data: json!({
-            "outcome": "findings",
-            "own_reverted": open.iter().map(|r| json!({"branch": r.3, "merge": r.0, "revert": r.1})).collect::<Vec<_>>(),
-        }),
-        exit: Exit::Findings,
-    })
-}
-
-/// The same for a member and a target that have no merge result (they conflict: the case that matters most, since a member built
-/// on a reverted merge is what conflicts with the revert).
-pub fn of_refs(git: &Git, label: &str, target: &str, member: &str, names: &Names) -> Option<Step> {
-    let not_measured = |why: &str| Step {
-        text: vec![format!(
-            "::warning::reverted-base check NOT MEASURED: {why}. Next step: run `./dev merge check` again; this check is report-only."
-        )],
-        data: json!({"outcome": "not measured", "why": why}),
-        exit: Exit::Ok,
-    };
-    let found = match find(git, target, member) {
-        Ok(f) => f,
-        Err(why) => return Some(not_measured(&why)),
-    };
-    let mut text = Vec::new();
-    // One line per branch: its merges and the reverts that took them out.
-    let mut branches: Vec<&str> = Vec::new();
-    for r in &found.reverted {
-        if !branches.contains(&r.branch.as_str()) {
-            branches.push(&r.branch);
-        }
-    }
-    for b in &branches {
-        let of: Vec<&Reverted> = found.reverted.iter().filter(|r| r.branch == *b).collect();
-        let list = |f: fn(&Reverted) -> &str| of.iter().map(|r| short(f(r))).collect::<Vec<_>>().join(", ");
-        // The member is the reverted branch itself (its name, with or without a remote prefix): "land it first" makes no sense.
-        let itself = names.member == *b || names.member.ends_with(&format!("/{b}"));
-        let land = if itself { "" } else { ", or land the reverted branch first" };
-        let next = if names.merged {
-            format!(
-                "the merged member may depend on {b}; build and test the merge, or re-base on {}{land}",
-                names.target
-            )
-        } else {
-            format!("re-base {} on {}{land}", names.member, names.target)
         };
-        let what = if of.iter().all(|r| r.forked) {
-            format!("is built on {b}, which {} reverted", names.target)
-        } else {
-            format!("contains the merge of {b}, which {} reverted", names.target)
-        };
-        text.push(format!(
-            "::warning::{label}: its history {what} (merge {}; revert {}). Next step: {next}.",
-            list(|r| &r.merge),
-            list(|r| &r.revert),
-        ));
+        // per-item: two counts for each live undo, of which there are few
+        if holds(git, &merge, &kept, member)? {
+            found.push(LiveRevert { merge, revert, subject });
+        }
     }
-    if !found.unresolved.is_empty() {
-        text.push(format!(
-            "::warning::reverted-base check NOT MEASURED for: {}. Next step: name the reverted commit in the revert message (`git revert` does), or run `./dev merge check` again; this check is report-only.",
-            found.unresolved.join("; ")
-        ));
-    }
-    if text.is_empty() {
-        return None;
-    }
-    Some(Step {
-        text,
-        data: json!({
-            "outcome": if found.reverted.is_empty() { "not measured" } else { "warnings" },
-            "reverted": found.reverted.iter().map(|r| json!({"branch": r.branch, "merge": r.merge, "revert": r.revert})).collect::<Vec<_>>(),
-            "unresolved": found.unresolved,
-        }),
-        exit: Exit::Ok,
-    })
+    Ok((found, unresolved))
 }
 
 #[cfg(test)]

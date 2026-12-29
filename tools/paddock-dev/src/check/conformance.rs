@@ -181,7 +181,7 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
         main_run,
     };
     let reg = registry();
-    // The push gate and the member gate say where the run is; a caller that says nothing (CI) gets landing, the strictest stage.
+    // The push gate says where the run is; a caller that says nothing (CI) gets landing, the strictest stage.
     let stage = match super::growth_approval::stage_from_env(env) {
         Ok(s) => s,
         Err(m) => return usage_error(err, &m),

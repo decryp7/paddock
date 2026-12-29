@@ -149,7 +149,7 @@ pub fn phases(contract: &Value) -> Vec<&str> {
 pub const DATA_LISTS: [&str; 4] = ["os", "processPatterns", "$comment", NEXTEST_ARGS];
 
 /// The field of a contract that holds the cargo build flags of every nextest run of its Cargo workspace's tests (`["--all-features"]`
-/// in `crates`): CI's test leg of the workspace, the push and member gates' `tests <ws>` row (`ci test-cache run`) and `ci run-test`
+/// in `crates`): CI's test leg of the workspace, the push gate's `tests <ws>` row (`ci test-cache run`) and `ci run-test`
 /// all read it through [`nextest_args`], so the tests are built one way everywhere (ER-62; run-test run 10955 built `crates` without
 /// `--all-features` and could not compile a test that needs the `test-seams` feature).
 pub const NEXTEST_ARGS: &str = "nextestArgs";

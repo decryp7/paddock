@@ -1,8 +1,6 @@
 //! The one step every entry that runs gate rows takes before its rows (user decisions 341 and 356; ER-22, ER-45): the eager prerequisites
-//! of docs/prerequisites.toml and the `needs` of the generators the change makes due are made ready in the tree the rows read. The entries
-//! are the push gate and the member gate (`./dev check --pre-push`, which `merge check --gates`, `merge sync-member`, `merge ready-check`
-//! and `merge member` start), `merge sync-member` on its sync tip and `merge ready-check` on its test merge. A row never prepares anything:
-//! the entry does, once, before any row.
+//! of docs/prerequisites.toml and the `needs` of the generators the change makes due are made ready in the tree the rows read. The entry
+//! is the push gate (`./dev check --pre-push`). A row never prepares anything: the entry does, once, before any row.
 //!
 //! The failure it prevents: a worktree without libduckdb ran the goldens row, whose generator `ts-debrief-wire` (needs `libduckdb`) did
 //! not link, and the row said "the code does not compile". A prerequisite that cannot be made is now named by its id with the command
