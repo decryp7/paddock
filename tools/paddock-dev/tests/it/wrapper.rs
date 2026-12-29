@@ -1314,6 +1314,7 @@ fn a_wrapper_hash_costs_a_bounded_number_of_starts_whatever_the_folder_depth() {
     let shims = scratch.path().join("shims");
     std::fs::create_dir_all(&shims).unwrap();
     let log = scratch.path().join("starts.log");
+    // conformance: test-env — the counted programs are only looked up on it; no process starts here
     let path = paddock_dev::process_env::var("PATH").unwrap_or_default();
     let shim = |name: &str, real: &Path| {
         let body = format!("#!/bin/sh\necho {name} >> '{}'\nexec '{}' \"$@\"\n", log.display(), real.display());
