@@ -524,15 +524,18 @@ fn a_program_is_written_below_the_one_that_started_it() {
     let orphan = [all[0], row(c, None, 100, None, 0)];
     let step = a_step().as_str().to_string();
     let want = [("30-2", step.as_str()), ("20-3", "30-2"), ("10-3", "20-3")];
-    let looks: [(&str, &[&[TreeRow]]); 6] = [
-        ("all stay", &[&all, &all]),
-        ("all are over at once", &[&all, &all[..1]]),
-        ("the last one ends first", &[&all, &all[..3], &all[..3]]),
-        ("the starters end first", &[&all, &orphan, &orphan]),
-        ("they are over with the step", &[&all]),
-        ("all stay long", &[&all, &all, &orphan]),
+    // Those below end first, among the ones that end together.
+    let up = ["10-3", "20-3", "30-2"];
+    let last = ["20-3", "30-2", "10-3"];
+    let looks: [(&str, &[&[TreeRow]], [&str; 3]); 6] = [
+        ("all stay", &[&all, &all], up),
+        ("all are over at once", &[&all, &all[..1]], up),
+        ("the last one ends first", &[&all, &all[..3], &all[..3]], up),
+        ("the starters end first", &[&all, &orphan, &orphan], last),
+        ("they are over with the step", &[&all], up),
+        ("the starters end later", &[&all, &all, &orphan], last),
     ];
-    for (what, looks) in looks {
+    for (what, looks, order) in looks {
         let mut tree = Tree::new(root, a_step(), Program::of("cc", listed), &listed, &name);
         let mut said = Vec::new();
         for (rows, at) in looks.iter().zip(1..) {
@@ -551,15 +554,7 @@ fn a_program_is_written_below_the_one_that_started_it() {
             .collect();
         assert_eq!(starts, want, "{what}");
         let ends: Vec<_> = ended(&said).into_iter().map(|(s, _)| s).collect();
-        let want = if what == "the starters end first" {
-            ["20-3", "30-2", "10-3"]
-        } else {
-            ["10-3", "20-3", "30-2"]
-        };
-        assert_eq!(
-            ends, want,
-            "{what}: those below first, among the ones that end together"
-        );
+        assert_eq!(ends, order, "{what}");
     }
     // A look that misses the starter, which goes on: its line comes later, and the one below it names it all the same.
     let mut tree = Tree::new(root, a_step(), Program::of("cc", listed), &listed, &name);
