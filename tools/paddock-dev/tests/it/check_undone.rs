@@ -45,7 +45,12 @@ fn list(names: &[&str]) -> String {
 
 /// Writes the list and its scripts, removes the scripts in `gone`, and commits.
 fn commit(dir: &Path, names: &[&str], gone: &[&str], subject: &str) {
-    write(dir, ALLOW, &list(names));
+    commit_as(ALLOW, dir, names, gone, subject);
+}
+
+/// The same with the list in the file `allow`: the template's builder may name no value of the tool itself.
+fn commit_as(allow: &str, dir: &Path, names: &[&str], gone: &[&str], subject: &str) {
+    write(dir, allow, &list(names));
     for g in gone {
         std::fs::remove_file(dir.join(format!("scripts/{g}.sh"))).unwrap();
     }
@@ -59,7 +64,8 @@ fn commit(dir: &Path, names: &[&str], gone: &[&str], subject: &str) {
 /// - two ordinary commits: `late-script`, `late-entry`.
 ///
 /// Tag `before`: main before the first landing.
-fn build(dir: &Path, _: &Path) {
+fn build(dir: &Path, _: &Path, inputs: &[&str]) {
+    let [allow] = *inputs else { unreachable!() };
     let all = ["a", "gone", "b", "side", "c", "late", "d"];
     git(dir, &["init", "-q", "-b", "main"]);
     git_fixture::lf_only(dir);
@@ -67,25 +73,25 @@ fn build(dir: &Path, _: &Path) {
         write(dir, &format!("scripts/{n}.sh"), &format!("echo {n}\n"));
     }
     write(dir, "notes.txt", "one\n");
-    commit(dir, &all, &[], "base");
+    commit_as(allow, dir, &all, &[], "base");
 
     git(dir, &["checkout", "-q", "-b", "work"]);
-    commit(dir, &all, &["gone"], "remove the script");
+    commit_as(allow, dir, &all, &["gone"], "remove the script");
     git(dir, &["tag", "script"]);
     let no_gone = ["a", "b", "side", "c", "late", "d"];
-    commit(dir, &no_gone, &[], "remove its entry");
+    commit_as(allow, dir, &no_gone, &[], "remove its entry");
     git(dir, &["checkout", "-q", "-b", "side-branch"]);
-    commit(dir, &no_gone, &["side"], "remove side");
+    commit_as(allow, dir, &no_gone, &["side"], "remove side");
     let kept = ["a", "b", "c", "late", "d"];
-    commit(dir, &kept, &[], "remove the entry of side");
+    commit_as(allow, dir, &kept, &[], "remove the entry of side");
     git(dir, &["checkout", "-q", "work"]);
     write(dir, "notes.txt", "two\n");
     git(dir, &["commit", "-q", "-a", "-m", "notes"]);
     git(dir, &["merge", "-q", "--no-ff", "-m", "take the side branch in", "side-branch"]);
     git(dir, &["tag", "side"]);
     write(dir, "scripts/brief.sh", "echo brief\n");
-    commit(dir, &["a", "b", "brief", "c", "late", "d"], &[], "add brief");
-    commit(dir, &kept, &["brief"], "remove brief");
+    commit_as(allow, dir, &["a", "b", "brief", "c", "late", "d"], &[], "add brief");
+    commit_as(allow, dir, &kept, &["brief"], "remove brief");
     git(dir, &["tag", "brief"]);
 
     git(dir, &["checkout", "-q", "main"]);
@@ -100,9 +106,9 @@ fn build(dir: &Path, _: &Path) {
     git(dir, &["merge", "-q", "--ff-only", "work"]);
 
     git(dir, &["checkout", "-q", "-b", "work2"]);
-    commit(dir, &kept, &["late"], "remove late");
+    commit_as(allow, dir, &kept, &["late"], "remove late");
     git(dir, &["tag", "late-script"]);
-    commit(dir, &["a", "b", "c", "d"], &[], "remove the entry of late");
+    commit_as(allow, dir, &["a", "b", "c", "d"], &[], "remove the entry of late");
     git(dir, &["tag", "late-entry"]);
     write(dir, "notes.txt", "three\n");
     git(dir, &["commit", "-q", "-a", "-m", "more notes"]);
@@ -113,7 +119,7 @@ fn build(dir: &Path, _: &Path) {
 }
 
 fn repo() -> TempDir {
-    let t = git_fixture::template("undone", include_str!("check_undone.rs"), build);
+    let t = git_fixture::template_with("undone", include_str!("check_undone.rs"), &[ALLOW], build);
     let d = tempfile::tempdir().unwrap();
     git_fixture::copy_tree(&t, d.path());
     d

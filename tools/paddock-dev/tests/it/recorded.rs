@@ -61,27 +61,30 @@ fn read(case: &str, p: &std::path::Path) -> Value {
     scrub(serde_json::from_str(&text).unwrap())
 }
 
-/// A commit named in a message (`merge base 8a4141d37`) is a machine value: a throw-away repository has a new one every run (ER-46).
+/// `s` with `<sha>` for each commit id that stands behind `before`.
+fn without_ids(s: &str, before: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find(before) {
+        let (head, tail) = rest.split_at(i + before.len());
+        out.push_str(head);
+        let hex = tail.chars().take_while(|c| c.is_ascii_hexdigit()).count();
+        rest = if hex >= 7 {
+            out.push_str("<sha>");
+            &tail[hex..]
+        } else {
+            tail
+        };
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A commit named in a message (`merge base 8a4141d37`, `commit 8a4141d37`) is a machine value: a throw-away repository has a new one every run (ER-46).
 /// Both sides of a comparison go through this, the recorded one inside [`expect`].
 pub(crate) fn scrub(v: Value) -> Value {
     match v {
-        Value::String(s) => {
-            let mut out = String::new();
-            let mut rest = s.as_str();
-            while let Some(i) = rest.find("merge base ") {
-                let (head, tail) = rest.split_at(i + "merge base ".len());
-                out.push_str(head);
-                let hex = tail.chars().take_while(|c| c.is_ascii_hexdigit()).count();
-                if hex >= 7 {
-                    out.push_str("<sha>");
-                    rest = &tail[hex..];
-                } else {
-                    rest = tail;
-                }
-            }
-            out.push_str(rest);
-            Value::String(out)
-        }
+        Value::String(s) => Value::String(without_ids(&without_ids(&s, "merge base "), "commit ")),
         Value::Array(a) => Value::Array(a.into_iter().map(scrub).collect()),
         Value::Object(o) => Value::Object(o.into_iter().map(|(k, v)| (k, scrub(v))).collect()),
         other => other,

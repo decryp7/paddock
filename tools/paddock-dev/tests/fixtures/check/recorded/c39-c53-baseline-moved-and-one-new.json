@@ -695,7 +695,7 @@
    "rule": 53,
    "file": "conformance/baselines/C53.json",
    "line": 1,
-   "message": "the baseline grew: 1 entry is not in the baseline at the merge base <sha>; it may only shrink",
+   "message": "the baseline grew: 1 entry is not in the baseline at the merge base <sha>; it may only shrink (not taken as a revert: commit <sha> changes the entry or its file, and it isn't the exact undo of one commit of main)",
    "fix": "Remove the entries and fix the sites through a ProcessId. Growing the baseline needs the user's approval."
   },
   {
