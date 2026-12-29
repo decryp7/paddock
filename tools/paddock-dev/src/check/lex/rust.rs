@@ -204,15 +204,13 @@ fn cfg_test_attr(chars: &[char], at: usize) -> Option<usize> {
 /// `conformance/src/util/rust-test-items.mjs`: an audit of production code reads this, never "the text before the first
 /// `#[cfg(test)]`" (a landmark, not an item boundary).
 pub fn without_test_items(masked: &str) -> String {
-    let starts: Vec<usize> = masked.char_indices().map(|(i, _)| i).chain([masked.len()]).collect();
-    let bytes = |(from, to): (usize, usize)| (starts[from], starts[to]);
-    let items: Vec<(usize, usize)> = test_item_ranges(masked).into_iter().map(bytes).collect();
-    blank_ranges(masked, &items)
+    blank_ranges(masked, &test_item_ranges(masked))
 }
 
-/// The `[start, end)` char ranges of the test-only items of `masked` (a [`mask`] result), attribute included, in order.
+/// The `[start, end)` byte ranges of the test-only items of `masked` (a [`mask`] result), attribute included, in order.
 pub fn test_item_ranges(masked: &str) -> Vec<(usize, usize)> {
-    let chars: Vec<char> = masked.chars().collect();
+    let (mut starts, chars): (Vec<usize>, Vec<char>) = masked.char_indices().unzip();
+    starts.push(masked.len());
     let mut ranges = Vec::new();
     let mut at = 0;
     while at < chars.len() {
@@ -264,7 +262,7 @@ pub fn test_item_ranges(masked: &str) -> Vec<(usize, usize)> {
             }
             i += 1;
         }
-        ranges.push((at, end));
+        ranges.push((starts[at], starts[end]));
         at = end;
     }
     ranges
@@ -273,18 +271,7 @@ pub fn test_item_ranges(masked: &str) -> Vec<(usize, usize)> {
 /// `text` with everything but the test-only items blanked (newlines and offsets kept): what an audit of test code reads, comments and
 /// strings included. The twin of `onlyTestItems` in `conformance/src/util/rust-test-items.mjs`, which reads the masked text.
 pub fn only_test_items(text: &str) -> String {
-    let ranges = test_item_ranges(&mask(text));
-    let mut out: Vec<char> = text.chars().collect();
-    let mut keep = vec![false; out.len()];
-    for (from, to) in ranges {
-        keep[from..to.min(out.len())].iter_mut().for_each(|k| *k = true);
-    }
-    for (c, k) in out.iter_mut().zip(keep) {
-        if !k && *c != '\n' {
-            *c = ' ';
-        }
-    }
-    out.into_iter().collect()
+    keep_ranges(text, &test_item_ranges(&mask(text)))
 }
 
 /// The lines of `text` with the lines of `#[cfg(test)]` items emptied (line numbers stay), for an audit of production code.
@@ -370,7 +357,7 @@ mod tests {
     fn only_test_items_keeps_the_test_items_with_their_comments_and_blanks_the_rest() {
         let text = "fn prod() { f(\"x\"); }\n#[cfg(test)]\nmod t {\n    // note \"s\"\n    fn b() {}\n}\nfn after() {}\n";
         let out = only_test_items(text);
-        assert_eq!(out.chars().count(), text.chars().count());
+        assert_eq!(out.len(), text.len());
         assert!(out.contains("// note \"s\"") && out.contains("fn b()"), "{out}");
         assert!(!out.contains("prod") && !out.contains("after"), "{out}");
     }
@@ -389,7 +376,7 @@ mod tests {
             };
             let masked = mask(&source);
             let out = without_test_items(&masked);
-            if out.chars().count() != masked.chars().count() || out.matches('\n').count() != masked.matches('\n').count() {
+            if out.len() != masked.len() || out.matches('\n').count() != masked.matches('\n').count() {
                 wrong.push(format!("{name}: offsets or newlines moved"));
             }
             wrong.extend(
@@ -432,6 +419,104 @@ mod tests {
             "testing",
         ] {
             assert!(!implies_test(p), "{p}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod places {
+    use super::*;
+
+    const DASHES: &str = "\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}";
+
+    #[test]
+    fn c176_sees_a_join_behind_long_characters() {
+        let text = format!("fn f() {{\n    g(\"{DASHES}\", std::env::temp_dir().join(\"x\"));\n}}\n");
+        assert_eq!(crate::check::c176::scan(&text, true).len(), 1);
+    }
+
+    #[test]
+    fn c176_takes_no_comment_for_code_behind_long_characters() {
+        let text = format!(
+            "fn f() {{\n    /* {DASHES} */ let abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz = 1; // std::env::temp_dir().join(\"x\")\n}}\n"
+        );
+        assert_eq!(crate::check::c176::scan(&text, true).len(), 0);
+    }
+
+    #[test]
+    fn c177_sees_an_include_behind_a_long_dash() {
+        for a in ["x", "\u{2014}"] {
+            let text = format!("fn f() {{\n    let (a, t) = (\"{a}\", include_str!(\"../docs/test-cache.toml\"));\n}}\n");
+            assert_eq!(crate::check::c177::scan(&text, true).len(), 1, "{a}");
+        }
+    }
+
+    #[test]
+    fn only_test_items_keeps_exactly_the_items_behind_long_characters() {
+        let item = "#[cfg(test)]\nmod t {\n    fn b() {}\n}\n";
+        let out = only_test_items(&format!("// {DASHES}\nfn prod() {{}}\n{item}fn after() {{ secret() }}\n"));
+        assert!(out.contains(item.trim_end()), "{out}");
+        assert!(!out.contains("after") && !out.contains("prod"), "{out}");
+    }
+
+    /// Every blanked copy has the length of its text, the same line breaks, and at each place the text's own character or a blank.
+    #[test]
+    fn property_a_blanked_copy_keeps_every_place() {
+        const PIECES: [&str; 26] = [
+            "a",
+            "\u{e9}",
+            "\u{2014}",
+            "\u{1f600}",
+            "\n",
+            "\r\n",
+            " ",
+            "\"",
+            "'",
+            "// ",
+            "/* ",
+            " */",
+            "\\",
+            "{",
+            "}",
+            ";",
+            "(",
+            ")",
+            "#[cfg(test)]\n",
+            "mod t ",
+            "fn f() ",
+            "r#\"",
+            "\"#",
+            "#",
+            "'\u{1f600}'",
+            "\u{feff}",
+        ];
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..20_000 {
+            let text: String = (0..next(40)).map(|_| PIECES[next(PIECES.len())]).collect();
+            let masked = mask(&text);
+            for (what, out) in [
+                ("mask", masked.clone()),
+                ("comments", comments(&text)),
+                ("uncommented", blank_ranges(&text, &comment_ranges(&text))),
+                ("without_test_items", without_test_items(&masked)),
+                ("only_test_items", only_test_items(&text)),
+            ] {
+                assert_eq!(out.len(), text.len(), "{what} of {text:?}");
+                for (i, c) in text.char_indices() {
+                    let there = &out.as_bytes()[i..i + c.len_utf8()];
+                    let kept = there == c.to_string().as_bytes();
+                    assert!(kept || (c != '\n' && there.iter().all(|b| *b == b' ')), "{what} at {i} of {text:?}");
+                }
+            }
+            let _ = crate::check::c176::scan(&format!("{text}temp_dir().join("), true);
+            let _ = crate::check::c53::pid_kills(&text);
+            let _ = crate::check::c175::scan(&format!("{text}\"PADDOCK_X\""), true);
         }
     }
 }

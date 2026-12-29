@@ -17,24 +17,24 @@ impl RustLex for Lex {
     }
 
     fn production(&self, masked: &str) -> String {
-        let mut out: Vec<char> = masked.chars().collect();
-        let chars = out.clone();
+        let mut out = masked.as_bytes().to_vec();
+        let bytes = out.clone();
         let mut i = 0;
         while let Some(at) = masked[i..].find("#[cfg(test)]") {
             let start = i + at;
             let mut j = start;
             let mut depth = 0usize;
-            while j < chars.len() {
-                match chars[j] {
-                    '{' => depth += 1,
-                    '}' => {
+            while j < bytes.len() {
+                match bytes[j] {
+                    b'{' => depth += 1,
+                    b'}' => {
                         depth -= 1;
                         if depth == 0 {
                             j += 1;
                             break;
                         }
                     }
-                    ';' if depth == 0 => {
+                    b';' if depth == 0 => {
                         j += 1;
                         break;
                     }
@@ -42,14 +42,23 @@ impl RustLex for Lex {
                 }
                 j += 1;
             }
-            for c in &mut out[start..j.min(chars.len())] {
-                if *c != '\n' {
-                    *c = ' ';
+            for c in &mut out[start..j.min(bytes.len())] {
+                if *c != b'\n' {
+                    *c = b' ';
                 }
             }
             i = j.min(masked.len());
         }
-        out.into_iter().collect()
+        String::from_utf8(out).unwrap()
+    }
+}
+
+/// One blank for each byte of `c`, so that every place stays; a line break stays itself.
+fn blank_of(c: char) -> String {
+    if c == '\n' {
+        c.into()
+    } else {
+        " ".repeat(c.len_utf8())
     }
 }
 
@@ -61,12 +70,12 @@ fn blank(text: &str, keep_strings: bool) -> String {
     while i < c.len() {
         if c[i] == '/' && c.get(i + 1) == Some(&'/') {
             while i < c.len() && c[i] != '\n' {
-                out.push(' ');
+                out.push_str(&blank_of(c[i]));
                 i += 1;
             }
         } else if c[i] == '/' && c.get(i + 1) == Some(&'*') {
             while i < c.len() && !(c[i] == '*' && c.get(i + 1) == Some(&'/')) {
-                out.push(if c[i] == '\n' { '\n' } else { ' ' });
+                out.push_str(&blank_of(c[i]));
                 i += 1;
             }
             out.push_str("  ");
@@ -75,11 +84,11 @@ fn blank(text: &str, keep_strings: bool) -> String {
             out.push('"');
             i += 1;
             while i < c.len() && c[i] != '"' {
-                out.push(if keep_strings || c[i] == '\n' {
-                    c[i]
+                if keep_strings {
+                    out.push(c[i]);
                 } else {
-                    ' '
-                });
+                    out.push_str(&blank_of(c[i]));
+                }
                 i += 1;
             }
             out.push('"');
@@ -90,6 +99,17 @@ fn blank(text: &str, keep_strings: bool) -> String {
         }
     }
     out
+}
+
+/// The lexer of these tests keeps places as the real one does.
+#[test]
+fn a_blanked_copy_keeps_every_place() {
+    let text = "// —\n/* é */ f(\"😀\"); #[cfg(test)] fn é() {}\nfn after() {}\n";
+    let masked = Lex.mask(text);
+    for copy in [Lex.uncommented(text), Lex.production(&masked), masked] {
+        assert_eq!(copy.len(), text.len(), "{copy}");
+        assert_eq!(copy.find("fn after"), text.find("fn after"), "{copy}");
+    }
 }
 
 const MANIFEST: &str = "[package]\nname = \"x\"\n";

@@ -282,7 +282,7 @@ pub struct RunScript {
     pub first_line: usize,
 }
 
-/// `${{ .. }}` made `X` plus filler of the same width, so a column and a line stay where they were and the shell sees one word.
+/// `${{ .. }}` made `X` plus filler of as many bytes, so a column and a line stay where they were and the shell sees one word.
 fn mask_expressions(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -293,7 +293,7 @@ fn mask_expressions(text: &str) -> String {
             Some(j) => {
                 let span = &after[..j + 2];
                 out.push('X');
-                out.extend(span.chars().skip(1).map(|c| if c == '\n' { '\n' } else { '_' }));
+                out.extend(span.bytes().skip(1).map(|c| if c == b'\n' { '\n' } else { '_' }));
                 rest = &after[j + 2..];
             }
             None => {
@@ -842,7 +842,9 @@ mod tests {
         assert_eq!(scan_shell(&scripts[0].text).sites, vec![2]);
         assert_eq!(scripts[1].first_line, 7);
         assert_eq!(scan_shell(&scripts[1].text).sites, vec![1]);
-        assert_eq!(mask_expressions("a ${{ x }} b").len(), "a ${{ x }} b".len());
+        for run in ["a ${{ x }} b", "a ${{ 'é—' }} b"] {
+            assert_eq!(mask_expressions(run).len(), run.len());
+        }
     }
 
     fn rust(text: &str) -> Vec<usize> {

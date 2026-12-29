@@ -211,7 +211,7 @@ fn a_list_of_another_form_at_the_base_says_what_its_reader_says() {
     let c202 = format!("{}/a.rs", "tools/paddock-dev/src");
     let good = allow_text(&["scripts/old.sh"]);
     let approvals = "version = 1\n[[approved]]\ncontract = \"crates/paddock.ci.json\"\nby = \"user\"\ndate = \"2026-11-23\"\nwhy = \"x\"\nentries = [\"only macos-latest a\"]\n";
-    let contract = r#"{"hostTests":{"only":[{"os":"macos-latest","name":"a","reason":"x"}]}}"#;
+    let contract = r#"{"hostTests":{"only":[{"os":"macos-latest","name":"a","reason":"a control of this test"}]}}"#;
     let audit = r#"{"allow":[{"id":"GHSA-aaaa-bbbb-cccc","reason":"x","approvedBy":"user","approved":"2026-11-18"}]}"#;
     for (name, id, file, broken, now, beside, says) in [
         (

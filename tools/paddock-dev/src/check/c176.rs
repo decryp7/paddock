@@ -78,11 +78,11 @@ pub fn scan(text: &str, test_file: bool) -> Vec<Site> {
         .collect();
     let locate = |offset: usize| -> Option<usize> {
         let line = starts.partition_point(|s| *s <= offset) - 1;
-        let col = text[starts[line]..offset].chars().count();
+        let col = offset - starts[line];
         let code = masked_lines
             .get(line)
-            .and_then(|m| m.chars().nth(col))
-            .is_some_and(|c| !c.is_whitespace());
+            .and_then(|m| m.as_bytes().get(col))
+            .is_some_and(|c| !c.is_ascii_whitespace());
         (code && is_test(line)).then_some(line + 1)
     };
     let mut sites: Vec<Site> = Vec::new();

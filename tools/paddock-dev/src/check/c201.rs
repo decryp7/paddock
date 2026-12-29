@@ -212,12 +212,12 @@ fn marked(raw: &[&str], i: usize, marker: &Regex) -> bool {
     false
 }
 
-/// Whether the `{` at char `c` of masked line `j` opens a block or a closure body, not a struct literal: a type name before it (an
+/// Whether the `{` at byte `c` of masked line `j` opens a block or a closure body, not a struct literal: a type name before it (an
 /// upper-case word) is a literal unless the line is an `if`, `while`, `match` or `for`; a `)`, `|`, `=>`, `->`, `else`, `loop` or a
 /// lower-case word is a block. A brace alone on its line takes the line above.
 fn opens_block(m: &[&str], j: usize, c: usize) -> bool {
     let mut line = j;
-    let mut before = m[j].chars().take(c).collect::<String>();
+    let mut before = m[j][..c].to_string();
     while before.trim().is_empty() && line > 0 {
         line -= 1;
         before = m[line].to_string();
@@ -278,7 +278,7 @@ fn covered(raw: &[&str], m: &[&str], depth: &[usize], i: usize, marker: &Regex) 
                 let t = m[k].trim_end();
                 t.ends_with(';')
                     || t.ends_with('}')
-                    || (t.ends_with('{') && opens_block(m, k, t.chars().count() - 1))
+                    || (t.ends_with('{') && opens_block(m, k, t.len() - 1))
                     || (t.trim_start().starts_with("#[") && t.ends_with(']'))
             }
         }
@@ -299,7 +299,7 @@ fn covered(raw: &[&str], m: &[&str], depth: &[usize], i: usize, marker: &Regex) 
     // A block opened between the statement's first line and line `i` that is still open at `i` hides `i` from the marker.
     let mut open: Vec<bool> = Vec::new(); // true: a block
     for (j, line) in m.iter().enumerate().take(i).skip(start) {
-        for (c, ch) in line.chars().enumerate() {
+        for (c, ch) in line.char_indices() {
             match ch {
                 '{' => open.push(opens_block(m, j, c)),
                 '(' | '[' => open.push(false),
