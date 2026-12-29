@@ -23,8 +23,8 @@ pub struct Report {
     pub chain: Known<Chain>,
     /// What the time on the way to the end went into.
     pub time: Known<Time>,
-    /// What failed.
-    pub failures: Vec<Failure>,
+    /// The jobs that failed. Empty is a claim: every job that ended was looked at.
+    pub failures: Known<Vec<Failure>>,
     /// What nobody looked at or could read.
     pub not_measured: NotMeasured,
     /// What this machine did for the run.
