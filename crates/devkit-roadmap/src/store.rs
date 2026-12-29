@@ -885,12 +885,18 @@ fn why_not(out: &Output) -> String {
     }
 }
 
-/// The first line of what git printed, without its prefix.
+/// The first line of what git printed, without its prefix. A warning is passed over when anything stands behind it: it often comes before
+/// the error and has nothing to do with it.
 fn first_words(stderr: &str, stdout: &str) -> String {
     let line = |text: &str| {
-        text.lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty() && !l.starts_with("hint:") && !l.starts_with("To "))
+        let lines = || {
+            text.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with("hint:") && !l.starts_with("To "))
+        };
+        lines()
+            .find(|l| !l.starts_with("warning: "))
+            .or_else(|| lines().next())
             .map(|l| {
                 l.trim_start_matches("fatal: ")
                     .trim_start_matches("error: ")
@@ -905,6 +911,28 @@ fn first_words(stderr: &str, stdout: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A commit that could not be signed: the warning about line ends came first and has nothing to do with it.
+    #[test]
+    fn gits_error_is_told_and_not_the_warning_before_it() {
+        let warned = "warning: in the working copy of 'a', LF will be replaced by CRLF";
+        for (said, told) in [
+            ("fatal: no key\nerror: gpg failed", "no key"),
+            (&*format!("{warned}\nerror: gpg failed"), "gpg failed"),
+            (
+                &*format!("{warned}\nPlease tell me who you are"),
+                "Please tell me who you are",
+            ),
+            (
+                "hint: look\n ! [rejected] main\nerror: failed to push",
+                "! [rejected] main",
+            ),
+            (warned, warned),
+            ("", "on the output"),
+        ] {
+            assert_eq!(first_words(said, "on the output"), told, "{said:?}");
+        }
+    }
 
     #[test]
     fn a_git_of_which_nobody_knows_whether_it_had_stopped_is_not_said_to_have_stopped() {
