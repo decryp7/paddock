@@ -210,6 +210,65 @@ fn two_installs_of_one_toolchain_take_turns() {
     }
 }
 
+/// A half-made pinned toolchain is gone around on every system, also when `dev` is started by a path as `dev.cmd` gives it: on Windows with `\\`
+/// before the last name. The cases themselves are in `wrapper.rs`, on Unix.
+#[test]
+fn a_half_made_toolchain_is_gone_around_however_dev_is_named() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
+    let pin = std::fs::read_to_string(root.join("rust-toolchain.toml")).unwrap();
+    let pin = pin
+        .lines()
+        .find_map(|l| l.strip_prefix("channel = "))
+        .unwrap()
+        .trim_matches('"')
+        .to_string();
+    for named in [
+        root.join("dev"),
+        root.join("./dev"),
+        PathBuf::from(format!("{}/dev", root.display())),
+    ] {
+        let dir = tempfile::Builder::new().prefix("a blank ").tempdir().unwrap();
+        let shims = dir.path().join("shims");
+        std::fs::create_dir(&shims).unwrap();
+        let rustup = "#!/bin/sh\ncase \"$1 $2\" in\n  \"show \") echo \"Default host: h\" ;;\n  \"toolchain install\")\n    \
+                      mkdir -p \"$RUSTUP_HOME/toolchains/$3-h/lib/rustlib\"\n    \
+                      : >\"$RUSTUP_HOME/toolchains/$3-h/lib/rustlib/multirust-channel-manifest.toml\" ;;\nesac\n";
+        for (name, text) in [
+            ("rustup", rustup),
+            ("rustc", "#!/bin/sh\nexit 0\n"),
+            ("cargo", "#!/bin/sh\nexit 0\n"),
+        ] {
+            paddock_testkit::exe::write_program(shims.join(name), text).unwrap();
+        }
+        let home = dir.path().join("rustup");
+        let theirs = home.join("toolchains").join(format!("{pin}-h"));
+        std::fs::create_dir_all(theirs.join("bin")).unwrap();
+        let mut c = TestCommand::new("sh");
+        c.path_first(&shims)
+            .arg(&named)
+            .args(["--install-toolchain", &pin])
+            .current_dir(dir.path())
+            .env("RUSTUP_HOME", &home);
+        let out = c.output().unwrap();
+        let (said, err) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(0), "{}: {err}", named.display());
+        let ours = said.trim().replace('\\', "/");
+        assert!(
+            ours.ends_with(&format!("/rustup/.paddock-own/toolchains/{pin}-h")),
+            "{}: [{said}] {err}",
+            named.display()
+        );
+        assert!(
+            Path::new(said.trim())
+                .join("lib/rustlib/multirust-channel-manifest.toml")
+                .try_exists()
+                .unwrap(),
+            "{said}"
+        );
+        assert_eq!(std::fs::read_dir(&theirs).unwrap().count(), 1, "theirs is left as it is");
+    }
+}
+
 /// The holder ends without a word, and what it had started goes on: the lock is free at once, for the other copy of Git too.
 #[test]
 fn a_holder_that_was_killed_leaves_no_lock_behind() {

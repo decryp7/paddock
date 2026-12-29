@@ -592,7 +592,8 @@ toolchain_install_checked() {
 
 # is_pinned <name>: it is the version that the rust-toolchain.toml beside this script names. Only that one is gone around.
 is_pinned() {
-  case $0 in */*) _pf=${0%/*}/rust-toolchain.toml ;; *) _pf=./rust-toolchain.toml ;; esac
+  # dirname, not the shell: dev.cmd names this script with backslashes.
+  _pf=$(dirname "$0")/rust-toolchain.toml
   [ -f "$_pf" ] || return 1
   # In a shell of its own: `pin` is the caller's, and may come from another file.
   _pf=$(pin_in "$_pf" && printf '%s' "$pin")
