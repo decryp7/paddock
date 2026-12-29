@@ -357,6 +357,24 @@ pub struct ListedJob {
     pub times: JobTimes,
 }
 
+/// One job of a run with all that is read of it: what the reasons need and what the timeline needs, from one answer of the server.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WholeJob {
+    /// Its outcome, its steps by outcome, its machine.
+    pub timed: TimedJob,
+    /// When it was made, began and ended, and each step's times.
+    pub times: JobTimes,
+}
+
+/// The job that makes the page of its own run. It judges nothing of the code, and it still runs while it reads: every list of jobs leaves it out,
+/// so no verdict, timing or view counts it. Only the recorder sees it ([`Client::raw_jobs`]).
+pub const PAGE_JOB: &str = "run page";
+
+/// Whether `job`, as the server wrote it, is one of the run's own and not [`PAGE_JOB`].
+fn is_of_the_run(job: &Value) -> bool {
+    job["name"].as_str() != Some(PAGE_JOB)
+}
+
 /// The most pages one bulk read asks for together.
 const TOGETHER: u64 = 8;
 /// The most pages a window may have: 10,000 jobs. A longer one is refused, never cut.
@@ -548,8 +566,21 @@ impl<'a> Client<'a> {
     /// The jobs of a run's last attempt with their times, for the timeline: all of them or an error; `Ok(None)` when the server has no
     /// job list (404).
     pub fn job_times(&mut self, run: u64) -> Result<Option<Vec<JobTimes>>, String> {
-        let raw = self.whole(&self.jobs_of(run, None))?;
-        Ok(raw.map(|jobs| jobs.iter().map(JobTimes::from_json).collect()))
+        self.jobs_as(run, None, JobTimes::from_json)
+    }
+
+    /// The jobs of a run's last attempt in both forms, from one list: for whoever needs [`Client::all_jobs`] and [`Client::job_times`] of the
+    /// same run. All of them or an error; `Ok(None)` when the server has no job list (404).
+    pub fn run_jobs(&mut self, run: u64) -> Result<Option<Vec<WholeJob>>, String> {
+        self.jobs_as(run, None, |j| WholeJob {
+            timed: TimedJob::from_json(j),
+            times: JobTimes::from_json(j),
+        })
+    }
+
+    fn jobs_as<T>(&mut self, run: u64, attempt: Option<u64>, form: impl Fn(&Value) -> T) -> Result<Option<Vec<T>>, String> {
+        let raw = self.raw_jobs(run, attempt)?;
+        Ok(raw.map(|jobs| jobs.iter().filter(|j| is_of_the_run(j)).map(form).collect()))
     }
 
     /// The head commit of a branch (`GET .../branches/<branch>`); `Ok(None)` when the branch is gone (404) or names no commit.
@@ -566,7 +597,7 @@ impl<'a> Client<'a> {
 
     /// The parents of a commit (`GET .../git/commits/<sha>`), first parent first; `Ok(None)` when the server has no such commit (404).
     pub fn commit_parents(&mut self, sha: &str) -> Result<Option<Vec<String>>, String> {
-        let url = format!("{}/api/v1/repos/{}/git/commits/{sha}", self.server.trim_end_matches('/'), self.repo);
+        let url = self.commit_url(sha);
         let v = self.retry(|c| c.http.get_json(&url, &c.token))?;
         Ok(v.map(|v| {
             v["parents"]
@@ -576,10 +607,27 @@ impl<'a> Client<'a> {
         }))
     }
 
+    /// The first line of a commit's message; `Ok(None)` when the server has no such commit (404). An answer without a message is an error, never
+    /// an empty title.
+    pub fn commit_title(&mut self, sha: &str) -> Result<Option<String>, String> {
+        let url = self.commit_url(sha);
+        let Some(commit) = self.retry(|c| c.http.get_json(&url, &c.token))? else {
+            return Ok(None);
+        };
+        let title = commit["commit"]["message"].as_str().and_then(|m| m.trim().lines().next());
+        title
+            .map(|t| Some(t.trim_end().to_string()))
+            .ok_or_else(|| format!("the server's answer for commit {sha} holds no message"))
+    }
+
     /// The text of `path` at commit `sha` (`GET .../raw/<path>?ref=<sha>`); `Ok(None)` when that commit has no such file (404).
     pub fn file_at(&mut self, sha: &str, path: &str) -> Result<Option<String>, String> {
         let url = self.raw_url(sha, path);
         self.retry(|c| c.http.get_text(&url, &c.token))
+    }
+
+    fn commit_url(&self, sha: &str) -> String {
+        format!("{}/api/v1/repos/{}/git/commits/{sha}", self.server.trim_end_matches('/'), self.repo)
     }
 
     fn raw_url(&self, sha: &str, path: &str) -> String {
@@ -646,6 +694,7 @@ impl<'a> Client<'a> {
         let raw = self.window(&format!("jobs?{query}"), "jobs", false, from, to)?;
         Ok(raw
             .iter()
+            .filter(|j| is_of_the_run(j))
             .map(|j| ListedJob {
                 run: j["run_id"].as_u64().unwrap_or(0),
                 attempt: j["run_attempt"].as_u64().unwrap_or(1),
@@ -866,8 +915,7 @@ impl<'a> Client<'a> {
 
     /// [`Client::all_jobs`] of the attempt `attempt`; `None` is the last one.
     pub fn attempt_jobs(&mut self, run: u64, attempt: Option<u64>) -> Result<Option<Vec<TimedJob>>, String> {
-        let raw = self.raw_jobs(run, attempt)?;
-        Ok(raw.map(|jobs| jobs.iter().map(TimedJob::from_json).collect()))
+        self.jobs_as(run, attempt, TimedJob::from_json)
     }
 
     /// [`Client::attempt_jobs`] as the server wrote them, for the recorder.
@@ -984,6 +1032,7 @@ mod tests {
     use crate::ci_runs::testutil::Fake;
     use crate::http::Http;
     use crate::wait::{READ_HOLD, Retrying};
+    use serde_json::json;
     use std::cell::RefCell;
     use std::sync::atomic::AtomicU32;
     use std::time::Duration;
@@ -1176,6 +1225,77 @@ mod tests {
             assert!(got == jobs || got == jobs + 1, "{jobs}: {got}");
         }
         assert!(ask(120, 1000).unwrap_err().contains("never as a whole"));
+    }
+
+    const REPO: &str = "https://gitea.invalid/api/v1/repos/o/r";
+
+    fn at(http: &mut dyn Http) -> Client<'_> {
+        Client::new(http, "https://gitea.invalid", "o/r", "t")
+    }
+
+    /// Both forms of a run's jobs come from one request, and a list that is cut is an error, never a shorter list.
+    #[test]
+    fn the_jobs_of_a_run_come_in_both_forms_from_one_request() {
+        let url = format!("{REPO}/actions/runs/7/jobs?limit=50&page=1");
+        let time = |m: u32| format!("2026-12-30T10:{m:02}:00Z");
+        let job = |id: u64, name: &str| {
+            json!({"id": id, "name": name, "status": "completed", "conclusion": "success", "run_id": 7, "runner_id": 3, "runner_name": "linux",
+                "created_at": time(0), "started_at": time(1), "completed_at": time(3), "steps": []})
+        };
+        let list = |jobs: Vec<Value>, total: usize| json!({"total_count": total, "jobs": jobs});
+        let mut f = Fake::default();
+        f.json(&url, list(vec![job(2, "ui"), job(1, "plan"), job(9, PAGE_JOB)], 3));
+        let both = at(&mut f).run_jobs(7).unwrap().unwrap();
+        assert_eq!(f.requested().len(), 1);
+        let (timed, times): (Vec<_>, Vec<_>) = both.into_iter().map(|j| (j.timed, j.times)).unzip();
+        assert_eq!(
+            times.iter().map(|t| t.id).collect::<Vec<_>>(),
+            [2, 1],
+            "the server's order, without the page's own job"
+        );
+        assert_eq!(times[0].started.zip(times[0].completed).map(|(a, b)| b - a), Some(120_000_000));
+        assert_eq!(timed[0].outcome, JobOutcome::Passed);
+        assert_eq!(Some(timed), at(&mut f).all_jobs(7).unwrap());
+        assert_eq!(Some(times), at(&mut f).job_times(7).unwrap());
+        // The recorder keeps what the server wrote.
+        assert_eq!(at(&mut f).raw_jobs(7, None).unwrap().unwrap().len(), 3);
+
+        f.json(&url, list(vec![job(1, "plan")], 2));
+        assert!(at(&mut f).run_jobs(7).unwrap_err().contains("never as a whole"));
+        f.error(&url, "curl exited with 22: error: 502");
+        assert!(at(&mut f).run_jobs(7).unwrap_err().contains("502"));
+        assert_eq!(at(&mut Fake::default()).run_jobs(7), Ok(None));
+    }
+
+    #[test]
+    fn the_list_of_all_jobs_leaves_out_the_one_that_makes_a_page() {
+        let mut f = Fake::default();
+        let job = |id: u64, name: &str| json!({"id": id, "name": name, "run_id": 7, "created_at": "2026-12-30T10:00:00Z"});
+        let page = json!({"total_count": 2, "jobs": [job(1, "plan"), job(2, PAGE_JOB)]});
+        f.json(&format!("{REPO}/actions/jobs?limit=50&page=1"), page);
+        let day = 86_400_000_000;
+        let from = micros(&json!({"a": "2026-12-30T00:00:00Z"}), "a").unwrap();
+        let ids = |jobs: Vec<ListedJob>| jobs.iter().map(|j| j.times.id).collect::<Vec<_>>();
+        assert_eq!(at(&mut f).jobs_between(from, from + day).map(ids), Ok(vec![1]));
+    }
+
+    #[test]
+    fn a_commit_without_a_message_has_no_title_that_is_known() {
+        let mut f = Fake::default();
+        let mut ask = |answer: Value| {
+            f.json(&format!("{REPO}/git/commits/abc"), answer);
+            at(&mut f).commit_title("abc")
+        };
+        let said = |m: &str| json!({"sha": "abc", "commit": {"message": m}});
+        assert_eq!(ask(said("fix(ci): one line\n\nand why\n")), Ok(Some("fix(ci): one line".into())));
+        assert_eq!(
+            ask(said("one line, written on Windows\r\n\r\nand why")),
+            Ok(Some("one line, written on Windows".into()))
+        );
+        for nothing in [said(""), said("\n \n"), json!({"sha": "abc"}), json!({"message": "maintenance"})] {
+            assert!(ask(nothing).unwrap_err().contains("holds no message"));
+        }
+        assert_eq!(at(&mut Fake::default()).commit_title("abc"), Ok(None));
     }
 
     /// A list of `n` jobs, one a minute from minute 0, as the server pages it.
