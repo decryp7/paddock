@@ -56,11 +56,12 @@ pub fn parse_result(log: &str, shard: &str) -> Option<Result<ShardResult, String
         .filter_map(|l| l.find(RESULT_PREFIX).map(|i| &l[i + RESULT_PREFIX.len()..]))
         .rev()
         .find_map(|rest| match serde_json::from_str::<Value>(rest.trim()) {
-            Ok(v) => (v["shard"].as_str() == Some(shard)).then_some(Some(v)),
-            Err(_) => rest.contains(&named).then_some(None),
+            Ok(v) => (v["shard"].as_str() == Some(shard)).then_some(Ok(v)),
+            Err(e) => rest.contains(&named).then_some(Err(e)),
         })?;
-    let Some(v) = last else {
-        return Some(Err(format!("the result line of shard {shard} is not JSON")));
+    let v = match last {
+        Ok(v) => v,
+        Err(e) => return Some(Err(format!("the result line of shard {shard} is not JSON: {e}"))),
     };
     let n = |k: &str| {
         v[k].as_u64()
@@ -231,6 +232,7 @@ pub fn record_seen(jobs: &[ShardJob]) -> crate::locks_guard::Seen {
         j.log
             .as_deref()
             .and_then(|log| parse_result(log, &j.shard))
+            // conformance: dropped-error — `shard_state` counts a line that can't be read as not measured, below
             .is_some_and(|r| r.is_ok_and(|r| r.broken.is_some()))
     });
     let measured = jobs
@@ -256,7 +258,7 @@ pub fn command_record(
     slices: usize,
     shards: &str,
 ) -> Result<paddock_cli::Report, paddock_cli::CliError> {
-    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let env = |k: &str| crate::process_env::var(k).filter(|v| !v.is_empty());
     let planned: Vec<String> = serde_json::from_str(shards)
         .map_err(|e| paddock_cli::CliError::usage(format!("--shards `{shards}` is not the plan's JSON list of k/n: {e}")))?;
     let run = run
@@ -271,11 +273,12 @@ pub fn command_record(
     let text = record_text(base, head, count, selected, slices, &jobs);
     if let Some(path) = env("GITHUB_STEP_SUMMARY") {
         use std::io::Write;
-        let _ = std::fs::OpenOptions::new()
+        let written = std::fs::OpenOptions::new()
             .append(true)
             .create(true)
             .open(&path)
             .and_then(|mut f| f.write_all(text.as_bytes()));
+        crate::log_text::or_warn(written, &format!("mutants record: the summary is not in {path}, only here"));
     }
     Ok(paddock_cli::Report::new(json!({"run": run, "shards": planned.len()}), text).with_exit(super::MODE.exit(record_seen(&jobs))))
 }
@@ -304,7 +307,11 @@ fn read_jobs(client: &mut crate::ci_runs::client::Client<'_>, run: u64, planned:
                 };
             };
             let outcome = format!("{:?}", j.outcome).to_lowercase();
-            let log = if j.never_ran() { None } else { client.log(j.id).ok().flatten() };
+            let log = if j.never_ran() { Ok(None) } else { client.log(j.id) };
+            let (log, outcome) = match log {
+                Ok(log) => (log, outcome),
+                Err(why) => (None, format!("{outcome}, and its log cannot be read: {why}")),
+            };
             ShardJob {
                 shard: shard.clone(),
                 outcome,
@@ -345,6 +352,32 @@ mod tests {
         assert_eq!((r.tested, r.caught, r.missed, r.over_cap, r.secs), (4, 3, 1, 0, 240));
         assert!(parse_result(&log, "3/5").is_none(), "another shard's line is not this one's");
         assert!(parse_result("mutants shard result: {\"shard\":\"2/5\"", "2/5").unwrap().is_err());
+    }
+
+    /// The log of a job that ran and can't be fetched: the record says why, not only that there is none.
+    #[test]
+    fn a_log_that_cannot_be_fetched_is_not_measured_with_its_reason() {
+        struct NoLogs;
+        impl crate::http::Http for NoLogs {
+            fn get_json(&mut self, _url: &str, _token: &str) -> Result<Value, String> {
+                let step = json!({"name": "gate", "number": 1, "conclusion": "success",
+                    "started_at": "2026-12-29T10:00:00Z", "completed_at": "2026-12-29T10:05:00Z"});
+                Ok(
+                    json!({"total_count": 1, "jobs": [{"id": 7, "name": job_name("0/1"), "status": "completed",
+                    "conclusion": "success", "runner_id": 3, "steps": [step]}]}),
+                )
+            }
+            fn get_text(&mut self, _url: &str, _token: &str) -> Result<String, String> {
+                Err("HTTP 502".into())
+            }
+        }
+        let mut http = NoLogs;
+        let mut client = crate::ci_runs::client::Client::new(&mut http, "https://gitea.invalid", "example/paddock", "t");
+        let jobs = read_jobs(&mut client, 1, &["0/1".to_string()]);
+        let ShardState::NotMeasured(why) = shard_state(&jobs[0]) else {
+            panic!("a shard without a log measured something")
+        };
+        assert!(why.contains("its log cannot be read") && why.contains("HTTP 502"), "{why}");
     }
 
     /// Decision 268 (ER-33): a later result line of the shard that cannot be read is the shard's answer: an error, never the older line.

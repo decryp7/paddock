@@ -344,3 +344,54 @@ fn the_pin_is_read_from_the_dockerfile() {
     std::fs::write(d.path().join("ci-image/Dockerfile"), "FROM x\n").unwrap();
     assert!(svg_drift::pinned_version(d.path()).is_err(), "positive control: no pin is an error");
 }
+
+/// What draw.io wrote can't be listed: an error of its own, not "draw.io wrote no x.svg".
+#[test]
+fn an_export_folder_that_cannot_be_read_is_an_error_of_its_own() {
+    struct Swapped;
+    impl Runtime for Swapped {
+        fn tracked_files(&self, root: &Path) -> Result<String, String> {
+            svg_drift::Real.tracked_files(root)
+        }
+        fn has_xvfb(&self) -> bool {
+            false
+        }
+        fn run(&self, _program: &str, args: &[String]) -> Ran {
+            if let Some(at) = args.iter().position(|a| a == "--output") {
+                let out = PathBuf::from(&args[at + 1]);
+                std::fs::rename(&out, out.with_extension("away")).unwrap();
+                std::fs::write(&out, "a file").unwrap();
+            }
+            Ran {
+                code: Some(0),
+                stdout: "1.2.3\n".into(),
+                stderr: String::new(),
+                error: None,
+                ms: 1,
+            }
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    git(d.path(), &["init", "-q"]);
+    write_all(
+        d.path(),
+        &serde_json::json!({"ci-image/Dockerfile": "ARG DRAWIO_VERSION=1.2.3\n", "a/x.drawio": "<mxfile/>", "a/svg/x.svg": "<svg/>"}),
+    );
+    git(d.path(), &["add", "-A"]);
+    let settings = Settings {
+        root: d.path().to_path_buf(),
+        drawio: "dio".into(),
+        list: false,
+        keep: None,
+        display: true,
+        tmp: d.path().join("tmp"),
+    };
+    let mut lines = Vec::new();
+    let exit = svg_drift::check(&Swapped, &settings, &mut |l| lines.push(l.to_string()));
+    assert_eq!(exit, Exit::Failure);
+    let last = lines.last().unwrap();
+    assert!(
+        last.contains("what draw.io wrote for a is not known") && last.contains("cannot be read"),
+        "{lines:?}"
+    );
+}

@@ -12,6 +12,7 @@
 //! (the script threw a stack trace, exit 1); ties in the crate table compare by byte order (the script used ICU `localeCompare`, equal
 //! for the lower-case hyphenated crate names); a minimum written as hex, octal or binary (`0x10`) is not a number here (the script
 //! read it as one).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 use crate::js_value::{js_number, js_show, to_fixed2};
 use clap::Args;
 use paddock_cli::{CliError, Exit, Report};
@@ -291,7 +292,30 @@ pub fn command(a: &CoverageGateArgs) -> Result<Report, CliError> {
             path.display()
         ))
     })?;
-    let read = |p: &str| std::fs::read_to_string(p).ok();
+    let read = |p: &str| {
+        let not_known = format!("coverage-gate: which lines of {p} are generated is not known, so all of them count");
+        crate::log_text::or_warn(std::fs::read_to_string(p), &not_known)
+    };
     let (exit, lines) = gate(&text, minimum, &read);
     Ok(Report::new(json!({ "exit": exit.code(), "lines": lines }), lines.join("\n")).with_exit(exit))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Without its text no line of a file is known to be generated: all count, and that is said.
+    #[test]
+    fn a_source_that_cannot_be_read_is_said() {
+        let d = tempfile::tempdir().unwrap();
+        let (source, lcov) = (d.path().join("x.rs"), d.path().join("lcov.info"));
+        std::fs::write(&lcov, format!("SF:{}\nDA:1,1\nend_of_record\n", source.display())).unwrap();
+        let run = || crate::log_text::heard(|| command(&CoverageGateArgs::new(Some(lcov.clone()), None)).unwrap());
+        std::fs::write(&source, "fn x() {}\n").unwrap();
+        assert_eq!(run().1, "");
+        std::fs::write(&source, b"// \xff\n").unwrap();
+        let (report, said) = run();
+        assert_eq!(report.exit, Exit::Ok);
+        assert!(said.contains("which lines of") && said.contains("is not known"), "{said}");
+    }
 }

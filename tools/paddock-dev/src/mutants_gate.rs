@@ -19,6 +19,7 @@
 //! of one workspace folder cannot run these tests (they read the repository around the workspace, and the `../../crates` path
 //! dependencies of dev-dependencies are not rewritten), and mutating the member's own worktree would break the rows that run beside
 //! this one. The folder has an owner record and is removed through [`crate::safe_remove`] when the run ends, whatever its outcome.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod record;
 
@@ -465,6 +466,15 @@ fn version_of(text: &str) -> Option<&str> {
     text.split_whitespace().nth(1)
 }
 
+/// [`baseline_failures`] of the run that wrote to `out`.
+fn first_failures(out: &Path) -> String {
+    let log = out.join("mutants.out/log/baseline.log");
+    std::fs::read_to_string(&log).map_or_else(
+        |e| format!("not known, {} cannot be read: {e}", log.display()),
+        |text| baseline_failures(&text),
+    )
+}
+
 /// What a person needs to see why the unmutated tree did not pass, from the baseline's log (the scratch folder is gone by then): the
 /// first ten failing lines (`FAIL`, `TIMEOUT`, `SIG...` of nextest, and `error` lines), the `Summary` line, and the last five lines
 /// of the log, each at most 200 characters, with terminal colours removed.
@@ -556,7 +566,7 @@ fn control(tool: &dyn Tool, scratch: &Path) -> Result<(), String> {
         return Err(format!(
             "the control crate's unmutated tests did not pass (baseline {:?}; {said}). First failures: {}",
             o.baseline,
-            baseline_failures(&std::fs::read_to_string(out.join("mutants.out/log/baseline.log")).unwrap_or_default())
+            first_failures(&out)
         ));
     }
     let missed = o
@@ -820,7 +830,7 @@ pub fn measure(tool: &dyn Tool, root: &Path, head: &str, base: &str, shard: Opti
             s.not_measured.push(format!(
                 "{ws}: the tests of the unmutated tree did not pass (baseline {:?}), so no mutant's verdict means anything; fix the tests, then re-run `./dev mutants gate`. First failures: {}",
                 o.baseline,
-                baseline_failures(&std::fs::read_to_string(out.join("mutants.out/log/baseline.log")).unwrap_or_default())
+                first_failures(&out)
             ));
             continue;
         }
@@ -1022,7 +1032,7 @@ pub fn plan_text(p: &Plan) -> String {
 pub fn command_plan(root: Option<PathBuf>, base: &str) -> Result<Report, CliError> {
     let root = crate::repo_root::repo_root(root.as_deref())?;
     // The run's own folder under the job's temp folder (or the system's), with an owner record, removed through `safe_remove` as the gate's is.
-    let parent = scratch_parent(&root, &|k| std::env::var(k).ok())?.join("plan");
+    let parent = scratch_parent(&root, &crate::process_env::var)?.join("plan");
     let scratch = parent.join(format!("run-{}-{}", std::process::id(), started_stamp()));
     std::fs::create_dir_all(&scratch)
         .map_err(|e| CliError::failure(format!("the scratch folder {} cannot be made: {e}", scratch.display())))?;
@@ -1035,7 +1045,7 @@ pub fn command_plan(root: Option<PathBuf>, base: &str) -> Result<Report, CliErro
     remove_scratch(&parent, &scratch);
     let out = plan_outputs(&p);
     let mut text = plan_text(&p);
-    match std::env::var("GITHUB_OUTPUT").ok().filter(|v| !v.is_empty()) {
+    match crate::process_env::var("GITHUB_OUTPUT").filter(|v| !v.is_empty()) {
         Some(path) => {
             use std::io::Write;
             std::fs::OpenOptions::new()
@@ -1081,7 +1091,7 @@ pub fn command_gate(root: Option<PathBuf>, base: &str, shard: Option<&str>) -> R
     let head = crate::git::Git::new(&root)
         .known_commit("HEAD")
         .map_err(|why| CliError::failure(format!("{} has no HEAD commit: {why}", root.display())))?;
-    let parent = scratch_parent(&root, &|k| std::env::var(k).ok())?;
+    let parent = scratch_parent(&root, &crate::process_env::var)?;
     let scratch = parent.join(format!("run-{}-{}", std::process::id(), started_stamp()));
     std::fs::create_dir_all(&scratch)
         .map_err(|e| CliError::failure(format!("the scratch folder {} cannot be made: {e}", scratch.display())))?;
@@ -1100,7 +1110,11 @@ pub fn command_gate(root: Option<PathBuf>, base: &str, shard: Option<&str>) -> R
 /// [`crate::safe_remove::remove_under`], which asks for no proof beyond "strictly under the run's folder".
 fn scratch_tmp(scratch: &Path) -> PathBuf {
     let dir = scratch.join("tmp");
-    let _ = std::fs::create_dir_all(&dir);
+    let not_known = format!(
+        "mutants gate: {} is not there, so tests that need a temporary folder fail",
+        dir.display()
+    );
+    crate::log_text::or_warn(std::fs::create_dir_all(&dir), &not_known);
     dir
 }
 
@@ -1436,6 +1450,21 @@ mod tests {
         assert!(b.contains("baseline Failed"), "{b}");
         assert!(b.contains("invented linker failure"), "{b}");
         assert!(b.contains("exit Some(4);"), "{b}");
+        // Without the baseline's log, what failed first is not known, which is not "the log is empty".
+        f.control_baseline_log = None;
+        let b = measure_with(&f).broken.unwrap();
+        assert!(b.contains("not known") && b.contains("baseline.log cannot be read"), "{b}");
+    }
+
+    #[test]
+    fn a_temporary_folder_that_cannot_be_made_is_said() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("tmp"), "a file").unwrap();
+        let (_, said) = crate::log_text::heard(|| scratch_tmp(d.path()));
+        assert!(
+            said.contains("::warning::mutants gate: ") && said.contains("is not there"),
+            "{said}"
+        );
     }
 
     /// CI's sccache 0.20 refuses an incremental compile unless `SCCACHE_ALLOW_INCREMENTAL` lets it through ("sccache: incremental
