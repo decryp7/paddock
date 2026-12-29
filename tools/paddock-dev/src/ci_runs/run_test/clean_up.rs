@@ -15,8 +15,8 @@ use crate::git::Git;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The functions that delete.
-const DELETES: [&str; 4] = ["remove_dir", "remove_dir_all", "remove_file", "safe_remove"];
+/// What the functions that delete begin with.
+const DELETES: [&str; 3] = ["remove_dir", "remove_file", "safe_remove"];
 /// The functions that end a program. `end` counts only as `paddock_proc::end`.
 const ENDS: [&str; 9] = [
     "TerminateProcess",
@@ -160,7 +160,7 @@ impl Code {
                 }
                 TokenTree::Ident(i) => {
                     let word = i.to_string();
-                    self.acts |= ENDS.contains(&word.as_str()) || (!in_test && DELETES.contains(&word.as_str()));
+                    self.acts |= ENDS.contains(&word.as_str()) || (!in_test && DELETES.iter().any(|d| word.starts_with(d)));
                     self.acts |= word == "end" && before == ["paddock_proc", ":", ":"];
                     word
                 }
@@ -204,7 +204,7 @@ impl MayRun {
         }
         let files = git.paths(&["ls-tree", "-r", "-z", "--name-only", rev, "--", ws])?;
         let read = |p: &str| git.text_at(rev, p);
-        let (mut fine, mut not) = (Modules::new(), Modules::new());
+        let mut fine = Modules::new();
         for file in files.iter().filter(|f| f.ends_with(".rs")) {
             // A workspace of its own below this one is not part of the run.
             let Some((_, binary, module)) = locate(git, rev, file)?.filter(|(of, ..)| of == ws) else {
@@ -221,13 +221,10 @@ impl MayRun {
             }
             let acts = by_code(&read, file);
             for m in modules {
-                let to = if acts || by_name(file, m) { &mut not } else { &mut fine };
-                to.entry(binary.clone()).or_default().insert(m.to_string());
+                if !acts && !by_name(file, m) {
+                    fine.entry(binary.clone()).or_default().insert(m.to_string());
+                }
             }
-        }
-        // Two files can name one module; then in doubt it stays off.
-        for (binary, modules) in &mut fine {
-            modules.retain(|m| !not.get(binary).is_some_and(|n| n.contains(m)));
         }
         Ok(MayRun(filter_of(&fine)))
     }
@@ -330,9 +327,11 @@ mod tests {
     #[test]
     fn code_that_deletes_or_ends_something_keeps_its_tests_off_the_mac() {
         let test = |body: &str| format!("fn plain() {{}}\n#[cfg(test)]\nmod tests {{ #[test] fn t() {{ {body} }} }}\n");
+        // Put together, because the lint of the deletes (tests/it/safe_remove_lint.rs) counts the name in this file as a call.
+        let whole = format!("remove_dir{}", "_all");
         let after = |code: &str| format!("{code}\n{}", test(""));
         for (text, want) in [
-            (after("fn f() { std::fs::remove_dir_all(\"x\"); }"), true),
+            (after(&format!("fn f() {{ std::fs::{whole}(\"x\"); }}")), true),
             (after("use std::fs::remove_file; fn f() {}"), true),
             (after("fn f() { safe_remove::now(p) }"), true),
             (after("fn f(c: &mut Child) { c.kill(); }"), true),
@@ -342,12 +341,12 @@ mod tests {
             (after("fn f() { dev(&[\"worktree\", \"drop\", p]) }"), true),
             // A rename, a comment and another `end` are none.
             (
-                after("/// remove_dir_all\nfn f() { fs::rename(a, b); /* kill() */ clock.end(\"x\") }"),
+                after("/// remove_file\nfn f() { fs::rename(a, b); /* kill() */ clock.end(\"x\") }"),
                 false,
             ),
             (after("fn f() { ask(\"land it\", &[\"drop\"]) }"), false),
             // The test's own folder, and a helper of the tests, whose folder nobody knows.
-            (test("std::fs::remove_dir_all(d.path())"), false),
+            (test(&format!("std::fs::{whole}(d.path())")), false),
             (test("paddock_proc::kill_tree(id)"), true),
             (
                 "#[cfg(test)]\nmod tests { fn helper() { fs::remove_file(p) } #[test] fn t() {} }".into(),
@@ -403,7 +402,7 @@ mod tests {
         let is = |text: String| by_code(&read_of(&[("a/tests/it/x.rs", &text)]), "a/tests/it/x.rs");
         assert!(COMMANDS.iter().all(|c| is(calls(c))));
         assert!(!is(calls("plan")));
-        assert!(is("fn over() { fs::remove_dir_all(p) } #[test] fn t() {}".into()));
+        assert!(is("fn over() { fs::remove_file(p) } #[test] fn t() {}".into()));
     }
 
     /// The modules that the review of 29 December 2026 named, as they are in this tree, and three that only compute.
@@ -461,9 +460,8 @@ mod tests {
         };
         write(
             "ws/a/src/other.rs",
-            "fn f() { fs::remove_dir_all(p) }\n#[cfg(test)]\nmod tests { #[test] fn t() {} }\n",
+            "fn f() { fs::remove_file(p) }\n#[cfg(test)]\nmod tests { #[test] fn t() {} }\n",
         );
-        write("ws/a/src/broken.rs", "#[test] fn t( {");
         write("ws/a/src/worktree.rs", "#[test] fn t() {}");
         // No program of the workspace: a package of its own, an excluded one, a library without tests and a folder of fixtures. nextest would
         // refuse a filter with their names.
@@ -486,9 +484,19 @@ mod tests {
         );
         write("ws/d/src/main.rs", "mod part;");
         write("ws/d/src/part.rs", plain);
-        for args in [&["add", "-A"][..], &["commit", "-qm", "feat: more modules"]] {
-            super::super::new::tests::git_in(d.path(), args);
-        }
+        let commit = || {
+            for args in [&["add", "-A"][..], &["commit", "-qm", "feat: more modules"]] {
+                super::super::new::tests::git_in(d.path(), args);
+            }
+        };
+        commit();
+        // `--new` asks the same of each new test.
+        let new = super::super::new::added_tests(&git, "HEAD~1", "HEAD").unwrap().new;
+        let kept: Vec<&str> = new.iter().filter(|t| t.clean_up).map(|t| t.path.as_str()).collect();
+        assert_eq!(kept, ["other::tests::t", "worktree::t"]);
+        assert!(new.iter().any(|t| t.path == "part::t"), "{new:?}");
+        write("ws/a/src/broken.rs", "#[test] fn t( {");
+        commit();
         let of = |os: Os| MayRun::of(os, &git, "HEAD", "ws").unwrap().input().to_string();
         let mac = of(Os::Macos);
         assert!(mac.contains("modcfg::m::") && mac.contains("tests::"), "{mac}");

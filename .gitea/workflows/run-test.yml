@@ -154,7 +154,7 @@ jobs:
             macos:measure/*) echo "::error::$GITHUB_REF is a measurement branch and doesn't run on macOS: that runner is the user's own Mac, and a guard may be taken out in the branch. Next: push the tests without the change under the item's own branch name and run that; the proof itself runs on linux or windows"; exit 1;;
             *:measure/*:) echo "::error::$GITHUB_REF is a measurement branch and runs only with main's tool, and no tool_hash was passed. Next: start it with the command 'ci run-test', which passes it"; exit 1;;
           esac
-          if [ "$OS" = macos ] && [ -z "$MAY_RUN" ]; then echo "::error::on macOS, the user's own Mac, a run starts only with the command: it leaves out the tests of code that deletes or ends things. Next: ./dev ci run-test --os macos --workspace $WORKSPACE --filter '<filter>' --stress $STRESS --ref <branch> --max 1h"; exit 1; fi
+          if [ "$OS" = macos ] && [ -z "$MAY_RUN" ]; then echo "::error::on macOS, the user's own Mac, a run starts only with the command: it leaves out the tests of code that deletes or ends things. Next: start it with the command 'ci run-test --os macos'"; exit 1; fi
           case "$REHEARSAL:${PADDOCK_TAG_REHEARSAL:-}:${PADDOCK_DEV_DOWNLOAD:-}:$GITHUB_REF" in
             true:*:refs/tags/*) echo "::error::a rehearsal on the real tag $GITHUB_REF is refused. Next: run it on a branch"; exit 1;;
             true:1:0:*) echo "::notice::REHEARSAL: the path of a release tag. Nothing is signed, published or tagged";;

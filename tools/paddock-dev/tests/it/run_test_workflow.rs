@@ -1005,7 +1005,7 @@ fn a_run_on_the_mac_without_the_list_of_what_may_run_stops_at_the_input_check() 
         run_step("Check the inputs", "unused", &env)
     };
     let (ok, said) = check("macos", "");
-    assert!(!ok && said.contains("./dev ci run-test --os macos"), "{said}");
+    assert!(!ok && said.contains("'ci run-test --os macos'"), "{said}");
     assert!(check("macos", "none()").0 && check("linux", "").0 && check("windows", "").0);
 }
 
