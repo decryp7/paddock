@@ -537,9 +537,9 @@ fn page_job_gaps(text: &str) -> Vec<String> {
     if !called.is_badvalue() {
         condition += " && inputs.called != true";
     }
-    // A run that only takes over another one's results has nothing to show. Without an answer of the plan job there is a page.
+    // A run that only takes over another one's results has nothing to show. When the plan job did not go well there is a page.
     if !doc["jobs"]["plan"]["outputs"]["rerun_jobs"].is_badvalue() {
-        condition += " && (needs.plan.outputs.rerun_jobs || '[\"run-page\"]') != '[]'";
+        condition += " && ((needs.plan.outputs.rerun_jobs || '[\"run-page\"]') != '[]' || needs.plan.result != 'success')";
     }
     condition += " }}";
     if page["if"].as_str() != Some(condition.as_str()) {
@@ -563,7 +563,7 @@ fn the_pages_job_waits_for_every_other_one_also_in_a_cancelled_run() {
         ("  run-page:\n", "  first: { runs-on: a }\n  run-page:\n", "the first job"),
         ("needs: [plan, paddock-dev,", "needs: [plan,", "`needs` is"),
         ("always() && inputs.called != true", "!cancelled()", "`if` is not"),
-        (" && (needs.plan.outputs.rerun_jobs || '[\"run-page\"]') != '[]'", "", "`if` is not"),
+        (" || needs.plan.result != 'success'", "", "`if` is not"),
         ("rerun_jobs || '[\"run-page\"]'", "rerun_jobs || '[]'", "`if` is not"),
         (
             "        type: boolean\n        default: true\n",
