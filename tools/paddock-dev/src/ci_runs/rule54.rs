@@ -1426,6 +1426,41 @@ pub fn result_data(
     })
 }
 
+/// Refuses the commit of a measurement branch that `train` names in another way (`HEAD` in its worktree, a commit): one that a measurement
+/// branch holds, here or on origin as fetched last, and no other branch on origin does. A branch that only measures a pushed commit takes
+/// nothing out of it, so it holds no release run up. What the tool pushed itself for such a commit (a trial, a throwaway) is no other branch.
+fn refuse_proof(git: &crate::git::Git<'_>, train: &str, tip: &str) -> Result<(), CliError> {
+    let held = git
+        .text(&[
+            "for-each-ref",
+            "--format=%(refname)",
+            &format!("--contains={tip}"),
+            crate::trailers::MEASURE_PREFIX,
+            "refs/remotes/origin/",
+        ])
+        .map_err(|why| {
+            CliError::new(
+                Exit::NotMeasured,
+                format!(
+                    "::error::rule54: not dispatched: which branches hold {tip} is not known, so it may be a measurement branch's: {why}"
+                ),
+            )
+            .with_hint("Repair what git names, then run it again.")
+        })?;
+    let (proofs, others): (Vec<&str>, Vec<&str>) = held
+        .lines()
+        .filter(|r| !r.starts_with("refs/remotes/origin/throwaway/"))
+        .partition(|r| crate::trailers::measurement_refusal(r).is_some());
+    let Some(proof) = proofs.first().filter(|_| others.is_empty()) else {
+        return Ok(());
+    };
+    Err(usage(format!(
+        "not dispatched: {train} is the commit {tip} of the measurement branch {proof}, and no other branch on origin has it: a guard may be \
+         taken out in it, and the release runs go to macOS too, the user's own Mac."
+    ))
+    .with_hint("Push the work without the change under the item's own branch name, and give --train origin/<that branch>."))
+}
+
 /// `ci rule54`.
 pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
     // Its release runs go to the macOS runner too, the user's own Mac, and under a name that no longer says what the branch is.
@@ -1443,6 +1478,7 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
         CliError::failure(format!("the tip of the train {} cannot be read: {e}", a.train))
             .with_hint("Push the train to origin, or give a ref of this checkout; nothing was dispatched.")
     })?;
+    refuse_proof(&git, &a.train, &tip)?;
     eprintln!("rule54: the train {} is at {tip}", a.train);
     // Everything the judgement rests on is read at the tip, never from the working checkout.
     let src = AtRev {

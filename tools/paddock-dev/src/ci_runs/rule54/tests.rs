@@ -2367,3 +2367,44 @@ fn a_measurement_branch_gets_no_release_run() {
     }
     assert!(!said("fix/x").contains("measurement"), "{}", said("fix/x"));
 }
+
+/// `HEAD` and a commit say nothing of the branch: the branches that hold the commit are asked, before anything is read or sent.
+#[test]
+fn a_commit_that_only_a_measurement_branch_holds_gets_no_release_run() {
+    #[derive(clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: Rule54Args,
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    paddock_testkit::git_fixture::copy_tree(&template().join("work"), &work);
+    git_in(&work, &["checkout", "-q", "-b", "measure/x"]);
+    let base = git_in(&work, &["rev-parse", "HEAD"]);
+    git_in(&work, &["commit", "-q", "--allow-empty", "-m", "the guard is out"]);
+    let proof = git_in(&work, &["rev-parse", "HEAD"]);
+    git_in(&work, &["commit", "-q", "--allow-empty", "-m", "a note"]);
+    let said = |train: &str| {
+        let cli =
+            <Cli as clap::Parser>::try_parse_from(["x", "--root", work.to_str().unwrap(), "--apps", "nobody", "--train", train]).unwrap();
+        command(&cli.args).unwrap_err().text()
+    };
+    let refused = |train: &str| said(train).contains("of the measurement branch");
+    assert!(refused("HEAD"), "{}", said("HEAD"));
+    assert!(refused(&proof), "an older commit of it: {}", said(&proof));
+    // Pushed, and gone here: origin's copy says it, and so does a trial of it. A throwaway of the tool frees nothing.
+    git_in(&work, &["checkout", "-q", "--detach", &proof]);
+    git_in(&work, &["branch", "-q", "-D", "measure/x"]);
+    assert!(!refused("HEAD"), "no branch holds it, so nobody can say so: {}", said("HEAD"));
+    for pushed in ["measure/x", "trial/measure/x"] {
+        let at = format!("refs/remotes/origin/{pushed}");
+        git_in(&work, &["update-ref", &at, &proof]);
+        git_in(&work, &["update-ref", "refs/remotes/origin/throwaway/rule54-x", &proof]);
+        assert!(refused("HEAD"), "{pushed}: {}", said("HEAD"));
+        git_in(&work, &["update-ref", "-d", &at]);
+    }
+    // A branch that measures a pushed commit as it is holds nothing up.
+    git_in(&work, &["update-ref", "refs/heads/measure/time", &base]);
+    git_in(&work, &["update-ref", "refs/remotes/origin/feat/x", &base]);
+    assert!(!refused(&base), "{}", said(&base));
+}
