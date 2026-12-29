@@ -13,6 +13,7 @@
 //! - [`watch`] is what runs now, on this machine and in the CI.
 //! - [`crate::run_settings`] reads `docs/runs.toml`: what is recorded of the programs a step runs, the judge's limits and each program's kind and
 //!   what [`why`] needs to know of the CI's jobs and logs.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod adapt_ci;
 pub mod landing_events;

@@ -159,7 +159,12 @@ fn execute(a: &Args, run: u64, io: &mut Io<'_>) -> Result<Report, CliError> {
         let (value, text) = log::warnings_of(&mut client, run, &a.job, &settings.helpers).map_err(not_measured)?;
         return Ok(Report::new(value, text));
     }
-    let events = super::open::land_dir().and_then(|d| landing_events::find(&d, run));
+    let events = super::open::land_dir().map_or(Ok(None), |d| landing_events::find(&d, run));
+    let events = crate::log_text::or_warn(
+        events,
+        "runs log: whether a landing waited for this run is not known, so its steps are not shown",
+    )
+    .flatten();
     let runs = local_runs();
     let around = events.as_ref().map(|(_, t)| Landing { events: t, runs: &runs });
     let lines = log::lines(&mut client, run, &a.job, around.as_ref()).map_err(not_measured)?;

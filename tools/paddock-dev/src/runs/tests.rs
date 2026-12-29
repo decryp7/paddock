@@ -282,8 +282,22 @@ fn an_event_file_gives_its_steps_and_is_found_by_the_run_it_waited_on() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("land-1")).unwrap();
     std::fs::write(dir.path().join("land-1").join("events.clef"), &text).unwrap();
-    assert!(landing_events::find(dir.path(), 11206).is_some());
-    assert!(landing_events::find(dir.path(), 5).is_none());
+    assert!(landing_events::find(dir.path(), 11206).unwrap().is_some());
+    // "None names it" only when every line of every file was read.
+    let why = landing_events::find(dir.path(), 5).unwrap_err();
+    assert!(why.starts_with("1 of its lines in ") && why.contains("land-1"), "{why}");
+    std::fs::write(dir.path().join("land-1").join("events.clef"), text.replace("not json", "")).unwrap();
+    std::fs::create_dir(dir.path().join("a-dry-run")).unwrap();
+    std::fs::write(dir.path().join("a-file"), "").unwrap();
+    assert_eq!(landing_events::find(dir.path(), 5), Ok(None));
+    assert_eq!(landing_events::find(&dir.path().join("never"), 5), Ok(None));
+    std::fs::create_dir_all(dir.path().join("land-2").join("events.clef")).unwrap();
+    let why = landing_events::find(dir.path(), 5).unwrap_err();
+    assert!(why.contains("land-2") && why.contains("cannot be read"), "{why}");
+    assert!(
+        landing_events::find(dir.path(), 11206).unwrap().is_some(),
+        "the one that names it is the answer"
+    );
 }
 
 #[test]
@@ -353,6 +367,21 @@ fn each_branch_of_a_landing_has_one_answer() {
         let want: Vec<_> = ["a", "b"].map(String::from).into_iter().zip(want).collect();
         assert_eq!(got, want, "{said:?} {recorded:?} {damaged} {runs:?}");
     }
+}
+
+/// A landing file that cannot be read is no proof that no landing waited: the timeline says which one it is.
+#[test]
+fn a_landing_file_that_cannot_be_read_is_named_in_the_timeline() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/green-full-v3");
+    let land = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(land.path().join("land-9").join("events.clef")).unwrap();
+    let mut fake = Fake::from_dir(&dir, "example/paddock");
+    let mut client = Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t");
+    let said = to_trace_json(&collect(&mut client, 9180, Some(land.path()), NOW).unwrap());
+    assert!(
+        said.contains("whether a landing waited for this run is not known") && said.contains("land-9"),
+        "{said}"
+    );
 }
 
 /// A recorded run through the real reader (`Client` over recorded replies, no network) to the trace file.

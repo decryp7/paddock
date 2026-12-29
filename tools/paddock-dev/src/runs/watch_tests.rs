@@ -246,6 +246,12 @@ fn a_landing_is_shown_only_while_its_own_process_lives() {
     put("land-20990101000001-999999999", "2099-01-01T00:00:01Z");
     let found = landing(dir.path()).unwrap().unwrap();
     assert_eq!((&found.id, found.steps[0].0.as_str()), (&id, "wait"));
+    // A line that cannot be read may be a step's.
+    let file = dir.path().join(&id).join("events.clef");
+    let whole = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("{whole}\n{{\"@t\"")).unwrap();
+    let why = landing(dir.path()).unwrap_err();
+    assert!(why.contains(&id) && why.contains("1 lines of"), "{why}");
     // The same number, but this process began after that landing did.
     put(&id, "2001-01-01T00:00:00Z");
     assert_eq!(landing(dir.path()), Ok(None));

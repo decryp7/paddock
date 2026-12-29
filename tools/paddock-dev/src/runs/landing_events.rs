@@ -2,6 +2,8 @@
 //! start and an end event that share a `SpanId`. A start with no end (the landing was killed) is a span with no result.
 
 use super::model::Micros;
+use crate::look;
+use paddock_env::{There, there};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -43,19 +45,29 @@ pub struct Steps {
     pub damaged: usize,
 }
 
+/// The events of a file's text, and how many of its lines are none.
+fn events(text: &str) -> (Vec<Value>, usize) {
+    let mut read = Vec::new();
+    let mut damaged = text.lines().skip(MAX_LINES).count();
+    for line in text.lines().take(MAX_LINES).filter(|l| !l.trim().is_empty()) {
+        match serde_json::from_str(line) {
+            Ok(event) => read.push(event),
+            // conformance: dropped-error — it is counted, and whoever asks for the steps or searches for a run says how many there are
+            Err(_) => damaged += 1,
+        }
+    }
+    (read, damaged)
+}
+
 /// Reads an event file's text.
 pub fn parse(text: &str) -> Steps {
     let mut open: Vec<(String, LandingSpan)> = Vec::new();
     let mut done: Vec<LandingSpan> = Vec::new();
     let mut last = None;
     let mut over = Vec::new();
-    let mut damaged = text.lines().skip(MAX_LINES).count();
-    for line in text.lines().take(MAX_LINES).filter(|l| !l.trim().is_empty()) {
-        let event = serde_json::from_str::<Value>(line).ok();
-        let Some((v, at)) = event
-            .and_then(|v| Some((v["@t"].as_str().and_then(micros)?, v)))
-            .map(|(at, v)| (v, at))
-        else {
+    let (events, mut damaged) = events(text);
+    for v in events {
+        let Some(at) = v["@t"].as_str().and_then(micros) else {
             damaged += 1;
             continue;
         };
@@ -149,11 +161,7 @@ fn micros(t: &str) -> Option<Micros> {
 /// The branch of the landing step that waited on run `run`, from the file's text: a `Run` event (`Events::run`) names it, and older
 /// files carry it in the wait step (`"What":"wait --ci-run <run>"`). `None` when the file says nothing about this run.
 pub fn branch_of_run(text: &str, run: u64) -> Option<String> {
-    let events: Vec<Value> = text
-        .lines()
-        .take(MAX_LINES)
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .collect();
+    let (events, _) = events(text);
     let branch = |v: &Value| v["Branch"].as_str().unwrap_or("").to_string();
     // The `Run` event is the one source; a wait step's `What` is read only in files written before that event existed.
     events
@@ -169,14 +177,13 @@ pub fn branch_of_run(text: &str, run: u64) -> Option<String> {
 
 /// The landing's id, which what it started carries too.
 pub fn id(text: &str) -> Option<String> {
-    let first = text.lines().find_map(|l| serde_json::from_str::<Value>(l).ok())?;
-    first["SessionId"].as_str().map(str::to_string)
+    events(text).0.first()?["SessionId"].as_str().map(str::to_string)
 }
 
 /// Every run the file's landing waited on: its id, the branch and when the landing named it, in the file's order.
 pub fn runs(text: &str) -> Vec<(u64, String, Micros)> {
     let mut out: Vec<(u64, String, Micros)> = Vec::new();
-    for v in text.lines().take(MAX_LINES).filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+    for v in events(text).0 {
         let (Some(run), Some(at)) = (v["Run"].as_u64(), v["@t"].as_str().and_then(micros)) else {
             continue;
         };
@@ -211,19 +218,45 @@ pub fn for_run(text: &str, run: u64) -> (Vec<LandingSpan>, Option<Micros>) {
     }
 }
 
-/// The newest `events.clef` under `<land folder>/<run folder>/` that names `run`, with its text. Read only; an unreadable folder is
-/// skipped.
-pub fn find(land_dir: &Path, run: u64) -> Option<(PathBuf, String)> {
-    let mut folders: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(land_dir)
-        .ok()?
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-        .collect();
-    folders.sort_by(|a, b| b.cmp(a));
-    folders.into_iter().find_map(|(_, dir)| {
-        let file = dir.join("events.clef");
-        let text = std::fs::read_to_string(&file).ok()?;
-        names_run(&text, run).then_some((file, text))
-    })
+/// The newest `events.clef` under `<land folder>/<run folder>/` that names `run`, with its text; `None` when none does and all were read.
+///
+/// # Errors
+/// None that was read names it, and the folder, a file or a line of one could not be read.
+pub fn find(land_dir: &Path, run: u64) -> Result<Option<(PathBuf, String)>, String> {
+    let folders = match there(look::listing(land_dir)) {
+        There::Yes(folders) => folders,
+        // No landing ever ran here.
+        There::No => return Ok(None),
+        There::NotKnown(e) => return Err(format!("{} cannot be read: {e}", land_dir.display())),
+    };
+    let mut unread = Vec::new();
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for folder in folders {
+        let file = folder.path().join("events.clef");
+        match there(folder.metadata().and_then(|m| Ok((m.is_dir(), m.modified()?)))) {
+            There::Yes((true, made)) => files.push((made, file)),
+            // A file beside the landings' folders, or a folder that went meanwhile.
+            There::Yes((false, _)) | There::No => {}
+            There::NotKnown(e) => unread.push(format!("{} cannot be looked at: {e}", folder.path().display())),
+        }
+    }
+    files.sort_by(|a, b| b.cmp(a));
+    for (_, file) in files {
+        match there(std::fs::read_to_string(&file)) {
+            There::Yes(text) if names_run(&text, run) => return Ok(Some((file, text))),
+            There::Yes(text) => {
+                let damaged = parse(&text).damaged;
+                if damaged > 0 {
+                    unread.push(format!("{} of its lines in {} cannot be read", damaged, file.display()));
+                }
+            }
+            // A dry run writes no events.
+            There::No => {}
+            There::NotKnown(e) => unread.push(format!("{} cannot be read: {e}", file.display())),
+        }
+    }
+    match unread.is_empty() {
+        true => Ok(None),
+        false => Err(unread.join("; ")),
+    }
 }

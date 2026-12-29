@@ -228,9 +228,10 @@ impl MayRun {
             let Some((_, binary, module)) = locate(git, rev, file)?.filter(|(of, ..)| of == ws) else {
                 continue;
             };
-            // One that doesn't parse is named nowhere, so its tests are left out.
             let Some(text) = read(file)? else { continue };
-            let Ok((tests, _)) = rust_tests(&text, &module, true) else {
+            // One that doesn't parse is named nowhere, so its tests are left out.
+            let left_out = format!("run-test: no test of {file} runs on the Mac, which of them delete or end something is not known");
+            let Some((tests, _)) = crate::log_text::or_warn(rust_tests(&text, &module, true), &left_out) else {
                 continue;
             };
             let modules: BTreeSet<&str> = tests.iter().map(|t| t.0.rsplit_once("::").map_or("", |(m, _)| m)).collect();

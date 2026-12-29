@@ -2,9 +2,11 @@
 //! cuts a request the store does not answer (user decision 2026-11-20; docs/research/2026-11-19-sccache.md section 8). The guard
 //! itself, its rules and its tests are the shared crate's (ER-22); this file only starts it, tells the starter its port and writes
 //! its log to a file.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use clap::{Args, Subcommand};
 use paddock_ci_config::settings::PADDOCK_S3_GUARD_PORT;
+use paddock_cli::note;
 use paddock_net::stall_guard::{Guard, Limits, Log};
 use std::io::Write;
 use std::sync::Arc;
@@ -44,23 +46,32 @@ pub fn run_serve(a: &ServeArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32
     let guard = match Guard::bind(a.upstream.clone(), Limits::default()) {
         Ok(g) => g,
         Err(e) => {
-            let _ = writeln!(err, "::error::s3-guard: {e}. Next: the job's sccache runs on its local disk alone.");
+            note(
+                err,
+                &format!("::error::s3-guard: {e}. Next: the job's sccache runs on its local disk alone."),
+            );
             return 1;
         }
     };
     let log_path = a.log.clone();
     let log: Log = Arc::new(move |line: &str| {
         // Each connection has its thread: a line goes in whole.
-        let _ = paddock_env::append_line(&log_path, format_args!("s3-guard: {line}"));
+        crate::log_text::keep(&log_path, format_args!("s3-guard: {line}"));
     });
-    // The starter reads this one line and lets go of the pipe; the guard writes nothing more to it.
-    let _ = writeln!(out, "PORT {}", guard.port());
-    let _ = out.flush();
+    // The starter reads this one line and lets go of the pipe; the guard writes nothing more to it. A guard whose port nobody was told would
+    // run on for nobody.
+    if let Err(e) = writeln!(out, "PORT {}", guard.port()).and_then(|()| out.flush()) {
+        note(
+            err,
+            &format!("::error::s3-guard: its starter was not told the port: {e}. Next: the job's sccache runs on its local disk alone."),
+        );
+        return 1;
+    }
     guard.serve(log);
     0
 }
 
-/// Sends the stop request to the guard on `port`. Never fails; a missing guard is not an error.
+/// Sends the stop request to the guard on `port`. Never fails; a missing guard is not an error, and one that did not hear it ends by itself.
 pub fn stop(port: u16) {
     let _ = paddock_net::stall_guard::stop(port);
 }
@@ -76,11 +87,20 @@ pub fn stop_job_cache(env: &std::collections::HashMap<String, String>, out: &mut
     };
     stop(port);
     let mut log = Vec::new();
-    let _ = crate::ci_tool::ToolCall::new("sccache")
+    let asked = crate::ci_tool::ToolCall::new("sccache")
         .args(["--stop-server"])
         .pass(["SCCACHE_*"])
         .run(env, &mut log);
-    let _ = out.write_all(&log);
+    note(out, String::from_utf8_lossy(&log).trim_end());
+    // One that is over already answers with an error of its own, which stands in the lines above.
+    if let Err(why) = asked {
+        note(
+            out,
+            &format!(
+                "::warning::s3-guard: the job's sccache server was not asked to stop: {why}. It holds the job's S3 key until it ends by itself. Next: look on the runner whether it still runs"
+            ),
+        );
+    }
 }
 
 /// The command over the real process.
@@ -100,6 +120,45 @@ mod tests {
     use paddock_testkit::{Actions, StandIn};
     use std::collections::HashMap;
     use std::io::Read;
+
+    /// The starter reads the port from one line. When that line cannot be written nobody knows the guard, so it does not go on serving.
+    #[test]
+    fn a_guard_whose_port_nobody_was_told_ends_at_once() {
+        struct Closed;
+        impl Write for Closed {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let args = ServeArgs {
+            upstream: "127.0.0.1:9".into(),
+            log: d.path().join("guard.log"),
+        };
+        let mut err = Vec::new();
+        assert_eq!(run_serve(&args, &mut Closed, &mut err), 1);
+        let said = String::from_utf8(err).unwrap();
+        assert!(said.contains("was not told the port") && said.contains("local disk"), "{said}");
+    }
+
+    /// Without a `sccache` to ask, the job's server may go on with the job's key: that is said, and the guard is stopped all the same.
+    #[test]
+    fn a_job_end_that_cannot_ask_the_server_to_stop_says_so() {
+        let d = crate::ci_host::canonical_tempdir();
+        let guard = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = guard.local_addr().unwrap().port().to_string();
+        let env = HashMap::from([
+            ("PATH".to_string(), d.path().display().to_string()),
+            ("PADDOCK_S3_GUARD_PORT".to_string(), port),
+        ]);
+        let mut out = Vec::new();
+        stop_job_cache(&env, &mut out);
+        let said = String::from_utf8(out).unwrap();
+        assert!(said.contains("was not asked to stop") && said.contains("S3 key"), "{said}");
+    }
 
     /// `stop_job_cache` ends the guard and the sccache server of an S3 job, and runs nothing for a job without the S3 level.
     #[test]

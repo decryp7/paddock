@@ -304,11 +304,14 @@ pub fn landing(dir: &Path) -> Result<Option<Landing>, String> {
         };
         let file = dir.join(&id).join("events.clef");
         let events = std::fs::read_to_string(&file).map_err(|e| format!("{id} may run: {} cannot be read: {e}", file.display()))?;
-        let spans = landing_events::parse(&events).spans;
+        let landing_events::Steps { spans, damaged, .. } = landing_events::parse(&events);
         // A number that was handed on belongs to a program that started later.
         let started = Micros::try_from(process.started().as_micros()).unwrap_or(Micros::MAX);
         if spans.iter().map(|s| s.start).min().is_some_and(|first| started > first) {
             continue;
+        }
+        if damaged > 0 {
+            return Err(format!("{id} may run: {damaged} lines of {} cannot be read", file.display()));
         }
         let open = spans.into_iter().filter(|s| s.end.is_none());
         let steps = open.map(|s| (s.step, s.branch, s.start)).collect();

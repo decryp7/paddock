@@ -12,6 +12,7 @@
 //!
 //! The API client ([`client`]) reuses the planner's [`Http`](crate::http::Http) and [`GiteaRuns`](crate::plan_since::GiteaRuns).
 //! The token is read from `GITEA_TOKEN`, travels in a header only and is printed nowhere.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod artifact;
 pub mod cache_audit;

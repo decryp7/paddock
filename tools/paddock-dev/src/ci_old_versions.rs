@@ -21,10 +21,12 @@
 //! `::error::` line with the count and the next step.
 //!
 //! Nothing here reads a file version itself: the commands list ids and the fetch asks the server for them.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::ci_tool::{Ran, ToolCall};
 use crate::log_text::error_line;
 use clap::Args;
+use paddock_cli::note;
 use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
 
@@ -51,7 +53,7 @@ pub fn run(a: &OldVersionsArgs, more: MoreIds<'_>, out: &mut dyn Write, err: &mu
     match fetch(&env, &a.base, more, out) {
         Ok(()) => 0,
         Err((cause, next)) => {
-            let _ = writeln!(err, "{}", error_line(&cause, &next));
+            note(err, &error_line(&cause, &next));
             1
         }
     }
@@ -259,7 +261,10 @@ pub fn fetch(env: &Env, base: &str, more: MoreIds<'_>, out: &mut dyn Write) -> R
         )
     })?;
     if want.is_empty() {
-        let _ = writeln!(out, "old-versions: all {} older file versions this job reads are here.", ids.len());
+        note(
+            out,
+            &format!("old-versions: all {} older file versions this job reads are here.", ids.len()),
+        );
         return Ok(());
     }
     let n = want.len();
@@ -287,7 +292,7 @@ pub fn fetch(env: &Env, base: &str, more: MoreIds<'_>, out: &mut dyn Write) -> R
             next_rerun.to_string(),
         ));
     }
-    let _ = writeln!(out, "old-versions: fetched {n} older file versions in one request.");
+    note(out, &format!("old-versions: fetched {n} older file versions in one request."));
     Ok(())
 }
 

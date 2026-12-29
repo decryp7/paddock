@@ -13,6 +13,7 @@
 //!
 //! The verdict is a pure function ([`verdict`]); the readers ([`read_load`], [`free_bytes`], [`ci_queue`]) are thin.
 // ci-runs-reader: counts queued and running runs for the load verdict; it never judges a run's result
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::ci_runs::client::{Client, RunInfo};
 use crate::wait::CurlHttp;
@@ -357,18 +358,24 @@ pub fn disks_of(a: &LoadArgs, dev_targets: &dyn Fn() -> Result<std::path::PathBu
 
 /// `load`, against the real machine.
 pub fn command(a: &LoadArgs) -> Result<Report, CliError> {
-    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let cores = crate::log_text::or_warn(
+        std::thread::available_parallelism(),
+        "load: how many processors there are is not known, so it counts as 1 and the limits are the lowest",
+    )
+    .map_or(1, std::num::NonZero::get);
     let s = settings_of(a, cores)?;
     let roots = disks_of(a, &|| {
         let cwd = std::env::current_dir().map_err(|e| CliError::failure(format!("cannot read the current folder: {e}.")))?;
-        crate::places::dev_targets(crate::kept_names::For::Reading("the free space of its disk"), &cwd, &|k| {
-            std::env::var(k).ok()
-        })
+        crate::places::dev_targets(
+            crate::kept_names::For::Reading("the free space of its disk"),
+            &cwd,
+            &crate::process_env::var,
+        )
     })?;
     let ci = if a.no_ci {
         CiQueue::Skipped
     } else {
-        match std::env::var("GITEA_TOKEN").ok().filter(|t| !t.is_empty()) {
+        match crate::process_env::var("GITEA_TOKEN").filter(|t| !t.is_empty()) {
             None => CiQueue::NotMeasured("GITEA_TOKEN is not set (run `source ~/.zshenv`, or pass --no-ci)".into()),
             Some(token) => {
                 let mut http = CurlHttp;

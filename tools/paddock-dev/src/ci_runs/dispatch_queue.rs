@@ -34,6 +34,7 @@ use crate::http::Http;
 use crate::wait::{Clock, Outcome, Poll, Probe, fmt_duration};
 use paddock_ci_config::settings::declared::PADDOCK_CI_QUEUE_ROOT;
 use paddock_ci_config::settings::{EnvFn, Settings};
+use paddock_cli::CliError;
 use paddock_env::held_lock::{HeldLock, Mode};
 use paddock_env::{There, there};
 use paddock_proc::{ProcessId, StartTime};
@@ -49,14 +50,17 @@ pub const TRIAL_CAP: usize = 2;
 const SUFFIX: &str = ".ticket";
 
 /// What `PADDOCK_CI_QUEUE_ROOT` names, else `ci-dispatch-queue` beside the test machines' lock folder (`./dev places --get lock-root`).
-pub fn queue_root() -> Option<PathBuf> {
+///
+/// # Errors
+/// The current folder, or the lock folder from there, is not known.
+pub fn queue_root() -> Result<PathBuf, CliError> {
     let env = crate::process_env::var;
     if let Some(p) = Settings::new(&EnvFn(&env)).get(PADDOCK_CI_QUEUE_ROOT) {
-        return Some(PathBuf::from(p));
+        return Ok(PathBuf::from(p));
     }
-    let from = std::env::current_dir().ok()?;
-    let layout = crate::places::Layout::derive(&from, &env, false);
-    layout.lock_root.ok()?.parent().map(|p| p.join("ci-dispatch-queue"))
+    let locks = crate::places::Layout::derive(&crate::repo_root::here()?, &env, false).lock_root?;
+    let beside = locks.parent().map(|p| p.join("ci-dispatch-queue"));
+    beside.ok_or_else(|| CliError::failure(format!("The lock folder {} has no folder around it.", locks.display())))
 }
 
 /// Whether a ref is a trial: `trial/<branch>`.

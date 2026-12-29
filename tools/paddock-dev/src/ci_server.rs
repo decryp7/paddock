@@ -6,6 +6,7 @@
 //! test 300 s and the member audits timed out for everyone). The same refusal stands at the one transport ([`check_url`], called by
 //! `wait::CurlOnce`), which also covers the command-line defaults ([`REAL`] as a clap default). A test sets `GITHUB_SERVER_URL` to
 //! `paddock_testkit::ci_server::url()`.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 use paddock_ci_config::settings::PADDOCK_TEST_RUN;
 
 /// The family's Gitea server.
@@ -64,7 +65,7 @@ pub fn check_with(url: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<(),
 
 /// [`check_with`] over the process environment: the transport's guard.
 pub fn check_url(url: &str) -> Result<(), String> {
-    check_with(url, &|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+    check_with(url, &|k| crate::process_env::var(k).filter(|v| !v.is_empty()))
 }
 
 /// The server a reader talks to: `explicit` (a flag), else `GITHUB_SERVER_URL`, else [`REAL`]; the real server is an `Err` under a

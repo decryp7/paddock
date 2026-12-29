@@ -26,6 +26,7 @@ use crate::looked::Looked;
 use crate::nextest_log;
 use paddock_cli::outcome::Measured;
 use paddock_run::capture::logs_of;
+use paddock_run::programs::Unread;
 use paddock_run::timefmt::{rfc3339_micros, stamp_text};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -94,9 +95,19 @@ pub struct Landing<'a> {
 }
 
 impl Landing<'_> {
-    /// The lines of `spans`, and of the commands on this machine that ran under this landing's id between them.
+    /// The lines of `spans`, and of the commands on this machine that ran under this landing's id between them. What its event file cannot
+    /// give stands at the first of them.
     fn lines(&self, spans: &[LandingSpan]) -> Vec<(Micros, String)> {
         let mut out = Vec::new();
+        let damaged = landing_events::parse(self.events).damaged;
+        if damaged > 0 {
+            let first = spans.first().map_or(0, |s| s.start);
+            let lines = counted(damaged, "line", "lines");
+            out.push((
+                first,
+                format!("landing | whether it did more is not known: {lines} of its events cannot be read"),
+            ));
+        }
         for s in spans {
             out.push((s.start, format!("landing | {} begins", s.step)));
             if let Some(end) = s.end {
@@ -111,7 +122,10 @@ impl Landing<'_> {
         let stamp = |at: Micros| stamp_text(u64::try_from(at).unwrap_or(0));
         // A step that still runs starts more.
         let to = if spans.iter().any(|s| s.end.is_none()) { Micros::MAX } else { to };
-        let id = landing_events::id(self.events).unwrap_or_default();
+        let Some(id) = landing_events::id(self.events) else {
+            out.push((from, "local | not measured: the landing's events do not name its id".into()));
+            return out;
+        };
         match logs_of(self.runs, &id, &stamp(from), &stamp(to)) {
             Err(e) => out.push((from, format!("local | not measured: {} cannot be read: {e}", self.runs.display()))),
             Ok(all) if all.found.is_empty() => {
@@ -223,6 +237,7 @@ fn records(c: &mut Client<'_>, run: u64, sent: &Sent, jobs: &[&TimedJob]) -> Vec
         .collect::<Vec<Result<_, String>>>();
     // The server took none, from a cancelled job for one: then its steps are in its log.
     let without: BTreeMap<u64, &TimedJob> = std::iter::zip(jobs, &found)
+        // conformance: dropped-error — the job's own answer below is this error
         .filter(|(j, a)| matches!(a, Ok(None)) && j.outcome != JobOutcome::Unfinished)
         .map(|(j, _)| (j.id, *j))
         .collect();
@@ -300,6 +315,7 @@ pub fn programs_of(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(V
     let without = of.iter().zip(&found).filter_map(|(j, p)| match p {
         Ok(p) if p.whole() => None,
         Ok(_) => Some(format!("{}: only its steps", j.name)),
+        // conformance: dropped-error — the job's own lines above say why
         Err(_) => Some(j.name.clone()),
     });
     let read = known.iter().filter(|(_, p)| p.whole());
@@ -340,7 +356,7 @@ pub fn warnings_of(c: &mut Client<'_>, run: u64, wanted: &[String], helpers: &[S
     if !without.is_empty() {
         let sent = sent(c, run)?;
         for (j, p) in without.iter().zip(records(c, run, &sent, &without)) {
-            // A job that is not here is named by the summary as not measured.
+            // conformance: dropped-error — the summary names a job that is not here as not measured
             if let Ok(Measured::Value(ms)) = p.map(|p| p.compile_ms()) {
                 compiled.insert(j.name.clone(), ms);
             }
@@ -762,9 +778,11 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
             Ending::NotMeasured => "not measured",
             Ending::NotKnown(_) => "not known",
         };
+        // conformance: dropped-error — the reason beside it says why the error was not read
+        let found = matches!(j.error, Ok(FirstError::Cause(_) | FirstError::Failed(_)));
         rows.push(json!({
             "job": j.name, "ending": ending, "step": j.step, "reason": reason,
-            "errorFound": matches!(j.error, Ok(FirstError::Cause(_) | FirstError::Failed(_))), "seenBefore": j.seen_before(), "failedTests": j.failed,
+            "errorFound": found, "seenBefore": j.seen_before(), "failedTests": j.failed,
             "flakyTests": j.flaky, "testsNotMeasured": j.tests_cut, "programs": j.programs, "log": j.url, "machines": machines,
         }));
     }
@@ -847,6 +865,7 @@ fn seen_before(
     let ids: Vec<u64> = wanted.keys().copied().collect();
     let mut failures: BTreeMap<u64, seen::Failure> = BTreeMap::new();
     c.each_log(&ids, |id, log| {
+        // conformance: dropped-error — `seen::compared` says how many of them could not be compared
         if let Ok(Some(log)) = log {
             failures.insert(id, seen::Failure::of(&log, failed_step(&wanted[&id].times).as_ref()));
         }
@@ -928,10 +947,11 @@ fn ended_badly(s: &programs::StepView) -> Option<String> {
     if matches!(end.outcome, paddock_run::programs::Outcome::Ok) {
         return None;
     }
-    let quiet = end.used.longest_quiet_ms.ok().filter(|ms| *ms >= 60_000);
-    let quiet = quiet.map_or_else(String::new, |ms| {
-        format!("; longest time without a sign of life {}", human((ms * 1000) as Micros))
-    });
+    let quiet = match end.used.longest_quiet_ms {
+        Ok(ms) if ms >= 60_000 => format!("; longest time without a sign of life {}", human((ms * 1000) as Micros)),
+        Ok(_) | Err(Unread::NotOffered) => String::new(),
+        Err(why) => format!("; its longest time without a sign of life is not measured ({})", why.word()),
+    };
     let took = human(Micros::try_from(end.duration_ms.saturating_mul(1000)).unwrap_or(Micros::MAX));
     Some(format!("{}: {} after {took}{quiet}", s.title, programs::ending(end)))
 }
@@ -972,10 +992,10 @@ impl Follow {
         // First, so that a job that ends between the two reads is not missed.
         let over = c.run(self.run)?.ok_or("the server has no such run")?.finished();
         let all = c.job_times(self.run)?.ok_or("the server has no such run")?;
-        // A job whose name is not made yet has none to choose by; it comes with a later turn.
         let of = match chosen(&all, |j| &j.name, &self.wanted) {
             Ok(of) => of,
             Err(e) if over => return Err(e),
+            // conformance: dropped-error — a job whose name is not made yet has none to choose by; it comes with a later turn, and the last one says it
             Err(_) => Vec::new(),
         };
         let first = std::mem::take(&mut self.first);
