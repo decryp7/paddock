@@ -1,7 +1,7 @@
 //! Everything that ran, by machine, each on its place in the time. [`Scale::at`] is the one way from a time to its place.
 
 use super::super::model::Micros;
-use super::super::report::{Here, Job, Machine, Outcome, Report, Step, look};
+use super::super::report::{Here, Job, Machine, Outcome, Report, Step, WaitedFor, look};
 use super::head::tally;
 use super::{NOT_KNOWN, clock, folded, icon, known, list, not_known, paragraph, with, words};
 use crate::shown::{Known, Shown, count, moment, said};
@@ -470,8 +470,10 @@ fn about(report: &Report, job: &Job, ready: &Known<Micros>) -> Html {
                 clock(w.from),
                 words(" to "),
                 until,
-                words(" it waited for another job that was "),
-                said(&w.what),
+                match &w.on {
+                    WaitedFor::Room => words(format!(" it waited {}", super::chain::ROOM)),
+                    WaitedFor::Other(work) => [words(" it waited for another job that was "), said(&work.what)].into(),
+                },
             ]
             .into()
         })),

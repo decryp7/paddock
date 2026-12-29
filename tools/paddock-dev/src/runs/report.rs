@@ -312,16 +312,32 @@ pub struct Step {
     pub ended: Known<Option<Micros>>,
 }
 
-/// A time in which a job waited for somebody else.
+/// A time in which a job waited while a machine had it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wait {
     /// When it began.
     pub from: Micros,
     /// When it was over. Where the log does not say it, the wait took at least until the job's next line.
     pub to: Known<Micros>,
-    /// What the other one did meanwhile, in words that go on from "was": `building ...`.
+    /// What for.
+    pub on: WaitedFor,
+}
+
+/// What a job waited for while a machine had it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitedFor {
+    /// Room on the machine: its processors were in use, its memory was taken, or somebody else was to go first.
+    Room,
+    /// Another job.
+    Other(OtherWork),
+}
+
+/// Work of another job that one waited for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherWork {
+    /// What it did, in words that go on from "was": `building ...`.
     pub what: Shown,
-    /// Who held it up.
+    /// Which job it was.
     pub held_by: Known<Holder>,
 }
 

@@ -40,6 +40,8 @@
 2026-12-29T06:59:15.9853260Z ::group::Run set -uo pipefail
 2026-12-29T06:59:16.5479200Z nextest-args: apps/dyno: no build flags
 2026-12-29T06:59:16.5494250Z ::group::cargo clippy -p dyno-agent -p dyno-app -p dyno-bench -p dyno-bench-gpu -p dyno-cli -p dyno-core -p dyno-helper -p dyno-helper-service -p dyno-platform -p dyno-plugin-host --all-targets -- -D warnings
+2026-12-29T06:59:16.5821360Z run: Clippy waits for room: another step looks for room or has just started; it starts after 599 s at the latest. Running now: no step of this folder
+2026-12-29T07:00:06.5920490Z run: Clippy waited 50 s for room; other waiting steps are not seen: this runner's settings name no folder for its jobs in DEVKIT_RUN_DIR
 2026-12-29T07:00:08.8886420Z [1m[92m   Compiling[0m paddock-build v0.1.0 (/Volumes/disk/ci/home/src/paddock-checkout-macOS-s2/crates/paddock-build)
 2026-12-29T07:00:24.2131580Z ::group::cargo nextest run -p dyno-agent -p dyno-app -p dyno-bench -p dyno-bench-gpu -p dyno-cli -p dyno-core -p dyno-helper -p dyno-helper-service -p dyno-platform -p dyno-plugin-host --profile ci
 2026-12-29T07:00:27.0262890Z [1m[92m   Compiling[0m paddock-env v0.1.0 (/Volumes/disk/ci/home/src/paddock-checkout-macOS-s2/crates/paddock-env)

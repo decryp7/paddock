@@ -1,7 +1,7 @@
 //! What decided when the run ended: its jobs in their order, as one strip and as a list.
 
 use super::super::model::Micros;
-use super::super::report::{Cause, Chain, Holder, Link, Outcome, Report, look};
+use super::super::report::{Cause, Chain, Holder, Link, Outcome, Report, WaitedFor, look};
 use super::timeline::{Piece, pieces, short, waits_of};
 use super::{known, not_known, paragraph, with, words};
 use crate::shown::{Shown, count, length, said};
@@ -23,7 +23,7 @@ pub fn section(report: &Report) -> Html {
         Ok(chain) => drawn(report, chain),
         Err(why) => paragraph([words("Which jobs decided it is "), not_known(why)]),
     };
-    let quiet = with("span", look::QUIET, words("Each job began when the one before it was done."));
+    let quiet = with("span", look::QUIET, words("Each job had to wait for the one before it."));
     let head = with("div", look::SECTION_HEAD, [Html::element("h2", &[], words(title)), quiet]);
     [Html::element("section", &[], [head, inner]), Html::fixed("\n")].into()
 }
@@ -119,13 +119,17 @@ fn cause(report: &Report, link: &Link) -> Html {
             for w in waits {
                 out.push(words(" It waited "));
                 out.push(known(&w.to, |to| words(length(to - w.from))));
+                let WaitedFor::Other(work) = &w.on else {
+                    out.push(words(format!(" {ROOM}.")));
+                    continue;
+                };
                 out.push(words(" while "));
-                out.push(match &w.held_by {
+                out.push(match &work.held_by {
                     Ok(h) => holder(h, &name),
                     Err(why) => [words("another job, which is "), not_known(why), words(",")].into(),
                 });
                 out.push(words(" was "));
-                out.push(said(&w.what));
+                out.push(said(&work.what));
                 out.push(words("."));
             }
         }
@@ -134,6 +138,9 @@ fn cause(report: &Report, link: &Link) -> Html {
     }
     out
 }
+
+/// What a step looks for before it begins.
+pub const ROOM: &str = "for room on its machine";
 
 fn holder(of: &Holder, name: &impl Fn(usize) -> Shown) -> Html {
     match of {

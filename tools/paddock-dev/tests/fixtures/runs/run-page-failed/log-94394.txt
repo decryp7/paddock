@@ -41,6 +41,7 @@
 2026-12-29T07:02:29.8237320Z ::group::Run set -uo pipefail
 2026-12-29T07:02:30.2557050Z nextest-args: apps/spotter: no build flags
 2026-12-29T07:02:30.2564320Z ::group::cargo clippy -p spotter-app -p spotter-engine -p spotter-render -p spotter-sources --all-targets -- -D warnings
+2026-12-29T07:02:33.5824860Z run: Clippy waited 3 s for room; other waiting steps are not seen: this runner's settings name no folder for its jobs in DEVKIT_RUN_DIR
 2026-12-29T07:02:38.5038270Z ::group::cargo nextest run -p spotter-app -p spotter-engine -p spotter-render -p spotter-sources --profile ci
 2026-12-29T07:02:39.5880300Z [1m[92m   Compiling[0m paddock-env v0.1.0 (/Volumes/disk/ci/home/src/paddock-checkout-macOS-s1/crates/paddock-env)
 2026-12-29T07:02:48.5368630Z [32;1m    Starting[0m [1m368[0m tests across [1m22[0m binaries ([1m1[0m test [33;1mskipped[0m)

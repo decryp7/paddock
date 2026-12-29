@@ -1,7 +1,7 @@
 // ci-runs-reader: takes the client's types; it asks no server and gives no verdict on a commit
 //! The [`Report`] of one run from what was read of it ([`Raw`]). Pure: it asks nothing and reads no clock.
 
-use super::dev_waits::{self, Did, Waited};
+use super::dev_waits::{self, Did, On, Waited};
 use super::log::{Ending, RedRun, stamped};
 use super::machines::AtRed;
 use super::model::Micros;
@@ -9,8 +9,8 @@ use super::needs::{Files, Row, Said};
 use super::page;
 use super::repeat::{self, Versions};
 use super::report::{
-    Blind, Cause, Chain, Counted, Failure, Gap, Here, Holder, Job, JobAt, Kind, LastLine, LeftOut, Link, Machine, NotMeasured, Outcome,
-    Repeat, Report, Run, Share, Step, Time, TimePart, Wait,
+    Blind, Cause, Chain, Counted, Failure, Gap, Here, Holder, Job, JobAt, Kind, LastLine, LeftOut, Link, Machine, NotMeasured, OtherWork,
+    Outcome, Repeat, Report, Run, Share, Step, Time, TimePart, Wait, WaitedFor,
 };
 use super::schedule;
 use super::step_begin;
@@ -65,6 +65,8 @@ pub(super) struct Digest {
     pub work: Vec<Span>,
     /// The steps that did something, by their beginning in the log.
     pub steps: Vec<(Micros, String)>,
+    /// When the last of them was over.
+    pub over: Option<Micros>,
     /// The waits that `./dev` tells of.
     pub waits: Vec<Waited>,
     /// What others may have waited for.
@@ -99,6 +101,7 @@ pub(super) fn digest(log: &str, job: &JobTimes, kinds: &Kinds) -> Digest {
     Digest {
         work: worklog::spans(&with_steps.lines, kinds, start, end),
         steps: with_steps.steps,
+        over: with_steps.over,
         waits: dev_waits::waits(&lines, end),
         did: dev_waits::did(&lines),
         last: lines.iter().rev().find(|(at, l)| *at > 0 && !l.trim().is_empty()).cloned(),
@@ -380,9 +383,14 @@ impl<'a> Facts<'a> {
             } else {
                 Err("its log does not say when that was over".into())
             },
-            // A key of 40 characters says no more to a person than its beginning.
-            what: self.safe(&w.on.split(' ').map(short_key).collect::<Vec<_>>().join(" ")),
-            held_by: self.held_by(i, w),
+            on: match &w.on {
+                On::Room => WaitedFor::Room,
+                On::Work(work) => WaitedFor::Other(OtherWork {
+                    // A key of 40 characters says no more to a person than its beginning.
+                    what: self.safe(&work.split(' ').map(short_key).collect::<Vec<_>>().join(" ")),
+                    held_by: self.held_by(i, w),
+                }),
+            },
         };
         Ok(d.waits.iter().map(wait).collect())
     }
@@ -572,7 +580,7 @@ impl<'a> Facts<'a> {
     fn work(&self, i: usize, parts: &mut Parts) {
         // conformance: dropped-error — a log that can't be read is a part of its own
         if let Ok(Some(d)) = self.of_log(i) {
-            let ends = d.steps.iter().skip(1).map(|(at, _)| *at).chain([self.all[i].end]);
+            let ends = d.steps.iter().skip(1).map(|(at, _)| *at).chain([d.over.unwrap_or(self.all[i].end)]);
             let steps: Vec<(Micros, Micros, &str)> = d
                 .steps
                 .iter()
@@ -583,7 +591,11 @@ impl<'a> Facts<'a> {
                 let waits = d.waits.iter().filter(|w| w.to > span.from && w.from < span.to);
                 for w in waits {
                     parts.until(w.from.min(span.to), Work::Known(span.kind.clone()), Some(&steps));
-                    parts.until(w.to.min(span.to), Work::WaitedForJob, None);
+                    let waited = match w.on {
+                        On::Room => Work::WaitedForMachine,
+                        On::Work(_) => Work::WaitedForJob,
+                    };
+                    parts.until(w.to.min(span.to), waited, None);
                 }
                 parts.until(span.to, Work::Known(span.kind.clone()), Some(&steps));
             }

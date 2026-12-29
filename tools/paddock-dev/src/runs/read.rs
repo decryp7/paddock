@@ -1,7 +1,7 @@
 // ci-runs-reader: reads one run for its page; the page says how it ended and gives no pass/fail verdict on a commit
 //! Everything that the report of a run needs from the server, read once and here alone: the sections of the page ask for nothing.
 
-use super::dev_waits::held;
+use super::dev_waits::{On, held};
 use super::facts::{self, Digest, Raw, digest, in_order, micros, ran};
 use super::log::{Asked, Sent, machines_at_red, red_of};
 use super::model::Micros;
@@ -160,7 +160,13 @@ fn holders<'n>(jobs: &[WholeJob], logs: &Logs, near: &'n [ListedJob]) -> Vec<&'n
                 .filter(|k| k.times.id != job.times.id && k.times.runner.as_ref() == Some(machine))
         };
         let told = |w: &&super::dev_waits::Waited| own().filter_map(read).any(|d| d.did.iter().any(|did| held(w, did)));
-        open.extend(digest.waits.iter().filter(|w| !told(w)).map(|w| (machine.as_str(), w.from)));
+        open.extend(
+            digest
+                .waits
+                .iter()
+                .filter(|w| w.on != On::Room && !told(w))
+                .map(|w| (machine.as_str(), w.from)),
+        );
     }
     let own: BTreeSet<u64> = jobs.iter().map(|j| j.times.id).collect();
     let was_there = |j: &&ListedJob| {

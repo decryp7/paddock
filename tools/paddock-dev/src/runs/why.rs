@@ -136,7 +136,7 @@ struct About {
     /// Its id in the workflow; empty for a neighbour's.
     id: String,
     /// When each of its steps began, and its name.
-    steps: Vec<(Micros, String)>,
+    steps: step_begin::Worked,
     /// It is green and skipped the step that records test results.
     unrecorded: bool,
 }
