@@ -523,6 +523,22 @@ mod tests {
         );
     }
 
+    /// Where a job goes over to other work: without these lines a page of the recorded run counts the time to the wrong work.
+    #[test]
+    fn a_trimmed_log_keeps_the_lines_at_which_the_work_changes() {
+        let log = "2026-12-29T00:00:01.0Z ::group::cargo nextest run\n\
+                   2026-12-29T00:00:02.0Z    Compiling one v1.0.0\n\
+                   2026-12-29T00:00:03.0Z    Compiling two v1.0.0\n\
+                   2026-12-29T00:00:04.0Z     Starting 3 tests across 1 binary\n\
+                   2026-12-29T00:00:05.0Z    Compiling three v1.0.0\n";
+        let kept = trim_log(log, "", "");
+        for want in ["::group::cargo", "Compiling one", "Starting 3 tests", "Compiling three"] {
+            assert!(kept.contains(want), "{want} is missing from {kept}");
+        }
+        assert!(!kept.contains("Compiling two"), "{kept}");
+        assert_eq!(trim_log(&kept, "", ""), kept, "idempotent");
+    }
+
     #[test]
     fn a_trimmed_log_keeps_what_the_playwright_and_vitest_readers_need() {
         // Run 10212's recording kept 843 bytes and lost the Playwright summary, so a replay saw a failure in "a step that is not a test".
