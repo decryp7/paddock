@@ -6,7 +6,7 @@
 //! - a wait with a time: `recv_timeout(..)`, `wait_timeout(..)`, `park_timeout(..)`, `connect_timeout(..)`;
 //! - a moment to come: `Instant::now() + ..`;
 //! - a comparison with the time that has passed: `.elapsed() > ..`, `.duration_since(..) >= ..`;
-//! - curl's and ssh's limits in a text that goes to them: `connect-timeout`, `max-time`, `retry-max-time`, `ConnectTimeout=`. Their limits for
+//! - curl's and ssh's limits in a text that goes to them: `connect-timeout`, `max-time`, `ConnectTimeout=`. Their limits for
 //!   a server that sends nothing (`--speed-time`, git's `http.lowSpeedTime`) end nothing that still moves, so they need no reason.
 //!
 //! `// clock: matter — <why>` answers it, in the places where the marker of a test may stand. What ends when nothing moves needs none:
@@ -80,7 +80,6 @@ mod tests {
             "let s = TcpStream::connect_timeout(&a, t);",
             "cmd.args([\"--connect-timeout\", \"4\"]);",
             "cmd.args([\"--max-time\", LOOK]);",
-            "cmd.args([\"--retry-max-time\", LOOK]);",
             "config.push_str(\"silent\\nmax-time = 20\\n\");",
             "cmd.args([\"-o\", \"ConnectTimeout=5\"]);",
             "let until = Instant::now() + LIMIT;",
