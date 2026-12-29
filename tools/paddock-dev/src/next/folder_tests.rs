@@ -452,3 +452,22 @@ fn a_git_that_fails_is_no_folder() {
     let said = crate::git::common_dir(&root);
     assert!(!said.unwrap_err().is_empty());
 }
+
+/// Both logs together stay small, and nothing of the last half goes away.
+#[test]
+fn a_long_log_makes_room_and_an_entry_is_one_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = folder_in(&dir, WHOLE);
+    let (log, old) = (folder.dir.join("log.txt"), folder.dir.join("log.txt.old"));
+    let lines = |path: &Path| std::fs::read_to_string(path).unwrap().lines().count();
+    std::fs::write(&old, "from last month\n").unwrap();
+    // 500 KiB.
+    std::fs::write(&log, format!("{}\n", "x".repeat(511_999))).unwrap();
+    folder.log(NOW, "begins\nto watch").unwrap();
+    assert_eq!((lines(&log), lines(&old)), (2, 1));
+    let last = folder.last_line(None).unwrap().unwrap();
+    assert!(last.ends_with("] begins | to watch"), "{last}");
+    folder.log(NOW, "ends").unwrap();
+    assert_eq!((lines(&log), lines(&old)), (1, 2));
+    assert!(std::fs::read_to_string(&old).unwrap().starts_with('x'));
+}

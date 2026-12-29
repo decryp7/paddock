@@ -615,11 +615,12 @@ mod tests {
         )
         .unwrap();
         let temp = dir.path().to_string_lossy().into_owned();
+        let home = paddock_testkit::home_env(&dir.path().join("home"));
         let get = move |name: &str| match name {
             "RUNNER_TEMP" => Some(temp.clone()),
             "GITHUB_RUN_ID" => Some("3".to_string()),
             "GITHUB_JOB" => Some("parts".to_string()),
-            _ => None,
+            _ => home.get(name).cloned(),
         };
         let mut recorder = Recorder::of(&get, Some(&root)).unwrap().unwrap();
         recorder.run = None;

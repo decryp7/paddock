@@ -523,7 +523,7 @@ Esc is silence until the next turn ends normally. An open question or permission
 
 `git config --global devkit.checkin 45m` sets it for all projects, and without `--global` for this one, which wins. A change holds within five minutes, without a restart.
 
-**When it doesn't wake:** `./dev next` says since when and why. What the hook said last is in `~/.paddock-dev/next-hook.err`, and the watcher's log is in the folder
+**When it doesn't wake:** `./dev next` says since when and why. What the hook said last is in `~/.paddock-dev/next-hook.err`, one file for all your projects, and the watcher's log is in the folder
 `paddock-pre-push/next` of the common git folder.
 
 ## Tests

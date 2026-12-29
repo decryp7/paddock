@@ -20,11 +20,17 @@ const NUMBER: &str = "CLAUDE_CODE_SESSION_ID";
 /// anything can wait. The shell also names itself, on Windows by the number that the system knows: only it can tell the session.
 ///
 /// The session may have gone to another folder, one that is gone since or another repository, and `./dev` belongs to the folder it runs in. So
-/// the line goes to the project first. When it can't, it ends with 1, which stops no turn, and the reason stands where `./dev next` finds it.
+/// the line goes to the project first, and there to the top of the checkout: a session may have begun in a folder below it. When it can't, it
+/// ends with 1, which stops no turn, and the reason stands where `./dev next` finds it.
+///
+/// All hooks of this person share the file of the errors, and a watcher writes there for hours. So the line empties it, and everybody writes at
+/// its end. It is emptied by `true` and not by `:`, with which some shells end with 2 when the file can't be opened.
 pub const LINE: &str = concat!(
-    "at=$(date +%s); s=$(cat /proc/$$/winpid 2>/dev/null || echo $$); d=\"${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}\"; mkdir -p \"$d\"; e=\"$d/next-hook.err\"; p=\"$CLAUDE_PROJECT_DIR\"; ",
-    "{ [ -n \"$p\" ] && cd \"$p/\" 2>\"$e\"; } || { echo \"no project is at CLAUDE_PROJECT_DIR, which is '$p'\" >\"$e\"; exit 1; }; ",
-    "t=$(./dev next hook --at \"$at\" --shell \"$s\" 2>\"$e\"); ",
+    "at=$(date +%s); s=$(cat /proc/$$/winpid 2>/dev/null || echo $$); d=\"${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}\"; mkdir -p \"$d\"; e=\"$d/next-hook.err\"; true >\"$e\"; ",
+    "p=\"$CLAUDE_PROJECT_DIR\"; ",
+    "{ [ -n \"$p\" ] && cd \"$p/\" 2>>\"$e\" && t=$(git rev-parse --show-toplevel 2>>\"$e\") && cd \"$t\" 2>>\"$e\"; } || ",
+    "{ echo \"no project is at CLAUDE_PROJECT_DIR, which is '$p'\" >>\"$e\"; exit 1; }; ",
+    "t=$(./dev next hook --at \"$at\" --shell \"$s\" 2>>\"$e\"); ",
     "case \"$?:$t\" in \"93:From the devkit: \"*) printf '%s\\n' \"$t\" >&2; exit 2;; 0:*) exit 0;; *) exit 1;; esac",
 );
 
