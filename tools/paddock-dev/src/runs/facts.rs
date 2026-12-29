@@ -211,7 +211,7 @@ impl<'a> Facts<'a> {
             compared_with: match &self.raw.scope {
                 Ok(Some(d)) => match &d.base {
                     Some(base) => Ok(Some(self.safe(base))),
-                    None if d.need_whole => Ok(None),
+                    None if d.need_whole && repeat::ran_whole(r) => Ok(None),
                     None => Err("its plan names no commit that it compared with".into()),
                 },
                 Ok(None) => Err("the run kept no plan".into()),
@@ -592,7 +592,11 @@ impl<'a> Facts<'a> {
     }
 
     fn repeat(&self) -> Repeat {
-        let scope = self.raw.scope.as_ref().map(|d| d.as_ref().and_then(|d| d.base.as_deref()));
+        let counts = |id: u64| {
+            let i = self.raw.jobs.iter().position(|j| j.times.id == id);
+            i.is_none_or(|i| self.said[i].optional != Ok(true))
+        };
+        let red = self.raw.red.as_ref().map(|red| red.red.iter().any(|j| counts(j.id)));
         let tools = self.raw.records.as_ref().map(|records| {
             let of = |j: &'a WholeJob| {
                 let machine = j.times.runner.as_deref()?;
@@ -603,7 +607,7 @@ impl<'a> Facts<'a> {
         });
         repeat::of(
             &self.raw.run,
-            scope.map_err(String::as_str),
+            red.map_err(String::as_str),
             tools.map_err(String::as_str),
             &self.raw.secrets,
         )

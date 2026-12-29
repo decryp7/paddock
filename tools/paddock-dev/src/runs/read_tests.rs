@@ -3,7 +3,7 @@
 
 use super::model::Micros;
 use super::read::{Place, report};
-use super::report::{Cause, Holder, JobAt, Kind, Outcome, Report, RunOutcome};
+use super::report::{Cause, FailedTest, Holder, JobAt, Kind, Outcome, Report, RunOutcome};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::testutil::Fake;
 use crate::run_settings::Settings;
@@ -108,10 +108,7 @@ fn a_run_that_passed_says_where_its_time_went() {
     assert_eq!(job_name(&r, at), "dev-tool-prebuild (windows-latest)");
     assert_eq!(r.failures, Ok(Vec::new()));
     let again = r.repeat.as_ref().unwrap();
-    assert_eq!(
-        again.command.as_ref().unwrap().as_str(),
-        "./dev ci dispatch ci.yml --ref refactor/old-landing-out --max 2h"
-    );
+    assert_eq!(again.command.as_ref().unwrap().as_str(), "./dev land refactor/old-landing-out");
     let tools = again.tools.as_ref().unwrap();
     let nodes = tools.iter().map(|t| {
         let node = t.versions.iter().find(|(name, _)| name.as_str() == "node").unwrap();
@@ -133,6 +130,17 @@ fn a_run_that_failed_ends_its_chain_at_the_first_failure() {
     let mut f = server(FAILED, |_| {});
     let r = ask(&mut f, FAILED);
     assert_eq!(r.outcome(), RunOutcome::Other(Outcome::Failed));
+    // It is a trial: its plan needs everything, and only its log names the commit that it was compared with.
+    assert_eq!(r.run.compared_with, Err("its plan names no commit that it compared with".into()));
+    assert_eq!(
+        r.repeat.as_ref().unwrap().command.as_ref().unwrap().as_str(),
+        "./dev ci dispatch ci.yml --trial feat/no-clock-gates --onto origin/main --max 2h"
+    );
+    let tests = r.failures.as_ref().unwrap().iter().map(|f| f.tests.as_ref().unwrap());
+    let flaky: Vec<&FailedTest> = tests.flat_map(|t| &t.flaky).collect();
+    let [flaky] = flaky.as_slice() else { panic!("{flaky:?}") };
+    assert!(flaky.name.as_str().starts_with("dyno-agent disk::centre::tests::"), "{flaky:?}");
+    assert!(flaky.said[0].as_str().contains(".rs:"), "what it said at the first try: {flaky:?}");
     let red: Vec<&str> = r
         .jobs
         .iter()
