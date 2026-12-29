@@ -301,8 +301,8 @@ pub fn facts(p: &Place<'_>) -> Facts {
         .collect();
     let (errors, lengths, counted) = thread::scope(|s| {
         let errors = s.spawn(|| each(to_read.iter().copied(), |run| errors(p, run, &failed)));
-        let lengths = s.spawn(|| each(shown_runs(listed).map(|r| r.id), |run| length(p, run)));
-        let counted = s.spawn(|| each(of_landings.iter().copied(), |run| (length(p, run), jobs_that_ran(p, run))));
+        let lengths = s.spawn(|| each(shown_runs(listed).map(|r| r.id), |run| size(p, run).0));
+        let counted = s.spawn(|| each(of_landings.iter().copied(), |run| size(p, run)));
         (got(errors), got(lengths), got(counted))
     });
     let mentions = to_read.iter().map(|run| (*run, mentions(p, *run, &written))).collect();
@@ -504,18 +504,33 @@ fn nightly(p: &Place<'_>) -> Known<Option<Night>> {
     }))
 }
 
-fn length(p: &Place<'_>, run: u64) -> Known<Micros> {
-    let times = p.known(p.ask(|c| c.run_times(run)))?.ok_or("the server has no such run")?;
-    match (times.started, times.completed) {
-        (Some(from), Some(to)) => Ok(to - from),
-        _ => Err("the server does not say when it started and ended".into()),
-    }
+/// How long the newest try of a run took, and how many jobs of the run a machine worked on. From one list, that of the jobs: the server's own
+/// end of the run is later, for it counts the job that makes the run's page.
+fn size(p: &Place<'_>, run: u64) -> (Known<Micros>, Known<usize>) {
+    let asked = p.known(p.ask(|c| c.job_times(run)));
+    let jobs = match asked.and_then(|jobs| jobs.ok_or("the server has no jobs of it".into())) {
+        Ok(jobs) => jobs,
+        Err(why) => return (Err(why.clone()), Err(why)),
+    };
+    let worked = jobs.iter().filter(|j| j.runner.is_some() && j.conclusion != "skipped");
+    (length(&jobs), Ok(worked.count()))
 }
 
-/// How many jobs of a run a machine worked on.
-fn jobs_that_ran(p: &Place<'_>, run: u64) -> Known<usize> {
-    let jobs = p.known(p.ask(|c| c.job_times(run)))?.ok_or("the server has no jobs of it")?;
-    Ok(jobs.iter().filter(|j| j.runner.is_some() && j.conclusion != "skipped").count())
+fn length(jobs: &[JobTimes]) -> Known<Micros> {
+    if let Some(open) = jobs.iter().find(|j| j.conclusion.is_empty()) {
+        return Err(if open.started.is_some() {
+            "a job of it still runs".into()
+        } else {
+            "a job of it has not begun".into()
+        });
+    }
+    // A job that an earlier try ran keeps the times of that one: it began before it was listed again.
+    let of_this = jobs.iter().filter(|j| j.created.is_none_or(|c| j.started.is_some_and(|s| s >= c)));
+    let times: Vec<(Micros, Micros)> = of_this.filter_map(|j| j.started.zip(j.completed)).collect();
+    let (from, to) = (times.iter().map(|t| t.0).min(), times.iter().map(|t| t.1).max());
+    from.zip(to)
+        .map(|(from, to)| to - from)
+        .ok_or("the server does not say when its jobs started and ended".into())
 }
 
 fn errors(p: &Place<'_>, run: u64, earlier: &Result<Vec<ListedJob>, String>) -> Known<Errors> {

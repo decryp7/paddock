@@ -318,7 +318,8 @@ fn everything_is_read_from_its_own_source() {
         ("ci.yml", &facts::Place::Branch("feat/leap".into()), noon() - HOUR)
     );
     assert_eq!(f.lengths.len(), 4);
-    assert_eq!(f.lengths[&9007], Ok(10 * 60_000_000));
+    assert_eq!(f.lengths[&9007], Ok(60_000_000), "of its jobs");
+    assert_eq!(f.lengths[&9006], Err("the server has no jobs of it".into()));
     let asked = w.server.0.lock().unwrap().requested().to_vec();
     let lists = asked.iter().filter(|u| u.contains("/jobs?status=failure")).count();
     assert_eq!(lists, 1, "\"seen before\" uses the list that is there: {asked:#?}");
@@ -980,9 +981,23 @@ fn a_landing_says_how_it_ended_how_long_it_took_and_which_run_counted() {
     std::fs::create_dir(w.files.landings.join("land-20261225113000-6")).unwrap();
     w.runs(&[run(9007, "feat/b", 2, "success")]);
     w.server.change(|f| {
-        let job = |id: u64, runner: &str, end: &str| json!({"id": id, "name": "x", "runner_name": runner, "status": "completed", "conclusion": end});
-        let jobs = [job(1, "a", "success"), job(2, "", "skipped"), job(3, "b", "failure")];
-        f.json(&format!("{API}/runs/9007/jobs?limit=50&page=1"), json!({"total_count": 3, "jobs": jobs}));
+        let time = |minutes: i64| at(noon() - 2 * HOUR + minutes * 60_000_000);
+        let job = |id: u64, name: &str, runner: &str, end: &str, [made, from, to]: [i64; 3]| {
+            json!({"id": id, "name": name, "runner_name": runner, "status": "completed", "conclusion": end,
+                "created_at": time(made), "started_at": time(from), "completed_at": time(to)})
+        };
+        // The last try took ten minutes: "kept" ran in the one before it, and the job of the run's page came after them.
+        let jobs = [
+            job(1, "x", "a", "success", [0, 0, 7]),
+            job(2, "x", "", "skipped", [0, 1, 1]),
+            job(3, "x", "b", "failure", [0, 2, 10]),
+            job(4, "kept", "b", "success", [0, -90, -60]),
+            job(5, "run page", "b", "success", [10, 10, 13]),
+        ];
+        f.json(
+            &format!("{API}/runs/9007/jobs?limit=50&page=1"),
+            json!({"total_count": 5, "jobs": jobs}),
+        );
     });
     let l = w.facts().landings.unwrap();
     let names: Vec<_> = l.ended.iter().map(|l| l.branch.as_str()).collect();
@@ -991,7 +1006,7 @@ fn a_landing_says_how_it_ended_how_long_it_took_and_which_run_counted() {
     let counted = LandingCi {
         run: 9007,
         length: Ok(10 * 60_000_000),
-        jobs: Ok(2),
+        jobs: Ok(3),
     };
     assert_eq!(l.ended[0].ci, Ok(Some(counted)));
     assert_eq!((&l.ended[1].whole, &l.ended[1].ci), (&Ok(60 * 60_000_000), &Ok(None)));
