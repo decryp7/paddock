@@ -113,9 +113,16 @@ fn clip(s: &str, wide: usize) -> String {
         .map_or_else(|| s.into(), |(at, _)| format!("{}...", &s[..at]))
 }
 
-/// Where the runner says that a script of the step left with a code.
+/// Where the runner says that a script of the step left with a code. A test can print the same words inside a text of its own (run 13669), so
+/// the line has to be exactly the runner's.
 pub fn exit_line(lines: &[String]) -> Option<usize> {
-    lines.iter().position(|l| annotation(l).is_some_and(|t| t.starts_with(RUNNER_EXIT)))
+    let code = |l: &String| exit_code(l).is_some_and(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_digit()));
+    lines.iter().position(code)
+}
+
+/// What stands where the runner's line about the end of a script has the code.
+fn exit_code(line: &str) -> Option<&str> {
+    annotation(line)?.strip_prefix(RUNNER_EXIT)?.trim_end().strip_suffix('.')
 }
 
 /// The first error of a failed step, or that its log names none.
@@ -228,6 +235,7 @@ fn error_in(step: &str, lines: &[String], wide: usize) -> Option<FirstError> {
         body.iter()
             .rev()
             .filter_map(|l| annotation(l))
+            .filter(|t| !t.starts_with(RUNNER_EXIT))
             .find(|t| t.trim_start().starts_with(WRAPPER) == wrapper)
     };
     if let Some(t) = own(false) {
@@ -244,8 +252,7 @@ fn error_in(step: &str, lines: &[String], wide: usize) -> Option<FirstError> {
     if let Some(l) = body.iter().rev().find(|l| is_rustc_error(l)) {
         return cause(clip(l));
     }
-    let code = exit.and_then(|at| lines[at].trim_start().trim_start_matches("##[error]").strip_prefix(RUNNER_EXIT));
-    let code = code.map(|c| c.trim_end_matches('.'));
+    let code = exit.and_then(|at| exit_code(&lines[at]));
     let with_code = |said: String| match code {
         Some(code) => format!("{said} (step {step:?} exited with code {code})"),
         None => said,
@@ -335,6 +342,7 @@ mod tests {
             "      error[E0425]: cannot find value `x` in this scope",
             "    error: an invented one",
             "    ::error::an invented one",
+            "::error::Process completed with exit code 101.\"]",
         ] {
             let found = first_error(Some(&log(printed)), Some(&s));
             assert!(found.starts_with("error: test run failed"), "{found}");
