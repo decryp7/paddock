@@ -65,7 +65,11 @@ fn failure(j: &RedJob, job: JobAt, machines: Result<&[AtRed], &str>, secrets: &S
         error,
         tests: read.clone().map(|()| tests(j, secrets)),
         round: read.clone().and(round),
-        seen_before: j.seen_before.as_deref().map(line).map_err(|why| line(why)),
+        // Its own heading stands in front of it on the page.
+        seen_before: match &j.seen_before {
+            Ok(seen) => Ok(line(seen.strip_prefix("seen before: ").unwrap_or(seen))),
+            Err(why) => Err(line(why)),
+        },
         programs: match &j.programs {
             Ok(lines) => Ok(lines.iter().map(|l| line(l)).collect()),
             Err(why) => Err(line(why)),
@@ -153,8 +157,11 @@ fn todo(j: &RedJob) -> ToDo {
 }
 
 /// The next step for each kind.
-fn next(todo: ToDo) -> &'static str {
-    match todo {
+fn next(f: &Failure) -> &'static str {
+    let (failed, flaky) = f.tests.as_ref().map_or((0, 0), |t| (t.failed.len(), t.flaky.len()));
+    match f.todo {
+        ToDo::Test if failed == 0 && flaky > 0 => "The test does not always pass. Find what it races with and remove that, then push once.",
+        ToDo::Test if failed > 1 => "Run these tests on your own machine, fix what they found, then push once.",
         ToDo::Test => "Run this one test on your own machine, fix what it found, then push once.",
         ToDo::Build => "Build it on your own machine, fix the first error, then push once.",
         ToDo::Lint => "Run the same check on your own machine and fix what it lists, then push once.",
@@ -237,7 +244,7 @@ fn job_box(report: &Report, f: &Failure, form: Form) -> Html {
     if let Ok(Some(fault)) = &f.machine_fault {
         out.push(paragraph([words("The machines were at fault: "), said(fault)]));
     }
-    out.push(with("p", look::TO_DO, [Html::fixed("<b>What to do:</b> "), words(next(f.todo))]));
+    out.push(with("p", look::TO_DO, [Html::fixed("<b>What to do:</b> "), words(next(f))]));
     out.push(tests_of(f, form));
     if form.rest {
         out.push(machines_of(&f.machines));
@@ -275,7 +282,10 @@ fn error(f: &Failure, short: bool) -> Html {
         let text = if whole { text.to_string() } else { cut + "…" };
         Html::element("code", &[(Attribute::TabIndex, "0")], words(text))
     };
+    let named = f.tests.as_ref().is_ok_and(|t| !t.failed.is_empty() || !t.flaky.is_empty());
     match &f.error {
+        // The tests below say why.
+        Ok(Error::Only(_)) if named => Html::new(),
         Ok(Error::Why(text)) => paragraph(line(text)),
         Ok(Error::Only(text)) => paragraph([line(text), words(" This line says only that something failed.")]),
         Err(why) => paragraph([words("Its first error is "), Html::fixed(super::NOT_KNOWN), words(": "), line(why)]),

@@ -111,6 +111,29 @@ fn a_job_without_a_log_has_no_number_of_failed_tests() {
     assert!(!text.contains("0 tests"), "{text}");
 }
 
+/// "test run failed" says nothing beside the tests, and a test that passed at its second try is not to be run once more.
+#[test]
+fn the_words_fit_the_tests_that_failed() {
+    let of = |failed: usize, flaky: usize| {
+        let j = RedJob {
+            flaky: names(flaky),
+            error: Ok(FirstError::Failed("error: test run failed".into())),
+            seen_before: Ok("seen before: in run 5".into()),
+            ..with_tests(&names(failed))
+        };
+        read(&section(&failures(j, &not_asked())))
+    };
+    let (none, one, two, flaky) = (of(0, 0), of(1, 0), of(2, 0), of(0, 1));
+    assert!(none.contains("This line says only that something failed."), "{none}");
+    for text in [&one, &two, &flaky] {
+        assert!(!text.contains("test run failed"), "{text}");
+        assert!(text.contains("Seen before: in run 5"), "{text}");
+    }
+    assert!(one.contains("Run this one test"), "{one}");
+    assert!(two.contains("Run these tests"), "{two}");
+    assert!(flaky.contains("The test does not always pass."), "{flaky}");
+}
+
 #[test]
 fn the_next_step_follows_the_surest_sign() {
     let ended = |work: &str, judged| Some(BadEnd { work: work.into(), judged });

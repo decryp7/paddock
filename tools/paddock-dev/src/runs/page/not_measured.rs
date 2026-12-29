@@ -66,8 +66,9 @@ fn blind_job(name: Html, b: &Blind, lines: usize) -> Html {
         out.push(paragraph([
             name.clone(),
             words(format!(
-                ": {} could not look. They count as passed there.",
-                count(b.tests.len(), "test", "tests")
+                ": {} could not look. {} as passed there.",
+                count(b.tests.len(), "test", "tests"),
+                if b.tests.len() == 1 { "It counts" } else { "They count" }
             )),
         ]));
         out.push(some(b.tests.iter().map(gap).collect(), "Which, and why", lines));
