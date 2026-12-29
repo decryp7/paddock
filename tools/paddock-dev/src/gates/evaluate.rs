@@ -13,9 +13,20 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The findings and warnings of the register's approvals at `stage` (`base` is the register at the merge base, if it could be read).
 fn approvals(register: &str, base: Option<&GatesApprovals>, stage: paddock_approvals::Stage, out: &mut Outcome) {
     use paddock_approvals::{Severity, Verdict};
-    // conformance: dropped-error — such a register is already the `register` finding of `evaluate`
-    let Ok(now) = paddock_approvals::parse_gates(register) else {
-        return;
+    let now = match paddock_approvals::parse_gates(register) {
+        Ok(now) => now,
+        // conformance: dropped-error — `register::parse` refuses every form that this reader refuses, and its errors are findings already. Should it miss one, this is it.
+        Err(_) if out.register_errors > 0 => return,
+        Err(why) => {
+            out.findings.push(Finding {
+                file: Some(REGISTER.to_string()),
+                line: None,
+                id: "register".to_string(),
+                message: format!("not measured: the approvals of the register can't be read: {why}"),
+                fix: "Fix the register; it is documented in ADR 0060 section 3.".to_string(),
+            });
+            return;
+        }
     };
     // Without a base each entry counts as main's own, whose missing approval is an error at every stage.
     for j in paddock_approvals::judge_entries(&now, base, stage) {
@@ -50,7 +61,7 @@ fn approvals(register: &str, base: Option<&GatesApprovals>, stage: paddock_appro
 
 /// The user's approvals of growth in the register's text.
 fn growth_records(register: Option<&str>) -> Vec<paddock_approvals::GrowthRecord> {
-    // conformance: dropped-error — such a register is already the `register` finding of `evaluate`, and it approves nothing here
+    // conformance: dropped-error — such a register is a finding of `approvals`, and it approves nothing here
     let gates = register.and_then(|text| paddock_approvals::parse_gates(text).ok());
     gates.map(|g| g.growth).unwrap_or_default()
 }
@@ -1396,11 +1407,49 @@ mod tests {
             }
         }
         assert!(register::release_refusals(Some(&good), Ok(&good), TAG).is_empty());
-        // Main never gets one of these: a branch's own register is read strictly.
-        for own in [&no_toml, &no_owner] {
-            let o = run_approvals(own, Ok(&good), Landing);
-            assert!(o.register_errors > 0 && !o.findings.is_empty(), "{own}");
+    }
+
+    /// The branch's own register is read strictly: in a form that one of the two readers doesn't know, no approval is judged, and the check, the
+    /// release and the landing are red instead.
+    #[test]
+    fn a_register_in_another_form_never_passes() {
+        use paddock_approvals::Stage::{BranchPush, Landing};
+        let good = "version = 1\n[[ratchet]]\nid = \"C13\"\napp = \"debrief\"\nowner = \"o\"\ntarget = \"debrief-v1.3.0\"\napproved = \"user\"\nnot_yet = [\"a\"]\n";
+        let unapproved = "[[not_gated]]\nid = \"C1\"\nreason = \"r\"\nowner = \"o\"\nsince = 2026-12-01\n";
+        let tail = |form: &str| format!("{good}{unapproved}{form}\n");
+        let head = |form: &str| format!("{form}\nversion = 1\n{unapproved}");
+        let table = [
+            (tail("[defect]"), "[[defect]] is no list of tables"),
+            (tail("[planned]"), "[[planned]] is no list of tables"),
+            (tail("[register_growth]"), "[[register_growth]] is no list of tables"),
+            (head("ratchet = 3"), "[[ratchet]] is no list of tables"),
+            (head("ratchet = [3]"), "[[ratchet]] #1 is no table"),
+            (tail("[["), "not valid TOML"),
+            (tail("").replace("[\"a\"]", "\"a\""), "not_yet is not a list of texts"),
+            (
+                tail("").replace("owner = \"o\"\ntarget", "target"),
+                "lacks id, app, owner or target",
+            ),
+        ];
+        let said = |register: &str, stage| messages(&run_approvals(register, Ok(good), stage));
+        let lacks = |m: &[String]| m.iter().any(|m| m.contains("[[not_gated]] C1 lacks approved"));
+        assert!(lacks(&said(&tail(""), Landing)), "the entry that no form may hide");
+        for (register, says) in table {
+            for stage in [BranchPush, Landing] {
+                let m = said(&register, stage);
+                assert_eq!(m.iter().filter(|m| m.contains(says)).count(), 1, "{register}: {m:?}");
+            }
+            let refused = register::release_refusals(Some(&register), Ok(good), "debrief-v1.0.0");
+            assert!(refused.iter().any(|r| r.contains(says)), "{register}: {refused:?}");
         }
+        // A form that only the approvals don't know would be said by themselves.
+        let mut out = Outcome::default();
+        approvals("defect = 3", None, Landing, &mut out);
+        assert!(
+            out.findings.len() == 1 && out.findings[0].message.contains("[[defect]]"),
+            "{:?}",
+            out.findings
+        );
     }
 
     /// User decision 526, positive controls: a report-only entry open since 2025 neither blocks (landing, tag) nor warns, an entry that

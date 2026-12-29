@@ -195,11 +195,17 @@ fn text(t: &toml::Table, k: &str) -> Option<String> {
     t.get(k).and_then(|v| v.as_str()).map(str::to_string)
 }
 
-fn strings(t: &toml::Table, k: &str) -> Vec<String> {
-    t.get(k)
-        .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
-        .unwrap_or_default()
+/// The texts of `k`, and an error for anything else there: an entry whose `apps` can't be read would count for every app, a ratchet whose
+/// `not_yet` can't be read for one that has nothing left.
+fn strings(t: &toml::Table, k: &str, ctx: &str, errors: &mut Vec<String>) -> Vec<String> {
+    let texts = match t.get(k) {
+        None => return Vec::new(),
+        Some(v) => v.as_array().map(|all| all.iter().map(|x| x.as_str().map(str::to_string))),
+    };
+    texts.and_then(Iterator::collect).unwrap_or_else(|| {
+        errors.push(format!("{ctx}: {k} is not a list of texts"));
+        Vec::new()
+    })
 }
 
 fn date(t: &toml::Table, k: &str) -> Option<Date> {
@@ -240,11 +246,33 @@ fn stamp(t: &toml::Table, ctx: &str, lenient: bool, errors: &mut Vec<String>) ->
     })
 }
 
-fn tables<'a>(t: &'a toml::Table, k: &str) -> Vec<&'a toml::Table> {
-    t.get(k)
-        .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|x| x.as_table()).collect())
-        .unwrap_or_default()
+/// The `[[k]]` tables, and an error for what stands there in another form.
+fn tables<'a>(t: &'a toml::Table, k: &str, errors: &mut Vec<String>) -> Vec<&'a toml::Table> {
+    let all = match t.get(k) {
+        None => return Vec::new(),
+        Some(toml::Value::Array(all)) => all,
+        Some(_) => {
+            errors.push(format!("[[{k}]] is no list of tables: write it with two brackets"));
+            return Vec::new();
+        }
+    };
+    let mut found = Vec::new();
+    for (i, entry) in all.iter().enumerate() {
+        match entry.as_table() {
+            Some(entry) => found.push(entry),
+            None => errors.push(format!("[[{k}]] #{} is no table", i + 1)),
+        }
+    }
+    found
+}
+
+/// The `[k]` table, and an error for what stands there in another form.
+fn table_of<'a>(t: &'a toml::Table, k: &str, errors: &mut Vec<String>) -> Option<&'a toml::Table> {
+    let found = t.get(k)?;
+    if !found.is_table() {
+        errors.push(format!("[{k}] is no table"));
+    }
+    found.as_table()
 }
 
 /// Parses the register. Every problem is returned, none is skipped (fail closed).
@@ -261,27 +289,16 @@ pub fn parse(src: &str) -> (Register, Vec<String>) {
 /// The text is no TOML, or it has a `[[ratchet]]` that this reader doesn't know: a list is only compared with one that both sides have, so
 /// without it the branch's could grow unseen.
 pub fn parse_base(src: &str) -> Result<Register, String> {
-    let table: toml::Table = src.parse().map_err(|e| format!("it is not valid TOML: {e}"))?;
+    // Asked here too, because `parse_with` gives an empty register for it.
+    src.parse::<toml::Table>().map_err(|e| format!("it is not valid TOML: {e}"))?;
     let (r, errors) = parse_with(src, true);
-    let ratchets = match table.get("ratchet") {
-        None => 0,
-        Some(toml::Value::Array(all)) => all.len(),
-        Some(_) => 1,
-    };
-    if r.ratchet.len() == ratchets {
-        return Ok(r);
-    }
-    let why: Vec<String> = errors.into_iter().filter(|e| e.starts_with("[[ratchet]]")).collect();
-    Err(if why.is_empty() {
-        "a [[ratchet]] is no table".into()
-    } else {
-        why.join("; ")
-    })
+    let left_out: Vec<String> = errors.into_iter().filter(|e| e.starts_with("[[ratchet]]")).collect();
+    if left_out.is_empty() { Ok(r) } else { Err(left_out.join("; ")) }
 }
 
 /// The next step where [`parse_base`] fails. It is refused in a branch before it lands, so the way there is a branch with a reader that no
 /// longer knows the form that main has.
-pub const BASE_FIX: &str = "When this branch changes the register's form, let `parse_base` (tools/paddock-dev/src/gates/register.rs) and `paddock_approvals::parse_gates` read main's old form too, here or in a landing before this one.";
+pub const BASE_FIX: &str = "When this branch changes the register's form, both its readers, `parse_with` (tools/paddock-dev/src/gates/register.rs) and `paddock_approvals::parse_gates`, have to know the new form and read main's old form too, here or in a landing before this one.";
 
 fn parse_with(src: &str, lenient: bool) -> (Register, Vec<String>) {
     let mut errors = Vec::new();
@@ -293,24 +310,29 @@ fn parse_with(src: &str, lenient: bool) -> (Register, Vec<String>) {
     if table.get("version").and_then(|v| v.as_integer()) != Some(1) {
         errors.push("docs/gates.toml: version must be 1".into());
     }
-    if let Some(v) = table.get("vars").and_then(|v| v.as_table()) {
-        r.vars = v.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect();
+    if let Some(vars) = table_of(&table, "vars", &mut errors) {
+        for (name, value) in vars {
+            match value.as_str() {
+                Some(value) => drop(r.vars.insert(name.clone(), value.to_string())),
+                None => errors.push(format!("[vars]: {name} is no text")),
+            }
+        }
     }
-    if let Some(d) = table.get("docs").and_then(|v| v.as_table()) {
-        r.docs_include = strings(d, "include");
-        r.docs_exclude = strings(d, "exclude");
+    if let Some(d) = table_of(&table, "docs", &mut errors) {
+        r.docs_include = strings(d, "include", "[docs]", &mut errors);
+        r.docs_exclude = strings(d, "exclude", "[docs]", &mut errors);
     }
-    if let Some(m) = table.get("measurements").and_then(|v| v.as_table()) {
-        r.measurements = strings(m, "files");
+    if let Some(m) = table_of(&table, "measurements", &mut errors) {
+        r.measurements = strings(m, "files", "[measurements]", &mut errors);
     }
-    for h in tables(&table, "harness") {
+    for h in tables(&table, "harness", &mut errors) {
         r.harness.push(Harness {
             name: text(h, "name").unwrap_or_default(),
-            paths: strings(h, "paths"),
+            paths: strings(h, "paths", "[[harness]]", &mut errors),
         });
     }
     for (key, dst) in [("not_gated", 0), ("conditional", 1), ("report_only", 2), ("level", 3)] {
-        for (i, e) in tables(&table, key).into_iter().enumerate() {
+        for (i, e) in tables(&table, key, &mut errors).into_iter().enumerate() {
             let ctx = format!("[[{key}]] #{} ({})", i + 1, text(e, "id").unwrap_or_default());
             let Some(id) = text(e, "id") else {
                 errors.push(format!("{ctx} lacks id"));
@@ -319,7 +341,7 @@ fn parse_with(src: &str, lenient: bool) -> (Register, Vec<String>) {
             let Some(st) = stamp(e, &ctx, lenient, &mut errors) else { continue };
             let entry = Entry {
                 id,
-                apps: strings(e, "apps"),
+                apps: strings(e, "apps", &ctx, &mut errors),
                 level: text(e, "level"),
                 stamp: st,
             };
@@ -331,7 +353,7 @@ fn parse_with(src: &str, lenient: bool) -> (Register, Vec<String>) {
             }
         }
     }
-    for (i, e) in tables(&table, "planned").into_iter().enumerate() {
+    for (i, e) in tables(&table, "planned", &mut errors).into_iter().enumerate() {
         let ctx = format!("[[planned]] #{} ({})", i + 1, text(e, "id").unwrap_or_default());
         let (Some(id), Some(adr)) = (text(e, "id"), text(e, "adr")) else {
             errors.push(format!("{ctx} lacks id or adr"));
@@ -344,14 +366,14 @@ fn parse_with(src: &str, lenient: bool) -> (Register, Vec<String>) {
             r.planned.push(Planned { id, adr, stamp });
         }
     }
-    for e in tables(&table, "retired") {
+    for e in tables(&table, "retired", &mut errors) {
         r.retired.push(Retired {
             id: text(e, "id").unwrap_or_default(),
             commit: text(e, "commit").unwrap_or_default(),
             moved_to: text(e, "moved_to").unwrap_or_default(),
         });
     }
-    for (i, e) in tables(&table, "ignored").into_iter().enumerate() {
+    for (i, e) in tables(&table, "ignored", &mut errors).into_iter().enumerate() {
         let path = text(e, "path").unwrap_or_default();
         let ctx = format!("[[ignored]] #{} ({path})", i + 1);
         let gate = match text(e, "gate").as_deref() {
@@ -367,7 +389,7 @@ fn parse_with(src: &str, lenient: bool) -> (Register, Vec<String>) {
                 continue;
             }
         };
-        let tests = strings(e, "tests");
+        let tests = strings(e, "tests", &ctx, &mut errors);
         if tests.is_empty() {
             errors.push(format!("{ctx} lists no tests"));
             continue;
@@ -376,7 +398,7 @@ fn parse_with(src: &str, lenient: bool) -> (Register, Vec<String>) {
             r.ignored.push(IgnoredEntry { path, tests, gate, stamp });
         }
     }
-    for (i, e) in tables(&table, "ratchet").into_iter().enumerate() {
+    for (i, e) in tables(&table, "ratchet", &mut errors).into_iter().enumerate() {
         let ctx = format!(
             "[[ratchet]] #{} ({} {})",
             i + 1,
@@ -397,20 +419,22 @@ fn parse_with(src: &str, lenient: bool) -> (Register, Vec<String>) {
         r.ratchet.push(Ratchet {
             id,
             app,
-            not_yet: strings(e, "not_yet"),
-            clippy_not_yet: strings(e, "clippy_not_yet"),
+            not_yet: strings(e, "not_yet", &ctx, &mut errors),
+            clippy_not_yet: strings(e, "clippy_not_yet", &ctx, &mut errors),
             owner,
             target,
             blocks_tag,
         });
     }
-    for (i, e) in tables(&table, "defect").into_iter().enumerate() {
+    for (i, e) in tables(&table, "defect", &mut errors).into_iter().enumerate() {
         let path = text(e, "path").unwrap_or_default();
         let ctx = format!("[[defect]] #{} ({path})", i + 1);
         if let Some(stamp) = stamp(e, &ctx, lenient, &mut errors) {
             r.defects.push(Defect { path, stamp });
         }
     }
+    // Its entries are read by `paddock_approvals` alone; a form that it doesn't know is an error here, as for every other table.
+    tables(&table, "register_growth", &mut errors);
     (r, errors)
 }
 
@@ -1190,6 +1214,35 @@ approved = "user"
     }
 
     /// A version of the history that can't be compared hides no move, and an approval in its commit counts.
+    /// The approvals have a reader of their own ([`paddock_approvals::parse_gates`]): what it can't read, this one refuses too.
+    #[test]
+    fn a_form_that_the_approvals_do_not_know_is_an_error_here_too() {
+        let names = paddock_approvals::ENTRY_TABLES.iter().map(|(name, _)| *name);
+        for name in names.chain(["register_growth"]) {
+            for form in [format!("{name} = 3"), format!("{name} = [3]"), format!("[{name}]\nid = \"C1\"")] {
+                let text = format!("version = 1\n{form}\n");
+                assert!(paddock_approvals::parse_gates(&text).is_err(), "{form}");
+                let errors = parse(&text).1;
+                assert!(
+                    errors.len() == 1 && errors[0].starts_with(&format!("[[{name}]]")),
+                    "{form}: {errors:?}"
+                );
+            }
+        }
+        for form in [
+            "vars = 3",
+            "[vars]\na = 3",
+            "docs = 3",
+            "[docs]\ninclude = \"a\"",
+            "harness = 3",
+            "[[retired]]\n[retired.x]",
+            "retired = 3",
+        ] {
+            let wrong = !form.contains("[[");
+            assert_eq!(parse(&format!("version = 1\n{form}\n")).1.len(), usize::from(wrong), "{form}");
+        }
+    }
+
     #[test]
     fn a_target_that_moves_across_a_broken_version_is_seen() {
         let moved = RATCHET.replace("debrief-v1.2.0", "debrief-v1.3.0");

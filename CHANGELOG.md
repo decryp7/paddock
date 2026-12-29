@@ -14,6 +14,8 @@ Conventional Commits; one semver tag for the whole repo.
 - `./dev gates check`, `./dev gates ratchet --release-tag`, the growth approvals of the lists and `./dev land` read the register at the base through one function. One that is no TOML gives way to the
   newest version before it, and a warning names that commit, so a branch that repairs the register lands. A list or an approval in a form that the reader does not know is "not measured", and the text names the
   next step. Before, the release check compared with an empty list, a ratchet could grow unseen, and an approval that was used up could count again.
+- The branch's own register is refused when a table or a list in it has another form than its readers know, such as `[defect]` for `[[defect]]` or `not_yet = "x"`. Before, one such table let every entry
+  without `approved` pass `./dev gates check`. `./dev gates list` names what it left out.
 
 ### The code of the old landing is gone (roadmap 1556)
 

@@ -171,7 +171,12 @@ pub fn list(
             "::warning file={file}::gates list: {file} cannot be read, and nothing of it is listed: {why}"
         ));
     }
-    let (reg, _) = register::parse(input.register_text.as_deref().unwrap_or(""));
+    let (reg, errors) = register::parse(input.register_text.as_deref().unwrap_or("version = 1"));
+    for why in errors {
+        crate::log_text::eline(&format!(
+            "::warning file=docs/gates.toml::gates list: {why}. What stands there is missing below; `./dev gates check` is red for it."
+        ));
+    }
     let rows: Vec<Value> = out
         .rows
         .iter()
@@ -286,6 +291,21 @@ mod tests {
             let e = run(d.path()).err().unwrap();
             assert!(e.text().contains("the gate register cannot be read"), "{}", e.text());
         }
+    }
+
+    #[test]
+    fn a_list_says_which_entries_of_the_register_it_could_not_read() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("docs")).unwrap();
+        assert!(Git::new(d.path()).text(&["init", "-q"]).is_ok());
+        let said = |register: &str| {
+            std::fs::write(d.path().join("docs/gates.toml"), register).unwrap();
+            let (listed, said) = crate::log_text::heard(|| list(Some(d.path()), "HEAD", Default::default(), Vec::new()));
+            assert!(listed.is_ok(), "{}", listed.err().unwrap().text());
+            said
+        };
+        assert!(!said("version = 1\n").contains("docs/gates.toml"));
+        assert!(said("version = 1\n[not_gated]\n").contains("gates list: [[not_gated]] is no list of tables"));
     }
 
     const REG: &str = r#"

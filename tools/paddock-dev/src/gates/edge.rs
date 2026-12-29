@@ -758,6 +758,32 @@ mod tests {
         );
     }
 
+    /// Main's register got broken: the branch that repairs it is compared with the one before, not with a text that no reader knows.
+    #[test]
+    fn the_base_of_a_repair_is_the_newest_register_that_can_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let init = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        git(root, &["init", "-q", "-b", "main"]);
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        for text in ["version = 1\n# whole\n", "[["] {
+            std::fs::write(root.join("docs/gates.toml"), text).unwrap();
+            git(root, &["add", "."]);
+            git(root, &[&init[..], &["commit", "-q", "-m", "register"]].concat());
+        }
+        git(root, &["checkout", "-q", "-b", "repair"]);
+        let (base, said) = crate::log_text::heard(|| base_register(root, "main"));
+        assert_eq!(base.as_deref(), Ok("version = 1\n# whole\n"));
+        assert!(said.contains("::warning::") && said.contains("not valid TOML"), "{said}");
+    }
+
     #[test]
     fn a_branch_is_compared_with_its_merge_base_not_with_the_moved_target() {
         let dir = tempfile::tempdir().unwrap();
