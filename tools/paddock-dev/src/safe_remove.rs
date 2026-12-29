@@ -608,6 +608,37 @@ mod tests {
         }
     }
 
+    /// Git calls a changed file unchanged when it was told not to look at it. Nothing is deleted here, only asked.
+    #[test]
+    fn a_changed_file_that_git_was_told_not_to_look_at_is_uncommitted_work() {
+        let (d, root) = setup();
+        let repo = recorded(&root, "repo");
+        let git = |args: &[&str]| {
+            let id = [
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            let out = crate::git_env::git().args(id).args(args).current_dir(&repo).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a"), "a").unwrap();
+        git(&["add", "a"]);
+        git(&["commit", "-q", "-m", "chore: base"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&["update-index", "--assume-unchanged", "a"]);
+        let asked = || check_with(&repo, &roots(&d), Ok(vec![]));
+        assert!(asked().is_ok(), "{:?}", asked());
+        std::fs::write(repo.join("a"), "the only copy").unwrap();
+        assert!(!git(&["status", "--porcelain"]).contains(" a"), "the control: git names no change");
+        assert_eq!(asked().unwrap_err(), "it holds uncommitted or untracked files");
+    }
+
     /// A repository may be in the part that can't be read.
     #[cfg(unix)]
     #[test]
