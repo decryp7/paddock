@@ -5,6 +5,7 @@
 use crate::roadmap_sample::{ok, tide_tables};
 use paddock_dev::next::switch::{FILE, ON};
 use paddock_testkit::TestCommand;
+use paddock_testkit::exe::write_program;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Output;
@@ -33,8 +34,7 @@ fn typed(at: &Path, line: &str, agent: bool) -> Output {
 fn the_line_switches_it_on_and_off_and_a_stop_changes_nothing() {
     let (_dir, at) = tide_tables();
     ok(&at, &["roadmap", "init"]);
-    std::fs::write(at.join("dev"), "#!/bin/sh\nexec \"$DEV_UNDER_TEST\" \"$@\"\n").unwrap();
-    std::fs::set_permissions(at.join("dev"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_program(at.join("dev"), "#!/bin/sh\nexec \"$DEV_UNDER_TEST\" \"$@\"\n").unwrap();
     std::fs::create_dir_all(at.join(".claude")).unwrap();
     let file = at.join(FILE);
     let holds = || std::fs::read_to_string(&file).unwrap();
