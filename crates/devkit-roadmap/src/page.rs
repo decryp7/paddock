@@ -14,6 +14,8 @@ pub enum Attribute {
     AriaLabel,
     /// The class of the look.
     Class,
+    /// What the script of the page reads there.
+    DataOf,
     /// The moment of a `time`, as a program reads it.
     DateTime,
     /// Where a link of the page jumps to.
@@ -33,6 +35,7 @@ impl Attribute {
         match self {
             Attribute::AriaLabel => "aria-label",
             Attribute::Class => "class",
+            Attribute::DataOf => "data-of",
             Attribute::DateTime => "datetime",
             Attribute::Id => "id",
             Attribute::Start => "start",

@@ -344,7 +344,7 @@ fn cut_off(job: &Job, clock: Clock) -> Html {
     let line = Html::element("code", &[(Attribute::TabIndex, "0")], words(last.text.to_string()));
     paragraph([
         words("Its log is not whole. The last line in it, at "),
-        known(&last.at, |at| [clock.seconds(*at), words(format!(" {}", clock.name()))].into()),
+        known(&last.at, |at| [clock.seconds(*at), words(" "), clock.name()].into()),
         words(": "),
         line,
     ])
@@ -448,8 +448,8 @@ fn machines_of(at: &Known<Vec<Moment>>, clock: Clock) -> Html {
     let mut out = Html::new();
     for m in at.iter().take(TIMES) {
         let from = [words("From "), clock.seconds(m.from), words(" to "), clock.seconds(m.to)];
-        let what = format!(" {}, while {} ran that failed", clock.name(), count(m.tests.len(), "test", "tests"));
-        out.push(Html::element("h3", &[], [from.into(), words(what)]));
+        let what = format!(", while {} ran that failed", count(m.tests.len(), "test", "tests"));
+        out.push(Html::element("h3", &[], [from.into(), words(" "), clock.name(), words(what)]));
         // What the numbers say stands first; without it, nobody can say it.
         out.push(m.sentence.as_ref().map(|s| paragraph(said(s))).unwrap_or_default());
         let unread = m.not_known.iter().map(|j| [words("not known of the job "), said(j)].into());

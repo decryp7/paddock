@@ -241,7 +241,11 @@ pub fn section(report: &Report, clock: Clock, room: usize) -> Html {
     let quiet = with(
         "span",
         look::QUIET,
-        words(format!("Times are {}. A tap on a job shows its steps and its log.", clock.name())),
+        [
+            words("Times are "),
+            clock.name(),
+            words(". A tap on a job shows its steps and its log."),
+        ],
     );
     let head = with("div", look::SECTION_HEAD, [Html::fixed("<h2>Everything that ran</h2>"), quiet]);
     let inner = match Scale::of(report) {
@@ -333,7 +337,9 @@ fn chart(report: &Report, clock: Clock, scale: Scale, form: Form) -> Html {
 }
 
 fn axis(scale: Scale, clock: Clock) -> Html {
-    with("div", "axis", ticks(scale, clock))
+    // The page's script reads there which time it can zoom into
+    let of = format!("{} {}", scale.from / 1000, scale.to / 1000);
+    Html::element("div", &[(Attribute::Class, "axis"), (Attribute::DataOf, &of)], ticks(scale, clock))
 }
 
 /// The steps of the landing on this machine.

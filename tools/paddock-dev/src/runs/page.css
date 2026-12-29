@@ -107,6 +107,20 @@ footer p { max-width: 110ch; }
 .key .bar.u { background: repeating-linear-gradient(90deg, var(--card) 0 3px, var(--k) 3px 6px); }
 .chart + p { margin: 16px 0 8px; }
 
+/* What the script adds */
+[hidden] { display: none !important; }
+.tools { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 10px; }
+.tools input { flex: 0 1 18rem; min-width: 0; height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--text); font: inherit; }
+.tools .mut { flex: 1 1 8rem; font-size: 13px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; background: var(--card); overflow: hidden; }
+.seg button { min-width: 32px; height: 30px; padding: 0 10px; border: 0; border-left: 1px solid var(--line); background: none; color: var(--text); font: inherit; cursor: pointer; }
+.seg button:first-child { border-left: 0; }
+.seg button:hover { background: var(--plain); }
+.seg button[aria-pressed="true"] { background: var(--path); color: var(--on-path); }
+.seg button:disabled { color: var(--soft); opacity: .6; cursor: default; }
+.seg button:focus-visible { outline-offset: -2px; }
+.zoomed .trk { overflow: clip; }
+
 @media (max-width: 1000px) { .chart { --name: 14rem; } }
 @media (max-width: 720px) {
   .ans { grid-template-columns: minmax(0, 1fr); } .big { width: 36px; height: 36px; padding: 8px; }
@@ -120,5 +134,5 @@ footer p { max-width: 110ch; }
   .ln .r.mut:not(:empty)::before { content: "+ "; }
   .step .nme { padding-left: 14px; }
 }
-@media (hover: none) { summary { min-height: 44px; } .go a { display: inline-flex; align-items: center; min-height: 44px; } }
+@media (hover: none) { summary { min-height: 44px; } .tools input, .seg button { height: 44px; min-width: 44px; } .go a { display: inline-flex; align-items: center; min-height: 44px; } }
 @media (forced-colors: active) { .bar, .part i, .no { forced-color-adjust: none; } }
