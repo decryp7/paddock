@@ -80,37 +80,36 @@ pub fn step_lines(log: &str, step: &StepSpan) -> Option<Vec<String>> {
     (!out.is_empty()).then_some(out)
 }
 
-/// The text after an annotation marker at the start of `line`.
+/// The text after an annotation marker at the edge of `line`: further in stands what a test printed.
 fn annotation(line: &str) -> Option<&str> {
-    let l = line.trim_start();
-    l.strip_prefix("::error::").or_else(|| l.strip_prefix("##[error]"))
+    line.strip_prefix("::error::").or_else(|| line.strip_prefix("##[error]"))
 }
 
-/// Whether `line` is a rustc error (`error[E0433]: ...`).
+/// Whether `line` is a rustc error (`error[E0433]: ...`). The compiler writes it at the edge; nextest sets in what a test printed.
 pub fn is_rustc_error(line: &str) -> bool {
-    let l = line.trim_start();
-    l.strip_prefix("error[E").is_some_and(|code| {
+    line.strip_prefix("error[E").is_some_and(|code| {
         let digits = code.bytes().take_while(u8::is_ascii_digit).count();
         digits > 0 && code[digits..].starts_with("]:")
     })
 }
 
-/// The first error among `lines` that a compiler or a linter gives with its place, and the place as it stands there.
+/// The first error among `lines` that a compiler or a linter gives with its place, and the place as it stands there. It begins at the edge:
+/// further in stands what a test printed, and our own tests print such errors.
 pub fn placed_error(lines: &[String]) -> Option<(&str, &str)> {
-    lines.iter().enumerate().find_map(|(at, l)| {
-        let error = l.trim_start();
+    lines.iter().enumerate().find_map(|(at, error)| {
         let starts = error.starts_with("error: ") || error.starts_with("error[");
         // A warning that begins below the error has a place of its own.
         let others = |l: &&String| !l.starts_with("warning") && !l.starts_with("error");
         let below = starts.then(|| lines[at + 1..].iter().take(2).take_while(others))?;
-        Some((error, below.into_iter().find_map(|l| l.trim_start().strip_prefix("--> "))?))
+        Some((error.as_str(), below.into_iter().find_map(|l| l.trim_start().strip_prefix("--> "))?))
     })
 }
 
-fn clip(s: &str) -> String {
+/// `s` cut to `wide` characters.
+fn clip(s: &str, wide: usize) -> String {
     let s = s.trim();
     s.char_indices()
-        .nth(CLIP)
+        .nth(wide)
         .map_or_else(|| s.into(), |(at, _)| format!("{}...", &s[..at]))
 }
 
@@ -219,7 +218,8 @@ fn last_said(body: &[String]) -> Option<&String> {
 }
 
 /// The error of one step from its own lines; `None` when they hold neither an error nor the runner's line about its end.
-fn error_in(step: &str, lines: &[String]) -> Option<FirstError> {
+fn error_in(step: &str, lines: &[String], wide: usize) -> Option<FirstError> {
+    let clip = |s: &str| clip(s, wide);
     let cause = |text: String| Some(FirstError::Cause(text));
     let failed = |text: String| Some(FirstError::Failed(text));
     let exit = exit_line(lines);
@@ -282,17 +282,26 @@ pub fn not_measured(log: &str, step: &StepSpan) -> bool {
     let Some(exit) = exit_line(&lines) else { return false };
     let code = format!("{RUNNER_EXIT}{}.", paddock_cli::Exit::NotMeasured as i32);
     annotation(&lines[exit]).is_some_and(|l| l.trim_end() == code)
-        && error_in(&step.name, &lines).is_some_and(|said| said.to_string().contains("not measured"))
+        && error_in(&step.name, &lines, CLIP).is_some_and(|said| said.to_string().contains("not measured"))
 }
 
 /// The first error of a failed job: the error of its first failed step, read from that step's own lines of `log`
 /// (see the module's order). `step` is `None` when the job's step list names no failed step.
 pub fn first_error(log: Option<&str>, step: Option<&StepSpan>) -> FirstError {
+    error_of(log, step, CLIP)
+}
+
+/// The same with whole lines, for a reader that masks them before it cuts them: half of a secret is not recognised.
+pub fn whole_error(log: Option<&str>, step: Option<&StepSpan>) -> FirstError {
+    error_of(log, step, usize::MAX)
+}
+
+fn error_of(log: Option<&str>, step: Option<&StepSpan>, wide: usize) -> FirstError {
     let Some(step) = step else {
         return FirstError::NotFound("first error not found (no failed step in the job's step list)".into());
     };
     log.and_then(|l| step_lines(l, step))
-        .and_then(|lines| error_in(&step.name, &lines))
+        .and_then(|lines| error_in(&step.name, &lines, wide))
         .unwrap_or_else(|| FirstError::NotFound(format!("first error not found (step {:?})", step.name)))
 }
 
@@ -303,6 +312,45 @@ mod tests {
     /// The text of what the reader found.
     fn first_error(log: Option<&str>, step: Option<&StepSpan>) -> String {
         super::first_error(log, step).to_string()
+    }
+
+    /// Lines of run 13669: everything compiled, and a failed test had printed the text of an invented run.
+    #[test]
+    fn an_error_that_a_test_printed_is_not_the_steps() {
+        let s = step("Test", "2026-12-29T15:52:00Z", "2026-12-29T15:52:20Z");
+        let log = |printed: &str| {
+            let lines = [
+                "        FAIL [   0.043s] (152/351) paddock-dev runs::log_tests::a_quiet_time",
+                "  stderr ───",
+                "    thread 'runs::log_tests::a_quiet_time' (9063) panicked at src/runs/log_tests.rs:1016:5:",
+                printed,
+                "         --> src/a.rs:1:1",
+                "     Summary [   9.000s] 351 tests run: 338 passed, 13 failed, 0 skipped",
+                "error: test run failed",
+                "##[error]Process completed with exit code 100.",
+            ];
+            lines.map(|l| format!("2026-12-29T15:52:13.8950379Z {l}\n")).concat()
+        };
+        for printed in [
+            "      error[E0425]: cannot find value `x` in this scope",
+            "    error: an invented one",
+            "    ::error::an invented one",
+        ] {
+            let found = first_error(Some(&log(printed)), Some(&s));
+            assert!(found.starts_with("error: test run failed"), "{found}");
+        }
+        let own = first_error(Some(&log("error[E0425]: cannot find value `x` in this scope")), Some(&s));
+        assert!(own.starts_with("error[E0425]"), "{own}");
+    }
+
+    /// Half of a secret is not recognised, so a reader that masks takes the whole line.
+    #[test]
+    fn a_reader_that_masks_gets_the_whole_line() {
+        let s = step("Test", "2026-12-29T15:52:00Z", "2026-12-29T15:52:20Z");
+        let line = format!("error: {}", "é".repeat(2 * CLIP));
+        let log = format!("2026-12-29T15:52:13.0Z {line}\n2026-12-29T15:52:13.0Z ##[error]Process completed with exit code 1.\n");
+        assert!(super::whole_error(Some(&log), Some(&s)).to_string().starts_with(&line));
+        assert!(!first_error(Some(&log), Some(&s)).contains(&line));
     }
 
     fn step(name: &str, from: &str, to: &str) -> StepSpan {
@@ -325,8 +373,8 @@ mod tests {
 
     #[test]
     fn a_long_error_shows_where_it_was_cut() {
-        assert_eq!(clip(&"é".repeat(CLIP)), "é".repeat(CLIP));
-        assert_eq!(clip(&"é".repeat(CLIP + 1)), format!("{}...", "é".repeat(CLIP)));
+        assert_eq!(clip(&"é".repeat(CLIP), CLIP), "é".repeat(CLIP));
+        assert_eq!(clip(&"é".repeat(CLIP + 1), CLIP), format!("{}...", "é".repeat(CLIP)));
     }
 
     #[test]
