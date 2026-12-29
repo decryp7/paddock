@@ -310,7 +310,67 @@ fn a_host_slot_gets_its_own_folder_port_and_share_of_the_budget() {
         "{}",
         rs.env
     );
-    same(&r, &LOCAL, &[("PADDOCK_CI_SLOTS", "40"), ("PADDOCK_CI_SCCACHE_GB", "not-a-number")]);
+    let rs = same(&r, &LOCAL, &[("PADDOCK_CI_SLOTS", "40"), ("PADDOCK_CI_SCCACHE_GB", "not-a-number")]);
+    let said = "::warning::PADDOCK_CI_SCCACHE_GB is \"not-a-number\", so 40 GB hold: ";
+    assert!(rs.out.contains(said), "{}", rs.out);
+}
+
+/// A program that cannot be started at all: the job builds without the cache, as with a server that does not come up, and the log says why.
+#[test]
+fn an_sccache_that_cannot_be_started_is_named_with_the_reason() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Runner::new(None);
+    let file = r.bin.join("sccache");
+    // The program that should run it is not there, so the system refuses to start it.
+    std::fs::write(&file, "#!/no/such/interpreter\n").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let rs = r.rust(&LOCAL, &[]);
+    assert_eq!(rs.code, 0, "{}", rs.out);
+    assert!(
+        rs.env.contains("off:start-failed-twice") && !rs.env.contains("RUSTC_WRAPPER"),
+        "{}",
+        rs.env
+    );
+    for said in [
+        "::warning::sccache's version is not known: ",
+        "::warning::whether an sccache server is left on this job's address is not known: ",
+        "sccache: the server could not be started: ",
+    ] {
+        assert!(rs.out.contains(said), "{said} in {}", rs.out);
+    }
+}
+
+/// A copy that does not run (a half-written one, or one for another system) is not "no copy": its answer says why it is not used.
+#[test]
+fn an_sccache_that_fails_when_asked_for_its_version_is_named() {
+    let r = Runner::new(None);
+    StandIn::new(&r.bin, "sccache").stderr("bad CPU type").exit(126).install().unwrap();
+    let rs = r.rust(&LOCAL, &[]);
+    let of = format!(
+        "::warning::the version of {} is not known: it ended with exit 126. bad CPU type",
+        r.bin.join("sccache").display()
+    );
+    assert!(rs.out.contains(&of), "{}", rs.out);
+}
+
+/// "There is no mount" is said only of a mount that is not there.
+#[test]
+fn a_mount_that_cannot_be_written_to_is_not_called_absent() {
+    let r = Runner::new(Some(Fail::Never));
+    let mount = r.root.join("mount");
+    std::fs::write(&mount, "a file where the mount should be").unwrap();
+    let mount = mount.display().to_string();
+    let rs = r.rust(
+        &LOCAL,
+        &[("RUNNER_OS", "Linux"), ("PADDOCK_CI_SLOT", ""), ("PADDOCK_SCCACHE_MOUNT", &mount)],
+    );
+    assert_eq!(rs.code, 0, "{}", rs.out);
+    assert!(
+        rs.out.contains(&format!("::warning::this job cannot write to {mount} (")),
+        "{}",
+        rs.out
+    );
+    assert!(!rs.out.contains("no /sccache mount"), "{}", rs.out);
 }
 
 /// The checkout and the build folder change with the slot or the work folder; both implementations hand sccache the same base

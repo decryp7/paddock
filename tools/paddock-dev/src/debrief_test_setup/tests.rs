@@ -320,13 +320,42 @@ fn the_config_keeps_awkward_paths_intact() {
 #[test]
 fn the_header_version_prefers_the_v2_header_as_the_ci_script_does() {
     let d = tempfile::tempdir().unwrap();
-    assert_eq!(header_version(d.path()), None);
+    assert!(header_version(d.path()).unwrap_err().contains("duckdb.h"));
     header(d.path(), "duckdb.h", "DUCKDB_API_VERSION", "1.5.6");
-    assert_eq!(header_version(d.path()).as_deref(), Some("1.5.6"));
+    assert_eq!(header_version(d.path()).as_deref(), Ok("1.5.6"));
     header(d.path(), "duckdb_v2.h", "DUCKDB_V2_API_VERSION", "2.0.0");
-    assert_eq!(header_version(d.path()).as_deref(), Some("2.0.0"));
+    assert_eq!(header_version(d.path()).as_deref(), Ok("2.0.0"));
     std::fs::write(d.path().join("duckdb_v2.h"), "#define DUCKDB_V2_API_VERSION_MAJOR 2\n").unwrap();
-    assert_eq!(header_version(d.path()), None, "a header without all three parts names no version");
+    let why = header_version(d.path()).unwrap_err();
+    assert!(why.ends_with("duckdb_v2.h has no DUCKDB_V2_API_VERSION_MINOR"), "{why}");
+    // One that is there and can't be read is not "there is none": the older header would name another version.
+    std::fs::remove_file(d.path().join("duckdb_v2.h")).unwrap();
+    std::fs::create_dir(d.path().join("duckdb_v2.h")).unwrap();
+    assert!(header_version(d.path()).unwrap_err().contains("duckdb_v2.h"));
+}
+
+/// Each of these was "there is none" before, without a word. The next step is the same: fetch or build again.
+#[test]
+fn what_cannot_be_looked_at_is_made_again() {
+    let (_d, places) = worktree(NEW);
+    std::fs::create_dir_all(places.cache()).unwrap();
+    std::fs::write(places.cache().join(NEW), "a file where the copies stand").unwrap();
+    assert_eq!(present_lib(&places.cache(), NEW), None);
+    assert!(second_run_builds(|_, p| {
+        std::fs::remove_file(p.stamp()).unwrap();
+        std::fs::create_dir(p.stamp()).unwrap();
+    }));
+}
+
+#[test]
+fn an_input_that_cannot_be_looked_at_is_an_error_and_a_deleted_one_is_not() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("a"), "").unwrap();
+    let newest = |files: &[&str]| newest_of(d.path(), files.iter().map(|f| (*f).to_string()));
+    assert!(newest(&["a", "deleted"]).unwrap().is_some());
+    assert_eq!(newest(&["deleted"]), Ok(None));
+    // A name with a zero byte can't be looked at on any system.
+    assert!(newest(&["a", "b "]).unwrap_err().contains("cannot be looked at"));
 }
 
 #[test]
