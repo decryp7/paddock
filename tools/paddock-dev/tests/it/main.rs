@@ -173,8 +173,7 @@ mod wrapper_download;
 mod write_jobs;
 // generated-mods:end
 
-/// The number of a process that surely doesn't run. No system gives out so high a one. That of a process that has ended is no substitute:
-/// Windows gives it to somebody else a moment later (CI run 13247).
+/// The number of a process that surely doesn't run; the reasons stand at `NOBODY` in src/lib.rs, which only the tests in src can use.
 pub(crate) const NOBODY: u32 = i32::MAX.unsigned_abs();
 
 /// The repository root, after checking that the tree around it is whole: the tests that read the repository fail with one
