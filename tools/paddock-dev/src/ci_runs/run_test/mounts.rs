@@ -8,11 +8,16 @@
 use super::new::by_path;
 use crate::git::Git;
 use paddock_repo_graph::join_normalized;
+use proc_macro2::{TokenStream, TokenTree};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The files that a `#[path]` brings in, at one commit, each with the places that do so.
 #[derive(Debug, Default)]
-pub(super) struct Mounts(BTreeMap<String, Vec<Mount>>);
+pub(super) struct Mounts {
+    by_file: BTreeMap<String, Vec<Mount>>,
+    /// The files that bring in others, nobody knows where.
+    unknown: BTreeSet<String>,
+}
 
 /// One such place.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,7 +29,7 @@ struct Mount {
 }
 
 impl Mounts {
-    /// Those of the whole tree at `rev`. A file with such a line that doesn't parse is left out, and a warning names it.
+    /// Those of the whole tree at `rev`. Of a file with a line that can't be followed a warning says so, and [`Mounts::unknown`] has it.
     pub(super) fn read(git: &Git<'_>, rev: &str) -> Result<Mounts, String> {
         let ask = [
             "grep",
@@ -33,7 +38,7 @@ impl Mounts {
             "--full-name",
             "-E",
             "-e",
-            "path *= *\"[^\"]*\\.rs\"",
+            "path *= *(r#*)?\"[^\"]*\\.rs\"",
             rev,
             "--",
             ":(top)*.rs",
@@ -45,27 +50,36 @@ impl Mounts {
             let file = at_rev.ok_or_else(|| format!("git grep printed {file:?}, which names no file of {rev}"))?;
             let text = git.text_at(rev, file)?.ok_or_else(|| format!("{file} is not in {rev}"))?;
             let what = format!("where the files stand that {file} brings in is not known");
-            crate::log_text::or_warn(all.add(file, &text), &what);
+            if crate::log_text::or_warn(all.add(file, &text), &what).is_none() {
+                all.unknown.insert(file.to_string());
+            }
         }
         Ok(all)
     }
 
     fn add(&mut self, by: &str, text: &str) -> Result<(), String> {
         let file = syn::parse_file(text).map_err(|e| format!("{by} does not parse as Rust: {e}"))?;
-        self.walk(by, &file.items, &[]);
-        Ok(())
+        let followed = self.walk(by, &file.items, &[]);
+        let tokens: TokenStream = text.parse().map_err(|e| format!("{by} is no Rust: {e}"))?;
+        match path_lines(tokens).checked_sub(followed) {
+            Some(0) => Ok(()),
+            _ => Err(format!("{by} has a `#[path]` in a macro or in the body of a function")),
+        }
     }
 
-    /// `inside`: the inline modules around `items`. For a line in one of them the path counts from the folder that these modules have.
-    fn walk(&mut self, by: &str, items: &[syn::Item], inside: &[String]) {
+    /// `inside`: the inline modules around `items`. For a line in one of them the path counts from the folder that these modules have. The answer
+    /// is how many lines it saw.
+    fn walk(&mut self, by: &str, items: &[syn::Item], inside: &[String]) -> usize {
+        let mut lines = 0;
         let (dir, name) = by.rsplit_once('/').unwrap_or(("", by));
         let own = (!inside.is_empty() && !matches!(name, "mod.rs" | "lib.rs" | "main.rs")).then(|| name.trim_end_matches(".rs"));
         let folder: Vec<&str> = own.into_iter().chain(inside.iter().map(String::as_str)).collect();
         for item in items {
             let syn::Item::Mod(m) = item else { continue };
             let modules = [inside, &[m.ident.to_string()]].concat();
+            lines += m.attrs.iter().filter_map(path_of).count();
             if let Some((_, items)) = &m.content {
-                self.walk(by, items, &modules);
+                lines += self.walk(by, items, &modules);
             } else if let Some(target) = m
                 .attrs
                 .iter()
@@ -73,14 +87,15 @@ impl Mounts {
                 .and_then(|p| join_normalized(dir, &[&folder[..], &[p.as_str()]].concat().join("/")))
             {
                 let by = by.to_string();
-                self.0.entry(target).or_default().push(Mount { by, modules });
+                self.by_file.entry(target).or_default().push(Mount { by, modules });
             }
         }
+        lines
     }
 
     /// The one place that brings `file` in.
     fn only(&self, file: &str) -> Option<&Mount> {
-        self.0.get(file).filter(|all| all.len() == 1).and_then(|all| all.first())
+        self.by_file.get(file).filter(|all| all.len() == 1).and_then(|all| all.first())
     }
 
     /// The file above `path` that a `#[path]` names, and the modules from there down to `path`.
@@ -100,13 +115,20 @@ impl Mounts {
 
     /// Every file that a line brings in.
     pub(super) fn files(&self) -> impl Iterator<Item = &str> {
-        self.0.keys().map(String::as_str)
+        self.by_file.keys().map(String::as_str)
+    }
+
+    /// The files that bring in others, nobody knows where.
+    pub(super) fn unknown(&self) -> impl Iterator<Item = &str> {
+        self.unknown.iter().map(String::as_str)
     }
 
     /// The files that bring `path` in, itself or as part of a folder.
     pub(super) fn holders(&self, path: &str) -> Vec<&str> {
         let folders = path.match_indices('/').rev().map(|(at, _)| format!("{}/mod.rs", &path[..at]));
-        let lines = std::iter::once(path.to_string()).chain(folders).find_map(|file| self.0.get(&file));
+        let lines = std::iter::once(path.to_string())
+            .chain(folders)
+            .find_map(|file| self.by_file.get(&file));
         lines.into_iter().flatten().map(|m| m.by.as_str()).collect()
     }
 
@@ -131,7 +153,7 @@ impl Mounts {
     pub(super) fn names(&self, git: &Git<'_>, rev: &str, path: &str) -> Result<BTreeSet<Place>, String> {
         let mut all = BTreeSet::from_iter(by_path(git, rev, path)?);
         all.extend(self.locate(git, rev, path)?);
-        for m in self.0.get(path).into_iter().flatten() {
+        for m in self.by_file.get(path).into_iter().flatten() {
             all.extend(self.locate(git, rev, &m.by)?.map(|at| below(at, &m.modules)));
         }
         Ok(all)
@@ -145,6 +167,30 @@ fn below((ws, binary, module): Place, modules: &[String]) -> Place {
     let above = module.split("::").filter(|m| !m.is_empty());
     let all: Vec<&str> = above.chain(modules.iter().map(String::as_str)).collect();
     (ws, binary, all.join("::"))
+}
+
+/// How many attributes with a `path` stand in the text, wherever they are.
+fn path_lines(tokens: TokenStream) -> usize {
+    let mut all = 0;
+    let mut hash = false;
+    for token in tokens {
+        if let TokenTree::Group(g) = &token {
+            all += if hash {
+                usize::from(says_path(g.stream()))
+            } else {
+                path_lines(g.stream())
+            };
+        }
+        hash = matches!(&token, TokenTree::Punct(p) if p.as_char() == '#');
+    }
+    all
+}
+
+/// Whether `path = ".."` stands in this attribute, also inside a `cfg_attr`.
+fn says_path(attribute: TokenStream) -> bool {
+    let all: Vec<TokenTree> = attribute.into_iter().collect();
+    let here = |w: &[TokenTree]| matches!(w, [TokenTree::Ident(i), TokenTree::Punct(p), TokenTree::Literal(_)] if i == "path" && p.as_char() == '=');
+    all.windows(3).any(here) || all.iter().any(|t| matches!(t, TokenTree::Group(g) if says_path(g.stream())))
 }
 
 /// The value of a `path`, also of one that holds only on some systems (`cfg_attr`).
@@ -208,7 +254,21 @@ mod tests {
         assert_eq!(above(&m, "b/src/inner/deep.rs"), Some(("b/src/lib.rs", "inner::a".into())));
         assert_eq!(above(&m, "a/src/u.rs"), Some(("a/src/x.rs", "sys".into())));
         assert_eq!(above(&m, "a/src/x.rs"), None);
-        assert_eq!(m.0.len(), 8, "a path out of the repository names no file: {m:?}");
+        assert_eq!(m.by_file.len(), 8, "a path out of the repository names no file: {m:?}");
+    }
+
+    #[test]
+    fn a_line_that_the_walk_does_not_reach_is_said_and_another_word_path_is_none() {
+        let of = |text: &str| Mounts::default().add("a/src/x.rs", text);
+        for hidden in [
+            "cfg_select! { unix => { #[path = \"u.rs\"] mod os; } _ => { mod os; } }",
+            "fn f() { #[path = r\"u.rs\"] mod os; }",
+            "#[path = \"y.rs\"] mod y; m!(#[cfg_attr(unix, path = \"u.rs\")] mod os;);",
+        ] {
+            assert!(of(hidden).unwrap_err().contains("in a macro"), "{hidden}");
+        }
+        let all = "#[path = r#\"u.rs\"#] mod os; #[serde(rename = \"path\")] struct A; fn f() { path = \"u.rs\"; }";
+        of(all).unwrap();
     }
 
     #[test]

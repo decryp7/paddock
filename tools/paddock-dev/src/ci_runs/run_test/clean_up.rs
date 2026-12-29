@@ -266,7 +266,7 @@ impl MayRun {
         let mut fine = Modules::new();
         // What stands at and below these places isn't known: the names of the modules there come from file names, and those can mislead.
         let mut closed: Vec<((String, String), &str)> = Vec::new();
-        for file in mounts.files() {
+        for file in mounts.files().chain(mounts.unknown()) {
             let names = mounts.names(git, rev, file)?.into_iter().filter(|(of, ..)| of == ws);
             closed.extend(names.map(|(_, binary, module)| ((binary, module), file)));
         }
@@ -669,6 +669,16 @@ mod tests {
             ("w/a/inner/low.rs", plain),
             ("w/b.rs", "mod deep;"),
             ("w/b/deep.rs", plain),
+            // A path line in another spelling, and one inside a macro.
+            ("r.rs", "#[cfg(unix)]\n#[path = r\"r/u.rs\"]\nmod os;\n#[cfg(windows)]\nmod os;\n"),
+            ("r/u.rs", &format!("{deletes}{plain}")),
+            ("r/os.rs", plain),
+            (
+                "m.rs",
+                "cfg_select! {\n    unix => { #[path = \"m/u.rs\"] mod os; }\n    _ => { mod os; }\n}\n",
+            ),
+            ("m/u.rs", &format!("{deletes}{plain}")),
+            ("m/os.rs", plain),
             // A module written out for one system and in a file of its own for the other.
             (
                 "s.rs",
@@ -701,6 +711,8 @@ mod tests {
             "w::a::inner::low::t",
             "w::u::deep::t",
             "s::os::t",
+            "r::os::t",
+            "m::os::t",
             "q::deep::tests::t",
         ] {
             assert!(!runs(not), "{not}: {}", list.input());
