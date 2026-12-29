@@ -188,6 +188,16 @@ fn a_try_that_failed_is_no_time_of_a_test_to_compare() {
     passed.all[1].passed = true;
     let all = times(&[(JobAt(0), passed), (JobAt(1), with_retries())]);
     assert_eq!((all.twice.0[0].tests, all.twice.0[0].never_passed), (2, 1));
+    // Red in one job, green in the other, and no other test: the two jobs still ran the same one.
+    let one = |passed: bool| {
+        let mut t = with_retries();
+        t.all.truncate(1);
+        t.all[0].passed = passed;
+        t
+    };
+    let all = times(&[(JobAt(0), one(true)), (JobAt(1), one(false))]);
+    let both = &all.twice.0[0];
+    assert_eq!((both.tests, both.never_passed, both.together, both.apart.len()), (0, 1, (0, 0), 0));
 }
 
 #[test]
