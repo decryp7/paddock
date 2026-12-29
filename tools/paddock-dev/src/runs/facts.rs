@@ -148,6 +148,12 @@ pub(super) fn ran(j: &WholeJob) -> bool {
     j.timed.outcome != JobOutcome::Skipped && !j.times.is_caller() && !j.timed.never_ran() && j.times.started.is_some()
 }
 
+/// Why a job that ran has no place in the schedule: its start or its machine is missing.
+fn lost(job: &Job) -> Option<Shown> {
+    let started = job.started.as_ref().err();
+    started.or(job.machine.as_ref().err()).cloned()
+}
+
 /// The job as the reader of the workflow files takes it.
 pub(super) fn row(j: &WholeJob) -> Row<'_> {
     Row {
@@ -545,9 +551,12 @@ impl<'a> Facts<'a> {
         let first_failure = own().filter(failed).min_by_key(|i| self.all[*i].end);
         let last = first_failure.or_else(|| own().max_by_key(|i| self.all[*i].end));
         let last = last.ok_or("none of its jobs ran")?;
+        if let Some(why) = self.may_be_another(jobs, first_failure, last) {
+            return Err(why);
+        }
         let mut links = Vec::new();
         for link in schedule::chain_to(&self.all, last).into_iter().rev() {
-            let (cause, goes_on) = self.cause(&link);
+            let (cause, goes_on) = self.cause(jobs, &link);
             links.push(Link {
                 job: JobAt(link.job),
                 cause,
@@ -563,12 +572,44 @@ impl<'a> Facts<'a> {
         })
     }
 
+    /// Why a job that the schedule lacks, or of which it is not known whether it counts, may have failed before `first` or ended after `last`.
+    /// Every end is known here, or there would be no chain.
+    fn may_be_another(&self, jobs: &[Job], first: Option<usize>, last: usize) -> Option<Shown> {
+        let end = |i: usize| self.raw.jobs[i].times.completed;
+        let before = |i: usize| first.is_none_or(|first| end(i) <= end(first));
+        let why = |i: usize| -> Option<Shown> {
+            let job = &jobs[i];
+            if job.calls || job.optional == Ok(true) && job.outcome == Outcome::Failed {
+                return None;
+            }
+            match &job.outcome {
+                Outcome::Failed if before(i) => match &job.optional {
+                    Err(why) => Some(["it failed, and whether it may is not known: ".into(), why.clone()].into()),
+                    Ok(_) => lost(job),
+                },
+                Outcome::NotKnown(why) if first.is_some() && before(i) => {
+                    Some(["it may have failed first, for how it ended is not known: ".into(), why.clone()].into())
+                }
+                _ if first.is_none() && end(i) >= end(last) => lost(job),
+                _ => None,
+            }
+        };
+        (0..jobs.len()).find_map(|i| Some([jobs[i].name.clone(), ": ".into(), why(i)?].into()))
+    }
+
     /// Why a job of the chain did not begin earlier, and whether the chain goes on behind it.
-    fn cause(&self, link: &schedule::Link) -> (Cause, bool) {
+    fn cause(&self, jobs: &[Job], link: &schedule::Link) -> (Cause, bool) {
         let i = link.job;
         let job = &self.all[i];
         if let Err(why) = &self.said[i].needs {
             return (Cause::NotKnown(self.safe(why)), false);
+        }
+        // One that it needs and that the schedule lacks may be the one that it waited for.
+        let end = |k: usize| self.raw.jobs[k].times.completed;
+        let known = job.needs.iter().map(|k| end(*k)).max().flatten();
+        let missing = |k: &usize| Some([jobs[*k].name.clone(), ": ".into(), lost(&jobs[*k]).filter(|_| end(*k) >= known)?].into());
+        if let Some(why) = self.said[i].needs.iter().flatten().find_map(missing) {
+            return (Cause::NotKnown(why), false);
         }
         // What it needs belongs to the earlier try: nothing of this one came before it.
         let needed = job.needs.iter().map(|n| self.all[*n].end).max();
