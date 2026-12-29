@@ -1,0 +1,58 @@
+use super::*;
+
+const TEN: Micros = 1_798_624_800 * SECOND;
+
+fn scale(from: i64, to: i64) -> Scale {
+    Scale {
+        from: TEN + from * SECOND,
+        to: TEN + to * SECOND,
+    }
+}
+
+#[test]
+fn a_time_has_one_place_and_none_lies_outside() {
+    let s = scale(0, 200);
+    let at = |seconds: i64| percent(s.at(TEN + seconds * SECOND));
+    assert_eq!([at(0), at(1), at(50), at(200)], ["0.00%", "0.50%", "25.00%", "100.00%"]);
+    assert_eq!([at(-5), at(900)], ["0.00%", "100.00%"]);
+    assert_eq!(s.style(TEN + 50 * SECOND, TEN + 100 * SECOND), "left:25.00%;width:25.00%");
+}
+
+#[test]
+fn the_clock_has_at_most_six_marks_and_at_least_one_at_every_length() {
+    for long in [25, 61, 600, 1321, 7200, 40_000, 86_400, 900_000] {
+        let s = scale(7, 7 + long);
+        let ticks = s.ticks();
+        assert!((1..=6).contains(&ticks.len()), "{long} s: {} marks", ticks.len());
+        assert!(ticks.iter().all(|t| s.from < *t && *t < s.to && t % (10 * SECOND) == 0), "{long} s");
+    }
+    let minutes: Vec<i64> = scale(0, 1320).ticks().iter().map(|t| (t - TEN) / MINUTE).collect();
+    assert_eq!(minutes, [5, 10, 15, 20]);
+}
+
+#[test]
+fn the_pieces_of_a_time_are_as_long_as_the_whole() {
+    let cut = |waits: &[(i64, i64)]| -> Vec<(i64, i64, bool)> {
+        let all = pieces(0, 100, waits);
+        assert_eq!(all.iter().map(Piece::long).sum::<i64>(), 100, "{waits:?}");
+        all.iter().map(|p| (p.from, p.to, p.waits)).collect()
+    };
+    assert_eq!(cut(&[]), [(0, 100, false)]);
+    assert_eq!(cut(&[(0, 20)]), [(0, 20, true), (20, 100, false)]);
+    assert_eq!(
+        cut(&[(50, 60), (10, 20)]),
+        [(0, 10, false), (10, 20, true), (20, 50, false), (50, 60, true), (60, 100, false)]
+    );
+    assert_eq!(
+        cut(&[(10, 40), (30, 50)]),
+        [(0, 10, false), (10, 40, true), (40, 50, true), (50, 100, false)]
+    );
+    assert_eq!(cut(&[(-30, 10), (90, 400)]), [(0, 10, true), (10, 90, false), (90, 100, true)]);
+    assert_eq!(cut(&[(200, 300), (-9, -1)]), [(0, 100, false)]);
+}
+
+#[test]
+fn a_length_in_a_column_has_minutes_and_seconds() {
+    let said = [0, 9, 390, 3729].map(|s| short(s * SECOND));
+    assert_eq!(said, ["0:00", "0:09", "6:30", "1:02:09"]);
+}

@@ -1,0 +1,192 @@
+//! The head of the page: how the run ended, in a sentence, and its numbers.
+
+use super::super::model::Micros;
+use super::super::report::{Here, Job, LandingEnd, Outcome, Report, RunOutcome, look};
+use super::timeline::{begin, clock_minutes};
+use super::{NOT_KNOWN, icon, known, not_known, paragraph, with, words};
+use crate::shown::{Known, Shown, count, length, number, safe, said};
+use devkit_roadmap::Html;
+use paddock_run::mask::Secrets;
+
+/// What the run is, how it ended and why, in one or two sentences. The summary of its job and the page say the same.
+pub fn sentence(report: &Report) -> Shown {
+    let outcome = report.outcome();
+    let to_the_end = || -> Known<Micros> { Ok(report.ended()? - report.run.created.clone()?) };
+    let took = match &outcome {
+        // In a failed run the chain ends at the first failure, and so does its time.
+        RunOutcome::Other(Outcome::Failed) => report.time.as_ref().map(|t| t.length).map_err(Clone::clone),
+        _ => to_the_end(),
+    };
+    let after = |verb: &str, how: &str| match &took {
+        Ok(took) => format!("{verb} {how} {}", length(*took)),
+        // The first number below the sentence, or the section of the time, holds the reason
+        Err(_) => format!("{verb}, and how long it took is not known"),
+    };
+    let ended = match landed(report) {
+        Some(took) => format!("Landed in {}", length(took)),
+        None => after("Finished", "in"),
+    };
+    let ended_so = match &outcome {
+        RunOutcome::Passed => format!("{ended}, all passed."),
+        RunOutcome::PassedBut { .. } => format!("{ended}. {}.", outcome.words()),
+        RunOutcome::Other(Outcome::Failed) => after("Failed", "after") + ".",
+        RunOutcome::Other(Outcome::Cancelled) => after("Cancelled", "after") + ".",
+        RunOutcome::Other(Outcome::Open) => "Not over yet.".into(),
+        RunOutcome::Other(Outcome::DidNotRun(_)) => "Nothing ran.".into(),
+        RunOutcome::Other(Outcome::NotMeasured) => format!("{ended}. A job could not look."),
+        RunOutcome::Other(Outcome::NotKnown(_) | Outcome::Passed) => format!("{ended}. How it ended is not known."),
+    };
+    let whole = [Some(ended_so), who(report, &outcome)]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+    // Every text in it was masked when it was read.
+    safe(&Secrets::default(), &whole)
+}
+
+/// Which job decided it.
+fn who(report: &Report, outcome: &RunOutcome) -> Option<String> {
+    let failed = |j: &&Job| j.outcome == Outcome::Failed && j.optional != Ok(true);
+    // The section of the chain says why nobody knows it
+    let links = report.chain.as_ref().ok().map(|c| c.links.as_slice()).unwrap_or_default();
+    let last = links.last().and_then(|l| report.jobs.get(l.job.0)).map(|j| j.name.as_str());
+    match outcome {
+        RunOutcome::Passed | RunOutcome::PassedBut { .. } => last.map(|name| format!("{name} decided the end.")),
+        RunOutcome::Other(Outcome::Failed) => {
+            let red: Vec<&Job> = report.jobs.iter().filter(failed).collect();
+            match (red.as_slice(), last) {
+                ([one], _) => Some(format!("{} failed.", one.name)),
+                (all, Some(first)) => Some(format!("{first} failed first, {} in all.", count(all.len(), "job", "jobs"))),
+                (all, None) => Some(format!("{} failed.", count(all.len(), "job", "jobs"))),
+            }
+        }
+        RunOutcome::Other(_) => None,
+    }
+}
+
+/// How long it took from the first step on this machine, or from the run's beginning, until main moved.
+fn landed(report: &Report) -> Option<Micros> {
+    match &report.here {
+        Here::Landing {
+            end: LandingEnd::Landed(at),
+            ..
+        } => Some(at - begin(report)?),
+        _ => None,
+    }
+}
+
+/// The colour and the sentence, and what of the page is not known (`rest` is the page below).
+pub fn section(report: &Report, rest: &Html) -> Html {
+    let outcome = report.outcome();
+    let mut out = Html::element("h1", &[], said(&sentence(report)));
+    match &outcome {
+        RunOutcome::Other(Outcome::NotKnown(why)) => out.push(paragraph([words("How it ended is "), not_known(why)])),
+        RunOutcome::PassedBut { maybe_more: Some(why), .. } => {
+            out.push(paragraph([words("There may be more tests that could not look: "), said(why)]));
+        }
+        _ => {}
+    }
+    match &report.here {
+        Here::Landing { end, .. } => match end {
+            LandingEnd::Landed(_) => {}
+            LandingEnd::DidNotLand(how) => out.push(paragraph([words("It did not land: "), said(how)])),
+            LandingEnd::Goes => out.push(paragraph(words("Its landing still goes on."))),
+            LandingEnd::NotKnown(why) => out.push(paragraph([words("Whether it landed is "), not_known(why)])),
+        },
+        Here::NotKnown(why) => out.push(paragraph([
+            words("Whether a landing on this machine waited for it is "),
+            not_known(why),
+        ])),
+        Here::NotAsked | Here::NoLanding => {}
+    }
+    let missing = rest.count(NOT_KNOWN);
+    if missing > 0 {
+        let marks = count(missing, "place", "places");
+        out.push(paragraph(words(format!(
+            "{marks} on this page say that something is not known, and why."
+        ))));
+    }
+    let big = with("span", &format!("big {}", outcome.look()), icon(outcome.look()));
+    [with("div", "ans", [big, Html::element("div", &[], out)]), Html::fixed("\n")].into()
+}
+
+/// The numbers below the sentence. Another one is another entry here.
+pub fn tiles(report: &Report) -> Html {
+    let real: Vec<&Job> = report.jobs.iter().filter(|j| !j.calls).collect();
+    let span = report.run.created.clone().and_then(|from| Ok((from, report.ended()?)));
+    let long = known(&span, |(from, to)| words(length(to - from)));
+    let when = match &span {
+        Ok((from, to)) => [
+            words("from "),
+            clock_minutes(*from),
+            words(" to "),
+            clock_minutes(*to),
+            words(" UTC"),
+        ]
+        .into(),
+        // The number above it says why
+        Err(_) => words("from its beginning to its end"),
+    };
+    let jobs = words(number(real.len()));
+    let tiles: [(Html, Html); 2] = [(long, when), (jobs, words(format!("jobs: {}", tally(real))))];
+    let one = |(value, label): (Html, Html)| -> Html {
+        let pair: Html = [Html::element("dt", &[], label), Html::element("dd", &[], value)].into();
+        Html::element("div", &[], pair)
+    };
+    [with("dl", "nums", tiles.into_iter().map(one).collect::<Html>()), Html::fixed("\n")].into()
+}
+
+/// How they ended, each ending with its number: `17 passed, 1 failed`.
+pub fn tally<'r>(jobs: impl IntoIterator<Item = &'r Job>) -> String {
+    let mut sums: Vec<(&'static str, usize)> = Vec::new();
+    for job in jobs {
+        let word = job.outcome.word();
+        match sums.iter_mut().find(|(w, _)| *w == word) {
+            Some((_, n)) => *n += 1,
+            None => sums.push((word, 1)),
+        }
+    }
+    let said: Vec<String> = sums.iter().map(|(w, n)| format!("{} {}", number(*n), w.to_lowercase())).collect();
+    said.join(", ")
+}
+
+/// Which run it is, in the line at the top.
+pub fn top(report: &Report) -> Html {
+    let run = &report.run;
+    let title = known(&run.title, |t| Html::element("b", &[], said(t)));
+    let branch = known(&run.git_ref, said);
+    let day = known(&run.created, |at| {
+        let whole = crate::shown::moment(*at);
+        // says-none: a time that can't be written has no day; the first number says so too
+        words(whole.get(..10).unwrap_or("a day that can't be written"))
+    });
+    let mut line: Html = [title, words(" · "), branch, words(" · "), day, words(" · ")].into();
+    line.push(Html::link(run.url.as_str(), words(format!("CI run {}", run.id))));
+    line.push(words(format!(" · {}, ", run.role.name())));
+    line.push(said(&run.workflow));
+    if run.attempt > 1 {
+        line.push(words(format!(" · try {}", run.attempt)));
+    }
+    with("p", look::QUIET, line)
+}
+
+/// What the page is made from, and what is not in it.
+pub fn foot(report: &Report) -> Html {
+    let mut out = paragraph([
+        words(
+            "The numbered jobs are worked out from the times: each is joined to the one that kept it from beginning earlier. Read from the server at ",
+        ),
+        super::clock(report.run.as_of),
+        words(" UTC."),
+    ]);
+    match &report.here {
+        Here::NotAsked => out.push(paragraph(words(format!(
+            "What a landing did on the developer's machine is not in this report: the run can't see it. There, ./dev runs open {} shows it.",
+            report.run.id
+        )))),
+        Here::NoLanding => out.push(paragraph(words("No landing on this machine waited for this run."))),
+        Here::Landing { .. } | Here::NotKnown(_) => {}
+    }
+    out
+}
