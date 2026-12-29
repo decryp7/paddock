@@ -23,6 +23,7 @@
 //! Never on `main`: those runs are what a landing reads, and this one tests a branch's question, not a landing.
 
 mod clean_up;
+mod mounts;
 pub mod new;
 #[cfg(test)]
 mod tests;

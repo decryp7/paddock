@@ -6,8 +6,7 @@
 //! A test is named by its workspace, test binary and path inside the binary (module path from the file path and the `mod` blocks, then
 //! the name), never by its bare name: `generated_typescript_is_current` exists 24 times in `crates`. It is new when its file at the head
 //! holds a path the same file at the base lacks and no other changed file of the same workspace and binary lost the bare name (a move).
-//! Limits: `#[path]` modules and a `mod` declared in a file of another folder are not seen (nextest's list then says whether the system built
-//! it). A changed item macro call in test code (a file under `tests/`, a `#[cfg(test)]` module: `limit_cases!`, `model_test!`, `proptest!`,
+//! A file that a `#[path]` brings in has its place from that line ([`super::mounts`]). A changed item macro call in test code (a file under `tests/`, a `#[cfg(test)]` module: `limit_cases!`, `model_test!`, `proptest!`,
 //! whatever its text holds), or elsewhere one that holds a test attribute, may make tests, and their names stand nowhere in the code. So
 //! every test of its module that the code doesn't name is run with it, on Linux and Windows. In a crate's root that would be the whole crate:
 //! there the command ends "not measured: a changed macro call .. that may make tests", exit 6, even when everything else is green. Only
@@ -22,6 +21,7 @@
 //! test of a changed file, a move and every script test. No test changed at all exits 0; changed test files with nothing new exit 6.
 
 use super::clean_up;
+use super::mounts::Mounts;
 use super::work::{self, Before, Id, Work};
 use super::{CouldNotLook, Os, RunReport, RunTestArgs, StressLog, Verdict};
 use crate::git::Git;
@@ -215,9 +215,9 @@ pub(super) fn rust_tests(text: &str, module: &str, test_code: bool) -> Result<(V
     Ok((out, macros))
 }
 
-/// Where a file's tests run: workspace folder, test binary id and the file's module path; `None` for a file that is no unit or integration
+/// Where a file's tests run, by where it lies ([`Mounts::locate`] is the one to ask): workspace folder, test binary id and module path; `None` for a file that is no unit or integration
 /// test source (a bench, an example, a build script).
-pub(super) fn locate(git: &Git, rev: &str, path: &str) -> Result<Option<(String, String, String)>, String> {
+pub(super) fn by_path(git: &Git, rev: &str, path: &str) -> Result<Option<(String, String, String)>, String> {
     let (mut dir, mut package) = (path.rsplit_once('/').map_or("", |(d, _)| d), None::<(String, &str, toml::Table)>);
     while !dir.is_empty() {
         if let Some(t) = git
@@ -320,9 +320,10 @@ struct Changed {
 /// The tests the branch adds between `base` and `head`, and what it leaves out.
 pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
     let (mut found, mut files) = (Found::default(), Vec::new());
+    let mounts = Mounts::read(git, head)?;
     for p in git.changed_paths(base, head)? {
         if p.ends_with(".rs") {
-            let place = locate(git, head, &p)?.or(locate(git, base, &p)?);
+            let place = mounts.locate(git, head, &p)?.or(by_path(git, base, &p)?);
             let module = place.as_ref().map_or(String::new(), |l| l.2.clone());
             // A file under a `tests/` folder is test code whatever it holds.
             let in_tests_dir = p.split('/').any(|c| c == "tests");

@@ -14,7 +14,7 @@
 //! What stays open: a branch whose `run-test.yml` is older than this, started from the web page or with an older tool.
 //!
 //! Linux and Windows run them all. On macOS some of them run in the landing's and the nightly's own jobs, in folders apart, as before.
-use super::new::{locate, rust_tests};
+use super::new::{by_path, rust_tests};
 use super::{Os, ReadAtRef};
 use crate::git::Git;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
@@ -224,8 +224,9 @@ impl MayRun {
         let read = |p: &str| git.text_at(rev, p);
         let mut fine = Modules::new();
         for file in files.iter().filter(|f| f.ends_with(".rs")) {
-            // A workspace of its own below this one is not part of the run.
-            let Some((_, binary, module)) = locate(git, rev, file)?.filter(|(of, ..)| of == ws) else {
+            // A workspace of its own below this one is not part of the run. By where the file lies: the tests of one that a `#[path]` brings in
+            // have another name, so none of them runs on the Mac.
+            let Some((_, binary, module)) = by_path(git, rev, file)?.filter(|(of, ..)| of == ws) else {
                 continue;
             };
             let Some(text) = read(file)? else { continue };
@@ -527,6 +528,14 @@ mod tests {
         );
         write("ws/d/src/main.rs", "mod part;");
         write("ws/d/src/part.rs", plain);
+        // The names of files that a `#[path]` brings in come from that line.
+        for (file, body) in [("side", ""), ("gone", "fn f() { fs::remove_file(p) }\n")] {
+            write(
+                &format!("ws/d/src/{file}.rs"),
+                &format!("{body}#[cfg(test)]\n#[path = \"{file}_tests.rs\"]\nmod tests;"),
+            );
+            write(&format!("ws/d/src/{file}_tests.rs"), plain);
+        }
         let commit = || {
             for args in [&["add", "-A"][..], &["commit", "-qm", "feat: more modules"]] {
                 super::super::new::tests::git_in(d.path(), args);
@@ -536,17 +545,34 @@ mod tests {
         // `--new` asks the same of each new test.
         let new = super::super::new::added_tests(&git, "HEAD~1", "HEAD").unwrap().new;
         let kept: Vec<&str> = new.iter().filter(|t| t.clean_up).map(|t| t.path.as_str()).collect();
-        assert_eq!(kept, ["other::tests::t", "worktree::t"]);
-        assert!(new.iter().any(|t| t.path == "part::t"), "{new:?}");
+        assert_eq!(kept, ["other::tests::t", "worktree::t", "gone::tests::t"]);
+        for path in ["part::t", "side::tests::t"] {
+            assert!(new.iter().any(|t| t.path == path), "{path}: {new:?}");
+        }
         write("ws/a/src/broken.rs", "#[test] fn t( {");
         commit();
         let of = |os: Os| MayRun::of(os, &git, "HEAD", "ws").unwrap().input().to_string();
         let mac = of(Os::Macos);
         assert!(mac.contains("modcfg::m::") && mac.contains("tests::"), "{mac}");
-        for not in ["other", "broken", "worktree", "tree", "own", "vendored", "silent", "data", "(=d)"] {
+        for not in [
+            "other",
+            "broken",
+            "worktree",
+            "tree",
+            "own",
+            "vendored",
+            "silent",
+            "data",
+            "(=d)",
+            "gone",
+            "side::tests",
+        ] {
             assert!(!mac.contains(not), "{not}: {mac}");
         }
-        assert!(mac.contains("binary_id(=d::bin/tool) & test(/^part::"), "{mac}");
+        assert!(
+            mac.contains("binary_id(=d::bin/tool) & test(/^(") && mac.contains("part::"),
+            "{mac}"
+        );
         assert_eq!((of(Os::Linux), of(Os::Windows)), (String::new(), String::new()));
         // The list goes with the commit that it was read at, by its id: a name may point elsewhere by the time the job starts.
         let head = git.commit_id("HEAD").unwrap().unwrap();
