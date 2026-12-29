@@ -321,9 +321,10 @@ fn place(lacks: &[Lacks]) -> String {
         1 => String::new(),
         n => format!(", and more in {} other file(s)", n - 1),
     };
-    match first.of {
-        0 => format!("{} is as the undo left it{more}", first.path),
-        of => format!("{} lacks {} of {of} changed lines{more}", first.path, first.lines),
+    match (first.lines, first.of) {
+        (_, 0) => format!("{} is as the undo left it{more}", first.path),
+        (0, _) => format!("{} lacks the work at its place{more}", first.path),
+        (_, of) => format!("{} lacks {} of {of} changed lines{more}", first.path, first.lines),
     }
 }
 
@@ -341,7 +342,7 @@ pub fn lines(found: &Intake) -> Vec<String> {
                 .map(|o| o.revert.as_str())
                 .collect();
             format!(
-                "::error::merged-revert-intake: merge {} loses work: one side holds {} (\"{}\"), the other side undid it in {}, and git leaves it out without a word ({}). Next step, one of two. The work should stay: `{}` on your branch, after the merge (a later commit counts here). If the merge isn't on your branch (`./dev land`, a trial or `--branch` made it), make it there first: `{}` and `{} {}`. Or the work should go, for example because a side branch undid on purpose what your branch had merged: make the merge with the reason, {}. Your own branch will do for the new one if it ends at that commit.",
+                "::error::merged-revert-intake: merge {} loses work: one side holds {} (\"{}\"), the other side undid it in {}, and git leaves it out without a word ({}). Next step, one of two. The work should stay: `{}` on your branch, after the merge (a later commit counts here). If the merge isn't on your branch (`./dev land`, a trial or `--branch` made it), make it there first: `{}` and `{} {}`. Or the work should go, for example because a side branch undid on purpose what your branch had merged, or it is there already in a better form: make the merge with the reason (`Revert-accepted`), {}. Your own branch will do for the new one if it ends at that commit.",
                 if l.intake.contains(' ') { l.intake.as_str() } else { short(&l.intake) },
                 short(&l.undone),
                 l.subject,

@@ -218,6 +218,46 @@ fn build(b: &Path, _: &Path) {
             std::fs::write(d.join("moved.txt"), all).unwrap();
         });
     }
+    // The work is a line in one function. Main undid it, and puts the same line into another one.
+    let guarded = |d: &Path, a: &str, b: &str| {
+        let text = format!(
+            "fn a() {{\n{a}    let one = first();\n    use_it(one);\n}}\n\nfn b() {{\n    let two = second();\n{b}    use_it(two);\n}}\n"
+        );
+        std::fs::write(d.join("guard.rs"), text).unwrap();
+        git(d, &["add", "--all"]);
+    };
+    let check_rights = "    check_rights()?;\n";
+    start(b, "g-base", "base");
+    guarded(b, "", "");
+    git(b, &["commit", "-q", "-m", "feat: a and b"]);
+    start(b, "g-fix", "g-base");
+    guarded(b, check_rights, "");
+    git(b, &["commit", "-q", "-m", "feat: a checks"]);
+    start(b, "g-main", "g-base");
+    merge(b, "g-fix", "Merge branch 'g-fix'");
+    git(b, &["revert", "-m", "1", "--no-edit", "HEAD"]);
+    guarded(b, "", check_rights);
+    git(b, &["commit", "-q", "-m", "feat: b checks"]);
+    start(b, "other-place", "g-fix");
+    commit(b, "topic.txt", "feat: topic");
+    merge(b, "g-main", "Merge main into other-place");
+    // The work is a line and the right to start the file. Main undid it, and whoever takes main in puts only the line back.
+    start(b, "mode-base", "base");
+    commit(b, "tool.sh", "feat: a tool");
+    start(b, "mode-fix", "mode-base");
+    std::fs::write(b.join("tool.sh"), "tool.sh\nrun it\n").unwrap();
+    git(b, &["add", "--all"]);
+    git(b, &["update-index", "--chmod=+x", "tool.sh"]);
+    git(b, &["commit", "-q", "-m", "feat: the tool runs"]);
+    git(b, &["reset", "-q", "--hard"]);
+    start(b, "mode-main", "mode-base");
+    merge(b, "mode-fix", "Merge branch 'mode-fix'");
+    git(b, &["revert", "-m", "1", "--no-edit", "HEAD"]);
+    start(b, "mode-lost", "mode-fix");
+    commit(b, "topic.txt", "feat: topic");
+    merge_by_hand(b, "mode-main", "Merge main into mode-lost", |d| {
+        std::fs::write(d.join("tool.sh"), "tool.sh\nrun it\n").unwrap();
+    });
     // The work is that a line goes, and that a file goes.
     start(b, "w-less", "w-base");
     git(b, &["rm", "-q", "base.txt"]);
@@ -498,6 +538,22 @@ const SHAPES: &[Shape] = &[
         1,
         false,
         "both sides changed the file elsewhere, and git merged it",
+    ),
+    shape(
+        "other-place",
+        "g-main",
+        &["other-place"],
+        1,
+        false,
+        "main puts the same line at another place of the file",
+    ),
+    shape(
+        "mode-lost",
+        "mode-main",
+        &["mode-lost"],
+        1,
+        false,
+        "the line was put back, the right to start the file was not",
     ),
     shape(
         "line-added",
