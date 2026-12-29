@@ -1208,7 +1208,7 @@ pub fn post_held(
     }))
 }
 
-/// The failures of a triaged run as the queue and `ci triage --members` blame them: the projects each row belongs to and, for a
+/// The failures of a triaged run as the queue blames them: the projects each row belongs to and, for a
 /// gate job (train gates, commit messages), the files its log names.
 pub fn failures_of(report: &triage::Report, run: u64, http: &mut dyn Http, server: &str, repo: &str, token: &str) -> Vec<Failure> {
     // The gate jobs (train gates, commit messages) fail on files: read their logs for the paths.

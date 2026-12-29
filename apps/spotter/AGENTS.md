@@ -6,7 +6,7 @@ adapters (`crates/spotter-sources`), the engine (`crates/spotter-engine`), the r
 Tauri 2 shell (`app/src-tauri`) and an Angular UI (`app/src`). It is part of the Paddock suite and is local only: no
 cloud, no telemetry. See README.md, `docs/adr/` and `docs/suite-lessons.md` (follow every lesson in it).
 
-<!-- paddock:block rules rev=ba80663c -->
+<!-- paddock:block rules rev=4166e209 -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -286,8 +286,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     the fast gates of `./dev check --pre-push` on the combined tree with `--base <merge>^1`. A member that fails them is taken
     out (the train is reset to `<merge>^1` in the integrator's own worktree) and sent back to its author with the failing
     rows; it is not fixed on the train. The gate is report-only (printed, exit unchanged) until its first green run on a real
-    train is recorded in ADR 0098, and sends members back from then on. For a failed train run, `./dev ci triage <run> --members
-    <train-base>` names the members whose change reaches each new failure (the queue's own rule). The member gate also runs the touched
+    train is recorded in ADR 0098, and sends members back from then on. The member gate also runs the touched
     workspaces' nextest `ci` profile on macOS and their OS-conditional code in the Linux CI container (user, 2026-11-25); the full
     suite stays once per train.
     The train's sequence (user, 2026-11-16): (1) each member's one short review runs at the same time as the train's CI, not

@@ -710,7 +710,7 @@ fn failed_run(
             measured: true,
         });
     }
-    // The rule is `blame::suspects`, shared with `./dev ci triage --members`: a pull request whose plan runs everything (`*`)
+    // The rule is `blame::suspects`: a pull request whose plan runs everything (`*`)
     // cannot be told apart from the others, so it is a suspect only for lack of a precise one, and then the queue stops.
     let blamed_refs = &blamed;
     let mut reaches = Vec::new();

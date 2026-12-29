@@ -844,7 +844,6 @@ Options:
       --app <APP>          The app whose flake history is read (default: the workflow's own app and the `app <name>` jobs of the run)
       --days <DAYS>        The window of the flake history in days [default: 14]
       --no-history         Skip the flake history (faster: it reads the failed job logs of the window)
-      --members <BASE>     Also blame the members of a train built by hand: the first-parent merges between this base (for example `origin/main`) and the commit the run tested, each with the planner's answer for its own diff (ADR 0098). Read-only; run it in the integrator's checkout, which holds the train
       --repo <REPO>        The repository [default: decryp7/paddock]
       --server <SERVER>    The Gitea server [default: https://dev.decryptology.net]
   -h, --help               Print help

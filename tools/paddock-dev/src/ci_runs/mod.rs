@@ -29,7 +29,6 @@ pub mod infra;
 pub mod job_record;
 pub mod landing;
 pub mod logfind;
-pub mod members;
 pub mod nightly_hold;
 pub mod record;
 pub mod remote_driver;

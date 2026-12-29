@@ -3,7 +3,7 @@
 //!
 //! **Parked (user, 2026-11-24).** Trains are built by hand (the integrator's member gate); nothing runs `queue`. The code stays, but no
 //! CI path keeps it maintained: the tick's tests (`queue::tests`) are left out of the `ci` nextest profile
-//! (`.config/nextest.toml`). The adapters in [`real`] and [`blame`] are still used by `ci dispatch --trial` and `ci triage --members`
+//! (`.config/nextest.toml`). The adapters in [`real`] are still used by `ci dispatch --trial`
 //! and stay tested.
 //!
 //! - [`ports`]: the three ports (ledger, train repository, CI); the tick runs no code of any pull request, so there are no local
