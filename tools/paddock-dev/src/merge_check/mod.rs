@@ -82,7 +82,7 @@ use paddock_ci_config::settings::PADDOCK_MERGE_CHECK_CARGO;
 use paddock_cli::outcome::{Sha, TreeId};
 use paddock_cli::{CheckId, CliError, Exit, Outcome, Reason, Report, Subject, ToolVersion, UnixSeconds, Unmeasured, measure};
 use serde_json::json;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// What kind of problem a finding is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -398,6 +398,27 @@ pub struct Request {
     /// that member's delta; the final gate of a train with `--gates-base origin/main` plans the whole train's rows, so the rows the push
     /// hook will ask for already have a pass on this tree and are reused, not run again (user, 2026-11-26).
     pub gates_base: Option<String>,
+}
+
+impl Request {
+    /// The detectors alone, on the merge `commit` of the repository at `root`: no generator check, no member gate. Whoever wants more sets
+    /// that field of it.
+    pub fn of_commit(root: &Path, commit: &str) -> Request {
+        Request {
+            root: Some(root.to_path_buf()),
+            commit: Some(commit.to_string()),
+            branch: None,
+            target: None,
+            generators: false,
+            heavy_generators: false,
+            gates: false,
+            write_reverted: None,
+            old_base_anyway: None,
+            no_trial: None,
+            no_rule54: None,
+            gates_base: None,
+        }
+    }
 }
 
 /// The steps after the detectors (the generator checks, the member gate), each under its own key of the JSON.

@@ -45,20 +45,7 @@ type Verdict = (String, Result<Vec<Finding>, String>, merged_intake::Intake);
 
 fn measure_one(root: &Path, commit: &str, heads: &[String]) -> Verdict {
     let git = Git::new(root);
-    let request = Request {
-        root: Some(root.to_path_buf()),
-        commit: Some(commit.to_string()),
-        branch: None,
-        target: None,
-        generators: false,
-        heavy_generators: false,
-        gates: false,
-        write_reverted: None,
-        old_base_anyway: None,
-        no_trial: None,
-        no_rule54: None,
-        gates_base: None,
-    };
+    let request = Request::of_commit(root, commit);
     let merge: Merge = match resolve(&git, &request) {
         Ok(m) => m,
         Err(e) => {

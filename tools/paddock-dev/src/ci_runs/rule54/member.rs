@@ -118,7 +118,7 @@ pub fn plan_base(git: &Git, own_tip: &str, bases: &[String]) -> Result<String, S
 /// release workflows and active apps of `head` ([`required_for`]). `bases` are the refs whose merge into the head does not make it another
 /// head (`origin/main`, and the train being joined).
 pub fn required_at(root: &Path, head: &str, bases: &[String]) -> Result<BTreeSet<String>, String> {
-    let planner = |base: &str, tip: &str| crate::queue::real::run_planner(root, base, tip);
+    let planner = |base: &str, tip: &str| crate::ci_runs::tool_clone::run_planner(root, base, tip);
     required_at_with(root, head, bases, &planner)
 }
 

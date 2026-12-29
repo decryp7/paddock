@@ -11,7 +11,7 @@
 //! `sync/<member>/<short sha>` (the integrator's role: the integrator runs sync-member and may push shared branches; the member's own
 //! branch stays the author's) and the trial is of that ref (`trial/sync/<member>/<short sha>`). A re-sync is a new commit, so a new ref:
 //! every push is a plain push of a ref that does not exist yet, never a force or a lease (the guard hook refuses both). The push runs
-//! through the one runner of pushes that need the caller's credentials ([`crate::queue::real::GitTrain`], `Child::Authed`, as `ci
+//! through the one runner of pushes that need the caller's credentials ([`crate::ci_runs::tool_clone::ToolClone`], `Child::Authed`, as `ci
 //! dispatch --trial` pushes `trial/<branch>`): the token reaches that one child through the scoped askpass program, and the merge
 //! check's scrubbed git reader is never used for a push. The dispatch needs `PADDOCK_TRIAL_DIR` (the trial's scratch folder, which
 //! `ci dispatch --trial` reads from the environment); it is read once, before the push, and handed to the dispatch child. A push that
@@ -20,8 +20,8 @@
 //! `--no-trial "<reason>"` skips it and logs the reason, like `--old-base-anyway`.
 
 use super::gates::GateRun;
+use crate::ci_runs::tool_clone::{Child, ToolClone};
 use crate::git::Git;
-use crate::queue::real::{Child, GitTrain};
 use crate::trailers::split_sync_ref;
 use paddock_ci_config::settings::{PADDOCK_SYNC_TRIAL_DISPATCH, PADDOCK_TRIAL_DIR};
 use paddock_cli::Exit;
@@ -92,7 +92,7 @@ fn flat_refs_with(root: &Path, url: &str, trial_dir: &Path, member: &str, token:
         return Err("GITEA_TOKEN is not set (reading origin needs the token `ci dispatch --trial` uses)".to_string());
     }
     std::fs::create_dir_all(trial_dir).map_err(|e| format!("cannot create {}: {e}", trial_dir.display()))?;
-    let g = GitTrain::for_checkout(root, url, trial_dir, token);
+    let g = ToolClone::for_checkout(root, url, trial_dir, token);
     let (sync, trial) = (format!("refs/heads/sync/{member}"), format!("refs/heads/trial/sync/{member}"));
     let (ok, out) = g.run_git(Child::Authed, &["ls-remote", "--heads", "origin", &sync, &trial])?;
     if !ok {
@@ -113,7 +113,7 @@ fn push_with(root: &Path, url: &str, trial_dir: &Path, reference: &str, hold: &s
         return Err("GITEA_TOKEN is not set (the push to origin needs the token `ci dispatch --trial` uses)".to_string());
     }
     std::fs::create_dir_all(trial_dir).map_err(|e| format!("cannot create {}: {e}", trial_dir.display()))?;
-    let mut g = GitTrain::for_checkout(root, url, trial_dir, token);
+    let mut g = ToolClone::for_checkout(root, url, trial_dir, token);
     g.push_hold = crate::wait::parse_duration(hold).ok();
     let (ok, head) = g.run_git(Child::Local, &["rev-parse", "HEAD"])?;
     if !ok {
@@ -449,7 +449,7 @@ mod tests {
             "the credentials come through the shared askpass program"
         );
         // The child's environment: the token only through the askpass pair, never as GITEA_TOKEN.
-        let g = GitTrain::for_checkout(&work, url, &scratch, Some("tok".into()));
+        let g = ToolClone::for_checkout(&work, url, &scratch, Some("tok".into()));
         let c = g.command(None, Child::Authed);
         let env: std::collections::HashMap<_, _> = c
             .get_envs()

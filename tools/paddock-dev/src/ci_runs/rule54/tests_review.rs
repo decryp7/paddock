@@ -5,9 +5,9 @@
 
 use super::tests::{MAX, TIP, checkout, git_in, no_history, read_shape, real_target, register, required, row, source_path, template};
 use super::*;
+use crate::ci_runs::held_dispatch::Sent;
 use crate::ci_runs::testutil::Fake;
-use crate::queue::ports::Sent;
-use crate::queue::real::GitTrain;
+use crate::ci_runs::tool_clone::ToolClone;
 use std::path::Path;
 
 // ---- 1. an accepted red is the nextest step's alone ----
@@ -490,7 +490,7 @@ use std::path::PathBuf;
 #[test]
 fn the_same_throwaway_pushed_twice_is_the_same_commit_and_a_ref_at_another_commit_is_never_moved() {
     let (_d, origin, work, tip) = clone_of_template();
-    let g = GitTrain::for_clone(work.clone(), origin.to_str().unwrap());
+    let g = ToolClone::for_clone(work.clone(), origin.to_str().unwrap());
     let apps = vec!["dyno".to_string()];
     let git_ref = throwaway_ref("train/x", &tip, &apps);
     let first = real::make_throwaway(&g, "train/x", &tip, &git_ref, &apps).unwrap();

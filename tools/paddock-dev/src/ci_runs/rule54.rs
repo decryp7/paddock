@@ -4,8 +4,8 @@
 //! `<app>-release.yml` on it with gates on and the bundle built, Pitcrew last, wait on each run id and read the verdicts.
 //!
 //! The pieces already existed and are reused, never copied (ER-22): the planner names the reached apps (`./dev plan`,
-//! [`crate::queue::real::run_planner`]), the throwaway is made and pushed in the tool's own clone as a trial ref is
-//! ([`crate::queue::real::GitTrain`], hooks off), the dispatch is [`crate::queue::real::dispatch_held`] (runner-busy guard, dispatch
+//! [`crate::ci_runs::tool_clone::run_planner`]), the throwaway is made and pushed in the tool's own clone as a trial ref is
+//! ([`crate::ci_runs::tool_clone::ToolClone`], hooks off), the dispatch is [`crate::ci_runs::held_dispatch::dispatch_held`] (runner-busy guard, dispatch
 //! token, the run found by that token: the handle held, ER-51), the wait is [`crate::wait::CiRunProbe`] and the jobs and logs are
 //! read through [`super::client::Client`].
 //!
@@ -43,8 +43,8 @@ pub use real::{active_tree, rerun_failed_jobs};
 use super::client::{Client, TimedJob};
 use super::dispatch::{Enough, FoundRuns, Token};
 pub use super::step_log::first_error;
+use crate::ci_runs::held_dispatch::Posted;
 use crate::job_outcome::JobOutcome;
-use crate::queue::real::Posted;
 use clap::Args;
 use paddock_ci_config::jobs::triggers;
 use paddock_cli::{CliError, Exit, Report};
@@ -1237,9 +1237,9 @@ pub fn landing_state(server: &str, repo: &str, root: &std::path::Path, tip: &str
         Ok(r) => r,
         Err(e) => return record::Rule54State::NotHeld(format!("rule 54: the release workflows could not be read ({e})")),
     };
-    let plan = crate::queue::real::run_planner(root, "origin/main", tip);
+    let plan = crate::ci_runs::tool_clone::run_planner(root, "origin/main", tip);
     let state = crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), root);
-    let between = |from: &str, to: &str| crate::queue::real::run_planner(root, from, to);
+    let between = |from: &str, to: &str| crate::ci_runs::tool_clone::run_planner(root, from, to);
     let register = Register::read(&AtRev {
         git: &git,
         rev: tip.to_string(),
@@ -1428,6 +1428,10 @@ pub fn result_data(
 
 /// `ci rule54`.
 pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
+    // Its release runs go to the macOS runner too, the user's own Mac, and under a name that no longer says what the branch is.
+    if let Some(why) = crate::trailers::measurement_refusal(&a.train) {
+        return Err(usage(format!("not dispatched: {why}")));
+    }
     let root = a
         .root
         .clone()
@@ -1456,7 +1460,7 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
     } else if explicit {
         a.apps.iter().cloned().collect()
     } else {
-        let plan = crate::queue::real::run_planner(&root, &a.base, &tip).map_err(|e| {
+        let plan = crate::ci_runs::tool_clone::run_planner(&root, &a.base, &tip).map_err(|e| {
             CliError::new(
                 Exit::NotMeasured,
                 format!("::error::rule54: the planner could not say which apps the train reaches: {e}"),

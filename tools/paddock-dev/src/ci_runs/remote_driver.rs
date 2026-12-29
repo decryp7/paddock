@@ -12,7 +12,7 @@
 
 use super::gate_job::{RowSpec, parse_log, rows_json};
 use super::remote_rows::{self, Facts, Plan, Verdict, fold, gate_ref};
-use crate::queue::ports::Sent;
+use crate::ci_runs::held_dispatch::Sent;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The workflow the rows run in.

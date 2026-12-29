@@ -110,6 +110,27 @@ fn a_branch_may_ask_for_its_own_tool_and_a_measurement_branch_may_not() {
     }
 }
 
+/// The macOS runner is the user's own Mac: a branch with its guards taken out runs on no request there, and everything else does.
+#[test]
+fn a_measurement_branch_does_not_run_on_the_mac() {
+    for (os, git_ref, runs) in [
+        (Os::Macos, "measure/x", false),
+        (Os::Macos, "refs/heads/trial/measure/x", false),
+        (Os::Linux, "measure/x", true),
+        (Os::Windows, "measure/x", true),
+        (Os::Macos, "fix/x", true),
+        (Os::Macos, "fix/measure/x", true),
+    ] {
+        let got = parse(&args(os, "crates", "test(=a)", 1, git_ref, "2h"));
+        assert_eq!(got.is_ok(), runs, "{os:?} {git_ref}: {got:?}");
+        if let Err(why) = got {
+            for part in ["macOS", "user's own Mac", "without the change", "the item's own branch"] {
+                assert!(why.contains(part), "{part}: {why}");
+            }
+        }
+    }
+}
+
 #[test]
 fn only_an_answer_of_the_store_says_whether_the_tool_is_there() {
     for os in [Os::Linux, Os::Macos, Os::Windows] {

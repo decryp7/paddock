@@ -1,5 +1,4 @@
-//! Which member of a train a red run blames (docs/plans/merge-queue.md Q3; ADR 0098 WP-1). One rule for the queue's tick and
-//! for `./dev ci triage --members` on a train somebody built by hand: a failure is a member's when the member's change reaches
+//! Which member of a train a red run blames (docs/plans/merge-queue.md Q3; ADR 0098 WP-1): a failure is a member's when the member's change reaches
 //! the projects the failure belongs to (the planner's answer for the member's own diff), or changes a file the failing gate's
 //! log names. A member whose plan runs everything (`*`) is a suspect only for lack of a precise one. Pure: the callers read the
 //! planner, git and the logs.

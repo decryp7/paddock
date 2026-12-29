@@ -1552,24 +1552,18 @@ fn the_pushs_before_comes_from_the_push_event_only() {
 }
 
 #[test]
-fn the_landing_queues_port_lands_a_train_on_its_narrowed_landing_run_without_a_second_run() {
-    // The queue's tick reads `Ci::verdict` (queue/tick.rs judge): through the real port, a train touching only a Debrief spec, whose
-    // ci.yml landing run ran the tools smoke phase, is green at once, so the tick lands instead of dispatching again up to
-    // MAX_RUNS_PER_HEAD and stopping as Stuck.
+fn a_landing_accepts_its_narrowed_run_without_a_second_one() {
+    // A branch touching only a Debrief spec, whose ci.yml landing run ran the tools smoke phase: the reader that `./dev land` asks says green at
+    // once, so nothing is dispatched again.
     let (main, head) = (sha(1), sha(2));
     let landing = Run::train(8821, &head, "success").partial(&landing_line(&main, &["tools"], &[]));
     let mut f = server_by_sha(&[Run::push(8820, &main, "success"), landing]);
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut ci = crate::queue::real::GiteaCi {
-        server: "https://gitea.invalid".into(),
-        repo: "decryp7/paddock".into(),
-        token: "t".into(),
-        root,
-        max_wait: std::time::Duration::from_secs(1),
-        http: &mut f,
-    };
-    use crate::queue::ports::Ci;
-    assert_eq!(ci.verdict("ci.yml", &head), verdict::Verdict::Green { run: 8821 });
+    let mut c = Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "t");
+    assert_eq!(
+        verdict::verdict_landing_at(&mut c, "ci.yml", &head, &root),
+        verdict::Verdict::Green { run: 8821 }
+    );
 }
 
 /// The package level (user decision 2026-11-24): the plan reached the crates workspace through Cargo alone, at the packages `reached`;

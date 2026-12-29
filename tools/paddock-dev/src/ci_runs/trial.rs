@@ -4,10 +4,10 @@
 //! and nothing in them runs). A conflict is reported with its files and nothing is dispatched; the merge check runs in process;
 //! the result is pushed to `trial/<branch>` and the caller dispatches that ref with `base` = the target's sha, so the affected
 //! plan is the branch's own change. It replaces the branch's one run (rule 50 (a)), so it adds none. The queue's git setup
-//! ([`GitTrain`]) is reused; `Train::build` is not (it needs a ledger pull request and writes a marker commit).
+//! ([`ToolClone`]) is reused; `Train::build` is not (it needs a ledger pull request and writes a marker commit).
 
+use crate::ci_runs::tool_clone::{Child, ToolClone};
 use crate::git_ask;
-use crate::queue::real::{Child, GitTrain};
 use std::path::Path;
 
 /// What the trial merge gave.
@@ -50,7 +50,7 @@ pub fn merge_tree_args(exe: Option<&str>, target_sha: &str, branch_sha: &str) ->
     crate::git::merge_tree_args(exe, target_sha, branch_sha, &["--write-tree", "--name-only", "--no-messages"])
 }
 
-fn git(g: &GitTrain, kind: Child, args: &[&str]) -> Result<String, String> {
+fn git(g: &ToolClone, kind: Child, args: &[&str]) -> Result<String, String> {
     let (ok, out) = g.run_git(kind, args)?;
     if ok {
         Ok(out)
@@ -61,7 +61,7 @@ fn git(g: &GitTrain, kind: Child, args: &[&str]) -> Result<String, String> {
 
 /// The open train: the newest `origin/train/*` whose tip is not on main yet (a landed train is an ancestor of main); `None` when
 /// there is none.
-pub fn open_train(g: &GitTrain) -> Result<Option<String>, String> {
+pub fn open_train(g: &ToolClone) -> Result<Option<String>, String> {
     let listed = git(
         g,
         Child::Local,
@@ -123,7 +123,7 @@ fn no_answers(_: &Path, _: &str) -> Result<Vec<String>, String> {
 
 /// Fetches, merges and pushes. `check` is the merge check on the trial commit (the clone is its root); it returns the findings'
 /// text as an error. `onto` names the target (`origin/train/x`) instead of the open train.
-pub fn prepare(g: &GitTrain, branch: &str, onto: Option<&str>, check: &Check) -> Result<Outcome, String> {
+pub fn prepare(g: &ToolClone, branch: &str, onto: Option<&str>, check: &Check) -> Result<Outcome, String> {
     prepare_with(
         g,
         &Trial {
@@ -144,7 +144,7 @@ pub fn prepare(g: &GitTrain, branch: &str, onto: Option<&str>, check: &Check) ->
 /// The message, the answers `answers` reads from the merge as made and the check are the one entry's
 /// ([`crate::merge_check::tool_merge::merge`]; decisions 322 and 337), so the check judges the trial's merge as it would judge the
 /// train's.
-pub fn prepare_with(g: &GitTrain, t: &Trial) -> Result<Outcome, String> {
+pub fn prepare_with(g: &ToolClone, t: &Trial) -> Result<Outcome, String> {
     let Trial {
         branch,
         onto,
@@ -300,7 +300,7 @@ pub fn prepare_with(g: &GitTrain, t: &Trial) -> Result<Outcome, String> {
 }
 
 /// Whether `trial/<branch>` exists on origin.
-fn trial_exists(g: &GitTrain, trial_ref: &str) -> Result<bool, String> {
+fn trial_exists(g: &ToolClone, trial_ref: &str) -> Result<bool, String> {
     let out = git(
         g,
         Child::Authed,
@@ -310,7 +310,7 @@ fn trial_exists(g: &GitTrain, trial_ref: &str) -> Result<bool, String> {
 }
 
 /// Deletes `trial_ref` on origin when it is there (a trial that was sent back or never dispatched leaves nothing behind).
-pub fn delete(g: &GitTrain, trial_ref: &str) -> Result<bool, String> {
+pub fn delete(g: &ToolClone, trial_ref: &str) -> Result<bool, String> {
     if !trial_ref.starts_with("trial/") || !trial_exists(g, trial_ref)? {
         return Ok(false);
     }
@@ -334,7 +334,7 @@ pub struct Stale {
 /// The trial refs of branches that are gone or whose trialed head is on main now (landed), and the `sync/<member>/<short sha>` refs
 /// `./dev merge sync-member` pushes (one per synced commit) with the `trial/sync/...` refs made from them: a sync ref goes once its tip is
 /// on main or its member branch is gone from origin, and its trial ref goes with it. `dry` lists them without deleting.
-pub fn prune(g: &GitTrain, dry: bool) -> Result<Vec<Stale>, String> {
+pub fn prune(g: &ToolClone, dry: bool) -> Result<Vec<Stale>, String> {
     git(
         g,
         Child::Authed,
@@ -577,9 +577,9 @@ mod tests {
         );
     }
 
-    fn open(w: &World) -> GitTrain {
+    fn open(w: &World) -> ToolClone {
         let url = w.origin.to_str().unwrap();
-        GitTrain::open(url, &w.clone, None, false, true).unwrap()
+        ToolClone::open(url, &w.clone, None, false, true).unwrap()
     }
 
     fn ok(_: &Path, _: &str) -> Result<(), String> {
@@ -1065,22 +1065,9 @@ mod tests {
 
     /// The real merge check, as `ci dispatch --trial` runs it on the trial commit (rule 114, decision 309).
     fn real_check(root: &Path, head: &str) -> Result<(), String> {
-        crate::merge_check::command(&crate::merge_check::Request {
-            root: Some(root.to_path_buf()),
-            commit: Some(head.to_string()),
-            branch: None,
-            target: None,
-            generators: false,
-            gates: false,
-            write_reverted: None,
-            old_base_anyway: None,
-            no_trial: None,
-            no_rule54: None,
-            heavy_generators: false,
-            gates_base: None,
-        })
-        .map(|_| ())
-        .map_err(|e| e.message)
+        crate::merge_check::command(&crate::merge_check::Request::of_commit(root, head))
+            .map(|_| ())
+            .map_err(|e| e.message)
     }
 
     /// Decision 306, reported by the first real use: the merge check refused the activated trial ("the branch never touched

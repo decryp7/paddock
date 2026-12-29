@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### A proof with a guard taken out doesn't run on the Mac (roadmap 1556)
+
+- `./dev ci run-test --os macos` refuses a `measure/*` branch, and so does the job itself when somebody starts it by hand. The macOS runner is the user's own Mac. `./dev ci rule54` refuses
+  such a branch altogether. For macOS, push the tests without the change under the item's own branch name.
+
 ### The landing judges everything that CI leaves to it (roadmap 1855)
 
 - A push to main runs the row `conformance`, unless the push check of `./dev land` passed it on the same commit. Only this Mac knows whether an entry of a list that only shrinks ever stood on main.

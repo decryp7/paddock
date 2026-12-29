@@ -308,7 +308,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     // keeps it.
     if let Some((g, trial_ref)) = &trial
         && !matches!(result, Ok(dispatch::Dispatched::Yes { .. }))
-        && let Err(e) = crate::queue::real::CloneHold::take(&g.scratch, g.push_hold).and_then(|_held| trial::delete(g, trial_ref))
+        && let Err(e) = crate::ci_runs::tool_clone::CloneHold::take(&g.scratch, g.push_hold).and_then(|_held| trial::delete(g, trial_ref))
     {
         eprintln!("::warning::trial: {trial_ref} could not be deleted after the dispatch failed ({e}); run `./dev ci trial-prune`");
     }
@@ -475,8 +475,8 @@ fn trial_merge(
     root: &std::path::Path,
     branch: &str,
     token: &str,
-) -> Result<(crate::queue::real::GitTrain, String, String), CliError> {
-    use crate::queue::real::GitTrain;
+) -> Result<(crate::ci_runs::tool_clone::ToolClone, String, String), CliError> {
+    use crate::ci_runs::tool_clone::ToolClone;
     let scratch = crate::places::trial_dir(
         crate::kept_names::For::Kept(crate::kept_names::Kept::TrialClone),
         root,
@@ -491,7 +491,7 @@ fn trial_merge(
     // The trial waits for its clone, and its push holds while Gitea is down, for at most this command's own --max (already validated by
     // parse_request).
     let max = crate::wait::parse_duration(&a.max).map_err(fail)?;
-    let mut g = GitTrain::open_at_most(&url, &scratch, Some(token.to_string()), max).map_err(fail)?;
+    let mut g = ToolClone::open_at_most(&url, &scratch, Some(token.to_string()), max).map_err(fail)?;
     // The trial runs no code of the branch: generator checks and the member gate need a checkout.
     let check = crate::merge_check::check_synthetic;
     let prepared = trial::prepare_with(
@@ -601,7 +601,7 @@ mod tests {
     fn a_trial_waits_for_the_clone_no_longer_than_its_max() {
         let d = tempfile::tempdir().unwrap();
         let clone = d.path().join("trials");
-        let _held = crate::queue::real::CloneHold::take(&clone, None).unwrap();
+        let _held = crate::ci_runs::tool_clone::CloneHold::take(&clone, None).unwrap();
         let folder = clone.to_str().unwrap();
         let argv = [
             "dispatch",

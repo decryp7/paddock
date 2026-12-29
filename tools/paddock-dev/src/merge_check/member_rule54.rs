@@ -517,16 +517,6 @@ pub fn step(
     }
 }
 
-/// A trial reader's answer for a test of another module (`ci_runs::rule54::tests` builds real histories and cannot name `GateRun`).
-#[cfg(test)]
-pub(crate) fn trial_answer_for_test(state: &str, code: i32, run: u64) -> Result<GateRun, String> {
-    Ok(GateRun {
-        code: Some(code),
-        text: format!("trial: {state}"),
-        wire: Some(json!({"ok": true, "state": state, "run": run})),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

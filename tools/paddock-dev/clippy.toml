@@ -15,9 +15,9 @@ disallowed-methods = [
     { path = "std::os::windows::process::CommandExt::creation_flags", allow-invalid = true, reason = "start a child that outlives its starter through paddock_proc::spawn_detached, which says what it sees of the environment; a held child's site carries #[expect]. Not seen by this ban: a dropped plain spawn(), a shell's &, posix_spawn, CreateProcessW, setsid" },
     # ER-51 (start, hold, watch, end): a dispatch keeps the run it starts. The raw dispatch sends and returns no run, so it is called
     # only by the two paths that then find the run by its dispatch token: `./dev ci dispatch` (ci_runs::dispatch) and
-    # queue::real::post_held (under dispatch_held, and for rule 54, which sends several first). Each carries #[expect(clippy::disallowed_methods)];
+    # ci_runs::held_dispatch::post_held (under dispatch_held, and for rule 54, which sends several first). Each carries #[expect(clippy::disallowed_methods)];
     # a new caller goes through dispatch_held. Its positive control: conformance/test/dispatch-handle-clippy.test.mjs.
-    { path = "paddock_dev::ci_runs::dispatch::run", reason = "the raw dispatch returns no run: dispatch through queue::real::dispatch_held, which holds the run it starts by its dispatch token (ER-51)" },
+    { path = "paddock_dev::ci_runs::dispatch::run", reason = "the raw dispatch returns no run: dispatch through ci_runs::held_dispatch::dispatch_held, which holds the run it starts by its dispatch token (ER-51)" },
     # One way to start a long step: crate::run_step::run gives `run` this repository's folders, its stop and its settings. The launcher below
     # it is for the steps of a CI job (ci_run, ci_runs::step). Each site carries #[expect(clippy::disallowed_methods)], which is unfulfilled
     # when the ban is gone.

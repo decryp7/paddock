@@ -30,7 +30,7 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
 /// `ci trial-prune`: deletes the `trial/*` refs (ADR 0098 WP-4) of branches that are gone or landed on main. Needs GITEA_TOKEN with
 /// write access and PADDOCK_TRIAL_DIR (the trial's scratch clone).
 fn execute(a: &Args) -> Result<Report, CliError> {
-    use crate::queue::real::GitTrain;
+    use crate::ci_runs::tool_clone::ToolClone;
     let token = token()?;
     let here = std::env::current_dir().map_err(|e| CliError::failure(format!("The current folder cannot be read: {e}.")))?;
     let scratch = crate::places::trial_dir(
@@ -43,7 +43,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     let fail = |why: String| {
         CliError::failure(format!("::error::trial-prune: {why}")).with_hint("Check GITEA_TOKEN's write scope and the network.")
     };
-    let g = GitTrain::open(&url, &scratch, Some(token), true, false).map_err(fail)?;
+    let g = ToolClone::open(&url, &scratch, Some(token), true, false).map_err(fail)?;
     let stale = trial::prune(&g, a.dry_run).map_err(fail)?;
     let lines: Vec<String> = stale.iter().map(|s| format!("{} ({})", s.trial_ref, s.why)).collect();
     Ok(Report::new(

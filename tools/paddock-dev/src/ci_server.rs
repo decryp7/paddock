@@ -11,6 +11,11 @@ use paddock_ci_config::settings::PADDOCK_TEST_RUN;
 /// The family's Gitea server.
 pub const REAL: &str = "https://dev.decryptology.net";
 
+/// The host of [`REAL`].
+pub fn host() -> &'static str {
+    REAL.trim_start_matches("https://")
+}
+
 /// The family's repository on that server (`owner/name`): the default of every `--repo` flag and of a missing `GITHUB_REPOSITORY`.
 pub const REPO: &str = "decryp7/paddock";
 

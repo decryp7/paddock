@@ -1,10 +1,10 @@
 // ci-runs-reader: the tests of ./dev ci rule54 read recorded run shapes of its own dispatches
 use super::real::{active_text, make_throwaway};
 use super::*;
+use crate::ci_runs::held_dispatch::Sent;
 use crate::ci_runs::testutil::Fake;
+use crate::ci_runs::tool_clone::ToolClone;
 use crate::git::Git;
-use crate::queue::ports::Sent;
-use crate::queue::real::GitTrain;
 use crate::wait::Until;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -665,7 +665,7 @@ fn the_throwaway_commit_is_the_tip_plus_one_change_to_the_active_file_and_is_pus
     let text = std::fs::read_to_string(&cfg).unwrap();
     std::fs::write(&cfg, text.replace(&escaped(&t.join("origin.git")), &escaped(&origin))).unwrap();
     let tip = git_in(&work, &["rev-parse", "HEAD"]);
-    let g = GitTrain::for_clone(work.clone(), origin.to_str().unwrap());
+    let g = ToolClone::for_clone(work.clone(), origin.to_str().unwrap());
     let apps = vec!["dyno".to_string(), "pitcrew".to_string()];
     let git_ref = throwaway_ref("train/x", &tip, &apps);
     let head = make_throwaway(&g, "train/x", &tip, &git_ref, &apps).unwrap();
@@ -1836,7 +1836,7 @@ fn a_landing_needs_both_the_green_counting_run_and_the_green_bundles_only_record
 
 // ---- rule 54 for a member (decision 281) ----
 
-use super::member::{MemberState, chain, required_apps};
+use super::member::{chain, required_apps};
 
 pub(super) fn release_of(apps: &[&str]) -> BTreeMap<String, Target> {
     apps.iter().map(|a| target(a, true)).collect()
@@ -1925,90 +1925,6 @@ fn a_head_that_only_merged_main_walks_back_to_its_own_tip_and_one_with_a_new_com
     );
     // The train counts when it is named as a base (a sync tip merges the train).
     assert_eq!(chain(&git, &with_side, &["side".to_string()]).unwrap().len(), 2);
-}
-
-// ---- the merge check step ----
-
-mod step_tests {
-    use super::*;
-    use crate::merge_check::member_rule54::{Look, step};
-
-    struct Says(MemberState, std::cell::Cell<usize>);
-    impl Look for Says {
-        fn required(&self, _: &Path, _: &str, _: &[String]) -> Result<BTreeSet<String>, String> {
-            Ok(BTreeSet::new())
-        }
-        fn state(&self, _: &Path, _: &str, _: Option<&str>, _: &[String]) -> MemberState {
-            self.1.set(self.1.get() + 1);
-            self.0.clone()
-        }
-    }
-    fn run(state: MemberState, no_rule54: Option<&str>) -> (crate::merge_check::generator_step::Step, usize) {
-        let look = Says(state, std::cell::Cell::new(0));
-        let s = step(
-            Path::new("."),
-            "feat/x",
-            TIP,
-            Some("sync/x/abc"),
-            &["origin/main".into()],
-            no_rule54,
-            &look,
-        );
-        (s, look.1.get())
-    }
-
-    #[test]
-    fn a_member_with_no_trial_with_the_apps_on_is_refused_with_the_exact_command() {
-        let (s, _) = run(MemberState::Missing(required(&["pitcrew", "pitwall"])), None);
-        assert_eq!(s.exit, Exit::Findings);
-        let text = s.text.join("\n");
-        assert!(text.contains("./dev merge sync-member <train>"), "{text}");
-        assert!(
-            text.contains("pitcrew, pitwall") && text.contains("--no-rule54") && text.contains("decision 306"),
-            "{text}"
-        );
-        assert!(
-            !text.contains("ci rule54"),
-            "a member no longer runs the train's installer run: {text}"
-        );
-    }
-
-    #[test]
-    fn a_held_member_and_one_that_reaches_nothing_pass_and_a_red_or_unread_one_does_not() {
-        assert_eq!(run(MemberState::NotApplicable, None).0.exit, Exit::Ok);
-        let held = MemberState::Held {
-            run: Some(9901),
-            required: required(&["pitcrew"]),
-        };
-        let (s, _) = run(held, None);
-        assert_eq!(s.exit, Exit::Ok);
-        assert!(
-            s.text.join("\n").contains("green trial (run 9901) with pitcrew switched on"),
-            "{:?}",
-            s.text
-        );
-        assert_eq!(run(MemberState::Red(vec!["pitcrew".into()]), None).0.exit, Exit::Findings);
-        assert_eq!(
-            run(MemberState::NotHeld("planner down".into()), None).0.exit,
-            Exit::NotMeasured,
-            "never a pass (ER-33)"
-        );
-    }
-
-    #[test]
-    fn the_override_is_logged_and_the_trial_is_not_read() {
-        let (s, reads) = run(
-            MemberState::Missing(required(&["pitcrew"])),
-            Some("docs-only, reaches no release app"),
-        );
-        assert_eq!(s.exit, Exit::Ok);
-        let text = s.text.join("\n");
-        assert!(
-            text.contains("--no-rule54") && text.contains("docs-only, reaches no release app"),
-            "{text}"
-        );
-        assert_eq!(reads, 0, "the override reads nothing");
-    }
 }
 
 // ---- a member built on a train plans only its own change (decision 296) ----
@@ -2100,42 +2016,6 @@ mod on_a_train {
         commit_file(p, "crates/paddock-slots/src/lib.rs");
         let with_crate = git_in(p, &["rev-parse", "HEAD"]);
         assert_eq!(required_of(p, &with_crate, &train), required(&["pitwall"]));
-    }
-
-    /// The real walk under `state_over_chain`: a sync commit that only merged main reaches the member's own head, a sync commit with a
-    /// change of its own does not (so its older trial does not count).
-    #[test]
-    fn the_chain_reaches_the_members_own_head_past_a_merge_of_main_and_stops_at_its_own_change() {
-        use crate::ci_runs::rule54::member::MemberState;
-        use crate::merge_check::member_rule54::state_over_chain;
-        let (d, train) = world();
-        let p = d.path();
-        git_in(p, &["checkout", "-q", "-b", "m3", "origin/main"]);
-        let own = commit_file(p, "crates/paddock-proc/src/mine.rs");
-        git_in(p, &["checkout", "-q", "main"]);
-        commit_file(p, "docs/main-moves-again.md");
-        git_in(p, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        git_in(p, &["checkout", "-q", "m3"]);
-        git_in(p, &["merge", "-q", "--no-ff", "-m", "Merge main into m3", "origin/main"]);
-        let only_main = git_in(p, &["rev-parse", "HEAD"]);
-        let with_change = commit_file(p, "crates/paddock-proc/src/more.rs");
-        let git = Git::new(p);
-        let bases = ["origin/main".to_string(), train];
-        let req = required(&["pitwall"]);
-        let read = |branch: &str, sha: &str| {
-            if branch == "m3" && sha == own {
-                crate::merge_check::member_rule54::trial_answer_for_test("green", 0, 10062)
-            } else {
-                crate::merge_check::member_rule54::trial_answer_for_test("no-run", 6, 0)
-            }
-        };
-        let none = MemberState::Missing(req.clone());
-        let synced = format!("sync/m3/{}", &only_main[..9]);
-        let held = state_over_chain(&read, &synced, &chain(&git, &only_main, &bases).unwrap(), &req, none.clone());
-        assert!(matches!(held, MemberState::Held { run: Some(10062), .. }), "{held:?}");
-        let synced = format!("sync/m3/{}", &with_change[..9]);
-        let missing = state_over_chain(&read, &synced, &chain(&git, &with_change, &bases).unwrap(), &req, none.clone());
-        assert_eq!(missing, none);
     }
 
     #[test]
@@ -2468,4 +2348,22 @@ fn mutation_testing_runs_once_a_night_after_the_nightly_window_and_not_after_eac
         "the shards keep their own guard"
     );
     assert!(text.contains("uses: ./.gitea/actions/schedule-skip\n        with:\n          workflow: mutants.yml\n"));
+}
+
+/// Refused before anything is read or sent: the installers of a measurement branch would be built on the user's own Mac.
+#[test]
+fn a_measurement_branch_gets_no_release_run() {
+    #[derive(clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: Rule54Args,
+    }
+    let said = |train: &str| {
+        let cli = <Cli as clap::Parser>::try_parse_from(["x", "--root", "/nowhere", "--train", train]).unwrap();
+        command(&cli.args).unwrap_err().text()
+    };
+    for train in ["measure/x", "origin/measure/x"] {
+        assert!(said(train).contains("is a measurement branch"), "{}", said(train));
+    }
+    assert!(!said("fix/x").contains("measurement"), "{}", said("fix/x"));
 }

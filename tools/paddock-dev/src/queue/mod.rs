@@ -3,7 +3,7 @@
 //!
 //! **Parked (user, 2026-11-24).** Trains are built by hand (the integrator's member gate); nothing runs `queue`. The code stays, but no
 //! CI path keeps it maintained: the tick's tests (`queue::tests`) are left out of the `ci` nextest profile
-//! (`.config/nextest.toml`). The adapters in [`real`] and [`blame`] are still used by `ci dispatch --trial` and `ci triage --members`
+//! (`.config/nextest.toml`). The adapters in [`real`] are still used by `ci dispatch --trial`
 //! and stay tested.
 //!
 //! - [`ports`]: the three ports (ledger, train repository, CI); the tick runs no code of any pull request, so there are no local
@@ -150,10 +150,13 @@ pub fn command(c: QueueCommand) -> Result<Report, CliError> {
                 .clone_url
                 .clone()
                 .unwrap_or_else(|| format!("{}/{}.git", a.server.trim_end_matches('/'), a.repo));
-            let mut train = real::GitTrain::open(&url, &a.scratch, Some(token.clone()), a.authenticated_fetch, false).map_err(|e| {
-                CliError::failure(format!("queue tick: {e}"))
-                    .with_hint("The queue clones the repository itself; check --scratch and the URL.")
-            })?;
+            let mut train =
+                crate::ci_runs::tool_clone::ToolClone::open(&url, &a.scratch, Some(token.clone()), a.authenticated_fetch, false).map_err(
+                    |e| {
+                        CliError::failure(format!("queue tick: {e}"))
+                            .with_hint("The queue clones the repository itself; check --scratch and the URL.")
+                    },
+                )?;
             let mut ci = real::GiteaCi {
                 server: a.server.clone(),
                 repo: a.repo.clone(),

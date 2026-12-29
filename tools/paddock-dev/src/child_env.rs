@@ -179,4 +179,40 @@ mod tests {
         let child = ToolCall::new("x").pass(PASS.iter().copied()).child_env(&parent);
         assert_eq!(child, [("DEVKIT_RUN_HELD".to_string(), "r:4242".to_string())]);
     }
+
+    #[test]
+    fn a_child_sees_no_token_and_no_git_credentials() {
+        let gone = [
+            "GITEA_TOKEN",
+            "QUEUE_BOT_TOKEN",
+            "GIT_ASKPASS",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_VALUE_0",
+            "NPM_AUTH_THING",
+            "MY_SECRET",
+            "RUNNER_PASSWORD",
+            "CARGO_REGISTRIES_X_TOKEN",
+            "GITHUB_TOKEN",
+        ];
+        let mut parent: Vec<String> = gone.iter().map(|s| s.to_string()).collect();
+        parent.extend(["PATH".to_string(), "HOME".to_string()]);
+        let mut cmd = paddock_proc::command("true");
+        super::scrub(&mut cmd, &parent);
+        let envs: HashMap<String, Option<String>> = cmd
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
+            .collect();
+        for name in gone {
+            assert_eq!(envs.get(name), Some(&None), "{name} must be removed from the child's environment");
+        }
+        assert!(
+            !envs.contains_key("PATH") && !envs.contains_key("HOME"),
+            "ordinary variables are left alone"
+        );
+        assert_eq!(envs.get("GIT_CONFIG_NOSYSTEM"), Some(&Some("1".into())));
+        assert!(
+            envs.get("GIT_CONFIG_GLOBAL").is_some_and(|v| v.is_some()),
+            "no global git configuration (credential helpers)"
+        );
+    }
 }

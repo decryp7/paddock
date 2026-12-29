@@ -8,7 +8,7 @@
 //! through the same setup actions as `ci.yml`'s test jobs (job isolation, kept clone, build folder, setup-rust, host-tools) and the
 //! same hang guard (the workspace's nextest `ci` profile with its slow-timeouts), and uploads the results as [`ARTIFACT`].
 //!
-//! The pieces are reused, never copied (ER-22): the dispatch is [`crate::queue::real::dispatch_held`] (the runner-busy guard of
+//! The pieces are reused, never copied (ER-22): the dispatch is [`crate::ci_runs::held_dispatch::dispatch_held`] (the runner-busy guard of
 //! `ci dispatch`, the `dispatch_id` token and the run found by that token: the handle held, ER-51), the wait is
 //! [`crate::wait::CiRunProbe`] under the one `--max`, the jobs and logs are read through [`super::client::Client`], and a failed step's
 //! first error is [`super::step_log::first_error`]. The server and the repository are the `ci` commands' `--server` and `--repo`
@@ -94,7 +94,7 @@ impl Os {
 /// The command line.
 #[derive(Debug, Clone, clap::Args)]
 pub struct RunTestArgs {
-    /// The OS whose CI runner runs the test.
+    /// The OS whose CI runner runs the test. A `measure/*` branch doesn't run on macOS: that runner is the user's own Mac.
     #[arg(long, value_enum, required_unless_present = "new")]
     pub os: Option<Os>,
     /// The Cargo workspace folder, relative to the repository root: `crates`, `tools/paddock-dev`, `apps/<app>` (it must have a
@@ -339,6 +339,7 @@ pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
     check_stress(stress, MAX_STRESS)?;
     let max = super::dispatch::max_of(&a.max)?;
     let git_ref = branch(&a.git_ref)?;
+    refuse_proof_on_mac(os, &git_ref)?;
     refuse_own_tool(a, &git_ref)?;
     Ok(Request {
         os,
@@ -350,6 +351,19 @@ pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
         git_ref,
         max,
     })
+}
+
+/// The macOS runner is the user's own Mac, so a test whose guard was taken out doesn't run there. The workflow asks the same of a run that is
+/// started by hand.
+fn refuse_proof_on_mac(os: Os, git_ref: &str) -> Result<(), String> {
+    if os != Os::Macos || crate::trailers::measurement_refusal(git_ref).is_none() {
+        return Ok(());
+    }
+    Err(format!(
+        "{git_ref} is a measurement branch and doesn't run on macOS: that runner is the user's own Mac, and a guard may be taken out in the \
+         branch. Next step: for macOS push the tests without the change under the item's own branch name and run that; the proof itself runs with \
+         --os linux or --os windows"
+    ))
 }
 
 /// A measurement branch never runs a tool of its own in a job: the guards it took out would be missing in the job's own steps, not only in
@@ -1280,7 +1294,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
         }
     }
     left(&begun.clock, "the dispatch")?;
-    let d = crate::queue::real::HeldDispatch {
+    let d = crate::ci_runs::held_dispatch::HeldDispatch {
         target: super::dispatch::Target {
             server: &a.server,
             repo: &a.repo,
@@ -1292,7 +1306,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
     };
     let mut reach = crate::health::CurlReach;
     let mut health = crate::health::Health::new(crate::health::real_services(&a.server, "run-test", false), &mut reach);
-    let sent = crate::queue::real::dispatch_held(
+    let sent = crate::ci_runs::held_dispatch::dispatch_held(
         &mut begun.http,
         &d,
         WORKFLOW,
@@ -1302,16 +1316,16 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
         &mut std::io::stderr(),
     );
     let run = match sent {
-        Ok(crate::queue::ports::Sent::Yes { run }) => run,
-        Ok(crate::queue::ports::Sent::Busy(why)) => {
+        Ok(crate::ci_runs::held_dispatch::Sent::Yes { run }) => run,
+        Ok(crate::ci_runs::held_dispatch::Sent::Busy(why)) => {
             end("not dispatched");
             return Err(CliError::failure(format!("not dispatched: {why}.")).with_hint("Run it again later or with a longer --max."));
         }
-        Ok(crate::queue::ports::Sent::Refused { why, .. }) => {
+        Ok(crate::ci_runs::held_dispatch::Sent::Refused { why, .. }) => {
             end("not dispatched");
             return Err(CliError::refused(format!("not dispatched: {why}")).with_hint(hint));
         }
-        Ok(crate::queue::ports::Sent::Lost(why)) => {
+        Ok(crate::ci_runs::held_dispatch::Sent::Lost(why)) => {
             end("not measured");
             return Err(crate::ci_runs::dispatch::perhaps_sent(&why));
         }
