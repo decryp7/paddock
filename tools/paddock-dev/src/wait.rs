@@ -1471,6 +1471,7 @@ pub fn command(args: &WaitArgs) -> Result<Report, CliError> {
     let presence = |id: ProcessId| id.presence();
     // One look per poll: the probe holds through a refusal itself, in step with `--max` and its clock.
     // clock: matter — the caller's `--max`: a server that holds one look can't hold the wait longer
+    // conformance: dropped-error — the wait reads `--max` itself before its first look, and says what is wrong with it
     let until = parse_duration(&args.max).ok().and_then(|max| Instant::now().checked_add(max));
     let mut http = CurlOnce { until };
     let mut reach = crate::health::CurlReach;
