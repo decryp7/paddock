@@ -450,4 +450,12 @@ mod tests {
         );
         let _ = resolve(&s.clone, "origin/main");
     }
+
+    /// A remote whose address git does not say is not known to be on this machine, so the test ends as well.
+    #[test]
+    #[should_panic(expected = "an address that can't be read")]
+    fn a_test_whose_remote_has_no_address_fails_too() {
+        let s = stale();
+        refuse_a_service_under_test(&Git::new(&s.clone), "not-there");
+    }
 }

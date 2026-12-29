@@ -27,11 +27,9 @@ pub struct Broken {
     pub why: String,
 }
 
-/// The `version` of the JSON `text` of `file`, if it has one (`text` is empty for a file that isn't there).
-fn json_version(file: &str, text: &str) -> Result<Option<String>, Broken> {
-    if text.is_empty() {
-        return Ok(None);
-    }
+/// The `version` of the JSON `text` of `file`, if it has one (`text` is `None` for a file that isn't there; an empty one is broken).
+fn json_version(file: &str, text: Option<&str>) -> Result<Option<String>, Broken> {
+    let Some(text) = text else { return Ok(None) };
     let json = serde_json::from_str::<Value>(text).map_err(|e| Broken {
         file: file.to_string(),
         why: format!("it is no JSON: {e}"),
@@ -63,7 +61,8 @@ pub struct Source {
 /// is a path, or Cargo's `version.workspace = true`, defer to their source.
 pub fn version_sources(ctx: &Ctx) -> Result<Vec<Source>, Broken> {
     let (tauri_dir, app_dir) = (ctx.config().str("tauriDir"), ctx.config().str("appDir"));
-    let read = |p: &str| ctx.read(p).map(|t| t.to_string()).unwrap_or_default();
+    let there = |p: &str| ctx.read(p).map(|t| t.to_string());
+    let read = |p: &str| there(p).unwrap_or_default();
     let mut out = Vec::new();
     let mut add = |file: String, v: Option<String>| {
         if let Some(version) = v {
@@ -71,10 +70,10 @@ pub fn version_sources(ctx: &Ctx) -> Result<Vec<Source>, Broken> {
         }
     };
     let conf = format!("{tauri_dir}/tauri.conf.json");
-    let version = json_version(&conf, &read(&conf))?;
+    let version = json_version(&conf, there(&conf).as_deref())?;
     add(conf, version);
     let pkg = format!("{app_dir}/package.json");
-    let version = json_version(&pkg, &read(&pkg))?;
+    let version = json_version(&pkg, there(&pkg).as_deref())?;
     add(pkg, version.filter(|p| p != "0.0.0"));
     let cargo = read(&format!("{tauri_dir}/Cargo.toml"));
     add(format!("{tauri_dir}/Cargo.toml"), toml_version(&cargo, "package"));
@@ -110,6 +109,7 @@ mod tests {
             (new, old, Ok("1.2.3")),
             ("{}", old, Ok("1.2.2")),
             ("{ nope", old, Err(TAURI)),
+            ("", old, Err(TAURI)),
             (new, "{ nope", Err(NPM)),
         ] {
             let tree = Tree::in_memory(&[(TAURI, tauri), (NPM, npm)]);

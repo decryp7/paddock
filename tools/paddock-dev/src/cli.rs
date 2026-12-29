@@ -1,7 +1,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::cmd::{Command, Flow, Io};
-use crate::log_text::{or_warn, write_line};
+use crate::log_text::write_line;
 use clap::Parser;
 use paddock_cli::{CliError, Exit, Format, finish};
 use std::io::Write;
@@ -52,8 +52,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let cli = match Cli::try_parse_from(argv) {
         Ok(cli) => cli,
         Err(e) if !e.use_stderr() => {
-            or_warn(write!(out, "{e}"), "the help could not be written");
-            return Exit::Ok.code();
+            return paddock_cli::print(out, err, &e.to_string()).code();
         }
         Err(e) => {
             let message = e.render().to_string();
@@ -112,6 +111,50 @@ mod print_binary_tests {
         assert_ne!(super::run(&args, &mut full.as_mut_slice(), &mut err), 0);
         let err = String::from_utf8(err).unwrap();
         assert!(err.contains("could not be written"), "{err}");
+    }
+
+    /// Whoever reads ten lines of an answer (`| head`) wants no more, and that is no fault. An answer lost for another reason is one, and never a pass.
+    #[test]
+    fn an_answer_that_was_not_written_fails_only_when_somebody_still_read() {
+        struct Fails(ErrorKind);
+        impl std::io::Write for Fails {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(self.0.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        use std::io::ErrorKind;
+        let (green, red) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::create_dir(red.path().join("scripts")).unwrap();
+        std::fs::write(red.path().join("scripts/a.sh"), "echo\n").unwrap();
+        let at = |tree: &tempfile::TempDir| tree.path().to_str().unwrap().to_string();
+        let mut codes = std::collections::BTreeSet::new();
+        for asked in [
+            &["--help"][..],
+            &["conformance", "list"],
+            &["conformance", "list", "--json"],
+            &["conformance", "commands"],
+            &["conformance", "--app", "x", "--root", &at(&green), "--only", "C173"],
+            &["conformance", "--app", "x", "--root", &at(&red), "--only", "C173"],
+        ] {
+            let asked: Vec<String> = asked.iter().map(|a| a.to_string()).collect();
+            let run = |kind| {
+                let mut err = Vec::new();
+                let code = super::run(&asked, &mut Fails(kind), &mut err);
+                (code, String::from_utf8(err).unwrap())
+            };
+            let mut whole = Vec::new();
+            let good = super::run(&asked, &mut whole, &mut Vec::new());
+            assert!(!whole.is_empty(), "{asked:?}");
+            codes.insert(good);
+            let (code, err) = run(ErrorKind::BrokenPipe);
+            assert_eq!((code, err.contains("could not be written")), (good, false), "{asked:?}: {err}");
+            let (code, err) = run(ErrorKind::StorageFull);
+            assert!(code != 0 && err.contains("could not be written"), "{asked:?}: {code} {err}");
+        }
+        assert_eq!(codes.len(), 2, "one of them did not pass: {codes:?}");
     }
 }
 

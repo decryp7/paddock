@@ -83,8 +83,8 @@ pub const PUSH_FLAGS: [&str; 2] = ["--warn", "yanked"];
 #[derive(Args, Debug)]
 pub struct DenyFlagsArgs {}
 
-/// Prints the flags of this run's kind on one line (nothing for a strict run) and a note naming the kind. Exit 0; 1 when the flags could
-/// not be written, because an empty line means a strict run.
+/// Prints the flags of this run's kind on one line and a note naming the kind. Exit 0; 1 when the flags could not be written, for somebody who
+/// runs this by hand: a workflow has the command inside an argument, where a shell drops the code, and `cargo deny` without flags is strict.
 pub fn run(out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let kind = run_kind(&crate::process_env::var);
     if let Err(e) = write_line(out, &flags(kind).join(" ")) {
@@ -118,7 +118,7 @@ mod tests {
         run_kind(&|k: &str| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()))
     }
 
-    /// An empty line is what a strict run prints, so flags that are lost may not look like one.
+    /// Flags that are lost are said.
     #[test]
     fn flags_that_could_not_be_written_are_a_failure() {
         let (mut full, mut err) = ([0u8; 0], Vec::new());

@@ -204,6 +204,73 @@ fn c53_run(root: &Path) -> Vec<Finding> {
     run_checks(&options(root, "C53"), &registry()).unwrap().findings
 }
 
+/// A list that its reader refuses at the merge base: the finding holds the reader's own reason, whichever check asked.
+#[test]
+fn a_list_of_another_form_at_the_base_says_what_its_reader_says() {
+    let config = paddock_dev::check::c202::CONFIG;
+    let c202 = format!("{}/a.rs", "tools/paddock-dev/src");
+    let good = allow_text(&["scripts/old.sh"]);
+    let approvals = "version = 1\n[[approved]]\ncontract = \"crates/paddock.ci.json\"\nby = \"user\"\ndate = \"2026-11-23\"\nwhy = \"x\"\nentries = [\"only macos-latest a\"]\n";
+    let contract = r#"{"hostTests":{"only":[{"os":"macos-latest","name":"a","reason":"x"}]}}"#;
+    let audit = r#"{"allow":[{"id":"GHSA-aaaa-bbbb-cccc","reason":"x","approvedBy":"user","approved":"2026-11-18"}]}"#;
+    for (name, id, file, broken, now, beside, says) in [
+        (
+            "base-form-c173",
+            "C173",
+            ALLOW,
+            r#"{"allow":[{"path":"a"}]}"#,
+            good.as_str(),
+            "scripts/old.sh",
+            "a site",
+        ),
+        (
+            "base-form-c195",
+            "C195",
+            "scripts/npm-audit-allow.json",
+            "{ cut",
+            audit,
+            "a.md",
+            "line 1",
+        ),
+        (
+            "base-form-c202",
+            "C202",
+            config,
+            "not_held = 1\n",
+            "not_held = [\"a\"]\n",
+            c202.as_str(),
+            "not_held",
+        ),
+        (
+            "base-form-c155-approvals",
+            "C155",
+            "docs/os-removals.toml",
+            "approved = [1\n",
+            approvals,
+            "a.md",
+            "TOML",
+        ),
+        (
+            "base-form-c155-contract",
+            "C155",
+            "crates/paddock.ci.json",
+            "{ cut",
+            contract,
+            "crates/Cargo.toml",
+            "line 1",
+        ),
+    ] {
+        let d = repo(name, &[(file, broken), (beside, "")], &[(file, now)]);
+        let found = run_checks(&options(d.path(), id), &registry()).unwrap().findings;
+        let said: Vec<&str> = found.iter().map(|f| f.message.as_str()).collect();
+        let at = "cannot be parsed: ";
+        assert!(
+            said.iter().any(|m| m.split_once(at).is_some_and(|(_, why)| why.contains(says))),
+            "{name}: {said:#?}"
+        );
+    }
+}
+
 /// Positive control: before any approval each list's growth is one error at its list that prints the exact line the user adds.
 #[test]
 fn every_list_keeps_its_growth_finding_without_an_approval_and_prints_the_line_to_add() {

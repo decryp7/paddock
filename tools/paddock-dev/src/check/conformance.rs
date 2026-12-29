@@ -8,7 +8,7 @@ use super::config::Config;
 use super::outcome::{self, exit_status};
 use super::util::full_checkout;
 use super::{Check, RunOptions, registry, report, run_checks_at, sources, today_utc};
-use crate::log_text::{or_warn, write_line};
+use paddock_cli::{Exit, note, print};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -47,10 +47,18 @@ const VALUE: [&str; 17] = [
 ];
 const FLAGS: [&str; 5] = ["json", "write", "blocks-only", "record", "no-graph"];
 
-/// One line of the answer or of what is said beside it. A reader that went away changes nothing: the exit code is the answer.
-fn say(to: &mut dyn Write, line: impl std::fmt::Display) {
-    let written = write_line(to, &line.to_string());
-    or_warn(written, "paddock-conformance: a line of its output could not be written");
+/// One line of what is said beside the answer.
+fn say(err: &mut dyn Write, line: impl std::fmt::Display) {
+    note(err, &line.to_string());
+}
+
+/// Writes an answer and gives the status of the run, which ended with `status`. A lost answer is no pass; a reader that wants no more changes nothing.
+fn answer(out: &mut dyn Write, err: &mut dyn Write, text: impl std::fmt::Display, status: i32) -> i32 {
+    match print(out, err, &format!("{text}\n")) {
+        Exit::Ok => status,
+        _ if status == 0 => outcome::IO_ERROR,
+        _ => status,
+    }
 }
 
 /// The parsed `--key value` / `--flag` options.
@@ -146,18 +154,14 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
             return outcome::USAGE;
         }
         if cmd == "commands" {
-            say(out, json!(COMMANDS));
-            return 0;
+            return answer(out, err, json!(COMMANDS), 0);
         }
         let reg = registry();
         if argv[1..].iter().any(|a| a == "--json") {
-            say(out, list_checks(&reg));
-        } else {
-            for c in &reg {
-                say(out, format!("{}{}  {}", c.id(), super::finding::in_rule(c.rule()), c.title()));
-            }
+            return answer(out, err, list_checks(&reg), 0);
         }
-        return 0;
+        let line = |c: &dyn Check| format!("{}{}  {}", c.id(), super::finding::in_rule(c.rule()), c.title());
+        return answer(out, err, reg.iter().map(|c| line(&**c)).collect::<Vec<_>>().join("\n"), 0);
     }
     let o = match parse_args(argv) {
         Ok(o) => o,
@@ -239,11 +243,8 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
             cannot_write(err, "summary", &path, &e);
         }
     }
-    if o.flag("json") {
-        say(out, pretty);
-    } else {
-        say(out, report::format_text(&result));
-    }
+    let shown = if o.flag("json") { pretty } else { report::format_text(&result) };
+    let written = answer(out, err, shown, 0);
     // Beside the report, whose form both hosts share.
     if let Some(line) = result.left_out() {
         say(err, line);
@@ -257,7 +258,7 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
         .filter(|x| !x.is_empty())
         .collect();
     let status = exit_status(&result.findings, &strict, &result.checks, &subject);
-    if unwritten && status != outcome::CHECK_BROKEN {
+    if (unwritten || written != 0) && status != outcome::CHECK_BROKEN {
         return outcome::IO_ERROR;
     }
     status

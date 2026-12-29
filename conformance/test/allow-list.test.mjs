@@ -298,7 +298,7 @@ test('allow list growth: a target ref that cannot be seen is a warning locally a
     process.env.PADDOCK_APPROVAL_STAGE = 'landing';
     const landing = await said();
     assert.deepEqual(landing.map((f) => [f.severity, f.unwaivable]), [['error', true]]);
-    assert.match(landing[0].fix, /in a shallow clone with `--unshallow`/);
+    assert.match(landing[0].fix, /\+refs\/heads\/main:refs\/remotes\/origin\/main.*in a shallow clone with `--unshallow`/);
   } finally {
     for (const [k, v] of saved) {
       if (v === undefined) delete process.env[k];

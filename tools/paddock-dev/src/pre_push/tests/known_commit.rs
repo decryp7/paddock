@@ -1320,6 +1320,27 @@ fn a_pass_record_that_cannot_be_read_is_no_pass_and_the_trail_says_why() {
     let why = shown(&two).unwrap_err();
     assert!(why.contains("cannot be read"), "{why}");
     assert_eq!(shown(&one), Ok(None), "a head without a record");
+    // One that is there and does not count says why, too.
+    let pass = pass_for(&r, &two);
+    let write = |scope| known::write_record_scoped(&r, &state(&r), &two, "origin/main", &["fmt".into()], 7, &pass, scope).unwrap();
+    write(Scope::Full);
+    let good = std::fs::read_to_string(&file).unwrap();
+    assert!(shown(&two).unwrap().is_some(), "the control");
+    write(Scope::Land);
+    assert!(shown(&two).unwrap_err().contains("left the host tests"));
+    assert!(!known::has_record(&r, &state(&r), &two), "no full record");
+    let base = serde_json::from_str::<serde_json::Value>(&good).unwrap()["base_commit"].to_string();
+    for (from, to, says) in [
+        (r#""scope":"full""#, r#""scope":"odd""#, "scope"),
+        (&format!(r#""base_commit":{base}"#), r#""base_commit":1"#, "measured from"),
+        (r#""gates":["fmt"]"#, r#""gates":1"#, "rows"),
+        (&format!(r#""sha":"{two}","tree""#), r#""sha":"0","tree""#, "another commit"),
+    ] {
+        assert!(good.contains(from), "{from} in {good}");
+        std::fs::write(&file, good.replace(from, to)).unwrap();
+        let why = shown(&two).unwrap_err();
+        assert!(why.contains(says), "{says}: {why}");
+    }
     std::fs::remove_file(&file).unwrap();
     std::fs::create_dir(&file).unwrap();
     unread("a folder in its place");
