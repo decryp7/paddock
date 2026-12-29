@@ -112,7 +112,7 @@ pub(super) fn digest(log: &str, job: &JobTimes, kinds: &Kinds) -> Digest {
         over: with_steps.over,
         waits: dev_waits::waits(&lines, end),
         did: dev_waits::did(&lines),
-        last: lines.iter().rev().find(|(at, l)| *at > 0 && !l.trim().is_empty()).cloned(),
+        last: last_line(log, &lines),
         clock_off: job.started.and_then(|start| {
             let first = lines.iter().map(|(at, _)| *at).find(|at| *at > 0)?;
             Some(first - start).filter(|off| off.abs() > CLOCK)
@@ -121,6 +121,20 @@ pub(super) fn digest(log: &str, job: &JobTimes, kinds: &Kinds) -> Digest {
         blinds: blinds(log),
         tests,
     }
+}
+
+/// The last of a log's `lines` that says something. A log that was cut off can end inside the time that stands before each line; those few
+/// digits are no line.
+fn last_line(log: &str, lines: &[(Micros, String)]) -> Option<(Micros, String)> {
+    const TIME: &str = "0000-00-00T00:00:00.0000000Z";
+    let torn = !log.ends_with('\n')
+        && log.lines().next_back().is_some_and(|l| {
+            let as_form = |b: u8| if b.is_ascii_digit() { b'0' } else { b };
+            let form: Vec<u8> = l.bytes().map(as_form).collect();
+            TIME.as_bytes().starts_with(&form)
+        });
+    let whole = &lines[..lines.len() - usize::from(torn)];
+    whole.iter().rev().find(|(at, l)| *at > 0 && !l.trim().is_empty()).cloned()
 }
 
 /// The jobs as the report has them: by their start, those without one last.
@@ -785,4 +799,34 @@ pub(super) fn micros(at: &str) -> Option<Micros> {
 fn short_key(word: &str) -> &str {
     let key = word.len() == 40 && word.bytes().all(|b| b.is_ascii_hexdigit());
     if key { &word[..10] } else { word }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{last_line, stamped};
+
+    /// The end of the log of job 94864 (run 13705), whose machine went away, cut at other places too.
+    #[test]
+    fn a_time_that_was_cut_off_is_not_the_last_line() {
+        let log = "2026-12-29T16:40:10.4138233Z \n2026-12-29T16:40:10.4138261Z     running 1 test\n";
+        let last = |end: &str| {
+            let log = format!("{log}{end}");
+            last_line(&log, &stamped(&log)).map(|(_, l)| l.trim().to_string())
+        };
+        for torn in [
+            "",
+            "2",
+            "202",
+            "2026-12-29T16",
+            "2026-12-29T16:40:11.1",
+            "2026-12-29T16:40:11.1000000Z",
+        ] {
+            assert_eq!(last(torn).as_deref(), Some("running 1 test"), "{torn:?}");
+        }
+        for whole in ["2026-12-29T16:40:11.1000000Z 202", "202\n", "20 tests"] {
+            assert_ne!(last(whole).as_deref(), Some("running 1 test"), "{whole:?}");
+        }
+        assert_eq!(last_line("", &[]), None);
+        assert_eq!(last_line("2026", &stamped("2026")), None);
+    }
 }
