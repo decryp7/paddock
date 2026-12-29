@@ -877,9 +877,17 @@ fn rule_54_runs_once_with_the_gates_decided_before_it_from_the_counting_run() {
     for (rule54, kind) in [
         (Rule54::Red("pitcrew: red".into()), StopKind::Red),
         (Rule54::NotMeasured("no run".into()), StopKind::NotMeasured),
+        (Rule54::PerhapsSent("no run shows it".into()), StopKind::NotMeasured),
     ] {
+        let again = rule54 != Rule54::PerhapsSent("no run shows it".into());
         let mut f = Fake { rule54, ..Fake::default() };
-        assert_eq!(stopped_at(&land(&mut f)), Some((Step::Rule54, kind)));
+        let ended = land(&mut f);
+        assert_eq!(stopped_at(&ended), Some((Step::Rule54, kind)));
+        assert_eq!(
+            !format!("{ended:?}").contains("don't dispatch or land again yet"),
+            again,
+            "{ended:?}"
+        );
         assert!(!has(&f, "landing-held b") && !has(&f, "push-main b"));
     }
 }

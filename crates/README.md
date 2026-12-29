@@ -1005,7 +1005,8 @@ std::process::exit(exit.code());
 ```
 
 Exit codes (a contract): 0 ok, 1 failure, 2 usage, 3 not running, 4 refused, 5 findings, 6 not measured, 7 check broken,
-130 interrupted. Data goes to
+8 perhaps done (a change was asked for and its answer got lost: look before you ask again), 130 interrupted.
+`Exit::of_code` reads such a code back. Data goes to
 stdout, progress and notes to stderr. `Progress::update(now, line)` throttles to one line per 500 ms, drops repeats and lets a
 new phase through. `Table` renders text, CSV or JSON with bounded cells and a truncation note. `parse_time`, `parse_size`,
 `format_size` read command-line values once. `paddock_service::Verb` registers its words in `Help` and decides `status`'s exit.

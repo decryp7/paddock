@@ -736,6 +736,8 @@ pub enum Verdict {
     Accepted(String),
     /// Nothing proves a pass or a failure.
     NotMeasured(String),
+    /// Not measured either: its run was sent, or may have been, and nobody has seen it. Another one could be a second run.
+    PerhapsSent(String),
     /// Nothing to dispatch for this app.
     Skipped(String),
 }
@@ -869,7 +871,7 @@ impl Row {
             Verdict::Green => format!("{}: green{run}{reran}", self.app),
             Verdict::Red { job, error } => format!("{}: red: {job}: {error}{run}{reran}", self.app),
             Verdict::Accepted(why) => format!("{}: accepted: {why}{run}{reran}", self.app),
-            Verdict::NotMeasured(why) => format!("{}: not measured: {why}{run}{reran}", self.app),
+            Verdict::NotMeasured(why) | Verdict::PerhapsSent(why) => format!("{}: not measured: {why}{run}{reran}", self.app),
             Verdict::Skipped(why) => format!("{}: skipped: {why}", self.app),
         }
     }
@@ -879,16 +881,19 @@ impl Row {
             Verdict::Green => "green",
             Verdict::Red { .. } => "red",
             Verdict::Accepted(_) => "accepted",
-            Verdict::NotMeasured(_) => "not measured",
+            Verdict::NotMeasured(_) | Verdict::PerhapsSent(_) => "not measured",
             Verdict::Skipped(_) => "skipped",
         }
     }
 }
 
-/// The exit of the answer: 5 when an app is red, else 6 when one is not measured, else 0 (green, accepted and skipped pass).
+/// The exit of the answer: 5 when an app is red, else 8 when a run may have been sent that nobody has seen, else 6 when one is not measured,
+/// else 0 (green, accepted and skipped pass).
 pub fn exit_of(rows: &[Row]) -> Exit {
     if rows.iter().any(|r| matches!(r.verdict, Verdict::Red { .. })) {
         Exit::Findings
+    } else if rows.iter().any(|r| matches!(r.verdict, Verdict::PerhapsSent(_))) {
+        Exit::PerhapsDone
     } else if rows.iter().any(|r| matches!(r.verdict, Verdict::NotMeasured(_))) {
         Exit::NotMeasured
     } else {
@@ -967,7 +972,7 @@ pub fn execute(
         paddock_cli::note(log, &format!("rule54: {}: dispatching {} on {git_ref}", t.app, t.workflow));
         match ports.dispatch(t, git_ref, gates && t.takes_gates) {
             Posted::Sent(token) => missing.push((rows.len(), token)),
-            Posted::Busy(why) => row.verdict = Verdict::NotMeasured(format!("not dispatched: the runner stayed busy ({why})")),
+            Posted::Busy(why) => row.verdict = Verdict::NotMeasured(format!("not dispatched: {why}")),
             Posted::Refused { why, .. } => row.verdict = Verdict::NotMeasured(format!("not dispatched: {why}")),
         }
         rows.push(row);
@@ -1025,7 +1030,7 @@ pub fn execute(
 }
 
 fn lost(token: &Token, why: &str) -> Verdict {
-    Verdict::NotMeasured(format!("{}; do not dispatch it again", token.lost(why)))
+    Verdict::PerhapsSent(format!("{}; do not dispatch it again", token.lost(why)))
 }
 
 /// Waits for the run of `row` through its handle (ER-51), reads it, and reruns it at most once for an infra fault. `max` is the command's.
@@ -1428,10 +1433,7 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
         .clone()
         .or_else(super::root_here)
         .ok_or_else(|| usage("not inside a repository checkout.").with_hint("Pass --root <checkout>."))?;
-    let max = crate::wait::parse_duration(&a.max).map_err(usage)?;
-    if max.is_zero() || max > crate::wait::MAX_LIMIT {
-        return Err(usage(format!("--max {} is out of range: use 1s to 24h.", a.max)));
-    }
+    let max = super::dispatch::max_of(&a.max).map_err(usage)?;
     let git = crate::git::Git::new(&root);
     let tip = train_tip(&root, &a.train).map_err(|e| {
         CliError::failure(format!("the tip of the train {} cannot be read: {e}", a.train))

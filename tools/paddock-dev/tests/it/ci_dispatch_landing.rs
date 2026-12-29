@@ -22,7 +22,7 @@ fn dispatch(dir: &Path, workflow: &str, branch: &str, more: &[&str]) -> (Option<
             branch,
             "--landing",
             "--max",
-            "1s",
+            "2m",
             "--server",
             server,
         ])
@@ -68,4 +68,81 @@ fn a_run_that_would_count_for_nothing_is_refused_with_the_command_that_starts_th
             "{branch}: {said}"
         );
     }
+}
+
+/// A server that takes the dispatch with the status `answers`, and from then on refuses the list of the runs. The number of dispatches it got.
+fn a_run_nobody_sees(listener: std::net::TcpListener, answers: &'static str, sent: std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::sync::atomic::Ordering::SeqCst;
+    for stream in listener.incoming().map_while(Result::ok) {
+        let mut from = BufReader::new(stream);
+        let (mut first, mut length) = (String::new(), 0);
+        from.read_line(&mut first).unwrap();
+        loop {
+            let mut line = String::new();
+            if from.read_line(&mut line).unwrap() == 0 || line.trim().is_empty() {
+                break;
+            }
+            if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                length = n.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        from.read_exact(&mut body).unwrap();
+        let (status, text) = if first.starts_with("POST") {
+            sent.fetch_add(1, SeqCst);
+            (answers, "")
+        } else if first.contains("/actions/runs") && sent.load(SeqCst) > 0 {
+            ("403 Forbidden", "{}")
+        } else {
+            ("200 OK", r#"{"status":"pass","workflow_runs":[],"total_count":0}"#)
+        };
+        // A 204 has no body and says no length.
+        let length = if status.starts_with("204") {
+            String::new()
+        } else {
+            format!("Content-Length: {}\r\n", text.len())
+        };
+        let answer = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{length}Connection: close\r\n\r\n{text}");
+        from.into_inner().write_all(answer.as_bytes()).unwrap();
+    }
+}
+
+/// `./dev land` decides on this code, so it is the command itself that has to end with it, in both places: `ci.yml` takes a `dispatch_id`, so
+/// its run is looked for. Without one there is nothing to look for, and only a lost answer leaves it open.
+#[test]
+fn a_dispatch_whose_run_nobody_has_seen_has_an_exit_code_of_its_own() {
+    use paddock_cli::Exit;
+    let clone = tempfile::tempdir().unwrap();
+    git(clone.path(), &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(clone.path().join(".gitea/workflows")).unwrap();
+    let write = |name: &str, inputs: &str| {
+        let text = format!("on:\n  workflow_dispatch:\n{inputs}jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n");
+        std::fs::write(clone.path().join(".gitea/workflows").join(name), text).unwrap();
+    };
+    write("with-id.yml", "    inputs:\n      dispatch_id:\n        type: string\n");
+    write("without.yml", "");
+    let dispatch = |workflow: &str, max: &str, answers: &'static str| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = sent.clone();
+        std::thread::spawn(move || a_run_nobody_sees(listener, answers, seen));
+        let out = crate::dev_bin::command()
+            .args(["ci", "dispatch", workflow, "--ref", "v1", "--max", max, "--server", &server])
+            .current_dir(clone.path())
+            .env("GITEA_TOKEN", "none")
+            .env("PADDOCK_TRAIN_CI_LOCK_ROOT", clone.path().join("reservation"))
+            .output()
+            .unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        (out.status.code(), said, sent.load(std::sync::atomic::Ordering::SeqCst))
+    };
+    for (workflow, answers) in [("with-id.yml", "204 No Content"), ("without.yml", "502 Bad Gateway")] {
+        let (code, said, sent) = dispatch(workflow, "5m", answers);
+        assert_eq!((code, sent), (Some(Exit::PerhapsDone.code()), 1), "{workflow}: {said}");
+        assert!(said.contains("Do not dispatch again"), "{workflow}: {said}");
+    }
+    let (code, said, sent) = dispatch("with-id.yml", "1m", "204 No Content");
+    assert_eq!((code, sent), (Some(Exit::Usage.code()), 0), "no time to find a run: {said}");
 }

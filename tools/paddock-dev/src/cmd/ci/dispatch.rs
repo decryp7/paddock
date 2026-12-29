@@ -43,8 +43,9 @@ pub(crate) struct Args {
     /// A workflow input, `key=value` (repeat for more).
     #[arg(long = "input", value_name = "KEY=VALUE")]
     inputs: Vec<String>,
-    /// The longest to wait for a busy runner, for example 30m. Required: the wait always ends. With --trial it counts from the
-    /// dispatch: the wait for the trial's turn in the queue (trains and rule 54 first, two builder trials at once) is bounded by the
+    /// The longest that the whole command may take, for example 30m: the wait for the server and for a landing that goes first, the dispatch
+    /// and the search for its run. With less than a minute left nothing is sent. Required: the wait always ends. With --trial it counts
+    /// from the dispatch: the wait for the trial's turn in the queue (trains and rule 54 first, two builder trials at once) is bounded by the
     /// shared queue backstop and never by --max, and prints its place and what it waits behind (user decision 390).
     #[arg(long, value_name = "DURATION")]
     max: String,
@@ -129,13 +130,13 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     // The train always goes first (2026-11-16): while a train's CI sequence holds its local reservation, a run that is not a train's
     // (a trial, a member, a manual run) waits, at most --max, before anything is pushed. A `train/*` dispatch never waits here.
     // It runs after the arguments are parsed: bad arguments are refused at once, wherever the tool runs (run 8208).
+    let max = dispatch::max_of(&a.max).map_err(|e| CliError::usage(e).with_hint(hint))?;
     if a.landing && crate::ci_runs::role::of_dispatch(&git_ref, true) != crate::ci_runs::role::Role::Landing {
         return Err(CliError::usage(format!("--landing needs a branch; `{git_ref}` is not one a landing can run on.")).with_hint(hint));
     }
     if a.landing {
         lands_as_it_is(&root, &git_ref, a.main.as_deref())?;
     }
-    let max = crate::wait::parse_duration(&a.max).map_err(|e| CliError::usage(e).with_hint(hint))?;
     // One end for everything this command waits for and asks. A builder's trial begins it when its turn has come.
     let mut begun = crate::wait::begin(max);
     let waits = a.trial.is_some() || !crate::ci_runs::role::of_dispatch(&git_ref, a.landing).goes_first();
@@ -220,8 +221,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         // User decision 759 (3): after a red trial, this trial is that run's failed-only round first; the whole trial follows once a
         // round is green. The runs are read with the failed-first guard's own reader; unreadable runs leave the whole trial (logged).
         let round = if dispatch_guards::takes_since_run(&a.workflow, &read) && !inputs.iter().any(|i| i.starts_with("since_run=")) {
-            let mut http = CurlHttp;
-            let mut client = crate::ci_runs::client::Client::new(&mut http, &a.server, &a.repo, &token);
+            let mut client = crate::ci_runs::client::Client::new(&mut begun.http, &a.server, &a.repo, &token);
             match dispatch_guards::read_train(&mut client, &a.workflow, &trial_ref) {
                 Ok(runs) => dispatch_guards::trial_round(&runs),
                 Err(e) => {
@@ -259,7 +259,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             .iter()
             .filter_map(|i| i.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
             .collect();
-        let with = landing::with_real_landing_base(&mut CurlHttp, &target, &root, &a.workflow, &git_ref, a.landing, pairs.clone());
+        let with = landing::with_real_landing_base(&mut begun.http, &target, &root, &a.workflow, &git_ref, a.landing, pairs.clone());
         inputs.extend(with[pairs.len()..].iter().map(|(k, v)| format!("{k}={v}")));
     }
     let mut req = dispatch::parse_request(
@@ -277,7 +277,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     }
     // The guard, before anything waits or is sent: failed-first on any branch (user decision 759); `dispatch_guards::applies` picks it.
     let guards = if trial.is_none() {
-        train_guards(a, &root, &read, &token, &req)?
+        train_guards(a, &mut begun.http, &root, &read, &token, &req)?
     } else {
         Vec::new()
     };
@@ -323,10 +323,10 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             );
             let Some(id) = dispatch_id else {
                 if let Some(why) = doubt {
-                    return Err(not_known(
-                        &format!("whether {} was dispatched is not known: {why}", req.workflow),
-                        &req.git_ref,
-                    ));
+                    return Err(dispatch::perhaps_sent(&format!(
+                        "whether {} was dispatched is not known: {why}",
+                        req.workflow
+                    )));
                 }
                 eprintln!(
                     "::warning::dispatch: {} declares no {} input, so its run cannot be found by a token; add the input and its run-name line (guard A6)",
@@ -363,7 +363,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
                 )),
                 Err(why) => {
                     eprintln!("::error::dispatch: {sent} {why}. Do not dispatch again.");
-                    Err(not_known(&why, &req.git_ref))
+                    Err(dispatch::perhaps_sent(&why))
                 }
             }
         }
@@ -373,20 +373,14 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         }
         Ok(dispatch::Dispatched::ServiceDown { last }) => Err(CliError::failure(format!("not dispatched: {last}."))
             .with_hint("Wait until Gitea answers (the ::error:: line above names it), then dispatch again.")),
-        Ok(dispatch::Dispatched::StillBusy { last }) => Err(CliError::failure(format!("not dispatched: the runner stayed busy ({last})."))
-            .with_hint("Wait for that run with `./dev wait --ci-run <id> --max <duration>`, then dispatch again.")),
+        Ok(dispatch::Dispatched::StillBusy { last }) => Err(CliError::failure(format!("not dispatched: {last}.")).with_hint(
+            "Wait for what it names (a run: `./dev wait --ci-run <id> --max <duration>`), or give a longer --max, then dispatch again.",
+        )),
         Err(e) => {
             eprintln!("::error::dispatch: {e}");
             Err(CliError::failure(e).with_hint("Check the workflow name, GITEA_TOKEN's scope and the network."))
         }
     }
-}
-
-/// A dispatch whose run nobody has seen. `./dev land` knows it by [`dispatch::PERHAPS_SENT`], and says then that nothing is sent again.
-fn not_known(why: &str, git_ref: &str) -> CliError {
-    eprintln!("{}{git_ref}", dispatch::PERHAPS_SENT);
-    CliError::new(Exit::NotMeasured, format!("{why}."))
-        .with_hint("Do not dispatch again: look for the run in Gitea's Actions list by `[dispatch <id>]` in its title.")
 }
 
 /// Takes a builder trial's turn in the queue ([`dispatch_queue`]): joins it, waits for the turn (printing its place and what it waits
@@ -454,6 +448,7 @@ fn wait_for_turn(
 /// (exit 4, or 6 when the guard could not look).
 fn train_guards(
     a: &Args,
+    http: &mut dyn crate::http::Http,
     root: &std::path::Path,
     read: dispatch::ReadWorkflow<'_>,
     token: &str,
@@ -467,7 +462,7 @@ fn train_guards(
     let overrides = dispatch_guards::Overrides {
         full_anyway: a.full_anyway.as_deref(),
     };
-    dispatch_guards::check_train(&mut CurlHttp, &target, root, read, req, overrides, &mut std::io::stderr()).map_err(|s| {
+    dispatch_guards::check_train(http, &target, root, read, req, overrides, &mut std::io::stderr()).map_err(|s| {
         CliError::new(if s.not_measured { Exit::NotMeasured } else { Exit::Refused }, s.message)
             .with_hint("The ::error:: line above names the next step.")
     })

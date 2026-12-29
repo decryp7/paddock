@@ -303,6 +303,8 @@ pub enum Rule54 {
     Red(String),
     /// Not measured (why).
     NotMeasured(String),
+    /// Not measured, and a run of an app was sent, or may have been, that nobody has seen (why).
+    PerhapsSent(String),
 }
 
 /// A failed-only round that is due: the red run it reruns, and the commit the branch's last full red run tested.
@@ -2170,6 +2172,14 @@ fn rule54(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str, run:
                 StopKind::Red,
                 lines,
                 "a release run is red: the branch's author fixes it; nothing was pushed to main",
+            )),
+            Rule54::PerhapsSent(why) => Err(stop(
+                Step::Rule54,
+                StopKind::NotMeasured,
+                why,
+                format!(
+                    "don't dispatch or land again yet: look on the server's Actions page for the run with the dispatch id above in its title. When it is there, wait until it ends: `./dev land {branch}` starts another one. When it is not there although the server answers well, run `./dev land {branch}` again"
+                ),
             )),
             Rule54::NotMeasured(why) => Err(stop(
                 Step::Rule54,

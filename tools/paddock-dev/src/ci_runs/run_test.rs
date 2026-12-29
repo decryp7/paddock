@@ -337,10 +337,7 @@ pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
     let given = |v: &Option<String>| v.clone().unwrap_or_default();
     let (os, stress) = (a.os.ok_or("--os is required")?, a.stress.ok_or("--stress is required")?);
     check_stress(stress, MAX_STRESS)?;
-    let max = crate::wait::parse_duration(&a.max)?;
-    if max.is_zero() || max > crate::wait::MAX_LIMIT {
-        return Err(format!("--max {} is out of range: use 1s to 24h", crate::wait::fmt_duration(max)));
-    }
+    let max = super::dispatch::max_of(&a.max)?;
     let git_ref = branch(&a.git_ref)?;
     refuse_own_tool(a, &git_ref)?;
     Ok(Request {
@@ -1308,8 +1305,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
         Ok(crate::queue::ports::Sent::Yes { run }) => run,
         Ok(crate::queue::ports::Sent::Busy(why)) => {
             end("not dispatched");
-            return Err(CliError::failure(format!("not dispatched: {why}."))
-                .with_hint("The runner stayed busy for --max; run it again later or with a longer --max."));
+            return Err(CliError::failure(format!("not dispatched: {why}.")).with_hint("Run it again later or with a longer --max."));
         }
         Ok(crate::queue::ports::Sent::Refused { why, .. }) => {
             end("not dispatched");
@@ -1317,8 +1313,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
         }
         Ok(crate::queue::ports::Sent::Lost(why)) => {
             end("not measured");
-            return Err(CliError::failure(format!("{why}."))
-                .with_hint("Do not dispatch again: find the run with the dispatch id in its title on the server's Actions page."));
+            return Err(crate::ci_runs::dispatch::perhaps_sent(&why));
         }
         Err(e) => {
             end("not dispatched");

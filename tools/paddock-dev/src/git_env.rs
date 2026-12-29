@@ -54,7 +54,7 @@ pub fn program(program: &str) -> Command {
 /// no reader at all. Measured with git 2.98 over the forms in the test below; each of these changed at least one of them.
 ///
 /// `diff.external` has no neutral value, so a `git diff` whose lines are read says `--no-ext-diff --no-textconv` ([`crate::git_diff::DIFF_FLAGS`]).
-pub const PLAIN: [&str; 20] = [
+pub const PLAIN: [&str; 24] = [
     // `grep -l`, `diff`, `branch`, `status --short` with `always`: escape codes in the names and lines. No file has such a name, so the
     // planner found no reader of anything. `color.ui` alone is not enough, because the narrower key wins.
     "color.ui=false",
@@ -71,6 +71,18 @@ pub const PLAIN: [&str; 20] = [
     "grep.patternType=basic",
     // `status`, `diff` with a file monitor that says "nothing changed": a changed file and a new one are left out. Git looks by itself.
     "core.fsmonitor=false",
+    // The next four, with the one above, are all of git's settings that let `status` believe its index instead of the files (git-config(1) of
+    // 2.98, each tried; `feature.manyFiles` switches the first of them on, a split index hides nothing). All that git remembers stands in the
+    // index, so a look with a new one ([`crate::git::Git::told_not_to_look`]) needs none of them.
+    // `status` with a list of new files from an earlier look: git believes it while the folder's time and size are the same, in whole seconds
+    // unless `core.useNanosec` is set. So a file that came in the same second is left out. Git drops the list from the index then.
+    "core.untrackedCache=false",
+    // `status` with `minimal`: another file of the same size and time in a file's place.
+    "core.checkStat=default",
+    // `status` with `false`: a file with other content, whose size is the same and whose time was put back.
+    "core.trustctime=true",
+    // `checkout` and `worktree add` with `true` mark what they write, and no later `status` looks at a marked file.
+    "core.ignoreStat=false",
     // `branch`, `tag` with `always`: many names in one line. It wins over `column.branch` and `column.tag`.
     "column.ui=never",
     // `log --format=...` with `true`: "Good signature" and the key stand before each answer.
@@ -286,9 +298,9 @@ mod tests {
         let tried: std::collections::BTreeSet<&str> = table.iter().map(|row| row.0).collect();
         let left: Vec<_> = told
             .symmetric_difference(&tried)
-            .filter(|k| **k != "core.fsmonitor" && (cfg!(unix) || **k != "log.showSignature"))
+            .filter(|k| !k.starts_with("core.") && (cfg!(unix) || **k != "log.showSignature"))
             .collect();
-        assert!(left.is_empty(), "each has a row, the file monitor a test of its own: {left:?}");
+        assert!(left.is_empty(), "each has a row, or a test of its own: {left:?}");
         for (n, (key, value, folder, args)) in table.into_iter().enumerate() {
             let home = format!("home{n}");
             let config = d.path().join(&home).join("home/.gitconfig");
@@ -339,6 +351,101 @@ mod tests {
         assert_eq!(run(&status), "", "the control: a plain git believes the monitor");
         let ours: Vec<&str> = plain_args().chain(status).collect();
         assert_eq!(run(&ours), " M a.txt\n");
+    }
+
+    /// What git remembers in its index hides a change from a plain `status`. Ours looks at the files.
+    #[cfg(unix)]
+    #[test]
+    fn what_git_remembers_is_not_believed() {
+        use std::os::unix::fs::MetadataExt;
+        // A time long ago: the index is younger, so git takes it for settled.
+        let then = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let back = |path: &std::path::Path| paddock_env::file_time::set_modified(path, then).unwrap();
+        type Git<'a> = &'a dyn Fn(&[&str]) -> String;
+        // The setting, what a person has there, the change, and what `status` says of it.
+        type Case<'a> = (&'a str, &'a str, &'a dyn Fn(&std::path::Path, Git), &'a str);
+        let cases: [Case; 4] = [
+            (
+                "core.untrackedCache",
+                "true",
+                &|repo, git| {
+                    // Whole seconds and as many entries as before: git's default build and a file system that counts none.
+                    git(&["config", "core.checkStat", "minimal"]);
+                    std::fs::write(repo.join(".git/info/exclude"), "ignored\n").unwrap();
+                    std::fs::write(repo.join("ignored"), "").unwrap();
+                    back(repo);
+                    git(&["update-index", "--untracked-cache"]);
+                    git(&["status", "--porcelain"]);
+                    std::fs::remove_file(repo.join("ignored")).unwrap();
+                    std::fs::write(repo.join("new.txt"), "").unwrap();
+                    back(repo);
+                },
+                "?? new.txt\n",
+            ),
+            (
+                "core.checkStat",
+                "minimal",
+                &|repo, _| {
+                    // Both files are there at once, so they have two numbers.
+                    std::fs::write(repo.join("other"), "new").unwrap();
+                    back(&repo.join("other"));
+                    std::fs::rename(repo.join("other"), repo.join("a.txt")).unwrap();
+                },
+                " M a.txt\n",
+            ),
+            (
+                "core.trustctime",
+                "false",
+                &|repo, _| {
+                    let file = repo.join("a.txt");
+                    let changed = || file.metadata().unwrap().ctime();
+                    let before = changed();
+                    // Git compares whole seconds.
+                    while changed() == before {
+                        std::fs::write(&file, "new").unwrap();
+                        back(&file);
+                    }
+                },
+                " M a.txt\n",
+            ),
+            (
+                "core.ignoreStat",
+                "true",
+                &|repo, git| {
+                    std::fs::remove_file(repo.join("a.txt")).unwrap();
+                    git(&["checkout", "-q", "HEAD", "--", "a.txt"]);
+                    std::fs::write(repo.join("a.txt"), "longer").unwrap();
+                },
+                " M a.txt\n",
+            ),
+        ];
+        for (key, value, change, says) in cases {
+            // First every git is a plain one, then every git is ours.
+            for ours in [false, true] {
+                let d = tempfile::tempdir().unwrap();
+                let repo = d.path().join("repo");
+                std::fs::create_dir_all(&repo).unwrap();
+                let git = |args: &[&str]| {
+                    let out = paddock_testkit::TestCommand::new_in("git", &d.path().join("home"))
+                        .current_dir(&repo)
+                        .args(plain_args().filter(|_| ours))
+                        .args(args)
+                        .output()
+                        .unwrap();
+                    assert!(out.status.success(), "{key} {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+                    String::from_utf8(out.stdout).unwrap()
+                };
+                git(&["init", "-q", "-b", "main"]);
+                std::fs::write(repo.join("a.txt"), "old").unwrap();
+                back(&repo.join("a.txt"));
+                git(&["add", "."]);
+                git(&["commit", "-q", "-m", "one"]);
+                git(&["config", key, value]);
+                change(&repo, &git);
+                let wanted = if ours { says } else { "" };
+                assert_eq!(git(&["status", "--porcelain"]), wanted, "{key}={value}, ours: {ours}");
+            }
+        }
     }
 
     /// Whoever starts git, by its name or as whatever program it was given, tells it [`PLAIN`] before the caller's own words.

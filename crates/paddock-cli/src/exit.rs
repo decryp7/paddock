@@ -17,13 +17,15 @@ pub enum Exit {
     NotMeasured = 6,
     /// The check looked but its positive control failed, or it crashed (ADR 0089); beats every other code.
     CheckBroken = 7,
+    /// A change was asked for and may have happened, but its answer got lost: look for it before you ask again.
+    PerhapsDone = 8,
     /// Stopped by Ctrl+C or SIGTERM (128 + SIGINT).
     Interrupted = 130,
 }
 
 impl Exit {
     /// Every code.
-    pub const ALL: [Exit; 9] = [
+    pub const ALL: [Exit; 10] = [
         Exit::Ok,
         Exit::Failure,
         Exit::Usage,
@@ -32,12 +34,18 @@ impl Exit {
         Exit::Findings,
         Exit::NotMeasured,
         Exit::CheckBroken,
+        Exit::PerhapsDone,
         Exit::Interrupted,
     ];
 
     /// The number for `std::process::exit`.
     pub fn code(self) -> i32 {
         self as i32
+    }
+
+    /// The code that a program ended with, as one of ours. `None`: a number that none of our commands gives, so nobody knows what it means.
+    pub fn of_code(code: i32) -> Option<Exit> {
+        Exit::ALL.into_iter().find(|e| e.code() == code)
     }
 
     /// A short name for the JSON error object and for `--help` text.
@@ -51,6 +59,7 @@ impl Exit {
             Exit::Findings => "findings",
             Exit::NotMeasured => "not-measured",
             Exit::CheckBroken => "check-broken",
+            Exit::PerhapsDone => "perhaps-done",
             Exit::Interrupted => "interrupted",
         }
     }
@@ -68,6 +77,9 @@ impl Exit {
                 "the check did not look (tool missing, precondition false, incomplete), so nothing is proven"
             }
             Exit::CheckBroken => "the check is broken (its positive control failed, or it crashed)",
+            Exit::PerhapsDone => {
+                "perhaps done, its answer got lost: look for it before you run this again"
+            }
             Exit::Interrupted => "stopped by Ctrl+C",
         }
     }
@@ -80,7 +92,13 @@ mod tests {
     #[test]
     fn the_numbers_are_a_stable_contract() {
         let codes: Vec<i32> = Exit::ALL.iter().map(|e| e.code()).collect();
-        assert_eq!(codes, [0, 1, 2, 3, 4, 5, 6, 7, 130]);
+        assert_eq!(codes, [0, 1, 2, 3, 4, 5, 6, 7, 8, 130]);
+        assert!(
+            Exit::ALL
+                .iter()
+                .all(|e| Exit::of_code(e.code()) == Some(*e))
+        );
+        assert_eq!((Exit::of_code(101), Exit::of_code(-1)), (None, None));
         let mut names: Vec<&str> = Exit::ALL.iter().map(|e| e.name()).collect();
         names.sort();
         names.dedup();
