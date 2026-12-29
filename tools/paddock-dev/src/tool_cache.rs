@@ -596,7 +596,7 @@ pub fn self_exe_of(exe: &Path) -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::NOBODY;
+    use paddock_testkit::process::NOBODY;
     use std::time::Duration;
 
     fn fake_tool(home: &Path, entry: &str, name: &str) -> PathBuf {

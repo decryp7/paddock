@@ -416,7 +416,7 @@ fn a_live_owner_whose_start_time_reads_a_little_apart_keeps_its_profile() {
 fn an_owner_without_a_start_time_is_judged_by_its_pid() {
     assert!(owner_presence(std::process::id(), None).may_be_alive());
     assert!(
-        !owner_presence(i32::MAX as u32 - 1, None).may_be_alive(),
+        !owner_presence(paddock_testkit::process::NOBODY, None).may_be_alive(),
         "no such process"
     );
 }

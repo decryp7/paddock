@@ -469,15 +469,25 @@ fn holder_pid(root: &Path, id: SlotId) -> Value {
 
 /// Whether the holder's lifeline still runs, asked once per look (ER-51, rule 89): `pid` is `paddock_env::lifeline`'s, the test process
 /// that started this holder through the programs above it (every test command names it; production never does, and then this always
-/// answers yes). Its identity is taken here, once, while it is waiting on the command that started this holder; a pid already gone
-/// means the test ended first, so the hold ends at its first look. From then on the identity decides, never the bare pid (rule 53):
-/// only a confirmed end counts (`has_ended`), so a process table that cannot be read keeps the slot.
+/// answers yes). Its identity is taken here, once, while it is waiting on the command that started this holder. From then on the identity
+/// decides, never the bare pid (rule 53): only a confirmed end counts (`has_ended`), so a process table that cannot be read keeps the slot.
+/// Without an identity the pid is asked about at each look: one already gone means the test ended first, so the hold ends at its first look,
+/// and one that can't be looked at keeps the slot too.
 fn lifeline(pid: Option<u32>) -> impl FnMut() -> bool {
-    let id = pid.map(paddock_proc::ProcessId::of);
-    move || match id {
+    lifeline_by(pid, paddock_proc::ProcessId::of, paddock_proc::presence)
+}
+
+/// [`lifeline`] with the reader of an identity and the look at a bare pid given (the tests' own can fail to read).
+fn lifeline_by(
+    pid: Option<u32>,
+    identity: fn(u32) -> Option<paddock_proc::ProcessId>,
+    look: fn(u32) -> paddock_proc::Presence,
+) -> impl FnMut() -> bool {
+    let held = pid.map(|pid| (pid, identity(pid)));
+    move || match held {
         None => true,
-        Some(None) => false,
-        Some(Some(id)) => !id.has_ended(),
+        Some((pid, None)) => look(pid).may_be_alive(),
+        Some((_, Some(id))) => !id.has_ended(),
     }
 }
 
@@ -699,7 +709,23 @@ mod tests {
     fn the_lifeline_is_alive_while_its_process_runs_and_absent_means_always() {
         assert!(lifeline(None)(), "no lifeline: the other ends decide");
         assert!(lifeline(Some(std::process::id()))(), "this test process runs");
-        assert!(!lifeline(Some(crate::NOBODY))(), "a pid nobody holds: the starter is gone");
+        assert!(
+            !lifeline(Some(paddock_testkit::process::NOBODY))(),
+            "a pid nobody holds: the starter is gone"
+        );
+        use paddock_proc::Presence::{Gone, Running, Unknown};
+        for (look, alive) in [(Gone, false), (Running, true), (Unknown, true)] {
+            let seen: fn(u32) -> paddock_proc::Presence = match look {
+                Gone => |_| Gone,
+                Running => |_| Running,
+                Unknown => |_| Unknown,
+            };
+            assert_eq!(
+                lifeline_by(Some(7), |_| None, seen)(),
+                alive,
+                "its start can't be read, and the look says {look:?}"
+            );
+        }
     }
 
     #[test]

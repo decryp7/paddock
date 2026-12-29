@@ -1227,7 +1227,11 @@ mod tests {
         sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
         assert_eq!(ours / 1_000_000, sys.process(pid).unwrap().start_time());
         assert_eq!(start_time(u32::MAX), None, "not a pid_t");
-        assert_eq!(start_time(i32::MAX as u32), None, "no such process");
+        assert_eq!(
+            start_time(paddock_testkit::process::NOBODY),
+            None,
+            "no such process"
+        );
     }
 
     #[cfg(target_os = "macos")]

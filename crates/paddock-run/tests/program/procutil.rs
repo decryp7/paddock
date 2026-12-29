@@ -1,7 +1,6 @@
 //! Real processes under a deadline: nothing here can hang a test run, and nothing is left behind.
 #![allow(dead_code)]
 
-use paddock_proc::command;
 use paddock_proc::{Supervised, guardian};
 use paddock_testkit::{TestCommand, process::PrivateGuard};
 use std::path::{Path, PathBuf};
@@ -314,17 +313,6 @@ pub fn hold_args<'a>(name: &'a str, flag: &'a str, out: &'a str) -> Vec<&'a str>
 /// `run NAME -- sh -c 'echo NAME >> OUT' OUT`
 pub fn echo_args<'a>(name: &'a str, out: &'a str) -> Vec<&'a str> {
     vec![name, "--", "sh", "-c", r#"echo "$1" >> "$0""#, out, name]
-}
-
-/// A process that has already ended: its (now free) pid.
-pub fn dead_pid() -> u32 {
-    let mut c = command("sh")
-        .args(["-c", "exit 0"])
-        .spawn()
-        .expect("spawn sh");
-    let pid = c.id();
-    let _ = c.wait();
-    pid
 }
 
 pub fn now_secs() -> u64 {

@@ -262,16 +262,10 @@ fn the_client_reconnects_with_back_off_on_a_fake_clock() {
 fn a_stale_discovery_file_is_ignored_and_removed() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("agent.json");
-    // A companion that exited: a real process id that is gone.
-    let mut gone = paddock_proc::Supervised::spawn({
-        let mut c = child_command(&path.with_extension("env"));
-        c.arg("exit");
-        c
-    })
-    .unwrap();
-    let pid = gone.id().unwrap();
-    gone.wait();
-    sample(pid).write(&path).unwrap();
+    // The companion that wrote it is gone.
+    sample(paddock_testkit::process::NOBODY)
+        .write(&path)
+        .unwrap();
     let clock = FakeClock::new();
     let client = fake_client(&path, &clock, BackoffPolicy::default());
     let s = client.wait_for(HANG_GUARD, retrying).unwrap();

@@ -1036,14 +1036,6 @@ pub enum Presence {
     Unknown,
 }
 
-/// Whether the process table shows a running process under `pid`. Tests only: it says nothing about which process and maps
-/// "could not look" to "not running", so the public answer for a raw pid is only [`presence`] (rule 53).
-#[cfg(all(test, unix))]
-pub(crate) fn is_alive(pid: u32) -> bool {
-    // conformance: pid-liveness — this is the raw-pid function itself; callers hold a ProcessId
-    presence(pid) == Presence::Running
-}
-
 impl Presence {
     /// Whether the process might run: false only for [`Presence::Gone`]; `Unknown` counts as running. The decision of every
     /// caller that deletes or starts something on "gone".
@@ -2625,14 +2617,10 @@ mod tests {
         while grand.is_none() {
             l.clear();
             assert!(r.read_line(&mut l).unwrap() > 0);
-            grand = lines(&l)
-                .first()
-                .and_then(|p| p.strip_prefix("pid "))
-                .and_then(|p| p.trim().parse::<u32>().ok());
+            grand = crate::testchild::told_in(&l);
         }
         let grand = grand.unwrap();
-        // conformance: pid-liveness — a test of the raw-pid answer itself or of a child this test owns
-        assert!(is_alive(grand) && is_alive(s.id().unwrap()));
+        assert!(grand.confirmed_running() && s.process().unwrap().confirmed_running());
         kill_tree(s.process().unwrap());
         // Both ends of the shared stdout pipe are closed only when the whole tree is dead.
         let mut rest = Vec::new();
@@ -2676,13 +2664,10 @@ mod tests {
         while grand.is_none() {
             l.clear();
             assert!(r.read_line(&mut l).unwrap() > 0);
-            grand = lines(&l)
-                .first()
-                .and_then(|p| p.strip_prefix("pid "))
-                .and_then(|p| p.trim().parse::<u32>().ok());
+            grand = crate::testchild::told_in(&l);
         }
         let root = s.process().unwrap();
-        let grand = ProcessId::of(grand.unwrap()).unwrap();
+        let grand = grand.unwrap();
         assert!(descendants_of(root).unwrap().contains(&grand));
         assert_eq!(
             descendants_of(ProcessId::new(u32::MAX - 1, StartTime::from_micros(1))),

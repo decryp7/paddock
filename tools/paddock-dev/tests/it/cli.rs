@@ -182,7 +182,7 @@ fn self_sweep_holds_removes_a_dead_runs_hold_keeps_the_unreadable_and_answers_in
     let home = tempfile::tempdir().unwrap();
     let held = home.path().join("held");
     std::fs::create_dir_all(&held).unwrap();
-    let dead = crate::NOBODY;
+    let dead = paddock_testkit::process::NOBODY;
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()

@@ -58,13 +58,17 @@ impl Own {
     /// Reads it from the environment; `None`: no session started this process.
     ///
     /// # Errors
-    /// The process it names can't be looked at.
+    /// The process it names has ended or can't be looked at.
     pub fn of(env: &HashMap<String, String>) -> Result<Option<Own>, String> {
         let Some(pid) = env.get(PID) else {
             return Ok(None);
         };
         let pid: u32 = pid.parse().map_err(|_| format!("{PID} is not a number"))?;
-        let id = ProcessId::of(pid).ok_or_else(|| format!("the process {pid} of the session can't be looked at"))?;
+        // conformance: pid-liveness — only the words of the error: the pid gave no identity, so there is none to ask
+        let id = ProcessId::of(pid).ok_or_else(|| match paddock_proc::presence(pid) {
+            Presence::Gone => format!("the process {pid} of the session has ended"),
+            Presence::Running | Presence::Unknown => format!("the process {pid} of the session can't be looked at"),
+        })?;
         Ok(Some(Own {
             process: process(id),
             number: env.get(NUMBER).filter(|n| !n.is_empty()).cloned(),

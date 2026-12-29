@@ -49,6 +49,14 @@ use std::sync::Arc;
 
 use crate::ambient::{Ambient, ambient};
 
+/// The number of a process that surely doesn't run: 2147483647. That of a process that has ended is no substitute: Windows gives it to
+/// somebody else a moment later (CI run 13247).
+///
+/// macOS counts to 99,999, and Linux to 4,194,304 at most. Windows gives out multiples of 4, and this is none. Should it leave out the last
+/// two bits when it looks a number up, it looks for 2147483644, which would need over 500 million numbers in use. Each system answers here as
+/// for a process that is gone: "no such process" (Unix), "invalid parameter" (Windows, where that means the same).
+pub const NOBODY: u32 = i32::MAX.unsigned_abs();
+
 /// Variables copied from the test process when it has them: the toolchain cargo and rustup need to find themselves, and what
 /// Windows needs to start any program. Nothing ambient (no tokens, proxies, `CI`, `GITHUB_*`, `PADDOCK_*`, user variables), except
 /// the restricting ones ([`paddock_env::RESTRICTING`]) when the caller's value restricts (ER-47).

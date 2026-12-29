@@ -3462,7 +3462,12 @@ mod tests {
             answers: vec![],
             urls: vec![],
         };
-        let (r, _) = run(&args(&["--pid", &crate::NOBODY.to_string(), "--max", "5s"]), &files, &mut http, &[]);
+        let (r, _) = run(
+            &args(&["--pid", &paddock_testkit::process::NOBODY.to_string(), "--max", "5s"]),
+            &files,
+            &mut http,
+            &[],
+        );
         assert_eq!(r.unwrap().data["detail"], "not running at the start");
     }
 

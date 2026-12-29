@@ -1631,15 +1631,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(o.outcome, Outcome::TimedOut);
-        let pid: u32 = lines(&o.stdout().shown())
-            .iter()
-            .find_map(|l| l.strip_prefix("pid "))
-            .and_then(|p| p.parse().ok())
+        let helper = crate::testchild::told_in(&o.stdout().shown())
             .expect("the child told its grandchild's pid before the timeout");
         // The pipes reach EOF, and the run returns, a moment before the killed grandchild stops showing as running (Windows
         // ends a process asynchronously): wait on that state with a deadline, as the other tree tests do.
         assert!(
-            crate::testchild::is_gone(pid),
+            crate::testchild::is_gone(helper),
             "the grandchild survived the timeout"
         );
     }
@@ -1750,14 +1747,10 @@ mod tests {
             "the program itself exited cleanly: {:?}",
             o.outcome
         );
-        let pid: u32 = lines(&o.stdout().shown())
-            .iter()
-            .find_map(|l| l.strip_prefix("pid "))
-            .and_then(|p| p.parse().ok())
-            .unwrap();
+        let helper = crate::testchild::told_in(&o.stdout().shown()).unwrap();
         // The pipes reach EOF a moment before the killed helper shows as a zombie: wait for that state (a deadline, not a sleep).
         assert!(
-            crate::testchild::is_gone(pid),
+            crate::testchild::is_gone(helper),
             "the helper that held the pipes was ended with the tree"
         );
         // The limit really ended the helper (after it is gone: one that ran out its lifetime, nothing ended it, writes this file first).

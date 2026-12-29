@@ -358,12 +358,13 @@ fn a_watcher_whose_shell_is_gone_before_it_looks_does_not_begin() {
 #[test]
 fn an_overview_comes_also_when_the_session_is_gone() {
     let mut rig = Rig::new();
-    rig.pid = crate::NOBODY;
+    rig.pid = paddock_testkit::process::NOBODY;
     let page = rig.next(&[]);
-    assert!(
-        page.contains("WATCHER  watches nobody") && page.contains("This session is not watched: the process"),
-        "{page}"
+    let gone = format!(
+        "This session is not watched: the process {} of the session has ended",
+        paddock_testkit::process::NOBODY
     );
+    assert!(page.contains("WATCHER  watches nobody") && page.contains(&gone), "{page}");
     let here = rig.next(&["--here"]);
     assert!(
         here.contains("error: This session is not watched: the process") && !here.contains("WATCHER"),
