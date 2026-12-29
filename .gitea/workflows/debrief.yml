@@ -33,7 +33,7 @@ on:
   # Weekly, Sunday 08:03 UTC+8 (user decision 193, 2026-11-30, ER-33; again under decision 892 of 2026-12-22, which replaced the nightly run of decision
   # 431): the one scheduled FULL run of Debrief, whatever docs/ci-active-apps.toml says (a scheduled run of an app's own workflow plans the app,
   # active_apps::own_full_run). It starts after the Proxmox window and its 05:00 Windows margin, and clear of the nightly's start; it still
-  # yields to a train. There is no daily run that ends with only its plan job green (runs 9525 and 9548 did, and hid 201 broken WebKit tests since
+  # yields to a landing. There is no daily run that ends with only its plan job green (runs 9525 and 9548 did, and hid 201 broken WebKit tests since
   # 2026-11-26). While Debrief is active a push to main that reaches it runs this workflow too; the weekly run is its safety net.
   schedule:
     - cron: "3 0 * * 0" # Sunday 08:03 UTC+8, Windows leg
@@ -143,17 +143,17 @@ jobs:
           matched: ${{ steps.green.outputs.cache-matched-key }}
           saved: n/a
 
-      # A scheduled run ends early while a train's dispatch run is queued or running (ADR 0093 amendment 2026-11-12), and then runs on the
+      # A scheduled run ends early while a landing's dispatch run is queued or running (ADR 0093 amendment 2026-11-12), and then runs on the
       # next schedule: never skipped twice in a row, nor past 192 h since its last measured run (looked at only when the cron fires, so two weeks at most; weekly again under decision 892 of 2026-12-22; it was nightly, 36 h, under decision 431). It does not end for an
       # inactive Debrief (user decision 193): the weekly run is what measures an inactive app.
-      - id: train
+      - id: landing
         uses: ./.gitea/actions/schedule-skip
         with:
           workflow: debrief.yml
           max-gap-hours: "192"
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
-      # ER-49, test a commit once: a push to main of a commit that a complete green run of this workflow already tested (the train's
+      # ER-49, test a commit once: a push to main of a commit that a complete green run of this workflow already tested (the landing's
       # dispatch, when main fast-forwards to its head) ends early. Only a full green run with no FLAKY test counts (tag.yml's verdict
       # reader needs one); anything unreadable runs the commit (./dev ci reuse fails open).
       - name: Reuse a full green run of this commit
@@ -174,7 +174,7 @@ jobs:
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
           GREEN: ${{ steps.green.outputs.cache-hit }}
-          TRAIN_SKIP: ${{ steps.train.outputs.skip }}
+          LANDING_SKIP: ${{ steps.landing.outputs.skip }}
           PLAN_TOKEN: ${{ github.token }}
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
           PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
@@ -194,7 +194,7 @@ jobs:
             run=false
             echo "::notice::main has not changed since the last green run ($SHA); skipping."
           fi
-          if [ "$EVENT" = schedule ] && [ "$TRAIN_SKIP" = true ]; then
+          if [ "$EVENT" = schedule ] && [ "$LANDING_SKIP" = true ]; then
             run=false
           fi
           if [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ]; then
@@ -211,7 +211,7 @@ jobs:
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
           # The scope this run declares, printed after every decision above (ADR 0113): what the run did against what a push to main
-          # does, which `./dev ci verdict` compares. A run skipped for a train, an unchanged main, a tagged commit or a reuse ran
+          # does, which `./dev ci verdict` compares. A run skipped for a landing, an unchanged main, a tagged commit or a reuse ran
           # nothing (run=false); a since_run dispatch is a rerun; a run that is not full tests one engine, a full run both.
           # OS-scoped tests (hostTests): this run's macOS tests covered only the packages with OS-specific code when the plan named some;
           # a tag then cannot rest on it (`ci verdict --tag`).
@@ -1652,7 +1652,7 @@ jobs:
 
   # Records a fully green scheduled run for this commit; `plan` skips the next scheduled run while main is unchanged.
   # Never runs when anything failed, so a red commit is retried every night.
-  # A run the plan skipped (main unchanged, or a train in CI) measured nothing and is never marked. Not success(): the bundle job is skipped
+  # A run the plan skipped (main unchanged, or a landing in CI) measured nothing and is never marked. Not success(): the bundle job is skipped
   # while Debrief is not in release preparation, so each need is read by its own result, and the bundle only when the plan asked for it.
   nightly-mark:
     name: nightly-mark

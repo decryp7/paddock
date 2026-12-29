@@ -1,7 +1,7 @@
 // ci-runs-reader: the latest scheduled nightly on main and its red jobs, for the landing hold (user decision 359)
-//! A red nightly holds trains (user decision 359, its second half). The newest finished scheduled `nightly.yml` run on main that measured
+//! A red nightly holds landings (user decision 359, its second half). The newest finished scheduled `nightly.yml` run on main that measured
 //! something ([`latest`]) is read with its red jobs, each with its first error (the failing step's own line, [`super::rule54::read_run`],
-//! the reader rule 54 prints with). `./dev ci landing-held` holds a train's landing while that nightly is red and a red job has no fix
+//! the reader rule 54 prints with). `./dev ci landing-held` holds a landing while that nightly is red and a red job has no fix
 //! fix recorded for it (`./dev ci nightly-ack <job> --fix-branch <b>`, or `--commit <sha>` for a fix that landed and whose branch was deleted, [`record_ack`]), until a later nightly is green ([`judge`]). A fix is recorded by JOB, not by run (decision 932 of 2026-12-23: a new red run has a new id, and a record by run id held up the very fix it was made for): it covers the job in every later red run until its commit is in the tree the red run tested, which means the fix was tried and the job is still red ([`judge_red`]). The judge and the records are generic over a source name (`nightly`, `installers`): a hold has a name, a red run and a fix. The fix's commit is what is recorded; a job whose commit is on main is counted fixed, any other shows "fix pending: <branch>".
 //! `./dev ci fix-items --nightly` files one fix item per red job in the lessons file ([`add_to_lessons`]), and `--weekly` does so for the
 //! newest weekly runs of the inactive apps ([`latest_weekly`]), which hold nothing.
@@ -653,7 +653,7 @@ pub fn lessons_entry(n: &Nightly) -> String {
         n.name(),
         n.sha.get(..9).unwrap_or(&n.sha),
         if is_a_night(&n.workflow) {
-            "each job holds the next train's landing until it has a fix branch (`./dev ci nightly-ack`) or a later nightly is green"
+            "each job holds the next landing until it has a fix branch (`./dev ci nightly-ack`) or a later nightly is green"
         } else {
             "each job is a fix item of its inactive app and holds no landing"
         }

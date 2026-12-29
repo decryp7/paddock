@@ -158,11 +158,6 @@
       },
       {
         "os": "macos-latest",
-        "name": "ci_runs::reservation::",
-        "reason": "a tool or check of the developer's Mac: tested on macOS only, never on a Windows host (user decision 2026-11-22, docs/research/2026-11-22-os-scoped-tests.md section 1)"
-      },
-      {
-        "os": "macos-latest",
         "name": "dev_tool_publish::",
         "reason": "a tool or check of the developer's Mac: tested on macOS only, never on a Windows host (user decision 2026-11-22, docs/research/2026-11-22-os-scoped-tests.md section 1)"
       },

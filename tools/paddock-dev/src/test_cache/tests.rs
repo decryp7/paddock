@@ -266,7 +266,7 @@ fn a_failed_lookup_in_the_record_step_is_named_and_writes_nothing() {
         run: "9265".into(),
         job: "crate (windows-latest)".into(),
         attempt: 1,
-        git_ref: "refs/heads/train/z".into(),
+        git_ref: "refs/heads/feat/z".into(),
         commit: "c0ffee".into(),
         at: NOW,
         os_build: String::new(),
@@ -417,7 +417,7 @@ fn a_record_step_whose_lookup_failed_says_so_and_counts_its_held_records_under_i
         run: "9335".into(),
         job: "crate (ubuntu-latest, 1/3)".into(),
         attempt: 1,
-        git_ref: "refs/heads/train/x".into(),
+        git_ref: "refs/heads/feat/x".into(),
         commit: "c0ffee".into(),
         at: NOW,
         os_build: String::new(),
@@ -474,7 +474,7 @@ fn the_record_line_counts_what_the_leg_did_not_run_and_names_blind_never_and_dir
         run: "1".into(),
         job: "j".into(),
         attempt: 1,
-        git_ref: "refs/heads/train/x".into(),
+        git_ref: "refs/heads/feat/x".into(),
         commit: "c0ffee".into(),
         at: NOW,
         os_build: String::new(),
@@ -596,7 +596,7 @@ fn a_key_whose_lookup_failed_runs_that_target_only_and_the_others_keep_their_ans
         run: "1".into(),
         job: "j".into(),
         attempt: 1,
-        git_ref: "refs/heads/train/x".into(),
+        git_ref: "refs/heads/feat/x".into(),
         commit: "c".into(),
         at: NOW,
         os_build: String::new(),
@@ -976,7 +976,7 @@ fn the_reused_line_names_target_key_and_run() {
 
 #[test]
 fn tags_releases_the_nightly_and_an_off_dispatch_read_nothing() {
-    assert!(read_allowed(&env(&[("GITHUB_REF", "refs/heads/train/x")])).is_ok());
+    assert!(read_allowed(&env(&[("GITHUB_REF", "refs/heads/feat/x")])).is_ok());
     for e in [
         vec![("GITHUB_REF", "refs/tags/v1.0.0")],
         vec![(
@@ -1029,7 +1029,6 @@ fn only_main_and_landing_runs_write_in_ci_and_never_a_rerun() {
     assert!(write_allowed(&env(&landing("0123456789abcdef.full", "refs/heads/ci/x"))).is_err());
     assert!(write_allowed(&env(&landing("0123456789abcdef.full.landing", "refs/heads/trial/ci/x"))).is_err());
     assert!(write_allowed(&env(&ci("refs/heads/main"))).is_ok());
-    assert!(write_allowed(&env(&ci("refs/heads/train/2026-11-26-m"))).is_ok());
     assert!(
         write_allowed(&env(&ci("refs/heads/feat/x"))).is_err(),
         "a branch run reads, never writes"
@@ -1170,6 +1169,14 @@ fn run_facts(git_ref: &str, jobs: &[(&str, bool)]) -> super::trust::RunFacts {
     }
 }
 
+/// [`run_facts`] of a run that was dispatched as a landing.
+fn landing_facts(jobs: &[(&str, bool)]) -> super::trust::RunFacts {
+    super::trust::RunFacts {
+        role: crate::ci_runs::role::Role::Landing,
+        ..run_facts("refs/heads/feat/lands", jobs)
+    }
+}
+
 /// A CI record of `job` in attempt `attempt` of `run`.
 fn ci_rec(run: &str, job: &str, attempt: u64) -> Record {
     Record {
@@ -1181,11 +1188,11 @@ fn ci_rec(run: &str, job: &str, attempt: u64) -> Record {
 }
 
 #[test]
-fn a_record_counts_only_when_its_run_is_a_main_or_train_run_and_its_own_job_succeeded() {
+fn a_record_counts_only_when_its_run_is_a_main_or_landing_run_and_its_own_job_succeeded() {
     use super::trust::Provenance;
     let world = |id: u64, attempt: u64| match (id, attempt) {
         (8635, 1) => Ok(Some(run_facts("refs/heads/main", &[("crate (linux)", true)]))),
-        (8636, 1) => Ok(Some(run_facts("refs/heads/train/x", &[("crate (linux)", true)]))),
+        (8636, 1) => Ok(Some(landing_facts(&[("crate (linux)", true)]))),
         (8637, 1) => Ok(Some(run_facts("refs/heads/feat/branch", &[("crate (linux)", true)]))),
         (8638, 1) => Ok(Some(run_facts("refs/heads/main", &[("crate (linux)", false)]))),
         (8639, 1) => Err("503".to_string()),
@@ -1287,14 +1294,11 @@ fn a_passing_jobs_records_are_trusted_in_a_run_where_another_job_is_red_and_a_fa
     use super::trust::Provenance;
     // Run 8800 ended red (the macOS leg failed), but the Linux leg of the same run passed.
     let p = Provenance::new(|_, _| {
-        Ok(Some(run_facts(
-            "refs/heads/train/x",
-            &[
-                ("crate (ubuntu-latest)", true),
-                ("crate (macos-latest)", false),
-                ("paddock-dev (windows-latest)", true),
-            ],
-        )))
+        Ok(Some(landing_facts(&[
+            ("crate (ubuntu-latest)", true),
+            ("crate (macos-latest)", false),
+            ("paddock-dev (windows-latest)", true),
+        ])))
     });
     assert!(
         p.check(&ci_rec("8800", "crate (ubuntu-latest)", 1)).is_ok(),
@@ -2207,7 +2211,7 @@ fn run_meta() -> RunMeta {
         run: "1".into(),
         job: "j".into(),
         attempt: 1,
-        git_ref: "refs/heads/train/x".into(),
+        git_ref: "refs/heads/feat/x".into(),
         commit: "c".into(),
         at: NOW,
         os_build: String::new(),

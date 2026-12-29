@@ -20,7 +20,7 @@
 //! there. Green only when every planned iteration ran and passed; any failed iteration is red; anything else (no stress summary, fewer
 //! iterations, the job failing outside the tests, no job at all) is not measured, never a pass (ER-33). Exit 0, 5 red, 6 not measured.
 //!
-//! Never on `main` or a train: those runs are what a landing reads, and this one tests a branch's question, not a landing.
+//! Never on `main`: those runs are what a landing reads, and this one tests a branch's question, not a landing.
 
 pub mod new;
 #[cfg(test)]
@@ -123,7 +123,7 @@ pub struct RunTestArgs {
     /// With `--new`: the revision the branch is compared with (default `origin/main`).
     #[arg(long, requires = "new", value_name = "REV")]
     pub base: Option<String>,
-    /// The pushed branch to run on (never `main` or `train/*`).
+    /// The pushed branch to run on (never `main`).
     #[arg(long = "ref", value_name = "BRANCH")]
     pub git_ref: String,
     /// The longest the whole command takes (a busy runner, then the run), for example 2h. The wait always ends.
@@ -275,16 +275,11 @@ fn is_published(http: &mut dyn crate::http::Http, server: &str, token: &str, os:
     }
 }
 
-/// The branch `r` names, or why it is refused: `main` and `train/*` are what a landing reads.
+/// The branch `r` names, or why it is refused: a run on `main` is what a landing reads.
 pub fn branch(r: &str) -> Result<String, String> {
     let b = r.trim().strip_prefix("refs/heads/").unwrap_or(r.trim());
     if b == "main" {
         return Err("--ref main is refused: a run on main is what a landing reads; push a branch and run it there".into());
-    }
-    if b.starts_with("train/") {
-        return Err(format!(
-            "--ref {b} is refused: a train's runs are its landing's; run it on the member's own branch"
-        ));
     }
     if !super::trial::valid_branch(b) {
         return Err(format!("--ref {b:?} is not a branch name (letters, digits, . _ - and /, no `..`)"));
@@ -1278,21 +1273,6 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
                 .with_hint("Run it again with a longer --max.")
         })
     };
-    // The train always goes first (as `ci dispatch`): a train's CI sequence holds the runners while its reservation is held.
-    match super::reservation::wait_real(left(&begun.clock, "the train reservation was free")?, &mut std::io::stderr()) {
-        Ok(super::reservation::Free::Yes { .. }) => {}
-        Ok(super::reservation::Free::StillHeld { holder }) => {
-            end("not dispatched");
-            return Err(
-                CliError::failure(format!("not dispatched: a train's CI sequence holds the runners ({holder})."))
-                    .with_hint("Wait for the train's sequence to end, then run it again; the train always goes first."),
-            );
-        }
-        Err(e) => {
-            end("not dispatched");
-            return Err(CliError::failure(e).with_hint("Set PADDOCK_TRAIN_CI_LOCK_ROOT, or check `./dev places`."));
-        }
-    }
     left(&begun.clock, "the dispatch")?;
     let d = crate::ci_runs::held_dispatch::HeldDispatch {
         target: super::dispatch::Target {

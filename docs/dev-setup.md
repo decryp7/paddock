@@ -75,7 +75,7 @@ and links here.
 | `<dev disk>` | the folder that holds `<dev-targets>` | the parent of `<dev-targets>` |
 | `<trial folder>` | the tool's own clone and askpass program for `trial/*` and `sync/*` refs (`ci dispatch --trial`, `ci trial-prune`, `merge sync-member`) | `--trial-dir`, else git config `paddock.trialDir`, else `PADDOCK_TRIAL_DIR`, else `<dev-targets>/trials` |
 | `<dev disk>/vm-data` | the Tart images `tart-from-home` of the service smoke | `PADDOCK_VM_DATA`, else derived |
-| `<dev disk>/ci/locks/test-machines` | the lock of the test machines (`scripts/vm-lock.sh`) | `PADDOCK_VM_LOCK_ROOT`, else derived |
+| `<dev disk>/ci/locks/test-machines` | a lock folder of the test machines, which are gone; the queue of the trials (`ci-dispatch-queue`) stands beside it | `PADDOCK_VM_LOCK_ROOT`, else derived |
 | the main checkout | `paddock`, with `engineering-playbook` next to it | the folder that holds the git common directory |
 
 The derivation is `tools/paddock-dev/src/places.rs`; scripts ask `./dev places` (`--get <name>` for one folder, `--pinned` to

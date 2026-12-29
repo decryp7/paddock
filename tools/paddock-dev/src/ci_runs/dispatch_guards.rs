@@ -1,8 +1,8 @@
-// ci-runs-reader: ci dispatch's guards read a train's full runs and failed-only rounds, and main's newest nightly and push run
+// ci-runs-reader: ci dispatch's guards read a branch's full runs and failed-only rounds, and main's newest nightly and push run
 //! The guard `./dev ci dispatch` runs before a full dispatch (user, 2026-11-24; decision 932 of 2026-12-23: the green-main and train-audits
-//! guards are deleted, they acted only on `train/*` refs, which no longer exist).
+//! guards are deleted).
 //!
-//! - **failed-first** (ER-10): on any branch (user decision 759; only `train/*` refs before trains ended, decision 709), a full dispatch
+//! - **failed-first** (ER-10): on any branch (user decision 759; before trains ended (decision 709) only on theirs), a full dispatch
 //!   of a workflow that takes `since_run` is refused while the branch's last full run of that workflow is red and no failed-only round
 //!   is green on the branch's current head. The refusal prints the
 //!   exact failed-only command (`--input since_run=<the newest red run>`). The coordinator's override is `--full-anyway "<reason>"`,
@@ -150,7 +150,7 @@ pub fn applies(kind: RunKind, takes_since: bool) -> Applies {
 /// The guards of one dispatch, the one entry point of `ci dispatch` and the landing queue, as [`applies`] picks them: failed-first for a
 /// full run of a workflow that takes `since_run` on any branch, decided by its finding and its override. The JSON rows of the guards that let it go, or the stop.
 #[allow(clippy::too_many_arguments)]
-pub fn check_train(
+pub fn check(
     http: &mut dyn Http,
     target: &Target<'_>,
     root: &std::path::Path,
@@ -177,7 +177,7 @@ pub fn check_train(
     if applies.failed_first {
         let mut client = Client::new(http, server, repo, token);
         let finding = match client.branch_head(&branch) {
-            Ok(Some(head)) => match read_train(&mut client, &req.workflow, &branch) {
+            Ok(Some(head)) => match read_runs(&mut client, &req.workflow, &branch) {
                 Ok(runs) => {
                     let finding = failed_first(&runs, &head, &req.workflow, &branch);
                     match (&finding, red_chain(&runs)) {
@@ -201,9 +201,9 @@ pub fn check_train(
     Ok(rows)
 }
 
-/// One run of a train's workflow, newest first, as the failed-first guard needs it.
+/// One run of a branch's workflow, newest first, as the failed-first guard needs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrainRun {
+pub struct PastRun {
     /// The run's id.
     pub id: u64,
     /// The commit it ran on.
@@ -216,7 +216,7 @@ pub struct TrainRun {
     pub kind: Option<RunKind>,
 }
 
-impl TrainRun {
+impl PastRun {
     /// Whether it says something about its commit.
     fn counted(&self) -> bool {
         self.finished && !self.conclusion.is_empty() && !passed_over(&self.conclusion)
@@ -232,8 +232,8 @@ fn short(sha: &str) -> &str {
     sha.get(..10).unwrap_or(sha)
 }
 
-/// The failed-first guard over a train's runs of `workflow` (newest first) and the branch's current head.
-pub fn failed_first(runs: &[TrainRun], head: &str, workflow: &str, git_ref: &str) -> Finding {
+/// The failed-first guard over a branch's runs of `workflow` (newest first) and the branch's current head.
+pub fn failed_first(runs: &[PastRun], head: &str, workflow: &str, git_ref: &str) -> Finding {
     let mut last_full = None;
     for r in runs {
         match &r.kind {
@@ -256,7 +256,7 @@ pub fn failed_first(runs: &[TrainRun], head: &str, workflow: &str, git_ref: &str
     if full.conclusion == "success" {
         return Finding::Pass(format!("the last full run {} of {workflow} on {git_ref} is green", full.id));
     }
-    let rounds: Vec<&TrainRun> = runs
+    let rounds: Vec<&PastRun> = runs
         .iter()
         .filter(|r| r.id > full.id && matches!(r.kind, Some(RunKind::Since(_))))
         .collect();
@@ -297,15 +297,15 @@ pub fn failed_first(runs: &[TrainRun], head: &str, workflow: &str, git_ref: &str
 }
 
 /// A builder's trial after a red trial (user decision 759 (3)): the red run whose failed-only round the next trial dispatch is, or `None`
-/// for the whole trial. `runs` are the trial ref's runs of the workflow, newest first ([`read_train`] on `trial/<branch>`): the last
+/// for the whole trial. `runs` are the trial ref's runs of the workflow, newest first ([`read_runs`] on `trial/<branch>`): the last
 /// finished trial (a member run) decides; when it is red and no finished failed-only round after it is green, the round reruns the
 /// newest red run of that chain. A cancelled or skipped run counts as neither.
-pub fn trial_round(runs: &[TrainRun]) -> Option<u64> {
+pub fn trial_round(runs: &[PastRun]) -> Option<u64> {
     let last = runs.iter().find(|r| r.kind == Some(RunKind::Member) && r.counted())?;
     if last.conclusion == "success" {
         return None;
     }
-    let rounds: Vec<&TrainRun> = runs
+    let rounds: Vec<&PastRun> = runs
         .iter()
         .filter(|r| r.id > last.id && matches!(r.kind, Some(RunKind::Since(_))) && r.counted())
         .collect();
@@ -317,7 +317,7 @@ pub fn trial_round(runs: &[TrainRun]) -> Option<u64> {
 
 /// The red full run the failed-first guard measures from, and the newest red run of its chain (the full run, or a failed-only round
 /// after it): `None` when the last finished full run is green or there is none.
-pub fn red_chain(runs: &[TrainRun]) -> Option<(&TrainRun, u64)> {
+pub fn red_chain(runs: &[PastRun]) -> Option<(&PastRun, u64)> {
     let full = runs.iter().find(|r| r.kind == Some(RunKind::Full) && r.counted())?;
     if full.conclusion == "success" {
         return None;
@@ -391,9 +391,9 @@ pub fn round_not_needed(root: &std::path::Path, from: &str, to: &str) -> Result<
 }
 
 /// Whether every commit of `from..to` (first parent) cleanly reverts a member's merge: a commit with one parent that names the merge
-/// it pulls (git's `This reverts commit <sha>` line, or the train's own `(merge <sha>)` in the subject) and whose change is exactly the
+/// it pulls (git's `This reverts commit <sha>` line, or a train's own `(merge <sha>)` in the subject) and whose change is exactly the
 /// inverse of that merge's change against its first parent (the same files, the same removed and added lines). `Ok(None)` when one is
-/// not, or there is no commit; `Err` when git cannot tell (a commit missing here: fetch the train first).
+/// not, or there is no commit; `Err` when git cannot tell (a commit missing here: fetch the branch first).
 pub fn clean_reverts(root: &std::path::Path, from: &str, to: &str) -> Result<Option<String>, String> {
     let git = crate::git::Git::new(root);
     let range = format!("{from}..{to}");
@@ -451,7 +451,7 @@ pub fn clean_reverts(root: &std::path::Path, from: &str, to: &str) -> Result<Opt
     Ok(Some(said.join("; ")))
 }
 
-/// The merges a train's own pull-out names in its subject: `revert: pull <branch> (merge <sha>) from <train>`.
+/// The merges an old train's own pull-out names in its subject: `revert: pull <branch> (merge <sha>) from <train>`.
 fn merge_named(message: &str) -> Vec<String> {
     let first = message.lines().next().unwrap_or("");
     first
@@ -621,9 +621,9 @@ pub(super) fn newest_night(client: &mut Client, scheduled: bool) -> Result<Optio
     Ok(ended_red)
 }
 
-/// The train's runs of `workflow` on `branch`, newest first, down to and including its last finished full run; each run's kind read
+/// The runs of `workflow` on `branch`, newest first, down to and including its last finished full run; each run's kind read
 /// from its token, else from its plan job's mode line.
-pub fn read_train(client: &mut Client, workflow: &str, branch: &str) -> Result<Vec<TrainRun>, String> {
+pub fn read_runs(client: &mut Client, workflow: &str, branch: &str) -> Result<Vec<PastRun>, String> {
     let mut out = Vec::new();
     let query = format!("event=workflow_dispatch&branch={}", encode_path(branch));
     for page in 1..=PAGES {
@@ -637,7 +637,7 @@ pub fn read_train(client: &mut Client, workflow: &str, branch: &str) -> Result<V
             };
             let full = kind == Some(RunKind::Full) && r.finished() && !passed_over(&r.conclusion);
             let unknown = kind.is_none() && r.finished();
-            out.push(TrainRun {
+            out.push(PastRun {
                 id: r.id,
                 head: r.head_sha.clone(),
                 finished: r.finished(),

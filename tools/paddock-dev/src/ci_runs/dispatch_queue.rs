@@ -1,19 +1,14 @@
 //! The trial queue of `./dev ci dispatch --trial` (user decision 390, 2026-12-12): one shared queue in front of the runners.
 //!
 //! **Why.** Train bk's rule 54 took about 12 h because builder trials took the runners between its apps, and four trials gave up after 2
-//! to 3 h of `--max` spent waiting in `yield_to_trains` and the reservation wait. A wait for a turn is not run time.
+//! to 3 h of `--max` spent waiting. A wait for a turn is not run time.
 //!
 //! **Order.** Runs that go first ([`super::dispatch::goes_first`]: a landing run, the throwaway ref of rule 54) are never queued. A
 //! builder's trial (`trial/<branch>`) is admitted only when
 //! 1. no run that goes first is queued or running, on any workflow (the shared runners are one machine each),
-//! 2. no train CI sequence holds the local reservation ([`super::reservation::Held`], which covers the gaps between the workflows of a
-//!    sequence, when no train run exists yet),
-//! 3. it is first in line among the trials of this machine, and
-//! 4. fewer than [`TRIAL_CAP`] trials run: the unfinished `trial/*` runs on the server plus the trials this machine admitted whose run
+//! 2. it is first in line among the trials of this machine, and
+//! 3. fewer than [`TRIAL_CAP`] trials run: the unfinished `trial/*` runs on the server plus the trials this machine admitted whose run
 //!    is not on the server yet.
-//!
-//! A trial under `trial/sync/` is an integrator's member trial (train work, decision 390 names builder trials): it is neither queued nor
-//! counted.
 //!
 //! **Max.** The wait for a turn is bounded by no `--max`: it ends only at [`TURN_BACKSTOP`] (ER-32) or when the CI server cannot be read.
 //! `--max` counts from the admission: the runner-busy wait, the health hold and the search for the run all start their clock when the
@@ -30,11 +25,10 @@
 //! **Common practice (ER-37).** GitHub's merge queue and Bors both queue in order of arrival, run a bounded number of groups at once
 //! (GitHub: `max_entries_to_build`, Bors: one batch) and let a failing or departed entry leave the queue without blocking the ones
 //! behind. This is the same shape on the machine's lock files: first in, first out; a cap of two builds; a departed holder's entry is
-//! dropped. Trains rank above it, as a merge queue ranks above ordinary pull requests.
+//! dropped. A landing ranks above it, as a merge queue ranks above ordinary pull requests.
 
 use super::client::{Client, RunInfo};
 use super::dispatch::{Dispatched, Target, goes_first, unfinished_runs};
-use super::reservation::Held;
 use crate::health::{Health, wait_held};
 use crate::http::Http;
 use crate::wait::{Clock, Outcome, Poll, Probe, fmt_duration};
@@ -54,19 +48,20 @@ pub const TRIAL_CAP: usize = 2;
 /// The ending of a ticket's file name.
 const SUFFIX: &str = ".ticket";
 
-/// What `PADDOCK_CI_QUEUE_ROOT` names, else `ci-dispatch-queue` beside the train reservation's folder.
+/// What `PADDOCK_CI_QUEUE_ROOT` names, else `ci-dispatch-queue` beside the test machines' lock folder (`./dev places --get lock-root`).
 pub fn queue_root() -> Option<PathBuf> {
     let env = crate::process_env::var;
     if let Some(p) = Settings::new(&EnvFn(&env)).get(PADDOCK_CI_QUEUE_ROOT) {
         return Some(PathBuf::from(p));
     }
-    super::reservation::lock_root()?.parent().map(|p| p.join("ci-dispatch-queue"))
+    let from = std::env::current_dir().ok()?;
+    let layout = crate::places::Layout::derive(&from, &env, false);
+    layout.lock_root.ok()?.parent().map(|p| p.join("ci-dispatch-queue"))
 }
 
-/// Whether a ref is a builder's trial: `trial/<branch>`, not an integrator's `trial/sync/...` member trial.
-pub fn is_builder_trial(git_ref: &str) -> bool {
-    let r = git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref);
-    r.starts_with("trial/") && !r.starts_with("trial/sync/")
+/// Whether a ref is a trial: `trial/<branch>`.
+pub fn is_trial(git_ref: &str) -> bool {
+    git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref).starts_with("trial/")
 }
 
 /// One ticket as its name says it.
@@ -286,8 +281,6 @@ pub struct View {
     pub first_runs: Vec<String>,
     /// Unfinished builder trials on the server: `(id, text)`.
     pub trial_runs: Vec<(u64, String)>,
-    /// The holder of the train CI reservation, when held.
-    pub reservation: Option<String>,
     /// Live tickets other than this one's.
     pub others: Vec<Seen>,
 }
@@ -314,9 +307,6 @@ pub fn decide(view: &View, seq: u64) -> Verdict {
     let waiting = view.others.iter().filter(|s| !s.admitted).count() + 1;
     let admitted: Vec<&Seen> = view.others.iter().filter(|s| s.admitted).collect();
     let mut behind = Vec::new();
-    if let Some(holder) = &view.reservation {
-        behind.push(format!("a train's CI sequence holds the runners ({holder})"));
-    }
     for r in &view.first_runs {
         behind.push(format!("{r} goes first"));
     }
@@ -345,7 +335,6 @@ struct TurnProbe<'a, 'b> {
     client: &'a mut Client<'b>,
     queue: &'a Queue,
     ticket: &'a mut Ticket,
-    reservation: &'a mut dyn Held,
     notes: Vec<String>,
     said: String,
 }
@@ -377,12 +366,7 @@ impl Probe for TurnProbe<'_, '_> {
         }
         let view = View {
             first_runs: runs.iter().filter(|r| goes_first(r)).map(run_text).collect(),
-            trial_runs: runs
-                .iter()
-                .filter(|r| is_builder_trial(r.git_ref()))
-                .map(|r| (r.id, run_text(r)))
-                .collect(),
-            reservation: self.reservation.holder()?,
+            trial_runs: runs.iter().filter(|r| is_trial(r.git_ref())).map(|r| (r.id, run_text(r))).collect(),
             others: scan.live,
         };
         Ok(match decide(&view, self.ticket.seen.seq) {
@@ -410,7 +394,7 @@ impl Probe for TurnProbe<'_, '_> {
     }
 
     fn next_step(&self) -> String {
-        "the queue moves when a trial or a train run finishes: wait for those (`./dev wait --ci-run <id> --max <duration>`), then dispatch again".into()
+        "the queue moves when a trial or a landing run finishes: wait for those (`./dev wait --ci-run <id> --max <duration>`), then dispatch again".into()
     }
 }
 
@@ -423,7 +407,6 @@ pub fn wait_turn(
     target: &Target<'_>,
     queue: &Queue,
     ticket: &mut Ticket,
-    reservation: &mut dyn Held,
     clock: &mut dyn Clock,
     limit: Duration,
     interval: Duration,
@@ -436,7 +419,6 @@ pub fn wait_turn(
         client: &mut client,
         queue,
         ticket,
-        reservation,
         notes: Vec::new(),
         said: String::new(),
     };

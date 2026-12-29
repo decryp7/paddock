@@ -129,7 +129,7 @@ pub fn full_os(env: &dyn Fn(&str) -> Option<String>) -> bool {
         || env("GITHUB_REF").is_some_and(|r| r.starts_with("refs/tags/"))
 }
 
-/// Whether this run measures coverage: the nightly (`os_full`), a release's gates and a tag. A train, a branch, a pull request and a push
+/// Whether this run measures coverage: the nightly (`os_full`), a release's gates and a tag. A landing, a branch, a pull request and a push
 /// to main run plain nextest, so the Linux tests of the `crate` job are cacheable like every other leg (user decision 2026-11-26, ADR 0116
 /// D4 amended; ci.yml's `crates` job guards its coverage step with the same three conditions, and a conformance test keeps them equal).
 pub fn coverage_run(env: &dyn Fn(&str) -> Option<String>) -> bool {
@@ -395,8 +395,8 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
 }
 
 /// Whether this run wants the WebKit tests and the reference apps' end-to-end jobs: a tag, the nightly, or a manual run that asked for
-/// them (`PLAN_WEBKIT`, from ci.yml's `webkit` input). Never a branch, a train or a push to main (user, 2026-11-24: the nightly is
-/// their net; a complete train run does not need them).
+/// them (`PLAN_WEBKIT`, from ci.yml's `webkit` input). Never a branch, a landing or a push to main (user, 2026-11-24: the nightly is
+/// their net; a complete landing run does not need them).
 pub fn wants_webkit(env: &dyn Fn(&str) -> Option<String>) -> bool {
     if env("PLAN_WEBKIT").is_some_and(|v| !v.is_empty()) {
         return true;
@@ -441,10 +441,10 @@ pub struct BaseInput<'a> {
     pub reference: &'a str,
     /// The `base` input of a manual run.
     pub input_base: &'a str,
-    /// The `landing_base` input of a train's landing run (ADR 0117 WP-8): the base `./dev ci dispatch --landing` chose (a complete green run or a green landing run of its own diff), which
+    /// The `landing_base` input of a landing run (ADR 0117 WP-8): the base `./dev ci dispatch --landing` chose (a complete green run or a green landing run of its own diff), which
     /// the run's diff starts at. Unlike `input_base` it does not make the run a member run.
     pub landing_base: &'a str,
-    /// Whether the run is a landing by its role ([`crate::ci_runs::role::of_env`]: a train ref, or a dispatch of a branch whose token
+    /// Whether the run is a landing by its role ([`crate::ci_runs::role::of_env`]: a dispatch of a branch whose token
     /// declares one). Only `./dev ci dispatch --landing` computes a `landing_base`, and only it declares a landing, so a `landing_base`
     /// on any other run was typed by hand and is not a base (decision 884 follow-up).
     pub landing: bool,
@@ -1366,7 +1366,7 @@ mod tests {
         let with = |input_base: &str, landing_base: &str, event: &str| {
             choose_base(&BaseInput {
                 event,
-                reference: "refs/heads/train/x",
+                reference: "refs/heads/feat/x",
                 input_base,
                 landing_base,
                 landing: true,
@@ -1526,12 +1526,12 @@ mod coverage_run_tests {
     }
 
     #[test]
-    fn coverage_runs_in_the_nightly_a_release_and_a_tag_and_never_on_a_train_or_a_push() {
+    fn coverage_runs_in_the_nightly_a_release_and_a_tag_and_never_on_a_branch_or_a_push() {
         assert!(coverage_run(&env(&[("PLAN_FULL_OS", "true")])), "the nightly");
         assert!(coverage_run(&env(&[("PLAN_RELEASE", "true")])), "a release's gates");
         assert!(coverage_run(&env(&[("GITHUB_REF", "refs/tags/v1.0.0")])), "a tag");
         assert!(!coverage_run(&env(&[
-            ("GITHUB_REF", "refs/heads/train/2026-11-26-p"),
+            ("GITHUB_REF", "refs/heads/feat/2026-11-26-p"),
             ("GITHUB_EVENT_NAME", "workflow_dispatch")
         ])));
         assert!(!coverage_run(&env(&[

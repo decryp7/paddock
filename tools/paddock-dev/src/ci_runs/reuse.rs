@@ -1,6 +1,6 @@
 // ci-runs-reader: ci reuse: does a full green run already cover this commit (ER-49)
 //! `ci reuse`: whether a push to main ends early because a full green run of the same workflow already tested this exact commit
-//! (the train's own run, when main fast-forwards to the train head). ER-49: test a commit once.
+//! (the branch's own run, when main fast-forwards to the branch head). ER-49: test a commit once.
 //!
 //! The answer comes only from [`verdict::verdict_excluding`], the one reader of the runs for "is there a full green run of W on
 //! S" (the asking run itself left out: it is still going). Reuse needs more than a green verdict:
@@ -13,7 +13,7 @@
 //! - "complete" has one meaning (ER-15, ADR 0113): the run declared a scope that covers a push to main's (`run_scope`), engines
 //!   included. A run that declares less than that (an engine, an app, a job) is neither reused here nor counted by the verdict
 //!   reader, and `tag.yml` never reads a green verdict that skipped it (the 2026-11-12 schedule-skipped and rerun-only runs counted
-//!   green were the same class). A push to main's scope has no WebKit since 2026-11-24 (the nightly's), so a train's full dispatch
+//!   green were the same class). A push to main's scope has no WebKit since 2026-11-24 (the nightly's), so a landing's full dispatch
 //!   covers it.
 //!
 //! A run that reuses another declares that it ran nothing (`PLAN_REUSE`, `dev plan --ci`), so the reader never counts it; the reused run is the one
@@ -132,7 +132,7 @@ pub fn decide(client: &mut Client, workflow: &str, sha: &str, current: Option<u6
 }
 
 /// [`decide`] with the checkout given. The push's base is searched on main's own line ([`super::green::main_line`]): a
-/// train lands by fast-forward, so the first-parent line of `sha` is the train's and never holds main's previous tips.
+/// branch lands by fast-forward, so the first-parent line of `sha` is the branch's and never holds main's previous tips.
 pub fn decide_with(
     client: &mut Client,
     workflow: &str,

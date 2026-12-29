@@ -1,7 +1,7 @@
 //! The record of a rule 54 run for `./dev ci landing-held` (user decision 271), in the repository's state folder
 //! ([`crate::pre_push::train_split`] keeps the slow-row record the same way), so a landing reads both beside the CI verdict:
 //!
-//! - `<state>/rule54/<train tip sha>.json`: one record per tip, **merged per app**: each app's last finished verdict, run and whether
+//! - `<state>/rule54/<tip sha>.json`: one record per tip, **merged per app**: each app's last finished verdict, run and whether
 //!   its gates were on. A later run of other apps (`--apps`) adds to it and never replaces what it holds (user decision 305).
 //! - `<state>/rule54/<sha>.running.json`: a run has begun and not ended. It is a file of its own, so a run that starts never overwrites a
 //!   finished record. It names its owner (pid and start time, rule 53) and each run it dispatched. A run that dies leaves it behind: while
@@ -10,7 +10,7 @@
 //! - `<state>/rule54/<sha>.lock`: the one lock of the tip, held for the whole run ([`lock`], ER-51): two runs on one tip would write one
 //!   record and push one throwaway.
 //!
-//! A record that is missing, that does not cover an app the train reaches, that holds a not-measured app, or whose green or accepted app ran
+//! A record that is missing, that does not cover an app the branch reaches, that holds a not-measured app, or whose green or accepted app ran
 //! with its gates off is "not held" (ER-33), never a pass.
 
 use super::Row;
@@ -21,10 +21,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-/// What rule 54 says about a train tip, for the landing check.
+/// What rule 54 says about a tip, for the landing check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rule54State {
-    /// The train reaches no app with a release workflow: rule 54 asks nothing of it.
+    /// The branch reaches no app with a release workflow: rule 54 asks nothing of it.
     NotApplicable,
     /// Every reached app is green or accepted (a skipped one has nothing to build).
     Green,
@@ -230,14 +230,14 @@ pub fn finish(state: &Path, sha: &str, rows: &[Row]) -> Result<(), String> {
     }
 }
 
-/// Reads the record of `sha`; `required` are the apps with a release workflow that the train reaches (each must be in it).
+/// Reads the record of `sha`; `required` are the apps with a release workflow that the branch reaches (each must be in it).
 pub fn read(state: &Path, sha: &str, required: &BTreeSet<String>) -> Rule54State {
     let running = running(state, sha).is_some_and(|r| r.going(&ProcessId::presence));
     match entries(state, sha) {
         Ok(Some(all)) => judge(&all, required, running, sha),
         Ok(None) if running => Rule54State::NotHeld(format!("the rule 54 run on {sha} has not finished (interrupted, or still going)")),
         Ok(None) => Rule54State::NotHeld(format!(
-            "rule 54 applies and no run of it is recorded for {sha}: run `./dev ci rule54 --train <train>` on it"
+            "rule 54 applies and no run of it is recorded for {sha}: run `./dev ci rule54 --train <branch>` on it"
         )),
         Err(e) => Rule54State::NotHeld(e),
     }

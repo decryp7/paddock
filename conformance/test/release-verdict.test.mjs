@@ -109,10 +109,10 @@ function installerRuns(cond, { run, apps }) {
   });
 }
 
-/** The installers-gate's decision step, run with bash: its outputs for the gate job's list, the cache hit and the train skip. */
-function gateDecides({ apps, hit = '', trainSkip = '' }) {
+/** The installers-gate's decision step, run with bash: its outputs for the gate job's list, the cache hit and the landing skip. */
+function gateDecides({ apps, hit = '', landingSkip = '' }) {
   const step = stepsOf(job(loadWorkflow('nightly.yml'), 'installers-gate')).find((st) => st.id === 'decide');
-  const out = runSnippet(`${step.run}`, { APPS: apps, HIT: hit, TRAIN_SKIP: trainSkip });
+  const out = runSnippet(`${step.run}`, { APPS: apps, HIT: hit, LANDING_SKIP: landingSkip });
   return Object.fromEntries(out.split('\n').filter((l) => /^(run|apps)=/.test(l)).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
 }
 
@@ -175,9 +175,9 @@ test('one app in release preparation plans only its installer job; a positive co
   const out = gateDecides({ apps: '["pitwall"]' });
   assert.deepEqual(out, { apps: '["pitwall"]', run: 'true' });
   assert.deepEqual(APPS.filter((app) => installerRuns(job(nightly, `installers-${app}`).if, out)), ['pitwall']);
-  // The marker and a train still skip the night for the listed app.
+  // The marker and a landing still skip the night for the listed app.
   assert.equal(gateDecides({ apps: '["pitwall"]', hit: 'true' }).run, 'false');
-  assert.equal(gateDecides({ apps: '["pitwall"]', trainSkip: 'true' }).run, 'false');
+  assert.equal(gateDecides({ apps: '["pitwall"]', landingSkip: 'true' }).run, 'false');
 });
 
 test('an app outside release preparation reads "not built: not in release preparation", a notice; a tag is never excused', () => {
@@ -191,7 +191,7 @@ test('an app outside release preparation reads "not built: not in release prepar
   const nightly = loadWorkflow('nightly.yml');
   for (const app of APPS) {
     const call = stepsUsing(job(nightly, 'installers-verdict'), './.gitea/actions/release-verdict').find((c) => c.with.app === app);
-    assert.equal(expr(call.with['skip-reason']), `needs.installers-gate.result == 'success' && !contains(fromJSON(needs.installers-gate.outputs.apps || '[]'), '${app}') && 'not-preparing' || needs.gate.outputs.train_skip == 'true' && 'train' || ''`, app);
+    assert.equal(expr(call.with['skip-reason']), `needs.installers-gate.result == 'success' && !contains(fromJSON(needs.installers-gate.outputs.apps || '[]'), '${app}') && 'not-preparing' || needs.gate.outputs.landing_skip == 'true' && 'landing' || ''`, app);
   }
 });
 
@@ -213,15 +213,15 @@ test('debrief.yml builds its installers only on its tag, a bundles run or while 
   for (const need of needsOf(job(wf, 'nightly-mark')).filter((n) => n !== 'bundle')) assert.ok(mark.includes(`needs.${need}.result == 'success'`), need);
 });
 
-test('a night ended early for a train in CI warns that it measured nothing, and the nightly passes that reason', () => {
-  const v = verdict({ app: 'dyno', event: 'schedule', planRun: 'false', skipReason: 'train', releaseResult: 'skipped' });
+test('a night ended early for a landing in CI warns that it measured nothing, and the nightly passes that reason', () => {
+  const v = verdict({ app: 'dyno', event: 'schedule', planRun: 'false', skipReason: 'landing', releaseResult: 'skipped' });
   assert.equal(v.ok, true);
   assert.equal(v.level, 'warning');
-  assert.match(v.line, /a train was in CI.*not measured, not green/);
+  assert.match(v.line, /a landing was in CI.*not measured, not green/);
   assert.match(verdict({ app: 'dyno', event: 'schedule', planRun: 'false', releaseResult: 'skipped' }).line, /unchanged since the last nightly/);
   const reasons = withs(loadWorkflow('nightly.yml')).filter((w) => w.with['skip-reason'] !== undefined);
   assert.equal(reasons.length, 4);
-  for (const r of reasons) assert.ok(expr(r.with['skip-reason']).endsWith("|| needs.gate.outputs.train_skip == 'true' && 'train' || ''"), r.where);
+  for (const r of reasons) assert.ok(expr(r.with['skip-reason']).endsWith("|| needs.gate.outputs.landing_skip == 'true' && 'landing' || ''"), r.where);
 });
 
 test('an inactive app: a manual run is NOT MEASURED and fails as such (ER-33), a push only says so, a tag is never excused', () => {

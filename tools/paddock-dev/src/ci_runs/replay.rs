@@ -1139,8 +1139,8 @@ fn server_at(at: &str, branch: &str, head: &str) -> (Fake, Vec<u64>) {
     (f, unfinished)
 }
 
-/// `ci dispatch` of the repository's own `workflow` on `git_ref` against `f`, with a clock that only moves when it sleeps.
-fn dispatch_on(f: &mut Fake, workflow: &str, git_ref: &str) -> (super::dispatch::Dispatched, String) {
+/// `ci dispatch` of the repository's own `workflow` on `git_ref` against `f`, with a clock that only moves when it sleeps; `landing` declares it one.
+fn dispatch_on(f: &mut Fake, workflow: &str, git_ref: &str, landing: bool) -> (super::dispatch::Dispatched, String) {
     struct Steps(std::time::Duration);
     impl crate::wait::Clock for Steps {
         fn elapsed(&self) -> std::time::Duration {
@@ -1156,7 +1156,9 @@ fn dispatch_on(f: &mut Fake, workflow: &str, git_ref: &str) -> (super::dispatch:
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/rule54-demos/.gitea/workflows"),
     ];
     let read = |name: &str| roots.iter().find_map(|r| std::fs::read_to_string(r.join(name)).ok());
-    let req = super::dispatch::parse_request(workflow, git_ref, &[], "10m", Some("15s"), super::dispatch::LocalLanding::none()).unwrap();
+    let mut req =
+        super::dispatch::parse_request(workflow, git_ref, &[], "10m", Some("15s"), super::dispatch::LocalLanding::none()).unwrap();
+    req.landing = landing;
     let target = super::dispatch::Target {
         server: "https://gitea.invalid",
         repo: "example/paddock",
@@ -1177,7 +1179,7 @@ fn a_recorded_trains_rule54_is_dispatched_beside_its_ci_run_and_another_tips_is_
     let at = "2026-12-17T01:06:00Z";
     let (mut f, unfinished) = server_at(at, BU_THROWAWAY, BU_THROWAWAY_HEAD);
     assert_eq!(unfinished, [10475], "the moment holds the train's run and no rule 54 run yet");
-    let (r, log) = dispatch_on(&mut f, "shell-demo-release.yml", BU_THROWAWAY);
+    let (r, log) = dispatch_on(&mut f, "shell-demo-release.yml", BU_THROWAWAY, false);
     assert!(
         matches!(r, Dispatched::Yes { waited, doubt: None } if waited.is_zero()),
         "{r:?}: {log}"
@@ -1185,7 +1187,7 @@ fn a_recorded_trains_rule54_is_dispatched_beside_its_ci_run_and_another_tips_is_
     assert_eq!(f.posted().len(), 1, "one dispatch was sent");
     let other = BU_THROWAWAY.replace("397be9cfa", "8a44698a7");
     let (mut f, _) = server_at(at, &other, BU_THROWAWAY_HEAD);
-    let (r, log) = dispatch_on(&mut f, "shell-demo-release.yml", &other);
+    let (r, log) = dispatch_on(&mut f, "shell-demo-release.yml", &other, false);
     // Decision 783: the dispatcher waits for no run on a runner; it names the one in flight.
     assert!(
         matches!(r, Dispatched::Yes { waited, doubt: None } if waited.is_zero()),
@@ -1198,16 +1200,16 @@ fn a_recorded_trains_rule54_is_dispatched_beside_its_ci_run_and_another_tips_is_
     assert_eq!(f.posted().len(), 1, "one dispatch was sent");
 }
 
-/// The other order on the same runs: at 01:26:30Z both release runs had bundle jobs on the Mac and Windows runners. A dispatch of the
-/// train is sent at once whatever it meets (the server queues, user decisions 606 and 783).
+/// The other order on the same runs: at 01:26:30Z both release runs had bundle jobs on the Mac and Windows runners. A landing's dispatch is
+/// sent at once whatever it meets (the server queues, user decisions 606 and 783).
 #[test]
-fn a_recorded_train_is_dispatched_at_once_whatever_runs_on_the_runners() {
+fn a_landing_is_dispatched_at_once_whatever_the_recorded_runners_run() {
     use super::dispatch::Dispatched;
     let at = "2026-12-17T01:26:30Z";
     for head in [BU_TIP, BU_THROWAWAY_HEAD] {
         let (mut f, unfinished) = server_at(at, BU_TRAIN, head);
         assert!(unfinished.contains(&10478) && unfinished.contains(&10479), "{unfinished:?}");
-        let (r, log) = dispatch_on(&mut f, "ci.yml", BU_TRAIN);
+        let (r, log) = dispatch_on(&mut f, "ci.yml", BU_TRAIN, true);
         assert!(
             matches!(r, Dispatched::Yes { waited, doubt: None } if waited.is_zero()),
             "{head}: {r:?}: {log}"

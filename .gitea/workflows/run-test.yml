@@ -1,7 +1,7 @@
 # One test run N times on one OS's runner (user decision 753): `./dev ci run-test --os <os> --workspace <ws> --filter <filterset>
 # --stress <N> --ref <branch> --max <duration>` dispatches this workflow through the runner-busy guard of `ci dispatch` and reads its
-# log (tools/paddock-dev/src/ci_runs/run_test.rs). Dispatch only: it is no gate, no landing reads it, and the tool refuses main and
-# train/* (a run on them is what a landing reads). The job builds only the named workspace's test binaries and runs
+# log (tools/paddock-dev/src/ci_runs/run_test.rs). Dispatch only: it is no gate, no landing reads it, and the tool refuses main
+# (a run on it is what a landing reads). The job builds only the named workspace's test binaries and runs
 # `cargo nextest run --workspace <flags> --profile ci --retries 0 --stress-count N -E <filter>`, its flags (features, nextest config)
 # printed by `./dev ci nextest-args` from the workspace's contract, as for CI's leg of the workspace (ER-62). The workspace's `ci` profile
 # is the hang guard (its slow-timeouts stop a test that hangs), as in ci.yml's test jobs, with the same setup actions. The inputs are the tool's

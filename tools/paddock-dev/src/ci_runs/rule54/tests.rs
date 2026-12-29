@@ -555,29 +555,29 @@ fn the_release_workflows_come_from_each_apps_declared_contract_and_the_five_are_
 }
 
 #[test]
-fn the_throwaway_is_named_by_the_train_its_tip_and_its_app_set() {
+fn the_throwaway_is_named_by_the_branch_its_tip_and_its_app_set() {
     let tip = "0123456789abcdef0123456789abcdef01234567";
     let set = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     assert_eq!(
-        throwaway_ref("train/2026-12-04-az", tip, &set(&["pitcrew", "dyno"])),
-        "throwaway/rule54-2026-12-04-az-012345678-dyno_pitcrew",
+        throwaway_ref("fix/az", tip, &set(&["pitcrew", "dyno"])),
+        "throwaway/rule54-fix-az-012345678-dyno_pitcrew",
         "the apps are sorted into the name"
     );
     assert_eq!(
-        throwaway_ref("origin/train/x y", tip, &set(&["dyno"])),
+        throwaway_ref("origin/x y", tip, &set(&["dyno"])),
         "throwaway/rule54-x-y-012345678-dyno"
     );
     assert_ne!(
-        throwaway_ref("train/a", tip, &set(&["dyno"])),
-        throwaway_ref("train/a", "f123456789abcdef0123456789abcdef01234567", &set(&["dyno"]))
+        throwaway_ref("feat/a", tip, &set(&["dyno"])),
+        throwaway_ref("feat/a", "f123456789abcdef0123456789abcdef01234567", &set(&["dyno"]))
     );
     // A run of other apps on the same tip never names (so never moves) the ref of an earlier run.
     assert_ne!(
-        throwaway_ref("train/a", tip, &set(&["dyno"])),
-        throwaway_ref("train/a", tip, &set(&["dyno", "pitcrew"]))
+        throwaway_ref("feat/a", tip, &set(&["dyno"])),
+        throwaway_ref("feat/a", tip, &set(&["dyno", "pitcrew"]))
     );
     assert!(crate::ci_runs::trial::valid_branch(&throwaway_ref(
-        "train/we!rd..name",
+        "feat/we!rd..name",
         tip,
         &set(&["dyno", "shell-demo"])
     )));
@@ -667,8 +667,8 @@ fn the_throwaway_commit_is_the_tip_plus_one_change_to_the_active_file_and_is_pus
     let tip = git_in(&work, &["rev-parse", "HEAD"]);
     let g = ToolClone::for_clone(work.clone(), origin.to_str().unwrap());
     let apps = vec!["dyno".to_string(), "pitcrew".to_string()];
-    let git_ref = throwaway_ref("train/x", &tip, &apps);
-    let head = make_throwaway(&g, "train/x", &tip, &git_ref, &apps).unwrap();
+    let git_ref = throwaway_ref("feat/x", &tip, &apps);
+    let head = make_throwaway(&g, "feat/x", &tip, &git_ref, &apps).unwrap();
     assert_eq!(
         git_in(&origin, &["rev-parse", &format!("refs/heads/{git_ref}")]),
         head,
@@ -711,10 +711,10 @@ fn the_tip_of_an_origin_train_is_fetched_never_read_from_a_stale_tracking_ref() 
         old,
         "control: the tracking ref is stale"
     );
-    assert_eq!(train_tip(&work, "origin/main").unwrap(), new, "the tip origin has now");
+    assert_eq!(tip_of(&work, "origin/main").unwrap(), new, "the tip origin has now");
     // A local ref is read as the checkout has it (nothing to fetch).
-    assert_eq!(train_tip(&work, "main").unwrap(), old);
-    assert!(train_tip(&work, "origin/no-such-branch").is_err());
+    assert_eq!(tip_of(&work, "main").unwrap(), old);
+    assert!(tip_of(&work, "origin/no-such-branch").is_err());
 }
 
 // ---- the run of the whole command, with scripted ports ----

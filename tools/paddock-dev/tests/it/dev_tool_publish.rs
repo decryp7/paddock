@@ -500,7 +500,7 @@ fn the_upload_never_starts_what_it_uploads_and_the_build_refuses_the_write_token
 // ---- the CI tier's writer (ADR 0126, decisions 2, 4 and 5): `dev-tool-publish.sh --ci-tier <file>` ----
 
 const CI_SECRET: &str = "ci-write-token-9876543210";
-const TRAIN: &str = "refs/heads/train/2026-11-29-a";
+const LANDS: &str = "refs/heads/feat/lands";
 
 /// What a CI-mode run is given and how its checkout is made.
 struct CiCase<'a> {
@@ -522,7 +522,7 @@ struct CiCase<'a> {
 impl Default for CiCase<'_> {
     fn default() -> Self {
         CiCase {
-            git_ref: TRAIN,
+            git_ref: LANDS,
             role: "landing",
             main: None,
             embedded: None,
@@ -624,7 +624,7 @@ fn no_secrets(r: &CiRun) {
 }
 
 #[test]
-fn a_train_run_uploads_the_binary_then_its_checksum_under_the_hash_and_no_token_is_printed() {
+fn a_landing_run_uploads_the_binary_then_its_checksum_under_the_hash_and_no_token_is_printed() {
     let store = Store::start(BTreeMap::new(), None);
     let r = ci_publish(&store, &CiCase::default());
     assert!(r.run.out.status.success(), "{}\n{}", r.run.stdout(), r.run.stderr());
@@ -752,7 +752,7 @@ fn a_complete_entry_with_other_bytes_is_never_replaced() {
 #[test]
 fn a_run_whose_role_is_not_landing_is_refused_before_anything_is_asked_of_the_store() {
     // The script asks the tool for the run's role (`ci role --is landing`) and tests no branch name itself: a landing on a branch that
-    // is no train (`./dev land`) uploads, and every other role is skipped whatever its ref.
+    // says nothing (`./dev land`) uploads, and every other role is skipped whatever its ref.
     let landing = Store::start(BTreeMap::new(), None);
     let r = ci_publish(
         &landing,
@@ -771,7 +771,6 @@ fn a_run_whose_role_is_not_landing_is_refused_before_anything_is_asked_of_the_st
         ("refs/heads/feat/x", "other"),
         ("refs/tags/v1.0.0", "other"),
         ("refs/heads/trial/x", "trial"),
-        ("refs/heads/train/2026-11-29-a", "other"),
         ("", "other"),
     ] {
         let store = Store::start(BTreeMap::new(), None);

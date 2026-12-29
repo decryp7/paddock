@@ -1,5 +1,5 @@
-// ci-runs-reader: a builder's trial after a red trial reads the trial ref's runs through the failed-first guard's reader (read_train, trial_round), never for a verdict
-use crate::ci_runs::{SERVER, dispatch, dispatch_guards, dispatch_queue, find_root, landing, reservation, token_from, trial};
+// ci-runs-reader: a builder's trial after a red trial reads the trial ref's runs through the failed-first guard's reader (read_runs, trial_round), never for a verdict
+use crate::ci_runs::{SERVER, dispatch, dispatch_guards, dispatch_queue, find_root, landing, token_from, trial};
 use crate::cmd::{Flow, Io};
 use crate::wait::CurlHttp;
 use paddock_cli::{CliError, Exit, Report};
@@ -18,14 +18,14 @@ pub(crate) struct Args {
     /// The branch or tag to run it on.
     #[arg(long = "ref", value_name = "REF", required_unless_present = "trial", conflicts_with = "trial")]
     git_ref: Option<String>,
-    /// The trial before approval (ADR 0098 WP-4): merge this branch's head onto the open train (origin/main when none is open) in
-    /// the tool's own clone, report a conflict or a merge-check finding instead of dispatching, push `trial/<branch>` and
+    /// The trial before approval (ADR 0098 WP-4): merge this branch's head onto origin/main (or --onto) in the
+    /// tool's own clone, report a conflict or a merge-check finding instead of dispatching, push `trial/<branch>` and
     /// dispatch it with `base` = the target's sha; after a red trial it dispatches that run's failed-only round (`since_run`) instead,
     /// and the whole trial once a round is green (user decision 759). The branch's one CI run (rule 50 (a)); the scratch clone lives in
     /// the trial folder (`--trial-dir`, else git config `paddock.trialDir`, else PADDOCK_TRIAL_DIR, else `<dev-targets>/trials`). Needs GITEA_TOKEN with write access.
     #[arg(long, value_name = "BRANCH")]
     trial: Option<String>,
-    /// With --trial: merge onto this ref (for example `origin/train/2026-11-13-8`) instead of the open train.
+    /// With --trial: merge onto this ref (for example `origin/feat/x`) instead of origin/main.
     #[arg(long, value_name = "REF", requires = "trial")]
     onto: Option<String>,
     /// With --trial: the scratch folder, instead of `paddock.trialDir`, PADDOCK_TRIAL_DIR or `<dev-targets>/trials`.
@@ -45,7 +45,7 @@ pub(crate) struct Args {
     inputs: Vec<String>,
     /// The longest that the whole command may take, for example 30m: the wait for the server and for a landing that goes first, the dispatch
     /// and the search for its run. With less than a minute left nothing is sent. Required: the wait always ends. With --trial it counts
-    /// from the dispatch: the wait for the trial's turn in the queue (trains and rule 54 first, two builder trials at once) is bounded by the
+    /// from the dispatch: the wait for the trial's turn in the queue (a landing and rule 54 first, two trials at once) is bounded by the
     /// shared queue backstop and never by --max, and prints its place and what it waits behind (user decision 390).
     #[arg(long, value_name = "DURATION")]
     max: String,
@@ -122,14 +122,12 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     let mut inputs = a.inputs.clone();
     let mut git_ref = a.git_ref.clone().unwrap_or_default();
     let mut trial = None;
-    // The turn of a builder's trial in the queue, held (its ticket file and lock) until this command ends: the trial ref is pushed,
+    // The turn of a trial in the queue, held (its ticket file and lock) until this command ends: the trial ref is pushed,
     // the workflow dispatched and its run found while the turn is held, so the next trial counts this one (ER-51).
     let mut turn: Option<dispatch_queue::Ticket> = None;
     let mut reach = crate::health::CurlReach;
     let mut health = crate::health::Health::new(crate::health::real_services(&a.server, "dispatch", false), &mut reach);
-    // The train always goes first (2026-11-16): while a train's CI sequence holds its local reservation, a run that is not a train's
-    // (a trial, a member, a manual run) waits, at most --max, before anything is pushed. A `train/*` dispatch never waits here.
-    // It runs after the arguments are parsed: bad arguments are refused at once, wherever the tool runs (run 8208).
+    // After the arguments are parsed: bad ones are refused at once, wherever the tool runs (run 8208).
     let max = dispatch::max_of(&a.max).map_err(|e| CliError::usage(e).with_hint(hint))?;
     if a.landing && crate::ci_runs::role::of_dispatch(&git_ref, true) != crate::ci_runs::role::Role::Landing {
         return Err(CliError::usage(format!("--landing needs a branch; `{git_ref}` is not one a landing can run on.")).with_hint(hint));
@@ -137,19 +135,8 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     if a.landing {
         lands_as_it_is(&root, &git_ref, a.main.as_deref())?;
     }
-    // One end for everything this command waits for and asks. A builder's trial begins it when its turn has come.
+    // One end for everything this command waits for and asks. A trial begins it when its turn has come.
     let mut begun = crate::wait::begin(max);
-    let waits = a.trial.is_some() || !crate::ci_runs::role::of_dispatch(&git_ref, a.landing).goes_first();
-    let wait_for_trains = |left: std::time::Duration| -> Result<(), CliError> {
-        match reservation::wait_real(left, &mut std::io::stderr()) {
-            Ok(reservation::Free::Yes { .. }) => Ok(()),
-            Ok(reservation::Free::StillHeld { holder }) => Err(CliError::failure(format!(
-                "not dispatched: a train's CI sequence holds the runners ({holder})."
-            ))
-            .with_hint("Wait for the train's sequence to end, then dispatch again; the train always goes first.")),
-            Err(e) => Err(CliError::failure(e).with_hint("Set PADDOCK_TRAIN_CI_LOCK_ROOT, or check `./dev places`.")),
-        }
-    };
     if let Some(branch) = &a.trial {
         // Everything that can be refused is refused before `trial/<branch>` is pushed: the branch name, the inputs, --max and
         // --interval (parsed with a stand-in ref and base), and the workflow (readable, its runner classes known).
@@ -170,59 +157,19 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             dispatch::LocalLanding::of_repo(root.clone()),
         )
         .map_err(|e| CliError::usage(e).with_hint(hint))?;
-        let probe_classes = dispatch::request_classes(&probe_req, &read)
-            .map_err(|e| CliError::usage(e).with_hint("Check the workflow name and --root."))?;
-        // A builder's trial takes its turn in the one shared queue (user decision 390, `dispatch_queue`): trains and rule 54 go first, two
-        // trials run at once, and the wait counts no --max. The queue covers what the two older waits covered (the train's local
-        // reservation and a train run on the server), so it replaces them for a builder's trial. An integrator's member trial
-        // (`trial/sync/...`) is train work and keeps them: the local reservation covers what the server cannot show (the gaps between
-        // the workflows of a train's CI sequence, run 8166), the server wait what the lock cannot (a train run dispatched from
-        // elsewhere). All of it comes before the trial ref is pushed, so a trial that never gets its turn leaves nothing on origin.
-        if dispatch_queue::is_builder_trial(&probe_req.git_ref) {
-            turn = Some(wait_for_turn(&probe_req, branch, &a.server, &a.repo, &token, &mut health)?);
-            begun = crate::wait::begin(max);
-        } else {
-            wait_for_trains(begun.until.left(&begun.clock))?;
-            let mut log = std::io::stderr();
-            match dispatch::yield_to_trains(
-                &mut begun.http,
-                &dispatch::Target {
-                    server: &a.server,
-                    repo: &a.repo,
-                    token: &token,
-                },
-                &probe_req,
-                &dispatch::Classified {
-                    classes: &probe_classes,
-                    read: &read,
-                },
-                &mut begun.clock,
-                &mut log,
-                None,
-            ) {
-                Ok(Ok(_)) => {}
-                Ok(Err(dispatch::Dispatched::RunnerOffline { runners })) => {
-                    return Err(CliError::failure(format!("not dispatched: runner offline: {runners}."))
-                        .with_hint("Bring the runner back online (the ::error:: line above names it), then dispatch again."));
-                }
-                Ok(Err(dispatch::Dispatched::StillBusy { last } | dispatch::Dispatched::ServiceDown { last })) => {
-                    return Err(CliError::failure(format!("not dispatched: {last}."))
-                        .with_hint("Wait for that train run with `./dev wait --ci-run <id> --max <duration>`, then dispatch again."));
-                }
-                Ok(Err(dispatch::Dispatched::Yes { .. })) => unreachable!("yield_to_trains never sends"),
-                Err(e) => {
-                    eprintln!("::error::dispatch: {e}");
-                    return Err(CliError::failure(e).with_hint("Check the workflow name, GITEA_TOKEN's scope and the network."));
-                }
-            }
-        }
+        dispatch::request_classes(&probe_req, &read).map_err(|e| CliError::usage(e).with_hint("Check the workflow name and --root."))?;
+        // A trial takes its turn in the one shared queue (user decision 390, `dispatch_queue`): a landing and rule 54 go first, two trials
+        // run at once, and the wait counts no --max. It comes before the trial ref is pushed, so a trial that never gets its turn leaves
+        // nothing on origin.
+        turn = Some(wait_for_turn(&probe_req, branch, &a.server, &a.repo, &token, &mut health)?);
+        begun = crate::wait::begin(max);
         let (g, trial_ref, base) = trial_merge(a, &root, branch, &token)?;
         git_ref = trial_ref.clone();
         // User decision 759 (3): after a red trial, this trial is that run's failed-only round first; the whole trial follows once a
         // round is green. The runs are read with the failed-first guard's own reader; unreadable runs leave the whole trial (logged).
         let round = if dispatch_guards::takes_since_run(&a.workflow, &read) && !inputs.iter().any(|i| i.starts_with("since_run=")) {
             let mut client = crate::ci_runs::client::Client::new(&mut begun.http, &a.server, &a.repo, &token);
-            match dispatch_guards::read_train(&mut client, &a.workflow, &trial_ref) {
+            match dispatch_guards::read_runs(&mut client, &a.workflow, &trial_ref) {
                 Ok(runs) => dispatch_guards::trial_round(&runs),
                 Err(e) => {
                     eprintln!("::warning::trial: the earlier runs of {trial_ref} could not be read ({e}); dispatching the whole trial");
@@ -247,8 +194,8 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     if let Some(t) = &turn {
         eprintln!("dispatch: holding the queue turn of {} until this command ends", t.seen().label);
     }
-    // A full train dispatch of ci.yml tests the train's diff from main's last complete commit (ADR 0117 WP-8, G1): the base is asked
-    // before the request is built. Everything else (a member, a rerun, a tag, another workflow) is left as given.
+    // A landing's full dispatch of ci.yml tests the branch's diff from main's last complete commit (ADR 0117 WP-8, G1): the base is asked
+    // before the request is built. Everything else (a trial, a rerun, a tag, another workflow) is left as given.
     if trial.is_none() {
         let target = dispatch::Target {
             server: &a.server,
@@ -277,15 +224,12 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     }
     // The guard, before anything waits or is sent: failed-first on any branch (user decision 759); `dispatch_guards::applies` picks it.
     let guards = if trial.is_none() {
-        train_guards(a, &mut begun.http, &root, &read, &token, &req)?
+        guards_of(a, &mut begun.http, &root, &read, &token, &req)?
     } else {
         Vec::new()
     };
     // Guard A6 (ER-51): the run is found by the token this dispatch sends, never as "the newest run".
     let dispatch_id = declare_token(&mut req, a.landing, &read).map_err(|e| CliError::usage(e).with_hint(hint))?;
-    if waits && trial.is_none() {
-        wait_for_trains(begun.until.left(&begun.clock))?;
-    }
     // ER-51: one of the two callers of the raw dispatch; the run it starts is then found by its dispatch token (find_run below).
     #[expect(
         clippy::disallowed_methods,
@@ -383,7 +327,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     }
 }
 
-/// Takes a builder trial's turn in the queue ([`dispatch_queue`]): joins it, waits for the turn (printing its place and what it waits
+/// Takes a trial's turn in the queue ([`dispatch_queue`]): joins it, waits for the turn (printing its place and what it waits
 /// behind), and returns the admitted ticket. The wait is bounded by the queue's backstop, not by `--max`.
 fn wait_for_turn(
     req: &dispatch::Request,
@@ -396,10 +340,6 @@ fn wait_for_turn(
     let hint = "Set PADDOCK_CI_QUEUE_ROOT, or check `./dev places`.";
     let root =
         dispatch_queue::queue_root().ok_or_else(|| CliError::failure("the trial queue folder cannot be derived.").with_hint(hint))?;
-    let reservation_root = reservation::lock_root().ok_or_else(|| {
-        CliError::failure("the train reservation folder cannot be derived.")
-            .with_hint("Set PADDOCK_TRAIN_CI_LOCK_ROOT, or check `./dev places`.")
-    })?;
     let me = paddock_proc::ProcessId::of(std::process::id())
         .ok_or_else(|| CliError::failure("this process's start time cannot be read, so it cannot hold a place in the queue."))?;
     let seq = std::time::SystemTime::now()
@@ -415,7 +355,6 @@ fn wait_for_turn(
         &target,
         &queue,
         &mut ticket,
-        &mut reservation::LockSlots::new(reservation_root),
         &mut dispatch::system_clock(),
         limit,
         req.interval,
@@ -432,7 +371,7 @@ fn wait_for_turn(
         }
         Ok(Err(dispatch::Dispatched::StillBusy { last } | dispatch::Dispatched::ServiceDown { last })) => {
             Err(CliError::failure(format!("not dispatched: {last}."))
-                .with_hint("The queue moves when a trial or a train run finishes: wait for those (`./dev wait --ci-run <id> --max <duration>`), then dispatch again."))
+                .with_hint("The queue moves when a trial or a landing run finishes: wait for those (`./dev wait --ci-run <id> --max <duration>`), then dispatch again."))
         }
         Ok(Err(dispatch::Dispatched::RunnerOffline { runners })) => Err(CliError::failure(format!("not dispatched: runner offline: {runners}."))
             .with_hint("Bring the runner back online, then dispatch again.")),
@@ -444,9 +383,9 @@ fn wait_for_turn(
     }
 }
 
-/// The guards of a train dispatch ([`dispatch_guards::check_train`]) with the coordinator's overrides; a blocking refusal ends the command
+/// The guards of a dispatch ([`dispatch_guards::check`]) with the coordinator's overrides; a blocking refusal ends the command
 /// (exit 4, or 6 when the guard could not look).
-fn train_guards(
+fn guards_of(
     a: &Args,
     http: &mut dyn crate::http::Http,
     root: &std::path::Path,
@@ -462,7 +401,7 @@ fn train_guards(
     let overrides = dispatch_guards::Overrides {
         full_anyway: a.full_anyway.as_deref(),
     };
-    dispatch_guards::check_train(http, &target, root, read, req, overrides, &mut std::io::stderr()).map_err(|s| {
+    dispatch_guards::check(http, &target, root, read, req, overrides, &mut std::io::stderr()).map_err(|s| {
         CliError::new(if s.not_measured { Exit::NotMeasured } else { Exit::Refused }, s.message)
             .with_hint("The ::error:: line above names the next step.")
     })
@@ -492,7 +431,7 @@ fn trial_merge(
     // parse_request).
     let max = crate::wait::parse_duration(&a.max).map_err(fail)?;
     let mut g = ToolClone::open_at_most(&url, &scratch, Some(token.to_string()), max).map_err(fail)?;
-    // The trial runs no code of the branch: generator checks and the member gate need a checkout.
+    // The trial runs no code of the branch: generator checks need a checkout.
     let check = crate::merge_check::check_synthetic;
     let prepared = trial::prepare_with(
         &g,
@@ -530,7 +469,7 @@ fn trial_merge(
             Err(CliError::new(Exit::Findings, format!("::error::trial: {why}")))
         }
         trial::Outcome::Findings(text) => {
-            eprintln!("::error::trial: the merge check found something in {branch} merged onto the train; nothing was dispatched");
+            eprintln!("::error::trial: the merge check found something in {branch} merged onto its target; nothing was dispatched");
             Err(CliError::new(Exit::Findings, text))
         }
     }

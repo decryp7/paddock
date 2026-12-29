@@ -7,7 +7,7 @@
 //!   "no flakes" (ER-33).
 //! - `ci verdict --workflow <file> --sha <sha>`: is there a full green run of the workflow on the commit ([`verdict`]; exit 0, 5
 //!   red or partial only, 6 not measured). The one reader of the runs for a pass/fail answer; the tag workflow asks it.
-//! - `ci schedule-skip`: whether a scheduled run ends early because a train is in CI ([`schedule_skip`]; the job token in
+//! - `ci schedule-skip`: whether a scheduled run ends early because a landing is in CI ([`schedule_skip`]; the job token in
 //!   `PLAN_TOKEN` or `GITEA_TOKEN`, and it never fails the run).
 //!
 //! The API client ([`client`]) reuses the planner's [`Http`](crate::http::Http) and [`GiteaRuns`](crate::plan_since::GiteaRuns).
@@ -40,7 +40,6 @@ pub mod remote_split;
 #[cfg(test)]
 pub(crate) mod replay;
 pub mod report_only;
-pub mod reservation;
 pub mod results;
 pub mod results_adapt;
 pub mod results_find;
@@ -101,7 +100,9 @@ pub fn trial_report(t: &verdict::Trial, branch: &str) -> Report {
         Trial::NoRun => (
             "no-run",
             None,
-            format!("trial of {branch}: no trial run of this head (run `./dev merge sync-member <train>` after merging the train)"),
+            format!(
+                "trial of {branch}: no trial run of this head (dispatch it: `./dev ci dispatch ci.yml --trial {branch} --onto origin/main --max 2h`)"
+            ),
             Exit::NotMeasured,
         ),
         Trial::NotMeasured(why) => (

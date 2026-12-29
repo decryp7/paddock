@@ -111,7 +111,7 @@ pub(crate) fn green_base_in(
 }
 
 /// The base over main's own line to `head` ([`green::main_line`]): the newest commit the one definition of green accepts. A push to main
-/// asks it before its head (`include_head` false, `before` its event's); a train's landing dispatch from main's tip, tip included
+/// asks it before its head (`include_head` false, `before` its event's); a landing dispatch from main's tip, tip included
 /// (`ci_runs::landing`, ADR 0117 WP-8).
 pub(crate) fn green_base_over(
     client: &mut crate::ci_runs::client::Client,
@@ -433,7 +433,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     {
         return Err(fail(format!("unknown app {p} (no apps/{p}/paddock.ci.json)")));
     }
-    // The active apps (crate::active_apps, docs/ci-active-apps.toml): train and branch CI plan the foundation and the apps the set
+    // The active apps (crate::active_apps, docs/ci-active-apps.toml): branch CI plans the foundation and the apps the set
     // names; the nightly plans the same (decision 892 of 2026-12-22); the
     // inactive apps run once a week through a call of ci.yml that names the app. An app's own gates (PLAN_APP) and an app's own workflow on a tag of it or in its full run
     // (`own_full_run`: debrief.yml's weekly run) run that app.
@@ -444,7 +444,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     if reference.starts_with("refs/tags/") || crate::active_apps::own_full_run(env) {
         asked.extend(app);
     }
-    // A train's landing run tests the inactive apps the train reaches (user decision 382, rule 54 (a3)): the counting run is on the exact
+    // A landing run tests the inactive apps the branch reaches (user decision 382, rule 54 (a3)): the counting run is on the exact
     // commit that lands, so rule 54 builds only their installers. Any other run leaves the set alone.
     let landing_apps = if plan_app.is_none() {
         landing_reached_apps(
@@ -465,7 +465,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     }
     for a in landing_apps.iter().filter(|a| !set.active.contains(*a)) {
         log(&format!(
-            "::notice::landing run: {a} is switched on (the train reaches it and docs/ci-active-apps.toml does not name it): its legs run on this commit, so rule 54 builds only its installers (decision 382)"
+            "::notice::landing run: {a} is switched on (the branch reaches it and docs/ci-active-apps.toml does not name it): its legs run on this commit, so rule 54 builds only its installers (decision 382)"
         ));
     }
     asked.extend(landing_apps.iter().map(String::as_str));
@@ -677,7 +677,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         ran.affected = affected;
     }
 
-    // A push to main is its own measure (its plan is the diff from the last green main), and so is a train's landing run (its plan is
+    // A push to main is its own measure (its plan is the diff from the last green main), and so is a landing run (its plan is
     // the diff from main's last complete commit, ADR 0117 WP-8: the push to main reuses it); every other run is measured against the
     // whole tree, which is what a run with a member base, an app only or a rerun is not.
     // The need is the whole tree's except for a push to main and a landing (their own plan): a tag needs the former (P2-3).
@@ -717,7 +717,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         },
     )
     .map_err(fail)?;
-    // A push to main's scope has no WebKit and no reference-app end-to-end jobs (the nightly's), so a train's full run is complete
+    // A push to main's scope has no WebKit and no reference-app end-to-end jobs (the nightly's), so a landing's full run is complete
     // without them (user, 2026-11-24).
     let mut need = scope_of(&model, &need_plan, &need_legs, false, &os_legs, &[]);
     // A narrowed `crate` or `paddock-dev` job runs on the legs the selection kept, and a push's or a landing's need (its own plan)

@@ -635,7 +635,7 @@ fn ci_plan_declares_a_scope_that_is_complete_only_when_it_covers_a_push_to_main(
         "{}",
         main.line()
     );
-    assert_eq!(dispatch(&[]).complete(), Ok(()), "a train's full dispatch without WebKit");
+    assert_eq!(dispatch(&[]).complete(), Ok(()), "a landing's full dispatch without WebKit");
     assert_eq!(dispatch(&[("PLAN_WEBKIT", "1")]).complete(), Ok(()));
     let tag = declared_scope(&[("GITHUB_EVENT_NAME", "push"), ("GITHUB_REF", "refs/tags/v1.0.0")]).0;
     assert_eq!(tag.complete(), Ok(()));
@@ -647,7 +647,7 @@ fn ci_plan_declares_a_scope_that_is_complete_only_when_it_covers_a_push_to_main(
     // A member run (a base) covers less than the whole tree even with WebKit.
     let member = dispatch(&[("PLAN_BASE", "fixture-head"), ("PLAN_WEBKIT", "1")]);
     assert!(member.complete().is_err(), "{}", member.line());
-    // A landing run (ADR 0117 WP-8): the train's diff from main's last complete commit, no member base. It needs what a push to main
+    // A landing run (ADR 0117 WP-8): the branch's diff from main's last complete commit, no member base. It needs what a push to main
     // does for this change, so it is complete; the same diff as a member run (`base`) is not (positive control).
     let (landing, _) = declared_scope(&[
         ("GITHUB_EVENT_NAME", "workflow_dispatch"),
@@ -1297,11 +1297,11 @@ fn a_landing_run_alone_adds_the_whole_tree_class_as_three_linux_legs() {
     );
 }
 
-/// A train's landing run switches on the inactive apps the train reaches (user decision 382, 2026-12-11; rule 54 (a3)): the counting
-/// run then tests them on the exact commit that lands, so rule 54 builds only their installers. An app the train does not reach stays
+/// A landing run switches on the inactive apps the branch reaches (user decision 382, 2026-12-11; rule 54 (a3)): the counting
+/// run then tests them on the exact commit that lands, so rule 54 builds only their installers. An app the branch does not reach stays
 /// inactive, and a run that is not a landing run (a topic ref, or no landing base) switches nothing on (ER-33 positive controls).
 #[test]
-fn a_landing_run_tests_the_inactive_apps_the_train_reaches_and_no_other_run_does() {
+fn a_landing_run_tests_the_inactive_apps_the_branch_reaches_and_no_other_run_does() {
     let (_keep, root) = fixture_with_origin();
     let file = root.join("docs/ci-active-apps.toml");
     let all = std::fs::read_to_string(&file).unwrap();
@@ -1320,18 +1320,22 @@ fn a_landing_run_tests_the_inactive_apps_the_train_reaches_and_no_other_run_does
     .unwrap()
     .trim()
     .to_string();
-    // The train changes app x only.
+    // The branch changes app x only.
     std::fs::write(root.join("apps/x/app/src/main.ts"), "export const changed = 1;\n").unwrap();
     git(&root, &["commit", "-qam", "touch x"]);
     let landing = |git_ref: &'static str, landing_base: &'static str| {
         let base = base.clone();
         let mut env = vec![("GITHUB_EVENT_NAME", "workflow_dispatch"), ("GITHUB_REF", git_ref)];
+        // Only the token makes a run a landing, never the name of its branch.
+        if git_ref != "refs/heads/topic" {
+            env.push(("PADDOCK_DISPATCH_ID", "0123456789abcdef.full.landing"));
+        }
         if !landing_base.is_empty() {
             env.push(("PLAN_LANDING_BASE", Box::leak(base.into_boxed_str())));
         }
         plan_ci_in(&root, &env)
     };
-    let (out, _, _, stderr) = landing("refs/heads/train/t", "base");
+    let (out, _, _, stderr) = landing("refs/heads/feat/t", "base");
     let legs = app_legs(&out);
     assert!(
         legs.iter().any(|l| l.starts_with("x@")),
@@ -1339,26 +1343,26 @@ fn a_landing_run_tests_the_inactive_apps_the_train_reaches_and_no_other_run_does
     );
     assert!(
         !legs.iter().any(|l| l.starts_with("y@")),
-        "an inactive app the train does not reach stays off: {legs:?}"
+        "an inactive app the branch does not reach stays off: {legs:?}"
     );
     assert!(stderr.contains("landing run: x is switched on"), "{stderr}");
     let scope = paddock_dev::run_scope::read(&stderr).unwrap().unwrap();
     assert_eq!(scope.inactive, ["y".to_string()].into(), "{}", scope.line());
     assert!(scope.covers_app("x").is_ok(), "the scope holds x's legs: {}", scope.line());
-    // Not a landing run: a topic ref with the same base, and a train ref with no landing base.
+    // Not a landing run: a topic ref with the same base, and a landing with no landing base.
     let (out, _, _, _) = landing("refs/heads/topic", "base");
     assert!(
         !app_legs(&out).iter().any(|l| l.starts_with("x@")),
         "a topic run switches nothing on"
     );
-    let (out, _, _, _) = landing("refs/heads/train/t", "");
+    let (out, _, _, _) = landing("refs/heads/feat/t", "");
     assert!(
         !app_legs(&out).iter().any(|l| l.starts_with("x@")),
         "no landing base: nothing is switched on"
     );
 }
 
-/// User decision 508 (2026-12-17): while the foundation phase of `docs/ci-rule54.toml` is set (decision 431's one switch), a train's
+/// User decision 508 (2026-12-17): while the foundation phase of `docs/ci-rule54.toml` is set (decision 431's one switch), a landing's
 /// landing run switches on only the phase's apps among the inactive apps it reaches; the products stay the nightly's. The
 /// active apps still plan, the nightly plans the active apps only (decision 892 of 2026-12-22), and removing the phase brings decision 382's switch back.
 #[test]
@@ -1380,25 +1384,26 @@ fn a_foundation_phase_landing_run_switches_on_only_the_phase_apps_it_reaches() {
         .output()
         .unwrap();
     let base = String::from_utf8(head.stdout).unwrap().trim().to_string();
-    // The train changes apps x (a product) and z (a phase app).
+    // The branch changes apps x (a product) and z (a phase app).
     std::fs::write(root.join("apps/x/app/src/main.ts"), "export const changed = 1;\n").unwrap();
     std::fs::write(root.join("apps/z/app/src-tauri/src/main.rs"), "fn main() {}\n// changed\n").unwrap();
     git(&root, &["commit", "-qam", "touch x and z"]);
     let run = |env: &[(&str, &str)]| plan_ci_in(&root, env);
     let landing = [
         ("GITHUB_EVENT_NAME", "workflow_dispatch"),
-        ("GITHUB_REF", "refs/heads/train/t"),
+        ("GITHUB_REF", "refs/heads/feat/t"),
+        ("PADDOCK_DISPATCH_ID", "0123456789abcdef.full.landing"),
         ("PLAN_LANDING_BASE", base.as_str()),
     ];
     let (out, _, _, stderr) = run(&landing);
     let legs = app_legs(&out);
     assert!(
         legs.iter().any(|l| l.starts_with("z@")),
-        "the phase app the train reaches runs: {legs:?}\n{stderr}"
+        "the phase app the branch reaches runs: {legs:?}\n{stderr}"
     );
     assert!(
         !legs.iter().any(|l| l.starts_with("x@")),
-        "a product the train reaches stays the nightly's: {legs:?}\n{stderr}"
+        "a product the branch reaches stays the nightly's: {legs:?}\n{stderr}"
     );
     assert!(stderr.contains("landing run: z is switched on"), "{stderr}");
     assert!(

@@ -1,10 +1,10 @@
 //! `ci dispatch <workflow> --trial <branch>` (ADR 0098 WP-4, D2 (b)): the branch's one CI run on the combined tree. The branch head
-//! is merged `--no-ff` onto the open train's head (origin/main when no train is open) with git's own three-way merge, in the
+//! is merged `--no-ff` onto origin/main (or the ref `--onto` names) with git's own three-way merge, in the
 //! tool's own clone with hooks off and no checkout (`merge-tree` and `commit-tree`: the files of the branch are never written,
 //! and nothing in them runs). A conflict is reported with its files and nothing is dispatched; the merge check runs in process;
 //! the result is pushed to `trial/<branch>` and the caller dispatches that ref with `base` = the target's sha, so the affected
-//! plan is the branch's own change. It replaces the branch's one run (rule 50 (a)), so it adds none. The queue's git setup
-//! ([`ToolClone`]) is reused; `Train::build` is not (it needs a ledger pull request and writes a marker commit).
+//! plan is the branch's own change. It replaces the branch's one run (rule 50 (a)), so it adds none. The git
+//! setup is the tool's own clone ([`ToolClone`]).
 
 use crate::ci_runs::tool_clone::{Child, ToolClone};
 use crate::git_ask;
@@ -17,7 +17,7 @@ pub enum Outcome {
     Ready {
         /// The ref the trial merge is pushed to (`trial/<branch>`).
         trial_ref: String,
-        /// What the branch was merged onto (`origin/train/x` or `origin/main`).
+        /// What the branch was merged onto (`origin/main`, or what `--onto` named).
         target: String,
         /// The commit of the target.
         target_sha: String,
@@ -59,27 +59,6 @@ fn git(g: &ToolClone, kind: Child, args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// The open train: the newest `origin/train/*` whose tip is not on main yet (a landed train is an ancestor of main); `None` when
-/// there is none.
-pub fn open_train(g: &ToolClone) -> Result<Option<String>, String> {
-    let listed = git(
-        g,
-        Child::Local,
-        &[
-            "for-each-ref",
-            "--sort=-committerdate",
-            "--format=%(refname:short)",
-            "refs/remotes/origin/train/",
-        ],
-    )?;
-    for name in listed.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        if !g.asked(Child::Local, |run| git_ask::ancestry(run, name, "origin/main"))?.known()? {
-            return Ok(Some(name.to_string()));
-        }
-    }
-    Ok(None)
-}
-
 /// What reads a merge commit made in the clone (its root and the commit) and returns lines for its message.
 pub use crate::merge_check::tool_merge::Answers;
 
@@ -90,7 +69,7 @@ pub type Check<'a> = dyn Fn(&Path, &str) -> Result<(), String> + 'a;
 pub struct Trial<'a> {
     /// The member branch (on origin).
     pub branch: &'a str,
-    /// The target (`origin/train/x`) instead of the open train.
+    /// The target (`origin/feat/x`) instead of `origin/main`.
     pub onto: Option<&'a str>,
     /// The target's revert commits whose work the member re-lands (any name git resolves in the clone; each must be an ancestor of the
     /// target).
@@ -104,7 +83,7 @@ pub struct Trial<'a> {
 }
 
 impl<'a> Trial<'a> {
-    /// A trial of `branch` onto the open train with no re-lands, no apps switched on and no answers read.
+    /// A trial of `branch` onto `origin/main` with no re-lands, no apps switched on and no answers read.
     pub fn new(branch: &'a str, check: &'a Check<'a>) -> Trial<'a> {
         Trial {
             branch,
@@ -122,7 +101,7 @@ fn no_answers(_: &Path, _: &str) -> Result<Vec<String>, String> {
 }
 
 /// Fetches, merges and pushes. `check` is the merge check on the trial commit (the clone is its root); it returns the findings'
-/// text as an error. `onto` names the target (`origin/train/x`) instead of the open train.
+/// text as an error. `onto` names the target (`origin/feat/x`) instead of `origin/main`.
 pub fn prepare(g: &ToolClone, branch: &str, onto: Option<&str>, check: &Check) -> Result<Outcome, String> {
     prepare_with(
         g,
@@ -135,15 +114,14 @@ pub fn prepare(g: &ToolClone, branch: &str, onto: Option<&str>, check: &Check) -
 
 /// [`prepare`] with every option of [`Trial`]. `relands`: for a member that re-lands work the target reverted, the target's revert
 /// commits whose work the member re-applies; the trial's merge message then carries a `Reverted: <path>: ...` line for every file
-/// such a revert changed, which is how the merge check accepts the re-add (the integrator's real merge carries the same lines, `merge
-/// check --write-reverted`). `activate` are apps the trial's tree has switched on in `docs/ci-active-apps.toml`
+/// such a revert changed, which is how the merge check accepts the re-add. `activate` are apps the trial's tree has switched on in `docs/ci-active-apps.toml`
 /// ([`crate::ci_runs::rule54::active_tree`]; user decision 306): the member reaches them through a shared crate or their own build
-/// inputs, and one `ci.yml` trial with their legs on is what lets it join a train. The merge keeps its two parents (so the trial reader
+/// inputs, and one `ci.yml` trial with their legs on is what shows them before the landing. The merge keeps its two parents (so the trial reader
 /// finds it as any trial) and names the apps in a `Paddock-Trial-Activate` trailer.
 ///
 /// The message, the answers `answers` reads from the merge as made and the check are the one entry's
 /// ([`crate::merge_check::tool_merge::merge`]; decisions 322 and 337), so the check judges the trial's merge as it would judge the
-/// train's.
+/// landing's.
 pub fn prepare_with(g: &ToolClone, t: &Trial) -> Result<Outcome, String> {
     let Trial {
         branch,
@@ -164,16 +142,14 @@ pub fn prepare_with(g: &ToolClone, t: &Trial) -> Result<Outcome, String> {
         "--no-tags",
         "origin",
         "+refs/heads/main:refs/remotes/origin/main",
-        "+refs/heads/train/*:refs/remotes/origin/train/*",
     ]
     .map(String::from)
     .to_vec();
     fetch.push(format!("+refs/heads/{branch}:refs/remotes/origin/{branch}"));
-    // A target that is neither main nor a train (an experiment branch) is fetched too: the kept clone only has the refs named here.
+    // A target that is not main (an experiment branch) is fetched too: the kept clone only has the refs named here.
     if let Some(name) = onto.and_then(|t| t.strip_prefix("origin/"))
         && name != branch
         && name != "main"
-        && !name.starts_with("train/")
     {
         if !valid_branch(name) {
             return Err(format!(
@@ -184,10 +160,7 @@ pub fn prepare_with(g: &ToolClone, t: &Trial) -> Result<Outcome, String> {
         fetch.push(format!("+refs/heads/{name}:refs/remotes/origin/{name}"));
     }
     git(g, Child::Authed, &fetch.iter().map(String::as_str).collect::<Vec<_>>())?;
-    let target = match onto {
-        Some(t) => t.to_string(),
-        None => open_train(g)?.unwrap_or_else(|| "origin/main".to_string()),
-    };
+    let target = onto.unwrap_or("origin/main").to_string();
     let target_sha = g.asked(Child::Local, |run| git_ask::known_commit(run, &target))?;
     let branch_sha = g.asked(Child::Local, |run| {
         git_ask::known_commit(run, &format!("refs/remotes/origin/{branch}"))
@@ -494,8 +467,8 @@ mod tests {
         git_in(&w.work, &["push", "-q", "-f", "origin", branch]);
     }
 
-    /// The world's fixture, built once per machine and recipe (`paddock_testkit::git_fixture::template`): an origin with main (shared.txt), a landed train,
-    /// an open train with member `m1`, and a working copy that makes branches. Each test gets a private copy ([`world`]), so no test
+    /// The world's fixture, built once per machine and recipe (`paddock_testkit::git_fixture::template`): an origin with main (shared.txt), a landed branch,
+    /// a pushed branch with `m1`, and a working copy that makes branches. Each test gets a private copy ([`world`]), so no test
     /// shares mutable state and the dozens of git starts of the build are paid once, not by every test.
     fn template() -> PathBuf {
         paddock_testkit::git_fixture::template("trial", include_str!("trial.rs"), |build, ready| {
@@ -518,11 +491,11 @@ mod tests {
                 work,
                 _dir: tempfile::tempdir().unwrap(),
             };
-            commit(&w, "train/old", "old.txt", "old", "main");
+            commit(&w, "feat/old", "old.txt", "old", "main");
             git_in(&w.work, &["checkout", "-q", "main"]);
-            git_in(&w.work, &["merge", "-q", "--ff-only", "train/old"]);
+            git_in(&w.work, &["merge", "-q", "--ff-only", "feat/old"]);
             git_in(&w.work, &["push", "-q", "origin", "main"]);
-            commit(&w, "train/open", "m1.txt", "m1", "main");
+            commit(&w, "feat/open", "m1.txt", "m1", "main");
             // The working copy's url names the scratch folder; it must name the template's final place.
             let cfg = w.work.join(".git").join("config");
             let text = std::fs::read_to_string(&cfg).unwrap();
@@ -572,7 +545,7 @@ mod tests {
         assert!(git_in(&b.origin, &["branch", "--list", "feat/only-a"]).is_empty());
         assert!(git_in(&t.join("origin.git"), &["branch", "--list", "feat/only-a"]).is_empty());
         assert!(
-            git_in(&b.origin, &["branch", "--list", "train/open"]).contains("train/open"),
+            git_in(&b.origin, &["branch", "--list", "feat/open"]).contains("feat/open"),
             "the template's content is there"
         );
     }
@@ -587,7 +560,7 @@ mod tests {
     }
 
     #[test]
-    fn a_clean_branch_is_merged_onto_the_open_train_and_pushed_to_its_trial_ref() {
+    fn a_clean_branch_is_merged_onto_the_named_target_and_pushed_to_its_trial_ref() {
         let w = world();
         commit(&w, "feat/a", "a.txt", "a", "main");
         let g = open(&w);
@@ -596,15 +569,15 @@ mod tests {
             target,
             target_sha,
             head,
-        } = prepare(&g, "feat/a", None, &ok).unwrap()
+        } = prepare(&g, "feat/a", Some("origin/feat/open"), &ok).unwrap()
         else {
             panic!("expected a ready trial");
         };
         assert_eq!(trial_ref, "trial/feat/a");
-        assert_eq!(target, "origin/train/open", "the open train, not the landed one");
-        let open_sha = git_in(&w.origin, &["rev-parse", "refs/heads/train/open"]);
+        assert_eq!(target, "origin/feat/open");
+        let open_sha = git_in(&w.origin, &["rev-parse", "refs/heads/feat/open"]);
         assert_eq!(target_sha, open_sha);
-        // The pushed ref is the merge: first parent the train, second the branch, and it holds both members' files.
+        // The pushed ref is the merge: first parent the target, second the branch, and it holds both branches' files.
         assert_eq!(git_in(&w.origin, &["rev-parse", "refs/heads/trial/feat/a"]), head);
         assert_eq!(git_in(&w.origin, &["rev-parse", &format!("{head}^1")]), open_sha);
         assert_eq!(
@@ -615,9 +588,8 @@ mod tests {
         assert!(files.contains("a.txt") && files.contains("m1.txt"), "{files}");
     }
 
-    /// `--onto` names any pushed branch (a trial of an experiment on another experiment): it is fetched, not only main and
-    /// `train/*` (the trial clone never had it, so the merge target did not resolve).
-    /// The trial's merge carries the trailers a real train merge has, so the readers see the member without its subject.
+    /// `--onto` names any pushed branch (a trial of an experiment on another experiment): it is fetched, not only main (the trial clone never had it, so the merge target did not resolve).
+    /// The trial's merge carries the trailers a landing's merge has, so the readers see the member without its subject.
     #[test]
     fn the_trial_merge_carries_the_member_trailers() {
         let w = world();
@@ -641,7 +613,7 @@ mod tests {
     }
 
     #[test]
-    fn onto_a_branch_that_is_neither_main_nor_a_train_fetches_it() {
+    fn onto_a_branch_that_is_not_main_fetches_it() {
         let w = world();
         // The trial clone is kept between runs: it was made before these branches existed, and only named refs are fetched into it.
         let g = open(&w);
@@ -656,9 +628,8 @@ mod tests {
     }
 
     #[test]
-    fn with_no_open_train_the_target_is_main() {
+    fn without_onto_the_target_is_main_whatever_else_is_pushed() {
         let w = world();
-        git_in(&w.work, &["push", "-q", "origin", "--delete", "train/open"]);
         commit(&w, "feat/b", "b.txt", "b", "main");
         let g = open(&w);
         let Outcome::Ready { target, .. } = prepare(&g, "feat/b", None, &ok).unwrap() else {
@@ -668,15 +639,15 @@ mod tests {
     }
 
     #[test]
-    fn a_conflict_with_the_train_names_its_files_and_pushes_nothing() {
+    fn a_conflict_with_the_target_names_its_files_and_pushes_nothing() {
         let w = world();
-        commit(&w, "train/open", "shared.txt", "train side\n", "train/open");
+        commit(&w, "feat/open", "shared.txt", "target side\n", "feat/open");
         commit(&w, "feat/c", "shared.txt", "branch side\n", "main");
         let g = open(&w);
-        let Outcome::Conflict { target, files } = prepare(&g, "feat/c", None, &ok).unwrap() else {
+        let Outcome::Conflict { target, files } = prepare(&g, "feat/c", Some("origin/feat/open"), &ok).unwrap() else {
             panic!("expected a conflict")
         };
-        assert_eq!(target, "origin/train/open");
+        assert_eq!(target, "origin/feat/open");
         assert_eq!(files, ["shared.txt"]);
         let (listed, _) = (git_in(&w.origin, &["branch", "--list", "trial/*"]), ());
         assert!(listed.is_empty(), "a conflicted trial is not pushed: {listed}");
@@ -830,14 +801,14 @@ mod tests {
     fn a_trial_of_a_relanding_member_carries_reverted_lines_for_the_revert_it_names() {
         let w = world();
         commit(&w, "feat/r", "r.txt", "r", "main");
-        commit(&w, "train/open", "old.txt", "old\n", "train/open");
+        commit(&w, "feat/open", "old.txt", "old\n", "feat/open");
         git_in(&w.work, &["rm", "-q", "old.txt"]);
         git_in(
             &w.work,
             &["commit", "-q", "-m", "Revert \"feat: old.txt\"\n\nThis reverts commit 1234567."],
         );
         let revert = git_in(&w.work, &["rev-parse", "HEAD"]);
-        git_in(&w.work, &["push", "-q", "-f", "origin", "train/open"]);
+        git_in(&w.work, &["push", "-q", "-f", "origin", "feat/open"]);
         let g = open(&w);
         let seen = std::cell::RefCell::new(String::new());
         let record = |root: &Path, head: &str| -> Result<(), String> {
@@ -847,6 +818,7 @@ mod tests {
         let Outcome::Ready { .. } = prepare_with(
             &g,
             &Trial {
+                onto: Some("origin/feat/open"),
                 relands: std::slice::from_ref(&revert),
                 ..Trial::new("feat/r", &record)
             },
@@ -1049,11 +1021,11 @@ mod tests {
         let message = git_in(&w.origin, &["show", "-s", "--format=%B", &head]);
         assert!(message.contains("Paddock-Trial-Activate: dyno,pitcrew"), "{message}");
         // A tree with no such file cannot be activated, and nothing is pushed for it (the error names the file).
-        commit(&w, "feat/b", "b.txt", "b", "train/open");
+        commit(&w, "feat/b", "b.txt", "b", "feat/open");
         let e = prepare_with(
             &g,
             &Trial {
-                onto: Some("origin/train/open"),
+                onto: Some("origin/feat/open"),
                 activate: &apps,
                 ..Trial::new("feat/b", &ok)
             },
@@ -1135,10 +1107,16 @@ mod tests {
         let w = world();
         commit(&w, "feat/f", "f.txt", "f", "main");
         let g = open(&w);
-        assert!(matches!(prepare(&g, "feat/f", None, &ok).unwrap(), Outcome::Ready { .. }));
-        commit(&w, "train/open", "shared.txt", "train\n", "train/open");
+        assert!(matches!(
+            prepare(&g, "feat/f", Some("origin/feat/open"), &ok).unwrap(),
+            Outcome::Ready { .. }
+        ));
+        commit(&w, "feat/open", "shared.txt", "target\n", "feat/open");
         commit(&w, "feat/f", "shared.txt", "branch\n", "feat/f");
-        assert!(matches!(prepare(&g, "feat/f", None, &ok).unwrap(), Outcome::Conflict { .. }));
+        assert!(matches!(
+            prepare(&g, "feat/f", Some("origin/feat/open"), &ok).unwrap(),
+            Outcome::Conflict { .. }
+        ));
         assert!(git_in(&w.origin, &["branch", "--list", "trial/*"]).is_empty());
     }
 
@@ -1148,10 +1126,13 @@ mod tests {
         let w = world();
         commit(&w, "feat/f", "f.txt", "f", "main");
         let g = open(&w);
-        assert!(matches!(prepare(&g, "feat/f", None, &ok).unwrap(), Outcome::Ready { .. }));
+        assert!(matches!(
+            prepare(&g, "feat/f", Some("origin/feat/open"), &ok).unwrap(),
+            Outcome::Ready { .. }
+        ));
         let trial = || git_in(&w.origin, &["rev-parse", "refs/heads/trial/feat/f"]);
         let before = trial();
-        commit(&w, "train/open", "shared.txt", "train\n", "train/open");
+        commit(&w, "feat/open", "shared.txt", "target\n", "feat/open");
         commit(&w, "feat/f", "shared.txt", "branch\n", "feat/f");
         // Everything is fetched, then the clone's own copy of a file that the merge has to read is damaged.
         git(
@@ -1167,7 +1148,7 @@ mod tests {
         may.set_readonly(false);
         std::fs::set_permissions(&object, may).unwrap();
         std::fs::write(&object, "damaged").unwrap();
-        let said = prepare(&g, "feat/f", None, &ok).unwrap_err();
+        let said = prepare(&g, "feat/f", Some("origin/feat/open"), &ok).unwrap_err();
         assert!(
             said.contains("merge-tree") && said.contains("exit code 128") && said.contains(&blob),
             "{said}"

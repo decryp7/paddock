@@ -24,9 +24,9 @@ impl crate::http::Http for Server {
                 .and_then(|b| b["inputs"]["dispatch_id"].as_str().map(str::to_string));
             let runs: Vec<serde_json::Value> = match token {
                 Some(t) if self.lists_run && url.contains("event=workflow_dispatch") && !url.contains("branch=") => vec![
-                    serde_json::json!({"id": 9002, "path": "ci.yml@refs/heads/train/queue", "status": "queued", "event": "workflow_dispatch",
-                                       "display_title": "chore(train): the newest run, not ours"}),
-                    serde_json::json!({"id": 9001, "path": "ci.yml@refs/heads/train/queue", "status": "queued", "event": "workflow_dispatch",
+                    serde_json::json!({"id": 9002, "path": "ci.yml@refs/heads/feat/x", "status": "queued", "event": "workflow_dispatch",
+                                       "display_title": "chore: the newest run, not ours"}),
+                    serde_json::json!({"id": 9001, "path": "ci.yml@refs/heads/feat/x", "status": "queued", "event": "workflow_dispatch",
                                        "display_title": format!("ci [dispatch {t}]")}),
                 ],
                 _ => Vec::new(),

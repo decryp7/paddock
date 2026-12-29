@@ -1,4 +1,4 @@
-// ci-runs-reader: the real adapters of ./dev ci rule54: it waits for and reads the runs it dispatched on its throwaway ref (the verdict of a train is ./dev ci verdict)
+// ci-runs-reader: the real adapters of ./dev ci rule54: it waits for and reads the runs it dispatched on its throwaway ref (the verdict of a landing is ./dev ci verdict)
 //! The real world of `ci rule54`: the throwaway ref made and pushed in the tool's own clone, and the Gitea Actions API behind
 //! [`super::Ports`]. No decision lives here; they are in the parent module.
 
@@ -90,7 +90,7 @@ fn replace_entry(entries: &str, name: &str, sha: &str) -> Result<String, String>
 
 /// The tree of `treeish` (a commit or a tree) with `apps` active in its `docs/ci-active-apps.toml`: the one place that rewrites the
 /// file ([`active_text`]). Written through git's own object commands in the clone; nothing is checked out. A trial of a member that
-/// reaches inactive apps (user decision 306) and the throwaway of a train both make their tree here (ER-22).
+/// reaches inactive apps (user decision 306) and the throwaway of a landing both make their tree here (ER-22).
 pub fn active_tree(g: &ToolClone, treeish: &str, apps: &[String]) -> Result<String, String> {
     let (dir, file) = ACTIVE_FILE.rsplit_once('/').ok_or("the active-apps file has no folder")?;
     let original = git(g, Child::Local, &["cat-file", "blob", &format!("{treeish}:{ACTIVE_FILE}")])?;
@@ -108,7 +108,7 @@ pub fn active_tree(g: &ToolClone, treeish: &str, apps: &[String]) -> Result<Stri
 /// The clone's lock is held by the caller's `g`.
 pub fn make_throwaway(g: &ToolClone, train: &str, tip: &str, git_ref: &str, apps: &[String]) -> Result<String, String> {
     let root = active_tree(g, tip, apps)?;
-    // tool-merge: one parent, not a merge (the train tip plus the active-apps switch).
+    // tool-merge: one parent, not a merge (the tip plus the active-apps switch).
     let message = crate::trailers::with_block(
         &format!(
             "chore: rule 54 throwaway of {} ({}): {} active",
@@ -347,7 +347,7 @@ pub fn run(
     let url = format!("{}/{}.git", a.server.trim_end_matches('/'), a.repo);
     let fail = |why: String| {
         eprintln!("::error::rule54: {why}");
-        CliError::failure(why).with_hint("Check GITEA_TOKEN's write scope, that the train is pushed to origin, and the network.")
+        CliError::failure(why).with_hint("Check GITEA_TOKEN's write scope, that the branch is pushed to origin, and the network.")
     };
     let state = crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), root);
     // One lock per tip for the whole run (ER-51): a second run on this tip is refused, and the record has one writer.
@@ -355,7 +355,7 @@ pub fn run(
     let apps: Vec<String> = targets.iter().map(|t| t.app.clone()).collect();
     super::record::start(&state, tip, &apps).map_err(fail)?;
     let mut g = ToolClone::open_at_most(&url, &scratch, Some(token.clone()), max).map_err(fail)?;
-    let train_branch = a.train.strip_prefix("origin/").unwrap_or(&a.train);
+    let branch = a.train.strip_prefix("origin/").unwrap_or(&a.train);
     git(
         &g,
         Child::Authed,
@@ -364,18 +364,18 @@ pub fn run(
             "--quiet",
             "--no-tags",
             "origin",
-            &format!("+refs/heads/{train_branch}:refs/remotes/origin/{train_branch}"),
+            &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}"),
         ],
     )
     .map_err(fail)?;
     let origin_tip = g
         .asked(Child::Local, |run| {
-            crate::git_ask::known_commit(run, &format!("refs/remotes/origin/{train_branch}"))
+            crate::git_ask::known_commit(run, &format!("refs/remotes/origin/{branch}"))
         })
         .map_err(fail)?;
     if origin_tip != tip {
         return Err(fail(format!(
-            "origin/{train_branch} is {origin_tip}, not the local tip {tip}: push the train (or fetch) so the throwaway sits on the commit that lands"
+            "origin/{branch} is {origin_tip}, not the local tip {tip}: push the branch (or fetch) so the throwaway sits on the commit that lands"
         )));
     }
     let head = make_throwaway(&g, &a.train, tip, git_ref, &apps).map_err(fail)?;
@@ -411,7 +411,7 @@ pub fn run(
     data["exit"] = json!(exit.code());
     if exit != Exit::Ok {
         eprintln!(
-            "::error::rule54: {} app(s) are not green; see the lines above. Next: fix what the red job's first error says on the train, or record the user's decision in {}",
+            "::error::rule54: {} app(s) are not green; see the lines above. Next: fix what the red job's first error says on the branch, or record the user's decision in {}",
             rows.iter()
                 .filter(|r| !matches!(
                     r.verdict,

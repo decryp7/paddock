@@ -29,7 +29,7 @@ pub struct Record {
     pub job: String,
     /// The run's attempt the job ran in; 0 for a local run.
     pub attempt: u64,
-    /// The ref the run was on (`refs/heads/main`, `refs/heads/train/...`, or a local branch).
+    /// The ref the run was on (`refs/heads/main`, `refs/heads/<branch>`, or a local branch).
     pub git_ref: String,
     /// The commit the run tested.
     pub commit: String,

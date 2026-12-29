@@ -4,7 +4,7 @@
 //! The run is read (`GET .../actions/runs/<id>`), its own `cancel_url` is checked (same server, `.../actions/runs/<id>/cancel`, the id
 //! asked for: foreign text is data, ER-54) and only that URL is posted to. A run that already finished gets no post. A cancelled
 //! run is not a pass and not a failure: every reader of runs ([`super::verdict`]) says "not measured" for it (ER-33), and this command
-//! says it too. The read-only triage never cancels ([`super::triage`] asserts it); cancelling is this command alone, so the train flow
+//! says it too. The read-only triage never cancels ([`super::triage`] asserts it); cancelling is this command alone, so a landing's flow
 //! uses it when a slow local row fails while CI runs beside it (ER-53).
 
 use crate::http::Http;

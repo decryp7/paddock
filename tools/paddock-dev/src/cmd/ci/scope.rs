@@ -17,7 +17,7 @@ pub(crate) struct Args {
     /// Whether the run has the workflow's full scope (`true` or `false`: a tag, a push to main, a dispatch with its full input).
     #[arg(long)]
     full: String,
-    /// Whether the plan ran its jobs at all (`true` or `false`; a schedule skipped for a train or an unchanged main ran none).
+    /// Whether the plan ran its jobs at all (`true` or `false`; a schedule skipped for a landing or an unchanged main ran none).
     #[arg(long, default_value = "true")]
     run: String,
     /// The `since_run` input of a rerun of failures (empty: not a rerun).

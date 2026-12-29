@@ -4,7 +4,7 @@
 # (apps/<app>/paddock.ci.json, through .gitea/actions/app-gates). The base of the diff: the last green push run of main for a
 # push to main, the `base` input of a manual run, the `landing_base` input of a landing run (the base the dispatch chose: a complete green run or a green landing run of its own diff); tags
 # and manual runs without a base run everything. No pull_request trigger (the contract test no_workflow_runs_on_a_pull_request);
-# branches and trains run by dispatch.
+# branches run by dispatch.
 # nightly.yml runs everything every night (the safety net for a wrong filter). There are no browser tests (decision 938 of
 # 2026-12-23): no job starts a browser to test a page; git keeps the specs at fec45d056d.
 # Publishing is not here: a v* tag runs publish.yml (gates, then the cargo and npm registries and the Gitea release). This
@@ -33,7 +33,7 @@ on:
         required: false
         default: ""
       landing_base:
-        description: "A train's landing run: diff from this commit, the base the dispatch chose: main's newest complete green run or green landing run of its own diff (./dev ci dispatch and the queue fill it in for a full train dispatch; ADR 0117 WP-8). Unlike base it is not a member run: every test of what the diff reaches runs, and a push to main reuses the run. Empty: no diff, everything"
+        description: "A landing run: diff from this commit, the base the dispatch chose: main's newest complete green run or green landing run of its own diff (./dev ci dispatch --landing fills it in for a full dispatch; ADR 0117 WP-8). Unlike base it is not a member run: every test of what the diff reaches runs, and a push to main reuses the run. Empty: no diff, everything"
         required: false
         default: ""
       webkit:
@@ -75,7 +75,7 @@ on:
       BUILD_INPUTS_TOKEN:
         required: false
 
-# Read-only: no job of this workflow writes to the repository or the Actions state (a train's run holds no token that could).
+# Read-only: no job of this workflow writes to the repository or the Actions state (a landing's run holds no token that could).
 permissions:
   contents: read
   actions: read
@@ -83,7 +83,7 @@ permissions:
 # The conformance checks Paddock runs on itself are the `conformance` field of conformance/paddock.ci.json (ADR 0038 §1): one list,
 # run by the conformance job as `./dev ci run conformance paddock`, and read by `./dev check --pre-push`.
 env:
-  # The ref this run is on: ./dev reads the stage of the approval checks from it (a train or trial ref is the member gate, else landing).
+  # The ref this run is on: ./dev reads the stage of the approval checks from it (a trial ref is the member gate, else landing).
   PADDOCK_APPROVAL_STAGE_FROM_REF: ${{ github.ref }}
   # The dispatch token of this run (its title carries it too): `./dev` reads the run's role from it, with the ref and the event
   # (tools/paddock-dev/src/ci_runs/role.rs, the one reader: a landing run declares itself in the token, `ci dispatch --landing`).
@@ -93,7 +93,7 @@ env:
   DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
   # The run whose failures this one repeats, for the record of its steps (`Repeats`).
   DEVKIT_REPEATS: ${{ github.event.inputs.since_run && format('ci-{0}', github.event.inputs.since_run) || '' }}
-  # The CI tier of ./dev's prebuilt download (ADR 0126, decision 3): the package of binaries that train runs built,
+  # The CI tier of ./dev's prebuilt download (ADR 0126, decision 3): the package of binaries that landing runs built,
   # asked after the main store misses. Set on every ref but main and tags (dev-tool.yml and a push to main never read it); a job with
   # PADDOCK_DEV_DOWNLOAD=0 (a release) never downloads at all. No other workflow names it.
   PADDOCK_DEV_CI_PACKAGES: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') && 'https://dev.decryptology.net/api/packages/paddock-build-ci/generic' || '' }}
@@ -181,7 +181,7 @@ jobs:
             grep -Eq '^[[:space:]]*run: \./dev gates check( --warn)?$' "$f" || { echo "::error file=$f::C100 is not wired: no line runs ./dev gates check. Fix: restore the line (ADR 0060 section 4)."; exit 1; }
           done
 
-      # ER-49, test a commit once: a push to main of a commit that a complete run of this workflow already tested (the train's
+      # ER-49, test a commit once: a push to main of a commit that a complete run of this workflow already tested (the landing's
       # dispatch, when main fast-forwards to its head) ends here, with that run named in the summary. The run counts when it is green,
       # or red only through FLAKY tests of crates and apps its plan did not reach (green with fix items, ADR 0117 WP-4: the landing
       # queue recorded them). A tag needs a run without them: its one retry (ER-49) is a manual workflow_dispatch of this workflow on
@@ -221,7 +221,7 @@ jobs:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
           PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
           PLAN_BASE: ${{ github.event.inputs.base }}
-          # A train's landing run plans the diff from this commit and stays a full run (plan_ci::choose_base, ADR 0117 WP-8).
+          # A landing run plans the diff from this commit and stays a full run (plan_ci::choose_base, ADR 0117 WP-8).
           PLAN_LANDING_BASE: ${{ github.event.inputs.landing_base }}
           PLAN_APP: ${{ inputs.app }}
           # OS-scoped tests (hostTests): every package on every OS only in the nightly, a tag's or an app's release gates and a manual ask
@@ -541,7 +541,7 @@ jobs:
 
   # ADR 0116, report-only (ER-41): what the test-result cache would reuse for each runner class of the crates workspace. A job of its own
   # that nothing needs, so it adds nothing to the critical path (it waits for the plan like the other jobs and no job waits for it). Nothing is skipped (the
-  # switch in docs/test-cache.toml is off until two clean shadow train runs are recorded); a store that cannot be reached is a notice.
+  # switch in docs/test-cache.toml is off until two clean shadow landing runs are recorded); a store that cannot be reached is a notice.
   # Reads nothing in a tag run, a release or the nightly (`./dev ci test-cache` refuses itself).
   test-cache-shadow:
     needs: [plan]
@@ -722,7 +722,7 @@ jobs:
       PADDOCK_PLAN_SELECTION: ${{ needs.plan.outputs.selection }}
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       # The ref the baselines' and allow lists' growth is measured against (ER-21; ADR 0098 amendment): the dispatch's `base` (the
-      # queue passes the commit of main the train is built on), else origin/main. This workflow has no pull_request trigger. One reader:
+      # trial passes the commit of main the branch is built on), else origin/main. This workflow has no pull_request trigger. One reader:
       # check::baseline::target_ref.
       PADDOCK_BASE_REF: ${{ inputs.base || 'origin/main' }}
     steps:
@@ -964,7 +964,7 @@ jobs:
       # leaves them out. A program that was ended before it began to write leaves no file, so nobody can count it here.
       # This is also Linux's all-features test run (the crate leg skips its own on Linux): the real-browser tests of
       # paddock-chromium must find the image's Chrome for Testing instead of skipping.
-      # Coverage runs only in the nightly (`os_full`), a release's gates and a tag (user decision 2026-11-26, ADR 0116 D4 amended): a train, a
+      # Coverage runs only in the nightly (`os_full`), a release's gates and a tag (user decision 2026-11-26, ADR 0116 D4 amended): a landing, a
       # branch and a push to main run plain nextest in the `crate` job's Linux leg, so those tests are cacheable. The same three
       # conditions are `plan_ci::coverage_run`; conformance/test/coverage-placement.test.mjs keeps them equal.
       - name: Coverage (>= 90 % lines; 99 % security target report-only)
@@ -1166,7 +1166,7 @@ jobs:
       # mock runtime, paddock-chromium against its fake browser and against Chrome for Testing: CHROMIUM_TEST_PATH, never an
       # installed browser, rule 7; a missing browser fails instead of skipping). On Linux the coverage job (crates) runs
       # exactly this run under llvm-cov in the nightly, a release and a tag, so this leg does not run it twice there; every other run
-      # (a train, a branch, a push to main) runs it here, plainly and cacheable.
+      # (a branch, a push to main) runs it here, plainly and cacheable.
       - name: Tests (workspace, every feature)
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && (runner.os != 'Linux' || !(inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true' || inputs.release == true || startsWith(github.ref, 'refs/tags/'))) }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
@@ -1703,7 +1703,7 @@ jobs:
       # setup-rust runs ./dev (docs/plans/ci-in-rust.md): the read credential, and a tag run builds the tool from source (a rule-54 run downloads it, decision 383).
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
-      # The merge base's reference: the dispatch's `base` (the commit of main a train is built on), else origin/main (as the conformance job).
+      # The merge base's reference: the dispatch's `base` (the commit of main a branch is built on), else origin/main (as the conformance job).
       PADDOCK_BASE_REF: ${{ inputs.base || 'origin/main' }}
       PADDOCK_AUDIT_ENFORCE: ${{ vars.PADDOCK_AUDIT_ENFORCE }}
       # Where the audit fetches the list of known holes; not set: GitHub (docs/ci-schedules.md "Dependency audits").

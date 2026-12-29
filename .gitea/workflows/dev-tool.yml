@@ -61,10 +61,10 @@ concurrency:
 
 
 jobs:
-  # A scheduled run ends early while a train's dispatch run is in CI (./dev ci schedule-skip; ADR 0093 amendment 2026-11-12).
+  # A scheduled run ends early while a landing's dispatch run is in CI (./dev ci schedule-skip; ADR 0093 amendment 2026-11-12).
   # Only scheduled runs have it; the jobs below run when it was skipped (any other event) or said run, never when it failed or was cancelled.
   gate:
-    name: gate (no train in CI?)
+    name: gate (no landing in CI?)
     if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'schedule' }}
     permissions:
       contents: read
@@ -86,14 +86,14 @@ jobs:
         env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
           PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
-      - id: train
+      - id: landing
         uses: ./.gitea/actions/schedule-skip
         with:
           workflow: dev-tool.yml
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
       - id: decide
         env:
-          SKIP: ${{ steps.train.outputs.skip }}
+          SKIP: ${{ steps.landing.outputs.skip }}
         run: if [ "$SKIP" = true ]; then echo "run=false" >> "$GITHUB_OUTPUT"; else echo "run=true" >> "$GITHUB_OUTPUT"; fi
 
   build:

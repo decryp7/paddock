@@ -18,7 +18,7 @@
 //!   ends `Job succeeded` with no failed step (run 10149), or it has no log and no step that ran (runs 10144 and 9502). The readers keep
 //!   decision 172: a result record that shows every step passed proves the job green, with no rerun. Without one they report
 //!   [`STATE_MISMATCH_WHAT`] as not measured, never a pass (ER-33), with one rerun of that job alone as the next step; the actors (rule 54,
-//!   the train's dispatch and landing) rerun it, and the readers judge the rerun's attempt.
+//!   `./dev land`) rerun it, and the readers judge the rerun's attempt.
 //!
 //! - **The checkout lost the server** ([`checkout_lost_server`], run 11269): its failed steps are `actions/checkout` and the local actions that always run after it, its log
 //!   shows git failing to fetch the missing blobs from the server (`could not fetch <sha> from promisor remote` after an `RPC failed` or
@@ -156,7 +156,7 @@ impl Fault {
     }
 
     /// The report line of an infra fault and the next step it names, `None` for every other one: the one wording every reader (triage, the
-    /// train tools) prints, so they agree on what is rerun.
+    /// `./dev land`) prints, so they agree on what is rerun.
     pub fn next_step(&self) -> Option<String> {
         match self {
             Fault::Real | Fault::RunnerNotKnown(_) => None,

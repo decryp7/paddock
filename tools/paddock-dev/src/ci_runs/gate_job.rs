@@ -222,6 +222,11 @@ mod tests {
             id,
             event: event.into(),
             path: path.into(),
+            title: if path.contains("/ci/") {
+                "ci [dispatch 0123456789abcdef.full.landing]".into()
+            } else {
+                String::new()
+            },
             status: "in_progress".into(),
             ..Default::default()
         }
@@ -255,9 +260,9 @@ mod tests {
 
     #[test]
     fn a_job_yields_to_a_train_a_landing_and_the_nightly_but_never_to_itself_or_a_gate_run() {
-        let train = run(5, "workflow_dispatch", "ci.yml@refs/heads/train/t");
+        let train = run(5, "workflow_dispatch", "ci.yml@refs/heads/ci/t");
         let gate = run(6, "workflow_dispatch", "gate-rows.yml@refs/heads/gate/x/0123456789ab");
-        let me = run(7, "workflow_dispatch", "ci.yml@refs/heads/train/mine");
+        let me = run(7, "workflow_dispatch", "ci.yml@refs/heads/ci/mine");
         assert_eq!(yield_to(&[gate.clone(), train.clone()], 7).map(|r| r.id), Some(5));
         assert_eq!(yield_to(&[gate, me], 7).map(|r| r.id), None);
         assert_eq!(

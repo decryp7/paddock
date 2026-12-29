@@ -113,13 +113,16 @@ struct Run {
     earlier: Vec<(u64, Vec<Value>)>,
 }
 
+/// The branch of the runs that were dispatched as a landing.
+const LANDS: &str = "feat/lands";
+
 impl Run {
-    fn train(id: u64, sha: &str, conclusion: &'static str) -> Run {
+    fn landing(id: u64, sha: &str, conclusion: &'static str) -> Run {
         Run {
             id,
             sha: sha.to_string(),
             event: "workflow_dispatch",
-            branch: "train/2026-11-21-19",
+            branch: LANDS,
             conclusion,
             status: "completed",
             attempt: 1,
@@ -133,7 +136,7 @@ impl Run {
         Run {
             event: "push",
             branch: "main",
-            ..Run::train(id, sha, conclusion)
+            ..Run::landing(id, sha, conclusion)
         }
     }
     /// The real failed job `name` with the log it carries.
@@ -179,8 +182,17 @@ impl Run {
         }
         self
     }
+    /// The run's title: a run on [`LANDS`] was dispatched as a landing. A recorded run of an old train (`train/*`) was one too, from
+    /// before the title said so.
+    fn title(&self) -> &'static str {
+        if self.branch == LANDS || self.branch.starts_with("train/") {
+            "ci [dispatch 0123456789abcdef.full.landing]"
+        } else {
+            ""
+        }
+    }
     fn json(&self) -> Value {
-        json!({"id": self.id, "path": format!("ci.yml@refs/heads/{}", self.branch), "event": self.event, "head_branch": self.branch,
+        json!({"id": self.id, "display_title": self.title(), "path": format!("ci.yml@refs/heads/{}", self.branch), "event": self.event, "head_branch": self.branch,
                "head_sha": self.sha, "status": self.status, "conclusion": self.conclusion, "run_attempt": self.attempt,
                "created_at": "2026-11-22T00:00:00Z"})
     }
@@ -196,7 +208,7 @@ impl Run {
             created_at: "2026-11-22T00:00:00Z".into(),
             completed_at: String::new(),
             run_attempt: self.attempt,
-            title: String::new(),
+            title: self.title().into(),
         }
     }
 }
@@ -302,7 +314,7 @@ fn a_landing_run_with_flaky_only_failures_in_untouched_targets_is_complete_green
     // Train 19's 8610 shape, from its real job records and log: the landing run is red, every failed job is a FLAKY test, and the
     // change reached other targets.
     let c = sha(2);
-    let mut f = server(&[Run::train(8610, &c, "failure").failing(CRATE, CRATE_FLAKY)]);
+    let mut f = server(&[Run::landing(8610, &c, "failure").failing(CRATE, CRATE_FLAKY)]);
     let b = base(&mut f, std::slice::from_ref(&c), touched(&["debrief"])).expect("a base");
     assert_eq!((b.sha.as_str(), b.run), (c.as_str(), 8610));
     assert_eq!(b.outcome.scope, Scope::Complete);
@@ -326,7 +338,7 @@ fn the_base_is_found_among_first_parent_commits_whatever_their_push_run_conclude
         Run::push(8556, &newest, "success").partial(run_scope::TEST_PARTIAL),
         Run::push(8555, &landed, "failure").failing(CRATE, CRATE_FLAKY),
         Run::push(8341, &newest, "cancelled"),
-        Run::train(8554, &landed, "success"),
+        Run::landing(8554, &landed, "success"),
         Run::push(8045, &older, "success"),
     ];
     let mut f = server(&runs);
@@ -347,7 +359,7 @@ fn a_flaky_test_in_a_project_the_plan_reached_beyond_cargo_is_red() {
     // A project reached for a reason that is not a Cargo reach (a UI file, a script) touches every test of it. (The strict reading of
     // 2026-11-23 is gone: a Cargo-only reach grades per package, see train_t_ below; decision 95, user 2026-11-26.)
     let c = sha(2);
-    let r = Run::train(8610, &c, "failure").failing(CRATE, CRATE_FLAKY);
+    let r = Run::landing(8610, &c, "failure").failing(CRATE, CRATE_FLAKY);
     let mut f = server(std::slice::from_ref(&r));
     assert_eq!(base(&mut f, std::slice::from_ref(&c), reached()), None);
     let o = grade(&mut f, &r, reached());
@@ -357,7 +369,7 @@ fn a_flaky_test_in_a_project_the_plan_reached_beyond_cargo_is_red() {
         grade(&mut f, &r, touched(&["debrief"])).result,
         GradedResult::GreenWithFixItems(_)
     ));
-    let app = Run::train(8611, &c, "failure").failing(APP, APP_FLAKY);
+    let app = Run::landing(8611, &c, "failure").failing(APP, APP_FLAKY);
     let mut f = server(std::slice::from_ref(&app));
     assert!(matches!(grade(&mut f, &app, touched(&["spotter"])).result, GradedResult::Red(_)));
     assert!(matches!(
@@ -369,7 +381,7 @@ fn a_flaky_test_in_a_project_the_plan_reached_beyond_cargo_is_red() {
 #[test]
 fn a_test_that_failed_both_tries_is_red_even_in_an_untouched_target() {
     let c = sha(2);
-    let r = Run::train(8610, &c, "failure").failing(CRATE, &format!("Job: crate\n{BOTH_TRIES}"));
+    let r = Run::landing(8610, &c, "failure").failing(CRATE, &format!("Job: crate\n{BOTH_TRIES}"));
     let mut f = server(std::slice::from_ref(&r));
     assert_eq!(base(&mut f, std::slice::from_ref(&c), touched(&["debrief"])), None);
     let o = grade(&mut f, &r, touched(&["debrief"]));
@@ -379,7 +391,7 @@ fn a_test_that_failed_both_tries_is_red_even_in_an_untouched_target() {
 #[test]
 fn a_step_that_is_not_a_test_failing_is_red() {
     let c = sha(2);
-    let r = Run::train(8610, &c, "failure").failing(CRATE, "Job: crate\nerror: could not compile `paddock-x`\n");
+    let r = Run::landing(8610, &c, "failure").failing(CRATE, "Job: crate\nerror: could not compile `paddock-x`\n");
     let mut f = server(std::slice::from_ref(&r));
     assert_eq!(base(&mut f, std::slice::from_ref(&c), touched(&["debrief"])), None);
     let o = grade(&mut f, &r, touched(&["debrief"]));
@@ -397,7 +409,7 @@ fn a_flaky_job_with_another_failed_step_is_red_and_one_with_no_listed_failed_ste
             .enumerate()
             .map(|(i, (n, c))| json!({"name": n, "number": i, "status": "completed", "conclusion": c}))
             .collect();
-        Run::train(8610, &c, "failure")
+        Run::landing(8610, &c, "failure")
             .failing(CRATE, CRATE_FLAKY)
             .edit(CRATE, |j| j["steps"] = json!(steps))
     };
@@ -428,7 +440,7 @@ fn a_flaky_app_job_with_a_lint_annotation_inside_app_gates_is_red_and_an_unreada
     // ER-44: app-gates is one step in the API; which command failed inside it is only in the `::error::failed` annotations.
     let c = sha(2);
     let grade_log = |log: &str| {
-        let r = Run::train(8610, &c, "failure").failing(APP, log);
+        let r = Run::landing(8610, &c, "failure").failing(APP, log);
         let mut f = server(std::slice::from_ref(&r));
         grade(&mut f, &r, touched(&["dyno"]))
     };
@@ -456,10 +468,10 @@ fn a_step_skipped_because_of_a_failure_makes_the_run_partial_not_green_on_either
     // The declared job (conformance) was skipped after another job failed: the run did less than it declared. In the report-only
     // phase the old line (complete=true) still says complete, but fix items need the declared scope to have run (P1-1).
     let c = sha(2);
-    let skipped = Run::train(8610, &c, "failure")
+    let skipped = Run::landing(8610, &c, "failure")
         .failing(CRATE, CRATE_FLAKY)
         .edit("conformance", |j| j["conclusion"] = json!("skipped"));
-    let ok = Run::train(8610, &c, "failure").failing(CRATE, CRATE_FLAKY);
+    let ok = Run::landing(8610, &c, "failure").failing(CRATE, CRATE_FLAKY);
     {
         let mut f = server(std::slice::from_ref(&skipped));
         let o = grade_on(&mut f, &skipped, touched(&["debrief"]));
@@ -478,7 +490,7 @@ fn a_newer_failed_full_run_blocks_an_older_green_one_even_when_it_is_graded_but_
     // skipped (or its declared scope cannot be shown). The newest full run decides (ER-15): the commit is not green.
     let c = sha(2);
     let older = Run::push(8600, &c, "success");
-    let skipped = Run::train(8601, &c, "failure")
+    let skipped = Run::landing(8601, &c, "failure")
         .failing(CRATE, CRATE_FLAKY)
         .edit("conformance", |j| j["conclusion"] = json!("skipped"));
     let newer = &skipped;
@@ -512,14 +524,14 @@ fn a_declared_job_that_did_not_run_makes_a_run_partial_and_the_old_line_alone_de
     // ADR 0113) declared nothing, so it is partial too (decision 932 of 2026-12-23: the declared scope decides for every producer).
     let c = sha(2);
     for conclusion in ["success", "failure"] {
-        let r = Run::train(8610, &c, conclusion).edit("conformance", |j| j["conclusion"] = json!("skipped"));
+        let r = Run::landing(8610, &c, conclusion).edit("conformance", |j| j["conclusion"] = json!("skipped"));
         {
             let mut f = server(std::slice::from_ref(&r));
             let o = grade_on(&mut f, &r, touched(&[]));
             assert!(o.scope == Scope::Partial && !o.is_base(), "{conclusion}: {o:?}");
         }
         // The old line on its own (no scope line, as the runs before ADR 0113) declares nothing: partial, never complete.
-        let old = Run::train(8611, &c, conclusion).partial("plan verdict: complete=true\n");
+        let old = Run::landing(8611, &c, conclusion).partial("plan verdict: complete=true\n");
         let mut f = server(std::slice::from_ref(&old));
         let o = grade_on(&mut f, &old, touched(&[]));
         assert_eq!(o.scope, Scope::Partial, "{conclusion}: {o:?}");
@@ -530,10 +542,10 @@ fn a_declared_job_that_did_not_run_makes_a_run_partial_and_the_old_line_alone_de
 #[test]
 fn a_cancelled_job_in_a_failed_run_is_not_measured_on_either_basis() {
     let c = sha(2);
-    let r = Run::train(8610, &c, "failure")
+    let r = Run::landing(8610, &c, "failure")
         .failing(CRATE, CRATE_FLAKY)
         .edit("conformance", |j| j["conclusion"] = json!("cancelled"));
-    let ok = Run::train(8610, &c, "failure").failing(CRATE, CRATE_FLAKY);
+    let ok = Run::landing(8610, &c, "failure").failing(CRATE, CRATE_FLAKY);
     {
         let mut f = server(std::slice::from_ref(&r));
         let o = grade_on(&mut f, &r, touched(&["debrief"]));
@@ -543,7 +555,7 @@ fn a_cancelled_job_in_a_failed_run_is_not_measured_on_either_basis() {
         assert!(grade_on(&mut f, &ok, touched(&["debrief"])).is_base());
     }
     // A cancelled job the plan did not declare (it is not in the declared scope): the run is still not measured, never fix items.
-    let other = Run::train(8610, &c, "failure")
+    let other = Run::landing(8610, &c, "failure")
         .failing(CRATE, CRATE_FLAKY)
         .failing(APP, "Job: app\n")
         .undeclared(APP)
@@ -560,7 +572,7 @@ fn a_smoke_or_partial_run_never_becomes_the_base() {
     let (a, b) = (sha(2), sha(1));
     let runs = [
         Run::push(8700, &a, "success").partial(run_scope::TEST_PARTIAL),
-        Run::train(8701, &b, "success").partial(run_scope::TEST_OS_ONLY),
+        Run::landing(8701, &b, "success").partial(run_scope::TEST_OS_ONLY),
     ];
     let mut f = server(&runs);
     assert_eq!(base(&mut f, &[a, b], touched(&[])), None, "green but partial is not a base");
@@ -576,7 +588,7 @@ fn a_test_report_that_cannot_be_read_is_not_measured() {
         .map(|l| format!("{l}\n"))
         .collect();
     for log in [Some(cut), None] {
-        let mut r = Run::train(8610, &c, "failure");
+        let mut r = Run::landing(8610, &c, "failure");
         match &log {
             Some(l) => r = r.failing(CRATE, l),
             None => {
@@ -611,7 +623,7 @@ fn a_cancelled_run_is_partial_not_measured_never_a_pass_or_a_failure() {
 fn a_whole_tree_run_is_complete_whatever_its_base_and_ends_the_chain() {
     // A nightly (schedule) or a plan of `all` declares the whole scope without any base: complete, and a base for the next push.
     let c = sha(2);
-    let mut nightly = Run::train(8800, &c, "success");
+    let mut nightly = Run::landing(8800, &c, "success");
     nightly.event = "schedule";
     nightly.branch = "main";
     let mut f = server(std::slice::from_ref(&nightly));
@@ -628,7 +640,7 @@ fn a_whole_tree_run_is_complete_whatever_its_base_and_ends_the_chain() {
 fn a_job_with_a_test_that_could_not_look_is_not_measured_with_and_without_a_flaky_test() {
     let blind = "2026-12-27T12:00:00.0000000Z ::error::not measured: 1 tests (parts a). Next step: install one\n";
     let result = |log: &str, clippy: &str| {
-        let r = Run::train(8610, &sha(2), "failure").failing(CRATE, log).edit(CRATE, |j| {
+        let r = Run::landing(8610, &sha(2), "failure").failing(CRATE, log).edit(CRATE, |j| {
             j["steps"] = json!([
                 {"name": "Clippy", "number": 1, "status": "completed", "conclusion": clippy},
                 {"name": "Tests (workspace, every feature)", "number": 2, "status": "completed", "conclusion": "failure"},
@@ -664,7 +676,7 @@ fn a_run_rerun_in_place_is_graded_on_its_earlier_attempts_too() {
     ];
     let attempt1_clean = vec![real_job("plan", 8610, 0), real_job("conformance", 8610, 1)];
     let rerun = |earlier: Option<Vec<Value>>| {
-        let mut r = Run::train(8610, &c, "failure").failing(CRATE, CRATE_FLAKY);
+        let mut r = Run::landing(8610, &c, "failure").failing(CRATE, CRATE_FLAKY);
         r.attempt = 2;
         if let Some(jobs) = earlier {
             r.earlier.push((1, jobs));
@@ -693,7 +705,7 @@ fn a_run_rerun_in_place_is_graded_on_its_earlier_attempts_too() {
 /// Review P2-1 (decision 550): a job the server marks success with neither a log nor a result record is not measured, never a pass.
 #[test]
 fn a_success_job_with_neither_log_nor_record_is_not_measured() {
-    let bare = Run::train(8901, &sha(9), "success");
+    let bare = Run::landing(8901, &sha(9), "success");
     let mut f = server(std::slice::from_ref(&bare));
     f.forget_log(890101);
     assert!(
@@ -701,7 +713,7 @@ fn a_success_job_with_neither_log_nor_record_is_not_measured() {
         "no log, no record"
     );
     // The control: the same run with its log is green.
-    let mut logged = Run::train(8901, &sha(9), "success");
+    let mut logged = Run::landing(8901, &sha(9), "success");
     logged.logs.push((890101, "ok\n".into()));
     let mut f = server(std::slice::from_ref(&logged));
     assert_eq!(grade(&mut f, &logged, touched(&[])).result, GradedResult::Green);
@@ -761,7 +773,7 @@ fn the_search_costs_pages_plus_the_candidate_runs_not_a_call_per_commit() {
             Run::push(id, c, "cancelled")
         });
     }
-    runs.push(Run::train(8000, &commits[139], "success"));
+    runs.push(Run::landing(8000, &commits[139], "success"));
     let mut f = server(&runs);
     let b = base(&mut f, &commits, touched(&[])).expect("the green one is found");
     assert_eq!(b.sha, commits[139]);
@@ -823,11 +835,11 @@ fn the_search_with_a_touched_measure_reads_the_run_list_once() {
     // which is not constant: it plans a range from the base it found), the last one the plain green base. The run list is read in three
     // requests in all, however many measures run.
     let commits: Vec<String> = (1..=150u32).rev().map(sha).collect();
-    let mut runs: Vec<Run> = vec![Run::train(9500, &commits[0], "failure").failing(CRATE, CRATE_FLAKY)];
+    let mut runs: Vec<Run> = vec![Run::landing(9500, &commits[0], "failure").failing(CRATE, CRATE_FLAKY)];
     for i in 1..139u32 {
         runs.push(Run::push(9000 - u64::from(i), &commits[i as usize], "cancelled"));
     }
-    runs.push(Run::train(8000, &commits[139], "success"));
+    runs.push(Run::landing(8000, &commits[139], "success"));
     let mut f = server(&runs);
     let planned = std::cell::RefCell::new(Vec::new());
     let found = {
@@ -854,13 +866,13 @@ fn the_search_with_a_touched_measure_reads_the_run_list_once() {
     assert_eq!(pages, 3, "the run list is read once: {:?}", f.requested());
 }
 
-// ---- ADR 0117 WP-8: the base of a train's landing dispatch (G1, G14) ----
+// ---- ADR 0117 WP-8: the base of a landing dispatch (G1, G14) ----
 
 fn landing_inputs(f: &mut Fake, git_ref: &str, inputs: &[(&str, &str)], chain: &[String]) -> (Vec<(String, String)>, Vec<String>) {
-    landing_inputs_as(f, git_ref, false, inputs, chain)
+    landing_inputs_as(f, git_ref, true, inputs, chain)
 }
 
-/// [`landing_inputs`] for a dispatch that declares itself a landing (`ci dispatch --landing`) or not.
+/// [`landing_inputs`], for a dispatch that declares itself a landing (`ci dispatch --landing`) or not.
 fn landing_inputs_as(
     f: &mut Fake,
     git_ref: &str,
@@ -882,56 +894,56 @@ fn landing_inputs_as(
 }
 
 #[test]
-fn a_train_dispatch_carries_the_last_complete_commit_of_main_as_its_landing_base() {
-    // The 8554 shape: main's tip was tested by its train's run; a push after it was cancelled.
+fn a_landing_carries_the_last_complete_commit_of_main_as_its_landing_base() {
+    // The 8554 shape: main's tip was tested by its landing's run; a push after it was cancelled.
     let (tip, older) = (sha(2), sha(1));
     let mut f = server(&[
         Run::push(8341, &tip, "cancelled"),
-        Run::train(8554, &tip, "success"),
+        Run::landing(8554, &tip, "success"),
         Run::push(8045, &older, "success"),
     ]);
-    let (got, said) = landing_inputs(&mut f, "train/2026-11-23-20", &[], &[tip.clone(), older]);
+    let (got, said) = landing_inputs(&mut f, "feat/x", &[], &[tip.clone(), older]);
     assert_eq!(got, vec![("landing_base".to_string(), tip)], "{said:?}");
     assert!(said.iter().any(|l| l.contains("run 8554")), "{said:?}");
 }
 
 #[test]
-fn a_train_dispatch_without_a_complete_base_stays_as_it_was_and_the_run_tests_everything() {
+fn a_landing_without_a_complete_base_stays_as_it_was_and_the_run_tests_everything() {
     // Fail closed: only a partial run, no run at all, and runs that cannot be read send no base.
     let (a, b) = (sha(2), sha(1));
     let mut f = server(&[Run::push(8700, &a, "success").partial(run_scope::TEST_PARTIAL)]);
-    let (got, said) = landing_inputs(&mut f, "train/x", &[], &[a.clone(), b.clone()]);
+    let (got, said) = landing_inputs(&mut f, "feat/x", &[], &[a.clone(), b.clone()]);
     assert!(got.is_empty(), "{got:?}");
     assert!(said.iter().any(|l| l.contains("tests everything")), "{said:?}");
     let mut said = Vec::new();
-    let got = super::super::landing::with_landing_base("ci.yml", "train/x", false, vec![], &mut || Err("HTTP 500".into()), &mut |l| {
+    let got = super::super::landing::with_landing_base("ci.yml", "feat/x", true, vec![], &mut || Err("HTTP 500".into()), &mut |l| {
         said.push(l.to_string())
     });
     assert!(got.is_empty() && said.iter().any(|l| l.contains("HTTP 500")), "{got:?} {said:?}");
 }
 
 #[test]
-fn only_a_full_ci_dispatch_on_a_train_is_a_landing_run_nightly_tags_and_the_other_kinds_stay_whole_tree() {
+fn only_a_full_ci_dispatch_of_a_branch_is_a_landing_run_nightly_tags_and_the_other_kinds_stay_whole_tree() {
     let tip = sha(2);
-    let mut f = server(&[Run::train(8554, &tip, "success")]);
-    // Positive control: the same world gives the full train dispatch a base.
-    assert_eq!(landing_inputs(&mut f, "train/x", &[], std::slice::from_ref(&tip)).0.len(), 1);
+    let mut f = server(&[Run::landing(8554, &tip, "success")]);
+    // Positive control: the same world gives the full dispatch a base.
+    assert_eq!(landing_inputs(&mut f, "feat/x", &[], std::slice::from_ref(&tip)).0.len(), 1);
     // Whole-tree runs (a tag, a manual run on main, the nightly's ref) and every other kind of run ask for nothing and change nothing.
     for (git_ref, inputs) in [
         ("refs/tags/v1.0.0", vec![]),
         ("main", vec![]),
-        ("train/x", vec![("base", "origin/main")]),
-        ("train/x", vec![("since_run", "8001")]),
-        ("train/x", vec![("os", "linux")]),
-        ("train/x", vec![("app", "dyno")]),
-        ("train/x", vec![("landing_base", "abc")]),
+        ("feat/x", vec![("base", "origin/main")]),
+        ("feat/x", vec![("since_run", "8001")]),
+        ("feat/x", vec![("os", "linux")]),
+        ("feat/x", vec![("app", "dyno")]),
+        ("feat/x", vec![("landing_base", "abc")]),
     ] {
         let mut asked = false;
         let given: Vec<(String, String)> = inputs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         let got = super::super::landing::with_landing_base(
             "ci.yml",
             git_ref,
-            false,
+            true,
             given.clone(),
             &mut || {
                 asked = true;
@@ -942,16 +954,15 @@ fn only_a_full_ci_dispatch_on_a_train_is_a_landing_run_nightly_tags_and_the_othe
         assert!(!asked && got == given, "{git_ref} {inputs:?}: asked={asked} got={got:?}");
     }
     // Another workflow (an app's own) is not ci.yml.
-    let got =
-        super::super::landing::with_landing_base("dyno.yml", "train/x", false, vec![], &mut || Ok(Some(("a".into(), 1))), &mut |_| {});
+    let got = super::super::landing::with_landing_base("dyno.yml", "feat/x", true, vec![], &mut || Ok(Some(("a".into(), 1))), &mut |_| {});
     assert!(got.is_empty());
 }
 
 #[test]
 fn a_dispatch_that_declares_a_landing_on_a_branch_carries_the_landing_base_and_an_undeclared_one_does_not() {
-    // `./dev land` dispatches the branch itself (no train ref): the declaration is what makes it a landing run.
+    // `./dev land` dispatches the branch itself (no name says it): the declaration is what makes it a landing run.
     let tip = sha(2);
-    let mut f = server(&[Run::train(8554, &tip, "success")]);
+    let mut f = server(&[Run::landing(8554, &tip, "success")]);
     let chain = std::slice::from_ref(&tip);
     let (got, _) = landing_inputs_as(&mut f, "ci/landing-run-role", true, &[], chain);
     assert_eq!(got, vec![("landing_base".to_string(), tip.clone())]);
@@ -973,9 +984,9 @@ fn a_smoke_push_followed_by_a_code_push_plans_from_the_last_complete_commit() {
     let (code, smoke, complete) = (sha(3), sha(2), sha(1));
     let mut f = server(&[
         Run::push(8802, &smoke, "success").partial(run_scope::TEST_PARTIAL),
-        Run::train(8801, &complete, "success"),
+        Run::landing(8801, &complete, "success"),
     ]);
-    let (got, _) = landing_inputs(&mut f, "train/x", &[], &[code, smoke, complete.clone()]);
+    let (got, _) = landing_inputs(&mut f, "feat/x", &[], &[code, smoke, complete.clone()]);
     assert_eq!(got, vec![("landing_base".to_string(), complete)]);
 }
 
@@ -1029,7 +1040,7 @@ fn a_landing_run_of_its_own_narrowed_diff_lands_but_is_never_a_base_nor_tag_gree
     // Review round 2, P1-A (the user's decision of 2026-11-23): a train whose ci.yml landing run ran its own diff's selection (here
     // the tools smoke phase, as for a train that touches only a Debrief spec) lands on it.
     let (main, head) = (sha(1), sha(2));
-    let landing = Run::train(8801, &head, "success").partial(&landing_line(&main, &["tools"], &[]));
+    let landing = Run::landing(8801, &head, "success").partial(&landing_line(&main, &["tools"], &[]));
     let mut f = server_by_sha(&[Run::push(8800, &main, "success"), clone_run(&landing)]);
     let o = grade(&mut f, &landing, touched(&[]));
     assert_eq!((o.scope, o.result.clone()), (Scope::Landing, GradedResult::Green), "{o:?}");
@@ -1056,12 +1067,12 @@ fn a_landing_run_of_its_own_narrowed_diff_lands_but_is_never_a_base_nor_tag_gree
         Some(main.clone())
     );
     // Controls: the same run with a job of its need not run, or planned for the whole tree, does not land.
-    let short = Run::train(8802, &head, "success").edit("conformance", |j| j["conclusion"] = json!("skipped"));
+    let short = Run::landing(8802, &head, "success").edit("conformance", |j| j["conclusion"] = json!("skipped"));
     let short = short.partial(&landing_line(&main, &["tools"], &[]));
     let mut f2 = server_by_sha(&[clone_run(&short)]);
     assert!(!grade(&mut f2, &short, touched(&[])).lands());
     let whole = landing_line(&main, &["tools"], &[]).replace("\"need_whole\":false", "\"need_whole\":true");
-    let whole = Run::train(8803, &head, "success").partial(&whole);
+    let whole = Run::landing(8803, &head, "success").partial(&whole);
     let mut f3 = server_by_sha(&[clone_run(&whole)]);
     assert_eq!(grade(&mut f3, &whole, touched(&[])).scope, Scope::Partial);
 }
@@ -1072,7 +1083,7 @@ fn a_landing_run_with_a_flaky_test_of_an_untouched_target_has_fix_items_for_the_
     // read through the plain verdict it recorded nothing (8983) and said "last fully tested commit is ..." (9150). The landing reader,
     // the one `ci landing-held` and the queue use, gives the items.
     let (main, head) = (sha(1), sha(2));
-    let landing = Run::train(8821, &head, "failure")
+    let landing = Run::landing(8821, &head, "failure")
         .failing(CRATE, CRATE_FLAKY)
         .partial(&landing_line(&main, &[], &["app:debrief"]));
     let mut f = server_by_sha(&[Run::push(8820, &main, "success"), clone_run(&landing)]);
@@ -1091,7 +1102,7 @@ fn a_landing_run_with_a_flaky_test_of_an_untouched_target_has_fix_items_for_the_
 fn a_push_reuses_a_landing_run_only_when_it_tested_the_pushs_own_diff() {
     let (main, head, other) = (sha(1), sha(2), sha(3));
     let landing = |base: &str| {
-        let mut r = Run::train(8811, &head, "success").partial(&landing_line(base, &[], &["app:debrief"]));
+        let mut r = Run::landing(8811, &head, "success").partial(&landing_line(base, &[], &["app:debrief"]));
         // Every job that ran has a log (the reuse reads them for FLAKY tests).
         r.logs.push((r.jobs[1]["id"].as_u64().unwrap(), "ok\n".into()));
         r
@@ -1421,7 +1432,7 @@ fn train_ij_line_with(members: usize) -> Line {
 /// complete); train j's landing run on `y` narrowed from `x`, and the push run on `y` (`asking`) still going.
 fn train_ij_runs(l: &Line) -> Vec<Run> {
     let landing = |id: u64, sha: &str, base: &str| {
-        let mut r = Run::train(id, sha, "success").partial(&landing_line(base, &[], &["app:debrief"]));
+        let mut r = Run::landing(id, sha, "success").partial(&landing_line(base, &[], &["app:debrief"]));
         r.logs.push((r.jobs[1]["id"].as_u64().unwrap(), "ok\n".into()));
         r
     };
@@ -1556,7 +1567,7 @@ fn a_landing_accepts_its_narrowed_run_without_a_second_one() {
     // A branch touching only a Debrief spec, whose ci.yml landing run ran the tools smoke phase: the reader that `./dev land` asks says green at
     // once, so nothing is dispatched again.
     let (main, head) = (sha(1), sha(2));
-    let landing = Run::train(8821, &head, "success").partial(&landing_line(&main, &["tools"], &[]));
+    let landing = Run::landing(8821, &head, "success").partial(&landing_line(&main, &["tools"], &[]));
     let mut f = server_by_sha(&[Run::push(8820, &main, "success"), landing]);
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut c = Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "t");
@@ -1583,7 +1594,7 @@ fn packages(reached: &[&str]) -> Touched {
 fn a_flaky_test_in_an_untouched_package_is_a_fix_item_and_landable() {
     // The 8610 log: a FLAKY test of paddock-chromium. The change reached the crates workspace, but only paddock-core.
     let c = sha(2);
-    let r = Run::train(8610, &c, "failure").failing(CRATE, CRATE_FLAKY);
+    let r = Run::landing(8610, &c, "failure").failing(CRATE, CRATE_FLAKY);
     let mut f = server(std::slice::from_ref(&r));
     let o = grade(&mut f, &r, packages(&["paddock-core"]));
     assert!(o.lands() && !o.is_tag_green(), "{o:?}");
@@ -1615,7 +1626,7 @@ fn a_flaky_test_in_the_crates_coverage_step_is_graded_only_when_the_coverage_flo
     // test. The executor stopped at nextest's exit 100, so the floor never ran: not measured, naming it (before the fix the job had
     // "no step known to run tests").
     let c = sha(3);
-    let r = Run::train(9001, &c, "failure").failing_in(JOBS_9001, CRATES, CRATES_COVERAGE_FLAKY);
+    let r = Run::landing(9001, &c, "failure").failing_in(JOBS_9001, CRATES, CRATES_COVERAGE_FLAKY);
     let mut f = server(std::slice::from_ref(&r));
     let o = grade(&mut f, &r, ipc_untouched());
     assert!(
@@ -1625,7 +1636,7 @@ fn a_flaky_test_in_the_crates_coverage_step_is_graded_only_when_the_coverage_flo
     assert!(!o.lands());
     // With the floor run after the tests and passed, the FLAKY test in an untouched package is a fix item and the run lands.
     let floored = format!("{CRATES_COVERAGE_FLAKY}2026-11-24T17:53:44.0000000Z ran: ../dev coverage-gate lcov.info 90 (exit 0, 0.4 s)\n");
-    let r = Run::train(9001, &c, "failure").failing_in(JOBS_9001, CRATES, &floored);
+    let r = Run::landing(9001, &c, "failure").failing_in(JOBS_9001, CRATES, &floored);
     let mut f = server(std::slice::from_ref(&r));
     let o = grade(&mut f, &r, ipc_untouched());
     assert!(o.lands() && !o.is_tag_green(), "{o:?}");
@@ -1636,7 +1647,7 @@ fn a_flaky_test_in_the_crates_coverage_step_is_graded_only_when_the_coverage_flo
     let blind = "2026-11-24T17:53:45.0000000Z could not look: parts t::a: no gauge. Next: install one\n2026-11-24T17:53:45.0000000Z \
                  ::warning::not measured: 1 tests (parts t::a); such a test counts as passed here\n";
     for (log, lands) in [(CRATES_COVERAGE_FLAKY, false), (floored.as_str(), true)] {
-        let r = Run::train(9001, &c, "failure").failing_in(JOBS_9001, CRATES, &format!("{log}{blind}"));
+        let r = Run::landing(9001, &c, "failure").failing_in(JOBS_9001, CRATES, &format!("{log}{blind}"));
         let mut f = server(std::slice::from_ref(&r));
         let o = grade(&mut f, &r, ipc_untouched());
         assert_eq!(o.lands(), lands, "{o:?}");
@@ -1652,7 +1663,7 @@ fn a_flaky_test_in_the_crates_coverage_step_is_graded_only_when_the_coverage_flo
     // Positive control (ER-12, ER-33): the same log with the test failing both tries blocks, floor or not.
     let both = floored.replace("TRY 2 PASS", "TRY 2 FAIL").replace("FLKY-FL 2/2", "TRY 2 FAIL");
     assert_ne!(both, floored);
-    let r = Run::train(9001, &c, "failure").failing_in(JOBS_9001, CRATES, &both);
+    let r = Run::landing(9001, &c, "failure").failing_in(JOBS_9001, CRATES, &both);
     let mut f = server(std::slice::from_ref(&r));
     let o = grade(&mut f, &r, ipc_untouched());
     assert!(matches!(&o.result, GradedResult::Red(why) if why.contains("both tries")), "{o:?}");
@@ -1662,7 +1673,7 @@ fn a_flaky_test_in_the_crates_coverage_step_is_graded_only_when_the_coverage_flo
 #[test]
 fn the_same_flaky_test_in_a_touched_package_blocks() {
     let c = sha(2);
-    let r = Run::train(8610, &c, "failure").failing(CRATE, CRATE_FLAKY);
+    let r = Run::landing(8610, &c, "failure").failing(CRATE, CRATE_FLAKY);
     let mut f = server(std::slice::from_ref(&r));
     let o = grade(&mut f, &r, packages(&["paddock-chromium", "paddock-core"]));
     assert!(matches!(&o.result, GradedResult::Red(why) if why.contains("touched code")), "{o:?}");
@@ -1676,7 +1687,7 @@ fn the_same_flaky_test_in_a_touched_package_blocks() {
 #[test]
 fn a_test_that_failed_both_tries_blocks_on_the_package_level_too() {
     let c = sha(2);
-    let r = Run::train(8610, &c, "failure").failing(CRATE, &format!("Job: crate\n{BOTH_TRIES}"));
+    let r = Run::landing(8610, &c, "failure").failing(CRATE, &format!("Job: crate\n{BOTH_TRIES}"));
     let mut f = server(std::slice::from_ref(&r));
     let o = grade(&mut f, &r, packages(&[]));
     assert!(matches!(&o.result, GradedResult::Red(why) if why.contains("both tries")), "{o:?}");
@@ -1685,7 +1696,7 @@ fn a_test_that_failed_both_tries_blocks_on_the_package_level_too() {
 #[test]
 fn a_flaky_test_the_graph_cannot_place_blocks() {
     let c = sha(2);
-    let r = Run::train(8610, &c, "failure").failing(CRATE, CRATE_FLAKY);
+    let r = Run::landing(8610, &c, "failure").failing(CRATE, CRATE_FLAKY);
     let mut f = server(std::slice::from_ref(&r));
     // The crate is no package of the job's workspace (a renamed crate, a log of another workspace): fail closed.
     let mut unknown = packages(&["paddock-core"]);
@@ -1749,7 +1760,7 @@ fn lock_only_plan(changed: &[&str]) -> Touched {
 #[test]
 fn train_t_a_flaky_test_in_a_package_the_lock_diff_left_unchanged_is_a_fix_item_and_lands() {
     let c = sha(2);
-    let r = Run::train(8610, &c, "failure").failing(CRATE, CRATE_FLAKY);
+    let r = Run::landing(8610, &c, "failure").failing(CRATE, CRATE_FLAKY);
     let mut f = server(std::slice::from_ref(&r));
     let o = grade(&mut f, &r, lock_only_plan(&[]));
     assert!(o.lands() && !o.is_tag_green(), "{o:?}");
@@ -1772,7 +1783,7 @@ fn ci_graded_plan(changed: &[&str]) -> Touched {
 #[test]
 fn train_aa_a_flaky_test_in_a_package_a_ci_yml_change_that_cannot_alter_a_test_left_alone_lands() {
     let c = sha(2);
-    let r = Run::train(8610, &c, "failure").failing(CRATE, CRATE_FLAKY);
+    let r = Run::landing(8610, &c, "failure").failing(CRATE, CRATE_FLAKY);
     let mut f = server(std::slice::from_ref(&r));
     let o = grade(&mut f, &r, ci_graded_plan(&["paddock-core"]));
     assert!(o.lands() && !o.is_tag_green(), "{o:?}");
@@ -1859,7 +1870,7 @@ fn the_base_search_reads_no_job_log_of_a_run_it_cannot_accept_and_the_landing_re
     // the readers that do accept a landing run (the landing verdict, a push's reuse) are not changed: this test fails when the flag is
     // turned the wrong way round in either place.
     let (main, head) = (sha(1), sha(2));
-    let landing = Run::train(8801, &head, "success").partial(&landing_line(&main, &["tools"], &[]));
+    let landing = Run::landing(8801, &head, "success").partial(&landing_line(&main, &["tools"], &[]));
     let full = Run::push(8800, &main, "success");
     let (landing_plan, landing_conformance) = (880100, 880101);
     let mut f = server_by_sha(&[clone_run(&landing), clone_run(&full)]);
@@ -2020,7 +2031,7 @@ fn the_base_search_costs_two_requests_at_most_for_each_landing_run_it_passes_ove
         let mut runs: Vec<Run> = Vec::new();
         for i in 0..landing_runs {
             let line = landing_line(&commits[landing_runs as usize], &["tools"], &[]);
-            runs.push(Run::train(9000 - u64::from(i), &commits[i as usize], "success").partial(&line));
+            runs.push(Run::landing(9000 - u64::from(i), &commits[i as usize], "success").partial(&line));
         }
         runs.push(Run::push(8000, &commits[landing_runs as usize], "success"));
         let mut f = server(&runs);
@@ -2077,12 +2088,12 @@ impl LandingRepo for Landings {
 
 /// A landing run of `sha` that ran its own diff from `from` ([`Scope::Landing`]).
 fn landing_run(id: u64, sha: &str, from: &str) -> Run {
-    Run::train(id, sha, "success").partial(&landing_line(from, &["tools"], &[]))
+    Run::landing(id, sha, "success").partial(&landing_line(from, &["tools"], &[]))
 }
 
 /// The same, red with one FLAKY crate test.
 fn flaky_landing_run(id: u64, sha: &str, from: &str) -> Run {
-    let r = Run::train(id, sha, "failure").failing(CRATE, CRATE_FLAKY);
+    let r = Run::landing(id, sha, "failure").failing(CRATE, CRATE_FLAKY);
     r.partial(&landing_line(from, &["tools"], &[]))
 }
 
@@ -2176,13 +2187,13 @@ fn a_base_without_its_own_green_landing_run_keeps_the_wide_base() {
         r
     };
     let red = || {
-        let r = Run::train(9200, &base, "failure").failing(CRATE, BOTH_TRIES);
+        let r = Run::landing(9200, &base, "failure").failing(CRATE, BOTH_TRIES);
         r.partial(&landing_line(&old, &["tools"], &[]))
     };
     let push = || reused_push(9201, &base);
     let cases: Vec<(&str, Vec<Run>)> = vec![
         ("a red run", vec![push(), red()]),
-        ("a cancelled run", vec![push(), Run::train(9200, &base, "cancelled")]),
+        ("a cancelled run", vec![push(), Run::landing(9200, &base, "cancelled")]),
         ("a run still going", vec![push(), going()]),
         ("no landing run, only a push that ran nothing", vec![push()]),
         (
@@ -2446,7 +2457,7 @@ fn complete_search(f: &mut Fake, line: &[String], t: Touched) -> BaseSearch {
 fn landed(id: u64, at: &str, from: &str) -> [Run; 2] {
     [
         Run::push(id + 1, at, "success").partial(run_scope::TEST_PARTIAL),
-        Run::train(id, at, "success").partial(&landing_line(from, &["tools"], &[])),
+        Run::landing(id, at, "success").partial(&landing_line(from, &["tools"], &[])),
     ]
 }
 
@@ -2501,12 +2512,12 @@ fn a_landing_run_that_did_not_run_its_own_diff_is_never_a_base() {
     let whole = own.replace("\"need_whole\":false", "\"need_whole\":true");
     let nothing = own.replace("\"jobs\":[\"conformance\"],\"engines\"", "\"jobs\":[],\"engines\"");
     let cases: Vec<(&str, Run)> = vec![
-        ("a rerun of failures", Run::train(8900, &l1, "success").partial(&rerun)),
-        ("one operating system's part", Run::train(8900, &l1, "success").partial(&one_os)),
-        ("planned for the whole tree", Run::train(8900, &l1, "success").partial(&whole)),
+        ("a rerun of failures", Run::landing(8900, &l1, "success").partial(&rerun)),
+        ("one operating system's part", Run::landing(8900, &l1, "success").partial(&one_os)),
+        ("planned for the whole tree", Run::landing(8900, &l1, "success").partial(&whole)),
         (
             "a declared job that was skipped",
-            Run::train(8900, &l1, "success")
+            Run::landing(8900, &l1, "success")
                 .edit("conformance", |j| j["conclusion"] = json!("skipped"))
                 .partial(&own),
         ),
@@ -2514,25 +2525,25 @@ fn a_landing_run_that_did_not_run_its_own_diff_is_never_a_base() {
             "a manual dispatch of another role",
             Run {
                 branch: "feature/x",
-                ..Run::train(8900, &l1, "success").partial(&own)
+                ..Run::landing(8900, &l1, "success").partial(&own)
             },
         ),
         (
             "a manual dispatch on main itself",
             Run {
                 branch: "main",
-                ..Run::train(8900, &l1, "success").partial(&own)
+                ..Run::landing(8900, &l1, "success").partial(&own)
             },
         ),
-        ("a red run", Run::train(8900, &l1, "failure").partial(&own)),
-        ("a cancelled run", Run::train(8900, &l1, "cancelled").partial(&own)),
+        ("a red run", Run::landing(8900, &l1, "failure").partial(&own)),
+        ("a cancelled run", Run::landing(8900, &l1, "cancelled").partial(&own)),
         (
             "a run with no scope line",
-            Run::train(8900, &l1, "success").partial("plan verdict: complete=false\n"),
+            Run::landing(8900, &l1, "success").partial("plan verdict: complete=false\n"),
         ),
         (
             "a scope line that needs nothing",
-            Run::train(8900, &l1, "success").partial(&nothing),
+            Run::landing(8900, &l1, "success").partial(&nothing),
         ),
     ];
     for (name, run) in cases {
@@ -2557,8 +2568,8 @@ fn a_newer_run_whose_scope_line_cannot_be_read_blocks_an_older_green_landing_run
     let mut runs = vec![
         Run::push(8800, &b, "success"),
         Run::push(8901, &l1, "success").partial(run_scope::TEST_PARTIAL),
-        Run::train(8900, &l1, "success").partial(&own),
-        Run::train(8950, &l1, "success").partial("plan scope: {broken\n"),
+        Run::landing(8900, &l1, "success").partial(&own),
+        Run::landing(8950, &l1, "success").partial("plan scope: {broken\n"),
     ];
     runs.sort_by_key(|r| std::cmp::Reverse(r.id));
     let found = landing_search(&mut server(&runs), &[l1.clone(), b.clone()], touched(&[]));
@@ -2578,8 +2589,8 @@ fn an_unfinished_dispatch_is_passed_over_for_an_older_green_run_and_an_unfinishe
     // A manual dispatch still running above the landing run of the commit: the finished green run is the evidence.
     let mut f = server(&[
         Run::push(8800, &b, "success"),
-        going(Run::train(8950, &l1, "success").partial(&own)),
-        Run::train(8900, &l1, "success").partial(&own),
+        going(Run::landing(8950, &l1, "success").partial(&own)),
+        Run::landing(8900, &l1, "success").partial(&own),
         Run::push(8901, &l1, "cancelled"),
     ]);
     let found = landing_search(&mut f, &[l1.clone(), b.clone()], touched(&[]));
@@ -2588,14 +2599,14 @@ fn an_unfinished_dispatch_is_passed_over_for_an_older_green_run_and_an_unfinishe
     // run keeps blocking: it may run because the landing did not cover the commit.
     let mut f = server(&[
         Run::push(8800, &b, "success"),
-        going(Run::train(8950, &l1, "success").partial(&own)),
+        going(Run::landing(8950, &l1, "success").partial(&own)),
     ]);
     let found = landing_search(&mut f, &[l1.clone(), b.clone()], touched(&[]));
     assert_eq!(found.base.map(|x| x.sha), Some(b.clone()));
     let mut f = server(&[
         Run::push(8800, &b, "success"),
         going(Run::push(8960, &l1, "success").partial(&own)),
-        Run::train(8900, &l1, "success").partial(&own),
+        Run::landing(8900, &l1, "success").partial(&own),
     ]);
     let found = landing_search(&mut f, &[l1.clone(), b.clone()], touched(&[]));
     assert_eq!(
@@ -2611,9 +2622,9 @@ fn a_landing_base_whose_own_base_turned_red_is_refused_with_the_base_it_rests_on
     // base, and neither is L1: the search falls to the complete commit below both.
     let (b, l1, l2) = (sha(1), sha(2), sha(3));
     let mut runs = vec![Run::push(8800, &b, "success")];
-    runs.push(Run::train(8900, &l1, "failure").partial(&landing_line(&b, &["tools"], &[])));
+    runs.push(Run::landing(8900, &l1, "failure").partial(&landing_line(&b, &["tools"], &[])));
     runs.push(Run::push(8901, &l1, "cancelled"));
-    runs.push(Run::train(9000, &l2, "success").partial(&landing_line(&l1, &["tools"], &[])));
+    runs.push(Run::landing(9000, &l2, "success").partial(&landing_line(&l1, &["tools"], &[])));
     runs.push(Run::push(9001, &l2, "cancelled"));
     runs.sort_by_key(|r| std::cmp::Reverse(r.id));
     let found = landing_search(&mut server(&runs), &[l2.clone(), l1.clone(), b.clone()], touched(&[]));
@@ -2653,7 +2664,7 @@ fn a_push_to_main_that_ran_its_own_selection_may_be_a_base_and_a_trial_may_not()
     );
     let trial = Run {
         branch: "trial/x",
-        ..Run::train(8900, &l1, "success").partial(&own)
+        ..Run::landing(8900, &l1, "success").partial(&own)
     };
     let mut f = server(&[
         Run::push(8800, &b, "success"),
@@ -2668,7 +2679,7 @@ fn a_landing_base_with_a_flaky_test_in_code_its_own_diff_reached_is_refused() {
     // A landing that was green with fix items is a base only while the FLAKY test is in code it did not reach (ER-12, decision 863).
     let (b, l1) = (sha(1), sha(2));
     let flaky = |t: Touched| {
-        let own = Run::train(8900, &l1, "failure")
+        let own = Run::landing(8900, &l1, "failure")
             .failing(CRATE, CRATE_FLAKY)
             .partial(&landing_line(&b, &["tools"], &[]));
         let runs = vec![
@@ -2763,7 +2774,7 @@ fn a_push_reuses_the_landing_run_that_started_from_the_landing_before_it() {
     let mut asking = Run::push(8911, &l2, "success");
     asking.status = "in_progress";
     asking.conclusion = "";
-    let mut second = Run::train(8910, &l2, "success").partial(&landing_line(&l1, &["tools"], &[]));
+    let mut second = Run::landing(8910, &l2, "success").partial(&landing_line(&l1, &["tools"], &[]));
     second.logs.push((second.jobs[1]["id"].as_u64().unwrap(), "ok\n".into()));
     let mut runs = vec![Run::push(8800, &b, "success")];
     runs.extend(landed(8900, &l1, &b));
@@ -2839,13 +2850,13 @@ fn a_base_whose_only_failure_is_an_unrelated_flaky_test_is_still_a_base_for_the_
 fn a_finished_red_complete_run_stays_decisive_when_a_narrow_push_went_green_after_it_started() {
     // P2-1: landing green (8900), a manual full run starts (8950), a narrow push goes green (8960), the full run ends red.
     let (b, l1) = (sha(1), sha(2));
-    let mut full = Run::train(8950, &l1, "failure")
+    let mut full = Run::landing(8950, &l1, "failure")
         .failing(CRATE, BOTH_TRIES)
         .partial(run_scope::TEST_COMPLETE);
     full.event = "workflow_dispatch";
     full.branch = "main";
     let mut runs = vec![Run::push(8800, &b, "success")];
-    runs.push(Run::train(8900, &l1, "success").partial(&landing_line(&b, &["tools"], &[])));
+    runs.push(Run::landing(8900, &l1, "success").partial(&landing_line(&b, &["tools"], &[])));
     runs.push(full);
     runs.push(Run::push(8960, &l1, "success").partial(run_scope::TEST_PARTIAL));
     let found = landing_search(&mut server_by_sha(&runs), &[l1.clone(), b.clone()], touched(&[]));
@@ -2899,7 +2910,7 @@ fn a_landing_base_that_turns_red_while_its_landing_is_in_ci_stops_the_landing_ju
     let mk = |l1_conclusion: &'static str| {
         let mut runs = vec![Run::push(8800, &b, "success")];
         runs.push(Run::push(8900, &l1, l1_conclusion).partial(&landing_line(&b, &[], &[])));
-        runs.push(Run::train(9000, &x, "success").partial(&landing_line(&l1, &["tools"], &[])));
+        runs.push(Run::landing(9000, &x, "success").partial(&landing_line(&l1, &["tools"], &[])));
         runs
     };
     let verdict_of = |l1_conclusion| {
@@ -2919,7 +2930,7 @@ fn a_landing_run_that_names_no_base_is_refused_and_a_dispatch_over_an_older_red_
     let (b, l1) = (sha(1), sha(2));
     // P2-3: a green landing run with no base it was diffed from proves nothing about what it rests on.
     let mut runs = vec![Run::push(8800, &b, "success")];
-    runs.push(Run::train(8900, &l1, "success").partial(&landing_line_from(None, &["tools"], &[])));
+    runs.push(Run::landing(8900, &l1, "success").partial(&landing_line_from(None, &["tools"], &[])));
     runs.push(Run::push(8901, &l1, "cancelled"));
     let found = landing_search(&mut server_by_sha(&runs), &[l1.clone(), b.clone()], touched(&[]));
     assert_eq!(found.base.map(|x| x.sha), Some(b.clone()));
@@ -2929,12 +2940,12 @@ fn a_landing_run_that_names_no_base_is_refused_and_a_dispatch_over_an_older_red_
     let going = Run {
         status: "in_progress",
         conclusion: "",
-        ..Run::train(8950, &l1, "success").partial(&own)
+        ..Run::landing(8950, &l1, "success").partial(&own)
     };
     let mut f = server_by_sha(&[
         Run::push(8800, &b, "success"),
         going,
-        Run::train(8900, &l1, "failure").failing(CRATE, BOTH_TRIES).partial(&own),
+        Run::landing(8900, &l1, "failure").failing(CRATE, BOTH_TRIES).partial(&own),
         Run::push(8901, &l1, "cancelled"),
     ]);
     let found = landing_search(&mut f, &[l1, b.clone()], touched(&[]));
@@ -2951,13 +2962,13 @@ fn a_finished_red_complete_run_older_than_a_green_landing_run_of_the_commit_stil
     // P2-1: run ids order the starts; the full run (8850) ended red after the landing run (8900) went green. Only a newer complete green
     // run would clear it.
     let (b, l1) = (sha(1), sha(2));
-    let mut full = Run::train(8850, &l1, "failure")
+    let mut full = Run::landing(8850, &l1, "failure")
         .failing(CRATE, BOTH_TRIES)
         .partial(run_scope::TEST_COMPLETE);
     full.branch = "main";
     let mk = |extra: Vec<Run>| {
         let mut runs = vec![Run::push(8800, &b, "success"), clone_run(&full)];
-        runs.push(Run::train(8900, &l1, "success").partial(&landing_line(&b, &["tools"], &[])));
+        runs.push(Run::landing(8900, &l1, "success").partial(&landing_line(&b, &["tools"], &[])));
         runs.push(Run::push(8901, &l1, "cancelled"));
         runs.extend(extra);
         landing_search(&mut server_by_sha(&runs), &[l1.clone(), b.clone()], touched(&[]))
@@ -2983,7 +2994,7 @@ fn x_from_l1() -> (Vec<Run>, [String; 3]) {
     let (b, l1, x) = (sha(1), sha(2), sha(3));
     let mut runs = vec![Run::push(8800, &b, "success")];
     runs.extend(landed(8900, &l1, &b));
-    runs.push(Run::train(9000, &x, "success").partial(&landing_line(&l1, &["tools"], &[])));
+    runs.push(Run::landing(9000, &x, "success").partial(&landing_line(&l1, &["tools"], &[])));
     (runs, [b, l1, x])
 }
 
@@ -3036,7 +3047,7 @@ fn the_verdict_hands_over_the_base_of_a_complete_diffed_run_too() {
     let (b, l1, x) = (sha(1), sha(2), sha(3));
     let mut runs = vec![Run::push(8800, &b, "success")];
     runs.push(Run::push(8900, &l1, "success").partial(run_scope::TEST_COMPLETE));
-    runs.push(Run::train(9000, &x, "success").partial(&landing_line(&l1, &[], &[])));
+    runs.push(Run::landing(9000, &x, "success").partial(&landing_line(&l1, &[], &[])));
     let mut f = server_by_sha(&runs);
     let (v, from) = verdict::landing_verdict_with(&mut client(&mut f), "ci.yml", &x, None, &mut |_, _| Some(touched(&[])));
     assert_eq!(v, verdict::Verdict::Green { run: 9000 }, "{v:?}");

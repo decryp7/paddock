@@ -975,8 +975,8 @@ pub fn rerun_jobs(runs: &mut GiteaRuns<'_>, run: u64) -> Result<Vec<RunJob>, Str
 mod tests {
     #[test]
     fn a_branch_path_is_encoded_per_segment() {
-        assert_eq!(super::encode_path("train/2026-11-19_17.x"), "train/2026-11-19_17.x");
-        assert_eq!(super::encode_path("train/a b#c%?"), "train/a%20b%23c%25%3F");
+        assert_eq!(super::encode_path("feat/2026-11-19_17.x"), "feat/2026-11-19_17.x");
+        assert_eq!(super::encode_path("feat/a b#c%?"), "feat/a%20b%23c%25%3F");
         assert_eq!(super::encode_path("tr\u{e4}in"), "tr%C3%A4in");
     }
 

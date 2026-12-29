@@ -232,8 +232,8 @@ fn a_rehearsal_is_sent_and_a_branch_whose_workflow_does_not_know_it_is_refused()
 }
 
 #[test]
-fn main_and_trains_are_refused_and_so_is_a_ref_that_is_no_branch() {
-    for r in ["main", "refs/heads/main", " main ", "train/2026-12-18-a", "refs/heads/train/x"] {
+fn main_is_refused_and_so_is_a_ref_that_is_no_branch() {
+    for r in ["main", "refs/heads/main", " main "] {
         let e = parse(&args(Os::Linux, "crates", "test(=a)", 1, r, "1h")).unwrap_err();
         assert!(e.contains("refused"), "{r}: {e}");
     }
@@ -241,8 +241,8 @@ fn main_and_trains_are_refused_and_so_is_a_ref_that_is_no_branch() {
         let e = parse(&args(Os::Linux, "crates", "test(=a)", 1, r, "1h")).unwrap_err();
         assert!(e.contains("not a branch name"), "{r:?}: {e}");
     }
-    // Positive control: a branch whose name only contains the words is fine.
-    assert!(parse(&args(Os::Linux, "crates", "test(=a)", 1, "fix/main-train", "1h")).is_ok());
+    // Positive control: a branch whose name only contains the word is fine.
+    assert!(parse(&args(Os::Linux, "crates", "test(=a)", 1, "fix/main-line", "1h")).is_ok());
 }
 
 #[test]

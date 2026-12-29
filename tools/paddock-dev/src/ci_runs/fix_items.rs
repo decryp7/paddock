@@ -1,7 +1,7 @@
 // ci-runs-reader: the fix items of a run that is green with fix items (ADR 0117 WP-4, ER-12)
 //! The one accessor that records the fix items of a run that is green with fix items ([`super::green::GradedResult`]).
 //!
-//! ER-12: a FLAKY test of a crate or app the change did not reach lands, and is recorded with its log as a fix item for the next train.
+//! ER-12: a FLAKY test of a crate or app the change did not reach lands, and is recorded with its log as a fix item for the next fix branch.
 //! Three places read what this module writes, and none formats it twice:
 //! - the pull request comment the queue writes before it lands ([`lines`], read back by [`already_commented`], so a retried tick
 //!   never writes it twice);

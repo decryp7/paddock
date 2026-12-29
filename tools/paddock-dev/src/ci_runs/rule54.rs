@@ -1,5 +1,5 @@
 //! `ci rule54`: rule 54 in one command (user decision 271, 2026-12-05). A change that touches an app's release path or the shared
-//! crates builds that app's installers before it lands, once per train. An integrator did this by hand: push a throwaway ref (the train
+//! crates builds that app's installers before it lands, once per landing. An integrator did this by hand: push a throwaway ref (the branch
 //! tip plus one commit that makes every app active, because `docs/ci-active-apps.toml` has `active = []`), dispatch each
 //! `<app>-release.yml` on it with gates on and the bundle built, Pitcrew last, wait on each run id and read the verdicts.
 //!
@@ -10,17 +10,16 @@
 //! read through [`super::client::Client`].
 //!
 //! Every reached app's run at once (user decision 381): all are dispatched in the declared order (`last` in the register; Pitcrew),
-//! each run id held, then each is waited on; the runs of the one throwaway ref are one integration branch's CI, so ER-24 holds and the
-//! dispatcher counts them as one reservation. A run that fails only in jobs [`super::infra::classify`] calls infra (the artifact upload timing out, or the runner stalling
+//! each run id held, then each is waited on; the runs of the one throwaway ref are one branch's CI, so ER-24
+//! holds. A run that fails only in jobs [`super::infra::classify`] calls infra (the artifact upload timing out, or the runner stalling
 //! in its teardown, user decision 289) is an infra fault: its failed jobs are rerun once (`rerun-failed-jobs` on the same run), never more. Every other red stays red. A red the register accepts
 //! ([`REGISTER`], ER-46) reads `accepted:` with its user decision. One line per app: `green`, `red: <job>: <first error>`,
 //! `accepted: <reason>`, `not measured: <why>` (never a pass, ER-33). Exit 5 on a red, 6 on a not-measured, else 0. The throwaway ref
 //! is never deleted here: it is listed at the end and the user removes it.
 //!
-//! It runs inside the integrator's train sequence, which holds the train's CI reservation, so it does not wait on that reservation
-//! itself (user, 2026-12-05). It never waits for the nightly (decision 926 of 2026-12-23), and it records its result for `./dev ci landing-held` ([`record`], one record per train tip, merged per app): a
+//! It never waits for the nightly (decision 926 of 2026-12-23), and it records its result for `./dev ci landing-held` ([`record`], one record per tip, merged per app): a
 //! landing needs rule 54 green or accepted when it applies. What a pass must show is declared by each app ([`proof`]); the workflows,
-//! the register and the active apps are read at the train tip, never from the working checkout. A member branch (user decision 306)
+//! the register and the active apps are read at the tip, never from the working checkout. A member branch (user decision 306)
 //! no longer runs this command: it runs one `ci.yml` trial with the apps it reaches switched on ([`member`]).
 //!
 //! This is a tool, not a check: it has no report-only phase (ER-41).
@@ -90,21 +89,21 @@ pub struct Register {
     pub last: Vec<String>,
     /// The accepted reds.
     pub accepted: Vec<Accepted>,
-    /// The phase switch (user decision 431): `Some` while a train's rule 54 builds only the phase's apps.
+    /// The phase switch (user decision 431): `Some` while a landing's rule 54 builds only the phase's apps.
     pub phase: Option<Phase>,
     /// The apps in release preparation (user decisions 731 and 736): the only apps whose installers a run other than a release tag
     /// builds. Private: read only through [`Register::installers_planned`] (ER-22).
     release_preparation: BTreeSet<String>,
 }
 
-/// The foundation phase (user decision 431, 2026-12-16): until the foundation is done, each train's rule 54 builds only the demo apps; the
+/// The foundation phase (user decision 431, 2026-12-16): until the foundation is done, each landing's rule 54 builds only the demo apps; the
 /// product apps' release builds run once a night on main (a red one stops the line, decision 410), and a product tag still needs a full
 /// rule 54 on its exact commit. One switch, in [`REGISTER`]: `phase = "foundation"` with the apps it builds, the decision and the day.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Phase {
     /// The phase's name (`foundation`).
     pub name: String,
-    /// The only apps a train's rule 54 plans and a landing requires while it is set.
+    /// The only apps a landing's rule 54 plans and a landing requires while it is set.
     pub apps: BTreeSet<String>,
     /// The user decision number.
     pub decision: u32,
@@ -113,10 +112,10 @@ pub struct Phase {
 }
 
 impl Phase {
-    /// Why an app outside the phase is not built by a train, for the `skipped` line and the notes.
+    /// Why an app outside the phase is not built by a landing, for the `skipped` line and the notes.
     pub fn why_not_built(&self) -> String {
         format!(
-            "phase {} (user decision {}): a train builds only {}; a product app is tested by {} while it is inactive and by the nightly while it is active, and a tag still needs a full rule 54 on its commit",
+            "phase {} (user decision {}): a landing builds only {}; a product app is tested by {} while it is inactive and by the nightly while it is active, and a tag still needs a full rule 54 on its commit",
             self.name,
             self.decision,
             self.apps.iter().cloned().collect::<Vec<_>>().join(", "),
@@ -291,7 +290,7 @@ impl Register {
         })
     }
 
-    /// The register of the tree `src` reads (the train tip's, never the working checkout's).
+    /// The register of the tree `src` reads (the tip's, never the working checkout's).
     pub fn read(src: &dyn Source) -> Result<Register, String> {
         let text = src
             .read(REGISTER)?
@@ -341,7 +340,7 @@ impl Register {
         (kept, left.into_iter().map(|a| (a, p.why_not_built())).collect())
     }
 
-    /// `release` less the apps the phase leaves to the nightly: what a train's rule 54, a landing and a member's gate ask of.
+    /// `release` less the apps the phase leaves to the nightly: what a landing's rule 54, a landing and a member's gate ask of.
     pub fn release_in_phase(&self, release: BTreeMap<String, Target>) -> BTreeMap<String, Target> {
         match &self.phase {
             None => release,
@@ -367,7 +366,7 @@ pub fn release_workflows_in_phase(src: &dyn Source) -> Result<BTreeMap<String, T
 }
 
 /// The reason a member's own CI trial is not dispatched or required while the foundation phase is set (user decision 432: no per-member CI
-/// trials; the train's own full run covers the members), `None` when no phase is set or the register of `rev`'s tree cannot be read (then
+/// trials; the branch's own full run covers the members), `None` when no phase is set or the register of `rev`'s tree cannot be read (then
 /// the trial is asked as before: nothing is skipped by accident, ER-33). The same switch as [`Register::phase`].
 pub fn phase_trial_skip(root: &std::path::Path, rev: &str) -> Option<String> {
     let git = crate::git::Git::new(root);
@@ -381,7 +380,7 @@ pub fn phase_trial_skip(root: &std::path::Path, rev: &str) -> Option<String> {
     )?;
     register.phase.map(|p| {
         format!(
-            "phase {} (user decision 432, switch decided in decision {}): no per-member CI trials, the train's own full run covers the members",
+            "phase {} (user decision 432, switch decided in decision {}): no per-member CI trials, the branch's own full run covers the members",
             p.name, p.decision
         )
     })
@@ -414,7 +413,7 @@ impl Target {
     }
 }
 
-/// Where the repository's files are read: a commit's tree (the train tip, never the working checkout), so a checkout that moved or
+/// Where the repository's files are read: a commit's tree (the tip, never the working checkout), so a checkout that moved or
 /// has uncommitted edits cannot change what is judged.
 pub trait Source {
     /// The text of `path`, `None` when the tree has no such file.
@@ -1097,9 +1096,9 @@ fn wait_and_judge(
 
 // ---- what a landing asks ----
 
-/// The earlier tips of the train whose records a landing may reuse for an app (user decision 305), and the planner between two commits.
+/// The earlier tips of the branch whose records a landing may reuse for an app (user decision 305), and the planner between two commits.
 pub struct History<'a> {
-    /// Earlier commits of the train that have a record, nearest first.
+    /// Earlier commits of the branch that have a record, nearest first.
     pub earlier: Vec<String>,
     /// The apps whose tests ran green in the tip's counting `ci.yml` run (user decision 382): a pass of one of them with the gates off
     /// holds, because its tests are that run's. Empty when the run is unknown or tested none of them.
@@ -1127,9 +1126,9 @@ pub fn untouched_since(plan: &Result<Value, String>, app: &str) -> bool {
     }
 }
 
-/// Rule 54's answer for a train tip, for `ci landing-held`: whether it applies (the planner reaches an app that has a release workflow),
+/// Rule 54's answer for a tip, for `ci landing-held`: whether it applies (the planner reaches an app that has a release workflow),
 /// and if so what the recorded run says ([`record`]). `plan` is the planner's answer for `base..tip`, `Err` when it could not run (not
-/// held: nothing is assumed, ER-33). An app the tip's own record does not hold is looked for in the train's earlier records
+/// held: nothing is assumed, ER-33). An app the tip's own record does not hold is looked for in the branch's earlier records
 /// ([`History`]): the nearest pass of it counts when nothing since reaches that app ([`untouched_since`]).
 pub fn landing_state_with(
     state: &std::path::Path,
@@ -1201,13 +1200,13 @@ pub fn landing_state_with(
             ""
         };
         return Rule54State::NotHeld(format!(
-            "rule 54 applies and no run of it is recorded for {tip}{stopped}: run `./dev ci rule54 --train <train>` on it"
+            "rule 54 applies and no run of it is recorded for {tip}{stopped}: run `./dev ci rule54 --train <branch>` on it"
         ));
     }
     record::judge(&all, &required, running, tip)
 }
 
-/// The earlier first-parent commits of the train (`origin/main..tip`, at most [`MAX_HISTORY`]) that have a record, nearest first.
+/// The earlier first-parent commits of the branch (`origin/main..tip`, at most [`MAX_HISTORY`]) that have a record, nearest first.
 fn earlier_tips(root: &std::path::Path, state: &std::path::Path, tip: &str) -> Vec<String> {
     let git = crate::git::Git::new(root);
     let range = format!("origin/main..{tip}");
@@ -1223,7 +1222,7 @@ fn earlier_tips(root: &std::path::Path, state: &std::path::Path, tip: &str) -> V
         .collect()
 }
 
-/// How many first-parent commits of the train [`earlier_tips`] looks at.
+/// How many first-parent commits of the branch [`earlier_tips`] looks at.
 pub const MAX_HISTORY: usize = 200;
 
 /// [`landing_state_with`] for the checkout at `root`: the planner is run for `origin/main..tip`, the workflows are read at `tip`, and
@@ -1260,12 +1259,12 @@ pub fn landing_state(server: &str, repo: &str, root: &std::path::Path, tip: &str
 /// Arguments of `ci rule54`.
 #[derive(Args)]
 pub struct Rule54Args {
-    /// The train: a branch or ref whose tip is what is built (it must be on origin; the throwaway is made on top of it, and the record
+    /// The branch that lands: a branch or ref whose tip is what is built (it must be on origin; the throwaway is made on top of it, and the record
     /// is keyed by that tip). A member branch does not run this (user decision 306): it runs one `ci.yml` trial with the apps it
     /// reaches switched on, `./dev merge sync-member`.
     #[arg(long, value_name = "REF")]
     train: String,
-    /// Only these apps (comma separated), instead of the apps the planner says the train reaches.
+    /// Only these apps (comma separated), instead of the apps the planner says the branch reaches.
     #[arg(long, value_name = "APPS", value_delimiter = ',', conflicts_with = "all")]
     apps: Vec<String>,
     /// Every app that has a release workflow.
@@ -1286,7 +1285,7 @@ pub struct Rule54Args {
     /// Print the plan (apps, workflows, order, inputs, the throwaway ref) and dispatch nothing; pushes nothing.
     #[arg(long)]
     dry_run: bool,
-    /// The base the planner compares the train with.
+    /// The base the planner compares the branch with.
     #[arg(long, default_value = "origin/main")]
     base: String,
     /// The scratch folder of the tool's own clone, instead of `paddock.trialDir`, PADDOCK_TRIAL_DIR or `<dev-targets>/trials`.
@@ -1303,12 +1302,11 @@ pub struct Rule54Args {
     root: Option<PathBuf>,
 }
 
-/// The ref name of the throwaway of a train tip and an app set: one per tip sha and per set of apps, so a train that moved gets a new
+/// The ref name of the throwaway of a tip and an app set: one per tip sha and per set of apps, so a branch that moved gets a new
 /// one, a run of other apps never moves the ref of an earlier one, and an old one is never reused.
 pub fn throwaway_ref(train: &str, tip: &str, apps: &[String]) -> String {
     let name = train.strip_prefix("origin/").unwrap_or(train);
     let name = name.strip_prefix("refs/heads/").unwrap_or(name);
-    let name = name.strip_prefix("train/").unwrap_or(name);
     let slug = |s: &str| -> String {
         s.chars()
             .map(|c| if c.is_ascii_alphanumeric() || "_-".contains(c) { c } else { '-' })
@@ -1333,7 +1331,7 @@ fn usage(msg: impl Into<String>) -> CliError {
 /// The commit `train` names: for `origin/<branch>` the branch is fetched from origin first (that one ref, prompts off), so a
 /// stale remote-tracking ref never names an old tip (2026-12-18: `--dry-run` printed c33636d35 for a branch already at b1ff00c316);
 /// any other ref is read as the checkout at `root` has it.
-pub fn train_tip(root: &std::path::Path, train: &str) -> Result<String, String> {
+pub fn tip_of(root: &std::path::Path, train: &str) -> Result<String, String> {
     if let Some(branch) = train.strip_prefix("origin/") {
         let spec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
         let mut cmd = crate::git_env::git();
@@ -1474,12 +1472,12 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
         .ok_or_else(|| usage("not inside a repository checkout.").with_hint("Pass --root <checkout>."))?;
     let max = super::dispatch::max_of(&a.max).map_err(usage)?;
     let git = crate::git::Git::new(&root);
-    let tip = train_tip(&root, &a.train).map_err(|e| {
-        CliError::failure(format!("the tip of the train {} cannot be read: {e}", a.train))
-            .with_hint("Push the train to origin, or give a ref of this checkout; nothing was dispatched.")
+    let tip = tip_of(&root, &a.train).map_err(|e| {
+        CliError::failure(format!("the tip of the branch {} cannot be read: {e}", a.train))
+            .with_hint("Push the branch to origin, or give a ref of this checkout; nothing was dispatched.")
     })?;
     refuse_proof(&git, &a.train, &tip)?;
-    eprintln!("rule54: the train {} is at {tip}", a.train);
+    eprintln!("rule54: the branch {} is at {tip}", a.train);
     // Everything the judgement rests on is read at the tip, never from the working checkout.
     let src = AtRev {
         git: &git,
@@ -1489,7 +1487,7 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
     let release = release_workflows(&src).map_err(CliError::failure)?;
     let active = active_apps(&src).map_err(CliError::failure)?;
     // An explicit `--apps` list is asked for by name (the full rule 54 a product tag needs, decision 431); the planner's reach and `--all`
-    // are what a train asks, which the phase narrows.
+    // are what a landing asks, which the phase narrows.
     let explicit = !a.apps.is_empty() && !a.all;
     let reached: BTreeSet<String> = if a.all {
         release.keys().cloned().collect()
@@ -1499,7 +1497,7 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
         let plan = crate::ci_runs::tool_clone::run_planner(&root, &a.base, &tip).map_err(|e| {
             CliError::new(
                 Exit::NotMeasured,
-                format!("::error::rule54: the planner could not say which apps the train reaches: {e}"),
+                format!("::error::rule54: the planner could not say which apps the branch reaches: {e}"),
             )
             .with_hint("Fix the cause the planner printed, or name the apps with --apps; nothing was dispatched.")
         })?;
@@ -1565,7 +1563,7 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
     }
     if targets.is_empty() {
         let rows = skipped_rows;
-        let text = format!("{plan}no app of the train has a release workflow to dispatch");
+        let text = format!("{plan}no app of the branch has a release workflow to dispatch");
         return Ok(Report::new(data(&rows, None), text).with_exit(Exit::Ok));
     }
     real::run(a, &root, &tip, &git_ref, &targets, gates, max, &register, skipped_rows, &plan)

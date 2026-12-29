@@ -40,7 +40,7 @@ use paddock_ci_config::jobs::{self, PROJECT_OUTPUTS};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Pages of 50 runs the base search reads at most (all branches and events: a train's dispatch run names the commit that lands).
+/// Pages of 50 runs the base search reads at most (all branches and events: a landing's dispatch run names the commit that lands).
 /// Measured 2026-11-23: 37 runs a day on average, 44 at most, so 6 pages (300 runs) reach back about a week (docs/benchmarks.md, "The base
 /// search reads the run list in pages"). A base older than that plans everything.
 pub const MAX_PAGES: u32 = 6;
@@ -149,7 +149,7 @@ impl Outcome {
         self.scope == Scope::Complete && self.result == GradedResult::Green
     }
 
-    /// Whether a train may land on it: complete, or a landing run ([`Scope::Landing`]), and green with or without fix items.
+    /// Whether a branch may land on it: complete, or a landing run ([`Scope::Landing`]), and green with or without fix items.
     pub fn lands(&self) -> bool {
         matches!(self.scope, Scope::Complete | Scope::Landing)
             && matches!(self.result, GradedResult::Green | GradedResult::GreenWithFixItems(_))
@@ -599,7 +599,7 @@ pub fn read_failures(
             Some(Lost::NotMeasured(why)) => unread.push(why),
             // A job cut short on a runner the server lists as offline, or on a runner that lost its disk access (user decision 421): the red says so,
             // "infra: runner <name> lost" or "infra: runner lost disk access" (it is still red;
-            // the train tools rerun it alone once, `ci rule54`). The one classifier decides (`infra::Classifier`).
+            // `./dev land` reruns it alone once, `ci rule54`). The one classifier decides (`infra::Classifier`).
             None => {
                 let log = read.unwrap_or_else(|why| {
                     notice(&format!("job {:?}: its log could not be read: {why}", j.name));
@@ -1095,7 +1095,7 @@ impl Runs {
         Ok(Runs(by_sha, Default::default()))
     }
 
-    /// The commits main has been at, newest first: those of push runs on main (a train lands by fast-forward, so each landing is one push
+    /// The commits main has been at, newest first: those of push runs on main (a branch lands by fast-forward, so each landing is one push
     /// of main's branch). Main's first-parent line does not hold them ([`main_line`]).
     pub fn main_tips(&self) -> Vec<String> {
         let mut pushes: Vec<(u64, &str)> = self
@@ -1357,8 +1357,8 @@ fn refusal_why(d: &CommitOutcome) -> String {
 }
 
 /// What the change since the last good commit touched (ADR 0117 WP-4): the plan from the base the one definition of green finds in
-/// `first_parent` (the commits before `sha`, newest first) to `sha`. A train lands by fast-forward, so `sha^1` is only its last
-/// member; the last good commit before the whole train is the base of everything it added. With no such commit the change cannot
+/// `first_parent` (the commits before `sha`, newest first) to `sha`. A branch lands by fast-forward, so `sha^1` is only its last
+/// member; the last good commit before the whole branch is the base of everything it added. With no such commit the change cannot
 /// be bounded and every target counts as reached. `plan_of(base, head)` plans a range (`None`: it cannot). The search reads `runs`,
 /// the list the caller already has: no second read of the run list.
 pub fn touched_since_base(
@@ -1464,8 +1464,8 @@ pub fn first_parent_before(root: &std::path::Path, sha: &str) -> Vec<String> {
 }
 
 /// The candidate bases of a push to main that moved it from `before` to `sha`, newest first: main's own first-parent line from `before`
-/// (included), at most [`MAX_COMMITS`]. A train lands by fast-forward, so the first-parent line of `sha` is the train's: it holds the
-/// train's merges of main but never main's previous tip, and a search over it skipped that tip and found an older base (push run
+/// (included), at most [`MAX_COMMITS`]. A branch lands by fast-forward, so the first-parent line of `sha` is the branch's: it holds the
+/// branch's merges of main but never main's previous tip, and a search over it skipped that tip and found an older base (push run
 /// 9056 read b3ad2dd2d, two mains back, while train g's landing run 9054 had tested the diff from 4284e23d5, the main it moved from).
 /// Without a usable `before` (none, the zero id of a new branch, not a commit of this clone, or not an ancestor of `sha`: a forced
 /// push) it is [`first_parent_before`], whose base is only older: a wider diff, never a missed one.
@@ -1483,11 +1483,11 @@ pub fn push_chain(root: &std::path::Path, sha: &str, before: Option<&str>) -> Ve
 
 /// The candidate bases on main's own line, newest first: the commits main has been at (`tips`, [`Runs::main_tips`]) that are ancestors of
 /// `head` (`head` itself only with `include_head`), then the first-parent line (from `head`'s parent for a push, whose `before` is given
-/// to [`push_chain`]; from `head` for a landing dispatch). A train lands by fast-forward and merges main's previous tip as a second parent
+/// to [`push_chain`]; from `head` for a landing dispatch). A branch lands by fast-forward and merges main's previous tip as a second parent
 /// (3258361e7 into train j), so the first-parent line of main's tip never meets it: the push's reuse and the next dispatch both lost the
 /// last complete commit that way. The one candidate line of the push's reuse, the planner's base and a landing dispatch's base.
 pub fn main_line(root: &std::path::Path, head: &str, include_head: bool, before: Option<&str>, tips: &[String]) -> Vec<String> {
-    // Every ancestor, not the newest MAX_COMMITS of them: a train merges many commits, so a tip main has been at can lie far below `head`
+    // Every ancestor, not the newest MAX_COMMITS of them: a branch holds many commits, so a tip main has been at can lie far below `head`
     // in the walk (train r's push: 222 commits down, past 200, and the push took an older base than its landing run had). One
     // `rev-list` of hashes, about 30 ms for 10,000 commits; the candidates stay bounded by the tips (at most MAX_PAGES pages of runs)
     // and the first-parent line below.

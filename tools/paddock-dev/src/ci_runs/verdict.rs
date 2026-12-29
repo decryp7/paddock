@@ -433,7 +433,7 @@ pub fn verdict(client: &mut Client, workflow: &str, sha: &str) -> Verdict {
     verdict_excluding(client, workflow, sha, None)
 }
 
-/// What a member's own trial run (`ci dispatch --trial`, `trial/<branch>`) says. A trial is the member's narrowed run on the train, not
+/// What a member's own trial run (`ci dispatch --trial`, `trial/<branch>`) says. A trial is the member's narrowed run on the merge with its target, not
 /// a full run: green here is "this member passed its own affected jobs", never a landing proof (that is [`verdict`]). Only a finished
 /// run is green or red; one that is still going is [`Trial::Running`], which is not a pass (ER-33).
 #[derive(Debug, Clone, PartialEq)]
@@ -473,7 +473,7 @@ pub enum Trial {
 }
 
 /// The newest `workflow` run on `trial/<branch>` whose trial merge has `member_sha` as its second parent (the trial merge is
-/// `-p <train> -p <member>`, [`super::trial::prepare`]): a trial of an older head of the branch is not this member's.
+/// `-p <target> -p <branch>`, [`super::trial::prepare`]): a trial of an older head of the branch is not this member's.
 pub fn trial(client: &mut Client, workflow: &str, branch: &str, member_sha: &str) -> Trial {
     trial_needing(client, workflow, branch, member_sha, &[])
 }
@@ -886,7 +886,7 @@ pub fn verdict_at(client: &mut Client, workflow: &str, sha: &str, root: &std::pa
 }
 
 /// The verdict a landing reads (the queue, review round 2 P1-A): a run that ran exactly its own diff's narrowed selection (smoke or
-/// affected tests, `green::Scope::Landing`) lands the train too. It is never complete and never for a tag (those read [`verdict_at`] and
+/// affected tests, `green::Scope::Landing`) counts for a landing too. It is never complete and never for a tag (those read [`verdict_at`] and
 /// [`verdict_tag`]); it is the base of the next landing and of a push to main (decision 884 of 2026-12-22).
 pub fn verdict_landing_at(client: &mut Client, workflow: &str, sha: &str, root: &std::path::Path) -> Verdict {
     landing_verdict_in(client, workflow, sha, None, root).0
@@ -1123,7 +1123,7 @@ fn verdict_decide(
 }
 
 /// The last of `first_parent` that the one definition of green accepts ([`green::find_base`]): complete, and
-/// green or green with fix items, whatever the conclusion of its push run (a train's dispatch run names the commit that lands, and
+/// green or green with fix items, whatever the conclusion of its push run (a landing's dispatch run names the commit that lands, and
 /// the pushes after it were cancelled or reused it). For a tag (`tag`) the tag rule: complete on every OS and green without fix items
 /// ([`green::find_base_for`]), so the hint never names a commit a tag would refuse (brief item 4(d)).
 fn last_full(
@@ -1333,9 +1333,9 @@ mod tests {
     fn dispatch(id: u64, conclusion: &str) -> serde_json::Value {
         run(
             id,
-            "ci.yml@refs/heads/train/x",
+            "ci.yml@refs/heads/feat/x",
             "workflow_dispatch",
-            "train/x",
+            "feat/x",
             "completed",
             conclusion,
         )

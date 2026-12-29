@@ -9,6 +9,9 @@ Conventional Commits; one semver tag for the whole repo.
 - `./dev queue`, `./dev pr`, the label file `.gitea/labels.toml` and `./dev ci triage --members` no longer exist. `./dev land` lands branches one after the other, and the roadmap says where
   each one stands. The labels and pull requests on the server stay as they are; nothing reads them any more.
 - The tool's own clone (`ci_runs::tool_clone`) and the dispatch that keeps its run (`ci_runs::held_dispatch`), which trials and rule 54 use, stand on their own, and CI runs their tests.
+- `./dev ci dispatch --trial <branch>` merges the branch onto `origin/main` unless `--onto` names another target; it no longer looks for an open train. Every trial waits in the one queue, and a
+  landing still goes first. The lock around the CI runs of a train is gone, with `scripts/train-ci-hold.sh`, `scripts/vm-lock.sh`, `scripts/vm-lock-run.sh` and the setting
+  `PADDOCK_TRAIN_CI_LOCK_ROOT`. Only its dispatch token makes a run a landing, never the name of its branch.
 
 ### A proof with a guard taken out doesn't run on the Mac (roadmap 1556)
 

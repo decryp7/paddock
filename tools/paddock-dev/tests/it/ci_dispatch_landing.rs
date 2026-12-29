@@ -132,7 +132,6 @@ fn a_dispatch_whose_run_nobody_has_seen_has_an_exit_code_of_its_own() {
             .args(["ci", "dispatch", workflow, "--ref", "v1", "--max", max, "--server", &server])
             .current_dir(clone.path())
             .env("GITEA_TOKEN", "none")
-            .env("PADDOCK_TRAIN_CI_LOCK_ROOT", clone.path().join("reservation"))
             .output()
             .unwrap();
         let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));

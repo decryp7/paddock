@@ -198,8 +198,8 @@ test('plan action: the tag pattern is the app\'s, and a tagged main commit is sk
       });
       assert.equal(r.status, 0, r.stdout + r.stderr);
       const outputs = parseOutputs(readFileSync(out, 'utf8'));
-      // Not a scheduled run: never ended early for a train (./dev ci schedule-skip is not asked).
-      assert.equal(outputs['train-skip'], 'false', JSON.stringify(outputs));
+      // Not a scheduled run: never ended early for a landing (./dev ci schedule-skip is not asked).
+      assert.equal(outputs['landing-skip'], 'false', JSON.stringify(outputs));
       warned = /::warning::plan: the tags of origin could not be listed \(fatal: no login\)/.test(r.stdout);
       return `run=${outputs.run}`;
     };

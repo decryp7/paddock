@@ -29,7 +29,7 @@
 #   4. rehearse-release stands in for `release`: the same notes and latest.json, with a base URL on rehearsal.invalid, no publish.mjs.
 #   5. Apps without an app-release.yml caller are not rehearsed here: Debrief (its bundle step in debrief.yml honours the same switch
 #      but has no rehearsal caller yet; its tag checks ARE run), and the demos and `heavy` (manual releases, no updater key).
-# Report-only (ER-41): nothing waits on it: it is no job of a train, of ci.yml or of any tag gate, so a red run blocks no landing and no tag.
+# Report-only (ER-41): nothing waits on it: it is no job of ci.yml or of any tag gate, so a red run blocks no landing and no tag.
 #
 # Runner use (ER-24): by hand only, so it is in no night's slot. The
 # four apps run one after the other (their jobs chain), each on its three OS jobs (docs/ci-schedules.md).

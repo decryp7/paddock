@@ -32,7 +32,7 @@ pub struct HeldDispatch<'a> {
     pub target: dispatch::Target<'a>,
     /// The checkout.
     pub root: &'a Path,
-    /// The branch to run on (the train branch, a member's scratch ref).
+    /// The branch to run on (the branch that lands, a trial's ref).
     pub git_ref: &'a str,
     /// The caller's last moment, on its clock: for the wait for a runner and for the search of the run together.
     pub until: crate::wait::Until,
@@ -54,7 +54,7 @@ pub enum Posted {
     },
 }
 
-/// The dispatch, the same path as `./dev ci dispatch`: the landing base, the dispatch guards ([`dispatch_guards::check_train`],
+/// The dispatch, the same path as `./dev ci dispatch`: the landing base, the dispatch guards ([`dispatch_guards::check`],
 /// with no override), a `dispatch_id` token, the wait for a free runner, the send ([`post_held`]), and the run that carries the token
 /// ([`dispatch::find_run`]): the handle the caller holds. A service that stays down or a busy runner is a busy answer (nothing sent).
 pub fn dispatch_held(
@@ -87,8 +87,6 @@ pub fn post_held(
     health: Option<&mut crate::health::Health<'_>>,
     log: &mut dyn std::io::Write,
 ) -> Result<Posted, String> {
-    // The landing dispatch (a full ci.yml run on the train) tests the train's diff from main's last complete commit (ADR 0117 WP-8).
-    let inputs = crate::ci_runs::landing::with_real_landing_base(http, &d.target, d.root, workflow, d.git_ref, false, inputs.to_vec());
     let kv: Vec<String> = inputs.iter().map(|(k, v)| format!("{k}={v}")).collect();
     let local = dispatch::LocalLanding::of_repo(d.root.to_path_buf());
     let mut req = dispatch::parse_request(
@@ -101,7 +99,7 @@ pub fn post_held(
     )?;
     let root = d.root.to_path_buf();
     let read = move |name: &str| dispatch::workflow_text(&root, name);
-    if let Err(stop) = dispatch_guards::check_train(http, &d.target, d.root, &read, &req, Default::default(), log) {
+    if let Err(stop) = dispatch_guards::check(http, &d.target, d.root, &read, &req, Default::default(), log) {
         return Ok(Posted::Refused {
             why: stop.message,
             measured: !stop.not_measured,

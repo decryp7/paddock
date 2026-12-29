@@ -10,14 +10,14 @@
 //! `uses: ./.gitea/workflows/<file>` calls; other text of the file (steps, `runner.os` tests) does not count. The token is read
 //! from `GITEA_TOKEN`, travels in a header only and is printed nowhere.
 //!
-//! **Trials yield to trains** (2026-11-27, the "trains first" rule): a dispatch that is not a landing's (a trial, a member, a manual run,
+//! **Trials yield to landings** (2026-11-27, the "landings first" rule): a dispatch that is not a landing's (a trial, a member, a manual run,
 //! a `run-test` stress run) first waits while a landing is coming, bounded by `--max`, in two ways:
 //! - **a landing on this machine, from its first second** ([`crate::land_hold`]): `./dev land` holds a kernel lock for the whole landing,
 //!   and the dispatch probes it without blocking. A landing's own CI run exists only after its local checks and its push, and the run
 //!   list cannot show what has not been sent (2026-12-22: a stress run was dispatched at 22:52, during a landing's local check, and its
 //!   own run came at 22:53). A lock that cannot be read counts as a landing (fail closed). The wait is logged as
 //!   `behind landing <branches> (local)`.
-//! - **a run that goes first** (a landing's, a rule 54 throwaway) queued or running on the server ([`TrainFirstProbe`]): one of the same
+//! - **a run that goes first** (a landing's, a rule 54 throwaway) queued or running on the server ([`LandingFirstProbe`]): one of the same
 //!   workflow (trial 9247 took all six Linux slots of d-gtr9 while train run 9248 queued), or of ANY workflow that uses a single-machine
 //!   runner class (macOS, Windows) this workflow uses too (two Windows stress runs held the one Windows runner for 35 minutes while a
 //!   landing's jobs queued, 2026-12-22). A workflow file of such a run that cannot be read holds the dispatch too (fail closed, logged).
@@ -40,8 +40,6 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::time::Duration;
-
-pub use super::role::is_train;
 
 /// A runner class with a single machine behind it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -192,10 +190,10 @@ pub(super) fn unfinished_runs(client: &mut Client<'_>) -> Result<Vec<RunInfo>, S
     Ok(out)
 }
 
-/// Waits while a `train/*` run of the same workflow is queued or running: a trial, a member or a manual run yields to the train
-/// (2026-11-27, the "trains first" rule: trial 9247 held d-gtr9's six slots and two of the Windows runner's three while train run 9248
-/// queued, 117 s or more on its critical path). Only a non-train dispatch asks; a train never waits for a trial.
-struct TrainFirstProbe<'a, 'b> {
+/// Waits while a landing run of the same workflow is queued or running: a trial, a member or a manual run yields to the landing
+/// (2026-11-27, the "landings first" rule: trial 9247 held d-gtr9's six slots and two of the Windows runner's three while train run 9248
+/// queued, 117 s or more on its critical path). Only a dispatch that is no landing's asks; a landing never waits for a trial.
+struct LandingFirstProbe<'a, 'b> {
     client: &'a mut Client<'b>,
     workflow: String,
     /// The single-machine classes this dispatch uses ([`request_classes`]); a run that goes first on one of them holds it too.
@@ -208,7 +206,7 @@ struct TrainFirstProbe<'a, 'b> {
     behind_last: Option<String>,
 }
 
-impl TrainFirstProbe<'_, '_> {
+impl LandingFirstProbe<'_, '_> {
     /// Whether `r`, a run that goes first, holds this dispatch, and why when its workflow could not be read: the same workflow, or a
     /// workflow that shares a single-machine class. A workflow file that cannot be classified holds it too (ER-33: fail closed; the
     /// line says so).
@@ -234,7 +232,7 @@ impl TrainFirstProbe<'_, '_> {
     }
 }
 
-impl Probe for TrainFirstProbe<'_, '_> {
+impl Probe for LandingFirstProbe<'_, '_> {
     fn policy(&self) -> crate::wait::Policy {
         crate::wait::Policy::count()
     }
@@ -482,7 +480,7 @@ pub fn run(
         return Ok(Dispatched::RunnerOffline { runners });
     }
     if !super::role::of_dispatch(&req.git_ref, req.landing).goes_first() {
-        match yield_to_trains(http, target, req, &Classified { classes: &wanted, read }, clock, log, health)? {
+        match yield_to_landings(http, target, req, &Classified { classes: &wanted, read }, clock, log, health)? {
             Ok(yielded) => waited = yielded,
             Err(ended) => return Ok(ended),
         }
@@ -570,11 +568,11 @@ fn log_in_flight(
     }
 }
 
-/// Waits while a `train/*` run of `req.workflow` is queued or running ([`TrainFirstProbe`]). `Ok(Ok(waited))`: none is left, after
-/// `waited`; `Ok(Err(ended))`: the dispatch ends without sending (a train held it for `--max`, or Gitea was down), the `::error::`
+/// Waits while a landing run of `req.workflow` is queued or running ([`LandingFirstProbe`]). `Ok(Ok(waited))`: none is left, after
+/// `waited`; `Ok(Err(ended))`: the dispatch ends without sending (a landing held it for `--max`, or Gitea was down), the `::error::`
 /// already logged; `Err`: the run list could not be read. `./dev ci dispatch --trial` asks this before it pushes the trial ref, so a
-/// trial that never gets its turn leaves nothing on origin; [`run`] asks again right before it sends (a train may have come since).
-pub fn yield_to_trains(
+/// trial that never gets its turn leaves nothing on origin; [`run`] asks again right before it sends (a landing may have come since).
+pub fn yield_to_landings(
     http: &mut dyn Http,
     target: &Target<'_>,
     req: &Request,
@@ -586,7 +584,7 @@ pub fn yield_to_trains(
     let (wanted, read) = (seen.classes, seen.read);
     let before = clock.elapsed();
     let mut client = Client::new(http, target.server, target.repo, target.token);
-    let mut probe = TrainFirstProbe {
+    let mut probe = LandingFirstProbe {
         client: &mut client,
         workflow: req.workflow.clone(),
         wanted: wanted.clone(),
@@ -698,7 +696,7 @@ fn send(http: &mut dyn Http, target: &Target<'_>, req: &Request, waited: Duratio
     Ok(Dispatched::Yes { waited, doubt: None })
 }
 
-/// The branch prefix of `./dev ci rule54`'s throwaway refs (`throwaway/rule54-<train>-<tip>-<apps>`, [`super::rule54::throwaway_ref`]).
+/// The branch prefix of `./dev ci rule54`'s throwaway refs (`throwaway/rule54-<branch>-<tip>-<apps>`, [`super::rule54::throwaway_ref`]).
 pub const RULE54_PREFIX: &str = "throwaway/rule54-";
 
 /// Whether a run listed by the API goes first (user decision 390, [`super::role::Role::goes_first`]): a landing, or the throwaway run of a
@@ -716,7 +714,7 @@ pub const DISPATCH_ID: &str = "dispatch_id";
 /// a failed-only round without reading logs (guard 2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunKind {
-    /// No `base`, `since_run`, `os` or `app`: the whole plan of the ref (a train's landing run).
+    /// No `base`, `since_run`, `os` or `app`: the whole plan of the ref (a landing run).
     Full,
     /// A failed-only round (`since_run=<run>`, ER-10).
     Since(u64),
@@ -1443,13 +1441,22 @@ mod tests {
         let (r, log, t) = go(&mut http, "linux.yml", "1m");
         assert_eq!(r.unwrap(), SENT);
         assert_eq!(t, Duration::ZERO);
-        assert_eq!(http.gets, 1, "only the one look for a train run: {log}");
+        assert_eq!(http.gets, 1, "only the one look for a landing's run: {log}");
         assert!(log.contains("uses no single-machine runner"), "{log}");
     }
 
     fn go_ref(http: &mut Script, wf: &str, git_ref: &str) -> (Result<Dispatched, String>, String) {
+        go_req(http, |landing| parse_request(wf, git_ref, &[], "10m", Some("15s"), landing), false)
+    }
+
+    fn go_req(
+        http: &mut Script,
+        parse: impl Fn(LocalLanding) -> Result<Request, String>,
+        landing: bool,
+    ) -> (Result<Dispatched, String>, String) {
         let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
-        let req = parse_request(wf, git_ref, &[], "10m", Some("15s"), LocalLanding::none()).unwrap();
+        let mut req = parse(LocalLanding::none()).unwrap();
+        req.landing = landing;
         #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
         let r = run(
             http,
@@ -1467,16 +1474,25 @@ mod tests {
         (r, String::from_utf8(log).unwrap())
     }
 
-    fn train_run(id: u64, wf: &str, status: &str) -> Value {
+    /// The dispatch of a branch that declares itself a landing.
+    fn go_landing(http: &mut Script, wf: &str) -> (Result<Dispatched, String>, String) {
+        go_req(http, |landing| parse_request(wf, "feat/z", &[], "10m", Some("15s"), landing), true)
+    }
+
+    /// The title of a run that was dispatched as a landing.
+    const LANDING_TITLE: &str = "ci [dispatch 0123456789abcdef.full.landing]";
+
+    fn landing_run(id: u64, wf: &str, status: &str) -> Value {
         json!({"total_count": 1, "workflow_runs": [{
-            "id": id, "path": format!("{wf}@refs/heads/train/2026-11-27-y"), "status": status, "event": "workflow_dispatch"
+            "id": id, "path": format!("{wf}@refs/heads/feat/y"), "status": status, "event": "workflow_dispatch",
+            "display_title": LANDING_TITLE
         }]})
     }
 
     #[test]
-    fn a_trial_waits_while_a_train_run_of_its_workflow_is_queued() {
-        // Run 9247 (a trial) took d-gtr9's slots while train run 9248 queued: the trial yields, then dispatches.
-        let mut http = Script::new(vec![train_run(9248, "linux.yml", "queued"), runs(&[])]);
+    fn a_trial_waits_while_a_landing_run_of_its_workflow_is_queued() {
+        // Run 9247 (a trial) took d-gtr9's slots while a landing's run 9248 queued: the trial yields, then dispatches.
+        let mut http = Script::new(vec![landing_run(9248, "linux.yml", "queued"), runs(&[])]);
         let (r, log) = go_ref(&mut http, "linux.yml", "refs/heads/trial/fix/x");
         match r.unwrap() {
             Dispatched::Yes { waited, .. } => assert!(waited >= Duration::from_secs(15), "{waited:?}\n{log}"),
@@ -1487,20 +1503,20 @@ mod tests {
     }
 
     #[test]
-    fn a_trial_that_never_gets_the_train_out_ends_with_an_error_naming_the_train_run() {
-        // Positive control: the train run stays, so the trial is not sent and the error names the run.
-        let mut http = Script::new(vec![train_run(9248, "linux.yml", "in_progress")]);
+    fn a_trial_that_never_gets_its_turn_ends_with_an_error_naming_the_landing_run() {
+        // Positive control: the landing's run stays, so the trial is not sent and the error names the run.
+        let mut http = Script::new(vec![landing_run(9248, "linux.yml", "in_progress")]);
         let (r, log) = go_ref(&mut http, "linux.yml", "refs/heads/trial/fix/x");
         assert!(matches!(r.unwrap(), Dispatched::StillBusy { .. }), "{log}");
         assert!(
             log.contains("::error::dispatch: not dispatching linux.yml") && log.contains("landing run 9248"),
             "{log}"
         );
-        assert!(http.posts.is_empty(), "nothing is dispatched while the train runs");
+        assert!(http.posts.is_empty(), "nothing is dispatched while the landing runs");
     }
 
     #[test]
-    fn the_train_wait_alone_sends_nothing_so_a_trial_can_wait_before_it_pushes_its_ref() {
+    fn the_wait_alone_sends_nothing_so_a_trial_can_wait_before_it_pushes_its_ref() {
         let req = parse_request("linux.yml", "trial/fix/x", &[], "1m", Some("15s"), LocalLanding::none()).unwrap();
         let target = Target {
             server: SERVER,
@@ -1509,7 +1525,7 @@ mod tests {
         };
         let ask = |http: &mut Script| {
             let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
-            let r = yield_to_trains(
+            let r = yield_to_landings(
                 http,
                 &target,
                 &req,
@@ -1523,11 +1539,11 @@ mod tests {
             );
             (r, String::from_utf8(log).unwrap())
         };
-        let mut held = Script::new(vec![train_run(9248, "linux.yml", "queued")]);
+        let mut held = Script::new(vec![landing_run(9248, "linux.yml", "queued")]);
         let (r, log) = ask(&mut held);
         assert!(matches!(r, Ok(Err(Dispatched::StillBusy { .. }))), "{log}");
         assert!(log.contains("landing run 9248") && held.posts.is_empty(), "{log}");
-        // Positive control: with the train run gone it is free at once and still sends nothing.
+        // Positive control: with the landing's run gone it is free at once and still sends nothing.
         let mut free = Script::new(vec![runs(&[])]);
         let (r, _) = ask(&mut free);
         assert!(matches!(r, Ok(Ok(d)) if d.is_zero()));
@@ -1535,17 +1551,17 @@ mod tests {
     }
 
     #[test]
-    fn a_train_never_waits_for_a_trial_and_a_trial_ignores_other_workflows() {
-        // The train dispatches at once whatever non-train runs are going (positive control of the one-way rule) ...
+    fn a_landing_never_waits_for_a_trial_and_a_trial_ignores_other_workflows() {
+        // The landing dispatches at once whatever other runs are going (positive control of the one-way rule) ...
         let trial = json!({"total_count": 1, "workflow_runs": [{
             "id": 9247, "path": "linux.yml@refs/heads/sync/m/abc", "status": "in_progress", "event": "workflow_dispatch"
         }]});
         let mut http = Script::new(vec![trial]);
-        let (r, log) = go_ref(&mut http, "linux.yml", "train/2026-11-27-z");
+        let (r, log) = go_landing(&mut http, "linux.yml");
         assert_eq!(r.unwrap(), SENT, "{log}");
-        assert_eq!(http.gets, 0, "a train asks nothing about trials: {log}");
-        // ... and a train run of ANOTHER workflow does not hold a trial.
-        let mut http = Script::new(vec![train_run(9249, "mac.yml", "queued")]);
+        assert_eq!(http.gets, 0, "a landing asks nothing about trials: {log}");
+        // ... and a landing's run of ANOTHER workflow does not hold a trial.
+        let mut http = Script::new(vec![landing_run(9249, "mac.yml", "queued")]);
         let (r, log) = go_ref(&mut http, "linux.yml", "refs/heads/trial/fix/x");
         assert_eq!(r.unwrap(), SENT, "{log}");
     }
@@ -1557,20 +1573,27 @@ mod tests {
         }]})
     }
 
+    /// [`run_of`] a dispatch that declared itself a landing.
+    fn landing_of(id: u64, wf: &str, git_ref: &str, status: &str) -> Value {
+        let mut runs = run_of(id, wf, git_ref, status);
+        runs["workflow_runs"][0]["display_title"] = json!(LANDING_TITLE);
+        runs
+    }
+
     /// 2026-12-22: two Windows stress runs held the one Windows runner for 35 minutes while a landing's jobs queued. A stress run (any
     /// workflow that uses the same single-machine class) now waits behind a landing that is queued or running; shape 1 of the fixture.
     #[test]
     fn a_stress_run_waits_for_a_landing_that_uses_the_same_single_machine_runner() {
-        // The landing's workflow (planned.yml: macOS and Windows legs) is queued on a train ref; the stress workflow (matrix.yml) has a
+        // The landing's workflow (planned.yml: macOS and Windows legs) is queued; the stress workflow (matrix.yml) has a
         // Windows leg: it is not sent, and the log names the run it waits behind.
-        let mut http = Script::new(vec![run_of(11400, "planned.yml", "refs/heads/train/2026-12-22-a", "queued")]);
+        let mut http = Script::new(vec![landing_of(11400, "planned.yml", "refs/heads/feat/2026-12-22-a", "queued")]);
         let (r, log) = go_ref(&mut http, "matrix.yml", "refs/heads/run-test/x");
         assert!(matches!(r.unwrap(), Dispatched::StillBusy { .. }), "{log}");
         assert!(log.contains("landing run 11400") && log.contains("planned.yml"), "{log}");
         assert!(http.posts.is_empty(), "nothing is dispatched while the landing holds the runner");
         // Positive control: once the landing is gone the same stress run goes, and says how long it waited and behind which run.
         let mut http = Script::new(vec![
-            run_of(11400, "planned.yml", "refs/heads/train/2026-12-22-a", "in_progress"),
+            landing_of(11400, "planned.yml", "refs/heads/feat/2026-12-22-a", "in_progress"),
             runs(&[]),
         ]);
         let (r, log) = go_ref(&mut http, "matrix.yml", "refs/heads/run-test/x");
@@ -1589,14 +1612,14 @@ mod tests {
     #[test]
     fn a_landing_never_waits_for_stress_and_a_run_on_other_runners_ignores_a_landing() {
         let mut http = Script::new(vec![run_of(11401, "matrix.yml", "refs/heads/run-test/x", "in_progress")]);
-        let (r, log) = go_ref(&mut http, "planned.yml", "train/2026-12-22-b");
+        let (r, log) = go_landing(&mut http, "planned.yml");
         assert_eq!(r.unwrap(), SENT, "{log}");
         assert!(
             log.contains("not waiting") && log.contains("11401"),
             "it only logs the stress run in flight: {log}"
         );
         // A Linux-only workflow shares no single-machine class with the landing: it goes at once.
-        let mut http = Script::new(vec![run_of(11400, "planned.yml", "refs/heads/train/2026-12-22-a", "queued")]);
+        let mut http = Script::new(vec![landing_of(11400, "planned.yml", "refs/heads/feat/2026-12-22-a", "queued")]);
         let (r, log) = go_ref(&mut http, "linux.yml", "refs/heads/run-test/x");
         assert_eq!(r.unwrap(), SENT, "{log}");
     }
@@ -1605,7 +1628,7 @@ mod tests {
     /// one waits; a workflow that does not read `inputs.os` keeps all its classes even when an `os` is sent.
     #[test]
     fn a_stress_runs_classes_come_from_its_os_input() {
-        let landing = || Script::new(vec![run_of(11400, "planned.yml", "refs/heads/train/2026-12-22-a", "queued")]);
+        let landing = || Script::new(vec![landing_of(11400, "planned.yml", "refs/heads/feat/2026-12-22-a", "queued")]);
         let go_os = |http: &mut Script, wf: &str, os: &str| {
             let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
             let req = parse_request(
@@ -1622,7 +1645,7 @@ mod tests {
                 repo: REPO,
                 token: "secret-token",
             };
-            let r = yield_to_trains(
+            let r = yield_to_landings(
                 http,
                 &target,
                 &req,
@@ -1664,7 +1687,7 @@ mod tests {
             token: "secret-token",
         };
         let wanted = request_classes(&req, &files).unwrap();
-        let r = yield_to_trains(
+        let r = yield_to_landings(
             http,
             &target,
             &req,
@@ -1738,7 +1761,7 @@ mod tests {
         };
         let wanted = request_classes(&req, &files).unwrap();
         let mut http = Script::new(vec![runs(&[])]);
-        let r = yield_to_trains(
+        let r = yield_to_landings(
             &mut http,
             &target,
             &req,
@@ -1759,13 +1782,13 @@ mod tests {
     /// shares no class does not (the control, and the mutant that would make "shares a class" any class at all).
     #[test]
     fn a_landing_run_whose_workflow_cannot_be_read_holds_the_dispatch_and_one_without_a_shared_class_does_not() {
-        let mut http = Script::new(vec![run_of(11500, "gone.yml", "refs/heads/train/2026-12-22-c", "queued")]);
+        let mut http = Script::new(vec![landing_of(11500, "gone.yml", "refs/heads/feat/2026-12-22-c", "queued")]);
         let (r, log) = go_ref(&mut http, "matrix.yml", "refs/heads/run-test/x");
         assert!(matches!(r.unwrap(), Dispatched::StillBusy { .. }), "{log}");
         assert!(log.contains("run 11500") && log.contains("its workflow could not be read"), "{log}");
         assert!(http.posts.is_empty());
         // mac.yml is macOS only, matrix.yml is Windows (and Linux) only: no shared class, so the stress run goes.
-        let mut http = Script::new(vec![run_of(11501, "mac.yml", "refs/heads/train/2026-12-22-c", "queued")]);
+        let mut http = Script::new(vec![landing_of(11501, "mac.yml", "refs/heads/feat/2026-12-22-c", "queued")]);
         let (r, log) = go_ref(&mut http, "matrix.yml", "refs/heads/run-test/x");
         assert_eq!(r.unwrap(), SENT, "{log}");
     }
@@ -1774,8 +1797,8 @@ mod tests {
     #[test]
     fn the_wait_log_names_the_first_and_the_last_run_it_waited_behind() {
         let mut http = Script::new(vec![
-            run_of(11600, "planned.yml", "refs/heads/train/2026-12-22-d", "in_progress"),
-            run_of(11601, "planned.yml", "refs/heads/train/2026-12-22-e", "queued"),
+            landing_of(11600, "planned.yml", "refs/heads/feat/2026-12-22-d", "in_progress"),
+            landing_of(11601, "planned.yml", "refs/heads/feat/2026-12-22-e", "queued"),
             runs(&[]),
         ]);
         let (r, log) = go_ref(&mut http, "matrix.yml", "refs/heads/run-test/x");
@@ -1904,7 +1927,7 @@ mod tests {
 
     fn titled(list: &[(u64, &str, &str)]) -> Value {
         json!({"total_count": list.len(), "workflow_runs": list.iter().map(|(id, wf, title)| json!({
-            "id": id, "path": format!("{wf}@refs/heads/train/t"), "status": "queued", "event": "workflow_dispatch",
+            "id": id, "path": format!("{wf}@refs/heads/feat/t"), "status": "queued", "event": "workflow_dispatch",
             "display_title": title
         })).collect::<Vec<_>>()})
     }

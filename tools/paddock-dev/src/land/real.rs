@@ -1238,7 +1238,7 @@ impl Ports for Real {
         let mut http = CurlHttp;
         let mut client = Client::new(&mut http, &self.server, &self.repo, &token);
         // The failed-first guard's own reading of the branch's runs (ER-22): a round is due when it would refuse a full run.
-        let runs = dispatch_guards::read_train(&mut client, "ci.yml", branch)?;
+        let runs = dispatch_guards::read_runs(&mut client, "ci.yml", branch)?;
         match dispatch_guards::failed_first(&runs, head, "ci.yml", branch) {
             dispatch_guards::Finding::Refuse { .. } => Ok(dispatch_guards::red_chain(&runs).map(|(full, newest_red)| Due {
                 run: newest_red,

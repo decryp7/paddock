@@ -164,6 +164,11 @@ mod tests {
         RunInfo {
             id: 9,
             path: path.into(),
+            title: if path.contains("/ci/") {
+                "ci [dispatch 0123456789abcdef.full.landing]".into()
+            } else {
+                String::new()
+            },
             event: event.into(),
             status: status.into(),
             ..Default::default()
@@ -250,7 +255,7 @@ mod tests {
     #[test]
     fn a_busy_train_a_landing_a_throwaway_and_the_nightly_make_the_job_yield() {
         let cases = [
-            run("workflow_dispatch", "ci.yml@refs/heads/train/2026-12-16-br", "queued"),
+            run("workflow_dispatch", "ci.yml@refs/heads/ci/2026-12-16-br", "queued"),
             run("workflow_dispatch", "debrief.yml@refs/heads/throwaway/rule54-x", "in_progress"),
             run("push", "ci.yml@refs/heads/main", "in_progress"),
             run("schedule", "nightly.yml@refs/heads/main", "queued"),
@@ -275,7 +280,7 @@ mod tests {
                 "gate-rows.yml@refs/heads/gate/feat/x/0123456789ab",
                 "in_progress",
             ),
-            run("workflow_dispatch", "ci.yml@refs/heads/train/t", "completed"),
+            run("workflow_dispatch", "ci.yml@refs/heads/ci/t", "completed"),
         ] {
             assert!(!outranks(&r), "{r:?}");
         }

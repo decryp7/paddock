@@ -122,10 +122,10 @@ fn findings(ci: &str) -> Vec<String> {
             if runs(c, "refs/tags/v1.0.0", false) != Tri::No {
                 out.push("the job runs on a tag".to_string());
             }
-            if runs(c, "refs/heads/train/2026-11-29-a", true) != Tri::No {
+            if runs(c, "refs/heads/feat/lands", true) != Tri::No {
                 out.push("the job runs on a release run".to_string());
             }
-            for r in ["refs/heads/train/2026-11-29-a", "refs/heads/feature/x"] {
+            for r in ["refs/heads/feat/lands", "refs/heads/feature/x"] {
                 if runs(c, r, false) != Tri::Yes {
                     out.push(format!("the job does not run on {r}"));
                 }

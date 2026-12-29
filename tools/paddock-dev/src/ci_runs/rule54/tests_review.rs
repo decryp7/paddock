@@ -492,10 +492,10 @@ fn the_same_throwaway_pushed_twice_is_the_same_commit_and_a_ref_at_another_commi
     let (_d, origin, work, tip) = clone_of_template();
     let g = ToolClone::for_clone(work.clone(), origin.to_str().unwrap());
     let apps = vec!["dyno".to_string()];
-    let git_ref = throwaway_ref("train/x", &tip, &apps);
-    let first = real::make_throwaway(&g, "train/x", &tip, &git_ref, &apps).unwrap();
+    let git_ref = throwaway_ref("feat/x", &tip, &apps);
+    let first = real::make_throwaway(&g, "feat/x", &tip, &git_ref, &apps).unwrap();
     // A rerun of the same tip and apps makes the same commit (the tip's date, the clone's identity), so the push is a no-op.
-    let again = real::make_throwaway(&g, "train/x", &tip, &git_ref, &apps).unwrap();
+    let again = real::make_throwaway(&g, "feat/x", &tip, &git_ref, &apps).unwrap();
     assert_eq!(first, again, "deterministic");
     // The ref, put at another commit by someone else, is refused: it is not forced back.
     let other = git_in(
@@ -503,7 +503,7 @@ fn the_same_throwaway_pushed_twice_is_the_same_commit_and_a_ref_at_another_commi
         &["commit-tree", &format!("{tip}^{{tree}}"), "-p", &tip, "-m", "someone else's"],
     );
     git_in(&origin, &["update-ref", &format!("refs/heads/{git_ref}"), &other]);
-    let e = real::make_throwaway(&g, "train/x", &tip, &git_ref, &apps).unwrap_err();
+    let e = real::make_throwaway(&g, "feat/x", &tip, &git_ref, &apps).unwrap_err();
     assert!(e.contains("never moved") && e.contains(&git_ref), "{e}");
     assert_eq!(
         git_in(&origin, &["rev-parse", &format!("refs/heads/{git_ref}")]),
@@ -517,7 +517,7 @@ fn the_same_throwaway_pushed_twice_is_the_same_commit_and_a_ref_at_another_commi
 #[test]
 fn the_result_data_names_each_apps_verdict() {
     let rows = vec![row("dyno", Verdict::Green), row("pitcrew", Verdict::NotMeasured("busy".into()))];
-    let d = result_data("train/x", TIP, "throwaway/y", Some("abc"), true, false, &rows, "policy");
+    let d = result_data("feat/x", TIP, "throwaway/y", Some("abc"), true, false, &rows, "policy");
     assert_eq!(d["apps"][0]["verdict"], "green");
     assert_eq!(d["apps"][1]["verdict"], "not measured");
     assert_eq!(d["throwaway"]["sha"], "abc");

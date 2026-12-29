@@ -512,8 +512,8 @@ fn tree_the_paddock_dev_host_legs_leave_out_the_os_independent_areas_and_linux_r
             assert!(on.iter().any(|l| l == m), "{os} still runs the OS-specific {m}");
         }
     }
-    assert!(h.module_prefixes("macos-latest").iter().any(|l| l == "ci_runs::reservation::"));
-    assert!(!h.module_prefixes("windows-latest").iter().any(|l| l == "ci_runs::reservation::"));
+    assert!(h.module_prefixes("macos-latest").iter().any(|l| l == "check_ids::"));
+    assert!(!h.module_prefixes("windows-latest").iter().any(|l| l == "check_ids::"));
 }
 
 /// The register's growth is approved by the user's line in docs/gates.toml (ER-46): count and digest of exactly the added approvals.

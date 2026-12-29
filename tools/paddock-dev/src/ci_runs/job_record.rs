@@ -763,7 +763,7 @@ mod tests {
 
     fn run_info() -> RunInfo {
         RunInfo::from_json(
-            &json!({"id": 77, "path": "ci.yml@refs/heads/train/x", "event": "workflow_dispatch", "head_branch": "train/x",
+            &json!({"id": 77, "path": "ci.yml@refs/heads/feat/x", "event": "workflow_dispatch", "head_branch": "feat/x",
             "status": "completed", "conclusion": "failure", "head_sha": "a".repeat(40), "created_at": "2026-11-29T00:00:00Z", "run_attempt": 1}),
         )
     }

@@ -342,12 +342,13 @@ mod tests {
     }
 
     #[test]
-    fn a_train_in_ci_a_failed_push_and_a_failed_dispatch_each_fall_back_local_with_a_reason() {
+    fn a_landing_in_ci_a_failed_push_and_a_failed_dispatch_each_fall_back_local_with_a_reason() {
         let mut s = script();
         s.facts.unfinished = Ok(vec![RunInfo {
             id: 5,
             event: "workflow_dispatch".into(),
-            path: "ci.yml@refs/heads/train/t".into(),
+            path: "ci.yml@refs/heads/ci/t".into(),
+            title: "ci [dispatch 0123456789abcdef.full.landing]".into(),
             status: "queued".into(),
             ..Default::default()
         }]);

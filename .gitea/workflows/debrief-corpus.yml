@@ -45,12 +45,12 @@ jobs:
       run:
         working-directory: .
     steps:
-      # A scheduled run ends early while a train is in CI (ADR 0093 amendment 2026-11-12); the action needs the checkout.
+      # A scheduled run ends early while a landing is in CI (ADR 0093 amendment 2026-11-12); the action needs the checkout.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: github.event_name == 'schedule'
         with:
           persist-credentials: false
-      - id: train
+      - id: landing
         if: github.event_name == 'schedule'
         uses: ./.gitea/actions/schedule-skip
         with:
@@ -84,14 +84,14 @@ jobs:
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
           GREEN: ${{ steps.green.outputs.cache-hit }}
-          TRAIN_SKIP: ${{ steps.train.outputs.skip }}
+          LANDING_SKIP: ${{ steps.landing.outputs.skip }}
         run: |
           run=true
           if [ "$EVENT" = schedule ] && [ "$GREEN" = true ]; then
             run=false
             echo "::notice::main has not changed since the last green run ($SHA); skipping."
           fi
-          if [ "$EVENT" = schedule ] && [ "$TRAIN_SKIP" = true ]; then
+          if [ "$EVENT" = schedule ] && [ "$LANDING_SKIP" = true ]; then
             run=false
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"

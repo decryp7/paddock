@@ -70,11 +70,6 @@
    "file": "crates/paddock-setup/nsis/test/run-harness.ps1",
    "line": 311,
    "hash": "4cd41770280c6d94"
-  },
-  {
-   "file": "scripts/vm-lock.sh",
-   "line": 112,
-   "hash": "32c58f509cf0fffe"
   }
  ]
 }
