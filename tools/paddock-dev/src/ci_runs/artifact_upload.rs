@@ -1,12 +1,15 @@
 //! Sends one file to the run of the job that this program runs in, as the file itself: the server's artifact action can only make zips, and a
 //! zip doesn't open in a browser.
 //!
-//! Three requests of the server's artifact service, version 4 (Gitea 28.5: `routers/api/actions/artifactsv4.go`): `CreateArtifact` with the
-//! job's own token answers the address for the bytes, the bytes go there, and `FinalizeArtifact` closes the upload. With a kind such as
-//! `text/html` the server shows the file at `<repository>/actions/runs/<run>/artifacts/<name>`. All three may be repeated: the same name is the
-//! same artifact, and the bytes have one block with one name.
+//! Four requests of the server's artifact service, version 4 (Gitea 28.5: `routers/api/actions/artifactsv4.go`): `CreateArtifact` with the
+//! job's own token answers the address for the bytes, the bytes go there and then the list of their blocks, and `FinalizeArtifact` closes the
+//! upload. With a kind such as `text/html` the server shows the file at `<repository>/actions/runs/<run>/artifacts/<name>`.
+//!
+//! All of them may be repeated, also with other bytes: the same name is the same artifact, the one block is named by the SHA-256 of its bytes,
+//! and the list names that block alone. So a block that an upload left behind when it was cut is never looked at.
 
-use crate::packages::net::{CurlNet, Net, Reply};
+use crate::packages::net::{CurlNet, Net, NoReply, Reply};
+use crate::wait::Clock;
 use paddock_secrets::Secret;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -25,6 +28,9 @@ impl std::fmt::Display for NotKept {
 
 /// The pause before the second try; each one after it is twice as long.
 const FIRST_PAUSE: Duration = Duration::from_secs(2);
+/// No try begins later than this, and the pauses are together no longer. A server that is away for longer costs this one file: the job that
+/// sends it has ten minutes, and has to be able to say why the file is missing.
+const TRIES_WITHIN: Duration = Duration::from_secs(2 * 60);
 
 /// The run of this job, and what the server lets the job send to it.
 pub struct ThisRun {
@@ -61,19 +67,26 @@ impl ThisRun {
     pub fn send(&self, name: &str, kind: &str, bytes: &[u8], days: u32) -> Result<(), NotKept> {
         // clock: data — the day that the server is told
         let until = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(i64::from(days) * 24);
-        self.send_by(&mut CurlNet, &mut std::thread::sleep, &File { name, kind, bytes, until })
+        self.send_by(
+            &mut CurlNet,
+            &mut crate::wait::SystemClock::new(),
+            &File { name, kind, bytes, until },
+        )
     }
 
-    /// [`ThisRun::send`] over the network and the pauses.
-    fn send_by(&self, net: &mut dyn Net, sleep: &mut dyn FnMut(Duration), file: &File<'_>) -> Result<(), NotKept> {
-        let mut pauses = paddock_env::patience::pauses(FIRST_PAUSE);
+    /// [`ThisRun::send`] over the network and the clock.
+    fn send_by(&self, net: &mut dyn Net, clock: &mut dyn Clock, file: &File<'_>) -> Result<(), NotKept> {
+        let begun = clock.elapsed();
+        let mut pauses = paddock_env::patience::pauses_within(FIRST_PAUSE, TRIES_WITHIN);
         loop {
             let Failed { why, passes } = match self.once(net, file) {
                 Ok(()) => return Ok(()),
                 Err(failed) => failed,
             };
-            match pauses.next().filter(|_| passes) {
-                Some(pause) => sleep(pause),
+            // A server that took the connection and stayed silent has had its time.
+            let took = clock.elapsed().saturating_sub(begun);
+            match pauses.next().filter(|pause| passes && took + *pause <= TRIES_WITHIN) {
+                Some(pause) => clock.sleep(pause),
                 None => return Err(NotKept(why)),
             }
         }
@@ -90,10 +103,12 @@ impl ThisRun {
         )?;
         let place = made["signedUploadUrl"].as_str().filter(|url| url.starts_with("http"));
         let place = place.ok_or_else(|| Failed::for_good("CreateArtifact named no address for the bytes".into()))?;
-        // The address is its own permission: the token doesn't go there. No list of blocks is sent, because there is only one.
-        let sent = net.put(&format!("{place}&comp=block&blockid=whole"), file.bytes);
-        good("the bytes", sent)?;
         let hash: String = Sha256::digest(file.bytes).iter().map(|b| format!("{b:02x}")).collect();
+        // The address is its own permission: the token doesn't go there.
+        let sent = net.put(&format!("{place}&comp=block&blockid={hash}"), file.bytes);
+        good("the bytes", sent)?;
+        let list = format!("<BlockList><Latest>{hash}</Latest></BlockList>");
+        good("the list of blocks", net.put(&format!("{place}&comp=blocklist"), list.as_bytes()))?;
         let size = file.bytes.len().to_string();
         let end = json!({"workflow_run_backend_id": self.run, "name": file.name, "size": size, "hash": format!("sha256:{hash}")});
         self.ask(net, "FinalizeArtifact", &end).map(drop)
@@ -131,11 +146,12 @@ impl Failed {
     }
 }
 
-/// The answer when it is a good one. No answer, "wait" and an error inside the server can pass; a refusal stays.
-fn good(what: &str, reply: Result<Reply, String>) -> Result<Reply, Failed> {
+/// The answer when it is a good one. No answer, "wait" and an error inside the server can pass; a refusal stays, and so does what kept us from
+/// asking.
+fn good(what: &str, reply: Result<Reply, NoReply>) -> Result<Reply, Failed> {
     let reply = reply.map_err(|e| Failed {
-        why: format!("{what}: {e}"),
-        passes: true,
+        passes: matches!(e, NoReply::None(_)),
+        why: format!("{what}: {}", String::from(e)),
     })?;
     match reply.status {
         200..=299 => Ok(reply),
@@ -159,15 +175,33 @@ mod tests {
     #[derive(Default)]
     struct Service {
         asked: Vec<(String, bool, String)>,
-        says: Vec<Result<Reply, String>>,
+        says: Vec<Result<Reply, NoReply>>,
     }
 
-    fn reply(status: u16, body: &str) -> Result<Reply, String> {
+    /// A clock that goes on by `each` at every look at it, and by every pause.
+    #[derive(Default)]
+    struct Pauses {
+        each: Duration,
+        now: std::cell::Cell<Duration>,
+        slept: Vec<Duration>,
+    }
+
+    impl Clock for Pauses {
+        fn elapsed(&self) -> Duration {
+            self.now.replace(self.now.get() + self.each)
+        }
+        fn sleep(&mut self, pause: Duration) {
+            self.now.set(self.now.get() + pause);
+            self.slept.push(pause);
+        }
+    }
+
+    fn reply(status: u16, body: &str) -> Result<Reply, NoReply> {
         Ok(Reply { status, body: body.into() })
     }
 
     impl Service {
-        fn answer(&mut self, url: &str, token: bool, body: &str) -> Result<Reply, String> {
+        fn answer(&mut self, url: &str, token: bool, body: &str) -> Result<Reply, NoReply> {
             self.asked.push((url.to_string(), token, body.to_string()));
             if !self.says.is_empty() {
                 return self.says.remove(0);
@@ -180,14 +214,14 @@ mod tests {
     }
 
     impl Net for Service {
-        fn get(&mut self, url: &str, _: Option<&Secret>) -> Result<Reply, String> {
-            Err(format!("nobody reads {url}"))
+        fn get(&mut self, url: &str, _: Option<&Secret>) -> Result<Reply, NoReply> {
+            Err(NoReply::NotSent(format!("nobody reads {url}")))
         }
-        fn post(&mut self, url: &str, token: Option<&Secret>, json: Option<&str>) -> Result<Reply, String> {
+        fn post(&mut self, url: &str, token: Option<&Secret>, json: Option<&str>) -> Result<Reply, NoReply> {
             assert_eq!(token.map(Secret::expose), Some("Bearer tok-one-two"));
             self.answer(url, true, json.unwrap_or(""))
         }
-        fn put(&mut self, url: &str, bytes: &[u8]) -> Result<Reply, String> {
+        fn put(&mut self, url: &str, bytes: &[u8]) -> Result<Reply, NoReply> {
             self.answer(url, false, &String::from_utf8_lossy(bytes))
         }
     }
@@ -203,18 +237,18 @@ mod tests {
     }
 
     fn sent(service: &mut Service) -> (Result<(), NotKept>, Vec<Duration>) {
+        sent_by(service, Pauses::default())
+    }
+
+    fn sent_by(service: &mut Service, mut clock: Pauses) -> (Result<(), NotKept>, Vec<Duration>) {
         let file = File {
             name: "run-page.html",
             kind: "text/html",
             bytes: b"<p>hi",
             until: "2027-01-02T03:04:05Z".parse().unwrap(),
         };
-        let mut slept = Vec::new();
-        let done = ThisRun::of(&env())
-            .map_err(|e| e.0)
-            .unwrap()
-            .send_by(service, &mut |pause| slept.push(pause), &file);
-        (done, slept)
+        let done = ThisRun::of(&env()).map_err(|e| e.0).unwrap().send_by(service, &mut clock, &file);
+        (done, clock.slept)
     }
 
     #[test]
@@ -223,11 +257,14 @@ mod tests {
         assert_eq!(sent(&mut s), (Ok(()), Vec::new()));
         let (urls, bodies): (Vec<_>, Vec<_>) = s.asked.iter().map(|(url, token, body)| ((url.as_str(), *token), body)).unzip();
         let base = "http://s/twirp/github.actions.results.api.v1.ArtifactService";
+        // The sum was counted with `shasum -a 256`.
+        let sum = "e24523bbf0b1805b6d6dbc6f0bd5851f8ab0c661c5fd610541277058c5bce3bf";
         assert_eq!(
             urls,
             [
                 (format!("{base}/CreateArtifact").as_str(), true),
-                ("http://s/up?sig=a&comp=block&blockid=whole", false),
+                (format!("http://s/up?sig=a&comp=block&blockid={sum}").as_str(), false),
+                ("http://s/up?sig=a&comp=blocklist", false),
                 (format!("{base}/FinalizeArtifact").as_str(), true),
             ]
         );
@@ -238,11 +275,10 @@ mod tests {
                 "expires_at": "2027-01-02T03:04:05Z"})
         );
         assert_eq!(bodies[1], "<p>hi");
-        // The sum was counted with `shasum -a 256`.
-        let hash = "sha256:e24523bbf0b1805b6d6dbc6f0bd5851f8ab0c661c5fd610541277058c5bce3bf";
+        assert_eq!(*bodies[2], format!("<BlockList><Latest>{sum}</Latest></BlockList>"));
         assert_eq!(
-            of(2),
-            json!({"workflow_run_backend_id": "21", "name": "run-page.html", "size": "5", "hash": hash})
+            of(3),
+            json!({"workflow_run_backend_id": "21", "name": "run-page.html", "size": "5", "hash": format!("sha256:{sum}")})
         );
     }
 
@@ -290,13 +326,17 @@ mod tests {
     #[test]
     fn what_can_pass_is_tried_again_and_a_refusal_is_not() {
         let mut s = Service {
-            says: vec![Err("no answer".into()), reply(503, "busy")],
+            says: vec![Err(NoReply::None("no answer".into())), reply(503, "busy")],
             ..Service::default()
         };
         assert_eq!(sent(&mut s), (Ok(()), vec![Duration::from_secs(2), Duration::from_secs(4)]));
-        assert_eq!(s.asked.len(), 5);
+        assert_eq!(s.asked.len(), 6);
 
         for (said, why) in [
+            (
+                Err(NoReply::NotSent("cannot start curl: not found".into())),
+                "CreateArtifact: cannot start curl",
+            ),
             (reply(401, "bad\n token"), "CreateArtifact: the server answered 401: bad token"),
             (reply(200, "<html>"), "CreateArtifact answered no JSON"),
             (reply(200, "{}"), "CreateArtifact answered without `ok`: {}"),
@@ -323,7 +363,25 @@ mod tests {
             done,
             Err(NotKept("CreateArtifact: the server answered 500: Error list chunks".into()))
         );
-        assert_eq!(slept.iter().sum::<Duration>(), paddock_env::patience::STALL);
+        assert_eq!(slept.iter().sum::<Duration>(), TRIES_WITHIN);
+    }
+
+    /// The job has ten minutes and has to say why its file is missing: after a request that waited for five, none follows.
+    #[test]
+    fn a_silent_server_is_not_asked_again() {
+        for (each, tries) in [(1, 6), (60, 2), (300, 1)] {
+            let mut s = Service {
+                says: (0..99).map(|_| Err(NoReply::None("no byte for 300 s".into()))).collect(),
+                ..Service::default()
+            };
+            let clock = Pauses {
+                each: Duration::from_secs(each),
+                ..Pauses::default()
+            };
+            let (done, _) = sent_by(&mut s, clock);
+            assert_eq!(done, Err(NotKept("CreateArtifact: no byte for 300 s".into())));
+            assert_eq!(s.asked.len(), tries, "{each} s for each try");
+        }
     }
 
     #[test]

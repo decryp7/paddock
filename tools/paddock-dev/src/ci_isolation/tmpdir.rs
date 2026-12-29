@@ -342,7 +342,8 @@ fn judge_stop(
     Err(still_there(folder, socket, &why))
 }
 
-/// Whether no program listens on `socket`. Where there is no file nobody does, on every system and also under a name too long for an address.
+/// Whether no program can be reached on `socket`. Where there is no file nobody can, on every system and also under a name too long for an
+/// address: a server whose file is gone may still run, but nothing is lost for it with the folder.
 fn nobody_listens(socket: &Path) -> std::io::Result<bool> {
     match there(socket.symlink_metadata()) {
         There::Yes(_) => nobody_answers(socket),
