@@ -1432,10 +1432,7 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
         .clone()
         .or_else(super::root_here)
         .ok_or_else(|| usage("not inside a repository checkout.").with_hint("Pass --root <checkout>."))?;
-    let max = crate::wait::parse_duration(&a.max).map_err(usage)?;
-    if max.is_zero() || max > crate::wait::MAX_LIMIT {
-        return Err(usage(format!("--max {} is out of range: use 1s to 24h.", a.max)));
-    }
+    let max = super::dispatch::max_of(&a.max).map_err(usage)?;
     let git = crate::git::Git::new(&root);
     let tip = train_tip(&root, &a.train).map_err(|e| {
         CliError::failure(format!("the tip of the train {} cannot be read: {e}", a.train))

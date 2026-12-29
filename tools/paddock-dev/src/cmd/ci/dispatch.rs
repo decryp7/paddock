@@ -130,13 +130,13 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     // The train always goes first (2026-11-16): while a train's CI sequence holds its local reservation, a run that is not a train's
     // (a trial, a member, a manual run) waits, at most --max, before anything is pushed. A `train/*` dispatch never waits here.
     // It runs after the arguments are parsed: bad arguments are refused at once, wherever the tool runs (run 8208).
+    let max = dispatch::max_of(&a.max).map_err(|e| CliError::usage(e).with_hint(hint))?;
     if a.landing && crate::ci_runs::role::of_dispatch(&git_ref, true) != crate::ci_runs::role::Role::Landing {
         return Err(CliError::usage(format!("--landing needs a branch; `{git_ref}` is not one a landing can run on.")).with_hint(hint));
     }
     if a.landing {
         lands_as_it_is(&root, &git_ref, a.main.as_deref())?;
     }
-    let max = crate::wait::parse_duration(&a.max).map_err(|e| CliError::usage(e).with_hint(hint))?;
     // One end for everything this command waits for and asks. A builder's trial begins it when its turn has come.
     let mut begun = crate::wait::begin(max);
     let waits = a.trial.is_some() || !crate::ci_runs::role::of_dispatch(&git_ref, a.landing).goes_first();

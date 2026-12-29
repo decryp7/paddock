@@ -337,10 +337,7 @@ pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
     let given = |v: &Option<String>| v.clone().unwrap_or_default();
     let (os, stress) = (a.os.ok_or("--os is required")?, a.stress.ok_or("--stress is required")?);
     check_stress(stress, MAX_STRESS)?;
-    let max = crate::wait::parse_duration(&a.max)?;
-    if max.is_zero() || max > crate::wait::MAX_LIMIT {
-        return Err(format!("--max {} is out of range: use 1s to 24h", crate::wait::fmt_duration(max)));
-    }
+    let max = super::dispatch::max_of(&a.max)?;
     let git_ref = branch(&a.git_ref)?;
     refuse_own_tool(a, &git_ref)?;
     Ok(Request {

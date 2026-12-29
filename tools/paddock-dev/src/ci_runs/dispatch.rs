@@ -417,6 +417,19 @@ pub struct Target<'a> {
 // clock: matter — the command's own `--max` is a promise to whoever waits for it
 const TO_SEND_AND_FIND: Duration = Duration::from_secs(60);
 
+/// The `--max` of a command that dispatches, asked by each of them when it starts. One that leaves no time to send anything is refused before anything is asked.
+pub fn max_of(text: &str) -> Result<Duration, String> {
+    let max = parse_duration(text)?;
+    if max <= TO_SEND_AND_FIND || max > MAX_LIMIT {
+        return Err(format!(
+            "--max {} is out of range: use more than {}, up to 24h.",
+            fmt_duration(max),
+            fmt_duration(TO_SEND_AND_FIND)
+        ));
+    }
+    Ok(max)
+}
+
 /// Dispatches after yielding to a landing; it never waits for another run on a runner class. Errors are texts for `::error::`.
 pub fn run(
     http: &mut dyn Http,
