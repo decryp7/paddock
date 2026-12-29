@@ -110,11 +110,12 @@ concurrency:
 jobs:
   # The page of this run (roadmap 1704), as its last job. First in the file, so that its line stands on top of the summary. It judges nothing:
   # the readers of a run leave it out by its name (ci_runs/client.rs, PAGE_JOB), and a page that fails makes no run red. `always()` also lets it run
-  # when the run was cancelled. tests/it/workflow_steps.rs holds the form.
+  # when the run was cancelled. A run on main that only takes over the results of the landing's run (`rerun_jobs` is `[]`) has no page: that
+  # one has it. Without a word of the plan job, which failed or was cancelled, there is a page. tests/it/workflow_steps.rs holds the form.
   run-page:
     name: run page
     needs: [plan, paddock-dev, test-cache-shadow, ui, conformance, tools, crates, crate, app, gitleaks, dev-tool-prebuild, quick]
-    if: ${{ always() && inputs.called != true }}
+    if: ${{ always() && inputs.called != true && (needs.plan.outputs.rerun_jobs || '["run-page"]') != '[]' }}
     continue-on-error: true
     # It sends its two files within some minutes, or says why not.
     timeout-minutes: 10

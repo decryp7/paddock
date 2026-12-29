@@ -1,3 +1,4 @@
+// ci-runs-reader: draws the page of one run for a person; no pass/fail on a commit
 use crate::ci_runs::artifact_upload::ThisRun;
 use crate::ci_runs::{SERVER, client::Client, token};
 use crate::cmd::{Flow, Io};
@@ -19,7 +20,7 @@ const PAGE: &str = "run-page.html";
 const DAYS: u32 = 400;
 /// All the reading together takes at most this long. The job that makes the page ends after 10 minutes, and by then the page has to be sent,
 /// with what was read and the names of the rest.
-const READING: Duration = Duration::from_secs(4 * 60);
+const READING: Duration = Duration::from_secs(3 * 60);
 
 /// Makes the page of one CI run, and beside it the same as a file for programs.
 ///

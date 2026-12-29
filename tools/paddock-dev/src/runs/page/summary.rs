@@ -28,7 +28,7 @@ mod tests {
     #[test]
     fn the_line_leads_to_the_page_or_says_why_there_is_none() {
         let said: Shown = "3 jobs passed".into();
-        let link = "https://ci.invalid/a/b/actions/runs/7/artifacts/run-page.html".to_string();
+        let link = "https://ci.invalid/a/b/7/run-page.html".to_string();
         assert_eq!(
             line(Some(&said), &Ok(link.clone()), "x"),
             format!("**3 jobs passed** [Open the report]({link})\n")
