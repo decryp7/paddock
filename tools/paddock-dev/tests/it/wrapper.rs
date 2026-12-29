@@ -2505,12 +2505,7 @@ fn a_lock_that_names_nobody_ends_with_an_error() {
 #[test]
 fn a_lock_of_a_gone_owner_or_of_a_reused_pid_is_taken_over_whatever_its_age() {
     let me = std::process::id();
-    let dead = {
-        let mut c = TestCommand::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
-        let pid = c.id();
-        c.wait().unwrap();
-        pid
-    };
+    let dead = crate::NOBODY;
     // The record of an older ./dev (two lines) names a pid that is gone; a pid that runs is never taken on its local-time stamp alone
     // (dev_toolchain_lock.rs). A pid reused by another process is told apart by the new record's lines: `flock` (the kernel lock is
     // ours) or the UTC stamp (`mkdir`, with the /proc form pinned off so the `ps` form is the one on every OS).

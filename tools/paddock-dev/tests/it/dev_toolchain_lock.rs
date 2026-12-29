@@ -216,15 +216,6 @@ impl Drop for Rig {
     }
 }
 
-/// A pid that no process has now: a child that was started and reaped.
-fn dead_pid() -> u32 {
-    #[expect(clippy::disallowed_methods, reason = "a child that ends at once gives a pid that is free")]
-    let mut c = Command::new("true").spawn().unwrap();
-    let pid = c.id();
-    c.wait().unwrap();
-    pid
-}
-
 /// `dash`, the shell of Debian and Ubuntu CI images. Missing is a failure, never a skipped pass (ER-33): the one test that needs it
 /// is the guard of a shell that exits on a failed `exec` redirection, which macOS's `sh` does not do.
 fn dash() -> PathBuf {
@@ -241,7 +232,7 @@ fn dash() -> PathBuf {
 #[test]
 fn two_takers_of_a_dead_toolchain_lock_do_not_both_get_it() {
     let rig = Rig::new();
-    let dead = dead_pid();
+    let dead = crate::NOBODY;
     rig.write_record(&[&dead.to_string(), "Mon 30 Nov 12:00:00 2026", "flock", "Mon 30 Nov 12:00:00 2026"]);
     let body = format!(
         r#"{}
@@ -282,7 +273,7 @@ _b=got
 #[test]
 fn a_record_that_changed_while_it_was_judged_is_not_removed() {
     let rig = Rig::new();
-    let dead = dead_pid();
+    let dead = crate::NOBODY;
     rig.write_record(&[&dead.to_string(), "Mon 30 Nov 12:00:00 2026", "mkdir", "Mon 30 Nov 12:00:00 2026"]);
     let stamp = rig.stamp_of_live(false, "UTC");
     let body = format!(
@@ -535,7 +526,7 @@ fn an_old_record_with_a_live_pid_is_kept_whatever_its_stamp() {
 #[test]
 fn an_old_record_with_a_dead_pid_is_taken() {
     let rig = Rig::new();
-    rig.write_record(&[&dead_pid().to_string(), "Thu Jan  1 09:00:00 1970"]);
+    rig.write_record(&[&crate::NOBODY.to_string(), "Thu Jan  1 09:00:00 1970"]);
     let o = rig.sh(&format!("toolchain_lock acquire {PIN}\necho \"rc=$? pid=$$\"\n"));
     let pid = o.out.split("pid=").nth(1).unwrap_or("").trim().to_string();
     assert!(o.out.contains("rc=0"), "{}", o.all());
