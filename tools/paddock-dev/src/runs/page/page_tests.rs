@@ -577,3 +577,65 @@ fn a_page_shows_its_times_by_the_clock_it_is_given_and_says_which() {
     assert_eq!(Clock::at(&zone, TEN), clock(1, 0));
     assert_eq!(Clock::at(&zone, TEN - 180 * 24 * 3600 * S), clock(2, 0));
 }
+
+/// How busy a machine was stands above its jobs, what a job's programs did among its own lines, and the page says what a gap means.
+#[test]
+fn the_page_shows_how_busy_the_machines_were_and_what_the_jobs_did() {
+    let mut r = green();
+    let words = [
+        "Busy processors",
+        "up to 7 of 8",
+        "nobody looked",
+        "Its steps were too short to look",
+        "came from it",
+        "They did not stop the run.",
+    ];
+    let seen = |r: &Report| words.map(|w| whole(r).contains(w));
+    r.load = Ok(Load {
+        machines: Ok(Vec::new()),
+        jobs: Vec::new(),
+        warnings: Vec::new(),
+        in_code: 0,
+    });
+    assert_eq!(seen(&r), [false; 6], "control");
+    r.load = Ok(Load {
+        machines: Ok(vec![Curve {
+            machine: "windows".into(),
+            from: TEN,
+            to: TEN + 600 * S,
+            every: 300 * S,
+            busy: vec![Some(500), None],
+            most: 700,
+            all: Ok(800),
+        }]),
+        jobs: vec![JobLoad {
+            job: JobAt(1),
+            did: Ok(Used {
+                busy: Ok(None),
+                least_free: Ok(None),
+                quiet: Ok(None),
+                programs: Ok(Vec::new()),
+                cache: Some(CacheUse {
+                    hits: 3,
+                    misses: 1,
+                    refused: Some(0),
+                }),
+                killed: None,
+            }),
+        }],
+        warnings: vec![Warned {
+            text: "old image".into(),
+            times: 1,
+            jobs: vec![JobAt(1)],
+            helper: false,
+        }],
+        in_code: 0,
+    });
+    assert_eq!(seen(&r), [true; 6]);
+    let page = whole(&r);
+    assert_eq!(page.matches("bar busy").count(), 1, "one machine has readings");
+    let (before, after) = page.split_once("bar busy").unwrap();
+    assert!(before.contains("windows") && after.contains("tests"), "{page}");
+    let job = page.split("<details class=\"row\">").find(|row| row.contains(words[3])).unwrap();
+    assert!(job.contains("tests"), "{job}");
+}

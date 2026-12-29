@@ -698,3 +698,90 @@ fn a_machine_whose_clock_is_off_gives_no_times() {
     let same = right.jobs.iter().find(|j| j.id == job.id).unwrap();
     assert!(last(same).is_ok(), "control");
 }
+
+/// What a job did after its last step belongs to no step, however long it took.
+#[test]
+fn a_job_that_goes_on_after_its_last_step_gives_that_time_to_no_step() {
+    let longest = |later: &str| {
+        let mut f = server(PASSED, |jobs| {
+            let last = jobs.iter_mut().find(|j| j["id"] == 94593).unwrap();
+            last["completed_at"] = later.into();
+        });
+        let r = ask(&mut f, PASSED);
+        let time = r.time.unwrap();
+        let other = time.parts.iter().find(|p| p.kind == Kind::Other).unwrap();
+        (other.took / S, other.longest_step.clone().unwrap())
+    };
+    let (took, step) = longest("2026-12-29T11:17:25Z");
+    let (later, same) = longest("2026-12-29T11:47:25Z");
+    assert_eq!(later - took, 1800, "control: the time after the steps is in this part");
+    assert_eq!(same, step);
+}
+
+/// How busy the machines were and what the programs did, from the records of the jobs.
+#[test]
+fn a_run_says_how_busy_its_machines_were() {
+    let of = |run| ask(&mut server(run, |_| {}), run);
+    for run in [PASSED, FAILED] {
+        let r = of(run);
+        let curves = r.load.as_ref().unwrap().machines.as_ref().unwrap();
+        assert_eq!(curves.len(), 3, "{run}");
+        for c in curves {
+            assert!(c.most <= *c.all.as_ref().unwrap(), "{c:?}");
+            assert!(c.busy.iter().flatten().all(|b| *b <= c.most), "{c:?}");
+            assert!(c.busy.iter().any(Option::is_some) && c.busy.iter().any(Option::is_none), "{c:?}");
+        }
+    }
+    let r = of(PASSED);
+    let load = r.load.as_ref().unwrap();
+    let curve = &load.machines.as_ref().unwrap()[0];
+    assert_eq!((curve.most, &curve.all, curve.busy.len()), (3167, &Ok(3200), 133));
+    let of_job = |name| load.jobs.iter().find(|l| r.jobs[l.job.0].name.as_str() == name).unwrap();
+    let did = of_job("crate (ubuntu-latest, 1/3)").did.as_ref().unwrap();
+    let busy = did.busy.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!((busy.own, busy.all, busy.seen / S), (213, 3099, 163));
+    assert_eq!(did.least_free, Ok(Some(30_149_705_728)));
+    let cache = did.cache.as_ref().unwrap();
+    assert_eq!((cache.hits, cache.misses, cache.refused), (1761, 0, Some(684)));
+    let quiet = did.quiet.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!((quiet.long / S, quiet.step.as_str()), (1, "Clippy (workspace, every feature)"));
+    let programs = did.programs.as_ref().unwrap().iter().map(|p| (p.name.as_str(), p.took.is_ok()));
+    assert_eq!(
+        programs.collect::<Vec<_>>(),
+        [("cargo", true), ("sccache", true), ("rustc", true), ("other", false)]
+    );
+    assert_eq!(load.warnings, [], "the tests that could not look stand in a section of their own");
+    // Without its records the run still has a report, and each job says why it has no numbers.
+    let mut f = server(PASSED, |_| {});
+    f.error(&format!("{API}/actions/runs/{PASSED}/artifacts?limit=50&page=1"), "HTTP 500");
+    let r = ask(&mut f, PASSED);
+    let load = r.load.as_ref().unwrap();
+    assert_eq!(load.machines, Ok(Vec::new()));
+    assert!(!load.jobs.is_empty() && load.jobs.iter().all(|j| j.did.is_err()), "{:?}", load.jobs);
+}
+
+/// A warning keeps its words and its job, and one about a helper of the settings is told apart.
+#[test]
+fn the_warnings_of_the_logs_are_in_the_report() {
+    let mut f = server(PASSED, |_| {});
+    let log = std::fs::read_to_string(folder(PASSED).join("log-94593.txt")).unwrap();
+    let at = log.split(' ').next().unwrap();
+    let helper = with_place(|place| Ok(place.settings.helpers[0].clone()));
+    f.log(
+        94593,
+        &format!("{at} ::warning::the image is old\n{at} ::warning::{helper} is gone\n{at} ::warning::{helper} is gone\n{log}"),
+    );
+    let r = ask(&mut f, PASSED);
+    let load = r.load.as_ref().unwrap();
+    let said = load.warnings.iter().map(|w| {
+        let jobs: Vec<u64> = w.jobs.iter().map(|j| r.jobs[j.0].id).collect();
+        (w.text.as_str(), w.times, w.helper, jobs)
+    });
+    let mut said: Vec<_> = said.collect();
+    said.sort_by_key(|w| w.2);
+    let gone = format!("{helper} is gone");
+    assert_eq!(
+        said,
+        [("the image is old", 1, false, vec![94593]), (gone.as_str(), 2, true, vec![94593])]
+    );
+}

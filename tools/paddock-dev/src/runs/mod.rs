@@ -22,6 +22,7 @@ pub mod dev_waits;
 mod facts;
 pub mod here;
 pub mod landing_events;
+mod load;
 pub mod log;
 #[cfg(test)]
 mod log_tests;

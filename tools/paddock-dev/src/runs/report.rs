@@ -30,6 +30,8 @@ pub struct Report {
     pub failures: Known<Vec<Failure>>,
     /// What nobody looked at or could read. An error when nobody looked for that.
     pub not_measured: Known<NotMeasured>,
+    /// How busy the machines were, what the programs did, and the warnings.
+    pub load: Known<Load>,
     /// What this machine did for the run.
     pub here: Here,
     /// What it takes to do the run again.
@@ -471,6 +473,119 @@ pub enum Kind {
     NotKnown,
 }
 
+/// How busy the machines were, what the programs did, and the warnings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Load {
+    /// The machines, in the order in which they took their first job.
+    pub machines: Known<Vec<Curve>>,
+    /// The jobs that keep a record.
+    pub jobs: Vec<JobLoad>,
+    /// What the jobs warned of, the helpers that did not work first.
+    pub warnings: Vec<Warned>,
+    /// How many more warnings are about a place in the code.
+    pub in_code: usize,
+}
+
+/// How many processors of a machine were busy, in hundredths of one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Curve {
+    /// The machine.
+    pub machine: Shown,
+    /// The moment of the first value.
+    pub from: Micros,
+    /// The end of the last one, which can be shorter than the others.
+    pub to: Micros,
+    /// How much time one value stands for.
+    pub every: Micros,
+    /// The values, each an average; `None` where nobody looked.
+    pub busy: Vec<Option<u64>>,
+    /// The most that one reading said.
+    pub most: u64,
+    /// How many the machine has, times 100.
+    pub all: Known<u64>,
+}
+
+/// What the programs of a job did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobLoad {
+    /// The job.
+    pub job: JobAt,
+    /// What they did, or why its record says nothing.
+    pub did: Known<Used>,
+}
+
+/// What the programs of a job did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Used {
+    /// The processors that they had busy; `None` when no step took long enough to look.
+    pub busy: Known<Option<BusyShare>>,
+    /// The least memory that was free, in bytes; `None` as above.
+    pub least_free: Known<Option<u64>>,
+    /// The longest time in which nothing moved; `None` when no program ran.
+    pub quiet: Known<Option<Quiet>>,
+    /// Those with the most processor time, then those of which it is not known.
+    pub programs: Known<Vec<Program>>,
+    /// What was asked of the compile cache; `None` when the job kept no numbers.
+    pub cache: Option<CacheUse>,
+    /// That the system ended some of them because its memory was full.
+    pub killed: Option<Shown>,
+}
+
+/// How many processors were busy, in hundredths of one, on average.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BusyShare {
+    /// With the programs of the job.
+    pub own: u64,
+    /// With everything on the machine.
+    pub all: u64,
+    /// How much time was looked at.
+    pub seen: Micros,
+}
+
+/// A time in which nothing moved: no output, no processor time, nothing read or written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Quiet {
+    /// How long.
+    pub long: Micros,
+    /// In which step.
+    pub step: Shown,
+}
+
+/// The programs of one name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    /// The name.
+    pub name: Shown,
+    /// How many ran.
+    pub count: u64,
+    /// Their processor time, with that of everything they started.
+    pub took: Known<Micros>,
+}
+
+/// What a job asked its compile cache for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheUse {
+    /// So many results came from it.
+    pub hits: u64,
+    /// So many it did not have.
+    pub misses: u64,
+    /// How often it was asked for something that can't be cached; `None` when nobody counted.
+    pub refused: Option<u64>,
+}
+
+/// A warning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Warned {
+    /// Its text.
+    pub text: Shown,
+    /// How often it was said.
+    pub times: usize,
+    /// By which jobs.
+    pub jobs: Vec<JobAt>,
+    /// It says that a helper which makes the run fast did not work.
+    pub helper: bool,
+}
+
 /// Why a job is red on the server. Its [`Outcome`] says whether it failed, could not look, or ended nobody knows how.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
@@ -811,6 +926,7 @@ mod tests {
             chain: Err(no()),
             time: Err(no()),
             failures: Err(no()),
+            load: Err(no()),
             not_measured: Ok(NotMeasured {
                 blind,
                 left_out: Vec::new(),

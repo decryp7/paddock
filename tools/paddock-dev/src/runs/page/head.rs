@@ -163,7 +163,8 @@ pub fn tiles(report: &Report, clock: Clock) -> Html {
         Err(_) => words("the CI run, from its beginning to its end"),
     };
     let jobs = words(number(real.len()));
-    let tiles: [(Html, Html); 2] = [(long, when), (jobs, words(format!("jobs: {}", tally(real))))];
+    let mut tiles = vec![(long, when), (jobs, words(format!("jobs: {}", tally(real))))];
+    tiles.extend(super::load::reused(report));
     let one = |(value, label): (Html, Html)| -> Html {
         let pair: Html = [Html::element("dt", &[], label), Html::element("dd", &[], value)].into();
         Html::element("div", &[], pair)

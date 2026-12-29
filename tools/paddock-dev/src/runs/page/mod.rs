@@ -6,6 +6,7 @@
 mod chain;
 pub mod failure;
 mod head;
+mod load;
 pub mod not_measured;
 mod repeat;
 #[cfg(test)]
@@ -43,7 +44,7 @@ const FRAME: Frame = Frame {
 /// The whole file. Each block is a file of its own; another one is another line here.
 pub fn page(report: &Report, clock: Clock) -> String {
     let above: Html = [failure::section(report, clock), chain::section(report), time::section(report)].into();
-    let under: Html = [repeat::section(report), not_measured::section(report)].into();
+    let under: Html = [load::warnings(report), repeat::section(report), not_measured::section(report)].into();
     // The others have limits of their own, and the timeline takes what they leave.
     let room = MOST.saturating_sub(AROUND + above.len() + under.len());
     let below: Html = [above, timeline::section(report, clock, room), under].into();

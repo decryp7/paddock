@@ -32,6 +32,11 @@ fn said(line: &str) -> Option<&str> {
     Some(text.trim()).filter(|t| !t.is_empty())
 }
 
+/// The lines of a log that are warnings.
+pub fn lines(log: &str) -> Vec<String> {
+    log.lines().map(crate::log_text::plain).filter(|l| said(l).is_some()).collect()
+}
+
 /// Whether a warning is a check's finding about a place in the code (`src/a.rs:12: ...`): the check that said it is where it is read.
 fn of_a_place(text: &str) -> bool {
     let mut parts = text.split(':');

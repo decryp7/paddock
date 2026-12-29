@@ -51,6 +51,7 @@ pub fn report(jobs: Vec<Job>) -> Report {
         chain: Err(no()),
         time: Err(no()),
         failures: Ok(Vec::new()),
+        load: Err(no()),
         not_measured: Ok(NotMeasured {
             blind: Vec::new(),
             left_out: Vec::new(),

@@ -7,9 +7,9 @@
 //! - A new section needs no new [`FORM`]; a changed one does.
 
 use super::report::{
-    Asked, Blind, Cause, Chain, Counted, Error, FailedTest, Failure, Gap, Here, Holder, Job, JobAt, Kind, LandingEnd, LastLine, LeftOut,
-    Link, Machine, MachineFault, Moment, NotMeasured, OtherWork, Outcome, Repeat, Report, Round, Run, Share, Step, Tests, Time, TimePart,
-    ToDo, Tools, Wait, WaitedFor,
+    Asked, Blind, BusyShare, CacheUse, Cause, Chain, Counted, Curve, Error, FailedTest, Failure, Gap, Here, Holder, Job, JobAt, JobLoad,
+    Kind, LandingEnd, LastLine, LeftOut, Link, Load, Machine, MachineFault, Moment, NotMeasured, OtherWork, Outcome, Program, Quiet,
+    Repeat, Report, Round, Run, Share, Step, Tests, Time, TimePart, ToDo, Tools, Used, Wait, WaitedFor, Warned,
 };
 use crate::ci_runs::role::Role;
 use crate::shown::{Known, Shown, log_text};
@@ -218,6 +218,7 @@ object!(Report {
     time = "time",
     failures = "failures",
     not_measured = "notMeasured",
+    load = "load",
     here = "here",
     repeat = "repeat",
 });
@@ -293,6 +294,30 @@ object!(LeftOut { job = "job", tests = "tests" });
 object!(Counted { ran = "ran", left_out = "leftOut" });
 object!(Gap { what = "what", why = "why" });
 object!(Share { read = "read", of = "of" });
+object!(Load { machines = "machines", jobs = "jobs", warnings = "warnings", in_code = "warningsInCode" });
+object!(Curve {
+    machine = "machine",
+    from = "from",
+    to = "to",
+    every = "every",
+    busy = "busyHundredths",
+    most = "mostHundredths",
+    all = "allHundredths",
+});
+object!(JobLoad { job = "job", did = "did" });
+object!(Used {
+    busy = "processors",
+    least_free = "leastFreeBytes",
+    quiet = "longestQuiet",
+    programs = "programs",
+    cache = "compileCache",
+    killed = "memoryFull",
+});
+object!(BusyShare { own = "ownHundredths", all = "allHundredths", seen = "seen" });
+object!(Quiet { long = "long", step = "step" });
+object!(Program { name = "name", count = "count", took = "processorTime" });
+object!(CacheUse { hits = "hits", misses = "misses", refused = "cannotBeCached" });
+object!(Warned { text = "text", times = "times", jobs = "jobs", helper = "helper" });
 object!(Repeat { command = "command", tools = "tools" });
 object!(Tools { machine = "machine", versions = "versions" });
 
