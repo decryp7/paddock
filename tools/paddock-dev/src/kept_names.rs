@@ -54,6 +54,7 @@ kept! {
     DevToolCache "dev-tool-cache",
     DevSelfBuild "dev-self-build",
     NewToolchain "new-toolchain",
+    OwnToolchain "own-toolchain",
     DepsCache "deps-cache",
     SccacheLocal "sccache-local",
     SccacheLauncher "sccache-launcher",

@@ -233,8 +233,10 @@ test('setup-rust declares the sccache backend inputs: s3 by default, Redis only 
 // Run 6460 (job 12206): on the Windows host `rustup toolchain install stable` ended 0.4 s into "syncing channel updates" with
 // exit 127 and no message (Git Bash reports 127 for a program Windows ended with an NTSTATUS crash code), the same step that
 // passed 17 minutes earlier. Run the real step with a shim rustup.
-function runToolchainStep(env, { toolchains = '', components = '', targets = '', installRc = 0 } = {}) {
+function runToolchainStep(env, { toolchains = '', components = '', targets = '', installRc = 0, half = '' } = {}) {
   const dir = makeTempDir('paddock-rustup-');
+  // An install of this version that was cut off.
+  if (half) mkdirSync(join(dir, 'rustup', 'toolchains', `${half}-h`, 'lib'), { recursive: true });
   const text = read(join(ACTIONS, 'setup-rust', 'action.yml'));
   const at = text.indexOf('- name: Rust toolchain\n');
   const block = text.slice(at, text.indexOf('    # ./dev\'s own binary through the Actions cache', at));
@@ -366,6 +368,14 @@ test('setup-rust settles the toolchain every later step runs through RUSTUP_TOOL
   const pinned = ghEnv();
   const fresh = runToolchainStep({ TOOLCHAIN: '', GITHUB_WORKSPACE: ws, GITHUB_ENV: pinned, RUNNER_OS: 'Linux' });
   assert.match(envOf(pinned), new RegExp(`^RUSTUP_TOOLCHAIN=${channel.replace(/\./g, '\\.')}$`, 'm'), fresh.out);
+
+  // rustup's own was never finished: every later step runs the copy of ./dev, by its path, which rustup cannot make its default.
+  const around = ghEnv();
+  const a = runToolchainStep({ TOOLCHAIN: '', GITHUB_WORKSPACE: ws, GITHUB_ENV: around, RUNNER_OS: 'Linux' }, { half: channel });
+  assert.equal(a.status, 0, a.out);
+  assert.match(envOf(around), new RegExp(`^RUSTUP_TOOLCHAIN=/.*/rustup/\\.paddock-own/toolchains/${channel.replace(/\./g, '\\.')}-h$`, 'm'));
+  assert.doesNotMatch(a.calls, /^default ./m);
+  assert.match(a.out, /::warning::\.\/dev uses a toolchain of its own/);
 
   // The image's stable is the pinned version: used as it is, nothing is installed, llvm-tools stays available.
   const match = ghEnv();

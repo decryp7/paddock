@@ -183,11 +183,10 @@ fn a_crates_change_reaches_every_gate_of_ci_er_9() {
     );
     assert!(by("clippy-windows crates").env.is_empty());
     assert_eq!(by("clippy-windows crates").need, Need::Tool("cargo-xwin".into()));
-    assert!(
-        by("clippy-windows crates")
-            .next
-            .contains("rustup target add x86_64-pc-windows-msvc --toolchain")
-    );
+    let next = by("clippy-windows crates").next;
+    assert!(next.contains("rustup target add x86_64-pc-windows-msvc --toolchain"));
+    // rustup adds no target to a toolchain that is used by its path.
+    assert!(next.contains("a toolchain of its own") && next.contains("rustup toolchain uninstall <the channel>"));
     assert_eq!(
         (by("conformance").program.as_str(), by("conformance").args.join(" ")),
         ("/x/dev", "ci run conformance paddock".to_string())

@@ -322,7 +322,8 @@ proc_alive() {
 # the lock that Windows keeps (toolchain_under_lock), and the run inside it has nothing to take here.
 toolchain_lock() {
   [ -z "${PADDOCK_DEV_TOOLCHAIN_LOCKED:-}" ] || return 0
-  _lk="${RUSTUP_HOME:-${HOME:-/nonexistent}/.rustup}/.paddock-install-$2.lock"
+  rustup_place
+  _lk="$rplace/.paddock-install-$2.lock"
   if [ "$1" = release ]; then
     [ "$(sed -n 1p "$_lk/owner" 2>/dev/null || true)" != "$$" ] || rm -rf "${_lk:?}" || true
     exec 9>&-
@@ -436,7 +437,8 @@ $_my"
 # lock goes with the perl that holds it. Where only that perl is ended and its rustup goes on, a second install could start beside it; a
 # job that is ended loses both. An older ./dev doesn't know this lock.
 toolchain_under_lock() {
-  _tl=${RUSTUP_HOME:-${HOME:-/nonexistent}/.rustup}/.paddock-install-$1.machine-lock
+  rustup_place
+  _tl=$rplace/.paddock-install-$1.machine-lock
   _tp=$1
   shift
   command -v perl >/dev/null 2>&1 || {
@@ -499,6 +501,23 @@ rustup_home() {
     return 1
   fi
   printf '%s\n' "$_rq"
+}
+
+# rustup_place: sets `rplace` to the folder where rustup keeps its toolchains, for a run that hasn't asked rustup. Each run of ./dev looks, so rustup
+# is asked only when no toolchain of the pinned version is where it keeps them by default: a wrong place would mean that a half-made one is used
+# without a word. Rustup's default is the profile on Windows, where Git's sh may have another HOME.
+rustup_place() {
+  if [ -n "${RUSTUP_HOME:-}" ]; then rplace=$RUSTUP_HOME; return 0; fi
+  [ -z "${_rplace:-}" ] || { rplace=$_rplace; return 0; }
+  rplace=${HOME:-/nonexistent}/.rustup
+  if [ -n "${USERPROFILE:-}" ] && on_windows; then rplace=$USERPROFILE/.rustup; fi
+  _rplace=$rplace
+  for _rl in "$rplace/toolchains/${pin:-}-"*; do
+    if [ -e "$_rl" ]; then return 0; fi
+  done
+  command -v rustup >/dev/null 2>&1 || return 0
+  _rl=$(rustup_home 2>/dev/null) || return 0
+  rplace=$_rl _rplace=$_rl
 }
 
 # pin_in <file>: sets `pin` to the toolchain that a rust-toolchain(.toml) names. Read by the shell itself, because each run of ./dev asks.
@@ -568,14 +587,69 @@ may_use() {
   return 1
 }
 
-# toolchain_install_checked <name> <components> <install-function> [<targets>]: with the install lock held and RUSTUP_HOME set, installs the toolchain and
+# toolchain_install_checked <name> <components> <install-function> [<targets>]: with the install lock held and RUSTUP_HOME set, a toolchain that
+# works, and in `toolchain_used` what RUSTUP_TOOLCHAIN has to be for it: its name, or a path. Where rustup keeps a half-made one of the version
+# that this repository pins, that one is left alone and gone around: ours is made in a home of our own, `.paddock-own` in the same folder, and used by
+# its path. Replacing the half-made one can't be made safe: another rustup that is at work there goes on by path in the new folder and breaks it,
+# and nobody can see for certain that there is none (docs/benchmarks.md, "going around"). In our own home nobody else installs.
+# Returns 0; otherwise sets toolchain_why, with `toolchain_home` the home that it is about, and returns as install_here does.
+toolchain_install_checked() {
+  toolchain_half='' toolchain_used=$1 toolchain_home=$RUSTUP_HOME
+  _tr=0
+  install_here "$@" || _tr=$?
+  [ -n "$toolchain_half" ] && is_pinned "$1" || return "$_tr"
+  echo "dev: going around $toolchain_half: $toolchain_why. It is left as it is, and one of our own is used from $RUSTUP_HOME/.paddock-own." >&2
+  _th=$RUSTUP_HOME
+  RUSTUP_HOME=$_th/.paddock-own
+  toolchain_home=$RUSTUP_HOME
+  _tr=0
+  { own_home "$1" && install_here "$@"; } || _tr=$?
+  RUSTUP_HOME=$_th
+  toolchain_used=$toolchain_at
+  return "$_tr"
+}
+
+# is_pinned <name>: it is the version that the rust-toolchain.toml beside this script names. Only that one is gone around.
+is_pinned() {
+  # dirname, not the shell: dev.cmd names this script with backslashes.
+  _pf=$(dirname "$0")/rust-toolchain.toml
+  [ -f "$_pf" ] || return 1
+  # In a shell of its own: `pin` is the caller's, and may come from another file.
+  _pf=$(pin_in "$_pf" && printf '%s' "$pin")
+  case $_pf in [0-9]*) [ "$1" = "$_pf" ] ;; *) return 1 ;; esac
+}
+
+# own_home <name>: for toolchain_install_checked: our own home is there, with the person's settings (the host counts). A finished toolchain that this
+# or an earlier run made and could not put in its place comes along, so that it isn't downloaded again.
+own_home() {
+  mkdir -p "$RUSTUP_HOME/toolchains" || {
+    toolchain_why="$RUSTUP_HOME cannot be made"
+    return 3
+  }
+  if [ -e "$_th/settings.toml" ]; then
+    cp "$_th/settings.toml" "$RUSTUP_HOME/settings.toml" || {
+      toolchain_why="$_th/settings.toml cannot be copied"
+      return 3
+    }
+  fi
+  _oi=$(ls -A "$_th/.paddock-new-$1/toolchains/" 2>/dev/null) || _oi=
+  [ -n "$_oi" ] && [ ! -L "$_th/.paddock-new-$1" ] && [ ! -e "$RUSTUP_HOME/toolchains/$_oi" ] || return 0
+  toolchain_state "$_th/.paddock-new-$1/toolchains/$_oi"
+  [ "$_ts" = finished ] || return 0
+  _ib=$RUSTUP_HOME/.paddock-new-$1
+  clear_beside || return 3
+  # Where it can't be moved, one is downloaded.
+  mv "$_th/.paddock-new-$1" "$_ib" || true
+}
+
+# install_here <name> <components> <install-function> [<targets>]: for toolchain_install_checked: installs the toolchain in RUSTUP_HOME and
 # checks it (toolchain_broken). A new one is made in a home of its own beside, and goes to its place in one step when it is finished and works
 # (install_beside). So a run that is ended in the middle leaves nothing in the real home. One that is there and finished gets what it lacks
 # in place, because other jobs may be compiling with it, and is never removed for the same reason (run 8063: a repair's uninstall took std
 # away from four running jobs). Returns 0 when it works; otherwise sets toolchain_why and returns the install's exit code, or 3 when it
-# installed but does not work or when that is not known.
-toolchain_install_checked() {
-  toolchain_why= toolchain_new=
+# installed but does not work or when that is not known. `toolchain_at` is its folder, and `toolchain_half` too when there is a half-made one in it.
+install_here() {
+  toolchain_why='' toolchain_new='' toolchain_half=''
   _ti=0
   # The name becomes part of a path that is removed: only a version or a channel, nothing that leads elsewhere.
   case $1 in
@@ -589,7 +663,8 @@ toolchain_install_checked() {
   # From the root folder: rustup would read the toolchain file of any other. Without an answer the new one is made beside, and the last step
   # finds what is in its place.
   _dh=$(cd / && only_ask rustup show 2>/dev/null | sed -n 's/^Default host: *//p' | head -n 1 | tr -d '\r') || _dh=
-  toolchain_state "$RUSTUP_HOME/toolchains/$1-$_dh"
+  toolchain_at=$RUSTUP_HOME/toolchains/$1-$_dh
+  toolchain_state "$toolchain_at"
   if [ "$_ts" = none ]; then
     echo "dev: there is no $1 in $RUSTUP_HOME/toolchains, so it is installed." >&2
     install_beside "$@" || _ti=$?
@@ -597,7 +672,9 @@ toolchain_install_checked() {
     _ti=0
     echo "dev: somebody else installed $1 meanwhile; using that one." >&2
   else
-    may_use "$RUSTUP_HOME/toolchains/$1-$_dh" || return 3
+    may_use "$toolchain_at" || { half_made; return 3; }
+    # In our own home nothing is asked of the network when all is there. In rustup's own place its answer decides, as before.
+    [ "$RUSTUP_HOME" = "${toolchain_home%/.paddock-own}" ] || ! has_all "$RUSTUP_HOME" "$1" "$2" "${4:-}" || return 0
   fi
   told_each_minute "installing the toolchain $1" "$3" || _ti=$?
   if [ "$_ti" -ne 0 ]; then
@@ -610,7 +687,10 @@ toolchain_install_checked() {
   return 3
 }
 
-# install_beside <name> <components> <install-function> [<targets>]: for toolchain_install_checked. Our own home lies in the real one, so on the
+# half_made: after may_use said no to `toolchain_at`: remembers a folder whose install was certainly never finished.
+half_made() { [ "$_ts" != unfinished ] || toolchain_half=$toolchain_at; }
+
+# install_beside <name> <components> <install-function> [<targets>]: for install_here. Our own home lies in the real one, so on the
 # same disk, and belongs to the install lock of this name: only its holder uses or clears it. A finished toolchain that could not be moved
 # stays in it, and the next run only checks and moves it, without the network. The rest of a run that was ended is cleared by the next one.
 # Returns 4 when somebody else's finished one is there by now.
@@ -632,6 +712,7 @@ install_beside() {
     return 3
   }
   _it=$RUSTUP_HOME/toolchains/$_in
+  toolchain_at=$_it
   _tries=1
   on_windows && _tries=300
   _ie=0
@@ -639,9 +720,9 @@ install_beside() {
   case $_ie in
     0) ;;
     4)
-      # What stands there is theirs, and if it is unfinished it needs the repair.
+      # What stands there is theirs.
       toolchain_new=
-      may_use "$_it" || return 3
+      may_use "$_it" || { half_made; return 3; }
       clear_beside || true
       return 4
       ;;
@@ -666,11 +747,16 @@ beside_waits() {
   _in=
   [ -L "$_ib" ] || _in=$(ls -A "$_ib/toolchains/" 2>/dev/null) || _in=
   toolchain_state "$_ib/toolchains/${_in:-none}"
-  [ "$_ts" = finished ] || return 1
+  [ "$_ts" = finished ] && has_all "$_ib" "$1" "$2" "$3" "$_ib/toolchains/$_in"
+}
+
+# has_all <home> <name> <components> <targets> [<folder>]: the finished toolchain in that home has all that is asked for now, and it works.
+has_all() {
+  _hl=${5:-$toolchain_at}/lib/rustlib/components
   # rustup's own list has a line for each part, for example `clippy-preview-<host>` and `rust-std-<target>`.
-  for _bw in $2; do grep -q "^$_bw\(-.*\)\{0,1\}\$" "$_ib/toolchains/$_in/lib/rustlib/components" 2>/dev/null || return 1; done
-  for _bw in $3; do grep -q "^rust-std-$_bw\$" "$_ib/toolchains/$_in/lib/rustlib/components" 2>/dev/null || return 1; done
-  [ -z "$(RUSTUP_HOME="$_ib" && export RUSTUP_HOME && toolchain_broken "$1" "$2")" ]
+  for _bw in $3; do grep -q "^$_bw\(-.*\)\{0,1\}\$" "$_hl" 2>/dev/null || return 1; done
+  for _bw in $4; do grep -q "^rust-std-$_bw\$" "$_hl" 2>/dev/null || return 1; done
+  [ -z "$(RUSTUP_HOME="$1" && export RUSTUP_HOME && toolchain_broken "$2" "$3")" ]
 }
 
 # make_beside <name> <components> <install-function>: for install_beside: a new one in our own home, finished and checked, with `_in` set.
@@ -769,17 +855,32 @@ toolchain_repair_step() {
       ;;
   esac
   if [ "$toolchain_new" = beside ]; then
-    printf 'see what it says (network, disk, a proxy), then run this again. Nothing in %s was changed' "$RUSTUP_HOME"
+    printf 'see what it says (network, disk, a proxy), then run this again. Nothing in %s was changed' "${toolchain_home%/.paddock-own}"
     return 0
   fi
-  _rs="rustup toolchain install $1 --profile minimal"
+  printf "on the machine, with no jobs running, run %s, then run this again" "$(repair_line "$@")"
+}
+
+# repair_line <name> <components>: the two commands with which a person repairs the toolchain, in the home that `toolchain_home` names.
+repair_line() {
+  _rh=
+  case ${toolchain_home:-} in */.paddock-own) _rh="RUSTUP_HOME=\"$toolchain_home\" " ;; esac
+  _rs="${_rh}rustup toolchain install $1 --profile minimal"
   for _c in $2; do _rs="$_rs --component $_c"; done
-  printf "on the machine, with no jobs running, run 'rustup toolchain uninstall %s' and then '%s', then run this again" "$1" "$_rs"
+  printf "'%srustup toolchain uninstall %s' and then '%s'" "$_rh" "$1" "$_rs"
+}
+
+# told_of_own <name> <components> <path of ours>: the one warning of a run that goes around rustup's half-made toolchain.
+told_of_own() {
+  _to=${3%/.paddock-own/*}
+  toolchain_home=$_to
+  echo "::warning::./dev uses a toolchain of its own, $3, because $_to/toolchains/${3##*/} was never finished, or somebody installs it right now. A cargo that is not started by ./dev, and your editor, don't work with that one: until it is repaired, start cargo as './dev run -- cargo ...'. To repair it, with no jobs running, run $(repair_line "$1" "$2"). ./dev then uses it again by itself." >&2
 }
 
 # --install-toolchain <toolchain> [<components>] [<targets>] (space-separated lists): the setup-rust action's install, before anything
 # else of the job (no repository or compiler needed). One install of a toolchain at a time per rustup home (toolchain_lock, shared with
 # ensure_toolchain below), checked by toolchain_install_checked. It has no time limit of its own: the job's is the last net.
+# On standard output stands one line: what RUSTUP_TOOLCHAIN has to be for it, the name or a path (toolchain_used).
 # On failure one ::error:: line with the cause and the next step (ER-27), exit 1.
 if [ "${1:-}" = "--install-toolchain" ]; then
   _name=${2:-}
@@ -802,13 +903,13 @@ if [ "${1:-}" = "--install-toolchain" ]; then
   _rc=0
   toolchain_install_checked "$_name" "$_comps" _install_named "${4:-}" || _rc=$?
   # An install by name makes the first toolchain of a home the default one. Ours was made in another home.
-  if [ "$_rc" -eq 0 ] && [ "${toolchain_new:-}" = yes ] && ! only_ask rustup default >/dev/null 2>&1; then
+  if [ "$_rc" -eq 0 ] && [ "$toolchain_used" = "$_name" ] && [ "${toolchain_new:-}" = yes ] && ! only_ask rustup default >/dev/null 2>&1; then
     rustup default "$_name" >&2 || echo "dev: rustup did not make $_name the default toolchain." >&2
   fi
   toolchain_lock release "$_name"
   # Once per job, which rustup and which compiler it got: drift (a rustup self-update, a moved channel) shows in the log (ER-26).
   _rv=$(run_bounded 30 env RUSTUP_AUTO_INSTALL=0 rustup --version 2>/dev/null | head -n 1) || true
-  _cv=$(run_bounded 30 env RUSTUP_AUTO_INSTALL=0 RUSTUP_TOOLCHAIN="$_name" rustc -V 2>/dev/null | head -n 1) || true
+  _cv=$(run_bounded 30 env RUSTUP_AUTO_INSTALL=0 RUSTUP_TOOLCHAIN="$toolchain_used" rustc -V 2>/dev/null | head -n 1) || true
   echo "dev: ${_rv:-rustup --version printed nothing}; toolchain $_name: ${_cv:-rustc -V printed nothing}" >&2
   if [ "$_rc" -ne 0 ]; then
     _why=$toolchain_why
@@ -819,6 +920,8 @@ if [ "${1:-}" = "--install-toolchain" ]; then
     echo "::error::rustup could not install the $_name toolchain ($_why). No toolchain is removed by this, because somebody may be using it. Next step: $(toolchain_repair_step "$_name" "$_comps")." >&2
     exit 1
   fi
+  [ "$toolchain_used" = "$_name" ] || told_of_own "$_name" "$_comps" "$toolchain_used"
+  printf '%s\n' "$toolchain_used"
   exit 0
 fi
 
@@ -928,9 +1031,47 @@ toolchain_file() {
 
 # compiler_ready: the compiler of the tool's folder runs, and it is no unfinished install of the pinned one. Sets `vv` to what `rustc -vV` says.
 compiler_ready() {
+  use_own
   vv=$(cd "$tool" && only_ask "${rustc_cmd:-rustc}" -vV 2>/dev/null | tr -d '\r') || vv=
   [ -n "$vv" ] && ! unfinished_pin
 }
+
+# use_own: when the pinned toolchain was never finished in rustup's own place and ours is (toolchain_install_checked), everything that this run
+# starts uses ours, and `own` is its path. Rustup's own is used again as soon as it is finished. A toolchain that somebody else named stays.
+# Where a run that uses ours started this one, ours stays for the same version until rustup's own is finished; else it is as if nobody had named any.
+use_own() {
+  own=
+  [ -z "${rustc_cmd:-}" ] && toolchain_file || return 0
+  pin_in "$tf"
+  rustup_place
+  _uo=$rplace
+  case ${RUSTUP_TOOLCHAIN:-} in
+    *[/\\].paddock-own[/\\]toolchains[/\\]*)
+      _un=${RUSTUP_TOOLCHAIN##*[/\\]}
+      if [ "${_un#"$pin-"}" != "$_un" ] && [ -e "$RUSTUP_TOOLCHAIN/$last_file" ] && [ ! -e "$_uo/toolchains/$_un/$last_file" ]; then return 0; fi
+      unset RUSTUP_TOOLCHAIN
+      ;;
+  esac
+  for _ud in "$_uo/.paddock-own/toolchains/$pin-"*; do
+    _un=${_ud##*/}
+    case ${RUSTUP_TOOLCHAIN:-$pin} in "$pin" | "$_un") ;; *) continue ;; esac
+    if [ ! -e "$_ud/$last_file" ] || [ -e "$_uo/toolchains/$_un/$last_file" ]; then continue; fi
+    # Asked in full only now, because it starts programs: none there, and one that nobody can look at, are not gone around.
+    toolchain_state "$_uo/toolchains/$_un"
+    [ "$_ts" = unfinished ] || continue
+    own=$_ud
+    export RUSTUP_TOOLCHAIN="$_ud"
+    return 0
+  done
+}
+
+# own_told: the warning, when this run uses ours. The run under the lock of Windows leaves it to the one that started it.
+own_told() {
+  if [ -n "$own" ] && [ -z "${PADDOCK_DEV_TOOLCHAIN_LOCKED:-}" ]; then told_of_own "$pin" "$(components_in "$tf")" "$own"; fi
+}
+
+# components_in <file>: the components that a rust-toolchain.toml names.
+components_in() { sed -n 's/^[[:space:]]*components[[:space:]]*=[[:space:]]*\[\(.*\)\].*/\1/p' "$1" | head -n 1 | tr -d '",\r'; }
 
 # unfinished_pin: the compiler that said `vv` is the pinned one of rustup, and the last file of its install is not there. Another run may
 # be installing it right now, so nothing is compiled with it. Each run of ./dev asks, so no program is started. This is no proof: a
@@ -942,7 +1083,8 @@ unfinished_pin() {
   _uh=$pin-${_uh%%
 *}
   case ${RUSTUP_TOOLCHAIN:-$pin} in "$pin" | "$_uh") ;; *) return 1 ;; esac
-  _uh=${RUSTUP_HOME:-${HOME:-/nonexistent}/.rustup}/toolchains/$_uh
+  rustup_place
+  _uh=$rplace/toolchains/$_uh
   [ -d "$_uh" ] && [ ! -L "$_uh" ] && [ ! -e "$_uh/$last_file" ]
 }
 
@@ -979,15 +1121,18 @@ install_pin() {
     return 0
   fi
   mkdir -p "$RUSTUP_HOME" 2>/dev/null || true
-  comps=$(sed -n 's/^[[:space:]]*components[[:space:]]*=[[:space:]]*\[\(.*\)\].*/\1/p' "$tf" | head -n 1 | tr -d '",\r')
+  comps=$(components_in "$tf")
   toolchain_lock acquire "$pin" || return 1
   # The holder before us may have installed it.
-  if compiler_ready && [ -z "$(toolchain_broken "$pin" "$comps")" ]; then
+  if compiler_ready && [ -z "$(toolchain_broken "${own:-$pin}" "$comps")" ]; then
     toolchain_lock release "$pin"
     echo "dev: the toolchain $pin was installed by another run meanwhile." >&2
     return 0
   fi
   echo "dev: no finished compiler is here; installing the toolchain $tf pins ($pin) with rustup." >&2
+  # The file is read, with its profile and components. Ours by its path would outrank it, also where the run that started this one named it,
+  # and nothing is installed by a path.
+  case ${RUSTUP_TOOLCHAIN:-} in *[/\\].paddock-own[/\\]*) unset RUSTUP_TOOLCHAIN ;; esac
   _install_pinned() { (cd "$tool" && rustup toolchain install >&2); }
   _rc=0
   toolchain_install_checked "$pin" "$comps" _install_pinned || _rc=$?
@@ -1005,8 +1150,10 @@ install_pin() {
 if [ "${1:-}" = "--ensure-toolchain" ]; then
   # For the setup steps of a job: succeeds when the compiler runs (installed if need be).
   rustc_cmd=${RUSTC:-${CARGO_BUILD_RUSTC:-}}
-  ! compiler_ready || exit 0
-  ensure_toolchain && (cd "$tool" && only_ask "${rustc_cmd:-rustc}" -vV >/dev/null 2>&1) && exit 0
+  if compiler_ready || { ensure_toolchain && compiler_ready; }; then
+    own_told
+    exit 0
+  fi
   # Under the lock the run that started this one says it.
   [ -z "${PADDOCK_DEV_TOOLCHAIN_LOCKED:-}" ] || exit 2
   echo "::error::./dev --ensure-toolchain: no Rust compiler runs here. Install Rust with rustup (https://rustup.rs) or the toolchain rust-toolchain.toml pins, then run ./dev again." >&2
@@ -1015,8 +1162,7 @@ fi
 
 if ! compiler_ready; then
   # A compiler that runs and is not finished is not used either when the install fails.
-  vv=
-  if ensure_toolchain; then vv=$(cd "$tool" && only_ask "${rustc_cmd:-rustc}" -vV 2>/dev/null | tr -d '\r' || true); fi
+  ensure_toolchain && compiler_ready || vv=
 fi
 if [ -z "${vv:-}" ]; then
   # Without a compiler the hash cannot be computed, and no cached binary is run in its place: it may be older than this commit's
@@ -1040,6 +1186,7 @@ while IFS= read -r _l; do
 done <<EOF
 $vv
 EOF
+own_told
 if [ -z "$_has_release" ]; then
   echo "dev: ${rustc_cmd:-rustc} -vV printed no release line, so it is not a Rust compiler this tool can identify." >&2
   exit 2

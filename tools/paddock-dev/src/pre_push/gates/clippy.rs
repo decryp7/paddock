@@ -59,7 +59,7 @@ pub(super) fn windows_clippy_row(ws: &str, all_features: bool, facts: &Facts) ->
         "cargo",
         &args,
         3,
-        "an import or helper used only by a unix-gated test is dead code on Windows (lessons.md, \"Windows-only assumptions in tests\"): gate it with cfg too. If rustup says the target is not installed: `rustup target add x86_64-pc-windows-msvc --toolchain <the channel in rust-toolchain.toml>` (the pinned toolchain has no extra targets until you add one)".into(),
+        "an import or helper used only by a unix-gated test is dead code on Windows (lessons.md, \"Windows-only assumptions in tests\"): gate it with cfg too. If rustup says the target is not installed: `rustup target add x86_64-pc-windows-msvc --toolchain <the channel in rust-toolchain.toml>` (the pinned toolchain has no extra targets until you add one). If ./dev warned that it uses a toolchain of its own, rustup adds no target to that one: first repair rustup's, with no jobs running: `rustup toolchain uninstall <the channel>`, then `rustup toolchain install <the channel>`".into(),
     );
     g.heavy = true;
     g.need = Need::Tool("cargo-xwin".into());

@@ -210,6 +210,135 @@ fn two_installs_of_one_toolchain_take_turns() {
     }
 }
 
+/// A stand-in rustup whose pinned toolchain was never finished, in a folder with a blank. Its compiler writes down which toolchain it was asked for.
+struct HalfMade {
+    dir: tempfile::TempDir,
+    pin: String,
+}
+
+impl HalfMade {
+    /// Rustup keeps its toolchains in `place` when no RUSTUP_HOME is set.
+    fn new(place: &str) -> HalfMade {
+        let pin = std::fs::read_to_string(repo().join("rust-toolchain.toml")).unwrap();
+        let pin = pin
+            .lines()
+            .find_map(|l| l.strip_prefix("channel = "))
+            .unwrap()
+            .trim_matches('"')
+            .to_string();
+        let dir = tempfile::Builder::new().prefix("a blank ").tempdir().unwrap();
+        let shims = dir.path().join("shims");
+        std::fs::create_dir(&shims).unwrap();
+        let rustup = format!(
+            "#!/bin/sh\nhome=${{RUSTUP_HOME:-$WORK/{place}}}\ncase \"$1 $2\" in\n  \"show home\") echo \"$home\" ;;\n  \"show \") echo \"Default host: h\" ;;\n  \
+             \"toolchain install\")\n    mkdir -p \"$home/toolchains/{pin}-h/lib/rustlib\"\n    : >\"$home/toolchains/{pin}-h/{LAST_FILE}\" ;;\nesac\n"
+        );
+        let rustc = "#!/bin/sh\necho \"${RUSTUP_TOOLCHAIN:-by the file}\" >>\"$WORK/asked\"\nprintf '%s\\n' 'rustc 1.0.0' 'host: h' 'release: 1.0.0'\n";
+        for (name, text) in [
+            ("rustup", &*rustup),
+            ("rustc", rustc),
+            ("cargo", "#!/bin/sh\nexit 0\n"),
+            ("rustfmt", "#!/bin/sh\nexit 0\n"),
+        ] {
+            paddock_testkit::exe::write_program(shims.join(name), text).unwrap();
+        }
+        let made = HalfMade { dir, pin };
+        std::fs::create_dir_all(made.theirs(place).join("bin")).unwrap();
+        made
+    }
+
+    fn theirs(&self, place: &str) -> PathBuf {
+        self.dir.path().join(place).join("toolchains").join(format!("{}-h", self.pin))
+    }
+
+    fn dev(&self, named: &Path, args: &[&str], home: Option<&str>) -> (Option<i32>, String, String) {
+        let mut c = TestCommand::new("sh");
+        c.path_first(&self.dir.path().join("shims"))
+            .arg(named)
+            .args(args)
+            .current_dir(repo())
+            .env("WORK", self.dir.path())
+            .env("HOME", self.dir.path().join("home"))
+            .env("USERPROFILE", self.dir.path().join("profile"));
+        for v in [
+            "RUSTUP_HOME",
+            "RUSTUP_TOOLCHAIN",
+            "RUSTC",
+            "CARGO_BUILD_RUSTC",
+            "GITHUB_ENV",
+            "PADDOCK_TOOLCHAIN_FAILED",
+        ] {
+            c.env_remove(v);
+        }
+        if let Some(home) = home {
+            c.env("RUSTUP_HOME", self.dir.path().join(home));
+        }
+        let out = c.output().unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (out.status.code(), text(&out.stdout), text(&out.stderr))
+    }
+}
+
+const LAST_FILE: &str = "lib/rustlib/multirust-channel-manifest.toml";
+
+fn repo() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap()
+}
+
+/// A half-made pinned toolchain is gone around on every system, also when `dev` is started by a path as `dev.cmd` gives it: on Windows with `\`
+/// before the last name. The cases themselves are in `wrapper.rs`, on Unix.
+#[test]
+fn a_half_made_toolchain_is_gone_around_however_dev_is_named() {
+    for named in [repo().join("dev"), PathBuf::from(format!("{}/dev", repo().display()))] {
+        let made = HalfMade::new("rustup");
+        let (code, said, err) = made.dev(&named, &["--install-toolchain", &made.pin], Some("rustup"));
+        assert_eq!(code, Some(0), "{}: {err}", named.display());
+        let ours = said.trim().replace('\\', "/");
+        assert!(
+            ours.ends_with(&format!("/rustup/.paddock-own/toolchains/{}-h", made.pin)),
+            "[{said}] {err}"
+        );
+        assert!(Path::new(said.trim()).join(LAST_FILE).try_exists().unwrap(), "{said}");
+        assert_eq!(
+            std::fs::read_dir(made.theirs("rustup")).unwrap().count(),
+            1,
+            "theirs is left as it is"
+        );
+    }
+}
+
+/// Without RUSTUP_HOME, `dev` looks where rustup really keeps its toolchains, and HOME is not always the place: a half-made one there is not used
+/// without a word, neither in the run that installs ours nor in the next one.
+#[test]
+fn a_half_made_toolchain_is_found_where_rustup_keeps_it() {
+    for place in ["profile/.rustup", "else where"] {
+        let made = HalfMade::new(place);
+        // On Windows rustup takes the profile, also where another rustup's finished one stands below HOME.
+        if cfg!(windows) && place.starts_with("profile") {
+            let other = made.theirs("home/.rustup").join(LAST_FILE);
+            std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+            std::fs::write(other, "").unwrap();
+        }
+        for run in ["the first run", "the next run"] {
+            let asked = made.dir.path().join("asked");
+            std::fs::write(&asked, "").unwrap();
+            let (code, _, err) = made.dev(&repo().join("dev"), &["--ensure-toolchain"], None);
+            assert_eq!(code, Some(0), "{place}, {run}: {err}");
+            let warned = err
+                .lines()
+                .filter(|l| l.starts_with("::warning::./dev uses a toolchain of its own"))
+                .count();
+            assert_eq!(warned, 1, "{place}, {run}: {err}");
+            let asked = std::fs::read_to_string(asked).unwrap().replace('\\', "/");
+            let last = asked.lines().last().unwrap();
+            assert!(
+                last.ends_with(&format!("/{place}/.paddock-own/toolchains/{}-h", made.pin)),
+                "{place}, {run}: {asked}"
+            );
+        }
+    }
+}
+
 /// The holder ends without a word, and what it had started goes on: the lock is free at once, for the other copy of Git too.
 #[test]
 fn a_holder_that_was_killed_leaves_no_lock_behind() {
