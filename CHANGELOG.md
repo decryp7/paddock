@@ -25,6 +25,16 @@ Conventional Commits; one semver tag for the whole repo.
   next step fits a shallow clone too, and renames that git can't tell are named in a warning. Test data that is no text (a golden or a fixture with a zero byte or in UTF-16) is passed over; code, a setting or a
   list in that state is refused.
 
+### The developer tool says what it could not look at (roadmap 1861)
+
+- `./dev sccache restart` stops nothing when it can't tell who set the server up or which program listens; the message says why and what to do. A build no longer advises a restart because git
+  could not list the worktrees or the record of the server's start could not be read.
+- `./dev runs log`, `runs why` and `runs watch` name a landing's event file that can't be read, or lines of it. Before, it looked as if no landing had waited for the run. What was not measured
+  about a job stands there with its reason, in the JSON too (`notMeasured`).
+- `./dev ci run --list` ends with 1 when its list could not be written whole. The guard in front of the S3 cache ends at once when nobody could be told its port, and the end of a job says when it
+  could not ask its sccache server to stop, because that server holds the S3 key.
+- `./dev ci dispatch --trial` names why the queue's folder isn't known, and `PADDOCK_CI_QUEUE_ROOT` beside it.
+
 ### The code of the old landing is gone (roadmap 1556)
 
 - `./dev queue`, `./dev pr`, the label file `.gitea/labels.toml` and `./dev ci triage --members` no longer exist. `./dev land` lands branches one after the other, and the roadmap says where

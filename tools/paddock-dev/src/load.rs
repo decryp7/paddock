@@ -352,10 +352,7 @@ pub fn disks_of(a: &LoadArgs, dev_targets: &dyn Fn() -> Result<std::path::PathBu
     if !a.disks.is_empty() {
         return Ok(a.disks.clone());
     }
-    let dt = dev_targets().map_err(|e| {
-        let next = format!("{} Or pass --disk <folder>.", e.hint);
-        e.with_hint_instead(next.trim_start())
-    })?;
+    let dt = dev_targets().map_err(|e| e.with_another_hint("Or pass --disk <folder>."))?;
     Ok(vec![dt.to_string_lossy().into_owned()])
 }
 

@@ -349,7 +349,7 @@ fn wait_for_turn(
     health: &mut crate::health::Health<'_>,
 ) -> Result<dispatch_queue::Ticket, CliError> {
     let hint = "Set PADDOCK_CI_QUEUE_ROOT, or check `./dev places`.";
-    let root = dispatch_queue::queue_root().map_err(|e| e.with_hint(hint))?;
+    let root = dispatch_queue::queue_root()?;
     let me = paddock_proc::ProcessId::of(std::process::id())
         .ok_or_else(|| CliError::failure("this process's start time cannot be read, so it cannot hold a place in the queue."))?;
     let seq = std::time::SystemTime::now()

@@ -54,11 +54,20 @@ const SUFFIX: &str = ".ticket";
 /// # Errors
 /// The current folder, or the lock folder from there, is not known.
 pub fn queue_root() -> Result<PathBuf, CliError> {
-    let env = crate::process_env::var;
-    if let Some(p) = Settings::new(&EnvFn(&env)).get(PADDOCK_CI_QUEUE_ROOT) {
+    queue_root_from(&crate::process_env::var, &crate::repo_root::here)
+}
+
+/// [`queue_root`] over an environment and a current folder.
+pub(super) fn queue_root_from(
+    env: &dyn Fn(&str) -> Option<String>,
+    here: &dyn Fn() -> Result<PathBuf, CliError>,
+) -> Result<PathBuf, CliError> {
+    if let Some(p) = Settings::new(&EnvFn(env)).get(PADDOCK_CI_QUEUE_ROOT) {
         return Ok(PathBuf::from(p));
     }
-    let locks = crate::places::Layout::derive(&crate::repo_root::here()?, &env, false).lock_root?;
+    let locks = here()
+        .and_then(|here| crate::places::Layout::derive(&here, env, false).lock_root)
+        .map_err(|e| e.with_another_hint("Or set PADDOCK_CI_QUEUE_ROOT to the queue's folder."))?;
     let beside = locks.parent().map(|p| p.join("ci-dispatch-queue"));
     beside.ok_or_else(|| CliError::failure(format!("The lock folder {} has no folder around it.", locks.display())))
 }
