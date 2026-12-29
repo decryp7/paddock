@@ -168,6 +168,7 @@ process.stdout.write(JSON.stringify(ver.versionSources(ctx)));
     let tree = Tree::open(d.path());
     let ctx = Ctx::new(&tree, Rc::new(Vec::new()), None, &config, None, String::new());
     let rust: Vec<Value> = version::version_sources(&ctx)
+        .unwrap()
         .iter()
         .map(|s| json!({"file": s.file, "version": s.version}))
         .collect();
@@ -349,10 +350,11 @@ process.stdout.write(JSON.stringify({
     let tree = Tree::open(d.path());
     let ctx = Ctx::new(&tree, Rc::new(Vec::new()), None, &config, None, String::new());
     let sources: Vec<Value> = version::version_sources(&ctx)
+        .unwrap()
         .iter()
         .map(|s| json!({"file": s.file, "version": s.version}))
         .collect();
     assert_eq!(json!(sources), js["versions"]);
-    assert_eq!(json!(version::app_version(&ctx)), js["app"]);
+    assert_eq!(json!(version::app_version(&ctx).unwrap()), js["app"]);
     assert_eq!(sources.len(), 4);
 }

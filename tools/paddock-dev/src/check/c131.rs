@@ -158,16 +158,13 @@ impl Check for C131 {
                 continue;
             }
             let text = match allow.read(ctx, f) {
-                Ok(text) => text,
+                Ok(Some(text)) => text,
+                Ok(None) => continue,
                 Err(unread) => {
                     findings.push(*unread);
                     continue;
                 }
             };
-            if text.contains('\0') {
-                allow.skip(f);
-                continue;
-            }
             for s in golden_sites(&text) {
                 let (kind, site) = (s.kind, &s.site);
                 let finding = match allow.admit(f, |entry| s.text.contains(entry)) {

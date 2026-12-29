@@ -180,10 +180,7 @@ pub fn renames(root: &Path, base: &str) -> Renames {
     args.extend(crate::git_diff::DIFF_FLAGS);
     args.push(base);
     let said = git(root, &args).map_err(|(asked, why)| format!("{asked}: {}", why.trim()));
-    let Some(text) = or_warn(said, NO_RENAMES) else {
-        return Renames::new();
-    };
-    crate::git_diff::parse(&text)
+    or_warn(said.and_then(|text| crate::git_diff::parse(&text)), NO_RENAMES)
         .unwrap_or_default()
         .into_iter()
         .filter_map(|f| f.old_path.map(|old| (old, f.path)))
@@ -685,6 +682,20 @@ mod tests {
         crate::base_ref::fixture::git(&s.clone, &["remote", "set-url", "origin", gone.to_str().unwrap()]);
         let (msg, why) = merge_base(&s.clone, "origin/main").unwrap_err();
         assert!(format!("{msg} {why}").contains("cannot ask origin"), "{msg} {why}");
+    }
+
+    /// Git quotes such a name, so which file it was is not known, of the others in the same answer too.
+    #[cfg(unix)]
+    #[test]
+    fn a_rename_that_git_quotes_is_said() {
+        let d = tempfile::tempdir().unwrap();
+        git(d.path(), &["init", "-q", "-b", "main"]);
+        std::fs::write(d.path().join("a.txt"), "one\ntwo\n").unwrap();
+        git(d.path(), &["add", "."]);
+        git(d.path(), &["commit", "-q", "-m", "a"]);
+        git(d.path(), &["mv", "a.txt", "b\"c.txt"]);
+        let (none, said) = crate::log_text::heard(|| renames(d.path(), "HEAD"));
+        assert!(none.is_empty() && said.contains("counts as a new one"), "{said}");
     }
 
     /// Without the renames an entry of a moved file counts as new: the stricter reading, and the reader of the finding is told why.

@@ -22,7 +22,8 @@ Conventional Commits; one semver tag for the whole repo.
   nothing. `CliError::with_hint` keeps the hint nearest to the cause (`with_hint_instead` replaces it), so `./dev check new-id` says what it could not read. A missing token's hint names the right it needs.
 - A conformance check no longer passes over what it could not look at: a file that can't be read or is no UTF-8 text, a file that is no Rust or YAML, tags and a repository that git can't read. A list of approvals
   or exceptions in that state is refused on the branch, before it could stop every branch from main. `./dev check run` fails when a check is broken. `./dev gates check` refuses a `[[ratchet]]` of an app that doesn't exist. Where the target can't be seen, the
-  next step fits a shallow clone too, and renames that git can't tell are named in a warning.
+  next step fits a shallow clone too, and renames that git can't tell are named in a warning. Test data that is no text (a golden or a fixture with a zero byte or in UTF-16) is passed over; code, a setting or a
+  list in that state is refused.
 
 ### The code of the old landing is gone (roadmap 1556)
 

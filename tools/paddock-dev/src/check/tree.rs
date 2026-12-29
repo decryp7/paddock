@@ -34,11 +34,52 @@ impl std::fmt::Display for Unread {
     }
 }
 
+/// What a look for the text of a file gave.
+#[derive(Debug, Clone)]
+pub enum Read {
+    /// Its text.
+    Text(Rc<String>),
+    /// Test data that is no text on purpose: a binary golden, a registry export in UTF-16. There is nothing in it for a check that reads text.
+    NoText,
+    /// It is not there, or it could not be read ([`Tree::unlisted`] names it then).
+    Nothing,
+}
+
+/// Whether `rel` is test data, which may hold any bytes: a file in a folder of such data, or a golden. Never code or a setting, wherever it
+/// lies: a program takes those for text, and one zero byte would hide a source file from every check.
+fn is_data(rel: &str) -> bool {
+    const FOLDERS: [&str; 11] = [
+        "fixture",
+        "fixtures",
+        "golden",
+        "goldens",
+        "sample",
+        "samples",
+        "corpus",
+        "testdata",
+        "snapshot",
+        "snapshots",
+        "recorded",
+    ];
+    const CODE: [&str; 19] = [
+        "rs", "mjs", "cjs", "js", "jsx", "ts", "tsx", "sh", "bash", "ps1", "psm1", "cmd", "bat", "py", "toml", "yml", "yaml", "html",
+        "lock",
+    ];
+    let (folder, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+    let kind = name.rsplit_once('.').map_or(String::new(), |(_, kind)| kind.to_ascii_lowercase());
+    !CODE.contains(&kind.as_str()) && (folder.split('/').any(|f| FOLDERS.contains(&f)) || ["golden", "snap"].contains(&kind.as_str()))
+}
+
+/// Whether `bytes` are no text on purpose: they hold a zero byte or begin with a UTF-16 mark.
+fn no_text(bytes: &[u8]) -> bool {
+    bytes.contains(&0) || bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff])
+}
+
 /// A read-only view of a checkout.
 pub struct Tree {
     root: PathBuf,
     files: RefCell<Option<Rc<Vec<String>>>>,
-    cache: RefCell<HashMap<String, Option<Rc<String>>>>,
+    cache: RefCell<HashMap<String, Read>>,
     /// What could not be read, in the order of the looks: folders, entries and files. The tree is then not completely known.
     unlisted: RefCell<Vec<Unread>>,
     /// A tree held in memory (a check's positive control), instead of a folder.
@@ -203,30 +244,44 @@ impl Tree {
         bytes
     }
 
-    /// The file's text, or `None` when it is not there or cannot be read. Bytes that are no UTF-8 are not read: whoever reads the same file
-    /// strictly (git's version of it, another tool) refuses what this check would have passed.
+    /// The file's text, or `None` when there is none to look at ([`Tree::look`] says why).
     pub fn read(&self, rel: &str) -> Option<Rc<String>> {
+        match self.look(rel) {
+            Read::Text(text) => Some(text),
+            Read::NoText | Read::Nothing => None,
+        }
+    }
+
+    /// The file's text, and what stands there when it has none. Code, a setting or a list with a zero byte or without UTF-8 counts as not
+    /// read: whoever reads the same file strictly (git's version of it, another tool) refuses what this check would have passed.
+    pub fn look(&self, rel: &str) -> Read {
         if let Some(hit) = self.cache.borrow().get(rel) {
             return hit.clone();
         }
-        if let Some(m) = &self.memory {
-            return m.get(rel).map(|t| Rc::new(t.clone()));
-        }
-        let text = match self.read_disk(rel) {
+        let found = match &self.memory {
+            Some(m) => m.get(rel).map_or(There::No, |t| There::Yes(t.as_bytes().to_vec())),
+            None => self.read_disk(rel),
+        };
+        // What could not be read is not kept: the next check that asks for it could not read it either.
+        let seen = match found {
+            There::Yes(bytes) if no_text(&bytes) && is_data(rel) => Read::NoText,
+            There::Yes(bytes) if bytes.contains(&0) => {
+                self.not_read(rel, &std::io::Error::other("a zero byte stands in it, save it as UTF-8 text"));
+                return Read::Nothing;
+            }
             There::Yes(bytes) => match String::from_utf8(bytes) {
-                Ok(text) => Some(Rc::new(text)),
+                Ok(text) => Read::Text(Rc::new(text)),
                 Err(e) => {
-                    self.not_read(rel, &std::io::Error::other(format!("no UTF-8 text: {e}")));
-                    return None;
+                    self.not_read(rel, &std::io::Error::other(format!("no UTF-8 text, save it as such: {e}")));
+                    return Read::Nothing;
                 }
             },
-            There::No => None,
-            // Not kept: the next check that asks for it could not read it either.
-            There::NotKnown(_) => return None,
+            There::No => Read::Nothing,
+            There::NotKnown(_) => return Read::Nothing,
         };
-        self.cache.borrow_mut().insert(rel.to_string(), text.clone());
+        self.cache.borrow_mut().insert(rel.to_string(), seen.clone());
         self.progressed();
-        text
+        seen
     }
 }
 
@@ -289,6 +344,38 @@ mod tests {
         assert!(t.listing_complete());
         assert!(t.read_bytes("bad.rs").is_some() && t.listing_complete(), "bytes are no text");
         assert!(t.read("bad.rs").is_none() && !t.listing_complete(), "no UTF-8");
+    }
+
+    /// Test data may be anything, and the run goes on without it. Code, a setting or a list is refused: a zero byte would hide it from every check.
+    #[test]
+    fn data_that_is_no_text_is_passed_over_and_code_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let utf16: Vec<u8> = [0xff, 0xfe]
+            .into_iter()
+            .chain("a = 1".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        let rows: [(&str, &[u8], bool); 11] = [
+            ("tests/golden/export.txt", &utf16, true),
+            ("tests/fixtures/app.reg", &utf16, true),
+            ("tests/fixtures/odd.json", b"{}\0", true),
+            ("docs/page.snap", b"\xfe\xff", true),
+            ("samples/latin.txt", b"caf\xe9", false),
+            ("src/lib.rs", b"fn a() {}\0", false),
+            ("tests/fixtures/run.PS1", &utf16, false),
+            ("tests/fixtures/sample.toml", b"a = 1\0", false),
+            (".gitea/workflows/ci.yml", &utf16, false),
+            ("conformance/list.json", b"{}\0", false),
+            ("inputs.txt", b"a\0", false),
+        ];
+        for (rel, bytes, passes) in rows {
+            let at = d.path().join(rel);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, bytes).unwrap();
+            let t = Tree::open(d.path());
+            assert!(t.read(rel).is_none(), "{rel}");
+            assert_eq!(matches!(t.look(rel), Read::NoText), passes, "{rel}");
+            assert_eq!(t.listing_complete(), passes, "{rel}: {:?}", t.unlisted());
+        }
     }
 
     #[test]

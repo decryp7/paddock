@@ -1,7 +1,8 @@
 //! C16 (no test or mock hard-codes the current app version), ported from the JavaScript host (decision 371): the Rust check against the
 //! JavaScript check's answers, on fixture trees and on this working tree.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use crate::ported::{hold, live_tree_sound, tree_of};
+use crate::ported::{hold, live_tree_sound, options, tree_of};
+use paddock_dev::check::{registry, run_checks};
 
 const TAURI: (&str, &str) = ("app/src-tauri/tauri.conf.json", r#"{"productName":"Demo","version":"0.4.2"}"#);
 
@@ -54,6 +55,27 @@ fn c16_fails_closed_when_the_version_cannot_be_read() {
         ("app/x.spec.ts", "expect(appVersion).toBe('1.5.0');\n"),
     ]);
     hold("c16-changelog-version", "C16", pkg.path());
+}
+
+/// The next file with a version may name another one, so it doesn't answer for a broken file.
+#[test]
+fn c16_a_broken_version_file_is_not_looked_at() {
+    let d = tree_of(&[
+        ("app/src-tauri/tauri.conf.json", "{ nope"),
+        ("app/package.json", r#"{"version":"1.5.0"}"#),
+        ("app/x.spec.ts", "expect(appVersion).toBe('1.5.0');\n"),
+    ]);
+    let r = run_checks(&options("C16", d.path(), "fixture"), &registry()).unwrap();
+    let got: Vec<_> = r.findings.iter().map(|f| (f.file.as_str(), f.outcome)).collect();
+    assert_eq!(
+        got,
+        [(
+            "app/src-tauri/tauri.conf.json",
+            Some(paddock_dev::check::outcome::Outcome::NotMeasured)
+        )],
+        "{:?}",
+        r.findings
+    );
 }
 
 #[test]

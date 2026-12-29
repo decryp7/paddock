@@ -256,6 +256,11 @@ impl<'a> Ctx<'a> {
         self.tree.read(rel)
     }
 
+    /// [`Ctx::read`] that tells data without text from a file that could not be read ([`Tree::look`]).
+    pub fn look(&self, rel: &str) -> tree::Read {
+        self.tree.look(rel)
+    }
+
     /// A file's bytes (an image), or `None` when it cannot be read.
     pub fn read_bytes(&self, rel: &str) -> Option<Vec<u8>> {
         self.tree.read_bytes(rel)
