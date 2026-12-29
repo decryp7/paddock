@@ -345,7 +345,10 @@ fn a_sparse_worktree_goes() {
 fn a_repository_in_an_ignored_folder_with_commits_of_its_own_keeps_the_worktree() {
     let fx = Fixture::new();
     let (cleaned, dropped) = (finished(&fx, "cleaned", true), finished(&fx, "dropped", true));
-    std::fs::write(fx.primary.join(".git/info/exclude"), "/tmp/\n").unwrap();
+    // `worktree add` has its own lines in this file.
+    let ignored = fx.primary.join(".git/info/exclude");
+    let before = std::fs::read_to_string(&ignored).unwrap();
+    std::fs::write(&ignored, format!("{before}\n/tmp/\n")).unwrap();
     for path in [&cleaned, &dropped] {
         let own = path.join("tmp/own");
         std::fs::create_dir_all(&own).unwrap();
