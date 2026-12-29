@@ -146,6 +146,11 @@ pub fn did(lines: &[(Micros, String)]) -> Vec<Did> {
     lines.iter().filter_map(of).collect()
 }
 
+/// Whether some log could tell who held it up: only the end of a build is written down with its length.
+pub fn may_be_told(waited: &Waited) -> bool {
+    matches!(&waited.on, On::Work(on) if on.starts_with("building "))
+}
+
 /// Whether `did` is what held up `waited`: the same work, and it went on when the wait began. The two clocks are one machine's, and the line
 /// about the work is written a moment after it.
 pub fn held(waited: &Waited, did: &Did) -> bool {

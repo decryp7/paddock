@@ -501,7 +501,7 @@ fn named_jobs_read_the_names_and_matrices_of_a_workflow_with_no_project_outputs(
 #[test]
 fn runner_jobs_read_labels_matrix_and_calls_without_expanding_legs() {
     let jobs = runner_jobs(
-        "jobs:\n  a:\n    runs-on: macos-latest\n  b:\n    runs-on: [self-hosted, windows]\n  c:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n  d:\n    uses: ./.gitea/workflows/x.yml\n  e:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.plan.outputs.crate_legs) }}\n  f:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        exclude: [x]\n        include: ${{ fromJSON(inputs.shards) }}\n",
+        "jobs:\n  a:\n    runs-on: macos-latest\n  b:\n    runs-on: [self-hosted, windows]\n  c:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n  d:\n    if: ${{ always() }}\n    uses: ./.gitea/workflows/x.yml\n    with:\n      dir: a/b\n      list: [x]\n  e:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.plan.outputs.crate_legs) }}\n  f:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        exclude: [x]\n        include: ${{ fromJSON(inputs.shards) }}\n",
     )
     .expect("read");
     assert_eq!(jobs[0].runs_on, ["macos-latest"]);
@@ -514,6 +514,13 @@ fn runner_jobs_read_labels_matrix_and_calls_without_expanding_legs() {
     );
     assert!(jobs[3].runs_on.is_empty());
     assert_eq!(jobs[3].uses.as_deref(), Some("./.gitea/workflows/x.yml"));
+    assert_eq!(
+        jobs[3].with,
+        [("dir".to_string(), "a/b".to_string())].into(),
+        "a list is no plain value"
+    );
+    let conditional: Vec<bool> = jobs.iter().map(|j| j.conditional).collect();
+    assert_eq!(conditional, [false, false, false, true, false, false]);
     assert_eq!(
         jobs[4].matrix,
         MatrixValues::Dynamic,

@@ -38,6 +38,8 @@ pub(super) struct Raw {
     pub jobs: Vec<WholeJob>,
     /// Its workflow file and the ones it calls.
     pub files: Files,
+    /// The workflow file whose jobs the plan chooses.
+    pub planned: String,
     /// Every job of the server around its time, for the ones that held a place.
     pub near: Result<Vec<ListedJob>, String>,
     /// What the logs said, by job: of its own jobs that ran, and of others that may have held one up.
@@ -157,6 +159,22 @@ pub(super) fn report(raw: &Raw) -> Report {
     report
 }
 
+/// Whether something of the report asks for the jobs of other runs: a job of the chain waited for a place on its machine, or a job for a work
+/// that no log of this run tells of.
+pub(super) fn asks_for_others(raw: &Raw) -> bool {
+    let f = Facts::of(raw);
+    let report = report(raw);
+    let place = |l: &Link| matches!(l.cause, Cause::Place { .. });
+    // A chain that nobody can work out has no place in it
+    let place = report.chain.is_ok_and(|c| c.links.iter().any(place));
+    let alone = |i: usize| {
+        // conformance: dropped-error — a log that can't be read tells of no wait, and the job itself has the reason
+        let waits = f.of_log(i).ok().flatten().map_or(&[][..], |d| &d.waits);
+        waits.iter().any(|w| dev_waits::may_be_told(w) && f.held_by(i, w).is_err())
+    };
+    place || (0..raw.jobs.len()).any(alone)
+}
+
 /// The raw facts with what each job waited for and how it ended.
 struct Facts<'a> {
     raw: &'a Raw,
@@ -264,6 +282,7 @@ impl<'a> Facts<'a> {
     /// Why the job was left out.
     fn why_not(&self, i: usize) -> Known<Shown> {
         let name = &self.raw.jobs[i].times.name;
+        let (file, conditional) = self.said[i].declared.clone().unwrap_or_default();
         // Why there is no plan stands with the run; without it only the needs can tell
         let plan = self
             .raw
@@ -271,7 +290,8 @@ impl<'a> Facts<'a> {
             .as_ref()
             .ok()
             .and_then(Option::as_ref)
-            .filter(|d| !d.expected.is_empty());
+            // It says nothing of the jobs of another file.
+            .filter(|d| !d.expected.is_empty() && file == self.raw.planned);
         if let Some(plan) = plan
             && !plan.expected.contains_key(name)
         {
@@ -281,14 +301,18 @@ impl<'a> Facts<'a> {
             Ok(needs) => needs,
             Err(why) => return Err(self.safe(why)),
         };
-        // A job is left out when one that it needs did not pass, unless its condition says otherwise.
-        let not_passed = needs
-            .iter()
-            .map(|k| &self.raw.jobs[*k])
-            .find(|k| k.timed.outcome != JobOutcome::Passed);
-        match not_passed {
+        // A job is left out when one that it needs did not pass, unless its condition says otherwise. One that ran explains more than one that
+        // was left out itself.
+        let needs = || needs.iter().map(|k| &self.raw.jobs[*k]);
+        let red = needs().find(|k| !matches!(k.timed.outcome, JobOutcome::Passed | JobOutcome::Skipped));
+        let left_out = needs().find(|k| k.timed.outcome == JobOutcome::Skipped).filter(|_| !conditional);
+        match red.or(left_out) {
             // says-none: the needed job was read, with its ending
             Some(k) => Ok([self.safe(&k.times.name), ", which it needs, did not pass".into()].into()),
+            None if conditional => {
+                let file = file.rsplit('/').next().unwrap_or_default();
+                Ok(self.safe(&format!("its condition in {file} was not met")))
+            }
             None => Err("everything that it needs passed, and the run kept no reason".into()),
         }
     }
