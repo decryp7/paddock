@@ -1,25 +1,33 @@
 use super::scrub;
 use crate::ci_runs::{SERVER, client::Client, token};
-use crate::cmd::{Flow, Io};
-use crate::runs::{adapt_ci, model::human, trace};
+use crate::cmd::{Flow, Io, roadmap};
+use crate::run_settings::Settings;
+use crate::runs::{adapt_ci, here, landing_events, model::human, page, read, trace, watch};
 use crate::wait::CurlHttp;
 use paddock_cli::{CliError, Exit, Report};
+use paddock_run::mask::Secrets;
 use std::path::{Path, PathBuf};
 /// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
 #[allow(dead_code)]
 pub const ORDER: u32 = 10;
 
-/// Draws one CI run as a timeline: when it was created, how long it waited, each job and step, and the landing that waited on it, as
-/// a trace file for the Perfetto viewer. Reads the server and, when the landing's event file is still kept, that file; changes nothing
-/// and opens and uploads nothing. A phase the data does not cover is drawn as "not measured" with its length.
+/// Makes the page of one CI run: how it ended, why it failed, what decided its length, and everything that ran, with the steps of the landing
+/// that waited for it on this machine. Prints where the file is.
+///
+/// Reads the server and, when it is still kept, the landing's event file; changes neither. What could not be read stands on the page as
+/// "not known" with its reason. With `--ci <run> --out <file>` it writes the older form instead, a trace file for the Perfetto viewer.
 #[derive(clap::Args)]
+#[command(group(clap::ArgGroup::new("which").required(true).args(["run", "trace"])))]
 pub(crate) struct Args {
-    /// The CI run to draw (the id `./dev ci dispatch` printed, `run <id>`).
-    #[arg(long = "ci", value_name = "RUN")]
-    run: u64,
-    /// The trace file to write.
+    /// The CI run whose page is made.
+    #[arg(value_name = "RUN")]
+    run: Option<u64>,
+    /// Write a trace file of this run instead of the page.
+    #[arg(long = "ci", value_name = "RUN", requires = "out")]
+    trace: Option<u64>,
+    /// The file to write. Without it the page goes over the last one, in the repository's git folder.
     #[arg(long, value_name = "FILE")]
-    out: PathBuf,
+    out: Option<PathBuf>,
     /// The repository.
     #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
@@ -28,8 +36,68 @@ pub(crate) struct Args {
     server: String,
 }
 
+/// The page's own file in the repository's git folder, where no commit and no clean-up sees it. Each page goes over the one before.
+const FILE: &str = "run-page.html";
+
 pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
-    Flow::Report(execute(&args))
+    Flow::Report(match (args.run, args.trace, &args.out) {
+        (Some(run), ..) => write_page(&args, run),
+        (None, Some(run), Some(out)) => write_trace_of(&args, run, out),
+        // The command line lets neither through.
+        (None, ..) => Err(CliError::usage("name the run: ./dev runs open <run>.")),
+    })
+}
+
+fn write_page(a: &Args, run: u64) -> Result<Report, CliError> {
+    let repo = roadmap::repo()?;
+    let file = match &a.out {
+        Some(file) => std::path::absolute(file).map_err(|e| CliError::usage(format!("{} cannot be a file: {e}.", file.display())))?,
+        None => repo.common_dir.join(FILE),
+    };
+    // Before the server is read; the writer asks again.
+    roadmap::may_write(&file, page::MARK)?;
+    let token = token()?;
+    let secrets = Secrets::of_process();
+    let root = crate::ci_runs::root_here().ok_or_else(|| CliError::usage("runs open runs inside a checkout: it reads its settings."))?;
+    let settings = Settings::read(&root).map_err(|e| CliError::failure(format!("::error::runs open: {e}.")))?;
+    let mut http = CurlHttp;
+    let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
+    let place = read::Place {
+        server: &a.server,
+        repo: &a.repo,
+        settings: &settings,
+        secrets: secrets.clone(),
+        now: now_micros(),
+    };
+    let mut report = read::report(&mut client, place, run).map_err(|e| not_read(run, &e, &token))?;
+    let folder = crate::git::state_dir(
+        crate::kept_names::For::Reading("the steps of the landing that waited for a run"),
+        &repo.primary,
+    );
+    let folder = folder.join("land");
+    let found = landing_events::find(&folder, run);
+    let found = found
+        .as_ref()
+        .map(|f| f.as_ref().map(|(_, text)| text.as_str()))
+        .map_err(Clone::clone);
+    let now = watch::landing(&folder).map(|l| l.map(|l| l.id));
+    report.here = here::of(found, now, run, &secrets);
+    roadmap::write_page(&file, page::MARK, &page::page(&report))?;
+    let said = page::sentence(&report);
+    Ok(Report::new(
+        serde_json::json!({"run": run, "said": said.as_str(), "page": file}),
+        format!("{said}\nthe page is in {}", file.display()),
+    ))
+}
+
+fn not_read(run: u64, why: &str, token: &str) -> CliError {
+    CliError::new(
+        Exit::NotMeasured,
+        format!(
+            "::error::runs open: run {run}: {}. Next step: check the run id and that GITEA_TOKEN can read the repository.",
+            scrub(why, token)
+        ),
+    )
 }
 
 /// The folder of the landing runs' kept files, when this folder is inside a repository.
@@ -38,26 +106,17 @@ pub(super) fn land_dir() -> Option<PathBuf> {
     Some(crate::git::state_dir(crate::kept_names::For::Reading("finds the landing that waited for a run"), &root).join("land"))
 }
 
-fn execute(a: &Args) -> Result<Report, CliError> {
+fn write_trace_of(a: &Args, run: u64, out: &Path) -> Result<Report, CliError> {
     let token = token()?;
     let mut http = CurlHttp;
     let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
     let land = land_dir();
-    let timeline = adapt_ci::collect(&mut client, a.run, land.as_deref(), now_micros()).map_err(|e| {
-        CliError::new(
-            Exit::NotMeasured,
-            format!(
-                "::error::runs open: run {}: {}. Next step: check the run id and that GITEA_TOKEN can read the repository.",
-                a.run,
-                scrub(&e, &token)
-            ),
-        )
-    })?;
-    write_trace(&a.out, &trace::to_trace_json(&timeline))?;
+    let timeline = adapt_ci::collect(&mut client, run, land.as_deref(), now_micros()).map_err(|e| not_read(run, &e, &token))?;
+    write_trace(out, &trace::to_trace_json(&timeline))?;
     let gaps = timeline.not_measured();
     let mut lines = vec![format!(
         "run {}: {} spans in {} groups written to {}; {} not measured{}",
-        a.run,
+        run,
         timeline.spans.len(),
         timeline
             .spans
@@ -65,7 +124,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             .map(|s| s.group.as_str())
             .collect::<std::collections::BTreeSet<_>>()
             .len(),
-        a.out.display(),
+        out.display(),
         gaps.len(),
         if gaps.is_empty() { String::new() } else { " (below)".to_string() }
     )];
@@ -83,9 +142,9 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     }
     // says-none: what the writer of the file puts into it
     lines.push("The file holds job, step, branch and runner names, times and outcomes; no token, argument or file content.".to_string());
-    lines.push(trace::how_to_open(&a.out.display().to_string()));
+    lines.push(trace::how_to_open(&out.display().to_string()));
     Ok(Report::new(
-        serde_json::json!({"run": a.run, "file": a.out.display().to_string(), "spans": timeline.spans.len(), "notMeasured": gaps.len()}),
+        serde_json::json!({"run": run, "file": out.display().to_string(), "spans": timeline.spans.len(), "notMeasured": gaps.len()}),
         lines.join("\n"),
     ))
 }

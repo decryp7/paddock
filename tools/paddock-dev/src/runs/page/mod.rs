@@ -27,8 +27,11 @@ pub const NOT_KNOWN: &str = "<span class=\"mark c-unknown\">not known</span>";
 #[cfg(test)]
 const MOST: usize = 400 << 10;
 
+/// The first line of every page of a run, by which a file is known to be one.
+pub const MARK: &str = "<!doctype html><!-- the page of a CI run -->";
+
 const FRAME: Frame = Frame {
-    mark: "<!doctype html><!-- the page of a CI run -->",
+    mark: MARK,
     title: "A CI run",
     look: include_str!("../page.css"),
     script: None,

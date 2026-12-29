@@ -20,6 +20,7 @@
 pub mod adapt_ci;
 pub mod dev_waits;
 mod facts;
+pub mod here;
 pub mod landing_events;
 pub mod log;
 #[cfg(test)]

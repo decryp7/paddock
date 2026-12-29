@@ -112,6 +112,12 @@ pub fn parse(text: &str) -> Steps {
     }
 }
 
+/// When these steps moved main; `None` when they did not.
+pub fn moved(steps: &[LandingSpan]) -> Option<Micros> {
+    let push = steps.iter().find(|s| s.step == "push-main" && s.outcome.as_deref() == Some("ok"));
+    push.and_then(|s| s.end)
+}
+
 /// How it stands with one branch of a landing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Standing {

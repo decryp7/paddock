@@ -316,7 +316,7 @@ pub struct Wait {
     pub from: Micros,
     /// When it was over. Where the log does not say it, the wait took at least until the job's next line.
     pub to: Known<Micros>,
-    /// What it waited for, in words that go on from "waited for".
+    /// What the other one did meanwhile, in words that go on from "was": `building ...`.
     pub what: Shown,
     /// Who held it up.
     pub held_by: Known<Holder>,

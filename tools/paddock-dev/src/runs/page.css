@@ -17,7 +17,7 @@ a { color: inherit; text-underline-offset: 2px; }
 section { margin-top: 28px; }
 svg { display: block; width: 100%; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 code { font: 13px/1.5 var(--mono); }
-p > code { display: inline-block; max-width: 100%; max-height: 14em; overflow: auto; padding: 1px 6px; border-radius: 6px; background: var(--plain); white-space: pre-wrap; overflow-wrap: anywhere; }
+p > code { display: inline-block; max-width: 100%; max-height: 14em; overflow: auto; vertical-align: bottom; padding: 1px 6px; border-radius: 6px; background: var(--plain); white-space: pre-wrap; overflow-wrap: anywhere; }
 pre { max-height: 22em; overflow: auto; margin: 8px 0; padding: 10px 12px; border-radius: 6px; background: var(--card); font: 13px/1.5 var(--mono); }
 .mut, footer { color: var(--soft); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -85,9 +85,12 @@ summary .nme::before { content: "\203a"; flex: none; width: 8px; color: var(--so
 .nme .x { min-width: 0; }
 .ico { position: relative; flex: none; width: 16px; height: 16px; }
 .step .nme { padding-left: 38px; font-size: 13px; }
+.step .nme > .x:first-child { padding-left: 22px; }
 .trk { position: relative; min-height: 20px; }
 .step .bar { top: 6px; height: 8px; }
 .txt { color: var(--soft); font-size: 13px; }
+.lanes > details > summary { padding: 4px var(--pad) 4px calc(var(--pad) + 22px); color: var(--soft); font-size: 13px; }
+.lanes > details > summary.ln { padding: 2px var(--pad); color: inherit; font-size: inherit; }
 .about { padding: 2px var(--pad) 6px calc(var(--pad) + 14px); font-size: 13px; }
 .about li { padding: 1px 0; }
 .key { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 10px var(--pad); font-size: 13px; color: var(--soft); }
@@ -107,7 +110,7 @@ footer p { max-width: 110ch; }
   .lay { left: var(--pad); right: var(--pad); }
   .ln { grid-template-columns: minmax(0, 1fr) auto auto; gap: 2px 8px; padding-top: 6px; padding-bottom: 6px; }
   .trk { grid-area: 2 / 1 / 3 / 4; }
-  .r.mut:not(:empty)::before { content: "+ "; }
+  .ln .r.mut:not(:empty)::before { content: "+ "; }
   .step .nme { padding-left: 14px; }
 }
 @media (hover: none) { summary { min-height: 44px; } .go a { display: inline-flex; align-items: center; min-height: 44px; } }

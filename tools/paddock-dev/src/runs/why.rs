@@ -68,10 +68,7 @@ pub fn landings(texts: &[String]) -> (Vec<Landing>, Vec<Landing>) {
         let branches: BTreeSet<&str> = spans.iter().map(|s| s.branch.as_str()).filter(|b| !b.is_empty()).collect();
         for branch in branches {
             let steps: Vec<LandingSpan> = spans.iter().filter(|s| s.branch == branch).cloned().collect();
-            let moved = steps
-                .iter()
-                .find(|s| s.step == "push-main" && s.outcome.as_deref() == Some("ok"))
-                .and_then(|s| s.end);
+            let moved = landing_events::moved(&steps);
             starts.push(Landing {
                 branch: branch.to_string(),
                 runs: runs.iter().filter(|(_, b, _)| b == branch).map(|(r, _, at)| (*r, *at)).collect(),
