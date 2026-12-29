@@ -182,8 +182,9 @@ fn build(b: &Path, _: &Path) {
         }
     };
     merge_by_hand(b, "w-main", "Merge main into line-added", and("more\n"));
-    // Both changed line 25: whoever solves that conflict keeps both, and line 3 is gone or put back.
-    for (name, third) in [("conflict-lost", "3"), ("conflict-kept", "WORK")] {
+    // Both changed line 25: whoever solves that conflict keeps both, and line 3 is gone, put back, or put back beside the
+    // line that it had replaced.
+    for (name, third) in [("conflict-lost", "3"), ("conflict-kept", "WORK"), ("conflict-both", "WORK\nline 3")] {
         start(b, name, "w-fix");
         numbered(b, &[(3, "WORK"), (25, "topic")], "feat: the branch's line 25");
         merge_by_hand(
@@ -218,6 +219,34 @@ fn build(b: &Path, _: &Path) {
             std::fs::write(d.join("moved.txt"), all).unwrap();
         });
     }
+    // The same, and whoever renames the file edits the next line too, so git conflicts there.
+    start(b, "renamed-edited", "w-fix");
+    commit(b, "topic.txt", "feat: topic");
+    let said = "Merge main into renamed-edited\n\nHunks-dropped: w.txt: it moved\nReverted: moved.txt: it moved";
+    merge_by_hand(b, "w-main", said, |d| {
+        std::fs::remove_file(d.join("w.txt")).unwrap();
+        let changed = |n: usize| match n {
+            3 => "WORK".to_string(),
+            4 => "near".to_string(),
+            25 => "main".to_string(),
+            n => n.to_string(),
+        };
+        let all: String = (1..=30).map(|n| format!("line {}\n", changed(n))).collect();
+        std::fs::write(d.join("moved.txt"), all).unwrap();
+    });
+    // The work is that a file goes. Main took that back, and goes on with the file.
+    start(b, "gone-base", "base");
+    numbered(b, &[], "feat: w");
+    start(b, "gone-fix", "gone-base");
+    git(b, &["rm", "-q", "w.txt"]);
+    git(b, &["commit", "-q", "-m", "feat: w goes"]);
+    start(b, "gone-main", "gone-base");
+    merge(b, "gone-fix", "Merge branch 'gone-fix'");
+    git(b, &["revert", "-m", "1", "--no-edit", "HEAD"]);
+    numbered(b, &[(9, "main")], "feat: main goes on with w");
+    start(b, "file-is-back", "gone-fix");
+    commit(b, "topic.txt", "feat: topic");
+    merge(b, "gone-main", "Merge main into file-is-back");
     // The work is a line in one function. Main undid it, and puts the same line into another one.
     let guarded = |d: &Path, a: &str, b: &str| {
         let text = format!(
@@ -538,6 +567,30 @@ const SHAPES: &[Shape] = &[
         1,
         false,
         "both sides changed the file elsewhere, and git merged it",
+    ),
+    shape(
+        "conflict-both",
+        "w-main",
+        &["conflict-both"],
+        1,
+        true,
+        "the line was put back, and the one that it had replaced is there too",
+    ),
+    shape(
+        "renamed-edited",
+        "w-main",
+        &["renamed-edited"],
+        0,
+        true,
+        "the work stays under another name, next to an edited line",
+    ),
+    shape(
+        "file-is-back",
+        "gone-main",
+        &["file-is-back"],
+        1,
+        false,
+        "the work was that a file goes, and main goes on with the file",
     ),
     shape(
         "other-place",
