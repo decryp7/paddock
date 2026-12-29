@@ -648,6 +648,34 @@ fn a_newer_weekly_run_is_never_the_newest_nightly_of_the_hold() {
     assert_eq!((n.run, n.red.len()), (10, 0));
 }
 
+/// The job that makes a run's page never holds a landing, and it hides no job that does.
+#[test]
+fn the_night_reads_the_same_with_and_without_the_job_that_makes_its_page() {
+    let night = |ended: &str, page: Option<&str>| {
+        let runs = [listed(10, NIGHTLY, "schedule", "2026-12-26T21:30:00Z")];
+        let jobs = [(
+            10,
+            vec![
+                job(12, "plan (affected projects)", "success"),
+                job(11, "crate (ubuntu-latest)", ended),
+            ],
+        )];
+        let mut f = serve(&runs, &jobs);
+        f.log(12, &scope("ci.yml", &[("crate (ubuntu-latest)", None)]));
+        if let Some(page) = page {
+            f.page_job(&format!("{API}/runs/10"), page);
+        }
+        latest(&mut client(&mut f)).unwrap().unwrap()
+    };
+    for (ended, red) in [("success", 0), ("failure", 1)] {
+        let without = night(ended, None);
+        assert_eq!(without.red.len(), red);
+        for page in ["failure", "success"] {
+            assert_eq!(night(ended, Some(page)), without, "{ended}, the page's job {page}");
+        }
+    }
+}
+
 /// A weekly run's fix items say what they are: they hold no landing, and they are filed once.
 #[test]
 fn a_weekly_runs_fix_items_say_that_they_hold_no_landing() {

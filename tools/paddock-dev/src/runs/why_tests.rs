@@ -218,6 +218,43 @@ fn a_slot_held_by_a_neighbour_is_named_and_a_neighbour_that_was_not_read_is_not_
     );
 }
 
+/// The job that makes a run's page is none of that run's own jobs, however it ended. The slot it held was held: a job of another run waited for it.
+#[test]
+fn the_job_that_makes_a_page_counts_for_no_run_and_its_slot_is_seen() {
+    const RUN: u64 = 11687;
+    let end = |j: &Value| j["completed_at"].as_str().unwrap_or_default().to_string();
+    let with = |of: u64, conclusion: &str| {
+        server_with(&[], |jobs| {
+            let mut page = jobs.iter().filter(|j| j["run_id"] == of).max_by_key(|j| end(j)).unwrap().clone();
+            page["id"] = json!(999_999);
+            page["name"] = json!("run page");
+            page["conclusion"] = json!(conclusion);
+            page["started_at"] = page["completed_at"].clone();
+            jobs.push(page);
+        })
+    };
+    let read = |f: &mut Fake| why_json(&ask(f, &texts(&[]), RUN, &[]).unwrap()).to_string();
+    let without = read(&mut server(&[]));
+    for conclusion in ["success", "failure"] {
+        assert_eq!(
+            read(&mut with(RUN, conclusion)),
+            without,
+            "its own page's job ended with {conclusion}"
+        );
+    }
+    // The neighbour's job that freed the slot is now the one that made its page.
+    let holder = |w: &Why| w.held.iter().find(|h| h.ends_with("of run 11686")).cloned();
+    let before = holder(&ask(&mut server(&[]), &texts(&[]), RUN, &[]).unwrap()).unwrap();
+    let name = before.strip_suffix(" of run 11686").unwrap().to_string();
+    let mut f = server_with(&[], |jobs| {
+        for j in jobs.iter_mut().filter(|j| j["run_id"] == 11686 && j["name"] == name.as_str()) {
+            j["name"] = json!("run page");
+        }
+    });
+    let held = ask(&mut f, &texts(&[]), RUN, &[]).unwrap().held;
+    assert!(held.contains(&"run page of run 11686".to_string()), "{before} -> {held:?}");
+}
+
 #[test]
 fn a_run_without_a_landing_file_or_a_workflow_is_not_measured() {
     let none = ask(&mut server(&[]), &texts(&["land-"]), 11693, &[]).unwrap();

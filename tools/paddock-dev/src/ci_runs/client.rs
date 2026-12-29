@@ -366,13 +366,15 @@ pub struct WholeJob {
     pub times: JobTimes,
 }
 
-/// The job that makes the page of its own run. It judges nothing of the code, and it still runs while it reads: every list of jobs leaves it out,
-/// so no verdict, timing or view counts it. Only the recorder sees it ([`Client::raw_jobs`]).
+/// The job that makes the page of its own run. It judges nothing of the code, and it still runs while it reads: a run's list of jobs leaves it
+/// out, and so do the lists of failed and of green jobs, so that no verdict and no view counts it. Its time is real all the same: the server's end
+/// of a run is this job's end, and [`Client::jobs_between`] keeps it, for the slot it held. The recorder keeps what the server wrote
+/// ([`Client::raw_jobs`]). A test over the workflows holds the name to that one job, which can't make its run red.
 pub const PAGE_JOB: &str = "run page";
 
-/// Whether `job`, as the server wrote it, is one of the run's own and not [`PAGE_JOB`].
-fn is_of_the_run(job: &Value) -> bool {
-    job["name"].as_str() != Some(PAGE_JOB)
+/// Whether the job `name` is [`PAGE_JOB`], also one of a called workflow.
+pub fn is_page_job(name: &str) -> bool {
+    crate::run_scope::strip_caller(name) == PAGE_JOB
 }
 
 /// The most pages one bulk read asks for together.
@@ -580,7 +582,12 @@ impl<'a> Client<'a> {
 
     fn jobs_as<T>(&mut self, run: u64, attempt: Option<u64>, form: impl Fn(&Value) -> T) -> Result<Option<Vec<T>>, String> {
         let raw = self.raw_jobs(run, attempt)?;
-        Ok(raw.map(|jobs| jobs.iter().filter(|j| is_of_the_run(j)).map(form).collect()))
+        Ok(raw.map(|jobs| {
+            jobs.iter()
+                .filter(|j| !is_page_job(j["name"].as_str().unwrap_or("")))
+                .map(form)
+                .collect()
+        }))
     }
 
     /// The head commit of a branch (`GET .../branches/<branch>`); `Ok(None)` when the branch is gone (404) or names no commit.
@@ -607,7 +614,7 @@ impl<'a> Client<'a> {
         }))
     }
 
-    /// The first line of a commit's message; `Ok(None)` when the server has no such commit (404). An answer without a message is an error, never
+    /// The first line of a commit's message as the server has it: raw text, that goes onto a page only through [`crate::shown::safe`]. `Ok(None)` when the server has no such commit (404). An answer without a message is an error, never
     /// an empty title.
     pub fn commit_title(&mut self, sha: &str) -> Result<Option<String>, String> {
         let url = self.commit_url(sha);
@@ -682,19 +689,24 @@ impl<'a> Client<'a> {
 
     /// The failed ones of them. The server itself leaves the others out, so weeks cost a few pages.
     pub fn failed_jobs_between(&mut self, from: i64, to: i64) -> Result<Vec<ListedJob>, String> {
-        self.listed("status=failure&", from, to)
+        self.of_the_runs("status=failure&", from, to)
     }
 
     /// The green ones of them.
     pub fn green_jobs_between(&mut self, from: i64, to: i64) -> Result<Vec<ListedJob>, String> {
-        self.listed("status=success&", from, to)
+        self.of_the_runs("status=success&", from, to)
+    }
+
+    fn of_the_runs(&mut self, query: &str, from: i64, to: i64) -> Result<Vec<ListedJob>, String> {
+        let mut jobs = self.listed(query, from, to)?;
+        jobs.retain(|j| !is_page_job(&j.times.name));
+        Ok(jobs)
     }
 
     fn listed(&mut self, query: &str, from: i64, to: i64) -> Result<Vec<ListedJob>, String> {
         let raw = self.window(&format!("jobs?{query}"), "jobs", false, from, to)?;
         Ok(raw
             .iter()
-            .filter(|j| is_of_the_run(j))
             .map(|j| ListedJob {
                 run: j["run_id"].as_u64().unwrap_or(0),
                 attempt: j["run_attempt"].as_u64().unwrap_or(1),
@@ -1271,15 +1283,19 @@ mod tests {
     }
 
     #[test]
-    fn the_list_of_all_jobs_leaves_out_the_one_that_makes_a_page() {
+    fn the_job_that_makes_a_page_is_no_failed_or_green_job_but_its_time_counts() {
         let mut f = Fake::default();
         let job = |id: u64, name: &str| json!({"id": id, "name": name, "run_id": 7, "created_at": "2026-12-30T10:00:00Z"});
-        let page = json!({"total_count": 2, "jobs": [job(1, "plan"), job(2, PAGE_JOB)]});
-        f.json(&format!("{REPO}/actions/jobs?limit=50&page=1"), page);
+        let page = json!({"total_count": 2, "jobs": [job(1, "plan"), job(2, "nightly / run page")]});
+        for query in ["", "status=failure&", "status=success&"] {
+            f.json(&format!("{REPO}/actions/jobs?{query}limit=50&page=1"), page.clone());
+        }
         let day = 86_400_000_000;
         let from = micros(&json!({"a": "2026-12-30T00:00:00Z"}), "a").unwrap();
         let ids = |jobs: Vec<ListedJob>| jobs.iter().map(|j| j.times.id).collect::<Vec<_>>();
-        assert_eq!(at(&mut f).jobs_between(from, from + day).map(ids), Ok(vec![1]));
+        assert_eq!(at(&mut f).jobs_between(from, from + day).map(ids), Ok(vec![1, 2]));
+        assert_eq!(at(&mut f).failed_jobs_between(from, from + day).map(ids), Ok(vec![1]));
+        assert_eq!(at(&mut f).green_jobs_between(from, from + day).map(ids), Ok(vec![1]));
     }
 
     /// Without a limit the server gives 30, and the 31st of run 13480 was never seen.

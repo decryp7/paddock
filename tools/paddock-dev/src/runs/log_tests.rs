@@ -1,7 +1,9 @@
 // ci-runs-reader: the tests serve an invented run through the one Gitea reader; no pass/fail verdict on a commit
 //! `runs log` on one invented run: a red job with a program record, a green one, a cancelled one and a skipped one.
 
-use super::log::{Follow, Landing, Stopped, errors, follow, landing, lines, programs_of, red_jobs, warnings_of};
+use super::log::{
+    Asked, Follow, Landing, Stopped, errors, follow, landing, lines, machines_at_red, programs_of, red_jobs, red_of, warnings_of,
+};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::job_record::{StepsArgs, WriteArgs, steps_for, write_for};
 use crate::ci_runs::testutil::{Fake, zip_of_all};
@@ -12,6 +14,7 @@ use paddock_run::programs::{
     Title, Unread, Used, Version, Work,
 };
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 
 const SERVER: &str = "https://gitea.invalid";
 const API: &str = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
@@ -658,6 +661,29 @@ fn a_test_that_passed_at_its_second_try_is_named_with_what_it_said() {
     );
 }
 
+/// Whoever asks for the machines and has not read the records before is told so.
+#[test]
+fn a_record_that_nobody_read_is_named_beside_the_machines() {
+    let mut f = red_run();
+    let log = [
+        "    Starting 1 test across 1 binary",
+        "        FAIL [   2.000s] (1/1) shop::it cart::pays",
+        "     Summary [   2.000s] 1 test run: 0 passed, 1 failed, 0 skipped",
+        "error: test run failed",
+        "##[error]Process completed with exit code 100.",
+    ]
+    .map(|l| format!("2026-12-23T10:01:00.0000000Z {l}\n"))
+    .concat();
+    f.log(1, &log);
+    let mut c = client(&mut f);
+    let jobs = c.all_jobs(RUN).unwrap().unwrap();
+    let mut asked = Asked::of(&mut c, RUN, jobs, BTreeMap::new(), &[], None).unwrap();
+    let at = |asked: &Asked| format!("{:?}", machines_at_red(asked, &red_of(asked).red));
+    assert!(at(&asked).contains("docs: its record was not read"), "{}", at(&asked));
+    asked.read_records(&mut c, &BTreeSet::from([2]));
+    assert!(at(&asked).contains("docs: it sent no record"), "{}", at(&asked));
+}
+
 /// Every record of the run is read for the machines, which takes seconds, so only when a test failed.
 #[test]
 fn without_a_failed_test_no_record_is_read_for_the_machines() {
@@ -887,7 +913,7 @@ fn the_steps_of_a_cancelled_job_are_read_from_its_log() {
         ),
     ] {
         f.log(3, &stamped(&log));
-        let (_, text) = programs_of(&mut client(&mut f), RUN, &wanted(&["crate (windows)"])).unwrap();
+        let text = programs_of(&mut client(&mut f), RUN, &wanted(&["crate (windows)"])).unwrap_err();
         assert!(text.contains(&format!("it sent no record, and {why}")), "{why}: {text}");
     }
     // A step the server lists as skipped wrote nothing, whatever the log says.
@@ -901,7 +927,7 @@ fn the_steps_of_a_cancelled_job_are_read_from_its_log() {
         )]}),
     );
     f.log(3, &log);
-    let (_, text) = programs_of(&mut client(&mut f), RUN, &wanted(&["crate (windows)"])).unwrap();
+    let text = programs_of(&mut client(&mut f), RUN, &wanted(&["crate (windows)"])).unwrap_err();
     assert!(text.contains("its record step did not run"), "{text}");
 }
 
@@ -1283,7 +1309,7 @@ fn a_run_says_its_warnings_once_the_dead_helper_first_with_what_compiling_cost()
     f.log(2, &format!("{at} ::warning::the build runs without the compile cache.\n"));
     let (_, text) = warnings_of(&mut client(&mut f), RUN, &[], &helpers).unwrap();
     assert!(
-        text.contains("the compile steps of these jobs took 1m11s; not read: 1 (docs)"),
+        text.contains("the compile steps of these jobs took 1m11s; not read: 1 (docs: it sent no record, and its record step did not run)"),
         "{text}"
     );
     f.log(1, "fine\n");
@@ -1440,8 +1466,31 @@ fn a_list_of_what_the_run_sent_that_cannot_be_read_leaves_the_reasons_in_the_vie
     assert!(text.contains("cannot find value `x` in this scope"), "{text}");
     let not = "not measured: the list of what the run sent cannot be read: HTTP 502";
     assert!(text.contains(&format!("  its programs are {not}")), "{text}");
-    let (_, text) = programs_of(&mut client(&mut f), RUN, &[]).unwrap();
-    assert_eq!(text.matches(&format!("  {not}")).count(), 3, "each job that ran: {text}");
+    // Asked for nothing but the programs, there is no answer: a script reads the exit code.
+    let why = programs_of(&mut client(&mut f), RUN, &[]).unwrap_err();
+    assert!(
+        why.starts_with("not measured whether there is any program: no job record was read; not read: 3 (crate"),
+        "{why}"
+    );
+    assert_eq!(
+        why.matches("the list of what the run sent cannot be read: HTTP 502").count(),
+        3,
+        "{why}"
+    );
+    // What compiling cost without a helper has its reason too.
+    f.log(
+        1,
+        "2026-12-23T10:00:05.0000000Z ::warning::the build runs without the compile cache.\n",
+    );
+    let (value, text) = warnings_of(&mut client(&mut f), RUN, &[], &["without the compile cache".into()]).unwrap();
+    let why = "crate (linux): the list of what the run sent cannot be read: HTTP 502";
+    assert!(text.contains(why), "{text}");
+    assert!(
+        value["notMeasured"]
+            .to_string()
+            .contains("crate (linux): what it compiled: the list"),
+        "{value}"
+    );
 }
 
 /// The attempt is asked only for a job whose record is not on the list.

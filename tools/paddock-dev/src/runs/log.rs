@@ -301,6 +301,14 @@ pub fn programs_of(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(V
         .collect();
     let sent = sent(c, run);
     let found = records(c, run, &sent, &of);
+    // One that asks for the programs and gets none of any job has no answer.
+    if !found.is_empty() && found.iter().all(Result::is_err) {
+        let why = of
+            .iter()
+            .zip(&found)
+            .filter_map(|(j, p)| Some(format!("{}: {}", j.name, p.as_ref().err()?)));
+        return Err(Looked::at([(); 0], "job record", "job records").without(why).none("program"));
+    }
     let (mut text, mut rows) = (Vec::new(), Vec::new());
     for (j, p) in of.iter().zip(&found) {
         text.push(j.name.clone());
@@ -369,10 +377,15 @@ pub fn warnings_of(c: &mut Client<'_>, run: u64, wanted: &[String], helpers: &[S
     if !without.is_empty() {
         let sent = sent(c, run);
         for (j, p) in without.iter().zip(records(c, run, &sent, &without)) {
-            // conformance: dropped-error — the summary names a job that is not here as not measured
-            if let Ok(Measured::Value(ms)) = p.map(|p| p.compile_ms()) {
-                compiled.insert(j.name.clone(), ms);
+            let ms = match p.map(|p| p.compile_ms()) {
+                Ok(Measured::Value(ms)) => Ok(ms),
+                Ok(Measured::Not(why)) => Err(why.as_str().to_string()),
+                Err(why) => Err(why),
+            };
+            if let Err(why) = &ms {
+                unread.push(format!("{}: what it compiled: {why}", j.name));
             }
+            compiled.insert(j.name.clone(), ms);
         }
     }
     let text = warnings::text(&found, &places, &compiled, &looked);
@@ -721,13 +734,14 @@ pub(super) fn machines_at_red(asked: &Asked, red: &[RedJob]) -> Vec<(Vec<String>
     let micros = |ms: Option<f64>| ms.map(|ms| (ms * 1000.0) as Micros);
     let on: Vec<JobOn<'_>> = that_ran(&asked.jobs)
         .into_iter()
-        .filter_map(|j| {
-            Some(JobOn {
-                job: &j.name,
-                machine: j.runner.as_deref(),
-                ran: (micros(j.start), micros(j.end)),
-                record: asked.records.get(&j.id)?.as_ref().map_err(String::as_str),
-            })
+        .map(|j| JobOn {
+            job: &j.name,
+            machine: j.runner.as_deref(),
+            ran: (micros(j.start), micros(j.end)),
+            record: asked
+                .records
+                .get(&j.id)
+                .map_or(Err("its record was not read"), |r| r.as_ref().map_err(String::as_str)),
         })
         .collect();
     red.iter().map(|j| machines::at_red(&on, &j.name, &j.red_at)).collect()

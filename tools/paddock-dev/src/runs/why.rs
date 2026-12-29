@@ -10,7 +10,7 @@ use super::log::stamped;
 use super::model::Micros;
 use super::schedule::{self, Cause, Change, Job, Waits, what_if};
 use super::worklog::{self, Kinds};
-use crate::ci_runs::client::{Client, ListedJob, RunInfo};
+use crate::ci_runs::client::{Client, ListedJob, RunInfo, is_page_job};
 use crate::looked::Looked;
 use crate::run_settings::Settings;
 use paddock_ci_config::jobs::runner_jobs;
@@ -254,6 +254,8 @@ impl World {
             other,
         };
         for (j, past) in executions(&listed) {
+            // The job that makes a run's page held its slot, and is none of the run's own jobs: it stands where it was, as one that is over.
+            let past = past || is_page_job(&j.times.name);
             w.add(j, past, declared.get(&j.run).map(|d| d.as_slice()), &s.record_step);
         }
         w.connect(&declared);

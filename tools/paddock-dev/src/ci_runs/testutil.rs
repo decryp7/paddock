@@ -121,6 +121,18 @@ impl Fake {
         Some(serde_json::json!({"total_count": named.len(), "artifacts": part}))
     }
 
+    /// The run at `of` (`<api>/runs/<id>`), whose jobs are there on one page, has the job that makes its page too, and it ended with `conclusion`.
+    pub fn page_job(&mut self, of: &str, conclusion: &str) {
+        let page = self.json.get_mut(&format!("{of}/jobs?limit=50&page=1")).expect("the run has jobs");
+        let at = "2026-12-30T10:00:00Z";
+        page["jobs"].as_array_mut().unwrap().push(serde_json::json!({
+            "id": 999_999, "name": crate::ci_runs::client::PAGE_JOB, "status": "completed", "conclusion": conclusion, "runner_id": 1,
+            "runner_name": "linux", "started_at": at, "completed_at": at,
+            "steps": [{"name": "Page", "number": 1, "status": "completed", "conclusion": conclusion, "started_at": at, "completed_at": at}],
+        }));
+        page["total_count"] = page["jobs"].as_array().unwrap().len().into();
+    }
+
     /// Answer `url` with `body`.
     pub fn json(&mut self, url: &str, body: Value) {
         self.json.insert(url.to_string(), body);

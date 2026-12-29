@@ -82,9 +82,9 @@ pub fn collect<'a>(logs: impl IntoIterator<Item = (&'a str, Vec<String>)>, helpe
     (out, places)
 }
 
-/// The summary: `compiled` is the time the recorded compile steps of a job took, what a helper that is not live costs at most; a job whose
-/// record could not be read is not in it. `looked` is the logs that were searched.
-pub fn text(all: &[Warning], places: &Places, compiled: &BTreeMap<String, u64>, looked: &Looked) -> Vec<String> {
+/// The summary: `compiled` is the time the recorded compile steps of a job took, what a helper that is not live costs at most; of a job whose
+/// record could not be read the reason. `looked` is the logs that were searched.
+pub fn text(all: &[Warning], places: &Places, compiled: &BTreeMap<String, Result<u64, String>>, looked: &Looked) -> Vec<String> {
     let mut out = vec![match all.len() {
         0 => looked.none("`::warning` line"),
         n => format!(
@@ -99,8 +99,12 @@ pub fn text(all: &[Warning], places: &Places, compiled: &BTreeMap<String, u64>, 
         } else {
             String::new()
         };
-        let known: Vec<u64> = w.jobs.iter().filter_map(|j| compiled.get(j).copied()).collect();
-        let without = w.jobs.iter().filter(|j| !compiled.contains_key(*j)).cloned();
+        let known: Vec<u64> = w.jobs.iter().filter_map(|j| compiled.get(j)?.clone().ok()).collect();
+        let without = w.jobs.iter().filter_map(|j| match compiled.get(j) {
+            Some(Ok(_)) => None,
+            Some(Err(why)) => Some(format!("{j}: {why}")),
+            None => Some(j.clone()),
+        });
         let records = Looked::at(&known, "record of these jobs", "records of these jobs").without(without);
         let cost = match (w.helper, known.iter().sum()) {
             (false, _) => String::new(),
