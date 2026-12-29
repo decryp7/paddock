@@ -527,6 +527,12 @@ fn a_chain_says_who_started_a_job_again_and_who_held_its_place() {
         parts(&again),
         named(&[("EarlierTry", 1643), ("NotKnown", 177), ("WaitedForMachine", 4)])
     );
+    // The jobs that it kept from the first try were listed again after they had begun.
+    let kept = again
+        .jobs
+        .iter()
+        .filter(|j| j.created.as_ref().is_err_and(|w| w.as_str() == "a later try listed it again"));
+    assert_eq!(kept.count(), 26);
     // The same when it needs nobody: the jobs of the first try stand before it.
     let alone = |all: &mut Value| {
         let text = &mut all["files"][".gitea/workflows/ci.yml"];
@@ -555,4 +561,39 @@ fn a_chain_says_who_started_a_job_again_and_who_held_its_place() {
         why.contains("the jobs around it can't be read") && why.contains("the server is away"),
         "{why}"
     );
+}
+
+/// The times of a log are those of its machine. When its clock is wrong, they would give wrong parts that still add up.
+#[test]
+fn a_machine_whose_clock_is_off_gives_no_times() {
+    let name = "log-94593.txt";
+    let log = std::fs::read_to_string(folder(PASSED).join(name)).unwrap();
+    let moved = |minutes: i64| {
+        let line = |l: &str| {
+            let (at, rest) = l.split_once(' ')?;
+            let at: jiff::Timestamp = at.parse().ok()?;
+            Some(format!("{} {rest}\n", at + jiff::SignedDuration::from_mins(minutes)))
+        };
+        let text: String = log.lines().map(|l| line(l).unwrap_or_else(|| format!("{l}\n"))).collect();
+        let mut f = server(PASSED, |_| {});
+        f.log(94593, &text);
+        ask(&mut f, PASSED)
+    };
+    let right = moved(0);
+    assert!(
+        !parts(&right).iter().any(|(kind, _)| kind == "NotKnown"),
+        "control: the clock is right"
+    );
+    let wrong = moved(-5);
+    assert_eq!(
+        parts(&wrong),
+        named(&[("NotKnown", 1165), ("setup", 121), ("Other", 30), ("WaitedForMachine", 4), ("records", 0)])
+    );
+    let job = wrong
+        .jobs
+        .iter()
+        .find(|j| j.name.as_str() == "paddock-dev (windows-latest)")
+        .unwrap();
+    let why = job.waits.as_ref().unwrap_err().as_str();
+    assert!(why.starts_with("the machine's clock is -29") && why.ends_with(" s off"), "{why}");
 }

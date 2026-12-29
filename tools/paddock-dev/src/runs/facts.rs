@@ -75,6 +75,8 @@ pub(super) struct Digest {
     pub did: Vec<Did>,
     /// Its last line.
     pub last: Option<(Micros, String)>,
+    /// How far the machine's clock was from the server's, when that is too much for the times above to be used.
+    pub clock_off: Option<Micros>,
     /// Why it is not whole, when it shows that.
     pub cut: Option<String>,
     /// Its tests that could not look.
@@ -85,6 +87,9 @@ pub(super) struct Digest {
 
 static SUM: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^\s+Summary \[[^\]]*\]\s+(\d+)(?:/\d+)? tests? run: .*?(?:, (\d+) skipped)?$").ok());
+
+/// A job's log begins this soon after the server gave the job to its machine: 4 seconds were the most in 163 logs. More is a clock that is off.
+const CLOCK: Micros = 60_000_000;
 
 /// Reads the log of `job`.
 pub(super) fn digest(log: &str, job: &JobTimes, kinds: &Kinds) -> Digest {
@@ -107,6 +112,10 @@ pub(super) fn digest(log: &str, job: &JobTimes, kinds: &Kinds) -> Digest {
         waits: dev_waits::waits(&lines, end),
         did: dev_waits::did(&lines),
         last: lines.iter().rev().find(|(at, l)| *at > 0 && !l.trim().is_empty()).cloned(),
+        clock_off: job.started.and_then(|start| {
+            let first = lines.iter().map(|(at, _)| *at).find(|at| *at > 0)?;
+            Some(first - start).filter(|off| off.abs() > CLOCK)
+        }),
         cut: crate::ci_runs::logfind::read(log).broken,
         blinds: blinds(log),
         tests,
@@ -341,7 +350,11 @@ impl<'a> Facts<'a> {
                 None if !not_begun => Err("the server names no machine".into()),
                 name => Ok(name.as_ref().map(machine)),
             },
-            created: times.created.ok_or_else(|| "the server gives no time".into()),
+            created: match times.created {
+                None => Err("the server gives no time".into()),
+                Some(at) if times.started.is_some_and(|began| began < at) => Err("a later try listed it again".into()),
+                Some(at) => Ok(at),
+            },
             // says-none: the server answered, and its answer lacks this
             started: time(times.started, not_begun, "the server gives no start"),
             ended: time(times.completed, not_begun, "the server gives no end"),
@@ -400,6 +413,9 @@ impl<'a> Facts<'a> {
 
     fn waits(&self, i: usize) -> Known<Vec<Wait>> {
         let Some(d) = self.of_log(i)? else { return Ok(Vec::new()) };
+        if let Some(off) = d.clock_off {
+            return Err(self.safe(&format!("the machine's clock is {} s off", off / 1_000_000)));
+        }
         let wait = |w: &Waited| Wait {
             from: w.from,
             to: if w.said {
@@ -603,7 +619,9 @@ impl<'a> Facts<'a> {
     /// Adds what the job at `i` did, its waits laid over its work.
     fn work(&self, i: usize, parts: &mut Parts) {
         // conformance: dropped-error — a log that can't be read is a part of its own
-        if let Ok(Some(d)) = self.of_log(i) {
+        if let Ok(Some(d)) = self.of_log(i)
+            && d.clock_off.is_none()
+        {
             let ends = d.steps.iter().skip(1).map(|(at, _)| *at).chain([d.over.unwrap_or(self.all[i].end)]);
             let steps: Vec<(Micros, Micros, &str)> = d
                 .steps
