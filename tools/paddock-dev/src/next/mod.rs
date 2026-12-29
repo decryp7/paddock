@@ -51,9 +51,14 @@ pub struct Place<'a> {
     pub without: Without,
     /// What must not stand in a text.
     pub secrets: Secrets,
+    /// How many helpers work in the session; only its own watcher knows.
+    pub helpers: Fact<usize>,
     /// What was looked at once already.
     pub seen: Seen,
 }
+
+/// The helpers, for whoever isn't the watcher.
+pub const UNSEEN: Fact<usize> = Fact::NotKnown("the helpers of a session can't be seen from here (whoever leads the session knows)");
 
 /// The CI server.
 pub struct Server<'a> {
@@ -279,7 +284,7 @@ impl Eyes for Place<'_> {
     }
 
     fn helpers(&self) -> Fact<usize> {
-        Fact::NotKnown("the helpers of a session can't be seen from here (whoever leads the session knows)")
+        self.helpers.clone()
     }
 }
 
@@ -406,6 +411,8 @@ impl Steps for Commands {
 
 pub mod claude;
 pub mod folder;
+pub mod session;
+pub mod status;
 #[cfg(test)]
 mod tests;
 pub mod watch;

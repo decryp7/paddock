@@ -374,12 +374,12 @@ eviction = "none: the files stay on purpose, the kernel lock is the state; the `
 
 [[entry]]
 id = "next-watch"
-path = "<git common dir>/paddock-pre-push/next/ (place.json, record.json, place.lock with its .holder note, watch.lock, a file put aside as <name>.damaged or <name>.old, and .<name>.<pid>.<n>.tmp while one is written); PADDOCK_PREPUSH_STATE in a test"
+path = "<git common dir>/paddock-pre-push/next/ (place.json, record.json, log.txt and log.txt.old, place.lock with its .holder note, watch.lock, a file put aside as <name>.damaged or <name>.old, and .<name>.<pid>.<n>.tmp while one is written); PADDOCK_PREPUSH_STATE in a test"
 shared_by = "the watcher of `./dev next` and every session that may be watched, by design: one place and one record per repository"
 key = "one folder per repository; place.json names the watched process by its number and start time"
 lock = "place.lock (paddock_proc::waiting_lock) for each change of place.json; watch.lock (paddock_proc::InstanceLock) for as long as a watcher may read and write record.json; the kernel frees both when their holder ends"
 owner = "tools/paddock-dev/src/next/folder.rs"
-cap = "place.json is under 1 KiB; record.json holds only the findings that stand or were said in the last 2 hours; a file over 1 MiB counts as damaged; one file put aside of each name and kind; a writer that is killed leaves its .tmp file of a few KiB, which nothing clears"
+cap = "place.json is under 1 KiB; record.json holds only the findings that stand or were said in the last 2 hours; a file over 1 MiB counts as damaged; log.txt goes to log.txt.old at 500 KiB, over the one before; one file put aside of each name and kind; a writer that is killed leaves its .tmp file of a few KiB, which nothing clears"
 eviction = "none: both files are replaced whole, each time in the same place; a newer file put aside replaces the older one, and a person removes the last one"
 
 [[entry]]

@@ -201,6 +201,12 @@ fn the_quiet_hours_may_go_over_midnight() {
     ];
     for (text, quiet, loud) in rows {
         let hours = Quiet::parse(text).unwrap();
+        let shown: Vec<String> = hours
+            .to_string()
+            .split(" to ")
+            .map(str::to_string)
+            .collect();
+        assert_eq!(Quiet::parse(&shown.join("-")), Ok(hours));
         for minute in quiet {
             assert!(hours.holds(at(minute)), "{text} {minute}");
         }

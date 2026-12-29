@@ -65,6 +65,61 @@ impl Place {
     }
 }
 
+/// Whether somebody watches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Watching {
+    /// The place is free, and was never held.
+    Nobody,
+    /// The session that was watched is gone.
+    Gone,
+    /// A watcher runs for it.
+    Runs,
+    /// The session is there, and no watcher runs.
+    Idle(Idle),
+    /// Why nobody knows.
+    NotKnown(&'static str),
+}
+
+/// Why no watcher runs. The times are in seconds since the Unix epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Idle {
+    /// Nobody may be woken since then.
+    Paused(Pause, i64),
+    /// A turn failed then.
+    Failed(i64),
+    /// The session was woken then, and no turn of it has ended since.
+    Woken(i64),
+    /// It ended for another reason, or none has begun yet.
+    Ended,
+}
+
+/// Whether somebody watches the session that holds the place. Only the processes answer that: `holder` and `watcher` say whether they run. What
+/// stands in the place is only the reason. `woken` is when the session was woken last.
+pub fn watching(
+    place: Option<&Place>,
+    holder: Fact<bool>,
+    watcher: Fact<bool>,
+    woken: Option<i64>,
+) -> Watching {
+    let Some(place) = place else {
+        return Watching::Nobody;
+    };
+    if holder == Fact::Is(false) {
+        return Watching::Gone;
+    }
+    match watcher {
+        Fact::Is(true) => return Watching::Runs,
+        Fact::NotKnown(why) => return Watching::NotKnown(why),
+        Fact::Is(false) | Fact::HasNone => {}
+    }
+    Watching::Idle(match (place.paused, place.failed, woken) {
+        (Some(why), _, _) => Idle::Paused(why, place.last),
+        (None, Some(at), _) => Idle::Failed(at),
+        (None, None, Some(at)) if at >= place.last => Idle::Woken(at),
+        (None, None, _) => Idle::Ended,
+    })
+}
+
 /// A session that says something about itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asker {
@@ -134,11 +189,19 @@ pub fn step(
     let answer = match &place {
         Some(held) if mine && overtaken(held, asker, now) => {
             // Whoever only asks hears whose it is, however late.
-            let answer = match event {
-                Event::Asked | Event::Here => Answer::Mine,
-                Event::TurnEnded { .. } | Event::Paused(_) | Event::Failed => Answer::Overtaken,
+            return match event {
+                Event::Asked | Event::Here => (place, Answer::Mine),
+                // After a failed turn nobody else begins to watch.
+                Event::TurnEnded { watcher, .. }
+                    if held.failed.is_some() && held.paused.is_none() =>
+                {
+                    let watcher = Some(watcher);
+                    (place.map(|p| Place { watcher, ..p }), Answer::Mine)
+                }
+                Event::TurnEnded { .. } | Event::Paused(_) | Event::Failed => {
+                    (place, Answer::Overtaken)
+                }
             };
-            return (place, answer);
         }
         Some(_) if mine => Answer::Mine,
         _ => may_take(place.as_ref(), runs, asker, &event, now),

@@ -62,32 +62,30 @@ fn helpers_at_work_are_counted_and_programs_are_not() {
 #[test]
 fn a_person_and_the_limit_stop_the_wake_ups_and_other_ends_do_not() {
     let rows = [
-        ("StopFailure", r#""error": "rate_limit""#, Ok(Happened::Paused(Pause::Limit))),
-        ("StopFailure", r#""error": "server_error""#, Ok(Happened::Failed)),
-        ("StopFailure", r#""reason": "moon""#, Err("`error`")),
-        ("StopFailure", r#""error": "rate_limit", "agent_id": "a1""#, Ok(Happened::Nothing)),
-        ("Interrupt", r#""source": "user", "agent_id": "a1""#, Ok(Happened::Nothing)),
-        ("Stop", r#""agent_id": "a1""#, Ok(Happened::Nothing)),
-        ("StopFailure", r#""error": 7"#, Err("the input")),
+        ("StopFailure", r#""error": "rate_limit""#, Happened::Paused(Pause::Limit)),
+        ("StopFailure", r#""error": "server_error""#, Happened::Failed),
+        ("StopFailure", r#""reason": "moon""#, Happened::Failed),
+        ("StopFailure", r#""error": "rate_limit", "agent_id": "a1""#, Happened::Nothing),
+        ("Interrupt", r#""source": "user", "agent_id": "a1""#, Happened::Nothing),
+        ("Stop", r#""agent_id": "a1""#, Happened::Nothing),
+        ("StopFailure", r#""error": 7"#, Happened::Failed),
         (
             "Interrupt",
             r#""source": "user", "reason": "stop""#,
-            Ok(Happened::Paused(Pause::Stopped)),
+            Happened::Paused(Pause::Stopped),
         ),
-        ("Interrupt", r#""source": "session""#, Ok(Happened::Failed)),
-        ("Interrupt", r#""source": "system""#, Ok(Happened::Failed)),
-        ("Interrupt", r#""source": "moon""#, Err("`source`")),
-        ("Interrupt", r#""reason": "stop""#, Err("`source`")),
+        ("Interrupt", r#""source": "session""#, Happened::Failed),
+        ("Interrupt", r#""source": "system""#, Happened::Failed),
+        ("Interrupt", r#""source": "moon""#, Happened::Paused(Pause::Stopped)),
+        ("Interrupt", r#""reason": "stop""#, Happened::Paused(Pause::Stopped)),
     ];
     for (event, more, expected) in rows {
         let input = format!(
             r#"{{"session_id": "abc123", "hook_event_name": "{event}", {more}, "error_details": "{SECRET}", "last_assistant_message": "{SECRET}"}}"#
         );
-        match (heard(&input), expected) {
-            (Ok(heard), Ok(what)) => assert_eq!((heard.session.as_str(), heard.what), ("abc123", what), "{more}"),
-            (Err(why), Err(field)) => assert!(why.contains(field) && !why.contains(SECRET), "{why}"),
-            (said, _) => panic!("{more}: {said:?}"),
-        }
+        let expected: Happened = expected;
+        let heard = heard(&input).unwrap();
+        assert_eq!((heard.session.as_str(), heard.what), ("abc123", expected), "{more}");
     }
 }
 
@@ -137,7 +135,11 @@ fn an_open_question_holds_the_wake_up_back_and_an_unknown_answer_too() {
         (idle.replace("abc123", "new"), Some(0), Some(true)),
         (idle.replace("\"pid\": 2", "\"pid\": 3"), None, None),
         (idle.replace("\"pid\": 1", "\"pid\": 2"), None, None),
-        (idle.replace("\"pid\": 1", &format!("\"pid\": \"{SECRET}\"")), None, None),
+        // Another entry that can't be read spoils nothing but itself.
+        (idle.replace("\"pid\": 1", &format!("\"pid\": \"{SECRET}\"")), Some(0), Some(true)),
+        (idle.replace("\"kind\": \"interactive\"", "\"kind\": [7]"), Some(0), Some(true)),
+        (idle.replacen('[', &format!("[\"{SECRET}\", "), 1), Some(0), Some(true)),
+        (idle.replace("\"pid\": 2", "\"pid\": \"2\""), None, None),
         ("no list".into(), None, None),
         ("{}".into(), None, None),
     ];

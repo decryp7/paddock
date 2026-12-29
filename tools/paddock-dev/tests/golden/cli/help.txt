@@ -2028,17 +2028,23 @@ Options:
 === next
 Says what stands still or may do so, and what its next step is: cleared work that nobody lands, a red nightly without a fix, a free building place, a stopped landing, a red run, a change after the review, and begun work.
 
-It reads the roadmap, the landing, the running commands and the server, and changes nothing in the roadmap, on the server or in your branches.
+It reads the roadmap, the landing, the running commands and the server, and changes nothing in the roadmap, on the server or in your branches. The last lines tell about the watcher, which wakes a session of Claude Code when something stands still. A session that runs this command is watched from then on when no other one is. After an Esc it is left alone until a turn ends normally; that can be the turn of its own scheduled prompt. `git config devkit.quiet 23:00-07:00` keeps it quiet for the night.
 
 What needs a repair is named when nobody seems to work on it. The signs of work are a command that runs in the entry's checkout, the newest commit or changed file there, a CI run or a landing of its branch, and the time at which it was begun, handed to review or cleared. With a sign of the last 15 minutes nothing is said. Without one the entry stands under MAY STAND STILL, because this command can't see the helpers of a session, and after 30 minutes, 60 in review, under STANDS STILL. `git config devkit.silence 45m` sets another time, from 15m to 12h, and twice that in review. Whoever only reads or thinks for that long leaves no sign.
 
 What can't be read stands under NOT KNOWN and is never taken for an answer. Red runs are looked for on the entry's own branch, not on its trials (`trial/<branch>`). A project without a server, a nightly or a landing says so once: `git config devkit.hasno "server, landing"`. It ends with 0 when it could look, also when something stands still, and with 6 when it could read nothing.
 
-Usage: dev next [OPTIONS]
+Usage: dev next [OPTIONS] [COMMAND]
+
+Commands:
+  hook  What a hook of Claude Code starts at the end of a turn: it watches over the session
 
 Options:
       --json
           Write exactly one JSON object to standard output (errors included)
+
+      --here
+          Let this session be watched, also when another one is
 
       --why
           Print what git, the server and this machine said about what is not known. Those are foreign words, with secrets masked
@@ -2052,6 +2058,23 @@ Options:
           The Gitea server
           
           [default: https://dev.decryptology.net]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+=== next hook
+What a hook of Claude Code starts at the end of a turn: it watches over the session.
+
+It reads the input of the hooks Stop, StopFailure and Interrupt. After a Stop it goes on running and ends with 93 when the session has to be woken; the words for that are then all that stands on its standard output. In every other case it ends with 0 and prints nothing, or says on its error output what is wrong.
+
+Usage: dev next hook [OPTIONS]
+
+Options:
+      --at <SECONDS>
+          When the hook began, in seconds since 1970, as `date +%s` prints it. Without it nobody knows which of two hooks was the later one
+
+      --json
+          Write exactly one JSON object to standard output (errors included)
 
   -h, --help
           Print help (see a summary with '-h')

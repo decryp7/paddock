@@ -82,6 +82,7 @@ impl World {
             },
             without: Without::default(),
             secrets: Secrets::of([("HARBOUR_PASSWORD", SECRET)]),
+            helpers: UNSEEN,
             seen: Seen::default(),
         }
     }

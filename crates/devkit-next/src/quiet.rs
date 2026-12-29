@@ -32,11 +32,17 @@ impl Quiet {
     }
 }
 
+impl std::fmt::Display for Quiet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [from, to] = [self.from, self.to].map(|at| format!("{:02}:{:02}", at / 60, at % 60));
+        write!(f, "{from} to {to}")
+    }
+}
+
 fn minute(text: &str) -> Option<u16> {
     let (hour, minute) = text.trim().split_once(':')?;
     let number = |text: &str, below: u16| {
         let plain = text.len() == 2 && text.bytes().all(|b| b.is_ascii_digit());
-        // conformance: dropped-error — two digits are always a number; the caller says what is allowed
         let value: u16 = plain.then(|| text.parse().ok())??;
         (value < below).then_some(value)
     };

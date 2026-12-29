@@ -42,7 +42,9 @@ const REASONS: usize = 5;
 pub const FROM: &str = "From the devkit: ";
 
 /// The words that wake a session; `None`: there is no reason. They hold kinds, numbers and ages, and nothing that somebody else wrote.
-pub fn wake(why: Why<'_>, now: i64, steps: &dyn Steps) -> Option<String> {
+///
+/// `jobs` is how many jobs the session has scheduled for itself, if that is known.
+pub fn wake(why: Why<'_>, jobs: Option<usize>, now: i64, steps: &dyn Steps) -> Option<String> {
     let mut reasons = match why {
         Why::Due(due, every) => {
             let mut reasons: Vec<String> = due.findings.iter().map(|f| text(f, now)).collect();
@@ -65,8 +67,21 @@ pub fn wake(why: Why<'_>, now: i64, steps: &dyn Steps) -> Option<String> {
     if more > 0 {
         lines.push(format!("And {more} more."));
     }
+    lines.extend(prompt(jobs).map(|p| format!("Note: {p}.")));
     lines.push(steps.woken());
     Some(lines.join("\n"))
+}
+
+/// What is missing when a session has no scheduled job of its own: after a turn that failed no watcher begins, and only such a job starts the
+/// next turn. `None`: it has one.
+pub fn prompt(jobs: Option<usize>) -> Option<&'static str> {
+    match jobs {
+        Some(0) => Some(
+            "the session has no scheduled prompt of its own, so nobody notices a turn that fails",
+        ),
+        None => Some("whether the session has a scheduled prompt of its own is not known"),
+        Some(_) => None,
+    }
 }
 
 /// The page for a person or an agent.

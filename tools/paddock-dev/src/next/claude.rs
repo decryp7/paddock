@@ -7,7 +7,8 @@
 //! what is wrong: the parser's words can repeat what stood there.
 
 use devkit_next::{Fact, Pause, Session, TurnEnd};
-use serde::Deserialize;
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Deserializer};
 use std::path::Path;
 
 /// The kinds of task that are a helper at work while their status says so.
@@ -45,33 +46,47 @@ pub enum Happened {
     Nothing,
 }
 
+/// A value, or one of another form, whose content is not kept.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Part<T> {
+    Is(T),
+    Odd(IgnoredAny),
+}
+
+/// Reads a field so that one of another form spoils only itself.
+fn part<'de, D: Deserializer<'de>, T: Deserialize<'de>>(field: D) -> Result<Option<T>, D::Error> {
+    Ok(match Part::deserialize(field)? {
+        Part::Is(value) => Some(value),
+        Part::Odd(_) => None,
+    })
+}
+
 /// The fields that are read of every input.
 #[derive(Deserialize)]
 struct Input {
     session_id: String,
     hook_event_name: String,
     /// Only a helper or a teammate inside the session has one.
-    agent_id: Option<String>,
+    agent_id: Option<IgnoredAny>,
+    #[serde(default, deserialize_with = "part")]
     error: Option<String>,
+    #[serde(default, deserialize_with = "part")]
     source: Option<String>,
-}
-
-/// The lists of a `Stop`, read apart: when they have another form, the turn still ended.
-#[derive(Deserialize)]
-struct Lists {
-    background_tasks: Option<Vec<Task>>,
-    session_crons: Option<Vec<Job>>,
+    /// The lists of a `Stop`. When they have another form, the turn still ended.
+    #[serde(default, deserialize_with = "part")]
+    background_tasks: Option<Vec<Part<Task>>>,
+    #[serde(default, deserialize_with = "part")]
+    session_crons: Option<Vec<IgnoredAny>>,
 }
 
 #[derive(Deserialize)]
 struct Task {
-    #[serde(rename = "type")]
+    #[serde(rename = "type", default, deserialize_with = "part")]
     kind: Option<String>,
+    #[serde(default, deserialize_with = "part")]
     status: Option<String>,
 }
-
-#[derive(Deserialize)]
-struct Job {}
 
 /// Where the parser stopped, without its words.
 fn odd(what: &str, e: &serde_json::Error) -> String {
@@ -91,17 +106,17 @@ pub fn heard(text: &str) -> Result<Heard, String> {
     let session = Some(input.session_id).filter(|id| !id.is_empty()).ok_or("`session_id` is empty")?;
     let what = match (input.hook_event_name.as_str(), input.agent_id) {
         ("Stop" | "StopFailure" | "Interrupt", Some(_)) => Happened::Nothing,
-        ("Stop", None) => ended(text),
-        // The harness goes on by itself after the limit.
-        ("StopFailure", None) => match input.error.as_deref().ok_or("`error` is missing")? {
-            "rate_limit" => Happened::Paused(Pause::Limit),
+        ("Stop", None) => ended(input.background_tasks, input.session_crons),
+        // The harness goes on by itself after the limit. Whatever else stands there, or nothing: the turn has ended.
+        ("StopFailure", None) => match input.error.as_deref() {
+            Some("rate_limit") => Happened::Paused(Pause::Limit),
             _ => Happened::Failed,
         },
         // A pause ends with the next normal turn, and only a person who stopped this one is sure to begin another.
         ("Interrupt", None) => match input.source.as_deref() {
-            Some("user") => Happened::Paused(Pause::Stopped),
             Some("session" | "system") => Happened::Failed,
-            _ => return Err("`source` is not user, session or system".into()),
+            // Something new may be the person too.
+            _ => Happened::Paused(Pause::Stopped),
         },
         _ => return Err("`hook_event_name` is not Stop, StopFailure or Interrupt".into()),
     };
@@ -109,10 +124,7 @@ pub fn heard(text: &str) -> Result<Heard, String> {
 }
 
 /// The lists are missing when the harness could not reach them.
-fn ended(text: &str) -> Happened {
-    // conformance: dropped-error — both lists are said as not known; the parser's words could repeat what stands in them
-    let lists: Option<Lists> = serde_json::from_str(text).ok();
-    let (tasks, jobs) = lists.map_or((None, None), |l| (l.background_tasks, l.session_crons));
+fn ended(tasks: Option<Vec<Part<Task>>>, jobs: Option<Vec<IgnoredAny>>) -> Happened {
     Happened::TurnEnded {
         // says-none: the reason why it is not known.
         helpers: tasks.map_or(Fact::NotKnown("the session gave no list of its tasks that can be read"), |t| {
@@ -127,9 +139,12 @@ fn ended(text: &str) -> Happened {
 }
 
 /// A kind of task that is new here may be a helper.
-fn helpers(tasks: &[Task]) -> Fact<usize> {
+fn helpers(tasks: &[Part<Task>]) -> Fact<usize> {
     let (mut count, mut unsure) = (0, None);
     for task in tasks {
+        let Part::Is(task) = task else {
+            return Fact::NotKnown("the session has a task that can't be read");
+        };
         match task.kind.as_deref() {
             Some(kind) if HELPERS.contains(&kind) => {
                 if task.status.as_deref() == Some(AT_WORK) {
@@ -158,9 +173,13 @@ pub struct Window(Result<Row, &'static str>);
 /// The fields that are read. The session's own folder is the only text in it that a person chose.
 #[derive(Debug, Clone, Deserialize)]
 struct Row {
+    #[serde(default, deserialize_with = "part")]
     pid: Option<u32>,
+    #[serde(default, deserialize_with = "part")]
     kind: Option<String>,
+    #[serde(default, deserialize_with = "part")]
     cwd: Option<String>,
+    #[serde(default, deserialize_with = "part")]
     status: Option<String>,
 }
 
@@ -169,11 +188,22 @@ impl Window {
     pub fn of(list: Result<&str, &'static str>, pid: u32) -> Window {
         Window(list.and_then(|text| {
             // The parser's words could repeat what stands in the list.
-            let all: Vec<Row> = serde_json::from_str(text).map_err(|_| "the list of the sessions can't be read")?;
-            let mut mine = all.into_iter().filter(|row| row.pid == Some(pid));
+            let all: Vec<Part<Row>> = serde_json::from_str(text).map_err(|_| "the list of the sessions can't be read")?;
+            // One without a process that can be read may be ours, but it matters only when ours isn't there.
+            let mut odd = false;
+            let mut mine = Vec::new();
+            for row in all {
+                match row {
+                    Part::Is(row) if row.pid == Some(pid) => mine.push(row),
+                    Part::Is(row) => odd |= row.pid.is_none(),
+                    Part::Odd(_) => odd = true,
+                }
+            }
+            let mut mine = mine.into_iter();
             match (mine.next(), mine.next()) {
                 (Some(one), None) => Ok(one),
                 (Some(_), Some(_)) => Err("the session stands in the list of the sessions twice"),
+                (None, _) if odd => Err("the session is not in the list of the sessions, and one entry there can't be read"),
                 (None, _) => Err("the session is not in the list of the sessions"),
             }
         }))

@@ -5,7 +5,7 @@
 
 use super::Commands;
 use super::folder::{Folder, Outcome, Watch};
-use devkit_next::{Around, CheckIn, End, Fact, Judged, Next, Process, Quiet, Silence, Watcher, Why, wake};
+use devkit_next::{Answer, Around, CheckIn, End, Fact, Judged, Next, Process, Quiet, Silence, Watcher, Why, wake};
 use std::time::Duration;
 
 /// The time between two looks at the session and the place. A closed window waits no longer than that for the watcher.
@@ -42,6 +42,46 @@ pub trait World {
     fn rest(&self);
     /// Writes a line for somebody who asks later why it did or didn't wake.
     fn log(&self, line: &str);
+}
+
+/// How often a watcher asks again when nobody knows whether its session may be watched.
+const AGAIN: i64 = 60;
+/// How long it goes on asking. The next end of a turn brings a watcher of its own, which asks too, so these must not pile up.
+const ASKS: i64 = 30 * 60;
+
+/// Whether the session gets the place. `ask` asks for it; when the answer is not known, it is asked again each minute for half an hour.
+pub fn claim(world: &dyn World, ask: &dyn Fn() -> Result<Answer, String>) -> bool {
+    let began = world.now();
+    let mut asked: Option<i64> = None;
+    let mut noted = String::new();
+    loop {
+        for (runs, end) in [(world.session(), End::Session), (world.hook(), End::Hook)] {
+            if runs == Fact::Is(false) {
+                world.log(&format!("ends: {}", end.words()));
+                return false;
+            }
+        }
+        let now = world.now();
+        if asked.is_none_or(|at| at > now || now - at >= AGAIN) {
+            let why = match ask() {
+                Ok(Answer::Mine) => return true,
+                // That happens at each end of a turn in every other window.
+                Ok(Answer::Others | Answer::Free | Answer::MayNot | Answer::Overtaken) => return false,
+                Ok(Answer::NotKnown(why)) => why.to_string(),
+                Err(why) => why,
+            };
+            if why != noted {
+                world.log(&format!("not watched yet, and asked again each minute: {why}"));
+                noted = why;
+            }
+            asked = Some(now);
+        }
+        if now - began >= ASKS {
+            world.log("ends: for half an hour nobody knew whether this session may be watched. The next normal end of a turn asks again");
+            return false;
+        }
+        world.rest();
+    }
 }
 
 /// Watches as `me`, whom the place names, and returns the words that wake the session; `None`: it ended without a reason to wake anybody.
@@ -82,12 +122,13 @@ pub fn watch(folder: &Folder, me: Process, world: &dyn World) -> Option<String> 
             Next::Look | Next::Renew | Next::Wait => {}
         }
         if let (Some(lock), Next::Look | Next::Renew) = (&lock, next) {
+            let jobs = around.place.is().and_then(Option::as_ref).and_then(|p| p.jobs);
             settings = world.settings(settings);
             let may = || may(folder, world, &watcher);
             let text = match next {
-                Next::Renew => renew(lock, world, &may),
+                Next::Renew => renew(lock, world, jobs, &may),
                 _ if settings.quiet.is_some_and(|q| q.holds(world.minute())) => Err("these are the quiet hours".into()),
-                _ => look(lock, world, settings, watcher.began, &may, &mut note),
+                _ => look(lock, world, settings, jobs, watcher.began, &may, &mut note),
             };
             match text {
                 Ok(Some(text)) => {
@@ -109,6 +150,7 @@ fn around(folder: &Folder, world: &dyn World) -> Around {
         hook: world.hook(),
         place: match folder.place() {
             Ok(place) => Fact::Is(place),
+            // conformance: dropped-error — `./dev next` reads the same file and says it
             Err(_) => Fact::NotKnown("the file with the watched session can't be read; ./dev next says more"),
         },
     }
@@ -119,6 +161,7 @@ fn look(
     lock: &Watch<'_>,
     world: &dyn World,
     settings: Settings,
+    jobs: Option<usize>,
     began: i64,
     may: &dyn Fn() -> Result<(), String>,
     note: &mut dyn FnMut(String),
@@ -132,19 +175,19 @@ fn look(
     }
     match outcome {
         Outcome::Nothing => Ok(None),
-        Outcome::Say(due) => Ok(wake(Why::Due(&due, settings.every), now, &Commands)),
+        Outcome::Say(due) => Ok(wake(Why::Due(&due, settings.every), jobs, now, &Commands)),
         Outcome::NotNow(_, why) => Err(why),
     }
 }
 
-fn renew(lock: &Watch<'_>, world: &dyn World, may: &dyn Fn() -> Result<(), String>) -> Result<Option<String>, String> {
+fn renew(lock: &Watch<'_>, world: &dyn World, jobs: Option<usize>, may: &dyn Fn() -> Result<(), String>) -> Result<Option<String>, String> {
     may()?;
     let now = world.now();
     // It is the last chance before the harness ends the watcher, so it also wakes when the record can't be written.
     if let Err(why) = lock.renewed(now) {
         world.log(&why);
     }
-    Ok(wake(Why::Renewed, now, &Commands))
+    Ok(wake(Why::Renewed, jobs, now, &Commands))
 }
 
 /// Whether the session may be woken now, asked right before it. The look itself took a while, so everything is looked at again.

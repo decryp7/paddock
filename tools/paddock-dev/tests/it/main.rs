@@ -119,6 +119,7 @@ mod merge_one_path;
 mod merge_reland;
 mod merged_intake;
 mod next;
+mod next_hook;
 mod node_caches_guard;
 mod old_versions;
 mod one_wait_for_a_lock;

@@ -122,7 +122,7 @@ impl Record {
     }
 
     /// When somebody was woken last.
-    pub(crate) fn woken(&self) -> Option<i64> {
+    pub fn woken(&self) -> Option<i64> {
         self.woken
     }
 }

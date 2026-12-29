@@ -235,7 +235,7 @@ fn a_wake_up_says_who_speaks_why_and_what_to_do() {
     let every = CheckIn::parse("1h30m").unwrap();
     let said = |findings: Vec<Finding>, check_in| {
         let due = Due { findings, check_in };
-        wake(Why::Due(&due, every), NOW, &Tool)
+        wake(Why::Due(&due, every), Some(1), NOW, &Tool)
     };
     let red = |entry| Finding {
         kind: Kind::Red { entry, run: 50 },
@@ -267,6 +267,12 @@ fn a_wake_up_says_who_speaks_why_and_what_to_do() {
     let many = said((1..9).map(red).collect(), false).unwrap();
     assert_eq!(many.matches("Reason: ").count(), 5);
     assert!(many.ends_with("\nAnd 3 more.\nRun next."), "{many}");
-    let renewed = wake(Why::Renewed, NOW, &Tool).unwrap();
-    assert!(renewed.starts_with(FROM) && renewed.contains("Reason: the watch is renewed"));
+    let renewed = |jobs| wake(Why::Renewed, jobs, NOW, &Tool).unwrap();
+    assert!(renewed(Some(1)).starts_with(FROM));
+    assert!(
+        renewed(Some(1)).ends_with("Reason: the watch is renewed, as every 23 hours.\nRun next.")
+    );
+    // Without a prompt of its own nobody goes on after a turn that failed.
+    assert!(renewed(Some(0)).contains("\nNote: the session has no scheduled prompt of its own"));
+    assert!(renewed(None).contains("scheduled prompt of its own is not known.\nRun next."));
 }

@@ -16,6 +16,8 @@ struct Made {
     /// Since when a run is red, in minutes.
     red: Option<i64>,
     settings: fn(i64) -> Settings,
+    /// Happens while the look is under way.
+    during: fn(&Folder, i64),
     /// Happens at each rest.
     then: fn(&Folder, i64),
     log: RefCell<Vec<String>>,
@@ -45,6 +47,7 @@ impl World for Made {
         (self.settings)(self.ran())
     }
     fn judged(&self, _silence: Silence) -> Judged {
+        (self.during)(&self.folder, self.ran());
         let red = self.red.filter(|at| *at <= self.ran());
         let kind = Kind::Red { entry: 7, run: 50 };
         Judged {
@@ -101,6 +104,7 @@ fn made(dir: &tempfile::TempDir) -> Made {
         may: YES,
         red: None,
         settings: |_| Settings::default(),
+        during: |_, _| (),
         then: |_, _| (),
         log: RefCell::default(),
     }
@@ -284,11 +288,13 @@ fn what_holds_a_wake_up_back_only_delays_it() {
 fn it_looks_again_right_before_it_wakes() {
     let dir = tempfile::tempdir().unwrap();
     let mut world = made(&dir);
-    // The session is asked last. Whoever asks it before the place is looked at again would wake here.
-    world.session = |m| Fact::Is(m < 30);
-    world.settings = |_| Settings::default();
+    world.during = |f, m| {
+        if m == 30 {
+            change(f, Event::Paused(Pause::Stopped))
+        }
+    };
     let (at, reasons, log) = run(&world);
-    assert_eq!((at, reasons.len()), (30, 0), "{log}");
+    assert_eq!((at, reasons.len()), (31, 0), "{log}");
 }
 
 /// The harness ends it after a day without a word. It has itself renewed before that, in the quiet hours too.
@@ -327,9 +333,73 @@ fn it_is_renewed_before_the_day_is_over() {
 fn only_the_holder_of_the_lock_wakes() {
     let dir = tempfile::tempdir().unwrap();
     let mut world = made(&dir);
-    world.session = |m| Fact::Is(m < 200);
+    world.session = |m| Fact::Is(m < 40);
     let other = world.folder.clone();
     let _held = other.watch().unwrap().unwrap();
     let (ran, reasons, _) = run(&world);
-    assert_eq!((ran, reasons.len()), (200, 0));
+    assert_eq!((ran, reasons.len()), (40, 0));
+}
+
+/// Nobody knows for a while whether the session may be watched, for example because `claude` gave no list.
+#[test]
+fn it_asks_again_until_somebody_knows_whether_it_may_watch() {
+    type Row = (&'static str, fn(i64) -> Result<Answer, String>, bool, i64, &'static str);
+    let rows: [Row; 6] = [
+        ("at once", |_| Ok(Answer::Mine), true, 0, ""),
+        ("another's", |_| Ok(Answer::Others), false, 0, ""),
+        (
+            "later",
+            |m| {
+                Ok(if m < 3 {
+                    Answer::NotKnown("claude gave no list")
+                } else {
+                    Answer::Mine
+                })
+            },
+            true,
+            3,
+            "claude gave no list",
+        ),
+        (
+            "a full disk",
+            |m| {
+                if m < 3 {
+                    Err("place.json can't be written".into())
+                } else {
+                    Ok(Answer::Mine)
+                }
+            },
+            true,
+            3,
+            "can't be written",
+        ),
+        (
+            "a newer turn",
+            |m| Ok(if m < 3 { Answer::NotKnown("lost") } else { Answer::Overtaken }),
+            false,
+            3,
+            "lost",
+        ),
+        ("never", |_| Ok(Answer::NotKnown("lost")), false, 30, "ends: for half an hour"),
+    ];
+    for (name, answer, expected, ran, why) in rows {
+        let dir = tempfile::tempdir().unwrap();
+        let world = made(&dir);
+        assert_eq!((claim(&world, &|| answer(world.ran())), world.ran()), (expected, ran), "{name}");
+        let log = world.log.borrow();
+        let said = log.iter().filter(|l| l.contains(why)).count();
+        assert_eq!(
+            (log.is_empty(), said),
+            (why.is_empty(), usize::from(!why.is_empty())),
+            "{name}: {log:?}"
+        );
+    }
+    for (gone, why) in [("session", "the session is gone"), ("hook", "ended the hook")] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut world = made(&dir);
+        let field = if gone == "session" { &mut world.session } else { &mut world.hook };
+        *field = |m| Fact::Is(m < 2);
+        assert!(!claim(&world, &|| Ok(Answer::NotKnown("lost"))) && world.ran() == 2, "{gone}");
+        assert!(world.log.borrow().last().unwrap().contains(why), "{gone}");
+    }
 }

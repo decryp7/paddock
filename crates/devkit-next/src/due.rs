@@ -6,7 +6,8 @@ use crate::record::Record;
 const MINUTE: i64 = 60;
 /// How long after a finding was said it is said again, as long as it stands there.
 pub(crate) const AGAIN: i64 = 120 * MINUTE;
-/// The time between two wakings, of whatever kind. It is the only brake for all findings together, and it ends by the clock alone: a number
+/// The time between two wakings. Only a renewal doesn't wait for it, because the harness would end the watcher; the next waking keeps this
+/// distance from the renewal. It is the only brake for all findings together, and it ends by the clock alone: a number
 /// for each day was used up by findings that come and go, and then nothing at all was said until the next day.
 const PAUSE: i64 = 15 * MINUTE;
 

@@ -1,6 +1,8 @@
 //! Which session is watched.
 
-use devkit_next::{Answer, Asker, Event, Fact, Pause, Place, Process, Unread, step};
+use devkit_next::{
+    Answer, Asker, Event, Fact, Idle, Pause, Place, Process, Unread, Watching, step, watching,
+};
 
 const NOW: i64 = 1_798_423_200;
 const WHY: &str = "lost";
@@ -341,6 +343,132 @@ fn an_older_event_changes_nothing() {
     assert_eq!(here(EARLIER, LATER, true), Mine);
     assert_eq!(here(month, LATER, true), Mine);
     assert_eq!(here(LATER, EARLIER, false), Mine);
+}
+
+/// A turn that ended before the failed one is told after it. No other watcher begins, so its own may stay, and the failure stays known.
+#[test]
+fn a_late_turn_end_may_watch_after_a_failed_one() {
+    let me = Asker {
+        at: Some(EARLIER),
+        ..asker("tide", 7)
+    };
+    let failed = Place {
+        last: LATER,
+        failed: Some(NOW),
+        ..held()
+    };
+    let told = |place: &Place, event| step(Some(place.clone()), Fact::Is(true), &me, event, NOW);
+    let watched = Place {
+        watcher: Some(WATCHER),
+        ..failed.clone()
+    };
+    assert_eq!(
+        told(&failed, ended(Fact::Is(0))),
+        (Some(watched), Answer::Mine)
+    );
+    let paused = Place {
+        paused: Some(Pause::Stopped),
+        ..failed
+    };
+    let same = (Some(paused.clone()), Answer::Overtaken);
+    assert_eq!(told(&paused, ended(Fact::Is(0))), same);
+}
+
+/// The processes decide, and what the place says is only the reason.
+#[test]
+fn whether_somebody_watches_is_asked_of_the_processes() {
+    let (runs, gone) = (|| Fact::Is(true), || Fact::Is(false));
+    let lost = || Fact::NotKnown(WHY);
+    let calm = held();
+    let failed = Place {
+        failed: Some(NOW - 5),
+        ..held()
+    };
+    let paused = Place {
+        paused: Some(Pause::Limit),
+        ..failed.clone()
+    };
+    let before = Some(EARLIER - 1);
+    let rows = [
+        ("free", None, gone(), gone(), None, Watching::Nobody),
+        (
+            "closed",
+            Some(&paused),
+            gone(),
+            runs(),
+            None,
+            Watching::Gone,
+        ),
+        ("runs", Some(&calm), runs(), runs(), before, Watching::Runs),
+        // The one of the turn before.
+        (
+            "still runs",
+            Some(&failed),
+            runs(),
+            runs(),
+            None,
+            Watching::Runs,
+        ),
+        (
+            "holder lost",
+            Some(&calm),
+            lost(),
+            runs(),
+            None,
+            Watching::Runs,
+        ),
+        (
+            "watcher lost",
+            Some(&failed),
+            runs(),
+            lost(),
+            None,
+            Watching::NotKnown(WHY),
+        ),
+        (
+            "paused",
+            Some(&paused),
+            runs(),
+            gone(),
+            Some(NOW),
+            Watching::Idle(Idle::Paused(Pause::Limit, EARLIER)),
+        ),
+        (
+            "failed",
+            Some(&failed),
+            runs(),
+            gone(),
+            Some(NOW),
+            Watching::Idle(Idle::Failed(NOW - 5)),
+        ),
+        (
+            "woken, and nothing followed",
+            Some(&calm),
+            runs(),
+            gone(),
+            Some(EARLIER),
+            Watching::Idle(Idle::Woken(EARLIER)),
+        ),
+        (
+            "crashed",
+            Some(&calm),
+            runs(),
+            gone(),
+            before,
+            Watching::Idle(Idle::Ended),
+        ),
+        (
+            "none began",
+            Some(&calm),
+            runs(),
+            Fact::HasNone,
+            None,
+            Watching::Idle(Idle::Ended),
+        ),
+    ];
+    for (name, place, holder, watcher, woken, expected) in rows {
+        assert_eq!(watching(place, holder, watcher, woken), expected, "{name}");
+    }
 }
 
 /// The whole text. Whoever has to change it raises the number of the format: an older devkit takes an unknown field for damage.

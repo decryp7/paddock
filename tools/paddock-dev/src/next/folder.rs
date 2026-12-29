@@ -22,6 +22,9 @@ use std::time::Duration;
 
 const PLACE: &str = "place.json";
 const RECORD: &str = "record.json";
+const LOG: &str = "log.txt";
+/// A log that is longer goes to `log.txt.old`, over the one before, so both together stay below 1 MiB.
+const LONG: u64 = 500 * 1024;
 /// More than either file ever holds. A longer one is damaged.
 const MOST: u64 = 1024 * 1024;
 
@@ -39,10 +42,13 @@ struct Machine {
     presence: fn(ProcessId) -> Presence,
     /// Writes a file whole or not at all.
     write: fn(&Path, &str) -> Result<(), String>,
-    /// How long somebody who looks at a screen waits for another change of the place, which takes a moment. The end of a turn and a pause
-    /// wait for as long as the holder of the lock may live: an idle session has no next one that could repair a lost one.
+    /// How long somebody who looks at a screen waits for another change of the place, which takes a moment.
     person: Duration,
 }
+
+/// How long the end of a turn and a pause wait for another change of the place. An idle session has no next one that could repair a lost one.
+/// The harness has to let the hook run for longer than this.
+pub const HOOK_WAITS: Duration = Duration::from_secs(600);
 
 const REAL: Machine = Machine {
     presence: ProcessId::presence_near,
@@ -107,7 +113,7 @@ impl Folder {
         let lock = self.dir.join("place.lock");
         let wait = LockWait::new(&lock, "`./dev next`");
         let wait = match event {
-            Event::TurnEnded { .. } | Event::Paused(_) | Event::Failed => wait,
+            Event::TurnEnded { .. } | Event::Paused(_) | Event::Failed => wait.at_most(HOOK_WAITS),
             Event::Asked | Event::Here => wait.at_most(self.machine.person),
         };
         let _lock = wait.take(say).map_err(|e| e.to_string())?;
@@ -178,6 +184,49 @@ impl Folder {
             }
         }
         Ok(found)
+    }
+
+    /// What was said, for somebody who only looks; `None`: nothing yet. It changes nothing.
+    ///
+    /// # Errors
+    /// The record can't be used.
+    pub fn said(&self) -> Result<Option<Record>, String> {
+        match read(&self.dir.join(RECORD), Record::parse) {
+            Found::Missing | Found::Useless(Unread::Older) => Ok(None),
+            Found::Is(record) => Ok(Some(record)),
+            Found::Useless(why) => Err(format!("{RECORD} can't be used: {why}")),
+            Found::NotKnown(why) => Err(why),
+        }
+    }
+
+    /// Writes `text` into the log, with the time `now` and this process.
+    ///
+    /// # Errors
+    /// The log can't be written.
+    pub fn log(&self, now: i64, text: &str) -> Result<(), String> {
+        let path = self.dir.join(LOG);
+        let write = || {
+            let long = match there(path.symlink_metadata()) {
+                There::Yes(file) => file.len() > LONG,
+                There::No => false,
+                There::NotKnown(e) => return Err(e),
+            };
+            if long {
+                std::fs::rename(&path, self.dir.join(format!("{LOG}.old")))?;
+            }
+            let at = jiff::Timestamp::from_second(now).map_err(std::io::Error::other)?;
+            // One line for each entry, so that the last line is the last entry.
+            paddock_env::append_line(&path, format!("{at} [{}] {}", std::process::id(), text.replace('\n', " | ")))
+        };
+        write().map_err(|e| format!("{LOG} can't be written: {e}"))
+    }
+
+    /// The last line of the log; `None`: nothing was written yet.
+    ///
+    /// # Errors
+    /// The log can't be read.
+    pub fn last_line(&self) -> Result<Option<String>, String> {
+        last_line(&self.dir.join(LOG))
     }
 
     /// Where the file `name` goes that can't be used. The next one takes its place, so there is never more than one of each.
@@ -285,6 +334,29 @@ fn runs(holder: Presence) -> Fact<bool> {
     }
 }
 
+/// The last line of the file at `path`, of which only the end is read; `None`: the file is missing or empty.
+///
+/// # Errors
+/// It can't be read.
+pub fn last_line(path: &Path) -> Result<Option<String>, String> {
+    use std::io::{Seek, SeekFrom};
+    const END: u64 = 8 * 1024;
+    let read = || {
+        let mut file = match there(std::fs::File::open(path)) {
+            There::Yes(file) => file,
+            There::No => return Ok(None),
+            There::NotKnown(e) => return Err(e),
+        };
+        let long = file.metadata()?.len();
+        file.seek(SeekFrom::Start(long.saturating_sub(END)))?;
+        let mut bytes = Vec::new();
+        file.take(END).read_to_end(&mut bytes)?;
+        let text = String::from_utf8_lossy(&bytes);
+        Ok(text.lines().rfind(|l| !l.trim().is_empty()).map(str::to_string))
+    };
+    read().map_err(|e| format!("{} can't be read: {e}", path.display()))
+}
+
 fn is_there(path: &Path) -> Result<bool, String> {
     match there(path.symlink_metadata()) {
         There::Yes(_) => Ok(true),
@@ -312,6 +384,15 @@ fn read<T>(path: &Path, parse: fn(&str) -> Result<T, Unread>) -> Found<T> {
         Ok(it) => Found::Is(it),
         Err(newer @ Unread::Newer) => not_known(&newer),
         Err(why) => Found::Useless(why),
+    }
+}
+
+/// Whether `process` runs.
+pub fn runs_now(process: Process) -> Fact<bool> {
+    match id(process).presence_near() {
+        Presence::Running => Fact::Is(true),
+        Presence::Gone => Fact::Is(false),
+        Presence::Unknown => Fact::NotKnown("the system doesn't say whether it runs"),
     }
 }
 
