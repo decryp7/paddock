@@ -45,6 +45,9 @@ mod sample_tests;
 pub mod schedule;
 pub mod seen;
 mod step_begin;
+pub mod test_times;
+#[cfg(test)]
+mod test_times_tests;
 pub mod trace;
 pub mod warnings;
 pub mod watch;
