@@ -24,7 +24,7 @@ const NUMBER: &str = "CLAUDE_CODE_SESSION_ID";
 ///
 /// The session may have gone to another folder, one that is gone since or another repository, and `./dev` belongs to the folder it runs in. So
 /// the line goes to the project first, and there to the top of the checkout: a session may have begun in a folder below it. When it can't, it
-/// ends with 1, which stops no turn, and says so in a file of this person, because there is no project to keep it in.
+/// ends with 1, which stops no turn, and says why in a file of this person, because there is no project to keep it in.
 ///
 /// Every other error is kept with the project ([`super::folder::Folder::heard`]). All its windows share that file, and a watcher writes there
 /// for hours. So the line empties it, and everybody writes at its end. It is emptied by `true` and not by `:`, with which some shells end with 2
@@ -35,7 +35,8 @@ pub const LINE: &str = concat!(
     "d=\"${PADDOCK_PREPUSH_STATE:-$(git rev-parse --path-format=absolute --git-common-dir)/paddock-pre-push}/next\"; } 2>/dev/null || ",
     "{ h=\"${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}\"; mkdir -p \"$h\"; ",
     // says-none: the shell line says that the project was not found.
-    "echo \"$(date '+%d %b %H:%M'): no project is at CLAUDE_PROJECT_DIR, which is '$p'\" >\"$h/next-hook.err\"; exit 1; }; ",
+    "echo \"$(date '+%d %b %H:%M'): no project is at CLAUDE_PROJECT_DIR, which is '$p': $(cd \"$p/\" 2>&1 && git rev-parse --show-toplevel 2>&1)\" ",
+    ">\"$h/next-hook.err\"; exit 1; }; ",
     "mkdir -p \"$d\"; e=\"$d/hook.err\"; true >\"$e\"; ",
     "t=$(./dev next hook --at \"$at\" --shell \"$s\" 2>>\"$e\"); ",
     "case \"$?:$t\" in \"93:From the devkit: \"*) printf '%s\\n' \"$t\" >&2; exit 2;; 0:*) exit 0;; *) exit 1;; esac",

@@ -447,13 +447,13 @@ fn the_line_goes_to_the_project_first() {
     // It stops no turn, and the next look says it.
     let nowhere = rig.side("nowhere");
     let no_checkout = rig.side("home");
-    let rows: [(Option<&Path>, &str); 4] = [
-        (None, "''"),
-        (Some(Path::new("")), "''"),
-        (Some(&nowhere), "nowhere'"),
-        (Some(&no_checkout), "home'"),
+    let rows: [(Option<&Path>, &str, &str); 4] = [
+        (None, "'': ", "not a git repository"),
+        (Some(Path::new("")), "'': ", "not a git repository"),
+        (Some(&nowhere), "nowhere': ", "cd: "),
+        (Some(&no_checkout), "home': ", "not a git repository"),
     ];
-    for (value, shown) in rows {
+    for (value, shown, why) in rows {
         let odd = |sh: &mut TestCommand| {
             match value {
                 Some(value) => sh.env("CLAUDE_PROJECT_DIR", value),
@@ -463,7 +463,7 @@ fn the_line_goes_to_the_project_first() {
         said(rig.hook_from("", odd, "")).is(1, "");
         let next = rig.next(&[]);
         assert!(
-            next.contains("no project is at CLAUDE_PROJECT_DIR") && next.contains(shown),
+            next.contains("no project is at CLAUDE_PROJECT_DIR") && next.contains(shown) && next.contains(why),
             "{next}"
         );
     }
