@@ -145,14 +145,16 @@ pub fn classes_for(workflow: &str, read: ReadWorkflow<'_>, os: Option<&str>) -> 
 }
 
 fn classify_all(labels: &[String], classes: &mut BTreeSet<RunnerClass>) {
-    for l in labels {
-        let l = l.to_ascii_lowercase();
-        if l.contains("macos") {
-            classes.insert(RunnerClass::Macos);
-        }
-        if l.contains("windows") {
-            classes.insert(RunnerClass::Windows);
-        }
+    classes.extend(labels.iter().filter_map(|l| class_of(l)));
+}
+
+/// The kind of runner that a job asks for with `label`; `None` for a Linux one, or for a word that names no system.
+pub fn class_of(label: &str) -> Option<RunnerClass> {
+    let l = label.to_ascii_lowercase();
+    if l.contains("macos") {
+        Some(RunnerClass::Macos)
+    } else {
+        l.contains("windows").then_some(RunnerClass::Windows)
     }
 }
 

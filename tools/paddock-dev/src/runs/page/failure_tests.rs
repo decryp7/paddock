@@ -1,5 +1,5 @@
 use super::super::super::machines::{Machines, RedTest};
-use super::super::super::report::{Cause, Chain, Link};
+use super::super::super::report::{Cause, Chain, Link, Machine};
 use super::super::sample::{drawn, job as one_job, read, report};
 use super::*;
 use crate::ci_runs::infra::{CHECKOUT_LOST_WHAT, DISK_ACCESS_WHAT};
@@ -39,7 +39,7 @@ fn with_tests(names: &[String]) -> RedJob {
         test: t.clone(),
         ran: at(i),
     };
-    let said = |t: &String| (t.rsplit(' ').next().unwrap().into(), vec![format!("src/a.rs:1:1 of {t}")]);
+    let said = |t: &String| (t.clone(), vec![format!("src/a.rs:1:1 of {t}")]);
     RedJob {
         failed: names.to_vec(),
         red_at: names.iter().enumerate().map(red_at).collect(),
@@ -54,6 +54,7 @@ fn names(n: usize) -> Vec<String> {
 
 fn run(red: Vec<RedJob>) -> RedRun {
     RedRun {
+        kept: Ok(vec!["run-test-results".into()]),
         jobs: red.len(),
         cancelled: 0,
         going: 0,
@@ -340,4 +341,105 @@ fn the_job_that_decided_comes_first_and_the_others_by_their_end() {
 /// Where the heading of each job stands in `text`.
 fn headings(text: &str) -> [(usize, &'static str); 4] {
     ["late", "unknown", "early", "decided"].map(|name| (text.find(&format!("{name} failed\n")).unwrap(), name))
+}
+
+/// Run 13712: nothing but tests that passed at their second try, and the page gave no reason at all.
+#[test]
+fn a_test_that_passed_at_its_second_try_says_what_it_said_at_the_first() {
+    let j = with_tests(&names(1));
+    let j = RedJob {
+        flaky: j.failed.clone(),
+        failed: Vec::new(),
+        ..j
+    };
+    let said = j.said.values().next().unwrap()[0].clone();
+    let text = read(&section(&failures(j, &not_asked())));
+    assert!(text.contains("(passed at a second try; at the first it said this)"), "{text}");
+    assert!(text.contains(&said), "{text}");
+}
+
+/// Runs 13705 and 13687: the log ends in the middle of a test, so there is no first error to read in it.
+#[test]
+fn a_cut_or_missing_log_sends_nobody_to_the_log() {
+    let of = |j: RedJob| read(&section(&failures(j, &not_asked())));
+    let cut = RedJob {
+        error: Ok(FirstError::NotFound("first error not found".into())),
+        tests_cut: Some("a nextest run has no summary".into()),
+        ..red(1)
+    };
+    let gone = RedJob {
+        error: Err("the server has no log of it".into()),
+        ..red(1)
+    };
+    for text in [of(cut.clone()), of(gone)] {
+        assert!(
+            text.contains("What to do: The log does not hold it. Look into what else the run kept: run-test-results."),
+            "{text}"
+        );
+        assert!(!text.contains("read the first error"), "{text}");
+    }
+    assert!(of(red(1)).contains("Open the log and read the first error."));
+    let could_not = RedJob {
+        ending: Ending::NotMeasured,
+        ..red(1)
+    };
+    assert!(of(could_not).contains("Make possible what it names above"));
+    // What the run kept is not known, or is nothing.
+    let mut report = report(vec![one_job("tests", Outcome::Failed)]);
+    for (kept, words) in [
+        (Err("no answer".into()), "What else the run kept is not known: no answer"),
+        (Ok(Vec::new()), "The run kept no other file, so run the job again."),
+        (Ok(names(7)), " and 2 more."),
+    ] {
+        let run = RedRun {
+            kept,
+            ..run(vec![cut.clone()])
+        };
+        report.failures = of_run(&run);
+        let text = read(&section(&report));
+        assert!(text.contains(words), "{text}");
+    }
+}
+
+fn of_run(run: &RedRun) -> Known<Vec<Failure>> {
+    super::of(run, &not_asked(), |_| Some(JobAt(0)), &Secrets::default())
+}
+
+/// A job that only reports another's failure needs that one again, and a healthy machine needs nobody to look at it.
+#[test]
+fn a_fault_of_the_machines_has_the_step_of_that_fault() {
+    let step = |fault| {
+        let j = RedJob {
+            fault: Ok(fault),
+            ..red(1)
+        };
+        read(&section(&failures(j, &not_asked())))
+    };
+    let disk = step(Fault::Infra(DISK_ACCESS_WHAT));
+    assert!(
+        disk.contains("disk access (docs/dev-setup.md, Mac CI runner), then rerun that job alone"),
+        "{disk}"
+    );
+    let follows = step(Fault::Infra(crate::ci_runs::infra::FOLLOW_ON_WHAT));
+    assert!(
+        follows.contains("failed jobs once (`./dev ci rule54` does this itself)."),
+        "{follows}"
+    );
+}
+
+/// Runs 13333 and 13367 failed on Windows, and the reader's machine was a Mac.
+#[test]
+fn the_next_step_names_the_system_the_job_ran_on() {
+    let on = |label: &'static str| {
+        let mut report = failures(with_tests(&names(1)), &not_asked());
+        report.jobs[0].machine = Ok(Some(Machine {
+            name: "box".into(),
+            labels: vec![label.into()],
+        }));
+        read(&section(&report))
+    };
+    assert!(on("windows-latest").contains("on a Windows machine (./dev ci run-test --os windows does it on ours)"));
+    assert!(on("ubuntu-latest").contains("on a Linux machine (./dev ci run-test --os linux does it on ours)"));
+    assert!(on("macos-latest").contains("Run this one test on a Mac, fix"));
+    assert!(on("odd").contains("on your own machine"));
 }

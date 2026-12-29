@@ -2,8 +2,9 @@
 
 use super::super::log::{BadEnd, Ending, RedJob, RedRun};
 use super::super::machines::AtRed;
-use super::super::report::{Error, FailedTest, Failure, Job, JobAt, Moment, Outcome, Report, Round, Tests, ToDo, look};
+use super::super::report::{Error, FailedTest, Failure, Job, JobAt, MachineFault, Moment, Outcome, Report, Round, Tests, ToDo, look};
 use super::{clock, folded, known, list, not_known, paragraph, with, words};
+use crate::ci_runs::dispatch::{self, RunnerClass};
 use crate::ci_runs::infra::Fault;
 use crate::ci_runs::step_log::{FirstError, is_rustc_error};
 use crate::shown::{Known, Shown, count, log_text, safe, said};
@@ -16,6 +17,8 @@ const MOST: usize = 160 << 10;
 const WHOLE: usize = 20;
 /// So many times at which tests failed are shown with their machines.
 const TIMES: usize = 3;
+/// So many files that the run kept are named.
+const KEPT: usize = 5;
 
 /// Why each red job of `red` is red. `machines` is how the machines were, for each of these jobs in their order, and `at` finds a job in the
 /// report. A red job that the report does not have makes the whole answer unknown: it must not be left out without a word.
@@ -34,12 +37,12 @@ pub fn of(
             Ok(all) => all.get(i).map(Vec::as_slice).ok_or("nobody looked at them for this job"),
             Err(why) => Err(why.as_str()),
         };
-        Ok(failure(j, job, machines, secrets))
+        Ok(failure(j, job, machines, &red.kept, secrets))
     };
     red.red.iter().enumerate().map(one).collect()
 }
 
-fn failure(j: &RedJob, job: JobAt, machines: Result<&[AtRed], &str>, secrets: &Secrets) -> Failure {
+fn failure(j: &RedJob, job: JobAt, machines: Result<&[AtRed], &str>, kept: &Result<Vec<String>, String>, secrets: &Secrets) -> Failure {
     let line = |text: &str| log_text(secrets, text);
     let error = match &j.error {
         Ok(FirstError::Cause(text)) => Ok(Error::Why(line(text))),
@@ -85,8 +88,16 @@ fn failure(j: &RedJob, job: JobAt, machines: Result<&[AtRed], &str>, secrets: &S
             Ok(fault @ Fault::RunnerNotKnown(_)) => Err(line(&fault.to_string())),
             Ok(fault) => {
                 let said = fault.to_string();
-                Ok(Some(line(said.strip_prefix("infra: ").unwrap_or(&said))))
+                Ok(fault.way_out().map(|next| MachineFault {
+                    what: line(said.strip_prefix("infra: ").unwrap_or(&said)),
+                    next: line(next),
+                }))
             }
+            Err(why) => Err(line(why)),
+        },
+        kept: match kept {
+            _ if j.error.is_ok() && j.tests_cut.is_none() => Ok(Vec::new()),
+            Ok(names) => Ok(names.iter().map(|n| safe(secrets, n)).collect()),
             Err(why) => Err(line(why)),
         },
         todo: todo(j),
@@ -94,10 +105,8 @@ fn failure(j: &RedJob, job: JobAt, machines: Result<&[AtRed], &str>, secrets: &S
 }
 
 fn tests(j: &RedJob, secrets: &Secrets) -> Tests {
-    let failed = |(i, t): (usize, &String)| {
-        // `<binary> <test>`: a panic names the test alone.
-        let said = j.said.get(t.rsplit(' ').next().unwrap_or(t));
-        let said = said.into_iter().flatten().map(|l| log_text(secrets, l));
+    let one = |(i, t): (usize, &String)| {
+        let said = j.said_of(t).iter().map(|l| log_text(secrets, l));
         FailedTest {
             name: safe(secrets, t),
             said: if i < WHOLE {
@@ -107,9 +116,11 @@ fn tests(j: &RedJob, secrets: &Secrets) -> Tests {
             },
         }
     };
+    let mut all: Vec<FailedTest> = j.failed.iter().chain(&j.flaky).enumerate().map(one).collect();
+    let flaky = all.split_off(j.failed.len());
     Tests {
-        failed: j.failed.iter().enumerate().map(failed).collect(),
-        flaky: j.flaky.iter().map(|t| safe(secrets, t)).collect(),
+        failed: all,
+        flaky,
         more: j.tests_cut.as_deref().map(|why| log_text(secrets, why)),
     }
 }
@@ -157,18 +168,60 @@ fn todo(j: &RedJob) -> ToDo {
 }
 
 /// The next step for each kind.
-fn next(f: &Failure) -> &'static str {
+fn next(f: &Failure, job: &Job) -> Html {
     let (failed, flaky) = f.tests.as_ref().map_or((0, 0), |t| (t.failed.len(), t.flaky.len()));
-    match f.todo {
-        ToDo::Test if failed == 0 && flaky > 0 => "The test does not always pass. Find what it races with and remove that, then push once.",
-        ToDo::Test if failed > 1 => "Run these tests on your own machine, fix what they found, then push once.",
-        ToDo::Test => "Run this one test on your own machine, fix what it found, then push once.",
-        ToDo::Build => "Build it on your own machine, fix the first error, then push once.",
-        ToDo::Lint => "Run the same check on your own machine and fix what it lists, then push once.",
-        ToDo::Hung => "Nothing moved any more, or a limit was reached. Find out what it did last before you run it again.",
-        ToDo::Network => "Another server did not answer; your change is not the cause. Run this job again.",
-        ToDo::Machine => "The machine gave up; your change is not the cause. Look at the machine, then run the job again.",
-        ToDo::NotKnown => "Open the log and read the first error.",
+    // Without its machine the page can't name another system; the job's own line says why.
+    let labels = job.machine.as_ref().ok().and_then(Option::as_ref).map_or(&[][..], |m| &m.labels);
+    let linux = |l: &Shown| ["ubuntu", "linux"].iter().any(|name| l.as_str().contains(name));
+    // Where, and how to do it on one of ours. The Mac that takes jobs is somebody's own computer, so it is not named.
+    let (on, ours) = match labels.iter().find_map(|l| dispatch::class_of(l.as_str())) {
+        Some(RunnerClass::Windows) => ("on a Windows machine", " (./dev ci run-test --os windows does it on ours)"),
+        Some(RunnerClass::Macos) => ("on a Mac", ""),
+        None if labels.iter().any(linux) => ("on a Linux machine", " (./dev ci run-test --os linux does it on ours)"),
+        None => ("on your own machine", ""),
+    };
+    let fault = f.machine_fault.as_ref().ok().and_then(Option::as_ref);
+    let cut = f.tests.as_ref().map_or(true, |t| t.more.is_some()) && !matches!(f.error, Ok(Error::Why(_)));
+    match (f.todo, fault) {
+        (ToDo::Test, _) if failed == 0 && flaky > 0 => {
+            words("The test does not always pass. Find what it races with and remove that, then push once.")
+        }
+        (ToDo::Test, _) => {
+            let which = if failed > 1 { "these tests" } else { "this one test" };
+            words(format!("Run {which} {on}{ours}, fix what you find, then push once."))
+        }
+        (ToDo::Build, _) => words(format!("Build it {on}, fix the first error, then push once.")),
+        (ToDo::Lint, _) => words(format!("Run the same check {on} and fix what it lists, then push once.")),
+        (ToDo::Hung, _) => words("Nothing moved any more, or a limit was reached. Find out what it did last before you run it again."),
+        (ToDo::Network | ToDo::Machine, Some(fault)) => {
+            [words("Your change is not the cause. Next step: "), said(&fault.next), words(".")].into()
+        }
+        (ToDo::Network | ToDo::Machine, None) => words("Your change is not the cause. Look at the machine, then run the job again."),
+        (ToDo::NotKnown, _) if job.outcome == Outcome::NotMeasured => words("Make possible what it names above, then run it again."),
+        (ToDo::NotKnown, _) if cut => [words("The log does not hold it. "), kept(&f.kept)].into(),
+        (ToDo::NotKnown, _) => words("Open the log and read the first error."),
+    }
+}
+
+/// Where else to look when the log does not say it.
+fn kept(files: &Known<Vec<Shown>>) -> Html {
+    match files {
+        Ok(files) if files.is_empty() => words("The run kept no other file, so run the job again."),
+        Ok(files) => {
+            let mut out: Html = words("Look into what else the run kept: ");
+            for (i, name) in files.iter().take(KEPT).enumerate() {
+                out.push(words(if i > 0 { ", " } else { "" }));
+                out.push(said(name));
+            }
+            if files.len() > KEPT {
+                out.push(words(format!(" and {} more", files.len() - KEPT)));
+            }
+            out.push(words(
+                ". They stand below the jobs on the run's own page. If they don't say it either, run the job again.",
+            ));
+            out
+        }
+        Err(why) => [words("Run the job again. What else the run kept is "), not_known(why)].into(),
     }
 }
 
@@ -257,9 +310,9 @@ fn job_box(report: &Report, f: &Failure, form: Form) -> Html {
     out.push(paragraph([words("The step that ended it: "), known(&f.step, said)]));
     out.push(error(f, short));
     if let Ok(Some(fault)) = &f.machine_fault {
-        out.push(paragraph([words("The machines were at fault: "), said(fault)]));
+        out.push(paragraph([words("The machines were at fault: "), said(&fault.what)]));
     }
-    out.push(with("p", look::TO_DO, [Html::fixed("<b>What to do:</b> "), words(next(f))]));
+    out.push(with("p", look::TO_DO, [Html::fixed("<b>What to do:</b> "), next(f, job)]));
     out.push(tests_of(f, form));
     if form.rest {
         out.push(machines_of(&f.machines));
@@ -333,7 +386,8 @@ fn tests_of(f: &Failure, form: Form) -> Html {
         out.push(paragraph([words("More may have failed: "), said(why)]));
     }
     let failed = tests.failed.iter().map(|t| (&t.name, t.said.as_slice(), ""));
-    let flaky = tests.flaky.iter().map(|t| (t, &[][..], " (passed at a second try)"));
+    let flaky = tests.flaky.iter();
+    let flaky = flaky.map(|t| (&t.name, t.said.as_slice(), " (passed at a second try; at the first it said this)"));
     let mut each = failed.chain(flaky);
     let whole = |(name, lines, how): (&Shown, &[Shown], &'static str)| -> Html {
         let lines = lines
