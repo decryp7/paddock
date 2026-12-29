@@ -48,6 +48,7 @@ static BUILT: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^dev: buil
 
 /// A step that looks for room says so at once and each minute, and at the end how long it took. A short wait has only the line of its end.
 static ROOM: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^run: (.+?) waits for room: ").ok());
+// says-none: the words of the step that waited, read here
 static ROOM_OVER: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^(?:::warning::)?run: (.+?) (?:waited (\d+) s for room\b|no room after (\d+) s: )").ok());
 
