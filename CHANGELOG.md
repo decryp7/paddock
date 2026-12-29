@@ -4,6 +4,12 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The code of the old landing is gone (roadmap 1556)
+
+- `./dev queue`, `./dev pr`, the label file `.gitea/labels.toml` and `./dev ci triage --members` no longer exist. `./dev land` lands branches one after the other, and the roadmap says where
+  each one stands. The labels and pull requests on the server stay as they are; nothing reads them any more.
+- The tool's own clone (`ci_runs::tool_clone`) and the dispatch that keeps its run (`ci_runs::held_dispatch`), which trials and rule 54 use, stand on their own, and CI runs their tests.
+
 ### A proof with a guard taken out doesn't run on the Mac (roadmap 1556)
 
 - `./dev ci run-test --os macos` refuses a `measure/*` branch, and so does the job itself when somebody starts it by hand. The macOS runner is the user's own Mac. `./dev ci rule54` refuses

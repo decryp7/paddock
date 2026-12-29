@@ -147,7 +147,6 @@ mod declared {
             ("notices", "scripts/notices.sh", "app:dyno"),
             ("generated-bindings", "ui/projects/paddock-ui/src/generated/health.ts", "crates"),
             ("templates", "templates/brief-template.toml", "paddock-dev"),
-            ("gitea-labels", ".gitea/labels.toml", "paddock-dev"),
         ];
         for (name, file, reader) in cases {
             let all = inputs();

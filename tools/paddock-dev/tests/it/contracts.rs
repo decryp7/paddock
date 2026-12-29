@@ -750,8 +750,7 @@ fn the_root_agents_md_links_the_rules_and_carries_every_common_doc_block_verbati
     }
 }
 
-/// The branch ledger (docs/plans/merge-queue.md): pull requests are the ledger, so opening or updating one must start no CI
-/// run. No workflow listens on `pull_request` or `pull_request_target`; branches and trains run by dispatch. The `on:` keys
+/// Branches run by dispatch, so opening or updating a pull request starts no CI run: no workflow listens on `pull_request` or `pull_request_target`; branches and trains run by dispatch. The `on:` keys
 /// are read by C100's workflow parser, so every form (`on: [push, pull_request]`, a mapping, a list) is seen.
 #[test]
 fn no_workflow_runs_on_a_pull_request() {
@@ -767,7 +766,7 @@ fn no_workflow_runs_on_a_pull_request() {
     }
     assert!(
         found.is_empty(),
-        "these workflows run on pull requests, which the ledger opens for every branch: {found:?}"
+        "these workflows run on pull requests, while branches run by dispatch: {found:?}"
     );
 }
 

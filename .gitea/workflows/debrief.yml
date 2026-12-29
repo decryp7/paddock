@@ -3,8 +3,8 @@
 # input, or a global one); Debrief is not a leg of ci.yml because its gates span three OS, real-app smoke tests and the
 # installers.
 #
-# Branch runs (a manual dispatch; there is no pull_request trigger: pull requests are the branch ledger, docs/plans/
-# merge-queue.md, and start no run) are the checks: Rust (Linux and macOS), plugin SDK, licences, frontend. A full run adds the real-app smoke tests on three OS and the installers (Paddock rule 3: the slow legs run on the
+# Branch runs (a manual dispatch; there is no pull_request trigger) are
+# the checks: Rust (Linux and macOS), plugin SDK, licences, frontend. A full run adds the real-app smoke tests on three OS and the installers (Paddock rule 3: the slow legs run on the
 # combined result). There are no browser tests (decision 938 of 2026-12-23; git keeps them at fec45d056d). Full runs are pushes to main, debrief-v* tags
 # (which also publish the Gitea release and the moving debrief-latest release the app's updater reads), the nightly run and
 # a manual run with `bundles: true` (the plan job's `full` output). A full run builds the installers only on a debrief-v* tag, a manual run

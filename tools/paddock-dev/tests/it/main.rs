@@ -136,7 +136,6 @@ mod plan_reach;
 mod port_claim;
 mod port_retire;
 mod ported;
-mod pr;
 mod pre_push;
 mod process_env;
 mod recorded;

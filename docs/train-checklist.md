@@ -1,6 +1,6 @@
 # The integrator's train checklist (ADR 0098)
 
-Built by hand today; the merge queue does the same through CI (docs/plans/merge-queue.md). Everything runs in the integrator's own
+Everything runs in the integrator's own
 locked worktree, never in the main checkout (rule 2).
 
 1. **Before approval, the trial.** `./dev ci dispatch ci.yml --trial <branch> --max <duration>` merges the branch onto the open

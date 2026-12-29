@@ -288,11 +288,6 @@ files = ["ci-image/**"]
 reaches = ["project:ci-image", "project:ui", "project:tools"]
 
 [[input]]
-name = "gitea-labels"
-files = ["/.gitea/labels.toml"]
-reaches = ["project:paddock-dev"]
-
-[[input]]
 name = "workflow-templates"
 files = [".gitea/workflow-templates/**"]
 reaches = ["project:conformance", "project:crates"]

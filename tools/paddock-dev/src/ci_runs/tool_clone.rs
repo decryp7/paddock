@@ -39,7 +39,7 @@ pub fn real_gitea_look() -> (Box<dyn crate::health::Reacher>, Box<dyn crate::wai
     (Box::new(crate::health::CurlReach), Box::new(crate::wait::SystemClock::new()))
 }
 
-/// git in the queue's own clone, as queue-bot.
+/// git in the tool's own clone, as queue-bot (the name its commits have had from the start).
 pub struct ToolClone {
     /// The clone the merges are made in.
     pub root: PathBuf,
@@ -47,7 +47,7 @@ pub struct ToolClone {
     pub trusted: Option<PathBuf>,
     /// The explicit URL of the repository (`origin` is set to it, whatever the job's checkout says).
     pub url: String,
-    /// The token for the push (and the fetch with `authed_fetch`); `None` for a queue that cannot push.
+    /// The token for the push (and the fetch with `authed_fetch`); `None` for a clone that never pushes.
     pub token: Option<String>,
     /// Whether fetch and clone also get the token (a private repository); the default reads without it.
     pub authed_fetch: bool,
@@ -64,8 +64,8 @@ pub struct ToolClone {
     pub planner: PlannerFn,
     /// When a git command is ended: when nothing of it moves, also at a silent server ([`crate::git_env::NEVER_WAITS`]).
     pub limits: paddock_proc::Limits,
-    /// How long a push waits while Gitea is down ([`crate::health::hold_gitea`]): the calling command's own `--max`. `None` (the queue,
-    /// the member gate: they try again on their next turn) sends the push at once, as before.
+    /// How long a push waits while Gitea is down ([`crate::health::hold_gitea`]): the calling command's own `--max`. `None` (a caller that
+    /// tries again by itself) sends the push at once, as before.
     pub push_hold: Option<Duration>,
     /// The look and clock of that hold; [`real_gitea_look`] outside the tests.
     pub gitea_look: GiteaLookFn,
@@ -97,7 +97,7 @@ impl CloneHold {
 }
 
 impl ToolClone {
-    /// The queue's clone of `url` under `scratch` (made once, then fetched into), and a worktree of `main` beside it for the
+    /// The tool's clone of `url` under `scratch` (made once, then fetched into), and a worktree of `main` beside it for the
     /// planner. Nothing here is the job's own checkout, and nothing in it ever runs.
     pub fn open(url: &str, scratch: &Path, token: Option<String>, authed_fetch: bool, allow_file: bool) -> Result<ToolClone, String> {
         ToolClone::open_waiting(url, scratch, token, authed_fetch, allow_file, None)
@@ -177,7 +177,7 @@ impl ToolClone {
         }
     }
 
-    /// A checkout that is not the queue's clone (the integrator's member worktree), to push from through the same runner: the token
+    /// A checkout that is not the tool's clone (the integrator's member worktree), to push from through the same runner: the token
     /// reaches the push child alone through the scoped askpass program in `scratch`, and nothing else of the environment is cleared
     /// beyond [`scrub`]. A local-path `url` (no `://`) is allowed as the `file` transport, as git itself allows a direct one.
     pub fn for_checkout(root: &Path, url: &str, scratch: &Path, token: Option<String>) -> ToolClone {
@@ -247,7 +247,7 @@ impl ToolClone {
     /// environment of the one child it runs for.
     fn ensure_askpass(&self) -> Result<(), String> {
         let path = self.scratch.join("askpass.sh");
-        // Production code, not a test fixture: git runs this script as GIT_ASKPASS in the real queue.
+        // Production code, not a test fixture: git runs this script as GIT_ASKPASS for the real push.
         let body =
             "#!/bin/sh\ncase \"$1\" in\n  Username*) echo queue-bot ;;\n  *) printf '%s\\n' \"$PADDOCK_QUEUE_PUSH_TOKEN\" ;;\nesac\n";
         std::fs::write(&path, body).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
@@ -307,7 +307,7 @@ impl ToolClone {
         crate::git::push_settled(&failed, reference, sha, has)
     }
 
-    pub(crate) fn run_in(&self, dir: Option<&Path>, kind: Child, args: &[&str]) -> Result<(bool, String), String> {
+    fn run_in(&self, dir: Option<&Path>, kind: Child, args: &[&str]) -> Result<(bool, String), String> {
         let out = self.ended(dir, kind, args)?;
         let (mut text, said) = crate::git::answer(&out)?;
         if !out.success() {
@@ -316,7 +316,7 @@ impl ToolClone {
         Ok((out.success(), text))
     }
 
-    pub(crate) fn git(&self, args: &[&str]) -> Result<(bool, String), String> {
+    fn git(&self, args: &[&str]) -> Result<(bool, String), String> {
         self.run_in(None, Child::Local, args)
     }
 
@@ -342,26 +342,13 @@ impl ToolClone {
         .map_err(|e| self.redact(&e))
     }
 
-    pub(crate) fn ok(&self, args: &[&str]) -> Result<String, String> {
+    fn ok(&self, args: &[&str]) -> Result<String, String> {
         let (ok, out) = self.git(args)?;
         if ok {
             Ok(out)
         } else {
             Err(format!("git {} failed: {}", args.join(" "), out.trim()))
         }
-    }
-
-    pub(crate) fn ok_kind(&self, kind: Child, args: &[&str]) -> Result<String, String> {
-        let (ok, out) = self.run_in(None, kind, args)?;
-        if ok {
-            Ok(out)
-        } else {
-            Err(format!("git {} failed: {}", args.first().unwrap_or(&""), self.redact(out.trim())))
-        }
-    }
-
-    pub(crate) fn fetch_kind(&self) -> Child {
-        if self.authed_fetch { Child::Authed } else { Child::Local }
     }
 }
 
@@ -371,7 +358,7 @@ fn ident() -> [String; 4] {
     ["-c".into(), "user.name=queue-bot".into(), "-c".into(), mail]
 }
 
-/// The planner child: `plan <main> <head>` in `trusted`, without the queue's token (`parent`: the names of this process's
+/// The planner child: `plan <main> <head>` in `trusted`, without a token (`parent`: the names of this process's
 /// environment).
 pub fn planner_command(me: &Path, trusted: &Path, main: &str, head: &str, parent: &[String]) -> std::process::Command {
     let mut c = paddock_proc::command(me);
@@ -380,7 +367,7 @@ pub fn planner_command(me: &Path, trusted: &Path, main: &str, head: &str, parent
     c
 }
 
-/// The planner as a child of this tool in `trusted` (a checkout of main), without the queue's token.
+/// The planner as a child of this tool in `trusted` (a checkout of main), without a token.
 pub fn run_planner(trusted: &Path, main: &str, head: &str) -> Result<serde_json::Value, String> {
     let me = crate::tool_cache::self_exe().map_err(|e| format!("cannot find this program: {e}"))?;
     let parent: Vec<String> = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()).collect();

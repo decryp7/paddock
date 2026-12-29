@@ -44,8 +44,6 @@
 //!   bound to their agent ([`worktree`], ADR 0083).
 //! - `roadmap [init|add|edit|move|start|hand-back|back|cleared|done|show|check|find|ask|answered]`: the one place for decisions, work and
 //!   todos ([`roadmap`], over the crate `devkit-roadmap`); `worktree add` and `drop` and `land` write into it by themselves.
-//! - `pr open|label|list|sync|plan-status`: the branch ledger on Gitea draft pull requests with labels, and plan rows checked
-//!   against it ([`pr`], docs/plans/merge-queue.md).
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
@@ -136,12 +134,10 @@ pub mod plan_since;
 pub mod plan_whole_tree;
 pub mod port;
 pub mod port_retire;
-pub mod pr;
 pub mod pre_push;
 pub mod prerequisites;
 pub mod probe;
 pub mod process_env;
-pub mod queue;
 pub mod registers;
 pub mod registrations;
 pub mod release_isolation;

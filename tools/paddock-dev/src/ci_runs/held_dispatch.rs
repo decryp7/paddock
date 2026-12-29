@@ -8,7 +8,7 @@ use std::path::Path;
 /// How a dispatch ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Sent {
-    /// Dispatched, and the run that carries this dispatch's token is `run`: the handle the queue holds (ER-51).
+    /// Dispatched, and the run that carries this dispatch's token is `run`: the handle the caller holds (ER-51).
     Yes {
         /// The run's id.
         run: u64,
@@ -26,7 +26,7 @@ pub enum Sent {
     Lost(String),
 }
 
-/// Where and how the queue dispatches: the server, its checkout (the workflow files and the guards' register) and the bounds.
+/// Where and how a held dispatch is sent: the server, its checkout (the workflow files and the guards' register) and the bounds.
 pub struct HeldDispatch<'a> {
     /// Gitea, the repository and the token.
     pub target: dispatch::Target<'a>,
@@ -54,9 +54,9 @@ pub enum Posted {
     },
 }
 
-/// The dispatch of the queue, the same path as `./dev ci dispatch`: the landing base, the dispatch guards ([`dispatch_guards::check_train`],
+/// The dispatch, the same path as `./dev ci dispatch`: the landing base, the dispatch guards ([`dispatch_guards::check_train`],
 /// with no override), a `dispatch_id` token, the wait for a free runner, the send ([`post_held`]), and the run that carries the token
-/// ([`dispatch::find_run`]): the handle the tick records. A service that stays down or a busy runner is a busy answer (nothing sent).
+/// ([`dispatch::find_run`]): the handle the caller holds. A service that stays down or a busy runner is a busy answer (nothing sent).
 pub fn dispatch_held(
     http: &mut dyn Http,
     d: &HeldDispatch<'_>,
@@ -111,7 +111,7 @@ pub fn post_held(
     req.inputs = with_id;
     let Some(id) = id else {
         return Err(format!(
-            "{workflow} declares no {} input: the queue would not find the run it starts (ER-51); nothing was sent. Next step: add the input and its run-name line",
+            "{workflow} declares no {} input: nobody would find the run it starts (ER-51); nothing was sent. Next step: add the input and its run-name line",
             dispatch::DISPATCH_ID
         ));
     };

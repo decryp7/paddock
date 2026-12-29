@@ -49,7 +49,6 @@ const TRAIN_CODE: &[(&str, usize, &str)] = &[
         "the old-base block of a train member (audit 2b)",
     ),
     ("tools/paddock-dev/src/pre_push/mod.rs", 1, "the push's candidate bases (audit 2b)"),
-    ("tools/paddock-dev/src/queue/ports.rs", 1, "the parked merge queue (audit item 1)"),
     (
         "crates/paddock-approvals/src/stage.rs",
         1,

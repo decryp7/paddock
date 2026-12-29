@@ -88,12 +88,6 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
         "`delete_branch`, the one delete of a local branch; it asks",
     ),
     (
-        "queue/real.rs",
-        BRANCH,
-        1,
-        "does not ask: only our copy of a server branch, which the next fetch brings back",
-    ),
-    (
         "ci_host/kept_clone.rs",
         EMPTY,
         2,
