@@ -477,7 +477,7 @@ fn the_written_form_of_the_record_is_fixed() {
     }
     assert_eq!(
         record.unwrap().render().unwrap(),
-        r#"{"format":1,"kept":{"findings":{"red 7 50":{"begun":1000,"said":1300}},"woken":2200,"checkedIn":2200}}"#
+        r#"{"format":1,"kept":{"findings":{"red 7 50":{"begun":1000,"said":1300}},"woken":2200,"checkedIn":2200,"looked":2200}}"#
     );
 }
 

@@ -1,11 +1,12 @@
-use super::{Look, asker, look, settings, zoned};
+use super::{asker, settings, zoned};
 use crate::ci_runs::{SERVER, time::now_secs};
 use crate::cmd::roadmap::Here;
 use crate::cmd::{Flow, Io};
+use crate::git::Git;
 use crate::next::claude::{Claude, Happened, heard};
 use crate::next::folder::{Folder, runs_now};
 use crate::next::session::{Own, all_run, between, me};
-use crate::next::watch::{PAUSE, Settings, World, claim, watch};
+use crate::next::watch::{Looked, PAUSE, Settings, World, claim, look, watch};
 use crate::worktree::git::Repo;
 use devkit_next::{Answer, Event, Fact, Judged, Silence, TurnEnd, helpers};
 use paddock_cli::CliError;
@@ -13,6 +14,8 @@ use paddock_proc::ProcessId;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Read;
+use std::sync::mpsc::{Receiver, channel};
+use std::thread::JoinHandle;
 /// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
 #[allow(dead_code)]
 pub const ORDER: u32 = 10;
@@ -95,7 +98,7 @@ fn hear(args: Args) -> Result<Option<String>, String> {
         env,
         repo,
         log: &log,
-        noted: RefCell::default(),
+        under_way: RefCell::default(),
     };
     let ask = || {
         let window = real.own.window(&real.env);
@@ -123,30 +126,32 @@ struct Real<'a> {
     before: Vec<ProcessId>,
     end: TurnEnd,
     log: &'a dyn Fn(&str),
-    /// What was wrong at the last look, by its kind: the same line every five minutes hides the others.
-    noted: RefCell<HashMap<&'static str, String>>,
+    under_way: RefCell<Option<UnderWay>>,
 }
 
-impl Real<'_> {
-    fn note(&self, kind: &'static str, line: String) {
-        let mut noted = self.noted.borrow_mut();
-        if noted.get(kind) != Some(&line) {
-            if !line.is_empty() {
-                (self.log)(&line);
-            }
-            noted.insert(kind, line);
-        }
-    }
+/// A look that somebody began. Nobody waits for its thread: it ends with this process at the latest.
+struct UnderWay {
+    thread: JoinHandle<()>,
+    /// `None`: the watcher doesn't want the answer any more.
+    answer: Option<Receiver<Looked>>,
+}
 
-    fn look(&self, silence: Silence) -> Result<Look, CliError> {
-        let here = Here::open()?;
-        let session = Claude {
-            end: Fact::Is(self.end.clone()),
-            window: &self.own.window(&self.env),
-        };
-        let helpers = helpers(&session, here.now.secs);
-        look(&here, (SERVER, crate::ci_server::REPO), silence, helpers)
-    }
+/// What stands still, as the watcher of the session `own` sees it.
+fn judged(own: &Own, env: &HashMap<String, String>, end: TurnEnd, silence: Silence) -> Result<Judged, String> {
+    let here = Here::open().map_err(|e| e.text())?;
+    let session = Claude {
+        end: Fact::Is(end),
+        window: &own.window(env),
+    };
+    let helpers = helpers(&session, here.now.secs);
+    let look = super::look(&here, (SERVER, crate::ci_server::REPO), silence, helpers);
+    look.map(|l| l.judged).map_err(|e| e.text())
+}
+
+fn minute() -> u16 {
+    zoned(now_secs()).map_or(0, |t| {
+        u16::from(t.hour().unsigned_abs()) * 60 + u16::from(t.minute().unsigned_abs())
+    })
 }
 
 impl World for Real<'_> {
@@ -155,9 +160,7 @@ impl World for Real<'_> {
     }
 
     fn minute(&self) -> u16 {
-        zoned(now_secs()).map_or(0, |t| {
-            u16::from(t.hour().unsigned_abs()) * 60 + u16::from(t.minute().unsigned_abs())
-        })
+        minute()
     }
 
     fn session(&self) -> Fact<bool> {
@@ -168,27 +171,40 @@ impl World for Real<'_> {
         all_run(&self.before)
     }
 
-    fn settings(&self, last: Settings) -> Settings {
-        let (set, wrong) = settings(&self.repo.git(), last, |_| ());
-        let wrong: Vec<String> = wrong
-            .iter()
-            .map(|(key, why)| format!("{key} keeps its last value: {why}"))
-            .collect();
-        self.note("settings", wrong.join("; "));
-        set
+    fn begin(&self, last: Settings) {
+        let mut under_way = self.under_way.borrow_mut();
+        if let Some(before) = under_way.as_mut().filter(|u| !u.thread.is_finished()) {
+            // It hangs, and a second one would too. Until it ends there is no answer, which counts as one that comes too late.
+            before.answer = None;
+            return;
+        }
+        let (tell, answer) = channel();
+        let (own, env, end, root) = (self.own.clone(), self.env.clone(), self.end.clone(), self.repo.primary.clone());
+        let look = move || {
+            let set = || {
+                let (set, wrong) = settings(&Git::new(&root), last, |_| ());
+                let wrong = wrong.iter().map(|(key, why)| format!("{key} keeps its last value: {why}"));
+                (set, wrong.collect::<Vec<_>>().join("; "))
+            };
+            let looked = look(&minute, set, |silence| judged(&own, &env, end, silence));
+            // conformance: dropped-error — nobody waits for the answer any more
+            let _ = tell.send(looked);
+        };
+        *under_way = match std::thread::Builder::new().name("look".into()).spawn(look) {
+            Ok(thread) => Some(UnderWay {
+                thread,
+                answer: Some(answer),
+            }),
+            Err(e) => {
+                (self.log)(&format!("the look can't begin: {e}"));
+                None
+            }
+        };
     }
 
-    fn judged(&self, silence: Silence) -> Judged {
-        match self.look(silence) {
-            Ok(look) => {
-                self.note("look", String::new());
-                look.judged
-            }
-            Err(e) => {
-                self.note("look", format!("only the check-in is left: {}", e.text()));
-                Judged::default()
-            }
-        }
+    fn looked(&self) -> Option<Looked> {
+        // conformance: dropped-error — no answer yet; one that never comes counts as too late in the end
+        self.under_way.borrow().as_ref()?.answer.as_ref()?.try_recv().ok()
     }
 
     fn may_wake(&self) -> Fact<bool> {

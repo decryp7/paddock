@@ -170,6 +170,7 @@ fn a_watcher_ends_when_nobody_would_hear_it() {
             process: ME,
             began: BEGAN,
             looked: looked.map(|ago| now - ago * MIN),
+            renewing: (ran >= 23 * 60).then_some(BEGAN + 23 * 60 * MIN),
         };
         let around = Around {
             session: session.clone(),
@@ -229,4 +230,28 @@ fn the_quiet_hours_may_go_over_midnight() {
     for text in odd {
         assert!(Quiet::parse(text).is_err(), "{text}");
     }
+}
+
+/// It sleeps with the machine for as long as that takes, and tries for half an hour after it.
+#[test]
+fn the_time_to_be_renewed_counts_from_the_first_try() {
+    let new = Watcher {
+        process: ME,
+        began: BEGAN,
+        looked: None,
+        renewing: None,
+    };
+    let around = Around {
+        session: Fact::Is(true),
+        hook: Fact::Is(true),
+        place: place(Some(ME), None),
+    };
+    assert_eq!(new.at(BEGAN + (23 * 60 - 1) * MIN), new);
+    let woke_up = BEGAN + 60 * 60 * MIN;
+    let first = new.at(woke_up);
+    assert_eq!(first.next(&around, woke_up), Next::Renew);
+    let later = woke_up + 29 * MIN;
+    assert_eq!(first.at(later).next(&around, later), Next::Renew);
+    let over = woke_up + 30 * MIN;
+    assert_eq!(first.at(over).next(&around, over), Next::End(End::Over));
 }

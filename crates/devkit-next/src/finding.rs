@@ -169,6 +169,14 @@ pub struct Judged {
 }
 
 impl Judged {
+    /// What is left of a look that failed as a whole, for the reason `why`: nothing is known, so nothing that stood there is gone.
+    pub fn unread(why: &'static str) -> Judged {
+        let mut judged = Judged::default();
+        judged.miss(What::Roadmap, None, why);
+        judged.miss(What::Nightly, None, why);
+        judged
+    }
+
     /// Counts `fact`, and notes when it is not known.
     fn look<T>(&mut self, fact: &Fact<T>, what: What, entry: Option<u32>) {
         self.read += usize::from(fact.is().is_some());

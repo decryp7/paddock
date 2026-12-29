@@ -214,6 +214,7 @@ fn a_session_is_watched_until_esc_and_woken_when_something_is_due() {
     let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     let before = record["kept"]["checkedIn"].as_i64().unwrap() - 7_200;
     record["kept"]["checkedIn"] = before.into();
+    record["kept"]["looked"] = before.into();
     std::fs::write(&file, record.to_string()).unwrap();
     let woken = rig.done(&input("Stop", ""));
     assert_eq!(woken.code, Some(2), "{}: {}", woken.err, rig.log());

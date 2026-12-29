@@ -16,8 +16,17 @@ struct Made {
     /// Since when a run is red, in minutes.
     red: Option<i64>,
     settings: fn(i64) -> Settings,
-    /// Happens while the look is under way.
-    during: fn(&Folder, i64),
+    /// When the look began that is under way. It takes so many minutes.
+    began: Cell<i64>,
+    takes: fn(i64) -> i64,
+    /// Happens while a look is under way, at this minute.
+    during: (i64, fn(&Made)),
+    /// How many looks there were.
+    looks: Cell<usize>,
+    /// Ended by [`Made::during`].
+    gone: Cell<&'static str>,
+    /// Another watcher has the right to wake until this minute.
+    held: RefCell<Option<(i64, paddock_proc::InstanceLock)>>,
     /// Happens at each rest.
     then: fn(&Folder, i64),
     log: RefCell<Vec<String>>,
@@ -38,28 +47,45 @@ impl World for Made {
         u16::try_from((22 * 60 + self.ran()) % (24 * 60)).unwrap()
     }
     fn session(&self) -> Fact<bool> {
-        (self.session)(self.ran())
+        match self.gone.get() {
+            "session" => Fact::Is(false),
+            _ => (self.session)(self.ran()),
+        }
     }
     fn hook(&self) -> Fact<bool> {
-        (self.hook)(self.ran())
+        match self.gone.get() {
+            "hook" => Fact::Is(false),
+            _ => (self.hook)(self.ran()),
+        }
     }
-    fn settings(&self, _last: Settings) -> Settings {
-        (self.settings)(self.ran())
+    fn begin(&self, _last: Settings) {
+        self.began.set(self.ran());
+        self.looks.set(self.looks.get() + 1);
     }
-    fn judged(&self, _silence: Silence) -> Judged {
-        (self.during)(&self.folder, self.ran());
-        let red = self.red.filter(|at| *at <= self.ran());
+    fn looked(&self) -> Option<Looked> {
+        let began = self.began.get();
+        if self.ran() == self.during.0 {
+            (self.during.1)(self);
+        }
+        if self.ran() < began + (self.takes)(began) {
+            return None;
+        }
+        // The facts are those of its beginning.
+        let red = self.red.filter(|at| *at <= began);
         let kind = Kind::Red { entry: 7, run: 50 };
-        Judged {
+        let judged = Judged {
             findings: red.map(|_| Finding { kind, since: None }).into_iter().collect(),
             ..Judged::default()
-        }
+        };
+        let settings = || ((self.settings)(self.ran()), String::new());
+        Some(look(&|| self.minute(), settings, |_| Ok(judged)))
     }
     fn may_wake(&self) -> Fact<bool> {
         (self.may)(self.ran())
     }
     fn rest(&self) {
         self.now.set(self.now.get() + MIN);
+        self.held.borrow_mut().take_if(|(until, _)| *until <= self.ran());
         (self.then)(&self.folder, self.ran());
     }
     fn log(&self, line: &str) {
@@ -104,7 +130,12 @@ fn made(dir: &tempfile::TempDir) -> Made {
         may: YES,
         red: None,
         settings: |_| Settings::default(),
-        during: |_, _| (),
+        began: Cell::new(0),
+        takes: |_| 0,
+        during: (-1, |_| ()),
+        looks: Cell::new(0),
+        gone: Cell::new(""),
+        held: RefCell::default(),
         then: |_, _| (),
         log: RefCell::default(),
     }
@@ -210,7 +241,35 @@ fn it_ends_without_a_word_when_nobody_would_hear_it() {
 #[test]
 fn what_holds_a_wake_up_back_only_delays_it() {
     type Change = (&'static str, fn(&mut Made), i64, &'static str);
-    let rows: [Change; 5] = [
+    let rows: [Change; 7] = [
+        (
+            "session not known",
+            |w| {
+                w.session = |m| {
+                    if m < 47 {
+                        Fact::NotKnown("the system is silent")
+                    } else {
+                        Fact::Is(true)
+                    }
+                }
+            },
+            50,
+            "the system is silent",
+        ),
+        (
+            "hook not known",
+            |w| {
+                w.hook = |m| {
+                    if m < 47 {
+                        Fact::NotKnown("the system is silent")
+                    } else {
+                        Fact::Is(true)
+                    }
+                }
+            },
+            50,
+            "the system is silent",
+        ),
         (
             "open question",
             |w| w.may = |m| Fact::Is(m >= 47),
@@ -283,18 +342,142 @@ fn what_holds_a_wake_up_back_only_delays_it() {
     }
 }
 
-/// An Esc in the middle of the look: the look says that something is due, and the place says no.
+/// The check-in is due, and what happens in the last moment of the look forbids to say it.
 #[test]
 fn it_looks_again_right_before_it_wakes() {
+    type Row = (&'static str, fn(&Made), &'static str);
+    let rows: [Row; 5] = [
+        ("session", |w| w.gone.set("session"), "the session is gone"),
+        ("hook", |w| w.gone.set("hook"), "the harness ended the hook"),
+        ("Esc", |w| change(&w.folder, Event::Paused(Pause::Stopped)), "the session is paused"),
+        (
+            "newer",
+            |w| change(&w.folder, turn(Process { pid: 81, started: 1 })),
+            "a newer watcher",
+        ),
+        ("damaged", |w| w.folder.damage_for_test(), "nobody knows which session"),
+    ];
+    for (name, then, why) in rows {
+        let dir = tempfile::tempdir().unwrap();
+        let mut world = made(&dir);
+        world.during = (30, then);
+        world.session = |m| Fact::Is(m < 31);
+        let (at, reasons, _) = run(&world);
+        assert_eq!((at, reasons.len()), (31, 0), "{name}");
+        let log = world.log.borrow();
+        let said = |l: &String| l.starts_with("wakes nobody: ") && l.contains(why);
+        assert!(log.iter().any(said), "{name}: {log:?}");
+    }
+}
+
+/// The look goes on beside the watcher, which sees everything else meanwhile.
+#[test]
+fn a_long_look_hides_nothing_and_an_old_one_is_not_used() {
+    type Change = (&'static str, fn(&mut Made), i64, Vec<&'static str>);
+    let check_in = || vec!["check-in, 30 minutes are over."];
+    let rows: [Change; 5] = [
+        (
+            "the window is closed",
+            |w| (w.takes, w.session) = (|_| 50, |m| Fact::Is(m < 3)),
+            3,
+            vec![],
+        ),
+        ("slow", |w| w.takes = |at| if at == 30 { 2 } else { 0 }, 32, check_in()),
+        (
+            "the quiet hours begin",
+            |w| {
+                w.takes = |at| if at == 30 { 2 } else { 0 };
+                w.settings = |_| Settings {
+                    quiet: Quiet::parse("22:31-23:00").ok(),
+                    ..Settings::default()
+                }
+            },
+            62,
+            check_in(),
+        ),
+        (
+            // The red run is an old story.
+            "the machine sleeps",
+            |w| {
+                (w.red, w.takes) = (Some(1), |at| if at == 10 { 1 } else { 0 });
+                w.during = (11, |w| w.now.set(w.now.get() + 540 * MIN));
+            },
+            551,
+            check_in(),
+        ),
+        // Those that began at 5, 12, 19 and 26: each is given up 6 minutes later.
+        ("each hangs", |w| w.takes = |at| if at == 0 { 0 } else { 1_000 }, 32, check_in()),
+    ];
+    for (name, set, ran, expected) in rows {
+        let dir = tempfile::tempdir().unwrap();
+        let mut world = made(&dir);
+        set(&mut world);
+        let (at, reasons, _) = run(&world);
+        assert_eq!((at, reasons), (ran, expected.iter().map(|r| r.to_string()).collect()), "{name}");
+        if ran == 32 {
+            // The time is read when the look is over.
+            let said = world.folder.said().unwrap().unwrap();
+            assert_eq!(
+                (said.checked_in(), said.looked()),
+                (Some(NOW + 32 * MIN), Some(NOW + 32 * MIN)),
+                "{name}"
+            );
+        }
+        let old = world.log.borrow().iter().filter(|l| l.contains("longer than 5 minutes")).count();
+        assert_eq!(old, usize::from(name == "the machine sleeps" || name == "each hangs"), "{name}");
+    }
+    // Before any look has ended nobody knows whether there is a check-in at all.
     let dir = tempfile::tempdir().unwrap();
     let mut world = made(&dir);
-    world.during = |f, m| {
-        if m == 30 {
-            change(f, Event::Paused(Pause::Stopped))
-        }
+    (world.takes, world.session) = (|_| 1_000, |m| Fact::Is(m < 60));
+    assert_eq!(run(&world).0, 60);
+}
+
+/// A turn ends each minute, and each end begins a new watcher.
+#[test]
+fn busy_turns_share_one_look_every_five_minutes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut world = made(&dir);
+    let next = |m: i64| Process {
+        pid: 100 + u32::try_from(m).unwrap(),
+        started: 1,
     };
-    let (at, reasons, log) = run(&world);
-    assert_eq!((at, reasons.len()), (31, 0), "{log}");
+    world.then = |f, m| {
+        change(
+            f,
+            turn(Process {
+                pid: 100 + u32::try_from(m).unwrap(),
+                started: 1,
+            }),
+        )
+    };
+    change(&world.folder, turn(next(0)));
+    for m in 0..20 {
+        assert_eq!((world.ran(), watch(&world.folder, next(m), &world)), (m, None));
+    }
+    assert_eq!(world.looks.get(), 4);
+}
+
+/// Without a record nobody knows what was said, so only the check-in and the renewal are left. Without the lock nothing is.
+#[test]
+fn a_file_that_can_not_be_used_is_said_and_the_watch_goes_on() {
+    for (settings, ran, reason) in [(None, 30, "check-in"), (Some(OFF), 23 * 60, "the watch is renewed")] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut world = made(&dir);
+        std::fs::create_dir(dir.path().join("record.json")).unwrap();
+        world.settings = settings.unwrap_or(world.settings);
+        let (at, reasons, _) = run(&world);
+        assert_eq!((at, reasons.len()), (ran, 1), "{reason}");
+        assert!(reasons[0].starts_with(reason), "{reasons:?}");
+        assert!(world.log.borrow().iter().any(|l| l.contains("record.json")));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut world = made(&dir);
+    std::fs::create_dir(dir.path().join("watch.lock")).unwrap();
+    world.session = |m| Fact::Is(m < 40);
+    assert_eq!(run(&world).0, 40);
+    let log = world.log.borrow();
+    assert_eq!(log.iter().filter(|l| l.contains("watch.lock")).count(), 1, "{log:?}");
 }
 
 /// The harness ends it after a day without a word. It has itself renewed before that, in the quiet hours too.
@@ -325,19 +508,24 @@ fn it_is_renewed_before_the_day_is_over() {
     world.may = |_| Fact::Is(false);
     let (ran, reasons, log) = run(&world);
     assert_eq!((ran, reasons.len()), (day + 30, 0));
-    assert!(log.contains("could not wake the session"), "{log}");
+    assert!(log.contains("tried for half an hour to wake"), "{log}");
 }
 
-/// Two at once: the older one still holds the lock, and the new one wakes only when it is gone.
+/// Two at once: the older one still holds the lock, and the new one looks and wakes only when it is gone.
 #[test]
 fn only_the_holder_of_the_lock_wakes() {
     let dir = tempfile::tempdir().unwrap();
     let mut world = made(&dir);
-    world.session = |m| Fact::Is(m < 40);
-    let other = world.folder.clone();
-    let _held = other.watch().unwrap().unwrap();
+    world.red = Some(1);
+    let lock = paddock_proc::InstanceLock::claim(&dir.path().join("watch.lock")).unwrap();
+    let paddock_proc::Claim::Acquired(lock) = lock else {
+        panic!("the lock is free");
+    };
+    world.held = RefCell::new(Some((6, lock)));
     let (ran, reasons, _) = run(&world);
-    assert_eq!((ran, reasons.len()), (40, 0));
+    assert_eq!((ran, reasons.len()), (11, 1));
+    let log = world.log.borrow();
+    assert_eq!(log.iter().filter(|l| l.contains("another watcher still has")).count(), 1, "{log:?}");
 }
 
 /// Nobody knows for a while whether the session may be watched, for example because `claude` gave no list.
