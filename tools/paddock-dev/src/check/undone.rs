@@ -161,10 +161,10 @@ impl Commit {
 /// The commits of `range`, the newest first, each with what it changed of `paths` (of everything when there are none). Commits that
 /// changed nothing of it are left out.
 fn history(git: &Git<'_>, range: &str, paths: &[String]) -> Result<Vec<Commit>, String> {
-    // `--full-history`: without it git leaves out a merge that is like one of its parents, and `land` makes such merges.
+    // `-m` shows a merge against each parent. It also makes git keep a side branch that left these paths as they were, which it leaves out
+    // otherwise (tried with git 2.98; `a_commit_of_a_side_branch_that_left_the_list_as_it_was_can_be_undone` holds it).
     let mut args: Vec<String> = [
         "log",
-        "--full-history",
         "--topo-order",
         "-m",
         "--raw",

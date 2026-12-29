@@ -349,6 +349,25 @@ fn a_list_with_a_merge_driver_is_judged_with_it_in_a_clone_that_has_none_set() {
     assert!(!ok && said.contains("the allow list grew"), "{said}");
 }
 
+/// A side branch that added a script and took it out again left the list as it was. Git's short history leaves such a branch out.
+#[test]
+fn a_commit_of_a_side_branch_that_left_the_list_as_it_was_can_be_undone() {
+    let d = repo();
+    git(d.path(), &["checkout", "-q", "-b", "short", "main"]);
+    write(d.path(), "scripts/short.sh", "echo short\n");
+    commit(d.path(), &["a", "b", "c", "d", "short"], &[], "add short");
+    commit(d.path(), &["a", "b", "c", "d"], &["short"], "remove short");
+    git(d.path(), &["checkout", "-q", "main"]);
+    write(d.path(), "other.txt", "main moved\n");
+    git(d.path(), &["commit", "-q", "-a", "-m", "main moves"]);
+    git(d.path(), &["merge", "-q", "--no-ff", "--no-edit", "short"]);
+    git(d.path(), &["checkout", "-q", "-B", "undo"]);
+    revert(d.path(), &["short"]);
+    // Whether it stood on main is the landing's to say, and there it didn't.
+    assert!(growth_in(d.path(), true).is_empty(), "{:?}", growth_in(d.path(), true));
+    refused(d.path(), "never stood on main");
+}
+
 /// CI's clone holds the contents of its own commit only. `ci old-versions` brings what the undo is judged by, so the server isn't asked again.
 #[test]
 fn a_clone_without_older_contents_gets_what_an_undo_is_judged_by() {
