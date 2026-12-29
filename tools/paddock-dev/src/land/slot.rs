@@ -330,7 +330,9 @@ fn read_tree_with(git: &SlotGit) -> Result<Tree, String> {
         .uncommitted_told(&settings, &["--untracked-files=all"])
         .map_err(String::from)?;
     let (new, mut tracked_changed): (Vec<String>, Vec<String>) = said.into_iter().partition(|l| l.starts_with("??"));
-    tracked_changed.extend(git.git.told_not_to_look(&settings, &[]).map_err(String::from)?);
+    // Its new files are the ones that the two lists below name.
+    let told = git.git.told_not_to_look(&settings, &[]).map_err(String::from)?;
+    tracked_changed.extend(told.into_iter().filter(|l| !l.starts_with("??")));
     let untracked = untracked_in(git)?;
     // Two questions, one answer: a list that broke off without an error would hide a file from the judgement, and the switch deletes it.
     if new.len() != untracked.len() {

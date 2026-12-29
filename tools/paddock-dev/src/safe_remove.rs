@@ -22,6 +22,8 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod away;
+#[cfg(all(test, unix))]
+mod cases;
 mod guard;
 pub mod leftover;
 mod made_again;
@@ -89,13 +91,14 @@ pub fn check_limited(path: &Path, roots: &[PathBuf], processes: ProcessFolders, 
     }
     let repos = find_repos(&real, limit, entries, &std::fs::DirEntry::file_type)?;
     for r in &repos {
-        if test_tmp && paddock_env::test_fixture::is_marked(&r.path) {
+        // The kit marks what has a checkout. In a test's own folder a repository without one is the other end of such a fixture.
+        if test_tmp && (r.kind == RepoKind::Bare || paddock_env::test_fixture::is_marked(&r.path)) {
             continue;
         }
         repo_proof(r, &real)?;
     }
     Ok(Proof {
-        linked_worktree: repos.iter().any(|r| r.linked && r.path == real),
+        linked_worktree: repos.iter().any(|r| r.kind == RepoKind::Linked && r.path == real),
         repos: repos.into_iter().map(|r| r.path).collect(),
     })
 }
@@ -171,11 +174,20 @@ fn under_root(path: &Path, roots: &[PathBuf], home: Option<&Path>) -> Result<Pat
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct RepoDir {
     path: PathBuf,
-    /// Its `.git` is a file: a linked worktree.
-    linked: bool,
+    kind: RepoKind,
 }
 
-/// Every folder at or below `dir` that holds a `.git` entry. Symlinks are not followed and `.git` folders are not entered; a
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RepoKind {
+    /// Its `.git` is a folder.
+    Full,
+    /// Its `.git` is a file: a linked worktree.
+    Linked,
+    /// It has no checkout: it is itself what a `.git` folder is.
+    Bare,
+}
+
+/// Every folder at or below `dir` that holds a `.git` entry, or the three entries that make git call it a repository. Symlinks are not followed and `.git` folders are not entered; a
 /// walk that runs out of time or entries, or meets something it cannot look at, is a refusal. `kind` says what an entry is (a test's own
 /// one fails).
 fn find_repos(
@@ -197,6 +209,7 @@ fn find_repos(
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
         let entries = std::fs::read_dir(&d).map_err(|e| unread(&d, "cannot be read", e))?;
+        let mut parts = 0;
         for entry in entries {
             let entry = entry.map_err(|e| unread(&d, "cannot be listed", e))?;
             seen += 1;
@@ -208,13 +221,20 @@ fn find_repos(
             if entry.file_name() == ".git" {
                 repos.push(RepoDir {
                     path: d.clone(),
-                    linked: kind.is_file(),
+                    kind: if kind.is_file() { RepoKind::Linked } else { RepoKind::Full },
                 });
                 continue;
             }
+            parts += u8::from(["HEAD", "objects", "refs"].iter().any(|name| entry.file_name() == *name));
             if kind.is_dir() {
                 stack.push(p);
             }
+        }
+        if parts == 3 {
+            repos.push(RepoDir {
+                path: d,
+                kind: RepoKind::Bare,
+            });
         }
     }
     repos.sort();
@@ -230,11 +250,11 @@ fn git_fail(repo: &Path, what: &str, e: impl std::fmt::Display) -> Refusal {
 pub(crate) fn hidden_work(top: &Path) -> Result<(), Refusal> {
     let changed = git_at(top)
         .told_not_to_look(&[], &[])
-        .map_err(|e| git_fail(top, "changed files that git was told not to look at", e))?;
+        .map_err(|e| git_fail(top, "files that git's index does not tell of", e))?;
     if let Some(first) = changed.first() {
         return Err(format!(
-            "{} changed file(s) in it, though git was told not to look at them: {}. Commit them, or put the old content back with `git update-index \
-             --no-assume-unchanged --no-skip-worktree <file>` and `git restore <file>`, then run this again",
+            "{} file(s) in it are in no commit, though git was told not to look at them: {}. Tell git to look again with `git update-index \
+             --no-assume-unchanged --no-skip-worktree <file>`. Then commit them, or put the old content back with `git restore <file>`, and run this again",
             changed.len(),
             first.trim()
         ));
@@ -248,10 +268,10 @@ pub(crate) fn hidden_work(top: &Path) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The proof for one repository or worktree: clean, no stash, a remote, nothing unpushed; a linked worktree is also unlocked and
-/// unclaimed.
+/// The proof for one repository or worktree: clean, no stash, a remote, and HEAD and every ref on it; a linked worktree is also unlocked and
+/// unclaimed. Not seen: a commit that only git's own diary (the reflog) still names.
 fn repo_proof(repo: &RepoDir, top: &Path) -> Result<(), Refusal> {
-    let (repo_dir, linked) = (repo.path.as_path(), repo.linked);
+    let (repo_dir, linked) = (repo.path.as_path(), repo.kind == RepoKind::Linked);
     let git = git_at(repo_dir);
     let named = |m: &str| {
         format!(
@@ -263,6 +283,11 @@ fn repo_proof(repo: &RepoDir, top: &Path) -> Result<(), Refusal> {
             }
         )
     };
+    if repo.kind == RepoKind::Bare {
+        return Err(named(
+            "it is a git repository without a checkout, so whether all of it is pushed is not known; look at it, and delete it yourself when nobody needs it",
+        ));
+    }
     let status = git
         .work_a_delete_takes(&["--", ".", &format!(":(exclude){}", record::FILE)])
         .map_err(|e| named(&git_fail(repo_dir, "uncommitted work", e)))?;
@@ -273,16 +298,32 @@ fn repo_proof(repo: &RepoDir, top: &Path) -> Result<(), Refusal> {
     if stash.is_some() {
         return Err(named("it holds a stash"));
     }
-    let remotes = git
-        .text(&["for-each-ref", "--format=%(refname)", "refs/remotes"])
+    // A full repository answers for all it has. A linked worktree shares the rest with the primary: only HEAD and these two are its own.
+    let (names, commits): (&[&str], &[&str]) = if linked {
+        (
+            &["refs/remotes", "refs/bisect", "refs/worktree"],
+            &["HEAD", "--glob=refs/bisect", "--glob=refs/worktree"],
+        )
+    } else {
+        (&[], &["--all"])
+    };
+    let ask = ["for-each-ref", "--format=%(refname) %(objecttype) %(*objecttype)"];
+    let refs = git
+        .without_a_word(&[&ask, names].concat())
         .map_err(|e| named(&git_fail(repo_dir, "a remote", e)))?;
-    if remotes.trim().is_empty() {
+    if !refs.lines().any(|r| r.starts_with("refs/remotes/")) {
         return Err(named("it has no remote branch, so nothing in it is known to be pushed"));
     }
-    // A linked worktree shares its branches with the primary: only its HEAD is its own. A full repository answers for all its branches.
-    let scope = if linked { "HEAD" } else { "--branches" };
+    // Git counts only commits below, so a name for anything else would be left out without a word.
+    let leads_to_a_commit = |r: &&str| matches!(r.split(' ').skip(1).collect::<Vec<_>>()[..], ["commit", ""] | ["tag", "commit"]);
+    if let Some(other) = refs.lines().find(|r| !leads_to_a_commit(r)) {
+        let name = other.split(' ').next().unwrap_or(other);
+        return Err(named(&format!(
+            "its {name} names no commit, so whether that is pushed is not known"
+        )));
+    }
     let ahead = git
-        .text(&["rev-list", "--count", scope, "--not", "--remotes"])
+        .without_a_word(&[&["rev-list", "--count"], commits, &["--not", "--remotes"]].concat())
         .map_err(|e| named(&git_fail(repo_dir, "unpushed commits", e)))?;
     match ahead.trim().parse::<u64>() {
         Ok(0) => {}
@@ -713,9 +754,15 @@ mod tests {
         std::fs::create_dir_all(root.join("a/b/c/.git")).unwrap();
         std::fs::create_dir_all(root.join("a/x")).unwrap();
         std::fs::write(root.join("a/x/.git"), "gitdir: /nowhere").unwrap();
+        for (folder, names) in [("bare", &["HEAD", "objects", "refs"][..]), ("no-repo", &["HEAD", "objects"])] {
+            for name in names {
+                std::fs::create_dir_all(root.join(folder).join(name)).unwrap();
+            }
+        }
         let found = find_repos(&root, WALK_LIMIT, WALK_ENTRIES, &std::fs::DirEntry::file_type).unwrap();
-        let found: Vec<_> = found.into_iter().map(|r| (r.path, r.linked)).collect();
-        assert_eq!(found, [(root.join("a/b/c"), false), (root.join("a/x"), true)]);
+        let found: Vec<_> = found.into_iter().map(|r| (r.path, r.kind)).collect();
+        let want = [("a/b/c", RepoKind::Full), ("a/x", RepoKind::Linked), ("bare", RepoKind::Bare)];
+        assert_eq!(found, want.map(|(path, kind)| (root.join(path), kind)));
     }
 
     /// An entry whose kind cannot be read may be a folder with a repository in it, and a `.git` of unknown kind may be a linked worktree's:

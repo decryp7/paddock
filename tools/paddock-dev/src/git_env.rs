@@ -54,7 +54,7 @@ pub fn program(program: &str) -> Command {
 /// no reader at all. Measured with git 2.98 over the forms in the test below; each of these changed at least one of them.
 ///
 /// `diff.external` has no neutral value, so a `git diff` whose lines are read says `--no-ext-diff --no-textconv` ([`crate::git_diff::DIFF_FLAGS`]).
-pub const PLAIN: [&str; 19] = [
+pub const PLAIN: [&str; 20] = [
     // `grep -l`, `diff`, `branch`, `status --short` with `always`: escape codes in the names and lines. No file has such a name, so the
     // planner found no reader of anything. `color.ui` alone is not enough, because the narrower key wins.
     "color.ui=false",
@@ -69,6 +69,8 @@ pub const PLAIN: [&str; 19] = [
     // `grep` with `fixed`: the pattern is taken for the text itself, and nothing is found. `basic` is git's own, and with it
     // `grep.extendedRegexp` counts for nothing.
     "grep.patternType=basic",
+    // `status`, `diff` with a file monitor that says "nothing changed": a changed file and a new one are left out. Git looks by itself.
+    "core.fsmonitor=false",
     // `branch`, `tag` with `always`: many names in one line. It wins over `column.branch` and `column.tag`.
     "column.ui=never",
     // `log --format=...` with `true`: "Good signature" and the key stand before each answer.
@@ -284,9 +286,9 @@ mod tests {
         let tried: std::collections::BTreeSet<&str> = table.iter().map(|row| row.0).collect();
         let left: Vec<_> = told
             .symmetric_difference(&tried)
-            .filter(|k| cfg!(unix) || **k != "log.showSignature")
+            .filter(|k| **k != "core.fsmonitor" && (cfg!(unix) || **k != "log.showSignature"))
             .collect();
-        assert!(left.is_empty(), "each has a row: {left:?}");
+        assert!(left.is_empty(), "each has a row, the file monitor a test of its own: {left:?}");
         for (n, (key, value, folder, args)) in table.into_iter().enumerate() {
             let home = format!("home{n}");
             let config = d.path().join(&home).join("home/.gitconfig");
@@ -303,6 +305,40 @@ mod tests {
                 "{key}"
             );
         }
+    }
+
+    /// A file monitor that always says "nothing changed" hides a changed file from a plain git. Ours looks by itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_monitor_is_not_believed() {
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run = |args: &[&str]| {
+            let out = paddock_testkit::TestCommand::new_in("git", &d.path().join("home"))
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap()
+        };
+        run(&["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "old").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "one"]);
+        let quiet = d.path().join("quiet");
+        paddock_testkit::exe::write_program(&quiet, "#!/bin/sh\nprintf 'token\\0'\n").unwrap();
+        run(&["config", "core.fsmonitor", quiet.to_str().unwrap()]);
+        run(&["update-index", "--fsmonitor"]);
+        // The second look is the first one that relies on the monitor for every file.
+        run(&["status", "--porcelain"]);
+        run(&["status", "--porcelain"]);
+        std::fs::write(repo.join("a.txt"), "new, and longer").unwrap();
+        let status = ["status", "--porcelain"];
+        assert_eq!(run(&status), "", "the control: a plain git believes the monitor");
+        let ours: Vec<&str> = plain_args().chain(status).collect();
+        assert_eq!(run(&ours), " M a.txt\n");
     }
 
     /// Whoever starts git, by its name or as whatever program it was given, tells it [`PLAIN`] before the caller's own words.

@@ -1,6 +1,6 @@
 //! list and clean: only unlocked, merged, clean, unused worktrees go; never `rm`, never a forced removal.
 use super::{Fixture, run_of};
-use paddock_testkit::{Actions, Case};
+use paddock_testkit::{Actions, Case, StandIn};
 use serde_json::Value;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -318,12 +318,37 @@ fn a_changed_file_that_git_was_told_not_to_look_at_keeps_the_worktree() {
                 "the control: git says nothing of {mark}"
             );
         }
-        both_stay(&fx, &cleaned, &dropped, "1 changed file(s) in it, though git was told not to look");
+        both_stay(
+            &fx,
+            &cleaned,
+            &dropped,
+            "1 file(s) in it are in no commit, though git was told not to look",
+        );
         for path in [&cleaned, &dropped] {
             let file = path.join(format!("{}.txt", path.file_name().unwrap().to_str().unwrap()));
             assert_eq!(std::fs::read_to_string(file).unwrap(), "the only copy", "{mark}");
         }
     }
+}
+
+/// A file monitor that always says "nothing changed" hides a new file from `git status`, and git removes the worktree with it.
+#[test]
+fn a_new_file_that_a_file_monitor_does_not_name_keeps_the_worktree() {
+    let fx = Fixture::new();
+    let (cleaned, dropped) = (finished(&fx, "cleaned", true), finished(&fx, "dropped", true));
+    let quiet = StandIn::new(&fx.root, "quiet").answers(Actions::new().stdout_with("tok\0"));
+    let quiet = p(quiet.install().unwrap().program()).replace('\\', "/");
+    fx.git(&fx.primary, &["config", "core.fsmonitor", &quiet]);
+    for path in [&cleaned, &dropped] {
+        fx.git(path, &["update-index", "--untracked-cache"]);
+        fx.git(path, &["update-index", "--fsmonitor"]);
+        fx.git(path, &["status", "--porcelain"]);
+        fx.git(path, &["status", "--porcelain"]);
+        std::fs::write(path.join("new.txt"), "the only copy").unwrap();
+        assert_eq!(fx.git(path, &["status", "--porcelain"]), "", "the control: git names no new file");
+    }
+    both_stay(&fx, &cleaned, &dropped, "uncommitted");
+    assert!(cleaned.join("new.txt").try_exists().unwrap() && dropped.join("new.txt").try_exists().unwrap());
 }
 
 /// A file that a sparse checkout leaves out is no work: such a worktree goes.

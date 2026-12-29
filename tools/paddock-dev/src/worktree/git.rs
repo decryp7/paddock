@@ -241,17 +241,15 @@ impl WorkState {
         let git = git_at(dir);
         let mut s = WorkState::default();
         for line in git.uncommitted(&[])? {
-            let b = line.as_bytes();
-            if b.len() < 2 {
-                // skip-ok: `git status --porcelain` v1 never prints a line under 4 bytes; only a blank line could be shorter.
-                continue;
+            match line.as_bytes() {
+                [b'?', ..] => s.untracked += 1,
+                [staged, modified, b' ', ..] if (staged, modified) != (&b' ', &b' ') => {
+                    s.staged += u64::from(*staged != b' ');
+                    s.modified += u64::from(*modified != b' ');
+                }
+                // Not a form that git has, or the old name of a moved file: never "clean".
+                _ => s.modified += 1,
             }
-            if b[0] == b'?' {
-                s.untracked += 1;
-                continue;
-            }
-            s.staged += u64::from(b[0] != b' ');
-            s.modified += u64::from(b[1] != b' ');
         }
         s.unpushed = git
             .text(&["rev-list", "--count", "HEAD", "--not", "--remotes"])?

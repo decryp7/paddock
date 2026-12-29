@@ -500,7 +500,7 @@ impl<'a> Git<'a> {
 
     /// [`Git::uncommitted`] with `settings` (`-c`, `key=value`) for this one question.
     pub fn uncommitted_told(&self, settings: &[&str], within: &[&str]) -> Result<Vec<String>, GitError> {
-        let ask = ["status", "--porcelain", "--branch", "--ignore-submodules=none"];
+        let ask = ["status", "--porcelain", "-z", "--branch", "--ignore-submodules=none"];
         let args = [settings, &ask, within].concat();
         uncommitted_in(&self.without_a_word(&args)?).map_err(|stderr| GitError {
             args: args.join(" "),
@@ -517,10 +517,14 @@ impl<'a> Git<'a> {
     pub fn work_a_delete_takes(&self, within: &[&str]) -> Result<Vec<String>, GitError> {
         let mut found = self.uncommitted(within)?;
         found.extend(self.told_not_to_look(&[], within)?);
+        found.sort();
+        found.dedup();
         Ok(found)
     }
 
-    /// The second question of [`Git::work_a_delete_takes`]: the tracked files whose content is not HEAD's, whatever git's index says of them.
+    /// The second question of [`Git::work_a_delete_takes`]: the files whose content is not HEAD's, whatever git's index says of them.
+    /// New files are among them, because the index can also hold a list of the folders in which nothing is new. Every entry counts, except one
+    /// that is proven harmless: a file that git misses, and nothing at all lies in its place.
     /// `settings` as for [`Git::uncommitted_told`].
     pub fn told_not_to_look(&self, settings: &[&str], within: &[&str]) -> Result<Vec<String>, GitError> {
         let folder = tempfile::tempdir().map_err(|e| GitError {
@@ -531,11 +535,24 @@ impl<'a> Git<'a> {
         fresh.index = Some(folder.path().join("index"));
         fresh.without_a_word(&["read-tree", "HEAD"])?;
         let lines = fresh.uncommitted_told(settings, within)?;
-        Ok(lines.into_iter().filter(|l| !l.starts_with("??") && !l.starts_with(" D")).collect())
+        // The names are told from the top of the checkout.
+        let up = fresh.without_a_word(&["rev-parse", "--show-cdup"])?;
+        let top = self.root.join(up.trim_end_matches(['\r', '\n']));
+        let mut found = Vec::new();
+        for line in lines {
+            let harmless = nothing_is_there(&top, &line).map_err(|stderr| GitError {
+                args: "status".into(),
+                stderr,
+            })?;
+            if !harmless {
+                found.push(line);
+            }
+        }
+        Ok(found)
     }
 
     /// The text of a question that a delete rests on: words on git's error output make it no answer, though git ended well.
-    fn without_a_word(&self, args: &[&str]) -> Result<String, GitError> {
+    pub(crate) fn without_a_word(&self, args: &[&str]) -> Result<String, GitError> {
         let out = self.output(args)?;
         if out.ok && out.stderr.trim().is_empty() {
             return Ok(out.stdout);
@@ -735,15 +752,31 @@ fn trusted(root: &Path) -> String {
     paddock_env::winpath::real_for_tools(root).unwrap_or_else(|_| root.display().to_string())
 }
 
-/// The lines of a `git status --porcelain --branch` behind its first one.
+/// The entries of a `git status --porcelain -z --branch` behind its first one. An old name of a moved file is an entry of its own.
 fn uncommitted_in(answer: &str) -> Result<Vec<String>, String> {
-    let mut lines = answer.lines();
+    let mut lines = answer.split_terminator('\0');
     match lines.next() {
         Some(first) if first.starts_with("## ") => Ok(lines.map(str::to_string).collect()),
         first => Err(format!(
             "answered {:?} and not where the checkout stands",
             first.unwrap_or_default()
         )),
+    }
+}
+
+/// Whether this entry of a status is a file that is missing, with nothing in its place: a sparse checkout leaves files out. Git calls a file
+/// missing too where a folder has its name now, and names nothing of what is in that folder.
+fn nothing_is_there(top: &Path, entry: &str) -> Result<bool, String> {
+    let Some(name) = entry.strip_prefix(" D ") else { return Ok(false) };
+    // Letters that were not text became this sign, so it is not the name on the disk.
+    if name.contains(char::REPLACEMENT_CHARACTER) {
+        return Ok(false);
+    }
+    let path = top.join(name);
+    match there(path.symlink_metadata()) {
+        There::No => Ok(true),
+        There::Yes(_) => Ok(false),
+        There::NotKnown(e) => Err(format!("{} cannot be looked at: {e}", path.display())),
     }
 }
 
@@ -851,12 +884,12 @@ mod tests {
     /// Only an answer that says where the checkout stands can say that nothing is uncommitted. Anything else is not known, and nothing is deleted.
     #[test]
     fn an_answer_that_is_none_is_not_a_clean_checkout() {
-        assert_eq!(uncommitted_in("## main...origin/main\n"), Ok(vec![]));
+        assert_eq!(uncommitted_in("## main...origin/main\0"), Ok(vec![]));
         assert_eq!(
-            uncommitted_in("## HEAD (no branch)\n?? a\n M b\n"),
+            uncommitted_in("## HEAD (no branch)\0?? a\0 M b\0"),
             Ok(vec!["?? a".into(), " M b".into()])
         );
-        for answer in ["", "\n", "?? a\n"] {
+        for answer in ["", "\0", "?? a\0"] {
             assert!(
                 uncommitted_in(answer).unwrap_err().contains("not where the checkout stands"),
                 "{answer:?}"
