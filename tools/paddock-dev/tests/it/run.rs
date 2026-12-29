@@ -134,7 +134,7 @@ fn typed_step(installed: bool) -> (String, String) {
         .answers(Actions::new().appends_with(&order, "step\n"))
         .install()
         .unwrap();
-    let port = paddock_testkit::net::HeldPort::refusing();
+    let port = paddock_testkit::net::refused_port();
     let out = crate::dev_bin::command()
         .args(["run", "--"])
         .arg(step.program())
@@ -145,7 +145,7 @@ fn typed_step(installed: bool) -> (String, String) {
         .env("PADDOCK_DEV_HOME", d.path().join("home"))
         .env("PADDOCK_SCCACHE_BACKEND", "local")
         .env("SCCACHE_DIR", d.path().join("cache"))
-        .env("SCCACHE_SERVER_PORT", port.port().to_string())
+        .env("SCCACHE_SERVER_PORT", port.to_string())
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&out.stderr);

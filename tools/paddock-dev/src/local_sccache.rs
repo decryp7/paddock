@@ -2698,18 +2698,7 @@ mod tests {
         (home, e, installed)
     }
 
-    /// A port that nobody listens on. On Linux and Windows it is taken for the rest of the test process (HeldPort::refusing, kept by `forget`),
-    /// so no other process can be given it. macOS answers nothing at all for such a port, which is "not known"; port 1 is refused there, and
-    /// the system gives it to nobody by itself.
-    fn free_port() -> u16 {
-        if cfg!(target_os = "macos") {
-            return 1;
-        }
-        let held = paddock_testkit::net::HeldPort::refusing();
-        let port = held.port();
-        std::mem::forget(held);
-        port
-    }
+    use paddock_testkit::net::refused_port as free_port;
 
     #[test]
     fn listening_sees_a_listener_and_not_a_free_port() {

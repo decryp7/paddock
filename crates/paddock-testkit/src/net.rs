@@ -10,7 +10,7 @@
 //! once on Linux, after about 2 s of SYN retries on Windows, and not at all on macOS, which drops the attempt so the client
 //! times out. A test that needs "refused" on every OS injects a connector that refuses (the code under test has a connector
 //! port) or tests its error mapping with a constructed `ErrorKind::ConnectionRefused`; an end-to-end refusal test through
-//! `refusing()` runs on Linux only.
+//! `refusing()` runs on Linux only. Where no port has to be held, [`refused_port`] is refused on every OS.
 
 pub use crate::broken_server::{BrokenServer, Mode, broken_server};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -18,6 +18,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
+
+/// A port on which every connect is refused, on every OS (Windows takes about 2 s to say so). On Linux and Windows it is
+/// [`HeldPort::refusing`], held until the test process ends, so nobody else is given it. macOS doesn't answer for such a port,
+/// however long a client waits. It refuses at once where no socket is, so there it is port 1, which the system gives to nobody by
+/// itself.
+pub fn refused_port() -> u16 {
+    if cfg!(target_os = "macos") {
+        return 1;
+    }
+    let held = HeldPort::refusing();
+    let port = held.port();
+    std::mem::forget(held);
+    port
+}
 
 /// How a [`HeldPort`] ends each connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
