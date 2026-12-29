@@ -1493,7 +1493,6 @@ fn guarded_child_with_a_helper(
     let _acting = ActAsUser::here();
     let mut cmd = crate::testchild::child(crate::testchild::Mode::Leave);
     cmd.stdout(Stdio::piped());
-    let spawned = crate::recorded::Stamp::now();
     let mut s = Supervised::spawn(cmd).unwrap();
     let child = s.process().unwrap();
     assert!(s.guard.is_some(), "the child is guarded");
@@ -1503,23 +1502,15 @@ fn guarded_child_with_a_helper(
     // libtest prints its own lines first: read up to the child's line naming its helper.
     let mut reader = BufReader::new(s.take_stdout().unwrap());
     let mut line = String::new();
-    let helper_pid: u32 = loop {
+    let helper = loop {
         line.clear();
         if reader.read_line(&mut line).unwrap_or(0) == 0 {
             fail(&[child], "the child ended before it named its helper");
         }
-        if let Some(pid) = crate::testchild::lines(&line)
-            .first()
-            .and_then(|l| l.strip_prefix("pid "))
-            .and_then(|p| p.trim().parse().ok())
-        {
-            break pid;
+        if let Some(id) = crate::testchild::told_in(&line) {
+            break id;
         }
     };
-    // The child exits at once, so its helper is no longer below it: the helper's holder must have started after this stamp.
-    let helper = crate::recorded::printed(helper_pid, spawned)
-        .running()
-        .unwrap_or_else(|| fail(&[child], "the helper has no identity"));
     let exited =
         paddock_testkit::wait::poll_until_within(paddock_testkit::wait::HANG_GUARD, || {
             s.exit_status().is_some()
