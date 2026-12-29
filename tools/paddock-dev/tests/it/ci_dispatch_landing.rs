@@ -70,10 +70,9 @@ fn a_run_that_would_count_for_nothing_is_refused_with_the_command_that_starts_th
     }
 }
 
-/// A server that takes the dispatch with the status `answers`, and from then on refuses the list of the runs. The number of dispatches it got.
-fn a_run_nobody_sees(listener: std::net::TcpListener, answers: &'static str, sent: std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+/// A server that answers each request, known by its first line, with the status and the text that `answer` gives.
+fn serve(listener: std::net::TcpListener, answer: impl Fn(&str) -> (&'static str, &'static str)) {
     use std::io::{BufRead, BufReader, Read, Write};
-    use std::sync::atomic::Ordering::SeqCst;
     for stream in listener.incoming().map_while(Result::ok) {
         let mut from = BufReader::new(stream);
         let (mut first, mut length) = (String::new(), 0);
@@ -89,14 +88,7 @@ fn a_run_nobody_sees(listener: std::net::TcpListener, answers: &'static str, sen
         }
         let mut body = vec![0; length];
         from.read_exact(&mut body).unwrap();
-        let (status, text) = if first.starts_with("POST") {
-            sent.fetch_add(1, SeqCst);
-            (answers, "")
-        } else if first.contains("/actions/runs") && sent.load(SeqCst) > 0 {
-            ("403 Forbidden", "{}")
-        } else {
-            ("200 OK", r#"{"status":"pass","workflow_runs":[],"total_count":0}"#)
-        };
+        let (status, text) = answer(&first);
         // A 204 has no body and says no length.
         let length = if status.starts_with("204") {
             String::new()
@@ -106,6 +98,100 @@ fn a_run_nobody_sees(listener: std::net::TcpListener, answers: &'static str, sen
         let answer = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{length}Connection: close\r\n\r\n{text}");
         from.into_inner().write_all(answer.as_bytes()).unwrap();
     }
+}
+
+/// What a healthy server says that has no run.
+const NO_RUNS: (&str, &str) = ("200 OK", r#"{"status":"pass","workflow_runs":[],"total_count":0}"#);
+
+/// A server that takes the dispatch with the status `answers`, and from then on refuses the list of the runs. The number of dispatches it got.
+fn a_run_nobody_sees(listener: std::net::TcpListener, answers: &'static str, sent: std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::Ordering::SeqCst;
+    serve(listener, |first| {
+        if first.starts_with("POST") {
+            sent.fetch_add(1, SeqCst);
+            (answers, "")
+        } else if first.contains("/actions/runs") && sent.load(SeqCst) > 0 {
+            ("403 Forbidden", "{}")
+        } else {
+            NO_RUNS
+        }
+    });
+}
+
+/// The queue is the only wait before a trial is pushed (decision 390). While another trial stands before it, the command asks nothing of
+/// the repository on the server, so nothing can have been pushed. Control: when that trial is gone, it goes on to the repository.
+#[test]
+fn a_trial_behind_another_one_pushes_nothing_until_it_has_its_turn() {
+    use paddock_dev::ci_runs::dispatch_queue::Queue;
+    use std::io::{BufRead, BufReader, Read};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let scratch = tempfile::tempdir().unwrap();
+    let (clone, queue, trials) = (
+        scratch.path().join("clone"),
+        scratch.path().join("queue"),
+        scratch.path().join("trials"),
+    );
+    git(scratch.path(), &["init", "-q", "-b", "main", clone.to_str().unwrap()]);
+    std::fs::create_dir_all(clone.join(".gitea/workflows")).unwrap();
+    let text = "on:\n  workflow_dispatch:\n    inputs:\n      base:\n        type: string\n      dispatch_id:\n        type: string\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n";
+    std::fs::write(clone.join(".gitea/workflows/ci.yml"), text).unwrap();
+    // This test holds the ticket, so its holder is alive.
+    let me = paddock_proc::ProcessId::of(std::process::id()).unwrap();
+    let before = Queue::new(queue.clone()).join("fix/first", 1, me).unwrap();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    let asked = std::sync::Arc::new(AtomicUsize::new(0));
+    let counts = asked.clone();
+    std::thread::spawn(move || {
+        serve(listener, |first| {
+            if first.contains(".git/") {
+                counts.fetch_add(1, SeqCst);
+                ("404 Not Found", "")
+            } else {
+                NO_RUNS
+            }
+        });
+    });
+    let mut child = crate::dev_bin::command()
+        .args(["ci", "dispatch", "ci.yml", "--trial", "fix/second", "--onto", "origin/main"])
+        .args([
+            "--max",
+            "2m",
+            "--interval",
+            "1s",
+            "--repo",
+            "t/r",
+            "--server",
+            &server,
+            "--trial-dir",
+        ])
+        .arg(&trials)
+        .current_dir(&clone)
+        .env("GITEA_TOKEN", "none")
+        .env("PADDOCK_CI_QUEUE_ROOT", &queue)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = BufReader::new(child.stderr.take().unwrap());
+    let mut log = String::new();
+    while !log.contains("waits behind: trial fix_first") {
+        assert!(
+            said.read_line(&mut log).unwrap() > 0,
+            "it ended without a word about the queue: {log}"
+        );
+    }
+    assert_eq!(asked.load(SeqCst), 0, "{log}");
+    assert!(
+        matches!(paddock_env::there(trials.metadata()), paddock_env::There::No),
+        "the clone that pushes was made already: {log}"
+    );
+    drop(before);
+    said.read_to_string(&mut log).unwrap();
+    assert!(!child.wait().unwrap().success(), "this server has no repository: {log}");
+    assert!(log.contains("fix/second has its turn"), "{log}");
+    assert!(asked.load(SeqCst) > 0, "{log}");
 }
 
 /// `./dev land` decides on this code, so it is the command itself that has to end with it, in both places: `ci.yml` takes a `dispatch_id`, so

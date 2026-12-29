@@ -583,6 +583,22 @@ fn declared_scope_log_in(root: &std::path::Path, env: &[(&str, &str)]) -> (paddo
     (declared, std::fs::read_to_string(dir.path().join("out")).unwrap_or_default(), log)
 }
 
+/// The plan job saves the very line it logs: when the server loses or cuts its log, the verdict reads the run's scope from this record.
+#[test]
+fn ci_plan_saves_the_scope_line_that_it_logs() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("record.json");
+    let (_, _, log) = declared_scope_log(&[
+        ("GITHUB_EVENT_NAME", "push"),
+        ("GITHUB_REF", "refs/heads/main"),
+        ("PLAN_RECORD_FILE", file.to_str().unwrap()),
+    ]);
+    let record: Value = serde_json::from_str(&std::fs::read_to_string(&file).expect("the plan saved its record")).unwrap();
+    let saved = record["scope"].as_str().unwrap();
+    assert!(saved.starts_with("plan scope: "), "{saved}");
+    assert!(log.lines().any(|l| l == saved), "the log has another line than {saved}:\n{log}");
+}
+
 /// ER-14: a push plan that was given no `GITHUB_SERVER_URL` would read the real CI server (and, with Gitea down, hold 300 s). Under a
 /// test the planner refuses it at once and says how to fix the test; the same plan on the stand-in is the positive control that the
 /// refusal is the server's and not another failure.
