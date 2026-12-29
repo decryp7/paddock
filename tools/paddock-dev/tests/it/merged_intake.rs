@@ -670,6 +670,17 @@ fn every_way_to_ask_gives_the_same_answer_for_every_shape() {
     assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
 }
 
+/// An undo that was meant before it landed is still meant when somebody asks for its merge afterwards: main has the undo then, but it also has
+/// what the undo was merged with.
+#[test]
+fn an_undo_that_landed_is_still_meant_when_its_merge_is_asked_again() {
+    let d = repo();
+    for main in ["l-next", "l-undo-takes-main"] {
+        let (code, text) = check(d.path(), main, "l-undo-takes-main", &["l-undo-takes-main"]);
+        assert_eq!(code, 0, "main is {main}: {text}");
+    }
+}
+
 /// The refusal names the merge, the undo and what it undid.
 #[test]
 fn a_refusal_names_the_merge_the_undo_and_what_it_undid() {
