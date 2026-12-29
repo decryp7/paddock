@@ -32,10 +32,9 @@ pub struct Group {
 }
 
 /// Why a group has no processor time although each of its programs has one. A program that stands in the record beside the one that started it is
-/// counted twice, and the record does not say of which that is true. Two ways lead there. One that goes on after its parent ended stands below
-/// the parent's own parent (a few tenths of a percent, on every system). And a launcher from before 30 December 2026 did not know the parent of
-/// a program with a lower pid than it, when it saw both in one look: this is why it was often half as much again on Windows, which gives pids
-/// in no order.
+/// counted twice, and the record does not say of which that is true. A launcher from before 30 December 2026 wrote such records in two cases: it
+/// saw both programs in one look and the starter had the higher pid, which is usual on Windows; or it had seen the starter only once before and
+/// had no line of it yet, which happens with short programs on every system.
 const MORE_THAN_THE_STEP: &str = "together more than the whole step used, so the record counts some of them twice";
 
 /// Why nothing is known of a job whose record names no step.
