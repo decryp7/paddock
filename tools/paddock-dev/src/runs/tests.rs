@@ -236,6 +236,7 @@ fn a_landing_start_without_an_end_is_not_measured_and_runs_to_the_last_event() {
             start: 1,
             end: Some(5),
             outcome: Some("ok".into()),
+            on_run: None,
             detail: None,
         },
         LandingSpan {
@@ -244,6 +245,7 @@ fn a_landing_start_without_an_end_is_not_measured_and_runs_to_the_last_event() {
             start: 5,
             end: None,
             outcome: None,
+            on_run: None,
             detail: None,
         },
     ];
@@ -310,6 +312,7 @@ fn each_branch_of_a_landing_has_one_answer() {
         start: 0,
         end: Some(1),
         outcome: Some("ok".into()),
+        on_run: None,
         detail: None,
     };
     let steps = |over: &[(&str, &str)], damaged| Steps {

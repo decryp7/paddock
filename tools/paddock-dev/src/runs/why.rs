@@ -33,7 +33,7 @@ pub struct Landing {
     pub branch: String,
     /// Its steps, by their start.
     pub steps: Vec<LandingSpan>,
-    /// The runs it waited on and when it named them.
+    /// The runs it waited on or reused and when it named them.
     pub runs: Vec<(u64, Micros)>,
     /// When main moved; `None` when it did not land.
     pub moved: Option<Micros>,
@@ -52,9 +52,10 @@ impl Landing {
         self.steps.iter().filter_map(|s| s.end).max().unwrap_or_else(|| self.start())
     }
 
-    /// Every run it took, the earlier starts' first.
+    /// Every run it took, each once, the earlier starts' first: a start may use the run that the one before it waited for.
     pub fn all_runs(&self) -> impl Iterator<Item = &(u64, Micros)> {
-        self.earlier.iter().chain(&self.runs)
+        let mut seen = BTreeSet::new();
+        self.earlier.iter().chain(&self.runs).filter(move |(run, _)| seen.insert(*run))
     }
 }
 
@@ -763,12 +764,14 @@ pub fn last(c: &mut Client<'_>, s: &Settings, files: &LandingFiles, n: usize, wi
             }
         })
         .collect();
-    let not_landed = open
+    let mut not_landed: Vec<u64> = open
         .iter()
         .flat_map(|l| &l.runs)
         .filter(|(_, at)| *at >= from)
         .map(|(r, _)| *r)
         .collect();
+    let mut seen = BTreeSet::new();
+    not_landed.retain(|r| seen.insert(*r));
     Ok(Last {
         landings,
         unread: files.unread.clone(),
@@ -829,10 +832,9 @@ pub struct Why {
 }
 
 /// The pieces of a landing between its waits.
-fn pieces(l: &Landing) -> Vec<Piece> {
+pub fn pieces(l: &Landing) -> Vec<Piece> {
     let mut out = Vec::new();
     let mut from = l.start();
-    let mut runs = l.runs.iter();
     let waits = l.steps.iter().filter(|s| s.step == "wait");
     for (n, w) in waits.enumerate() {
         let end = w.end.unwrap_or(w.start);
@@ -840,7 +842,7 @@ fn pieces(l: &Landing) -> Vec<Piece> {
         let round = round
             .filter(|s| s.step == "failed-only-round")
             .map_or("", |_| " (failed-only round)");
-        let run = runs.next().map_or_else(|| "a run".to_string(), |(r, _)| format!("run {r}"));
+        let run = w.on_run.map_or_else(|| "a run".to_string(), |r| format!("run {r}"));
         let before = if n == 0 { "local checks" } else { "dispatch" };
         out.push(Piece {
             name: before.into(),

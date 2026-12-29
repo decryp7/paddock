@@ -781,6 +781,43 @@ fn the_run_that_counts_is_named_once_reused_or_waited_for() {
     }
 }
 
+/// `runs why` reads the events of landings that reused a run, written here by the landing itself.
+#[test]
+fn a_reused_run_is_one_run_of_its_landing_and_no_wait_is_given_to_it() {
+    use crate::runs::why::{landings, pieces};
+    let events_of = |f: &mut Fake| {
+        let (mut ev, _) = events();
+        let out = land_queue(f, &mut ev, &["fix/x".to_string()], false);
+        (format!("{out:?}"), ev.lines().join("\n"))
+    };
+    // It waits for run 7 and gives up; started again, it finds the run green.
+    let (stopped, first) = events_of(&mut Fake {
+        ci: VecDeque::from([CiState::Running { run: 7 }]),
+        wait_errors: VecDeque::from(["gave up after 3h (--max)".to_string()]),
+        ..Fake::default()
+    });
+    let (landed, second) = events_of(&mut Fake::default());
+    assert!(stopped.contains("Stopped") && landed.contains("Landed"), "{stopped} {landed}");
+    let (moved, open) = landings(&[first.clone(), second]);
+    let runs = |l: &crate::runs::why::Landing| l.all_runs().map(|(r, _)| *r).collect::<Vec<_>>();
+    assert_eq!((moved.len(), open.len(), runs(&moved[0])), (1, 0, vec![7]));
+    assert_eq!(pieces(&moved[0])[0].name, "after the run", "it waited for nothing");
+    let waited = &landings(&[first]).1[0];
+    assert_eq!(pieces(waited)[1].name, "run 7");
+
+    // It reuses run 7, main moves, and it waits for run 9.
+    let (landed, text) = events_of(&mut Fake {
+        mains: VecDeque::from([MAIN.to_string(), MAIN2.to_string()]),
+        ci: VecDeque::from([CiState::Green { run: 7 }, CiState::NoRun("none".into()), CiState::Green { run: 9 }]),
+        ..Fake::default()
+    });
+    assert!(landed.contains("Landed"), "{landed}");
+    let (moved, _) = landings(&[text]);
+    assert_eq!(runs(&moved[0]), [7, 9]);
+    let names: Vec<String> = pieces(&moved[0]).into_iter().map(|p| p.name).collect();
+    assert_eq!(names[..2], ["local checks", "run 9"], "{names:?}");
+}
+
 #[test]
 fn a_run_of_the_head_still_going_is_waited_on_never_dispatched_again() {
     let mut f = Fake {

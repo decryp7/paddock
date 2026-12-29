@@ -28,6 +28,8 @@ pub struct LandingSpan {
     pub end: Option<Micros>,
     /// How it ended (`ok`, `failed`, ...), when it did.
     pub outcome: Option<String>,
+    /// The CI run that a wait names.
+    pub on_run: Option<u64>,
     /// What it said at its end; a red verdict names its run and its reason here, though the step itself is `ok`.
     pub detail: Option<String>,
 }
@@ -83,6 +85,7 @@ pub fn parse(text: &str) -> Steps {
                     start: at,
                     end: None,
                     outcome: None,
+                    on_run: v["What"].as_str().and_then(waited_on),
                     detail: None,
                 },
             )),
@@ -176,7 +179,7 @@ pub fn branch_of_run(text: &str, run: u64) -> Option<String> {
         .or_else(|| {
             events
                 .iter()
-                .find(|v| v["Event"] == "start" && v["Step"] == "wait" && waits_on(v["What"].as_str().unwrap_or(""), run))
+                .find(|v| v["Event"] == "start" && v["Step"] == "wait" && v["What"].as_str().and_then(waited_on) == Some(run))
         })
         .map(branch)
 }
@@ -200,10 +203,11 @@ pub fn runs(text: &str) -> Vec<(u64, String, Micros)> {
     out
 }
 
-/// Whether a wait step's `What` (`wait --ci-run 11206`) names exactly run `run`.
-fn waits_on(what: &str, run: u64) -> bool {
+/// The run that a wait step's `What` (`wait --ci-run 11206`) names.
+fn waited_on(what: &str) -> Option<u64> {
     let mut words = what.split_whitespace();
-    words.by_ref().any(|w| w == "--ci-run") && words.next().and_then(|n| n.parse::<u64>().ok()) == Some(run)
+    // A word that is no number names no run
+    words.by_ref().find(|w| *w == "--ci-run").and_then(|_| words.next()?.parse().ok())
 }
 
 /// Whether the file's text says it waited on run `run` or reused it.
