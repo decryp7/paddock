@@ -1144,7 +1144,7 @@ fn a_dispatch_that_did_not_start_a_known_run_is_not_measured_and_the_next_app_st
     let words: Vec<&str> = rows.iter().map(Row::word).collect();
     assert_eq!(words, ["not measured", "not measured", "not measured", "green"]);
     assert!(rows[1].line().contains("do not dispatch it again"), "{}", rows[1].line());
-    assert_eq!(exit_of(&rows), Exit::NotMeasured);
+    assert_eq!(exit_of(&rows), Exit::PerhapsDone, "the landing must not send that app again");
 }
 
 #[test]
@@ -1162,6 +1162,9 @@ fn the_exit_is_red_before_not_measured_before_ok_and_skipped_and_accepted_pass()
     ];
     assert_eq!(exit_of(&ok), Exit::Ok);
     assert_eq!(exit_of(&[ok[0].clone(), nm.clone()]), Exit::NotMeasured);
+    let lost = row(Verdict::PerhapsSent("l".into()));
+    assert_eq!(exit_of(&[nm.clone(), lost.clone()]), Exit::PerhapsDone);
+    assert_eq!(exit_of(&[lost, red.clone()]), Exit::Findings);
     assert_eq!(exit_of(&[nm, red]), Exit::Findings);
     assert_eq!(exit_of(&[]), Exit::Ok);
 }

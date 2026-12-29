@@ -69,3 +69,68 @@ fn a_run_that_would_count_for_nothing_is_refused_with_the_command_that_starts_th
         );
     }
 }
+
+/// A server whose answer to a dispatch is a proxy's "bad gateway": the run may have started. The number of dispatches it got.
+fn loses_the_answer(listener: std::net::TcpListener, sent: std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    for stream in listener.incoming().map_while(Result::ok) {
+        let mut from = BufReader::new(stream);
+        let (mut first, mut length) = (String::new(), 0);
+        from.read_line(&mut first).unwrap();
+        loop {
+            let mut line = String::new();
+            if from.read_line(&mut line).unwrap() == 0 || line.trim().is_empty() {
+                break;
+            }
+            if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                length = n.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        from.read_exact(&mut body).unwrap();
+        let (status, text) = if first.starts_with("POST") {
+            sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ("502 Bad Gateway", "")
+        } else {
+            ("200 OK", r#"{"status":"pass","workflow_runs":[],"total_count":0}"#)
+        };
+        let answer = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+            text.len()
+        );
+        from.into_inner().write_all(answer.as_bytes()).unwrap();
+    }
+}
+
+/// `./dev land` decides on this code, so it is the command itself that has to end with it.
+#[test]
+fn a_dispatch_whose_answer_got_lost_has_an_exit_code_of_its_own() {
+    use paddock_cli::Exit;
+    let clone = tempfile::tempdir().unwrap();
+    git(clone.path(), &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(clone.path().join(".gitea/workflows")).unwrap();
+    // Without a `dispatch_id` there is nothing to look for, so the test need not wait for a search to end.
+    let workflow = "on:\n  workflow_dispatch:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n";
+    std::fs::write(clone.path().join(".gitea/workflows/one.yml"), workflow).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    let sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = sent.clone();
+    std::thread::spawn(move || loses_the_answer(listener, seen));
+    let dispatch = |max: &str| {
+        let out = crate::dev_bin::command()
+            .args(["ci", "dispatch", "one.yml", "--ref", "v1", "--max", max, "--server", &server])
+            .current_dir(clone.path())
+            .env("GITEA_TOKEN", "none")
+            .env("PADDOCK_TRAIN_CI_LOCK_ROOT", clone.path().join("reservation"))
+            .output()
+            .unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        (out.status.code(), said, sent.load(std::sync::atomic::Ordering::SeqCst))
+    };
+    let (code, said, sent) = dispatch("30s");
+    assert_eq!((code, sent), (Some(Exit::Failure.code()), 0), "too little time is left: {said}");
+    let (code, said, sent) = dispatch("5m");
+    assert_eq!((code, sent), (Some(Exit::PerhapsDone.code()), 1), "{said}");
+    assert!(said.contains("Do not dispatch again"), "{said}");
+}

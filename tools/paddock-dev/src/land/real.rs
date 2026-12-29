@@ -21,9 +21,10 @@ use crate::ci_tool::build_limits;
 use crate::git_ask;
 use crate::input_hash;
 use crate::wait::CurlHttp;
+use paddock_cli::Exit;
 use paddock_env::{There, there};
 use paddock_proc::waiting_lock::{LockWait, NamedLock};
-use paddock_proc::{Limits, Outcome as ProcOutcome, Sink, run_waited};
+use paddock_proc::{Limits, Outcome as ProcOutcome, RunError, Sink, Waited, run_waited};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -68,6 +69,8 @@ pub struct Real {
     tree: Option<(String, PathBuf, String)>,
     /// No line on the console for a step ([`Real::quietly`]).
     quiet: bool,
+    /// Where a warning of a long step goes while the step runs: this console.
+    console: fn(&str),
 }
 
 /// A child's end: its exit code (`None` when we ended it, with the reason in `ended`) and its log.
@@ -89,6 +92,33 @@ impl Ran {
         std::fs::read(&self.log)
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
             .map_err(|e| format!("what it printed cannot be read: {}: {e}", self.log.display()))
+    }
+
+    /// How the step `name` ended. `Err` only when it never started.
+    fn of(name: &str, waited: Result<Waited, RunError>, log: PathBuf) -> Result<Ran, String> {
+        let (code, ended) = match waited {
+            Ok(waited) => (
+                match waited.outcome {
+                    ProcOutcome::Exited(s) => Some(s.code().unwrap_or(-1)),
+                    ProcOutcome::TimedOut | ProcOutcome::OutputCap => None,
+                },
+                waited
+                    .not_known
+                    .unwrap_or_else(|| "was ended, because it did not get on within its limits".to_string()),
+            ),
+            Err(e @ RunError::Wait(..)) => (None, format!("was started, and how it ended is not known: {e}")),
+            Err(e) => return Err(format!("{name} could not start: {e}")),
+        };
+        Ok(Ran { code, ended, log })
+    }
+
+    /// Whether a command that sends something may have sent it, although nobody can name the run: by its own exit code. One that did not come
+    /// to its own end (it was ended, it crashed) has none, and nobody knows how far it came.
+    fn perhaps_sent(&self) -> bool {
+        matches!(
+            self.code.and_then(Exit::of_code),
+            None | Some(Exit::PerhapsDone | Exit::Interrupted)
+        )
     }
 
     /// The end of what it printed, to show.
@@ -205,11 +235,7 @@ pub fn push_check_detail(log: &str) -> String {
 fn run_of(ran: &Ran, what: &str) -> Result<u64, NoRun> {
     let no = || NoRun {
         why: ran.why(what),
-        // Without a word of its own (it was ended, its log can't be read) nobody knows how far it came.
-        perhaps_sent: ran.code.is_none()
-            || !ran
-                .whole()
-                .is_ok_and(|t| !t.lines().any(|l| l.starts_with(crate::ci_runs::dispatch::PERHAPS_SENT))),
+        perhaps_sent: ran.perhaps_sent(),
     };
     if ran.code != Some(0) {
         return Err(no());
@@ -399,6 +425,7 @@ impl Real {
             lock_wait: None,
             tree: None,
             quiet: false,
+            console: |line| eprintln!("land: {line}"),
         }
     }
 
@@ -508,19 +535,12 @@ impl Real {
         }
         let run = || run_waited(cmd, limits, Sink::File(log.clone()));
         let waited = match time {
-            Time::Told(_) => warned_of(&log, &|line| eprintln!("land: {line}"), run),
+            Time::Told(_) => warned_of(&log, &self.console, run),
             Time::Limits(_) => run(),
-        }
-        .map_err(|e| format!("{name} could not start: {e}"))?;
-        self.last_log = Some(log.clone());
-        let code = match waited.outcome {
-            ProcOutcome::Exited(s) => Some(s.code().unwrap_or(-1)),
-            ProcOutcome::TimedOut | ProcOutcome::OutputCap => None,
         };
-        let ended = waited
-            .not_known
-            .unwrap_or_else(|| "was ended, because it did not get on within its limits".to_string());
-        Ok(Ran { code, ended, log })
+        let ran = Ran::of(name, waited, log)?;
+        self.last_log = Some(ran.log.clone());
+        Ok(ran)
     }
 
     fn git(&mut self, name: &str, cwd: &Path, args: &[&str], limits: Limits) -> Result<Ran, String> {
@@ -1391,6 +1411,7 @@ impl Ports for Real {
         match ran.code {
             Some(0) => Rule54::Held(summary),
             Some(5) => Rule54::Red(summary),
+            _ if ran.perhaps_sent() => Rule54::PerhapsSent(summary),
             _ => Rule54::NotMeasured(summary),
         }
     }
@@ -1672,15 +1693,29 @@ mod tests {
             std::fs::write(&log, text).unwrap();
             run_of(&ran(code, &log), "ci dispatch").unwrap_err().perhaps_sent
         };
-        assert!(!perhaps(Some(1), "::error::dispatch: not dispatched: the runner stayed busy\n"));
-        let said = format!("::error::dispatch: no run\n{}fix/x\n", crate::ci_runs::dispatch::PERHAPS_SENT);
-        assert!(perhaps(Some(6), &said), "it says so");
+        for surely_not in [1, 2, 3, 4, 5, 6, 7] {
+            assert!(!perhaps(Some(surely_not), "::error::dispatch: not dispatched\n"), "{surely_not}");
+        }
+        let says_so = crate::ci_runs::dispatch::perhaps_sent("no run").exit.code();
+        assert!(perhaps(Some(says_so), "whatever the words are\n"));
+        assert!(perhaps(Some(101), "it panicked\n") && perhaps(Some(-1), "a signal\n") && perhaps(Some(130), "Ctrl+C\n"));
         assert!(perhaps(None, "dispatch: waiting\n"), "it was ended");
         assert!(perhaps(Some(0), "dispatched\n"), "it ended well, without a run");
         assert!(
-            run_of(&ran(Some(1), &gone), "ci dispatch").unwrap_err().perhaps_sent,
-            "nobody can read it"
+            run_of(&ran(Some(0), &gone), "ci dispatch").unwrap_err().perhaps_sent,
+            "it was sent, and nobody can read the run"
         );
+    }
+
+    /// Only a program that never started has surely done nothing.
+    #[test]
+    fn an_error_after_the_start_is_not_a_start_that_failed() {
+        let broken = || std::io::Error::other("broken");
+        let of = |e| Ran::of("dispatch", Err(e), "x.log".into());
+        let e = of(RunError::Spawn("tool".into(), broken())).err().unwrap();
+        assert!(e.contains("dispatch could not start"), "{e}");
+        let ran = of(RunError::Wait("tool".into(), broken())).unwrap();
+        assert!(ran.perhaps_sent() && ran.ended.contains("was started"), "{}", ran.ended);
     }
 
     /// A warning is on the console while the step still runs, not hours later.
@@ -1759,16 +1794,18 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_two_starts_of_a_run_hand_the_tool_their_main_and_the_red_run() {
-        let d = tempfile::tempdir().unwrap();
-        let mut p = ports_at(d.path(), &d.path().join("logs"));
-        p.tool = d.path().join("tool");
-        let asked = d.path().join("asked");
+        let (d, beside) = (repo(), tempfile::tempdir().unwrap());
+        let mut p = ports_at(d.path(), &beside.path().join("logs"));
+        p.tool = beside.path().join("tool");
+        let asked = beside.path().join("asked");
         let text = format!("#!/bin/sh\necho \"$*\" >> '{}'\necho 'run 7'\n", asked.display());
         paddock_testkit::exe::write_program(&p.tool, text).unwrap();
         p.on_main = Some("abc1234".into());
         assert_eq!(p.dispatch("fix/x", "head"), Ok(7));
         assert_eq!(p.dispatch_round("fix/x", "head", 41), Ok(7));
         assert!(p.wait(7, Duration::from_secs(60)).is_err(), "it says nothing of an end");
+        p.tree = Some((git_in(d.path(), &["rev-parse", "HEAD"]), p.tool.clone(), "hash".into()));
+        assert!(matches!(p.rule54("fix/x", "head", Gates::On), Rule54::Held(_)));
         let start = "ci dispatch ci.yml --ref fix/x --landing --main abc1234";
         let said = std::fs::read_to_string(&asked).unwrap();
         let lines: Vec<&str> = said.lines().collect();
@@ -1777,9 +1814,35 @@ mod tests {
             [
                 format!("{start} --max 2m"),
                 format!("{start} --input since_run=41 --max 2m"),
-                "wait --ci-run 7 --max 1m".into()
+                "wait --ci-run 7 --max 1m".into(),
+                "ci rule54 --train origin/fix/x --gates --max 2m".into()
             ]
         );
+        // What rule 54's own exit code says.
+        for (code, perhaps) in [(6, false), (8, true)] {
+            paddock_testkit::exe::write_program(&p.tool, format!("#!/bin/sh\necho 'dyno: not measured: x'\nexit {code}\n")).unwrap();
+            let said = p.rule54("fix/x", "head", Gates::On);
+            assert_eq!(matches!(said, Rule54::PerhapsSent(_)), perhaps, "{said:?}");
+            assert_eq!(matches!(said, Rule54::NotMeasured(_)), !perhaps, "{said:?}");
+        }
+    }
+
+    /// The dispatch, the wait and rule 54 can take hours: what they warn of comes to the console of the landing. A short step's doesn't.
+    #[cfg(unix)]
+    #[test]
+    fn a_long_step_warns_on_the_landings_console() {
+        static SHOWN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let d = repo();
+        let logs = tempfile::tempdir().unwrap();
+        let mut p = ports_at(d.path(), logs.path());
+        p.console = |line| SHOWN.lock().unwrap().push(line.to_string());
+        p.tool = logs.path().join("tool");
+        paddock_testkit::exe::write_program(&p.tool, "#!/bin/sh\necho \"::warning::$1: late\"\n").unwrap();
+        let (tool, cwd) = (p.tool.clone(), d.path().to_path_buf());
+        p.child("short", &tool, &["short"], &cwd, build_limits()).unwrap();
+        p.child("long", &tool, &["long"], &cwd, Time::Told(Duration::from_secs(60)))
+            .unwrap();
+        assert_eq!(*SHOWN.lock().unwrap(), ["::warning::long: late"]);
     }
 
     #[test]

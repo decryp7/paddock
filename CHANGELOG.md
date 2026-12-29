@@ -4,6 +4,13 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### An exit code for "perhaps done": 8 (roadmap 1855)
+
+- `paddock-cli`: `Exit::PerhapsDone` (8) for a change that was asked for and whose answer got lost: look for it before you ask again. `Exit::of_code` reads a code back.
+- `./dev ci dispatch`, `ci run-test` and `ci rule54` end with it when a run was sent, or may have been, and nobody has seen it (it was 6, and 1 for `run-test`).
+  `./dev land` then says to look on the Actions page first. It knew that by a printed line before, and for rule 54 not at all.
+- With less than a minute of `--max` left nothing is dispatched any more: nobody would find the run.
+
 ### The developer tool: `./dev next` says what stands still, and a watcher wakes the agent (roadmap 1880)
 
 - `./dev next` names what stands still and the next step of each: a cleared entry that nobody lands, a red nightly without a recorded fix and a free building place. A landing

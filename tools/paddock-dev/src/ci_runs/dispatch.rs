@@ -385,7 +385,7 @@ pub enum Dispatched {
         /// Why it is not known whether the server took it: its answer got lost. Its run is looked for by its token.
         doubt: Option<String>,
     },
-    /// The runner stayed busy for `--max`; nothing was dispatched.
+    /// Something went first until `--max`, or too little of it was left; nothing was dispatched.
     StillBusy {
         /// The run that held it at the end.
         last: String,
@@ -412,6 +412,10 @@ pub struct Target<'a> {
     /// The API token; sent in a header only.
     pub token: &'a str,
 }
+
+/// What must be left of `--max` for a dispatch to be sent: with less its run may start and nobody finds it.
+// clock: matter — the command's own `--max` is a promise to whoever waits for it
+const TO_SEND_AND_FIND: Duration = Duration::from_secs(60);
 
 /// Dispatches after yielding to a landing; it never waits for another run on a runner class. Errors are texts for `::error::`.
 pub fn run(
@@ -471,6 +475,18 @@ pub fn run(
         }
     }
     log_in_flight(http, target, &req.workflow, &wanted, read, log);
+    // Asked last: nothing between this and the send takes long.
+    let left = req.max.saturating_sub(clock.elapsed());
+    if left < TO_SEND_AND_FIND {
+        let last = format!(
+            "too little of --max {} is left to send {} and to find its run ({})",
+            crate::wait::fmt_duration(req.max),
+            req.workflow,
+            crate::wait::fmt_duration(left)
+        );
+        paddock_cli::note(log, &format!("dispatch: not sent: {last}"));
+        return Ok(Dispatched::StillBusy { last });
+    }
     send(http, target, req, waited, log)
 }
 
@@ -858,8 +874,12 @@ pub fn with_dispatch_id(
     Ok((inputs, Some(id)))
 }
 
-/// Begins the line that `./dev ci dispatch` prints when its run is not known although it was sent, or may have been; the ref stands behind it.
-pub const PERHAPS_SENT: &str = "dispatch: sent, its run is not known: ";
+/// The end of a command whose dispatch was sent, or may have been, and whose run nobody has seen. Another program (`./dev land`) knows it by
+/// the exit code, and then sends nothing again.
+pub fn perhaps_sent(why: &str) -> paddock_cli::CliError {
+    paddock_cli::CliError::new(paddock_cli::Exit::PerhapsDone, format!("{why}."))
+        .with_hint("Do not dispatch again: look for the run in Gitea's Actions list by `[dispatch <id>]` in its title.")
+}
 
 /// How often a run just dispatched is looked for at first ([`crate::wait::Policy::soon`]).
 pub const FIND_INTERVAL: Duration = Duration::from_secs(1);
@@ -1201,6 +1221,36 @@ mod tests {
             None,
         );
         (r, String::from_utf8(log).unwrap(), clock.0)
+    }
+
+    /// The last moment for a dispatch is a minute before the command's: its run must still be found.
+    #[test]
+    fn nothing_is_sent_when_less_than_a_minute_is_left() {
+        for (elapsed, sent) in [(540, true), (541, false), (600, false), (700, false)] {
+            let mut http = Script::new(vec![runs(&[])]);
+            let mut clock = FakeClock(Duration::from_secs(elapsed));
+            let mut log = Vec::new();
+            #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
+            let r = run(
+                &mut http,
+                &Target {
+                    server: SERVER,
+                    repo: REPO,
+                    token: "t",
+                },
+                &request("linux.yml", "10m"),
+                &files,
+                &mut clock,
+                &mut log,
+                None,
+            );
+            assert_eq!(http.posts.len(), usize::from(sent), "{elapsed}: {r:?}");
+            match r.unwrap() {
+                Dispatched::Yes { .. } => assert!(sent, "{elapsed}"),
+                Dispatched::StillBusy { last } => assert!(!sent && last.contains("too little of --max 10m"), "{last}"),
+                other => panic!("{elapsed}: {other:?}"),
+            }
+        }
     }
 
     fn go_held(

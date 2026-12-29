@@ -1308,8 +1308,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
         Ok(crate::queue::ports::Sent::Yes { run }) => run,
         Ok(crate::queue::ports::Sent::Busy(why)) => {
             end("not dispatched");
-            return Err(CliError::failure(format!("not dispatched: {why}."))
-                .with_hint("The runner stayed busy for --max; run it again later or with a longer --max."));
+            return Err(CliError::failure(format!("not dispatched: {why}.")).with_hint("Run it again later or with a longer --max."));
         }
         Ok(crate::queue::ports::Sent::Refused { why, .. }) => {
             end("not dispatched");
@@ -1317,8 +1316,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
         }
         Ok(crate::queue::ports::Sent::Lost(why)) => {
             end("not measured");
-            return Err(CliError::failure(format!("{why}."))
-                .with_hint("Do not dispatch again: find the run with the dispatch id in its title on the server's Actions page."));
+            return Err(crate::ci_runs::dispatch::perhaps_sent(&why));
         }
         Err(e) => {
             end("not dispatched");
