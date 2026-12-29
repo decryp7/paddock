@@ -287,6 +287,29 @@ fn build(b: &Path, _: &Path) {
     merge_by_hand(b, "mode-main", "Merge main into mode-lost", |d| {
         std::fs::write(d.join("tool.sh"), "tool.sh\nrun it\n").unwrap();
     });
+    // The work is a file with no line to count. Main undid it, and goes on with the file.
+    let picture = |d: &Path, bytes: &[u8], subject: &str| {
+        std::fs::write(d.join("dot.bin"), bytes).unwrap();
+        git(d, &["add", "--all"]);
+        git(d, &["commit", "-q", "-m", subject]);
+    };
+    start(b, "bin-base", "base");
+    picture(b, &[0, 1, 2], "feat: a picture");
+    start(b, "bin-fix", "bin-base");
+    picture(b, &[0, 1, 3], "feat: a better picture");
+    start(b, "bin-main", "bin-base");
+    merge(b, "bin-fix", "Merge branch 'bin-fix'");
+    git(b, &["revert", "-m", "1", "--no-edit", "HEAD"]);
+    picture(b, &[0, 4, 2], "feat: main's picture");
+    start(b, "no-line-to-count", "bin-fix");
+    commit(b, "topic.txt", "feat: topic");
+    merge(b, "bin-main", "Merge main into no-line-to-count");
+    // Main undid two merges that the branch had made itself.
+    start(b, "both-main", "main");
+    merge(b, "w-main", "Merge branch 'w'");
+    start(b, "both", "pre");
+    merge(b, "w-fix", "Merge branch 'w-fix'");
+    merge(b, "both-main", "Merge main into both");
     // The work is that a line goes, and that a file goes.
     start(b, "w-less", "w-base");
     git(b, &["rm", "-q", "base.txt"]);
@@ -649,6 +672,14 @@ const SHAPES: &[Shape] = &[
         "the file got another name, without the work",
     ),
     shape(
+        "no-line-to-count",
+        "bin-main",
+        &["no-line-to-count"],
+        1,
+        false,
+        "a binary file: git conflicts, and there is no line to count",
+    ),
+    shape(
         "less",
         "less-main",
         &["less"],
@@ -957,6 +988,23 @@ fn the_named_way_to_say_that_it_is_meant_lets_the_branch_land() {
         git(d, &["checkout", "-q", "--detach", &head]);
         merge(d, &newer, &lands(&newer, tip));
         goes_on(d, &newer, &format!("{ask:?}, after main went on"));
+    }
+}
+
+/// A merge that takes in two undos is refused for both, and each refusal's way to make it again gives a reason for both.
+#[test]
+fn a_merge_that_takes_in_two_undos_is_made_again_once() {
+    let d = repo();
+    let d = d.path();
+    let (code, text) = check(d, "both-main", "both", &["both"]);
+    assert_eq!((code, text.matches(ERROR).count()), (5, 2), "{text}");
+    for refusal in text.lines().filter(|l| l.contains(ERROR)) {
+        follow(d, &ways(refusal).accept);
+        // Another part of the check speaks of `x.txt` here, because this merge has two merge bases; only this part's answer is asked.
+        let (_, text) = check(d, "both-main", "new", &["new"]);
+        assert!(text.contains("merge new:") && !text.contains("merged-revert-intake"), "{refusal}: {text}");
+        git(d, &["checkout", "-q", "--detach", "both"]);
+        git(d, &["branch", "-q", "-D", "new"]);
     }
 }
 
