@@ -4,7 +4,7 @@ Pitcrew is a runner manager for Gitea and Forgejo: a Rust core (`crates/pitcrew-
 (`crates/pitcrew-service`), a Tauri 2 shell (`app/src-tauri`) and an Angular UI (`app/src`). See README.md for what it
 does and `docs/adr/` for why it is built this way.
 
-<!-- paddock:block rules rev=4b4584a5 -->
+<!-- paddock:block rules rev=c8a56a4d -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -229,9 +229,9 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     (f) New and changed Rust tests run 20 times each on Linux and on Windows before they land (`./dev ci run-test --new`, default 20), under load
     once `run-test` can add it; a test that cannot run on one of them says why in code. The user's Mac (`--mac`, after the review) runs each of
     them once per branch name, and again before the landing only when it was red there or was changed since it ran there, never a red proof (user,
-    29 December 2026). What protects the Mac: no red proof and no `measure/` branch runs there, a run stops when it isn't at the commit that its
+    29 December 2026). What protects the Mac: no red proof runs there under its `measure/` name, a run stops when it isn't at the commit that its
     list of allowed tests was read at, and `--mac` starts only after the review, on the joined head that lands, never on a side branch. Tests of a
-    module that itself deletes or ends something don't start there with `run-test`, also not with a filter by hand, nor do the groups named in
+    module that itself deletes files or ends a program don't start there with `run-test`, also not with a filter by hand, nor do the groups named in
     `run_test/clean_up.rs`. A test that gets there through another module's call can run, in its own folders, as in the landing's own macOS job.
     These runs come besides the one run of rule 50 (a). The
     nightly runs every test of `tools/paddock-dev` and `crates/` 10 times under load, and each race it finds is a fix item. Check: no check yet (no

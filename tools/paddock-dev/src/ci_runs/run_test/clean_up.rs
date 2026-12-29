@@ -2,14 +2,15 @@
 //! ends something real there.
 //!
 //! The code decides, read at the commit that the run tests: a test counts when the module it tests (its file; for a test module in a file of its
-//! own also the file above it) calls a delete or ends something. A rename doesn't count, nor a delete inside the body of a test: that is the
-//! test's own temporary folder. A file that can't be read counts. Beside that count the names in [`WORDS`], [`NAMES`] and [`GROUPS`], and for an integration
-//! test the commands of `./dev` that delete.
+//! own also the file above it) itself deletes files or ends a program or a service. A rename doesn't count, nor a delete inside the body of a test:
+//! that is the test's own temporary folder. A file that can't be read counts. Beside that count the names in [`WORDS`], [`NAMES`] and [`GROUPS`],
+//! and for an integration test the commands of `./dev` that delete.
 //!
 //! Calls aren't followed. A test whose module only calls another one that deletes can run on the Mac, in its own folders, as in the landing's
 //! macOS job, unless a name in [`WORDS`], [`NAMES`] or [`GROUPS`] stops it. (Were they followed, or whole crates counted, hardly an integration
-//! test would run there.) So this list isn't what protects the Mac. That is, first: no red proof and no `measure/` branch runs there, a run stops
+//! test would run there.) So this list isn't what protects the Mac. That is, first: no red proof runs there under its `measure/` name, a run stops
 //! when it isn't at the commit that the list was read at, and `--mac` starts only on a head whose review is done.
+//!
 //! What stays open: a branch whose `run-test.yml` is older than this, started from the web page or with an older tool.
 //!
 //! Linux and Windows run them all. On macOS some of them run in the landing's and the nightly's own jobs, in folders apart, as before.
