@@ -477,6 +477,18 @@ impl<'a> Git<'a> {
         self.bytes(args).map(|b| String::from_utf8_lossy(&b).into_owned())
     }
 
+    /// What `git status` names in this checkout that is in no commit, one line for each: every delete asks this first. `within` narrows it.
+    /// New files are named whatever the repository's settings say, because [`crate::git_env::PLAIN`] says so to every git of ours.
+    ///
+    /// With `--branch` git always says at least where the checkout stands, so an answer without that line is no answer, and never "clean".
+    pub fn uncommitted(&self, within: &[&str]) -> Result<Vec<String>, GitError> {
+        let args = [&["status", "--porcelain", "--branch"], within].concat();
+        uncommitted_in(&self.text(&args)?).map_err(|stderr| GitError {
+            args: args.join(" "),
+            stderr,
+        })
+    }
+
     /// The NUL-separated paths `args` print. A path that is not UTF-8 is an error: decoded lossily, two such paths would become one.
     pub fn paths(&self, args: &[&str]) -> Result<Vec<String>, GitError> {
         self.bytes(args)?
@@ -666,6 +678,18 @@ fn trusted(root: &Path) -> String {
     paddock_env::winpath::real_for_tools(root).unwrap_or_else(|_| root.display().to_string())
 }
 
+/// The lines of a `git status --porcelain --branch` behind its first one.
+fn uncommitted_in(answer: &str) -> Result<Vec<String>, String> {
+    let mut lines = answer.lines();
+    match lines.next() {
+        Some(first) if first.starts_with("## ") => Ok(lines.map(str::to_string).collect()),
+        first => Err(format!(
+            "answered {:?} and not where the checkout stands",
+            first.unwrap_or_default()
+        )),
+    }
+}
+
 /// The git child of one merge-check call (see [`Git::command_for`]).
 fn git_command(root: &Path, args: &[&str], parent: &[String], optional_locks: bool, own_environment: bool) -> std::process::Command {
     let mut cmd = crate::git_env::git();
@@ -766,6 +790,22 @@ pub fn short(rev: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only an answer that says where the checkout stands can say that nothing is uncommitted. Anything else is not known, and nothing is deleted.
+    #[test]
+    fn an_answer_that_is_none_is_not_a_clean_checkout() {
+        assert_eq!(uncommitted_in("## main...origin/main\n"), Ok(vec![]));
+        assert_eq!(
+            uncommitted_in("## HEAD (no branch)\n?? a\n M b\n"),
+            Ok(vec!["?? a".into(), " M b".into()])
+        );
+        for answer in ["", "\n", "?? a\n"] {
+            assert!(
+                uncommitted_in(answer).unwrap_err().contains("not where the checkout stands"),
+                "{answer:?}"
+            );
+        }
+    }
 
     /// Every end of git with every text: a "no" of which a part is missing is not known, and neither is a list.
     #[test]

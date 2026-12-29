@@ -1,5 +1,5 @@
 //! list and clean: only unlocked, merged, clean, unused worktrees go; never `rm`, never a forced removal.
-use super::Fixture;
+use super::{Fixture, run_of};
 use paddock_testkit::{Actions, Case};
 use serde_json::Value;
 use std::path::Path;
@@ -226,6 +226,59 @@ fn clean_keeps_staged_untracked_and_unpushed_work_and_says_which() {
         assert!(kept.try_exists().unwrap(), "{kept:?} must stay");
     }
     assert!(staged.join("s.txt").try_exists().unwrap() && untracked.join("u.txt").try_exists().unwrap());
+}
+
+/// A git that ends well and says nothing did not say that the folder is clean.
+#[test]
+fn a_status_without_an_answer_keeps_the_worktree() {
+    let fx = Fixture::new();
+    let (cleaned, dropped) = (finished(&fx, "cleaned", true), finished(&fx, "dropped", true));
+    let silent = vec![(Case::new().args_text_contains("status --porcelain"), Actions::new())];
+    let git = fx.fake_git("silent", Actions::new(), silent);
+    let clean = run_of(fx.cmd(&fx.primary, &["worktree", "clean"]).path_first(&git).output().unwrap());
+    assert!(clean.json["removed"].as_array().unwrap().is_empty(), "{}", clean.json);
+    let kept = clean.json["kept"].to_string();
+    assert!(
+        kept.contains("is not known") && kept.contains("not where the checkout stands"),
+        "{kept}"
+    );
+    let drop = ["worktree", "drop", p(&dropped)];
+    let refused = run_of(fx.cmd(&fx.primary, &drop).path_first(&git).output().unwrap());
+    assert!(
+        refused.code != 0 && refused.err.contains("The state of the worktree is unknown"),
+        "{}",
+        refused.err
+    );
+    assert!(cleaned.try_exists().unwrap() && dropped.try_exists().unwrap());
+    // The control: with a git that answers, the same worktree goes.
+    assert_eq!(fx.dev(&drop).code, 0);
+    assert!(!dropped.try_exists().unwrap());
+}
+
+/// With `status.showUntrackedFiles = no` in the repository's settings git calls a folder with a new file in it clean, and removes it.
+#[test]
+fn a_setting_of_the_repository_hides_no_new_file_from_a_removal() {
+    let fx = Fixture::new();
+    let (cleaned, dropped) = (finished(&fx, "cleaned", true), finished(&fx, "dropped", false));
+    for path in [&cleaned, &dropped] {
+        std::fs::write(path.join("only-here.txt"), "u").unwrap();
+    }
+    fx.git(&fx.primary, &["config", "status.showUntrackedFiles", "no"]);
+    assert_eq!(
+        fx.git(&cleaned, &["status", "--porcelain"]),
+        "",
+        "the control: git names no new file"
+    );
+    let r = fx.dev(&["worktree", "clean"]);
+    assert_eq!(r.code, 0, "{} {}", r.json, r.err);
+    let kept = r.json["kept"].as_array().unwrap().iter().find(|v| v["path"] == p(&cleaned));
+    let reason = kept.unwrap_or_else(|| panic!("not kept: {}", r.json))["reason"].as_str().unwrap();
+    assert!(reason.contains("1 untracked"), "{reason}");
+    let r = fx.dev(&["worktree", "drop", p(&dropped)]);
+    assert!(r.code == 4 && r.err.contains("1 untracked"), "{} {}", r.code, r.err);
+    for path in [&cleaned, &dropped] {
+        assert!(path.join("only-here.txt").try_exists().unwrap());
+    }
 }
 
 #[test]

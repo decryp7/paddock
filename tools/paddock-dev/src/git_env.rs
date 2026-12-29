@@ -27,32 +27,41 @@ pub fn program(program: &str) -> Command {
     if program == "git" { git() } else { paddock_proc::command(program) }
 }
 
-/// What a person can set in their own `.gitconfig` that changes an answer this tool reads, each at the value git has without it. Every git
+/// What a person or a repository can set in git that changes an answer this tool reads, each at the value git has without it. Every git
 /// of ours is told these first ([`git`], [`crate::ci_tool::ToolCall`]); what a caller asks for behind them wins.
 ///
 /// Example: with `color.ui = always` the names that `git grep -l` prints carry colours, no file has such a name, and the planner's graph had
 /// no reader at all. Measured with git 2.98 over the forms in the test below; each of these changed at least one of them.
 pub const PLAIN: [&str; 17] = [
-    // `color.ui` alone does not do it: `color.grep` and the others win over it.
+    // `grep -l`, `diff`, `branch`, `status --short` with `always`: escape codes in the names and lines. No file has such a name, so the
+    // planner found no reader of anything. `color.ui` alone is not enough, because the narrower key wins.
     "color.ui=false",
     "color.grep=false",
     "color.diff=false",
     "color.branch=false",
     "color.status=false",
+    // `grep -n` with `true`: one more number in the line, and the roadmap's search dropped every line.
     "grep.column=false",
+    // `grep` with `true`: a number in front of the text.
     "grep.lineNumber=false",
-    // "Good signature" stands before each answer of `git log --format=...`.
+    // `log --format=...` with `true`: "Good signature" and the key stand before each answer.
     "log.showSignature=false",
-    // The first commit names no files.
+    // `log --name-only` with `false`: the first commit names no files, so nobody sees what it added.
     "log.showRoot=true",
+    // `log --format=%s` with another one: bytes that are no UTF-8.
     "i18n.logOutputEncoding=UTF-8",
+    // `diff --name-status` and `log --name-only` with `false` or `copies`: a moved file is a deleted and a new one, or a copy.
     "diff.renames=true",
+    // `diff --name-status` in a subfolder with `true`: only that folder, and names without it.
     "diff.relative=false",
+    // `diff` and `log -p`: the names in the patch without `a/` and `b/`, or with other letters.
     "diff.noprefix=false",
     "diff.srcPrefix=a/",
     "diff.dstPrefix=b/",
+    // `status --porcelain` with `false`: as `diff.renames`.
     "status.renames=true",
-    // With `no`, a folder that holds a new file counts as clean.
+    // `status --porcelain` with `no`: a folder with a new file in it is clean, and `git worktree remove` deletes it
+    // (`a_setting_of_the_repository_opens_no_way_past_gits_own_refusal`).
     "status.showUntrackedFiles=normal",
 ];
 

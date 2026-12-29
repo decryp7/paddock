@@ -49,7 +49,7 @@ pub enum WorktreeCommand {
     /// Unlock a worktree and forget its owner (its owner, or the coordinator).
     Release(PathArgs),
     /// Remove your own worktree, or any unlocked unowned one (after `release`), whoever calls; refuses unpushed commits and
-    /// uncommitted changes. `--kept-in <bundle>` lets commits no remote has go when that git bundle holds them; `--dry-run` shows the plan.
+    /// uncommitted changes. Files that git ignores go with the folder. `--kept-in <bundle>` lets commits no remote has go when that git bundle holds them; `--dry-run` shows the plan.
     Drop(DropArgs),
     /// Every worktree: branch, lock note, owner, lock age, merged, dirty and in use.
     List(ListArgs),

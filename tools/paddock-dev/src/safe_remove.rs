@@ -241,17 +241,9 @@ fn repo_proof(repo: &RepoDir, top: &Path) -> Result<(), Refusal> {
         )
     };
     let status = git
-        .text(&[
-            "--no-optional-locks",
-            "status",
-            "--porcelain",
-            "--untracked-files=normal",
-            "--",
-            ".",
-            &format!(":(exclude){}", record::FILE),
-        ])
+        .uncommitted(&["--", ".", &format!(":(exclude){}", record::FILE)])
         .map_err(|e| named(&git_fail(repo_dir, "uncommitted work", e)))?;
-    if !status.trim().is_empty() {
+    if !status.is_empty() {
         return Err(named("it holds uncommitted or untracked files"));
     }
     let stash = git.object_id("refs/stash").map_err(|e| named(&git_fail(repo_dir, "a stash", e)))?;

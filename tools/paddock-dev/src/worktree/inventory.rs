@@ -118,8 +118,8 @@ fn rows_with(repo: &Repo, base: &str, folders: Option<Result<Vec<PathBuf>, Strin
             Err("its checkout is not there".to_string())
         } else {
             git_at(Path::new(&w.path))
-                .text(&["status", "--porcelain"])
-                .map(|s| !s.trim().is_empty())
+                .uncommitted(&[])
+                .map(|lines| !lines.is_empty())
                 .map_err(|e| e.to_string())
         };
         let in_use = match &folders {
@@ -944,6 +944,19 @@ mod tests {
         git(&main, &["worktree", "add", "--detach", "-q", wt.to_str().unwrap(), "HEAD"]);
         let repo = Repo::discover(&main).unwrap();
         (d, repo, wt)
+    }
+
+    /// git's own refusal is the second barrier in front of the only copy of a new file, and this setting in the repository takes it away.
+    #[test]
+    fn a_setting_of_the_repository_opens_no_way_past_gits_own_refusal() {
+        let (_d, repo, wt) = repo_with_worktree("other");
+        std::fs::write(wt.join("only-here.txt"), "x").unwrap();
+        repo.git().text(&["config", "status.showUntrackedFiles", "no"]).unwrap();
+        let Err(super::super::pool::Kept(why)) = super::super::pool::remove(&repo, wt.to_str().unwrap(), None) else {
+            panic!("the worktree is gone");
+        };
+        assert!(why.contains("contains modified or untracked files"), "{why}");
+        assert!(wt.join("only-here.txt").try_exists().unwrap());
     }
 
     fn caller() -> super::super::ops::Caller {

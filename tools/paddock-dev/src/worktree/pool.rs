@@ -125,7 +125,9 @@ pub struct Removed {
 /// `safe_remove` all end here, and the audit `only_the_pool_removes_a_worktree` refuses a second `git worktree remove` in the sources). It
 /// takes the lane or slot lock of the folder first and keeps it through the removal: a `merge ready-check` lane or a landing slot some run
 /// holds is kept, and so is one whose state is not known (ER-33). `locked` is the git lock reason of the worktree, when it has one: the lock
-/// is lifted for the removal and put back when git refuses. No `--force`: git refuses a modified worktree.
+/// is lifted for the removal and put back when git refuses. No `--force`: git refuses a modified worktree. That is the second barrier, behind
+/// the caller's own look ([`crate::git::Git::uncommitted`]), and it holds only because [`crate::git_env::PLAIN`] is told to this git too: with
+/// `status.showUntrackedFiles = no` in the repository's settings git removes a worktree with a new file in it.
 pub fn remove(repo: &Repo, path: &str, locked: Option<&str>) -> Result<Removed, Kept> {
     crate::safe_remove::only_a_tests_own(Path::new(path)).map_err(Kept)?;
     let _held = match lanes::hold(Path::new(path)) {

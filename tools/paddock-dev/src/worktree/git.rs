@@ -240,7 +240,7 @@ impl WorkState {
     pub fn of(dir: &Path) -> Result<WorkState, GitError> {
         let git = git_at(dir);
         let mut s = WorkState::default();
-        for line in git.text(&["status", "--porcelain"])?.lines() {
+        for line in git.uncommitted(&[])? {
             let b = line.as_bytes();
             if b.len() < 2 {
                 // skip-ok: `git status --porcelain` v1 never prints a line under 4 bytes; only a blank line could be shorter.
