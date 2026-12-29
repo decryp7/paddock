@@ -35,14 +35,23 @@ fn red(id: u64) -> RedJob {
     }
 }
 
-/// What the reader says of a failure that these earlier jobs had too.
-fn seen(places: &[&str]) -> String {
+/// What the reader says of a failure that these earlier runs had too.
+fn seen(runs: &[u64]) -> String {
     let same = Failed {
         error: "x".into(),
         ..Failed::default()
     };
-    let places: Vec<String> = places.iter().map(|p| (*p).into()).collect();
-    seen::text(&places, &seen::compared(&[("5 tests".into(), Some(&same))]))
+    let before = |run: &u64| seen::Before {
+        run: *run,
+        job: "tests",
+        failure: Some(&same),
+    };
+    seen::text(&same, &runs.iter().map(before).collect::<Vec<_>>())
+}
+
+/// The section with its times in UTC.
+fn section(report: &Report) -> Html {
+    super::section(report, Clock::UTC)
 }
 
 /// The log of a run of tests that ends in the middle, with what its reader says.
@@ -138,7 +147,7 @@ fn the_words_fit_the_tests_that_failed() {
         let j = RedJob {
             flaky: names(flaky),
             error: Ok(FirstError::Failed("error: test run failed".into())),
-            seen_before: Ok(seen(&["5 tests"])),
+            seen_before: Ok(seen(&[5])),
             ..with_tests(&names(failed))
         };
         read(&section(&failures(j, &not_asked())))
@@ -147,8 +156,8 @@ fn the_words_fit_the_tests_that_failed() {
     assert!(none.contains("This line says only that something failed."), "{none}");
     for text in [&one, &two, &flaky] {
         assert!(!text.contains("test run failed"), "{text}");
-        assert!(text.contains("\nSEEN BEFORE in 5 tests"), "{text}");
-        assert!(!text.contains("Seen before"), "{text}");
+        assert!(text.contains("\nSeen before, in the one earlier failure"), "{text}");
+        assert!(!text.contains("Whether it was seen before"), "{text}");
     }
     assert!(one.contains("Run this one test"), "{one}");
     assert!(two.contains("Run these tests"), "{two}");
@@ -481,4 +490,14 @@ fn the_next_step_names_the_system_the_job_ran_on() {
     assert!(on("ubuntu-latest").contains("on a Linux machine (./dev ci run-test --os linux does it on ours)"));
     assert!(on("macos-latest").contains("Run this one test on a Mac, fix"));
     assert!(on("odd").contains("on your own machine"));
+}
+
+/// A step that only runs an action is called by the action, as in the drawing.
+#[test]
+fn the_step_that_ended_a_job_has_the_name_that_the_drawing_gives_it() {
+    let mut report = failures(red(1), &not_asked());
+    let Ok(all) = &mut report.failures else { panic!("the job failed") };
+    all[0].step = Ok("Run ./.gitea/actions/app-gates".into());
+    let text = read(&section(&report));
+    assert!(text.contains("The step that ended it: app-gates\n"), "{text}");
 }

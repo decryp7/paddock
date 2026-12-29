@@ -326,7 +326,14 @@ fn everything_is_read_from_its_own_source() {
     let job = &f.errors[&9007].as_ref().unwrap().jobs[0];
     assert_eq!((job.name.as_str(), job.step.as_ref().unwrap().as_str()), ("crates", "Test"));
     assert_eq!(job.failed, ["tides it::rises".into()]);
-    assert!(job.seen_before.as_ref().unwrap().as_str().starts_with("seen before: "), "{job:?}");
+    assert!(
+        job.seen_before
+            .as_ref()
+            .unwrap()
+            .as_str()
+            .starts_with("Whether it was seen before is not known: "),
+        "{job:?}"
+    );
     assert_eq!(job.cause, Cause::NoFaultFound);
     let m = &f.mentions[&9007];
     assert_eq!((m.entries.as_slice(), m.notes.as_slice()), (&[2][..], &["notes/2.md".into()][..]));

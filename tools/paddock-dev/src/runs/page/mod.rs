@@ -20,6 +20,7 @@ use super::model::Micros;
 use super::report::{Report, look};
 use crate::shown::{Known, Shown, moment, said};
 use devkit_roadmap::{Attribute, Frame, Html};
+use jiff::tz::{Offset, TimeZone};
 
 /// The mark of every value that is not known; the head of the page can count it.
 pub const NOT_KNOWN: &str = "<span class=\"mark c-unknown\">not known</span>";
@@ -40,14 +41,14 @@ const FRAME: Frame = Frame {
 };
 
 /// The whole file. Each block is a file of its own; another one is another line here.
-pub fn page(report: &Report) -> String {
-    let above: Html = [failure::section(report), chain::section(report), time::section(report)].into();
+pub fn page(report: &Report, clock: Clock) -> String {
+    let above: Html = [failure::section(report, clock), chain::section(report), time::section(report)].into();
     let under: Html = [repeat::section(report), not_measured::section(report)].into();
     // The others have limits of their own, and the timeline takes what they leave.
     let room = MOST.saturating_sub(AROUND + above.len() + under.len());
-    let below: Html = [above, timeline::section(report, room), under].into();
-    let main = [head::section(report, &below), head::tiles(report), below].into();
-    FRAME.page(&head::top(report), &main, &head::foot(report))
+    let below: Html = [above, timeline::section(report, clock, room), under].into();
+    let main = [head::section(report, &below), head::tiles(report, clock), below].into();
+    FRAME.page(&head::top(report, clock), &main, &head::foot(report, clock))
 }
 
 /// The signs of the endings, one look each. The word stands beside each of them.
@@ -126,11 +127,53 @@ fn folded(head: impl AsRef<str>, inner: impl Into<Html>) -> Html {
     [Html::element("details", &[], inner), Html::fixed("\n")].into()
 }
 
-/// A moment by the clock, `10:01:00`, which is UTC, with the whole of it for a program.
-fn clock(at: Micros) -> Html {
-    let whole = moment(at);
-    let time = whole.get(11..19).unwrap_or(&whole).to_string();
-    Html::element("time", &[(Attribute::DateTime, &whole)], words(time))
+/// The clock that a page shows its times by: one distance from UTC for the whole page, so that no hour stands on it twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Clock(Offset);
+
+impl Clock {
+    /// For a page that is read on any machine.
+    pub const UTC: Clock = Clock(Offset::UTC);
+
+    /// As the clocks of `zone` stood at `at`; UTC when that is no moment.
+    pub fn at(zone: &TimeZone, at: Micros) -> Clock {
+        jiff::Timestamp::from_microsecond(at).map_or(Clock::UTC, |t| Clock(zone.to_offset(t)))
+    }
+
+    /// Its name behind a time: `UTC`, `UTC+8`, `UTC-3:30`.
+    fn name(self) -> String {
+        let minutes = self.0.seconds() / 60;
+        let sign = if minutes < 0 { '-' } else { '+' };
+        match (minutes.abs() / 60, minutes.abs() % 60) {
+            (0, 0) => "UTC".into(),
+            (hours, 0) => format!("UTC{sign}{hours}"),
+            (hours, rest) => format!("UTC{sign}{hours}:{rest:02}"),
+        }
+    }
+
+    /// The moment as this clock shows it, or as the number that is no moment.
+    fn shown(self, at: Micros, how: &str) -> String {
+        jiff::Timestamp::from_microsecond(at).map_or_else(|_| at.to_string(), |t| self.0.to_datetime(t).strftime(how).to_string())
+    }
+
+    fn time(self, at: Micros, how: &str) -> Html {
+        Html::element("time", &[(Attribute::DateTime, &moment(at))], words(self.shown(at, how)))
+    }
+
+    /// `10:01:00`, with the whole moment for a program.
+    fn seconds(self, at: Micros) -> Html {
+        self.time(at, "%H:%M:%S")
+    }
+
+    /// `10:01`.
+    fn minutes(self, at: Micros) -> Html {
+        self.time(at, "%H:%M")
+    }
+
+    /// `2026-12-30`.
+    fn day(self, at: Micros) -> String {
+        self.shown(at, "%Y-%m-%d")
+    }
 }
 
 #[cfg(test)]

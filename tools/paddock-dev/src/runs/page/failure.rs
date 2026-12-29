@@ -3,7 +3,7 @@
 use super::super::log::{BadEnd, Ending, RedJob, RedRun};
 use super::super::machines::AtRed;
 use super::super::report::{Error, FailedTest, Failure, Job, JobAt, MachineFault, Moment, Outcome, Report, Round, Tests, ToDo, look};
-use super::{breakable, clock, folded, known, list, not_known, paragraph, with, words};
+use super::{Clock, breakable, folded, known, list, not_known, paragraph, with, words};
 use crate::ci_runs::dispatch::{self, RunnerClass};
 use crate::ci_runs::infra::Fault;
 use crate::ci_runs::step_log::{FirstError, is_rustc_error};
@@ -259,7 +259,7 @@ const FORMS: [Form; 4] = [
 ];
 
 /// The box of every red job; nothing when no job is red.
-pub fn section(report: &Report) -> Html {
+pub fn section(report: &Report, clock: Clock) -> Html {
     let failures = match &report.failures {
         Ok(failures) => failures,
         Err(why) => {
@@ -268,7 +268,7 @@ pub fn section(report: &Report) -> Html {
         }
     };
     let ordered = in_order(report, failures);
-    let drawn = |form: Form| -> Html { ordered.iter().map(|f| job_box(report, f, form)).collect() };
+    let drawn = |form: Form| -> Html { ordered.iter().map(|f| job_box(report, clock, f, form)).collect() };
     let [first @ .., last] = FORMS;
     let fits = first.into_iter().map(drawn).find(|html| html.len() <= MOST);
     fits.unwrap_or_else(|| drawn(last))
@@ -288,7 +288,7 @@ fn in_order<'a>(report: &Report, failures: &'a [Failure]) -> Vec<&'a Failure> {
     all
 }
 
-fn job_box(report: &Report, f: &Failure, form: Form) -> Html {
+fn job_box(report: &Report, clock: Clock, f: &Failure, form: Form) -> Html {
     let Some(job) = report.jobs.get(f.job.0) else {
         // The types can't rule it out. The box stays, so that no failure is lost.
         return with(
@@ -304,16 +304,16 @@ fn job_box(report: &Report, f: &Failure, form: Form) -> Html {
         look::BOX_FAILED
     };
     let mut out = with("div", look::BOX_HEAD, Html::element("h2", &[], heading(job)));
-    out.push(paragraph([words("The step that ended it: "), known(&f.step, said)]));
+    out.push(paragraph([words("The step that ended it: "), known(&f.step, super::time::step)]));
     out.push(error(f, short));
-    out.push(cut_off(job));
+    out.push(cut_off(job, clock));
     if let Ok(Some(fault)) = &f.machine_fault {
         out.push(paragraph([words("The machines were at fault: "), said(&fault.what)]));
     }
     out.push(with("p", look::TO_DO, [Html::fixed("<b>What to do:</b> "), next(f, job)]));
     out.push(tests_of(f, form));
     if form.rest {
-        out.push(machines_of(&f.machines));
+        out.push(machines_of(&f.machines, clock));
         // The sentence begins with these words itself, in either case.
         out.push(paragraph(match &f.seen_before {
             Ok(sentence) => said(sentence),
@@ -336,7 +336,7 @@ fn job_box(report: &Report, f: &Failure, form: Form) -> Html {
 }
 
 /// How far the log goes, when it is not whole. Why it is not stands with the tests.
-fn cut_off(job: &Job) -> Html {
+fn cut_off(job: &Job, clock: Clock) -> Html {
     // Without the log its error stands above
     let Some(last) = job.last_line.as_ref().ok().and_then(Option::as_ref).filter(|l| l.cut.is_some()) else {
         return Html::new();
@@ -344,8 +344,8 @@ fn cut_off(job: &Job) -> Html {
     let line = Html::element("code", &[(Attribute::TabIndex, "0")], words(last.text.to_string()));
     paragraph([
         words("Its log is not whole. The last line in it, at "),
-        clock(last.at),
-        words(" UTC: "),
+        clock.seconds(last.at),
+        words(format!(" {}: ", clock.name())),
         line,
     ])
 }
@@ -440,15 +440,15 @@ fn tests_of(f: &Failure, form: Form) -> Html {
     out
 }
 
-fn machines_of(at: &Known<Vec<Moment>>) -> Html {
+fn machines_of(at: &Known<Vec<Moment>>, clock: Clock) -> Html {
     let at = match at {
         Ok(at) => at,
         Err(why) => return paragraph([words("How the machines were while its tests failed is "), not_known(why)]),
     };
     let mut out = Html::new();
     for m in at.iter().take(TIMES) {
-        let from = [words("From "), clock(m.from), words(" to "), clock(m.to)];
-        let what = format!(" UTC, while {} ran that failed", count(m.tests.len(), "test", "tests"));
+        let from = [words("From "), clock.seconds(m.from), words(" to "), clock.seconds(m.to)];
+        let what = format!(" {}, while {} ran that failed", clock.name(), count(m.tests.len(), "test", "tests"));
         out.push(Html::element("h3", &[], [from.into(), words(what)]));
         // What the numbers say stands first; without it, nobody can say it.
         out.push(m.sentence.as_ref().map(|s| paragraph(said(s))).unwrap_or_default());

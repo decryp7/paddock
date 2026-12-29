@@ -1004,7 +1004,7 @@ fn seen_before(
     let ids: Vec<u64> = wanted.keys().copied().collect();
     let mut failures: BTreeMap<u64, seen::Failure> = BTreeMap::new();
     c.each_log(&ids, |id, log| {
-        // conformance: dropped-error — `seen::compared` says how many of them could not be compared
+        // conformance: dropped-error — `seen::text` says how many of them could not be compared
         if let Ok(Some(log)) = log {
             failures.insert(id, seen::Failure::of(&log, failed_step(&wanted[&id].times).as_ref()));
         }
@@ -1019,11 +1019,15 @@ fn seen_before(
             if own == seen::Failure::default() {
                 return not("its log names neither a failed test nor an error that says why");
             }
-            let name = |b: &ListedJob| format!("{} {}", b.run, b.times.name);
-            let before: Vec<(String, Option<&seen::Failure>)> = of.iter().map(|b| (name(b), failures.get(&b.times.id))).collect();
-            let same = before.iter().filter(|(_, f)| f.is_some_and(|f| own.same(f)));
-            let places: Vec<String> = same.map(|(name, _)| name.clone()).collect();
-            Ok(seen::text(&places, &seen::compared(&before)))
+            let before: Vec<seen::Before> = of
+                .iter()
+                .map(|b| seen::Before {
+                    run: b.run,
+                    job: &b.times.name,
+                    failure: failures.get(&b.times.id),
+                })
+                .collect();
+            Ok(seen::text(&own, &before))
         })
         .collect()
 }

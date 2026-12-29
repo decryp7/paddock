@@ -2,8 +2,8 @@
 
 use super::super::model::Micros;
 use super::super::report::{Here, Job, LandingEnd, Outcome, Report, RunOutcome, look};
-use super::timeline::{begin, clock_minutes};
-use super::{NOT_KNOWN, icon, known, not_known, paragraph, with, words};
+use super::timeline::begin;
+use super::{Clock, NOT_KNOWN, icon, known, not_known, paragraph, with, words};
 use crate::shown::{Known, Shown, count, length, number, safe, said};
 use devkit_roadmap::Html;
 use paddock_run::mask::Secrets;
@@ -137,20 +137,20 @@ pub fn section(report: &Report, rest: &Html) -> Html {
 }
 
 /// The numbers below the sentence. Another one is another entry here.
-pub fn tiles(report: &Report) -> Html {
+pub fn tiles(report: &Report, clock: Clock) -> Html {
     let real: Vec<&Job> = report.jobs.iter().filter(|j| !j.calls).collect();
     let open = report.is_open();
     let ended = || if open { Ok(report.run.as_of) } else { report.ended() };
     let span = report.run.created.clone().and_then(|from| Ok((from, ended()?)));
     let long = known(&span, |(from, to)| words(length(to - from)));
     let when = match &span {
-        Ok((from, _)) if open => [words("so far, since "), clock_minutes(*from), words(" UTC")].into(),
+        Ok((from, _)) if open => [words("so far, since "), clock.minutes(*from), words(format!(" {}", clock.name()))].into(),
         Ok((from, to)) => [
             words("the CI run, from "),
-            clock_minutes(*from),
+            clock.minutes(*from),
             words(" to "),
-            clock_minutes(*to),
-            words(" UTC"),
+            clock.minutes(*to),
+            words(format!(" {}", clock.name())),
         ]
         .into(),
         // The number above it says why
@@ -180,15 +180,11 @@ pub fn tally<'r>(jobs: impl IntoIterator<Item = &'r Job>) -> String {
 }
 
 /// Which run it is, in the line at the top.
-pub fn top(report: &Report) -> Html {
+pub fn top(report: &Report, clock: Clock) -> Html {
     let run = &report.run;
     let title = known(&run.title, |t| Html::element("b", &[], said(t)));
     let branch = known(&run.git_ref, said);
-    let day = known(&run.created, |at| {
-        let whole = crate::shown::moment(*at);
-        // says-none: a time that can't be written has no day; the first number says so too
-        words(whole.get(..10).unwrap_or("a day that can't be written"))
-    });
+    let day = known(&run.created, |at| words(clock.day(*at)));
     let mut line: Html = [title, words(" · "), branch, words(" · "), day, words(" · ")].into();
     line.push(Html::link(run.url.as_str(), words(format!("CI run {}", run.id))));
     line.push(words(format!(" · {}, ", run.role.name())));
@@ -200,13 +196,13 @@ pub fn top(report: &Report) -> Html {
 }
 
 /// What the page is made from, and what is not in it.
-pub fn foot(report: &Report) -> Html {
+pub fn foot(report: &Report, clock: Clock) -> Html {
     let mut out = paragraph([
         words(
             "The numbered jobs are worked out from the times: each is joined to the one that kept it from beginning earlier. Read from the server at ",
         ),
-        super::clock(report.run.as_of),
-        words(" UTC."),
+        clock.seconds(report.run.as_of),
+        words(format!(" {}.", clock.name())),
     ]);
     match &report.here {
         Here::NotAsked => out.push(paragraph(words(format!(
