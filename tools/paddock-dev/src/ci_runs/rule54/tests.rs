@@ -2401,7 +2401,8 @@ fn a_commit_that_only_a_measurement_branch_holds_gets_no_release_run() {
         git_in(&work, &["update-ref", &at, &proof]);
         git_in(&work, &["update-ref", "refs/remotes/origin/throwaway/rule54-x", &proof]);
         assert!(refused("HEAD"), "{pushed}: {}", said("HEAD"));
-        git_in(&work, &["update-ref", "-d", &at]);
+        // The ref goes back to a commit before the proof, so it holds it no longer.
+        git_in(&work, &["update-ref", &at, &base]);
     }
     // A branch that measures a pushed commit as it is holds nothing up.
     git_in(&work, &["update-ref", "refs/heads/measure/time", &base]);
