@@ -5669,3 +5669,19 @@ other job ran on Windows; each run started after the one before it had ended.
 | the same walk, 443,211 entries | 2.5 to 7.2 s |
 
 - **Chosen:** the new index, although the list of marks is quicker. It has no marks and no times of files, so the next kind of mark is seen too. Only a delete asks it; the list of worktrees doesn't.
+
+### 2026-12-29: an install of the compiler that is ended in the middle (roadmap 1855)
+
+- **Question:** what does an ended install leave, and does "make it beside, then rename" hold with the real rustup?
+- **Where:** Linux and Windows CI, a home in a temporary folder, rustup 1.29.2 and 1.29.3, toolchain 1.100.0 with rustfmt and Clippy.
+
+| What was tried | Linux | Windows |
+| --- | --- | --- |
+| rustup straight into its place, ended at many points: a plain next install never works again | 4 of 16 (run 13155) | 4 of 14 (run 13159) |
+| rustup's own commands on a toolchain that was renamed into its place (`target add`, `component add`, `uninstall`) | all work (13271) | all work (13272) |
+| `./dev --install-toolchain` ended after `bin`, after the component list, after the last file: the real home stays empty and the next run works | 3 of 3 (13286) | 3 of 3 (13287) |
+| a program has a file of the finished toolchain open | no matter | the move waits and is done after the file is closed (13287) |
+
+- **Long homes on Windows:** the linker opens no path over 259 characters. While it is checked, the toolchain lies 21 characters deeper than later. So rustup's home may
+  have at most 107 characters for an install; 102 worked, 116 failed (13287). Later the compiler is used at the same path as before, where up to 128 work. An ordinary home
+  (`C:\Users\<name>\.rustup`) has fewer than 40.
