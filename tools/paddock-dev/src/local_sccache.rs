@@ -840,6 +840,8 @@ fn is_our_program(command: &str, tools_sccache: &Path) -> bool {
 struct Look<'a> {
     /// The command line of the listener on a port.
     program_of: &'a dyn Fn(u16) -> Option<String>,
+    /// Whether a server listens.
+    listening: &'a dyn Fn(&HashMap<String, String>) -> Listening,
     /// Whether the listener on a port has a child process.
     has_children: &'a dyn Fn(u16) -> bool,
     /// Where the notices and warnings go (the real one prints them to standard error).
@@ -1380,6 +1382,7 @@ fn prepare_in(env: &HashMap<String, String>, install: Install, cwd: Option<&Path
         cwd,
         &Look {
             program_of: &real,
+            listening: &listening,
             has_children: &kids,
             say,
             idle_window: Duration::from_secs(1),
@@ -1467,7 +1470,7 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         );
         return off(bypass_text(&port_text, Some(age)), true);
     }
-    let up = match listening(env) {
+    let up = match (look.listening)(env) {
         Listening::Yes => true,
         Listening::No => false,
         Listening::NotKnown(why) => {
@@ -1845,6 +1848,7 @@ pub fn restart(env: &HashMap<String, String>, max: Duration) -> Result<String, S
         max,
         &Look {
             program_of: &real,
+            listening: &listening,
             has_children: &kids,
             say: &say,
             idle_window: Duration::from_secs(1),
@@ -2052,7 +2056,7 @@ fn restart_with_setup(env: &HashMap<String, String>, max: Duration, look: &Look<
     let silent = probe::bypass_age(&run, &port).is_some();
     let mut launch = None;
     let mut stopped: Option<Stopped> = None;
-    let up = match listening(env) {
+    let up = match (look.listening)(env) {
         Listening::Yes => true,
         Listening::No => false,
         Listening::NotKnown(why) => {
@@ -2151,7 +2155,7 @@ fn restart_with_setup(env: &HashMap<String, String>, max: Duration, look: &Look<
         };
         let asked = std::time::Instant::now();
         loop {
-            let now = listening(env);
+            let now = (look.listening)(env);
             if now == Listening::No {
                 break;
             }
@@ -2400,6 +2404,7 @@ mod tests {
     ) -> Look<'a> {
         Look {
             program_of,
+            listening: &listening,
             has_children,
             say,
             idle_window: Duration::ZERO,
@@ -4712,6 +4717,7 @@ mod tests {
         let say = |_: &str| {};
         let id = move |_: u16| pid;
         let look = Look {
+            listening: &listening,
             program_of: &who,
             has_children: &kids,
             say: &say,
@@ -4760,6 +4766,7 @@ mod tests {
             let (kids, say) = (|_: u16| false, |_: &str| {});
             let id = move |_: u16| Some(listener_now);
             let look = Look {
+                listening: &listening,
                 program_of: &who,
                 has_children: &kids,
                 say: &say,
@@ -4855,6 +4862,7 @@ mod tests {
         };
         let (kids, say, id) = (|_: u16| false, |_: &str| {}, |_: u16| None);
         let look = Look {
+            listening: &listening,
             program_of: &who,
             has_children: &kids,
             say: &say,
@@ -4959,6 +4967,7 @@ mod tests {
         let kids = move |_: u16| children;
         let say = |_: &str| {};
         let look = Look {
+            listening: &listening,
             program_of: who,
             has_children: &kids,
             say: &say,
@@ -5102,6 +5111,31 @@ mod tests {
         );
         assert!(probe::bypass_age(&run, "no-port").is_some());
         assert_eq!(calls(&r.bin), Vec::<String>::new());
+    }
+
+    /// Nobody can tell whether the stopped server still listens: that is no end of it, so no new one is started.
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_server_that_nobody_can_tell_of_is_not_taken_for_gone() {
+        let r = running_on_another_folder(false);
+        let (who, kids, say) = (look_as(r.bin.program().display().to_string()), |_: u16| false, |_: &str| {});
+        let looks = std::cell::Cell::new(0);
+        let there = |_: &HashMap<String, String>| {
+            looks.set(looks.get() + 1);
+            if looks.get() == 1 {
+                Listening::Yes
+            } else {
+                Listening::NotKnown("no answer".into())
+            }
+        };
+        let look = Look {
+            listening: &there,
+            ..test_look(&who, &kids, &say)
+        };
+        // clock: expires — the answer stays "not known"
+        let err = restart_with(&r.env, Duration::from_millis(200), &look).unwrap_err();
+        assert!(err.contains("whether anybody still listens is not known: no answer"), "{err}");
+        assert_eq!(calls(&r.bin), ["--stop-server"]);
     }
 
     /// The old server needs a while for its end: the restart goes on looking, and starts the new one only when the port is free.

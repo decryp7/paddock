@@ -74,7 +74,8 @@ impl Server {
                         let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                         for byte in &body[..10] {
                             let _ = c.write_all(&[*byte]);
-                            std::thread::sleep(std::time::Duration::from_millis(300)); // clock: matter — the slowness is what is tested
+                            // conformance: hang-guard — a slow server is what is tested; the client gives up only one that is silent for 300 s
+                            std::thread::sleep(std::time::Duration::from_millis(300));
                         }
                         let _ = c.write_all(&body[10..]);
                     }

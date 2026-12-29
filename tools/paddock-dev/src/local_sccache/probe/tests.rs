@@ -261,6 +261,7 @@ fn prepare_with_kids(
         Install::Never,
         None,
         &Look {
+            listening: &crate::local_sccache::listening,
             program_of: &who,
             has_children: &kids,
             say: &say,
@@ -352,6 +353,7 @@ fn a_fresh_start_clears_a_bypass_that_has_run_out() {
 /// A look for a restart: the listener is this process, `children` says whether a compile runs.
 fn restart_look<'a>(who: &'a dyn Fn(u16) -> Option<String>, kids: &'a dyn Fn(u16) -> bool, say: &'a dyn Fn(&str)) -> Look<'a> {
     Look {
+        listening: &crate::local_sccache::listening,
         program_of: who,
         has_children: kids,
         say,
