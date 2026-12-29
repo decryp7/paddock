@@ -381,6 +381,8 @@ pub fn is_page_job(name: &str) -> bool {
 const TOGETHER: u64 = 8;
 /// The most pages a window may have: 10,000 jobs. A longer one is refused, never cut.
 const MAX_PAGES: u64 = 200;
+/// How many pages of green runs [`Client::green_before`] looks through.
+const GREEN_PAGES: u32 = 4;
 /// How often a list that changes while it is read is read: a run is made every few minutes, a read takes seconds.
 const READS: usize = 3;
 /// The most items the server puts on a page.
@@ -719,6 +721,36 @@ impl<'a> Client<'a> {
     pub fn runs_between(&mut self, from: i64, to: i64) -> Result<Vec<RunInfo>, String> {
         let raw = self.window("runs?", "workflow_runs", true, from, to)?;
         Ok(raw.iter().map(RunInfo::from_json).collect())
+    }
+
+    /// The green runs of the workflow file `workflow` that the server numbered before `run`, the newest first, at most `most` of them. It looks
+    /// through the newest [`GREEN_PAGES`] pages; a run that is older than they reach is an error, never "none".
+    pub fn green_before(&mut self, workflow: &str, run: u64, most: usize) -> Result<Vec<RunInfo>, String> {
+        let mut found = Vec::new();
+        for page in 1..=GREEN_PAGES {
+            let url = format!(
+                "{}/workflows/{}/runs?status=success&limit={PAGE}&page={page}",
+                self.api(),
+                encode_path(workflow)
+            );
+            let body = self.retry(|c| c.http.get_json(&url, &c.token))?;
+            let runs = RunsPage::from_json(&body.ok_or_else(|| format!("the server has no workflow {workflow}"))?)?.runs;
+            let last = (runs.len() as u64) < PAGE;
+            // The server's word on each run counts, not that it was asked for these alone. A run that comes in moves the others to the next page.
+            let green = |r: &RunInfo| r.id < run && r.status == "completed" && r.conclusion == "success" && r.workflow() == workflow;
+            for r in runs.into_iter().filter(green) {
+                if found.len() < most && found.iter().all(|f: &RunInfo| f.id != r.id) {
+                    found.push(r);
+                }
+            }
+            if last || found.len() == most {
+                return Ok(found);
+            }
+        }
+        Err(format!(
+            "only the newest {} green runs of {workflow} are looked through",
+            u64::from(GREEN_PAGES) * PAGE
+        ))
     }
 
     /// Every run whose state is `status` (`in_progress`, `queued`...), the newest first.

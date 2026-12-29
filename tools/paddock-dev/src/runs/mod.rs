@@ -18,6 +18,9 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod adapt_ci;
+pub mod compare;
+#[cfg(test)]
+mod compare_tests;
 pub mod dev_waits;
 mod facts;
 pub mod here;
