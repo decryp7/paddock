@@ -3,6 +3,7 @@
 
 use crate::roadmap_sample::{ok, tide_tables};
 use paddock_dev::next::session::LINE;
+use paddock_testkit::stand_in::Installed;
 use paddock_testkit::wait::wait_until;
 use paddock_testkit::{Actions, StandIn, TestChild, TestCommand};
 use std::io::Write;
@@ -30,6 +31,8 @@ struct Rig {
     _dir: tempfile::TempDir,
     at: PathBuf,
     claude: PathBuf,
+    /// The program behind it, which keeps its calls.
+    list: Option<Installed>,
     pid: u32,
 }
 
@@ -54,6 +57,7 @@ impl Rig {
         assert!(hasno.unwrap().success());
         let mut rig = Rig {
             claude: PathBuf::new(),
+            list: None,
             pid: std::process::id(),
             _dir: dir,
             at,
@@ -80,8 +84,11 @@ impl Rig {
         let bin = self.side("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let list = Actions::new().stdout(&row.to_string());
-        let made = StandIn::new(&bin, "claude").exit(3).when_args(&["agents", "--json"], list);
-        made.install().unwrap();
+        let made = StandIn::new(&bin, "claude")
+            .records_args()
+            .exit(3)
+            .when_args(&["agents", "--json"], list);
+        self.list = Some(made.install().unwrap());
         self.claude = bin.join(if cfg!(windows) { "claude.exe" } else { "claude" });
     }
 
@@ -100,10 +107,19 @@ impl Rig {
 
     /// The hook has begun and heard `input`.
     fn hook(&self, input: &str) -> TestChild {
+        self.hook_from("", |_| (), input)
+    }
+
+    /// The same, when the session did `first` and has these variables.
+    fn hook_from(&self, first: &str, env: impl Fn(&mut TestCommand), input: &str) -> TestChild {
         let mut sh = shell();
-        crate::dev_bin::harden(&mut sh).args(["-c", LINE]);
-        let mut child = self
-            .in_session(&mut sh)
+        crate::dev_bin::harden(&mut sh).args(["-c", &format!("{first}{LINE}")]);
+        env(self.in_session(&mut sh));
+        self.heard(&mut sh, input)
+    }
+
+    fn heard(&self, command: &mut TestCommand, input: &str) -> TestChild {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -123,6 +139,35 @@ impl Rig {
         let mut dev = crate::dev_bin::command();
         let out = self.in_session(dev.arg("next").args(args)).output().unwrap();
         format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+    }
+
+    /// Somebody looked two hours ago, for the first time.
+    fn two_hours_later(&self) {
+        let file = self.side("state/next/record.json");
+        let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let earlier = |at: &mut serde_json::Value| *at = (at.as_i64().unwrap() - 7_200).into();
+        let kept = &mut record["kept"];
+        earlier(&mut kept["checkedIn"]);
+        earlier(&mut kept["looked"]);
+        for note in kept["findings"].as_object_mut().unwrap().values_mut() {
+            earlier(&mut note["begun"]);
+        }
+        std::fs::write(&file, record.to_string()).unwrap();
+    }
+
+    /// A first turn ended, somebody looked, and Esc stopped the next one.
+    fn looked_once(&self, stop: &str) {
+        let first = self.hook(stop);
+        wait_until("the first look", || {
+            paddock_testkit::path::is_file(self.side("state/next/record.json"))
+        });
+        self.done(&input("Interrupt", r#", "source": "user""#)).is(0, "");
+        said(first).is(0, "");
+    }
+
+    fn git(&self, folder: &Path, args: &[&str]) {
+        let done = paddock_dev::git_env::git().arg("-C").arg(folder).args(args).status();
+        assert!(done.unwrap().success(), "git {args:?}");
     }
 
     fn log(&self) -> String {
@@ -210,12 +255,7 @@ fn a_session_is_watched_until_esc_and_woken_when_something_is_due() {
         "{paused}: {}",
         rig.log()
     );
-    // Two hours ago somebody looked for the first time.
-    let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    let before = record["kept"]["checkedIn"].as_i64().unwrap() - 7_200;
-    record["kept"]["checkedIn"] = before.into();
-    record["kept"]["looked"] = before.into();
-    std::fs::write(&file, record.to_string()).unwrap();
+    rig.two_hours_later();
     let woken = rig.done(&input("Stop", ""));
     assert_eq!(woken.code, Some(2), "{}: {}", woken.err, rig.log());
     assert!(
@@ -275,13 +315,7 @@ fn what_is_not_the_sessions_own_turn_takes_no_place() {
     );
     let main = rig.at.clone();
     let tree = main.parent().unwrap().join("tree");
-    let made = paddock_dev::git_env::git()
-        .arg("-C")
-        .arg(&main)
-        .args(["worktree", "add", "-q", "--detach"])
-        .arg(&tree)
-        .status();
-    assert!(made.unwrap().success());
+    rig.git(&main, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
     std::fs::remove_file(rig.side("state/next/place.json")).unwrap();
     rig.listed(&tree, "idle");
     rig.done(&input("Stop", "")).is(0, "");
@@ -300,4 +334,128 @@ fn what_is_not_the_sessions_own_turn_takes_no_place() {
     assert!(rig.free());
     shell.kill().unwrap();
     rig.logged("ends: the harness ended the hook");
+}
+
+/// Where the session works now says nothing about the project. `./dev` runs in the project, whose folder may have spaces in its name.
+#[test]
+fn the_line_goes_to_the_project_first() {
+    let rig = Rig::new();
+    let project = rig.side("the tide tables");
+    std::fs::create_dir(&project).unwrap();
+    let here = "#!/bin/sh\ntest \"$(pwd -P)\" = \"$(cd \"$(dirname \"$0\")\" && pwd -P)\" && test -f mark || exit 5\n";
+    paddock_testkit::exe::write_program(project.join("dev"), here.as_bytes()).unwrap();
+    std::fs::write(project.join("mark"), "").unwrap();
+    let other = rig.side("other");
+    std::fs::create_dir(&other).unwrap();
+    rig.git(&other, &["init", "-q"]);
+    let tree = rig.side("tree");
+    rig.git(&rig.at, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
+    for folder in [&other, &tree, &project] {
+        let from = |sh: &mut TestCommand| {
+            sh.current_dir(folder).env("CLAUDE_PROJECT_DIR", &project);
+        };
+        said(rig.hook_from("", from, "")).is(0, "");
+    }
+    // Windows keeps a folder that a program is in.
+    if !cfg!(windows) {
+        let to = |sh: &mut TestCommand| {
+            sh.env("CLAUDE_PROJECT_DIR", &project);
+        };
+        said(rig.hook_from("mkdir gone; cd gone; rmdir ../gone; ", to, "")).is(0, "");
+    }
+    // It stops no turn, and the next look says it.
+    let nowhere = rig.side("nowhere");
+    let rows: [(Option<&Path>, &str); 3] = [(None, "''"), (Some(Path::new("")), "''"), (Some(&nowhere), "nowhere'")];
+    for (value, shown) in rows {
+        let odd = |sh: &mut TestCommand| {
+            match value {
+                Some(value) => sh.env("CLAUDE_PROJECT_DIR", value),
+                None => sh.env_remove("CLAUDE_PROJECT_DIR"),
+            };
+        };
+        said(rig.hook_from("", odd, "")).is(1, "");
+        let next = rig.next(&[]);
+        assert!(
+            next.contains("no project is at CLAUDE_PROJECT_DIR") && next.contains(shown),
+            "{next}"
+        );
+    }
+}
+
+/// Both are noted without the list of the sessions, which can take a while. And what happened before the last end of a turn changes nothing.
+#[test]
+fn an_esc_and_a_failed_turn_are_noted_at_once() {
+    let rig = Rig::new();
+    let first = rig.hook(&input("Stop", ""));
+    rig.logged("begins to watch");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let earlier = (now - 3_600).to_string();
+    let mut dev = crate::dev_bin::command();
+    rig.in_session(dev.args(["next", "hook", "--at", &earlier]));
+    let esc = input("Interrupt", r#", "source": "user""#);
+    said(rig.heard(&mut dev, &esc)).is(0, "");
+    let runs = rig.next(&[]);
+    assert!(runs.contains("WATCHER  runs, for this session since"), "{runs}");
+    rig.done(&esc).is(0, "");
+    said(first).is(0, "");
+    let calls = || rig.list.as_ref().unwrap().calls().unwrap().len();
+    let before = calls();
+    assert!(before > 0, "the end of a turn asks for the list");
+    rig.done(&esc).is(0, "");
+    rig.done(&input("StopFailure", r#", "error": "overloaded""#)).is(0, "");
+    assert_eq!(calls(), before);
+}
+
+/// The check-in is due, and the real answers hold it back: an open question in the list of the sessions, and the clock in the quiet hours.
+#[test]
+fn an_open_question_and_the_quiet_hours_hold_a_wake_up_back() {
+    let mut rig = Rig::new();
+    let stop = input("Stop", "");
+    let esc = input("Interrupt", r#", "source": "user""#);
+    rig.looked_once(&stop);
+    rig.two_hours_later();
+    rig.listed(&rig.at.clone(), "waiting");
+    let held = rig.hook(&stop);
+    rig.logged("wakes nobody: a question or a permission is open in the session");
+    rig.done(&esc).is(0, "");
+    said(held).is(0, "");
+    rig.listed(&rig.at.clone(), "idle");
+    rig.two_hours_later();
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let around = [1_435, 60]
+        .map(|m| (secs / 60 + m) % 1_440)
+        .map(|m| format!("{:02}:{:02}", m / 60, m % 60));
+    rig.git(&rig.at, &["config", "devkit.quiet", &around.join("-")]);
+    let utc = |sh: &mut TestCommand| {
+        sh.env("TZ", "UTC");
+    };
+    let quiet = rig.hook_from("", utc, &stop);
+    rig.logged("wakes nobody: these are the quiet hours");
+    rig.done(&esc).is(0, "");
+    said(quiet).is(0, "");
+}
+
+/// Only the watcher knows that no helper is at work. Then an entry stands still for certain, although it isn't silent for long enough yet.
+#[test]
+fn the_look_knows_the_helpers_of_the_session() {
+    let rig = Rig::new();
+    rig.git(&rig.at, &["config", "devkit.silence", "3h"]);
+    rig.git(&rig.at, &["config", "devkit.checkin", "off"]);
+    ok(&rig.at, &["roadmap", "add", "Tables for 2027", "--next"]);
+    ok(&rig.at, &["roadmap", "start", "1", "--branch", "tables-2027"]);
+    std::fs::create_dir_all(rig.side("run/runs")).unwrap();
+    rig.next(&["--here"]);
+    let alone = r#"{"hook_event_name": "Stop", "session_id": "tide", "background_tasks": [], "session_crons": []}"#;
+    crate::next::silent_for_two_hours(&rig.at, "tables-2027");
+    rig.looked_once(alone);
+    rig.two_hours_later();
+    let woken = rig.done(alone);
+    assert_eq!(woken.code, Some(2), "{}: {}", woken.err, rig.log());
+    assert!(woken.err.contains("no sign of work on entry 1"), "{}", woken.err);
 }

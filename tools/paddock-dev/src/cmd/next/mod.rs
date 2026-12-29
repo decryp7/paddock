@@ -167,13 +167,16 @@ fn look(here: &Here, server: (&str, &str), silence: Silence, helpers: Fact<usize
     })
 }
 
-/// The session `own`, as somebody who may ask for the place. `at` is when that happened, if it is known.
-fn asker(own: &Own, number: String, window: &Window, primary: &Path, at: Option<i64>) -> Asker {
+/// The session `own`, as somebody who may ask for the place. `at` is when that happened, if it is known. `window`: only a free place needs it.
+fn asker(own: &Own, number: String, window: Option<&Window>, primary: &Path, at: Option<i64>) -> Asker {
     Asker {
         session: number,
         process: own.process,
         at,
-        may: window.may_be_watched(|folder| in_main(primary, folder)),
+        may: window.map_or(
+            Fact::NotKnown("a pause or a failed turn is noted without the list of the sessions"),
+            |w| w.may_be_watched(|folder| in_main(primary, folder)),
+        ),
     }
 }
 
@@ -188,7 +191,7 @@ fn take(folder: &Folder, repo: &Repo, own: Option<&Own>, here: bool, env: &HashM
             false => Ok(None),
         };
     };
-    let asker = asker(own, number, &own.window(env), &repo.primary, Some(now_secs()));
+    let asker = asker(own, number, Some(&own.window(env)), &repo.primary, Some(now_secs()));
     let event = if here { Event::Here } else { Event::Asked };
     let mut waits = |line: &str| eprintln!("{line}");
     let why = match folder.change(&asker, event, &now_secs, &mut waits) {

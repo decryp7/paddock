@@ -101,8 +101,9 @@ fn hear(args: Args) -> Result<Option<String>, String> {
         under_way: RefCell::default(),
     };
     let ask = || {
-        let window = real.own.window(&real.env);
-        let asker = asker(&real.own, heard.session.clone(), &window, &real.repo.primary, at);
+        // An Esc is noted at once. The list of the sessions can take 10 seconds.
+        let window = helping.is_some().then(|| real.own.window(&real.env));
+        let asker = asker(&real.own, heard.session.clone(), window.as_ref(), &real.repo.primary, at);
         folder.change(&asker, event.clone(), &now_secs, &mut |line| eprintln!("{line}"))
     };
     if helping.is_none() {
@@ -217,5 +218,65 @@ impl World for Real<'_> {
 
     fn log(&self, line: &str) {
         (self.log)(line);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use devkit_next::{CheckIn, Quiet};
+
+    /// A setting that can't be read keeps its last value at the next look, and somebody hears of it. In the quiet hours nothing else is asked.
+    #[test]
+    fn a_look_goes_on_with_the_last_good_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            assert!(
+                crate::git_env::git()
+                    .arg("-C")
+                    .arg(dir.path())
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            )
+        };
+        git(&["init", "-q"]);
+        let around = [1435, 60]
+            .map(|m| (minute() + m) % 1440)
+            .map(|m| format!("{:02}:{:02}", m / 60, m % 60));
+        git(&["config", "devkit.quiet", &around.join("-")]);
+        git(&["config", "devkit.checkin", "often"]);
+        let env = HashMap::from([("CLAUDE_PID".to_string(), std::process::id().to_string())]);
+        let real = Real {
+            own: Own::of(&env).unwrap().unwrap(),
+            env,
+            repo: Repo::discover(dir.path()).unwrap(),
+            before: Vec::new(),
+            end: TurnEnd {
+                at: now_secs(),
+                helpers: Fact::Is(0),
+            },
+            log: &|_| (),
+            under_way: RefCell::default(),
+        };
+        let every = CheckIn::parse("15m").unwrap();
+        real.begin(Settings {
+            every,
+            ..Settings::default()
+        });
+        let mut looked = None;
+        paddock_testkit::wait::wait_until("the look", || {
+            looked = real.looked();
+            looked.is_some()
+        });
+        let looked = looked.unwrap();
+        assert_eq!(
+            (looked.settings.every, looked.settings.quiet),
+            (every, Quiet::parse(&around.join("-")).ok())
+        );
+        assert!(looked.wrong.starts_with("devkit.checkin keeps its last value"), "{}", looked.wrong);
+        assert!(looked.judged.is_none());
     }
 }

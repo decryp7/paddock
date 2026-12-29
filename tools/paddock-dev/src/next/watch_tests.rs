@@ -16,11 +16,13 @@ struct Made {
     /// Since when a run is red, in minutes.
     red: Option<i64>,
     settings: fn(i64) -> Settings,
-    /// When the look began that is under way. It takes so many minutes.
-    began: Cell<i64>,
+    /// When the look began that is under way, and what it saw then. It takes so many minutes.
+    began: RefCell<(i64, Option<Looked>)>,
     takes: fn(i64) -> i64,
     /// Happens while a look is under way, at this minute.
     during: (i64, fn(&Made)),
+    /// The settings that the last answer held: the next look gets them.
+    known: Cell<Settings>,
     /// How many looks there were.
     looks: Cell<usize>,
     /// Ended by [`Made::during`].
@@ -58,27 +60,28 @@ impl World for Made {
             _ => (self.hook)(self.ran()),
         }
     }
-    fn begin(&self, _last: Settings) {
-        self.began.set(self.ran());
+    fn begin(&self, last: Settings) {
+        assert_eq!(last, self.known.get());
         self.looks.set(self.looks.get() + 1);
-    }
-    fn looked(&self) -> Option<Looked> {
-        let began = self.began.get();
-        if self.ran() == self.during.0 {
-            (self.during.1)(self);
-        }
-        if self.ran() < began + (self.takes)(began) {
-            return None;
-        }
-        // The facts are those of its beginning.
-        let red = self.red.filter(|at| *at <= began);
+        let red = self.red.filter(|at| *at <= self.ran());
         let kind = Kind::Red { entry: 7, run: 50 };
         let judged = Judged {
             findings: red.map(|_| Finding { kind, since: None }).into_iter().collect(),
             ..Judged::default()
         };
         let settings = || ((self.settings)(self.ran()), String::new());
-        Some(look(&|| self.minute(), settings, |_| Ok(judged)))
+        let saw = look(&|| self.minute(), settings, |_| Ok(judged));
+        *self.began.borrow_mut() = (self.ran(), Some(saw));
+    }
+    fn looked(&self) -> Option<Looked> {
+        if self.ran() == self.during.0 {
+            (self.during.1)(self);
+        }
+        let mut began = self.began.borrow_mut();
+        let ready = self.ran() >= began.0 + (self.takes)(began.0);
+        let saw = ready.then(|| began.1.take())?;
+        self.known.set(saw.as_ref().map_or(self.known.get(), |l| l.settings));
+        saw
     }
     fn may_wake(&self) -> Fact<bool> {
         (self.may)(self.ran())
@@ -130,9 +133,10 @@ fn made(dir: &tempfile::TempDir) -> Made {
         may: YES,
         red: None,
         settings: |_| Settings::default(),
-        began: Cell::new(0),
+        began: RefCell::default(),
         takes: |_| 0,
         during: (-1, |_| ()),
+        known: Cell::default(),
         looks: Cell::new(0),
         gone: Cell::new(""),
         held: RefCell::default(),
@@ -143,6 +147,8 @@ fn made(dir: &tempfile::TempDir) -> Made {
 
 /// What came of it: the minutes it ran, the reasons in its words, and the last line of the log.
 fn run(world: &Made) -> (i64, Vec<String>, String) {
+    // A new watcher knows no settings yet.
+    world.known.take();
     let text = watch(&world.folder, ME, world).unwrap_or_default();
     let reasons = text.lines().filter_map(|l| l.strip_prefix("Reason: ").map(str::to_string));
     (world.ran(), reasons.collect(), world.log.borrow().last().unwrap().clone())

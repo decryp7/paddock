@@ -437,6 +437,7 @@ fn a_damaged_record_is_no_empty_one_and_a_newer_one_is_not_called_damaged() {
     let said = format!("\"said\":{}", NOW + 5 * MIN);
     let woken = format!("\"woken\":{}", NOW + 5 * MIN);
     let checked = format!("\"checkedIn\":{NOW}");
+    let looked = format!("\"looked\":{}", NOW + 5 * MIN);
     let lowest = i64::MIN;
     let bad = [
         String::new(),
@@ -450,6 +451,7 @@ fn a_damaged_record_is_no_empty_one_and_a_newer_one_is_not_called_damaged() {
         with(&said, "\"said\":-1"),
         with(&woken, "\"woken\":-1"),
         with(&checked, "\"checkedIn\":-1"),
+        with(&looked, "\"looked\":-1"),
     ];
     for text in bad {
         assert_eq!(Record::parse(&text), Err(Unread::Damaged), "{text}");
@@ -464,6 +466,19 @@ fn a_damaged_record_is_no_empty_one_and_a_newer_one_is_not_called_damaged() {
         }
     });
     assert!(odd.is_empty());
+}
+
+/// A look that failed as a whole takes nothing back: the red run goes on standing from its first look.
+#[test]
+fn a_failed_look_starts_no_new_wait() {
+    let seen = judged(vec![red(7, 50), nightly()]);
+    let looks = [(0, &seen), (3, &Judged::unread("lost")), (5, &seen)];
+    let mut record = Some(Record::default());
+    let mut last = Due::default();
+    for (minute, look) in looks {
+        (last, record) = due(look, record, CheckIn::Off, NOW, NOW + minute * MIN);
+    }
+    assert_eq!(keys(&last), ["red 7 50"]);
 }
 
 /// The whole text. Whoever has to change it raises the number of the format: an older devkit takes an unknown field for damage.
