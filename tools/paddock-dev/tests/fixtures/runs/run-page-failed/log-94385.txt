@@ -1,0 +1,79 @@
+2026-12-29T07:00:54.9802268Z ::group::Runner Information
+2026-12-29T07:00:54.9802341Z Job: crate
+2026-12-29T07:00:54.9802389Z ::group::Inputs
+2026-12-29T07:00:54.9802489Z ::group::Operating System
+2026-12-29T07:00:54.9961083Z ::group::Starting job container
+2026-12-29T07:00:55.6177143Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-29T07:00:55.8228002Z ::group::Getting Git version info
+2026-12-29T07:00:55.8422673Z ::group::Initializing the repository
+2026-12-29T07:00:55.8531369Z ::group::Disabling automatic garbage collection
+2026-12-29T07:00:55.8572446Z ::group::Setting up auth
+2026-12-29T07:00:55.9426869Z ::group::Fetching the repository
+2026-12-29T07:00:56.1662903Z ::group::Determining the checkout info
+2026-12-29T07:00:56.1663076Z ::group::Setting up sparse checkout
+2026-12-29T07:00:56.1743736Z ::group::Checking out the ref
+2026-12-29T07:01:03.1297502Z ::group::Removing auth
+2026-12-29T07:01:03.7928610Z ::group::Run ./.gitea/actions/git-private
+2026-12-29T07:01:03.8757032Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-29T07:01:03.8945102Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-29T07:01:03.9177649Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-29T07:01:04.0466303Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-29T07:01:04.2999777Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "eb9f5a70206f956863b63740b045fe7b174b66a2"
+2026-12-29T07:01:04.4283179Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-eb9f5a70206f956863b63740b045fe7b174b66a2"
+2026-12-29T07:01:04.7541517Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-eb9f5a70206f956863b63740b045fe7b174b66a2"
+2026-12-29T07:01:04.8926035Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../dev" ci build-jobs "$SPLIT"
+2026-12-29T07:01:05.2051336Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-29T07:01:05.2220122Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-29T07:01:05.3505974Z ::group::Run ./.gitea/actions/build-folder
+2026-12-29T07:01:05.3639882Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-folder/../../../dev" ci build-folder "$WORKSPACE" "$NAME"
+2026-12-29T07:01:05.7198935Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-folder/../../../dev" health check || echo "::warning::health did not run (exit $?); it never fails a job."
+2026-12-29T07:01:06.1179904Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-29T07:01:06.1550679Z ::group::Run set -euo pipefail
+2026-12-29T07:01:06.3946957Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-29T07:01:06.4502476Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev" ci build-jobs
+2026-12-29T07:01:06.7742781Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-29T07:01:07.1127079Z ::group::Run if [ -n "${PADDOCK_DEV:-}" ]; then DEVCMD=("$PADDOCK_DEV"); else DEVCMD=(bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev"); fi
+2026-12-29T07:01:07.6756409Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3): the
+2026-12-29T07:01:09.3118006Z ::group::Run rustc --version && cargo --version
+2026-12-29T07:01:09.4491952Z ::group::Run ./.gitea/actions/host-tools
+2026-12-29T07:01:09.4588064Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/host-tools/../../../dev" ci host-tools
+2026-12-29T07:01:09.6898131Z ::group::Run ../dev ci step --name "Clippy (workspace, every feature)" --kind check -- cargo clippy --workspace --all-targets --all-features -- -D warnings
+2026-12-29T07:01:12.7346247Z [1m[92m   Compiling[0m quote v1.0.47
+2026-12-29T07:01:40.8314178Z ::group::Run ../dev check dropped-errors
+2026-12-29T07:02:07.9404011Z ::group::Run # A member run that reaches none of the host packages has nothing to test on this host (the plan says so, never an empty list).
+2026-12-29T07:02:08.4205642Z nextest-args: crates: --all-features
+2026-12-29T07:02:09.7381063Z [1m[92m   Compiling[0m serde_core v1.0.230
+2026-12-29T07:02:43.9148704Z [32;1m    Starting[0m [1m1279[0m tests across [1m32[0m binaries
+2026-12-29T07:03:05.0851209Z [32;1m     Summary[0m [  21.170s] [1m1279[0m tests run: [1m1279[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-29T07:03:05.2725026Z ::group::Run "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci test-cache selfcheck --shared
+2026-12-29T07:03:05.8293811Z ::group::Run [ -s "$RUNNER_TEMP/nextest-crates.log" ] || { echo "::notice::test-cache: no nextest output to record"; exit 0; }
+2026-12-29T07:03:13.0212653Z ::group::Run dev="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev"
+2026-12-29T07:03:13.3450808Z test-results: kept /workspace/***/paddock/crates/target/nextest/ci/junit.xml as /workspace/***/paddock/crates/target/nextest/ci/junit-all-features.xml
+2026-12-29T07:03:15.2721064Z [1m[92m   Compiling[0m smallvec v1.16.4
+2026-12-29T07:03:53.8763414Z [32;1m    Starting[0m [1m153[0m tests across [1m4[0m binaries
+2026-12-29T07:04:30.5034614Z [32;1m     Summary[0m [  36.627s] [1m153[0m tests run: [1m153[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-29T07:04:30.8317079Z test-results: kept /workspace/***/paddock/crates/target/nextest/ci/junit.xml as /workspace/***/paddock/crates/target/nextest/ci/junit-off-shell.xml
+2026-12-29T07:04:34.2789726Z [1m[92m   Compiling[0m paddock-diag v0.1.0 (/workspace/***/paddock/crates/paddock-diag)
+2026-12-29T07:04:43.7804356Z [32;1m    Starting[0m [1m207[0m tests across [1m7[0m binaries
+2026-12-29T07:04:46.6781963Z [32;1m     Summary[0m [   2.897s] [1m207[0m tests run: [1m207[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-29T07:04:47.0598810Z test-results: kept /workspace/***/paddock/crates/target/nextest/ci/junit.xml as /workspace/***/paddock/crates/target/nextest/ci/junit-off-diag.xml
+2026-12-29T07:04:48.3138140Z [1m[92m   Compiling[0m paddock-download v0.2.0 (/workspace/***/paddock/crates/paddock-download)
+2026-12-29T07:04:52.3547958Z [32;1m    Starting[0m [1m133[0m tests across [1m2[0m binaries
+2026-12-29T07:04:53.6438418Z [32;1m     Summary[0m [   1.286s] [1m133[0m tests run: [1m133[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-29T07:04:53.9176079Z test-results: kept /workspace/***/paddock/crates/target/nextest/ci/junit.xml as /workspace/***/paddock/crates/target/nextest/ci/junit-off-download.xml
+2026-12-29T07:04:54.7794949Z [1m[92m   Compiling[0m paddock-repo-graph v0.1.0 (/workspace/***/paddock/crates/paddock-repo-graph)
+2026-12-29T07:04:57.5823993Z [32;1m    Starting[0m [1m129[0m tests across [1m2[0m binaries
+2026-12-29T07:04:57.6506720Z [32;1m     Summary[0m [   0.068s] [1m129[0m tests run: [1m129[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-29T07:04:57.7151716Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-29T07:04:57.7237904Z ::group::Run # Without sccache there are no statistics, so no tool is fetched or built for it.
+2026-12-29T07:04:57.9035946Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2026-12-29T07:04:58.1044346Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-29T07:04:58.1259656Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-29T07:04:58.3408733Z ::group::Run ./.gitea/actions/job-record
+2026-12-29T07:04:58.3590889Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-29T07:04:58.5828013Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-29T07:04:59.5178965Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-29T07:04:59.7724089Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-29T07:05:01.4534777Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-29T07:05:01.4535882Z Cleaning up container for job crate (ubuntu-latest, 1/3)
+2026-12-29T07:05:03.0433078Z Job succeeded

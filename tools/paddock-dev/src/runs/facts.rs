@@ -2,11 +2,14 @@
 
 use super::dev_waits::{self, Did, Waited};
 use super::log::{Ending, RedRun, stamped};
+use super::machines::AtRed;
 use super::model::Micros;
 use super::needs::{Files, Row, Said};
+use super::page;
+use super::repeat::{self, Versions};
 use super::report::{
-    Blind, Cause, Chain, Counted, Gap, Here, Holder, Job, JobAt, Kind, LastLine, LeftOut, Link, Machine, NotMeasured, Outcome, Report, Run,
-    Share, Step, Time, TimePart, Wait,
+    Blind, Cause, Chain, Counted, Failure, Gap, Here, Holder, Job, JobAt, Kind, LastLine, LeftOut, Link, Machine, NotMeasured, Outcome,
+    Repeat, Report, Run, Share, Step, Time, TimePart, Wait,
 };
 use super::schedule;
 use super::step_begin;
@@ -40,8 +43,10 @@ pub(super) struct Raw {
     pub logs: BTreeMap<u64, Result<Digest, String>>,
     /// Why its red jobs are red.
     pub red: Result<RedRun, String>,
-    /// How many of its jobs that ran have a record that was read, or why none was asked for.
-    pub records: Result<usize, String>,
+    /// How the machines were while its tests failed, for each red job.
+    pub machines: Result<Vec<Vec<AtRed>>, String>,
+    /// The tools of each job that ran, from its record; or why that was not read, for the job or for all.
+    pub records: Result<BTreeMap<u64, Result<Versions, String>>, String>,
     /// What its plan chose; `None` when it kept none.
     pub scope: Result<Option<Declared>, String>,
     /// The first line of the commit; `None` when the server has no such commit.
@@ -129,10 +134,10 @@ pub(super) fn report(raw: &Raw) -> Report {
         jobs: (0..raw.jobs.len()).map(|i| f.job(i)).collect(),
         chain: Err("it is not worked out yet".into()),
         time: Err("it is not worked out yet".into()),
-        failures: Err("not in this report".into()),
+        failures: f.failures(),
         not_measured: Ok(f.not_measured()),
         here: Here::NotAsked,
-        repeat: Err("not in this report".into()),
+        repeat: Ok(f.repeat()),
     };
     let ended = report.ended();
     (report.chain, report.time) = match ended.and_then(|ended| f.chain(&report.jobs, ended)) {
@@ -192,7 +197,10 @@ impl<'a> Facts<'a> {
             workflow: self.safe(r.workflow().rsplit('/').next().unwrap_or_default()),
             role: crate::ci_runs::role::of_run(r),
             title: match &self.raw.title {
-                Ok(Some(title)) => Ok(self.safe(title)),
+                Ok(Some(title)) => match self.safe(title) {
+                    shown if shown.as_str().trim().is_empty() => Err("it is empty, or has only characters that nobody sees".into()),
+                    shown => Ok(shown),
+                },
                 Ok(None) => Err("the server has no such commit".into()),
                 Err(why) => Err(self.safe(why)),
             },
@@ -372,7 +380,7 @@ impl<'a> Facts<'a> {
     fn held_by(&self, i: usize, w: &Waited) -> Known<Holder> {
         let did_it = |k: &usize| {
             let digest = self.raw.logs.get(&self.all[*k].id);
-            // A log that can't be read names nobody, and then the holder is not known
+            // A log that can't be read names nobody, and then the holder is not known.
             digest.is_some_and(|d| d.as_ref().is_ok_and(|d| d.did.iter().any(|did| dev_waits::held(w, did))))
         };
         let on_it = |k: &usize| *k != i && self.all[*k].pool == self.all[i].pool;
@@ -571,6 +579,30 @@ impl<'a> Facts<'a> {
         parts.until(self.all[i].end, Work::NotKnown, None);
     }
 
+    fn failures(&self) -> Known<Vec<Failure>> {
+        let red = self.raw.red.as_ref().map_err(|why| self.safe(why))?;
+        let at = |id: u64| self.raw.jobs.iter().position(|j| j.times.id == id).map(JobAt);
+        page::failure::of(red, &self.raw.machines, at, &self.raw.secrets)
+    }
+
+    fn repeat(&self) -> Repeat {
+        let scope = self.raw.scope.as_ref().map(|d| d.as_ref().and_then(|d| d.base.as_deref()));
+        let tools = self.raw.records.as_ref().map(|records| {
+            let of = |j: &'a WholeJob| {
+                let machine = j.times.runner.as_deref()?;
+                let read = records.get(&j.times.id)?;
+                Some((machine, read.clone().unwrap_or_else(Err)))
+            };
+            self.raw.jobs.iter().filter_map(of).collect()
+        });
+        repeat::of(
+            &self.raw.run,
+            scope.map_err(String::as_str),
+            tools.map_err(String::as_str),
+            &self.raw.secrets,
+        )
+    }
+
     fn not_measured(&self) -> NotMeasured {
         let mut out = NotMeasured {
             blind: Vec::new(),
@@ -604,7 +636,7 @@ impl<'a> Facts<'a> {
         }
         out.records.of = out.logs.of;
         match &self.raw.records {
-            Ok(read) => out.records.read = *read,
+            Ok(read) => out.records.read = read.values().filter(|r| r.is_ok()).count(),
             Err(why) => out.gaps.push(Gap {
                 what: "the records of the jobs".into(),
                 why: self.safe(why),

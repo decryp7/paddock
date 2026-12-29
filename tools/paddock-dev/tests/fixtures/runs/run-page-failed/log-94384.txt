@@ -1,0 +1,75 @@
+2026-12-29T06:57:51.8155823Z ::group::Runner Information
+2026-12-29T06:57:51.8155823Z Job: paddock-dev
+2026-12-29T06:57:51.8155823Z ::group::Inputs
+2026-12-29T06:57:51.8155823Z ::group::Operating System
+2026-12-29T06:57:52.0368267Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-29T06:57:52.6662927Z ::group::Getting Git version info
+2026-12-29T06:57:52.9643044Z ::group::Initializing the repository
+2026-12-29T06:57:53.2245740Z ::group::Disabling automatic garbage collection
+2026-12-29T06:57:53.2923160Z ::group::Setting up auth
+2026-12-29T06:58:00.7066303Z ::group::Fetching the repository
+2026-12-29T06:58:01.7373974Z ::group::Determining the checkout info
+2026-12-29T06:58:01.7381058Z ::group::Setting up sparse checkout
+2026-12-29T06:58:01.8793665Z ::group::Checking out the ref
+2026-12-29T06:58:38.4516618Z ::group::Removing auth
+2026-12-29T06:58:57.4334892Z ::group::Run ./.gitea/actions/git-private
+2026-12-29T06:58:57.4519357Z ::group::Run call "C:\gitea-runner\work\faab8f34d624db3e\hostexecutor/.gitea/actions/git-private/git-private.cmd"
+2026-12-29T06:59:01.9454608Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-29T06:59:01.9645815Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-29T06:59:01.9813776Z ::group::Run bash "C:\gitea-runner\work\faab8f34d624db3e\hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-29T06:59:03.1359684Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-29T06:59:03.3629578Z ::group::Run bash "C:\gitea-runner\work\faab8f34d624db3e\hostexecutor/.gitea/actions/build-jobs/../../../dev" ci build-jobs "$SPLIT"
+2026-12-29T06:59:08.5703966Z dev: another run is building paddock-dev eb9f5a70206f956863b63740b045fe7b174b66a2 on this host; waiting for it (lock /c/Users/***/.paddock-ci/tools/paddock-dev/locks/build-bin-eb9f5a70206f956863b63740b045fe7b174b66a2.lock, at most 3600 s).
+2026-12-29T07:00:48.3598503Z dev: waited 100 s for the other run.
+2026-12-29T07:00:53.8159788Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-29T07:00:53.8193292Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-29T07:00:56.8676009Z ::group::Run ./.gitea/actions/kept-clone
+2026-12-29T07:00:56.8692574Z ::group::Run [ "${RUNNER_OS:-}" != Linux ] || exit 0
+2026-12-29T07:01:13.8157902Z ::group::Run ./.gitea/actions/build-folder
+2026-12-29T07:01:13.8175893Z ::group::Run bash "C:\gitea-runner\work\faab8f34d624db3e\hostexecutor/.gitea/actions/build-folder/../../../dev" ci build-folder "$WORKSPACE" "$NAME"
+2026-12-29T07:01:14.0927381Z ::group::Run bash "C:\gitea-runner\work\faab8f34d624db3e\hostexecutor/.gitea/actions/build-folder/../../../dev" health check || echo "::warning::health did not run (exit $?); it never fails a job."
+2026-12-29T07:01:16.5451755Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-29T07:01:16.5485096Z ::group::Run set -euo pipefail
+2026-12-29T07:01:23.0687816Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-29T07:01:23.0894518Z ::group::Run bash "C:\gitea-runner\work\faab8f34d624db3e\hostexecutor/.gitea/actions/setup-rust/../../../dev" ci build-jobs
+2026-12-29T07:01:23.3270834Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-29T07:01:23.4009759Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3): the
+2026-12-29T07:01:27.6217234Z ::group::Run ./.gitea/actions/host-tools
+2026-12-29T07:01:27.6248123Z ::group::Run bash "C:\gitea-runner\work\faab8f34d624db3e\hostexecutor/.gitea/actions/host-tools/../../../dev" ci host-tools
+2026-12-29T07:01:27.9496843Z ::group::Run ./.gitea/actions/gitleaks
+2026-12-29T07:01:27.9526008Z ::group::Run set -euo pipefail
+2026-12-29T07:01:29.7946157Z ::group::Run ../../dev ci step --name "Lockfile is current" --kind check -- cargo metadata --locked --format-version 1 > /dev/null || {
+2026-12-29T07:01:33.9495226Z ::group::Run ../../dev ci step --name "Format" --kind check -- cargo fmt --check
+2026-12-29T07:01:42.9563326Z ::group::Run ../../dev ci step --name "Clippy" --kind check -- cargo clippy --all-targets --locked -- -D warnings
+2026-12-29T07:01:50.5355075Z [1m[92m   Compiling[0m paddock-dev v0.1.0 (C:\Users\user\.paddock-ci\src\paddock-checkout-Windows-s2\tools\paddock-dev)
+2026-12-29T07:05:12.6171163Z ::group::Run ../../dev check dropped-errors --tool
+2026-12-29T07:10:30.4101885Z ::group::Run # The plan's selection has no test of this workspace (its gates still run above): nothing to test, said, never a filter that selects none.
+2026-12-29T07:10:56.1242372Z nextest-args: tools/paddock-dev: no build flags
+2026-12-29T07:11:56.4323307Z [1m[92m   Compiling[0m paddock-env v0.1.0 (C:\Users\user\.paddock-ci\src\paddock-checkout-Windows-s2\crates\paddock-env)
+2026-12-29T07:25:24.3988308Z [32;1m    Starting[0m [1m1947[0m tests across [1m3[0m binaries ([1m3142[0m tests [33;1mskipped[0m, including [1m115[0m tests via [1mprofile.ci.default-filter[0m)
+2026-12-29T07:25:49.0483135Z [35;1m  TRY 1 FAIL[0m [   2.569s] (─────────) [35;1mpaddock-dev[0m [36mgit_env::tests[0m[36m::[0m[34;1ma_persons_settings_change_no_answer_of_ours[0m
+2026-12-29T07:25:49.0490370Z     [0m[31;1mthread 'git_env::tests::a_persons_settings_change_no_answer_of_ours' (15676) panicked at src\git_env.rs:247:13:[0m
+2026-12-29T07:25:49.0492384Z     [31;1m["grep", "-l", "token"]: fatal: bad config line 14 in file C:/gitea-runner/work/faab8f34d624db3e/tmp/.tmpmFzWXj/home0/home/.gitconfig[0m
+2026-12-29T07:25:53.2927937Z [31;1m  TRY 2 FAIL[0m [   4.232s] ( 710/1947) [35;1mpaddock-dev[0m [36mgit_env::tests[0m[36m::[0m[34;1ma_persons_settings_change_no_answer_of_ours[0m
+2026-12-29T07:25:53.2931295Z     [0m[31;1mthread 'git_env::tests::a_persons_settings_change_no_answer_of_ours' (6748) panicked at src\git_env.rs:247:13:[0m
+2026-12-29T07:25:53.2931295Z     [31;1m["grep", "-l", "token"]: fatal: bad config line 14 in file C:/gitea-runner/work/faab8f34d624db3e/tmp/.tmpX8PGba/home0/home/.gitconfig[0m
+2026-12-29T07:30:25.0251934Z [31;1m     Summary[0m [ 300.636s] [1m1947[0m tests run: [1m1946[0m [32;1mpassed[0m ([1m11[0m [33;1mslow[0m), [1m1[0m [31;1mfailed[0m, [1m3142[0m [33;1mskipped[0m
+2026-12-29T07:30:25.0251934Z [31;1m  TRY 2 FAIL[0m [   4.232s] ( 710/1947) [35;1mpaddock-dev[0m [36mgit_env::tests[0m[36m::[0m[34;1ma_persons_settings_change_no_answer_of_ours[0m
+2026-12-29T07:30:25.0257303Z     [0m[31;1mthread 'git_env::tests::a_persons_settings_change_no_answer_of_ours' (6748) panicked at src\git_env.rs:247:13:[0m
+2026-12-29T07:30:25.0257303Z     [31;1m["grep", "-l", "token"]: fatal: bad config line 14 in file C:/gitea-runner/work/faab8f34d624db3e/tmp/.tmpX8PGba/home0/home/.gitconfig[0m
+2026-12-29T07:30:25.1027086Z [31;1merror[0m: test run failed
+2026-12-29T07:30:25.2132683Z ##[error]Process completed with exit code 100.
+2026-12-29T07:30:25.2165143Z ::group::Run [ -s "$RUNNER_TEMP/nextest-paddock-dev.log" ] || { echo "::notice::test-cache: no nextest output to record"; exit 0; }
+2026-12-29T07:30:32.3720226Z ::group::Run ./dev ci test-cost --wall-asserts --report "$RUNNER_TEMP/test-cost-13367-1.jsonl"
+2026-12-29T07:30:37.1834896Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-29T07:30:37.1872200Z ::group::Run # Without sccache there are no statistics, so no tool is fetched or built for it.
+2026-12-29T07:30:39.7237975Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-29T07:30:39.7268615Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-29T07:30:44.2949229Z ::group::Run ./.gitea/actions/job-record
+2026-12-29T07:30:44.2966368Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-29T07:30:46.3329579Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-29T07:30:48.1525685Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-29T07:30:50.2443063Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-29T07:30:54.8974374Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-29T07:30:54.8974374Z Cleaning up container for job paddock-dev (windows-latest)
+2026-12-29T07:30:59.2780359Z Job failed
