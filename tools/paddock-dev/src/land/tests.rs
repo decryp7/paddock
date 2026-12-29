@@ -758,6 +758,29 @@ fn a_branch_already_in_main_is_reported_and_the_queue_goes_on_without_touching_i
     assert!(!has(&f, "prepare old a"), "nothing is made for a landed branch: {:?}", f.calls);
 }
 
+/// The page of a run finds its landing by the event that names the run.
+#[test]
+fn the_run_that_counts_is_named_once_reused_or_waited_for() {
+    let running = [CiState::Running { run: 7 }, CiState::Green { run: 7 }];
+    for ci in [vec![CiState::Green { run: 7 }], running.into()] {
+        let mut f = Fake {
+            ci: ci.into(),
+            ..Fake::default()
+        };
+        let (mut ev, _) = events();
+        let out = land_queue(&mut f, &mut ev, &["fix/x".to_string()], false);
+        assert!(matches!(&out[..], [Ended::Landed { run: 7, .. }]), "{out:?}");
+        let text = ev.lines().join("\n");
+        assert_eq!(text.matches("\"Event\":\"run\"").count(), 1, "{text}");
+        assert_eq!(crate::runs::landing_events::branch_of_run(&text, 7).as_deref(), Some("fix/x"));
+        let steps = crate::runs::landing_events::for_run(&text, 7);
+        assert!(
+            crate::runs::landing_events::moved(&steps.spans).is_some(),
+            "the landing's end is found by it"
+        );
+    }
+}
+
 #[test]
 fn a_run_of_the_head_still_going_is_waited_on_never_dispatched_again() {
     let mut f = Fake {

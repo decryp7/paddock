@@ -1198,7 +1198,7 @@ fn all_lines_stand_in_the_order_of_time_with_the_landings_steps_between_them() {
     let unsure = lines(&mut client(&mut f), RUN, &[], Err("land-9 cannot be read")).unwrap();
     let first = "landing | whether one waited for this run is not known: land-9 cannot be read";
     assert!(unsure[0].ends_with(first), "{unsure:?}");
-    let named = "09:59:01 landing | waits for CI run 7: ./dev runs log 7".to_string();
+    let named = "09:59:01 landing | its CI run is 7: ./dev runs log 7".to_string();
     assert_eq!(landing(&around)[1..3], [named, begins]);
 }
 
