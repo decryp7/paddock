@@ -18,7 +18,7 @@ Conventional Commits; one semver tag for the whole repo.
 - **A small watcher wakes the open window of Claude Code.** It begins at the end of a turn, looks every 5 minutes, and wakes the session when something stands still for 5 minutes (a red nightly: 15), and for a check-in every 30 minutes. Between two wake-ups lie 15 minutes; the same thing is said again after two hours at the earliest.
 - It is off until you switch it on: `./dev next settings` prints your settings with three hooks more ([docs/dev-setup.md](docs/dev-setup.md)). `git config devkit.checkin 45m` (or `off`) sets the check-in, `git config devkit.quiet 23:00-07:00` hours without a wake-up.
 - One window is watched: the first one in the main checkout that asked or had a helper at work, or the one that ran `./dev next --here`. An Esc pauses it until the next turn ends, and it wakes nobody while a question is open. When it can't tell something, for example whether the session still runs, it wakes nobody.
-- `./dev next` shows whether somebody watches, since when, and what was said last.
+- `./dev next` shows whether somebody watches, since when, and what was said last, for example why nobody can be woken and since when.
 
 ### The front of a typed command says which line about it is lost (roadmap 1888)
 

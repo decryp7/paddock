@@ -506,16 +506,11 @@ fn the_last_line_says_all_that_is_wrong_now() {
     let dir = tempfile::tempdir().unwrap();
     let mut world = made(&dir);
     world.takes = |at| if at == 10 { 1_000 } else { 0 };
-    world.may = |m| Fact::Is(m >= 42);
-    world.session = |m| Fact::Is(m < 44);
+    world.may = |_| Fact::Is(false);
+    world.session = |m| Fact::Is(m < 24);
     world.settings = |_| Settings {
         every: CheckIn::parse("15m").unwrap(),
         ..Settings::default()
-    };
-    world.then = |f, m| {
-        if m == 32 {
-            change(f, turn(ME))
-        }
     };
     run(&world);
     let look = "it can't look, so only the check-in is left: timed out after 300 s (since 22:15)";

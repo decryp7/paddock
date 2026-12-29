@@ -184,10 +184,10 @@ pub fn end_with(watcher: (u32, u64)) {
             std::thread::sleep(PAUSE);
         }
         let me = paddock_proc::ProcessId::of(std::process::id());
-        // The other thread goes on and may start the next one, but only a few: a look has an end.
+        // The other thread goes on and may start the next one, about twenty in all.
         // says-none: a list that can't be read names nobody to end, and nobody is there to hear of it.
         let programs = || me.and_then(paddock_proc::descendants_of).filter(|all| !all.is_empty());
-        while let Some(all) = programs() {
+        for all in std::iter::from_fn(programs).take(40) {
             // per-item: each is ended with its own group, by its identity
             for program in all {
                 paddock_proc::kill_tree(program);

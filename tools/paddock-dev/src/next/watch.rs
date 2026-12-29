@@ -258,7 +258,7 @@ impl One<'_> {
         };
         troubles.note(self.world, "look", &line);
         let words = settings.map_or(Ok(None), |s| self.due(&judged, s, now, troubles));
-        if matches!(words, Ok(None)) {
+        if words == Ok(None) {
             troubles.note(self.world, "wake", "");
         }
         Some((words, done))
