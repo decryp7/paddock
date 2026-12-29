@@ -425,7 +425,7 @@ fn a_log_that_is_not_whole_shows_how_far_it_goes() {
     let mut report = failures(red(1), &not_asked());
     let mut with = |cut: Option<&'static str>| {
         report.jobs[0].last_line = Ok(Some(LastLine {
-            at: 59 * S,
+            at: Ok(59 * S),
             text: "    running 1 test".into(),
             cut: cut.map(Into::into),
         }));

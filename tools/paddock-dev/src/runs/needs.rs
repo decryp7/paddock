@@ -102,6 +102,8 @@ pub struct Row<'a> {
     pub created: Option<Micros>,
     /// When it ended.
     pub ended: Option<Micros>,
+    /// It began and has not ended.
+    pub runs: bool,
     /// It only calls another file.
     pub calls: bool,
 }
@@ -262,7 +264,7 @@ fn may_be<'a>(rows: &[Row<'_>], own: &'a str, declared: &[InFiles<'a>]) -> Vec<R
         .collect();
     let has_its_last = |c: &usize| {
         let its = |(i, by): &&(usize, BTreeSet<usize>)| told.get(i).unwrap_or(by).contains(c);
-        let ends = |i: usize| rows[i].ended.is_none() || ends_with(rows[*c].ended, rows[i].ended);
+        let ends = |i: usize| rows[i].runs || ends_with(rows[*c].ended, rows[i].ended);
         rows[*c].ended.is_none() || all.iter().filter(its).any(|(i, _)| ends(*i))
     };
     let without: BTreeSet<usize> = callers.keys().copied().filter(|c| !has_its_last(c)).collect();
@@ -401,6 +403,9 @@ mod tests {
 
     const S: Micros = 1_000_000;
 
+    /// Instead of the end of a job that still runs. One with the end 0 did not run.
+    const RUNS: i64 = -1;
+
     /// `(name, listed at, ended at, whether it calls)`, in seconds; ids go up by one.
     type Listed = (&'static str, i64, i64, bool);
 
@@ -410,6 +415,7 @@ mod tests {
             name,
             created: Some(created * S),
             ended: (*ended > 0).then_some(ended * S),
+            runs: *ended == RUNS,
             calls: *calls,
         };
         listed.iter().enumerate().map(row).collect()
@@ -550,6 +556,14 @@ mod tests {
             optional(&apart, 7),
             Err("which of several calls brought \"release\" can't be told".into())
         );
+    }
+
+    /// The calling file gives a value, or an expression whose value nobody knows here.
+    #[test]
+    fn a_value_that_is_an_expression_rules_no_name_out() {
+        let app = declarations("jobs:\n  app:\n    name: app ${{ inputs.app }}\n    runs-on: linux\n    steps: []\n").unwrap();
+        let fits = |value: &str| app[0].fits("app dyno", &BTreeMap::from([("app".to_string(), value.to_string())]));
+        assert_eq!(["dyno", "pitwall", "${{ matrix.app }}"].map(fits), [true, false, true]);
     }
 
     #[test]

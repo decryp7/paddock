@@ -36,7 +36,7 @@ fn everything() -> Report {
     first.optional = Err("its file could not be read".into());
     first.needs = Ok(vec![JobAt(1), JobAt(2)]);
     first.last_line = Ok(Some(LastLine {
-        at: -5,
+        at: Ok(-5),
         text: "  the end".into(),
         cut: Some("a test run did not end".into()),
     }));

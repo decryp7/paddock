@@ -287,7 +287,7 @@ pub struct Job {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LastLine {
     /// Its time.
-    pub at: Micros,
+    pub at: Known<Micros>,
     /// What it says.
     pub text: Shown,
     /// Why the log is not whole: a test runner began in it and did not end, or its counts name more tests than the log does. `None` when

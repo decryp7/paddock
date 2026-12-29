@@ -524,6 +524,15 @@ fn calls_that_nothing_tells_apart_are_not_known() {
             .iter()
             .all(|j| j.needs.as_ref().is_err_and(|w| w.as_str().contains("can't be told")))
     );
+    // It ended with Pitwall, and three calls would be left without a job that ends with them.
+    let plan = r.jobs.iter().find(|j| j.id == 91903).unwrap();
+    assert!(
+        plan.needs
+            .as_ref()
+            .is_err_and(|w| w.as_str().starts_with("which of several calls brought")),
+        "{:?}",
+        plan.needs
+    );
     let [(_, cause)] = chain(&r).try_into().unwrap();
     assert!(cause.starts_with("not known: which of several calls brought"), "{cause}");
     assert_eq!(
@@ -554,6 +563,8 @@ fn a_job_that_did_not_run_has_the_reason_of_its_own_file() {
         (13148, "installers (Dyno, no publish)", condition),
         (12350, "installers (Dyno, no publish)", condition),
         (12350, "dialog window probe (windows-latest)", condition),
+        // One that it needs was left out too, and its condition lets it run all the same.
+        (12350, "mark the nightly that built every listed installer", condition),
         (12350, "dev-tool-prebuild (windows-latest)", "its condition in ci.yml was not met"),
     ] {
         assert_eq!(why(run, job), expected, "{run}: {job}");
@@ -670,4 +681,8 @@ fn a_machine_whose_clock_is_off_gives_no_times() {
         .unwrap();
     let why = job.waits.as_ref().unwrap_err().as_str();
     assert!(why.starts_with("the machine's clock is -29") && why.ends_with(" s off"), "{why}");
+    let last = |j: &Job| j.last_line.as_ref().unwrap().clone().unwrap().at;
+    assert_eq!(last(job), Err(job.waits.clone().unwrap_err()));
+    let same = right.jobs.iter().find(|j| j.id == job.id).unwrap();
+    assert!(last(same).is_ok(), "control");
 }

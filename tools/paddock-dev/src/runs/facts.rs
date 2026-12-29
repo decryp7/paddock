@@ -155,6 +155,7 @@ pub(super) fn row(j: &WholeJob) -> Row<'_> {
         name: &j.times.name,
         created: j.times.created,
         ended: j.times.completed,
+        runs: ran(j) && j.times.completed.is_none(),
         calls: j.times.is_caller(),
     }
 }
@@ -383,7 +384,7 @@ impl<'a> Facts<'a> {
                 let d = d?;
                 let (at, text) = d.last.as_ref()?;
                 Some(LastLine {
-                    at: *at,
+                    at: self.clock(d).map(|()| *at),
                     text: log_text(&self.raw.secrets, text),
                     cut: d.cut.as_ref().map(|why| log_text(&self.raw.secrets, why)),
                 })
@@ -426,11 +427,15 @@ impl<'a> Facts<'a> {
         }
     }
 
+    /// The times of a log are those of its machine.
+    fn clock(&self, d: &Digest) -> Known<()> {
+        let off = |off: Micros| Err(self.safe(&format!("the machine's clock is {} s off", off / 1_000_000)));
+        d.clock_off.map_or(Ok(()), off)
+    }
+
     fn waits(&self, i: usize) -> Known<Vec<Wait>> {
         let Some(d) = self.of_log(i)? else { return Ok(Vec::new()) };
-        if let Some(off) = d.clock_off {
-            return Err(self.safe(&format!("the machine's clock is {} s off", off / 1_000_000)));
-        }
+        self.clock(d)?;
         let wait = |w: &Waited| Wait {
             from: w.from,
             to: if w.said {

@@ -134,6 +134,19 @@ mod tests {
         assert_eq!(over(507)["test"], 407 * S, "control: a step that lasts to the end keeps its time");
     }
 
+    /// What a job did after its last step is known only when no step runs any more.
+    #[test]
+    fn a_job_whose_step_still_runs_has_no_last_step() {
+        let step = |from: Micros, to: Option<Micros>| StepTimes {
+            name: "a".into(),
+            conclusion: String::new(),
+            started: Some(from * S),
+            completed: to.map(|to| to * S),
+        };
+        assert_eq!(worked(&[step(1, Some(5)), step(5, None)]).over, None);
+        assert_eq!(worked(&[step(1, Some(5)), step(5, Some(9))]).over, Some(9 * S));
+    }
+
     /// Run 11693, job 86322: the log has no line of the last step, and the nearest one is a part of the step before, five minutes earlier.
     #[test]
     fn a_step_whose_line_is_missing_keeps_the_servers_time() {

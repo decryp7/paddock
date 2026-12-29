@@ -352,7 +352,7 @@ fn landing_step(name: &Shown) -> Html {
         ("wait", "Wait for the run"),
         ("rerun", "Run failed jobs again"),
         ("rule54-gates", "Choose the checks for the installers"),
-        ("rule54", "Build the installers"),
+        ("rule54", "Build installers, if any are needed"),
         ("nightly-hold", "Look at the last nightly run"),
         ("landing-held", "Ask whether it may land"),
         ("push-main", "Put the branch on main"),
@@ -559,7 +559,15 @@ fn about(report: &Report, job: &Job, ready: &Known<Micros>) -> Html {
     }
     if job.outcome != Outcome::Passed {
         match &job.last_line {
-            Ok(Some(last)) => lines.push([words("Its last line, at "), clock(last.at), words(": "), said(&last.text)].into()),
+            Ok(Some(last)) => lines.push(
+                [
+                    words("Its last line, at "),
+                    known(&last.at, |at| clock(*at)),
+                    words(": "),
+                    said(&last.text),
+                ]
+                .into(),
+            ),
             Ok(None) => {}
             Err(why) => lines.push([words("Its last line is "), not_known(why)].into()),
         }

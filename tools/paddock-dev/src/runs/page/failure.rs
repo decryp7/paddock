@@ -344,8 +344,8 @@ fn cut_off(job: &Job) -> Html {
     let line = Html::element("code", &[(Attribute::TabIndex, "0")], words(last.text.to_string()));
     paragraph([
         words("Its log is not whole. The last line in it, at "),
-        clock(last.at),
-        words(" UTC: "),
+        known(&last.at, |at| [clock(*at), words(" UTC")].into()),
+        words(": "),
         line,
     ])
 }
