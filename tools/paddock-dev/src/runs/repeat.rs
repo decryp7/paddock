@@ -1,3 +1,4 @@
+// ci-runs-reader: takes the client's type of a run; it asks no server
 //! What it takes to do a run again: the command, and the programs that each machine worked with. Pure.
 
 use super::report::{Repeat, Tools};

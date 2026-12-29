@@ -439,8 +439,17 @@ fn c173_stale_run(root: &Path) -> Vec<Finding> {
 
 /// A repository whose `main` landed an allow list and, in its tip commit, the user's record of growth that landed with it.
 fn main_with_spent_record() -> TempDir {
-    let t = git_fixture::template("growth-approval-spent-record", include_str!("check_growth_approval.rs"), |b, _| {
-        write(b, ALLOW, &allow_text(&["scripts/old.sh"]));
+    let d = tempfile::tempdir().unwrap();
+    git_fixture::copy_tree(&spent_record_built(), d.path());
+    d
+}
+
+/// The one that every test copies.
+fn spent_record_built() -> std::path::PathBuf {
+    let recipe = include_str!("check_growth_approval.rs");
+    git_fixture::template_with("growth-approval-spent-record", recipe, &[ALLOW], |b, _, inputs| {
+        let [allow] = inputs else { unreachable!() };
+        write(b, allow, &allow_text(&["scripts/old.sh"]));
         write(b, "scripts/old.sh", "x\n");
         git(b, &["init", "-q", "-b", "main"]);
         git_fixture::lf_only(b);
@@ -449,21 +458,21 @@ fn main_with_spent_record() -> TempDir {
         write(b, "docs/gates.toml", &spent_record());
         git(b, &["add", "."]);
         git(b, &["commit", "-q", "-m", "the growth landed with its record"]);
-    });
-    let d = tempfile::tempdir().unwrap();
-    git_fixture::copy_tree(&t, d.path());
-    d
+    })
 }
 
 /// A branch with the used-up record, on a main whose register is `main_gates`; `grown` when it adds an entry to a list, `never` when no
 /// version of main's register can be read.
 fn branch_on(main_gates: &str, grown: bool, never: bool) -> TempDir {
     let flag = |on: bool| if on { "yes" } else { "" };
-    let inputs = [main_gates, flag(grown), flag(never)];
+    let base = spent_record_built();
+    let inputs = [main_gates, flag(grown), flag(never), ALLOW, base.to_str().unwrap()];
     let recipe = include_str!("check_growth_approval.rs");
     let t = git_fixture::template_with("growth-approval-branch-on", recipe, &inputs, |b, _, inputs| {
-        let [main_gates, grown, never] = inputs else { panic!("{inputs:?}") };
-        git_fixture::copy_tree(main_with_spent_record().path(), b);
+        let [main_gates, grown, never, allow, base] = inputs else {
+            panic!("{inputs:?}")
+        };
+        git_fixture::copy_tree(Path::new(base), b);
         let commit = |message: &str| {
             git(b, &["add", "."]);
             git(b, &["commit", "-q", "-m", message]);
@@ -480,7 +489,7 @@ fn branch_on(main_gates: &str, grown: bool, never: bool) -> TempDir {
         git(b, &["checkout", "-q", "-b", "topic"]);
         write(b, "docs/gates.toml", &spent_record());
         if !grown.is_empty() {
-            write(b, ALLOW, &allow_text(&["scripts/old.sh", "scripts/hidden.sh"]));
+            write(b, allow, &allow_text(&["scripts/old.sh", "scripts/hidden.sh"]));
             write(b, "scripts/hidden.sh", "x\n");
         }
         write(b, "notes.txt", "x\n");

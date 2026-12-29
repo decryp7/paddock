@@ -1,3 +1,4 @@
+// ci-runs-reader: names the address of a sent file; it reads no run
 //! Sends one file to the run of the job that this program runs in, as the file itself: the server's artifact action can only make zips, and a
 //! zip doesn't open in a browser.
 //!

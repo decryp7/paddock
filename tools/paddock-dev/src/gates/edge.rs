@@ -541,8 +541,8 @@ mod tests {
     }
 
     fn git(root: &Path, args: &[&str]) {
-        Real.run("git", args, root, None)
-            .unwrap_or_else(|e| panic!("git {args:?}: {}", e.message));
+        let out = crate::git_env::git().arg("-C").arg(root).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
 
     /// A register with one ratchet whose target release is `target`: the one thing a commit may move only with the user's trailer.
