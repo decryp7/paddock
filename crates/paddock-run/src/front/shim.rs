@@ -154,6 +154,7 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
             return exit::NOT_FOUND;
         }
     };
+    // No test sees this call: only a front whose own record panics would show it, and it has no switch for that.
     #[cfg(not(unix))]
     crate::front::record::quiet_panics();
     let mut lines = Lines::default();
@@ -383,14 +384,18 @@ fn note(text: &'static str, fields: &[(&str, &str)]) -> Result<(), String> {
     in_the_log(&run_id, "run.rules", text, fields)
 }
 
-/// Keeps in the troubleshooting log that a typed command is not on record, or not whole, so that a view can say so.
+/// Keeps in the troubleshooting log that the record of a typed command is missing or not whole, so that a view can say so.
 ///
 /// # Errors
 ///
 /// Why the log may lack it.
 fn missing(run_id: &str, gap: &Gap) -> Result<(), String> {
     let (source, text, why) = match gap {
-        Gap::Missing(why) => (NOT_RECORDED, "a typed command is not on record", why),
+        Gap::Missing(why) => (
+            NOT_RECORDED,
+            "the record of a typed command is missing or lacks its end",
+            why,
+        ),
         Gap::NoCode(why) => (
             NO_CODE,
             "a typed command is on record without its exit code",
@@ -417,7 +422,7 @@ fn in_the_log(
     h.log_lacks().map_or(Ok(()), Err)
 }
 
-/// The source of the log lines about typed commands that are not on record.
+/// The source of the log lines about typed commands whose record is missing or lacks its end.
 pub const NOT_RECORDED: &str = "run.front";
 /// The source of the log lines about typed commands whose record lacks the exit code: on Linux before 6.15 that is every one.
 pub const NO_CODE: &str = "run.front.code";
