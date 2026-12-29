@@ -74,6 +74,7 @@ impl RunOutcome {
             (_, false) => Some(format!("{tests} could not look")),
             (_, true) => Some(format!("at least {tests} could not look")),
         };
+        // says-none: it counts jobs that the server lists as left out
         let left_out = (unexplained > 0).then(|| format!("why {} did not run is not known", count(unexplained, "job", "jobs")));
         let mut words = vec![Outcome::Passed.word().to_string()];
         words.extend(blind);
@@ -98,6 +99,7 @@ impl Report {
         let other = RunOutcome::Other;
         let has = |is: fn(&Outcome) -> bool| self.jobs.iter().find(|j| j.optional != Ok(true) && is(&j.outcome));
         if self.jobs.is_empty() {
+            // says-none: the list was read whole, or there would be no report
             return other(Outcome::NotKnown("the server lists no job of this run".into()));
         }
         let failed = |j: &&Job| j.outcome == Outcome::Failed;
@@ -130,6 +132,7 @@ impl Report {
         }
         // A job that only calls others did nothing itself.
         if !self.jobs.iter().any(|j| j.outcome == Outcome::Passed && !j.calls) {
+            // says-none: every job of the list was looked at
             return other(Outcome::DidNotRun(Ok("none of its jobs ran".into())));
         }
         let (blind, maybe_more) = match &self.not_measured {
@@ -194,6 +197,7 @@ impl Outcome {
             Outcome::Failed => "Failed",
             Outcome::NotMeasured => "Not measured",
             Outcome::NotKnown(_) => "Not known",
+            // says-none: the word for an ending that somebody else worked out
             Outcome::DidNotRun(_) => "Did not run",
             Outcome::Cancelled => "Cancelled",
             Outcome::Open => "Not over yet",

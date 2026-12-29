@@ -39,6 +39,7 @@ pub fn read(text: &str) -> Result<Report, String> {
     if text.len() > MOST {
         return Err(format!("it has {} bytes, and no file of ours has more than {MOST}", text.len()));
     }
+    // says-none: the text was read, and this is what the parser says of it
     let all: Value = serde_json::from_str(text).map_err(|e| format!("it is no JSON: {e}"))?;
     match all["form"].as_u64() {
         Some(FORM) => Report::take(&all),

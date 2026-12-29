@@ -77,44 +77,6 @@ env:
   DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
 
 jobs:
-  # The page of this run (roadmap 1704), as its last job. First in the file, so that its line stands on top of the summary. It judges nothing:
-  # the readers of a run leave it out by its name (ci_runs/client.rs, PAGE_JOB), and a page that fails makes no run red. `always()` also lets it run
-  # when the run was cancelled. tests/it/workflow_steps.rs holds the form.
-  run-page:
-    name: run page
-    needs: [run-test]
-    if: ${{ always() }}
-    continue-on-error: true
-    # It sends its two files within some minutes, or says why not.
-    timeout-minutes: 10
-    runs-on: ubuntu-latest
-    container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
-    permissions:
-      contents: read
-      actions: read
-    env:
-      PADDOCK_DEV_DOWNLOAD: ${{ (startsWith(github.ref, 'refs/tags/') || inputs.rehearsal == true) && '0' || '' }}
-      # The tool of the tests' own job, and no other.
-      PADDOCK_DEV_EXACT_HASH: ${{ inputs.tool_hash }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-          filter: blob:none
-          # What ./dev is built from, and docs/runs.toml.
-          sparse-checkout: |
-            .cargo
-            .gitea
-            conformance
-            scripts
-            tools
-            crates
-            docs/benchmarks
-      - uses: ./.gitea/actions/run-page
-        env:
-          PADDOCK_DEV_TOKEN: ${{ inputs.rehearsal != true && secrets.BUILD_INPUTS_TOKEN || '' }}
-
   run-test:
     name: run-test (${{ matrix.os }})
     strategy:

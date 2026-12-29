@@ -160,6 +160,7 @@ pub fn named(metrics: &Value, key: &str, what: &str) -> Option<String> {
 }
 
 /// Nothing of the job names a version.
+// says-none: the record was read, and it has no such entry
 pub const NO_TOOLS: &str = "the job kept no versions of its tools";
 
 /// The job's tools with their versions, for a reader who wants to run the same again.

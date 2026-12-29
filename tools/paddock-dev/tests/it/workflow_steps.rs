@@ -552,11 +552,8 @@ fn page_job_gaps(text: &str) -> Vec<String> {
 #[test]
 fn the_pages_job_waits_for_every_other_one_also_in_a_cancelled_run() {
     let all = workflows();
-    let of = |name: &str| all.iter().find(|(file, _)| file == name).map(|(_, text)| text.clone()).unwrap();
-    for file in ["ci.yml", "run-test.yml"] {
-        assert_eq!(page_job_gaps(&of(file)), Vec::<String>::new(), "{file}");
-    }
-    let ci = of("ci.yml");
+    let ci = all.iter().find(|(file, _)| file == "ci.yml").map(|(_, text)| text.clone()).unwrap();
+    assert_eq!(page_job_gaps(&ci), Vec::<String>::new());
     for (from, to, gap) in [
         ("  run-page:\n", "  first: { runs-on: a }\n  run-page:\n", "the first job"),
         ("needs: [plan, paddock-dev,", "needs: [plan,", "`needs` is"),

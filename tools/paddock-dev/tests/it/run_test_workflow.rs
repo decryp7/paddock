@@ -15,15 +15,6 @@ fn workflow() -> String {
         .1
 }
 
-/// `text` with the first `from` replaced that doesn't stand in the page's job.
-fn break_the_job(text: &str, from: &str, to: &str) -> String {
-    let (head, rest) = text.split_once("\n  run-page:\n").expect("the page's job");
-    let (page, job) = rest.split_once("\n  run-test:\n").expect("the job run-test");
-    let broken = head.replacen(from, to, 1);
-    let job = if broken == head { job.replacen(from, to, 1) } else { job.into() };
-    format!("{broken}\n  run-page:\n{page}\n  run-test:\n{job}")
-}
-
 /// Every string under `y`.
 fn strings(y: &Yaml, out: &mut Vec<String>) {
     match y {
@@ -80,9 +71,7 @@ fn problems(text: &str) -> Vec<String> {
     if !doc["run-name"].as_str().is_some_and(|r| r.contains("inputs.dispatch_id")) {
         p.push("run-name does not show the dispatch_id (the tool finds its run by it)".into());
     }
-    // Beside the page's own, which no reader of a run sees (tests/it/workflow_steps.rs holds it).
-    let mut jobs = doc["jobs"].as_hash().cloned().unwrap_or_default();
-    jobs.remove(&Yaml::String("run-page".into()));
+    let jobs = doc["jobs"].as_hash().cloned().unwrap_or_default();
     if jobs.len() != 1 {
         p.push(format!("{} jobs; the report reads exactly one", jobs.len()));
     }
@@ -864,7 +853,7 @@ fn a_rehearsal_takes_the_release_path_with_no_credential_and_nothing_to_publish(
         ),
     ];
     for (from, to, want) in cases {
-        let broken = break_the_job(&real, from, to);
+        let broken = real.replacen(from, to, 1);
         assert_ne!(broken, real, "the break for {want:?} changed nothing: the file moved on");
         let found = rehearsal_problems(&broken);
         assert!(found.iter().any(|f| f.contains(want)), "{want:?} not found in {found:?}");

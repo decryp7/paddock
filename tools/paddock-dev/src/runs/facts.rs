@@ -1,3 +1,4 @@
+// ci-runs-reader: takes the client's types; it asks no server and gives no verdict on a commit
 //! The [`Report`] of one run from what was read of it ([`Raw`]). Pure: it asks nothing and reads no clock.
 
 use super::dev_waits::{self, Did, Waited};
@@ -205,6 +206,7 @@ impl<'a> Facts<'a> {
                 Err(why) => Err(self.safe(why)),
             },
             commit: self.safe(&r.head_sha),
+            // says-none: the server answered, and its answer lacks this
             git_ref: named(branch, "the server names no branch"),
             compared_with: match &self.raw.scope {
                 Ok(Some(d)) => match &d.base {
@@ -279,6 +281,7 @@ impl<'a> Facts<'a> {
             .map(|k| &self.raw.jobs[*k])
             .find(|k| k.timed.outcome != JobOutcome::Passed);
         match not_passed {
+            // says-none: the needed job was read, with its ending
             Some(k) => Ok([self.safe(&k.times.name), ", which it needs, did not pass".into()].into()),
             None => Err("everything that it needs passed, and the run kept no reason".into()),
         }
@@ -309,6 +312,7 @@ impl<'a> Facts<'a> {
                 name => Ok(name.as_ref().map(machine)),
             },
             created: times.created.ok_or_else(|| "the server gives no time".into()),
+            // says-none: the server answered, and its answer lacks this
             started: time(times.started, not_begun, "the server gives no start"),
             ended: time(times.completed, not_begun, "the server gives no end"),
             needs: match &self.said[i].needs {
@@ -342,6 +346,7 @@ impl<'a> Facts<'a> {
             let time = |t: Option<Micros>, what: &'static str| if t.is_none() && !may_lack { Err(what.into()) } else { Ok(t) };
             Step {
                 name: self.safe(&s.name),
+                // says-none: the server answered, and its answer lacks this
                 started: time(s.started, "the server gives no start"),
                 ended: time(s.completed, "the server gives no end"),
                 outcome,
@@ -508,6 +513,7 @@ impl<'a> Facts<'a> {
             schedule::Cause::Slot(k, waited) => (place(waited, Ok(self.holder(k))), !fresh),
             schedule::Cause::Unknown(waited) => {
                 let why = match &self.raw.near {
+                    // says-none: every job around it was read, and the sentence is about those
                     Ok(_) => "no job that was read left the machine then".into(),
                     Err(why) => self.safe(&format!("the jobs around it can't be read: {why}")),
                 };

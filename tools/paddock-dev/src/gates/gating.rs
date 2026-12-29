@@ -1071,6 +1071,50 @@ mod tests {
         assert!(!ask(&w, &check(Kind::Script, "conformance/test/a.test.mjs")).gated.is_empty());
     }
 
+    /// The page of a run (roadmap 1704). What its job uses says nothing about the checks; a check that runs there is still no gate.
+    #[test]
+    fn a_job_that_only_reports_on_the_run_counts_for_no_action_and_gates_no_command() {
+        let step = |run: &str| format!("runs:\n  using: composite\n  steps:\n    - run: {run}\n      shell: bash\n");
+        let (check_it, tool) = (step("node conformance/test/a.test.mjs"), step("echo"));
+        let ask_of = |last: &str| {
+            let ci = format!(
+                "on:\n  pull_request:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.gitea/actions/tool\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n  last:\n    runs-on: ubuntu-latest\n{last}    steps:\n      - uses: ./.gitea/actions/tool\n      - uses: ./.gitea/actions/page\n      - run: node conformance/test/b.test.mjs\n"
+            );
+            world(
+                &[
+                    (".gitea/workflows/ci.yml", &ci),
+                    (".gitea/actions/tool/action.yml", &tool),
+                    (".gitea/actions/page/action.yml", &check_it),
+                ],
+                &[],
+                &[("conformance/test/a.test.mjs", ""), ("conformance/test/b.test.mjs", "")],
+            )
+        };
+        let branch = BTreeSet::from([Level::Branch]);
+        let reports = ask_of("    needs: [a, b]\n    continue-on-error: true\n");
+        assert_eq!(
+            ask(&reports, &check(Kind::Action, "action:tool")).gated,
+            branch,
+            "the job `a` still gates it"
+        );
+        assert!(!reports.model.actions.contains_key(".gitea/actions/page"));
+        assert!(reports.model.reporting.contains(".gitea/actions/page"));
+        // A real check that was moved there, into the job itself or into its action.
+        for file in ["conformance/test/a.test.mjs", "conformance/test/b.test.mjs"] {
+            let found = ask(&reports, &check(Kind::Script, file));
+            assert!(found.gated.is_empty() && found.report_only == branch, "{file}: {found:?}");
+        }
+        // An optional job that does not need every other one is judged as before, and so is one that can fail the run.
+        let part = ask_of("    needs: [a]\n    continue-on-error: true\n");
+        for action in ["action:tool", "action:page"] {
+            let found = ask(&part, &check(Kind::Action, action));
+            assert!(found.gated.is_empty() && found.report_only == branch, "{action}: {found:?}");
+        }
+        let graded = ask_of("    needs: [a, b]\n");
+        assert_eq!(ask(&graded, &check(Kind::Action, "action:page")).gated, branch);
+        assert!(graded.model.reporting.is_empty());
+    }
+
     #[test]
     fn actions_and_workflows_need_a_live_caller() {
         let dead = "on:\n  workflow_call:\njobs:\n  l:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.gitea/actions/licences\n";

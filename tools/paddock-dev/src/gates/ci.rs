@@ -96,6 +96,8 @@ pub struct CiModel {
     pub workflows: Reach,
     /// Local actions reachable from a root, by folder (`.gitea/actions/licences`).
     pub actions: Reach,
+    /// Local actions that a job uses which only reports on the run. One that is in here and not in [`CiModel::actions`] checks nothing.
+    pub reporting: BTreeSet<String>,
     /// Workflows reached through a `uses:` of a reachable job (a root that nobody calls is not in here).
     pub called: Reach,
     /// The root workflows.
@@ -153,6 +155,8 @@ struct Job {
     coe: Option<String>,
     outputs: Vec<(String, String)>,
     needs: Vec<String>,
+    /// It only reports what the other jobs did ([`paddock_ci_config::jobs::reports_on_the_run`]).
+    reports: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -334,6 +338,9 @@ fn parse_workflow(path: &str, text: &str) -> Result<Workflow, String> {
                     coe: job.get_text("continue-on-error").map(str::to_string),
                     outputs: scalar_pairs(job.get("outputs")),
                     needs: list_of_text(job.get("needs")),
+                    reports: doc
+                        .get("jobs")
+                        .is_some_and(|jobs| paddock_ci_config::jobs::reports_on_the_run(id, job, jobs)),
                 })
                 .collect()
         })
@@ -595,6 +602,8 @@ struct Acc {
     unresolved: bool,
     report_only: bool,
     planned: BTreeSet<String>,
+    /// Within a job that only reports on the run: the actions it uses are no checks there. Its commands are lines like any other.
+    reports: bool,
 }
 
 struct Scope<'a> {
@@ -717,6 +726,7 @@ struct Walker<'a> {
     lines: BTreeMap<LineKey, RunLine>,
     workflows: Reach,
     action_reach: Reach,
+    reporting: BTreeSet<String>,
     called: Reach,
     problems: Vec<(String, String)>,
     /// `defaults.run.shell` of the job or workflow being walked.
@@ -895,6 +905,7 @@ impl Walker<'_> {
                 continue;
             }
             Self::coe(&mut acc, job.coe.as_deref(), &scope);
+            acc.reports |= job.reports;
             if let Some(uses) = &job.uses {
                 // `./.paddock/…` is the same repository checked out a second time (app-release.yml): the same file.
                 let Some(callee) = uses.strip_prefix("./").map(|d| d.strip_prefix(".paddock/").unwrap_or(d)) else {
@@ -1020,12 +1031,12 @@ impl Walker<'_> {
                     let i = expr::interpolate(v, &step_scope);
                     inputs.insert(k.clone(), if i.unresolved { Val::Unknown } else { Val::Str(i.text) });
                 }
-                Self::mark(
-                    &mut self.action_reach,
-                    dir,
-                    scope.ctx.level,
-                    Self::status(&acc, false, false, false),
-                );
+                if acc.reports {
+                    self.reporting.insert(dir.clone());
+                } else {
+                    let status = Self::status(&acc, false, false, false);
+                    Self::mark(&mut self.action_reach, dir, scope.ctx.level, status);
+                }
                 if depth > 8 {
                     continue;
                 }
@@ -1412,6 +1423,7 @@ pub fn build(src: &Sources) -> CiModel {
                 lines: BTreeMap::new(),
                 workflows: Reach::new(),
                 action_reach: Reach::new(),
+                reporting: BTreeSet::new(),
                 called: Reach::new(),
                 problems: Vec::new(),
                 default_shell: None,
@@ -1443,6 +1455,7 @@ pub fn build(src: &Sources) -> CiModel {
                     }
                 }
             }
+            model.reporting.extend(walker.reporting);
             model.problems.extend(walker.problems);
         }
     }
