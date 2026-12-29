@@ -313,6 +313,12 @@ fn a_half_made_toolchain_is_gone_around_however_dev_is_named() {
 fn a_half_made_toolchain_is_found_where_rustup_keeps_it() {
     for place in ["profile/.rustup", "else where"] {
         let made = HalfMade::new(place);
+        // On Windows rustup takes the profile, also where another rustup's finished one stands below HOME.
+        if cfg!(windows) && place.starts_with("profile") {
+            let other = made.theirs("home/.rustup").join(LAST_FILE);
+            std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+            std::fs::write(other, "").unwrap();
+        }
         for run in ["the first run", "the next run"] {
             let asked = made.dir.path().join("asked");
             std::fs::write(&asked, "").unwrap();
