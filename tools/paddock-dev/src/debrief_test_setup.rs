@@ -169,7 +169,8 @@ pub fn header_version(dir: &Path) -> Result<String, String> {
 }
 
 /// The verified libduckdb folder of version `version` already under `cache` (`<cache>/<version>/<asset>/` holding `.verified` and a
-/// header of that version), if there is one. A copy that cannot be looked at is not used: it is fetched again, and a warning says why.
+/// header of that version), if there is one. A copy that cannot be looked at is not used, and a warning says why. `fetch-libduckdb.sh` looks at
+/// `.verified` alone: it fetches a copy again whose `.verified` can't be seen, and leaves one whose header can't be read.
 pub fn present_lib(cache: &Path, version: &str) -> Option<PathBuf> {
     let folder = cache.join(version);
     let entries = match there(listing(&folder)) {

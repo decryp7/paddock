@@ -355,7 +355,7 @@ fn an_input_that_cannot_be_looked_at_is_an_error_and_a_deleted_one_is_not() {
     assert!(newest(&["a", "deleted"]).unwrap().is_some());
     assert_eq!(newest(&["deleted"]), Ok(None));
     // A name with a zero byte can't be looked at on any system.
-    assert!(newest(&["a", "b "]).unwrap_err().contains("cannot be looked at"));
+    assert!(newest(&["a", "b\0"]).unwrap_err().contains("cannot be looked at"));
 }
 
 #[test]

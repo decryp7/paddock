@@ -7,7 +7,7 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use paddock_testkit::{Actions, Exec, StandIn};
+use paddock_testkit::{Actions, Case, Exec, StandIn};
 use sha2::Digest;
 use std::path::{Path, PathBuf};
 
@@ -1336,6 +1336,39 @@ fn a_container_jobs_s3_tier_is_a_sibling_of_its_lane_folder_and_never_shared_bet
         tiers.push(dir);
     }
     assert_ne!(tiers[0], tiers[1], "two lanes must not share a writable folder");
+}
+
+/// The store takes the probe and refuses to delete it: then the log names what stays, and doesn't call it removed.
+#[test]
+fn a_probe_that_the_store_does_not_delete_is_named() {
+    let r = Runner::new(Some(Fail::Never));
+    let put = r.root.join("put");
+    let probe = || Case::new().args_start_with(&["-q", "-K", "-"]);
+    let refused = "<Error><Code>AccessDenied</Code><Message>no delete</Message></Error>";
+    StandIn::new(&r.bin, "curl")
+        .when(
+            &probe().file_missing(&put),
+            Actions::new().writes(&put, "").stdout("").stdout("200"),
+        )
+        .when(&probe().file_exists(&put), Actions::new().stdout(refused).stdout("403"))
+        .answers(Actions::new())
+        .install()
+        .unwrap();
+    let rs = r.rust(&S3_INPUT, &S3_ENV);
+    assert_eq!(rs.code, 0, "{}", rs.out);
+    let line = rs
+        .out
+        .lines()
+        .find(|l| l.contains("S3 write probe ok"))
+        .expect("the probe was made");
+    for said in [
+        "may stay in the store as http://192.0.2.10:15000/sccache-paddock/",
+        "answered 403 to its removal",
+        "no delete",
+    ] {
+        assert!(line.contains(said), "{said} in {line}");
+    }
+    assert!(!line.contains("put and removed"), "{line}");
 }
 
 /// The chain, the bucket and the keys are the server's alone. A server a later rustc starts (ours ended) gets `$GITHUB_ENV`, which

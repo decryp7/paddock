@@ -360,20 +360,19 @@ fn write_probe_line(put: &WriteProbe, removed: Option<&WriteProbe>, url: &str, b
     }
 }
 
-/// What the probe's PUT answered.
-pub fn s3_write_probe_verdict(curl_stdout: &str) -> WriteProbe {
+/// What the store answered to `asked`, one of the probe's two requests.
+fn s3_write_probe_verdict(asked: &str, curl_stdout: &str) -> WriteProbe {
     let (body, status) = curl_stdout.trim_end().rsplit_once('\n').unwrap_or(("", curl_stdout.trim()));
     match status.trim().parse::<u16>() {
         Ok(200..=299) => WriteProbe::Took,
         // curl's status when no answer came.
-        Ok(0) => WriteProbe::NotKnown("the store gave no answer to a write probe".to_string()),
+        Ok(0) => WriteProbe::NotKnown(format!("the store gave no answer to {asked}")),
         Ok(code) => WriteProbe::Refused(format!(
-            "the store answered {code} to a write of {} KiB{}",
-            S3_WRITE_PROBE_BYTES / 1024,
+            "the store answered {code} to {asked}{}",
             crate::local_sccache::s3_error(body)
         )),
         // What is no number is no answer, and that is what the text says
-        Err(_) => WriteProbe::NotKnown("the store gave no status to a write probe".to_string()),
+        Err(_) => WriteProbe::NotKnown(format!("the store gave no status to {asked}")),
     }
 }
 
@@ -1154,12 +1153,16 @@ impl Step<'_> {
             cmd.args(["-q", "-K", "-"]);
             run_bounded_with_input(cmd, config.into_bytes(), Limits::hang_guarded())
         };
-        let asked = |body: Option<&Path>| match curl(s3_write_probe_config(&url, key, body)) {
-            Ok(out) => match out.stdout().text() {
-                Ok(text) => s3_write_probe_verdict(&text),
-                Err(cut) => WriteProbe::NotKnown(cut.to_string()),
-            },
-            Err(e) => WriteProbe::NotKnown(format!("the write probe could not run curl: {e}")),
+        let write = format!("a write of {} KiB", S3_WRITE_PROBE_BYTES / 1024);
+        let asked = |body: Option<&Path>| {
+            let what = if body.is_some() { &write } else { "its removal" };
+            match curl(s3_write_probe_config(&url, key, body)) {
+                Ok(out) => match out.stdout().text() {
+                    Ok(text) => s3_write_probe_verdict(what, &text),
+                    Err(cut) => WriteProbe::NotKnown(cut.to_string()),
+                },
+                Err(e) => WriteProbe::NotKnown(format!("curl could not be run for {what}: {e}")),
+            }
         };
         let verdict = asked(Some(&body));
         done_with(&body);
@@ -1677,18 +1680,18 @@ mod tests {
     #[test]
     fn the_write_probe_names_the_stores_reason_and_never_the_key() {
         let quota = "<?xml version=\"1.0\"?><Error><Code>InvalidRequest</Code><Message>Bucket quota exceeded. Current usage 5, limit 5</Message></Error>\n400";
-        let WriteProbe::Refused(why) = s3_write_probe_verdict(quota) else {
+        let WriteProbe::Refused(why) = s3_write_probe_verdict("a write of 256 KiB", quota) else {
             panic!("the store said no")
         };
         assert!(
             why.contains("answered 400") && why.contains("256 KiB") && why.contains("Bucket quota exceeded. Current usage 5, limit 5"),
             "{why}"
         );
-        assert_eq!(s3_write_probe_verdict("\n200"), WriteProbe::Took);
+        assert_eq!(s3_write_probe_verdict("a write", "\n200"), WriteProbe::Took);
         // A store that is only slow refused nothing.
         for (told, said) in [("", "no status"), ("\n000", "no answer")] {
             assert!(
-                matches!(s3_write_probe_verdict(told), WriteProbe::NotKnown(why) if why.contains(said)),
+                matches!(s3_write_probe_verdict("a write", told), WriteProbe::NotKnown(why) if why.contains(said)),
                 "{told:?}"
             );
         }
