@@ -990,6 +990,7 @@ fn the_landing_check_records_the_generators_goldens_checked_and_the_push_to_main
     let rec = record_of(&r, &head);
     assert_eq!(rec["goldens_ids"], serde_json::json!(["g1"]), "the run wrote the ids: {rec}");
     assert!(rec["gates"].as_array().unwrap().iter().any(|g| g == "goldens"));
+    assert_eq!(rec[known::STAGE], "landing", "a missing approval stopped this run: {rec}");
     // The push to main of the same commit.
     let mut landable = fake(None, Err("no run"));
     landable.landing = Landing::Landable;
@@ -1054,6 +1055,7 @@ fn goldens_stands_only_for_the_generators_the_record_checked() {
         id: "x@1".into(),
         rows: vec!["goldens".into(), "member-audits".into()],
         generators: Some(vec!["g1".into()]),
+        stage: None,
     };
     assert!(reuse.rows_for(&Ok(vec!["g1".into()])).contains(&"goldens".to_string()));
     assert!(!reuse.rows_for(&Ok(vec!["g1".into(), "g2".into()])).contains(&"goldens".to_string()));

@@ -61,6 +61,7 @@ mod check_renames;
 mod check_secrets;
 mod check_test_code;
 mod check_test_filters;
+mod check_undone;
 mod check_units;
 mod check_util;
 mod ci_dispatch_landing;

@@ -45,6 +45,7 @@ fn facts() -> Facts {
         conformance_env: None,
         windows_clippy: BTreeSet::from(["apps/dyno".to_string(), "apps/pitwall".to_string()]),
         member_gate: true,
+        landing: false,
         builds: BuildsIn::Checkout,
         pitwall_tests: Ok(vec!["scripts/ci/a.test.mjs".into()]),
         dev_exe: Ok("/x/dev".into()),

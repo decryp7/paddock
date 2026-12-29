@@ -10,7 +10,9 @@
 //! 1. the objects the branch adds (`git rev-list --objects <merge base>..HEAD`, the ones the clone lacks);
 //! 2. both sides of every file each commit of `<merge base>..HEAD` touched (`git log --raw`: `git log -p`, gitleaks, audits);
 //! 3. what the merge base had where HEAD differs (`git diff --raw`: the lists a growth check compares with);
-//! 4. every version of `docs/gates.toml` along the first parent of the merge base (check C100).
+//! 4. every version of `docs/gates.toml` along the first parent of the merge base (check C100);
+//! 5. for a branch that changes a shrink-only list, both sides of the commits of main it may undo
+//!    ([`crate::check::undone::older_versions`]).
 //!
 //! Which of them the clone lacks is asked of the clone alone (`git rev-list --missing=print` never fetches). The missing ones
 //! are fetched with one `git fetch --stdin` (a list on standard input, so its length is no argument limit). The login reaches that
@@ -165,6 +167,13 @@ fn needed(env: &Env, base: &str, log: &mut dyn Write) -> Result<BTreeSet<String>
         )?;
         ids.extend(raw_ids(&register, true));
     }
+    // 5. what an undo is judged by
+    ids.extend(crate::check::undone::older_versions(std::path::Path::new("."), &mb).map_err(|why| {
+        (
+            format!("old-versions: cannot list the commits this branch may undo: {why}."),
+            "read git's message above and rerun the job once.".to_string(),
+        )
+    })?);
     Ok(ids)
 }
 

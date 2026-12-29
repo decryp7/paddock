@@ -100,6 +100,7 @@ static SPEC: allow_list::Spec = allow_list::Spec {
     unseen: "a machine-specific value",
     restore: BROKEN_FIX,
     growth_blocks: true,
+    revert_counts: true,
 };
 
 /// The check.

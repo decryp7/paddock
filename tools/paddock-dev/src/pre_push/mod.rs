@@ -764,6 +764,7 @@ fn command_in(
         node_env_problem(cfg!(windows) && work != root, &|p| crate::look::text(&work.join(p)))
     };
     facts.member_gate = args.member_gate;
+    facts.landing = args.rows() == train_split::RowSet::Land;
     facts.tree_exe = args.tree_tool.as_ref().map(|p| p.display().to_string());
     if let Some(t) = &facts.tree_exe {
         notes.push(format!(
@@ -1063,7 +1064,7 @@ fn command_in(
             .filter(|(_, v)| v.kind() == Kind::Passed)
             .map(|(id, _)| id.clone())
             .collect();
-        let record_extra = record_extras(&passed, &facts.goldens);
+        let record_extra = record_extras(&passed, &facts.goldens, facts.approval_stage());
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
@@ -1084,15 +1085,18 @@ fn command_in(
     Ok(report)
 }
 
-/// What a pass record holds beyond its passed rows: the generator ids its `goldens` row checked (`goldens_ids`), so that a push to main
+/// What a pass record holds beyond its passed rows: how strict the run was about a missing approval ([`known::STAGE`]), and the generator ids its `goldens` row checked (`goldens_ids`), so that a push to main
 /// reuses the row only for the generators it finds due ([`known::Reusable::rows_for`], ER-8 and ER-33: `goldens` passed for one generator
 /// is no pass for another). Nothing is written when the row did not pass here, or the due generators could not be told.
-fn record_extras(passed: &[String], goldens: &Result<Vec<String>, String>) -> Value {
-    match goldens {
-        Ok(ids) if passed.iter().any(|g| g == "goldens") => json!({ "goldens_ids": ids }),
-        // conformance: dropped-error — the goldens row said it, and a record that names none lets no push skip the row
-        _ => json!({}),
+fn record_extras(passed: &[String], goldens: &Result<Vec<String>, String>, stage: paddock_approvals::Stage) -> Value {
+    let mut extra = json!({ known::STAGE: stage.name() });
+    // conformance: dropped-error — the goldens row said it, and a record that names none lets no push skip the row
+    if let Ok(ids) = goldens
+        && passed.iter().any(|g| g == "goldens")
+    {
+        extra["goldens_ids"] = json!(ids);
     }
+    extra
 }
 
 /// The report of a push whose shape runs no gate: a delete, the push of a gate ref of a slow run under way, or a reservation. Each says
@@ -2398,6 +2402,7 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         conformance_env: None,
         windows_clippy: windows,
         member_gate: false,
+        landing: false,
         builds: BuildsIn::Checkout,
         pitwall_tests: tests,
         dev_exe: ex.dev_program(),

@@ -17,11 +17,16 @@ use super::PrePushArgs;
 use crate::git::Git;
 use crate::git_ask::Ancestry;
 use crate::subject::GitRepo;
+use paddock_approvals::Stage;
 use paddock_cli::outcome::Sha;
 use paddock_cli::{CheckId, Evidence as Proof, Exit, Outcome, Report, ToolVersion, UnixSeconds};
 use paddock_env::{There, there};
 use serde_json::{Value, json};
 use std::path::Path;
+
+/// The field of a record that says how strict its run was about a missing approval: the name of a [`Stage`]. `./dev land` takes only a
+/// record of the landing for its push check; an older record names none.
+pub const STAGE: &str = "approval_stage";
 
 /// The CI workflow whose complete green run counts.
 pub const CI_WORKFLOW: &str = "ci.yml";
@@ -201,6 +206,8 @@ pub struct Reusable {
     pub rows: Vec<String>,
     /// The generator ids its `goldens` row checked; `None` for a record that names none.
     pub generators: Option<Vec<String>>,
+    /// The stage its run judged the approvals at; `None` for a record that names none.
+    pub stage: Option<Stage>,
 }
 
 impl Reusable {
@@ -229,6 +236,7 @@ pub fn reusable_rows(root: &Path, state: &Path, sha: &str, base: &str, need: Sco
         id: one.id,
         rows: one.rows,
         generators: one.generators,
+        stage: one.stage,
     })
 }
 
@@ -243,6 +251,8 @@ struct Adopted {
     rows: Vec<String>,
     /// The generator ids its `goldens` row checked (`goldens_ids`); `None` when it names none.
     generators: Option<Vec<String>>,
+    /// The stage its run judged the approvals at ([`STAGE`]); `None` when it names none.
+    stage: Option<Stage>,
 }
 
 /// The record of `sha`, when it is one of at least `need` and proves this commit. `Err` says why one that is there cannot be used.
@@ -276,6 +286,7 @@ fn read_one(root: &Path, state: &Path, sha: &str, need: Scope) -> Result<Option<
             from: from.to_string(),
             rows,
             generators: texts(&v["goldens_ids"]),
+            stage: v[STAGE].as_str().and_then(Stage::parse),
         })),
         _ => Ok(None),
     }

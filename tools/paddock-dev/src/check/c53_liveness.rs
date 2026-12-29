@@ -4,13 +4,13 @@
 //! `conformance/baselines/C53.json` (file and hash of the normalised line; it may only shrink); a new justified one carries
 //! `// conformance: pid-liveness — <reason>` on the line or the line above.
 
-use super::Ctx;
 use super::baseline::{self, Growth, reconcile};
 use super::finding::Finding;
-use super::growth_approval::{self, Standing};
+use super::growth_approval::{self, Reverts, Standing};
 use super::inline_waiver::{CommentView, InlineWaiver, Kind};
 use super::jsre::{LineIndex, is_js_space, rx};
 use super::mask::mask_rust;
+use super::{Ctx, undone};
 use regex::Regex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -223,6 +223,16 @@ fn exact_key(e: &Entry) -> String {
     format!("{}\u{0}{}", e.file, e.hash)
 }
 
+/// An entry as an undo is judged; it gives no reason.
+fn row_of(e: Entry) -> undone::Row {
+    undone::Row {
+        key: exact_key(&e),
+        file: e.file,
+        words: String::new(),
+        count: 1,
+    }
+}
+
 fn loose_key(e: &Entry) -> String {
     e.hash.clone()
 }
@@ -375,6 +385,11 @@ pub fn liveness_findings(ctx: &Ctx) -> LivenessRun {
                 &why,
             )),
             Growth::Added { base, added, moved, fresh } => {
+                let rows = |text: &str| entries_of(text).map(|all| all.into_iter().map(row_of).collect());
+                let list = undone::List {
+                    file: LIVENESS_BASELINE,
+                    rows: &rows,
+                };
                 for m in &moved {
                     let (hash, from, to) = (&m.from.hash, &m.from.file, &entries[m.current].file);
                     out.push(Finding::warn(
@@ -388,7 +403,9 @@ pub fn liveness_findings(ctx: &Ctx) -> LivenessRun {
                 }
                 if added == 0 {
                     out.extend(growth_approval::stale_finding(ctx, "C53", 53));
-                } else if let Standing::Stands { detail, ask, severity } = growth_approval::standing(ctx, "C53", &fresh) {
+                } else if let Standing::Stands { detail, ask, severity } =
+                    growth_approval::standing(ctx, "C53", &fresh, &Reverts::Count(&list))
+                {
                     out.push(growth_approval::at_severity(
                         Finding::error(
                             "C53",

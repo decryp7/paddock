@@ -874,6 +874,10 @@ impl Ports for Real {
         let Some(reuse) = crate::pre_push::known::reusable_rows(&root, &state, head, main, crate::pre_push::known::Scope::Land) else {
             return Ok(None);
         };
+        // A push judges a missing approval as a warning: only a record of the landing's own strictness stands for this check.
+        if reuse.stage != Some(paddock_approvals::Stage::Landing) {
+            return Ok(None);
+        }
         // A record is made by one tool's rows (it does not hold the tool's hash yet): a branch whose tool inputs differ from main's, the
         // tool's folder and the shared crates it lists, gets its push check. The hash is the one `./dev self hash` reports for a commit.
         let (theirs, ours) = (self.tool_hash_at(head)?, self.tool_hash_at(main)?);
@@ -2442,9 +2446,20 @@ a7\trefs/heads/main
         };
         let mut r = ports_at(dir, logs.path());
         assert_eq!(r.pass_record(&head, &newer).unwrap(), None, "no record");
-        let known = crate::pre_push::known::write_record_scoped;
-        let land = crate::pre_push::known::Scope::Land;
-        known(dir, &state, &head, &newer, &[], 1, &pass(&head), land).unwrap();
+        let write = |sha: &str, scope, stage: &str| {
+            let extra = serde_json::json!({ crate::pre_push::known::STAGE: stage });
+            crate::pre_push::known::write_record_with(dir, &state, sha, &newer, &[], 1, &pass(sha), scope, extra).unwrap();
+        };
+        let (full, land) = (crate::pre_push::known::Scope::Full, crate::pre_push::known::Scope::Land);
+        crate::pre_push::known::write_record_scoped(dir, &state, &head, &newer, &[], 1, &pass(&head), land).unwrap();
+        assert_eq!(r.pass_record(&head, &newer).unwrap(), None, "an older record names no stage");
+        write(&head, full, "branch-push");
+        assert_eq!(
+            r.pass_record(&head, &newer).unwrap(),
+            None,
+            "a push took a missing approval for a warning"
+        );
+        write(&head, land, "landing");
         let said = r.pass_record(&head, &newer).unwrap().expect("the landing's own record counts");
         assert!(said.contains("record"), "{said}");
         assert_eq!(
@@ -2452,7 +2467,7 @@ a7\trefs/heads/main
             None,
             "a record measured from a newer base does not stand for an older one"
         );
-        known(dir, &state, &tool_head, &newer, &[], 1, &pass(&tool_head), land).unwrap();
+        write(&tool_head, land, "landing");
         assert_eq!(
             r.pass_record(&tool_head, &newer).unwrap(),
             None,

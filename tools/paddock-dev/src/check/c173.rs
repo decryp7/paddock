@@ -17,8 +17,8 @@
 //! **Errors, blocking (mode gate): the user approved blocking on 2026-11-26 (ER-41), so a new tooling file is an error from the start.
 //! First green run on the real tree: `./dev check run --only C173` on feat/tooling-file-baseline, 2026-11-26, 0 errors, 443 tooling
 //! files named by the list (record the CI run id here after the landing's first conformance run, ER-41).**
-//! The growth guard is a warning until the list is on the target branch ([`SPEC`]'s `growth_blocks`; ER-41's checklist: a list created on
-//! a branch is growth in full). Flip `growth_blocks` to true in the change that follows the landing (follow-up of this branch).
+//! Growth of the list blocks too ([`SPEC`]'s `growth_blocks`), except an entry that comes back by undoing a commit of main exactly
+//! ([`super::undone`]).
 
 use super::allow_list::{self, Admit};
 use super::finding::Finding;
@@ -37,14 +37,15 @@ const BROKEN_FIX: &str =
 const FIX: &str = "Write it in Rust as a `./dev` command (ADR 0022: tooling is Rust; tools/paddock-dev). A file that must stay shell or JavaScript \
 (it runs before `./dev` exists, or the tool it drives is JavaScript) needs an entry in conformance/tooling-files.json, which the user approves.";
 
-/// The growth guard's spec: a warning until the list is on the target branch (see the module).
+/// The growth guard's spec (see the module).
 pub static SPEC: allow_list::Spec = allow_list::Spec {
     id: "C173",
     rule: RULE,
     file: ALLOW,
     unseen: "a tooling file",
     restore: BROKEN_FIX,
-    growth_blocks: false,
+    growth_blocks: true,
+    revert_counts: true,
 };
 
 /// Whether `path` lies in a tooling path.

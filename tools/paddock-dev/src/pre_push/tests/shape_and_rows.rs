@@ -419,8 +419,12 @@ fn the_conformance_tests_run_in_a_push_only_when_the_change_reaches_conformance_
 /// error. The rows that judge approvals (the Rust conformance checks and C100) get it from the environment.
 #[test]
 fn the_rows_that_judge_approvals_carry_the_stage_of_the_run() {
-    let stage_of = |member_gate: bool, id: &str| {
-        let f = Facts { member_gate, ..facts() };
+    let stage_of = |member_gate: bool, landing: bool, id: &str| {
+        let f = Facts {
+            member_gate,
+            landing,
+            ..facts()
+        };
         let planned = plan_gates(
             &json!({"conformance": false, "apps": [], "packages": {}}),
             &change(&["docs/x.md"]),
@@ -437,8 +441,13 @@ fn the_rows_that_judge_approvals_carry_the_stage_of_the_run() {
             .map(|(_, v)| v.clone())
     };
     for id in ["conformance", "gates-register"] {
-        assert_eq!(stage_of(false, id).as_deref(), Some("branch-push"), "{id}: a push");
-        assert_eq!(stage_of(true, id).as_deref(), Some("member-gate"), "{id}: the member gate");
+        assert_eq!(stage_of(false, false, id).as_deref(), Some("branch-push"), "{id}: a push");
+        assert_eq!(stage_of(true, false, id).as_deref(), Some("member-gate"), "{id}: the member gate");
+        assert_eq!(
+            stage_of(false, true, id).as_deref(),
+            Some("landing"),
+            "{id}: the push check of a landing"
+        );
     }
 }
 

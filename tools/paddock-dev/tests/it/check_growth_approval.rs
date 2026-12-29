@@ -4,12 +4,10 @@
 //! approval, and an approval of another check clears nothing). The digest is computed here by its definition, an oracle independent of the
 //! reader's code. C155's own use is in `os_scoped.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use paddock_dev::check::allow_list::Spec;
-use paddock_dev::check::c173::{ALLOW, C173};
+use paddock_dev::check::c173::ALLOW;
 use paddock_dev::check::config::Config;
 use paddock_dev::check::finding::{BaseFinding, Finding, Severity};
-use paddock_dev::check::tree::Tree;
-use paddock_dev::check::{Ctx, RunOptions, registry, run_checks};
+use paddock_dev::check::{RunOptions, registry, run_checks};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use tempfile::TempDir;
@@ -113,6 +111,12 @@ fn lists() -> Vec<List> {
             run: c173_run,
         },
         List {
+            id: "C186",
+            keys: &["scripts/new.sh\0dev.decryptology.net"],
+            tree: c186_tree,
+            run: c186_run,
+        },
+        List {
             id: "C53",
             keys: &["a.rs\0h2"],
             tree: c53_tree,
@@ -135,15 +139,7 @@ fn options(root: &Path, id: &str) -> RunOptions {
     }
 }
 
-// C173: the allow list gains an entry (the blocking spec, as the reader's own blocking users have).
-static BLOCKING: Spec = Spec {
-    id: "C173",
-    rule: 83,
-    file: ALLOW,
-    unseen: "a tooling file",
-    restore: "Restore it.",
-    growth_blocks: true,
-};
+// C173 as it ships: the allow list gains an entry.
 fn allow_text(paths: &[&str]) -> String {
     let list: Vec<String> = paths
         .iter()
@@ -162,10 +158,28 @@ fn c173_tree() -> TempDir {
     )
 }
 fn c173_run(root: &Path) -> Vec<Finding> {
-    let tree = Tree::open(root);
-    let config = Config::bare("fixture");
-    let ctx = Ctx::new(&tree, tree.files(), Some("main".into()), &config, None, "2026-11-27".into());
-    C173.run_with(&ctx, &BLOCKING).findings
+    run_checks(&options(root, "C173"), &registry()).unwrap().findings
+}
+
+// C186 as it ships: its list gains a use of the project's server.
+fn c186_text(paths: &[&str]) -> String {
+    let list: Vec<String> = paths
+        .iter()
+        .map(|p| format!("{{\"path\": \"{p}\", \"site\": \"dev.decryptology.net\", \"reason\": \"the project's own server\"}}"))
+        .collect();
+    format!("{{\"allow\": [{}]}}", list.join(", "))
+}
+fn c186_tree() -> TempDir {
+    let list = paddock_dev::check::c186::ALLOW;
+    let uses = "curl https://dev.decryptology.net\n";
+    repo(
+        "growth-approval-c186",
+        &[(list, &c186_text(&["scripts/old.sh"])), ("scripts/old.sh", uses)],
+        &[(list, &c186_text(&["scripts/old.sh", "scripts/new.sh"])), ("scripts/new.sh", uses)],
+    )
+}
+fn c186_run(root: &Path) -> Vec<Finding> {
+    run_checks(&options(root, "C186"), &registry()).unwrap().findings
 }
 
 // C53: the liveness baseline gains a site.

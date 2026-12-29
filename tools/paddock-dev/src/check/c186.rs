@@ -11,7 +11,7 @@
 //!   machine; a machine that is not in the set is not caught (a generic pattern would flag the invented paths of every test, ER-46).
 //! - **server**: `dev.decryptology.net`, the project's own Gitea (its container registry, packages and release feed): the repository's
 //!   identity, not a machine. Each site is an entry of `conformance/c186-allow.json` (the shared [`super::allow_list`] reader: per file,
-//!   per line piece, counted), so the list only ever shrinks (ER-46) and a new site is a warning that asks for a reason. Where one
+//!   per line piece, counted), so the list only ever shrinks (ER-46) and a new site is an error until the user approves it. Where one
 //!   constant can hold the value ([`crate::ci_server::REAL`], [`crate::ci_server::REPO`]) the code reads it and carries no entry.
 //!
 //! What is read, and how (ER-42): the comment-free text of each code file, through the repository's own lexers (rustc's for Rust,
@@ -188,7 +188,8 @@ static SPEC: allow_list::Spec = allow_list::Spec {
     file: ALLOW,
     unseen: "a machine or server name",
     restore: BROKEN_FIX,
-    growth_blocks: false,
+    growth_blocks: true,
+    revert_counts: true,
 };
 
 /// The check.

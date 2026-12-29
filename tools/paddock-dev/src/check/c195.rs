@@ -11,7 +11,7 @@
 
 use super::baseline::{self, Growth};
 use super::finding::Finding;
-use super::growth_approval::{self, Standing};
+use super::growth_approval::{self, Reverts, Standing};
 use super::outcome::Outcome;
 use super::record::Precondition;
 use super::{Check, CheckOutput, Control, Ctx};
@@ -99,7 +99,7 @@ impl Check for C195 {
             match baseline::growth(ctx.root(), &ctx.base_ref(), ALLOW_FILE, &current, &of, &growth_key, None) {
                 Growth::Unmeasured(why) => findings.push(baseline::unmeasured_finding(ctx.in_ci(), "C195", RULE, ALLOW_FILE, "the exception list", &why)),
                 Growth::Added { added: 0, .. } => findings.extend(growth_approval::stale_finding(ctx, "C195", RULE)),
-                Growth::Added { base, added, fresh, .. } => match growth_approval::standing(ctx, "C195", &fresh) {
+                Growth::Added { base, added, fresh, .. } => match growth_approval::standing(ctx, "C195", &fresh, &Reverts::NeedTheUser) {
                     Standing::Approved => {}
                     Standing::Stands { detail, ask, severity } => findings.push(growth_approval::at_severity(
                         Finding::error(

@@ -203,6 +203,8 @@ pub struct Facts {
     pub tree_exe: Option<String>,
     /// The run is the member gate of `./dev merge check --gates` (`--member-gate`): the repository-wide audits run too.
     pub member_gate: bool,
+    /// The run is the push check of `./dev land` (`--set land`): what lacks the user's approval stops it.
+    pub landing: bool,
     /// Where each workspace builds when the caller sets no `CARGO_TARGET_DIR`.
     pub builds: BuildsIn,
     /// The caller's `CARGO_TARGET_DIR`: the Windows lint gets `<it>/xwin` (ADR 0021 §3).
@@ -230,6 +232,19 @@ pub struct Facts {
     /// The declared inputs of `docs/repo-graph.toml`, read through [`crate::repo_inputs`] (ER-42), or why they cannot be: the inputs that
     /// bring the whole-tree test classes back into a developer's push ([`whole_tree::reaches_whole_tree`]).
     pub repo_inputs: Result<paddock_repo_graph::model::inputs::Inputs, String>,
+}
+
+impl Facts {
+    /// Where this run is for the approvals: the landing's push check, the member gate or a push of a branch.
+    pub fn approval_stage(&self) -> paddock_approvals::Stage {
+        if self.landing {
+            paddock_approvals::Stage::Landing
+        } else if self.member_gate {
+            paddock_approvals::Stage::MemberGate
+        } else {
+            paddock_approvals::Stage::BranchPush
+        }
+    }
 }
 
 /// The `rule54` row's input: the apps the pushed branch reaches through a shared crate or an inactive app and whether a green apps-on trial

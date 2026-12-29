@@ -388,7 +388,35 @@ impl<'a> Git<'a> {
     /// Git's own merge of two commits (`git merge-tree --write-tree`): the tree it wrote and the paths it lists as conflicted (exit
     /// status 1 is an answer here). The one test merge that needs no checkout: `./dev land`'s preflight and [`Git::auto_merge`] read it.
     pub fn merge_probe(&self, a: &str, b: &str) -> Result<MergeProbe, String> {
-        let args = merge_tree_args(driver_exe().as_deref(), a, b, &["--write-tree", "-z", "--no-messages"]);
+        self.probe(&merge_tree_args(
+            driver_exe().as_deref(),
+            a,
+            b,
+            &["--write-tree", "-z", "--no-messages"],
+        ))
+    }
+
+    /// Whether `tree` is what git gives for undoing `undone` on top of `on`: `git revert`'s merge, with `undone` as the base, of `on` and
+    /// `parent` (the undone commit's parent), without a conflict and with the repository's merge drivers ([`merge_tree_args`]). First without
+    /// looking for renames, which needs no other file contents in a clone that lacks them; then as `git revert` does it.
+    pub fn undoes(&self, undone: &str, on: &str, parent: &str, tree: &str) -> Result<bool, String> {
+        let base = format!("--merge-base={undone}");
+        let flags = ["--write-tree", "-z", "--no-messages", &base];
+        let args = merge_tree_args(driver_exe().as_deref(), on, parent, &flags);
+        let is_it = |p: MergeProbe| p.conflicted.is_empty() && p.tree == tree;
+        let plain: Vec<String> = ["-c", "merge.renames=false"]
+            .map(String::from)
+            .into_iter()
+            .chain(args.clone())
+            .collect();
+        // conformance: dropped-error — the second look decides, and its error is given back
+        if self.probe(&plain).is_ok_and(is_it) {
+            return Ok(true);
+        }
+        self.probe(&args).map(is_it)
+    }
+
+    fn probe(&self, args: &[String]) -> Result<MergeProbe, String> {
         let out = self.run(&args.iter().map(String::as_str).collect::<Vec<_>>(), true)?;
         let text = String::from_utf8_lossy(&out).into_owned();
         let mut tokens = text.split('\0');

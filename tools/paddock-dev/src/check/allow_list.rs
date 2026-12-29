@@ -23,15 +23,15 @@
 //! (a folder git accepts as a work tree): a tree in memory (a control) or a fixture folder has nothing to compare, and says nothing. In a checkout
 //! where git cannot give a merge base it warns that the rule is not enforced, and in CI it is a not-measured error (ADR 0089), never
 //! silence. The base is the target ref ([`baseline::target_ref`], the one reader of `PADDOCK_BASE_REF`). The growth finding is a
-//! warning for a report-only user (ER-41) and an error for a blocking one ([`Spec::growth_blocks`]: C131); the blocking
+//! warning for a report-only user (ER-41) and an error for a blocking one ([`Spec::growth_blocks`]: C131, C173, C186); the blocking
 //! baselines (C53, C71, C104, C115) use the same target ref and stay errors.
 
 use super::baseline::{self, Growth, Renames};
 use super::finding::Finding;
-use super::growth_approval::{self, Standing};
+use super::growth_approval::{self, Reverts, Standing};
 use super::outcome::Outcome;
 use super::record::Precondition;
-use super::{CheckOutput, Ctx};
+use super::{CheckOutput, Ctx, undone};
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -53,6 +53,9 @@ pub struct Spec {
     /// Whether growth against the merge base is an error (a blocking check, ER-41) rather than a warning (a report-only one); the
     /// JavaScript reader's `growth: 'error'`.
     pub growth_blocks: bool,
+    /// Whether an entry that comes back by undoing a commit of main exactly needs no approval ([`super::undone`]). Never for a list of
+    /// secrets, known security holes or rights (ER-41).
+    pub revert_counts: bool,
 }
 
 /// The allow list of check `spec` read through `ctx`, with what `parse` reads beside its entries; or, when the file is missing, not
@@ -108,6 +111,22 @@ pub struct Entry {
     pub reason: String,
     /// How many sites of the file the entry covers.
     pub count: usize,
+}
+
+impl Entry {
+    /// The key the growth check compares.
+    fn key(&self) -> String {
+        format!("{}\u{0}{}", self.path, self.site)
+    }
+
+    fn into_row(self) -> undone::Row {
+        undone::Row {
+            key: self.key(),
+            file: self.path,
+            words: self.reason,
+            count: self.count,
+        }
+    }
 }
 
 /// Reads the allow list `file` (its JSON `text`): its entries, or why it cannot be read.
@@ -173,10 +192,7 @@ fn whole(f: f64) -> u64 {
 
 /// Every entry as `count` copies of its key `path NUL site`: the multiset the merge base's list is compared with.
 fn expand(entries: &[Entry]) -> Vec<String> {
-    entries
-        .iter()
-        .flat_map(|e| std::iter::repeat_n(format!("{}\u{0}{}", e.path, e.site), e.count))
-        .collect()
+    entries.iter().flat_map(|e| std::iter::repeat_n(e.key(), e.count)).collect()
 }
 
 /// What [`AllowList::admit`] says about one site.
@@ -297,6 +313,7 @@ impl AllowList {
             rule,
             file,
             growth_blocks,
+            revert_counts,
             ..
         } = *self.spec;
         let severity = |id: &str, rule: u32, file: &str, line: usize, message: String, fix: String| {
@@ -321,7 +338,14 @@ impl AllowList {
             Growth::Unmeasured(why) => vec![baseline::unmeasured_finding(ctx.in_ci(), id, rule, file, "the allow list", &why)],
             Growth::Added { added: 0, .. } => growth_approval::stale_finding(ctx, id, rule).into_iter().collect(),
             Growth::Added { base, added, fresh, .. } => {
-                let (detail, ask, stage_severity) = match growth_approval::standing(ctx, id, &fresh) {
+                let rows = |text: &str| parse(text, file).ok().map(|e| e.into_iter().map(Entry::into_row).collect());
+                let list = undone::List { file, rows: &rows };
+                let reverts = if revert_counts {
+                    Reverts::Count(&list)
+                } else {
+                    Reverts::NeedTheUser
+                };
+                let (detail, ask, stage_severity) = match growth_approval::standing(ctx, id, &fresh, &reverts) {
                     Standing::Approved => return Vec::new(),
                     Standing::Stands { detail, ask, severity } => (detail, ask, severity),
                 };
@@ -415,6 +439,7 @@ mod tests {
         unseen: "a site",
         restore: "Restore it.",
         growth_blocks: false,
+        revert_counts: false,
     };
 
     fn list(entries: &str) -> AllowList {

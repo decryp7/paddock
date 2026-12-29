@@ -113,6 +113,20 @@ fn removing_an_entry_and_rewording_one_are_not_growth() {
     }
 }
 
+/// An exception for a known security hole that comes back by a pure revert needs the user all the same (ER-41).
+#[test]
+fn a_revert_brings_no_exception_back() {
+    let a = list(&[entry("GHSA-aaaa-bbbb-cccc", "2026-11-18")]);
+    let d = tree(&a, &list(&[]));
+    git(d.path(), &["checkout", "-q", "main"]);
+    git(d.path(), &["merge", "-q", "--ff-only", "topic"]);
+    git(d.path(), &["checkout", "-q", "-b", "undo"]);
+    git(d.path(), &["revert", "--no-edit", "HEAD"]);
+    let r = run(d.path(), "main");
+    assert_eq!(r.findings.len(), 1, "{:?}", r.findings);
+    assert_eq!(r.findings[0].base, Some(BaseFinding::Growth));
+}
+
 #[test]
 fn a_base_that_cannot_be_found_is_not_measured_never_an_empty_list() {
     let a = list(&[entry("GHSA-aaaa-bbbb-cccc", "2026-11-18")]);

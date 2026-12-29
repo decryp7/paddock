@@ -30,6 +30,7 @@ pub mod record;
 pub mod report;
 pub mod scan;
 pub mod tree;
+pub mod undone;
 pub mod util;
 pub mod waivers;
 

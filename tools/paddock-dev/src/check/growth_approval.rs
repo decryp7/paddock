@@ -9,6 +9,7 @@
 
 use super::Ctx;
 use super::finding::{Finding, Severity as FindingSeverity};
+use super::undone::{self, Back, List};
 use paddock_approvals::{Severity, Verdict, judge_growth, parse_gates, severity};
 use paddock_ci_config::settings::{PADDOCK_APPROVAL_STAGE, PADDOCK_APPROVAL_STAGE_FROM_REF};
 
@@ -32,6 +33,14 @@ pub enum Standing {
     },
 }
 
+/// Whether an entry that a revert brings back needs no approval (ER-41). Each list says it; there is no default.
+pub enum Reverts<'a> {
+    /// It needs none when it comes back by undoing commits of main exactly ([`undone`]); this is the list.
+    Count(&'a List<'a>),
+    /// It needs the user's approval like any other: a list of known security holes, secrets or rights.
+    NeedTheUser,
+}
+
 /// The growth records of the register of this run's tree; a register that cannot be read approves nothing.
 fn records(ctx: &Ctx) -> Vec<paddock_approvals::GrowthRecord> {
     ctx.read(REGISTER)
@@ -52,7 +61,7 @@ pub fn register_at_merge_base(ctx: &Ctx, path: &str) -> Option<String> {
 }
 
 /// What `check`'s growth finding does given the additions (`fresh` of the growth, their exact keys) and the register of this run's tree.
-pub fn standing(ctx: &Ctx, check: &str, added: &[String]) -> Standing {
+pub fn standing(ctx: &Ctx, check: &str, added: &[String], reverts: &Reverts<'_>) -> Standing {
     // On a branch (HEAD is not its own merge base) a record the base already carries is spent: it approved growth that landed, and the
     // same digest (a count going 2 to 3 on the same key) must not approve a repeat. New growth is judged on the records the base
     // lacks. On main the record landed with its growth, so nothing is filtered there.
@@ -61,7 +70,54 @@ pub fn standing(ctx: &Ctx, check: &str, added: &[String]) -> Standing {
         Some(base) => paddock_approvals::not_used_up(&base, &all),
         None => all,
     };
-    judged(check, added, &own, ctx.stage())
+    let standing = judged(check, added, &own, ctx.stage());
+    let (Standing::Stands { .. }, Reverts::Count(list)) = (&standing, reverts) else {
+        return standing;
+    };
+    let back = undone::comes_back(ctx, list, added);
+    if !back.keys.is_empty() {
+        crate::log_text::eline(&said(check, &back));
+    }
+    let left: Vec<String> = added.iter().filter(|k| !back.keys.contains(*k)).cloned().collect();
+    if left.is_empty() {
+        return Standing::Approved;
+    }
+    match judged(check, &left, &own, ctx.stage()) {
+        Standing::Stands { detail, ask, severity } => Standing::Stands {
+            detail: format!("{detail}{}", why_not(&back, added.len() - left.len())),
+            ask: format!("{ask} {}", undone::HOW_TO_UNDO),
+            severity,
+        },
+        Standing::Approved => Standing::Approved,
+    }
+}
+
+/// The line that says which entries came back, and what is left to the landing.
+fn said(check: &str, back: &Back) -> String {
+    let commits: Vec<&str> = back.undone.iter().map(|c| crate::git::short(c)).collect();
+    let left = if back.left_to_the_landing {
+        " This machine has no list of what stood on main; the landing judges that."
+    } else {
+        ""
+    };
+    format!(
+        "::notice::{check}: {} added entr{} came back by undoing {} exactly, so no approval is needed for {}.{left}",
+        back.keys.len(),
+        if back.keys.len() == 1 { "y" } else { "ies" },
+        commits.join(", "),
+        if back.keys.len() == 1 { "it" } else { "them" },
+    )
+}
+
+/// Why the entries that are left didn't come back by a revert.
+fn why_not(back: &Back, came_back: usize) -> String {
+    let some = if came_back > 0 {
+        format!("{came_back} came back by an exact undo; ")
+    } else {
+        String::new()
+    };
+    let why: Vec<&str> = back.why_not.iter().map(String::as_str).collect();
+    format!(" ({some}not taken as a revert: {})", why.join("; "))
 }
 
 /// The growth records the plain merge base carries, when HEAD is not that base itself (a branch); `None` on main, or when the base
