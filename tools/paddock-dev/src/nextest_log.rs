@@ -147,6 +147,8 @@ static LINE: LazyLock<Regex> = LazyLock::new(|| {
 struct Ended {
     /// The test, and the stress iteration it ran in (0 in a plain run): each iteration ends for itself.
     test: (TestId, u32),
+    /// Which try of it this was, where the line numbers the tries.
+    nth: Option<u32>,
     last: Last,
     secs: Option<f64>,
 }
@@ -170,6 +172,7 @@ fn ended(line: &str) -> Option<Ended> {
             (c[6].to_string(), c[7].to_string()),
             c.get(5).map_or(0, |n| n.as_str().parse().unwrap_or(u32::MAX)),
         ),
+        nth: c.get(1).and_then(|t| t.as_str().trim_start_matches("TRY").trim().parse().ok()),
         last,
         secs: c[4].trim_matches(['[', ']', 's', ' ']).parse().ok(),
     })
@@ -180,6 +183,35 @@ pub fn failed_try(line: &str) -> Option<(String, Option<f64>)> {
     let e = ended(line).filter(|e| e.last == Last::Failed)?;
     let ((binary, test), _) = e.test;
     Some((format!("{binary} {test}"), e.secs))
+}
+
+/// One finished try of a test.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Try {
+    /// The test.
+    pub test: TestId,
+    /// The stress iteration that it ran in; 0 in a plain run.
+    pub round: u32,
+    /// Which try it was; 1 where the line does not number them.
+    pub nth: u32,
+    /// How many seconds it took.
+    pub secs: f64,
+    /// It passed.
+    pub passed: bool,
+}
+
+/// The try whose end `line` (ANSI codes removed) tells. After the sum of a run the lines of its failures stand once more: they are no new tries,
+/// so ask only between the two [`bound`]s of a run. `None` also for the line that sums up a flaky test.
+pub fn finished_try(line: &str) -> Option<Try> {
+    let e = ended(line).filter(|e| e.last != Last::Flaky)?;
+    let (test, round) = e.test;
+    Some(Try {
+        test,
+        round,
+        nth: e.nth.unwrap_or(1),
+        secs: e.secs?,
+        passed: e.last != Last::Failed,
+    })
 }
 
 /// The test whose end `line` (ANSI codes removed) tells, as `binary test`: what stands below it is what that test printed.
@@ -225,6 +257,11 @@ pub enum Bound {
     Begins,
     /// The sum of the whole run.
     Ends,
+}
+
+/// How many tests a run says it begins, from the line that [`bound`] calls its beginning.
+pub fn begins_with(line: &str) -> Option<usize> {
+    STARTING.captures(line)?[1].parse().ok()
 }
 
 /// What `line` (ANSI codes removed) bounds, when nextest itself wrote it: what a test printed stands four places further in.
