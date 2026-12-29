@@ -444,15 +444,15 @@ pub fn run(args: &StepArgs) -> i32 {
     let after = |code| looks.as_ref().map_or(code, |looks| looks.after(code));
     // Without a record this process becomes the command, and nobody is left to read which tests could not look: only a step that needs the
     // answer waits for it.
-    let unrecorded = |command| {
-        if args.must_look {
-            after(waited(command, &program))
-        } else {
-            bare(command, &program)
+    let unrecorded = |command, told: Option<Told>| {
+        #[cfg(unix)]
+        if !args.must_look {
+            return bare(command, &program);
         }
+        after(waited(command, &program, &told.unwrap_or_else(Told::listen)))
     };
     let Some(recorder) = Recorder::here(&get, crate::ci_run::find_root(&dir).as_deref(), title.as_str()) else {
-        return unrecorded(command(&args.command));
+        return unrecorded(command(&args.command), None);
     };
     let told = Told::listen();
     let stopped = Cell::new(None);
@@ -480,7 +480,7 @@ pub fn run(args: &StepArgs) -> i32 {
         }
         Err(NotRun::Unrecorded(step, why)) => {
             launch::say(&format!("this step is not recorded: {why}"));
-            unrecorded(step.command)
+            unrecorded(step.command, Some(told))
         }
         Err(NotRun::NoStart(code, why)) => {
             launch::say(&why);
@@ -524,23 +524,42 @@ fn bare(mut command: Command, program: &str) -> i32 {
     code
 }
 
-/// See the Unix version. Windows cannot replace a process.
-#[cfg(windows)]
-fn bare(command: Command, program: &str) -> i32 {
-    waited(command, program)
-}
-
-/// Runs the command with nothing around it, and waits for its end. On Windows a Ctrl+C, which reaches both, is left to the command.
-fn waited(mut command: Command, program: &str) -> i32 {
-    #[cfg(windows)]
-    let _told = Told::listen();
-    match command.status() {
+/// Runs the command with nothing around it, and waits for its end. A stop is passed on to it, and then ends this process too; on Windows a
+/// Ctrl+C reaches both and is left to the command. Windows can't replace a process, so there this is the way of every step without a record.
+fn waited(mut command: Command, program: &str, told: &Told) -> i32 {
+    let mut stopped = None;
+    let ended = command.spawn().and_then(|mut child| {
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(status);
+            }
+            if let Some(signal) = told.next()
+                && cfg!(unix)
+            {
+                stopped = stopped.or(Some(signal));
+                pass_on(&child, signal);
+            }
+            std::thread::sleep(launch::TURN);
+        }
+    });
+    if let Some(signal) = stopped {
+        Told::end_by(signal);
+    }
+    match ended {
         Ok(status) => paddock_run::exit::describe_status(Some(status)).0,
         Err(e) => {
             let (code, why) = launch::no_start(program, &e);
             launch::say(&why);
             code
         }
+    }
+}
+
+/// Passes `signal` on to a child that was not waited for yet, so that its number is still its own.
+fn pass_on(child: &std::process::Child, signal: i32) {
+    let reached = paddock_proc::ProcessId::of(child.id()).is_some_and(|id| paddock_proc::pass_on(id, signal).root);
+    if !reached {
+        launch::say(&format!("the stop {signal} did not reach the command of this step"));
     }
 }
 
