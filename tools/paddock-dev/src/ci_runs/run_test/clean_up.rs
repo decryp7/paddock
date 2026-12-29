@@ -642,7 +642,7 @@ mod tests {
             // Which file holds `q::deep` stands in a line that can't be read.
             ("q.rs", "#[path = \"q/other.rs\"]\nmod deep;\n#[test] fn t( {"),
             ("q/other.rs", &format!("{deletes}{plain}")),
-            ("q/deep.rs", plain),
+            ("q/deep.rs", "#[cfg(test)]\nmod tests { #[test] fn t() {} }"),
             // Below a file that a line brings in, rustc takes the modules from beside that file: `v::os::deep` is v/deep.rs on Unix.
             (
                 "v.rs",
@@ -701,7 +701,7 @@ mod tests {
             "w::a::inner::low::t",
             "w::u::deep::t",
             "s::os::t",
-            "q::deep::t",
+            "q::deep::tests::t",
         ] {
             assert!(!runs(not), "{not}: {}", list.input());
         }
