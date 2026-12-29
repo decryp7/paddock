@@ -37,9 +37,7 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
 
 fn execute(a: &Args) -> Result<Report, CliError> {
     let token = token()?;
-    let root = std::env::current_dir()
-        .ok()
-        .and_then(|d| crate::ci_runs::find_root(&d))
+    let root = crate::ci_runs::root_here()
         .ok_or_else(|| CliError::usage("runs why runs inside the repository: it reads its settings and its landing files."))?;
     let settings = Settings::read(&root).map_err(|e| CliError::failure(format!("::error::runs why: {e}.")))?;
     let files =

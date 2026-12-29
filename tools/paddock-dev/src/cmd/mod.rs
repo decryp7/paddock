@@ -7,6 +7,7 @@
 //! A command answers in one of two ways ([`Flow`]): a report, which `cli.rs` prints as text or JSON and turns into an exit code, or an
 //! exit code of its own, for the commands whose output is a contract of their own (a CI step's plain lines and `::error::` annotations,
 //! the hook's JSON, the conformance host's report).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_cli::{CliError, Report};
 use std::io::Write;

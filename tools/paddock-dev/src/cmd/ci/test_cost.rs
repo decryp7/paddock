@@ -1,6 +1,6 @@
 // ci-runs-reader: ci test-cost: the command over the runs client, moved from ci_runs/mod.rs
 use crate::ci_runs::client::Client;
-use crate::ci_runs::{SERVER, find_root, token};
+use crate::ci_runs::{SERVER, token};
 use crate::cmd::{Flow, Io};
 use crate::wait::CurlHttp;
 use paddock_cli::{CliError, Exit, Report};
@@ -96,7 +96,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     if !timings && a.report.is_none() && !a.wall_asserts {
         return Err(CliError::usage("nothing to read").with_hint("Pass --run <id>, --log <file>, --report <file> or --wall-asserts."));
     }
-    let root = std::env::current_dir().ok().and_then(|d| find_root(&d));
+    let root = crate::ci_runs::root_here();
     let mut wall = String::new();
     if a.wall_asserts {
         let Some(root) = &root else {
@@ -139,10 +139,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             }
         }
     }
-    if let Some(path) = std::env::var("GITHUB_STEP_SUMMARY")
-        .ok()
-        .filter(|p| !p.is_empty() && !summary.is_empty())
-    {
+    if let Some(path) = crate::process_env::var("GITHUB_STEP_SUMMARY").filter(|p| !p.is_empty() && !summary.is_empty()) {
         use std::io::Write;
         let wrote = std::fs::OpenOptions::new()
             .create(true)

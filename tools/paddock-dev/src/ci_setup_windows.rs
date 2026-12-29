@@ -17,11 +17,14 @@
 //!   (`PADDOCK_SETUP_EXE` with the fixture key, `PADDOCK_SETUP_EXE_E2E` and `..._E2E_NEWER` with a throw-away key made by the
 //!   `sign_update` example of paddock-setup), the fake installer and the three signatures, and appends the variables the tests read
 //!   to `$GITHUB_ENV`. The stopper is in every build now (`paddock_proc::installed` is in the tree), so `PADDOCK_SETUP_EXE_STOP` is the first program.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::ci_tool::{NETWORK_ENV, Output, ToolCall};
+use crate::log_text::{eline, or_warn};
+use crate::look::{done_with, listing};
 use clap::{Args, ValueEnum};
 use paddock_ci_config::settings::declared;
-use paddock_cli::{CliError, Exit, Report};
+use paddock_cli::{CliError, Exit, Report, note};
 use paddock_env::{There, there};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
@@ -138,6 +141,7 @@ pub fn build_env(key: &str, version: &str) -> BTreeMap<String, String> {
 pub fn artifact_from(output: &str, name: &str, kind: &str) -> Option<String> {
     output
         .lines()
+        // conformance: dropped-error — cargo's own words stand between its messages, and a program that no message names is an error of the caller
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
         .filter(|m| m["reason"] == "compiler-artifact" && m["target"]["name"] == name)
         .filter(|m| m["target"]["kind"].as_array().is_some_and(|k| k.iter().any(|k| k == kind)))
@@ -186,7 +190,7 @@ pub trait Machine {
     /// `%ProgramFiles%`.
     fn program_files(&self) -> PathBuf;
     /// The folders directly in `root` (the sweep keeps only [`is_test_folder`] ones).
-    fn test_folders(&self, root: &Path) -> Vec<PathBuf>;
+    fn test_folders(&self, root: &Path) -> Result<Vec<PathBuf>, String>;
     /// Ends the programs that run from `dir`; the cause when one could not be ended.
     fn stop_programs_in(&self, dir: &Path) -> Result<(), String>;
     /// Removes `dir` (bounded retries); whether it is gone.
@@ -234,6 +238,8 @@ pub struct Swept {
     pub folders: Vec<PathBuf>,
     /// Folders still there.
     pub left: Vec<PathBuf>,
+    /// Why it is not known which folders there are.
+    pub folders_not_known: Option<String>,
     /// Run values removed.
     pub values: Vec<String>,
     /// Run values still there.
@@ -252,6 +258,7 @@ impl Swept {
     /// Whether everything of ours is gone.
     pub fn clean(&self) -> bool {
         self.left.is_empty()
+            && self.folders_not_known.is_none()
             && self.values_left.is_empty()
             && self.values_not_known.is_none()
             && self.uninstall_key_gone
@@ -263,11 +270,11 @@ impl Swept {
 pub fn sweep(machine: &dyn Machine) -> Swept {
     let mut out = Swept::default();
     // per-item: each folder is a separate test's own; the programs inside it are ended before it is removed.
-    for dir in machine
-        .test_folders(&machine.program_files())
-        .into_iter()
-        .filter(|d| is_test_folder(d))
-    {
+    let folders = machine.test_folders(&machine.program_files()).unwrap_or_else(|why| {
+        out.folders_not_known = Some(why);
+        Vec::new()
+    });
+    for dir in folders.into_iter().filter(|d| is_test_folder(d)) {
         if let Err(why) = machine.stop_programs_in(&dir) {
             out.not_ended.push(format!("{}: {why}", dir.display()));
         }
@@ -296,21 +303,28 @@ pub fn sweep(machine: &dyn Machine) -> Swept {
 
 /// The sweep's lines: what was removed, and one `::error::` per thing left.
 fn report_sweep(s: &Swept, out: &mut dyn Write) {
-    let _ = writeln!(
+    note(
         out,
-        "setup-windows-tests: removed {} folder(s), {} run value(s)",
-        s.folders.len(),
-        s.values.len()
+        &format!(
+            "setup-windows-tests: removed {} folder(s), {} run value(s)",
+            s.folders.len(),
+            s.values.len()
+        ),
     );
-    let _ = writeln!(out, "{NOT_MEASURED_ELEVATED}");
+    note(out, NOT_MEASURED_ELEVATED);
     for n in &s.not_ended {
-        let _ = writeln!(out, "::warning::a program could not be ended ({n}); the folder may stay");
+        note(out, &format!("::warning::a program could not be ended ({n}); the folder may stay"));
     }
 }
 
 fn failure_text(s: &Swept) -> String {
     let mut left: Vec<String> = s.left.iter().map(|d| format!("the folder {}", d.display())).collect();
     left.extend(s.values_left.iter().map(|v| format!("the Run value {v}")));
+    if let Some(why) = &s.folders_not_known {
+        left.push(format!(
+            "the folders of the tests, if there are any (they could not be listed: {why})"
+        ));
+    }
     if let Some(why) = &s.values_not_known {
         left.push(format!(
             "the Run values of the tests, if there are any (they could not be read: {why})"
@@ -455,7 +469,7 @@ pub fn prepare(
     }) {
         Ok(vars) => {
             for k in vars.keys() {
-                let _ = writeln!(out, "setup-windows-tests: {k} is set");
+                note(out, &format!("setup-windows-tests: {k} is set"));
             }
             Report::new(
                 json!({"outcome": "prepared", "variables": vars.keys().collect::<Vec<_>>()}),
@@ -528,13 +542,14 @@ fn report_step(env: &HashMap<String, String>, out: &mut dyn Write) -> Report {
     };
     let (exit, lines) = report_not_measured(&read);
     for l in &lines {
-        let _ = writeln!(out, "{l}");
+        note(out, l);
     }
     if let Some(summary) = env.get("GITHUB_STEP_SUMMARY").filter(|p| !p.is_empty()) {
         // The job's own summary page: what was not measured, in plain text.
-        if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(summary) {
-            let _ = writeln!(f, "{}", lines.join("\n"));
-        }
+        or_warn(
+            paddock_env::append_line(Path::new(summary), lines.join("\n")),
+            "setup-windows-tests: the job's summary page does not say what was not measured",
+        );
     }
     Report::new(
         json!({"outcome": if exit == Exit::Ok { "reported" } else { "not measured" }, "not_measured": read.names()}),
@@ -581,14 +596,15 @@ fn run_values_of(reg: &dyn Fn(&[&str]) -> Reg) -> Result<Vec<String>, String> {
 /// Deletes a registry key; whether it is gone. Only an exit code of `reg query` says that it was absent, which is nothing to delete. Without
 /// an answer the deletion is tried, and its answer counts.
 fn delete_key(reg: &dyn Fn(&[&str]) -> Reg, key: &str) -> bool {
-    let asked = reg(&["query", key]);
-    if matches!(asked, Ok((false, _))) {
-        return true;
+    match reg(&["query", key]) {
+        Ok((false, _)) => return true,
+        Ok((true, _)) => {}
+        Err(why) => eline(&format!("::warning::whether {key} is there is not known, so it is deleted: {why}")),
     }
     match reg(&["delete", key, "/f"]) {
         Ok((gone, _)) => gone,
         Err(why) => {
-            eprintln!("::warning::whether {key} is gone is not known: {why}");
+            eline(&format!("::warning::whether {key} is gone is not known: {why}"));
             false
         }
     }
@@ -599,22 +615,23 @@ impl Machine for Real {
         PathBuf::from(self.env.get("ProgramFiles").cloned().unwrap_or_else(|| r"C:\Program Files".into()))
     }
 
-    fn test_folders(&self, root: &Path) -> Vec<PathBuf> {
-        std::fs::read_dir(root)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-            .map(|e| e.path())
-            .collect()
+    fn test_folders(&self, root: &Path) -> Result<Vec<PathBuf>, String> {
+        let not_known = |e: std::io::Error| format!("{}: {e}", root.display());
+        let mut folders = Vec::new();
+        for entry in listing(root).map_err(not_known)? {
+            // A folder of the tests that is only not looked at would stay, and nobody would hear of it.
+            if is_test_folder(&entry.path()) && entry.file_type().map_err(not_known)?.is_dir() {
+                folders.push(entry.path());
+            }
+        }
+        Ok(folders)
     }
 
     #[cfg(windows)]
     fn stop_programs_in(&self, dir: &Path) -> Result<(), String> {
-        let images: Vec<String> = std::fs::read_dir(dir)
+        let images: Vec<String> = listing(dir)
+            .map_err(|e| format!("its programs could not be listed: {e}"))?
             .into_iter()
-            .flatten()
-            .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .filter(|n| n.to_ascii_lowercase().ends_with(".exe"))
             .collect();
@@ -640,7 +657,7 @@ impl Machine for Real {
                 .args(["/c", "rmdir", "/s", "/q"])
                 .args([dir.display().to_string()])
                 .run(&self.env, &mut std::io::sink());
-            ran.is_ok_and(|r| r.gave_up)
+            or_warn(ran, "the folder is not removed by this try").is_some_and(|r| r.gave_up)
         };
         remove_until(gone, hung, std::thread::sleep)
     }
@@ -650,7 +667,8 @@ impl Machine for Real {
     }
 
     fn delete_run_value(&self, name: &str) -> bool {
-        self.reg(&["delete", RUN_KEY, "/v", name, "/f"]).is_ok_and(|(ok, _)| ok)
+        let deleted = self.reg(&["delete", RUN_KEY, "/v", name, "/f"]);
+        or_warn(deleted, &format!("whether the Run value {name} is gone is not known")).is_some_and(|(ok, _)| ok)
     }
 
     fn delete_uninstall_key(&self) -> bool {
@@ -682,15 +700,15 @@ impl Machine for Real {
             call = call.env(k, v);
         }
         let ran = call.run(&self.env, &mut std::io::sink());
-        let text = std::fs::read_to_string(&log).unwrap_or_default();
-        let _ = std::fs::remove_file(&log);
+        let text = std::fs::read_to_string(&log).map_err(|e| format!("cargo's output is not known: {} cannot be read: {e}", log.display()));
+        done_with(&log);
         match ran {
-            Ok(r) if r.success => Ok(text),
+            Ok(r) if r.success => text,
             Ok(r) => Err(format!(
                 "cargo {} ended with {}: {}",
                 args.join(" "),
                 r.how,
-                crate::ci_tool::tail(&text, crate::ci_tool::TAIL_LINES)
+                text.map_or_else(|why| why, |t| crate::ci_tool::tail(&t, crate::ci_tool::TAIL_LINES))
             )),
             Err(e) => Err(e),
         }
@@ -802,6 +820,7 @@ mod tests {
         files: RefCell<HashMap<PathBuf, String>>,
         stop_fails: bool,
         values_fail: bool,
+        folders_fail: bool,
     }
 
     impl Fake {
@@ -822,6 +841,7 @@ mod tests {
                 files: RefCell::new(HashMap::new()),
                 stop_fails: false,
                 values_fail: false,
+                folders_fail: false,
             }
         }
         fn log(&self, s: impl Into<String>) {
@@ -833,8 +853,11 @@ mod tests {
         fn program_files(&self) -> PathBuf {
             PathBuf::from("PF")
         }
-        fn test_folders(&self, _root: &Path) -> Vec<PathBuf> {
-            self.folders.borrow().clone()
+        fn test_folders(&self, _root: &Path) -> Result<Vec<PathBuf>, String> {
+            if self.folders_fail {
+                return Err("PF: Access is denied. (os error 5)".into());
+            }
+            Ok(self.folders.borrow().clone())
         }
         fn stop_programs_in(&self, dir: &Path) -> Result<(), String> {
             self.log(format!("stop {}", dir.display()));
@@ -1123,7 +1146,7 @@ mod tests {
             fn program_files(&self) -> PathBuf {
                 self.0.program_files()
             }
-            fn test_folders(&self, r: &Path) -> Vec<PathBuf> {
+            fn test_folders(&self, r: &Path) -> Result<Vec<PathBuf>, String> {
                 self.0.test_folders(r)
             }
             fn stop_programs_in(&self, d: &Path) -> Result<(), String> {
@@ -1253,6 +1276,35 @@ mod tests {
         );
     }
 
+    /// "Could not look" is not "there are none".
+    #[test]
+    fn a_sweep_that_could_not_list_the_folders_is_not_clean() {
+        let mut fake = Fake::new();
+        assert!(sweep(&fake).clean(), "the control");
+        fake.folders_fail = true;
+        let swept = sweep(&fake);
+        assert!(!swept.clean() && swept.folders.is_empty(), "{swept:?}");
+        let said = clean(&fake, &ci_env(), "windows", &mut Vec::new()).text;
+        assert!(said.contains("could not be listed: PF: Access is denied"), "{said}");
+    }
+
+    #[test]
+    fn the_folders_of_the_tests_are_listed_or_it_is_an_error() {
+        let scratch = tempfile::tempdir().unwrap();
+        let real = Real {
+            env: HashMap::new(),
+            crates: PathBuf::new(),
+        };
+        let ours = scratch.path().join("PaddockSetupTest-12-refuse");
+        std::fs::create_dir(&ours).unwrap();
+        std::fs::create_dir(scratch.path().join("Other")).unwrap();
+        std::fs::write(scratch.path().join("PaddockSetupTest-12-file"), "").unwrap();
+        assert_eq!(real.test_folders(scratch.path()), Ok(vec![ours]));
+        let gone = scratch.path().join("gone");
+        let why = real.test_folders(&gone).unwrap_err();
+        assert!(why.contains("gone"), "{why}");
+    }
+
     #[test]
     fn each_registry_key_that_stays_is_named() {
         struct Stuck(Fake, bool, bool);
@@ -1260,7 +1312,7 @@ mod tests {
             fn program_files(&self) -> PathBuf {
                 self.0.program_files()
             }
-            fn test_folders(&self, r: &Path) -> Vec<PathBuf> {
+            fn test_folders(&self, r: &Path) -> Result<Vec<PathBuf>, String> {
                 self.0.test_folders(r)
             }
             fn stop_programs_in(&self, d: &Path) -> Result<(), String> {

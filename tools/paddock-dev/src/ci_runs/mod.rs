@@ -205,7 +205,8 @@ pub fn nightly_hold_through(
     )
 }
 
-fn no_token(e: &CliError) -> String {
+/// The answer of a reader of runs that has no token.
+pub(crate) fn no_token(e: &CliError) -> String {
     format!("{}, so the runs cannot be read", e.message.trim_end_matches('.'))
 }
 

@@ -119,7 +119,7 @@ fn run_followed(cmd: std::process::Command, file: &Path, what: &str, stop: &Atom
     let ran = ran
         .map_err(|_| format!("{what}: the wait for it panicked"))?
         .map_err(|e| format!("cannot start {what}: {e}"))?;
-    let said = || crate::ci_tool::read_tail(file, 600).trim().to_string();
+    let said = || crate::ci_tool::tail_or_why(file, 600).trim().to_string();
     match ran.outcome {
         _ if ran.cancelled => Err(format!("{what} was {STOPPED}")),
         Outcome::Exited(s) if s.success() => Ok(()),

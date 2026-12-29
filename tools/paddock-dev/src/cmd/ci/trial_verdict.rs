@@ -51,7 +51,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         );
     }
     let t = match token() {
-        Err(_) => verdict::Trial::NotMeasured("GITEA_TOKEN is not set, so the runs cannot be read".into()),
+        Err(e) => verdict::Trial::NotMeasured(crate::ci_runs::no_token(&e)),
         Ok(token) => {
             let mut http = CurlHttp;
             let mut client = Client::new(&mut http, &a.server, &a.repo, &token);

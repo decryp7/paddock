@@ -214,3 +214,31 @@ fn self_sweep_holds_removes_a_dead_runs_hold_keeps_the_unreadable_and_answers_in
     assert!(own.try_exists().unwrap(), "a live run's hold stays (the test's own process)");
     assert!(held.join("notes.txt").try_exists().unwrap(), "an unreadable name stays");
 }
+
+/// A shell whose folder was deleted: a command that reads the checkout there says so, and never answers for another folder.
+#[cfg(unix)]
+#[test]
+fn a_command_in_a_folder_that_is_gone_says_so() {
+    let scratch = tempfile::tempdir().unwrap();
+    let sha = "a".repeat(40);
+    for args in [
+        &["ci", "verdict", "--workflow", "ci.yml", "--sha", &sha][..],
+        &["ci", "scope", "--workflow", "ci.yml", "--app", "dyno", "--full", "true"],
+        &["ci", "fix-items", "--markers"],
+        &["runs", "why", "1"],
+    ] {
+        let gone = scratch.path().join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        let mut cmd = paddock_testkit::TestCommand::new("sh");
+        crate::dev_bin::harden(&mut cmd);
+        cmd.args(["-c", "rmdir \"$PWD\" && exec \"$@\"", "sh"])
+            .arg(crate::dev_bin::PATH)
+            .args(args)
+            // `runs why` asks for a token first; nothing is asked of a server, because the folder comes next.
+            .env("GITEA_TOKEN", "not-a-real-token")
+            .current_dir(&gone);
+        let out = cmd.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).to_lowercase();
+        assert!(!out.status.success() && said.contains("current folder"), "{args:?}: {said}");
+    }
+}

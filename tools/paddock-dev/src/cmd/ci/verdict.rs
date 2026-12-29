@@ -50,9 +50,9 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         return Err(CliError::usage(format!("--sha {:?} is not a full 40-hex commit id.", a.sha))
             .with_hint("Pass the whole sha (`git rev-parse HEAD`)."));
     }
-    let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let root = crate::repo_root::here()?;
     let v = match token() {
-        Err(_) => verdict::Verdict::NotMeasured("GITEA_TOKEN is not set, so the runs cannot be read".into()),
+        Err(e) => verdict::Verdict::NotMeasured(crate::ci_runs::no_token(&e)),
         Ok(token) => {
             let mut http = CurlHttp;
             let mut client = Client::new(&mut http, &a.server, &a.repo, &token);

@@ -139,6 +139,21 @@ fn cause_of(line: &str) -> Option<String> {
     Some(masked(&cause).chars().take(CAUSE_CHARS).collect())
 }
 
+/// [`error_causes`] of the end of the file `log`. No file means that the server had no error to write.
+fn causes_in(log: &Path) -> Vec<(String, usize)> {
+    match there(crate::ci_tool::read_tail(log, ERROR_LOG_READ_BYTES)) {
+        There::Yes(text) => error_causes(&text),
+        There::No => Vec::new(),
+        There::NotKnown(e) => {
+            crate::log_text::eline(&format!(
+                "::warning::sccache-stats: the server's errors are not known: {} cannot be read: {e}",
+                log.display()
+            ));
+            Vec::new()
+        }
+    }
+}
+
 /// The distinct causes in the server's error log, most frequent first (ties in first-seen order), each with its count.
 pub(super) fn error_causes(log: &str) -> Vec<(String, usize)> {
     let mut seen: Vec<(String, usize)> = Vec::new();
@@ -234,7 +249,7 @@ pub fn run(env: &HashMap<String, String>, out: &mut dyn Write) -> i32 {
             let log = step.var("SCCACHE_ERROR_LOG").map(str::to_string);
             let causes = log
                 .as_deref()
-                .map(|l| error_causes(&crate::ci_tool::read_tail(Path::new(l), ERROR_LOG_READ_BYTES)))
+                .map(|l| causes_in(Path::new(l)))
                 .unwrap_or_default();
             if let Some(line) = write_refusal_warning(&said, &causes, log.as_deref()) {
                 step.say(line);
@@ -429,7 +444,7 @@ fn job_end(env: &HashMap<String, String>, step: &mut Step, stop_server: bool) {
     {
         let lines: Vec<&str> = text.trim_end().lines().collect();
         let from = lines.len().saturating_sub(ERROR_LOG_LINES);
-        let causes = error_causes(&crate::ci_tool::read_tail(Path::new(&log), ERROR_LOG_READ_BYTES))
+        let causes = causes_in(Path::new(&log))
             .iter()
             .map(|(c, n)| format!("  (x{n}) {c}"))
             .collect::<Vec<_>>()

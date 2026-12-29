@@ -222,8 +222,12 @@ pub fn skip_for_red_proof(planned: Vec<Planned>) -> (Vec<Planned>, String) {
     (planned, line)
 }
 
+/// Runs what a branch's push leaves untested and the landing's Windows job may leave out: its own new and changed tests (rule 49 (f)). It
+/// works as it stands in the worktree of the branch.
+pub const NEW_TESTS: &str = "./dev ci run-test --new --ref \"$(git branch --show-current)\" --max 2h";
+
 /// The one line a developer's push prints for the host tests it left to CI: each workspace whose tests did NOT run here and the command
-/// that runs them now. `None` when no test row was left out (a docs-only change, an inactive app).
+/// that runs them now, and first the command for the branch's own new tests. `None` when no test row was left out (a docs-only change, an inactive app).
 pub fn untested_line(planned: &[Planned]) -> Option<String> {
     let ids: Vec<&str> = planned
         .iter()
@@ -240,7 +244,7 @@ pub fn untested_line(planned: &[Planned]) -> Option<String> {
     }
     let only: Vec<String> = ids.iter().map(|id| format!("--only '{id}'")).collect();
     Some(format!(
-        "developer push: NOT tested here: {} (CI runs them on the landing commit, user decision 550). Run them now: ./dev check --pre-push --set slow {}",
+        "developer push: NOT tested here: {} (CI runs them on the landing commit, user decision 550). The branch's new and changed tests, on CI's Linux and Windows, once it is pushed: {NEW_TESTS}. All of these rows here, on this machine: ./dev check --pre-push --set slow {}",
         ids.join(", "),
         only.join(" ")
     ))
@@ -470,6 +474,13 @@ mod tests {
             line.contains("NOT tested here: tests crates") && line.contains("--only 'tests crates'"),
             "{line}"
         );
+        assert!(line.contains(NEW_TESTS), "{line}");
+        let words = ["dev", "ci", "run-test", "--new", "--ref", "feat/x", "--max", "2h"];
+        let shown = NEW_TESTS
+            .replace("\"$(git branch --show-current)\"", "feat/x")
+            .replace("./dev", "dev");
+        assert_eq!(shown.split(' ').collect::<Vec<_>>(), words);
+        <crate::cli::Cli as clap::Parser>::try_parse_from(words).expect("the tool takes the command it prints");
         assert_eq!(untested_line(&plan), None, "nothing left out, nothing to say");
         assert_eq!(n, 1, "text-audits has no CI home, so it stays in the push");
         let ran: Vec<&str> = out

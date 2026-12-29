@@ -9,7 +9,7 @@
 use paddock_testkit::TestCommand;
 use std::path::Path;
 
-fn run(program: &mut TestCommand, sha: Option<&str>, env_file: &Path, cwd: &Path) -> (i32, String, String) {
+fn run(program: &mut TestCommand, sha: Option<&str>, env_file: &Path, cwd: &Path) -> (i32, String, String, String) {
     program.env("GITHUB_ENV", env_file).current_dir(cwd);
     if let Some(parent) = cwd.parent() {
         program.env("GIT_CEILING_DIRECTORIES", parent);
@@ -26,6 +26,7 @@ fn run(program: &mut TestCommand, sha: Option<&str>, env_file: &Path, cwd: &Path
         out.status.code().unwrap_or(-1),
         std::fs::read_to_string(env_file).unwrap_or_default(),
         String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
     )
 }
 
@@ -46,7 +47,7 @@ fn a_sha_is_cut_to_twelve_lower_case_digits_and_anything_else_is_unknown_outside
     {
         let env_file = dir.path().join(format!("rust{n}"));
         std::fs::write(&env_file, "A=1\n").unwrap();
-        let (code, written, printed) = run(crate::dev_bin::command().args(["ci", "build-env"]), sha, &env_file, &no_repo);
+        let (code, written, printed, said) = run(crate::dev_bin::command().args(["ci", "build-env"]), sha, &env_file, &no_repo);
         assert_eq!(code, 0, "GITHUB_SHA={sha:?}");
         let line = |text: &str| {
             let date = regex::Regex::new(r"PADDOCK_BUILD_DATE=\d{4}-\d\d-\d\d").unwrap();
@@ -59,6 +60,9 @@ fn a_sha_is_cut_to_twelve_lower_case_digits_and_anything_else_is_unknown_outside
             "GITHUB_SHA={sha:?}: the file is appended to, never rewritten"
         );
         assert_eq!(line(&printed), want, "GITHUB_SHA={sha:?}: the same two lines on standard output");
+        // The page shows "unknown"; why it does stands in the log.
+        let why = said.contains("the commit is not known") && said.contains("not a git repository");
+        assert_eq!(why, commit == "unknown", "GITHUB_SHA={sha:?}: {said}");
     }
 }
 

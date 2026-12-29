@@ -37,7 +37,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         crate::kept_names::For::Kept(crate::kept_names::Kept::TrialClone),
         &here,
         a.trial_dir.as_deref(),
-        &|k| std::env::var(k).ok(),
+        &crate::process_env::var,
     )?;
     let url = format!("{}/{}.git", a.server.trim_end_matches('/'), a.repo);
     let fail = |why: String| {

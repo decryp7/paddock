@@ -1508,7 +1508,7 @@ impl Exec for RealExec {
         eprintln!("{line}");
         // The rows of one push run side by side and share the file.
         crate::log_text::keep(&self.logs.join("phases.log"), &line);
-        let text = crate::ci_tool::read_tail(&log, crate::ci_tool::FILE_TAIL_BYTES);
+        let text = crate::ci_tool::tail_or_why(&log, crate::ci_tool::FILE_TAIL_BYTES);
         let last = tail(
             &if gate.progress == Progress::CargoJson {
                 without_json(&text)
@@ -1633,7 +1633,8 @@ impl RealExec {
             last_check = Instant::now();
             let Some(id) = *held(root) else { continue };
             counter.read_new(log);
-            let tail = crate::ci_tool::read_tail(log, 4096);
+            // conformance: dropped-error — a line not known is no news of the step, as a length not known is below
+            let tail = crate::ci_tool::read_tail(log, 4096).unwrap_or_default();
             let last_line = tail.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
             let now = Instant::now();
             let active_for = started.get().map_or(Duration::ZERO, |from| now.saturating_duration_since(*from));

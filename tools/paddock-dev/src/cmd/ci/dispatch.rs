@@ -1,5 +1,5 @@
 // ci-runs-reader: a builder's trial after a red trial reads the trial ref's runs through the failed-first guard's reader (read_runs, trial_round), never for a verdict
-use crate::ci_runs::{SERVER, dispatch, dispatch_guards, dispatch_queue, find_root, landing, token_from, trial};
+use crate::ci_runs::{SERVER, dispatch, dispatch_guards, dispatch_queue, landing, token_from, trial};
 use crate::cmd::{Flow, Io};
 use crate::wait::CurlHttp;
 use paddock_cli::{CliError, Exit, Report};
@@ -121,12 +121,12 @@ fn execute(a: &Args) -> Result<Report, CliError> {
                  list of the tests that may run there.",
         ));
     }
-    let token =
-        token_from(std::env::var("GITEA_TOKEN").ok()).map_err(|e| e.with_hint("The dispatch needs a token that can write Actions."))?;
+    let token = token_from(crate::process_env::var("GITEA_TOKEN"))
+        .map_err(|e| e.with_hint("Run `source ~/.zshenv`, or export a token that can write Actions."))?;
     let root = a
         .root
         .clone()
-        .or_else(|| std::env::current_dir().ok().and_then(|d| find_root(&d)))
+        .or_else(crate::ci_runs::root_here)
         .ok_or_else(|| CliError::usage("not inside a repository checkout.").with_hint("Pass --root <checkout>."))?;
     let read = |name: &str| dispatch::workflow_text(&root, name);
     let mut inputs = a.inputs.clone();
@@ -261,6 +261,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     // A trial that was not dispatched leaves no `trial/<branch>` behind (best effort; `ci trial-prune` catches the rest). One that may run
     // keeps it.
     if let Some((g, trial_ref)) = &trial
+        // conformance: dropped-error — the error is read right below, where `result` is matched
         && !matches!(result, Ok(dispatch::Dispatched::Yes { .. }))
         && let Err(e) = crate::ci_runs::tool_clone::CloneHold::take(&g.scratch, g.push_hold).and_then(|_held| trial::delete(g, trial_ref))
     {
@@ -430,7 +431,7 @@ fn trial_merge(
         crate::kept_names::For::Kept(crate::kept_names::Kept::TrialClone),
         root,
         a.trial_dir.as_deref(),
-        &|k| std::env::var(k).ok(),
+        &crate::process_env::var,
     )?;
     let url = format!("{}/{}.git", a.server.trim_end_matches('/'), a.repo);
     let fail = |why: String| {

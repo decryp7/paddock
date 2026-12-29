@@ -66,7 +66,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         return weekly_fix_items(a);
     }
     if a.markers {
-        return Ok(late_markers(&root_of(a)));
+        return Ok(late_markers(&root_of(a)?));
     }
     let (Some(workflow), Some(sha)) = (a.workflow.as_deref(), a.sha.as_deref()) else {
         return Err(CliError::usage(
@@ -77,9 +77,9 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         return Err(CliError::usage(format!("--sha {sha:?} is not a full 40-hex commit id."))
             .with_hint("Pass the whole sha (`git rev-parse HEAD`)."));
     }
-    let root = root_of(a);
+    let root = root_of(a)?;
     let v = match token() {
-        Err(_) => verdict::Verdict::NotMeasured("GITEA_TOKEN is not set, so the runs cannot be read".into()),
+        Err(e) => verdict::Verdict::NotMeasured(crate::ci_runs::no_token(&e)),
         Ok(token) => {
             let mut http = CurlHttp;
             let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
@@ -160,7 +160,7 @@ fn record_landing(root: &std::path::Path, workflow: &str, sha: &str, v: verdict:
 /// `ci fix-items --nightly`: one fix item per red job of the nightly, with its first error, in the lessons file, once per run and job.
 fn nightly_fix_items(a: &Args) -> Result<Report, CliError> {
     // Whatever the night says, a report-only marker past its end is filed (decision 932 of 2026-12-23), so nothing waits unseen.
-    let root = root_of(a);
+    let root = root_of(a)?;
     let late = file_overdue_markers(&root);
     let report = match nightly_of(a.run, &a.server, &a.repo) {
         Ok(n) => file_red_jobs(&root, &n),
@@ -234,7 +234,7 @@ fn weekly_fix_items(a: &Args) -> Result<Report, CliError> {
     let mut http = CurlHttp;
     let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
     let now_ms = crate::ci_runs::time::now_secs() as f64 * 1000.0;
-    file_weeklies(&root_of(a), nightly_hold::latest_weekly(&mut client, now_ms))
+    file_weeklies(&root_of(a)?, nightly_hold::latest_weekly(&mut client, now_ms))
 }
 
 /// Files the red jobs of each weekly run that tested something and names each that did not; one that did not makes the whole answer not
@@ -262,10 +262,8 @@ fn file_weeklies(root: &std::path::Path, weeklies: Vec<(&str, Result<nightly_hol
 }
 
 /// The checkout whose lessons file is written.
-fn root_of(a: &Args) -> std::path::PathBuf {
-    a.root
-        .clone()
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")))
+fn root_of(a: &Args) -> Result<std::path::PathBuf, CliError> {
+    a.root.clone().map_or_else(crate::repo_root::here, Ok)
 }
 
 /// One fix item per red job of `n` in the lessons file of `root` ([`red_jobs`]); a run that did not test all it was meant to names each part

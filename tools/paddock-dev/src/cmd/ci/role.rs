@@ -19,7 +19,7 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
 
 /// `ci role`: reads `GITHUB_REF`, `GITHUB_EVENT_NAME` and `PADDOCK_DISPATCH_ID`.
 fn execute(a: &Args) -> Result<Report, CliError> {
-    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let env = |k: &str| crate::process_env::var(k).filter(|v| !v.is_empty());
     let role = crate::ci_runs::role::of_env(&env);
     if let Some(path) = env("GITHUB_OUTPUT") {
         crate::ci_runs::append(&path, &format!("role={}\n", role.name()))?;

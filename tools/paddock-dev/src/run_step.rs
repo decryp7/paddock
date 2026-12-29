@@ -65,6 +65,12 @@ pub fn top(cwd: &Path) -> Option<PathBuf> {
     }
 }
 
+/// The folder that a step runs in. When it is not known, no worktree has a say in where `run` keeps its files, and a warning says so.
+pub fn cwd() -> PathBuf {
+    let not_known = "the current folder is not known, so `run` keeps its files where a step outside every worktree does";
+    crate::log_text::or_warn(std::env::current_dir(), not_known).unwrap_or_default()
+}
+
 /// What `run` is told by this tool: its folders under the dev-targets folder, the state of the versions before it, and the variables a step
 /// gets: `TMPDIR` (the worktree's folder on the dev volume) and the dev-targets folder itself, unless the caller set it. `cwd`: the folder the
 /// step runs in.
