@@ -97,7 +97,7 @@ pub fn stop_job_cache(env: &std::collections::HashMap<String, String>, out: &mut
         note(
             out,
             &format!(
-                "::warning::s3-guard: the job's sccache server was not asked to stop: {why}. It holds the job's S3 key until it ends by itself. Next: look on the runner whether it still runs"
+                "::warning::s3-guard: the job's sccache server was not asked to stop: {why}. If it runs, it holds the job's S3 key and does not end by itself. Next: look on the runner for a `sccache` that no job uses"
             ),
         );
     }
