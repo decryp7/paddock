@@ -90,6 +90,21 @@ fn build(b: &Path, _: &Path) {
     start(b, "made-anew", "lost");
     merge(b, "anew", "Merge branch 'fix/x'");
 
+    // The undone work is two files, and whoever takes main in puts both back in the merge itself, or only one.
+    start(b, "two", "base");
+    commit(b, "x.txt", "feat: two, x");
+    commit(b, "y.txt", "feat: two, y");
+    start(b, "t-main", "base");
+    merge(b, "two", "Merge branch 'two'");
+    git(b, &["revert", "-m", "1", "--no-edit", "HEAD"]);
+    for (name, back) in [("by-hand", &["x.txt", "y.txt"][..]), ("half-by-hand", &["x.txt"])] {
+        start(b, name, "two");
+        commit(b, "topic.txt", "feat: topic");
+        git(b, &["merge", "-q", "--no-ff", "--no-commit", "t-main"]);
+        git(b, &[&["checkout", "two", "--"], back].concat());
+        git(b, &["commit", "-q", "-m", &format!("Merge main into {name}")]);
+    }
+
     // A branch merges a side branch, undoes that merge, and merges the side branch again, once and twice.
     start(b, "side", "base");
     commit(b, "x.txt", "feat: side");
@@ -272,6 +287,22 @@ const SHAPES: &[Shape] = &[
         0,
         true,
         "the branch was made anew, so its merge brings the work",
+    ),
+    shape(
+        "by-hand",
+        "t-main",
+        &["by-hand"],
+        0,
+        true,
+        "whoever made the merge put all of the work back in it",
+    ),
+    shape(
+        "half-by-hand",
+        "t-main",
+        &["half-by-hand"],
+        1,
+        true,
+        "only one of the two files was put back",
     ),
     shape("again", "base", &["again"], 1, false, "undone here and merged again"),
     shape(

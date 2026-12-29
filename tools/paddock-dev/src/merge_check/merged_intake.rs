@@ -6,6 +6,7 @@
 //! pulled and merged again brought nothing back (decision 407). For a merge with the parents `P` and `T` both sides are asked, by the one
 //! reader [`super::reverted_base::look`]: which merge did this side undo whose work the other side holds? The work is lost, unless
 //!
+//! - whoever made the merge kept it: in every file that the undo changed, the result is another one than git's own ([`kept_by_hand`]);
 //! - it came back: a later commit undoes the undo (`git revert <undo>`), or the branch was made anew and merged again. Merging the old
 //!   commits again brings nothing back, because for git they are merged already;
 //! - the undo is meant. History says so in one case for sure: the undone merge is on main, and the side that undid it isn't. Where neither
@@ -155,6 +156,21 @@ fn meant(git: &Git, undone: &LiveRevert, undoing: &str, holding: &str, incoming:
     Ok(line.lines().any(|c| c.trim() == undone.merge))
 }
 
+/// Whether whoever made the merge put the undone work back in it: every file that the undo changed is in the result neither as the side
+/// `undoing` has it nor as git's own merge leaves it. One file that is as git made it is enough for "no".
+fn kept_by_hand(git: &Git, asked: &Asked, undone: &LiveRevert, undoing: &str) -> Result<bool, String> {
+    let (Some(commit), [first, second]) = (asked.commit, asked.parents) else {
+        return Ok(false);
+    };
+    let (auto, result, theirs) = (git.auto_merge(first, second)?, git.blob_ids(commit)?, git.blob_ids(undoing)?);
+    let changed = git.changed_paths(&format!("{}^1", undone.revert), &undone.revert)?;
+    Ok(!changed.is_empty()
+        && changed.iter().all(|f| {
+            let is = result.get(f);
+            is != theirs.get(f) && (auto.conflicted.contains(f) || is != auto.blobs.get(f))
+        }))
+}
+
 /// The work that one merge loses: the one judgement of every form of `merge check`.
 pub fn of_merge(git: &Git, asked: &Asked) -> Intake {
     let mut out = Intake::default();
@@ -204,6 +220,7 @@ fn one_side(
         if came_back(git, &undone, undoing, asked.commit, &heads)?
             || accepted(git, asked, &undone, own)?
             || meant(git, &undone, undoing, holding, holder_comes_in)?
+            || kept_by_hand(git, asked, &undone, undoing)?
         {
             continue;
         }
