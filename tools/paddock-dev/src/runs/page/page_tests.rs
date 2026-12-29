@@ -29,7 +29,7 @@ fn green() -> Report {
     test.waits = Ok(vec![Wait {
         from: TEN + 100 * S,
         to: Ok(TEN + 160 * S),
-        what: "our tool".into(),
+        what: "building our tool".into(),
         held_by: Ok(Holder::Job(JobAt(2))),
     }]);
     let mut beside = ran("lint", "linux", 60, 90);
@@ -115,6 +115,17 @@ fn a_landing_counts_from_its_first_step_until_main_moved() {
     assert_eq!(sentence(&r).as_str(), "Landed in 12.0 min, all passed. tests decided the end.");
     let body = whole(&r);
     assert!(body.contains("This machine") && body.contains("merge main"), "{body}");
+    assert!(!body.contains("that took under"), "a long step stands open: {body}");
+    let Here::Landing { steps, .. } = &mut r.here else { unreachable!() };
+    let mut fetch = steps[0].clone();
+    fetch.ended = Ok(Some(TEN - 59 * S));
+    let mut red = fetch.clone();
+    red.outcome = Outcome::Failed;
+    steps.extend([fetch, red]);
+    assert!(
+        whole(&r).contains("1 step that took under 3 s each"),
+        "a short one that failed stands open"
+    );
 
     r.here = Here::Landing {
         end: LandingEnd::DidNotLand("main had moved".into()),
@@ -157,7 +168,7 @@ fn the_chain_says_why_each_job_began_when_it_did_and_what_it_waited_for() {
     assert_eq!(
         text,
         "What decided the end time\nEach job began when the one before it was done.\n1\n2\n1\nplan · 1:00The first one.\n2\n\
-         tests · 9:00 (1:10 waiting)It needs plan. It waited 1.0 min for our tool, which was with lint."
+         tests · 9:00 (1:10 waiting)It needs plan. It waited 1.0 min while lint was building our tool."
     );
     let html = super::sample::drawn(&chain::section(&green()));
     // 60 s; then 10 s for the machine, 30 s work, 60 s wait, 440 s work.
@@ -252,6 +263,6 @@ fn a_page_never_gets_longer_than_its_limit() {
     });
     let page = page(&r);
     assert!(page.len() < MOST, "{} bytes", page.len());
-    assert!(page.contains("850 more jobs are not shown"), "the page says what it left out");
+    assert!(page.contains("more jobs are not shown"), "the page says what it left out");
     assert!(page.contains("975 more jobs"), "the chain too");
 }

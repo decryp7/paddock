@@ -285,6 +285,9 @@ pub struct LastLine {
     pub at: Micros,
     /// What it says.
     pub text: Shown,
+    /// Why the log is not whole: a test runner began in it and did not end, or its counts name more tests than the log does. `None` when
+    /// nothing in the log says so.
+    pub cut: Option<Shown>,
 }
 
 /// A machine that takes jobs.
@@ -316,7 +319,7 @@ pub struct Wait {
     pub from: Micros,
     /// When it was over. Where the log does not say it, the wait took at least until the job's next line.
     pub to: Known<Micros>,
-    /// What it waited for, in words that go on from "waited for".
+    /// What the other one did meanwhile, in words that go on from "was": `building ...`.
     pub what: Shown,
     /// Who held it up.
     pub held_by: Known<Holder>,

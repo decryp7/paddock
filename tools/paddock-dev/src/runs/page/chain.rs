@@ -119,10 +119,13 @@ fn cause(report: &Report, link: &Link) -> Html {
             for w in waits {
                 out.push(words(" It waited "));
                 out.push(known(&w.to, |to| words(length(to - w.from))));
-                out.push(words(" for "));
+                out.push(words(" while "));
+                out.push(match &w.held_by {
+                    Ok(h) => holder(h, &name),
+                    Err(why) => [words("another job, which is "), not_known(why), words(",")].into(),
+                });
+                out.push(words(" was "));
                 out.push(said(&w.what));
-                out.push(words(", which was with "));
-                out.push(known(&w.held_by, |h| holder(h, &name)));
                 out.push(words("."));
             }
         }

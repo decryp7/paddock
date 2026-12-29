@@ -3,16 +3,16 @@
 use super::super::model::Micros;
 use super::super::report::{Here, Job, Machine, Outcome, Report, Step, look};
 use super::head::tally;
-use super::{NOT_KNOWN, clock, icon, known, list, not_known, paragraph, with, words};
+use super::{NOT_KNOWN, clock, folded, icon, known, list, not_known, paragraph, with, words};
 use crate::shown::{Known, Shown, count, moment, said};
 use devkit_roadmap::{Attribute, Html};
 
-/// The section takes at most this many bytes of the page while a smaller form of it is left.
-const MOST: usize = 130 << 10;
 /// So many of the jobs that a job needs are named.
 const MOST_NEEDS: usize = 12;
 const SECOND: Micros = 1_000_000;
 const MINUTE: Micros = 60 * SECOND;
+/// A step of the landing that went well in less time stands behind a tap.
+const SHORT: Micros = 3 * SECOND;
 /// The distances that the marks of the clock can have.
 const TICKS: [Micros; 11] = [
     10 * SECOND,
@@ -212,8 +212,8 @@ pub fn clock_minutes(at: Micros) -> Html {
     Html::element("time", &[(Attribute::DateTime, &whole)], words(time))
 }
 
-/// The section.
-pub fn section(report: &Report) -> Html {
+/// The section, in the largest form that takes at most `room` bytes.
+pub fn section(report: &Report, room: usize) -> Html {
     let quiet = with(
         "span",
         look::QUIET,
@@ -224,7 +224,7 @@ pub fn section(report: &Report) -> Html {
         Some(scale) => {
             let draw = |form: Form| chart(report, scale, form);
             let [first @ .., last] = FORMS;
-            let fits = first.into_iter().map(draw).find(|html| html.len() <= MOST);
+            let fits = first.into_iter().map(draw).find(|html| html.len() <= room);
             fits.unwrap_or_else(|| draw(last))
         }
         None => {
@@ -253,7 +253,12 @@ fn place(job: &Job) -> (String, Html) {
 fn chart(report: &Report, scale: Scale, form: Form) -> Html {
     let mut out = with("div", "axis", ticks(scale));
     if let Here::Landing { steps, gaps, .. } = &report.here {
-        let rows = steps.iter().map(|s| step_row(s, scale, &[])).collect::<Html>();
+        // Most steps of a landing take no time worth a look; those that do, and every one that did not go well, stand open.
+        let (short, shown): (Vec<&Step>, Vec<&Step>) = steps.iter().partition(|s| is_short(s));
+        let draw = |of: Vec<&Step>| of.into_iter().map(|s| step_row(s, scale, &[])).collect::<Html>();
+        let head = format!("{} that took under {} s each", count(short.len(), "step", "steps"), SHORT / SECOND);
+        let fold = if short.is_empty() { Html::new() } else { folded(head, draw(short)) };
+        let rows: Html = [draw(shown), fold].into();
         let missing = gaps
             .iter()
             .map(|g| paragraph([said(&g.what), words(": "), said(&g.why)]))
@@ -316,6 +321,14 @@ fn lane(name: Html, what: String, rows: [Html; 2]) -> Html {
     with("div", "lanes", [head, rows.into()])
 }
 
+fn is_short(step: &Step) -> bool {
+    let took = match (&step.started, &step.ended) {
+        (Ok(Some(from)), Ok(Some(to))) => Some(to - from),
+        _ => None,
+    };
+    step.outcome == Outcome::Passed && took.is_some_and(|t| t < SHORT)
+}
+
 fn ticks(scale: Scale) -> Html {
     let mark = |at: Micros| {
         let left = format!("left:{}", percent(scale.at(at)));
@@ -334,7 +347,7 @@ fn key() -> Html {
         one("", "other work"),
         one("w", "waited"),
         one("bad", "failed"),
-        words("The two numbers of a row are how long it worked and how long it waited."),
+        words("The two numbers of a row are how long it worked and how long it waited. A step without a sign passed."),
     ];
     with("div", "key", all)
 }
@@ -457,7 +470,7 @@ fn about(report: &Report, job: &Job, ready: &Known<Micros>) -> Html {
                 clock(w.from),
                 words(" to "),
                 until,
-                words(" it waited for "),
+                words(" it waited for another job that was "),
                 said(&w.what),
             ]
             .into()
@@ -485,11 +498,19 @@ fn ending(job: &Job) -> Html {
 }
 
 fn step_row(step: &Step, scale: Scale, waits: &[(Micros, Micros)]) -> Html {
-    let name = [mark(&step.outcome), with("span", "x", said(&step.name))];
+    // Most steps passed: a sign at each of them would hide the others and take most of the page.
+    let sign = if step.outcome == Outcome::Passed {
+        Html::new()
+    } else {
+        mark(&step.outcome)
+    };
+    let name = [sign, with("span", "x", said(&step.name))];
     let failed = step.outcome == Outcome::Failed;
     let class = if failed { "bad" } else { "" };
     let (track, worked, waited) = match (&step.started, &step.ended) {
         (Err(why), _) | (_, Err(why)) => (not_known(why), Html::new(), Html::new()),
+        // The server gives a step that did not run the time at which its turn came.
+        _ if matches!(step.outcome, Outcome::DidNotRun(_)) => (with("span", "txt", words(step.outcome.word())), Html::new(), Html::new()),
         (Ok(None), _) => (with("span", "txt", words(step.outcome.word())), Html::new(), Html::new()),
         (Ok(Some(_)), Ok(None)) => (with("span", "txt", words("Not over yet")), Html::new(), Html::new()),
         (Ok(Some(from)), Ok(Some(to))) => {

@@ -3,7 +3,7 @@
 
 use super::model::Micros;
 use super::read::{Place, report};
-use super::report::{Cause, FailedTest, Holder, JobAt, Kind, Outcome, Report, RunOutcome};
+use super::report::{Cause, FailedTest, Holder, Job, JobAt, Kind, Outcome, Report, RunOutcome};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::testutil::Fake;
 use crate::run_settings::Settings;
@@ -281,6 +281,25 @@ fn what_cannot_be_read_is_said_and_never_taken_for_nothing() {
     let logs = &r.not_measured.as_ref().unwrap().logs;
     assert_eq!((logs.read, logs.of), (18, 19));
     assert_ne!(r.outcome(), RunOutcome::Passed);
+}
+
+/// A log that stops in the middle of its tests says so beside its last line; a whole one says nothing of the kind.
+#[test]
+fn a_log_that_was_cut_says_so() {
+    let cut = |f: &mut Fake| {
+        let r = ask(f, PASSED);
+        let of = |j: &Job| Some((j.name.to_string(), j.last_line.as_ref().ok()?.as_ref()?.cut.clone()?.to_string()));
+        r.jobs.iter().filter_map(of).collect::<Vec<_>>()
+    };
+    let mut f = server(PASSED, |_| {});
+    assert_eq!(cut(&mut f), [], "every log of it is whole");
+    let log = std::fs::read_to_string(folder(PASSED).join("log-94593.txt")).unwrap();
+    let (before, _) = log.rsplit_once("Summary").unwrap();
+    f.log(94593, before);
+    let found = cut(&mut f);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "paddock-dev (windows-latest)");
+    assert!(!found[0].1.is_empty());
 }
 
 /// The tool that the last job waited for was built by a job of another run, which stands only in the server's list of all jobs.

@@ -118,7 +118,7 @@ pub fn tiles(report: &Report) -> Html {
     let long = known(&span, |(from, to)| words(length(to - from)));
     let when = match &span {
         Ok((from, to)) => [
-            words("from "),
+            words("the CI run, from "),
             clock_minutes(*from),
             words(" to "),
             clock_minutes(*to),
@@ -126,7 +126,7 @@ pub fn tiles(report: &Report) -> Html {
         ]
         .into(),
         // The number above it says why
-        Err(_) => words("from its beginning to its end"),
+        Err(_) => words("the CI run, from its beginning to its end"),
     };
     let jobs = words(number(real.len()));
     let tiles: [(Html, Html); 2] = [(long, when), (jobs, words(format!("jobs: {}", tally(real))))];

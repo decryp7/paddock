@@ -71,6 +71,8 @@ pub(super) struct Digest {
     pub did: Vec<Did>,
     /// Its last line.
     pub last: Option<(Micros, String)>,
+    /// Why it is not whole, when it shows that.
+    pub cut: Option<String>,
     /// Its tests that could not look.
     pub blinds: Blinds,
     /// How many tests its test runs ran and left out; `None` when no test run has a sum.
@@ -100,6 +102,7 @@ pub(super) fn digest(log: &str, job: &JobTimes, kinds: &Kinds) -> Digest {
         waits: dev_waits::waits(&lines, end),
         did: dev_waits::did(&lines),
         last: lines.iter().rev().find(|(at, l)| *at > 0 && !l.trim().is_empty()).cloned(),
+        cut: crate::ci_runs::logfind::read(log).broken,
         blinds: blinds(log),
         tests,
     }
@@ -322,10 +325,12 @@ impl<'a> Facts<'a> {
             steps: self.steps(i),
             waits: self.waits(i),
             last_line: self.of_log(i).map(|d| {
-                let last = d.and_then(|d| d.last.as_ref());
-                last.map(|(at, text)| LastLine {
+                let d = d?;
+                let (at, text) = d.last.as_ref()?;
+                Some(LastLine {
                     at: *at,
                     text: log_text(&self.raw.secrets, text),
+                    cut: d.cut.as_ref().map(|why| log_text(&self.raw.secrets, why)),
                 })
             }),
             outcome,
@@ -375,7 +380,8 @@ impl<'a> Facts<'a> {
             } else {
                 Err("its log does not say when that was over".into())
             },
-            what: self.safe(&w.on),
+            // A key of 40 characters says no more to a person than its beginning.
+            what: self.safe(&w.on.split(' ').map(short_key).collect::<Vec<_>>().join(" ")),
             held_by: self.held_by(i, w),
         };
         Ok(d.waits.iter().map(wait).collect())
@@ -697,4 +703,9 @@ impl Parts {
 /// A time of the server.
 pub(super) fn micros(at: &str) -> Option<Micros> {
     crate::rfc3339::parse_ms(at).map(|ms| (ms * 1000.0).round() as Micros)
+}
+
+fn short_key(word: &str) -> &str {
+    let key = word.len() == 40 && word.bytes().all(|b| b.is_ascii_hexdigit());
+    if key { &word[..10] } else { word }
 }

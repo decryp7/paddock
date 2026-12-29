@@ -1157,22 +1157,22 @@ fn a_number_is_mentioned_only_as_a_word_of_its_own() {
     }
 }
 
-/// The list of runs calls a run ended while a job of it was started again: the time of its other jobs is not the length of the run.
+/// A job that was started again after the list was read leaves the run open: its length is not that of the others.
 #[test]
-fn a_run_with_an_open_job_has_no_length_yet() {
-    let done = JobTimes {
-        conclusion: "success".into(),
+fn a_run_with_an_open_job_has_no_length() {
+    let job = |started, completed, conclusion: &str| JobTimes {
+        conclusion: conclusion.into(),
         created: Some(1),
-        started: Some(2),
-        completed: Some(9),
-        ..JobTimes::default()
-    };
-    let open = |started| JobTimes {
-        created: Some(3),
         started,
+        completed,
         ..JobTimes::default()
     };
-    assert_eq!(length(std::slice::from_ref(&done)), Ok(7));
-    assert_eq!(length(&[done.clone(), open(Some(4))]), Err("a job of it still runs".into()));
-    assert_eq!(length(&[done, open(None)]), Err("a job of it has not begun".into()));
+    let over = job(Some(2), Some(9), "success");
+    assert_eq!(length(std::slice::from_ref(&over)), Ok(7), "control: the job that is over has one");
+    for (open, why) in [
+        (job(Some(4), None, ""), "a job of it still runs"),
+        (job(None, None, ""), "a job of it has not begun"),
+    ] {
+        assert_eq!(length(&[over.clone(), open]), Err(why.into()));
+    }
 }
