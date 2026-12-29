@@ -66,8 +66,8 @@ fn repo(name: &str, base: &[(&str, &str)], now: &[(&str, &str)]) -> TempDir {
 }
 
 /// The digest by its definition: SHA-256 (hex) of the sorted keys joined by a newline.
-fn digest(keys: &[&str]) -> String {
-    let mut k = keys.to_vec();
+fn digest(keys: &[impl AsRef<str>]) -> String {
+    let mut k: Vec<&str> = keys.iter().map(AsRef::as_ref).collect();
     k.sort_unstable();
     Sha256::digest(k.join("\n").as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -81,7 +81,7 @@ fn gates(check: &str, by: &str, count: usize, digest: &str) -> String {
 /// One list: how to make its growing repository and run its check, and the exact keys it added; its growth finding is told by its type.
 struct List {
     id: &'static str,
-    keys: &'static [&'static str],
+    keys: Vec<String>,
     tree: fn() -> TempDir,
     run: fn(&Path) -> Vec<Finding>,
 }
@@ -106,19 +106,19 @@ fn lists() -> Vec<List> {
     vec![
         List {
             id: "C173",
-            keys: &["scripts/hidden.sh\0tooling file"],
+            keys: vec!["scripts/hidden.sh\0tooling file".into()],
             tree: c173_tree,
             run: c173_run,
         },
         List {
             id: "C186",
-            keys: &["scripts/new.sh\0dev.decryptology.net"],
+            keys: vec![format!("scripts/new.sh\0{}", server())],
             tree: c186_tree,
             run: c186_run,
         },
         List {
             id: "C53",
-            keys: &["a.rs\0h2"],
+            keys: vec!["a.rs\0h2".into()],
             tree: c53_tree,
             run: c53_run,
         },
@@ -162,16 +162,24 @@ fn c173_run(root: &Path) -> Vec<Finding> {
 }
 
 // C186 as it ships: its list gains a use of the project's server.
+fn server() -> &'static str {
+    paddock_dev::ci_server::REAL.trim_start_matches("https://")
+}
 fn c186_text(paths: &[&str]) -> String {
     let list: Vec<String> = paths
         .iter()
-        .map(|p| format!("{{\"path\": \"{p}\", \"site\": \"dev.decryptology.net\", \"reason\": \"the project's own server\"}}"))
+        .map(|p| {
+            format!(
+                "{{\"path\": \"{p}\", \"site\": \"{}\", \"reason\": \"the project's own server\"}}",
+                server()
+            )
+        })
         .collect();
     format!("{{\"allow\": [{}]}}", list.join(", "))
 }
 fn c186_tree() -> TempDir {
     let list = paddock_dev::check::c186::ALLOW;
-    let uses = "curl https://dev.decryptology.net\n";
+    let uses = &format!("curl {}\n", paddock_dev::ci_server::REAL);
     repo(
         "growth-approval-c186",
         &[(list, &c186_text(&["scripts/old.sh"])), ("scripts/old.sh", uses)],
@@ -207,7 +215,7 @@ fn every_list_keeps_its_growth_finding_without_an_approval_and_prints_the_line_t
             "[[register_growth]] check = \"{}\", by = \"user\", date = \"<day>\", count = {}, digest = \"{}\"",
             l.id,
             l.keys.len(),
-            digest(l.keys)
+            digest(&l.keys)
         );
         assert!(found[0].fix.contains(&want), "{}: {}", l.id, found[0].fix);
     }
@@ -216,7 +224,7 @@ fn every_list_keeps_its_growth_finding_without_an_approval_and_prints_the_line_t
 #[test]
 fn a_matching_entry_by_the_user_turns_each_growth_finding_off() {
     for l in lists() {
-        let g = gates(l.id, "user", l.keys.len(), &digest(l.keys));
+        let g = gates(l.id, "user", l.keys.len(), &digest(&l.keys));
         let found = l.growth_with(Some(&g));
         assert!(found.is_empty(), "{}: {found:?}", l.id);
     }
@@ -225,7 +233,7 @@ fn a_matching_entry_by_the_user_turns_each_growth_finding_off() {
 #[test]
 fn a_digest_of_other_additions_a_wrong_count_a_line_that_is_not_the_users_or_another_checks_clear_nothing_and_say_why() {
     for l in lists() {
-        let right = digest(l.keys);
+        let right = digest(&l.keys);
         let cases = [
             (gates(l.id, "user", l.keys.len(), &digest(&["something else"])), "`digest` is not"),
             (gates(l.id, "user", l.keys.len() + 1, &right), "`count` is not"),
@@ -266,8 +274,7 @@ fn the_javascript_reader_agrees_with_the_rust_reader_on_digest_and_approval() {
     }
     let keys: Vec<String> = ["a.rs\0h2", "\u{FF5E}", "\u{1F600}", "b"].iter().map(|k| k.to_string()).collect();
     let right = growth_digest(&keys);
-    let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
-    assert_eq!(right, digest(&refs), "the Rust digest is the definition");
+    assert_eq!(right, digest(&keys), "the Rust digest is the definition");
     let cases: Vec<(String, String)> = vec![
         ("C139".into(), gates("C139", "user", 4, &right)),
         ("C139".into(), gates("C139", "user", 4, &digest(&["x"]))),

@@ -321,7 +321,8 @@ fn prefetch_old_versions(root: &Path, env: &dyn Fn(&str) -> Option<String>, base
     }
     let started = std::time::Instant::now();
     let mut err = std::io::stderr();
-    crate::ci_old_versions::fetch(&vars, base, &mut err).map_err(|(cause, next)| fail(format!("{cause} {next}")))?;
+    crate::ci_old_versions::fetch(&vars, base, &crate::check::undone::older_versions, &mut err)
+        .map_err(|(cause, next)| fail(format!("{cause} {next}")))?;
     crate::log_text::eline(&format!(
         "plan: the older file versions of base {base} are local (blobless clone, {:.1} s)",
         started.elapsed().as_secs_f64()
