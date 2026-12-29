@@ -285,6 +285,7 @@ pub const S3_HEALTH_MAX: u64 = 5;
 
 /// The one health check of the S3 store, CI's step and the developer's `./dev sccache env` alike (ER-22): curl with a connect limit of
 /// [`S3_HEALTH_CONNECT`] seconds (the DNS lookup included) and a total limit of [`S3_HEALTH_MAX`], proxies off, a non-2xx answer a failure.
+// clock: matter — a store that is slow at once would slow every compile; it is left out, and the job goes on with its local disk
 pub fn s3_health_call(url: &str) -> ToolCall {
     ToolCall::new("curl").args(["-fsS", "--noproxy", "*", "--connect-timeout"]).args([
         S3_HEALTH_CONNECT.to_string(),
@@ -318,6 +319,7 @@ pub fn s3_write_probe_config(object_url: &str, key: (&str, &str), body: Option<&
     let mut c = line("url", object_url);
     c.push_str("aws-sigv4 = \"aws:amz:auto:s3\"\n");
     c.push_str(&line("user", &format!("{}:{}", key.0, key.1)));
+    // clock: matter — it ends the probe only; what the store does then is "not known", and the job goes on
     c.push_str("silent\nshow-error\nconnect-timeout = 3\nmax-time = 20\nwrite-out = \"\\n%{http_code}\"\n");
     match body {
         Some(f) => c.push_str(&line("upload-file", &f.display().to_string())),
@@ -326,17 +328,31 @@ pub fn s3_write_probe_config(object_url: &str, key: (&str, &str), body: Option<&
     c
 }
 
-/// What the probe's PUT answered: `Ok` for a 2xx, else one sentence with the store's own reason (its S3 `Code` and `Message`, never the key).
-pub fn s3_write_probe_verdict(curl_stdout: &str) -> Result<(), String> {
+/// What the probe of the store's writes found, each with one sentence.
+#[derive(Debug, PartialEq, Eq)]
+pub enum WriteProbe {
+    /// The store took it.
+    Took,
+    /// The store said no, with its own reason (its S3 `Code` and `Message`, never the key).
+    Refused(String),
+    /// The store gave no answer, or nobody could ask: it may take the next write.
+    NotKnown(String),
+}
+
+/// What the probe's PUT answered.
+pub fn s3_write_probe_verdict(curl_stdout: &str) -> WriteProbe {
     let (body, status) = curl_stdout.trim_end().rsplit_once('\n').unwrap_or(("", curl_stdout.trim()));
     match status.trim().parse::<u16>() {
-        Ok(200..=299) => Ok(()),
-        Ok(code) => Err(format!(
+        Ok(200..=299) => WriteProbe::Took,
+        // curl's status when no answer came.
+        Ok(0) => WriteProbe::NotKnown("the store gave no answer to a write probe".to_string()),
+        Ok(code) => WriteProbe::Refused(format!(
             "the store answered {code} to a write of {} KiB{}",
             S3_WRITE_PROBE_BYTES / 1024,
             crate::local_sccache::s3_error(body)
         )),
-        Err(_) => Err("the store gave no status to a write probe".to_string()),
+        // conformance: dropped-error — what is no number is no answer, and that is what the text says
+        Err(_) => WriteProbe::NotKnown("the store gave no status to a write probe".to_string()),
     }
 }
 
@@ -1081,17 +1097,20 @@ impl Step<'_> {
         let verdict = match curl(s3_write_probe_config(&url, key, Some(&body))) {
             Ok(out) => match out.stdout().text() {
                 Ok(text) => s3_write_probe_verdict(&text),
-                Err(cut) => Err(cut.to_string()),
+                Err(cut) => WriteProbe::NotKnown(cut.to_string()),
             },
-            Err(e) => Err(format!("the write probe could not run curl: {e}")),
+            Err(e) => WriteProbe::NotKnown(format!("the write probe could not run curl: {e}")),
         };
         let _ = std::fs::remove_file(&body);
         match verdict {
-            Ok(()) => {
+            WriteProbe::Took => {
                 let _ = curl(s3_write_probe_config(&url, key, None));
                 self.say(format!("sccache: S3 write probe ok ({} KiB put and removed)", S3_WRITE_PROBE_BYTES / 1024));
             }
-            Err(why) => self.say(format!(
+            WriteProbe::NotKnown(why) => self.say(format!(
+                "::warning::sccache: whether the S3 store takes writes is not known: {why}; the job goes on, and `sccache-stats` says at its end what was refused."
+            )),
+            WriteProbe::Refused(why) => self.say(format!(
                 "::warning::sccache: S3 writes refused: {why}; this job reads from S3 but its writes will fail. Free space or raise the quota on the bucket {}.",
                 s3.bucket
             )),
@@ -1580,13 +1599,21 @@ mod tests {
     #[test]
     fn the_write_probe_names_the_stores_reason_and_never_the_key() {
         let quota = "<?xml version=\"1.0\"?><Error><Code>InvalidRequest</Code><Message>Bucket quota exceeded. Current usage 5, limit 5</Message></Error>\n400";
-        let why = s3_write_probe_verdict(quota).unwrap_err();
+        let WriteProbe::Refused(why) = s3_write_probe_verdict(quota) else {
+            panic!("the store said no")
+        };
         assert!(
             why.contains("answered 400") && why.contains("256 KiB") && why.contains("Bucket quota exceeded. Current usage 5, limit 5"),
             "{why}"
         );
-        assert_eq!(s3_write_probe_verdict("\n200"), Ok(()));
-        assert!(s3_write_probe_verdict("").unwrap_err().contains("no status"));
+        assert_eq!(s3_write_probe_verdict("\n200"), WriteProbe::Took);
+        // A store that is only slow refused nothing.
+        for (told, said) in [("", "no status"), ("\n000", "no answer")] {
+            assert!(
+                matches!(s3_write_probe_verdict(told), WriteProbe::NotKnown(why) if why.contains(said)),
+                "{told:?}"
+            );
+        }
         let put = s3_write_probe_config("http://192.0.2.10:15000/b/p/o", ("kid", "ksecret"), Some(Path::new("probe-body")));
         assert!(
             put.contains("upload-file = \"probe-body\"") && put.contains("user = \"kid:ksecret\"") && !put.contains("DELETE"),

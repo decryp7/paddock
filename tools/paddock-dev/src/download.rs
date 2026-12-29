@@ -97,6 +97,7 @@ pub fn fetch(
             .args(["-w", "%{http_code}", "-o", &dest.to_string_lossy(), url])
             .args(SILENT_SERVER);
         if !base.has_arg("--connect-timeout") {
+            // clock: matter — a server that takes no connection is tried again, until it had its five minutes
             call = call.args(["--connect-timeout", CONNECT_TIMEOUT_SECS]);
         }
         let begun = clock.elapsed();
