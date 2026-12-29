@@ -4,7 +4,7 @@
 //!
 //! **A record never stops a typed command.** Everything that reads or writes for it is done [`Beside`] the command, on a thread of its own
 //! (on Unix in a process of its own, `helper`): a panic there, a disk that does not answer or a full one costs the record, and the command
-//! starts and ends as it would without.
+//! starts and ends as it would without. Only on Windows, where the front waits for the command, it can end a moment later (`shim`).
 
 use crate::capture::{self, Keep, RunEnd, RunLog};
 use crate::launch::{self, LocalCommand};
@@ -16,7 +16,7 @@ use crate::timefmt::stamp_text;
 use paddock_proc::ProcessId;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The options of git that take the next word, so that it is not taken for the subcommand.
 const GIT_WITH_VALUE: &[&str] = &[
@@ -84,17 +84,43 @@ impl<T: Into<String>> From<T> for Gap {
 /// The record in the making, beside the command.
 pub struct Beside {
     end: Sender<Ended>,
-    done: Receiver<Result<(), Gap>>,
+    done: Receiver<Result<Result<(), Gap>, String>>,
 }
 
-/// Runs `work` on the thread of the record; what it answers comes back, or nothing when it fails or there is no thread.
+/// Runs `work` on a thread of the record; [`answer`] asks for what it answers.
 pub(super) fn on_its_thread<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
-) -> Receiver<T> {
+) -> Receiver<Result<T, String>> {
+    on(std::thread::Builder::new().name(THREAD.into()), work)
+}
+
+/// [`on_its_thread`], on `thread`.
+fn on<T: Send + 'static>(
+    thread: std::thread::Builder,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Receiver<Result<T, String>> {
     let (say, done) = channel();
-    let thread = std::thread::Builder::new().name(THREAD.into());
-    drop(thread.spawn(move || say.send(work())));
+    let not_started = say.clone();
+    // Whoever does not wait for the answer any more has said so.
+    let started = thread.spawn(move || paddock_env::nobody_waits(say.send(Ok(work()))));
+    if let Err(why) = started {
+        let why = format!("the system gave no thread for it: {why}");
+        paddock_env::nobody_waits(not_started.send(Err(why)));
+    }
     done
+}
+
+/// What the work of [`on_its_thread`] answers until `until`, or why there is no answer.
+pub(super) fn answer<T>(done: &Receiver<Result<T, String>>, until: Instant) -> Result<T, String> {
+    let left = until.saturating_duration_since(Instant::now());
+    // clock: matter — a disk that does not answer must not hold a command that a person typed; what may be missing is said
+    match done.recv_timeout(left) {
+        Ok(answer) => answer,
+        Err(RecvTimeoutError::Timeout) => {
+            Err("it was not written in time (a slow disk or a busy machine)".into())
+        }
+        Err(RecvTimeoutError::Disconnected) => Err("the part that writes it failed".into()),
+    }
 }
 
 impl Beside {
@@ -107,25 +133,15 @@ impl Beside {
         Beside { end, done }
     }
 
-    /// Tells the end, and waits `limit` at most until it is written. When there is no whole record, `gap` is told why, for as long again.
-    pub fn finish(self, end: Ended, limit: Duration, gap: impl FnOnce(&Gap) + Send + 'static) {
+    /// Tells the end, and waits until `until` at most until it is written.
+    ///
+    /// # Errors
+    ///
+    /// What the record lacks, as far as that is known by then.
+    pub fn finish(self, end: Ended, until: Instant) -> Result<(), Gap> {
         // Whoever is not there any more says so below.
         paddock_env::nobody_waits(self.end.send(end));
-        // clock: matter — the record must not hold a command that a person typed; what is missing is said
-        let why = match self.done.recv_timeout(limit) {
-            Ok(Ok(())) => return,
-            Ok(Err(why)) => why,
-            Err(RecvTimeoutError::Timeout) => Gap::from(format!(
-                "it was not written {limit:?} after the command's end"
-            )),
-            Err(RecvTimeoutError::Disconnected) => "the part that writes it failed".into(),
-        };
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "`gap` writes a line into a log; when that is late or fails, there is no other place to say it"
-        )]
-        // clock: matter — the same for the line that says what is missing
-        let _ = on_its_thread(move || gap(&why)).recv_timeout(limit);
+        answer(&self.done, until)?
     }
 }
 
@@ -226,6 +242,18 @@ impl Typed {
 mod tests {
     use super::*;
 
+    /// No system gives a thread a stack of an exbibyte.
+    #[test]
+    fn work_that_gets_no_thread_says_so_at_once() {
+        let thread = std::thread::Builder::new().stack_size(1 << 60);
+        let until = Instant::now() + paddock_testkit::HANG_GUARD;
+        let why = answer(&on(thread, || ()), until).unwrap_err();
+        assert!(
+            why.starts_with("the system gave no thread for it: "),
+            "{why}"
+        );
+    }
+
     #[test]
     fn of_git_the_subcommand_is_all_that_is_kept() {
         let said = |line: &str| {
@@ -295,16 +323,15 @@ mod tests {
         let long = paddock_testkit::HANG_GUARD;
         type Record = Box<dyn FnOnce(&Receiver<Ended>) -> Result<(), Gap> + Send>;
         let gap = |limit, record: Record| {
-            let (say, said) = channel();
             let end = Ended {
                 how: Ok(7),
                 took: Duration::ZERO,
             };
-            Beside::start(record).finish(end, limit, move |gap| match gap {
-                Gap::Missing(why) => say.send(why.clone()).unwrap(),
-                Gap::NoCode(_) => unreachable!("no record here lacks its code alone"),
-            });
-            said.recv().ok()
+            match Beside::start(record).finish(end, Instant::now() + limit) {
+                Ok(()) => None,
+                Err(Gap::Missing(why)) => Some(why),
+                Err(Gap::NoCode(_)) => unreachable!("no record here lacks its code alone"),
+            }
         };
         let failed = gap(long, Box::new(|_| panic!("the test's own panic")));
         assert_eq!(failed.unwrap(), "the part that writes it failed");
@@ -322,7 +349,7 @@ mod tests {
         );
         assert_eq!(
             silent.unwrap(),
-            "it was not written 0ns after the command's end"
+            "it was not written in time (a slow disk or a busy machine)"
         );
         drop(answer);
         // The control: a record that is made hears the end, and there is nothing to tell.

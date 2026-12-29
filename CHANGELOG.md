@@ -16,6 +16,16 @@ Conventional Commits; one semver tag for the whole repo.
 - Tried against the records of five real days: both red nightlies and all six free building places were named (docs/benchmarks.md).
 - The judgement is a crate of its own, `devkit-next`: it takes facts and gives findings, and knows no server, no git and no agent. It also has the brakes for a watcher that is not built yet: how long something stands before it is said, again after two hours at the earliest, 15 minutes between two wake-ups of any kind, and the time of the check-in (`devkit.checkin`).
 
+### The front of a typed command says which line about it is lost (roadmap 1888)
+
+- Windows: the front waits for the lines and the record that it writes beside a typed command when that command has ended, 5 s at most, and only when
+  they aren't written yet. The last second is for the line about a record that is late. It gave each of them 100 ms, some before the command
+  started. With a writer held for 0.15 s or longer the line was lost nearly every time, and with one held for a second the command's record too,
+  both without a word. A nightly was red by such a lost line; its disk was slow then. That this was the reason fits, but isn't proven.
+- A line that the troubleshooting log may lack is said on the screen, with the reason, for example "Access is denied". When it is the line about a
+  missing record, the message says that a view of the records doesn't count it. On macOS and Linux this holds for a refused command; for the
+  others the screen is the tool's by then. The process beside the command waits up to 30 s for the log there. It gave up after 2 s.
+
 ### Tests: no git tidies up in the background (roadmap 1886)
 
 - The git of a test starts no maintenance any more, whether the test uses our test kit or not: the root `.cargo/config.toml` switches it off, and
@@ -159,13 +169,14 @@ Conventional Commits; one semver tag for the whole repo.
 - A new test file of `tests/it` that reads the repository, makes no folder and starts no program is refused until the profile has it. What this
   check does not see stands at `only_reads_the_tree`: an audit beside other tests, for example, still has to be named by hand.
 
-### The known hole in zbus 5 is repaired in our lock files, and accepted until RustSec's list says so (roadmap 1847)
+### The known hole in zbus 5 is repaired in our lock files (roadmap 1847 and 1887)
 
-- `zbus` 5.19.1 in every lock file that had 5.19.0 (`crates`, Debrief, Dyno and its fuzz tests, Pitcrew, Pitwall, Spotter, the Shell demo). On Linux, a message on
+- `zbus` 5.19.1 in every lock file that we build from and that had 5.19.0 (`crates`, Debrief, Dyno and its fuzz tests, Pitcrew, Pitwall, Spotter, the Shell demo).
+  Dyno's copy of `tray-icon` brings a lock file of its own, which no build of ours reads and which still names 5.19.0. On Linux, a message on
   D-Bus could cut a program off from it until the program restarted (RUSTSEC-2026-0724); nothing was read or changed.
-- `deny.toml` of these seven workspaces accepts RUSTSEC-2026-0724, by the user decision of 28 December 2026 (roadmap 1847), only until RustSec's list names 5.19.1
-  as repaired (advisory-db PR 3841). The entry then turns the audit red and is removed: `unused-ignored-advisory = "deny"`. Every other known hole, in zbus too,
-  still turns the audit red.
+- No `deny.toml` accepts a known hole. For one day those of these seven workspaces accepted RUSTSEC-2026-0724, because RustSec's list didn't name 5.19.1 as
+  repaired yet. It does since 28 December 2026: the entries turned the nightly's audit red, as planned, and are removed. `unused-ignored-advisory = "deny"` stays for
+  the next exception.
 - `field-offset` 0.3.8 in place of 0.3.6, which was withdrawn because safe code could keep a reference to memory that is gone. GTK uses it, only on Linux.
 - `./dev audit nightly` and `compare` name a finding that a `deny.toml` accepts, with its reason, as a warning. Before, they said nothing about it. An entry
   that is no longer needed is a finding that says to remove it. When cargo-deny counts notes that the audit can't match to an entry, the audit is not measured.

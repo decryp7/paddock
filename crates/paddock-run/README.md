@@ -131,11 +131,18 @@ program can know what it means, so give a script its secrets in variables.
   (`nohup`), a closed input, the name it was called by and the exit status are the tool's own. Stopping the front is stopping the tool.
 - **On Windows it waits for the tool** in the same console, leaves a Ctrl-C to it and ends with its exit code. A front that is killed leaves
   its tool running there.
-- **The record can never stop or hold the command.** A small process beside it, which belongs to nobody, waits for its end and writes the
+- **The record can never stop the command, nor hold its start.** A small process beside it, which belongs to nobody, waits for its end and writes the
   record; `ps` shows it as the bare name of the tool. So a search by name (`pkill node`) finds it as well as the tool, and a search by the
-  words of the command (`pkill -f server.js`) finds the tool alone. (On Windows it is a thread of the front, which gets up to 200 ms at the
-  end.) When the record fails, or the disk does not answer, the command is not on record; the troubleshooting log says so where it can, and
-  `front::coverage` counts it for a view.
+  words of the command (`pkill -f server.js`) finds the tool alone. When the record fails, or the disk does not answer, the command is not on
+  record; the troubleshooting log says so where it can, and `front::coverage` counts it for a view. Where the system gives no such process,
+  the lines are written before the tool starts, which then waits 5 s at most for each.
+- **On Windows the record is a thread of the front.** When the tool has ended and something is not written yet, the front waits for it, 5 s at
+  most, of which the last second is for the line about a record that is late; usually all is written by then, and nothing waits. A
+  Ctrl-C does not shorten this.
+- **A line that the troubleshooting log may lack is said** in one line on standard error, with the reason: a command that a rule refused, that no
+  rule judged, that is not recorded, or whose record is missing or lacks its end, which a view then does not count. On macOS and Linux only the first is
+  said, and whatever is written without the process beside the command: after that the screen is the tool's, and a lost line stays unsaid.
+  Lines about the record's own work (its start, a warning about a setting) can be lost without a word on every system.
 - On Linux the exit code of a command is known from kernel 6.15 on; before that its record has no end, and the view counts it
   as one without its exit code, not as a missing one.
 - Nothing ends a typed command: no hang detector, no time limit, no clean-up of what it leaves running.
@@ -247,7 +254,7 @@ writes "The orphan guard is off" with the reason into its troubleshooting log; a
 | `DEVKIT_PURPOSE`, `DEVKIT_REPEATS` | for the record: what the run is for, in a few words, and the id of the run it repeats |
 | `DEVKIT_RUN_FIRST=1` | this run waits before all others ([the short wait](#the-short-wait)) |
 | `DEVKIT_RUN_ROOM` | given to the command: its run has waited for room, so nothing below it does |
-| `DEVKIT_RUN_DISK_WAIT` | for tests only: how long the program they start waits for its small writes and, at the end of a step, for the step's record; it has no effect in any other build |
+| `DEVKIT_RUN_DISK_WAIT` | for tests only: how long the program they start waits for its small writes and, at the end of a step, for the step's record, or at the end of a typed command for its record and lines; it has no effect in any other build |
 | `DEVKIT_RUN_ID`, `DEVKIT_RUN_HELD` | given to the command: the run it belongs to |
 
 `DEVKIT_FRONT_PASSED` tells a front which fronts its call came through. A variable of the tools before this one (`THROTTLE_*`, `HEAVY_*`,
