@@ -12,6 +12,10 @@ fn first_line(s: &str) -> &str {
     s.lines().find(|l| !l.trim().is_empty()).unwrap_or("no output").trim()
 }
 
+/// The next step where a reader doesn't know the form of the register at the base. The branch's own is read strictly, so the usual way there is
+/// a branch whose readers no longer know the form that main has.
+pub const BASE_FIX: &str = "When this branch changes the register's form, both its readers, `parse_with` (tools/paddock-dev/src/gates/register.rs) and `paddock_approvals::parse_gates`, have to know the new form and read main's old form too, here or in a landing before this one.";
+
 /// The register at a revision: `Ok(None)` only when the revision's tree really has no `docs/gates.toml` (it was never made, or deleted).
 /// A register the tree lists but whose contents cannot be read (a `blob:none` clone whose remote cannot be reached, a pruned object)
 /// is an error naming the object and the next step: unreadable is never "absent" (ER-33).
@@ -37,6 +41,9 @@ pub fn register_read(root: &Path, rev: &str) -> Result<Option<String>, String> {
 /// first-parent line that is TOML, and a warning names that commit: so a branch that repairs the register can land. Only that is passed over. A
 /// register whose entries a reader doesn't know is given as it is, because an older one may lack the very list that must not grow.
 ///
+/// Its limit: a list that shrank in the broken version stands here with its old, longer length, and an approval that only the broken version
+/// had counts as unused. The warning says so, and a person compares that by hand.
+///
 /// # Errors
 /// Git can't give the register or its history, or none of its versions is TOML.
 pub fn register_to_compare(root: &Path, rev: &str) -> Result<Option<String>, String> {
@@ -52,7 +59,10 @@ pub fn register_to_compare(root: &Path, rev: &str) -> Result<Option<String>, Str
     // per-item: it ends at the first version that is TOML, and a broken one hardly ever has a second one before it
     for sha in versions.lines() {
         if let Some(text) = register_read(root, sha)?.filter(|text| text.parse::<toml::Table>().is_ok()) {
-            crate::log_text::eline(&format!("::warning::{broken}; compared with the one of {} instead", short(sha)));
+            crate::log_text::eline(&format!(
+                "::warning::{broken}; compared with the one of {} instead. A list that shrank since then can grow back unseen, and an approval that came since then counts as unused: compare both by hand",
+                short(sha)
+            ));
             return Ok(Some(text));
         }
     }

@@ -341,15 +341,14 @@ pub fn evaluate(input: &Input) -> Outcome {
             None
         }
         Err(why) => {
-            if (!reg.ratchet.is_empty() || !all_records.is_empty()) && !input.shallow {
+            // A shallow checkout has a finding of its own, below.
+            if !input.shallow {
                 finding(
                     &mut out,
                     Some(REGISTER),
                     None,
                     "register",
-                    format!(
-                        "not measured: the register at the base revision could not be read, so a ratchet list cannot be compared: {why}"
-                    ),
+                    format!("not measured: the register at the base revision could not be read, so nothing can be compared with it: {why}"),
                     "Fetch the base (git fetch origin main), or pass --base <rev>.",
                 );
             }
@@ -1027,7 +1026,7 @@ mod tests {
             conformance_commands: Ok(r#"["list","commands"]"#.into()),
             dev_commands: ["gates", "gates check"].iter().map(|s| s.to_string()).collect(),
             register_text: register.map(str::to_string),
-            base_register_text: Err("no base".into()),
+            base_register_text: Ok(register.unwrap_or(REG_HEAD).to_string()),
             history: Vec::new(),
             release_tag: None,
             planner,
@@ -1083,7 +1082,7 @@ mod tests {
             conformance_commands: Ok(r#"["list","commands"]"#.into()),
             dev_commands: ["gates", "gates check"].iter().map(|s| s.to_string()).collect(),
             register_text: Some(register.to_string()),
-            base_register_text: Err("no base".into()),
+            base_register_text: Ok(register.to_string()),
             history: Vec::new(),
             release_tag: None,
             planner: &AllMarks,
@@ -1119,7 +1118,7 @@ mod tests {
             conformance_commands: Ok(r#"["list","commands"]"#.into()),
             dev_commands: ["gates", "gates check"].iter().map(|s| s.to_string()).collect(),
             register_text: Some(REG_HEAD.to_string()),
-            base_register_text: Err("no base".into()),
+            base_register_text: Ok(REG_HEAD.to_string()),
             history: Vec::new(),
             release_tag: None,
             planner: &AllMarks,
@@ -1172,7 +1171,7 @@ mod tests {
                 conformance_commands: commands,
                 dev_commands: Default::default(),
                 register_text: Some(REG_HEAD.to_string()),
-                base_register_text: Err("no base".into()),
+                base_register_text: Ok(REG_HEAD.to_string()),
                 history: Vec::new(),
                 release_tag: None,
                 planner: &AllMarks,
@@ -1407,6 +1406,15 @@ mod tests {
             }
         }
         assert!(register::release_refusals(Some(&good), Ok(&good), TAG).is_empty());
+    }
+
+    /// A new `[[report_only]]` entry is compared with the base too, so an unreadable base is said without any ratchet or record.
+    #[test]
+    fn an_unreadable_base_is_said_for_a_register_without_a_ratchet() {
+        let o = run_approvals(REG_HEAD, Err("its file object is missing"), paddock_approvals::Stage::Landing);
+        let said = o.findings.iter().filter(|f| f.id == "register");
+        let said: Vec<&str> = said.map(|f| f.message.as_str()).collect();
+        assert!(said.len() == 1 && said[0].contains("its file object is missing"), "{said:?}");
     }
 
     /// The branch's own register is read strictly: in a form that one of the two readers doesn't know, no approval is judged, and the check, the
@@ -1662,7 +1670,7 @@ mod tests {
         let reg = format!(
             "{REG_HEAD}\n[[ratchet]]\nid = \"C13\"\napp = \"debrief\"\nnot_yet = [\"x\"]\nowner = \"o\"\ntarget = \"debrief-v1.3.0\"\napproved = \"user\"\n"
         );
-        let m = messages(&run(Some(&reg), &[], &[]));
+        let m = messages(&run_approvals(&reg, Err("no base"), paddock_approvals::Stage::Landing));
         assert!(
             m.iter().any(|x| x.contains("not measured: the register at the base revision")),
             "{m:?}"

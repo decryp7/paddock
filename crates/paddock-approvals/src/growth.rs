@@ -33,6 +33,9 @@ pub struct GrowthRecord {
 }
 
 impl GrowthRecord {
+    /// The names a record is written with: every one that [`GrowthRecord::from_table`] reads.
+    pub const NAMES: [&'static str; 5] = ["check", "by", "date", "count", "digest"];
+
     pub(crate) fn from_table(t: &toml::Table) -> Option<GrowthRecord> {
         let text = |k: &str| {
             t.get(k)

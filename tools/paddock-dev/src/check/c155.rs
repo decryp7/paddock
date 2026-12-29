@@ -34,6 +34,7 @@
 use super::baseline::{self, Growth};
 use super::finding::Finding;
 use super::growth_approval::{self, Reverts, Standing, UNDO_NEEDS_THE_USER};
+use super::outcome::Outcome;
 use super::record::Precondition;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
 use crate::host_tests::{Derived, Exception, Exceptions, resolved_covers};
@@ -270,10 +271,13 @@ impl C155 {
                 let added_set: BTreeSet<String> = current_set.iter().filter(|k| !old.contains(*k)).cloned().collect();
                 let stage = ctx.stage();
                 // An approval the merge base's register already carries is spent for the tree that inherits it, never stale (decision 811).
-                let inherited: BTreeSet<String> = growth_approval::register_at_merge_base(ctx, APPROVALS)
-                    .and_then(|t| parse_os_removals(&t).ok())
-                    .map(|r| r.keys().into_iter().collect())
-                    .unwrap_or_default();
+                let inherited = match inherited_approvals(ctx) {
+                    Ok(keys) => keys,
+                    Err(why) => {
+                        out.push(*why);
+                        return;
+                    }
+                };
                 let mut missing = 0;
                 for kv in paddock_approvals::judge_os_removals(register, w.contract, &current_set, &added_set) {
                     let Some(severity) = paddock_approvals::severity(stage, &kv.verdict, true) else {
@@ -332,6 +336,22 @@ impl C155 {
             }
         }
     }
+}
+
+/// The approvals that the merge base's register has.
+///
+/// # Errors
+/// They are not known, so no approval is judged: the finding that refuses the run.
+fn inherited_approvals(ctx: &Ctx) -> Result<BTreeSet<String>, Box<Finding>> {
+    let refused = |why: String, next: &str| {
+        let message = format!("[os-removal] not measured: which approvals {APPROVALS} has at the merge base: {why}");
+        Box::new(Finding::error("C155", RULE, APPROVALS, 1, message, next).with_outcome(Outcome::NotMeasured))
+    };
+    let unread = "Fetch the target branch with its history (`git fetch origin main`) and run this again.";
+    let text = growth_approval::register_at_merge_base(ctx, APPROVALS).map_err(|why| refused(why, unread))?;
+    let form = "Let `paddock_approvals::parse_os_removals` read the form that the merge base has, here or in a landing before this one.";
+    let register = parse_os_removals(&text.unwrap_or_default()).map_err(|why| refused(why.to_string(), form))?;
+    Ok(register.keys().into_iter().collect())
 }
 
 /// The finding for an approval the register no longer needs (it only shrinks, ER-46).

@@ -782,6 +782,12 @@ mod tests {
         let (base, said) = crate::log_text::heard(|| base_register(root, "main"));
         assert_eq!(base.as_deref(), Ok("version = 1\n# whole\n"));
         assert!(said.contains("::warning::") && said.contains("not valid TOML"), "{said}");
+        assert!(said.contains("can grow back unseen"), "{said}");
+        // No version that can be read: an error, and never an empty register.
+        git(root, &["checkout", "-q", "--orphan", "broken"]);
+        git(root, &[&init[..], &["commit", "-q", "-m", "broken from the start"]].concat());
+        let why = base_register(root, "broken").unwrap_err();
+        assert!(why.contains("so is every version before it"), "{why}");
     }
 
     #[test]

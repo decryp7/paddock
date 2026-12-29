@@ -2,6 +2,7 @@
 //! report-only, ratcheted or planned, each with a reason and an owner (no deadline: user decision 526). It is parsed once into typed values;
 //! the rules of §3.1 and §3.2 are checked here, in a pure function of the register text and the history. There is no deadline in the register (user decision 526).
 
+pub use crate::check::base_register::BASE_FIX;
 use paddock_approvals::{Approver, Verdict, date_move_claim};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -296,9 +297,74 @@ pub fn parse_base(src: &str) -> Result<Register, String> {
     if left_out.is_empty() { Ok(r) } else { Err(left_out.join("; ")) }
 }
 
-/// The next step where [`parse_base`] fails. It is refused in a branch before it lands, so the way there is a branch with a reader that no
-/// longer knows the form that main has.
-pub const BASE_FIX: &str = "When this branch changes the register's form, both its readers, `parse_with` (tools/paddock-dev/src/gates/register.rs) and `paddock_approvals::parse_gates`, have to know the new form and read main's old form too, here or in a landing before this one.";
+/// What each table of the register is written with; `None` where the names are the author's own (`[vars]`). A name that isn't here is read by
+/// nobody, and a typing mistake (`[[ratchets]]`, `not_yett`) would take a rule away as quietly as deleting it does.
+const NAMES: [(&str, Option<&[&str]>); 14] = [
+    ("version", None),
+    ("vars", None),
+    ("docs", Some(&["include", "exclude"])),
+    ("measurements", Some(&["files"])),
+    ("harness", Some(&["name", "paths"])),
+    ("not_gated", Some(ENTRY)),
+    ("conditional", Some(ENTRY)),
+    ("report_only", Some(ENTRY)),
+    ("level", Some(ENTRY)),
+    ("planned", Some(&["id", "adr", "reason", "owner", "since", "approved", "review_by"])),
+    ("retired", Some(&["id", "commit", "moved_to"])),
+    (
+        "ignored",
+        Some(&["path", "tests", "gate", "reason", "owner", "since", "approved", "review_by"]),
+    ),
+    (
+        "ratchet",
+        Some(&[
+            "id",
+            "app",
+            "not_yet",
+            "clippy_not_yet",
+            "owner",
+            "target",
+            "blocks_tag",
+            "approved",
+        ]),
+    ),
+    ("defect", Some(&["path", "reason", "owner", "since", "approved", "review_by"])),
+];
+
+/// `review_by` is known only so that [`stamp`] can say why it has to go.
+const ENTRY: &[&str] = &["id", "apps", "level", "reason", "owner", "since", "approved", "review_by"];
+
+/// One error for each name of the register that nobody reads.
+fn unknown_names(table: &toml::Table, errors: &mut Vec<String>) {
+    let all = || {
+        NAMES
+            .into_iter()
+            .chain([("register_growth", Some(&paddock_approvals::GrowthRecord::NAMES[..]))])
+    };
+    for (name, value) in table {
+        let Some((_, known)) = all().find(|(known, _)| known == name) else {
+            let known: Vec<&str> = all().map(|(name, _)| name).collect();
+            errors.push(format!("docs/gates.toml: nobody reads {name}. The names are {}", known.join(", ")));
+            continue;
+        };
+        let Some(known) = known else { continue };
+        let entries = match value {
+            toml::Value::Table(one) if matches!(name.as_str(), "docs" | "measurements") => vec![(format!("[{name}]"), one)],
+            toml::Value::Array(all) => all
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| Some((format!("[[{name}]] #{}", i + 1), e.as_table()?)))
+                .collect(),
+            // Another form: its own reader says so.
+            _ => Vec::new(),
+        };
+        for (at, entry) in entries {
+            for wrong in entry.keys().filter(|k| !known.contains(&k.as_str())) {
+                errors.push(format!("{at}: nobody reads {wrong}. The names are {}", known.join(", ")));
+            }
+        }
+    }
+}
 
 fn parse_with(src: &str, lenient: bool) -> (Register, Vec<String>) {
     let mut errors = Vec::new();
@@ -310,6 +376,7 @@ fn parse_with(src: &str, lenient: bool) -> (Register, Vec<String>) {
     if table.get("version").and_then(|v| v.as_integer()) != Some(1) {
         errors.push("docs/gates.toml: version must be 1".into());
     }
+    unknown_names(&table, &mut errors);
     if let Some(vars) = table_of(&table, "vars", &mut errors) {
         for (name, value) in vars {
             match value.as_str() {
@@ -831,7 +898,6 @@ paths = ["scripts/vm-smoke/**"]
 
 [[not_gated]]
 id = "C13"
-scope = "apps"
 apps = ["dyno"]
 reason = "missing disallowed-methods"
 owner = "ADR 0060 WP-4"
@@ -1213,7 +1279,6 @@ approved = "user"
         assert!(parse(&good).1.is_empty());
     }
 
-    /// A version of the history that can't be compared hides no move, and an approval in its commit counts.
     /// The approvals have a reader of their own ([`paddock_approvals::parse_gates`]): what it can't read, this one refuses too.
     #[test]
     fn a_form_that_the_approvals_do_not_know_is_an_error_here_too() {
@@ -1238,11 +1303,46 @@ approved = "user"
             "[[retired]]\n[retired.x]",
             "retired = 3",
         ] {
-            let wrong = !form.contains("[[");
-            assert_eq!(parse(&format!("version = 1\n{form}\n")).1.len(), usize::from(wrong), "{form}");
+            assert_eq!(parse(&format!("version = 1\n{form}\n")).1.len(), 1, "{form}");
         }
     }
 
+    /// A name that nobody reads, at the top or in an entry of any table, is an error that names it.
+    #[test]
+    fn a_name_that_nobody_reads_is_an_error() {
+        for (table, wrong) in [
+            ("ratchets", "ratchets"),
+            ("ratchet", "not_yett"),
+            ("register_growth", "bye"),
+            ("ignored", "test"),
+        ] {
+            let text = format!("version = 1\n[[{table}]]\n{wrong} = [\"x\"]\n");
+            let errors = parse(&text).1;
+            assert!(
+                errors.iter().any(|e| e.contains(&format!("nobody reads {wrong}."))),
+                "{table}: {errors:?}"
+            );
+        }
+        for (table, known) in NAMES {
+            if known.is_some() {
+                let head = if matches!(table, "docs" | "measurements") {
+                    format!("[{table}]")
+                } else {
+                    format!("[[{table}]]")
+                };
+                let errors = parse(&format!("version = 1\n{head}\nzz = 1\n")).1;
+                assert!(errors.iter().any(|e| e.contains("nobody reads zz.")), "{table}: {errors:?}");
+            }
+        }
+        // The tag that such a list held is refused, not let through.
+        let mistyped = RATCHET.replace("[[ratchet]]", "[[ratchets]]");
+        assert_ne!(mistyped, RATCHET);
+        assert!(!release_refusals(Some(&mistyped), Ok(RATCHET), "debrief-v1.3.0").is_empty());
+        // Main's list with a name that nobody reads can't be compared.
+        assert!(parse_base(&RATCHET.replace("not_yet", "not_yett")).is_err());
+    }
+
+    /// A version of the history that can't be compared hides no move, and an approval in its commit counts.
     #[test]
     fn a_target_that_moves_across_a_broken_version_is_seen() {
         let moved = RATCHET.replace("debrief-v1.2.0", "debrief-v1.3.0");

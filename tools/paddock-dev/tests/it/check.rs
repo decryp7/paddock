@@ -1242,6 +1242,7 @@ fn the_shared_file_list_is_what_git_tracks_and_untracked_files_come_by_a_second_
     let r = left_out(None);
     let line = r.left_out().unwrap();
     assert!(line.contains(&format!(": {}. Next: `git -C ", want.join(", "))), "{line}");
+    assert!(line.contains(" add -N -- <file>`"), "a name that begins with a dash: {line}");
     let mut add = vec!["-C", d.path().to_str().unwrap(), "add", "-N", "--"];
     add.extend(r.new_files.iter().map(String::as_str));
     git(d.path(), &add);

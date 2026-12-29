@@ -16,6 +16,8 @@ Conventional Commits; one semver tag for the whole repo.
   next step. Before, the release check compared with an empty list, a ratchet could grow unseen, and an approval that was used up could count again.
 - The branch's own register is refused when a table or a list in it has another form than its readers know, such as `[defect]` for `[[defect]]` or `not_yet = "x"`. Before, one such table let every entry
   without `approved` pass `./dev gates check`. `./dev gates list` names what it left out.
+- A name that nobody reads is refused too, at the top of the register and in every entry: `[[ratchets]]` or `not_yett` took a list away as quietly as deleting it, and the tag it held went through.
+- A base that can't be read is said by `./dev gates check` for every register, also one without a ratchet. C155 refuses when it can't read which approvals main has.
 
 ### The code of the old landing is gone (roadmap 1556)
 

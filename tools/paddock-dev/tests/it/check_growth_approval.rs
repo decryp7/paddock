@@ -412,7 +412,7 @@ fn a_spent_record_a_branch_inherits_by_merging_main_is_not_stale_either() {
 /// knows are said, and then no record counts, neither for growth nor as a stale one.
 #[test]
 fn a_base_register_that_cannot_be_read_uses_nothing_up_in_silence() {
-    let run = |main_gates: &str, grown: bool| {
+    let findings = |main_gates: &str, grown: bool| {
         let d = main_with_spent_record();
         write(d.path(), "docs/gates.toml", main_gates);
         git(d.path(), &["add", "."]);
@@ -427,8 +427,9 @@ fn a_base_register_that_cannot_be_read_uses_nothing_up_in_silence() {
         git(d.path(), &["add", "."]);
         git(d.path(), &["commit", "-q", "-m", "topic"]);
         let found = c173_run(d.path()).into_iter().filter(|f| f.severity == Severity::Error);
-        found.map(|f| f.message).collect::<Vec<_>>()
+        found.collect::<Vec<_>>()
     };
+    let run = |gates: &str, grown: bool| findings(gates, grown).into_iter().map(|f| f.message).collect::<Vec<_>>();
     let no_toml = format!("{}\n[[", spent_record());
     assert_eq!(run(&no_toml, false), Vec::<String>::new(), "the branch that repairs it lands");
     let used = run(&no_toml, true);
@@ -438,10 +439,16 @@ fn a_base_register_that_cannot_be_read_uses_nothing_up_in_silence() {
     );
     let other_form = format!("defect = 3\n{}", spent_record());
     for grown in [true, false] {
-        let said = run(&other_form, grown);
+        let said = findings(&other_form, grown);
         assert!(
-            said.len() == 1 && said[0].contains("not measured") && said[0].contains("is not an array of tables"),
+            said.len() == 1 && said[0].message.contains("not measured") && said[0].message.contains("is not an array of tables"),
             "{grown}: {said:?}"
+        );
+        // The record is there already, and a fetch changes nothing.
+        assert!(said[0].fix.contains("both its readers"), "{grown}: {said:?}");
+        assert!(
+            !said[0].fix.contains("The user records it") && !said[0].fix.contains("git fetch"),
+            "{said:?}"
         );
     }
 }
