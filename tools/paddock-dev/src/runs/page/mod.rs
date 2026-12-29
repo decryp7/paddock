@@ -39,7 +39,7 @@ const FRAME: Frame = Frame {
     look: include_str!("../page.css"),
     script: Some(Script {
         text: include_str!("../page.js"),
-        sha256: "7ViWe/pctPJU1VsAVgdqKd4tYzpwAF50RTsT5OsyDdo=",
+        sha256: "WV1u+lgAV+NBa9fuUm0piAe/uplRlmAa2V/yaRUP6C4=",
     }),
 };
 

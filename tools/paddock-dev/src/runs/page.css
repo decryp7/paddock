@@ -134,5 +134,5 @@ footer p { max-width: 110ch; }
   .ln .r.mut:not(:empty)::before { content: "+ "; }
   .step .nme { padding-left: 14px; }
 }
-@media (hover: none) { summary { min-height: 44px; } .tools input, .seg button { height: 44px; min-width: 44px; } .go a { display: inline-flex; align-items: center; min-height: 44px; } }
+@media (hover: none) { summary { min-height: 44px; } .tools input, .seg button { height: 44px; min-width: 44px; } .tools input { font-size: 16px; } .go a { display: inline-flex; align-items: center; min-height: 44px; } }
 @media (forced-colors: active) { .bar, .part i, .no { forced-color-adjust: none; } }

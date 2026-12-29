@@ -232,7 +232,9 @@ impl Outcome {
             Outcome::Failed => look::FAILED,
             Outcome::NotMeasured => look::NOT_MEASURED,
             Outcome::NotKnown(_) => look::NOT_KNOWN,
-            Outcome::DidNotRun(_) => look::SKIPPED,
+            Outcome::DidNotRun(Ok(_)) => look::SKIPPED,
+            // conformance: dropped-error — the reason stands on the page beside the mark; the mark says that nobody knows whether that is right
+            Outcome::DidNotRun(Err(_)) => look::NOT_KNOWN,
             Outcome::Cancelled => look::CANCELLED,
             Outcome::Open => look::OPEN,
         }
@@ -761,7 +763,7 @@ mod tests {
             Outcome::Failed,
             Outcome::NotMeasured,
             Outcome::NotKnown(Shown::default()),
-            Outcome::DidNotRun(Err("no reason".into())),
+            Outcome::DidNotRun(Ok("left out".into())),
             Outcome::Cancelled,
             Outcome::Open,
         ];
@@ -962,6 +964,12 @@ mod tests {
         );
         assert_eq!(ended(vec![skipped()]), Err("none of its jobs ran".into()));
         assert_eq!(ended(Vec::new()), Err("none of its jobs ran".into()));
+    }
+
+    #[test]
+    fn a_job_that_did_not_run_looks_unknown_when_nobody_knows_why() {
+        assert_eq!(Outcome::DidNotRun(Ok("left out".into())).look(), look::SKIPPED);
+        assert_eq!(Outcome::DidNotRun(Err("no reason".into())).look(), look::NOT_KNOWN);
     }
 
     #[test]

@@ -504,7 +504,11 @@ fn job_row(report: &Report, clock: Clock, at: usize, scale: Scale, form: Form) -
     let links = report.chain.as_ref().ok().map(|c| c.links.as_slice()).unwrap_or_default();
     let nth = links.iter().position(|l| l.job.0 == at);
     let number = nth.map(|n| with("span", "no", words((n + 1).to_string()))).unwrap_or_default();
-    let name = [mark(&job.outcome), number, with("span", "x", said(&name_of(job)))];
+    let name = [
+        mark(&job.outcome, job.outcome.look()),
+        number,
+        with("span", "x", said(&name_of(job))),
+    ];
     let class = match (&job.outcome, nth) {
         (Outcome::Failed, _) => "bad",
         (_, Some(_)) => "p",
@@ -669,7 +673,9 @@ fn step_row(step: &Step, name: Html, scale: Scale, waits: &[(Micros, Micros)]) -
     let sign = if step.outcome == Outcome::Passed {
         Html::new()
     } else {
-        mark(&step.outcome)
+        // The server gives no reason for any step that was left out, so that is nothing to look into.
+        let left_out = matches!(step.outcome, Outcome::DidNotRun(_));
+        mark(&step.outcome, if left_out { look::SKIPPED } else { step.outcome.look() })
     };
     let name = [sign, with("span", "x", name)];
     let failed = step.outcome == Outcome::Failed;
@@ -698,9 +704,9 @@ fn step_row(step: &Step, name: Html, scale: Scale, waits: &[(Micros, Micros)]) -
 }
 
 /// The sign of an ending, and its word for whoever can't see the colour.
-fn mark(outcome: &Outcome) -> Html {
+fn mark(outcome: &Outcome, look: &'static str) -> Html {
     let word = with("span", look::FOR_READER, words(outcome.word()));
-    with("span", &format!("ico {}", outcome.look()), [icon(outcome.look()), word])
+    with("span", &format!("ico {}", look), [icon(look), word])
 }
 
 #[cfg(test)]

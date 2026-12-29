@@ -272,7 +272,7 @@ fn the_script_is_the_one_that_the_page_allows_and_finds_what_it_looks_for() {
     let real = crate::ci_old_versions::base64(&sha2::Sha256::digest(script.text));
     assert_eq!(
         script.sha256, real,
-        "src/runs/page.js was changed: write this number into page/mod.rs"
+        "src/runs/page.js was changed: try find, the filters and zoom by hand in a browser, for no test does that; then write this number into page/mod.rs"
     );
     for never in ["innerHTML", "eval", "http", "fetch", "</", "<!--"] {
         assert!(!script.text.contains(never), "{never}");
@@ -613,4 +613,22 @@ fn a_page_shows_its_times_by_the_clock_it_is_given_and_says_which() {
     let zone = jiff::tz::TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").unwrap();
     assert_eq!(Clock::at(&zone, TEN), clock(1, 0));
     assert_eq!(Clock::at(&zone, TEN - 180 * 24 * 3600 * S), clock(2, 0));
+}
+
+/// Nobody knows why such a job did not run. Of a step that is always so, and a sign at each would hide the job.
+#[test]
+fn a_job_that_nobody_can_explain_has_the_sign_for_it_and_its_steps_have_not() {
+    let mut r = green();
+    let left_out = || Outcome::DidNotRun(Err("not said".into()));
+    let signs = |r: &Report| whole(r).matches("ico c-unknown").count();
+    r.jobs[1].steps.push(Step {
+        name: "Build it".into(),
+        outcome: left_out(),
+        started: Ok(None),
+        ended: Ok(None),
+    });
+    assert_eq!(signs(&r), 0);
+    assert!(whole(&r).contains("ico c-skipped"), "control");
+    r.jobs[1].outcome = left_out();
+    assert_eq!(signs(&r), 1);
 }

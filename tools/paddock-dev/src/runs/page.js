@@ -86,12 +86,13 @@
     }
     for (const lane of lanes) lane.hidden = some && !rows.some((r) => !r.e.hidden && lane.contains(r.e));
     const left = rows.filter((r) => !r.e.hidden).length;
-    said.textContent = !some ? '' : left ? `${left} of ${rows.length} shown` : 'Nothing here fits.';
+    const where = kind === kinds[0] ? 'job or step' : `row under "${kind[0]}"`;
+    said.textContent = !some ? '' : left ? `${left} of ${rows.length} rows` : `No ${where} has this in its name.`;
     for (const [n, b] of [...choose.children].entries()) b.setAttribute('aria-pressed', kinds[n] === kind);
   };
   for (const k of kinds) {
     const fits = rows.filter(k[1]).length;
-    button(choose, `${k[0]} ${fits}`, '', () => {
+    button(choose, k === kinds[0] ? k[0] : `${k[0]} ${fits}`, '', () => {
       kind = k;
       show();
     }).disabled = !fits;
