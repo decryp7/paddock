@@ -39,9 +39,8 @@ Commands:
   branches           Pushed branches (user decision 423)
   land               Land green branches on main, one by one in the order given, each merging the newest main (user decision 758): fetch; merge main into a branch that lacks it (merge check, push check with main's tool binary and its self-check rows with the merged tree's own tool, a fast-forward push of the branch); rule 54 and landing-held with the merged tree's own tool (decision 766 a); reuse the green landing verdict of the exact head or dispatch ONE full ci.yml run and wait on it (an infrastructure fault is rerun once, any other red stops); rule 54 once with the gates landing-held will hold; landing-held; a fast-forward push of main confirmed with ls-remote; the counting run's fix items; the landed worktrees dropped; the remote refs left listed for your delete script. It never forces, never deletes a ref and stops at the first red, refusal or step it cannot measure, touching nothing more; a branch that conflicts with main is skipped (the landing worktree left clean) and the queue goes on (decision 772 b). Every step writes start and end events (UTC, one id) to `<git common dir>/paddock-pre-push/land/<run id>/events.clef` beside each step's log. Exit 0 all landed (or planned), 4 some skipped and nothing red, 5 red or refused, 6 not measured. A landing never waits for the nightly (decision 926 of 2026-12-23). Needs GITEA_TOKEN (write scope) in the environment
   gen                Generated and pinned files (ER-40): the registry docs/generators.toml and the checks it declares
-  hook               Claude Code hooks (ADR 0083). Run by the installed copy, never through `./dev`
   setup              Make a new or moved development PC ready by configuration alone (ER-62): the site settings from Gitea's repository variables, the S3 keys, the worktree root, the git hooks, then a checklist of the S3 probe, the disk, the load. `--check` only verifies
-  hooks              Put the hook binary and its shim in place
+  hooks              Put git's pre-push hook, the tool it asks and the script launcher in place
   runs               Runs drawn as timelines (decision 834 of 2026-12-20): one trace file per run, from data we already have
 
 Options:
@@ -3049,27 +3048,6 @@ Options:
       --base <BASE>    The revision the change is measured against (its merge base with HEAD, working tree included) [default: origin/main]
   -h, --help           Print help
 
-=== hook
-Claude Code hooks (ADR 0083). Run by the installed copy, never through `./dev`
-
-Usage: dev hook [OPTIONS] <COMMAND>
-
-Commands:
-  pre-tool-use  The PreToolUse guard: reads one tool call as JSON on standard input, prints a deny decision or nothing. Exit 0 always
-
-Options:
-      --json  Write exactly one JSON object to standard output (errors included)
-  -h, --help  Print help
-
-=== hook pre-tool-use
-The PreToolUse guard: reads one tool call as JSON on standard input, prints a deny decision or nothing. Exit 0 always
-
-Usage: dev hook pre-tool-use [OPTIONS]
-
-Options:
-      --json  Write exactly one JSON object to standard output (errors included)
-  -h, --help  Print help
-
 === setup
 Make a new or moved development PC ready by configuration alone (ER-62): the site settings from Gitea's repository variables, the S3 keys, the worktree root, the git hooks, then a checklist of the S3 probe, the disk, the load. `--check` only verifies
 
@@ -3086,12 +3064,12 @@ Options:
   -h, --help                       Print help
 
 === hooks
-Put the hook binary and its shim in place
+Put git's pre-push hook, the tool it asks and the script launcher in place
 
 Usage: dev hooks [OPTIONS] <COMMAND>
 
 Commands:
-  install           Copy this binary to <git-common-dir>/paddock/hooks/ and write the shim tools/githooks/claude-pre-tool-use
+  install           Install git's pre-push hook, and copy this binary to <git-common-dir>/paddock/hooks/, which that hook asks for main's tool
   install-launcher  Copy scripts/run-latest.sh to <PADDOCK_DEV_HOME or ~/.paddock-dev>/bin/run-latest.sh, stamped with its source
   main-tool         Print the path of the tool built from origin/main. It builds nothing. The pre-push hook asks for it before it lets a red proof (measure/*) through
 
@@ -3100,7 +3078,7 @@ Options:
   -h, --help  Print help
 
 === hooks install
-Copy this binary to <git-common-dir>/paddock/hooks/ and write the shim tools/githooks/claude-pre-tool-use
+Install git's pre-push hook, and copy this binary to <git-common-dir>/paddock/hooks/, which that hook asks for main's tool
 
 Usage: dev hooks install [OPTIONS]
 

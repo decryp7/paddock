@@ -5,7 +5,7 @@ Dyno watches your PC and, when you ask, manages its power and nothing else ([ADR
 (`crates/dyno-plugin-api`, `crates/dyno-plugin-host`), a Tauri 2 shell (`app/src-tauri`) and an Angular UI
 (`app/src`). See README.md for what it does and `docs/adr/` for why it is built this way.
 
-<!-- paddock:block rules rev=4166e209 -->
+<!-- paddock:block rules rev=06aa611a -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -52,7 +52,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
    container of the user's, and Docker was down for about 15 minutes.
     Fixtures recorded from live APIs or CI are scrubbed of names, emails, avatars and hostnames at capture; a check fails on real-looking values (ER-14; 2026-11-12). Paddock's check C110 does this.
 8. **Every lesson goes into [lessons.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/lessons.md)**, every rule here; no `Co-Authored-By` or AI attribution anywhere.
-    Hooks and gates are never bypassed: no `--no-verify`, `-n`, `LEFTHOOK=0` or `LEFTHOOK_EXCLUDE`; fix the failure or stop and report (ER-39; the worktree-guard hook refuses these for agents; 2026-11-12). Generated files (SVGs, lockfiles, synced copies) are regenerated from their source, never hand-edited, and CI checks they match (ER-40). Checks run on every change that could bring in their class, not only when their own files change; conformance runs on every change: CI plans its job for every change (`conformance always runs` in `./dev plan`), and the push gate runs the conformance row and the conformance tests on every push (ER-41; user, 2026-11-14).
+    Hooks and gates are never bypassed: no `--no-verify`, `-n`, `LEFTHOOK=0` or `LEFTHOOK_EXCLUDE`; fix the failure or stop and report (ER-39; the rule `no-hook-bypass` of `.agent-commands.toml` refuses these for agents; 2026-11-12). Generated files (SVGs, lockfiles, synced copies) are regenerated from their source, never hand-edited, and CI checks they match (ER-40). Checks run on every change that could bring in their class, not only when their own files change; conformance runs on every change: CI plans its job for every change (`conformance always runs` in `./dev plan`), and the push gate runs the conformance row and the conformance tests on every push (ER-41; user, 2026-11-14).
 9. **Releases only from a tag in CI**, never from a local machine; a local build for the user to try is fine but is never
    published. Never tag a `[skip ci]` commit.
     A tag or landing counts only a complete CI run on that exact commit, not a skipped run, a failed-only rerun or an in-place retry; `./dev ci verdict` is the one reader (ER-15; 2026-11-12). One retry is accepted: a job whose first attempt is a proven lost report, i.e. the attempt's own step records all say success, its own log has no `Failure - `/`Job failed` line and ends with the container clean-up, yet the job was marked failed (the runner's final report was lost); the reader reads that proof from the attempt and prints one `::notice::` line per job, and a failing, cancelled or missing step or an unreadable log still blocks (user decision 137, 2026-11-28). A job that failed with its log missing, or with its log and the server's step records both showing every step passed (runs 9502 and 9501: the work finished, the result or log was lost) is read through its own result record, the artifact `job-record-<job>-a<attempt>` that the `job-record` action (the last step of every graded job of ci.yml) uploads: a record whose job status and every recorded step are success counts as a proven lost report (one `::notice::` line; for the deciding run and a trial as well as for an earlier attempt), a record with a failing step is red, a record that is missing, expired or unreadable stays not measured, and a log that shows a failure is never overridden by a record (user decision 172, 2026-11-29; `ci_runs/job_record.rs`).
@@ -367,9 +367,9 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     membership, never by parent pids alone. Kills go through `paddock_proc` (`kill_tree`, `end`, `ask`, `terminate`,
     `Supervised`). Clippy's `disallowed-methods` (lint/clippy.toml: `libc::kill`, `libc::killpg`, nix's `kill`/`killpg`,
     sysinfo's `Process::kill`/`kill_with`) and conformance check C53 (`taskkill`, kill commands, `Stop-Process`,
-    `TerminateProcess`, `TerminateJobObject`, open ADR 0033 follow-ups) enforce it; for an agent's own Bash commands the
-    blocking hook `.claude/hooks/kill-guard.sh` does, once it is wired in the main checkout's `.claude/settings.json` (`pkill`,
-    `killall`, `fuser -k`, `xargs kill` and a `kill` of a pid it cannot prove is the agent's own are refused). ADR
+    `TerminateProcess`, `TerminateJobObject`, open ADR 0033 follow-ups) enforce it; for an agent's own shell
+    commands the rule `no-foreign-kill` of `.agent-commands.toml` does (`pkill`, `killall`, `fuser -k`, `xargs kill` and a
+    `kill` of a pid it cannot prove is the agent's own are refused). ADR
     [0033](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/adr/0033-processes-by-identity-never-by-a-bare-pid.md); ADR [0023](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/adr/0023-tests-never-free-a-port-they-probe.md)
     is the same rule for ports.
     A discovery file, a file that names a pid or a port (Dyno's `agent.json`), is only a hint: act on it only after a held

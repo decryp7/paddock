@@ -56,7 +56,6 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("pre_push/tests/worktrees.rs", IN_PLACE, 2, "a unit test's own temp folders"),
     ("wait_lock.rs", IN_PLACE, 1, "a unit test's own temp folder"),
     ("worktree/inventory.rs", IN_PLACE, 2, "unit tests' own temp folders"),
-    ("hook/install.rs", IN_PLACE, 1, "a unit test's own temp folder"),
     (
         "safe_remove/guard.rs",
         EMPTY,

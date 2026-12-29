@@ -56,10 +56,6 @@ const NAMED: &[(&str, &str)] = &[
         "apps/pitcrew/scripts/windows-retire-legacy-runner.ps1",
         "started by the user by hand; no job runs it",
     ),
-    (
-        ".claude/hooks/no-local-installs.test.sh",
-        "shows that the hook sees through the alias",
-    ),
     ("conformance/src/checks/C113-timing-jobs.mjs", "constants of its own"),
     ("conformance/test/c115-scoped-cleanup.test.mjs", "a file name as an example"),
     ("conformance/test/ci-actions.test.mjs", "checks that no app has its own copy"),

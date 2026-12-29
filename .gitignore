@@ -47,7 +47,6 @@ node_modules
 /crates/paddock-setup/nsis/test/*.exe
 /engineering-playbook/
 /.claude/hooks/__pycache__/
-/.claude/hooks/lib/__pycache__/
 # A person's own settings of Claude Code, which can hold secrets, and the new ones before they take that place (`./dev next settings`).
 /.claude/settings.local.json
 /.claude/new.json

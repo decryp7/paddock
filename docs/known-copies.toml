@@ -1359,13 +1359,6 @@ canonical = "tools/paddock-dev"
 paths = ["tools/paddock-dev/src/places.rs"]
 status = "built"
 
-  [[mechanism.copy]]
-  paths = [".claude/hooks/lib/paddockpaths.py"]
-  symbols = ["text:worktreeRoot", "text:PADDOCK_DEV_TARGETS", "text:dev_targets_of"]
-  owner = "paddock"
-  delete_by = "v0.5.0"
-  note = "The guard hooks' copy (dev_targets_of, dev_targets, main_checkout): Python, because the hooks run before any binary is built; scripts call `./dev places` instead. .claude/hooks/paddockpaths-parity.test.sh runs both on one table (named, root-level, relative, `..`, blank and whitespace values). Goes when the guards move onto `./dev hook pre-tool-use` (ADR 0083)."
-
 # =====================================================================================================================
 # The npm audit report reader (`npm audit --json` text to advisories, and "did not look" cases)
 # =====================================================================================================================

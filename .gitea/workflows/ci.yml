@@ -838,9 +838,9 @@ jobs:
         name: new-app templates
         run: ./dev ci run tools scripts --kind test
 
-      # The agent hooks' tests (.claude/hooks/*.test.sh, with the rule-55 parity test of places.rs against lib/paddockpaths.py).
+      # The agent hooks' tests (.claude/hooks/*.test.sh).
       # Blocking since its first green run on the real tree, ci.yml run 9030 (b3ad2dd2d, 2026-11-25; ER-41).
-      # A change under .claude/hooks/, places.rs or docs/known-copies.toml marks this job.
+      # A change under .claude/hooks/ marks this job.
       - env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         name: Hooks tests

@@ -16,9 +16,7 @@
 //! user's own VMs must never be targeted by accident). On Windows `--pinned` is refused: nothing runs it there (its callers are
 //! the Mac host's VM scripts) and Windows has no fixed system folder to take git from.
 //! Each fails closed with the next step when it cannot be derived. Nothing is created here: the caller says what it asks for
-//! ([`For`]), and makes its folder itself. The one other copy of the rule is the hooks'
-//! `.claude/hooks/lib/paddockpaths.py` (hooks run before any binary is built; docs/known-copies.toml, `dev-places`;
-//! .claude/hooks/paddockpaths-parity.test.sh runs both on one table). The layout itself is described once, in docs/dev-setup.md.
+//! ([`For`]), and makes its folder itself. The layout itself is described once, in docs/dev-setup.md.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::kept_names::For;
@@ -172,7 +170,7 @@ pub fn local_tool(from: &Path, env: &dyn Fn(&str) -> Option<String>, name: &str,
     Some(kept.join(name).with_extension(std::env::consts::EXE_EXTENSION))
 }
 
-/// The pure rule (the hooks' copy is `paddockpaths.dev_targets_of`, heavy's is `heavy::capture::dev_targets_of`): the named folder
+/// The pure rule: the named folder
 /// (absolute, not `/`, no `..`), else the parent of the worktree root (absolute, no `..`, and the parent is not `/`); a trailing `/` is dropped.
 fn dev_targets_of(set: Option<String>, worktree_root: Option<PathBuf>) -> Result<PathBuf, CliError> {
     let (path, from) = match (set, worktree_root) {

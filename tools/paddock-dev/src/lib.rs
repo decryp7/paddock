@@ -10,7 +10,7 @@
 //! - `check run`: the host of the repository checks in Rust, C39 and C53 first ([`check`], RT-5);
 //! - `check ipc-endpoints`: C102, the register of every listen site and the ratchet of connection endings
 //!   ([`ipc_endpoints`], ADR 0072);
-//! - `hook pre-tool-use` and `hooks install`: Claude Code's PreToolUse guard and its installer ([`hook`], ADR 0083);
+//! - `hooks install`: git's pre-push hook and the tool of main that it asks ([`hook`]);
 //! - `merge check`: did a merge silently drop one side's hunks or tests? ([`merge_check`], ADR 0089 outcomes);
 //! - `gen check`: the checks of the generated and pinned files a change touches, from `docs/generators.toml`
 //!   ([`generators`], ER-40); `merge check` runs the ones a merge makes due;

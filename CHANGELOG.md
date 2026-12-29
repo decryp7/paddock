@@ -13,6 +13,8 @@ Conventional Commits; one semver tag for the whole repo.
   landing still goes first. The lock around the CI runs of a train is gone, with `scripts/train-ci-hold.sh`, `scripts/vm-lock.sh`, `scripts/vm-lock-run.sh` and the setting
   `PADDOCK_TRAIN_CI_LOCK_ROOT`. Only its dispatch token makes a run a landing, never the name of its branch.
 - The artifact `plan-record` of a CI run holds the scope line of its plan and nothing else. The list of what a change reaches, which nothing has read since the weekly comparison went, is gone.
+- The seven Python guards in `.claude/hooks` and `./dev hook pre-tool-use` with its shim are gone. The rules in `.agent-commands.toml`, which `run` judges, have refused the same commands since
+  29 December. The reminder about a recurring class at the end of a turn, git's pre-push hook and `./dev hooks install` stay.
 
 ### A proof with a guard taken out doesn't run on the Mac (roadmap 1556)
 

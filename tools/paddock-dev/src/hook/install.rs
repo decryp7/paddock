@@ -1,16 +1,13 @@
-//! `dev hooks install`: put the guard binary and its shim where Claude Code's hook finds them (ADR 0083 §2, plan RT-4).
+//! `dev hooks install`: puts git's pre-push hook in place, and beside it the tool of main that looks at a red proof (`measure/*`).
 //!
-//! The hook must not run through the `./dev` wrapper (150 ms or more per call, a cargo build on a cache miss). So the binary is
-//! copied to `<git-common-dir>/paddock/hooks/paddock-dev`, one copy for every worktree of the repository, by an atomic rename
-//! so a running hook never sees half a file. A stamp beside it says which sources it was built from.
+//! The hook asks that tool where main's is ([`crate::cmd`]'s `hooks main-tool`), because a red proof may have guards taken out of its
+//! own. So the binary is copied to `<git-common-dir>/paddock/hooks/paddock-dev`, one copy for every worktree of the repository, by an
+//! atomic rename so that nobody sees half a file. A stamp beside it says which sources it was built from.
 //!
 //! A binary is installed only when it was built from `origin/main` (its embedded input hash, `dev self hash`, equals the hash
-//! of the inputs at that revision), so a branch's half-built rules never guard everyone; `--local` installs any binary and the
-//! stamp says so. The shim `tools/githooks/claude-pre-tool-use` is POSIX `sh` (bootstrap exception: it must run before any
-//! binary exists). It is a tracked file and `install` never writes it: this module holds the same text (a test compares them)
-//! and install warns when the checkout's copy is missing or differs. Install does not touch git's configuration either:
-//! `core.hooksPath` would silently switch off `.git/hooks/commit-msg` (the ER-5 trailer and subject-length guard), so setting it
-//! is left to the tracked-hooks change of ADR 0038.
+//! of the inputs at that revision), so that a branch's half-built tool never judges every push; `--local` installs any binary and the
+//! stamp says so. Install does not set `core.hooksPath`: that would silently switch off `.git/hooks/commit-msg` (the ER-5 trailer and
+//! subject-length guard), so setting it is left to the tracked-hooks change of ADR 0038.
 
 use crate::input_hash::{self, EMBEDDED, Exec, Real};
 use clap::Args;
@@ -19,10 +16,6 @@ use paddock_env::{There, there};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
-/// The text of the shim `tools/githooks/claude-pre-tool-use`.
-pub const SHIM: &str = include_str!("claude-pre-tool-use.sh");
-/// The shim's place in the repository (a tracked file).
-pub const SHIM_PATH: &str = "tools/githooks/claude-pre-tool-use";
 /// The text of the tracked git hook `tools/githooks/pre-push`, which `install` puts in the shared hooks folder (user, 2026-11-29: lefthook
 /// skips a pre-push hook whose own file list is empty, so the push gate is git's hook itself).
 pub const PRE_PUSH: &str = r#"#!/bin/sh
@@ -103,12 +96,13 @@ REFS
 "#;
 /// Its place in the repository (a tracked file; a test compares it with [`PRE_PUSH`]).
 pub const PRE_PUSH_PATH: &str = "tools/githooks/pre-push";
-/// The folder of tracked hook scripts.
-pub const HOOKS_DIR: &str = "tools/githooks";
-/// The installed binary's file name.
-pub const BIN_NAME: &str = if cfg!(windows) { "paddock-dev.exe" } else { "paddock-dev" };
 /// The stamp's file name.
 pub const STAMP_NAME: &str = "paddock-dev.stamp.json";
+
+/// The installed binary's file name.
+fn bin_name() -> String {
+    format!("paddock-dev{}", std::env::consts::EXE_SUFFIX)
+}
 
 /// Arguments of `hooks install`.
 #[derive(Args)]
@@ -153,7 +147,7 @@ pub fn is_installed(exec: &dyn Exec, root: &Path) -> bool {
     // What cannot be looked at is not known to be installed: it is installed again, which says why it cannot.
     // conformance: dropped-error — as the line above says
     matches!(PrePush::of(&hooks.join("pre-push")), Ok(PrePush::Ours))
-        && matches!(there(dir.join(BIN_NAME).metadata()), There::Yes(m) if m.is_file())
+        && matches!(there(dir.join(bin_name()).metadata()), There::Yes(m) if m.is_file())
         && stamp.is_some_and(|s| EMBEDDED.is_some_and(|h| s["hash"].as_str() == Some(h)))
 }
 
@@ -183,7 +177,7 @@ pub fn command(a: &InstallArgs) -> Result<Report, CliError> {
     let cwd = crate::repo_root::here()?;
     let root = match &a.root {
         Some(r) => r.clone(),
-        // A bare repository has no top level: its own folder is the root then (the shim and the binary live in it).
+        // A bare repository has no top level: its own folder is the root then (the binary lives in it).
         None => match Real.run("git", &["rev-parse", "--show-toplevel"], &cwd, None) {
             Ok(top) => PathBuf::from(top.trim()),
             Err(e) => {
@@ -307,16 +301,6 @@ pub fn pre_push_warning(exec: &dyn Exec, root: &Path) -> Option<String> {
     ))
 }
 
-/// What the tracked shim looks like in the checkout `install` ran in.
-fn shim_state(root: &Path) -> &'static str {
-    match there(std::fs::read_to_string(root.join(SHIM_PATH))) {
-        There::Yes(t) if t == SHIM => "current",
-        There::Yes(_) => "differs",
-        There::No => "missing",
-        There::NotKnown(_) => "cannot be read",
-    }
-}
-
 /// The merge driver of `docs/lessons.md` (`merge=lessons` in .gitattributes): its configuration key and value. The value is relative
 /// to the folder git runs the merge in, which is a worktree's top folder, where the tracked `./dev` wrapper is.
 pub const LESSONS_DRIVER: (&str, &str) = (crate::git::LESSONS_DRIVER_KEY, "./dev merge lessons-driver %O %A %B");
@@ -337,8 +321,8 @@ pub const RERERE: [(&str, &str); 2] = [("rerere.enabled", "true"), ("rerere.auto
 
 /// Copies `exe` to the common git folder and writes the stamp beside it, and sets the one git configuration the repository needs,
 /// the merge driver of the lessons file ([`LESSONS_DRIVER`]; a union merge dropped a blank line four times, so a clone without the
-/// driver falls back to git's plain merge, which conflicts, never to a silent drop). Not written: a file of the checkout (the shim is
-/// tracked; a missing or different one is a warning) and `core.hooksPath` (it would switch off `.git/hooks/commit-msg`, the ER-5
+/// driver falls back to git's plain merge, which conflicts, never to a silent drop). Not written: a file of the checkout
+/// and `core.hooksPath` (it would switch off `.git/hooks/commit-msg`, the ER-5
 /// guard; setting it belongs to the tracked-hooks change of ADR 0038). It also writes git's `pre-push` hook ([`PRE_PUSH`]) into the
 /// hooks folder, keeping a different file there as `pre-push.old`; commit-msg and every other hook are left alone.
 pub fn install(exec: &dyn Exec, root: &Path, exe: &Path, origin: &Origin) -> Result<Report, CliError> {
@@ -368,7 +352,7 @@ pub fn install(exec: &dyn Exec, root: &Path, exe: &Path, origin: &Origin) -> Res
 
     let dir = common.join("paddock").join("hooks");
     std::fs::create_dir_all(&dir).map_err(|e| fail(&format!("{} could not be made", dir.display()), e))?;
-    let dest = dir.join(BIN_NAME);
+    let dest = dir.join(bin_name());
     let size = place(exe, &dest, true).map_err(|e| fail(&format!("{} could not be written", dest.display()), e))?;
     let (base, commit, hash) = match origin {
         Origin::Base { base, commit, hash } => (json!(base), json!(commit), json!(hash)),
@@ -411,31 +395,17 @@ pub fn install(exec: &dyn Exec, root: &Path, exe: &Path, origin: &Origin) -> Res
         }
     };
 
-    let state = shim_state(root);
-    let shim_line = match state {
-        "current" => format!("shim      {SHIM_PATH} is current"),
-        "differs" => format!(
-            "shim      warning: {SHIM_PATH} differs from this binary's shim. The tracked file wins: update it through a change (the text is in src/hook/claude-pre-tool-use.sh)."
-        ),
-        "cannot be read" => format!(
-            "shim      warning: {SHIM_PATH} cannot be read here, so whether it is current is not known. Look at it with `git status`, and give this user the right to read it."
-        ),
-        _ => format!(
-            "shim      warning: {SHIM_PATH} is missing in this checkout (a sparse checkout without tools? git sparse-checkout add tools). Claude Code's hook needs it."
-        ),
-    };
     let kind = match origin {
         Origin::Local => "local build".to_string(),
         Origin::Base { base, commit, .. } => format!("built from {base} ({})", commit.get(..9).unwrap_or(commit)),
     };
-    let text = format!("binary    {} ({size} bytes, {kind})\n{shim_line}\n{pre_push_line}", dest.display());
+    let text = format!("binary    {} ({size} bytes, {kind})\n{pre_push_line}", dest.display());
     Ok(Report::new(
         json!({
             "binary": dest.display().to_string(),
             "bytes": size,
             "stamp": stamp_path.display().to_string(),
             "local": matches!(origin, Origin::Local),
-            "shim_state": state,
             "pre_push": hook.display().to_string(),
             "pre_push_before": format!("{before:?}"),
         }),
@@ -526,8 +496,6 @@ mod tests {
         let root = base.join("repo");
         std::fs::create_dir_all(root.join("tools/paddock-dev")).unwrap();
         std::fs::write(root.join("tools/paddock-dev/inputs.txt"), "tools/paddock-dev\n").unwrap();
-        std::fs::create_dir_all(root.join(HOOKS_DIR)).unwrap();
-        std::fs::write(root.join(HOOKS_DIR).join("README"), "x\n").unwrap();
         let exe = base.join("fake-paddock-dev");
         std::fs::write(&exe, "fake paddock-dev bytes\n").unwrap();
         let exec = Isolated {
@@ -609,7 +577,7 @@ mod tests {
         let tracked_before = git(&f, &["status", "--porcelain", "--untracked-files=all"]);
         let report = install(&f.exec, &f.root, &f.exe, &Origin::Local).unwrap();
         let dir = common_hooks(&f);
-        let bin = dir.join(BIN_NAME);
+        let bin = dir.join(bin_name());
         assert_eq!(std::fs::read(&bin).unwrap(), std::fs::read(&f.exe).unwrap());
         #[cfg(unix)]
         {
@@ -688,7 +656,7 @@ mod tests {
         let wt = f.root.parent().unwrap().join("wt");
         git(&f, &["worktree", "add", "-q", "-b", "other", wt.to_str().unwrap()]);
         install(&f.exec, &wt, &f.exe, &Origin::Local).unwrap();
-        assert!(paddock_testkit::path::is_file(f.root.join(".git/paddock/hooks").join(BIN_NAME)));
+        assert!(paddock_testkit::path::is_file(f.root.join(".git/paddock/hooks").join(bin_name())));
         assert!(
             !paddock_testkit::path::is_dir(wt.join(".git")),
             "a linked worktree's .git is a file"
@@ -713,44 +681,12 @@ mod tests {
             .unwrap();
         install(&f.exec, &wt, &f.exe, &Origin::Local).unwrap();
         assert!(
-            paddock_testkit::path::is_file(bare.join("paddock/hooks").join(BIN_NAME)),
+            paddock_testkit::path::is_file(bare.join("paddock/hooks").join(bin_name())),
             "the binary is in the bare repository's folder"
         );
         // installing from inside the bare repository itself works too (no worktree to find)
         let again = install(&f.exec, &bare, &f.exe, &Origin::Local).unwrap();
         assert!(again.data["binary"].as_str().unwrap().contains("bare.git"));
-    }
-
-    #[test]
-    fn the_tracked_shim_is_checked_never_written() {
-        let f = fixture();
-        let shim = f.root.join(SHIM_PATH);
-        // missing: a warning, no file
-        let missing = install(&f.exec, &f.root, &f.exe, &Origin::Local).unwrap();
-        assert_eq!(missing.data["shim_state"], "missing");
-        assert!(missing.text.contains("warning") && !shim.try_exists().unwrap(), "{}", missing.text);
-        // different: a warning, the file is untouched
-        std::fs::write(&shim, "a different shim text\n").unwrap();
-        let differs = install(&f.exec, &f.root, &f.exe, &Origin::Local).unwrap();
-        assert_eq!(differs.data["shim_state"], "differs");
-        assert!(differs.text.contains("warning"), "{}", differs.text);
-        assert_eq!(std::fs::read_to_string(&shim).unwrap(), "a different shim text\n");
-        // a folder in its place: not known, never "missing"
-        std::fs::remove_file(&shim).unwrap();
-        std::fs::create_dir(&shim).unwrap();
-        let unread = install(&f.exec, &f.root, &f.exe, &Origin::Local).unwrap();
-        assert_eq!(unread.data["shim_state"], "cannot be read");
-        assert!(
-            unread.text.contains("is not known") && !unread.text.contains("is missing"),
-            "{}",
-            unread.text
-        );
-        crate::safe_remove::delete_folder(&shim).unwrap();
-        // same: quiet
-        std::fs::write(&shim, SHIM).unwrap();
-        let same = install(&f.exec, &f.root, &f.exe, &Origin::Local).unwrap();
-        assert_eq!(same.data["shim_state"], "current");
-        assert!(!same.text.contains("warning"));
     }
 
     #[test]
@@ -776,239 +712,6 @@ mod tests {
         // the temp folder's parents hold no repository
         let e = install(&f.exec, &outside, &f.exe, &Origin::Local).unwrap_err();
         assert!(e.hint.contains("git repository"), "{e}");
-    }
-
-    #[test]
-    fn the_tracked_shim_is_the_text_install_compares_with_and_starts_no_program() {
-        let tracked = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../githooks/claude-pre-tool-use")).unwrap();
-        assert_eq!(tracked, SHIM);
-        assert!(SHIM.lines().count() <= 10, "a shim is a few lines");
-        // conformance: stand-in — the shim is a tracked shell script and its first line is what this assertion examines
-        assert!(SHIM.starts_with("#!/bin/sh\n"));
-        // shell builtins only: no git (about 10 ms a call), no sed, no cat
-        for program in ["bash", "jq", "python", "git ", "sed ", "cat", "dirname"] {
-            assert!(!SHIM.contains(program), "{program}");
-        }
-        assert!(SHIM.contains("--local"), "the bare-repository way out is in the deny text");
-    }
-
-    /// Runs the shim with an empty PATH, so any program it starts fails: only shell builtins and the final `exec` work.
-    #[cfg(unix)]
-    fn shim_without_path(f: &Fixture, shim: &Path, cwd: &Path, project_dir: Option<&str>, input: &str) -> String {
-        let mut args = vec!["PATH=/nonexistent".to_string()];
-        if let Some(d) = project_dir {
-            args.push(format!("CLAUDE_PROJECT_DIR={d}"));
-        }
-        args.extend(["/bin/sh".to_string(), shim.to_string_lossy().into_owned()]);
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        f.exec.run("env", &args, cwd, Some(input.as_bytes())).unwrap()
-    }
-
-    /// The installed guard binary of the shim tests: reads one stdin line and prints its arguments and that line.
-    #[cfg(unix)]
-    fn builtin_binary(dir: &Path) -> paddock_testkit::StandIn {
-        paddock_testkit::StandIn::new(dir, "paddock-dev")
-            .answers(paddock_testkit::Actions::new().stdout_with("args: {args} <{stdin_line}>"))
-    }
-
-    #[cfg(unix)]
-    const BASH_LS: &str = "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}}\n";
-
-    #[cfg(unix)]
-    #[test]
-    fn the_shim_denies_everything_but_the_install_command_while_no_binary_is_installed() {
-        let f = fixture();
-        let shim = f.root.join(SHIM_PATH);
-        std::fs::write(&shim, SHIM).unwrap();
-        let call = |cmd: &str| format!("{{\"tool_name\":\"Bash\",\"tool_input\":{{\"command\":\"{cmd}\"}}}}\n");
-        for denied in [
-            "ls",
-            "./dev hooks install && rm x",
-            "echo ./dev hooks install",
-            "./dev hooks install --other",
-        ] {
-            let out = shim_without_path(&f, &shim, &f.root, None, &call(denied));
-            let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("{denied}: {e}: {out}"));
-            assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny", "{denied}");
-            assert!(
-                v["hookSpecificOutput"]["permissionDecisionReason"]
-                    .as_str()
-                    .unwrap()
-                    .contains("./dev hooks install")
-            );
-        }
-        for allowed in ["./dev hooks install", "./dev hooks install --local"] {
-            assert_eq!(shim_without_path(&f, &shim, &f.root, None, &call(allowed)), "", "{allowed}");
-        }
-        let edit = shim_without_path(
-            &f,
-            &shim,
-            &f.root,
-            None,
-            "{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"/x\"}}\n",
-        );
-        assert!(edit.contains("deny"), "an edit is denied too");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_shim_finds_the_installed_binary_from_every_checkout_layout_without_starting_any_program() {
-        let f = fixture();
-        let shim = f.root.join(SHIM_PATH);
-        std::fs::write(&shim, SHIM).unwrap();
-        install(&f.exec, &f.root, &f.exe, &Origin::Local).unwrap();
-        builtin_binary(&common_hooks(&f)).install().unwrap();
-        let wt = f.root.parent().unwrap().join("wt");
-        git(&f, &["worktree", "add", "-q", "-b", "other", wt.to_str().unwrap()]);
-        let want = "args: hook pre-tool-use <INPUT>\n";
-        // the primary, a subfolder of it, the linked worktree (its .git is a file), a subfolder of that
-        for cwd in [f.root.clone(), f.root.join("tools/paddock-dev"), wt.clone(), wt.join("tools")] {
-            assert_eq!(shim_without_path(&f, &shim, &cwd, None, "INPUT\n"), want, "{}", cwd.display());
-        }
-        // CLAUDE_PROJECT_DIR wins over the working folder
-        let elsewhere = f.exe.parent().unwrap().join("elsewhere");
-        std::fs::create_dir_all(&elsewhere).unwrap();
-        assert_eq!(
-            shim_without_path(&f, &shim, &elsewhere, Some(wt.to_str().unwrap()), "INPUT\n"),
-            want
-        );
-        // a relative gitdir line is read relative to the worktree; the common folder comes from its `commondir` file
-        let rel = f.root.parent().unwrap().join("rel");
-        std::fs::create_dir_all(&rel).unwrap();
-        std::fs::write(rel.join(".git"), "gitdir: ../repo/.git/worktrees/wt\n").unwrap();
-        assert_eq!(shim_without_path(&f, &shim, &rel, Some(rel.to_str().unwrap()), "INPUT\n"), want);
-        // a worktree folder that is not named like its gitdir still resolves (no name parsing)
-        let renamed = f.root.parent().unwrap().join("renamed");
-        std::fs::create_dir_all(&renamed).unwrap();
-        std::fs::write(
-            renamed.join(".git"),
-            format!("gitdir: {}\n", f.root.join(".git/worktrees/wt").display()),
-        )
-        .unwrap();
-        assert_eq!(shim_without_path(&f, &shim, &renamed, None, "INPUT\n"), want);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_shim_works_in_a_bare_repository_and_its_worktrees() {
-        let f = fixture();
-        let shim = f.root.join(SHIM_PATH);
-        std::fs::write(&shim, SHIM).unwrap();
-        let bare = f.root.parent().unwrap().join("bare.git");
-        f.exec
-            .run(
-                "git",
-                &["clone", "-q", "--bare", f.root.to_str().unwrap(), bare.to_str().unwrap()],
-                &f.root,
-                None,
-            )
-            .unwrap();
-        let wt = f.root.parent().unwrap().join("bare-wt");
-        f.exec
-            .run("git", &["worktree", "add", "-q", wt.to_str().unwrap(), "main"], &bare, None)
-            .unwrap();
-        // before the install: denied, with the way out in the text
-        let out = shim_without_path(&f, &shim, &bare, None, BASH_LS);
-        assert!(out.contains("deny") && out.contains("--local"), "{out}");
-        install(&f.exec, &wt, &f.exe, &Origin::Local).unwrap();
-        builtin_binary(&bare.join("paddock/hooks")).install().unwrap();
-        for cwd in [&bare, &wt] {
-            let out = shim_without_path(&f, &shim, cwd, None, "INPUT\n");
-            assert_eq!(out, "args: hook pre-tool-use <INPUT>\n", "{}", cwd.display());
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_shim_also_finds_a_binary_with_the_windows_name() {
-        let f = fixture();
-        let shim = f.root.join(SHIM_PATH);
-        std::fs::write(&shim, SHIM).unwrap();
-        let dir = f.root.join(".git/paddock/hooks");
-        std::fs::create_dir_all(&dir).unwrap();
-        // The stand-in finds its script by its own file name, so both files take the Windows name together.
-        builtin_binary(&dir).install().unwrap();
-        for suffix in ["", ".stand-in.json"] {
-            std::fs::rename(
-                dir.join(format!("paddock-dev{suffix}")),
-                dir.join(format!("paddock-dev.exe{suffix}")),
-            )
-            .unwrap();
-        }
-        assert_eq!(
-            shim_without_path(&f, &shim, &f.root, None, "INPUT\n"),
-            "args: hook pre-tool-use <INPUT>\n"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_shim_still_denies_without_a_binary_a_repository_or_a_readable_git_file() {
-        let f = fixture();
-        let shim = f.root.join(SHIM_PATH);
-        std::fs::write(&shim, SHIM).unwrap();
-        let denied = |cwd: &Path, project: Option<&str>| shim_without_path(&f, &shim, cwd, project, BASH_LS);
-        assert!(denied(&f.root, None).contains("deny"), "no binary installed");
-        let outside = f.exe.parent().unwrap().join("not-a-repo");
-        std::fs::create_dir_all(&outside).unwrap();
-        assert!(denied(&outside, None).contains("deny"), "no repository");
-        // a relative project dir, an empty one and .git files that name nothing usable
-        assert!(denied(&outside, Some("relative/dir")).contains("deny"));
-        assert!(denied(&outside, Some("")).contains("deny"));
-        std::fs::write(outside.join(".git"), "gitdir: ../modules/x\n").unwrap();
-        assert!(denied(&outside, None).contains("deny"), "a submodule's git file");
-        std::fs::write(outside.join(".git"), "").unwrap();
-        assert!(denied(&outside, None).contains("deny"), "an empty git file");
-        let ok = shim_without_path(
-            &f,
-            &shim,
-            &f.root,
-            None,
-            "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"./dev hooks install\"}}\n",
-        );
-        assert_eq!(ok, "", "the install command still passes");
-    }
-
-    #[test]
-    fn the_settings_proposal_wires_the_shim_for_the_guarded_tools() {
-        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../githooks/claude-settings.json")).unwrap();
-        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        let entries = v["hooks"]["PreToolUse"].as_array().unwrap();
-        assert_eq!(entries.len(), 1);
-        let matcher = regex::Regex::new(&format!("^(?:{})$", entries[0]["matcher"].as_str().unwrap())).unwrap();
-        for tool in [
-            "Bash",
-            "Edit",
-            "Write",
-            "NotebookEdit",
-            "mcp__serena__initial_instructions",
-            "mcp__serena__serena_repl",
-        ] {
-            assert!(matcher.is_match(tool), "{tool}");
-        }
-        for tool in ["Read", "Grep", "Glob", "Agent", "mcp__other__x", "BashOutput", "WebFetch"] {
-            assert!(!matcher.is_match(tool), "{tool}");
-        }
-        let hook = &entries[0]["hooks"][0];
-        assert_eq!(hook["type"], "command");
-        assert!(hook["command"].as_str().unwrap().ends_with(SHIM_PATH));
-        assert!(hook["command"].as_str().unwrap().contains("$CLAUDE_PROJECT_DIR"));
-        assert_eq!(v["hooks"].as_object().unwrap().len(), 1, "only PreToolUse");
-    }
-
-    #[test]
-    fn the_readme_says_which_settings_file_lands_and_when() {
-        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../githooks/README.md")).unwrap();
-        for needle in [
-            "claude-settings.json",
-            ".claude/settings.json",
-            "untracked",
-            "--local",
-            "bare",
-            "core.hooksPath",
-        ] {
-            assert!(text.contains(needle), "the README does not mention {needle}");
-        }
     }
 
     // ---- the git pre-push hook (user, 2026-11-29): real pushes to a local bare remote, no network ----
@@ -1178,7 +881,7 @@ mod tests {
             "echo \"error: unrecognized subcommand 'main-tool'\" >&2; exit 2".to_string()
         };
         write(
-            &dir.join(BIN_NAME),
+            &dir.join(bin_name()),
             format!("#!/bin/sh\necho \"INSTALLED $*\" >> '{log}'\n{says}\n"),
         );
         std::fs::write(dir.join(STAMP_NAME), serde_json::to_string_pretty(&stamp).unwrap()).unwrap();
@@ -1328,7 +1031,7 @@ mod tests {
         std::fs::remove_file(dir.join(STAMP_NAME)).unwrap();
         refused("no stamp");
         mains_tool(&p, true, from_main());
-        std::fs::remove_file(dir.join(BIN_NAME)).unwrap();
+        std::fs::remove_file(dir.join(bin_name())).unwrap();
         assert!(refused("nothing installed").contains("no tool is installed"));
         // The control.
         mains_tool(&p, true, from_main());

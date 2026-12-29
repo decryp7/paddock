@@ -1,5 +1,5 @@
 //! This repository's command rules (`.agent-commands.toml`) on one table of samples (`fixtures/command-rules/samples.tsv`): every case of the
-//! guards in `.claude/hooks` that they replace, with that guard's answer and ours, and samples of our own.
+//! seven older guards that they replaced, with that guard's answer and ours, and samples of our own.
 #![allow(clippy::unwrap_used)]
 
 use paddock_run::rules::file::Rules;

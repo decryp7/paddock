@@ -27,28 +27,15 @@ environment, exit code and output reach the script unchanged (it `exec`s it).
 `origin/main` to `<PADDOCK_DEV_HOME or ~/.paddock-dev>/bin/run-latest.sh`, by an atomic rename, executable, with a stamp
 `run-latest.stamp.json` beside it (base, commit, git object id of the file). Run it again to update it; `--local` installs the working
 tree's file (the stamp says so). The file and its stamp are the kept file `run-latest-launcher` of
-[kept-folders.toml](kept-folders.toml). The settings lines below call that fixed path, so a main checkout that is not updated no
-longer decides anything. Until it is installed, the lines fall back to the checkout's own `scripts/run-latest.sh`, then to the
-checkout's own hook, so a guard never disappears.
+[kept-folders.toml](kept-folders.toml). The settings line below calls that fixed path, so a main checkout that is not updated no
+longer decides anything. Until it is installed, the line falls back to the checkout's own `scripts/run-latest.sh`, then to the
+checkout's own hook, so the hook never disappears.
 
 ## Claude Code: the lines to paste (agents never edit settings files)
 
-In `.claude/settings.json`, replace each hook `command` with the line in the table (each is one line):
+In `.claude/settings.json`, the reminder at the end of a turn has this `command` (one line). The command rules start no script: `run`
+judges them ([paddock-run](../crates/paddock-run/README.md)).
 
-- no-pgrep-wait:
-  `f="${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}"/bin/run-latest.sh; [ -x "$f" ] || f="$CLAUDE_PROJECT_DIR"/scripts/run-latest.sh; [ -x "$f" ] || exec "$CLAUDE_PROJECT_DIR"/.claude/hooks/no-pgrep-wait.sh; exec "$f" .claude/hooks/no-pgrep-wait.sh`
-- no-force-push:
-  `f="${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}"/bin/run-latest.sh; [ -x "$f" ] || f="$CLAUDE_PROJECT_DIR"/scripts/run-latest.sh; [ -x "$f" ] || exec "$CLAUDE_PROJECT_DIR"/.claude/hooks/no-force-push.sh; exec "$f" .claude/hooks/no-force-push.sh`
-- worktree-guard:
-  `f="${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}"/bin/run-latest.sh; [ -x "$f" ] || f="$CLAUDE_PROJECT_DIR"/scripts/run-latest.sh; [ -x "$f" ] || exec "$CLAUDE_PROJECT_DIR"/.claude/hooks/worktree-guard.sh; exec "$f" .claude/hooks/worktree-guard.sh`
-- scratch-root-guard:
-  `f="${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}"/bin/run-latest.sh; [ -x "$f" ] || f="$CLAUDE_PROJECT_DIR"/scripts/run-latest.sh; [ -x "$f" ] || exec "$CLAUDE_PROJECT_DIR"/.claude/hooks/scratch-root-guard.sh; exec "$f" .claude/hooks/scratch-root-guard.sh`
-- docker-guard:
-  `f="${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}"/bin/run-latest.sh; [ -x "$f" ] || f="$CLAUDE_PROJECT_DIR"/scripts/run-latest.sh; [ -x "$f" ] || exec "$CLAUDE_PROJECT_DIR"/.claude/hooks/docker-guard.sh; exec "$f" .claude/hooks/docker-guard.sh`
-- kill-guard:
-  `f="${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}"/bin/run-latest.sh; [ -x "$f" ] || f="$CLAUDE_PROJECT_DIR"/scripts/run-latest.sh; [ -x "$f" ] || exec "$CLAUDE_PROJECT_DIR"/.claude/hooks/kill-guard.sh; exec "$f" .claude/hooks/kill-guard.sh`
-- no-local-installs:
-  `f="${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}"/bin/run-latest.sh; [ -x "$f" ] || f="$CLAUDE_PROJECT_DIR"/scripts/run-latest.sh; [ -x "$f" ] || exec "$CLAUDE_PROJECT_DIR"/.claude/hooks/no-local-installs.sh; exec "$f" .claude/hooks/no-local-installs.sh`
 - recurring-guard (Stop):
   `f="${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}"/bin/run-latest.sh; [ -x "$f" ] || f="$CLAUDE_PROJECT_DIR"/scripts/run-latest.sh; [ -x "$f" ] || exec "$CLAUDE_PROJECT_DIR"/.claude/hooks/recurring-guard.sh; exec "$f" .claude/hooks/recurring-guard.sh`
 

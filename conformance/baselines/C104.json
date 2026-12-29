@@ -26,10 +26,6 @@
   {
    "file": "docs/rules.md",
    "target": "C58"
-  },
-  {
-   "file": "RULES.md",
-   "target": ".claude/hooks/no-pgrep-wait.sh"
   }
  ]
 }

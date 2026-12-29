@@ -79,8 +79,7 @@ and links here.
 | the main checkout | `paddock`, with `engineering-playbook` next to it | the folder that holds the git common directory |
 
 The derivation is `tools/paddock-dev/src/places.rs`; scripts ask `./dev places` (`--get <name>` for one folder, `--pinned` to
-ignore every environment variable). The hooks, which run before any binary is built, have the one copy,
-`.claude/hooks/lib/paddockpaths.py` (docs/known-copies.toml, `dev-places`; a parity test runs both on one table).
+ignore every environment variable).
 
 **Probes read this machine for real, tests never do (ER-14).** `./dev probe list` names the diagnostics that read the developer's own machine (its
 mounts, Full Disk Access, login items, sockets, the credential store) and those that need a test machine or an administrator (`elevated-vm`, printed as
