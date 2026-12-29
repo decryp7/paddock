@@ -844,14 +844,8 @@ pub fn with_dispatch_id(
     Ok((inputs, Some(id)))
 }
 
-/// How long [`find_run`] looks for the run a dispatch made: the server lists a dispatched run within seconds.
-// clock: matter — the caller then says that the run is not found, "not measured", and never dispatches again
-pub const FIND_MAX: Duration = Duration::from_secs(120);
 /// How often [`find_run`] looks.
 pub const FIND_INTERVAL: Duration = Duration::from_secs(1);
-/// How long failed looks go on before [`find_run`] gives up (five looks at the old five-second interval): by time, so a faster poll
-/// does not end the search sooner on a 429 or a page that is not JSON.
-pub const FIND_ERROR_WINDOW: Duration = Duration::from_secs(20);
 
 /// Looks for the run whose title carries exactly `id` among the newest dispatch runs of `workflow`.
 struct RunFinder<'a, 'b> {
@@ -883,7 +877,7 @@ impl Probe for RunFinder<'_, '_> {
         })
     }
     fn policy(&self) -> crate::wait::Policy {
-        crate::wait::Policy::count_within(FIND_ERROR_WINDOW)
+        crate::wait::Policy::server()
     }
     fn next_step(&self) -> String {
         format!(
@@ -897,7 +891,10 @@ impl Probe for RunFinder<'_, '_> {
 }
 
 /// The run a dispatch made, found by its exact token (guard A6): `Ok(Some(id))`, `Ok(None)` when no listed run showed it within
-/// `max` (the dispatch was sent; it is never sent again), `Err` when the list could not be read or two runs show the token.
+/// `max` (the dispatch was sent; it is never sent again), `Err` when the list may not be read or two runs show the token.
+///
+/// The server lists a run within seconds. `max` is the caller's own `--max`, from now on: the run goes on whether we see it or not, so a slow
+/// server is no reason to end the landing that waits for it.
 #[allow(clippy::too_many_arguments)]
 pub fn find_run(
     http: &mut dyn Http,
@@ -916,7 +913,9 @@ pub fn find_run(
         id,
         found: None,
     };
-    match wait_for(&mut probe, clock, max, interval, log) {
+    // The wait for a free runner may have used up the clock already.
+    let until = clock.elapsed().saturating_add(max);
+    match wait_for(&mut probe, clock, until, interval, log) {
         Outcome::Done { .. } => Ok(probe.found),
         Outcome::TimedOut { .. } => Ok(None),
         Outcome::Broken { error, .. } => Err(format!("the run list could not be read: {error}")),
@@ -936,6 +935,8 @@ mod tests {
 
     const SERVER: &str = "https://gitea.invalid";
     const REPO: &str = "decryp7/paddock";
+    /// The caller's `--max` for the search of a run.
+    const FIND_MAX: Duration = Duration::from_secs(3600);
 
     /// Run lists in order (the last one repeats), and the posts it got.
     struct Script {
@@ -1885,6 +1886,7 @@ mod tests {
     /// Looks that fail (a 429, a page that is not JSON) for `fails` times, then answer with the list.
     struct FailsThenAnswers {
         fails: usize,
+        status: u16,
         list: Value,
         looks: usize,
     }
@@ -1892,16 +1894,18 @@ mod tests {
         fn get_json(&mut self, _url: &str, _token: &str) -> Result<Value, String> {
             self.looks += 1;
             if self.looks <= self.fails {
-                return Err("curl exited with 22: The requested URL returned error: 429".into());
+                return Err(format!(
+                    "curl exited with exit status: 22: The requested URL returned error: {}",
+                    self.status
+                ));
             }
             Ok(self.list.clone())
         }
     }
 
-    /// The search polls every second, so five failed looks must not end it after four seconds as they did at five: it waits the errors
-    /// out by time (`FIND_ERROR_WINDOW`), and gives up only when they last that long.
+    /// The run goes on whether we see it or not: a server that is away is asked until the caller's `max`, which counts from the search on.
     #[test]
-    fn the_run_search_tolerates_errors_by_time_not_by_the_number_of_looks() {
+    fn the_run_search_goes_on_until_the_callers_max_whatever_the_server_does() {
         let mine = "0123456789abcdef.full";
         let list = titled(&[(9000, "ci.yml", &format!("ci [dispatch {mine}]"))]);
         let target = Target {
@@ -1909,28 +1913,36 @@ mod tests {
             repo: REPO,
             token: "secret-token",
         };
-        let at = |http: &mut FailsThenAnswers| {
-            let mut clock = FakeClock(Duration::ZERO);
-            let r = find_run(http, &target, "ci.yml", mine, &mut clock, FIND_MAX, FIND_INTERVAL, &mut Vec::new());
-            (r, clock.0)
-        };
-        // Eight failed looks in a row (eight seconds): still found.
-        let mut http = FailsThenAnswers {
-            fails: 8,
-            list: list.clone(),
-            looks: 0,
-        };
-        let (r, t) = at(&mut http);
-        assert_eq!(r.unwrap(), Some(9000), "errors for 8 s are waited out");
-        assert_eq!(t, Duration::from_secs(8));
-        // A lasting error ends the search, no sooner than the window.
-        let mut http = FailsThenAnswers {
-            fails: usize::MAX,
-            list,
-            looks: 0,
-        };
-        let (r, t) = at(&mut http);
-        assert!(r.unwrap_err().contains("could not be read"));
-        assert!(t >= FIND_ERROR_WINDOW, "gave up after {t:?}, before the window");
+        for waited in [Duration::ZERO, FIND_MAX * 3] {
+            let at = |fails: usize, status: u16| {
+                let mut http = FailsThenAnswers {
+                    fails,
+                    status,
+                    list: list.clone(),
+                    looks: 0,
+                };
+                let mut clock = FakeClock(waited);
+                let r = find_run(
+                    &mut http,
+                    &target,
+                    "ci.yml",
+                    mine,
+                    &mut clock,
+                    FIND_MAX,
+                    FIND_INTERVAL,
+                    &mut Vec::new(),
+                );
+                (r, clock.0 - waited, http.looks)
+            };
+            for (fails, status) in [(1, 502), (8, 429), (50, 503)] {
+                let (r, t, _) = at(fails, status);
+                assert_eq!(r.unwrap(), Some(9000), "{fails} looks failed with {status}, {t:?}");
+            }
+            let (r, t, _) = at(usize::MAX, 502);
+            assert_eq!((r.unwrap(), t), (None, FIND_MAX), "never sent again, and it ends");
+            // A refusal that is certain is no silence.
+            let (r, _, looks) = at(usize::MAX, 403);
+            assert!(looks == 1 && r.unwrap_err().contains("could not be read"));
+        }
     }
 }

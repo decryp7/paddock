@@ -1290,7 +1290,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
         root: &root,
         git_ref: &req.git_ref,
         max_wait: left("the dispatch")?,
-        find_max: super::dispatch::FIND_MAX,
+        find_max: left("the dispatch")?,
         find_interval: super::dispatch::FIND_INTERVAL,
     };
     let mut reach = crate::health::CurlReach;

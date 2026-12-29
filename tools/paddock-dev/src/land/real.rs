@@ -1222,7 +1222,7 @@ impl Ports for Real {
             };
             (info.run_attempt, alone)
         };
-        rule54::rerun_failed_jobs(&mut http, &self.server, &self.repo, &token, run, attempt, alone)
+        rule54::rerun_failed_jobs(&mut http, &self.server, &self.repo, &token, run, attempt, alone, self.max)
     }
 
     fn rule54_gates(&mut self, branch: &str, _head: &str, run: u64) -> Result<Gates, String> {

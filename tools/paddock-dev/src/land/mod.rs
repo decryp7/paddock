@@ -2090,37 +2090,19 @@ fn round_due(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -
     Ok(Some(due.run))
 }
 
-/// How many times in all the landing waits on one run when the wait keeps giving up on a server that does not answer (each wait has
-/// waited out that outage for [`crate::wait::CI_OUTAGE_BOUND`] already, so three is over an hour and a half of silence).
-const MAX_OUTAGE_WAITS: usize = 3;
-
 fn wait(ports: &mut dyn Ports, ev: &mut Events, branch: &str, run: u64) -> Result<(), Stop> {
     // The run id as a field of its own: `./dev runs open` finds the landing that waited on a run by it.
     ev.run(branch, run);
     let next = format!(
         "run `./dev land {branch}` again: it finds run {run} and waits on it while it runs, or reuses it when it is green (never a second run); or read it with `./dev wait --ci-run {run} --max <duration>`"
     );
-    let mut attempt = 1;
-    // The waits of one run share one budget: the time left of `--max`, never a fresh one per wait.
-    let (started, total) = (ports.now(), ports.wait_budget());
-    loop {
-        let left = total.saturating_sub(ports.now().saturating_sub(started));
-        let ended = traced(ports, ev, Step::Wait, branch, &format!("wait --ci-run {run}"), |p| {
-            p.wait(run, left)
-                .map(|()| ((), format!("run {run} ended")))
-                .map_err(|e| stop(Step::Wait, StopKind::NotMeasured, e, next.clone()))
-        });
-        match ended {
-            // Only the wait's own ending on a silent server is taken up again: the run is the same, the look is what failed.
-            Err(s) if crate::wait::ended_on_outage(&s.why) && attempt < MAX_OUTAGE_WAITS && ports.now().saturating_sub(started) < total => {
-                ev.note(&format!(
-                    "the wait on run {run} gave up on a silent server (wait {attempt} of {MAX_OUTAGE_WAITS}): waiting on it again"
-                ));
-                attempt += 1;
-            }
-            other => return other,
-        }
-    }
+    // How long that may take is the landing's own `--max`: a server that is away is waited out until then.
+    let left = ports.wait_budget();
+    traced(ports, ev, Step::Wait, branch, &format!("wait --ci-run {run}"), |p| {
+        p.wait(run, left)
+            .map(|()| ((), format!("run {run} ended")))
+            .map_err(|e| stop(Step::Wait, StopKind::NotMeasured, e, next.clone()))
+    })
 }
 
 /// Step 4: rule 54 once, with its gates decided first.

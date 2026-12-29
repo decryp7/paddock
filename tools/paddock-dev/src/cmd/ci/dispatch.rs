@@ -340,7 +340,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
                 &req.workflow,
                 &id,
                 &mut clock,
-                dispatch::FIND_MAX,
+                req.max,
                 dispatch::FIND_INTERVAL,
                 &mut std::io::stderr(),
             );
@@ -352,7 +352,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
                 Ok(None) | Err(_) => {
                     let why = match found {
                         Err(e) => e,
-                        _ => format!("no run showed it within {}", crate::wait::fmt_duration(dispatch::FIND_MAX)),
+                        _ => format!("no run showed it within {}", crate::wait::fmt_duration(req.max)),
                     };
                     eprintln!("::error::dispatch: {sent} Its run with dispatch id {id} was not found: {why}. Do not dispatch again.");
                     Err(CliError::new(

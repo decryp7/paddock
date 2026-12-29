@@ -71,8 +71,8 @@ fn forget(dest: &Path) {
     let _ = std::fs::remove_file(dest);
 }
 
-/// Makes curl give up a server that sends not one byte for `paddock_proc::STALL`.
-const SILENT_SERVER: [&str; 4] = ["--speed-limit", "1", "--speed-time", "300"];
+/// Makes curl give up a server that sends not one byte for `paddock_proc::STALL`: the one limit of every call to a server that may be slow.
+pub const SILENT_SERVER: [&str; 4] = ["--speed-limit", "1", "--speed-time", "300"];
 
 /// Seconds curl waits to connect, when the caller's call sets no `--connect-timeout` of its own.
 pub const CONNECT_TIMEOUT_SECS: &str = "20";

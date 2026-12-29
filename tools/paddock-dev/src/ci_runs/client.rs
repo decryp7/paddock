@@ -1052,10 +1052,16 @@ mod tests {
     /// The client has no retry loop of its own: a read is retried exactly by the shared layer's schedule, once per layer (ER-22).
     #[test]
     fn a_client_read_is_retried_by_the_layer_only() {
-        let (good, sleeps) = (AtomicU32::new(1), RefCell::new(Vec::new()));
+        let (good, sleeps) = (AtomicU32::new(1), RefCell::new(Vec::<Duration>::new()));
         let mut flaky = Flaky { fail: 2, calls: 0 };
         let run = {
-            let mut layer = Retrying::new(&mut flaky, &good, Box::new(|d| sleeps.borrow_mut().push(d)), Box::new(|_| {}));
+            let mut layer = Retrying::new(
+                &mut flaky,
+                &good,
+                Box::new(|d| sleeps.borrow_mut().push(d)),
+                Box::new(|_| {}),
+                Box::new(|| sleeps.borrow().iter().sum()),
+            );
             Client::new(&mut layer, "https://gitea.invalid", "o/r", "t").run(9).unwrap()
         };
         assert!(run.is_some());
@@ -1063,13 +1069,19 @@ mod tests {
         assert_eq!(*sleeps.borrow(), [2, 4].map(Duration::from_secs));
 
         // Never answering: the layer's whole schedule, not a client schedule on top of it.
-        let (good, sleeps) = (AtomicU32::new(1), RefCell::new(Vec::new()));
+        let (good, sleeps) = (AtomicU32::new(1), RefCell::new(Vec::<Duration>::new()));
         let mut down = Flaky {
             fail: usize::MAX,
             calls: 0,
         };
         let err = {
-            let mut layer = Retrying::new(&mut down, &good, Box::new(|d| sleeps.borrow_mut().push(d)), Box::new(|_| {}));
+            let mut layer = Retrying::new(
+                &mut down,
+                &good,
+                Box::new(|d| sleeps.borrow_mut().push(d)),
+                Box::new(|_| {}),
+                Box::new(|| sleeps.borrow().iter().sum()),
+            );
             Client::new(&mut layer, "https://gitea.invalid", "o/r", "t").run(9).unwrap_err()
         };
         assert!(err.contains("503"), "{err}");

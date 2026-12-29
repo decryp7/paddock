@@ -84,7 +84,7 @@ impl Ports for RealPorts {
             root: &self.root,
             git_ref: gate_ref,
             max_wait: self.max,
-            find_max: dispatch::FIND_MAX,
+            find_max: self.max,
             find_interval: dispatch::FIND_INTERVAL,
         };
         let inputs = vec![

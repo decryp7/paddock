@@ -18,10 +18,6 @@ use std::time::Duration;
 /// How often a run is looked at while it runs.
 const INTERVAL: Duration = Duration::from_secs(30);
 
-/// How long a rerun may take to show its next attempt: the server answers within seconds, so this only ends a hang.
-// clock: matter — the answer is then that it is not known whether the rerun started
-const RERUN_START_MAX: Duration = Duration::from_secs(120);
-
 /// The text of `docs/ci-active-apps.toml` with `apps` active, everything else as `original` has it. Written whole from the parsed
 /// fields (JSON strings are valid TOML basic strings) and read back through the one accessor before it is used (ER-42, ER-33).
 pub fn active_text(original: &str, apps: &[String]) -> Result<String, String> {
@@ -151,16 +147,15 @@ struct AttemptProbe<'a, 'b> {
 
 impl Probe for AttemptProbe<'_, '_> {
     fn policy(&self) -> crate::wait::Policy {
-        crate::wait::Policy::count()
+        crate::wait::Policy::server()
     }
     fn describe(&self) -> String {
         format!("run {} to start attempt {}", self.run, self.after + 1)
     }
     fn poll(&mut self) -> Result<Poll, String> {
-        let r = self
-            .client
-            .run(self.run)?
-            .ok_or_else(|| format!("the server has no run {}", self.run))?;
+        let Some(r) = self.client.run(self.run)? else {
+            return Ok(Poll::Failed(format!("the server has no run {}", self.run)));
+        };
         Ok(if r.run_attempt > self.after {
             Poll::Done(format!("attempt {}", r.run_attempt))
         } else {
@@ -217,7 +212,7 @@ impl Ports for HttpPorts<'_> {
             root: self.root,
             git_ref,
             max_wait: self.max,
-            find_max: dispatch::FIND_MAX,
+            find_max: self.max,
             find_interval: dispatch::FIND_INTERVAL,
         };
         let inputs = crate::ci_runs::rule54::dispatch_inputs(t, gates);
@@ -257,12 +252,12 @@ impl Ports for HttpPorts<'_> {
     }
 
     fn rerun_failed(&mut self, run: u64, after_attempt: u64, job: Option<u64>) -> Result<(), String> {
-        rerun_failed_jobs(self.http, self.server, self.repo, self.token, run, after_attempt, job)
+        rerun_failed_jobs(self.http, self.server, self.repo, self.token, run, after_attempt, job, self.max)
     }
 }
 
 /// Reruns the failed jobs of `run` (or `job` alone) through the run's own rerun URL, and returns once the server shows the next attempt
-/// (at most [`RERUN_START_MAX`]). The one rerun of an infra fault, shared by `ci rule54` and `./dev land` (ER-22): only this run's own
+/// (at most `within`, the caller's `--max`). The one rerun of an infra fault, shared by `ci rule54` and `./dev land` (ER-22): only this run's own
 /// URL on the configured server is posted to (ER-51: the handle, never "the newest run").
 #[allow(clippy::too_many_arguments)]
 pub fn rerun_failed_jobs(
@@ -273,6 +268,7 @@ pub fn rerun_failed_jobs(
     run: u64,
     after_attempt: u64,
     job: Option<u64>,
+    within: Duration,
 ) -> Result<(), String> {
     let url = super::super::rerun_url(server, repo, run, job);
     http.post_json(&url, token, &json!({}))?;
@@ -285,7 +281,7 @@ pub fn rerun_failed_jobs(
     match wait_for(
         &mut probe,
         &mut dispatch::system_clock(),
-        RERUN_START_MAX,
+        within,
         Duration::from_secs(5),
         &mut std::io::stderr(),
     ) {
@@ -293,7 +289,7 @@ pub fn rerun_failed_jobs(
         Outcome::Failed { detail, .. } => Err(detail),
         Outcome::TimedOut { last, .. } => Err(format!(
             "whether the rerun started is not known, the server did not show it within {}: {last}",
-            crate::wait::fmt_duration(RERUN_START_MAX)
+            crate::wait::fmt_duration(within)
         )),
         Outcome::Broken { error, .. } => Err(error),
     }

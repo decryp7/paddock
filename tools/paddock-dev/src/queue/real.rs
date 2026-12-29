@@ -1068,7 +1068,7 @@ impl Ci for GiteaCi<'_> {
             root: &self.root,
             git_ref: TRAIN_BRANCH,
             max_wait: self.max_wait,
-            find_max: dispatch::FIND_MAX,
+            find_max: self.max_wait,
             find_interval: dispatch::FIND_INTERVAL,
         };
         let mut clock = dispatch::system_clock();
@@ -1113,7 +1113,7 @@ pub struct HeldDispatch<'a> {
     pub git_ref: &'a str,
     /// How long a dispatch waits for a busy runner.
     pub max_wait: Duration,
-    /// How long the run that carries the dispatch's token is looked for ([`dispatch::FIND_MAX`]).
+    /// How long the run that carries the dispatch's token is looked for.
     pub find_max: Duration,
     /// How often it is looked for.
     pub find_interval: Duration,

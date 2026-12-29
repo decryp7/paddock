@@ -757,82 +757,8 @@ fn a_run_of_the_head_still_going_is_waited_on_never_dispatched_again() {
     assert!(has(&f, "wait 5") && !f.calls.iter().any(|c| c.starts_with("dispatch")));
 }
 
-fn outage(for_how_long: &str) -> String {
-    // The text the wait really ends with (`wait::broken_message`), as `land` reads it from the child's output.
-    let failed_for = crate::wait::parse_duration(for_how_long).unwrap();
-    format!(
-        "wait --ci-run ended exit 1: {}",
-        crate::wait::broken_message(
-            "curl (28) timed out",
-            failed_for + std::time::Duration::from_secs(60),
-            failed_for,
-            std::time::Duration::ZERO,
-            40,
-            true
-        )
-    )
-}
-
-/// 2026-12-21, landing 53: a wait ended "not measured" on a server that answered again two minutes later, and the whole landing
-/// needed a hand. The run is still the same one: the landing goes on waiting for it by itself.
 #[test]
-fn a_wait_that_gave_up_on_a_silent_server_is_taken_up_again_by_the_landing() {
-    let mut f = Fake {
-        ci: VecDeque::from([CiState::Running { run: 5 }, CiState::Green { run: 5 }]),
-        wait_errors: VecDeque::from([outage("30m")]),
-        ..Fake::default()
-    };
-    let e = land(&mut f);
-    assert!(matches!(e, Ended::Landed { run: 5, .. }), "{e:?}");
-    assert_eq!(f.calls.iter().filter(|c| *c == "wait 5").count(), 2, "{:?}", f.calls);
-    assert!(
-        !f.calls.iter().any(|c| c.starts_with("dispatch")),
-        "the same run, never a second one: {:?}",
-        f.calls
-    );
-}
-
-#[test]
-fn a_server_that_stays_silent_ends_the_landing_after_a_bounded_number_of_waits_naming_the_commands() {
-    let mut f = Fake {
-        ci: VecDeque::from(vec![CiState::Running { run: 5 }; 12]),
-        wait_errors: VecDeque::from(vec![outage("30m"); 12]),
-        ..Fake::default()
-    };
-    let e = land(&mut f);
-    assert_eq!(stopped_at(&e), Some((Step::Wait, StopKind::NotMeasured)), "{e:?}");
-    let Ended::Stopped { next, .. } = &e else { unreachable!() };
-    assert!(
-        next.contains("./dev land fix/x") && next.contains("./dev wait --ci-run 5"),
-        "the next step names both commands: {next}"
-    );
-    let waits = f.calls.iter().filter(|c| *c == "wait 5").count();
-    assert!(waits > 1 && waits <= 4, "bounded: {waits}");
-}
-
-#[test]
-fn the_waits_of_one_run_share_one_budget_and_the_last_one_gets_only_what_is_left() {
-    let mut f = Fake {
-        ci: VecDeque::from(vec![CiState::Running { run: 5 }; 12]),
-        wait_errors: VecDeque::from(vec![outage("30m"); 12]),
-        wait_total: Duration::from_secs(2),
-        wait_takes: Duration::from_millis(600),
-        ..Fake::default()
-    };
-    let _ = land(&mut f);
-    assert!(f.budgets.len() >= 2, "{:?}", f.budgets);
-    assert_eq!(f.budgets[0], Duration::from_secs(2), "the first wait gets the whole budget");
-    assert_eq!(
-        f.budgets[1],
-        Duration::from_millis(1400),
-        "the second only what is left: {:?}",
-        f.budgets
-    );
-    assert_eq!(f.budgets[2], Duration::from_millis(800), "and the third: {:?}", f.budgets);
-}
-
-#[test]
-fn a_wait_that_ended_for_another_reason_is_not_repeated_and_names_the_exact_next_command() {
+fn a_wait_has_the_landings_whole_max_is_not_repeated_and_names_the_exact_next_command() {
     let mut f = Fake {
         ci: VecDeque::from([CiState::Running { run: 5 }]),
         wait_errors: VecDeque::from(["wait --ci-run ended exit 1: ::error::wait: gave up after 3h (--max)".to_string()]),
