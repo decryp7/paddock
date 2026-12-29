@@ -54,7 +54,7 @@ pub fn program(program: &str) -> Command {
 /// no reader at all. Measured with git 2.98 over the forms in the test below; each of these changed at least one of them.
 ///
 /// `diff.external` has no neutral value, so a `git diff` whose lines are read says `--no-ext-diff --no-textconv` ([`crate::git_diff::DIFF_FLAGS`]).
-pub const PLAIN: [&str; 24] = [
+pub const PLAIN: [&str; 25] = [
     // `grep -l`, `diff`, `branch`, `status --short` with `always`: escape codes in the names and lines. No file has such a name, so the
     // planner found no reader of anything. `color.ui` alone is not enough, because the narrower key wins.
     "color.ui=false",
@@ -71,9 +71,10 @@ pub const PLAIN: [&str; 24] = [
     "grep.patternType=basic",
     // `status`, `diff` with a file monitor that says "nothing changed": a changed file and a new one are left out. Git looks by itself.
     "core.fsmonitor=false",
-    // The next four, with the one above, are all of git's settings that let `status` believe its index instead of the files (git-config(1) of
-    // 2.98, each tried; `feature.manyFiles` switches the first of them on, a split index hides nothing). All that git remembers stands in the
-    // index, so a look with a new one ([`crate::git::Git::told_not_to_look`]) needs none of them.
+    // The next five, with the one above, let `status` believe its index instead of the files. They are what was found on 2026-12-29 in
+    // git-config(1) of 2.98, each tried; a newer git can have more (`feature.manyFiles` switches the first of them on, a split index hides
+    // nothing). All that git remembers stands in the index, so a look with a new one ([`crate::git::Git::told_not_to_look`]) needs none of
+    // them, and that look is what a delete goes by.
     // `status` with a list of new files from an earlier look: git believes it while the folder's time and size are the same, in whole seconds
     // unless `core.useNanosec` is set. So a file that came in the same second is left out. Git drops the list from the index then.
     "core.untrackedCache=false",
@@ -83,6 +84,8 @@ pub const PLAIN: [&str; 24] = [
     "core.trustctime=true",
     // `checkout` and `worktree add` with `true` mark what they write, and no later `status` looks at a marked file.
     "core.ignoreStat=false",
+    // `status` in a sparse checkout with `true`: git doesn't look whether a file that is left out lies there after all.
+    "sparse.expectFilesOutsideOfPatterns=false",
     // `branch`, `tag` with `always`: many names in one line. It wins over `column.branch` and `column.tag`.
     "column.ui=never",
     // `log --format=...` with `true`: "Good signature" and the key stand before each answer.
@@ -298,7 +301,7 @@ mod tests {
         let tried: std::collections::BTreeSet<&str> = table.iter().map(|row| row.0).collect();
         let left: Vec<_> = told
             .symmetric_difference(&tried)
-            .filter(|k| !k.starts_with("core.") && (cfg!(unix) || **k != "log.showSignature"))
+            .filter(|k| !k.starts_with("core.") && !k.starts_with("sparse.") && (cfg!(unix) || **k != "log.showSignature"))
             .collect();
         assert!(left.is_empty(), "each has a row, or a test of its own: {left:?}");
         for (n, (key, value, folder, args)) in table.into_iter().enumerate() {
@@ -364,7 +367,7 @@ mod tests {
         type Git<'a> = &'a dyn Fn(&[&str]) -> String;
         // The setting, what a person has there, the change, and what `status` says of it.
         type Case<'a> = (&'a str, &'a str, &'a dyn Fn(&std::path::Path, Git), &'a str);
-        let cases: [Case; 4] = [
+        let cases: [Case; 5] = [
             (
                 "core.untrackedCache",
                 "true",
@@ -414,6 +417,16 @@ mod tests {
                 &|repo, git| {
                     std::fs::remove_file(repo.join("a.txt")).unwrap();
                     git(&["checkout", "-q", "HEAD", "--", "a.txt"]);
+                    std::fs::write(repo.join("a.txt"), "longer").unwrap();
+                },
+                " M a.txt\n",
+            ),
+            (
+                "sparse.expectFilesOutsideOfPatterns",
+                "true",
+                &|repo, git| {
+                    git(&["sparse-checkout", "set", "--no-cone", "/nowhere/"]);
+                    assert!(!repo.join("a.txt").try_exists().unwrap(), "the control: it is left out");
                     std::fs::write(repo.join("a.txt"), "longer").unwrap();
                 },
                 " M a.txt\n",

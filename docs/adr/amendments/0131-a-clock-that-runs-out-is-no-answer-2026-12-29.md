@@ -19,7 +19,7 @@ faults that can pass. A download that still sends goes on. A certain refusal, su
 question to this machine waits 5 s, and what is over then is "not known".
 
 **C201 reads two forms more:** `connect_timeout`, and the limits `connect-timeout`, `max-time` and `ConnectTimeout` in a text that goes to curl or ssh. It asks for a reason as before.
-There is no word that has to stand in front of the reason: a check can't tell whether it is true, and a reviewer reads the sentence.
+After `// clock: matter — ` the reason is free text: a check can't tell whether it is true, and a reviewer reads the sentence.
 
 ## What it costs
 

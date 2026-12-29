@@ -6,13 +6,13 @@
 //! - a wait with a time: `recv_timeout(..)`, `wait_timeout(..)`, `park_timeout(..)`, `connect_timeout(..)`;
 //! - a moment to come: `Instant::now() + ..`;
 //! - a comparison with the time that has passed: `.elapsed() > ..`, `.duration_since(..) >= ..`;
-//! - curl's and ssh's limits in a text that goes to them: `connect-timeout`, `max-time`, `ConnectTimeout=`. Their limits for
+//! - curl's and ssh's limits in a text that goes to them: `connect-timeout`, `max-time`, `ConnectTimeout`. Their limits for
 //!   a server that sends nothing (`--speed-time`, git's `http.lowSpeedTime`) end nothing that still moves, so they need no reason.
 //!
 //! `// clock: matter — <why>` answers it, in the places where the marker of a test may stand. What ends when nothing moves needs none:
 //! `Limits::hang_guarded()`, `.stall(..)`, `LockWait`.
 //!
-//! Not seen: a time in a form of its own (`now > until`), one in an argument with another name (`cargo mutants --timeout`), the areas that are
+//! Not seen: a time in a form of its own (`now > until`), one in an argument with another name (`cargo mutants --timeout`, curl's `-m`), the areas that are
 //! not listed, `Instant::now().checked_add(..)`, a pause times a count of tries, and a constant that goes to a function of our own:
 //! such a constant says why where it stands.
 
@@ -35,7 +35,7 @@ static ENDS_A_WAIT: LazyLock<Regex> = LazyLock::new(|| {
 /// A limit of a program in the text that it is given.
 static IN_A_TEXT: LazyLock<Regex> = LazyLock::new(|| {
     // In two pieces, so that this file does not hold what it looks for.
-    rx(concat!(r"(?:connect-", r"timeout|max-", r"time)\b|\bConnect", r"Timeout="))
+    rx(concat!(r"(?:connect-", r"timeout|max-", r"time)\b|Connect", r"Timeout"))
 });
 /// A definition of such a function ends nothing, and neither does the question whether somebody else gave a limit.
 static ENDS_NOTHING: LazyLock<Regex> = LazyLock::new(|| rx(r"\bfn\s+\w*timeout|\.has_arg\("));
@@ -82,6 +82,8 @@ mod tests {
             "cmd.args([\"--max-time\", LOOK]);",
             "config.push_str(\"silent\\nmax-time = 20\\n\");",
             "cmd.args([\"-o\", \"ConnectTimeout=5\"]);",
+            "cmd.arg(\"-oConnectTimeout=5\");",
+            "cmd.args([\"-o\", \"ConnectTimeout 5\"]);",
             "let until = Instant::now() + LIMIT;",
             "if began.elapsed() > LIMIT { return; }",
             "while LIMIT > began.elapsed() {}",

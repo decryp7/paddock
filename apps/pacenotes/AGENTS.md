@@ -5,7 +5,7 @@ that to local AI over MCP. The stack follows the Paddock family: a Rust core, a 
 **No product code exists yet**; the design is `docs/proposal.md` (open questions pending) and the structure is in
 `docs/architecture-direction.md`. Read both and `docs/suite-lessons.md` before building.
 
-<!-- paddock:block rules rev=fc57fadf -->
+<!-- paddock:block rules rev=ba80663c -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -919,7 +919,7 @@ the matter, `// clock: matter — <why>`** (ER-12). A slow machine then only tak
 number for a record that goes without it, a walk that refuses to delete when it takes longer. "It should be done by then" is none, and neither
 is "then it failed": say what follows when the time is over. A server that sends nothing is given up after five minutes (`paddock_proc::STALL`), and what is only slow is waited for.
 A wait that ends without an answer says "not known", never "no", and an answer that is certain ("not found", "no right") is not tried again. Check: C201 (a gate) reads `product_areas` of `conformance/c201.toml`; the other crates follow with roadmap 1731, the tests with 1571. Not seen, by design (it reads the text
-line by line): a time compared as `now > until`, one in a program's arguments with another name than curl's and ssh's (`cargo mutants --timeout`),
+line by line): a time compared as `now > until`, one in a program's arguments with another name (`cargo mutants --timeout`, curl's `-m`),
 `Instant::now().checked_add(..)`, a pause times a count of tries, a constant handed to a function of our own (it says why where it stands), and whether the reason is a good one. It replaces
 the time limits of about 100 program calls and answers a class that came back again and again (ER-12): a busy machine turned "slow" into "failed". Status: proposed (roadmap 1807, decision of
 27 December 2026; roadmap 1855).
