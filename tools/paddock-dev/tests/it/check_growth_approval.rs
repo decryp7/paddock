@@ -8,6 +8,7 @@ use paddock_dev::check::c173::ALLOW;
 use paddock_dev::check::config::Config;
 use paddock_dev::check::finding::{BaseFinding, Finding, Severity};
 use paddock_dev::check::{RunOptions, registry, run_checks};
+use paddock_testkit::git_fixture;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use tempfile::TempDir;
@@ -43,14 +44,14 @@ fn repo(name: &str, base: &[(&str, &str)], now: &[(&str, &str)]) -> TempDir {
     let count = base.len().to_string();
     let mut inputs = vec![count.as_str()];
     inputs.extend(base.iter().chain(now).flat_map(|(p, t)| [*p, *t]));
-    let t = paddock_testkit::git_fixture::template_with(name, include_str!("check_growth_approval.rs"), &inputs, |b, _, inputs| {
+    let t = git_fixture::template_with(name, include_str!("check_growth_approval.rs"), &inputs, |b, _, inputs| {
         let (count, files) = inputs.split_first().unwrap();
         let (base, now) = files.split_at(2 * count.parse::<usize>().unwrap());
         for [path, text] in base.as_chunks().0 {
             write(b, path, text);
         }
         git(b, &["init", "-q", "-b", "main"]);
-        paddock_testkit::git_fixture::lf_only(b);
+        git_fixture::lf_only(b);
         git(b, &["add", "."]);
         git(b, &["commit", "-q", "-m", "base"]);
         git(b, &["checkout", "-q", "-b", "topic"]);
@@ -61,7 +62,7 @@ fn repo(name: &str, base: &[(&str, &str)], now: &[(&str, &str)]) -> TempDir {
         git(b, &["commit", "-q", "-m", "topic"]);
     });
     let d = tempfile::tempdir().unwrap();
-    paddock_testkit::git_fixture::copy_tree(&t, d.path());
+    git_fixture::copy_tree(&t, d.path());
     d
 }
 
@@ -438,15 +439,55 @@ fn c173_stale_run(root: &Path) -> Vec<Finding> {
 
 /// A repository whose `main` landed an allow list and, in its tip commit, the user's record of growth that landed with it.
 fn main_with_spent_record() -> TempDir {
+    let t = git_fixture::template("growth-approval-spent-record", include_str!("check_growth_approval.rs"), |b, _| {
+        write(b, ALLOW, &allow_text(&["scripts/old.sh"]));
+        write(b, "scripts/old.sh", "x\n");
+        git(b, &["init", "-q", "-b", "main"]);
+        git_fixture::lf_only(b);
+        git(b, &["add", "."]);
+        git(b, &["commit", "-q", "-m", "base"]);
+        write(b, "docs/gates.toml", &spent_record());
+        git(b, &["add", "."]);
+        git(b, &["commit", "-q", "-m", "the growth landed with its record"]);
+    });
     let d = tempfile::tempdir().unwrap();
-    write(d.path(), ALLOW, &allow_text(&["scripts/old.sh"]));
-    write(d.path(), "scripts/old.sh", "x\n");
-    git(d.path(), &["init", "-q", "-b", "main"]);
-    git(d.path(), &["add", "."]);
-    git(d.path(), &["commit", "-q", "-m", "base"]);
-    write(d.path(), "docs/gates.toml", &spent_record());
-    git(d.path(), &["add", "."]);
-    git(d.path(), &["commit", "-q", "-m", "the growth landed with its record"]);
+    git_fixture::copy_tree(&t, d.path());
+    d
+}
+
+/// A branch with the used-up record, on a main whose register is `main_gates`; `grown` when it adds an entry to a list, `never` when no
+/// version of main's register can be read.
+fn branch_on(main_gates: &str, grown: bool, never: bool) -> TempDir {
+    let flag = |on: bool| if on { "yes" } else { "" };
+    let inputs = [main_gates, flag(grown), flag(never)];
+    let recipe = include_str!("check_growth_approval.rs");
+    let t = git_fixture::template_with("growth-approval-branch-on", recipe, &inputs, |b, _, inputs| {
+        let [main_gates, grown, never] = inputs else { panic!("{inputs:?}") };
+        git_fixture::copy_tree(main_with_spent_record().path(), b);
+        let commit = |message: &str| {
+            git(b, &["add", "."]);
+            git(b, &["commit", "-q", "-m", message]);
+        };
+        if !never.is_empty() {
+            git(b, &["checkout", "-q", "--orphan", "never"]);
+            write(b, "docs/gates.toml", "[[");
+            commit("broken from the start");
+            git(b, &["branch", "-qf", "main", "never"]);
+            git(b, &["checkout", "-q", "main"]);
+        }
+        write(b, "docs/gates.toml", main_gates);
+        commit("main's register");
+        git(b, &["checkout", "-q", "-b", "topic"]);
+        write(b, "docs/gates.toml", &spent_record());
+        if !grown.is_empty() {
+            write(b, ALLOW, &allow_text(&["scripts/old.sh", "scripts/hidden.sh"]));
+            write(b, "scripts/hidden.sh", "x\n");
+        }
+        write(b, "notes.txt", "x\n");
+        commit("topic");
+    });
+    let d = tempfile::tempdir().unwrap();
+    git_fixture::copy_tree(&t, d.path());
     d
 }
 
@@ -479,23 +520,11 @@ fn a_spent_record_a_branch_inherits_by_merging_main_is_not_stale_either() {
 /// knows are said, and then no record counts, neither for growth nor as a stale one.
 #[test]
 fn a_base_register_that_cannot_be_read_uses_nothing_up_in_silence() {
-    let findings_on = |d: TempDir, main_gates: &str, grown: bool| {
-        write(d.path(), "docs/gates.toml", main_gates);
-        git(d.path(), &["add", "."]);
-        git(d.path(), &["commit", "-q", "-m", "main's register"]);
-        git(d.path(), &["checkout", "-q", "-b", "topic"]);
-        write(d.path(), "docs/gates.toml", &spent_record());
-        if grown {
-            write(d.path(), ALLOW, &allow_text(&["scripts/old.sh", "scripts/hidden.sh"]));
-            write(d.path(), "scripts/hidden.sh", "x\n");
-        }
-        write(d.path(), "notes.txt", "x\n");
-        git(d.path(), &["add", "."]);
-        git(d.path(), &["commit", "-q", "-m", "topic"]);
+    let findings_on = |d: TempDir| {
         let found = c173_run(d.path()).into_iter().filter(|f| f.severity == Severity::Error);
         found.collect::<Vec<_>>()
     };
-    let findings = |gates: &str, grown: bool| findings_on(main_with_spent_record(), gates, grown);
+    let findings = |gates: &str, grown: bool| findings_on(branch_on(gates, grown, false));
     let run = |gates: &str, grown: bool| findings(gates, grown).into_iter().map(|f| f.message).collect::<Vec<_>>();
     let no_toml = format!("{}\n[[", spent_record());
     assert_eq!(run(&no_toml, false), Vec::<String>::new(), "the branch that repairs it lands");
@@ -505,14 +534,7 @@ fn a_base_register_that_cannot_be_read_uses_nothing_up_in_silence() {
         "the record is used up: {used:?}"
     );
     // Main has no version that can be read: no record counts, and the step doesn't ask for a new one.
-    let never = main_with_spent_record();
-    git(never.path(), &["checkout", "-q", "--orphan", "never"]);
-    write(never.path(), "docs/gates.toml", "[[");
-    git(never.path(), &["add", "."]);
-    git(never.path(), &["commit", "-q", "-m", "broken from the start"]);
-    git(never.path(), &["branch", "-qf", "main", "never"]);
-    git(never.path(), &["checkout", "-q", "main"]);
-    let said = findings_on(never, "[[ # still", true);
+    let said = findings_on(branch_on("[[ # still", true, true));
     assert!(
         said.len() == 1 && said[0].message.contains("every version before it") && !said[0].fix.contains("The user records it"),
         "{said:?}"

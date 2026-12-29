@@ -73,49 +73,63 @@ pub fn register_to_compare(root: &Path, rev: &str) -> Result<Option<String>, Str
 mod tests {
     use super::*;
     use crate::log_text::heard;
+    use paddock_testkit::git_fixture;
+
+    /// The register's versions, each with a tag; the last commit has none. Built once per machine.
+    fn versions(root: &Path) {
+        let built = git_fixture::template("base-register-versions", include_str!("base_register.rs"), |b, _| {
+            let git = |args: &[&str]| {
+                let me = [
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ];
+                Real.run("git", &[&me[..], args].concat(), b, None).unwrap();
+            };
+            git(&["init", "-q", "-b", "main"]);
+            git_fixture::lf_only(b);
+            std::fs::create_dir_all(b.join("docs")).unwrap();
+            for (tag, text) in [
+                ("first", "[["),
+                ("old", "version = 1\n# old\n"),
+                // An entry that no reader knows is not passed over.
+                ("odd", "version = 1\nratchet = 3\n"),
+                ("again", "[["),
+                ("broken", "version = = 1"),
+            ] {
+                std::fs::write(b.join(REGISTER), text).unwrap();
+                git(&["add", "-A"]);
+                git(&["commit", "-qm", "register"]);
+                git(&["tag", tag]);
+            }
+            git(&["rm", "-q", REGISTER]);
+            git(&["commit", "-qm", "gone"]);
+        });
+        git_fixture::copy_tree(&built, root);
+    }
 
     #[test]
     fn a_register_that_is_no_toml_gives_way_to_the_newest_one_before_it() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let git = |args: &[&str]| {
-            let mut all = vec![
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-            ];
-            all.extend(args);
-            Real.run("git", &all, root, None).unwrap().trim().to_string()
+        versions(root);
+        let ids = Real.run("git", &["rev-parse", "first", "odd", "broken"], root, None).unwrap();
+        let [first, odd, broken] = ids.lines().collect::<Vec<_>>()[..] else {
+            panic!("{ids}")
         };
-        git(&["init", "-q", "-b", "main"]);
-        std::fs::create_dir_all(root.join("docs")).unwrap();
-        let commit = |text: &str| {
-            std::fs::write(root.join(REGISTER), text).unwrap();
-            git(&["add", "-A"]);
-            git(&["commit", "-qm", "register"]);
-            git(&["rev-parse", "HEAD"])
-        };
-        let first = commit("[[");
-        let why = register_to_compare(root, &first).unwrap_err();
+        let why = register_to_compare(root, first).unwrap_err();
         assert!(why.contains("not valid TOML") && why.contains("every version before it"), "{why}");
-        commit("version = 1\n# old\n");
-        // An entry that no reader knows is not passed over.
-        let odd = commit("version = 1\nratchet = 3\n");
-        commit("[[");
-        let broken = commit("version = = 1");
-        let (got, said) = heard(|| register_to_compare(root, &broken));
+        let (got, said) = heard(|| register_to_compare(root, broken));
         assert_eq!(got.unwrap().unwrap(), "version = 1\nratchet = 3\n");
         assert!(
-            said.starts_with("::warning::") && said.contains(short(&odd)) && said.contains(short(&broken)),
+            said.starts_with("::warning::") && said.contains(short(odd)) && said.contains(short(broken)),
             "{said}"
         );
-        let (got, said) = heard(|| register_to_compare(root, &odd));
+        let (got, said) = heard(|| register_to_compare(root, odd));
         assert!(got.unwrap().is_some() && said.is_empty(), "{said}");
-        git(&["rm", "-q", REGISTER]);
-        git(&["commit", "-qm", "gone"]);
         assert_eq!(register_to_compare(root, "HEAD"), Ok(None));
         assert!(register_to_compare(root, "nope").is_err());
     }

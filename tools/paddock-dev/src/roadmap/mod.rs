@@ -461,21 +461,31 @@ mod tests {
     /// `worktree add` and `drop` say nothing of a branch that waits at the commit that was cleared, and name one that has moved.
     #[test]
     fn a_branch_at_its_cleared_commit_is_nothing_to_say_after_a_write() {
-        let d = tempfile::tempdir().unwrap();
-        let git = |args: &[&str]| {
-            let out = crate::git_env::git().args(args).current_dir(d.path()).output().unwrap();
+        fn git(at: &std::path::Path, args: &[&str]) -> String {
+            let out = crate::git_env::git().args(args).current_dir(at).output().unwrap();
             assert!(out.status.success(), "git {args:?}: {out:?}");
             String::from_utf8(out.stdout).unwrap().trim().to_string()
-        };
-        git(&["init", "-q"]);
-        let commit = |message: &str| {
-            let me = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
-            git(&[&me[..], &["commit", "-q", "--allow-empty", "-m", message]].concat());
-            git(&["rev-parse", "HEAD"])
-        };
-        let head = commit("cleared");
-        git(&["update-ref", "refs/remotes/origin/main", &head]);
-        git(&["update-ref", "refs/remotes/origin/w1", &head]);
+        }
+        use paddock_testkit::git_fixture;
+        // `refs/test/later` holds one commit more than the cleared one.
+        let built = git_fixture::template("roadmap-cleared-branch", include_str!("mod.rs"), |b, _| {
+            let commit = |message: &str| {
+                let me = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+                git(b, &[&me[..], &["commit", "-q", "--allow-empty", "-m", message]].concat());
+            };
+            git(b, &["init", "-q"]);
+            git_fixture::lf_only(b);
+            commit("cleared");
+            for branch in ["refs/remotes/origin/main", "refs/remotes/origin/w1"] {
+                git(b, &["update-ref", branch, "HEAD"]);
+            }
+            commit("one more");
+            git(b, &["update-ref", "refs/test/later", "HEAD"]);
+            git(b, &["reset", "-q", "--hard", "HEAD^"]);
+        });
+        let d = tempfile::tempdir().unwrap();
+        git_fixture::copy_tree(&built, d.path());
+        let head = git(d.path(), &["rev-parse", "HEAD"]);
         let store = super::store(d.path()).unwrap();
         let text = format!(
             "format = 1\n\n[[entry]]\nid = 1\ntitle = \"t\"\nstate = \"landing\"\nadded = 2026-03-02\nbranch = [\"w1\"]\n\
@@ -489,7 +499,7 @@ mod tests {
         };
         let still = said();
         assert!(still.iter().all(|l| !l.contains("not measured")), "{still:?}");
-        git(&["update-ref", "refs/remotes/origin/w1", &commit("one more")]);
+        git(d.path(), &["update-ref", "refs/remotes/origin/w1", "refs/test/later"]);
         let moved = said();
         assert_ne!(moved, still, "the control");
     }
