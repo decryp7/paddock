@@ -13,7 +13,7 @@ pub const ORDER: u32 = 20;
 /// It prints the whole new content of .claude/settings.local.json: everything that stands there now, and three entries that call `./dev next hook`.
 /// It writes no file. Type this in the main checkout to use what it prints; only then is the watcher switched on:
 ///
-///   (umask 077; ./dev next settings > .claude/new.json) && mv .claude/new.json .claude/settings.local.json
+///   (umask 077; rm -f .claude/new.json; ./dev next settings > .claude/new.json) && mv .claude/new.json .claude/settings.local.json
 ///
 /// The same line with `settings --without` takes the three entries out again and nothing else. A damaged file stops it, and nothing changes.
 #[derive(clap::Args)]

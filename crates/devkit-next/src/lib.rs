@@ -37,5 +37,5 @@ pub use quiet::Quiet;
 pub use record::Record;
 pub use said::{FROM, Steps, Why, json, page, prompt, wake};
 pub use sign::{Run, Session, Silence, TurnEnd, helpers};
-pub use watch::{Around, End, Next, Watcher};
+pub use watch::{Around, End, Next, WATCH_LASTS, Watcher};
 pub use without::Without;

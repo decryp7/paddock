@@ -51,20 +51,20 @@ fn on_and_off_again_leaves_every_byte_as_it_was() {
     assert_eq!(value["aNewKey"], u64::MAX);
 }
 
-/// The form that Claude Code reads. Only `Stop` can wake, and only for a day.
+/// The form that Claude Code reads. Only `Stop` can wake.
 #[test]
 fn the_entries_have_the_form_that_claude_code_knows() {
     let value: Value = serde_json::from_str(&Whole::empty().with().unwrap().text()).unwrap();
     let hook = |event: &str| value["hooks"][event][0]["hooks"][0].clone();
     assert_eq!(
         hook("Stop"),
-        json!({"type": "command", "command": LINE, "asyncRewake": true, "timeout": 86_400})
+        json!({"type": "command", "command": LINE, "asyncRewake": true, "timeout": 100_000})
     );
     assert_eq!(
         hook("StopFailure"),
-        json!({"type": "command", "command": LINE, "async": true, "timeout": 7_200})
+        json!({"type": "command", "command": LINE, "async": true, "timeout": 14_400})
     );
-    assert_eq!(hook("Interrupt"), json!({"type": "command", "command": LINE, "timeout": 7_200}));
+    assert_eq!(hook("Interrupt"), json!({"type": "command", "command": LINE, "timeout": 14_400}));
     assert!(LINE.contains(OURS));
 }
 
@@ -124,14 +124,53 @@ fn next_says_how_to_switch_it_on_until_it_is_on() {
     }
 }
 
-/// The hook is not ended before it wrote its line: `./dev` waits for the build of another run, then builds itself for 20 minutes at most.
-#[test]
-fn the_time_of_the_short_hooks_holds_every_wait_before_their_line() {
+/// The most seconds that pass before the hook has its answer: every wait in `dev` for another build, one after the other, a build, for which
+/// `dev` sets no limit (20 minutes are assumed), and the wait for the place.
+fn before_the_answer() -> u64 {
     let dev = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../dev")).unwrap();
-    let waits = dev.lines().filter(|l| l.contains("under_lock ")).flat_map(|l| l.split_whitespace());
-    let longest = waits.filter_map(|word| word.parse::<u64>().ok()).max().unwrap();
-    assert!(
-        longest + crate::next::folder::HOOK_WAITS.as_secs() + 1_200 <= u64::from(TWO_HOURS),
-        "{longest}"
-    );
+    let calls: Vec<&str> = dev.lines().filter(|l| l.contains("under_lock \"$")).collect();
+    let waits = |line: &&str| line.split_whitespace().find_map(|word| word.parse::<u64>().ok());
+    let of_a_build: Vec<u64> = calls
+        .iter()
+        .filter(|l| l.contains("building paddock-dev"))
+        .filter_map(waits)
+        .collect();
+    assert_eq!(of_a_build, [3_600, 3_600], "{calls:?}");
+    of_a_build.iter().sum::<u64>() + 1_200 + crate::next::folder::HOOK_WAITS.as_secs()
+}
+
+#[test]
+fn no_hook_is_ended_before_it_is_done() {
+    use crate::next::look::LONGEST;
+    use crate::next::watch::ASKS;
+    assert!(before_the_answer() <= u64::from(NOTE));
+    // The last look may take as long as one may.
+    let watch = u64::try_from(ASKS + devkit_next::WATCH_LASTS + LONGEST).unwrap();
+    assert!(before_the_answer() + watch <= u64::from(WATCH), "{watch}");
+}
+
+/// Each row: a number, and whether it comes back as it stands.
+#[test]
+fn a_number_that_would_come_back_changed_stops_it() {
+    for (number, comes_back) in [
+        ("0", true),
+        ("-12", true),
+        ("0.25", true),
+        ("18446744073709551615", true),
+        ("12345678901234567890123", false),
+        ("0.1234567890123456789", false),
+        ("1e400", false),
+    ] {
+        let text = format!("{{\n  \"a\": [true, {number}],\n  \"b\": \"\\\"1.50 0.1234567890123456789\"\n}}");
+        let made = Whole::parse(&text);
+        if comes_back {
+            let on = made.unwrap().with().unwrap().text();
+            assert!(on.contains(&format!(" {number}\n")), "{on}");
+        } else {
+            for change in [Whole::with, Whole::without] {
+                let why = made.clone().and_then(change).unwrap_err();
+                assert!(!why.contains(number) && why.contains("line 2") | why.contains("damaged"), "{why}");
+            }
+        }
+    }
 }

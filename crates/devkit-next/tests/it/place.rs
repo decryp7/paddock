@@ -370,8 +370,15 @@ fn a_late_turn_end_may_watch_after_a_failed_one() {
         paused: Some(Pause::Stopped),
         ..failed
     };
-    let same = (Some(paused.clone()), Answer::Overtaken);
-    assert_eq!(told(&paused, ended(Fact::Is(0))), same);
+    // After a normal end of a turn, which began a watcher of its own, the late one gets nothing either.
+    let normal = Place {
+        last: LATER,
+        ..held()
+    };
+    for place in [paused, normal] {
+        let same = (Some(place.clone()), Answer::Overtaken);
+        assert_eq!(told(&place, ended(Fact::Is(0))), same);
+    }
 }
 
 /// The processes decide, and what the place says is only the reason.

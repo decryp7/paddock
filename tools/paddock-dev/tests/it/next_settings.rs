@@ -49,6 +49,10 @@ fn the_line_switches_it_on_and_off_and_a_stop_changes_nothing() {
 
     let said = page();
     assert!(said.contains("not switched on") && said.contains(ON), "{said}");
+    // What an older try left, readable for all.
+    let new = at.join(".claude/new.json");
+    std::fs::write(&new, "").unwrap();
+    std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o644)).unwrap();
     let done = typed(&at, ON, false);
     assert!(done.status.success(), "{done:?}");
     assert!(String::from_utf8_lossy(&done.stderr).contains("New: three entries"), "{done:?}");
@@ -68,4 +72,15 @@ fn the_line_switches_it_on_and_off_and_a_stop_changes_nothing() {
     assert!(!done.status.success());
     assert!(String::from_utf8_lossy(&done.stderr).contains("damaged at line 1"), "{done:?}");
     assert_eq!(holds(), "{ \"env\": ", "a damaged file stays as it is");
+}
+
+/// Both can hold secrets, and only this repository says so: a rule of the person's own is not there on another computer.
+#[test]
+fn git_takes_neither_file() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for name in [FILE, ".claude/new.json"] {
+        let mut git = TestCommand::new("git");
+        let said = git.args(["check-ignore", "-v", name]).current_dir(&root).output().unwrap();
+        assert!(said.stdout.starts_with(b".gitignore:"), "{name}: {said:?}");
+    }
 }

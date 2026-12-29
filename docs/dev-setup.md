@@ -501,11 +501,14 @@ every 30 minutes, at night too. It only wakes. What is done then, the agent deci
 It is off until you switch it on, once for this project, in a terminal of your own in the main checkout:
 
 ```sh
-(umask 077; ./dev next settings > .claude/new.json) && mv .claude/new.json .claude/settings.local.json
+(umask 077; rm -f .claude/new.json; ./dev next settings > .claude/new.json) && mv .claude/new.json .claude/settings.local.json
 ```
 
 The first half prints your settings of Claude Code with three more entries, and the second half puts them into place. All else in the file stays. A damaged file stops
-it, and nothing changes. The next normal end of a turn starts the watcher; `./dev next` shows it in the lines after WATCHER. **To switch it off,** type the same line
+it, and nothing changes; one with a number too long to come back as it stands does too.
+
+**Then say which window is watched:** let the agent in it run `./dev next --here`. The next normal end of a turn there starts the watcher; `./dev next` shows it in the
+lines after WATCHER. The agent's own half-hourly prompt and a check-in can both come within one half hour. **To switch it off,** type the same line
 with `settings --without`. Don't delete the file: Claude Code also keeps your "don't ask again" answers there.
 
 **One window is watched.** It is the one in which an agent ran `./dev next --here`, or the first one in the main checkout that ran `./dev next` or had a helper at work.

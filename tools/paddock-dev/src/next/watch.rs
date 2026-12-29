@@ -52,7 +52,7 @@ pub trait World {
 /// How often a watcher asks again when nobody knows whether its session may be watched.
 const AGAIN: i64 = 60;
 /// How long it goes on asking. The next end of a turn brings a watcher of its own, which asks too, so these must not pile up.
-const ASKS: i64 = 30 * 60;
+pub const ASKS: i64 = 30 * 60;
 
 /// Whether the session gets the place. `ask` asks for it; when the answer is not known, it is asked again each minute for half an hour.
 pub fn claim(world: &dyn World, ask: &dyn Fn() -> Result<Answer, String>) -> bool {
