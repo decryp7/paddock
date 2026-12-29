@@ -58,6 +58,7 @@ pub(crate) struct Args {
 // `Sub` (one variant per module of this folder) and `Sub::run` are written by build.rs from the file names: a new command is a new file.
 // generated-mods:begin (`./dev check lists` writes these lines from the file names; never edited by hand, ER-40)
 mod hook;
+mod settings;
 // generated-mods:end
 include!(concat!(env!("OUT_DIR"), "/cmd_next.rs"));
 
@@ -205,7 +206,15 @@ fn take(folder: &Folder, repo: &Repo, own: Option<&Own>, here: bool, env: &HashM
 }
 
 /// The lines about the watcher.
-fn watched(folder: &Folder, own: Option<&Own>, set: Settings, now: i64, look: &Look, env: &HashMap<String, String>) -> Vec<String> {
+fn watched(
+    folder: &Folder,
+    primary: &Path,
+    own: Option<&Own>,
+    set: Settings,
+    now: i64,
+    look: &Look,
+    env: &HashMap<String, String>,
+) -> Vec<String> {
     let place = folder.place();
     let held = place.as_ref().ok().and_then(Option::as_ref);
     let session = held.map_or(Fact::HasNone, |p| runs_now(p.process));
@@ -244,6 +253,7 @@ fn watched(folder: &Folder, own: Option<&Own>, set: Settings, now: i64, look: &L
     let clock = |at: i64| zoned(at).map_or_else(|| "an unknown time".into(), |t| t.strftime("%H:%M").to_string());
     let mut lines = lines(&seen, now, &clock);
     lines.extend(more.iter().map(|why| format!("  not known: {why}")));
+    lines.extend(crate::next::switch::line(primary));
     lines
 }
 
@@ -273,7 +283,7 @@ fn execute(a: Args) -> Result<Report, CliError> {
     let (judged, without) = (&found.judged, &found.without);
     let mut data = json(judged, now, without, &Commands);
     let mut text = page(judged, now, without, &Commands);
-    let mut watch = watched(&folder, own.as_ref(), set, now, &found, &env);
+    let mut watch = watched(&folder, &repo.primary, own.as_ref(), set, now, &found, &env);
     watch.extend(not_watched);
     watch.iter().for_each(|line| text.push_str(&format!("\n{line}")));
     data["watcher"] = watch.into();

@@ -413,6 +413,7 @@ pub mod claude;
 pub mod folder;
 pub mod session;
 pub mod status;
+pub mod switch;
 #[cfg(test)]
 mod tests;
 pub mod watch;
