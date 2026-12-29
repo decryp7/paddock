@@ -309,10 +309,10 @@ fn twice(jobs: &[(JobAt, &Tries, OfJob<'_>)]) -> (Vec<Twice>, usize) {
             let mut both: Vec<(&TestId, Micros, Micros)> = of_both()
                 .filter_map(|(test, x, y)| Some((test, passed_in(x)?, passed_in(y)?)))
                 .collect();
-            if both.is_empty() {
+            let never_passed = of_both().count() - both.len();
+            if both.is_empty() && never_passed == 0 {
                 continue;
             }
-            let never_passed = of_both().count() - both.len();
             let sum = both.iter().fold((0, 0), |s, (_, x, y)| (s.0 + x, s.1 + y));
             let (jobs, together) = if sum.0 <= sum.1 {
                 ((*a_job, *b_job), sum)
