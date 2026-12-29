@@ -240,15 +240,16 @@ pub fn setup(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
 
 /// Stops the sccache server that listens on the socket a job left in its socket folder (`paddock-sccache.sock`, user decision 677), before the
 /// folder is deleted: a server whose socket is gone keeps running, with the S3 key of its job, and cannot be reached again. The pinned copy of
-/// the tool cache first, else the one on `PATH`. A folder without that file has nothing to stop. `Err`: a server may still run on it, so the
+/// the tool cache first, else the one on `PATH`. Where nobody listens there is nothing to stop. `Err`: a server may still run on it, so the
 /// folder has to stay. One that did not answer until the hang detector ended the question is asked again after a day, for each question takes
-/// minutes and every job sweeps.
-fn stop_sccache_in(ctx: &Ctx, folder: &str) -> Result<(), String> {
+/// minutes and every job sweeps. For the same reason nobody is asked when `one_hung` already; it says afterwards whether this one did.
+fn stop_sccache_in(ctx: &Ctx, folder: &str, one_hung: &mut bool) -> Result<(), String> {
     let socket = Path::new(folder).join(crate::sccache_endpoint::SOCKET_FILE);
-    match there(socket.metadata()) {
-        There::Yes(_) => {}
-        There::No => return Ok(()),
-        There::NotKnown(e) => {
+    // Before anything else: a server that hung may have been ended by hand since.
+    match nobody_listens(&socket) {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(e) => {
             return Err(not_looked_at(
                 folder,
                 &format!("a compile cache server listens on {}", socket.display()),
@@ -266,6 +267,10 @@ fn stop_sccache_in(ctx: &Ctx, folder: &str) -> Result<(), String> {
     // A date that can't be read, or that is still to come, asks again: that costs time, no folder.
     if matches!(there(hung.metadata().and_then(|m| m.modified())), There::Yes(at) if at <= now && now < at + ASK_AGAIN) {
         let why = "it did not answer when it was asked to stop, and is asked again a day after that";
+        return Err(still_there(folder, &socket, why));
+    }
+    if *one_hung {
+        let why = "another server just did not answer, so the next sweep asks this one";
         return Err(still_there(folder, &socket, why));
     }
     // The first pinned copy in the tool cache, whatever its version (the shell twin does the same), else the one on `PATH`.
@@ -297,6 +302,7 @@ fn stop_sccache_in(ctx: &Ctx, folder: &str) -> Result<(), String> {
         folder,
         &socket,
         paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded()),
+        one_hung,
     )
 }
 
@@ -304,12 +310,17 @@ fn stop_sccache_in(ctx: &Ctx, folder: &str) -> Result<(), String> {
 const HUNG: &str = ".stop-hung";
 const ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
-/// What the end of `--stop-server` says of `folder`: it may go after a good end, or when nobody listens on `socket`. The client fails, too,
-/// when the server has ended already, which is the usual case.
-fn judge_stop(folder: &str, socket: &Path, ran: Result<paddock_proc::Output, paddock_proc::RunError>) -> Result<(), String> {
+/// What the end of `--stop-server` says of `folder`: it may go after a good end, or when nobody listens on `socket` any more.
+fn judge_stop(
+    folder: &str,
+    socket: &Path,
+    ran: Result<paddock_proc::Output, paddock_proc::RunError>,
+    hung: &mut bool,
+) -> Result<(), String> {
     let why = match ran {
         Ok(out) if out.success() => return Ok(()),
         Ok(out) if !matches!(out.outcome, paddock_proc::Outcome::Exited(_)) => {
+            *hung = true;
             crate::log_text::or_warn(
                 std::fs::write(Path::new(folder).join(HUNG), ""),
                 "job-tmpdir: that this server did not answer is not recorded, so the next job asks it again and waits as long",
@@ -331,11 +342,13 @@ fn judge_stop(folder: &str, socket: &Path, ran: Result<paddock_proc::Output, pad
     Err(still_there(folder, socket, &why))
 }
 
-/// Whether no program listens on `socket`: the system refuses the connection then.
+/// Whether no program listens on `socket`. A datagram socket asks, which a listener of streams refuses as the wrong type, so nothing waits and
+/// nothing gets into its queue. A stream would not do: macOS refuses it with the same error when nobody listens and when the queue is full.
 #[cfg(unix)]
 fn nobody_listens(socket: &Path) -> std::io::Result<bool> {
-    match std::os::unix::net::UnixStream::connect(socket) {
-        Ok(_) => Ok(false),
+    match std::os::unix::net::UnixDatagram::unbound()?.connect(socket) {
+        Ok(()) => Err(std::io::Error::other("something that is no compile cache server answers there")),
+        Err(e) if e.raw_os_error() == Some(libc::EPROTOTYPE) => Ok(false),
         Err(e) if matches!(e.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound) => Ok(true),
         Err(e) => Err(e),
     }
@@ -440,7 +453,7 @@ fn remove_sockets(ctx: &Ctx, base: &str, io: &mut Sinks<'_>) -> R<()> {
         )));
     }
     // Not a fault of the code under test; the sweeps of the later jobs try again.
-    if let Err(why) = stop_sccache_in(ctx, base) {
+    if let Err(why) = stop_sccache_in(ctx, base, &mut false) {
         io.say(format!("::warning::job-tmpdir: {why}"));
         return Ok(());
     }
@@ -516,6 +529,7 @@ pub fn sweep(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
         }
     }
     let root = socket_root(ctx);
+    let mut one_hung = false;
     for b in listed(&root, io) {
         let Some(b) = b.file_name().and_then(|n| n.to_str()).filter(|n| n.starts_with("pd-")) else {
             continue;
@@ -540,7 +554,7 @@ pub fn sweep(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
             continue;
         }
         let owner = match owner_that_is_gone(&b, &Path::new(&b).join(".owner")) {
-            Ok(Some(owner)) => stop_sccache_in(ctx, &b).map(|()| owner),
+            Ok(Some(owner)) => stop_sccache_in(ctx, &b, &mut one_hung).map(|()| owner),
             Ok(None) => continue,
             Err(why) => Err(why),
         };
@@ -990,7 +1004,12 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let folder = d.path().display().to_string();
         let socket = d.path().join("s");
-        let ended = |outcome, words: &str| judge_stop(&folder, &socket, Ok(Output::fake(outcome, "", words)));
+        let ended = |outcome, words: &str| {
+            let mut hung = false;
+            let said = judge_stop(&folder, &socket, Ok(Output::fake(outcome, "", words)), &mut hung);
+            assert_eq!(hung, !matches!(outcome, Outcome::Exited(_)), "{outcome:?}");
+            said
+        };
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         assert_eq!(ended(Outcome::fake_exit(0), ""), Ok(()));
         let refused = ended(Outcome::fake_exit(2), "it is busy").unwrap_err();
@@ -1006,10 +1025,72 @@ mod tests {
         );
         drop(listener);
         assert_eq!(ended(Outcome::fake_exit(2), "nobody there"), Ok(()));
-        // A link to itself can be followed by nobody, so whether anybody listens is not known.
+    }
+
+    /// Fills the queue of `listener` at `socket` until the system takes no connection more, and gives what has to stay open.
+    #[cfg(unix)]
+    #[allow(unsafe_code)] // std cannot connect without waiting, and Linux lets a connection wait for a place in the queue
+    fn fill_queue(listener: &std::os::unix::net::UnixListener, socket: &Path) -> Vec<std::os::fd::OwnedFd> {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::unix::ffi::OsStrExt;
+        // SAFETY: a call on a descriptor that this test holds.
+        assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 1) }, 0);
+        // SAFETY: plain integers and bytes, for which zero is a value.
+        let mut to: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+        to.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        let path = socket.as_os_str().as_bytes();
+        assert!(path.len() < to.sun_path.len(), "{}", socket.display());
+        for (at, byte) in to.sun_path.iter_mut().zip(path) {
+            *at = *byte as libc::c_char;
+        }
+        let mut open = Vec::new();
+        for _ in 0..1000 {
+            // SAFETY: no pointer is given.
+            let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+            assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+            // SAFETY: a new descriptor, which nobody else owns.
+            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+            // SAFETY: calls on the descriptor above, with an address of the length given.
+            let asked = unsafe {
+                assert_eq!(libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK), 0);
+                libc::connect(
+                    fd.as_raw_fd(),
+                    std::ptr::from_ref(&to).cast(),
+                    std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+                )
+            };
+            if asked != 0 {
+                let e = std::io::Error::last_os_error();
+                assert!(matches!(e.raw_os_error(), Some(libc::ECONNREFUSED | libc::EAGAIN)), "{e}");
+                return open;
+            }
+            open.push(fd);
+        }
+        panic!("the queue takes everything");
+    }
+
+    /// On macOS a full queue refuses a stream as if nobody listened, and that is what a server that hung looks like after a while.
+    #[cfg(unix)]
+    #[test]
+    fn a_server_with_a_full_queue_listens_and_only_a_refusal_or_no_file_means_nobody() {
+        let d = tempfile::tempdir().unwrap();
+        let (_near, short) = short_way(&d.path().display().to_string());
+        let socket = Path::new(&short).join("s");
+        assert!(nobody_listens(&socket).unwrap(), "no file");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        assert!(!nobody_listens(&socket).unwrap(), "an empty queue");
+        let open = fill_queue(&listener, &socket);
+        assert!(!open.is_empty() && !nobody_listens(&socket).unwrap(), "a full queue");
+        drop(listener);
+        assert!(nobody_listens(&socket).unwrap(), "the file without a listener");
         std::fs::remove_file(&socket).unwrap();
+        let datagrams = std::os::unix::net::UnixDatagram::bind(&socket).unwrap();
+        assert!(nobody_listens(&socket).is_err(), "a program, but no server");
+        drop(datagrams);
+        std::fs::remove_file(&socket).unwrap();
+        // A link to itself leads nowhere, so nobody can tell.
         std::os::unix::fs::symlink(&socket, &socket).unwrap();
-        assert!(ended(Outcome::fake_exit(2), "").unwrap_err().contains("listens is not known"));
+        assert!(nobody_listens(&socket).is_err());
     }
 
     /// Both callers keep the folder of a server that refuses; one that did not answer is not asked by every job, for each waits for minutes.
@@ -1061,14 +1142,24 @@ mod tests {
         stays("sweep", "is asked again a day after that");
         stays("remove", "is asked again a day after that");
         assert_eq!(asked(), 2, "nobody asks it again on the same day");
+        std::fs::remove_file(&hung).unwrap();
+        let after_another = stop_sccache_in(&c, &base, &mut true).unwrap_err();
+        assert!(after_another.contains("the next sweep asks this one"), "{after_another}");
+        assert_eq!(asked(), 2, "one wait of minutes in a sweep is enough");
+        std::fs::write(&hung, "").unwrap();
         let old = std::time::SystemTime::now() - ASK_AGAIN;
         std::fs::File::options().write(true).open(&hung).unwrap().set_modified(old).unwrap();
+        stays("sweep", "it did not stop: busy");
+        assert_eq!(asked(), 3, "a day later it is asked again");
+        let now = std::time::SystemTime::now();
+        std::fs::File::options().write(true).open(&hung).unwrap().set_modified(now).unwrap();
         drop(listener);
         assert_eq!(go(&c, &["tmpdir", "sweep"]).0, 0);
         assert!(
-            !Path::new(&base).try_exists().unwrap() && asked() == 3,
-            "a day later it is asked, and nobody listens"
+            !Path::new(&base).try_exists().unwrap(),
+            "ended by hand: the next sweep takes the folder, on the same day too"
         );
+        assert_eq!(asked(), 3, "where nobody listens no client is asked");
     }
 
     /// Whose folder it is can't be told: it stays, and the sweep names it.
@@ -1109,11 +1200,13 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (temp, env_file, sockets) = job(d.path());
         let (tools, calls) = fake_sccache(d.path());
-        // Sweep: a killed job's folder with its socket file; a folder without one is deleted with no call.
+        let (_near, sockets) = short_way(&sockets);
+        let listen = |at: &str| std::os::unix::net::UnixListener::bind(format!("{at}/{}", crate::sccache_endpoint::SOCKET_FILE)).unwrap();
+        // Sweep: a killed job's folder with its server's socket; a folder without one is deleted with no call.
         let dead = format!("{sockets}/pd-killedjb");
         std::fs::create_dir(&dead).unwrap();
         std::fs::write(format!("{dead}/.owner"), format!("{}\n", d.path().join("long-gone").display())).unwrap();
-        std::fs::write(format!("{dead}/{}", crate::sccache_endpoint::SOCKET_FILE), "").unwrap();
+        let _server = listen(&dead);
         let bare = format!("{sockets}/pd-nosocket");
         std::fs::create_dir(&bare).unwrap();
         std::fs::write(format!("{bare}/.owner"), format!("{}\n", d.path().join("also-gone").display())).unwrap();
@@ -1144,7 +1237,7 @@ mod tests {
             .lines()
             .find_map(|l| l.strip_prefix("PADDOCK_SOCKET_BASE=").map(str::to_string))
             .unwrap();
-        std::fs::write(format!("{base}/{}", crate::sccache_endpoint::SOCKET_FILE), "").unwrap();
+        let _server = listen(&base);
         let c = ctx(&[
             ("RUNNER_OS", "Linux"),
             ("RUNNER_TEMP", &temp),
