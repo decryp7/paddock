@@ -494,6 +494,35 @@ says whether such a step would start now (exit code 0 yes, 1 no, 2 not measured;
 another agent. This Mac's own numbers go into `config.toml`; a CI runner's are variables in its settings, and there `DEVKIT_RUN_DIR` must name
 a folder that all its jobs share, else each job looks for itself.
 
+### The watcher that wakes a session
+
+`./dev next` says what stands still. A small watcher can look for you: it wakes your open window of Claude Code when something stands still, and for a check-in
+every 30 minutes, at night too. It only wakes. What is done then, the agent decides under the rules that always hold (AGENTS.md, "When the devkit wakes you").
+It is off until you switch it on, once for this project, in a terminal of your own in the main checkout:
+
+```sh
+(umask 077; ./dev next settings > .claude/new.json) && mv .claude/new.json .claude/settings.local.json
+```
+
+The first half prints your settings of Claude Code with three more entries, and the second half puts them into place. All else in the file stays. A damaged file stops
+it, and nothing changes. The next normal end of a turn starts the watcher; `./dev next` shows it in the lines after WATCHER. **To switch it off,** type the same line
+with `settings --without`. Don't delete the file: Claude Code also keeps your "don't ask again" answers there.
+
+**One window is watched.** It is the one in which an agent ran `./dev next --here`, or the first one in the main checkout that ran `./dev next` or had a helper at work.
+Esc is silence until the next turn ends normally. An open question or permission holds a wake-up back. Closing the window ends the watcher.
+
+| Setting | Without it | What it can be |
+|---|---|---|
+| `devkit.checkin` | `30m` | the time between two check-ins, from `15m` to `12h`, or `off` |
+| `devkit.silence` | `30m` | how long an entry may show no sign of work, from `15m` to `12h`; twice that in review |
+| `devkit.quiet` | no quiet hours | hours without a wake-up, such as `23:00-07:00`; only the renewal of the watch, once in 23 hours, still comes |
+| `devkit.hasno` | the project has all three | `server`, `nightly`, `landing`: what this project doesn't have; only for one project |
+
+`git config --global devkit.checkin 45m` sets it for all projects, and without `--global` for this one, which wins. A change holds within five minutes, without a restart.
+
+**When it doesn't wake:** `./dev next` says since when and why. What the hook said last is in `~/.paddock-dev/next-hook.err`, and the watcher's log is in the folder
+`paddock-pre-push/next` of the common git folder.
+
 ## Tests
 
 - **Rust:** `cargo nextest run` (each app's `.config/nextest.toml`: one test per core but one, slow-test warnings after

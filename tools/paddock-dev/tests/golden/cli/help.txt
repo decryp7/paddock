@@ -2037,7 +2037,8 @@ What can't be read stands under NOT KNOWN and is never taken for an answer. Red 
 Usage: dev next [OPTIONS] [COMMAND]
 
 Commands:
-  hook  What a hook of Claude Code starts at the end of a turn: it watches over the session
+  hook      What a hook of Claude Code starts at the end of a turn: it watches over the session
+  settings  Print the settings of Claude Code with the watcher switched on, or with `--without` switched off. Only for a person in a terminal.
 
 Options:
       --json
@@ -2075,6 +2076,28 @@ Options:
 
       --json
           Write exactly one JSON object to standard output (errors included)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+=== next settings
+Print the settings of Claude Code with the watcher switched on, or with `--without` switched off. Only for a person in a terminal.
+
+It prints the whole new content of .claude/settings.local.json: everything that stands there now, and three entries that call `./dev next hook`.
+It writes no file. Type this in the main checkout to use what it prints; only then is the watcher switched on:
+
+  (umask 077; ./dev next settings > .claude/new.json) && mv .claude/new.json .claude/settings.local.json
+
+The same line with `settings --without` takes the three entries out again and nothing else. A damaged file stops it, and nothing changes.
+
+Usage: dev next settings [OPTIONS]
+
+Options:
+      --json
+          Write exactly one JSON object to standard output (errors included)
+
+      --without
+          Take the entries of the watcher out
 
   -h, --help
           Print help (see a summary with '-h')
