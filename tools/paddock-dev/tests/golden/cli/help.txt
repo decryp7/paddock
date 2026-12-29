@@ -2989,7 +2989,7 @@ Runs drawn as timelines (decision 834 of 2026-12-20): one trace file per run, fr
 Usage: dev runs [OPTIONS] <COMMAND>
 
 Commands:
-  open   Draws one CI run as a timeline: when it was created, how long it waited, each job and step, and the landing that waited on it, as a trace file for the Perfetto viewer. Reads the server and, when the landing's event file is still kept, that file; changes nothing and opens and uploads nothing. A phase the data does not cover is drawn as "not measured" with its length
+  open   Makes the page of one CI run: how it ended, why it failed, what decided its length, and everything that ran, with the steps of the landing that waited for it on this machine. Prints where the file is
   why    Says why a landing took as long as it did: its pieces, the chain of jobs that set the CI run's length, who held the slot the last job waited for, and what the test cache or a stop at the first red job would have saved. Reads the server and the kept landing event files, changes nothing. What cannot be read is "not measured", never 0
   log    Shows what a CI run printed: every line of its jobs in the order of time (UTC), with the landing's own steps and its commands on this machine between them. For a landing's id (`land-...`) it shows the landing alone, also one that never came to a CI run. `--errors` says only why a run is red and which tests could not look, `--program` which programs its steps started and what they used, `--warnings` what it warned of, `--follow` the new lines of a run that still goes. Reads the server and the kept landing event files, changes nothing. The clocks of the machines can be some seconds apart, so the order of two jobs' lines is only that good
   watch  Shows what runs now: the commands on this machine with their programs, cores and last line, which typed commands are not on record, the landing that is under way, and the CI's unfinished runs with the step each job is in. Refreshes until it is stopped. Reads only
@@ -2999,17 +2999,38 @@ Options:
   -h, --help  Print help
 
 === runs open
-Draws one CI run as a timeline: when it was created, how long it waited, each job and step, and the landing that waited on it, as a trace file for the Perfetto viewer. Reads the server and, when the landing's event file is still kept, that file; changes nothing and opens and uploads nothing. A phase the data does not cover is drawn as "not measured" with its length
+Makes the page of one CI run: how it ended, why it failed, what decided its length, and everything that ran, with the steps of the landing that waited for it on this machine. Prints where the file is.
 
-Usage: dev runs open [OPTIONS] --ci <RUN> --out <FILE>
+Reads the server and, when it is still kept, the landing's event file; changes neither. What could not be read stands on the page as "not known" with its reason. With `--ci <run> --out <file>` it writes the older form instead, a trace file for the Perfetto viewer.
+
+Usage: dev runs open [OPTIONS] <RUN|--ci <RUN>>
+
+Arguments:
+  [RUN]
+          The CI run whose page is made
 
 Options:
-      --ci <RUN>         The CI run to draw (the id `./dev ci dispatch` printed, `run <id>`)
-      --json             Write exactly one JSON object to standard output (errors included)
-      --out <FILE>       The trace file to write
-      --repo <REPO>      The repository [default: decryp7/paddock]
-      --server <SERVER>  The Gitea server [default: https://dev.decryptology.net]
-  -h, --help             Print help
+      --ci <RUN>
+          Write a trace file of this run instead of the page
+
+      --json
+          Write exactly one JSON object to standard output (errors included)
+
+      --out <FILE>
+          The file to write. Without it the page goes over the last one, in the repository's git folder
+
+      --repo <REPO>
+          The repository
+          
+          [default: decryp7/paddock]
+
+      --server <SERVER>
+          The Gitea server
+          
+          [default: https://dev.decryptology.net]
+
+  -h, --help
+          Print help (see a summary with '-h')
 
 === runs why
 Says why a landing took as long as it did: its pieces, the chain of jobs that set the CI run's length, who held the slot the last job waited for, and what the test cache or a stop at the first red job would have saved. Reads the server and the kept landing event files, changes nothing. What cannot be read is "not measured", never 0
