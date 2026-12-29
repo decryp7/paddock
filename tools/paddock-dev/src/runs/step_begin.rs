@@ -1,3 +1,4 @@
+// ci-runs-reader: takes the client's type of a step; it asks no server
 //! When the steps of a job really began. Pure.
 
 use super::model::Micros;

@@ -77,37 +77,44 @@ mod tests {
 
     /// The register's versions, each with a tag; the last commit has none. Built once per machine.
     fn versions(root: &Path) {
-        let built = git_fixture::template("base-register-versions", include_str!("base_register.rs"), |b, _| {
-            let git = |args: &[&str]| {
-                let me = [
-                    "-c",
-                    "user.name=t",
-                    "-c",
-                    "user.email=t@example.invalid",
-                    "-c",
-                    "commit.gpgsign=false",
-                ];
-                Real.run("git", &[&me[..], args].concat(), b, None).unwrap();
-            };
-            git(&["init", "-q", "-b", "main"]);
-            git_fixture::lf_only(b);
-            std::fs::create_dir_all(b.join("docs")).unwrap();
-            for (tag, text) in [
-                ("first", "[["),
-                ("old", "version = 1\n# old\n"),
-                // An entry that no reader knows is not passed over.
-                ("odd", "version = 1\nratchet = 3\n"),
-                ("again", "[["),
-                ("broken", "version = = 1"),
-            ] {
-                std::fs::write(b.join(REGISTER), text).unwrap();
-                git(&["add", "-A"]);
-                git(&["commit", "-qm", "register"]);
-                git(&["tag", tag]);
-            }
-            git(&["rm", "-q", REGISTER]);
-            git(&["commit", "-qm", "gone"]);
-        });
+        let built = git_fixture::template_with(
+            "base-register-versions",
+            include_str!("base_register.rs"),
+            &[REGISTER],
+            |b, _, inputs| {
+                let [register] = inputs else { unreachable!() };
+                let git = |args: &[&str]| {
+                    let me = [
+                        "-c",
+                        "user.name=t",
+                        "-c",
+                        "user.email=t@example.invalid",
+                        "-c",
+                        "commit.gpgsign=false",
+                    ];
+                    let out = crate::git_env::git().arg("-C").arg(b).args(me).args(args).output().unwrap();
+                    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+                };
+                git(&["init", "-q", "-b", "main"]);
+                git_fixture::lf_only(b);
+                std::fs::create_dir_all(b.join("docs")).unwrap();
+                for (tag, text) in [
+                    ("first", "[["),
+                    ("old", "version = 1\n# old\n"),
+                    // An entry that no reader knows is not passed over.
+                    ("odd", "version = 1\nratchet = 3\n"),
+                    ("again", "[["),
+                    ("broken", "version = = 1"),
+                ] {
+                    std::fs::write(b.join(register), text).unwrap();
+                    git(&["add", "-A"]);
+                    git(&["commit", "-qm", "register"]);
+                    git(&["tag", tag]);
+                }
+                git(&["rm", "-q", register]);
+                git(&["commit", "-qm", "gone"]);
+            },
+        );
         git_fixture::copy_tree(&built, root);
     }
 

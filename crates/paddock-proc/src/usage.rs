@@ -1517,6 +1517,7 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
                 begun.elapsed() < std::time::Duration::from_secs(600),
                 "it never ended"
             );
+            // conformance: hang-guard — the child ends at once; the bound of 600 s only keeps a broken run from hanging
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let read = (

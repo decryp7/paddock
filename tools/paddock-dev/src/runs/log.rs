@@ -598,6 +598,7 @@ pub(super) fn red_of(asked: &Asked) -> RedRun {
         };
         let (error, tests) = match read {
             Ok(Some(log)) => (Ok(first_error(Some(log), step)), logfind::read_so_far(log)),
+            // says-none: the server answered that it has none
             Ok(None) => unread("the server has no log of it".into()),
             Err(e) => unread(format!("its log cannot be read: {e}")),
         };
