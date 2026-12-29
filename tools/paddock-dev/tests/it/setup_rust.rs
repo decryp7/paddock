@@ -370,6 +370,8 @@ fn an_sccache_that_fails_when_asked_for_its_version_is_named() {
         r.bin.join("sccache").display()
     );
     assert!(rs.out.contains(&of), "{}", rs.out);
+    let stop = "sccache ended with exit 126: bad CPU type (without a server that is its normal answer)";
+    assert!(rs.out.contains(stop), "{}", rs.out);
 }
 
 /// "There is no mount" is said only of a mount that is not there.
@@ -1655,7 +1657,8 @@ fn the_guard_command_announces_its_port_and_ends_on_the_stop_request() {
     use std::io::BufRead;
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("guard.log");
-    let mut child = crate::dev_bin::command()
+    // Ended when this test fails: by itself it would go on for hours.
+    let mut child: paddock_testkit::TestChild = crate::dev_bin::command()
         .args(["ci", "s3-guard", "serve", "--upstream", "127.0.0.1:9", "--log"])
         .arg(&log)
         .current_dir(repo())

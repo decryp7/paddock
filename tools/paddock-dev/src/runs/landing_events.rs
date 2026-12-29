@@ -205,17 +205,21 @@ pub fn names_run(text: &str, run: u64) -> bool {
     branch_of_run(text, run).is_some()
 }
 
+/// What a reader says of a landing with `damaged` lines beside its steps.
+pub fn did_more(damaged: usize) -> String {
+    let lines = super::log::counted(damaged, "line", "lines");
+    format!("whether the landing did more is not known: {lines} of its events cannot be read")
+}
+
 /// The steps of the file's landing that belong to run `run`: only those of the branch that waited on it (a file can hold several
-/// branches), and the time of the file's last event.
-pub fn for_run(text: &str, run: u64) -> (Vec<LandingSpan>, Option<Micros>) {
-    let Steps { spans, last, .. } = parse(text);
-    match branch_of_run(text, run) {
-        Some(branch) => (
-            spans.into_iter().filter(|s| s.branch == branch || s.branch.is_empty()).collect(),
-            last,
-        ),
-        None => (Vec::new(), last),
-    }
+/// branches). What else the file says, its damaged lines too, is as in [`parse`].
+pub fn for_run(text: &str, run: u64) -> Steps {
+    let mut steps = parse(text);
+    let branch = branch_of_run(text, run);
+    steps
+        .spans
+        .retain(|s| branch.as_ref().is_some_and(|b| s.branch == *b || s.branch.is_empty()));
+    steps
 }
 
 /// The newest `events.clef` under `<land folder>/<run folder>/` that names `run`, with its text; `None` when none does and all were read.

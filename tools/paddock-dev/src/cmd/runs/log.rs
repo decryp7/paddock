@@ -160,14 +160,12 @@ fn execute(a: &Args, run: u64, io: &mut Io<'_>) -> Result<Report, CliError> {
         return Ok(Report::new(value, text));
     }
     let events = super::open::land_dir().map_or(Ok(None), |d| landing_events::find(&d, run));
-    let events = crate::log_text::or_warn(
-        events,
-        "runs log: whether a landing waited for this run is not known, so its steps are not shown",
-    )
-    .flatten();
     let runs = local_runs();
-    let around = events.as_ref().map(|(_, t)| Landing { events: t, runs: &runs });
-    let lines = log::lines(&mut client, run, &a.job, around.as_ref()).map_err(not_measured)?;
+    let around = events
+        .as_ref()
+        .map(|found| found.as_ref().map(|(_, t)| Landing { events: t, runs: &runs }));
+    let around = around.as_ref().map(Option::as_ref).map_err(|why| why.as_str());
+    let lines = log::lines(&mut client, run, &a.job, around).map_err(not_measured)?;
     Ok(Report::new(serde_json::json!({"run": run, "lines": lines}), lines.join("\n")))
 }
 

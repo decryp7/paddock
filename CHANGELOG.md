@@ -27,10 +27,12 @@ Conventional Commits; one semver tag for the whole repo.
 
 ### The developer tool says what it could not look at (roadmap 1861)
 
+- `./dev land` and `./dev rules number` write the rules in each app's documents again when they number a new rule. Before, all seven copies were outdated and the landing's push check refused them.
 - `./dev sccache restart` stops nothing when it can't tell who set the server up or which program listens; the message says why and what to do. A build no longer advises a restart because git
   could not list the worktrees or the record of the server's start could not be read.
 - `./dev runs log`, `runs why` and `runs watch` name a landing's event file that can't be read, or lines of it. Before, it looked as if no landing had waited for the run. What was not measured
   about a job stands there with its reason, in the JSON too (`notMeasured`).
+  A dry run writes no event file and is no longer named as one that wasn't read.
 - `./dev ci run --list` ends with 1 when its list could not be written whole. The guard in front of the S3 cache ends at once when nobody could be told its port, and the end of a job says when it
   could not ask its sccache server to stop, because that server holds the S3 key.
 - `./dev ci dispatch --trial` names why the queue's folder isn't known, and `PADDOCK_CI_QUEUE_ROOT` beside it.

@@ -4,7 +4,8 @@
 //! naming two new rules and a file that changed under the plan are refused. The C31 side (a hand edit is caught) is in
 //! tests/it/check_c31.rs (`c31_a_citation_of_a_placeholder_is_fine_and_one_of_a_hand_numbered_rule_is_an_error`).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use paddock_dev::rules_number::{RULES_FILE, apply, format_rust, plan, read_tree, taken_numbers};
+use paddock_dev::input_hash::Real;
+use paddock_dev::rules_number::{RULES_FILE, apply, format_rust, plan, read_tree, taken_numbers, write};
 use paddock_testkit::TestCommand;
 use paddock_testkit::git_fixture::{copy_tree, template_with};
 use std::collections::{BTreeMap, BTreeSet};
@@ -115,6 +116,52 @@ fn two_new_rules_end_numbered_cited_and_formatted() {
     // Consistent: a second run has nothing to number, and no `rule NEW-alpha` or `rule NEW-beta` citation is left.
     assert_eq!(plan(&after, &none()).unwrap().numbered, []);
     assert!(!after.values().any(|t| t.contains("rule NEW-beta") || t.contains("rule NEW-alpha ")));
+}
+
+/// Each app's documents hold a copy of the rules with the mark of the text it was made from. A number makes every one outdated, and the
+/// landing's push check refuses that, so the numbering writes them again.
+#[test]
+fn the_copies_of_the_rules_in_the_apps_are_in_order_after_a_numbering() {
+    if !crate::check::has_node() {
+        paddock_testkit::not_measured!("node is not installed", "install node, then run this test again");
+    }
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let d = repo();
+    for folder in ["conformance/bin", "conformance/src", "docs/blocks", "templates/repo"] {
+        copy_tree(&from.join(folder), &d.path().join(folder));
+    }
+    let head = "# An app\n\n<!-- paddock:block rules rev=00000000 -->\nold\n<!-- /paddock:block rules -->\n";
+    put(d.path(), "apps/an-app/AGENTS.md", head);
+    put(d.path(), RULES_FILE, &RULES.replacen("# Rules\n", "# Rules\n\n## All\n", 1));
+    git(d.path(), &["add", "--all"]);
+    let in_order = || {
+        let sync = [
+            "conformance/bin/paddock-conformance.mjs",
+            "sync",
+            "--app",
+            "an-app",
+            "--root",
+            "apps/an-app",
+        ];
+        let out = TestCommand::new("node")
+            .current_dir(d.path())
+            .args(sync)
+            .args(["--paddock", ".", "--blocks-only"])
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
+        )
+    };
+    let before = read_tree(d.path()).unwrap();
+    let (code, said) = in_order();
+    assert!(code == Some(1) && said.contains("block rules is outdated"), "{code:?} {said}");
+    write(&Real, d.path(), &before, &plan(&before, &none()).unwrap()).unwrap();
+    let (code, said) = in_order();
+    assert_eq!(code, Some(0), "{said}");
+    let copy = std::fs::read_to_string(d.path().join("apps/an-app/AGENTS.md")).unwrap();
+    assert!(copy.contains("\n3. **Alpha.** Cited as rule 3.\n"), "{copy}");
 }
 
 #[test]

@@ -280,6 +280,36 @@ pub fn apply(root: &Path, files: &BTreeMap<String, String>, plan: &Plan) -> Resu
     Ok(())
 }
 
+/// Writes `plan` and what follows from it in the same files: the Rust files' format, and the rules that each app's documents hold as a copy.
+pub fn write(exec: &dyn Exec, root: &Path, files: &BTreeMap<String, String>, plan: &Plan) -> Result<(), String> {
+    apply(root, files, plan)?;
+    format_rust(root, plan)?;
+    copy_blocks(exec, root, files)
+}
+
+/// Writes the shared blocks of each app again (docs/generators.toml, `app-doc-blocks`). Each has the mark of the text it was copied from, so
+/// a number in docs/rules.md leaves every copy outdated, also where the numbering put the same number into it.
+fn copy_blocks(exec: &dyn Exec, root: &Path, files: &BTreeMap<String, String>) -> Result<(), String> {
+    let apps: BTreeSet<&str> = files
+        .iter()
+        .filter(|(_, text)| text.lines().any(|l| l.starts_with("<!-- paddock:block ")))
+        .filter_map(|(path, _)| path.strip_prefix("apps/")?.split('/').next())
+        .collect();
+    for app in apps {
+        let folder = format!("apps/{app}");
+        // per-item: `sync` takes one app, and there are seven
+        let args = ["conformance/bin/paddock-conformance.mjs", "sync", "--app", app, "--root", &folder];
+        let args = [&args[..], &["--paddock", ".", "--blocks-only", "--write"]].concat();
+        exec.run("node", &args, root, None).map_err(|e| {
+            format!(
+                "the shared blocks of {folder} are not written again: {}. If a module is missing, run `./dev worktree ready --needs node-modules` first",
+                e.message
+            )
+        })?;
+    }
+    Ok(())
+}
+
 /// Runs rustfmt over the changed Rust files of `plan`, in `root`.
 pub fn format_rust(root: &Path, plan: &Plan) -> Result<(), String> {
     let rust: Vec<&String> = plan.edits.keys().filter(|p| p.ends_with(".rs")).collect();
@@ -316,7 +346,7 @@ pub fn has_placeholder(root: &Path) -> Result<bool, String> {
 }
 
 /// Numbers the placeholders of the tree at `root` (the one function: `./dev rules number` and `./dev land` both call it): reads the tree,
-/// the numbers other branches use ([`taken_numbers`]), plans, writes and formats the Rust files. `dry_run` writes nothing. Nothing to
+/// the numbers other branches use ([`taken_numbers`]), plans and writes ([`write`]). `dry_run` writes nothing. Nothing to
 /// number is an empty plan.
 pub fn number_tree(exec: &dyn Exec, root: &Path, dry_run: bool) -> Result<(Plan, BTreeMap<String, String>), String> {
     let files = read_tree(root)?;
@@ -329,8 +359,7 @@ pub fn number_tree(exec: &dyn Exec, root: &Path, dry_run: bool) -> Result<(Plan,
     };
     let plan = plan(&files, &taken)?;
     if !dry_run && !plan.numbered.is_empty() {
-        apply(root, &files, &plan)?;
-        format_rust(root, &plan)?;
+        write(exec, root, &files, &plan)?;
     }
     Ok((plan, files))
 }

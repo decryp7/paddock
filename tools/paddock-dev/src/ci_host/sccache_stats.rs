@@ -485,9 +485,12 @@ fn job_end(env: &HashMap<String, String>, step: &mut Step, stop_server: bool) {
     if stop_server && has_own_server(step) {
         let stop = ToolCall::new("sccache").args(["--stop-server"]).pass(["SCCACHE_*"]);
         let mut log = Vec::new();
-        let stopped = stop.run(env, &mut log);
+        let stopped = crate::sccache_answer::stopped(stop.run(env, &mut log));
         step.show(&log);
-        if let Err(why) = stopped {
+        if let Some(said) = stopped.said {
+            step.say(said);
+        }
+        if let Some(why) = stopped.not_known {
             step.warn(format!(
                 "whether this job's compile cache server ended is not known: {why}. Next step: look for `sccache` on the runner and end the one of this job by hand"
             ));
@@ -724,6 +727,19 @@ Multi-level cache levels              2
         let (code, out, _) = go(d.path(), &[("SCCACHE_SERVER_PORT", "4501")]);
         assert_eq!(code, 0);
         assert!(!out.contains("::warning::sccache-stats"), "{out}");
+    }
+
+    #[test]
+    fn a_stop_that_failed_is_shown_and_is_no_warning() {
+        let d = crate::ci_host::canonical_tempdir();
+        StandIn::new(d.path(), "sccache")
+            .answers(Actions::new().stdout("Compile requests 10").stdout(MODE))
+            .when_args(&["--stop-server"], Actions::new().stderr("nobody answers").exit(2))
+            .install()
+            .unwrap();
+        let (code, out, _) = go(d.path(), &[("SCCACHE_SERVER_PORT", "4501")]);
+        assert_eq!(code, 0);
+        assert!(out.contains("exit 2: nobody answers") && !out.contains("is not known"), "{out}");
     }
 
     #[test]

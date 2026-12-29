@@ -21,7 +21,7 @@ impl Repo {
     fn root(&self) -> &Path {
         self.dir.path()
     }
-    fn run(&self, project: &str, phase: &str, extra: impl FnOnce(&mut RunArgs), env: &[(&str, &str)]) -> (i32, String) {
+    fn args(&self, project: &str, phase: &str, extra: impl FnOnce(&mut RunArgs)) -> RunArgs {
         let mut args = RunArgs {
             project: project.into(),
             phase: phase.into(),
@@ -33,6 +33,10 @@ impl Repo {
             root: Some(self.root().to_path_buf()),
         };
         extra(&mut args);
+        args
+    }
+    fn run(&self, project: &str, phase: &str, extra: impl FnOnce(&mut RunArgs), env: &[(&str, &str)]) -> (i32, String) {
+        let args = self.args(project, phase, extra);
         let mut e: HashMap<String, String> = ["PATH", "HOME", "TMPDIR", "SystemRoot", "ComSpec"]
             .iter()
             .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
@@ -252,6 +256,14 @@ fn a_list_that_cannot_be_written_whole_is_an_error() {
         }
     }
     let lines = expand(&["echo a".into(), "echo b".into()]).unwrap();
+    let mut out = Gone(Vec::new());
+    let r = Repo::new("ui", &json(&["echo a", "echo b"]));
+    let (mut err, args) = (Vec::new(), r.args("ui", "checks", |a| a.list = true));
+    let stop = Arc::new(AtomicBool::new(false));
+    let code = run_with(&args, &HashMap::new(), &stop, &|_, _| None, NOBODY_ASKS, &mut out, &mut err);
+    assert_eq!((code, out.0.as_slice()), (1, &b"[.] echo a\n"[..]));
+    let said = String::from_utf8(err).unwrap();
+    assert!(said.contains("the list of its lines is cut off"), "{said}");
     let mut out = Gone(Vec::new());
     assert!(print_lines(&lines, &mut out).is_err());
     assert_eq!(out.0, b"[.] echo a\n");

@@ -15,6 +15,7 @@ use crate::looked::Looked;
 use crate::run_settings::Settings;
 use paddock_ci_config::jobs::runner_jobs;
 use paddock_cli::outcome::Measured;
+use paddock_env::{There, there};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter::Sum;
@@ -114,8 +115,10 @@ pub fn landing_files(land_dir: &Path) -> LandingFiles {
         }
     };
     for folder in folders {
-        match std::fs::read_to_string(folder.path().join("events.clef")) {
-            Ok(text) => {
+        match there(std::fs::read_to_string(folder.path().join("events.clef"))) {
+            // A dry run writes no events.
+            There::No => {}
+            There::Yes(text) => {
                 let damaged = landing_events::parse(&text).damaged;
                 if damaged > 0 {
                     let name = folder.file_name();
@@ -123,7 +126,7 @@ pub fn landing_files(land_dir: &Path) -> LandingFiles {
                 }
                 out.texts.push(text);
             }
-            Err(e) => out.unread.push(format!("{}: {e}", folder.file_name().to_string_lossy())),
+            There::NotKnown(e) => out.unread.push(format!("{}: {e}", folder.file_name().to_string_lossy())),
         }
     }
     out.unread.sort();
@@ -844,6 +847,8 @@ pub struct Why {
     pub event: String,
     /// The landing's length, when main moved, and its pieces in order; why not, when no event file names the run.
     pub landing: Measured<(Micros, Option<Micros>, Vec<Piece>)>,
+    /// The landing event files that were not read, or only in part: the landing above may have done more.
+    pub files_not_read: Vec<String>,
     /// The chain, first job first.
     pub chain: Vec<ChainJob>,
     /// The jobs of other runs that held a slot of the last job's machine while it waited.
@@ -1027,6 +1032,7 @@ pub fn why(c: &mut Client<'_>, s: &Settings, files: &LandingFiles, run: u64, wit
                 false => Measured::not("this run belongs to an earlier start of the landing, whose steps are not read"),
             },
         ),
+        files_not_read: files.unread.clone(),
         chain,
         held,
         others,

@@ -29,6 +29,8 @@ pub enum Landing<'a> {
         spans: &'a [LandingSpan],
         /// The time of the file's last event (where a step without an end is cut).
         last: Option<Micros>,
+        /// How many lines of the file could not be read.
+        damaged: usize,
     },
     /// No landing was found; the text says why. It is drawn as a span that is not measured.
     NotFound(String),
@@ -103,7 +105,23 @@ pub fn timeline(run: &RunTimes, jobs: &[JobTimes], landing: Landing<'_>, now: Mi
     }
 
     match landing {
-        Landing::Found { spans, last: last_event } => {
+        Landing::Found {
+            spans,
+            last: last_event,
+            damaged,
+        } => {
+            if damaged > 0 {
+                let from = spans.iter().map(|s| s.start).min().unwrap_or(first);
+                let why = super::landing_events::did_more(damaged);
+                t.push(Span::not_measured(
+                    "landing",
+                    "phases",
+                    "more",
+                    from,
+                    last_event.unwrap_or(last).max(from),
+                    &why,
+                ));
+            }
             for s in spans {
                 let name = if s.branch.is_empty() {
                     s.step.clone()
@@ -322,7 +340,11 @@ pub fn collect(
     let found = land_dir.map_or(Ok(None), |d| super::landing_events::find(d, run));
     let parsed = found.map(|found| found.map(|(_, text)| super::landing_events::for_run(&text, run)));
     let landing = match &parsed {
-        Ok(Some((spans, last))) => Landing::Found { spans, last: *last },
+        Ok(Some(steps)) => Landing::Found {
+            spans: &steps.spans,
+            last: steps.last,
+            damaged: steps.damaged,
+        },
         Err(why) => Landing::NotFound(format!("whether a landing waited for this run is not known: {why}")),
         Ok(None) if land_dir.is_none() => {
             Landing::NotFound("no landing folder here: run this inside the repository that landed the run, to see its landing".into())

@@ -41,6 +41,18 @@ pub struct StopArgs {
     port: u16,
 }
 
+/// Writes the guard's lines to `path`, whose folder is there. Not through `log_text::keep`: that makes the folder, and the folder of a job
+/// that is over would come back for good.
+fn log_to(path: std::path::PathBuf) -> Log {
+    Arc::new(move |line: &str| {
+        // Each connection has its thread: a line goes in whole.
+        crate::log_text::or_warn(
+            paddock_env::append_line(&path, format_args!("s3-guard: {line}")),
+            "s3-guard: a line of its log is not kept",
+        );
+    })
+}
+
 /// `ci s3-guard serve`: binds a free port, tells the starter on standard output, forwards until stopped. Returns the exit code.
 pub fn run_serve(a: &ServeArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let guard = match Guard::bind(a.upstream.clone(), Limits::default()) {
@@ -53,11 +65,6 @@ pub fn run_serve(a: &ServeArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32
             return 1;
         }
     };
-    let log_path = a.log.clone();
-    let log: Log = Arc::new(move |line: &str| {
-        // Each connection has its thread: a line goes in whole.
-        crate::log_text::keep(&log_path, format_args!("s3-guard: {line}"));
-    });
     // The starter reads this one line and lets go of the pipe; the guard writes nothing more to it. A guard whose port nobody was told would
     // run on for nobody.
     if let Err(e) = writeln!(out, "PORT {}", guard.port()).and_then(|()| out.flush()) {
@@ -67,7 +74,7 @@ pub fn run_serve(a: &ServeArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32
         );
         return 1;
     }
-    guard.serve(log);
+    guard.serve(log_to(a.log.clone()));
     0
 }
 
@@ -92,12 +99,15 @@ pub fn stop_job_cache(env: &std::collections::HashMap<String, String>, out: &mut
         .pass(["SCCACHE_*"])
         .run(env, &mut log);
     note(out, String::from_utf8_lossy(&log).trim_end());
-    // One that is over already answers with an error of its own, which stands in the lines above.
-    if let Err(why) = asked {
+    let stop = crate::sccache_answer::stopped(asked);
+    if let Some(said) = stop.said {
+        note(out, &said);
+    }
+    if let Some(why) = stop.not_known {
         note(
             out,
             &format!(
-                "::warning::s3-guard: the job's sccache server was not asked to stop: {why}. If it runs, it holds the job's S3 key and does not end by itself. Next: look on the runner for a `sccache` that no job uses"
+                "::warning::s3-guard: whether the job's sccache server was stopped is not known: {why}. It does not end by itself: it holds the job's S3 key until the next job of this slot stops it. Next: look on the runner for `sccache` and end the one of this job by hand"
             ),
         );
     }
@@ -157,7 +167,40 @@ mod tests {
         let mut out = Vec::new();
         stop_job_cache(&env, &mut out);
         let said = String::from_utf8(out).unwrap();
-        assert!(said.contains("was not asked to stop") && said.contains("S3 key"), "{said}");
+        assert!(said.contains("could not be run") && said.contains("S3 key"), "{said}");
+    }
+
+    /// A stop that ran and failed was silent. Its words stand there now; without a server they are the normal answer, so they are no warning.
+    #[test]
+    fn a_stop_that_failed_is_said_in_its_own_words() {
+        let d = crate::ci_host::canonical_tempdir();
+        StandIn::new(d.path(), "sccache")
+            .stderr("sccache: error: nobody answers")
+            .exit(2)
+            .install()
+            .unwrap();
+        let guard = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let env = HashMap::from([
+            ("PATH".to_string(), d.path().display().to_string()),
+            ("PADDOCK_S3_GUARD_PORT".to_string(), guard.local_addr().unwrap().port().to_string()),
+        ]);
+        let mut out = Vec::new();
+        stop_job_cache(&env, &mut out);
+        let said = String::from_utf8(out).unwrap();
+        assert!(said.contains("nobody answers") && !said.contains("::warning::"), "{said}");
+    }
+
+    /// The guard outlives its job: its line does not make the job's folder again.
+    #[test]
+    fn a_line_of_the_guard_does_not_bring_the_jobs_folder_back() {
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().join("gone");
+        let log = log_to(folder.join("guard.log"));
+        log("no connection for a long time: the guard ends");
+        assert!(!folder.try_exists().unwrap());
+        std::fs::create_dir(&folder).unwrap();
+        log("one more");
+        assert_eq!(std::fs::read_to_string(folder.join("guard.log")).unwrap(), "s3-guard: one more\n");
     }
 
     /// `stop_job_cache` ends the guard and the sccache server of an S3 job, and runs nothing for a job without the S3 level.
