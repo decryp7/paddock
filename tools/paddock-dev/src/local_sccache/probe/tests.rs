@@ -1073,3 +1073,16 @@ fn events_written_at_the_same_time_keep_their_own_lines() {
         .count();
     assert_eq!((broken, text.lines().count()), (0, 1200));
 }
+
+/// A server is not asked again only when the record is this very process's and new enough. One that took the port since is asked.
+#[test]
+fn an_answer_counts_for_a_while_and_only_for_the_server_that_gave_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (this, other) = (me().unwrap(), ProcessId::of(1).unwrap());
+    let lately = |id, reuse| answered_lately(dir.path(), id, reuse);
+    let long = Duration::from_secs(24 * 3600);
+    assert!(!lately(this, long), "nothing is written yet");
+    std::fs::write(ok_file(dir.path()), format!("{this:?}\n")).unwrap();
+    assert_eq!((lately(this, long), lately(other, long)), (true, false));
+    assert!(!lately(this, Duration::ZERO), "an answer from before the window is none");
+}

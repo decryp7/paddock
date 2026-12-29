@@ -1,5 +1,6 @@
 // ci-runs-reader: a builder's trial after a red trial reads the trial ref's runs through the failed-first guard's reader (read_runs, trial_round), never for a verdict
-use crate::ci_runs::{SERVER, dispatch, dispatch_guards, dispatch_queue, find_root, landing, token_that_can, trial};
+use crate::ci_runs::tool_clone::{OpenError, ToolClone};
+use crate::ci_runs::{SERVER, dispatch, dispatch_guards, dispatch_queue, landing, token_that_can, trial};
 use crate::cmd::{Flow, Io};
 use crate::wait::CurlHttp;
 use paddock_cli::{CliError, Exit, Report};
@@ -111,11 +112,21 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         return Err(CliError::usage(format!("not dispatched: {why}"))
             .with_hint("To run its tests on a CI machine: `./dev ci run-test`, which uses main's tool for the job's own steps."));
     }
+    // The user's own Mac: only `ci run-test` sends the list of the tests that may run there, and an older branch's workflow doesn't ask for it.
+    if crate::ci_runs::run_test::is_by_hand_on_the_mac(&a.workflow, &a.inputs) {
+        return Err(CliError::usage(
+            "not dispatched: on macOS, the user's own Mac, a run of run-test.yml starts only with `./dev ci run-test`.",
+        )
+        .with_hint(
+            "Run `./dev ci run-test --os macos --workspace <folder> --filter <filterset> --stress 1 --ref <branch> --max 2h`: it sends the \
+                 list of the tests that may run there.",
+        ));
+    }
     let token = token_that_can(crate::process_env::var("GITEA_TOKEN"), "write Actions")?;
     let root = a
         .root
         .clone()
-        .or_else(|| std::env::current_dir().ok().and_then(|d| find_root(&d)))
+        .or_else(crate::ci_runs::root_here)
         .ok_or_else(|| CliError::usage("not inside a repository checkout.").with_hint("Pass --root <checkout>."))?;
     let read = |name: &str| dispatch::workflow_text(&root, name);
     let mut inputs = a.inputs.clone();
@@ -250,8 +261,9 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     // A trial that was not dispatched leaves no `trial/<branch>` behind (best effort; `ci trial-prune` catches the rest). One that may run
     // keeps it.
     if let Some((g, trial_ref)) = &trial
+        // conformance: dropped-error — the error is read right below, where `result` is matched
         && !matches!(result, Ok(dispatch::Dispatched::Yes { .. }))
-        && let Err(e) = crate::ci_runs::tool_clone::CloneHold::take(&g.scratch, g.push_hold).and_then(|_held| trial::delete(g, trial_ref))
+        && let Err(e) = crate::ci_runs::tool_clone::CloneHold::take(&g.scratch, g.push_hold).and_then(|_held| Ok(trial::delete(g, trial_ref)?))
     {
         eprintln!("::warning::trial: {trial_ref} could not be deleted after the dispatch failed ({e}); run `./dev ci trial-prune`");
     }
@@ -337,8 +349,7 @@ fn wait_for_turn(
     health: &mut crate::health::Health<'_>,
 ) -> Result<dispatch_queue::Ticket, CliError> {
     let hint = "Set PADDOCK_CI_QUEUE_ROOT, or check `./dev places`.";
-    let root =
-        dispatch_queue::queue_root().ok_or_else(|| CliError::failure("the trial queue folder cannot be derived.").with_hint(hint))?;
+    let root = dispatch_queue::queue_root()?;
     let me = paddock_proc::ProcessId::of(std::process::id())
         .ok_or_else(|| CliError::failure("this process's start time cannot be read, so it cannot hold a place in the queue."))?;
     let seq = std::time::SystemTime::now()
@@ -406,30 +417,27 @@ fn guards_of(
     })
 }
 
+/// The clone of the trials in `scratch`. The trial waits for it, and its push holds while Gitea is down, for at most this command's own `--max`
+/// (already validated by `parse_request`).
+fn trial_clone(a: &Args, scratch: &std::path::Path, token: &str) -> Result<ToolClone, OpenError> {
+    let url = format!("{}/{}.git", a.server.trim_end_matches('/'), a.repo);
+    ToolClone::open_at_most(&url, scratch, Some(token.to_string()), crate::wait::parse_duration(&a.max)?)
+}
+
 /// The trial merge of `--trial`: the ref to dispatch and the `base` input. A conflict or a merge-check finding is a failure with
 /// its `::error::` line and nothing is pushed.
-fn trial_merge(
-    a: &Args,
-    root: &std::path::Path,
-    branch: &str,
-    token: &str,
-) -> Result<(crate::ci_runs::tool_clone::ToolClone, String, String), CliError> {
-    use crate::ci_runs::tool_clone::ToolClone;
+fn trial_merge(a: &Args, root: &std::path::Path, branch: &str, token: &str) -> Result<(ToolClone, String, String), CliError> {
     let scratch = crate::places::trial_dir(
         crate::kept_names::For::Kept(crate::kept_names::Kept::TrialClone),
         root,
         a.trial_dir.as_deref(),
-        &|k| std::env::var(k).ok(),
+        &crate::process_env::var,
     )?;
-    let url = format!("{}/{}.git", a.server.trim_end_matches('/'), a.repo);
     let fail = |why: String| {
         eprintln!("::error::trial: {why}");
         CliError::failure(why).with_hint("Check the branch name, GITEA_TOKEN's write scope and the network.")
     };
-    // The trial waits for its clone, and its push holds while Gitea is down, for at most this command's own --max (already validated by
-    // parse_request).
-    let max = crate::wait::parse_duration(&a.max).map_err(fail)?;
-    let mut g = ToolClone::open_at_most(&url, &scratch, Some(token.to_string()), max).map_err(fail)?;
+    let mut g = trial_clone(a, &scratch, token).map_err(|e| fail(e.to_string()))?;
     // The trial runs no code of the branch: generator checks need a checkout.
     let check = crate::merge_check::check_synthetic;
     let prepared = trial::prepare_with(
@@ -488,6 +496,7 @@ fn declare_token(req: &mut dispatch::Request, landing: bool, read: dispatch::Rea
 mod tests {
     use super::*;
     use clap::Parser;
+    use paddock_proc::waiting_lock::NotTaken;
 
     #[derive(Parser)]
     struct Cli {
@@ -510,6 +519,27 @@ mod tests {
                 "{words:?}: {e}"
             );
         }
+    }
+
+    /// The Mac's tests start with the command that knows which of them may run there; the command that is printed is one.
+    #[test]
+    fn a_run_test_on_the_mac_is_not_dispatched_by_hand() {
+        let refused = |words: &[&str]| {
+            let all = ["x"].iter().chain(words).chain(&["--max", "1h", "--root", "/nowhere"]);
+            let e = execute(&Cli::try_parse_from(all).unwrap().args).unwrap_err().text();
+            e.contains("the user's own Mac").then_some(e)
+        };
+        for os in ["os=macos", "os=macOS", "os= MACOS "] {
+            for of in ["--ref", "--trial"] {
+                let e = refused(&["run-test.yml", of, "fix/x", "--input", "stress=1", "--input", os]).unwrap();
+                let printed = e.split('`').nth(3).unwrap().replace(['<', '>'], "");
+                crate::cli::Cli::try_parse_from(printed.split(' ')).unwrap_or_else(|why| panic!("{printed}: {why}"));
+            }
+        }
+        // The last value is the one that counts for the server, and one of them is enough here.
+        assert!(refused(&["run-test.yml", "--ref", "fix/x", "--input", "os=macos", "--input", "os=linux"]).is_some());
+        let of = |workflow: &str, os: &str| crate::ci_runs::run_test::is_by_hand_on_the_mac(workflow, &[format!("os={os}")]);
+        assert!(!of("run-test.yml", "linux") && !of("run-test.yml", "windows") && !of("ci.yml", "macos"));
     }
 
     fn request() -> dispatch::Request {
@@ -554,10 +584,14 @@ mod tests {
             "http://127.0.0.1:9",
         ];
         let cli = Cli::try_parse_from(argv).unwrap();
-        let Err(e) = trial_merge(&cli.args, d.path(), "x", "t") else {
-            panic!("the clone is held")
-        };
-        assert!(e.message.contains("it was not free after 1 s"), "{}", e.message);
+        // How long it took is the machine's: what counts is that it gave up, and not before its time.
+        match trial_clone(&cli.args, &clone, "t") {
+            Err(OpenError::Lock {
+                why: NotTaken::Held { waited, .. },
+                ..
+            }) => assert!(waited >= std::time::Duration::from_secs(1), "{waited:?}"),
+            other => panic!("the clone is held: {:?}", other.map(|_| "opened")),
+        }
     }
 
     #[test]

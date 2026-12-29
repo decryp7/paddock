@@ -338,3 +338,14 @@ fn the_pure_decision_names_every_reason() {
     }
     assert_eq!(decide(&View::default(), 5), Verdict::Go);
 }
+
+/// The reason from below and its next step stay, and the setting is named beside them.
+#[test]
+fn a_queue_folder_that_cannot_be_derived_names_both_ways_out() {
+    let here = || Err(paddock_cli::CliError::failure("The current folder is gone.").with_hint("Change to one that is there."));
+    let e = queue_root_from(&|_| None, &here).unwrap_err().text();
+    assert!(
+        e.starts_with("The current folder is gone. Change to one that is there. Or set PADDOCK_CI_QUEUE_ROOT"),
+        "{e}"
+    );
+}

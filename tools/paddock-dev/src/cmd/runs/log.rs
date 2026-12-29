@@ -86,7 +86,7 @@ pub(super) fn local_runs() -> std::path::PathBuf {
 /// The settings of `run` on this machine.
 pub(in crate::cmd) fn config() -> paddock_run::config::Config {
     let env = crate::process_env::vars().collect();
-    let cwd = std::env::current_dir().unwrap_or_default();
+    let cwd = crate::run_step::cwd();
     paddock_run::boot::config(&crate::run_step::around(&cwd, &env)).0
 }
 
@@ -152,14 +152,19 @@ fn execute(a: &Args, run: u64, io: &mut Io<'_>) -> Result<Report, CliError> {
         return Ok(Report::new(value, text));
     }
     if a.warnings {
-        let settings = crate::ci_run::find_root(&std::env::current_dir().unwrap_or_default())
+        let settings = crate::ci_runs::root_here()
             .ok_or("not inside a checkout of the repository".to_string())
             .and_then(|root| crate::run_settings::Settings::read(&root))
             .map_err(not_measured)?;
         let (value, text) = log::warnings_of(&mut client, run, &a.job, &settings.helpers).map_err(not_measured)?;
         return Ok(Report::new(value, text));
     }
-    let events = super::open::land_dir().and_then(|d| landing_events::find(&d, run));
+    let events = super::open::land_dir().map_or(Ok(None), |d| landing_events::find(&d, run));
+    let events = crate::log_text::or_warn(
+        events,
+        "runs log: whether a landing waited for this run is not known, so its steps are not shown",
+    )
+    .flatten();
     let runs = local_runs();
     let around = events.as_ref().map(|(_, t)| Landing { events: t, runs: &runs });
     let lines = log::lines(&mut client, run, &a.job, around.as_ref()).map_err(not_measured)?;

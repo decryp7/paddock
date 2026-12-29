@@ -1109,6 +1109,23 @@ fn a_landing_alone_shows_its_steps_and_what_runs_on_this_machine() {
     assert_eq!(of(runs.path()), [first, &begins, going]);
     let none = of(&runs.path().join("none"));
     assert!(none[1].starts_with("09:59:00 local | not measured: "), "{none:?}");
+    // What the event file cannot say is said: more steps, and which commands were its own.
+    let torn = format!("{events}\n{{\"@t\"");
+    let said = landing(&Landing {
+        events: &torn,
+        runs: runs.path(),
+    });
+    let not_known = "09:59:00 landing | whether it did more is not known: 1 line of its events cannot be read";
+    assert_eq!(said, [not_known, first, &begins, going]);
+    let nameless = events.replace("SessionId", "Session");
+    let said = landing(&Landing {
+        events: &nameless,
+        runs: runs.path(),
+    });
+    assert_eq!(
+        said,
+        [first, "09:59:00 local | not measured: the landing's events do not name its id"]
+    );
 }
 
 #[test]

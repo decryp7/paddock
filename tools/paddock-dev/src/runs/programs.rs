@@ -224,7 +224,9 @@ pub(super) fn disk_micros(answer: DiskAnswer) -> u64 {
 
 impl Tight {
     fn of<'a>(samples: impl Iterator<Item = &'a Sample>) -> Option<Tight> {
+        // conformance: dropped-error — `without` and `without_disk` count the readings that are missing, and the text names them
         let least = |a: Option<u64>, b: Reading<u64>| a.into_iter().chain(b.ok()).min();
+        // conformance: dropped-error — as above
         let most = |a: Option<u64>, b: Reading<u64>| a.max(b.ok());
         samples.fold(None, |t, s| {
             let t = t.unwrap_or_default();
@@ -310,12 +312,16 @@ pub fn of_zip(zip: &[u8]) -> Result<JobPrograms, String> {
     }
     let mut out = view(&run);
     let record = unzip_one(zip, RECORD_FILE, MAX_RECORD_BYTES).and_then(|text| JobRecord::parse(&String::from_utf8_lossy(&text)));
-    if let Err(why) = &record {
-        out.memory_unread = Some(format!(
-            "whether the system ended programs of it because its memory was full: {why}"
-        ));
-    }
-    if let Some(m) = record.ok().and_then(|r| r.metrics) {
+    let metrics = match record {
+        Ok(record) => record.metrics,
+        Err(why) => {
+            out.memory_unread = Some(format!(
+                "whether the system ended programs of it because its memory was full: {why}"
+            ));
+            None
+        }
+    };
+    if let Some(m) = metrics {
         out.out_of_memory = reused::out_of_memory(&m);
         out.at_end = [
             reused::named(&m, "tools", "tools"),
@@ -634,8 +640,13 @@ impl JobPrograms {
                     "mostThreadsOfTheMachine": m.all_threads, "disk": m.disk_answer.json(),
                 })),
                 "end": s.end.as_ref().map(|e| json!({
-                    "outcome": e.outcome.word(), "durationMs": e.duration_ms, "cpuMs": e.used.cpu_ms.ok(), "idleMs": e.used.idle_ms.ok(),
-                    "peakBytes": e.used.peak_bytes.ok(),
+                    // Beside a number that is not there stands why.
+                    "outcome": e.outcome.word(), "durationMs": e.duration_ms, "cpuMs": e.used.cpu_ms.as_ref().ok(),
+                    "idleMs": e.used.idle_ms.as_ref().ok(), "peakBytes": e.used.peak_bytes.as_ref().ok(),
+                    "notMeasured": {
+                        "cpuMs": e.used.cpu_ms.as_ref().err().map(|why| why.word()), "idleMs": e.used.idle_ms.as_ref().err().map(|why| why.word()),
+                        "peakBytes": e.used.peak_bytes.as_ref().err().map(|why| why.word()),
+                    },
                     "exitCode": match e.left { Left::Code(c) => Some(c), _ => None },
                 })),
                 "programs": s.groups.iter().map(Group::json).collect::<Vec<_>>(),

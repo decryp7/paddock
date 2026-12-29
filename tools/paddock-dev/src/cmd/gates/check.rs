@@ -25,7 +25,7 @@ pub(crate) struct Args {
 
 pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
     let a = args;
-    let stage = match crate::check::growth_approval::stage_from_env(&|k| std::env::var(k).ok()) {
+    let stage = match crate::check::growth_approval::stage_from_env(&crate::process_env::var) {
         Ok(stage) => stage,
         Err(e) => return Flow::Report(Err(CliError::usage(e))),
     };

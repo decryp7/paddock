@@ -12,6 +12,7 @@
 //!
 //! The API client ([`client`]) reuses the planner's [`Http`](crate::http::Http) and [`GiteaRuns`](crate::plan_since::GiteaRuns).
 //! The token is read from `GITEA_TOKEN`, travels in a header only and is printed nowhere.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod artifact;
 pub mod cache_audit;
@@ -205,7 +206,8 @@ pub fn nightly_hold_through(
     )
 }
 
-fn no_token(e: &CliError) -> String {
+/// The answer of a reader of runs that has no token.
+pub(crate) fn no_token(e: &CliError) -> String {
     format!("{}, so the runs cannot be read", e.message.trim_end_matches('.'))
 }
 

@@ -116,6 +116,7 @@ pub mod looked;
 pub mod merge_check;
 pub mod merge_drivers;
 pub mod next;
+pub mod nextest_list;
 pub mod nextest_log;
 pub mod npm_allow;
 pub mod os_placement;

@@ -48,6 +48,14 @@ on:
         description: "Without tool_hash: why the job builds the branch's own ./dev (shown in the log)."
         required: false
         default: ""
+      may_run:
+        description: "Set by ./dev ci run-test for macos: the tests that may run on the user's own Mac. Only what filter and this both take runs."
+        required: false
+        default: ""
+      may_run_at:
+        description: "Set by ./dev ci run-test for macos: the commit that may_run was read at. The run stops when it is at another one."
+        required: false
+        default: ""
       dispatch_id:
         description: "Set by ./dev ci run-test: the token it finds this run by (shown in the run's title). Leave empty."
         required: false
@@ -59,8 +67,9 @@ permissions:
 
 
 concurrency:
-  # The OS is in the group so two systems of one branch run side by side (`ci run-test --new`).
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.os }}
+  # A run of the command has a group of its own: of two runs that wait in one group Gitea drops the older, and `ci run-test --new` starts
+  # several for one branch. A run from the web page has no dispatch_id and shares the group of its branch and system.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.os }}-${{ inputs.dispatch_id }}
   cancel-in-progress: false
 
 env:
@@ -99,6 +108,30 @@ jobs:
       PADDOCK_BROWSER_NO_SANDBOX: "1"
       DEBRIEF_BROWSER_NO_SANDBOX: "1"
     steps:
+      # Before anything of the branch is here: what may start on the user's own Mac. It asks which machine this is, because the expressions above
+      # compare without regard to case and a shell doesn't (`macOS` chose the Mac and got past the checks). A machine that isn't known counts as the
+      # Mac. Not on Windows, where no bash may run before the next steps; the words are checked again below, on every system.
+      # This protects against a mistake, not against intent: a branch brings its own copy of this file. One made before this step was here, started
+      # from the web page or with an older tool, is asked nothing; `./dev ci dispatch` sends no run to the Mac, only `./dev ci run-test` does.
+      - name: Check the machine
+        if: runner.os != 'Windows'
+        env:
+          OS: ${{ inputs.os }}
+          MAY_RUN: ${{ inputs.may_run }}
+          MAY_RUN_AT: ${{ inputs.may_run_at }}
+        run: |
+          case "$OS" in linux|macos|windows) ;; *) echo "::error::os '$OS' is none of linux, macos and windows, written exactly so. Next: start it again with one of them"; exit 1;; esac
+          case "${RUNNER_OS:-}" in Linux|Windows) exit 0;; esac
+          next="Next: start it with the command 'ci run-test --os macos'"
+          if [ "$OS" != macos ]; then echo "::error::the run is for $OS and this machine is '${RUNNER_OS:-}'. $next, or look at the runner's labels"; exit 1; fi
+          branch=$GITHUB_REF
+          for lead in refs/heads/ trial/ sync/; do branch=${branch#"$lead"}; done
+          case "$branch" in
+            measure/*) echo "::error::$GITHUB_REF is a measurement branch and doesn't run on macOS: that runner is the user's own Mac, and a guard may be taken out in the branch. Next: push the tests without the change under the item's own branch name and run that; the proof itself runs on linux or windows"; exit 1;;
+          esac
+          if [ -z "$MAY_RUN" ]; then echo "::error::on macOS, the user's own Mac, a run starts only with the command: it leaves out the tests of code that deletes or ends things. $next"; exit 1; fi
+          if [ -z "$MAY_RUN_AT" ] || [ "$MAY_RUN_AT" != "${GITHUB_SHA:-}" ]; then echo "::error::which tests may run on the user's own Mac was read at commit '$MAY_RUN_AT', and this run is at '${GITHUB_SHA:-}': the branch moved, or the run wasn't started by the command. $next, again after 'git fetch origin'"; exit 1; fi
+
       # Linux: the whole tree in the container. Hosts: only the bootstrap folders as a partial clone; the kept-clone step below brings
       # the slot's own clone to this commit (conformance/ci/checkout-profiles.txt).
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -129,31 +162,6 @@ jobs:
         with:
           scope: kept
 
-      # The same checks as the tool's (run_test::parse), before anything uses an input: a run started by hand from the web page too.
-      - name: Check the inputs
-        id: inputs
-        env:
-          OS: ${{ inputs.os }}
-          REHEARSAL: ${{ github.event.inputs.rehearsal }}
-        run: |
-          case "$WORKSPACE" in ''|/*|*..*|*[!A-Za-z0-9._/-]*) echo "::error::workspace '$WORKSPACE' is not a relative folder of plain names. Next: pass e.g. crates or apps/dyno"; exit 1;; esac
-          case "$STRESS" in ''|*[!0-9]*) echo "::error::stress must be a whole number, got '$STRESS'. Next: pass 1 to 1000"; exit 1;; esac
-          if [ "$STRESS" -lt 1 ] || [ "$STRESS" -gt 1000 ]; then echo "::error::stress $STRESS is out of range. Next: pass 1 to 1000"; exit 1; fi
-          if [ -z "$FILTER" ]; then echo "::error::filter is empty. Next: name the test, e.g. test(=module::tests::name)"; exit 1; fi
-          # A measurement branch may lack the guards that it measures: it never runs on the user's own Mac, and elsewhere `dev` refuses its own
-          # tool in every step (what stays open: there).
-          branch=$GITHUB_REF
-          for lead in refs/heads/ trial/ sync/; do branch=${branch#"$lead"}; done
-          case "$OS:$branch:${PADDOCK_DEV_EXACT_HASH:-}" in
-            macos:measure/*) echo "::error::$GITHUB_REF is a measurement branch and doesn't run on macOS: that runner is the user's own Mac, and a guard may be taken out in the branch. Next: push the tests without the change under the item's own branch name and run that; the proof itself runs on linux or windows"; exit 1;;
-            *:measure/*:) echo "::error::$GITHUB_REF is a measurement branch and runs only with main's tool, and no tool_hash was passed. Next: start it with the command 'ci run-test', which passes it"; exit 1;;
-          esac
-          case "$REHEARSAL:${PADDOCK_TAG_REHEARSAL:-}:${PADDOCK_DEV_DOWNLOAD:-}:$GITHUB_REF" in
-            true:*:refs/tags/*) echo "::error::a rehearsal on the real tag $GITHUB_REF is refused. Next: run it on a branch"; exit 1;;
-            true:1:0:*) echo "::notice::REHEARSAL: the path of a release tag. Nothing is signed, published or tagged";;
-            true:*) echo "::error::a rehearsal was asked, but the job env is not a release's (PADDOCK_TAG_REHEARSAL '${PADDOCK_TAG_REHEARSAL:-}', PADDOCK_DEV_DOWNLOAD '${PADDOCK_DEV_DOWNLOAD:-}'). Next: check the job env of run-test.yml"; exit 1;;
-          esac
-
       # The three steps that make this job's ./dev (download it, or build it) get the download credential, and no other step: `npm ci` runs the
       # install scripts of packages and the tests are the branch's own code (ER-54; tests/it/run_test_workflow.rs).
       # The later steps still find the tool: the first of the three records PADDOCK_DEV_JOB_DOWNLOAD=yes for the job (dev-tool-cache.sh). A step
@@ -167,6 +175,33 @@ jobs:
       - uses: ./.gitea/actions/job-isolation
         env:
           PADDOCK_DEV_TOKEN: ${{ inputs.rehearsal != true && secrets.BUILD_INPUTS_TOKEN || '' }}
+
+      # The same checks as the tool's (run_test::parse), before a step uses the workspace, the filter or the count: a run
+      # started by hand from the web page too. It comes after the job has its own temp folder, as every step that can (EARLY_STEPS in
+      # conformance/test/ci-actions.test.mjs).
+      - name: Check the inputs
+        id: inputs
+        env:
+          OS: ${{ inputs.os }}
+          REHEARSAL: ${{ github.event.inputs.rehearsal }}
+        run: |
+          case "$OS" in linux|macos|windows) ;; *) echo "::error::os '$OS' is none of linux, macos and windows, written exactly so. Next: start it again with one of them"; exit 1;; esac
+          case "$WORKSPACE" in ''|/*|*..*|*[!A-Za-z0-9._/-]*) echo "::error::workspace '$WORKSPACE' is not a relative folder of plain names. Next: pass e.g. crates or apps/dyno"; exit 1;; esac
+          case "$STRESS" in ''|*[!0-9]*) echo "::error::stress must be a whole number, got '$STRESS'. Next: pass 1 to 1000"; exit 1;; esac
+          if [ "$STRESS" -lt 1 ] || [ "$STRESS" -gt 1000 ]; then echo "::error::stress $STRESS is out of range. Next: pass 1 to 1000"; exit 1; fi
+          if [ -z "$FILTER" ]; then echo "::error::filter is empty. Next: name the test, e.g. test(=module::tests::name)"; exit 1; fi
+          # A measurement branch may lack the guards that it measures: it never runs on the user's own Mac (the first step), and elsewhere `dev`
+          # refuses its own tool in every step (what stays open: there).
+          branch=$GITHUB_REF
+          for lead in refs/heads/ trial/ sync/; do branch=${branch#"$lead"}; done
+          case "$branch:${PADDOCK_DEV_EXACT_HASH:-}" in
+            measure/*:) echo "::error::$GITHUB_REF is a measurement branch and runs only with main's tool, and no tool_hash was passed. Next: start it with the command 'ci run-test', which passes it"; exit 1;;
+          esac
+          case "$REHEARSAL:${PADDOCK_TAG_REHEARSAL:-}:${PADDOCK_DEV_DOWNLOAD:-}:$GITHUB_REF" in
+            true:*:refs/tags/*) echo "::error::a rehearsal on the real tag $GITHUB_REF is refused. Next: run it on a branch"; exit 1;;
+            true:1:0:*) echo "::notice::REHEARSAL: the path of a release tag. Nothing is signed, published or tagged";;
+            true:*) echo "::error::a rehearsal was asked, but the job env is not a release's (PADDOCK_TAG_REHEARSAL '${PADDOCK_TAG_REHEARSAL:-}', PADDOCK_DEV_DOWNLOAD '${PADDOCK_DEV_DOWNLOAD:-}'). Next: check the job env of run-test.yml"; exit 1;;
+          esac
 
       - uses: ./.gitea/actions/old-versions
         if: ${{ runner.os == 'Linux' && inputs.workspace == 'tools/paddock-dev' }}
@@ -241,6 +276,7 @@ jobs:
         if: ${{ success() && env.PADDOCK_JOB_ABORTED != '1' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ inputs.workspace }}
         env:
+          MAY_RUN: ${{ inputs.may_run }}
           ACTIONS_RUNTIME_TOKEN: ''
         run: |
           [ -f Cargo.toml ] || { echo "::error::$WORKSPACE has no Cargo.toml at this commit. Next: name a Cargo workspace folder"; exit 1; }
@@ -260,6 +296,12 @@ jobs:
           export PADDOCK_NOT_MEASURED_FILE="$RUNNER_TEMP/run-test-results/not-measured.jsonl"
           : > "$PADDOCK_NOT_MEASURED_FILE"
           set -o pipefail
+          # What this system builds, in nextest's own words: `ci run-test --new` tells a test that is not built or ignored here from one that is
+          # missing. `ci step` writes no line of its own to this output.
+          env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Tests, the list" --kind compile -- cargo nextest list --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked -E "$FILTER" --message-format json > "$RUNNER_TEMP/run-test-results/listed.json" || { echo "::error::run-test: cargo nextest list failed. Next: read the build error above"; exit 1; }
+          # The list above has all that the filter takes, so the report can name what the user's own Mac leaves out. The filter stands alone there
+          # first: one whose brackets don't match has failed by now and can't open the ones here.
+          [ -z "$MAY_RUN" ] || FILTER="($FILTER) & ($MAY_RUN)"
           # Debrief's tests run on a virtual display, as in debrief.yml.
           # paddock-dev's and those of the shared crates run without root's right to pass over file rights, as in ci.yml.
           wrap=(); rights=()

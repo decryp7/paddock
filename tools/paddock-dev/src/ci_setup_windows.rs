@@ -17,11 +17,14 @@
 //!   (`PADDOCK_SETUP_EXE` with the fixture key, `PADDOCK_SETUP_EXE_E2E` and `..._E2E_NEWER` with a throw-away key made by the
 //!   `sign_update` example of paddock-setup), the fake installer and the three signatures, and appends the variables the tests read
 //!   to `$GITHUB_ENV`. The stopper is in every build now (`paddock_proc::installed` is in the tree), so `PADDOCK_SETUP_EXE_STOP` is the first program.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::ci_tool::{NETWORK_ENV, Output, ToolCall};
+use crate::log_text::{eline, or_warn};
+use crate::look::{done_with, listing};
 use clap::{Args, ValueEnum};
 use paddock_ci_config::settings::declared;
-use paddock_cli::{CliError, Exit, Report};
+use paddock_cli::{CliError, Exit, Report, note};
 use paddock_env::{There, there};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
@@ -138,6 +141,7 @@ pub fn build_env(key: &str, version: &str) -> BTreeMap<String, String> {
 pub fn artifact_from(output: &str, name: &str, kind: &str) -> Option<String> {
     output
         .lines()
+        // conformance: dropped-error — cargo's own words stand between its messages, and a program that no message names is an error of the caller
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
         .filter(|m| m["reason"] == "compiler-artifact" && m["target"]["name"] == name)
         .filter(|m| m["target"]["kind"].as_array().is_some_and(|k| k.iter().any(|k| k == kind)))
@@ -186,19 +190,17 @@ pub trait Machine {
     /// `%ProgramFiles%`.
     fn program_files(&self) -> PathBuf;
     /// The folders directly in `root` (the sweep keeps only [`is_test_folder`] ones).
-    fn test_folders(&self, root: &Path) -> Vec<PathBuf>;
+    fn test_folders(&self, root: &Path) -> Result<Vec<PathBuf>, String>;
     /// Ends the programs that run from `dir`; the cause when one could not be ended.
     fn stop_programs_in(&self, dir: &Path) -> Result<(), String>;
     /// Removes `dir` (bounded retries); whether it is gone.
     fn remove_dir(&self, dir: &Path) -> bool;
     /// The value names under HKLM Run.
     fn run_values(&self) -> Result<Vec<String>, String>;
-    /// Deletes one HKLM Run value; whether it is gone.
-    fn delete_run_value(&self, name: &str) -> bool;
-    /// Deletes the HKCU Uninstall key of the guard test when it exists; whether it is gone.
-    fn delete_uninstall_key(&self) -> bool;
-    /// Deletes the HKCU keys of the registry seam (`HKCU\Software\PaddockSetupTest`, a killed test's hive) when they exist; whether they are gone.
-    fn delete_hive_key(&self) -> bool;
+    /// Deletes one HKLM Run value; whether it is gone, or why that is not known.
+    fn delete_run_value(&self, name: &str) -> Result<bool, String>;
+    /// Deletes a key of the tests with all below it when it exists; whether it is gone, or why that is not known.
+    fn delete_key(&self, key: &str) -> Result<bool, String>;
     /// `cargo <args>` in `crates` with extra environment; the output (stdout and stderr) of the build, or the cause.
     fn cargo(&self, args: &[&str], env: &BTreeMap<String, String>) -> Result<String, String>;
     /// Runs a built program with arguments.
@@ -238,12 +240,10 @@ pub struct Swept {
     pub values: Vec<String>,
     /// Run values still there.
     pub values_left: Vec<String>,
-    /// Why it is not known which Run values there are.
-    pub values_not_known: Option<String>,
-    /// Whether the HKCU Uninstall key of the guard test is gone (or was never there).
-    pub uninstall_key_gone: bool,
-    /// Whether the HKCU keys of the registry seam are gone (or were never there).
-    pub hive_key_gone: bool,
+    /// The keys of the tests that are still there.
+    pub keys_left: Vec<&'static str>,
+    /// What nobody could look at, and why. It may be there or not.
+    pub not_known: Vec<String>,
     /// Programs that could not be ended, with the cause.
     pub not_ended: Vec<String>,
 }
@@ -251,11 +251,12 @@ pub struct Swept {
 impl Swept {
     /// Whether everything of ours is gone.
     pub fn clean(&self) -> bool {
-        self.left.is_empty()
-            && self.values_left.is_empty()
-            && self.values_not_known.is_none()
-            && self.uninstall_key_gone
-            && self.hive_key_gone
+        self.not_known.is_empty() && self.nothing_left()
+    }
+
+    /// Whether nothing of ours was seen to stay.
+    fn nothing_left(&self) -> bool {
+        self.left.is_empty() && self.values_left.is_empty() && self.keys_left.is_empty()
     }
 }
 
@@ -263,11 +264,11 @@ impl Swept {
 pub fn sweep(machine: &dyn Machine) -> Swept {
     let mut out = Swept::default();
     // per-item: each folder is a separate test's own; the programs inside it are ended before it is removed.
-    for dir in machine
-        .test_folders(&machine.program_files())
-        .into_iter()
-        .filter(|d| is_test_folder(d))
-    {
+    let folders = machine.test_folders(&machine.program_files()).unwrap_or_else(|why| {
+        out.not_known.push(format!("which folders of the tests are there ({why})"));
+        Vec::new()
+    });
+    for dir in folders.into_iter().filter(|d| is_test_folder(d)) {
         if let Err(why) = machine.stop_programs_in(&dir) {
             out.not_ended.push(format!("{}: {why}", dir.display()));
         }
@@ -279,53 +280,73 @@ pub fn sweep(machine: &dyn Machine) -> Swept {
     }
     // per-item: a registry value is one `reg delete`; at most a few are ever left.
     let values = machine.run_values().unwrap_or_else(|why| {
-        out.values_not_known = Some(why);
+        out.not_known.push(format!("which Run values of the tests are there ({why})"));
         Vec::new()
     });
     for name in values.into_iter().filter(|n| n.starts_with(PREFIX)) {
-        if machine.delete_run_value(&name) {
-            out.values.push(name);
-        } else {
-            out.values_left.push(name);
+        match machine.delete_run_value(&name) {
+            Ok(true) => out.values.push(name),
+            Ok(false) => out.values_left.push(name),
+            Err(why) => out.not_known.push(format!("whether the Run value {name} is gone ({why})")),
         }
     }
-    out.uninstall_key_gone = machine.delete_uninstall_key();
-    out.hive_key_gone = machine.delete_hive_key();
+    for key in [UNINSTALL_KEY, HIVE_KEY] {
+        match machine.delete_key(key) {
+            Ok(true) => {}
+            Ok(false) => out.keys_left.push(key),
+            Err(why) => out.not_known.push(format!("whether the key {key} is gone ({why})")),
+        }
+    }
     out
 }
 
 /// The sweep's lines: what was removed, and one `::error::` per thing left.
 fn report_sweep(s: &Swept, out: &mut dyn Write) {
-    let _ = writeln!(
+    note(
         out,
-        "setup-windows-tests: removed {} folder(s), {} run value(s)",
-        s.folders.len(),
-        s.values.len()
+        &format!(
+            "setup-windows-tests: removed {} folder(s), {} run value(s)",
+            s.folders.len(),
+            s.values.len()
+        ),
     );
-    let _ = writeln!(out, "{NOT_MEASURED_ELEVATED}");
+    note(out, NOT_MEASURED_ELEVATED);
     for n in &s.not_ended {
-        let _ = writeln!(out, "::warning::a program could not be ended ({n}); the folder may stay");
+        note(out, &format!("::warning::a program could not be ended ({n}); the folder may stay"));
     }
 }
 
+/// One `::error::` for each kind of thing that is wrong, with the step that helps there.
 fn failure_text(s: &Swept) -> String {
-    let mut left: Vec<String> = s.left.iter().map(|d| format!("the folder {}", d.display())).collect();
-    left.extend(s.values_left.iter().map(|v| format!("the Run value {v}")));
-    if let Some(why) = &s.values_not_known {
-        left.push(format!(
-            "the Run values of the tests, if there are any (they could not be read: {why})"
+    const AGAIN: &str = "and run `./dev ci setup-windows-tests clean` again";
+    let mut said = Vec::new();
+    if !s.left.is_empty() {
+        let folders: Vec<String> = s.left.iter().map(|d| d.display().to_string()).collect();
+        said.push(crate::log_text::error_line(
+            &format!("could not remove {} (a program inside may still run).", folders.join(", ")),
+            &format!("end that program, or restart the runner, {AGAIN}."),
         ));
     }
-    if !s.uninstall_key_gone {
-        left.push(format!("the key {UNINSTALL_KEY}"));
+    let values = s.values_left.iter().map(|v| format!("`reg delete \"{RUN_KEY}\" /v {v} /f`"));
+    let left: Vec<String> = values
+        .chain(s.keys_left.iter().map(|k| format!("`reg delete \"{k}\" /f`")))
+        .collect();
+    if !left.is_empty() {
+        said.push(crate::log_text::error_line(
+            "the tests' entries in the registry could not be deleted.",
+            &format!(
+                "run {} on the runner, as the account that the runner runs under (HKCU is each account's own), read what it says, {AGAIN}.",
+                left.join(" and ")
+            ),
+        ));
     }
-    if !s.hive_key_gone {
-        left.push(format!("the key {HIVE_KEY}"));
+    if !s.not_known.is_empty() {
+        said.push(crate::log_text::error_line(
+            &format!("not known: {}.", s.not_known.join("; ")),
+            &format!("see to it that the runner's account can read that, {AGAIN}."),
+        ));
     }
-    crate::log_text::error_line(
-        &format!("{} could not be removed (a program inside it may still run).", left.join(", ")),
-        "end that program, or reboot the runner, and run `./dev ci setup-windows-tests clean` again",
-    )
+    said.join("\n")
 }
 
 /// The not-measured result.
@@ -340,21 +361,33 @@ fn not_measured(why: &str) -> Report {
     .with_exit(Exit::NotMeasured)
 }
 
-/// `clean`: the sweep; a thing left is a failure.
+/// `clean`: the sweep; a thing left is a failure, and one that nobody could look at is not measured.
 pub fn clean(machine: &dyn Machine, env: &HashMap<String, String>, os: &str, out: &mut dyn Write) -> Report {
     if let Some(why) = refusal(os, env) {
         return not_measured(&why);
     }
+    match swept(machine, out) {
+        Ok(s) => Report::new(
+            json!({"outcome": "clean", "folders": s.folders.len(), "values": s.values.len()}),
+            "setup-windows-tests: clean",
+        ),
+        Err(why) => why,
+    }
+}
+
+/// Sweeps and says what went. `Err` is the answer when not all is gone (a failure), or when that is not known (not measured).
+fn swept(machine: &dyn Machine, out: &mut dyn Write) -> Result<Swept, Report> {
     let s = sweep(machine);
     report_sweep(&s, out);
     if s.clean() {
-        Report::new(
-            json!({"outcome": "clean", "folders": s.folders.len(), "values": s.values.len()}),
-            "setup-windows-tests: clean",
-        )
-    } else {
-        Report::new(json!({"outcome": "left behind"}), failure_text(&s)).with_exit(Exit::Failure)
+        return Ok(s);
     }
+    let (outcome, exit) = if s.nothing_left() {
+        ("not known", Exit::NotMeasured)
+    } else {
+        ("left behind", Exit::Failure)
+    };
+    Err(Report::new(json!({"outcome": outcome}), failure_text(&s)).with_exit(exit))
 }
 
 /// The variables of a prepared run: the programs, the fake installer and the three signatures, as files under `out`.
@@ -444,10 +477,8 @@ pub fn prepare(
     if let Some(why) = refusal(os, env) {
         return not_measured(&why);
     }
-    let s = sweep(machine);
-    report_sweep(&s, out);
-    if !s.clean() {
-        return Report::new(json!({"outcome": "left behind"}), failure_text(&s)).with_exit(Exit::Failure);
+    if let Err(why) = swept(machine, out) {
+        return why;
     }
     match prepare_inputs(machine, root, out_dir).and_then(|vars| {
         write_env(&env_lines(&vars))?;
@@ -455,7 +486,7 @@ pub fn prepare(
     }) {
         Ok(vars) => {
             for k in vars.keys() {
-                let _ = writeln!(out, "setup-windows-tests: {k} is set");
+                note(out, &format!("setup-windows-tests: {k} is set"));
             }
             Report::new(
                 json!({"outcome": "prepared", "variables": vars.keys().collect::<Vec<_>>()}),
@@ -528,13 +559,14 @@ fn report_step(env: &HashMap<String, String>, out: &mut dyn Write) -> Report {
     };
     let (exit, lines) = report_not_measured(&read);
     for l in &lines {
-        let _ = writeln!(out, "{l}");
+        note(out, l);
     }
     if let Some(summary) = env.get("GITHUB_STEP_SUMMARY").filter(|p| !p.is_empty()) {
         // The job's own summary page: what was not measured, in plain text.
-        if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(summary) {
-            let _ = writeln!(f, "{}", lines.join("\n"));
-        }
+        or_warn(
+            paddock_env::append_line(Path::new(summary), lines.join("\n")),
+            "setup-windows-tests: the job's summary page does not say what was not measured",
+        );
     }
     Report::new(
         json!({"outcome": if exit == Exit::Ok { "reported" } else { "not measured" }, "not_measured": read.names()}),
@@ -578,20 +610,15 @@ fn run_values_of(reg: &dyn Fn(&[&str]) -> Reg) -> Result<Vec<String>, String> {
     said.map(|text| run_value_names(&text))
 }
 
-/// Deletes a registry key; whether it is gone. Only an exit code of `reg query` says that it was absent, which is nothing to delete. Without
+/// Deletes a registry key; whether it is gone, or why that is not known. Only an exit code of `reg query` says that it was absent, which is nothing to delete. Without
 /// an answer the deletion is tried, and its answer counts.
-fn delete_key(reg: &dyn Fn(&[&str]) -> Reg, key: &str) -> bool {
-    let asked = reg(&["query", key]);
-    if matches!(asked, Ok((false, _))) {
-        return true;
+fn delete_key(reg: &dyn Fn(&[&str]) -> Reg, key: &str) -> Result<bool, String> {
+    match reg(&["query", key]) {
+        Ok((false, _)) => return Ok(true),
+        Ok((true, _)) => {}
+        Err(why) => eline(&format!("::warning::whether {key} is there is not known, so it is deleted: {why}")),
     }
-    match reg(&["delete", key, "/f"]) {
-        Ok((gone, _)) => gone,
-        Err(why) => {
-            eprintln!("::warning::whether {key} is gone is not known: {why}");
-            false
-        }
-    }
+    reg(&["delete", key, "/f"]).map(|(gone, _)| gone)
 }
 
 impl Machine for Real {
@@ -599,22 +626,23 @@ impl Machine for Real {
         PathBuf::from(self.env.get("ProgramFiles").cloned().unwrap_or_else(|| r"C:\Program Files".into()))
     }
 
-    fn test_folders(&self, root: &Path) -> Vec<PathBuf> {
-        std::fs::read_dir(root)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-            .map(|e| e.path())
-            .collect()
+    fn test_folders(&self, root: &Path) -> Result<Vec<PathBuf>, String> {
+        let not_known = |e: std::io::Error| format!("{}: {e}", root.display());
+        let mut folders = Vec::new();
+        for entry in listing(root).map_err(not_known)? {
+            // A folder of the tests that is only not looked at would stay, and nobody would hear of it.
+            if is_test_folder(&entry.path()) && entry.file_type().map_err(not_known)?.is_dir() {
+                folders.push(entry.path());
+            }
+        }
+        Ok(folders)
     }
 
     #[cfg(windows)]
     fn stop_programs_in(&self, dir: &Path) -> Result<(), String> {
-        let images: Vec<String> = std::fs::read_dir(dir)
+        let images: Vec<String> = listing(dir)
+            .map_err(|e| format!("its programs could not be listed: {e}"))?
             .into_iter()
-            .flatten()
-            .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .filter(|n| n.to_ascii_lowercase().ends_with(".exe"))
             .collect();
@@ -640,7 +668,7 @@ impl Machine for Real {
                 .args(["/c", "rmdir", "/s", "/q"])
                 .args([dir.display().to_string()])
                 .run(&self.env, &mut std::io::sink());
-            ran.is_ok_and(|r| r.gave_up)
+            or_warn(ran, "the folder is not removed by this try").is_some_and(|r| r.gave_up)
         };
         remove_until(gone, hung, std::thread::sleep)
     }
@@ -649,16 +677,12 @@ impl Machine for Real {
         run_values_of(&|args| self.reg(args))
     }
 
-    fn delete_run_value(&self, name: &str) -> bool {
-        self.reg(&["delete", RUN_KEY, "/v", name, "/f"]).is_ok_and(|(ok, _)| ok)
+    fn delete_run_value(&self, name: &str) -> Result<bool, String> {
+        self.reg(&["delete", RUN_KEY, "/v", name, "/f"]).map(|(gone, _)| gone)
     }
 
-    fn delete_uninstall_key(&self) -> bool {
-        delete_key(&|args| self.reg(args), UNINSTALL_KEY)
-    }
-
-    fn delete_hive_key(&self) -> bool {
-        delete_key(&|args| self.reg(args), HIVE_KEY)
+    fn delete_key(&self, key: &str) -> Result<bool, String> {
+        delete_key(&|args| self.reg(args), key)
     }
 
     fn cargo(&self, args: &[&str], env: &BTreeMap<String, String>) -> Result<String, String> {
@@ -682,15 +706,15 @@ impl Machine for Real {
             call = call.env(k, v);
         }
         let ran = call.run(&self.env, &mut std::io::sink());
-        let text = std::fs::read_to_string(&log).unwrap_or_default();
-        let _ = std::fs::remove_file(&log);
+        let text = std::fs::read_to_string(&log).map_err(|e| format!("cargo's output is not known: {} cannot be read: {e}", log.display()));
+        done_with(&log);
         match ran {
-            Ok(r) if r.success => Ok(text),
+            Ok(r) if r.success => text,
             Ok(r) => Err(format!(
                 "cargo {} ended with {}: {}",
                 args.join(" "),
                 r.how,
-                crate::ci_tool::tail(&text, crate::ci_tool::TAIL_LINES)
+                text.map_or_else(|why| why, |t| crate::ci_tool::tail(&t, crate::ci_tool::TAIL_LINES))
             )),
             Err(e) => Err(e),
         }
@@ -802,6 +826,10 @@ mod tests {
         files: RefCell<HashMap<PathBuf, String>>,
         stop_fails: bool,
         values_fail: bool,
+        folders_fail: bool,
+        keys_stay: Vec<&'static str>,
+        /// What every deletion in the registry says instead.
+        reg_says: Option<Result<bool, String>>,
     }
 
     impl Fake {
@@ -822,6 +850,9 @@ mod tests {
                 files: RefCell::new(HashMap::new()),
                 stop_fails: false,
                 values_fail: false,
+                folders_fail: false,
+                keys_stay: Vec::new(),
+                reg_says: None,
             }
         }
         fn log(&self, s: impl Into<String>) {
@@ -833,8 +864,11 @@ mod tests {
         fn program_files(&self) -> PathBuf {
             PathBuf::from("PF")
         }
-        fn test_folders(&self, _root: &Path) -> Vec<PathBuf> {
-            self.folders.borrow().clone()
+        fn test_folders(&self, _root: &Path) -> Result<Vec<PathBuf>, String> {
+            if self.folders_fail {
+                return Err("PF: Access is denied. (os error 5)".into());
+            }
+            Ok(self.folders.borrow().clone())
         }
         fn stop_programs_in(&self, dir: &Path) -> Result<(), String> {
             self.log(format!("stop {}", dir.display()));
@@ -858,19 +892,26 @@ mod tests {
             }
             Ok(self.values.borrow().clone())
         }
-        fn delete_run_value(&self, name: &str) -> bool {
+        fn delete_run_value(&self, name: &str) -> Result<bool, String> {
             self.log(format!("delete value {name}"));
+            if let Some(answer) = &self.reg_says {
+                return answer.clone();
+            }
             self.values.borrow_mut().retain(|v| v != name);
-            true
+            Ok(true)
         }
-        fn delete_uninstall_key(&self) -> bool {
-            self.log("delete uninstall key");
-            *self.key.borrow_mut() = false;
-            true
-        }
-        fn delete_hive_key(&self) -> bool {
-            self.log("delete hive key");
-            true
+        fn delete_key(&self, key: &str) -> Result<bool, String> {
+            self.log(format!("delete key {key}"));
+            if let Some(answer) = &self.reg_says {
+                return answer.clone();
+            }
+            if self.keys_stay.contains(&key) {
+                return Ok(false);
+            }
+            if key == UNINSTALL_KEY {
+                *self.key.borrow_mut() = false;
+            }
+            Ok(true)
         }
         fn cargo(&self, args: &[&str], env: &BTreeMap<String, String>) -> Result<String, String> {
             self.log(format!(
@@ -967,7 +1008,7 @@ mod tests {
         assert_eq!(m.values.borrow().as_slice(), ["SecurityHealth".to_string()]);
         assert!(!*m.key.borrow());
         assert!(
-            m.calls.borrow().iter().any(|c| c == "delete hive key"),
+            m.calls.borrow().contains(&format!("delete key {HIVE_KEY}")),
             "a killed test's seam hive is swept too"
         );
         let calls = m.calls.borrow().clone();
@@ -988,9 +1029,11 @@ mod tests {
         let mut m = Fake::new();
         m.values_fail = true;
         let (r, _) = run_clean(&m, &ci_env(), "windows");
-        assert_eq!(r.exit, Exit::Failure);
+        assert_eq!(r.exit, Exit::NotMeasured);
         assert!(
-            r.text.contains("could not be read: reg query was ended") && r.text.contains("Next step:"),
+            r.text
+                .starts_with("::error::not known: which Run values of the tests are there (reg query was ended")
+                && !r.text.contains("restart"),
             "{}",
             r.text
         );
@@ -1010,7 +1053,7 @@ mod tests {
         let (r, out) = run_clean(&stuck, &ci_env(), "windows");
         assert_eq!(r.exit, Exit::Failure);
         assert!(
-            r.text.contains("PaddockSetupTest-12-hold") && r.text.contains("Next step:"),
+            r.text.contains("PaddockSetupTest-12-hold") && r.text.contains("restart the runner") && !r.text.contains("not known"),
             "{}",
             r.text
         );
@@ -1024,17 +1067,17 @@ mod tests {
         let cut = || -> Reg { Err("reg query was ended, because it did not get on".into()) };
         let said = |yes: bool| -> Reg { Ok((yes, Ok(String::new()))) };
         for (query, delete, gone) in [
-            (said(false), cut(), true),
-            (said(true), said(true), true),
-            (said(true), said(false), false),
-            (said(true), cut(), false),
-            (cut(), said(false), false),
-            (cut(), said(true), true),
-            (cut(), cut(), false),
+            (said(false), cut(), Some(true)),
+            (said(true), said(true), Some(true)),
+            (said(true), said(false), Some(false)),
+            (said(true), cut(), None),
+            (cut(), said(false), Some(false)),
+            (cut(), said(true), Some(true)),
+            (cut(), cut(), None),
         ] {
             let shown = format!("{query:?}, {delete:?}");
             let reg = |args: &[&str]| if args[0] == "query" { query.clone() } else { delete.clone() };
-            assert_eq!(delete_key(&reg, "HKLM\\X"), gone, "{shown}");
+            assert_eq!(delete_key(&reg, "HKLM\\X").ok(), gone, "{shown}");
         }
     }
 
@@ -1123,7 +1166,7 @@ mod tests {
             fn program_files(&self) -> PathBuf {
                 self.0.program_files()
             }
-            fn test_folders(&self, r: &Path) -> Vec<PathBuf> {
+            fn test_folders(&self, r: &Path) -> Result<Vec<PathBuf>, String> {
                 self.0.test_folders(r)
             }
             fn stop_programs_in(&self, d: &Path) -> Result<(), String> {
@@ -1135,14 +1178,11 @@ mod tests {
             fn run_values(&self) -> Result<Vec<String>, String> {
                 self.0.run_values()
             }
-            fn delete_run_value(&self, n: &str) -> bool {
+            fn delete_run_value(&self, n: &str) -> Result<bool, String> {
                 self.0.delete_run_value(n)
             }
-            fn delete_uninstall_key(&self) -> bool {
-                self.0.delete_uninstall_key()
-            }
-            fn delete_hive_key(&self) -> bool {
-                self.0.delete_hive_key()
+            fn delete_key(&self, k: &str) -> Result<bool, String> {
+                self.0.delete_key(k)
             }
             fn cargo(&self, _: &[&str], _: &BTreeMap<String, String>) -> Result<String, String> {
                 Err("cargo build ended with exit 101: error[E0432]".into())
@@ -1253,62 +1293,117 @@ mod tests {
         );
     }
 
+    /// "Could not look" is not "there are none".
+    #[test]
+    fn a_sweep_that_could_not_list_the_folders_is_not_clean() {
+        let mut fake = Fake::new();
+        assert!(sweep(&fake).clean(), "the control");
+        fake.folders_fail = true;
+        let swept = sweep(&fake);
+        assert!(!swept.clean() && swept.folders.is_empty(), "{swept:?}");
+        let said = clean(&fake, &ci_env(), "windows", &mut Vec::new());
+        assert_eq!(said.exit, Exit::NotMeasured);
+        assert!(
+            said.text
+                .contains("not known: which folders of the tests are there (PF: Access is denied")
+                && !said.text.contains("restart")
+                && !said.text.contains("could not remove"),
+            "{}",
+            said.text
+        );
+    }
+
+    /// An entry of the registry that stays has a step of its own, and one that nobody could ask about is not said to stay.
+    #[test]
+    fn a_registry_entry_that_stays_is_not_one_that_is_not_known() {
+        let run = |answer: Result<bool, String>| {
+            let mut fake = Fake::new();
+            fake.reg_says = Some(answer);
+            clean(&fake, &ci_env(), "windows", &mut Vec::new())
+        };
+        let left = run(Ok(false));
+        assert_eq!(left.exit, Exit::Failure);
+        for said in [
+            format!("`reg delete \"{RUN_KEY}\" /v PaddockSetupTestMine12 /f`"),
+            format!("`reg delete \"{UNINSTALL_KEY}\" /f`"),
+            format!("`reg delete \"{HIVE_KEY}\" /f`"),
+        ] {
+            assert!(left.text.contains(&said), "{said} in {}", left.text);
+        }
+        assert!(left.text.contains("as the account that the runner runs under"), "{}", left.text);
+        assert!(!left.text.contains("restart") && !left.text.contains("not known"), "{}", left.text);
+        let not_known = run(Err("reg did not start".into()));
+        assert_eq!(not_known.exit, Exit::NotMeasured);
+        for said in [
+            "whether the Run value PaddockSetupTestMine12 is gone (reg did not start)".to_string(),
+            format!("whether the key {HIVE_KEY} is gone (reg did not start)"),
+        ] {
+            assert!(not_known.text.contains(&said), "{said} in {}", not_known.text);
+        }
+        assert!(!not_known.text.contains("reg delete"), "{}", not_known.text);
+    }
+
+    /// `prepare` gives the same two answers, and builds nothing on a machine that is not clean.
+    #[test]
+    fn preparing_ends_as_the_clean_up_does() {
+        for (answer, exit) in [
+            (Ok(false), Exit::Failure),
+            (Err("reg did not start".to_string()), Exit::NotMeasured),
+        ] {
+            let mut fake = Fake::new();
+            fake.reg_says = Some(answer);
+            let mut write_env = |_: &str| unreachable!("nothing is prepared");
+            let r = prepare(
+                &fake,
+                &ci_env(),
+                "windows",
+                Path::new("R"),
+                Path::new("O"),
+                &mut write_env,
+                &mut Vec::new(),
+            );
+            let clean = clean(&fake, &ci_env(), "windows", &mut Vec::new());
+            assert_eq!((r.exit, &r.data["outcome"]), (exit, &clean.data["outcome"]), "{}", r.text);
+            assert!(
+                !fake.calls.borrow().iter().any(|c| c.starts_with("cargo")),
+                "{:?}",
+                fake.calls.borrow()
+            );
+        }
+    }
+
+    #[test]
+    fn the_folders_of_the_tests_are_listed_or_it_is_an_error() {
+        let scratch = tempfile::tempdir().unwrap();
+        let real = Real {
+            env: HashMap::new(),
+            crates: PathBuf::new(),
+        };
+        let ours = scratch.path().join("PaddockSetupTest-12-refuse");
+        std::fs::create_dir(&ours).unwrap();
+        std::fs::create_dir(scratch.path().join("Other")).unwrap();
+        std::fs::write(scratch.path().join("PaddockSetupTest-12-file"), "").unwrap();
+        assert_eq!(real.test_folders(scratch.path()), Ok(vec![ours]));
+        let gone = scratch.path().join("gone");
+        let why = real.test_folders(&gone).unwrap_err();
+        assert!(why.contains("gone"), "{why}");
+    }
+
     #[test]
     fn each_registry_key_that_stays_is_named() {
-        struct Stuck(Fake, bool, bool);
-        impl Machine for Stuck {
-            fn program_files(&self) -> PathBuf {
-                self.0.program_files()
-            }
-            fn test_folders(&self, r: &Path) -> Vec<PathBuf> {
-                self.0.test_folders(r)
-            }
-            fn stop_programs_in(&self, d: &Path) -> Result<(), String> {
-                self.0.stop_programs_in(d)
-            }
-            fn remove_dir(&self, d: &Path) -> bool {
-                self.0.remove_dir(d)
-            }
-            fn run_values(&self) -> Result<Vec<String>, String> {
-                self.0.run_values()
-            }
-            fn delete_run_value(&self, n: &str) -> bool {
-                self.0.delete_run_value(n)
-            }
-            fn delete_uninstall_key(&self) -> bool {
-                !self.1
-            }
-            fn delete_hive_key(&self) -> bool {
-                !self.2
-            }
-            fn cargo(&self, a: &[&str], e: &BTreeMap<String, String>) -> Result<String, String> {
-                self.0.cargo(a, e)
-            }
-            fn run_program(&self, e: &Path, a: &[String]) -> Result<(), String> {
-                self.0.run_program(e, a)
-            }
-            fn copy(&self, f: &Path, t: &Path) -> Result<(), String> {
-                self.0.copy(f, t)
-            }
-            fn read(&self, p: &Path) -> Result<String, String> {
-                self.0.read(p)
-            }
-            fn make_dir(&self, d: &Path) -> Result<(), String> {
-                self.0.make_dir(d)
-            }
-        }
-        let text = |uninstall_stays, hive_stays| {
-            let mut out = Vec::new();
-            clean(&Stuck(Fake::new(), uninstall_stays, hive_stays), &ci_env(), "windows", &mut out).text
+        let text = |keys: &[&'static str]| {
+            let mut fake = Fake::new();
+            fake.keys_stay = keys.to_vec();
+            clean(&fake, &ci_env(), "windows", &mut Vec::new()).text
         };
-        let only_uninstall = text(true, false);
+        let only_uninstall = text(&[UNINSTALL_KEY]);
         assert!(
             only_uninstall.contains(UNINSTALL_KEY) && !only_uninstall.contains(HIVE_KEY),
             "{only_uninstall}"
         );
-        let only_hive = text(false, true);
+        let only_hive = text(&[HIVE_KEY]);
         assert!(only_hive.contains(HIVE_KEY) && !only_hive.contains(UNINSTALL_KEY), "{only_hive}");
-        let both = text(true, true);
+        let both = text(&[UNINSTALL_KEY, HIVE_KEY]);
         assert!(both.contains(UNINSTALL_KEY) && both.contains(HIVE_KEY), "{both}");
     }
 }

@@ -153,6 +153,7 @@ impl Show<'_> {
                     n => format!("{all}, {} of them runs of single tests", number(n)),
                 })
             }
+            // conformance: dropped-error — the page's own part about errors says why
             Err(_) => Html::fixed("Errors still open: not known"),
         };
         let for_you = match &facts.roadmap {
@@ -174,11 +175,14 @@ impl Show<'_> {
     }
 
     fn what_ran(&self, facts: &Facts) -> Html {
-        let landings = facts.landings.as_ref();
+        // The list below its heading says why it is not known.
+        let landings = facts.landings.as_ref().ok();
         let ended = facts
             .runs
             .as_ref()
             .map(|runs| runs.iter().filter(|r| r.state != RunState::Going).count());
+        // conformance: dropped-error — the list below its heading says why
+        let ended = ended.ok();
         section(
             "ran",
             "What ran",
@@ -187,9 +191,9 @@ impl Show<'_> {
                 labelled("CI: ", known(&facts.going, |g| self.going(g))),
                 labelled("This Mac: ", known(&facts.commands, |c| self.commands(c))),
                 labelled("Landing: ", known(&facts.landing, |l| self.landing_now(l.as_ref()))),
-                heading("h3", newest("Landings", LANDINGS, landings.ok().map(|l| l.ended.len()))),
+                heading("h3", newest("Landings", LANDINGS, landings.map(|l| l.ended.len()))),
                 known(&facts.landings, |l| self.landings(l)),
-                heading("h3", newest("CI runs", RUNS, ended.ok())),
+                heading("h3", newest("CI runs", RUNS, ended)),
                 known(&facts.runs, |runs| self.runs(runs, &facts.lengths)),
                 Html::fixed("<h3>Nightly</h3>\n"),
                 known(&facts.nightly, |n| self.nightly(n.as_ref())),
@@ -614,6 +618,7 @@ impl Show<'_> {
             Ok(landings) => landings,
         };
         let landed = landings.ended.iter().filter(|l| l.end == LandingEnd::Landed).count();
+        // conformance: dropped-error — the line of the landing says why its length is not known
         let took = |l: &Landing| l.ci.as_ref().ok()?.as_ref()?.length.as_ref().ok().copied();
         let longest = bars(&landings.ended).filter_map(took).max().unwrap_or(0).max(1);
         let lines = bars(&landings.ended).map(|l| {

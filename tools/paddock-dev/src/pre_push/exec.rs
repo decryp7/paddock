@@ -1508,7 +1508,7 @@ impl Exec for RealExec {
         eprintln!("{line}");
         // The rows of one push run side by side and share the file.
         crate::log_text::keep(&self.logs.join("phases.log"), &line);
-        let text = crate::ci_tool::read_tail(&log, crate::ci_tool::FILE_TAIL_BYTES);
+        let text = crate::ci_tool::tail_or_why(&log, crate::ci_tool::FILE_TAIL_BYTES);
         let last = tail(
             &if gate.progress == Progress::CargoJson {
                 without_json(&text)
@@ -1633,7 +1633,8 @@ impl RealExec {
             last_check = Instant::now();
             let Some(id) = *held(root) else { continue };
             counter.read_new(log);
-            let tail = crate::ci_tool::read_tail(log, 4096);
+            // conformance: dropped-error — a line not known is no news of the step, as a length not known is below
+            let tail = crate::ci_tool::read_tail(log, 4096).unwrap_or_default();
             let last_line = tail.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
             let now = Instant::now();
             let active_for = started.get().map_or(Duration::ZERO, |from| now.saturating_duration_since(*from));
@@ -2037,6 +2038,19 @@ mod tests {
             assert_eq!(green.kind(), Kind::Passed, "{}", green.reason());
             let phases = std::fs::read_to_string(d.path().join("logs/phases.log")).unwrap();
             assert_eq!(phases.matches("the log of this row ends early").count(), 2, "{phases}");
+        }
+
+        /// A red row whose log is gone says that in the place of its last lines.
+        #[test]
+        fn a_red_row_whose_log_is_gone_says_so() {
+            let d = tempfile::tempdir().unwrap();
+            let moves = format!(
+                "cd '{}/logs' && for f in *.log; do mv \"$f\" \"$f.gone\"; done; exit 3",
+                d.path().display()
+            );
+            let red = decide(&gate("tests crates", &moves), &real(d.path()), &test_subject());
+            assert_eq!(red.kind(), Kind::Failed, "{}", red.reason());
+            assert!(red.tail.contains("what it wrote is not known"), "{}", red.tail);
         }
 
         /// WP-1 (fseventsd churn): a row's child gets the worktree's test temp folder as `TMPDIR`; where there is none it keeps the caller's.

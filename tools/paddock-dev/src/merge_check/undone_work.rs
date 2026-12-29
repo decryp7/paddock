@@ -8,8 +8,10 @@
 //! the undo, and a line that the undo put back must not be there more often. There is no share that is enough: one line may be the whole
 //! fix. A file that conflicts and has no line to count (a binary file) lacks the work.
 //!
-//! What the counting doesn't see, so only where somebody put work back by hand and git conflicts: a line of fewer than four letters or digits
-//! (`7,`) that is still missing, a line that is back with another indentation (outside its `if`), and lines that are back in another order.
+//! What the counting doesn't see. It is asked only where git conflicts: somebody put work back by hand, or edited the line beside it after the
+//! undo. There, these pass: a line of fewer than four letters or digits (`7,`) that is still missing, a line that is back with another
+//! indentation (outside its `if`), lines that are back in another order, and a missing line that somebody also wrote at another place of the
+//! file (main undoes `check_rights()?;` in one function, edits the line beside it, and puts the same line into another function).
 
 use super::readded::counts;
 use crate::git::Git;

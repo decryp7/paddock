@@ -399,18 +399,8 @@ pub fn filterset_atoms(filter: &str) -> Result<Vec<FilterAtom>, String> {
 /// a test, because nextest only warned. `Err` when the filter is not a rerun filterset or the listing is not nextest's JSON.
 pub fn rerun_unmatched(filter: &str, listing: &Value) -> Result<Vec<FilterAtom>, String> {
     let atoms = filterset_atoms(filter)?;
-    let suites = listing["rust-suites"]
-        .as_object()
-        .ok_or("the listing has no `rust-suites`: it is not `cargo nextest list --message-format json` output")?;
-    let mut tests: BTreeSet<(String, String)> = BTreeSet::new();
-    for (id, suite) in suites {
-        let id = suite["binary-id"].as_str().unwrap_or(id);
-        for (name, case) in suite["testcases"].as_object().into_iter().flatten() {
-            if case["filter-match"]["status"].as_str() == Some("matches") {
-                tests.insert((id.to_string(), name.clone()));
-            }
-        }
-    }
+    let listing = crate::nextest_list::Listing::of(listing)?;
+    let tests: BTreeSet<(String, String)> = listing.taken().map(|(b, t)| (b.to_string(), t.to_string())).collect();
     Ok(atoms
         .into_iter()
         .filter(|a| match &a.test {

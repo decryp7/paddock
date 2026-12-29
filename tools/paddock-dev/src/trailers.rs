@@ -227,7 +227,7 @@ pub fn is_measurement(branch: &str) -> bool {
     MEASURE_PREFIX.strip_prefix("refs/heads/").is_some_and(|p| branch.starts_with(p))
 }
 
-/// Why `name` cannot land or join a train, when it is a measurement branch: it was pushed with the fast rows only (ER-33). `name` is a
+/// Why `name` cannot land or be merged, when it is a measurement branch: it was pushed with the fast rows only (ER-33). `name` is a
 /// branch or ref as a person or a merge writes it: `measure/x`, `origin/measure/x`, `refs/heads/measure/x` or `sync/measure/x/<sha>`.
 pub fn measurement_refusal(name: &str) -> Option<String> {
     let mut rest = name;

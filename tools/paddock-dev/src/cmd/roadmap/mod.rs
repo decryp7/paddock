@@ -468,8 +468,10 @@ pub(super) fn existing(store: &Store, name: &str) -> Result<String, CliError> {
     let found = found.ok_or_else(|| {
         CliError::usage(format!("There is no file {name}.")).with_hint("Name the review as a path, or as a file of the roadmap's folder.")
     })?;
-    let found = paddock_env::winpath::real(&found).unwrap_or(found);
-    let folder = paddock_env::winpath::real(store.folder()).unwrap_or_else(|_| store.folder().to_path_buf());
+    let real = |p: &std::path::Path| {
+        paddock_env::winpath::real(p).map_err(|e| CliError::failure(format!("The real place of {} is not known: {e}.", p.display())))
+    };
+    let (found, folder) = (real(&found)?, real(store.folder())?);
     Ok(found.strip_prefix(&folder).unwrap_or(&found).to_string_lossy().replace('\\', "/"))
 }
 

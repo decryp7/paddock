@@ -67,11 +67,11 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         &engines,
     );
     // The active apps (crate::active_apps): an inactive app's run names it, so its verdict never reads as the app's (`--app`).
-    let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let root = crate::repo_root::here()?;
     let expected = scope_expected(&root, &a.workflow, &a.legs)?;
     let d = d.with_expected(expected);
     let set = crate::active_apps::ActiveApps::load(&root).map_err(CliError::failure)?;
-    let env = |k: &str| std::env::var(k).ok();
+    let env = crate::process_env::var;
     let tag = env("GITHUB_REF").is_some_and(|r| r.starts_with("refs/tags/"));
     let d = if !crate::active_apps::own_full_run(&env) && !tag && !set.active.contains(&a.app) {
         d.with_inactive([a.app.clone()].into())

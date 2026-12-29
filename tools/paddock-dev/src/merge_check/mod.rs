@@ -349,7 +349,9 @@ fn run(git: &Git, merge: &Merge) -> Result<Vec<Finding>, String> {
 }
 
 /// Whether the branch that comes in is a measurement branch: as it was named for the check, or as the merge's own message names it. Asked in
-/// [`run`], so for a merge given by name and for each merge of a range (a push, a landing) alike.
+/// [`run`], so for a merge given by name and for each merge of a range (a push, a landing) alike. It reads names only: a merge by the commit
+/// (`git merge <sha>`) or as `heads/measure/x` isn't seen. Who holds the commit is no answer, because a proof that stands at the old head of
+/// an honest branch holds it too.
 fn measurement(merge: &Merge) -> Option<Finding> {
     let branch = match merge.commit {
         None => merge.member_name.clone(),

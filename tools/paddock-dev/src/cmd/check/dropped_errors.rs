@@ -39,7 +39,7 @@ pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
     if let Err(e) = &done
         && e.exit == Exit::NotMeasured
     {
-        let _ = writeln!(io.err, "::error::{}", e.message);
+        paddock_cli::note(io.err, &format!("::error::{}", e.message));
     }
     Flow::Report(done)
 }

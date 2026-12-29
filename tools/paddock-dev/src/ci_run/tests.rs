@@ -234,6 +234,32 @@ fn list_prints_the_lines_with_their_folders_and_runs_nothing() {
     assert!(!r.root().join("a").try_exists().unwrap());
 }
 
+/// The list is the answer: half of it must not look like all of it.
+#[test]
+fn a_list_that_cannot_be_written_whole_is_an_error() {
+    /// Takes the first line and then nothing more, as a reader that has gone.
+    struct Gone(Vec<u8>);
+    impl Write for Gone {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if self.0.contains(&b'\n') {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            self.0.extend(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let lines = expand(&["echo a".into(), "echo b".into()]).unwrap();
+    let mut out = Gone(Vec::new());
+    assert!(print_lines(&lines, &mut out).is_err());
+    assert_eq!(out.0, b"[.] echo a\n");
+    let mut whole = Vec::new();
+    print_lines(&lines, &mut whole).unwrap();
+    assert_eq!(whole, b"[.] echo a\n[.] echo b\n");
+}
+
 /// `--list` prints the contract's lines whatever the run's selection keeps: it answers what the phase declares (the ESLint wiring test
 /// asks it from inside a CI job, which carries `PADDOCK_PLAN_SELECTION`; train run 9240 printed only the skip notice, so the test
 /// found no `npm run lint:report` line). A run without `--list` still skips the phase the selection leaves out.

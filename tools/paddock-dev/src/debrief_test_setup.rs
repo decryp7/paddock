@@ -26,6 +26,10 @@
 //! Everything is written below the worktree or its recorded build folder; HOME and the primary checkout are never touched (ER-45), and no
 //! machine path is in this code (ER-62): the folders come from the worktree and the build-folder tool.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
+use crate::log_text::or_warn;
+use crate::look::{done_with, listing};
 use clap::Args;
 use paddock_cli::{CliError, Report};
 use paddock_env::{There, there};
@@ -141,35 +145,54 @@ pub fn pinned_version(script: &str) -> Result<String, String> {
 }
 
 /// `MAJOR.MINOR.PATCH` of the library a header folder holds: `duckdb_v2.h` (`DUCKDB_V2_API_VERSION_*`, DuckDB 2.x, whose `duckdb.h`
-/// still names the stable C API's version) else `duckdb.h` (`DUCKDB_API_VERSION_*`); `None` when there is no readable header.
+/// still names the stable C API's version) else `duckdb.h` (`DUCKDB_API_VERSION_*`).
 /// The same rule as `header_version` in `scripts/ci/libduckdb-env.sh`.
-pub fn header_version(dir: &Path) -> Option<String> {
-    let (text, prefix) = match there(std::fs::read_to_string(dir.join("duckdb_v2.h"))) {
-        There::Yes(text) => (text, "DUCKDB_V2_API_VERSION"),
-        There::No => (std::fs::read_to_string(dir.join("duckdb.h")).ok()?, "DUCKDB_API_VERSION"),
-        There::NotKnown(_) => return None,
+///
+/// # Errors
+/// Why the version is not known: there is no header, it cannot be read, or it does not name all three parts.
+pub fn header_version(dir: &Path) -> Result<String, String> {
+    let read = |name: &str| (dir.join(name), std::fs::read_to_string(dir.join(name)));
+    let ((file, text), prefix) = match read("duckdb_v2.h") {
+        (_, Err(e)) if e.kind() == std::io::ErrorKind::NotFound => (read("duckdb.h"), "DUCKDB_API_VERSION"),
+        v2 => (v2, "DUCKDB_V2_API_VERSION"),
     };
-    let part = |name: &str| -> Option<String> {
+    let text = text.map_err(|e| format!("{}: {e}", file.display()))?;
+    let part = |name: &str| {
         let key = format!("#define {prefix}_{name} ");
         text.lines()
             .find_map(|l| l.strip_prefix(&key))
             .and_then(|r| r.split_whitespace().next())
             .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
-            .map(str::to_owned)
+            .ok_or_else(|| format!("{} has no {prefix}_{name}", file.display()))
     };
-    Some(format!("{}.{}.{}", part("MAJOR")?, part("MINOR")?, part("PATCH")?))
+    Ok(format!("{}.{}.{}", part("MAJOR")?, part("MINOR")?, part("PATCH")?))
 }
 
 /// The verified libduckdb folder of version `version` already under `cache` (`<cache>/<version>/<asset>/` holding `.verified` and a
-/// header of that version), if there is one.
+/// header of that version), if there is one. A copy that cannot be looked at is not used, and a warning says why. `fetch-libduckdb.sh` looks at
+/// `.verified` alone: it fetches a copy again whose `.verified` can't be seen, and leaves one whose header can't be read.
 pub fn present_lib(cache: &Path, version: &str) -> Option<PathBuf> {
-    let mut found: Vec<PathBuf> = std::fs::read_dir(cache.join(version))
-        .ok()?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        // A copy that cannot be looked at is not used: it is fetched again.
-        .filter(|p| matches!(there(p.join(".verified").metadata()), There::Yes(m) if m.is_file()))
-        .filter(|p| header_version(p).as_deref() == Some(version))
+    let folder = cache.join(version);
+    let entries = match there(listing(&folder)) {
+        There::Yes(entries) => entries,
+        There::No => return None,
+        There::NotKnown(e) => {
+            return or_warn(
+                Err(e),
+                &format!("whether {} holds a copy of libduckdb is not known", folder.display()),
+            );
+        }
+    };
+    let verified = |p: &Path| match there(p.join(".verified").metadata()) {
+        There::Yes(m) => m.is_file(),
+        There::No => false,
+        There::NotKnown(e) => or_warn(Err(e), &format!("whether {} was verified is not known", p.display())).unwrap_or(false),
+    };
+    let mut found: Vec<PathBuf> = entries
+        .iter()
+        .map(std::fs::DirEntry::path)
+        .filter(|p| verified(p))
+        .filter(|p| or_warn(header_version(p), "the version of a copy of libduckdb is not known").as_deref() == Some(version))
         .collect();
     found.sort();
     found.into_iter().next()
@@ -274,11 +297,11 @@ pub fn libduckdb(places: &Places, steps: &dyn Steps) -> Result<(String, PathBuf,
                 .with_hint("Run the script by hand and read its message.")
             })?;
             let got = header_version(&dir);
-            if got.as_deref() != Some(version.as_str()) {
+            if got.as_ref() != Ok(&version) {
                 return Err(CliError::failure(format!(
                     "The libduckdb in {} is {}, not the pinned {version}: tests would run against another DuckDB than the app ships.",
                     dir.display(),
-                    got.as_deref().map_or("of no known version".to_owned(), |g| g.to_owned())
+                    got.unwrap_or_else(|why| format!("of no known version ({why})"))
                 ))
                 .with_hint("Delete that folder and run it again."));
             }
@@ -291,7 +314,7 @@ pub fn libduckdb(places: &Places, steps: &dyn Steps) -> Result<(String, PathBuf,
 fn write_config(places: &Places, lib: &Path, plugins: Option<&Path>) -> Result<bool, CliError> {
     let text = render_config(&places.target, lib, plugins);
     let file = places.config();
-    if std::fs::read_to_string(&file).ok().as_deref() == Some(text.as_str()) {
+    if crate::look::text(&file).as_deref() == Some(text.as_str()) {
         return Ok(false);
     }
     if let Some(parent) = file.parent() {
@@ -320,11 +343,14 @@ pub fn setup(places: &Places, steps: &dyn Steps, print_only: bool) -> Result<Out
     let worker = places.debug_exe("debrief-store-worker");
     let plugins = places.debug_exe("debrief-plugins");
     let want = stamp_text(&lib_dir);
-    let stamp = std::fs::metadata(places.stamp())
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|made| std::fs::read_to_string(places.stamp()).ok().map(|t| (t, made)));
-    let newest = steps.newest_input(&places.worktree).unwrap_or(None);
+    let read = std::fs::metadata(places.stamp()).and_then(|m| Ok((std::fs::read_to_string(places.stamp())?, m.modified()?)));
+    let stamp = match there(read) {
+        There::Yes(stamp) => Some(stamp),
+        There::No => None,
+        There::NotKnown(e) => or_warn(Err(e), "what the last build was made of is not known, so it is built again"),
+    };
+    let newest = steps.newest_input(&places.worktree);
+    let newest = or_warn(newest, "how new the build's inputs are is not known, so it is built again").flatten();
     // A program that cannot be looked at is built again.
     let is_built = |exe: &Path| matches!(there(exe.metadata()), There::Yes(m) if m.is_file());
     let reason = build_reason(
@@ -357,8 +383,10 @@ pub fn setup(places: &Places, steps: &dyn Steps, print_only: bool) -> Result<Out
         let wrote = std::fs::write(places.stamp(), &want).and_then(|()| paddock_env::file_time::set_modified(&places.stamp(), started));
         if let Err(e) = wrote {
             // Not fatal: without a stamp the next run asks cargo again.
-            eprintln!("::warning::debrief test-setup: cannot record the build ({e}); the next run builds again");
-            let _ = std::fs::remove_file(places.stamp());
+            crate::log_text::eline(&format!(
+                "::warning::debrief test-setup: cannot record the build ({e}); the next run builds again"
+            ));
+            done_with(&places.stamp());
         }
     }
 
@@ -384,6 +412,20 @@ pub fn setup(places: &Places, steps: &dyn Steps, print_only: bool) -> Result<Out
         config_written,
         env,
     })
+}
+
+/// When the newest of `files` below `root` was written. Git still lists a file that was deleted in the folder: that one counts for nothing.
+fn newest_of(root: &Path, files: impl IntoIterator<Item = String>) -> Result<Option<std::time::SystemTime>, String> {
+    let mut newest: Option<std::time::SystemTime> = None;
+    for f in files {
+        // per-item: a stat of one file; git has listed them all at once, and a stat has no bulk form
+        match there(std::fs::metadata(root.join(&f)).and_then(|m| m.modified())) {
+            There::Yes(at) => newest = newest.max(Some(at)),
+            There::No => {}
+            There::NotKnown(e) => return Err(format!("{f:?} cannot be looked at: {e}")),
+        }
+    }
+    Ok(newest)
 }
 
 /// The real steps: the pin script through `sh`, and cargo through `run`.
@@ -414,15 +456,7 @@ impl Steps for Real {
         let mut args = vec!["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"];
         args.extend(INPUTS);
         let files = crate::worktree::git::git_at(root).paths(&args).map_err(|e| e.to_string())?;
-        let mut newest: Option<std::time::SystemTime> = None;
-        for f in files {
-            // per-item: a stat of one file; git has listed them all at once, and a stat has no bulk form
-            let Ok(m) = std::fs::metadata(root.join(&f)).and_then(|m| m.modified()) else {
-                continue;
-            };
-            newest = Some(newest.map_or(m, |n| n.max(m)));
-        }
-        Ok(newest)
+        newest_of(root, files)
     }
 
     fn build(&self, app: &Path, target: &Path, lib: &Path, packages: &[&str]) -> Result<(), String> {

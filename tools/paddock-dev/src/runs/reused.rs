@@ -5,7 +5,7 @@
 use super::programs::{JobPrograms, StepView, size, time};
 use crate::looked::Looked;
 use paddock_cli::outcome::Measured;
-use paddock_run::programs::{Answer, Fact, Key, Made, Missing, ReuseAnswer};
+use paddock_run::programs::{Answer, Fact, Key, Made, Missing, ReuseAnswer, Unread};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -59,13 +59,18 @@ pub fn lines(facts: &[Fact]) -> Vec<String> {
                 let others = if still.others_unknown { "; of others it is not known" } else { "" };
                 out.push(format!("{} programs ran on when the step had ended{others}", still.programs));
             }
-            Fact::Leftover(Err(_)) => out.push("whether every program ended with the step is not known".into()),
+            Fact::Leftover(Err(why)) => out.push(format!("whether every program ended with the step is not known ({})", why.word())),
             Fact::Cut(cut) => out.push(format!("its output: {}", cut.word())),
             Fact::Build(b) => out.push(match (b.built, b.from_cache) {
                 // says-none: cargo's own count of the packages it built
                 (Ok(0), _) => format!("{} built 0 packages: all was there", b.program.as_str()),
                 (Ok(n), Ok(cached)) => format!("{} built {n} packages, {cached} compiler calls from the cache", b.program.as_str()),
-                (Ok(n), Err(_)) => format!("{} built {n} packages", b.program.as_str()),
+                (Ok(n), Err(Unread::NotOffered)) => format!("{} built {n} packages", b.program.as_str()),
+                (Ok(n), Err(why)) => format!(
+                    "{} built {n} packages, compiler calls from the cache: not measured ({})",
+                    b.program.as_str(),
+                    why.word()
+                ),
                 (Err(why), _) => format!("{} built: not measured ({})", b.program.as_str(), why.word()),
             }),
         }
@@ -357,6 +362,34 @@ mod tests {
                 "node-modules: 1 of 2 reused; made again: no record 1",
                 "store asked, 2 tries, 1.5s in all: unreachable 1"
             ]
+        );
+    }
+
+    #[test]
+    fn what_was_not_measured_is_said_with_its_reason_and_what_nobody_offers_is_not() {
+        let built = |from_cache| {
+            lines(&[Fact::Build(Build {
+                program: Program::of("cargo", |_| true),
+                built: Ok(3),
+                fresh: Ok(9),
+                from_cache,
+                stale: Err(Unread::NotOffered),
+            })])
+        };
+        assert_eq!(built(Err(Unread::NotOffered)), ["cargo built 3 packages"]);
+        assert_eq!(
+            built(Err(Unread::Gone)),
+            [format!(
+                "cargo built 3 packages, compiler calls from the cache: not measured ({})",
+                Unread::Gone.word()
+            )]
+        );
+        assert_eq!(
+            lines(&[Fact::Leftover(Err(Unread::Gone))]),
+            [format!(
+                "whether every program ended with the step is not known ({})",
+                Unread::Gone.word()
+            )]
         );
     }
 

@@ -61,6 +61,12 @@ impl CliError {
         self
     }
 
+    /// Names one more way out after the next step from below: for a caller with a flag or a setting of its own.
+    pub fn with_another_hint(self, hint: &str) -> CliError {
+        let both = format!("{} {hint}", self.hint);
+        self.with_hint_instead(both.trim_start())
+    }
+
     /// The text for standard error: the message, then the hint on the same paragraph.
     pub fn text(&self) -> String {
         if self.hint.is_empty() {
@@ -104,6 +110,17 @@ mod tests {
         assert_eq!(
             from_below.clone().with_hint("Run it in a clone.").text(),
             "a.toml cannot be read. Make it readable."
+        );
+        assert_eq!(
+            from_below
+                .clone()
+                .with_another_hint("Or pass --file.")
+                .text(),
+            "a.toml cannot be read. Make it readable. Or pass --file."
+        );
+        assert_eq!(
+            CliError::failure("No.").with_another_hint("Ask.").hint,
+            "Ask."
         );
         assert_eq!(
             from_below.with_hint_instead("Pass --file.").text(),

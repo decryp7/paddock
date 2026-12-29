@@ -353,7 +353,7 @@ pub fn run(
     let _held = super::record::lock(&state, tip).map_err(fail)?;
     let apps: Vec<String> = targets.iter().map(|t| t.app.clone()).collect();
     super::record::start(&state, tip, &apps).map_err(fail)?;
-    let mut g = ToolClone::open_at_most(&url, &scratch, Some(token.clone()), max).map_err(fail)?;
+    let mut g = ToolClone::open_at_most(&url, &scratch, Some(token.clone()), max).map_err(|e| fail(e.to_string()))?;
     let branch = a.train.strip_prefix("origin/").unwrap_or(&a.train);
     git(
         &g,

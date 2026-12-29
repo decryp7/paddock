@@ -46,7 +46,7 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
 /// `ci schedule-skip`: `skip=true|false` to `GITHUB_OUTPUT` (standard output without it), the annotation on standard output,
 /// the reason in the job summary. Exit 0 whatever the API says (a scheduled test run fails open).
 fn execute(a: &Args) -> Result<Report, CliError> {
-    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let env = |k: &str| crate::process_env::var(k).filter(|v| !v.is_empty());
     let event = a.event.clone().or_else(|| env("GITHUB_EVENT_NAME")).unwrap_or_default();
     let server = crate::ci_server::resolve(a.server.clone(), &env).map_err(CliError::failure)?;
     let repo = a

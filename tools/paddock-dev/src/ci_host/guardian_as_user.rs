@@ -322,8 +322,10 @@ pub fn run_with(machine: &dyn Machine, env: &HashMap<String, String>, ask: Ask<'
                 Ok(r) if r.success => match stand_in_of(&r.stderr) {
                     Some(p) => p,
                     None => {
+                        // When cargo's output can't be read, that stands in its place.
+                        let last = r.stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("nothing");
                         return step.fail(
-                            format!("cargo built no {STAND_IN_BIN}; see {}.", stand_in_log.display()),
+                            format!("cargo built no {STAND_IN_BIN}; its output ends with: {last}."),
                             "check that paddock-testkit still has its paddock-stand-in binary.",
                         );
                     }
@@ -506,6 +508,7 @@ mod tests {
         euid: u32,
         setpriv: bool,
         build_ok: bool,
+        stand_in_said: &'static str,
         fail_filter: Option<&'static str>,
         started: Mutex<Vec<String>>,
         chowned: Mutex<Vec<(PathBuf, u32)>>,
@@ -517,6 +520,7 @@ mod tests {
                 euid,
                 setpriv: true,
                 build_ok: true,
+                stand_in_said: STAND_IN_BUILD,
                 fail_filter: None,
                 started: Mutex::new(Vec::new()),
                 chowned: Mutex::new(Vec::new()),
@@ -542,7 +546,7 @@ mod tests {
                 gave_up: false,
                 stdout: Ok(String::new()),
                 stderr: if call.display().starts_with("cargo build ") {
-                    STAND_IN_BUILD.to_string()
+                    self.stand_in_said.to_string()
                 } else {
                     String::new()
                 },
@@ -760,6 +764,14 @@ mod tests {
         assert_eq!(out.lines().filter(|l| l.starts_with("::error::")).count(), 1, "{out}");
         assert!(
             out.contains("::error::guardian-as-user: cargo nextest archive failed (output above); fix the build first"),
+            "{out}"
+        );
+        let mut unread = Fake::new(501);
+        unread.stand_in_said = "(what it wrote is not known: stand-in.log cannot be read: gone)\n";
+        let (code, out, _) = go(&unread, &[]);
+        assert_eq!(code, 1);
+        assert!(
+            out.contains("cargo built no paddock-stand-in; its output ends with: (what it wrote is not known: "),
             "{out}"
         );
         let mut red = Fake::new(501);

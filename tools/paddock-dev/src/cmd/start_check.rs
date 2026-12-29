@@ -21,7 +21,7 @@ pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
     let root = match crate::repo_root::repo_root(args.root.as_deref()) {
         Ok(r) => r,
         Err(e) => {
-            let _ = writeln!(io.err, "::error::start-check: {}", e.message);
+            paddock_cli::note(io.err, &format!("::error::start-check: {}", e.message));
             return Flow::Exit(1);
         }
     };

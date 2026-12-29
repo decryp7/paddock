@@ -61,12 +61,14 @@ pub fn parse_text(text: &str) -> Result<Value, String> {
                 let token = &text[at..at + len];
                 at += len;
                 if text[at..].trim_start().starts_with(':')
-                    && let (Some(keys), Ok(key)) = (open.last_mut(), serde_json::from_str::<String>(token))
-                    && let Some(first) = keys.insert(key, line)
+                    && let Some(keys) = open.last_mut()
                 {
-                    return Err(format!(
-                        "line {line}: the key {token} is already on line {first} of the same object; JSON takes the last one, so the first never counts. Next step: join the two"
-                    ));
+                    let key = serde_json::from_str(token).map_err(|e| format!("line {line}: the key {token} cannot be read: {e}"))?;
+                    if let Some(first) = keys.insert(key, line) {
+                        return Err(format!(
+                            "line {line}: the key {token} is already on line {first} of the same object; JSON takes the last one, so the first never counts. Next step: join the two"
+                        ));
+                    }
                 }
                 continue;
             }

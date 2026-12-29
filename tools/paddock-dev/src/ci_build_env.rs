@@ -5,8 +5,10 @@
 //!
 //! `tests/it/build_env.rs` holds its answers. Every run takes it, a tag and a release included (670), and conformance check C56 reads the
 //! names of the variables from this file.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
-use crate::ci_tool::ToolCall;
+use crate::ci_tool::{ToolCall, probe_failure};
+use crate::log_text::or_warn;
 use clap::Args;
 use paddock_ci_config::settings::{PADDOCK_BUILD_COMMIT, PADDOCK_BUILD_DATE};
 use std::collections::HashMap;
@@ -48,16 +50,28 @@ pub fn utc_date(t: SystemTime) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-fn git_head(env: &HashMap<String, String>) -> Option<String> {
-    let mut sink = std::io::sink();
-    let ran = ToolCall::new("git").args(["rev-parse", "HEAD"]).run(env, &mut sink).ok()?;
-    ran.stdout.ok().filter(|_| ran.success).map(|t| t.trim().to_string())
+/// The commit that git names, or why it names none.
+fn git_head(env: &HashMap<String, String>) -> Result<String, String> {
+    let ran = ToolCall::new("git").args(["rev-parse", "HEAD"]).run(env, &mut std::io::sink());
+    if let Some(why) = probe_failure("git rev-parse HEAD", &ran) {
+        return Err(why);
+    }
+    Ok(ran?.stdout?.trim().to_string())
 }
 
 /// `dev ci build-env`: the two assignments to `$GITHUB_ENV` and standard output. Exit 0 always (the script's contract).
 pub fn run(_args: &BuildEnvArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let env: HashMap<String, String> = crate::process_env::vars().collect();
-    let pairs = build_env(&env, &|| git_head(&env), SystemTime::now());
+    let pairs = build_env(
+        &env,
+        &|| {
+            or_warn(
+                git_head(&env),
+                "build-env: the commit is not known, so the About page says \"unknown\"",
+            )
+        },
+        SystemTime::now(),
+    );
     let text: String = pairs.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
     if let Some(file) = env.get("GITHUB_ENV").filter(|f| !f.is_empty()) {
         let appended = std::fs::OpenOptions::new()
@@ -66,13 +80,15 @@ pub fn run(_args: &BuildEnvArgs, out: &mut dyn Write, err: &mut dyn Write) -> i3
             .open(file)
             .and_then(|mut f| f.write_all(text.as_bytes()));
         if let Err(e) = appended {
-            let _ = writeln!(
+            paddock_cli::note(
                 err,
-                "::warning::build-env: could not append to $GITHUB_ENV ({e}); the About page will show no build commit. Next step: check the runner's GITHUB_ENV file."
+                &format!(
+                    "::warning::build-env: could not append to $GITHUB_ENV ({e}); the About page will show no build commit. Next step: check the runner's GITHUB_ENV file."
+                ),
             );
         }
     }
-    let _ = write!(out, "{text}");
+    paddock_cli::note(out, text.trim_end());
     0
 }
 

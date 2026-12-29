@@ -155,7 +155,7 @@ impl SkipReason {
                 NotHere::LandingCi => format!("{LANDING_CI_PREFIX}: the row runs once, in the landing CI run on this exact commit (the host tests and `conformance-tests`; ER-8: a check runs once per input; `./dev land`'s push check runs the other rows only); not passed here, run it by hand with `./dev check --pre-push` (the host tests: `--set slow`)"),
                 NotHere::CiRunsIt => "a push to main runs only the rows CI does not run for their reach (`text-audits`, `goldens`, `member-audits` when paddock-dev is not planned); this row ran at the branch's push, and CI runs it on the landing commit (user decision 550)".into(),
                 NotHere::LandingRecord(id) => format!("`./dev land`'s push check passed this row on this exact commit (pass record {id}, scope land, measured from main's old tip or older): a check runs once per input (ER-8)"),
-                NotHere::DeveloperPush => "a developer's push runs only the fast rows; CI runs the host tests (`tests <ws>`) on the landing commit and landing reads only that run (user decision 550; ER-33): run them now with `./dev check --pre-push --set slow`".into(),
+                NotHere::DeveloperPush => format!("a developer's push runs only the fast rows; CI runs the host tests (`tests <ws>`) on the landing commit and landing reads only that run (user decision 550; ER-33). The branch's new and changed tests: `{}`; all of them here: `./dev check --pre-push --set slow`", super::push_shape::NEW_TESTS),
                 NotHere::NoRowPlanned(w) => format!("this change plans no `{w}` row: nothing it touches reaches one"),
                 NotHere::NothingToWarm => "no Cargo workspace to warm".into(),
                 NotHere::NoWindowsLint(ws) => gates::windows_skip_reason(ws),

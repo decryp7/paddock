@@ -18,13 +18,13 @@
 //! sets) and one `ran:` line after (how it ended: the exit code, with the NTSTATUS in hex on Windows, the signal on Unix, or why we
 //! ended it; and the duration). The caller decides what a failure means and prints exactly one `::error::` line for it with
 //! [`crate::log_text::error_line`]: the cause, then `Next step:`.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::log_text::describe_status;
 use paddock_proc::{
     KEPT_ENV, Limits, Outcome, RunError, Sink, command, run_bounded_noting, run_bounded_with_input_noting, run_waited_noting,
 };
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -323,7 +323,7 @@ impl ToolCall {
         } else {
             format!(" (sets {})", names.join(" "))
         };
-        let _ = writeln!(log, "run: {}{set}", self.display());
+        paddock_cli::note(log, &format!("run: {}{set}", self.display()));
         let started = Instant::now();
         let cmd = self.command(parent);
         let ran = match &self.output {
@@ -332,7 +332,10 @@ impl ToolCall {
             Output::File(p) => self.run_to(cmd, Sink::File(p.clone()), Some(p)),
         }
         .map_err(|e| self.masked(&e))?;
-        let _ = writeln!(log, "ran: {} ({}, {:.1} s)", self.program, ran.how, started.elapsed().as_secs_f64());
+        paddock_cli::note(
+            log,
+            &format!("ran: {} ({}, {:.1} s)", self.program, ran.how, started.elapsed().as_secs_f64()),
+        );
         Ok(Ran {
             stdout: ran.stdout.as_ref().map(|t| self.masked(t)).map_err(String::clone),
             stderr: self.masked(&ran.stderr),
@@ -448,7 +451,7 @@ impl ToolCall {
             }
         };
         let waited = run_waited_noting(cmd, self.limits, sink, flag, &noted).map_err(|e| self.not_started(e))?;
-        let text = file.map(|p| read_tail(p, FILE_TAIL_BYTES)).unwrap_or_default();
+        let text = file.map(|p| tail_or_why(p, FILE_TAIL_BYTES)).unwrap_or_default();
         let code = match waited.outcome {
             Outcome::Exited(s) => s.code(),
             _ => None,
@@ -496,28 +499,32 @@ pub fn probe_failure(what: &str, ran: &Result<Ran, String>) -> Option<String> {
     }
 }
 
-/// The last `max` bytes of the file at `path` (all of it when it is shorter; lossy UTF-8; empty when it cannot be read). The
+/// The last `max` bytes of the file at `path` (all of it when it is shorter; lossy UTF-8). The
 /// first line of a cut text is dropped, as it may start mid-line.
-pub fn read_tail(path: &Path, max: u64) -> String {
+///
+/// # Errors
+/// The file is not there or can't be read, which is not the same as an empty one.
+pub fn read_tail(path: &Path, max: u64) -> std::io::Result<String> {
     use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut f) = std::fs::File::open(path) else {
-        return String::new();
-    };
-    let len = f.metadata().map_or(0, |m| m.len());
+    let mut f = std::fs::File::open(path)?;
+    let len = f.metadata()?.len();
     let cut = len > max;
-    if cut && f.seek(SeekFrom::Start(len - max)).is_err() {
-        return String::new();
+    if cut {
+        f.seek(SeekFrom::Start(len - max))?;
     }
     let mut bytes = Vec::new();
-    if f.take(max).read_to_end(&mut bytes).is_err() {
-        return String::new();
-    }
+    f.take(max).read_to_end(&mut bytes)?;
     let text = String::from_utf8_lossy(&bytes).into_owned();
-    if cut {
+    Ok(if cut {
         text.split_once('\n').map_or(String::new(), |(_, rest)| rest.to_string())
     } else {
         text
-    }
+    })
+}
+
+/// [`read_tail`] for a person who looks for the cause of a failure: when the file cannot be read, that stands in its place.
+pub fn tail_or_why(path: &Path, max: u64) -> String {
+    read_tail(path, max).unwrap_or_else(|e| format!("(what it wrote is not known: {} cannot be read: {e})\n", path.display()))
 }
 
 /// How many `::error` lines before the last `n` lines [`tail`] keeps.
@@ -533,7 +540,7 @@ pub fn tail(text: &str, n: usize) -> String {
     earlier.drain(..earlier.len().saturating_sub(KEPT_ERRORS));
     let mut out = String::new();
     for l in earlier.into_iter().chain(lines[from..].iter().copied()) {
-        let _ = writeln!(out, "  {l}");
+        out.push_str(&format!("  {l}\n"));
     }
     out
 }
@@ -582,6 +589,28 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_cannot_be_read_says_so_where_its_text_would_stand() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("out.log");
+        let said = super::tail_or_why(&file, 100);
+        assert!(said.contains("is not known") && said.contains("out.log"), "{said}");
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(super::tail_or_why(&file, 100), "", "an empty one is empty");
+    }
+
+    /// The caller reads the file through its path, and it can be gone by then.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_whose_output_file_is_gone_does_not_look_silent() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("out.log");
+        let moves = format!("echo a finding; mv '{0}' '{0}.gone'; exit 3", file.display());
+        let call = super::ToolCall::new("sh").args(["-c", &moves]).output(super::Output::File(file));
+        let ran = call.run(&crate::process_env::vars().collect(), &mut Vec::new()).unwrap();
+        assert!(!ran.success && ran.stderr.contains("what it wrote is not known"), "{}", ran.stderr);
+    }
+
+    #[test]
     fn a_failed_probe_is_one_line_with_how_it_ended_and_its_last_words() {
         use super::{Ran, probe_failure};
         let ran = |success: bool, how: &str, stderr: &str| -> Result<Ran, String> {
@@ -618,11 +647,20 @@ mod tests {
             text.push_str(&format!("line {i:05}\n"));
         }
         std::fs::write(&f, &text).unwrap();
-        let tail = super::read_tail(&f, 100);
+        let tail = super::read_tail(&f, 100).unwrap();
         assert!(tail.len() <= 100 && tail.ends_with("line 01999\n"), "{tail:?}");
         assert!(tail.starts_with("line "), "the cut first line is dropped: {tail:?}");
-        assert_eq!(super::read_tail(&f, 1 << 20), text, "a short file is read whole");
-        assert_eq!(super::read_tail(&d.path().join("missing"), 100), "");
+        assert_eq!(super::read_tail(&f, 1 << 20).unwrap(), text, "a short file is read whole");
+        std::fs::write(d.path().join("empty"), "").unwrap();
+        assert_eq!(super::tail_or_why(&d.path().join("empty"), 100), "");
+        for not_read in [d.path().join("missing"), d.path().to_path_buf()] {
+            assert!(super::read_tail(&not_read, 100).is_err());
+            let said = super::tail_or_why(&not_read, 100);
+            assert!(
+                said.contains("is not known") && said.contains(&*not_read.to_string_lossy()),
+                "{said}"
+            );
+        }
     }
 
     use super::*;

@@ -14,5 +14,5 @@ pub(crate) struct Args {
 
 pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
     let a = args.inner;
-    Flow::Exit(ci_dev_tool_store::run(&a, &|k| std::env::var(k).ok(), io.out, io.err))
+    Flow::Exit(ci_dev_tool_store::run(&a, &crate::process_env::var, io.out, io.err))
 }

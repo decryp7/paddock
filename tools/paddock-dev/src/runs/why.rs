@@ -99,7 +99,7 @@ pub fn landings(texts: &[String]) -> (Vec<Landing>, Vec<Landing>) {
 pub struct LandingFiles {
     /// The texts of the ones that were read.
     pub texts: Vec<String>,
-    /// The others, by name, and why; a landing may be missing with them.
+    /// The others, by name, and why, and the ones that were read only in part; a landing may be missing with them.
     pub unread: Vec<String>,
 }
 
@@ -115,7 +115,14 @@ pub fn landing_files(land_dir: &Path) -> LandingFiles {
     };
     for folder in folders {
         match std::fs::read_to_string(folder.path().join("events.clef")) {
-            Ok(text) => out.texts.push(text),
+            Ok(text) => {
+                let damaged = landing_events::parse(&text).damaged;
+                if damaged > 0 {
+                    let name = folder.file_name();
+                    out.unread.push(format!("{}: {damaged} of its lines", name.to_string_lossy()));
+                }
+                out.texts.push(text);
+            }
             Err(e) => out.unread.push(format!("{}: {e}", folder.file_name().to_string_lossy())),
         }
     }

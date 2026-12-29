@@ -319,15 +319,15 @@ pub fn collect(
     let jobs = client
         .job_times(run)?
         .ok_or_else(|| format!("the server has no job list for run {run}"))?;
-    let parsed = land_dir
-        .and_then(|d| super::landing_events::find(d, run))
-        .map(|(_, text)| super::landing_events::for_run(&text, run));
+    let found = land_dir.map_or(Ok(None), |d| super::landing_events::find(d, run));
+    let parsed = found.map(|found| found.map(|(_, text)| super::landing_events::for_run(&text, run)));
     let landing = match &parsed {
-        Some((spans, last)) => Landing::Found { spans, last: *last },
-        None if land_dir.is_none() => {
+        Ok(Some((spans, last))) => Landing::Found { spans, last: *last },
+        Err(why) => Landing::NotFound(format!("whether a landing waited for this run is not known: {why}")),
+        Ok(None) if land_dir.is_none() => {
             Landing::NotFound("no landing folder here: run this inside the repository that landed the run, to see its landing".into())
         }
-        None => Landing::NotFound(
+        Ok(None) => Landing::NotFound(
             "no kept landing event file names this run: it may have been dispatched by hand, or by a landing older than the kept folders"
                 .into(),
         ),

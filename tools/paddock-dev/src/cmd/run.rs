@@ -24,7 +24,7 @@ pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
 /// `run` of the command line `typed`, on this machine.
 pub(super) fn line(typed: &[String]) -> Flow {
     let env: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
-    let cwd = std::env::current_dir().unwrap_or_default();
+    let cwd = crate::run_step::cwd();
     // A step that this tool started itself has asked already (`run_step::run`).
     let asked = paddock_run::runner::part_of(&paddock_run::boot::env_get).is_some();
     let top = crate::run_step::top(&cwd);

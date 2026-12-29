@@ -42,8 +42,14 @@ pub fn read_started(index: &Path) -> Result<Option<u64>, String> {
 
 /// Stamps a start. `Err` says why not: then nothing is pruned (the next command would start it again).
 pub fn stamp_started(index: &Path, now: u64) -> Result<(), String> {
-    let (opened, _notes) = Index::open_or_recover(index, now);
-    opened.ok_or("the usage index cannot be used")?.set_meta(STARTED_KEY, now)
+    let (opened, notes) = Index::open_or_recover(index, now);
+    let Some(opened) = opened else {
+        return Err(format!("the usage index cannot be used: {}", notes.join("; ")));
+    };
+    for note in notes {
+        crate::log_text::eline(&format!("::warning::health: {note}"));
+    }
+    opened.set_meta(STARTED_KEY, now)
 }
 
 /// Whether a start is due: no recent start, and a stamp that can be read.
@@ -79,4 +85,19 @@ pub fn end_line(secs: f64, removed: usize, bytes: u64, notes: usize) -> String {
         "health prune: finished in {secs:.1} s: removed {removed} item(s), {} ({notes} note(s))",
         super::judge::gib(bytes)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_start_that_cannot_be_stamped_says_what_is_wrong_with_the_index() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("file"), "").unwrap();
+        let why = stamp_started(&d.path().join("file/index.sqlite"), 1).unwrap_err();
+        let (_, cause) = why.split_once("the usage index cannot be used: ").unwrap();
+        assert!(!cause.is_empty(), "{why}");
+        assert_eq!(stamp_started(&d.path().join("index.sqlite"), 1), Ok(()), "the control");
+    }
 }

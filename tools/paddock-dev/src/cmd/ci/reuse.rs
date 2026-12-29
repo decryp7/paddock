@@ -36,10 +36,22 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
     Flow::Report(execute(&args))
 }
 
+/// The run that asks; `None` outside a run. A number that can't be read isn't "outside": which run is this one's own isn't known then.
+fn this_run(given: Option<u64>, set: Option<String>) -> Result<Option<u64>, String> {
+    match (given, set) {
+        (Some(id), _) => Ok(Some(id)),
+        (None, None) => Ok(None),
+        (None, Some(text)) => text
+            .parse()
+            .map(Some)
+            .map_err(|e| format!("GITHUB_RUN_ID is {text:?}, no run number ({e}), so which run is this one is not known")),
+    }
+}
+
 /// `ci reuse`: `reuse=true|false` and `run=<id>` to `GITHUB_OUTPUT` (standard output without it), one annotation, a summary line.
 /// Exit 0 whatever the API says: it fails open to running the commit (ER-49 skips only on proof).
 fn execute(a: &Args) -> Result<Report, CliError> {
-    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let env = |k: &str| crate::process_env::var(k).filter(|v| !v.is_empty());
     let sha = a.sha.clone().or_else(|| env("GITHUB_SHA")).unwrap_or_default();
     if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
         return Err(CliError::usage(format!("the commit {sha:?} is not a full 40-hex id."))
@@ -51,15 +63,17 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         .clone()
         .or_else(|| env("GITHUB_REPOSITORY"))
         .unwrap_or_else(|| crate::ci_server::REPO.into());
-    let current = a.run_id.or_else(|| env("GITHUB_RUN_ID").and_then(|v| v.parse().ok()));
+    let current = this_run(a.run_id, env("GITHUB_RUN_ID"));
     let token = env("PLAN_TOKEN").or_else(|| env("GITEA_TOKEN")).unwrap_or_default();
-    let d = if token.is_empty() {
-        reuse::Reuse::Run("no token to read the Actions runs (PLAN_TOKEN, GITEA_TOKEN)".into())
-    } else {
-        let mut http = CurlHttp;
-        let mut client = Client::new(&mut http, &server, &repo, &token);
-        let before = a.before.clone().or_else(|| green::push_before(&env));
-        reuse::decide(&mut client, &a.workflow, &sha, current, before.as_deref())
+    let d = match current {
+        Err(why) => reuse::Reuse::Run(why),
+        Ok(_) if token.is_empty() => reuse::Reuse::Run("no token to read the Actions runs (PLAN_TOKEN, GITEA_TOKEN)".into()),
+        Ok(current) => {
+            let mut http = CurlHttp;
+            let mut client = Client::new(&mut http, &server, &repo, &token);
+            let before = a.before.clone().or_else(|| green::push_before(&env));
+            reuse::decide(&mut client, &a.workflow, &sha, current, before.as_deref())
+        }
     };
     let run = if let reuse::Reuse::Skip { run, .. } = &d {
         run.to_string()
@@ -76,4 +90,18 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         append(&path, &d.summary(&a.workflow))?;
     }
     Ok(Report::new(serde_json::json!({ "reuse": d.skip(), "run": run }), text.join("\n")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::this_run;
+
+    #[test]
+    fn a_run_id_that_is_no_number_is_not_no_run() {
+        assert_eq!(this_run(Some(7), Some("x".into())), Ok(Some(7)));
+        assert_eq!(this_run(None, Some("8".into())), Ok(Some(8)));
+        assert_eq!(this_run(None, None), Ok(None));
+        let why = this_run(None, Some("8x".into())).unwrap_err();
+        assert!(why.contains("GITHUB_RUN_ID") && why.contains("8x"), "{why}");
+    }
 }

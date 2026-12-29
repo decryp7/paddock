@@ -441,18 +441,21 @@ fn a_freed_value_inside_the_replays_error_is_marked() {
 #[test]
 fn a_landing_file_that_was_not_read_is_named() {
     let dir = tempfile::tempdir().unwrap();
-    for (name, text) in [("land-1", Some("{}")), ("land-2", None)] {
+    let good = r#"{"@t":"2026-12-20T10:00:03Z","Event":"run","Branch":"b","Run":1}"#;
+    let torn = format!("{good}\n{{\"@t\"");
+    for (name, text) in [("land-1", Some(good)), ("land-2", None), ("land-3", Some(torn.as_str()))] {
         std::fs::create_dir(dir.path().join(name)).unwrap();
         if let Some(text) = text {
             std::fs::write(dir.path().join(name).join("events.clef"), text).unwrap();
         }
     }
     let read = landing_files(dir.path());
-    assert_eq!((read.texts.len(), read.unread.len()), (1, 1));
+    assert_eq!((read.texts.len(), read.unread.len()), (2, 2));
     assert!(read.unread[0].starts_with("land-2: "), "{:?}", read.unread);
+    assert_eq!(read.unread[1], "land-3: 1 of its lines");
     let mut l = ask_last(&mut server(&[]), 1, &[]);
     l.unread = read.unread;
-    assert!(last_text(&l).contains("a landing may be missing here: 1: land-2: "));
+    assert!(last_text(&l).contains("a landing may be missing here: 2: land-2: "));
     assert_eq!(landing_files(&dir.path().join("none")).unread.len(), 1);
 }
 
