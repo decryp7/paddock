@@ -7,6 +7,7 @@
   707 (a), which 711 had replaced.
   Amended by [0131-a-slow-machine-only-takes-longer-2026-12-27](amendments/0131-a-slow-machine-only-takes-longer-2026-12-27.md) (accepted 28 December 2026,
   roadmap 1807): the ends of a run without a time limit, and the one wait for the end of programs.
+  A second amendment is proposed: [0131-a-clock-that-runs-out-is-no-answer-2026-12-29](amendments/0131-a-clock-that-runs-out-is-no-answer-2026-12-29.md) (roadmap 1855).
 - Enforcing checks (ER-6):
   - on main: C114, one nextest guard for all tests (`period = "60s"`, `terminate-after = 15`, no override sets its own; benchmarks
     have 30 minutes in the profile `bench`), landed

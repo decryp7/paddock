@@ -5,7 +5,7 @@ Dyno watches your PC and, when you ask, manages its power and nothing else ([ADR
 (`crates/dyno-plugin-api`, `crates/dyno-plugin-host`), a Tauri 2 shell (`app/src-tauri`) and an Angular UI
 (`app/src`). See README.md for what it does and `docs/adr/` for why it is built this way.
 
-<!-- paddock:block rules rev=1893f0c1 -->
+<!-- paddock:block rules rev=fc57fadf -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -582,7 +582,8 @@ Amendments of the same date, no new number: the member gate runs each member's a
     "slow" (nextest's SLOW note at 60 s still fails nothing). Two limits may be shorter than the shared guard, and each says why at its line. (1) The expiry is the subject of
     the test: it is driven on a test clock (`ManualClock`, `FakeClock`), or stays short with `// clock: expires — <the peer that never answers, or why>`, and the
     test asserts nothing that our side must do before it expires. (2) Something must not happen in a window, and a slow machine can only make the test pass, never
-    turn it red: `// clock: absence — <what must not happen>`. A clock read only as data carries `// clock: data — <why>`. Until the planned check replaces C71,
+    turn it red: `// clock: absence — <what must not happen>`. A test that waits for a reading waits for the finished one, with `paddock_testkit::wait::wait_for_seen`, which names what
+    it saw when none came. A clock read only as data carries `// clock: data — <why>`. Until the planned check replaces C71,
     a short wait that C71 reads also carries C71's `// conformance: expiry-under-test — <why>`. A test whose work grows with the size of its data is split, or its
     work per item made constant, so that no single test grows into the 15-minute stop or another fixed limit. Check: C71 for the wait value; no check yet for the
     rest: one generic check for the markers is planned, which takes the areas one by one as each is cleared. Status of this part: in force (user decision 873, 2026-12-22; decisions 693 and 711 of
@@ -915,12 +916,13 @@ in force (user decision 873, 2026-12-22; decision 870 of 2026-12-22).
 138. **In our tools and the crates below them a wait ends when the thing ends or when nothing moves any more; a fixed time that ends one says why it is
 the matter, `// clock: matter — <why>`** (ER-12). A slow machine then only takes longer: work never fails because it was slow. What ends when nothing moves needs no reason:
 `Limits::hang_guarded()`, `ToolCall`, `LockWait`, `wait_gone`. A good reason names what the time is: the longest that a person gave, the time to end by itself before it is ended, a
-number for a record that goes without it, a walk that refuses to delete when it takes longer. "It should be done by then" is none. A wait that ends without an answer says "not known",
-never "no". Check: C201 (a gate) reads `product_areas` of `conformance/c201.toml`; the other crates follow with roadmap 1731, the tests with 1571. Not seen, by design (it reads the text
-line by line): a time compared as `now > until`, one inside a program's arguments (`curl --max-time`),
+number for a record that goes without it, a walk that refuses to delete when it takes longer. "It should be done by then" is none, and neither
+is "then it failed": say what follows when the time is over. A server that sends nothing is given up after five minutes (`paddock_proc::STALL`), and what is only slow is waited for.
+A wait that ends without an answer says "not known", never "no", and an answer that is certain ("not found", "no right") is not tried again. Check: C201 (a gate) reads `product_areas` of `conformance/c201.toml`; the other crates follow with roadmap 1731, the tests with 1571. Not seen, by design (it reads the text
+line by line): a time compared as `now > until`, one in a program's arguments with another name than curl's and ssh's (`cargo mutants --timeout`),
 `Instant::now().checked_add(..)`, a pause times a count of tries, a constant handed to a function of our own (it says why where it stands), and whether the reason is a good one. It replaces
 the time limits of about 100 program calls and answers a class that came back again and again (ER-12): a busy machine turned "slow" into "failed". Status: proposed (roadmap 1807, decision of
-27 December 2026).
+27 December 2026; roadmap 1855).
 <!-- /paddock:block rules -->
 
 ## Safety

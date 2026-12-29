@@ -107,6 +107,7 @@ fn read<T: Default>(path: &Path, read: impl Fn(&Path) -> io::Result<T>) -> Resul
 impl Walk {
     pub(crate) fn new(limit: Duration) -> Walk {
         Walk {
+            // clock: matter — a folder that takes longer to read is left as it is
             end: Instant::now() + limit,
             limit,
         }

@@ -6416,3 +6416,20 @@ and one run that nobody could find kept all other apps waiting.
 
 **Enforced by:** `wait::Until`, which only `wait::begin` makes and which can only come sooner; `a_run_that_nobody_finds_blocks_no_other_app` and
 `a_dispatch_whose_answer_got_lost_is_not_known_and_never_sent_again`.
+
+## A clock's end was taken for an answer (2026-12-29, roadmap 1855; ER-21, ER-33)
+
+**What happened.** A wait of 0.3 s for the compile server said "nobody is there". On Windows the system needs 2 s for its own "no", so all 900 tries were ended by the
+clock and none was an answer; on a busy Linux machine 3 of 2000 tries missed a server that was alive (docs/benchmarks.md). A download was given up after 7 s of pauses, a program file that was
+still held open after 1.3 s, and a compiler that was slow to answer was called broken. The start check of a job stopped it when the results service needed more than 8 s: that time stood in curl's
+configuration, where C201 did not look.
+
+**What we learned.**
+- Ask how long the other side needs for its own "no". A shorter wait never hears one.
+- Three answers, not two: yes, no, and not known. Whoever starts, deletes or takes over does it only after a certain "no".
+- A server that sends nothing and a server that is slow are two things. Give up the first after five minutes, and wait for the second.
+- A certain refusal ("not found", "no right") is not tried again for five minutes.
+- A limit hides where a program reads it: in its arguments and in its configuration.
+- "It has ended" and "it can't be looked at" are two answers too. Keep a process by its number and its start: Windows gives the number to somebody else a moment later.
+
+**Enforced by:** C201, now also for `connect_timeout` and for curl's and ssh's limits in a text, and `paddock_env::patience`, which holds the one number.

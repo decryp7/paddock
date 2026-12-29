@@ -16,6 +16,9 @@ Conventional Commits; one semver tag for the whole repo.
 
 ### The developer tool: a clock that runs out is no answer (roadmap 1855)
 
+- C201 also asks for the reason of a limit in curl's and ssh's arguments and configuration and of `connect_timeout`, and it reads `devkit-build-sweep` and `devkit-next` too.
+- The start check of a job waits for a slow results service. Before, more than 8 s stopped the job.
+- When the S3 store gives no answer to the write probe, the message says that it is not known whether it takes writes. Before, it said that the store refused.
 - `./dev sccache`: whether the compile server is there is asked for 5 s, not for 0.3 s. When that can't be told, no second server is started, and the build runs without the cache and says why.
 - `./dev sccache restart` waits for the end of the old server up to its `--max` again, not for 10 s, and starts the new one only when the port is free.
 - A download, a program file that is still held open and a test folder on Windows that somebody holds are tried again for 5 minutes in all (`paddock_env::patience::STALL`, also

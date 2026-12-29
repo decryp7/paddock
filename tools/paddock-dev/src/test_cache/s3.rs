@@ -133,6 +133,7 @@ impl S3Store {
                 &format!("{}:{}", self.keys.0.expose(), self.keys.1.expose()),
             ));
             let secs = request_secs.unwrap_or(if *method == "GET" { REQUEST_SECS } else { WRITE_REQUEST_SECS });
+            // clock: matter — a record that is not there in time is left out, and the tests run
             out.push_str(&format!("connect-timeout = {secs}\nmax-time = {secs}\nsilent\nshow-error\n"));
             out.push_str(&curl_config::line("output", &file.display().to_string()));
             out.push_str(&format!("write-out = \"{write_out}\\n\"\n"));

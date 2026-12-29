@@ -63,7 +63,7 @@ pub const CONFIG: &str = "conformance/c201.toml";
 const FIX: &str = "Judge by progress or an event, not a wall clock (ER-12); a limit the test needs to run out carries `// clock: expires — <the peer that never answers>`.";
 
 /// The advice of a finding in shipped code.
-const PRODUCT_FIX: &str = "End it when nothing moves (`Limits::hang_guarded`), or wait for the end itself (`wait_gone`, `waiting_lock`), and answer \"not known\" at the last end; where the time is the matter, say why beside it: `// clock: matter — <why>`.";
+const PRODUCT_FIX: &str = "End it when nothing moves (`Limits::hang_guarded`), or wait for the end itself (`wait_gone`, `waiting_lock`), and answer \"not known\" at the last end; where the time is the matter, say beside it what follows when it is over: `// clock: matter — <why>` (\"it failed\" is no answer).";
 
 /// The advice for a shipped file whose name says test.
 const NAME_FIX: &str = "Rename it, so that its name says neither `tests` nor `*_tests` (a command can end in `_`: `setup_tests_.rs` is `setup-tests`), or declare it below `#[cfg(test)]` when it is a test.";

@@ -65,6 +65,7 @@ impl Reacher for CurlReach {
     fn reach(&mut self, url: &str) -> Reach {
         let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
         let mut cmd = paddock_proc::command("curl");
+        // clock: matter — how long one look takes; a server that is too slow for it is "down", and the wait looks again
         // `-q` first: no ~/.curlrc. No `--fail`: a 403 is an answer, and the status is what is asked for.
         cmd.args([
             "-q",
