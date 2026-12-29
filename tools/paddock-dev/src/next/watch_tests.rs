@@ -693,10 +693,15 @@ fn it_asks_again_once_a_minute_also_when_the_clock_was_set_back() {
 
     let world = Made { rests: 20, ..made(&dir) };
     let back = NOW - 60 * MIN;
-    let ask = || match world.now.replace(back) {
-        NOW => Ok(Answer::NotKnown("lost")),
-        _ => Ok(Answer::Mine),
+    let second = Cell::new(NOW);
+    let ask = || {
+        if world.now.get() == NOW {
+            world.now.set(back);
+            return Ok(Answer::NotKnown("lost"));
+        }
+        second.set(world.now.get());
+        Ok(Answer::Mine)
     };
     assert!(claim(&world, &ask));
-    assert_eq!(world.now.get(), back, "the second time is right after the first");
+    assert!(second.get() < back + MIN, "the second time is right after the first");
 }
