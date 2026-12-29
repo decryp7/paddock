@@ -90,7 +90,7 @@ pub const DECLARED: &[Decl] = &[
     d("PADDOCK_AGENT_ID", Text, Handoff, None, "The agent's id, written into a new worktree's owner note."),
     d("PADDOCK_AGENT_TYPE", Text, Handoff, None, "The agent's role, written into a new worktree's owner note."),
     d("PADDOCK_ALLOW_SPARSE", Switch, Machine, None, "Lets a gate run in a sparse checkout (a detached review copy)."),
-    d("PADDOCK_APPROVAL_STAGE", Text, Handoff, None, "The stage a signed-approval check judges for (the push gate sets it for its rows)."),
+    d("PADDOCK_APPROVAL_STAGE", Text, Handoff, None, "The stage a signed-approval check judges for (branch-push, trial or landing; the push gate sets it for its rows)."),
     d("PADDOCK_APPROVAL_STAGE_FROM_REF", Text, Handoff, None, "The ref CI runs on, from which the approval stage is derived when no stage is given."),
     d("PADDOCK_ARCHIVE", Path, Handoff, None, "The archive a host tool unpacks (set by setup-rust for its child)."),
     d("PADDOCK_ARCHIVE_TO", Path, Handoff, None, "The folder a host tool unpacks into (set by setup-rust for its child)."),
