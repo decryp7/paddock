@@ -7,7 +7,7 @@
 use crate::child_env::scrub;
 use crate::git_ask;
 use paddock_ci_config::settings::PADDOCK_QUEUE_PUSH_TOKEN;
-use paddock_proc::waiting_lock::{LockWait, NamedLock};
+use paddock_proc::waiting_lock::{LockWait, NamedLock, NotTaken};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -57,6 +57,35 @@ pub struct ToolClone {
 /// The lock file of a clone, in the scratch folder beside `merge`.
 const CLONE_LOCK_FILE: &str = "clone.lock";
 
+/// Why the shared clone is not ours to use.
+#[derive(Debug)]
+pub enum OpenError {
+    /// Its lock was not taken: another run holds it, for one.
+    Lock {
+        /// The clone's scratch folder.
+        folder: PathBuf,
+        /// What the lock said.
+        why: NotTaken,
+    },
+    /// Its folder or git failed.
+    Failed(String),
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OpenError::Lock { folder, why } => write!(f, "the trial clone {} is not ours yet: {why}", folder.display()),
+            OpenError::Failed(why) => f.write_str(why),
+        }
+    }
+}
+
+impl From<String> for OpenError {
+    fn from(why: String) -> OpenError {
+        OpenError::Failed(why)
+    }
+}
+
 /// A hold on the shared trial clone: an advisory file lock, dropped with the process however it ends.
 #[derive(Debug)]
 pub struct CloneHold {
@@ -65,20 +94,23 @@ pub struct CloneHold {
 
 impl CloneHold {
     /// Takes the lock of the clone under `scratch`, waiting while another run holds it, `at_most` that long when the caller has a limit.
-    pub fn take(scratch: &Path, at_most: Option<Duration>) -> Result<CloneHold, String> {
+    pub fn take(scratch: &Path, at_most: Option<Duration>) -> Result<CloneHold, OpenError> {
         std::fs::create_dir_all(scratch).map_err(|e| format!("cannot create {}: {e}", scratch.display()))?;
         LockWait::new(&scratch.join(CLONE_LOCK_FILE), "a trial")
             .at_most(at_most)
             .take(&mut |line| eprintln!("trial: {line}"))
             .map(|lock| CloneHold { _lock: lock })
-            .map_err(|e| format!("the trial clone {} is not ours yet: {e}", scratch.display()))
+            .map_err(|why| OpenError::Lock {
+                folder: scratch.to_path_buf(),
+                why,
+            })
     }
 }
 
 impl ToolClone {
     /// The tool's clone of `url` under `scratch` (made once, then fetched into); `authed_fetch`: the clone gets the token too (a
     /// private repository). Nothing here is the job's own checkout, and nothing in it ever runs.
-    pub fn open(url: &str, scratch: &Path, token: Option<String>, authed_fetch: bool, allow_file: bool) -> Result<ToolClone, String> {
+    pub fn open(url: &str, scratch: &Path, token: Option<String>, authed_fetch: bool, allow_file: bool) -> Result<ToolClone, OpenError> {
         ToolClone::open_waiting(url, scratch, token, authed_fetch, allow_file, None)
     }
 
@@ -92,7 +124,7 @@ impl ToolClone {
         authed_fetch: bool,
         allow_file: bool,
         at_most: Option<Duration>,
-    ) -> Result<ToolClone, String> {
+    ) -> Result<ToolClone, OpenError> {
         std::fs::create_dir_all(scratch).map_err(|e| format!("cannot create {}: {e}", scratch.display()))?;
         let hold = CloneHold::take(scratch, at_most)?;
         let g = ToolClone {
@@ -115,7 +147,7 @@ impl ToolClone {
                 &["clone", "--quiet", "--no-checkout", "--no-tags", url, &g.root.display().to_string()],
             )?;
             if !ok {
-                return Err(format!("cannot clone {url}: {}", g.redact(&out)));
+                return Err(format!("cannot clone {url}: {}", g.redact(&out)).into());
             }
         }
         // The URL is ours, not whatever an earlier run or the job's configuration said.
@@ -125,7 +157,7 @@ impl ToolClone {
 
     /// [`ToolClone::open`] for a command that a person gave the longest time (`--max`): it holds for the wait for the clone, and for a push while
     /// the server is down.
-    pub fn open_at_most(url: &str, scratch: &Path, token: Option<String>, max: Duration) -> Result<ToolClone, String> {
+    pub fn open_at_most(url: &str, scratch: &Path, token: Option<String>, max: Duration) -> Result<ToolClone, OpenError> {
         let mut g = ToolClone::open_waiting(url, scratch, token, true, false, Some(max))?;
         g.push_hold = Some(max);
         Ok(g)

@@ -160,12 +160,16 @@ fn record_landing(root: &std::path::Path, workflow: &str, sha: &str, v: verdict:
 
 /// `ci fix-items --nightly`: one fix item per red job of the nightly, with its first error, in the lessons file, once per run and job.
 fn nightly_fix_items(a: &Args) -> Result<Report, CliError> {
-    // Whatever the night says, a report-only marker past its end is filed (decision 932 of 2026-12-23), so nothing waits unseen.
     let root = root_of(a)?;
-    let scan = report_only::scan(&root);
-    let markers = file_overdue_markers(&root, &scan, today()?);
-    let report = match nightly_of(a.run, &a.server, &a.repo) {
-        Ok(n) => file_red_jobs(&root, &n),
+    file_night(&root, nightly_of(a.run, &a.server, &a.repo), today()?)
+}
+
+/// Files what `night` found, and whatever it says each report-only marker past its end (decision 932 of 2026-12-23), so nothing waits unseen.
+fn file_night(root: &std::path::Path, night: Result<nightly_hold::Nightly, Report>, today: jiff::civil::Date) -> Result<Report, CliError> {
+    let scan = report_only::scan(root);
+    let markers = file_overdue_markers(root, &scan, today);
+    let report = match night {
+        Ok(n) => file_red_jobs(root, &n),
         Err(r) => Ok(r),
     }?;
     Ok(with_markers(report, &markers, scan.bad.is_empty()))
@@ -528,8 +532,13 @@ mod tests {
 
     /// A tree whose one marker ended in 2020 (always past, no clock needed).
     fn tree_with_late_marker() -> tempfile::TempDir {
+        tree_of(&report_only::SCAN)
+    }
+
+    /// The same with only the folders `there` of those that are read, and the marker's own.
+    fn tree_of(there: &[&str]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        for scanned in report_only::SCAN {
+        for scanned in there {
             std::fs::create_dir_all(dir.path().join(scanned)).unwrap();
         }
         let src = dir.path().join("tools/paddock-dev/src");
@@ -574,19 +583,17 @@ mod tests {
         assert_eq!((&r.data["late"], r.exit), (&serde_json::json!(1), Exit::Ok));
         assert!(!dir.path().join("docs").try_exists().unwrap(), "it writes nothing");
         // Positive control: a tree with no late marker is exit 0.
-        std::fs::remove_file(dir.path().join("tools/paddock-dev/src/x.rs")).unwrap();
+        std::fs::write(dir.path().join("tools/paddock-dev/src/x.rs"), "const MODE: u8 = 0;\n").unwrap();
         let none = late_markers(dir.path(), today().unwrap());
         assert_eq!((&none.data["late"], none.exit), (&serde_json::json!(0), Exit::Ok));
-        assert!(none.text.starts_with("0 report-only marker(s) in 0 files"), "{}", none.text);
+        assert!(none.text.starts_with("0 report-only marker(s) in 1 files"), "{}", none.text);
     }
 
     /// "None past its end" is an answer only when all was read. A folder that is no checkout has none of the files.
     #[test]
     fn markers_that_could_not_be_read_are_not_measured_and_named() {
-        let dir = tree_with_late_marker();
-        std::fs::remove_dir(dir.path().join("crates")).unwrap();
-        // A file name that is no file: it can't be read on any system.
-        std::fs::create_dir_all(dir.path().join("conformance/src/checks")).unwrap();
+        let dir = tree_of(&["conformance/src/checks"]);
+        // No UTF-8, so it can't be read as text on any system.
         std::fs::write(dir.path().join("conformance/src/checks/x.mjs"), [0xff, 0xfe]).unwrap();
         let r = late_markers(dir.path(), today().unwrap());
         assert_eq!(r.exit, Exit::NotMeasured, "{}", r.text);
@@ -598,21 +605,44 @@ mod tests {
         ] {
             assert!(r.text.contains(said), "{said} in {}", r.text);
         }
-        // The nightly's report says the same, and a red one stays red.
-        let scan = report_only::scan(dir.path());
-        let lines = file_overdue_markers(dir.path(), &scan, today().unwrap());
-        for (before, after) in [(Exit::Ok, Exit::NotMeasured), (Exit::Findings, Exit::Findings)] {
-            let night = Report::new(serde_json::json!({}), "the night").with_exit(before);
-            let r = with_markers(night, &lines, scan.bad.is_empty());
-            assert_eq!(r.exit, after);
-            assert!(
-                r.text
-                    .starts_with("the night\n::warning::a report-only marker is not known: crates"),
-                "{}",
-                r.text
-            );
+    }
+
+    /// The nightly's answer names the same places and is not measured then, whatever the night was.
+    #[test]
+    fn a_night_names_the_markers_that_could_not_be_read() {
+        let night = |red: Vec<nightly_hold::RedJob>| nightly_hold::Nightly {
+            workflow: nightly_hold::NIGHTLY.into(),
+            run: 20,
+            sha: "b3c254a2d0000000000000000000000000000000".into(),
+            red,
+            not_tested: Vec::new(),
+            created_ms: None,
+            app_red: Vec::new(),
+        };
+        let red = nightly_hold::RedJob {
+            job: "crates".into(),
+            error: "boom".into(),
+        };
+        let lost = || Report::new(serde_json::json!({}), "no night could be read").with_exit(Exit::NotMeasured);
+        let go = |there: &[&str], night: Result<nightly_hold::Nightly, Report>| {
+            let dir = tree_of(there);
+            std::fs::create_dir_all(dir.path().join("docs")).unwrap();
+            std::fs::write(dir.path().join(crate::registers::LESSONS), "# Lessons\n").unwrap();
+            file_night(dir.path(), night, today().unwrap()).unwrap()
+        };
+        let gap = "::warning::a report-only marker is not known: crates: there is no such folder";
+        let some = &["conformance/src/checks"][..];
+        for night in [Ok(night(Vec::new())), Ok(night(vec![red])), Err(lost())] {
+            let r = go(some, night);
+            assert_eq!(r.exit, Exit::NotMeasured, "{}", r.text);
+            assert!(r.text.contains(gap) && r.text.contains("filed as fix items"), "{}", r.text);
         }
-        let night = Report::new(serde_json::json!({}), "the night");
-        assert_eq!(with_markers(night, &[], true).exit, Exit::Ok, "the control");
+        let whole = go(&report_only::SCAN, Ok(night(Vec::new())));
+        assert_eq!(whole.exit, Exit::Ok, "the control: {}", whole.text);
+        assert!(
+            !whole.text.contains(gap) && whole.text.contains("filed as fix items"),
+            "{}",
+            whole.text
+        );
     }
 }

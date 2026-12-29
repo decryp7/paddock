@@ -334,7 +334,10 @@ fn failure_text(s: &Swept) -> String {
     if !left.is_empty() {
         said.push(crate::log_text::error_line(
             "the tests' entries in the registry could not be deleted.",
-            &format!("run {} on the runner, read what it says, {AGAIN}.", left.join(" and ")),
+            &format!(
+                "run {} on the runner, as the account that the runner runs under (HKCU is each account's own), read what it says, {AGAIN}.",
+                left.join(" and ")
+            ),
         ));
     }
     if !s.not_known.is_empty() {
@@ -363,18 +366,28 @@ pub fn clean(machine: &dyn Machine, env: &HashMap<String, String>, os: &str, out
     if let Some(why) = refusal(os, env) {
         return not_measured(&why);
     }
+    match swept(machine, out) {
+        Ok(s) => Report::new(
+            json!({"outcome": "clean", "folders": s.folders.len(), "values": s.values.len()}),
+            "setup-windows-tests: clean",
+        ),
+        Err(why) => why,
+    }
+}
+
+/// Sweeps and says what went. `Err` is the answer when not all is gone (a failure), or when that is not known (not measured).
+fn swept(machine: &dyn Machine, out: &mut dyn Write) -> Result<Swept, Report> {
     let s = sweep(machine);
     report_sweep(&s, out);
     if s.clean() {
-        Report::new(
-            json!({"outcome": "clean", "folders": s.folders.len(), "values": s.values.len()}),
-            "setup-windows-tests: clean",
-        )
-    } else if s.nothing_left() {
-        Report::new(json!({"outcome": "not known"}), failure_text(&s)).with_exit(Exit::NotMeasured)
-    } else {
-        Report::new(json!({"outcome": "left behind"}), failure_text(&s)).with_exit(Exit::Failure)
+        return Ok(s);
     }
+    let (outcome, exit) = if s.nothing_left() {
+        ("not known", Exit::NotMeasured)
+    } else {
+        ("left behind", Exit::Failure)
+    };
+    Err(Report::new(json!({"outcome": outcome}), failure_text(&s)).with_exit(exit))
 }
 
 /// The variables of a prepared run: the programs, the fake installer and the three signatures, as files under `out`.
@@ -464,10 +477,8 @@ pub fn prepare(
     if let Some(why) = refusal(os, env) {
         return not_measured(&why);
     }
-    let s = sweep(machine);
-    report_sweep(&s, out);
-    if !s.clean() {
-        return Report::new(json!({"outcome": "left behind"}), failure_text(&s)).with_exit(Exit::Failure);
+    if let Err(why) = swept(machine, out) {
+        return why;
     }
     match prepare_inputs(machine, root, out_dir).and_then(|vars| {
         write_env(&env_lines(&vars))?;
@@ -1319,6 +1330,7 @@ mod tests {
         ] {
             assert!(left.text.contains(&said), "{said} in {}", left.text);
         }
+        assert!(left.text.contains("as the account that the runner runs under"), "{}", left.text);
         assert!(!left.text.contains("restart") && !left.text.contains("not known"), "{}", left.text);
         let not_known = run(Err("reg did not start".into()));
         assert_eq!(not_known.exit, Exit::NotMeasured);
@@ -1329,6 +1341,35 @@ mod tests {
             assert!(not_known.text.contains(&said), "{said} in {}", not_known.text);
         }
         assert!(!not_known.text.contains("reg delete"), "{}", not_known.text);
+    }
+
+    /// `prepare` gives the same two answers, and builds nothing on a machine that is not clean.
+    #[test]
+    fn preparing_ends_as_the_clean_up_does() {
+        for (answer, exit) in [
+            (Ok(false), Exit::Failure),
+            (Err("reg did not start".to_string()), Exit::NotMeasured),
+        ] {
+            let mut fake = Fake::new();
+            fake.reg_says = Some(answer);
+            let mut write_env = |_: &str| unreachable!("nothing is prepared");
+            let r = prepare(
+                &fake,
+                &ci_env(),
+                "windows",
+                Path::new("R"),
+                Path::new("O"),
+                &mut write_env,
+                &mut Vec::new(),
+            );
+            let clean = clean(&fake, &ci_env(), "windows", &mut Vec::new());
+            assert_eq!((r.exit, &r.data["outcome"]), (exit, &clean.data["outcome"]), "{}", r.text);
+            assert!(
+                !fake.calls.borrow().iter().any(|c| c.starts_with("cargo")),
+                "{:?}",
+                fake.calls.borrow()
+            );
+        }
     }
 
     #[test]

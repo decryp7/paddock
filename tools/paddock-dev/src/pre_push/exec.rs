@@ -2040,6 +2040,19 @@ mod tests {
             assert_eq!(phases.matches("the log of this row ends early").count(), 2, "{phases}");
         }
 
+        /// A red row whose log is gone says that in the place of its last lines.
+        #[test]
+        fn a_red_row_whose_log_is_gone_says_so() {
+            let d = tempfile::tempdir().unwrap();
+            let moves = format!(
+                "cd '{}/logs' && for f in *.log; do mv \"$f\" \"$f.gone\"; done; exit 3",
+                d.path().display()
+            );
+            let red = decide(&gate("tests crates", &moves), &real(d.path()), &test_subject());
+            assert_eq!(red.kind(), Kind::Failed, "{}", red.reason());
+            assert!(red.tail.contains("what it wrote is not known"), "{}", red.tail);
+        }
+
         /// WP-1 (fseventsd churn): a row's child gets the worktree's test temp folder as `TMPDIR`; where there is none it keeps the caller's.
         #[test]
         fn a_rows_child_gets_the_worktrees_test_temp_folder_as_tmpdir() {

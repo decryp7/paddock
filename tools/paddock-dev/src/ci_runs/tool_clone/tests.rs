@@ -157,7 +157,8 @@ fn a_second_run_cannot_use_the_clone_while_the_first_holds_it_and_gets_it_once_t
     let mut first = ToolClone::open_waiting(url, scratch.path(), None, false, true, wait).unwrap();
     let err = ToolClone::open_waiting(url, scratch.path(), None, false, true, wait)
         .err()
-        .expect("the clone is held");
+        .expect("the clone is held")
+        .to_string();
     assert!(
         err.contains("clone.lock is held by") && err.contains(&format!("pid {}", std::process::id())),
         "{err}"

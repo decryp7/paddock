@@ -43,7 +43,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     let fail = |why: String| {
         CliError::failure(format!("::error::trial-prune: {why}")).with_hint("Check GITEA_TOKEN's write scope and the network.")
     };
-    let g = ToolClone::open(&url, &scratch, Some(token), true, false).map_err(fail)?;
+    let g = ToolClone::open(&url, &scratch, Some(token), true, false).map_err(|e| fail(e.to_string()))?;
     let stale = trial::prune(&g, a.dry_run).map_err(fail)?;
     let lines: Vec<String> = stale.iter().map(|s| format!("{} ({})", s.trial_ref, s.why)).collect();
     Ok(Report::new(

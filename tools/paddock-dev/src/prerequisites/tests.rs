@@ -605,6 +605,18 @@ fn what_a_set_up_says_is_heard_while_it_runs_and_again_when_it_fails() {
     }
 }
 
+/// A failed set-up whose output can't be read any more says so, and doesn't look like one that said nothing.
+#[cfg(unix)]
+#[test]
+fn a_failed_set_up_whose_output_is_gone_says_that() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("set-up.log");
+    let mut cmd = paddock_proc::command("sh");
+    cmd.args(["-c", "mv \"$1\" \"$1.gone\"; exit 3", "sh"]).arg(&file);
+    let why = super::run_followed(cmd, &file, "`deps`", &AtomicBool::new(false), &|_| {}).unwrap_err();
+    assert!(why.contains("ended with") && why.contains("what it wrote is not known"), "{why}");
+}
+
 /// A person's stop ends the set-up that runs with what it started, starts no other, and ends the wait for the worktree's lock.
 #[test]
 fn a_stop_ends_the_set_up_that_runs_and_starts_no_other() {

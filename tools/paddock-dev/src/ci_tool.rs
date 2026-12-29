@@ -598,6 +598,18 @@ mod tests {
         assert_eq!(super::tail_or_why(&file, 100), "", "an empty one is empty");
     }
 
+    /// The caller reads the file through its path, and it can be gone by then.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_whose_output_file_is_gone_does_not_look_silent() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("out.log");
+        let moves = format!("echo a finding; mv '{0}' '{0}.gone'; exit 3", file.display());
+        let call = super::ToolCall::new("sh").args(["-c", &moves]).output(super::Output::File(file));
+        let ran = call.run(&crate::process_env::vars().collect(), &mut Vec::new()).unwrap();
+        assert!(!ran.success && ran.stderr.contains("what it wrote is not known"), "{}", ran.stderr);
+    }
+
     #[test]
     fn a_failed_probe_is_one_line_with_how_it_ended_and_its_last_words() {
         use super::{Ran, probe_failure};

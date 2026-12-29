@@ -234,6 +234,61 @@ fn a_reader_of_runs_without_a_token_names_it() {
     }
 }
 
+/// Which run asks is not known: a finished run could be this one, so nothing is reused and the reason is said. No server is asked for it.
+#[test]
+fn a_run_number_that_cannot_be_read_reuses_nothing() {
+    let sha = "a".repeat(40);
+    let args = [
+        "ci",
+        "reuse",
+        "--workflow",
+        "ci.yml",
+        "--sha",
+        &sha,
+        "--server",
+        "http://127.0.0.1:9",
+    ];
+    let mut cmd = crate::dev_bin::command();
+    cmd.args(args).env_remove("GITHUB_OUTPUT").env_remove("GITHUB_STEP_SUMMARY");
+    let out = cmd
+        .env("GITEA_TOKEN", "not-a-real-token")
+        .env("GITHUB_RUN_ID", "8x")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && said.contains("reuse=false"), "{said}");
+    assert!(said.contains("GITHUB_RUN_ID is \"8x\", no run number"), "{said}");
+}
+
+/// Started in a folder below the top, the markers of the whole checkout are read.
+#[test]
+fn the_markers_of_the_whole_checkout_are_read_from_a_folder_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let made = paddock_testkit::TestCommand::new("git")
+        .args(["init", "-q"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    for scanned in paddock_dev::ci_runs::report_only::SCAN {
+        std::fs::create_dir_all(dir.path().join(scanned)).unwrap();
+    }
+    let below = dir.path().join("tools/paddock-dev/src");
+    std::fs::write(
+        below.join("x.rs"),
+        "// report-only: since 2020-01-01 until 2020-01-05 -- a test marker\nconst MODE: u8 = 0;\n",
+    )
+    .unwrap();
+    let mut cmd = crate::dev_bin::command();
+    let out = cmd.args(["ci", "fix-items", "--markers"]).current_dir(&below).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(
+        said.contains("1 report-only marker(s) in 1 files") && said.contains("1 past their end"),
+        "{said}"
+    );
+}
+
 /// A shell whose folder was deleted: a command that reads the checkout there says so, and never answers for another folder.
 #[cfg(unix)]
 #[test]
