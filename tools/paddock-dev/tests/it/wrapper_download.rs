@@ -19,6 +19,8 @@ enum Reply {
     Body(Vec<u8>),
     /// A body with one more header line.
     With(&'static str, Vec<u8>),
+    /// Its first ten bytes come one by one, 300 ms apart, the rest at once.
+    Slow(Vec<u8>),
     /// Accepts the connection and never answers.
     Hang,
     /// Answers with this status line (for example `401 Unauthorized`) and no body.
@@ -67,6 +69,14 @@ impl Server {
                             body.len()
                         );
                         let _ = c.write_all(&body);
+                    }
+                    Some(Reply::Slow(body)) => {
+                        let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                        for byte in &body[..10] {
+                            let _ = c.write_all(&[*byte]);
+                            std::thread::sleep(std::time::Duration::from_millis(300)); // clock: matter — the slowness is what is tested
+                        }
+                        let _ = c.write_all(&body[10..]);
                     }
                     Some(Reply::Hang) => hung.push(c),
                     Some(Reply::Status(line)) => {
@@ -316,10 +326,25 @@ fn a_download_built_for_another_hash_is_refused_and_built_instead() {
 fn a_server_that_never_answers_ends_at_the_timeout_and_the_tool_is_built() {
     let s = setup();
     let server = Server::start(vec![(s.route("paddock-dev-test-host.sha256"), Reply::Hang)]);
-    let (code, out, err) = s.run(&server, &[("PADDOCK_DEV_DOWNLOAD", "1"), ("PADDOCK_DEV_DOWNLOAD_TIMEOUT", "1")]);
+    let (code, out, err) = s.run(&server, &[("PADDOCK_DEV_DOWNLOAD", "1"), ("PADDOCK_DEV_DOWNLOAD_SILENCE", "1")]);
     assert_eq!((code, out.trim()), (0, "built-by-shim"), "{err}");
     assert!(err.contains("::warning::") && err.contains("could not download"), "{err}");
     s.assert_clean();
+}
+
+/// A slow line is no fault: a file that takes longer than the silence that is allowed comes through as long as bytes move.
+#[test]
+fn a_slow_download_is_not_given_up() {
+    let s = setup();
+    let body = published_tool(&s.hash);
+    let sha = sha256_of(&body, s.scratch.path());
+    let sum = format!("{sha}  paddock-dev-test-host\n").into_bytes();
+    let server = Server::start(vec![
+        (s.route("paddock-dev-test-host.sha256"), Reply::Slow(sum)),
+        (s.route("paddock-dev-test-host"), Reply::Slow(body)),
+    ]);
+    let (code, out, err) = s.run(&server, &[("PADDOCK_DEV_DOWNLOAD", "1"), ("PADDOCK_DEV_DOWNLOAD_SILENCE", "2")]);
+    assert_eq!((code, out.trim()), (0, "downloaded-binary"), "{err}");
 }
 
 #[test]
@@ -803,7 +828,7 @@ fn a_ci_tier_that_never_answers_ends_at_the_timeout_and_the_tool_is_built() {
         &Server::start(vec![]),
         &[
             ("PADDOCK_DEV_DOWNLOAD", "1"),
-            ("PADDOCK_DEV_DOWNLOAD_TIMEOUT", "1"),
+            ("PADDOCK_DEV_DOWNLOAD_SILENCE", "1"),
             ("PADDOCK_DEV_CI_PACKAGES", &ci.base()),
         ],
     );

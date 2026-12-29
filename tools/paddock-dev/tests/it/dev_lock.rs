@@ -233,7 +233,24 @@ fn a_wait_has_an_end_and_says_so() {
     assert_eq!(end(holder).0, Some(0));
 }
 
-/// That message names the process that holds the lock now, with the number that the system's own tools know (Windows: not the one inside
+/// Without a number the wait goes on until the holder is done, and says each minute who that is (here with each look).
+#[test]
+fn a_wait_without_a_number_says_who_it_waits_for_until_the_holder_is_done() {
+    let sides = sides!();
+    let minute = ">= 60) {";
+    assert_eq!(lock_text().matches(minute).count(), 1);
+    let lock = Lock::of(&lock_text().replace(minute, ">= 0) {"));
+    let mut holder = lock.holder(&sides[0], "echo x >\"$DONE\"");
+    let mut waiter = lock.run(&sides[1], "", "[ -e \"$DONE\" ] && echo after || echo beside");
+    let still = "dev: still waiting for the run that is building it, 0 min so far. Process ";
+    assert_eq!(says_one_of(&mut waiter, &[still, "::error::"]), Ok(still));
+    holder.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    assert_eq!(end(holder).0, Some(0));
+    let (code, out, err) = end(waiter);
+    assert_eq!((code, out.as_str()), (Some(0), "after"), "{err}");
+}
+
+/// The message after a wait that was too long names the process that holds the lock now, with the number that the system's own tools know (Windows: not the one inside
 /// Git's Unix layer). A record of an earlier run is never read as this one's: a missing one, and one that cannot be written, is "not known".
 #[test]
 fn the_message_after_the_wait_names_the_holder() {

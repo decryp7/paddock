@@ -4,8 +4,8 @@
 //! The script under test is the real `./dev`: its functions are cut out of it by their own first line and the next line that is exactly
 //! `}`, so the tests read what ships (ER-42: no copy to drift). Nothing here touches the real `RUSTUP_HOME`, `HOME` or `rustup`: the
 //! lock sits in a temporary folder that stands in for `RUSTUP_HOME`; "live" and "other" processes are children this test starts and
-//! ends by their handles (ER-51). The script's own bound `PADDOCK_DEV_TOOLCHAIN_TIMEOUT` (2 s) is the hang guard; nothing waits for a
-//! guessed time (ER-12). A "taker" that must be live while another judges is a real `sh` that signals through a fifo.
+//! ends by their handles (ER-51). A wait for a live owner has no end of its own, so the tests' own `sleep` counts the rounds and gives up
+//! (`NAPS`); nothing waits for a guessed time (ER-12). A "taker" that must be live while another judges is a real `sh` that signals through a fifo.
 //!
 //! Record format under test (`$lock/owner`): line 1 the owner's pid, line 2 its start stamp in local time (as before, for an older
 //! `./dev`), line 3 `flock` (the owner holds the kernel lock) or `mkdir` (it does not), line 4 the start stamp read under
@@ -19,7 +19,16 @@ use std::process::{Child, Command, Stdio};
 
 const PIN: &str = "1.90.0";
 /// The functions of `./dev` the lock needs, in the order they are defined; a name `./dev` does not have (yet) is skipped.
-const FUNCS: [&str; 4] = ["proc_stamp() {", "ps_lists() {", "proc_alive() {", "toolchain_lock() {"];
+const FUNCS: [&str; 5] = [
+    "told_each_minute() {",
+    "proc_stamp() {",
+    "ps_lists() {",
+    "proc_alive() {",
+    "toolchain_lock() {",
+];
+/// The pause between two looks at the lock, taken over: it takes no time, and after `NAPS` of them the script ends with this code.
+const GAVE_UP: i32 = 75;
+const NAPS: &str = "sleep() {\n  _naps=$((${_naps:-0} + 1))\n  [ \"$_naps\" -lt \"${NAPS:-3}\" ] || { echo gave-up >&2; exit 75; }\n}\n";
 
 fn repo_root() -> PathBuf {
     crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap())
@@ -92,7 +101,7 @@ impl Rig {
             live: spawn_sleeper(),
         };
         let lib: String = FUNCS.iter().filter_map(|f| function_of(f)).collect::<Vec<_>>().join("\n");
-        std::fs::write(rig.dir.path().join("lib.sh"), lib).unwrap();
+        std::fs::write(rig.dir.path().join("lib.sh"), format!("{NAPS}{lib}")).unwrap();
         rig
     }
 
@@ -127,7 +136,6 @@ impl Rig {
         cmd.arg(&file)
             .env("RUSTUP_HOME", self.dir.path())
             .env("PADDOCK_DEV_PROC_ROOT", self.dir.path().join("no-proc"))
-            .env("PADDOCK_DEV_TOOLCHAIN_TIMEOUT", "2")
             .env("LK", self.lock())
             .env("LIVE", self.live_pid().to_string())
             .env("WORK", self.dir.path());
@@ -229,7 +237,7 @@ fn dash() -> PathBuf {
 
 /// Both takers run the real lock. The first is a real `sh` started while the second judges a dead owner; it takes the lock over and
 /// stays alive. The second must then not get the lock too (E11: its `rm -rf` removed the first taker's lock and it took it as well).
-/// The kernel lock the second holds while it judges makes the first wait and run out of time instead.
+/// The kernel lock the second holds while it judges makes the first wait, and here give up.
 #[test]
 fn two_takers_of_a_dead_toolchain_lock_do_not_both_get_it() {
     let rig = Rig::new();
@@ -242,15 +250,15 @@ hook() {{
   [ ! -e "$WORK/hook-ran" ] || return 0
   : >"$WORK/hook-ran"
   mkfifo "$WORK/a-out" "$WORK/a-hold"
-  sh -c '. "$WORK/lib.sh"; if toolchain_lock acquire {PIN}; then echo got >"$WORK/a-out"; else echo failed >"$WORK/a-out"; fi; read _x <"$WORK/a-hold"; toolchain_lock release {PIN}' >"$WORK/a.log" 2>&1 </dev/null &
+  sh -c '. "$WORK/lib.sh"; got=failed; told() {{ echo "$got" >"$WORK/a-out"; read _x <"$WORK/a-hold"; toolchain_lock release {PIN}; }}; trap told EXIT; toolchain_lock acquire {PIN}; got=got' >"$WORK/a.log" 2>&1 </dev/null &
   read _a <"$WORK/a-out"
   echo "$_a" >"$WORK/a-result"
 }}
-_b=0
-toolchain_lock acquire {PIN} || _b=$?
-echo "$_b" >"$WORK/b-result"
-echo go >"$WORK/a-hold"
-wait
+_b=failed
+told() {{ echo "$_b" >"$WORK/b-result"; echo go >"$WORK/a-hold"; wait; }}
+trap told EXIT
+toolchain_lock acquire {PIN}
+_b=got
 "#,
         Rig::hooked(&["proc_stamp", "proc_alive"])
     );
@@ -258,13 +266,13 @@ wait
     let a = std::fs::read_to_string(rig.dir.path().join("a-result")).unwrap_or_default();
     let b = std::fs::read_to_string(rig.dir.path().join("b-result")).unwrap_or_default();
     assert!(
-        !(a.trim() == "got" && b.trim() == "0"),
-        "both takers got the lock of a dead owner (first: {a:?}, second exit {b:?}); {}",
+        !(a.trim() == "got" && b.trim() == "got"),
+        "both takers got the lock of a dead owner (first: {a:?}, second: {b:?}); {}",
         o.all()
     );
     assert!(
-        a.trim() == "got" || b.trim() == "0",
-        "neither taker got the lock (first {a:?}, second exit {b:?}); {}",
+        a.trim() == "got" || b.trim() == "got",
+        "neither taker got the lock (first {a:?}, second {b:?}); {}",
         o.all()
     );
 }
@@ -509,7 +517,7 @@ fn a_live_owners_lock_is_not_taken_over_by_a_start_under_another_time_zone() {
 }
 
 /// A record of an older `./dev` (two lines): its stamp is local time of an unknown zone, so a different stamp proves nothing. While
-/// its pid runs, the lock stays. Cost: a leftover old record whose pid was reused blocks until that process ends or the bound.
+/// its pid runs, the lock stays. Cost: a leftover old record whose pid was reused blocks until that process ends, and the line that the wait writes says what to do.
 #[test]
 fn an_old_record_with_a_live_pid_is_kept_whatever_its_stamp() {
     let rig = Rig::new();
@@ -558,18 +566,20 @@ fn nothing_started_after_release_has_descriptor_9() {
     assert!(o.out.contains("closed"), "descriptor 9 is still open after release: {}", o.all());
 }
 
-/// The same after a failed acquire (the wait ran out): the descriptor is closed on that return too.
+/// The same after a failed acquire: no folder and none can be made. That is said, instead of a wait that nothing would end.
 #[test]
-fn a_timed_out_acquire_closes_descriptor_9() {
+fn a_lock_that_cannot_be_made_is_an_error_and_closes_descriptor_9() {
     let rig = Rig::new();
-    let stamp = rig.stamp_of_live(false, "UTC");
-    rig.write_record(&[&rig.live_pid().to_string(), &stamp]);
-    let o = rig.sh(&format!(
-        "toolchain_lock acquire {PIN} || echo timed-out\nif {{ true >&9; }} 2>/dev/null; then echo open; else echo closed; fi\n"
-    ));
+    let o = rig.run(
+        &find_tool("sh").unwrap(),
+        &[("NAPS", "50".into())],
+        &format!(
+            "mkdir() {{ return 1; }}\ntoolchain_lock acquire {PIN} || echo refused\nif {{ true >&9; }} 2>/dev/null; then echo open; else echo closed; fi\n"
+        ),
+    );
     assert!(
-        o.out.contains("timed-out"),
-        "premise: the live owner held the lock until the bound: {}",
+        o.out.contains("refused") && o.err.contains("::error::./dev cannot make the lock folder"),
+        "{}",
         o.all()
     );
     assert!(
@@ -579,6 +589,48 @@ fn a_timed_out_acquire_closes_descriptor_9() {
     );
 }
 
+/// However long the owner works, the wait goes on, and a line each minute says who it waits for and what to do when that is nobody. The
+/// clock is the test's own: 70 seconds pass between two looks, and the owner is done after the third.
+#[test]
+fn a_wait_has_no_end_of_its_own_and_says_each_minute_who_it_waits_for() {
+    let rig = Rig::new();
+    rig.write_record(&[&rig.live_pid().to_string(), "Mon 30 Nov 12:00:00 2026"]);
+    let o = rig.sh(&format!(
+        "_n=0\ndate() {{ echo $((1000 + 70 * _n)); }}\nsleep() {{ _n=$((_n + 1)); [ \"$_n\" -lt 30 ] || rm -rf \"$LK\"; }}\ntoolchain_lock acquire {PIN}\necho \"rc=$? pid=$$\"\n"
+    ));
+    let pid = o.out.split("pid=").nth(1).unwrap_or("").trim().to_string();
+    assert!(o.out.contains("rc=0"), "{}", o.all());
+    assert_eq!(rig.owner_pid(), pid, "{}", o.all());
+    let who = format!("(process {}) holds {}", rig.live_pid(), rig.lock().display());
+    let lines: Vec<&str> = o.err.lines().filter(|l| l.contains(&who)).collect();
+    assert_eq!(lines.len(), 30, "{}", o.all());
+    assert!(
+        lines[0].contains("waiting, 0 min so far") && lines[29].contains("waiting, 33 min so far"),
+        "{}",
+        o.all()
+    );
+    assert!(
+        lines[29].contains("If no install runs on this machine, delete that folder"),
+        "{}",
+        o.all()
+    );
+}
+
+/// A long step says each minute that it still works, its exit code comes through, and the one who said it is gone afterwards.
+#[test]
+fn a_long_step_says_each_minute_that_it_works() {
+    let rig = Rig::new();
+    let o = rig.sh(r#"sleep() { [ -e "$WORK/slept" ] && exec env sleep 600; : >"$WORK/slept"; }
+mkfifo "$WORK/said"
+exec 3<>"$WORK/said"
+_rc=0
+told_each_minute "installing it" sh -c 'read -r l <&3; echo "$l"; exit 7' 2>&3 || _rc=$?
+kill -0 "$_tk" 2>/dev/null && echo still-there
+echo "rc=$_rc"
+"#);
+    assert_eq!(o.out, "dev: still installing it (1 min so far).\nrc=7\n", "{}", o.all());
+}
+
 /// An install that outlives its script (rustup orphaned by a kill) still holds the kernel lock through the inherited descriptor: the
 /// next taker waits, although the record is gone.
 #[test]
@@ -586,19 +638,27 @@ fn an_orphaned_install_still_holds_the_lock() {
     let rig = Rig::new();
     let body = format!(
         r#"toolchain_lock acquire {PIN}
-sleep 600 >/dev/null 2>&1 </dev/null &
+env sleep 600 >/dev/null 2>&1 </dev/null &
 _orphan=$!
 toolchain_lock release {PIN}
 _s=0
 sh -c '. "$WORK/lib.sh"; toolchain_lock acquire {PIN}' >"$WORK/b.log" 2>&1 </dev/null || _s=$?
 echo "second=$_s"
+cat "$WORK/b.log" >&2
 kill "$_orphan"
 "#
     );
     let o = rig.sh(&body);
     assert!(
-        o.out.contains("second=1"),
+        o.out.contains(&format!("second={GAVE_UP}")),
         "a second install started while the orphaned one still ran: {}",
+        o.all()
+    );
+    assert!(
+        o.err
+            .contains(".flock. It is free when that process and what it started have ended")
+            && !o.err.contains("delete that folder"),
+        "deleting the record would free nothing here: {}",
         o.all()
     );
 }

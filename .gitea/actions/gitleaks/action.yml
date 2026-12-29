@@ -26,14 +26,29 @@ runs:
         trap 'rm -rf "$dl"' EXIT
         F="gitleaks_${VERSION}_${A}"
         # No `curl --retry`: the macOS 27.3 curl exits 0 after a failed transfer with it (docs/lessons.md). Our loop, and the file must exist.
-        ok=0
-        for n in 1 2 3 4; do
+        # A transfer goes on while bytes come. What can pass is tried again for 5 minutes (paddock_proc::STALL); a clear no ends it at once.
+        URL="https://github.com/gitleaks/gitleaks/releases/download/v$VERSION/$F"
+        n=0 pause=1 begun=$SECONDS
+        while :; do
+          n=$((n + 1)) rc=0
           rm -f "$dl/$F"
-          if curl -fsSL -o "$dl/$F" "https://github.com/gitleaks/gitleaks/releases/download/v$VERSION/$F" && [ -f "$dl/$F" ]; then ok=1; break; fi
-          rm -f "$dl/$F"
-          if [ "$n" -lt 4 ]; then sleep "$n"; fi
+          code=$(curl -fsSL --connect-timeout 20 --speed-limit 1 --speed-time 300 -w '%{http_code}' -o "$dl/$F" "$URL") || rc=$?
+          if [ "$rc" = 0 ] && [ -f "$dl/$F" ]; then break; fi
+          said="try $n: curl exit $rc, HTTP ${code:-none}, $((SECONDS - begun)) s after the start"
+          case "$rc-$code" in
+            22-408 | 22-429) ;;
+            2-* | 3-* | 126-* | 127-* | 22-4??)
+              echo "::error::gitleaks $VERSION cannot be downloaded from $URL ($said), and trying again would not change that. Next step: look at the pinned version and the address in .gitea/actions/gitleaks/action.yml"
+              exit 1 ;;
+          esac
+          if [ $((SECONDS - begun)) -ge 300 ]; then
+            echo "::error::could not download gitleaks $VERSION from $URL in 5 minutes ($said). Next step: check the runner's network access to github.com, then rerun this job"
+            exit 1
+          fi
+          echo "gitleaks: $said; trying again in $pause s."
+          sleep "$pause"
+          pause=$((pause < 30 ? pause * 2 : 30))
         done
-        [ "$ok" = 1 ] || { echo "::error::could not download gitleaks $VERSION ($F); check the runner's network access to github.com, then rerun"; exit 1; }
         if command -v sha256sum >/dev/null 2>&1; then GOT=$(sha256sum "$dl/$F" | cut -d' ' -f1); else GOT=$(shasum -a 256 "$dl/$F" | cut -d' ' -f1); fi
         [ "$GOT" = "$SUM" ] || { echo "::error::gitleaks $VERSION checksum mismatch for $F (got $GOT); fix the pin in .gitea/actions/gitleaks/action.yml"; exit 1; }
         case "$F" in
