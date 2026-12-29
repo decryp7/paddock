@@ -527,7 +527,8 @@ fn a_program_is_written_below_the_one_that_started_it() {
     // Those below end first, among the ones that end together.
     let up = ["10-3", "20-3", "30-2"];
     let last = ["20-3", "30-2", "10-3"];
-    let looks: [(&str, &[&[TreeRow]], [&str; 3]); 6] = [
+    type Case<'a> = (&'a str, &'a [&'a [TreeRow]], [&'a str; 3]);
+    let looks: [Case<'_>; 6] = [
         ("all stay", &[&all, &all], up),
         ("all are over at once", &[&all, &all[..1]], up),
         ("the last one ends first", &[&all, &all[..3], &all[..3]], up),
