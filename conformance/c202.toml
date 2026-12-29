@@ -21,7 +21,6 @@ not_held = [
     "ipc_endpoints",
     "lib",
     "load",
-    "local_sccache",
     "locks_guard",
     "merge_check",
     "merge_drivers",
