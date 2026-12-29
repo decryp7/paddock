@@ -865,7 +865,7 @@ pub fn release_refusals(register: Option<&str>, base: Result<&str, &str>, tag: &
         return refusals;
     }
     let read = base
-        .map_err(|why| (why.to_string(), "Fetch the full history (fetch-depth: 0)."))
+        .map_err(|why| (why.to_string(), crate::base_ref::NOT_READ))
         .and_then(|text| parse_base(text).map_err(|why| (why, BASE_FIX)));
     let base_reg = match read {
         Ok(base) => base,

@@ -394,4 +394,6 @@ fn an_export_folder_that_cannot_be_read_is_an_error_of_its_own() {
         last.contains("what draw.io wrote for a is not known") && last.contains("cannot be read"),
         "{lines:?}"
     );
+    // The folder is the run's own and gone by now: the step names what can be set.
+    assert!(last.contains("Fix: set SVG_DRIFT_TMP to another folder"), "{last}");
 }

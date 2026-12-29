@@ -214,8 +214,13 @@ pub(crate) fn token() -> Result<String, CliError> {
 }
 
 pub(crate) fn token_from(value: Option<String>) -> Result<String, CliError> {
+    token_that_can(value, "read the Gitea API")
+}
+
+/// [`token_from`] for a command that needs more than reading: `what` says in the hint what the token has to be able to do.
+pub(crate) fn token_that_can(value: Option<String>, what: &str) -> Result<String, CliError> {
     value.filter(|t| !t.is_empty()).ok_or_else(|| {
-        CliError::usage("GITEA_TOKEN is not set.").with_hint("Run `source ~/.zshenv`, or export a read token for the Gitea API.")
+        CliError::usage("GITEA_TOKEN is not set.").with_hint(format!("Run `source ~/.zshenv`, or export a token that can {what}."))
     })
 }
 
@@ -271,6 +276,8 @@ mod tests {
             e.text()
         );
         assert!(token_from(Some(String::new())).is_err());
+        let e = token_that_can(None, "write Actions").unwrap_err();
+        assert!(e.text().ends_with("or export a token that can write Actions."), "{e}");
         assert_eq!(token_from(Some("t".into())).unwrap(), "t");
     }
 

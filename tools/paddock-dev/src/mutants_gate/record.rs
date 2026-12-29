@@ -261,9 +261,7 @@ pub fn command_record(
     let env = |k: &str| crate::process_env::var(k).filter(|v| !v.is_empty());
     let planned: Vec<String> = serde_json::from_str(shards)
         .map_err(|e| paddock_cli::CliError::usage(format!("--shards `{shards}` is not the plan's JSON list of k/n: {e}")))?;
-    let run = run
-        .or_else(|| env("GITHUB_RUN_ID").and_then(|v| v.parse().ok()))
-        .ok_or_else(|| paddock_cli::CliError::usage("no run: pass --run or set GITHUB_RUN_ID"))?;
+    let run = run_of(run, env("GITHUB_RUN_ID")).map_err(paddock_cli::CliError::usage)?;
     let server = crate::ci_server::resolve(None, &env).map_err(paddock_cli::CliError::failure)?;
     let repo = env("GITHUB_REPOSITORY").unwrap_or_else(|| crate::ci_server::REPO.into());
     let token = env("PLAN_TOKEN").or_else(|| env("GITEA_TOKEN")).unwrap_or_default();
@@ -281,6 +279,17 @@ pub fn command_record(
         crate::log_text::or_warn(written, &format!("mutants record: the summary is not in {path}, only here"));
     }
     Ok(paddock_cli::Report::new(json!({"run": run, "shards": planned.len()}), text).with_exit(super::MODE.exit(record_seen(&jobs))))
+}
+
+/// The run that is recorded: the one of `--run`, else of `GITHUB_RUN_ID`.
+fn run_of(given: Option<u64>, id: Option<String>) -> Result<u64, String> {
+    match (given, id) {
+        (Some(run), _) => Ok(run),
+        (None, None) => Err("no run: pass --run or set GITHUB_RUN_ID".into()),
+        (None, Some(id)) => id
+            .parse()
+            .map_err(|e| format!("no run: GITHUB_RUN_ID is `{id}`, which is no run's number ({e}): pass --run")),
+    }
 }
 
 /// The planned shards' jobs of `run` with their logs; a shard whose job or log cannot be read gets the cause as its outcome.
@@ -324,6 +333,15 @@ fn read_jobs(client: &mut crate::ci_runs::client::Client<'_>, run: u64, planned:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_run_is_given_or_read_from_the_job_and_a_wrong_id_is_named() {
+        assert_eq!(run_of(Some(7), Some("x".into())), Ok(7));
+        assert_eq!(run_of(None, Some("12".into())), Ok(12));
+        assert!(run_of(None, None).unwrap_err().contains("set GITHUB_RUN_ID"));
+        let e = run_of(None, Some("12a".into())).unwrap_err();
+        assert!(e.contains("GITHUB_RUN_ID is `12a`") && e.ends_with("pass --run"), "{e}");
+    }
 
     fn job(shard: &str, outcome: &str, log: Option<String>) -> ShardJob {
         ShardJob {

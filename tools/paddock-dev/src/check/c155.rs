@@ -347,10 +347,14 @@ fn inherited_approvals(ctx: &Ctx) -> Result<BTreeSet<String>, Box<Finding>> {
         let message = format!("[os-removal] not measured: which approvals {APPROVALS} has at the merge base: {why}");
         Box::new(Finding::error("C155", RULE, APPROVALS, 1, message, next).with_outcome(Outcome::NotMeasured))
     };
-    let unread = "Fetch the target branch with its history (`git fetch origin main`) and run this again.";
-    let text = growth_approval::register_at_merge_base(ctx, APPROVALS).map_err(|why| refused(why, unread))?;
+    let bytes = growth_approval::register_at_merge_base(ctx, APPROVALS).map_err(|why| refused(why, crate::base_ref::NOT_READ))?;
+    // No older version stands in here, as it does for the gates' register: it may hold an approval that the user took back since.
+    let person = "Main's own file got there past C155, so no branch can repair it alone: ask the user, who decides which approvals hold.";
+    let text = String::from_utf8(bytes.unwrap_or_default()).map_err(|_| refused("it is not UTF-8".into(), person))?;
+    text.parse::<toml::Table>()
+        .map_err(|why| refused(format!("it is no TOML: {why}"), person))?;
     let form = "Let `paddock_approvals::parse_os_removals` read the form that the merge base has, here or in a landing before this one.";
-    let register = parse_os_removals(&text.unwrap_or_default()).map_err(|why| refused(why.to_string(), form))?;
+    let register = parse_os_removals(&text).map_err(|why| refused(why.to_string(), form))?;
     Ok(register.keys().into_iter().collect())
 }
 

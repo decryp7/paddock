@@ -897,6 +897,26 @@ mod tests {
         git(&clone, &["remote", "set-url", "origin", "file:///no/such/server"]);
         let why = register_history(&clone, &tip).expect_err("two of three versions are unreadable: not measured, not a shorter history");
         assert!(why.contains("NOT MEASURED") && why.contains("ci old-versions"), "{why}");
+        // The branch's own version is missing, and those of main are there.
+        let write = |text: &str| {
+            std::fs::write(origin.join("docs/gates.toml"), text).unwrap();
+            commit("docs: register");
+        };
+        write(&entry("debrief-v1.4.0"));
+        let reachable = dir.path().join("reachable");
+        git(&reachable, &["fetch", "-q", "origin"]);
+        git(&reachable, &["remote", "set-url", "origin", "file:///no/such/server"]);
+        git(&reachable, &["update-ref", "HEAD", "refs/remotes/origin/main"]);
+        let why = register_history(&reachable, &tip).expect_err("the branch's version is unreadable");
+        assert!(why.contains("the register at HEAD is NOT MEASURED"), "{why}");
+        // The version before a broken one can't be read: which list was there is not known, and the one before that is not taken for it.
+        write("[[ # one");
+        write("[[ # two");
+        git(dir.path(), &["clone", "-q", "--filter=blob:none", &url, "broken"]);
+        let broken = dir.path().join("broken");
+        git(&broken, &["remote", "set-url", "origin", "file:///no/such/server"]);
+        let why = register_to_compare(&broken, "HEAD").unwrap_err();
+        assert!(why.contains("NOT MEASURED"), "{why}");
     }
 
     /// A commit that really deleted the register has no version: that is not an error.

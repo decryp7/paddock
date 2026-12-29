@@ -14,7 +14,7 @@ fn first_line(s: &str) -> &str {
 
 /// The next step where a reader doesn't know the form of the register at the base. The branch's own is read strictly, so the usual way there is
 /// a branch whose readers no longer know the form that main has.
-pub const BASE_FIX: &str = "When this branch changes the register's form, both its readers, `parse_with` (tools/paddock-dev/src/gates/register.rs) and `paddock_approvals::parse_gates`, have to know the new form and read main's old form too, here or in a landing before this one.";
+pub const BASE_FIX: &str = "When this branch changes the register's form, both its readers, `parse_with` (tools/paddock-dev/src/gates/register.rs) and `paddock_approvals::parse_gates`, have to know the new form and read main's old form too, here or in a landing before this one. When main's own register is wrong, it got there past this check: ask the user.";
 
 /// The register at a revision: `Ok(None)` only when the revision's tree really has no `docs/gates.toml` (it was never made, or deleted).
 /// A register the tree lists but whose contents cannot be read (a `blob:none` clone whose remote cannot be reached, a pruned object)
@@ -31,7 +31,7 @@ pub fn register_read(root: &Path, rev: &str) -> Result<Option<String>, String> {
         .map_err(|e| {
             format!(
                 "the register at {rev} is NOT MEASURED: its file object {object} is missing from this clone and could not be fetched ({}). \
-                 Next: fetch the old file versions (`./dev ci old-versions`) or use a clone with full history",
+                 Next: run `./dev ci old-versions --base origin/main`, which fetches it when the server answers; `git fsck` names what a damaged clone lacks",
                 first_line(&e.message)
             )
         })

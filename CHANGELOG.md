@@ -18,6 +18,8 @@ Conventional Commits; one semver tag for the whole repo.
   without `approved` pass `./dev gates check`. `./dev gates list` names what it left out.
 - A name that nobody reads is refused too, at the top of the register and in every entry: `[[ratchets]]` or `not_yett` took a list away as quietly as deleting it, and the tag it held went through.
 - A base that can't be read is said by `./dev gates check` for every register, also one without a ratchet. C155 refuses when it can't read which approvals main has.
+- The next steps fit the situation: a base that can't be read names `git fetch --unshallow origin` for a shallow clone and `git ls-remote origin main` otherwise, no longer a plain fetch, which changed
+  nothing. `CliError::with_hint` keeps the hint nearest to the cause (`with_hint_instead` replaces it), so `./dev check new-id` says what it could not read. A missing token's hint names the right it needs.
 
 ### The code of the old landing is gone (roadmap 1556)
 

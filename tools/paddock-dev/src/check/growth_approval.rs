@@ -66,17 +66,17 @@ fn records(ctx: &Ctx) -> Vec<paddock_approvals::GrowthRecord> {
         .unwrap_or_default()
 }
 
-/// The text of `path` at the plain merge base of HEAD and the run's target ([`crate::base_ref::plain_merge_base`]): on main, HEAD itself.
+/// The bytes of `path` at the plain merge base of HEAD and the run's target ([`crate::base_ref::plain_merge_base`]): on main, HEAD itself.
 /// `None` for a tree in memory, a folder that is no work tree, or a file the base lacks.
 ///
 /// # Errors
 /// Git can't give the base or the file.
-pub fn register_at_merge_base(ctx: &Ctx, path: &str) -> Result<Option<String>, String> {
+pub fn register_at_merge_base(ctx: &Ctx, path: &str) -> Result<Option<Vec<u8>>, String> {
     if ctx.is_in_memory() || !super::baseline::is_work_tree(ctx.root()) {
         return Ok(None);
     }
     let base = crate::base_ref::plain_merge_base(ctx.root(), &ctx.base_ref()).map_err(|e| format!("{}: {}", e.command, e.why))?;
-    crate::git::Git::new(ctx.root()).text_at(&base, path)
+    crate::git::Git::new(ctx.root()).file_at(&base, path)
 }
 
 /// Why it is not known which records are used up, and the step that helps.
@@ -88,7 +88,7 @@ struct NotKnown {
 impl NotKnown {
     /// Git can't give what stands at the base.
     fn unread(why: String) -> NotKnown {
-        let next = "Fetch the target branch with its history (`git fetch origin main`) and run this again.".into();
+        let next = crate::base_ref::NOT_READ.to_string();
         NotKnown { why, next }
     }
 

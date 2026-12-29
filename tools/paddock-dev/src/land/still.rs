@@ -120,7 +120,15 @@ mod tests {
                 "the removal of the used-up growth records of C1".to_string()
             ]
         );
-        git(&["push", "-q", "origin", "main:broken"]);
+        // Main's in a form that nobody knows, or no version of it that can be read: not known either.
+        commit(REGISTER, "defect = 3\n");
+        let odd = git(&["rev-parse", "main"]).trim().to_string();
+        assert!(ask("used", Some(&odd)).unwrap_err().contains("is not an array of tables"));
+        git(&["checkout", "-q", "--orphan", "never"]);
+        commit(REGISTER, "[[");
+        let never = git(&["rev-parse", "never"]).trim().to_string();
+        assert!(ask("used", Some(&never)).unwrap_err().contains("every version before it"));
+        git(&["push", "-q", "origin", &format!("{broken}:refs/heads/broken")]);
         assert!(ask("broken", Some(&broken)).unwrap_err().contains("not valid TOML"));
     }
 }

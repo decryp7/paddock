@@ -391,11 +391,16 @@ impl Runtime for Real {
         let mut cmd = proc_command("sh");
         cmd.args(["-c", "command -v xvfb-run"]);
         let asked = run_bounded(cmd, Limits::hang_guarded());
+        // It either ended by itself, or there is no answer.
+        let asked = asked.map_err(|e| e.to_string()).and_then(|o| match o.outcome {
+            Outcome::Exited(s) => Ok(s.success()),
+            other => Err(format!("the question did not end by itself ({other:?})")),
+        });
         crate::log_text::or_warn(
             asked,
             "svg-drift: whether xvfb-run is installed is not known, so draw.io starts without it",
         )
-        .is_some_and(|o| o.success())
+        .unwrap_or(false)
     }
 
     fn run(&self, program: &str, args: &[String]) -> Ran {
@@ -632,8 +637,13 @@ pub fn check(rt: &dyn Runtime, s: &Settings, out: &mut dyn FnMut(&str)) -> Exit 
                 out(&err_line(
                     dir,
                     &format!(
-                        "svg-drift: what draw.io wrote for {dir} is not known: {} cannot be read: {e}. Fix: make that folder readable and run it again.",
-                        target.display()
+                        "svg-drift: what draw.io wrote for {dir} is not known: {} cannot be read: {e}. Fix: {}.",
+                        target.display(),
+                        match &s.keep {
+                            Some(_) => "make the folder of --keep readable, or name another one",
+                            // The scratch folder is gone when this is read.
+                            None => "set SVG_DRIFT_TMP to another folder and run it again",
+                        }
                     ),
                 ));
                 return Exit::Failure;

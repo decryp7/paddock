@@ -18,6 +18,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
+/// The next step where the base or a file at it could not be read. This module asks the server and fetches by itself, so a plain `git fetch` brings
+/// nothing new: either the history is cut, or the server doesn't answer.
+pub const NOT_READ: &str = "In a shallow clone run `git fetch --unshallow origin` (in a CI job: fetch-depth: 0). Else the reason names what failed; `git ls-remote origin main` shows whether the server answers.";
+
 /// An answer of [`resolve`]: the commit id, or why it cannot be told.
 type Answer = Result<String, String>;
 

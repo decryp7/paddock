@@ -15,7 +15,7 @@ use serde_json::json;
 /// When it is missing, too large or not a key; the hint says how to make one.
 pub fn load_key(path: &std::path::Path) -> Result<SecretKey, CliError> {
     SecretKey::load(path).map_err(|e| {
-        package(&e).with_hint("Make a key with `cargo paddock-plugin keygen --out <file>`, or check the path of --key.")
+        package(&e).with_hint_instead("Make a key with `cargo paddock-plugin keygen --out <file>`, or check the path of --key.")
     })
 }
 

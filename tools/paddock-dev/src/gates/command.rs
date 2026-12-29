@@ -266,6 +266,7 @@ mod tests {
     use super::*;
     use crate::gates::checks::{Check, Kind, Needs, Scope};
     use crate::gates::register;
+    use crate::input_hash::{Exec, Real};
 
     /// A register that is there and cannot be read is no register that is missing, which has no ratchet to hold.
     #[test]
@@ -290,6 +291,44 @@ mod tests {
         ] {
             let e = run(d.path()).err().unwrap();
             assert!(e.text().contains("the gate register cannot be read"), "{}", e.text());
+        }
+    }
+
+    /// Main's register has no version that can be read: both commands that compare with it say so.
+    #[test]
+    fn a_base_that_cannot_be_read_is_said_by_every_command_that_compares() {
+        let d = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let who = [
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            Real.run("git", &[&who[..], args].concat(), d.path(), None).unwrap();
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::create_dir_all(d.path().join("docs")).unwrap();
+        let own = "version = 1\n[[ratchet]]\nid = \"C13\"\napp = \"dyno\"\nnot_yet = [\"a\"]\nowner = \"o\"\ntarget = \"dyno-v9.0.0\"\napproved = \"user\"\n";
+        for text in ["[[", own] {
+            std::fs::write(d.path().join("docs/gates.toml"), text).unwrap();
+            git(&["add", "-A"]);
+            git(&["commit", "-qm", "register"]);
+        }
+        let refused = ratchet(Some(d.path()), "HEAD^", "dyno-v1.0.0").unwrap();
+        let checked = CheckArgs {
+            base: "HEAD^".into(),
+            release_tag: None,
+            warn: false,
+            stage: paddock_approvals::Stage::Landing,
+            root: Some(d.path().to_path_buf()),
+        };
+        let checked = super::check(&checked, Default::default(), Vec::new()).unwrap();
+        for said in [refused, checked] {
+            let text = said.text;
+            assert!(text.contains("not measured") && text.contains("every version before it"), "{text}");
         }
     }
 

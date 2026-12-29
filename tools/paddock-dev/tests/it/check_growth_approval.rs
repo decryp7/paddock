@@ -412,8 +412,7 @@ fn a_spent_record_a_branch_inherits_by_merging_main_is_not_stale_either() {
 /// knows are said, and then no record counts, neither for growth nor as a stale one.
 #[test]
 fn a_base_register_that_cannot_be_read_uses_nothing_up_in_silence() {
-    let findings = |main_gates: &str, grown: bool| {
-        let d = main_with_spent_record();
+    let findings_on = |d: TempDir, main_gates: &str, grown: bool| {
         write(d.path(), "docs/gates.toml", main_gates);
         git(d.path(), &["add", "."]);
         git(d.path(), &["commit", "-q", "-m", "main's register"]);
@@ -429,6 +428,7 @@ fn a_base_register_that_cannot_be_read_uses_nothing_up_in_silence() {
         let found = c173_run(d.path()).into_iter().filter(|f| f.severity == Severity::Error);
         found.collect::<Vec<_>>()
     };
+    let findings = |gates: &str, grown: bool| findings_on(main_with_spent_record(), gates, grown);
     let run = |gates: &str, grown: bool| findings(gates, grown).into_iter().map(|f| f.message).collect::<Vec<_>>();
     let no_toml = format!("{}\n[[", spent_record());
     assert_eq!(run(&no_toml, false), Vec::<String>::new(), "the branch that repairs it lands");
@@ -436,6 +436,19 @@ fn a_base_register_that_cannot_be_read_uses_nothing_up_in_silence() {
     assert!(
         used.len() == 1 && !used[0].contains("not measured"),
         "the record is used up: {used:?}"
+    );
+    // Main has no version that can be read: no record counts, and the step doesn't ask for a new one.
+    let never = main_with_spent_record();
+    git(never.path(), &["checkout", "-q", "--orphan", "never"]);
+    write(never.path(), "docs/gates.toml", "[[");
+    git(never.path(), &["add", "."]);
+    git(never.path(), &["commit", "-q", "-m", "broken from the start"]);
+    git(never.path(), &["branch", "-qf", "main", "never"]);
+    git(never.path(), &["checkout", "-q", "main"]);
+    let said = findings_on(never, "[[ # still", true);
+    assert!(
+        said.len() == 1 && said[0].message.contains("every version before it") && !said[0].fix.contains("The user records it"),
+        "{said:?}"
     );
     let other_form = format!("defect = 3\n{}", spent_record());
     for grown in [true, false] {

@@ -612,21 +612,31 @@ mod tests {
     /// What stands in this checkout and can't be read may hold an id: none is given out, and nothing is pushed.
     #[test]
     fn a_file_that_cannot_be_read_gives_out_no_id() {
-        for rel in [format!("{CHECKS_DIR}/index.mjs"), README.to_string(), GATES.to_string()] {
+        let files = [format!("{CHECKS_DIR}/index.mjs"), README.to_string(), GATES.to_string()];
+        let folders = [CHECKS_DIR, RUST_DIR, RESERVED_DIR].map(str::to_string);
+        for rel in files.iter().chain(&folders) {
             let s = Scripted {
                 pushes: RefCell::new(vec![true]),
                 existing: String::new(),
                 log: RefCell::default(),
             };
             let d = tempfile::tempdir().unwrap();
-            // A folder where the file should be.
-            std::fs::create_dir_all(d.path().join(&rel)).unwrap();
+            let at = d.path().join(rel);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            // Each is the other kind: a folder where the file should be, a file where the folder should be.
+            if folders.contains(rel) {
+                std::fs::write(&at, "a file").unwrap();
+            } else {
+                std::fs::create_dir(&at).unwrap();
+            }
             let e = command_with(&s, Some(d.path().to_path_buf()), Some("feat/x".into()), "2026-11-16");
             let e = e.err().unwrap_or_else(|| panic!("{rel}: an id was given out"));
             assert!(
                 e.message.contains("cannot be read") && e.message.contains("none is given out"),
                 "{rel}: {e}"
             );
+            // The next step is the one of what failed, not "run it inside a clone": this is one.
+            assert!(e.text().ends_with("Make it readable for this user and run it again."), "{rel}: {e}");
             assert!(!s.log.borrow().iter().any(|l| l.starts_with("push")), "{rel}");
         }
     }

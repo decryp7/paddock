@@ -349,7 +349,10 @@ pub fn evaluate(input: &Input) -> Outcome {
                     None,
                     "register",
                     format!("not measured: the register at the base revision could not be read, so nothing can be compared with it: {why}"),
-                    "Fetch the base (git fetch origin main), or pass --base <rev>.",
+                    &format!(
+                        "{} Or compare with a commit that this clone has: --base <commit>.",
+                        crate::base_ref::NOT_READ
+                    ),
                 );
             }
             None
@@ -376,7 +379,7 @@ pub fn evaluate(input: &Input) -> Outcome {
             None,
             "register",
             format!("not measured: the register's history could not be read ({why}), so moved ratchets are unchecked"),
-            "Run `git log -- docs/gates.toml` and fix what it reports.",
+            crate::base_ref::NOT_READ,
         );
     }
     if input.shallow {
@@ -1365,7 +1368,7 @@ mod tests {
                 "missing or unreadable",
                 Err("its file object is missing"),
                 "its file object is missing",
-                "etch the ",
+                "In a shallow clone run `git fetch --unshallow origin`",
             ),
             ("no TOML", Ok(&no_toml), "not valid TOML", "read main's old form too"),
             (

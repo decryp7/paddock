@@ -448,22 +448,29 @@ fn tree_an_approval_the_merge_base_already_covers_is_stale_but_an_inherited_one_
             .any(|(_, m)| m.contains("grew") || m.contains("`skip` or `only` entr")),
         "{findings:#?}"
     );
-    // Main's register in a form that nobody knows: which approvals were there is not known, so the run is refused, and none is called stale.
+    // Main's register is no text, or in a form that nobody knows: which approvals were there is not known, so the run is refused, and none is
+    // called stale.
     let register = root.join("docs/os-removals.toml");
     let text = std::fs::read_to_string(&register).unwrap();
-    std::fs::write(&register, format!("other = 1\n{text}")).unwrap();
-    git(root, &["commit", "-qam", "chore: another form"]);
-    git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    std::fs::write(&register, text).unwrap();
-    git(root, &["commit", "-qam", "chore: the form that is known"]);
-    let (findings, _) = run(root);
-    assert!(
-        findings
-            .iter()
-            .any(|(f, m)| f == "docs/os-removals.toml" && m.contains("not measured: which approvals") && m.contains("unknown key")),
-        "{findings:#?}"
-    );
-    assert!(!findings.iter().any(|(_, m)| m.contains("stale approval")), "{findings:#?}");
+    let odd = [
+        (format!("other = 1\n{text}").into_bytes(), "unknown key"),
+        ([text.as_bytes(), b"# \xff\n"].concat(), "it is not UTF-8"),
+    ];
+    for (bytes, why) in odd {
+        std::fs::write(&register, bytes).unwrap();
+        git(root, &["commit", "-qam", "chore: another form"]);
+        git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        std::fs::write(&register, &text).unwrap();
+        git(root, &["commit", "-qam", "chore: the form that is known"]);
+        let (findings, _) = run(root);
+        assert!(
+            findings
+                .iter()
+                .any(|(f, m)| f == "docs/os-removals.toml" && m.contains("not measured: which approvals") && m.contains(why)),
+            "{findings:#?}"
+        );
+        assert!(!findings.iter().any(|(_, m)| m.contains("stale approval")), "{findings:#?}");
+    }
 }
 
 #[test]

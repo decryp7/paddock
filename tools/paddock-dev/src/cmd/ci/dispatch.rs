@@ -1,5 +1,5 @@
 // ci-runs-reader: a builder's trial after a red trial reads the trial ref's runs through the failed-first guard's reader (read_runs, trial_round), never for a verdict
-use crate::ci_runs::{SERVER, dispatch, dispatch_guards, dispatch_queue, find_root, landing, token_from, trial};
+use crate::ci_runs::{SERVER, dispatch, dispatch_guards, dispatch_queue, find_root, landing, token_that_can, trial};
 use crate::cmd::{Flow, Io};
 use crate::wait::CurlHttp;
 use paddock_cli::{CliError, Exit, Report};
@@ -111,8 +111,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         return Err(CliError::usage(format!("not dispatched: {why}"))
             .with_hint("To run its tests on a CI machine: `./dev ci run-test`, which uses main's tool for the job's own steps."));
     }
-    let token =
-        token_from(std::env::var("GITEA_TOKEN").ok()).map_err(|e| e.with_hint("The dispatch needs a token that can write Actions."))?;
+    let token = token_that_can(crate::process_env::var("GITEA_TOKEN"), "write Actions")?;
     let root = a
         .root
         .clone()

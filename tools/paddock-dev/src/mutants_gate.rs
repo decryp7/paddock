@@ -1504,6 +1504,12 @@ mod tests {
         f.run = outcomes("Failure", &[]);
         let s = measure_with(&f);
         assert!(s.not_measured.iter().any(|w| w.contains("unmutated tree")), "{:?}", s.not_measured);
+        // The baseline left no log: what failed first is not known, and the reason stands there.
+        assert!(
+            s.not_measured.iter().any(|w| w.contains("baseline.log cannot be read")),
+            "{:?}",
+            s.not_measured
+        );
         let mut f = Fake::new();
         f.run_code = None;
         let s = measure_with(&f);

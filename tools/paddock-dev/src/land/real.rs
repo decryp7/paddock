@@ -2306,6 +2306,12 @@ mod tests {
         let repaired = commit(&register(&[("C139", "bb"), ("C1", "cc")]));
         let got = p.release_growth("fix/x", &broken, &repaired).unwrap();
         assert_eq!(got.removed, vec![("C139".to_string(), "bb".to_string())]);
+        // No version of main's that can be read: which are used up is not known, and that is no "none".
+        git_in(dir, &["checkout", "-q", "--orphan", "never"]);
+        let never = commit("[[");
+        let own = commit(&register(&[("C139", "bb")]));
+        let why = p.release_growth("fix/x", &never, &own).unwrap_err();
+        assert!(why.contains("every version before it"), "{why}");
     }
 
     /// A clone with a real `origin` (a bare repository in a temporary folder) that has a branch whose `docs/rules.md` numbers rule 130.
