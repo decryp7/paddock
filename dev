@@ -483,7 +483,10 @@ part_broken() {
   if [ "$_pc" -eq 124 ]; then
     echo "it is not known whether it works: $1 gave no answer in 15 minutes"
   else
-    echo "$_pw (exit $_pc): $(head -c 400 "$_tb/said" | tr -d '\r' | tr '\n' ' ')"
+    # Its end too: a linker names the file it could not open last.
+    _pl=$(($(wc -c <"$_tb/said")))
+    if [ "$_pl" -gt 800 ]; then _pe=" [...] $(tail -c 400 "$_tb/said")"; else _pe=$(tail -c "+401" "$_tb/said"); fi
+    echo "$_pw (exit $_pc): $(printf '%s%s' "$(head -c 400 "$_tb/said")" "$_pe" | tr -d '\r' | tr '\n' ' ')"
   fi
 }
 
