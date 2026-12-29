@@ -35,7 +35,8 @@ pub const LINE: &str = concat!(
     "d=\"${PADDOCK_PREPUSH_STATE:-$(git rev-parse --path-format=absolute --git-common-dir)/paddock-pre-push}/next\"; } 2>/dev/null || ",
     "{ h=\"${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}\"; mkdir -p \"$h\"; ",
     // says-none: the shell line says that the project was not found.
-    "echo \"$(date '+%d %b %H:%M'): no project is at CLAUDE_PROJECT_DIR, which is '$p': $(cd \"$p/\" 2>&1 && git rev-parse --show-toplevel 2>&1)\" ",
+    // Git says what is wrong in its first line. Advice may follow, and the page shows one line.
+    "echo \"$(date '+%d %b %H:%M'): no project is at CLAUDE_PROJECT_DIR, which is '$p': $({ cd \"$p/\" && git rev-parse --show-toplevel; } 2>&1 | head -n 1)\" ",
     ">\"$h/next-hook.err\"; exit 1; }; ",
     "mkdir -p \"$d\"; e=\"$d/hook.err\"; true >\"$e\"; ",
     "t=$(./dev next hook --at \"$at\" --shell \"$s\" 2>>\"$e\"); ",

@@ -268,3 +268,35 @@ impl World for Real<'_> {
         (self.log)(line);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the system could not say at the start of the watcher may be readable by now. Otherwise nobody would notice the end of the shell.
+    #[test]
+    fn a_shell_that_could_not_be_looked_at_is_looked_at_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let init = crate::git_env::git().arg("-C").arg(dir.path()).args(["init", "-q"]).status();
+        assert!(init.unwrap().success());
+        let shell = std::process::id();
+        let env = HashMap::from([("CLAUDE_PID".to_string(), shell.to_string())]);
+        let real = |at: i64| Real {
+            me: me().unwrap(),
+            own: Own::of(&env).unwrap().unwrap(),
+            env: env.clone(),
+            repo: Repo::discover(dir.path()).unwrap(),
+            before: RefCell::new(Fact::NotKnown("busy")),
+            shell: (shell, at),
+            end: TurnEnd {
+                at,
+                helpers: Fact::HasNone,
+            },
+            log: &|_| (),
+            under_way: RefCell::default(),
+        };
+        assert_eq!(real(now_secs()).hook(), Fact::Is(true));
+        // Before this process began, somebody else had its number.
+        assert_eq!(real(1).hook(), Fact::Is(false));
+    }
+}

@@ -664,12 +664,14 @@ impl<'a> Git<'a> {
     }
 
     /// Every value of `key`, from the one question of a look about all settings of our tools; `None`: only a question of its own can say it.
+    ///
+    /// `--local` is such a one: git then leaves out what a file named by `include.path` says, and the question about all has it.
     fn own(&self, from: &[&str], key: &str) -> Result<Option<Vec<String>>, String> {
-        if self.look.is_none() || !git_ask::is_own(key) || !matches!(from, [] | ["--local" | "--type=path"]) {
+        if self.look.is_none() || !git_ask::is_own(key) || !matches!(from, [] | ["--type=path"]) {
             return Ok(None);
         }
         let all = self.asked(git_ask::own_settings)?;
-        let of = |v: &git_ask::Value| v.key.eq_ignore_ascii_case(key) && (from != ["--local"] || v.scope == "local");
+        let of = |v: &git_ask::Value| v.key.eq_ignore_ascii_case(key);
         let values: Vec<String> = all.into_iter().filter(of).map(|v| v.value).collect();
         // Git itself puts the home folder and its own into such a path.
         let odd = from == ["--type=path"] && values.iter().any(|v| v.starts_with(['~', ':', '%']));
@@ -963,23 +965,26 @@ mod tests {
         std::fs::write(&more, "[devkit]\n\thasno = moon\n").unwrap();
         text.push_str("[devkit]\n\tsilence = 30m\n\tsilence = ' 45m '\n\thasno = server\n\thasno = landing\n\tquiet\n\tnotes = ~/notes\n");
         text.push_str("[Devkit]\n\tCheckIn = \"a\\nb\"\n[paddock]\n\tworktreeRoot = /srv/wt\n[paddock \"Side\"]\n\tsilence = 1h\n");
+        text.push_str("[include]\n\tpath = ../more\n");
         text.push_str("[extensions]\n\tworktreeConfig = true\n[core]\n\trepositoryformatversion = 1\n");
         std::fs::write(&config, text).unwrap();
         std::fs::write(d.path().join(".git/config.worktree"), "[devkit]\n\thasno = nightly\n").unwrap();
         let (plain, look) = (Git::new(d.path()), Git::new(d.path()).in_a_look(Answers::default()));
         let keys = ["silence", "hasno", "checkin", "quiet", "roadmap", "notes"].map(|k| format!("devkit.{k}"));
         for key in keys.iter().map(String::as_str).chain(["paddock.worktreeRoot"]) {
-            for from in [&[][..], &["--local"]] {
-                assert_eq!(look.setting(from, key), plain.setting(from, key), "{key} {from:?}");
-                assert_eq!(look.settings(from, key), plain.settings(from, key), "{key} {from:?}");
-            }
+            assert_eq!(look.setting(&[], key), plain.setting(&[], key), "{key}");
+            assert_eq!(look.settings(&[], key), plain.settings(&[], key), "{key}");
             if key != "devkit.notes" && key != "devkit.quiet" {
                 assert_eq!(look.settings(&["--type=path"], key), plain.settings(&["--type=path"], key), "{key}");
             }
         }
-        assert_eq!(look.settings(&[], "devkit.hasno").unwrap(), "server\nlanding\nnightly\n");
-        assert_eq!(look.settings(&["--local"], "devkit.hasno").unwrap(), "server\nlanding\n");
+        assert_eq!(look.settings(&[], "devkit.hasno").unwrap(), "server\nlanding\nmoon\nnightly\n");
         assert_eq!(look.starts(), 1);
+        // Only this repository's own, without the file it includes: git's own answer, asked once.
+        for _ in 0..2 {
+            assert_eq!(look.settings(&["--local"], "devkit.hasno").unwrap(), "server\nlanding\n");
+        }
+        assert_eq!(look.starts(), 2);
         // Only git knows the home folder.
         let own = |git: Git<'_>| git.with_own_environment().settings(&["--type=path"], "devkit.notes").unwrap();
         let shared = look.look.clone().unwrap();
@@ -996,9 +1001,12 @@ mod tests {
             (Ok(Some(sha.clone())), Ok(Some(sha.clone())))
         );
         assert_eq!((two.starts(), next.commit_id("HEAD"), next.starts()), (0, Ok(Some(sha)), 1));
-        let before = one.starts();
-        assert!(one.asked(|run| git_ask::branch(run)).is_ok() && one.known_commit("HEAD^{tree}^{blob}").is_err());
-        assert!(one.starts() > before);
+        // A question that failed is asked again: the next answer may be a good one.
+        for more in [1, 2] {
+            let before = one.starts();
+            assert!(one.asked(|run| git_ask::settings_like(run, &[], "(")).is_err());
+            assert_eq!(one.starts(), before + 1, "time {more}");
+        }
     }
 
     /// A read whose answer depends only on object ids (a full hash, no ref or `HEAD`) runs git once per check: the detectors asked

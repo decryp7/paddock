@@ -245,8 +245,6 @@ pub fn is_own(key: &str) -> bool {
 /// One value of a setting.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Value {
-    /// The kind of file it stands in, as git names it: `local`, `global`, `system`, `worktree`, `command`.
-    pub scope: String,
     /// The key, its section and its name in small letters.
     pub key: String,
     /// What stands there; empty for a key alone.
@@ -256,22 +254,16 @@ pub struct Value {
 /// Every value of our tools' own settings in one question, in the order in which git reads them.
 pub fn own_settings(run: &mut Run<'_>) -> Result<Vec<Value>, String> {
     let ours = format!("^({})\\.", OWN.join("|"));
-    let args = ["config", "--null", "--show-scope", "--get-regexp", &ours];
+    let args = ["config", "--null", "--get-regexp", &ours];
     let (_, all) = yes_no(run, &args)?;
-    let mut parts = all.split_terminator('\0');
-    let mut values = Vec::new();
-    while let Some(scope) = parts.next() {
-        let set = parts
-            .next()
-            .ok_or_else(|| format!("git {} ended in the middle of a setting", args.join(" ")))?;
+    let value = |set: &str| {
         let (key, value) = set.split_once('\n').unwrap_or((set, ""));
-        values.push(Value {
-            scope: scope.into(),
+        Value {
             key: key.into(),
             value: value.into(),
-        });
-    }
-    Ok(values)
+        }
+    };
+    Ok(all.split_terminator('\0').map(value).collect())
 }
 
 /// Whether git ignores `path`, tracked or not.

@@ -496,6 +496,17 @@ fn the_line_goes_to_the_project_first() {
             "{next}"
         );
     }
+    // Git's first line says what is wrong, and advice follows it.
+    let refuses = concat!(
+        "git() { echo \"fatal: detected dubious ownership in repository at '/tide'\" >&2; ",
+        "echo 'To add an exception for this directory, call:' >&2; return 128; }; "
+    );
+    said(rig.hook_from(refuses, |_| (), "")).is(1, "");
+    let next = rig.next(&[]);
+    assert!(
+        next.contains("': fatal: detected dubious ownership") && !next.contains("To add"),
+        "{next}"
+    );
 }
 
 /// Two windows have one file for the errors. What one of them says stays whole when the hook of the other one begins meanwhile.
