@@ -20,7 +20,7 @@ pub use head::sentence;
 use super::model::Micros;
 use super::report::{Report, look};
 use crate::shown::{Known, Shown, moment, said};
-use devkit_roadmap::{Attribute, Frame, Html};
+use devkit_roadmap::{Attribute, Frame, Html, Script};
 use jiff::tz::{Offset, TimeZone};
 
 /// The mark of every value that is not known; the head of the page can count it.
@@ -38,7 +38,10 @@ const FRAME: Frame = Frame {
     mark: MARK,
     title: "A CI run",
     look: include_str!("../page.css"),
-    script: None,
+    script: Some(Script {
+        text: include_str!("../page.js"),
+        sha256: "WV1u+lgAV+NBa9fuUm0piAe/uplRlmAa2V/yaRUP6C4=",
+    }),
 };
 
 /// The whole file. Each block is a file of its own; another one is another line here.
@@ -146,7 +149,12 @@ impl Clock {
     }
 
     /// Its name behind a time: `UTC`, `UTC+8`, `UTC-3:30`.
-    fn name(self) -> String {
+    fn name(self) -> Html {
+        // The page's script puts the reader's clock there
+        with("span", "zone", words(self.zone()))
+    }
+
+    fn zone(self) -> String {
         let minutes = self.0.seconds() / 60;
         let sign = if minutes < 0 { '-' } else { '+' };
         match (minutes.abs() / 60, minutes.abs() % 60) {
@@ -176,8 +184,8 @@ impl Clock {
     }
 
     /// `2026-12-30`.
-    fn day(self, at: Micros) -> String {
-        self.shown(at, "%Y-%m-%d")
+    fn day(self, at: Micros) -> Html {
+        self.time(at, "%Y-%m-%d")
     }
 }
 

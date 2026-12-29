@@ -262,8 +262,44 @@ fn a_text_from_outside_is_no_markup_anywhere() {
     r.run.git_ref = Ok(evil.into());
     r.run.role = Role::Landing;
     let page = page(&r);
-    assert!(!page.contains("<script") && !page.contains("href=\"javascript"), "{page}");
+    assert_eq!(page.matches("<script").count(), 1, "the page's own: {page}");
+    assert!(!page.contains("href=\"javascript"), "{page}");
     assert_eq!(page.matches("</head>").count(), 1);
+}
+
+/// The browser runs the script only when its text and this number fit together, and a page without its tools looks whole.
+#[test]
+fn the_script_is_the_one_that_the_page_allows_and_finds_what_it_looks_for() {
+    use sha2::Digest as _;
+    let script = super::FRAME.script.unwrap();
+    let real = crate::ci_old_versions::base64(&sha2::Sha256::digest(script.text));
+    assert_eq!(
+        script.sha256, real,
+        "src/runs/page.js was changed: try find, the filters and zoom by hand in a browser, for no test does that; then write this number into page/mod.rs"
+    );
+    for never in ["innerHTML", "eval", "http", "fetch", "</", "<!--"] {
+        assert!(!script.text.contains(never), "{never}");
+    }
+    let mut r = green();
+    r.jobs[1].outcome = Outcome::Failed;
+    r.jobs[1].steps.push(Step {
+        name: "Build it".into(),
+        outcome: Outcome::Passed,
+        started: Ok(Some(TEN + 200 * S)),
+        ended: Ok(Some(TEN + 210 * S)),
+    });
+    let body = whole(&r);
+    for class in [
+        "zone", "chart", "lanes", "row", "step", "x", "ico", "no", "axis", "lay", "trk", "bar",
+    ] {
+        assert!(script.text.contains(&format!(".{class}")), "the script reads {class}");
+        let there = body
+            .split("class=\"")
+            .skip(1)
+            .any(|t| t.split('"').next().unwrap().split(' ').any(|c| c == class));
+        assert!(there, "the page has no {class}");
+    }
+    assert!(body.contains("data-of=\"1798624800000 1798625400000\""), "{body}");
 }
 
 /// The largest run that anybody can have still makes a page that a phone opens.
@@ -572,7 +608,8 @@ fn a_page_shows_its_times_by_the_clock_it_is_given_and_says_which() {
     }
     let html = super::sample::drawn(&timeline::section(&green(), clock(8, 0), MOST));
     assert!(
-        html.contains("Times are UTC+8.") && html.contains(r#"<time datetime="2026-12-30T10:02:00Z">18:02</time>"#),
+        html.contains("Times are <span class=\"zone\">UTC+8</span>.")
+            && html.contains(r#"<time datetime="2026-12-30T10:02:00Z">18:02</time>"#),
         "{html}"
     );
     // The zone's distance at the run's beginning holds for the whole page.
@@ -643,4 +680,22 @@ fn the_page_shows_how_busy_the_machines_were_and_what_the_jobs_did() {
     assert!(before.contains("windows") && after.contains("tests"), "{page}");
     let job = page.split("<details class=\"row\">").find(|row| row.contains(words[3])).unwrap();
     assert!(job.contains("tests"), "{job}");
+}
+
+/// Nobody knows why such a job did not run. Of a step that is always so, and a sign at each would hide the job.
+#[test]
+fn a_job_that_nobody_can_explain_has_the_sign_for_it_and_its_steps_have_not() {
+    let mut r = green();
+    let left_out = || Outcome::DidNotRun(Err("not said".into()));
+    let signs = |r: &Report| whole(r).matches("ico c-unknown").count();
+    r.jobs[1].steps.push(Step {
+        name: "Build it".into(),
+        outcome: left_out(),
+        started: Ok(None),
+        ended: Ok(None),
+    });
+    assert_eq!(signs(&r), 0);
+    assert!(whole(&r).contains("ico c-skipped"), "control");
+    r.jobs[1].outcome = left_out();
+    assert_eq!(signs(&r), 1);
 }

@@ -241,7 +241,11 @@ pub fn section(report: &Report, clock: Clock, room: usize) -> Html {
     let quiet = with(
         "span",
         look::QUIET,
-        words(format!("Times are {}. A tap on a job shows its steps and its log.", clock.name())),
+        [
+            words("Times are "),
+            clock.name(),
+            words(". A tap on a job shows its steps and its log."),
+        ],
     );
     let head = with("div", look::SECTION_HEAD, [Html::fixed("<h2>Everything that ran</h2>"), quiet]);
     let inner = match Scale::of(report) {
@@ -334,7 +338,9 @@ fn chart(report: &Report, clock: Clock, scale: Scale, form: Form) -> Html {
 }
 
 fn axis(scale: Scale, clock: Clock) -> Html {
-    with("div", "axis", ticks(scale, clock))
+    // The page's script reads there which time it can zoom into
+    let of = format!("{} {}", scale.from / 1000, scale.to / 1000);
+    Html::element("div", &[(Attribute::Class, "axis"), (Attribute::DataOf, &of)], ticks(scale, clock))
 }
 
 /// The steps of the landing on this machine.
@@ -523,7 +529,11 @@ fn job_row(report: &Report, clock: Clock, at: usize, scale: Scale, form: Form) -
     let links = report.chain.as_ref().ok().map(|c| c.links.as_slice()).unwrap_or_default();
     let nth = links.iter().position(|l| l.job.0 == at);
     let number = nth.map(|n| with("span", "no", words((n + 1).to_string()))).unwrap_or_default();
-    let name = [mark(&job.outcome), number, with("span", "x", said(&name_of(job)))];
+    let name = [
+        mark(&job.outcome, job.outcome.look()),
+        number,
+        with("span", "x", said(&name_of(job))),
+    ];
     let class = match (&job.outcome, nth) {
         (Outcome::Failed, _) => "bad",
         (_, Some(_)) => "p",
@@ -695,7 +705,9 @@ fn step_row(step: &Step, name: Html, scale: Scale, waits: &[(Micros, Micros)]) -
     let sign = if step.outcome == Outcome::Passed {
         Html::new()
     } else {
-        mark(&step.outcome)
+        // The server gives no reason for any step that was left out, so that is nothing to look into.
+        let left_out = matches!(step.outcome, Outcome::DidNotRun(_));
+        mark(&step.outcome, if left_out { look::SKIPPED } else { step.outcome.look() })
     };
     let name = [sign, with("span", "x", name)];
     let failed = step.outcome == Outcome::Failed;
@@ -724,9 +736,9 @@ fn step_row(step: &Step, name: Html, scale: Scale, waits: &[(Micros, Micros)]) -
 }
 
 /// The sign of an ending, and its word for whoever can't see the colour.
-fn mark(outcome: &Outcome) -> Html {
+fn mark(outcome: &Outcome, look: &'static str) -> Html {
     let word = with("span", look::FOR_READER, words(outcome.word()));
-    with("span", &format!("ico {}", outcome.look()), [icon(outcome.look()), word])
+    with("span", &format!("ico {}", look), [icon(look), word])
 }
 
 #[cfg(test)]
