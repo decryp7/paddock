@@ -60,7 +60,7 @@ impl CurlNet {
         let mut child = paddock_proc::command("curl")
             .args(["-q", "-sS", "-K", "-"])
             .args(crate::download::SILENT_SERVER)
-            .args(["--connect-timeout", crate::download::CONNECT_TIMEOUT_SECS])
+            .args(crate::download::CONNECTS_WITHIN)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

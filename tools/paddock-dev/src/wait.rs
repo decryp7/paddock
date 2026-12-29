@@ -31,7 +31,7 @@
 //! inputs (files, processes, HTTP) and the [`Clock`] are traits, so the tests run with fakes and a fake clock and never sleep.
 
 use crate::curl_config;
-use crate::download::{CONNECT_TIMEOUT_SECS, SILENT_SERVER};
+use crate::download::{CONNECTS_WITHIN, SILENT_SERVER};
 use crate::health::{Health, wait_held};
 use crate::http::Http;
 use clap::{ArgGroup, Args};
@@ -1097,17 +1097,8 @@ impl CurlOnce {
     /// What curl is told on its command line. Only a server that sends nothing ends a request, and the caller's last moment when there is one.
     fn limits(max_bytes: u64, most: Option<u32>) -> Vec<String> {
         // First: no ~/.curlrc, so only this config shapes the request.
-        let mut args = [
-            "-q",
-            "-sS",
-            "--fail-with-body",
-            "-K",
-            "-",
-            "--connect-timeout",
-            CONNECT_TIMEOUT_SECS,
-        ]
-        .map(String::from)
-        .to_vec();
+        let mut args = ["-q", "-sS", "--fail-with-body", "-K", "-"].map(String::from).to_vec();
+        args.extend(CONNECTS_WITHIN.map(String::from));
         args.extend(SILENT_SERVER.map(String::from));
         args.extend(["--max-filesize".into(), max_bytes.to_string()]);
         args.extend(CurlOnce::whole_time(most));
@@ -1115,6 +1106,7 @@ impl CurlOnce {
     }
 
     fn whole_time(most: Option<u32>) -> Vec<String> {
+        // clock: matter — what is left until the last moment that the caller gave; the wait ends then
         most.map(|seconds| vec!["--max-time".into(), seconds.to_string()])
             .unwrap_or_default()
     }
@@ -1198,7 +1190,7 @@ impl Http for CurlOnce {
         let mut child = paddock_proc::command("curl")
             .args(["-q", "-sS", "-o", "/dev/null", "-w", "%{http_code} %{redirect_url}", "-K", "-"])
             .args(SILENT_SERVER)
-            .args(["--connect-timeout", CONNECT_TIMEOUT_SECS])
+            .args(CONNECTS_WITHIN)
             .args(CurlOnce::whole_time(self.most()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

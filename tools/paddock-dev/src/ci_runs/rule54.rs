@@ -975,6 +975,7 @@ pub fn execute(
     // Phase 2: the runs that were found, then again what is still missing.
     let mut enough = Enough::All;
     let mut seen = "no time was left to look for it".to_string();
+    // clock: matter — the longest that a person gave (`--max`); a run that is not found by then is "not measured"
     while !missing.is_empty() && ports.elapsed() < max {
         let wanted: Vec<Token> = missing.iter().map(|(_, token)| token.clone()).collect();
         let found = match ports.find(&wanted, enough) {

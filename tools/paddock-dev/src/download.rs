@@ -69,8 +69,9 @@ fn forget(dest: &Path) {
 /// Makes curl give up a server that sends not one byte for `paddock_proc::STALL`: the one limit of every call to a server that may be slow.
 pub const SILENT_SERVER: [&str; 4] = ["--speed-limit", "1", "--speed-time", "300"];
 
-/// Seconds curl waits to connect, when the caller's call sets no `--connect-timeout` of its own.
-pub const CONNECT_TIMEOUT_SECS: &str = "20";
+/// How long curl waits for a connection, when the caller's call sets no limit of its own.
+// clock: matter — the server's system takes a connection, however busy the server is; a try without one ends, and whoever repeats goes on
+pub const CONNECTS_WITHIN: [&str; 2] = ["--connect-timeout", "20"];
 
 /// Downloads `url` into `dest` with `base` (a `curl` call that carries every option but `-o`, `-w` and the URL: `-fsSL`, limits,
 /// the environment to pass, the secrets to mask). `Ok` means curl exited 0 and `dest` exists. Each try is logged to `log`.
@@ -97,8 +98,7 @@ pub fn fetch(
             .args(["-w", "%{http_code}", "-o", &dest.to_string_lossy(), url])
             .args(SILENT_SERVER);
         if !base.has_arg("--connect-timeout") {
-            // clock: matter — a server that takes no connection is tried again, until it had its five minutes
-            call = call.args(["--connect-timeout", CONNECT_TIMEOUT_SECS]);
+            call = call.args(CONNECTS_WITHIN);
         }
         let begun = clock.elapsed();
         let ran = call.run(env, log).map_err(Failed::Start)?;

@@ -265,6 +265,7 @@ fn warned_of<T>(log: &Path, say: &(dyn Fn(&str) + Sync), run: impl FnOnce() -> T
             let (mut seen, mut file) = (super::Warnings::default(), None);
             loop {
                 // An error of this channel is its end.
+                // clock: matter — how often the log is read; it ends nothing
                 let last = wait.recv_timeout(Duration::from_secs(1)) != Err(std::sync::mpsc::RecvTimeoutError::Timeout);
                 if file.is_none() {
                     // conformance: dropped-error — the step makes the file; who reads the whole log afterwards says what is wrong with it
