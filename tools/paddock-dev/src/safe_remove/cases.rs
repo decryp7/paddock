@@ -102,7 +102,8 @@ fn a_checkout_goes_only_when_everything_in_it_is_proven_to_be_elsewhere() {
         let first = git_at(&repo).uncommitted(&[]).map_err(String::from);
         // A clone inside always keeps the worktree. Its own proof is what a folder that this tool made is asked before it goes.
         let nested = repo.join("ign/n");
-        let is_clone = nested.join(".git").symlink_metadata().is_ok_and(|m| m.is_dir());
+        let is_clone =
+            nested.symlink_metadata().is_ok_and(|m| m.is_dir()) && nested.join(".git").symlink_metadata().is_ok_and(|m| m.is_dir());
         let second = match hidden_work(&repo) {
             Ok(()) if is_clone => Err("a clone inside was let go".into()),
             Err(_) if is_clone => repo_proof(

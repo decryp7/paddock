@@ -331,6 +331,24 @@ fn a_changed_file_that_git_was_told_not_to_look_at_keeps_the_worktree() {
     }
 }
 
+/// Git's own refusal is the second barrier in front of the only copy of a new file. This setting in the repository takes it away, but not from
+/// the git that the tool starts.
+#[test]
+fn a_setting_of_the_repository_takes_nothing_from_gits_own_refusal() {
+    let fx = Fixture::new();
+    let path = finished(&fx, "refused", true);
+    std::fs::write(path.join("new.txt"), "the only copy").unwrap();
+    fx.git(&fx.primary, &["config", "status.showUntrackedFiles", "no"]);
+    let out = paddock_dev::git_env::git()
+        .args(["worktree", "remove", p(&path)])
+        .current_dir(&fx.primary)
+        .output()
+        .unwrap();
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(why.contains("contains modified or untracked files"), "{why}");
+    assert!(path.join("new.txt").try_exists().unwrap());
+}
+
 /// A file monitor that always says "nothing changed" hides a new file from `git status`, and git removes the worktree with it.
 #[test]
 fn a_new_file_that_a_file_monitor_does_not_name_keeps_the_worktree() {

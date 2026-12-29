@@ -951,23 +951,16 @@ mod tests {
         (d, repo, wt)
     }
 
-    /// git's own refusal is the second barrier in front of the only copy of a new file, and this setting in the repository takes it away.
+    /// This setting in the repository hides a new file from git's status. Git's own refusal, the second barrier: tests/it/worktree/list_clean.rs.
     #[test]
-    fn a_setting_of_the_repository_opens_no_way_past_gits_own_refusal() {
+    fn a_setting_of_the_repository_hides_no_new_file_from_a_removal() {
         let (_d, repo, wt) = repo_with_worktree("other");
         std::fs::write(wt.join("only-here.txt"), "x").unwrap();
         repo.git().text(&["config", "status.showUntrackedFiles", "no"]).unwrap();
-        // Our own question comes first and names it. Git's refusal is asked by itself, as the removal asks it.
         let Err(super::super::pool::Kept(why)) = super::super::pool::remove(&repo, wt.to_str().unwrap(), None) else {
             panic!("the worktree is gone");
         };
         assert!(why.contains("only-here.txt"), "{why}");
-        let why = repo
-            .git()
-            .text(&["worktree", "remove", wt.to_str().unwrap()])
-            .unwrap_err()
-            .to_string();
-        assert!(why.contains("contains modified or untracked files"), "{why}");
         assert!(wt.join("only-here.txt").try_exists().unwrap());
     }
 

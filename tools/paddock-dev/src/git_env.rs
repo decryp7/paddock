@@ -90,7 +90,7 @@ pub const PLAIN: [&str; 20] = [
     // `status --porcelain` with `false`: as `diff.renames`.
     "status.renames=true",
     // `status --porcelain` with `no`: a folder with a new file in it is clean, and `git worktree remove` deletes it
-    // (`a_setting_of_the_repository_opens_no_way_past_gits_own_refusal`).
+    // (`a_setting_of_the_repository_takes_nothing_from_gits_own_refusal`).
     "status.showUntrackedFiles=normal",
 ];
 
