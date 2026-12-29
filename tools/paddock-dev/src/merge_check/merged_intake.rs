@@ -3,26 +3,24 @@
 //! blocks (decision 932 of 2026-12-23), and `./dev land` and the push row `merge-check` run that command.
 //!
 //! The failures: train au (2 December 2026) merged two branches, took main in, and main held reverts of both; a train whose member was
-//! pulled and merged again brought nothing back (decision 407). For a merge with the parents `P` and `T` both sides are asked, by the one
-//! reader [`super::reverted_base::look`]: which merge did this side undo whose work the other side holds? The work is lost, unless
+//! pulled and merged again brought nothing back (decision 407). Both sides of a merge are asked, by the one reader
+//! [`super::reverted_base::look`]: which merge did this side undo whose work the other side holds? Then two questions, each with one place:
 //!
-//! - whoever made the merge kept it: in every file that the undo changed, the result is another one than git's own ([`kept_by_hand`]);
-//! - it came back: a later commit undoes the undo (`git revert <undo>`), or the branch was made anew and merged again. Merging the old
-//!   commits again brings nothing back, because for git they are merged already;
-//! - the undo is meant. History says so in one case for sure: the undone merge is on main, and the side that undid it isn't. Where neither
-//!   side is on main, the undo is taken as meant when the undone merge stands on the first-parent line of the side that comes in: that
-//!   side made the merge, and the branch undoes it. See [`meant`];
-//! - somebody said so in the merge's own message, as `Hunks-dropped:` accepts a dropped hunk: `Revert-accepted: <the undo's sha, 7 digits
-//!   or more>: <why>` ([`ACCEPT_TRAILER`]). It holds for the branch's later merges too.
+//! 1. **Is the work there?** The files of the merge's result answer it ([`super::undone_work`]). It may also be back in a later commit; then
+//!    every branch that was asked about and holds this merge has to have it ([`back_later`]).
+//! 2. **If not, was the undo meant for this result?** Somebody said so ([`accepted`]), as `Hunks-dropped:` accepts a dropped hunk:
+//!    `Revert-accepted: <the undo's sha, 7 digits or more>: <why>` in the merge's own message ([`ACCEPT_TRAILER`]), which holds for the branch's
+//!    later merges too. Or history says so ([`meant`]).
 //!
 //! What it can't tell: a branch that had the undone merge only from main is refused like the branch whose work it is. And a plain commit
 //! that main took back is not seen at all, because every branch holds that commit.
 //!
 //! What can't be read (a shallow clone, an undo whose commit this clone lacks, main when the answer hangs on it) is an `::error::` that
-//! says NOT MEASURED and exit 6, never a pass (ER-33).
+//! says NOT MEASURED and exit 6, never a pass (ER-33). `Revert-accepted` answers an undo that can't be read too.
 
 use super::many::main_commit;
-use super::reverted_base::{LiveRevert, came_back, look};
+use super::reverted_base::{LiveRevert, look};
+use super::undone_work::{Lacks, lacks};
 use crate::git::{Git, short};
 use crate::git_ask::Ancestry;
 use serde_json::json;
@@ -40,8 +38,28 @@ pub struct Lost {
     pub undone: String,
     /// The undone merge's subject.
     pub subject: String,
-    /// The branch the undone merge brought in.
-    pub branch: String,
+    /// Where the result lacks the work; empty when there is no result, because the merge conflicts.
+    pub lacks: Vec<Lacks>,
+    /// Where the way out starts.
+    pub from: Start,
+}
+
+/// Where somebody stands who makes the merge again: on `at`, taking `other` in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Start {
+    /// The commit to stand on: the side that isn't main's.
+    pub at: String,
+    /// The commit to take in.
+    pub other: String,
+}
+
+/// Something that could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unread {
+    /// The merge that was asked about, and what is not known.
+    pub what: String,
+    /// The undo that can't be read, and where the way out starts; `None` when it is something else.
+    pub undo: Option<(String, Start)>,
 }
 
 /// What the look found: the lost merges and what could not be read.
@@ -49,15 +67,15 @@ pub struct Lost {
 pub struct Intake {
     /// The merges that lose work.
     pub lost: Vec<Lost>,
-    /// One line per thing that could not be read.
-    pub unread: Vec<String>,
+    /// What could not be read.
+    pub unread: Vec<Unread>,
 }
 
 impl Intake {
     fn not_read(why: String) -> Intake {
         Intake {
             lost: Vec::new(),
-            unread: vec![why],
+            unread: vec![Unread { what: why, undo: None }],
         }
     }
 
@@ -84,7 +102,9 @@ pub struct Asked<'a> {
     pub parents: &'a [String],
     /// The merge commit, when it exists.
     pub commit: Option<&'a str>,
-    /// The heads of the branches it is on: work may come back in a later commit. A head that doesn't hold the merge is left out.
+    /// The files it has: the commit's, or what git makes of it. `None` when it conflicts.
+    pub tree: Option<&'a str>,
+    /// The heads of the branches that are asked about: work may come back in a later commit. A head that doesn't hold the merge says nothing.
     pub heads: &'a [String],
 }
 
@@ -106,47 +126,59 @@ pub fn accepts(message: &str, revert: &str) -> bool {
     })
 }
 
-/// Whether the undo by `undoing` is accepted with a reason: in the message of the merge itself, or, for an undo that the branch holds
-/// already, in one of the branch's own earlier merges (so that a reason is given once, and not again whenever main moves on).
-fn accepted(git: &Git, asked: &Asked, undone: &LiveRevert, own: Option<(&str, &str)>) -> Result<bool, String> {
+/// Whether `undo` is accepted with a reason: in the message of the merge itself, or in one of the merges that the branch `undoing` made before
+/// and that `holding` lacks (so that a reason is given once, and not again whenever main moves on). A landing puts a branch's own merges on
+/// main's line, so what is said there was said for that branch: it doesn't count when `undoing` is on main.
+fn accepted(git: &Git, asked: &Asked, undo: &str, undoing: &str, holding: &str) -> Result<bool, String> {
     let said = |args: &[&str]| -> Result<bool, String> {
         let text = git.text(&[&["log", "--format=%B%x01"], args].concat())?;
-        Ok(text.split('\u{1}').any(|message| accepts(message, &undone.revert)))
+        Ok(text.split('\u{1}').any(|message| accepts(message, undo)))
     };
     if let Some(commit) = asked.commit
         && said(&["-1", commit])?
     {
         return Ok(true);
     }
-    match own {
-        Some((from, to)) => said(&[
-            "--first-parent",
-            "--fixed-strings",
-            "--grep",
-            ACCEPT_TRAILER,
-            to,
-            &format!("^{from}"),
-        ]),
-        None => Ok(false),
-    }
+    let not = format!("^{holding}");
+    let before = [
+        "--first-parent",
+        "--merges",
+        "--fixed-strings",
+        "--grep",
+        ACCEPT_TRAILER,
+        undoing,
+        &not,
+    ];
+    Ok(said(&before)? && !on_main(git, undoing)?)
 }
 
-/// Whether the undo is meant: the side `undoing` undid what the side `holding` holds, and not only failed to hear of it. History knows it
-/// when `holding` holds the undone merge itself, not only the commits that it brought:
+/// Whether `commit` is on origin's main.
+fn on_main(git: &Git, commit: &str) -> Result<bool, String> {
+    git.is_ancestor(commit, &main_commit(git)?).and_then(Ancestry::known)
+}
+
+/// Whether the undo is meant for this result, by what history knows of the UNDO and the merge that it undid. `holding` has to hold that
+/// merge, and not only the commits that it brought: otherwise the undo is about another merge. The first answer counts:
 ///
-/// - `holding` is on main: main has that merge, and a branch that undoes it wants main without it;
-/// - only `undoing` is on main: main took the work back, and the branch that holds it still doesn't know. Not meant;
-/// - neither is: meant when `holding` comes in (`incoming`) and the undone merge stands on its first-parent line, so that it made the merge.
-fn meant(git: &Git, undone: &LiveRevert, undoing: &str, holding: &str, incoming: bool) -> Result<bool, String> {
-    let holds = |commit: &str, tip: &str| git.is_ancestor(commit, tip).and_then(Ancestry::known);
-    if !holds(&undone.merge, holding)? {
+/// 1. `holding` is on main: meant. A branch that undoes what main has wants main without it.
+/// 2. The undo is on main: not meant. Main took the work back, and whoever still holds it doesn't know.
+/// 3. The undone merge is on main: meant. Somebody undid a landing, and main doesn't have that undo yet.
+/// 4. Main knows neither. Meant when `holding` comes in (`incoming`) and the undone merge stands on its first-parent line: that side made the
+///    merge, and the branch undoes it.
+fn meant(git: &Git, undone: &LiveRevert, holding: &str, incoming: bool) -> Result<bool, String> {
+    if !git.is_ancestor(&undone.merge, holding).and_then(Ancestry::known)? {
         return Ok(false);
     }
-    let main = main_commit(git)?;
-    if holds(holding, &main)? {
+    if on_main(git, holding)? {
         return Ok(true);
     }
-    if !incoming || holds(undoing, &main)? {
+    if on_main(git, &undone.revert)? {
+        return Ok(false);
+    }
+    if on_main(git, &undone.merge)? {
+        return Ok(true);
+    }
+    if !incoming {
         return Ok(false);
     }
     // The line down to the merge, the merge included: what its parents hold is left out.
@@ -154,19 +186,38 @@ fn meant(git: &Git, undone: &LiveRevert, undoing: &str, holding: &str, incoming:
     Ok(line.lines().any(|c| c.trim() == undone.merge))
 }
 
-/// Whether whoever made the merge put the undone work back in it: every file that the undo changed is in the result neither as the side
-/// `undoing` has it nor as git's own merge leaves it. One file that is as git made it is enough for "no".
-fn kept_by_hand(git: &Git, asked: &Asked, undone: &LiveRevert, undoing: &str) -> Result<bool, String> {
-    let (Some(commit), [first, second]) = (asked.commit, asked.parents) else {
-        return Ok(false);
-    };
-    let (auto, result, theirs) = (git.auto_merge(first, second)?, git.blob_ids(commit)?, git.blob_ids(undoing)?);
-    let changed = git.changed_paths(&format!("{}^1", undone.revert), &undone.revert)?;
-    Ok(!changed.is_empty()
-        && changed.iter().all(|f| {
-            let is = result.get(f);
-            is != theirs.get(f) && (auto.conflicted.contains(f) || is != auto.blobs.get(f))
-        }))
+/// Whether the work is back after the merge: at every one of the heads that hold it, and there is one. At a head the work is back when
+/// nothing in its history undoes the merge any more, or when its files have it.
+fn back_later(git: &Git, asked: &Asked, undone: &LiveRevert, holding: &str) -> Result<bool, String> {
+    let Some(commit) = asked.commit else { return Ok(false) };
+    let mut back = false;
+    for head in asked.heads {
+        // per-item: a few questions for each range or checkout that was named, and only when work is missing
+        if head == commit {
+            return Ok(false);
+        }
+        if !git.is_ancestor(commit, head).and_then(Ancestry::known)? {
+            continue;
+        }
+        let (live, unread) = look(git, head, holding)?;
+        let undone_still = !unread.is_empty() || live.iter().any(|l| l.merge == undone.merge);
+        if undone_still && !lacks(git, &undone.revert, head)?.is_empty() {
+            return Ok(false);
+        }
+        back = true;
+    }
+    Ok(back)
+}
+
+/// Where the way out starts: on the side that isn't main's, which is the branch. Without main known it is the first parent.
+fn start(git: &Git, first: &str, incoming: &str) -> Start {
+    // conformance: dropped-error — it only chooses which of two right ways the text prints; what hangs on main is asked in `meant`, and said there
+    let into_main = on_main(git, first) == Ok(true);
+    let (at, other) = if into_main { (incoming, first) } else { (first, incoming) };
+    Start {
+        at: at.to_string(),
+        other: other.to_string(),
+    }
 }
 
 /// The work that one merge loses: the one judgement of every form of `merge check`.
@@ -177,8 +228,8 @@ pub fn of_merge(git: &Git, asked: &Asked) -> Intake {
     };
     for second in incoming {
         for (undoing, holding, holder_comes_in) in [(second, first, false), (first, second, true)] {
-            if let Err(why) = one_side(git, asked, (undoing, holding, holder_comes_in), second, &mut out) {
-                out.unread.push(format!("{}: {why}", asked.label));
+            if let Err(why) = one_side(git, asked, (undoing, holding, holder_comes_in), (first, second), &mut out) {
+                out.add(Intake::not_read(format!("{}: {why}", asked.label)));
             }
         }
     }
@@ -190,35 +241,26 @@ fn one_side(
     git: &Git,
     asked: &Asked,
     (undoing, holding, holder_comes_in): (&str, &str, bool),
-    incoming: &str,
+    (first, incoming): (&str, &str),
     out: &mut Intake,
 ) -> Result<(), String> {
     let (live, unread) = look(git, undoing, holding)?;
-    out.unread.extend(unread.into_iter().map(|u| format!("{}: {u}", asked.label)));
-    if live.is_empty() {
-        return Ok(());
-    }
-    let mut heads: Vec<&str> = Vec::new();
-    if let Some(commit) = asked.commit {
-        for head in asked.heads {
-            // per-item: one question for each range or checkout that was named, and only when an undo was found
-            if git.is_ancestor(commit, head).and_then(Ancestry::known)? {
-                heads.push(head);
-            }
+    for u in unread {
+        // per-item: an undo that names nothing is rare
+        if !accepted(git, asked, &u.undo, undoing, holding)? {
+            out.unread.push(Unread {
+                what: format!("{}: {}", asked.label, u.why),
+                undo: Some((u.undo, start(git, first, incoming))),
+            });
         }
-        if heads.is_empty() {
-            heads.push(commit);
-        }
-    } else {
-        heads.extend(asked.parents.iter().map(String::as_str));
     }
-    let own = holder_comes_in.then_some((holding, undoing));
     for undone in live {
         // per-item: a merge meets few live undos, most of them none
-        if came_back(git, &undone, undoing, asked.commit, &heads)?
-            || accepted(git, asked, &undone, own)?
-            || meant(git, &undone, undoing, holding, holder_comes_in)?
-            || kept_by_hand(git, asked, &undone, undoing)?
+        let missing = asked.tree.map(|tree| lacks(git, &undone.revert, tree)).transpose()?;
+        if missing.as_ref().is_some_and(Vec::is_empty)
+            || back_later(git, asked, &undone, holding)?
+            || accepted(git, asked, &undone.revert, undoing, holding)?
+            || meant(git, &undone, holding, holder_comes_in)?
         {
             continue;
         }
@@ -228,7 +270,8 @@ fn one_side(
             revert: undone.revert,
             undone: undone.merge,
             subject: undone.subject,
-            branch: undone.branch,
+            lacks: missing.unwrap_or_default(),
+            from: start(git, first, incoming),
         });
     }
     Ok(())
@@ -247,10 +290,42 @@ pub fn tips(git: &Git, ranges: &[String]) -> Result<Vec<String>, String> {
         .collect()
 }
 
-/// The commands of the next step, in order, with their placeholders: the refusal is built from them, and a test runs what it prints.
+/// The commands of the next step, with their placeholders: the refusal is built from them, and a test runs what it prints.
+const STAND: &str = "git switch -c <new-name> <at>";
+const MERGE: &str = "git merge --no-ff -m \"Merge <other>\"";
 const KEEP: &str = "git revert --no-edit <undo>";
-const BEFORE: &str = "git switch -c <new-name> <merge>^1";
-const AGAIN: &str = "git merge --no-ff -m \"Merge <incoming>\" -m \"Revert-accepted: <undo>: <why>\" <incoming>";
+
+/// The commands that make a merge from `from` again with a reason for each of `undos`.
+fn accept(from: &Start, undos: &[&str]) -> String {
+    let reasons: String = undos
+        .iter()
+        .map(|undo| format!(" -m \"{ACCEPT_TRAILER} {}: <why>\"", short(undo)))
+        .collect();
+    format!("`{}` and `{}{reasons} {}`", stand(from), merge(from), short(&from.other))
+}
+
+fn stand(from: &Start) -> String {
+    STAND.replace("<at>", short(&from.at))
+}
+
+fn merge(from: &Start) -> String {
+    MERGE.replace("<other>", short(&from.other))
+}
+
+/// Where the work is missing, in words.
+fn place(lacks: &[Lacks]) -> String {
+    let Some(first) = lacks.first() else {
+        return "the merge conflicts".to_string();
+    };
+    let more = match lacks.len() {
+        1 => String::new(),
+        n => format!(", and more in {} other file(s)", n - 1),
+    };
+    match first.of {
+        0 => format!("{} is as the undo left it{more}", first.path),
+        of => format!("{} lacks {} of {of} changed lines{more}", first.path, first.lines),
+    }
+}
 
 /// The `::error::` lines for what the look found.
 pub fn lines(found: &Intake) -> Vec<String> {
@@ -258,28 +333,50 @@ pub fn lines(found: &Intake) -> Vec<String> {
         .lost
         .iter()
         .map(|l| {
-            let fill = |command: &str| {
-                command
-                    .replace("<undo>", short(&l.revert))
-                    .replace("<merge>", short(&l.intake))
-                    .replace("<incoming>", short(&l.incoming))
-            };
+            // The merge is made again once, so it names every undo that it takes in.
+            let undos: Vec<&str> = found
+                .lost
+                .iter()
+                .filter(|o| o.intake == l.intake && o.from == l.from)
+                .map(|o| o.revert.as_str())
+                .collect();
             format!(
-                "::error::merged-revert-intake: merge {} loses work: one side holds {} (\"{}\"), and the other side undid it in {}, so git leaves it out without a word. Next step, one of two. The work should stay: `{}` on the branch after the merge (a later commit counts here). Or it should go: say so in the merge itself. Go to the commit before it, `{}` (if `./dev land` or a trial made the merge, your branch is there already), and merge again with the reason, `{}`.",
+                "::error::merged-revert-intake: merge {} loses work: one side holds {} (\"{}\"), the other side undid it in {}, and git leaves it out without a word ({}). Next step, one of two. The work should stay: `{}` on your branch, after the merge (a later commit counts here). If the merge isn't on your branch (`./dev land`, a trial or `--branch` made it), make it there first: `{}` and `{} {}`. Or the work should go: make the merge with the reason, {}. Your own branch will do for the new one if it ends at that commit.",
                 if l.intake.contains(' ') { l.intake.as_str() } else { short(&l.intake) },
                 short(&l.undone),
                 l.subject,
                 short(&l.revert),
-                fill(KEEP),
-                fill(BEFORE),
-                fill(AGAIN),
+                place(&l.lacks),
+                KEEP.replace("<undo>", short(&l.revert)),
+                stand(&l.from),
+                merge(&l.from),
+                short(&l.from.other),
+                accept(&l.from, &undos),
             )
         })
         .collect();
-    if !found.unread.is_empty() {
+    let mut starts: Vec<&Start> = Vec::new();
+    for (_, from) in found.unread.iter().filter_map(|u| u.undo.as_ref()) {
+        if !starts.contains(&from) {
+            starts.push(from);
+        }
+    }
+    for from in starts {
+        let here = || found.unread.iter().filter(|u| u.undo.as_ref().is_some_and(|(_, f)| f == from));
+        let what: Vec<&str> = here().map(|u| u.what.as_str()).collect();
+        let undos: Vec<&str> = here().filter_map(|u| u.undo.as_ref()).map(|(undo, _)| undo.as_str()).collect();
         text.push(format!(
-            "::error::merged-revert-intake NOT MEASURED for: {}. Next step: run `git fetch origin` and ask again; if an undo names a commit that nobody has, merge without that undo or ask its author.",
-            found.unread.join("; ")
+            "::error::merged-revert-intake NOT MEASURED for: {}. Next step: run `git fetch origin` and ask again. If nobody has what the undo names, read the undo (`git show {}`), and when the merge may take it in, make the merge with the reason: {}.",
+            what.join("; "),
+            undos.iter().map(|u| short(u)).collect::<Vec<_>>().join(" "),
+            accept(from, &undos),
+        ));
+    }
+    let other: Vec<&str> = found.unread.iter().filter(|u| u.undo.is_none()).map(|u| u.what.as_str()).collect();
+    if !other.is_empty() {
+        text.push(format!(
+            "::error::merged-revert-intake NOT MEASURED for: {}. Next step: run `git fetch origin` and ask again.",
+            other.join("; ")
         ));
     }
     text
@@ -311,8 +408,11 @@ pub(super) fn step(git: &Git, merge: &super::Merge) -> Option<super::generator_s
 }
 
 fn data(found: &Intake) -> serde_json::Value {
-    let item = |l: &Lost| json!({"intake": l.intake, "revert": l.revert, "undone": l.undone, "subject": l.subject, "branch": l.branch});
-    json!({"lost": found.lost.iter().map(item).collect::<Vec<_>>(), "unread": found.unread})
+    let item = |l: &Lost| {
+        json!({"intake": l.intake, "revert": l.revert, "undone": l.undone, "subject": l.subject,
+            "lacks": l.lacks.iter().map(|f| json!({"path": f.path, "lines": f.lines, "of": f.of})).collect::<Vec<_>>()})
+    };
+    json!({"lost": found.lost.iter().map(item).collect::<Vec<_>>(), "unread": found.unread.iter().map(|u| &u.what).collect::<Vec<_>>()})
 }
 
 #[cfg(test)]

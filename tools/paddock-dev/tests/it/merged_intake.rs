@@ -31,6 +31,33 @@ fn commit(d: &Path, file: &str, subject: &str) {
     git(d, &["commit", "-q", "-m", subject]);
 }
 
+/// `w.txt`: thirty numbered lines, with some of them changed.
+fn numbered(d: &Path, changed: &[(usize, &str)], subject: &str) {
+    let line = |n: usize| {
+        changed
+            .iter()
+            .find(|(at, _)| *at == n)
+            .map_or(n.to_string(), |(_, text)| text.to_string())
+    };
+    let text: String = (1..=30).map(|n| format!("line {}\n", line(n))).collect();
+    std::fs::write(d.join("w.txt"), text).unwrap();
+    git(d, &["add", "--all"]);
+    git(d, &["commit", "-q", "-m", subject]);
+}
+
+/// Takes `what` in and commits what `by_hand` makes of the files, whether git found a conflict or not.
+fn merge_by_hand(d: &Path, what: &str, message: &str, by_hand: impl Fn(&Path)) {
+    let out = TestCommand::new("git")
+        .current_dir(d)
+        .args(["merge", "--no-ff", "--no-commit", what])
+        .output()
+        .unwrap();
+    assert!(matches!(out.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&out.stderr));
+    by_hand(d);
+    git(d, &["add", "--all"]);
+    git(d, &["commit", "-q", "-m", message]);
+}
+
 /// Switches to a new branch `name` that starts at `from`.
 fn start(d: &Path, name: &str, from: &str) {
     git(d, &["checkout", "-q", "-b", name, from]);
@@ -74,6 +101,12 @@ fn build(b: &Path, _: &Path) {
     // The work came back, and went again: what counts is how it ends.
     start(b, "reland-undone", "reland");
     git(b, &["revert", "--no-edit", "HEAD"]);
+    // A side branch undoes the merge, and the branch that made it takes the side branch in.
+    start(b, "off", "pre");
+    git(b, &["revert", "-m", "1", "--no-edit", "HEAD"]);
+    start(b, "takes-off", "pre");
+    commit(b, "more.txt", "feat: more");
+    merge(b, "off", "Merge off into takes-off");
     start(b, "never", "base");
     commit(b, "topic.txt", "feat: topic");
     merge(b, "main", "Merge main into never");
@@ -84,11 +117,27 @@ fn build(b: &Path, _: &Path) {
     merge(b, "fix/x", "Merge branch 'fix/x'");
     // The same, and the branch was made anew: its commits are new, so git brings all of it.
     start(b, "anew", "base");
-    std::fs::write(b.join("x.txt"), "x made anew\n").unwrap();
-    git(b, &["add", "--all"]);
-    git(b, &["commit", "-q", "-m", "feat: x, made anew"]);
+    commit(b, "x.txt", "feat: x, made anew");
     start(b, "made-anew", "lost");
-    merge(b, "anew", "Merge branch 'fix/x'");
+    merge(b, "anew", "Merge branch 'any name'");
+    // Another branch of the same name brings something else.
+    start(b, "namesake", "base");
+    commit(b, "z.txt", "feat: z");
+    start(b, "same-name", "lost");
+    merge(b, "namesake", "Merge branch 'fix/x'");
+    // Main undid the merge twice, and the branch takes back one of the undos.
+    start(b, "hot", "m");
+    commit(b, "hot.txt", "feat: hot");
+    git(b, &["cherry-pick", "r"]);
+    git(b, &["tag", "r2"]);
+    start(b, "twice-main", "main");
+    merge(b, "hot", "Merge branch 'hot'");
+    start(b, "twice", "pre");
+    merge(b, "twice-main", "Merge main into twice");
+    for (name, undo) in [("twice-first", "r"), ("twice-second", "r2")] {
+        start(b, name, "twice");
+        git(b, &["revert", "--no-edit", undo]);
+    }
 
     // The undone work is two files, and whoever takes main in puts both back in the merge itself, or only one.
     start(b, "two", "base");
@@ -104,6 +153,90 @@ fn build(b: &Path, _: &Path) {
         git(b, &[&["checkout", "two", "--"], back].concat());
         git(b, &["commit", "-q", "-m", &format!("Merge main into {name}")]);
     }
+
+    // The work is one line of a long file. Main undid it and changed the file elsewhere, and so did the branch.
+    start(b, "w-base", "base");
+    numbered(b, &[], "feat: w");
+    start(b, "w-fix", "w-base");
+    numbered(b, &[(3, "WORK")], "feat: work");
+    start(b, "w-main", "w-base");
+    merge(b, "w-fix", "Merge branch 'w-fix'");
+    git(b, &["revert", "-m", "1", "--no-edit", "HEAD"]);
+    numbered(b, &[(25, "main")], "feat: main's line");
+    start(b, "same-file", "w-fix");
+    numbered(b, &[(3, "WORK"), (14, "topic")], "feat: the branch's line");
+    merge(b, "w-main", "Merge main into same-file");
+    start(b, "line-added", "w-fix");
+    commit(b, "topic.txt", "feat: topic");
+    let and = |more: &'static str| {
+        move |d: &Path| {
+            let text = std::fs::read_to_string(d.join("w.txt")).unwrap();
+            std::fs::write(d.join("w.txt"), text + more).unwrap();
+        }
+    };
+    merge_by_hand(b, "w-main", "Merge main into line-added", and("more\n"));
+    // Both changed line 25: whoever solves that conflict keeps both, and line 3 is gone or put back.
+    for (name, third) in [("conflict-lost", "3"), ("conflict-kept", "WORK")] {
+        start(b, name, "w-fix");
+        numbered(b, &[(3, "WORK"), (25, "topic")], "feat: the branch's line 25");
+        merge_by_hand(
+            b,
+            "w-main",
+            &format!("Merge main into {name}\n\nHunks-dropped: w.txt: {name}"),
+            |d| {
+                let text: String = (1..=30)
+                    .map(|n| match n {
+                        3 => format!("line {third}\n"),
+                        25 => "line topic\nline main\n".to_string(),
+                        n => format!("line {n}\n"),
+                    })
+                    .collect();
+                std::fs::write(d.join("w.txt"), text).unwrap();
+            },
+        );
+    }
+    // The work stays, and its file gets another name.
+    for (name, text) in [("renamed-kept", "WORK"), ("renamed-lost", "3")] {
+        start(b, name, "w-fix");
+        commit(b, "topic.txt", "feat: topic");
+        let said = format!("Merge main into {name}\n\nHunks-dropped: w.txt: {name}\nReverted: moved.txt: {name}");
+        merge_by_hand(b, "w-main", &said, |d| {
+            std::fs::remove_file(d.join("w.txt")).unwrap();
+            let changed = |n: usize| match n {
+                3 => text.to_string(),
+                25 => "main".to_string(),
+                n => n.to_string(),
+            };
+            let all: String = (1..=30).map(|n| format!("line {}\n", changed(n))).collect();
+            std::fs::write(d.join("moved.txt"), all).unwrap();
+        });
+    }
+    // The work is that a line goes, and that a file goes.
+    start(b, "w-less", "w-base");
+    git(b, &["rm", "-q", "base.txt"]);
+    let without: String = (1..=30).filter(|n| *n != 3).map(|n| format!("line {n}\n")).collect();
+    std::fs::write(b.join("w.txt"), without).unwrap();
+    git(b, &["add", "--all"]);
+    git(b, &["commit", "-q", "-m", "feat: less"]);
+    start(b, "less-main", "w-base");
+    merge(b, "w-less", "Merge branch 'w-less'");
+    git(b, &["revert", "-m", "1", "--no-edit", "HEAD"]);
+    start(b, "less", "w-less");
+    commit(b, "topic.txt", "feat: topic");
+    merge(b, "less-main", "Merge main into less");
+
+    // An item branch, and a side branch of it: the side branch undoes a landing on purpose, or goes on from a landing that main undid.
+    start(b, "item-main", "m");
+    commit(b, "i.txt", "feat: item");
+    start(b, "part", "m");
+    git(b, &["revert", "-m", "1", "--no-edit", "m"]);
+    start(b, "item-undoes", "item-main");
+    merge(b, "part", "Merge part into item-undoes");
+    start(b, "goes-on", "m");
+    commit(b, "more.txt", "feat: more");
+    start(b, "item-loses", "main");
+    commit(b, "i.txt", "feat: item");
+    merge(b, "goes-on", "Merge goes-on into item-loses");
 
     // A branch merges a side branch, undoes that merge, and merges the side branch again, once and twice.
     start(b, "side", "base");
@@ -169,6 +302,9 @@ fn build(b: &Path, _: &Path) {
     let next = git(b, &["rev-parse", "l-next"]);
     start(b, "l-undo-takes-main", "l-undo");
     merge(b, "l-next", &lands(&next, "l-undo-takes-main"));
+    // `./dev land` prepares the undo behind another landing, which main doesn't have yet.
+    start(b, "l-prepared", "l-undo");
+    merge(b, "l-next", &lands(&next, "l-prepared"));
     // The undo is landed, main goes on with another landing, and the branch whose work it was takes main in.
     start(b, "l-later", "base");
     commit(b, "later2.txt", "feat: later");
@@ -225,7 +361,8 @@ fn check(d: &Path, main: &str, tip: &str, args: &[&str]) -> (i32, String) {
     (out.status.code().unwrap(), text)
 }
 
-/// One shape: the branch, what origin's main is, the merges it adds, how many of them lose work, and whether `x.txt`, the work, is there.
+/// One shape: the branch, what origin's main is, the merges it adds, how many of them lose work, and whether the work (`x.txt`, or a line
+/// `WORK`) is there.
 struct Shape {
     tip: &'static str,
     main: &'static str,
@@ -283,10 +420,35 @@ const SHAPES: &[Shape] = &[
     shape(
         "made-anew",
         "main",
-        &["lost", "made-anew"],
+        &["lost"],
         0,
         true,
         "the branch was made anew, so its merge brings the work",
+    ),
+    shape(
+        "same-name",
+        "main",
+        &["lost"],
+        1,
+        false,
+        "a branch of the same name brought something else",
+    ),
+    shape("twice", "twice-main", &["twice"], 1, false, "main undid it twice"),
+    shape(
+        "twice-first",
+        "twice-main",
+        &["twice"],
+        0,
+        true,
+        "one of two equal undos is taken back",
+    ),
+    shape(
+        "twice-second",
+        "twice-main",
+        &["twice"],
+        0,
+        true,
+        "the other of two equal undos is taken back",
     ),
     shape(
         "by-hand",
@@ -303,6 +465,94 @@ const SHAPES: &[Shape] = &[
         1,
         true,
         "only one of the two files was put back",
+    ),
+    shape(
+        "same-file",
+        "w-main",
+        &["same-file"],
+        1,
+        false,
+        "both sides changed the file elsewhere, and git merged it",
+    ),
+    shape(
+        "line-added",
+        "w-main",
+        &["line-added"],
+        1,
+        false,
+        "whoever made the merge added a line elsewhere in the file",
+    ),
+    shape(
+        "conflict-lost",
+        "w-main",
+        &["conflict-lost"],
+        1,
+        false,
+        "a conflict elsewhere in the file was solved",
+    ),
+    shape(
+        "conflict-kept",
+        "w-main",
+        &["conflict-kept"],
+        0,
+        true,
+        "a conflict elsewhere in the file was solved, and the work put back",
+    ),
+    shape(
+        "renamed-kept",
+        "w-main",
+        &["renamed-kept"],
+        0,
+        true,
+        "the work was put back in a file of another name",
+    ),
+    shape(
+        "renamed-lost",
+        "w-main",
+        &["renamed-lost"],
+        1,
+        false,
+        "the file got another name, without the work",
+    ),
+    shape(
+        "less",
+        "less-main",
+        &["less"],
+        1,
+        false,
+        "the work took a line and a file out, and both are back",
+    ),
+    shape(
+        "item-undoes",
+        "m",
+        &["item-undoes"],
+        0,
+        false,
+        "meant: a side branch undoes a landing that main still has",
+    ),
+    shape(
+        "item-loses",
+        "main",
+        &["item-loses"],
+        1,
+        false,
+        "a side branch goes on from a landing that main undid",
+    ),
+    shape(
+        "l-prepared",
+        "l-m",
+        &["l-prepared"],
+        0,
+        false,
+        "meant: prepared behind a landing that main doesn't have yet",
+    ),
+    shape(
+        "takes-off",
+        "base",
+        &["pre", "takes-off"],
+        1,
+        false,
+        "known: a side branch undid what this branch had merged, on purpose or not",
     ),
     shape("again", "base", &["again"], 1, false, "undone here and merged again"),
     shape(
@@ -396,9 +646,10 @@ fn every_way_to_ask_gives_the_same_answer_for_every_shape() {
             let one = usize::from(s.lost > 0 && !(*m == "pre" && s.tip != "pre"));
             ask("one", &[m], one);
         }
-        let there = d.path().join("x.txt").try_exists().unwrap();
+        let work_in = |f: &str| std::fs::read_to_string(d.path().join(f)).is_ok_and(|text| text.contains("WORK"));
+        let there = d.path().join("x.txt").try_exists().unwrap() || work_in("w.txt") || work_in("moved.txt");
         if there != s.there {
-            wrong.push(format!("{} ({}): x.txt there: {there}", s.tip, s.why));
+            wrong.push(format!("{} ({}): the work is there: {there}", s.tip, s.why));
         }
     }
     assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
@@ -417,18 +668,18 @@ fn a_refusal_names_the_merge_the_undo_and_what_it_undid() {
     }
 }
 
-/// The commands between backquotes in the refusal of `tip`, with its placeholders filled in.
-fn way_out(d: &Path, main: &str, tip: &str) -> Vec<Vec<String>> {
-    let (code, text) = check(d, main, tip, &[tip]);
-    assert_eq!(code, 5, "{text}");
-    let line = text.lines().find(|l| l.contains(ERROR)).unwrap();
-    let commands: Vec<Vec<String>> = line
-        .split('`')
+/// The `git` commands between backquotes in the line of `text` that refuses, with their placeholders filled in.
+fn commands(text: &str) -> Vec<Vec<String>> {
+    let line = text
+        .lines()
+        .find(|l| l.contains(ERROR))
+        .unwrap_or_else(|| panic!("no refusal: {text}"));
+    line.split('`')
         .skip(1)
         .step_by(2)
         .filter_map(|c| c.strip_prefix("git "))
         .map(|c| {
-            let c = c.replace("<new-name>", &format!("{tip}-new")).replace("<why>", "it is meant");
+            let c = c.replace("<new-name>", "new").replace("<why>", "it is meant");
             let mut words = Vec::new();
             for (i, part) in c.split('"').enumerate() {
                 if i % 2 == 1 {
@@ -439,63 +690,205 @@ fn way_out(d: &Path, main: &str, tip: &str) -> Vec<Vec<String>> {
             }
             words
         })
-        .collect();
-    assert_eq!(commands.len(), 3, "keep it; or go back and merge again: {line}");
-    commands
+        .collect()
 }
 
-fn follow(d: &Path, command: &[String]) {
-    git(d, &command.iter().map(String::as_str).collect::<Vec<_>>());
-}
-
-const RED: [(&str, &str); 5] = [
-    ("main", "lost"),
-    ("main", "bystander"),
-    ("base", "again"),
-    ("x-main", "main-again"),
-    ("l-later", "l-goes-on"),
-];
-
-/// The way to keep the work, as the refusal prints it: the work is there again, and every way to ask lets the branch go on.
-#[test]
-fn the_named_way_to_keep_the_work_brings_it_back() {
-    for (main, tip) in RED {
-        let d = repo();
-        let keep = &way_out(d.path(), main, tip)[0];
-        follow(d.path(), keep);
-        assert!(d.path().join("x.txt").try_exists().unwrap(), "{tip}: the work is back");
-        let head = git(d.path(), &["rev-parse", "HEAD"]);
-        let (code, text) = check(d.path(), main, &head, &["--range", &format!("{main}..{head}")]);
-        assert_eq!(code, 0, "{tip}: {text}");
-        let (code, text) = check(d.path(), main, &head, &[tip]);
-        assert_eq!(code, 0, "{tip}: {text}");
+fn follow(d: &Path, commands: &[Vec<String>]) {
+    for command in commands {
+        git(d, &command.iter().map(String::as_str).collect::<Vec<_>>());
     }
 }
 
-/// The way to say "meant", as the refusal prints it: the merge is made again with the reason, and passes. When main goes on afterwards,
-/// the next merge of it, which `./dev land` makes and can't give a reason, passes too: both sides hold the undo by then.
+/// A refusal's commands: keep the work on a branch that has the merge; make the merge first and keep it; or make it with the reason.
+struct Ways {
+    keep: Vec<Vec<String>>,
+    make: Vec<Vec<String>>,
+    accept: Vec<Vec<String>>,
+}
+
+fn ways(text: &str) -> Ways {
+    let all = commands(text);
+    let [keep, stand, make, stand_too, accept] = &all[..] else {
+        panic!("five commands, not {all:?}: {text}");
+    };
+    Ways {
+        keep: vec![keep.clone()],
+        make: vec![stand.clone(), make.clone(), keep.clone()],
+        accept: vec![stand_too.clone(), accept.clone()],
+    }
+}
+
+/// Every form in which work is refused: what origin's main is, the branch, and how it was asked.
+const RED: [(&str, &str, &[&str]); 9] = [
+    ("main", "lost", &["lost"]),
+    ("main", "bystander", &["bystander"]),
+    ("base", "again", &["again"]),
+    ("x-main", "main-again", &["main-again"]),
+    ("l-later", "l-goes-on", &["l-goes-on"]),
+    ("main", "item-loses", &["item-loses"]),
+    ("w-main", "conflict-lost", &["conflict-lost"]),
+    // Not merged yet, the branch into main as a trial asks it, and main into the branch as `./dev land` merges.
+    ("main", "goes-on", &["--branch", "goes-on", "--target", "main"]),
+    ("main", "goes-on", &["--branch", "main", "--target", "goes-on"]),
+];
+
+/// Every form lets the branch at `HEAD` go on: its range, main into it, and it into main.
+fn goes_on(d: &Path, main: &str, what: &str) {
+    let head = git(d, &["rev-parse", "HEAD"]);
+    for args in [
+        vec!["--range".to_string(), format!("{main}..{head}")],
+        ["--branch", main, "--target", &head].map(String::from).to_vec(),
+        ["--branch", &head, "--target", main].map(String::from).to_vec(),
+    ] {
+        let (code, text) = check(d, main, &head, &args.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(code, 0, "{what}, {args:?}: {text}");
+    }
+}
+
+/// The way to keep the work, as each refusal prints it: the work is there again, and every way to ask lets the branch go on.
 #[test]
-fn the_named_way_to_say_that_it_is_meant_lets_the_branch_land() {
-    for (main, tip) in RED {
+fn the_named_way_to_keep_the_work_brings_it_back() {
+    let there = |d: &Path| {
+        d.join("x.txt").try_exists().unwrap() || std::fs::read_to_string(d.join("w.txt")).is_ok_and(|text| text.contains("WORK"))
+    };
+    for (main, tip, ask) in RED {
         let d = repo();
         let d = d.path();
-        let steps = way_out(d, main, tip);
-        follow(d, &steps[1]);
-        follow(d, &steps[2]);
+        let (code, text) = check(d, main, tip, ask);
+        assert_eq!(code, 5, "{ask:?}: {text}");
+        let ways = ways(&text);
+        // Making the merge again meets the same conflict, which whoever does it solves again.
+        if tip != "conflict-lost" {
+            follow(d, &ways.make);
+            assert!(there(d), "{ask:?}: the work is back");
+            goes_on(d, main, &format!("{ask:?}, made first"));
+        }
+        if ask == [tip] {
+            git(d, &["checkout", "-q", "--detach", tip]);
+            follow(d, &ways.keep);
+            assert!(there(d), "{ask:?}: the work is back");
+            goes_on(d, main, &format!("{ask:?}, kept"));
+            let head = git(d, &["rev-parse", "HEAD"]);
+            let (code, text) = check(d, main, &head, &[tip]);
+            assert_eq!(code, 0, "{tip}: {text}");
+        }
+    }
+}
+
+/// The way to say "meant", as each refusal prints it: the merge is made with the reason, and passes. When main goes on afterwards, the next
+/// merge of it, which `./dev land` makes and can't give a reason, passes too: both sides hold the undo by then.
+#[test]
+fn the_named_way_to_say_that_it_is_meant_lets_the_branch_land() {
+    for (main, tip, ask) in RED.into_iter().filter(|(_, tip, _)| *tip != "conflict-lost") {
+        let d = repo();
+        let d = d.path();
+        let (code, text) = check(d, main, tip, ask);
+        assert_eq!(code, 5, "{ask:?}: {text}");
+        follow(d, &ways(&text).accept);
         let head = git(d, &["rev-parse", "HEAD"]);
-        let (code, text) = check(d, main, &head, &["--range", &format!("{main}..{head}")]);
-        assert_eq!(code, 0, "{tip}: {text}");
         let (code, text) = check(d, main, &head, &[&head]);
-        assert_eq!(code, 0, "{tip}: {text}");
+        assert_eq!(code, 0, "{ask:?}: {text}");
+        goes_on(d, main, &format!("{ask:?}"));
         git(d, &["checkout", "-q", "--detach", main]);
         commit(d, "newer.txt", "feat: newer on main");
         let newer = git(d, &["rev-parse", "HEAD"]);
         git(d, &["checkout", "-q", "--detach", &head]);
         merge(d, &newer, &lands(&newer, tip));
-        let head = git(d, &["rev-parse", "HEAD"]);
-        let (code, text) = check(d, &newer, &head, &["--range", &format!("{newer}..{head}")]);
-        assert_eq!(code, 0, "{tip}, after main went on: {text}");
+        goes_on(d, &newer, &format!("{ask:?}, after main went on"));
     }
+}
+
+/// A trial makes the merge itself, on main: the refusal leads the branch out, and the trial's next merge of it passes.
+#[test]
+fn the_ways_out_work_for_a_merge_that_a_trial_made() {
+    for keep in [true, false] {
+        let d = repo();
+        let d = d.path();
+        git(d, &["update-ref", "refs/remotes/origin/main", "main"]);
+        start(d, "trial", "main");
+        merge(d, "goes-on", "Merge goes-on into trial");
+        let refused = paddock_dev::merge_check::check_synthetic(d, "trial").unwrap_err();
+        let ways = ways(&refused);
+        follow(d, if keep { &ways.make } else { &ways.accept });
+        assert_eq!(d.join("x.txt").try_exists().unwrap(), keep, "{refused}");
+        start(d, "trial-again", "main");
+        merge(d, "new", "Merge new into trial-again");
+        paddock_dev::merge_check::check_synthetic(d, "trial-again").unwrap();
+    }
+}
+
+/// A reason holds for the branch that gave it: when that branch has landed, its merge is on main's own line, and the next branch that holds
+/// the undone work is asked all the same, in every direction.
+#[test]
+fn the_reason_of_a_landed_branch_does_not_speak_for_the_next_one() {
+    let d = repo();
+    let d = d.path();
+    let undo = git(d, &["rev-parse", "r"]);
+    start(d, "landed", "bystander^1");
+    merge(
+        d,
+        "main",
+        &format!("Merge main into landed\n\nRevert-accepted: {undo}: it is meant"),
+    );
+    let (code, text) = check(d, "main", "landed", &["landed"]);
+    assert_eq!(code, 0, "the control: {text}");
+    for (branch, target) in [("goes-on", "landed"), ("landed", "goes-on")] {
+        let (code, text) = check(d, "landed", "goes-on", &["--branch", branch, "--target", target]);
+        assert_eq!(code, 5, "{branch} into {target}: {text}");
+    }
+}
+
+/// Work that is back on another branch is not back on this one: a range is judged by its own tip, whatever is checked out and whatever
+/// other range is asked about in the same call.
+#[test]
+fn work_that_is_back_elsewhere_does_not_count_for_a_range() {
+    let d = repo();
+    for (checkout, args) in [
+        ("lost", &["--range", "main..lost"][..]),
+        ("reland", &["--range", "main..lost"]),
+        ("lost", &["--range", "main..lost", "--range", "main..reland"]),
+    ] {
+        let (code, text) = check(d.path(), "main", checkout, args);
+        assert_eq!(code, 5, "{checkout} checked out, {args:?}: {text}");
+    }
+    let (code, text) = check(d.path(), "main", "lost", &["--range", "main..reland"]);
+    assert_eq!(code, 0, "{text}");
+}
+
+/// An undo on main that names nothing would stop every branch: a reason in the merge ends that, as the text says, and only for that undo.
+#[test]
+fn a_reason_answers_an_undo_that_cannot_be_read() {
+    let d = repo();
+    let d = d.path();
+    let (code, text) = check(d, "u-main", "unread", &["unread"]);
+    assert_eq!(code, 6, "{text}");
+    let steps = commands(&text);
+    let [fetch, show, stand, accept] = &steps[..] else {
+        panic!("four commands, not {steps:?}: {text}");
+    };
+    assert_eq!(fetch.join(" "), "fetch origin");
+    follow(d, &[show.clone(), stand.clone(), accept.clone()]);
+    goes_on(d, "u-main", "with the reason");
+    let head = git(d, &["rev-parse", "HEAD"]);
+    let (code, text) = check(d, "u-main", &head, &[&head]);
+    assert_eq!(code, 0, "{text}");
+    let other = git(d, &["rev-parse", "--short=9", "r"]);
+    git(d, &["checkout", "-q", "--detach", "unread^1"]);
+    git(
+        d,
+        &[
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            "Merge main",
+            "-m",
+            &format!("Revert-accepted: {other}: another undo"),
+            "u-main",
+        ],
+    );
+    let (code, text) = check(d, "u-main", "HEAD", &["HEAD"]);
+    assert_eq!(code, 6, "{text}");
 }
 
 /// An undo whose commit this clone doesn't have is NOT MEASURED in every way to ask, never a pass (ER-33).

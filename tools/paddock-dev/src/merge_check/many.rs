@@ -14,6 +14,7 @@
 //! for any number of merges (rule 85).
 
 use super::{CliError, Exit, Finding, Git, Kind, Merge, Outcome, Report, Request, analyze, json, merged_intake, not_measured, resolve};
+use std::collections::HashSet;
 use std::path::Path;
 
 /// How many merges are measured at once.
@@ -134,13 +135,14 @@ pub fn check_many(root: &Path, ranges: &[String], commits: &[String]) -> Result<
     let git = Git::new(root);
     let gap = |why: String| CliError::new(Exit::NotMeasured, not_measured(&why));
     let mut merges: Vec<String> = Vec::new();
-    // Work that a merge lost may be back at the head: the tip of a range, or the checkout for a merge that is given by name.
-    let mut heads = merged_intake::tips(&git, ranges).map_err(gap)?;
-    heads.extend(git.commit_id("HEAD").map_err(gap)?);
+    // Work that a merge lost may be back later: at the tips of the ranges, or in the checkout for a merge that is given by name only.
+    let tips = merged_intake::tips(&git, ranges).map_err(gap)?;
+    let checkout: Vec<String> = git.commit_id("HEAD").map_err(gap)?.into_iter().collect();
     if !ranges.is_empty() {
         let main = main_commit(&git).map_err(gap)?;
         merges.extend(merges_not_in(&git, &main, ranges).map_err(gap)?);
     }
+    let of_a_range: HashSet<String> = merges.iter().cloned().collect();
     for c in commits {
         if !merges.contains(c) {
             merges.push(c.clone());
@@ -155,9 +157,15 @@ pub fn check_many(root: &Path, ranges: &[String], commits: &[String]) -> Result<
         .chunks(LANES)
         // per-item: each merge is its own measurement with its own `Git`; LANES of them run at once
         .flat_map(|chunk| {
-            let heads = &heads;
+            let heads = |c: &String| if of_a_range.contains(c) { &tips[..] } else { &checkout[..] };
             std::thread::scope(|s| {
-                let handles: Vec<_> = chunk.iter().map(|c| s.spawn(move || measure_one(root, c, heads))).collect();
+                let handles: Vec<_> = chunk
+                    .iter()
+                    .map(|c| {
+                        let heads = heads(c);
+                        s.spawn(move || measure_one(root, c, heads))
+                    })
+                    .collect();
                 handles
                     .into_iter()
                     .zip(chunk)

@@ -56,6 +56,7 @@ pub(crate) mod reverted_base;
 mod steps;
 pub(crate) mod testnames;
 pub mod tool_merge;
+mod undone_work;
 mod whole_file;
 pub use command::{command, command_json};
 pub use many::{check_many, main_commit, merges_not_in};
@@ -191,12 +192,13 @@ impl Merge {
         self
     }
 
-    /// What [`merged_intake`] is asked about this merge; `heads` are the heads of the branches it is on.
+    /// What [`merged_intake`] is asked about this merge; `heads` are the heads of the branches it is on. A merge that conflicts has no tree.
     fn asked<'a>(&'a self, heads: &'a [String]) -> merged_intake::Asked<'a> {
         merged_intake::Asked {
             label: &self.label,
             parents: &self.parents,
             commit: self.commit.as_deref(),
+            tree: Some(self.tree.as_str()).filter(|t| !t.is_empty()),
             heads,
         }
     }

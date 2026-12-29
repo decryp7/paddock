@@ -5,7 +5,8 @@
 //! - a revert without that line, `Revert "<subject>"` (a hand-made pull-out): the commit whose subject is exactly `<subject>`
 //!   (the newest one before it) is the undone one; if none can be found it is said as not read, never silence (ER-33).
 //!
-//! An undo that is itself undone (however deep) is not live, and neither is one after which the work came in anew ([`brings_anew`]).
+//! An undo that is itself undone (however deep) is not live. Whether the work is there all the same is asked of the files
+//! ([`super::undone_work`]), not here.
 //! A live undo counts when the member holds a commit of the undone work. An undone commit that is not a merge says nothing: every
 //! branch holds such a commit, so history can't tell whether its loss is meant.
 
@@ -113,10 +114,7 @@ fn live_reverts(edges: &[(String, String)]) -> Vec<(String, String)> {
 /// One commit, as [`log`] reads it.
 struct Commit {
     sha: String,
-    parents: Vec<String>,
     message: String,
-    /// The trailer block git read from the message ([`TRAILERS_FORMAT`]).
-    trailers: String,
 }
 
 /// The full commit id `name` stands for (a full or abbreviated sha), `None` when this clone has no such commit; any other git
@@ -144,37 +142,18 @@ fn subject_and_trailers(git: &Git, sha: &str) -> Result<(String, String), String
     Ok((subject.trim().to_string(), block.to_string()))
 }
 
-/// What a merge brought in, and where to.
-struct Work {
-    /// The parent that was there before: what an undo of the merge goes back to.
-    kept: String,
-    /// The parent that came in.
-    side: String,
-    /// The branch that came in.
-    branch: String,
-}
-
-/// What the merge with these `parents`, `subject` and `trailers` brought in. `kept` is the parent that an undo of it went back to, when
-/// git's line names one (`git revert -m`). Otherwise it is the first, except for a merge of main into a branch, the way `./dev land`
-/// makes them: there the branch came in, and main was there before.
-fn work_of(parents: &[String], subject: &str, trailers: &str, kept: Option<&str>) -> Option<Work> {
+/// The parent of the merge with these `parents`, `subject` and `trailers` that was there before: what an undo of the merge goes back to. It is
+/// `named` when git's line in the undo names one (`git revert -m`). Otherwise it is the first, except for a merge of main into a branch, the
+/// way `./dev land` makes them: there the branch came in, and main was there before. `None`: a merge of more than two parents.
+fn kept_parent(parents: &[String], subject: &str, trailers: &str, named: Option<&str>) -> Option<String> {
     let [first, second] = parents else { return None };
-    let named = merge_member(subject, trailers).branch;
-    let into = subject
-        .rsplit_once(" into ")
-        .filter(|_| matches!(named.as_str(), "main" | "origin/main"))
-        .map(|(_, branch)| branch.trim().to_string());
-    let (kept, side, branch) = match (into, kept) {
-        (Some(branch), None) => (second, first, branch),
-        (Some(branch), Some(k)) if k == second => (second, first, branch),
-        (None, Some(k)) if k == second => (second, first, named),
-        _ => (first, second, named),
+    let takes_main_in = || subject.contains(" into ") && matches!(merge_member(subject, trailers).branch.as_str(), "main" | "origin/main");
+    let kept = match named {
+        Some(parent) => parent,
+        None if takes_main_in() => second,
+        None => first,
     };
-    Some(Work {
-        kept: kept.clone(),
-        side: side.clone(),
-        branch,
-    })
+    Some(kept.to_string())
 }
 
 /// The parent that the undo of `merge` with this `message` went back to: git's `This reverts commit <merge>, reversing changes made to
@@ -216,91 +195,61 @@ pub(super) struct LiveRevert {
     pub revert: String,
     /// The undone merge's subject.
     pub subject: String,
-    /// The branch the undone merge brought in.
-    pub branch: String,
-    /// The parent of the merge that the undo went back to.
-    pub kept: String,
-}
-
-/// The merges in `commits` (`git log` arguments that name them) that bring the work of `undone` in anew: a merge of the branch of that
-/// name whose side holds none of the undone commits, so it was made anew and git takes all of it. A merge of the same old commits brings
-/// back nothing: for git they are merged already.
-fn brings_anew(git: &Git, undone: &LiveRevert, merges: &[Commit]) -> Result<bool, String> {
-    for c in merges {
-        let subject = c.message.lines().next().unwrap_or("");
-        let Some(work) = work_of(&c.parents, subject, &c.trailers, None) else {
-            continue;
-        };
-        // per-item: asked only for a merge of the same branch after its undo, of which there are few
-        if c.sha != undone.merge && work.branch == undone.branch && !holds(git, &undone.merge, &undone.kept, &work.side)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// Whether the work of `undone` is back in one of `heads`, by a commit that `before` lacks: an undo of the undo that nothing undid
-/// again, or, among the merges after `merge`, one that brings the work in anew.
-pub(super) fn came_back(git: &Git, undone: &LiveRevert, before: &str, merge: Option<&str>, heads: &[&str]) -> Result<bool, String> {
-    if reapplied_in(git, &undone.revert, before, heads)? {
-        return Ok(true);
-    }
-    let Some(merge) = merge else { return Ok(false) };
-    brings_anew(git, undone, &log(git, &[&["--merges"], heads, &[&format!("^{merge}")]].concat())?)
-}
-
-/// Whether one of `heads` holds a commit that undoes `revert`, that `after` lacks and that nothing undid again.
-fn reapplied_in(git: &Git, revert: &str, after: &str, heads: &[&str]) -> Result<bool, String> {
-    let (says, not) = (format!("This reverts commit {revert}"), format!("^{after}"));
-    let hits = git.text(&[&["log", "--format=%H", "--fixed-strings", "--grep", &says], heads, &[&not]].concat())?;
-    for hit in hits.lines() {
-        // per-item: one question for each undo of an undo, of which there are few; it ends, since a commit is undone only by a later one
-        if !reapplied_in(git, hit.trim(), after, heads)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// The commits that `git log` lists for `revs`, newest first.
 fn log(git: &Git, revs: &[&str]) -> Result<Vec<Commit>, String> {
-    let format = format!("--format=%H%x00%P%x00{TRAILERS_FORMAT}%x00%B%x01");
-    let text = git.text(&[&["log", &format], revs].concat())?;
+    let text = git.text(&[&["log", "--format=%H%x00%B%x01"], revs].concat())?;
     Ok(text
         .split('\u{1}')
         .filter_map(|rec| {
-            let mut f = rec.trim_start().splitn(4, '\0');
-            let (sha, parents, block, body) = (f.next()?, f.next()?, f.next()?, f.next()?);
+            let (sha, message) = rec.trim_start().split_once('\0')?;
             Some(Commit {
                 sha: sha.to_string(),
-                parents: parents.split_whitespace().map(str::to_string).collect(),
-                message: body.to_string(),
-                trailers: block.to_string(),
+                message: message.to_string(),
             })
         })
         .collect())
 }
 
-/// The live undos in `member..target` of merges whose work `member` holds, oldest undo first, and the undos that could not be read (what
-/// they undid is not in this clone): a caller has to say those (ER-33).
-pub(super) fn look(git: &Git, target: &str, member: &str) -> Result<(Vec<LiveRevert>, Vec<String>), String> {
+/// An undo that could not be read: what it undid is not in this clone, or can't be told.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Unread {
+    /// The undo.
+    pub undo: String,
+    /// What is not known of it.
+    pub why: String,
+}
+
+/// The live undos in `member..target` of merges whose work `member` holds, oldest undo first, and the undos that could not be read: a caller
+/// has to say those (ER-33).
+pub(super) fn look(git: &Git, target: &str, member: &str) -> Result<(Vec<LiveRevert>, Vec<Unread>), String> {
     if git.is_shallow()? {
         return Err("this clone is shallow, so the history that shows a revert may be missing (run `git fetch --unshallow`)".into());
     }
     let commits = log(git, &[&format!("{member}..{target}")])?;
     let mut edges = Vec::new();
     let mut unresolved = Vec::new();
+    let mut unread = |undo: &str, why: String| {
+        unresolved.push(Unread {
+            undo: undo.to_string(),
+            why,
+        });
+    };
     for c in &commits {
         for name in trailer_targets(&c.message) {
             match resolve(git, &name)? {
                 Some(full) => edges.push((c.sha.clone(), full)),
-                None => unresolved.push(format!("{} reverts {name}, which this clone does not have", short(&c.sha))),
+                None => unread(&c.sha, format!("{} reverts {name}, which this clone does not have", short(&c.sha))),
             }
         }
         if let Some(s) = subject_target(&c.message) {
             match by_subject(git, &c.sha, &s)? {
                 Some(full) => edges.push((c.sha.clone(), full)),
-                None => unresolved.push(format!("{} reverts \"{s}\", and no commit has exactly that subject", short(&c.sha))),
+                None => unread(
+                    &c.sha,
+                    format!("{} reverts \"{s}\", and no commit has exactly that subject", short(&c.sha)),
+                ),
             }
         }
     }
@@ -308,10 +257,10 @@ pub(super) fn look(git: &Git, target: &str, member: &str) -> Result<(Vec<LiveRev
         if let Some(name) = pull_subject_branch(&c.message) {
             match pulled_merge(git, &c.sha, &name)? {
                 Some(full) => edges.push((c.sha.clone(), full)),
-                None => unresolved.push(format!(
-                    "{} pulls {name}, and no merge of it is on the line before it",
-                    short(&c.sha)
-                )),
+                None => unread(
+                    &c.sha,
+                    format!("{} pulls {name}, and no merge of it is on the line before it", short(&c.sha)),
+                ),
             }
         }
     }
@@ -328,24 +277,15 @@ pub(super) fn look(git: &Git, target: &str, member: &str) -> Result<(Vec<LiveRev
             continue; // not a merge: nothing was brought in
         }
         let (subject, block) = subject_and_trailers(git, &merge)?;
-        let kept = went_back_to(&commits[at].message, &merge, &parents);
-        let Some(work) = work_of(&parents, &subject, &block, kept) else {
-            unresolved.push(format!(
-                "{} undoes {}, a merge of more than two parents",
-                short(&revert),
-                short(&merge)
-            ));
+        let named = went_back_to(&commits[at].message, &merge, &parents);
+        let Some(kept) = kept_parent(&parents, &subject, &block, named) else {
+            let why = format!("{} undoes {}, a merge of more than two parents", short(&revert), short(&merge));
+            unread(&revert, why);
             continue;
         };
-        let undone = LiveRevert {
-            merge,
-            revert,
-            subject,
-            branch: work.branch,
-            kept: work.kept,
-        };
-        if holds(git, &undone.merge, &undone.kept, member)? && !brings_anew(git, &undone, &commits[..at])? {
-            found.push(undone);
+        // per-item: two counts for each live undo, of which there are few
+        if holds(git, &merge, &kept, member)? {
+            found.push(LiveRevert { merge, revert, subject });
         }
     }
     Ok((found, unresolved))
