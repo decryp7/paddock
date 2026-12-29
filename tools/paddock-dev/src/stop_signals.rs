@@ -275,8 +275,9 @@ mod tests {
         {
             drop(later);
             stop_this_process();
-            // conformance: hang-guard — the stop ends this process, with nobody left to hear it; HANG_GUARD when it does not
-            std::thread::sleep(paddock_testkit::HANG_GUARD);
+            // The stop ends this process, with nobody left to hear it.
+            let (_open, never) = std::sync::mpsc::channel::<()>();
+            paddock_testkit::wait::recv("the stop to end this process", &never);
         }
     }
 
