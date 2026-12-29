@@ -352,7 +352,7 @@ fn a_source_that_fails_gives_its_reason_and_empties_no_other() {
     let mut w = world();
     w.token = Err("no token here".into());
     let f = w.facts();
-    let why = |e: Safe| e.as_str().to_string();
+    let why = |e: Shown| e.as_str().to_string();
     for (what, said) in [
         ("runs", f.runs.map(drop).map_err(why)),
         ("going", f.going.map(drop).map_err(why)),
@@ -417,7 +417,7 @@ fn a_server_that_answers_half_gives_that_half() {
     // What nobody could read shows no fault, and also not that there was none.
     w.server.change(|f| f.forget_log(90070));
     let without = w.facts().errors[&9007].clone().unwrap().jobs.remove(0);
-    let why: Safe = "the server has no log of it".into();
+    let why: Shown = "the server has no log of it".into();
     assert_eq!((without.error, without.cause), (Err(why.clone()), Cause::NotKnown(why)));
     let job = &f.errors[&9007].as_ref().unwrap().jobs[0];
     assert!(job.error.as_ref().unwrap().as_str().contains("it broke"), "{job:?}");
@@ -811,7 +811,7 @@ fn a_command_that_ended_while_the_logs_were_read_is_no_command_without_an_end() 
         quiet_max_secs: None,
         held_secs: None,
     };
-    log.finish(&Safe::default(), &end);
+    log.finish(&paddock_run::safe::Safe::default(), &end);
     let look = watch::Watcher::default().look(&w.files.runs);
     let today = today(&w.place([]), logs, &look);
     assert_eq!((today.ended, today.no_end, today.unread), (1, 0, vec![]));
@@ -926,7 +926,7 @@ fn the_commands_of_the_day_are_counted_by_how_their_logs_end() {
         quiet_max_secs: None,
         held_secs: None,
     };
-    let said = Safe::default();
+    let said = paddock_run::safe::Safe::default();
     // One minute before the local day began.
     w.log("20261224T155900.000Z").finish(&said, &end(1, false));
     w.log("20261224T160000.000Z").finish(&said, &end(0, false));
@@ -1003,7 +1003,7 @@ fn a_landing_says_how_it_ended_how_long_it_took_and_which_run_counted() {
     let stopped = why(1).1.unwrap();
     assert_eq!((why(1).0, stopped.0.as_str(), stopped.1.as_str()), ("stopped", "verdict", red));
     assert!(why(2).1.unwrap_err().as_str().contains("gone") && l.ended[2].whole.is_err());
-    let unread: Vec<_> = l.unread.iter().map(Safe::as_str).collect();
+    let unread: Vec<_> = l.unread.iter().map(Shown::as_str).collect();
     assert_eq!(unread.len(), 2, "{unread:?}");
     assert!(unread[0].starts_with("line 2 of land-records.jsonl"), "{unread:?}");
     assert_eq!(unread[1], "land-20261225110000-4: feat/c: no end written");
@@ -1063,7 +1063,7 @@ fn a_landing_that_was_killed_is_named_with_its_branch_and_one_that_ended_is_not(
     write(runs, soon, &[("feat/u", true, None), ("feat/v", false, None)]);
     let f = w.facts();
     let l = f.landings.unwrap();
-    let unread: Vec<_> = l.unread.iter().map(Safe::as_str).collect();
+    let unread: Vec<_> = l.unread.iter().map(Shown::as_str).collect();
     assert_eq!(unread, [format!("{killed}: feat/b: no end written")]);
     assert_eq!(f.landing.unwrap().unwrap().id.as_str(), runs);
     let torn = l.ended.iter().find(|l| l.branch.as_str() == "feat/t").unwrap();
