@@ -51,7 +51,7 @@ fn helpers_at_work_are_counted_and_programs_are_not() {
             Err(why) => assert!(helpers.not_known().unwrap().contains(why), "{helpers:?}"),
         }
     }
-    for lost in ["null", "{}", r#"[{"id": "t"}]"#] {
+    for lost in ["null", "{}", "[7]", r#"[{"id": "t"}]"#] {
         assert!(told(&stop(lost, "[]")).0.not_known().is_some(), "{lost}");
     }
     // What stands of a program beside its kind doesn't matter.
@@ -136,6 +136,8 @@ fn an_open_question_holds_the_wake_up_back_and_an_unknown_answer_too() {
         (list(r#""status": "waiting""#), None, Some(false)),
         (list(r#""status": "asleep""#), None, None),
         (list(r#""status": null"#), None, None),
+        // What else stands of ours in another form changes neither.
+        (list(r#""status": "idle", "kind": 7, "cwd": 7"#), Some(0), Some(true)),
         // After `/clear` the number is new and the process the same.
         (idle.replace("abc123", "new"), Some(0), Some(true)),
         (idle.replace("\"pid\": 2", "\"pid\": 3"), None, None),
@@ -161,6 +163,11 @@ fn an_open_question_holds_the_wake_up_back_and_an_unknown_answer_too() {
         assert_eq!(judged(&Window::of(Ok(&text), 2)), (helpers, may), "{text}");
     }
     assert_eq!(judged(&Window::of(Err("claude didn't answer"), 2)), (None, None));
+    // Ours may be the one that can't be read.
+    for (text, unread) in [("[7]", true), (r#"[{"pid": "2"}]"#, true), (r#"[{"pid": 1}]"#, false)] {
+        let may = Window::of(Ok(text), 2).may_wake();
+        assert_eq!(may.not_known().unwrap().contains("one entry there can't be read"), unread, "{text}");
+    }
 }
 
 #[test]
@@ -172,6 +179,7 @@ fn only_a_window_in_the_main_checkout_is_watched() {
     };
     let rows = [
         (r#""kind": "interactive", "cwd": "/main""#, Some(true)),
+        (r#""kind": "interactive", "cwd": "/main", "status": 7"#, Some(true)),
         (r#""kind": "interactive", "cwd": "/trees/work""#, Some(false)),
         (r#""kind": "interactive", "cwd": "/lost""#, None),
         (r#""kind": "interactive""#, None),
