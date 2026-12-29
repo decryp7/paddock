@@ -309,7 +309,8 @@ mod tests {
             let config = d.path().join(&home).join("home/.gitconfig");
             std::fs::create_dir_all(config.parent().unwrap()).unwrap();
             let (section, name) = key.split_once('.').unwrap();
-            let (kit, gpg) = (paddock_testkit::process::GITCONFIG, gpg.display());
+            // Git reads a backslash in this file as the start of a sign.
+            let (kit, gpg) = (paddock_testkit::process::GITCONFIG, gpg.display().to_string().replace('\\', "/"));
             std::fs::write(&config, format!("{kit}[gpg]\n\tprogram = {gpg}\n[{section}]\n\t{name} = {value}\n")).unwrap();
             let without = plain("no-setting", folder, args);
             assert_ne!(plain(&home, folder, args), without, "the control: {key} changes git {args:?}");
