@@ -862,6 +862,12 @@ fn the_ways_out_work_for_a_merge_that_a_trial_made() {
         merge(d, "goes-on", "Merge goes-on into trial");
         let refused = paddock_dev::merge_check::check_synthetic(d, "trial").unwrap_err();
         let ways = ways(&refused);
+        // The way starts on the branch and takes main in, so that it stays the branch's own line.
+        let (branch, stands_on) = (git(d, &["rev-parse", "goes-on"]), &ways.make[0]);
+        assert!(
+            stands_on.last().is_some_and(|at| branch.starts_with(at)),
+            "{stands_on:?}, not {branch}"
+        );
         follow(d, if keep { &ways.make } else { &ways.accept });
         assert_eq!(d.join("x.txt").try_exists().unwrap(), keep, "{refused}");
         start(d, "trial-again", "main");
