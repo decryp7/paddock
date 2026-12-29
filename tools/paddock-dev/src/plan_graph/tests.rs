@@ -364,30 +364,6 @@ fn an_app_workflows_affected_run_carries_its_lint_its_tests_and_its_host_tests()
     assert_eq!(app_workflow_outputs(&p4, "x", &g, "apps/x").unwrap(), None);
 }
 
-#[test]
-fn the_escape_record_names_what_the_graph_runs_not_the_rule_tables() {
-    // WP-9 records what CI ran: since the wiring, the graph's selection.
-    let mut r = Reached::default();
-    r.nodes.insert("app:x".into(), hit(Reach::Test, true, true));
-    r.targets.insert("app:x".into(), ["nextest:x-core::it".to_string()].into());
-    let (g, w) = (graph(), world());
-    let p = plan(&r, &w, &g, &root(), &lint());
-    let legs = legs_of(&p, &g);
-    let sel = escape_selected(&p, &legs, &["ubuntu-latest".to_string()]);
-    let x = &sel["app:x"];
-    assert_eq!(
-        (x.runs.as_str(), x.targets.clone()),
-        ("tests", Some(vec!["nextest:x-core::it".to_string()]))
-    );
-    assert_eq!(x.os, vec![LINUX.to_string()]);
-    assert_eq!(sel["conformance"].runs, "all");
-    // Control: a full selection records `all` with no target list.
-    r.nodes.insert("app:x".into(), hit(Reach::Code, true, true));
-    let p = plan(&r, &w, &g, &root(), &lint());
-    let sel = escape_selected(&p, &legs_of(&p, &g), &[]);
-    assert_eq!((sel["app:x"].runs.as_str(), sel["app:x"].targets.is_none()), ("all", true));
-}
-
 /// The declared scope of a landing (or push) whose need is its own diff, through the planner's own call
 /// ([`declare_selected_legs`], as `plan_cmd` makes it) over the OS of the legs [`narrow_workspace_legs`] kept.
 fn landing_declared(plan: &Value, ran_oses: &[&str]) -> crate::run_scope::Declared {

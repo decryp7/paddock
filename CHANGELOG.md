@@ -12,6 +12,7 @@ Conventional Commits; one semver tag for the whole repo.
 - `./dev ci dispatch --trial <branch>` merges the branch onto `origin/main` unless `--onto` names another target; it no longer looks for an open train. Every trial waits in the one queue, and a
   landing still goes first. The lock around the CI runs of a train is gone, with `scripts/train-ci-hold.sh`, `scripts/vm-lock.sh`, `scripts/vm-lock-run.sh` and the setting
   `PADDOCK_TRAIN_CI_LOCK_ROOT`. Only its dispatch token makes a run a landing, never the name of its branch.
+- The artifact `plan-record` of a CI run holds the scope line of its plan and nothing else. The list of what a change reaches, which nothing has read since the weekly comparison went, is gone.
 
 ### A proof with a guard taken out doesn't run on the Mac (roadmap 1556)
 

@@ -423,7 +423,7 @@ const UPLOAD_ACTION: &str = "ChristopherHX/gitea-upload-artifact@";
 /// run or a release produced, which a person or a later job reads as the answer) stays fatal: it has no `continue-on-error`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UploadKind {
-    /// The plan's selection record, the coverage file, the Windows Chrome logs, the plan job's ./dev handed to the Linux installer legs.
+    /// The plan record, the coverage file, the Windows Chrome logs, the plan job's ./dev handed to the Linux installer legs.
     Diagnostic,
     /// The browser tests' failure reports.
     Result,

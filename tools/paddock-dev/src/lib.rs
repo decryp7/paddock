@@ -84,7 +84,6 @@ pub mod deny_policy;
 pub mod disk;
 pub mod download;
 pub mod env_health;
-pub mod escape_ci;
 pub mod facts;
 pub mod fan_out;
 pub mod full_tree;
@@ -173,7 +172,6 @@ pub mod worktree;
 // beside it, so these are declared here, plainly.
 pub mod debrief_test_setup;
 pub mod deps_cache;
-pub mod escape;
 pub mod health;
 pub mod kept_folders;
 pub mod local_sccache;

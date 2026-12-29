@@ -2645,10 +2645,9 @@ mod tests {
     #[test]
     fn a_trial_whose_plan_log_was_cut_short_reads_its_scope_from_the_plan_record() {
         // Run 10253: green, 32 jobs, but 7.8 KB of the plan job's log. The plan also keeps its scope line in the `plan-record`
-        // artifact (escape_ci::cmd::add_scope); the trial reads it there before giving up.
+        // artifact (ci_runs::artifact::save_scope); the trial reads it there before giving up.
         let mut f = green_trial_with_cut_plan_log();
-        let record = serde_json::json!({"version": 1, "commit": MEMBER, "at": 1, "reach": {}, "selected": {},
-                                        "scope": run_scope::TEST_COMPLETE.trim_end()});
+        let record = serde_json::json!({"scope": run_scope::TEST_COMPLETE.trim_end()});
         f.json(
             &format!("{API}/runs/9/artifacts?name=plan-record"),
             json!({"total_count": 1, "artifacts": [{"id": 77, "name": "plan-record", "expired": false}]}),

@@ -640,7 +640,7 @@ const SHAPES: &[Shape] = &[
 ];
 
 /// A recorded artifact reader shape: what the real server answered for a run's artifacts (the list, the redirect of the download, the
-/// zip), replayed through the plan record's store (`ci_runs::artifact::ArtifactStore`, ADR 0117 amendment D13).
+/// zip), replayed through the reader of the plan record (`ci_runs::artifact::scope_of_run`, ADR 0117 amendment D13).
 struct ArtifactShape {
     /// The folder below `tests/fixtures/runs`.
     name: &'static str,
@@ -1789,11 +1789,9 @@ fn failed_job_id(name: &str, run: u64, job: &str) -> u64 {
 }
 
 #[test]
-fn a_recorded_plan_record_artifact_is_read_back_through_the_store() {
-    use crate::ci_runs::artifact::{ARTIFACT_NAME, ArtifactStore};
-    use crate::escape::{Load, Store};
+fn a_recorded_plan_record_artifact_is_read_back() {
+    use crate::ci_runs::artifact::{ARTIFACT_NAME, scope_of_run};
     for a in ARTIFACT_SHAPES {
-        let head = run_json(a.name, a.run)["head_sha"].as_str().unwrap().to_string();
         let mut f = serve(a.name);
         // The list the real server answered names the artifact the reader looks for, and it is not expired.
         let list = client(&mut f).run_artifacts(a.run, ARTIFACT_NAME).unwrap().unwrap();
@@ -1815,17 +1813,17 @@ fn a_recorded_plan_record_artifact_is_read_back_through_the_store() {
             "{}: the redirect the real server sent",
             a.name
         );
-        // The store reads the real zip back to the record of that commit.
-        let store = ArtifactStore::new(client(&mut f));
-        match store.get(&head) {
-            Load::Ok(r) => {
-                assert_eq!(r.commit, head, "{}", a.name);
-                assert!(!r.selected.is_empty() && !r.reach.is_empty(), "{}: a record of a real plan", a.name);
-            }
-            other => panic!("{}: {other:?}", a.name),
-        }
-        // Control: a commit the server has no run for is Missing, never a record.
-        assert_eq!(store.get(&"0".repeat(40)), Load::Missing, "{}", a.name);
+        // The reader takes the real zip apart: these two runs are from before the scope line was kept there, so there is none to find.
+        assert_eq!(scope_of_run(&mut client(&mut f), a.run), Ok(None), "{}", a.name);
+        // Control: the record is really read. A download that is no zip is an error, never "no line".
+        f.zip(
+            &format!(
+                "https://gitea.invalid/api/v1/repos/example/paddock/actions/artifacts/{}/zip",
+                a.artifact
+            ),
+            b"PK not really a zip".to_vec(),
+        );
+        assert!(scope_of_run(&mut client(&mut f), a.run).is_err(), "{}", a.name);
     }
 }
 

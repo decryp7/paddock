@@ -240,7 +240,7 @@ jobs:
           PLAN_REUSE: ${{ steps.reuse.outputs.reuse }}
           # The test-result cache's plan (ADR 0116): read when the file is there.
           PLAN_TEST_CACHE_FILE: ${{ runner.temp }}/test-cache-plan.json
-          # The selection record (ADR 0117 D13 amendment): the plan writes it here and the next step uploads it as this run's artifact.
+          # The plan record (ADR 0117 D13 amendment): the plan writes its scope line here and the next step uploads it as this run's artifact.
           PLAN_RECORD_FILE: ${{ runner.temp }}/plan-record/record.json
           EVENT: ${{ github.event_name }}
         run: |
@@ -251,13 +251,13 @@ jobs:
 
       # The record of this plan (ADR 0117 §8, D13 amended 2026-11-27): an artifact of this run, so this workflow writes
       # nothing to the repository (`permissions: contents: read`). The verdict reader reads its scope line through the Actions API, which lists only v4
-      # artifacts (Gitea 28: routers/api/v1/repo/action.go), so this is the Gitea fork of the v4 action (docs/research/2026-11-ci-artifacts-v4.md). `retention-days` is escape::RETENTION_DAYS (a paddock-dev test ties them). A missing file is a warning: the commit is
-      # if this job's log is lost too, the run's scope cannot be read and is not measured.
+      # artifacts (Gitea 28: routers/api/v1/repo/action.go), so this is the Gitea fork of the v4 action (docs/research/2026-11-ci-artifacts-v4.md). `retention-days` is
+      # ci_runs::artifact::RETENTION_DAYS (a paddock-dev test ties them). A missing file is a warning: if this job's log is lost too, the run's scope cannot be read and is not measured.
       # A diagnostic record, bounded and never fatal (user decision 362, 2026-12-10; ci_job_model `uploads`): nightlies 9772, 9851 and 9945 lost
       # it five times (each try ends about 5 s after it starts, the back-off adds about 3, 5.5, 9 and 12.5 s) and the failed step skipped every job
       # after the plan. `timeout-minutes: 2` is the fork's own retries (about 60 s, measured in those logs) plus margin; a healthy upload of
       # this file takes under 1 s.
-      - name: Save the selection record
+      - name: Save the plan record
         id: save-plan-record
         continue-on-error: true
         timeout-minutes: 2
@@ -267,10 +267,10 @@ jobs:
           path: ${{ runner.temp }}/plan-record/record.json
           retention-days: 14
           if-no-files-found: warn
-      - name: Say that the selection record was not uploaded
+      - name: Say that the plan record was not uploaded
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.save-plan-record.outcome == 'failure' }}
         run: |
-          echo "::warning::selection record not uploaded (the artifact service failed or timed out, see the step above); if this job's log is lost too, the run's scope cannot be read and is not measured."
+          echo "::warning::plan record not uploaded (the artifact service failed or timed out, see the step above); if this job's log is lost too, the run's scope cannot be read and is not measured."
           # The evidence for the server-side fix (nightly cause 1): this job's address, routes and whether it reaches the results server.
           bash conformance/ci/dev-tool-cache.sh diagnose || true
 

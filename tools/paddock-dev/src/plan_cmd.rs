@@ -509,20 +509,6 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     )
     .map_err(fail)?;
     let legs = crate::plan_graph::narrow_app_legs(legs, &plan, &graph).map_err(|e| fail(e.to_string()))?;
-    // The plan record (ADR 0117 D13): what this run's plan runs; never fails the plan.
-    if plan_app.is_none() {
-        let selected = crate::plan_graph::escape_selected(&plan, &legs, &crate::plan_ci::os_legs());
-        let mut reach = |commit: &str| -> Result<(paddock_repo_graph::model::Reached, Vec<(String, String)>), String> {
-            if let Ok((world, reached)) = &reach_model {
-                return Ok((reached.clone(), crate::repo_model::projects(&world.inputs, &graph)));
-            }
-            let world = crate::repo_model::build_world_in_part(root, &history, &graph, Some(commit))?;
-            let changed = crate::repo_model::changed_files(&history, &req)?;
-            let reached = crate::repo_model::reach_in(&world, root, &req, &changed, &graph);
-            Ok((reached, crate::repo_model::projects(&world.inputs, &graph)))
-        };
-        crate::escape_ci::cmd::save_ci(root, &req, selected, &mut reach, &mut |l| log(l));
-    }
     match &plan_app {
         Some(p) => log(&format!("base: only {p}, every leg (a tag's gates)")),
         None => log(&format!("base: {reason}")),
@@ -747,7 +733,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     log(&scope_line);
     // The same line in the plan record's artifact: the plan job's log can be lost or cut short, the artifact is not.
     if plan_app.is_none() {
-        crate::escape_ci::cmd::add_scope(&scope_line, &mut |l| log(l));
+        crate::ci_runs::artifact::save_scope(&env, &scope_line, &mut |l| log(l));
     }
     if narrow {
         log("narrowed to the packages the change reaches (a member run; the final head's full run tests the rest)");

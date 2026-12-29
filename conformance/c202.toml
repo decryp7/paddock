@@ -23,7 +23,6 @@ not_held = [
     "deny_policy",
     "deps_cache",
     "download",
-    "escape_ci",
     "health",
     "ipc_endpoints",
     "lib",
