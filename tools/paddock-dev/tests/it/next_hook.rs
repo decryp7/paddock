@@ -350,6 +350,9 @@ fn the_line_goes_to_the_project_first() {
     let rig = Rig::new();
     let project = rig.side("the tide tables");
     std::fs::create_dir(&project).unwrap();
+    rig.git(&project, &["init", "-q"]);
+    let below = project.join("tables/2027");
+    std::fs::create_dir_all(&below).unwrap();
     let here = "#!/bin/sh\ntest \"$(pwd -P)\" = \"$(cd \"$(dirname \"$0\")\" && pwd -P)\" && test -f mark || exit 5\n";
     paddock_testkit::exe::write_program(project.join("dev"), here.as_bytes()).unwrap();
     std::fs::write(project.join("mark"), "").unwrap();
@@ -364,6 +367,11 @@ fn the_line_goes_to_the_project_first() {
         };
         said(rig.hook_from("", from, "")).is(0, "");
     }
+    // A session that began below the top of the project.
+    let began_below = |sh: &mut TestCommand| {
+        sh.current_dir(&below).env("CLAUDE_PROJECT_DIR", &below);
+    };
+    said(rig.hook_from("", began_below, "")).is(0, "");
     // Windows keeps a folder that a program is in.
     if !cfg!(windows) {
         let to = |sh: &mut TestCommand| {
@@ -373,7 +381,13 @@ fn the_line_goes_to_the_project_first() {
     }
     // It stops no turn, and the next look says it.
     let nowhere = rig.side("nowhere");
-    let rows: [(Option<&Path>, &str); 3] = [(None, "''"), (Some(Path::new("")), "''"), (Some(&nowhere), "nowhere'")];
+    let no_checkout = rig.side("home");
+    let rows: [(Option<&Path>, &str); 4] = [
+        (None, "''"),
+        (Some(Path::new("")), "''"),
+        (Some(&nowhere), "nowhere'"),
+        (Some(&no_checkout), "home'"),
+    ];
     for (value, shown) in rows {
         let odd = |sh: &mut TestCommand| {
             match value {
@@ -388,6 +402,48 @@ fn the_line_goes_to_the_project_first() {
             "{next}"
         );
     }
+}
+
+/// Two windows have one file for the errors. What one of them says stays whole when the hook of the other one begins meanwhile.
+#[test]
+fn the_hooks_share_the_file_of_the_errors() {
+    let rig = Rig::new();
+    let file = rig.side("home/next-hook.err");
+    let said_so = || std::fs::read_to_string(&file).unwrap_or_default();
+    rig.dev(concat!(
+        "read -r who; echo \"$who begins\" >&2; ",
+        "if [ \"$who\" = one ]; then while [ ! -f go ]; do sleep 0.1; done; fi; echo \"$who ends\" >&2"
+    ));
+    let one = rig.hook("one\n");
+    wait_until("the first words", || said_so() == "one begins\n");
+    rig.done("two\n").is(0, "");
+    std::fs::write(rig.at.join("go"), "").unwrap();
+    said(one).is(0, "");
+    assert_eq!(said_so(), "two begins\ntwo ends\none ends\n");
+    // Nobody can write there. That stops no turn either.
+    let nobody = rig.side("a file");
+    std::fs::write(&nobody, "").unwrap();
+    let to = |sh: &mut TestCommand| {
+        sh.env("PADDOCK_DEV_HOME", &nobody);
+    };
+    assert_eq!(said(rig.hook_from("", to, "")).code, Some(1));
+}
+
+/// The two files may hold what a program printed, and the page hides the secrets in it.
+#[test]
+fn the_page_hides_a_secret_in_the_last_lines() {
+    let rig = Rig::new();
+    rig.next(&["--here"]);
+    for file in ["state/next/log.txt", "home/next-hook.err"] {
+        let file = rig.side(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, format!("the server refused {SECRET}, sorry\n")).unwrap();
+    }
+    let mut dev = crate::dev_bin::command();
+    let out = rig.in_session(dev.arg("next")).env("TIDE_TOKEN", SECRET).output().unwrap();
+    let page = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(page.matches("last said: the server refused ").count(), 2, "{page}");
+    assert!(!page.contains(SECRET) && page.contains(", sorry"), "{page}");
 }
 
 /// Both are noted without the list of the sessions, which can take a while. And what happened before the last end of a turn changes nothing.
@@ -405,6 +461,10 @@ fn an_esc_and_a_failed_turn_are_noted_at_once() {
     rig.in_session(dev.args(["next", "hook", "--at", &earlier]));
     let esc = input("Interrupt", r#", "source": "user""#);
     said(rig.heard(&mut dev, &esc)).is(0, "");
+    // The watcher would see a pause only at its next look.
+    let place = std::fs::read_to_string(rig.side("state/next/place.json")).unwrap();
+    let place = devkit_next::Place::parse(&place).unwrap();
+    assert!(place.watcher.is_some() && place.paused.is_none(), "{place:?}");
     let runs = rig.next(&[]);
     assert!(runs.contains("WATCHER  runs, for this session since"), "{runs}");
     rig.done(&esc).is(0, "");
