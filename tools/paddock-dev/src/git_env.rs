@@ -18,8 +18,47 @@ pub use paddock_repo_graph::GIT_REPO_VARS as REPO_VARS;
 pub fn git() -> Command {
     let mut cmd = paddock_proc::command("git");
     remove_from(&mut cmd);
-    cmd.envs(NEVER_WAITS);
+    cmd.envs(NEVER_WAITS).args(plain_args());
     cmd
+}
+
+/// `program` as a child: [`git`] for git, any other as it is. For the places that start whatever program they are given.
+pub fn program(program: &str) -> Command {
+    if program == "git" { git() } else { paddock_proc::command(program) }
+}
+
+/// What a person can set in their own `.gitconfig` that changes an answer this tool reads, each at the value git has without it. Every git
+/// of ours is told these first ([`git`], [`crate::ci_tool::ToolCall`]); what a caller asks for behind them wins.
+///
+/// Example: with `color.ui = always` the names that `git grep -l` prints carry colours, no file has such a name, and the planner's graph had
+/// no reader at all. Measured with git 2.98 over the forms in the test below; each of these changed at least one of them.
+pub const PLAIN: [&str; 17] = [
+    // `color.ui` alone does not do it: `color.grep` and the others win over it.
+    "color.ui=false",
+    "color.grep=false",
+    "color.diff=false",
+    "color.branch=false",
+    "color.status=false",
+    "grep.column=false",
+    "grep.lineNumber=false",
+    // "Good signature" stands before each answer of `git log --format=...`.
+    "log.showSignature=false",
+    // The first commit names no files.
+    "log.showRoot=true",
+    "i18n.logOutputEncoding=UTF-8",
+    "diff.renames=true",
+    "diff.relative=false",
+    "diff.noprefix=false",
+    "diff.srcPrefix=a/",
+    "diff.dstPrefix=b/",
+    "status.renames=true",
+    // With `no`, a folder that holds a new file counts as clean.
+    "status.showUntrackedFiles=normal",
+];
+
+/// [`PLAIN`] as the first arguments of a git.
+pub fn plain_args() -> impl Iterator<Item = &'static str> {
+    PLAIN.into_iter().flat_map(|setting| ["-c", setting])
 }
 
 /// What keeps every git of ours from waiting for somebody: no question for a name or a password (nobody would see it, and git says itself
@@ -143,6 +182,117 @@ mod tests {
         }
         let other = crate::ci_tool::ToolCall::new("npm").command(&none);
         assert!(!other.get_envs().any(|(k, _)| k == NEVER_WAITS[0].0));
+    }
+
+    /// Every setting of [`PLAIN`], as a person could have it: a plain git answers differently then, and ours as if it were not there.
+    #[test]
+    fn a_persons_settings_change_no_answer_of_ours() {
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path().join("repo");
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        // One home for each setting, and one without any.
+        let plain = |home: &str, folder: &str, args: &[&str]| {
+            let mut c = paddock_testkit::TestCommand::new_in("git", &d.path().join(home));
+            let out = c.current_dir(repo.join(folder)).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            out.stdout
+        };
+        let make = |args: &[&str]| drop(plain("no-setting", "", args));
+        make(&["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("sub/a.txt"), "token \u{fc}\n".repeat(9)).unwrap();
+        make(&["add", "."]);
+        make(&["commit", "-q", "-m", "one \u{fc}"]);
+        make(&["mv", "sub/a.txt", "b.txt"]);
+        std::fs::write(repo.join("untracked"), "").unwrap();
+        let log = ["log", "-1", "--format=%s"];
+        let changed = ["diff", "--name-status", "HEAD"];
+        let status = ["status", "--porcelain"];
+        let text = ["diff", "--no-color", "HEAD"];
+        #[rustfmt::skip]
+        let mut table: Vec<(&str, &str, &str, &[&str])> = vec![
+            ("color.ui", "always", "", &["grep", "-l", "token"]),
+            ("color.grep", "always", "", &["grep", "-l", "token"]),
+            ("color.diff", "always", "", &["diff", "HEAD"]),
+            ("color.branch", "always", "", &["branch"]),
+            ("color.status", "always", "", &["status", "--short"]),
+            ("grep.column", "true", "", &["grep", "-n", "token"]),
+            ("grep.lineNumber", "true", "", &["grep", "token"]),
+            ("log.showRoot", "false", "", &["log", "--name-only", "--format=%s"]),
+            ("i18n.logOutputEncoding", "ISO-8859-1", "", &log),
+            ("diff.renames", "false", "", &changed),
+            ("diff.relative", "true", "sub", &changed),
+            ("diff.noprefix", "true", "", &text),
+            ("diff.srcPrefix", "x/", "", &text),
+            ("diff.dstPrefix", "y/", "", &text),
+            ("status.renames", "false", "", &status),
+            ("status.showUntrackedFiles", "no", "", &status),
+        ];
+        // The words about a signature come from a program that is named here; git for Windows starts no script by its path alone.
+        let gpg = d.path().join("gpg");
+        if cfg!(unix) {
+            let says = "#!/bin/sh\ncat >/dev/null\necho 'Good signature' >&2\necho '[GNUPG:] GOODSIG 1 t'\n";
+            paddock_testkit::exe::write_program(&gpg, says).unwrap();
+            let commit = String::from_utf8(plain("no-setting", "", &["cat-file", "-p", "HEAD"])).unwrap();
+            let (head, message) = commit.split_once("\n\n").unwrap();
+            let seal = "gpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----";
+            std::fs::write(d.path().join("commit"), format!("{head}\n{seal}\n\n{message}")).unwrap();
+            let file = d.path().join("commit").display().to_string();
+            let signed = String::from_utf8(plain("no-setting", "", &["hash-object", "-w", "-t", "commit", &file])).unwrap();
+            make(&["tag", "signed", signed.trim()]);
+            table.push(("log.showSignature", "true", "", &["log", "-1", "--format=%s", "signed"]));
+        }
+        let told: std::collections::BTreeSet<&str> = PLAIN.iter().map(|s| s.split_once('=').unwrap().0).collect();
+        let tried: std::collections::BTreeSet<&str> = table.iter().map(|row| row.0).collect();
+        let left: Vec<_> = told
+            .symmetric_difference(&tried)
+            .filter(|k| cfg!(unix) || **k != "log.showSignature")
+            .collect();
+        assert!(left.is_empty(), "each has a row: {left:?}");
+        for (n, (key, value, folder, args)) in table.into_iter().enumerate() {
+            let home = format!("home{n}");
+            let config = d.path().join(&home).join("home/.gitconfig");
+            std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+            let (section, name) = key.split_once('.').unwrap();
+            let (kit, gpg) = (paddock_testkit::process::GITCONFIG, gpg.display());
+            std::fs::write(&config, format!("{kit}[gpg]\n\tprogram = {gpg}\n[{section}]\n\t{name} = {value}\n")).unwrap();
+            let without = plain("no-setting", folder, args);
+            assert_ne!(plain(&home, folder, args), without, "the control: {key} changes git {args:?}");
+            let ours: Vec<&str> = plain_args().chain(args.iter().copied()).collect();
+            assert_eq!(
+                String::from_utf8_lossy(&plain(&home, folder, &ours)),
+                String::from_utf8_lossy(&without),
+                "{key}"
+            );
+        }
+    }
+
+    /// Whoever starts git, by its name or as whatever program it was given, tells it [`PLAIN`] before the caller's own words.
+    #[test]
+    fn every_git_is_told_the_plain_settings_first() {
+        let call = crate::ci_tool::ToolCall::new("git").args(["grep", "x"]).command(&HashMap::new());
+        let mut named = git();
+        named.args(["grep", "x"]);
+        let mut any = program("git");
+        any.args(["grep", "x"]);
+        let words: Vec<&str> = plain_args().chain(["grep", "x"]).collect();
+        for cmd in [call, named, any] {
+            assert_eq!(cmd.get_args().collect::<Vec<_>>(), words);
+        }
+        assert_eq!(program("npm").get_args().count(), 0);
+        assert_eq!(crate::ci_tool::ToolCall::new("npm").command(&HashMap::new()).get_args().count(), 0);
+    }
+
+    /// Two parts start whatever program they are given. The git among them says itself what it was told.
+    #[test]
+    fn a_git_started_by_a_name_that_was_handed_on_is_told_them_too() {
+        use crate::input_hash::Exec;
+        use crate::packages::io::{Procs, RealProcs};
+        let d = tempfile::tempdir().unwrap();
+        let ask = ["config", "--get", "color.ui", "^false$"];
+        assert_eq!(crate::input_hash::Real.run("git", &ask, d.path(), None).unwrap().trim(), "false");
+        assert_eq!(RealProcs.capture("git", &ask, d.path()).unwrap().trim(), "false");
+        assert_eq!(RealProcs.run_env("git", &ask, d.path(), &[]).unwrap().code, 0);
+        RealProcs.run("git", &ask, d.path()).unwrap();
     }
 
     #[test]

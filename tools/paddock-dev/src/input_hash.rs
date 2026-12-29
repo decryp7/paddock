@@ -311,11 +311,8 @@ impl Exec for Real {
     fn run(&self, program: &str, args: &[&str], cwd: &Path, stdin: Option<&[u8]>) -> Result<String, CliError> {
         // What the program or the system said, and no cause of our own beside it: this place can't know one.
         let fail = |why: String| CliError::failure(format!("{program} {}: {why}", args.first().unwrap_or(&"")));
-        let mut cmd = proc_command(program);
+        let mut cmd = crate::git_env::program(program);
         cmd.args(args).current_dir(cwd);
-        if program == "git" {
-            crate::git_env::remove_from(&mut cmd);
-        }
         let out = match stdin {
             None => run_bounded(cmd, Limits::hang_guarded()).map_err(|e| fail(e.to_string()))?,
             Some(bytes) => run_input(cmd, bytes, Limits::hang_guarded()).map_err(|e| fail(e.to_string()))?,

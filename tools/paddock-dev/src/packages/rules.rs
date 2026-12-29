@@ -368,7 +368,11 @@ pub type CrateTrees = BTreeMap<String, (String, String)>;
 
 /// [`CrateTrees`] from `git ls-tree <commit> crates/` and `git grep '^version = ' <commit> -- 'crates/*/Cargo.toml'` (a manifest's first
 /// such line is its package's).
-pub fn crate_trees(ls_tree: &str, versions: &str) -> CrateTrees {
+///
+/// # Errors
+///
+/// A line that git does not write this way: what is left out here would count as a crate that was never published.
+pub fn crate_trees(ls_tree: &str, versions: &str) -> Result<CrateTrees, String> {
     let folder = |path: &str| path.strip_prefix("crates/").map(str::to_string);
     let trees: BTreeMap<String, String> = ls_tree
         .lines()
@@ -380,8 +384,11 @@ pub fn crate_trees(ls_tree: &str, versions: &str) -> CrateTrees {
         // `<commit>:crates/<folder>/Cargo.toml:version = "0.1.0"`
         let mut parts = l.splitn(3, ':').skip(1);
         let (Some(path), Some(line)) = (parts.next(), parts.next()) else {
-            continue;
+            return Err(format!("git grep answered {l:?}, which is not `<commit>:<file>:<line>`"));
         };
+        if !(path.starts_with("crates/") && path.ends_with("Cargo.toml")) {
+            return Err(format!("git grep named {path:?}, which nobody asked for"));
+        }
         let Some(name) = folder(path).and_then(|p| p.strip_suffix("/Cargo.toml").map(str::to_string)) else {
             continue;
         };
@@ -389,7 +396,7 @@ pub fn crate_trees(ls_tree: &str, versions: &str) -> CrateTrees {
             out.entry(name).or_insert_with(|| (version.to_string(), tree.clone()));
         }
     }
-    out
+    Ok(out)
 }
 
 /// The crates a run would skip as "already published" although their files are not the published ones: `(row, tag)`. A version is published

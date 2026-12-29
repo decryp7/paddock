@@ -32,7 +32,7 @@ pub struct RealProcs;
 
 impl Procs for RealProcs {
     fn run(&mut self, program: &str, args: &[&str], cwd: &Path) -> Result<(), String> {
-        let status = paddock_proc::command(program)
+        let status = crate::git_env::program(program)
             .args(args)
             .current_dir(cwd)
             .status()
@@ -45,7 +45,7 @@ impl Procs for RealProcs {
     }
     fn capture(&mut self, program: &str, args: &[&str], cwd: &Path) -> Result<String, String> {
         crate::test_cost::charge_argv("packages::RealProcs", program, args)?;
-        let out = paddock_proc::command(program)
+        let out = crate::git_env::program(program)
             .args(args)
             .current_dir(cwd)
             .output()
@@ -62,7 +62,7 @@ impl Procs for RealProcs {
         }
     }
     fn run_env(&mut self, program: &str, args: &[&str], cwd: &Path, env: &[(&str, &str)]) -> Result<Done, String> {
-        let mut cmd = paddock_proc::command(program);
+        let mut cmd = crate::git_env::program(program);
         cmd.args(args).current_dir(cwd);
         for (k, v) in env {
             cmd.env(k, v);
@@ -422,7 +422,7 @@ pub fn unbumped_crates(
             ],
             root,
         )?;
-        Ok(crate_trees(&trees, &versions))
+        crate_trees(&trees, &versions)
     };
     let head = at("HEAD")?;
     // per-item: two calls for each v* tag, of which there is one a release
