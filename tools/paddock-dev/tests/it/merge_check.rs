@@ -913,6 +913,8 @@ fn a_merge_of_a_measurement_branch_is_refused_in_every_form_and_a_named_branch_b
         ("Merge branch 'heads/measure/x' into feat/y", None, true),
         ("Merge commit '0123456789'", Some("refs/heads/feat/x"), false),
         ("Merge commit '0123456789'", Some("refs/remotes/origin/feat/x"), false),
+        // Honest work whose own branch is gone, and a proof that began at it.
+        ("Merge commit '0123456789'", Some("a later proof"), false),
         ("Merge branch 'measure/x' into feat/y", Some("refs/heads/feat/x"), true),
         ("Merge remote-tracking branch 'origin/measure/x' into feat/y", None, true),
         ("Merge remote-tracking branch 'other/measure/x' into feat/y", None, true),
@@ -935,13 +937,18 @@ fn a_merge_of_a_measurement_branch_is_refused_in_every_form_and_a_named_branch_b
         r.write("b.txt", "b\n");
         let proof = r.commit("test: a guard out");
         if let Some(other) = beside {
-            r.git(&["update-ref", other, &proof]);
+            if other.starts_with("refs/") {
+                r.git(&["update-ref", other, &proof]);
+            } else {
+                r.write("d.txt", "d\n");
+                r.commit("test: a guard out");
+            }
         }
         r.git(&["checkout", "-q", "main"]);
         r.write("c.txt", "c\n");
         r.commit("feat: own work");
         let message = format!("{subject}\n\nReverted: b.txt: it is meant\nHunks-dropped: b.txt: it is meant");
-        r.git(&["merge", "-q", "--no-ff", "-m", &message, "measure/x"]);
+        r.git(&["merge", "-q", "--no-ff", "-m", &message, &proof]);
         let merge = r.git(&["rev-parse", "HEAD"]).trim().to_string();
         // A later proof holds the merge too, and says nothing about where the work came from.
         r.git(&["update-ref", "refs/heads/measure/later", &merge]);

@@ -347,9 +347,10 @@ fn run(git: &Git, merge: &Merge) -> Result<Vec<Finding>, String> {
     Ok(out)
 }
 
-/// Whether the branch that comes in is a measurement branch: as it was named for the check, as the merge's own message names it, or because no
-/// other branch, here or on a remote, holds what comes in (a merge by its commit names none). A branch that holds the merge itself says
-/// nothing about where the work came from. Asked in [`run`], so for a merge given by name and for each merge of a range (a push, a landing)
+/// Whether the branch that comes in is a measurement branch: as it was named for the check, as the merge's own message names it, or because one
+/// stands at the commit that comes in and no branch of another name, here or on a remote, holds it (a merge by its commit names none). Two
+/// things say nothing: a branch that holds the merge itself, and a proof that began at that commit, which is honest work whose own branch is
+/// gone. So a merge by an older commit of a measurement branch isn't seen. Asked in [`run`], so for a merge given by name and for each merge of a range (a push, a landing)
 /// alike.
 fn measurement(git: &Git, merge: &Merge) -> Result<Option<Finding>, String> {
     let finding = |subject: String, detail| Finding {
@@ -373,7 +374,8 @@ fn measurement(git: &Git, merge: &Merge) -> Result<Option<Finding>, String> {
     let among: Vec<&str> = without.as_deref().into_iter().chain(["refs/heads/", "refs/remotes/"]).collect();
     // per-item: one question for each merge that is checked, beside the dozens of the detectors
     let held = crate::trailers::only_measured(git, incoming, &among)?;
-    Ok(held.and_then(|branch| crate::trailers::measurement_refusal(&branch).map(|why| finding(branch, why))))
+    let at = held.into_iter().find(|p| p.tip == *incoming).map(|p| p.name);
+    Ok(at.and_then(|branch| crate::trailers::measurement_refusal(&branch).map(|why| finding(branch, why))))
 }
 
 /// The program that runs `hakari`: `cargo`, or `PADDOCK_MERGE_CHECK_CARGO` (tests point it at a stand-in).

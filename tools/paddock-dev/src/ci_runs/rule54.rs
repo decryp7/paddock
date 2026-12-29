@@ -1406,14 +1406,14 @@ pub fn result_data(
 /// nothing out of it, so it holds no release run up. What the tool pushed itself for such a commit (a trial, a throwaway) is no other branch.
 fn refuse_proof(git: &crate::git::Git<'_>, train: &str, tip: &str) -> Result<(), CliError> {
     let among = [crate::trailers::MEASURE_PREFIX, "refs/remotes/origin/"];
-    let proof = crate::trailers::only_measured(git, tip, &among).map_err(|why| {
+    let proofs = crate::trailers::only_measured(git, tip, &among).map_err(|why| {
         CliError::new(
             Exit::NotMeasured,
             format!("::error::rule54: not dispatched: which branches hold {tip} is not known, so it may be a measurement branch's: {why}"),
         )
         .with_hint("Repair what git names, then run it again.")
     })?;
-    let Some(proof) = proof else {
+    let Some(proof) = proofs.first().map(|p| &p.name) else {
         return Ok(());
     };
     Err(usage(format!(

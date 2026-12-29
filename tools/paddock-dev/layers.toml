@@ -38,6 +38,7 @@ modules = [
     "log_text",
     "look",
     "looked",
+    "nextest_list",
     "nextest_log",
     "npm_allow",
     "pathfind",
