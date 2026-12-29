@@ -104,8 +104,7 @@ mod tests {
 
     /// The words and the next step of a refusal.
     fn refused(made: Result<(Whole, String), CliError>) -> String {
-        let e = made.unwrap_err();
-        format!("{} {}", e.text(), e.hint)
+        made.unwrap_err().text()
     }
 
     #[test]
@@ -117,12 +116,24 @@ mod tests {
             assert!(said.contains("a person's") && said.contains(ON), "{said}");
         }
         let said = refused(new(&dir.path().join(".claude"), false, &person));
+        // As a person types it, on Windows too.
+        let main = paddock_env::winpath::real(dir.path()).unwrap();
         assert!(
-            said.contains("another folder") && said.contains(&canonical(dir.path()).display().to_string()),
+            said.contains("another folder") && said.contains(&format!("Go to {} and", main.display())),
             "{said}"
         );
-        let (all, said) = new(dir.path(), false, &person).unwrap();
-        assert!(all.stands() == Stands::All && said.starts_with("New: three entries"), "{said}");
+        // The same folder may be written in many ways.
+        let mut ways = vec![main.clone(), dir.path().to_path_buf(), dir.path().join(".claude/..")];
+        if cfg!(windows) {
+            ways.push(main.display().to_string().replace('\\', "/").to_uppercase().into());
+        }
+        for way in ways {
+            let (all, said) = new(&way, false, &person).unwrap();
+            assert!(
+                all.stands() == Stands::All && said.starts_with("New: three entries"),
+                "{way:?}: {said}"
+            );
+        }
     }
 
     /// Each row: what stands in the file, whether it is switched off, and what is said.
