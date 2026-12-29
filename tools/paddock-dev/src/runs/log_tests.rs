@@ -82,12 +82,20 @@ fn red_run() -> Fake {
         &[("record.json", own.to_string().as_bytes()), (&file_name(), record(None).as_bytes())],
         true,
     );
-    f.json(
-        &format!("{API}/runs/{RUN}/artifacts"),
-        json!({"artifacts": [{"id": 90, "name": "job-record-crate-linux-a1", "expired": false}]}),
+    f.artifact(
+        &format!("{API}/runs/{RUN}"),
+        json!({"id": 90, "name": "job-record-crate-linux-a1", "expired": false}),
     );
     f.zip(&format!("{API}/artifacts/90/zip"), zip);
     f
+}
+
+/// The green job "docs" has a record on the list, so that whoever reads it can be seen.
+fn docs_sent_a_record(f: &mut Fake) {
+    f.artifact(
+        &format!("{API}/runs/{RUN}"),
+        json!({"id": 91, "name": "job-record-docs-a1", "expired": false}),
+    );
 }
 
 /// The server's list of failed jobs, of earlier runs: the run, the job's name and its log.
@@ -615,6 +623,7 @@ fn a_test_that_passed_at_its_second_try_is_named_with_what_it_said() {
     .map(|l| format!("2026-12-23T10:01:00.0000000Z {l}\n"))
     .concat();
     f.log(1, &log);
+    docs_sent_a_record(&mut f);
     let (value, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
     let want = "\
         \x20 flaky test: shop::it network::a_refused_connection\n\
@@ -622,7 +631,7 @@ fn a_test_that_passed_at_its_second_try_is_named_with_what_it_said() {
         \x20   127.0.0.1 did not answer in time. Check the server and port, then try again.\n\
         \x20 the machines from 10:00:54 to 10:01:00 UTC, while the test ran and failed:\n\
         \x20   a-runner (this job): not measured: there is no reading of it; a step of it without a reading for 1m11s\n\
-        \x20   not known of 1 jobs that ran then: docs: it sent no record, and its record step did not run\n\
+        \x20   not known of 1 jobs that ran then: docs: its record is gone from the server\n\
         \x20 OUT OF MEMORY: the system ended 1 programs of this job\n\
         \x20 Build: failed";
     assert!(text.contains(want), "{text}");
@@ -632,17 +641,20 @@ fn a_test_that_passed_at_its_second_try_is_named_with_what_it_said() {
         json!(["shop::it network::a_refused_connection"])
     );
     assert_eq!(value["failed"][0]["failedTests"], json!([]));
-    let asked = |f: &Fake| f.requested().iter().any(|url| url.contains("job-record-docs"));
-    assert!(asked(&f), "the control of the test below");
+    assert!(
+        f.requested().iter().any(|url| url.contains("/artifacts/91/")),
+        "the control of the test below"
+    );
 }
 
 /// Every record of the run is read for the machines, which takes seconds, so only when a test failed.
 #[test]
 fn without_a_failed_test_no_record_is_read_for_the_machines() {
     let mut f = red_run();
+    docs_sent_a_record(&mut f);
     errors(&mut client(&mut f), RUN, &[]).unwrap();
     assert!(
-        !f.requested().iter().any(|url| url.contains("job-record-docs")),
+        !f.requested().iter().any(|url| url.contains("/artifacts/91/")),
         "{:?}",
         f.requested()
     );
@@ -741,10 +753,9 @@ fn a_red_job_whose_log_names_no_cause_says_that_and_where_its_log_is() {
 fn what_cannot_be_read_of_a_red_job_is_not_measured_and_never_left_out() {
     let mut f = red_run();
     f.forget_log(1);
-    f.remove_json(&format!("{API}/runs/{RUN}/artifacts"));
     f.json(
-        &format!("{API}/runs/{RUN}/artifacts?name=job-record-crate-linux-a1"),
-        json!({"artifacts": []}),
+        &format!("{API}/runs/{RUN}/artifacts?limit=50&page=1"),
+        json!({"total_count": 0, "artifacts": []}),
     );
     let (_, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
     assert!(text.contains("not measured: the server has no log of it"), "{text}");
@@ -1412,10 +1423,8 @@ fn a_list_of_failed_jobs_that_is_there_already_is_not_asked_for_again() {
 /// The logs with the reason are read by then, so a server that no longer answers takes only the programs from the view.
 #[test]
 fn a_list_of_what_the_run_sent_that_cannot_be_read_leaves_the_reasons_in_the_view() {
-    let list = format!("{API}/runs/{RUN}/artifacts");
     let mut f = red_run();
-    f.remove_json(&list);
-    f.error(&list, "HTTP 502");
+    f.error(&format!("{API}/runs/{RUN}/artifacts?limit=50&page=1"), "HTTP 502");
     let (_, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
     assert!(text.contains("cannot find value `x` in this scope"), "{text}");
     let not = "not measured: the list of what the run sent cannot be read: HTTP 502";
@@ -1432,7 +1441,7 @@ fn a_run_that_does_not_say_its_attempt_still_shows_the_records_on_the_list() {
     f.remove_json(&of_run);
     f.error(&of_run, "HTTP 502");
     let (_, text) = programs_of(&mut client(&mut f), RUN, &["linux".into(), "docs".into()]).unwrap();
-    let not = "  not measured: which attempt the run is at cannot be read: HTTP 502";
+    let not = "  not measured: it sent no record, and which attempt the run is at cannot be read: HTTP 502";
     assert_eq!(text.matches(not).count(), 1, "only the job without a record on the list: {text}");
     let (_, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
     assert!(

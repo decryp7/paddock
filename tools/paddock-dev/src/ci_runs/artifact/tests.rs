@@ -11,7 +11,7 @@ const LINE: &str = "plan scope: {\"v\":3}";
 fn run_7(artifacts: Vec<Value>, zip: Option<Vec<u8>>) -> Result<Option<String>, String> {
     let mut f = Fake::default();
     f.json(
-        &format!("{API}/runs/7/artifacts?name={ARTIFACT_NAME}"),
+        &format!("{API}/runs/7/artifacts?name={ARTIFACT_NAME}&limit=50&page=1"),
         json!({"total_count": artifacts.len(), "artifacts": artifacts}),
     );
     if let Some(zip) = zip {

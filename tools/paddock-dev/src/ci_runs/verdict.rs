@@ -2047,7 +2047,7 @@ mod tests {
         assert!(matches!(&v, Verdict::NotMeasured(w) if w.contains("result record")), "{v:?}");
         let mut f = rerun_of_ui(failed_job(11, &["failure"]), None);
         f.error(
-            &format!("{API}/runs/5/artifacts?name=job-record-ui-a1"),
+            &format!("{API}/runs/5/artifacts?name=job-record-ui-a1&limit=50&page=1"),
             "curl exited with 22: error: 500",
         );
         assert!(matches!(ask(&mut f), Verdict::NotMeasured(_)));
@@ -2650,7 +2650,7 @@ mod tests {
         let mut f = green_trial_with_cut_plan_log();
         let record = serde_json::json!({"scope": run_scope::TEST_COMPLETE.trim_end()});
         f.json(
-            &format!("{API}/runs/9/artifacts?name=plan-record"),
+            &format!("{API}/runs/9/artifacts?name=plan-record&limit=50&page=1"),
             json!({"total_count": 1, "artifacts": [{"id": 77, "name": "plan-record", "expired": false}]}),
         );
         f.zip(
@@ -2666,7 +2666,7 @@ mod tests {
         let mut f = green_trial_with_cut_plan_log();
         let old = serde_json::json!({"version": 1, "commit": MEMBER, "at": 1, "reach": {}, "selected": {}});
         f.json(
-            &format!("{API}/runs/9/artifacts?name=plan-record"),
+            &format!("{API}/runs/9/artifacts?name=plan-record&limit=50&page=1"),
             json!({"total_count": 1, "artifacts": [{"id": 77, "name": "plan-record", "expired": false}]}),
         );
         f.zip(

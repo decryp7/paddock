@@ -305,18 +305,16 @@ pub fn record(
                 format!("{:#}\n", serde_json::json!({"sha": sha, "parents": parents})),
             ));
         }
-        // The run's artifacts (the `plan-record`): the list as the API answers it, each download's redirect and its zip
+        // The run's artifacts (the `plan-record`): the whole list, each download's redirect and its zip
         // as hex. A run with none, or a server that cannot say, records none: this is no failure of the recording.
-        match http.get_json(&format!("{api}/runs/{id}/artifacts"), token) {
-            Ok(mut list) => {
-                let ids: Vec<(u64, bool)> = list["artifacts"]
-                    .as_array()
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|x| Some((x["id"].as_u64()?, x["expired"].as_bool().unwrap_or(false))))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+        let listed = Client::new(http, server, repo, token).raw_artifacts(*id);
+        match listed.and_then(|l| l.ok_or_else(|| "the server has no list of them".into())) {
+            Ok(list) => {
+                let ids: Vec<(u64, bool)> = list
+                    .iter()
+                    .filter_map(|x| Some((x["id"].as_u64()?, x["expired"].as_bool().unwrap_or(false))))
+                    .collect();
+                let mut list = serde_json::json!({"total_count": list.len(), "artifacts": list});
                 scrub(&mut list, host, owner, &mut runners);
                 if !ids.is_empty() {
                     files.push((format!("artifacts-{id}.json"), format!("{list:#}\n")));
@@ -819,7 +817,7 @@ mod tests {
                 Ok(json!({"id": 5, "run_attempt": 1, "head_branch": "main", "head_sha": "aaaa"}))
             } else if url == format!("{api}/runs/5/jobs?limit=50&page=1") {
                 Ok(json!({"total_count": 0, "jobs": []}))
-            } else if url == format!("{api}/runs/5/artifacts") {
+            } else if url == format!("{api}/runs/5/artifacts?limit=50&page=1") {
                 Ok(json!({"total_count": 2, "artifacts": [
                     {"id": 41, "name": "plan-record", "expired": false, "archive_download_url": format!("{api}/artifacts/41/zip")},
                     {"id": 42, "name": "gone", "expired": true}]}))

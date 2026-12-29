@@ -14,7 +14,7 @@ use super::seen;
 use super::warnings;
 use crate::ci_runs::client::{ArtifactInfo, Client, JobTimes, ListedJob, TimedJob};
 use crate::ci_runs::infra::{Classifier, Fault};
-use crate::ci_runs::job_record::{ARTIFACT_PREFIX, MAX_ARTIFACT_BYTES, artifact_name, record_step_ran, slug, steps_in_log};
+use crate::ci_runs::job_record::{ARTIFACT_PREFIX, MAX_ARTIFACT_BYTES, record_step_ran, slug, steps_in_log};
 use crate::ci_runs::{
     logfind,
     step::looks::{Blinds, blinds},
@@ -215,14 +215,14 @@ pub fn lines(c: &mut Client<'_>, run: u64, wanted: &[String], around: Result<Opt
 /// The programs of a job, or why there are none to show.
 type Programs = Result<JobPrograms, String>;
 
-/// What a run sent to the server, asked once: the first page of its artifacts, and which attempt it is at.
+/// What a run sent to the server, asked once: the list of its artifacts, and which attempt it is at.
 struct Sent {
     listed: Result<Vec<ArtifactInfo>, String>,
     attempt: Result<u64, String>,
 }
 
 fn sent(c: &mut Client<'_>, run: u64) -> Sent {
-    let listed = c.all_run_artifacts(run).map(Option::unwrap_or_default);
+    let listed = c.all_run_artifacts(run).and_then(|l| l.ok_or_else(|| "the server has none".into()));
     let attempt = c.run(run).map(|r| r.map_or(1, |r| r.run_attempt.max(1)));
     Sent {
         listed: listed.map_err(|e| format!("the list of what the run sent cannot be read: {e}")),
@@ -232,31 +232,21 @@ fn sent(c: &mut Client<'_>, run: u64) -> Sent {
 
 /// The program records of `jobs`, each from the newest attempt's artifact.
 fn records(c: &mut Client<'_>, run: u64, sent: &Sent, jobs: &[&TimedJob]) -> Vec<Programs> {
-    // A job that is not on the first page is asked for by name.
     let listed = match &sent.listed {
         Ok(listed) => listed,
         Err(why) => return jobs.iter().map(|_| Err(why.clone())).collect(),
     };
-    // per-item: only a job without an artifact in the list is asked for, and the server has no request for several
     let found = jobs
         .iter()
         .map(|j| {
             let prefix = format!("{ARTIFACT_PREFIX}-{}-a", slug(&j.name));
             let tried = |name: &str| name.strip_prefix(&prefix).and_then(|n| n.parse::<u64>().ok());
-            let newest = listed.iter().filter(|a| tried(&a.name).is_some()).max_by_key(|a| tried(&a.name));
-            match newest {
-                Some(a) => Ok(Some(a.clone())),
-                None => {
-                    let name = artifact_name(&j.name, sent.attempt.clone()?);
-                    Ok(c.run_artifacts(run, &name)?.unwrap_or_default().pop())
-                }
-            }
+            listed.iter().filter(|a| tried(&a.name).is_some()).max_by_key(|a| tried(&a.name))
         })
-        .collect::<Vec<Result<_, String>>>();
+        .collect::<Vec<Option<&ArtifactInfo>>>();
     // The server took none, from a cancelled job for one: then its steps are in its log.
     let without: BTreeMap<u64, &TimedJob> = std::iter::zip(jobs, &found)
-        // conformance: dropped-error — the job's own answer below is this error
-        .filter(|(j, a)| matches!(a, Ok(None)) && j.outcome != JobOutcome::Unfinished)
+        .filter(|(j, a)| a.is_none() && j.outcome != JobOutcome::Unfinished)
         .map(|(j, _)| (j.id, *j))
         .collect();
     let ids: Vec<u64> = without.keys().copied().collect();
@@ -283,7 +273,7 @@ fn records(c: &mut Client<'_>, run: u64, sent: &Sent, jobs: &[&TimedJob]) -> Vec
     // per-item: an artifact is one download, and the server has no request for several
     std::iter::zip(jobs, found)
         .map(|(j, found)| {
-            let Some(a) = found? else {
+            let Some(a) = found else {
                 let unfinished = || Err("it still runs: its record comes when it ends".into());
                 return in_log.remove(&j.id).unwrap_or_else(unfinished);
             };

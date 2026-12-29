@@ -105,9 +105,11 @@ pub fn fetch(client: &mut Client, run: u64, test: &str, out: &Path) -> Result<Ou
     }
     let all = client
         .all_run_artifacts(run)?
-        .ok_or_else(|| format!("the server has no run {run} (or no artifact list for it)"))?;
+        .ok_or_else(|| format!("the server has no artifact list for run {run}"))?;
     let traces: Vec<_> = all.iter().filter(|a| is_results_artifact(&a.name)).collect();
     if traces.is_empty() {
+        // The list of a run that doesn't exist is empty, not a 404 (seen 30 December 2026).
+        client.run(run)?.ok_or_else(|| format!("the server has no run {run}"))?;
         return Ok(Outcome::NoArtifact(format!(
             "run {run} has no results artifact (`<app>-<leg>-results-<n>` or `e2e-webkit-results`): no browser leg failed, or the retention ended"
         )));
@@ -275,7 +277,7 @@ mod tests {
         let (mut f, dir) = (served(), out());
         // A trace artifact whose download the server does not have: the error names the artifact, never the token.
         f.json(
-            "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/9301/artifacts",
+            "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/9301/artifacts?limit=50&page=1",
             serde_json::json!({"total_count": 1, "artifacts": [{"id": 98001, "name": "dyno-e2e-results-0", "expired": false}]}),
         );
         let e = fetch(&mut client(&mut f), 9301, TRAY, dir.path()).unwrap_err();

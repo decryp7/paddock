@@ -564,8 +564,8 @@ fn served(log: &str, conclusion: &str, artifact: bool) -> Fake {
         json!([])
     };
     f.json(
-        &format!("{api}/runs/7/artifacts?name={ARTIFACT}"),
-        json!({"total_count": 1, "artifacts": arts}),
+        &format!("{api}/runs/7/artifacts?name={ARTIFACT}&limit=50&page=1"),
+        json!({"total_count": arts.as_array().unwrap().len(), "artifacts": arts}),
     );
     f.log(70, log);
     f

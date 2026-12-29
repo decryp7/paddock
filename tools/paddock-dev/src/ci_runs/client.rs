@@ -869,36 +869,39 @@ impl<'a> Client<'a> {
         numbers.into_iter().map(page).collect()
     }
 
-    /// The artifacts of a run named `name`; `Ok(None)` when the server has no such run (404).
+    /// The artifacts of a run named `name`, all of them or an error; `Ok(None)` when the server has no such run (404).
     pub fn run_artifacts(&mut self, run: u64, name: &str) -> Result<Option<Vec<ArtifactInfo>>, String> {
         self.artifact_list(run, Some(name))
     }
 
-    /// Every artifact of a run (the server's first page); `Ok(None)` when the server has no such run (404).
+    /// Every artifact of a run; `Ok(None)` when the server has no such run (404).
     pub fn all_run_artifacts(&mut self, run: u64) -> Result<Option<Vec<ArtifactInfo>>, String> {
         self.artifact_list(run, None)
     }
 
     fn artifact_list(&mut self, run: u64, name: Option<&str>) -> Result<Option<Vec<ArtifactInfo>>, String> {
-        let url = match name {
-            Some(n) => format!("{}/runs/{run}/artifacts?name={}", self.api(), encode_path(n)),
-            None => format!("{}/runs/{run}/artifacts", self.api()),
+        let raw = self.whole(&self.artifacts_of(run, name))?;
+        let artifact = |x: &Value| ArtifactInfo {
+            id: x["id"].as_u64().unwrap_or(0),
+            name: x["name"].as_str().unwrap_or("").to_string(),
+            expired: x["expired"].as_bool().unwrap_or(false),
         };
-        let body = self.retry(|c| c.http.get_json(&url, &c.token))?;
-        Ok(body.map(|b| {
-            b["artifacts"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .map(|x| ArtifactInfo {
-                            id: x["id"].as_u64().unwrap_or(0),
-                            name: x["name"].as_str().unwrap_or("").to_string(),
-                            expired: x["expired"].as_bool().unwrap_or(false),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        }))
+        Ok(raw.map(|list| list.iter().map(artifact).collect()))
+    }
+
+    /// [`Client::all_run_artifacts`] as the server wrote them, for the recorder.
+    pub(super) fn raw_artifacts(&mut self, run: u64) -> Result<Option<Vec<Value>>, String> {
+        self.whole(&self.artifacts_of(run, None))
+    }
+
+    fn artifacts_of(&self, run: u64, name: Option<&str>) -> List<'static> {
+        let name = name.map_or_else(String::new, |n| format!("name={}&", encode_path(n)));
+        List {
+            url: format!("{}/runs/{run}/artifacts?{name}", self.api()),
+            key: "artifacts",
+            newest_first: false,
+            window: None,
+        }
     }
 
     /// The zip of an artifact, at most `max_bytes`; `Ok(None)` when the server has none (404, or an expired one).
@@ -1277,6 +1280,32 @@ mod tests {
         let from = micros(&json!({"a": "2026-12-30T00:00:00Z"}), "a").unwrap();
         let ids = |jobs: Vec<ListedJob>| jobs.iter().map(|j| j.times.id).collect::<Vec<_>>();
         assert_eq!(at(&mut f).jobs_between(from, from + day).map(ids), Ok(vec![1]));
+    }
+
+    /// Without a limit the server gives 30, and the 31st of run 13480 was never seen.
+    #[test]
+    fn what_a_run_sent_is_read_to_its_end_or_not_at_all() {
+        let of = format!("{REPO}/actions/runs/7");
+        let mut f = Fake::default();
+        for id in 1..=57 {
+            f.artifact(
+                &of,
+                json!({"id": id, "name": if id == 57 { "last" } else { "one" }, "expired": false}),
+            );
+        }
+        let all = at(&mut f).all_run_artifacts(7).unwrap().unwrap();
+        assert_eq!((all.len(), all[56].name.as_str()), (57, "last"));
+        assert_eq!(at(&mut f).raw_artifacts(7).unwrap().unwrap().len(), 57);
+        let named = |f: &mut Fake, n: &str| at(f).run_artifacts(7, n).map(|l| l.unwrap().len());
+        assert_eq!((named(&mut f, "one"), named(&mut f, "none")), (Ok(56), Ok(0)));
+        for cut in [
+            json!({"total_count": 1}),
+            json!({"total_count": 2, "artifacts": [{"id": 57, "name": "last"}]}),
+            json!({}),
+        ] {
+            f.json(&format!("{of}/artifacts?name=last&limit=50&page=1"), cut);
+            assert!(named(&mut f, "last").unwrap_err().contains("never as a whole"));
+        }
     }
 
     #[test]
