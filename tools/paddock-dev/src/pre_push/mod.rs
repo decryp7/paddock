@@ -733,7 +733,9 @@ fn command_in(
     facts.conformance_env = if args.dry_run {
         None
     } else {
-        node_env_problem(cfg!(windows) && work != root, &|p| crate::look::text(&work.join(p)))
+        node_env_problem(stacks::this_os() == stacks::Os::Windows && work != root, &|p| {
+            crate::look::text(&work.join(p))
+        })
     };
     facts.landing = judges_the_landing;
     facts.tree_exe = args.tree_tool.as_ref().map(|p| p.display().to_string());

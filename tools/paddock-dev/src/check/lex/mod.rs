@@ -11,7 +11,7 @@ pub mod shell;
 pub mod yaml;
 
 /// The source of the comments of a file in `kind`'s language: `text` with everything but its comments blanked (newlines kept; one
-/// blank per UTF-16 unit, so lines and columns are the ones JavaScript sees).
+/// blank per byte, so an offset means the same place in both).
 pub fn comments_only(text: &str, kind: Kind) -> String {
     let ranges = match kind {
         Kind::Rust => rust::comment_ranges(text),
@@ -32,7 +32,8 @@ pub enum Kind {
     Yaml,
 }
 
-/// `text` with the bytes outside `ranges` (sorted, byte offsets) blanked: one space per UTF-16 unit, newlines kept.
+/// `text` with the bytes outside `ranges` (sorted, byte offsets) blanked: one space per byte, newlines kept, so every offset keeps
+/// its place.
 pub fn keep_ranges(text: &str, ranges: &[(usize, usize)]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut r = 0;
@@ -44,13 +45,14 @@ pub fn keep_ranges(text: &str, ranges: &[(usize, usize)]) -> String {
         if inside || c == '\n' {
             out.push(c);
         } else {
-            out.extend(std::iter::repeat_n(' ', c.len_utf16()));
+            out.extend(std::iter::repeat_n(' ', c.len_utf8()));
         }
     }
     out
 }
 
-/// `text` with the byte ranges in `blank` (sorted, disjoint) blanked: one space per UTF-16 unit, newlines kept.
+/// `text` with the byte ranges in `blank` (sorted, disjoint) blanked: one space per byte, newlines kept, so every offset keeps
+/// its place.
 pub fn blank_ranges(text: &str, blank: &[(usize, usize)]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut r = 0;
@@ -60,7 +62,7 @@ pub fn blank_ranges(text: &str, blank: &[(usize, usize)]) -> String {
         }
         let inside = r < blank.len() && blank[r].0 <= i;
         if inside && c != '\n' {
-            out.extend(std::iter::repeat_n(' ', c.len_utf16()));
+            out.extend(std::iter::repeat_n(' ', c.len_utf8()));
         } else {
             out.push(c);
         }

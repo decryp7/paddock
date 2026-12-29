@@ -112,7 +112,7 @@ pub fn comments(text: &str) -> String {
     keep_ranges(text, &comment_ranges(text))
 }
 
-/// `text` with its comments and the insides of its literals blanked (newlines kept; one blank per UTF-16 unit).
+/// `text` with its comments and the insides of its literals blanked (newlines kept; one blank per byte).
 pub fn mask(text: &str) -> String {
     let mut blank: Vec<(usize, usize)> = Vec::new();
     for t in tokens(text) {
@@ -204,15 +204,10 @@ fn cfg_test_attr(chars: &[char], at: usize) -> Option<usize> {
 /// `conformance/src/util/rust-test-items.mjs`: an audit of production code reads this, never "the text before the first
 /// `#[cfg(test)]`" (a landmark, not an item boundary).
 pub fn without_test_items(masked: &str) -> String {
-    let mut out: Vec<char> = masked.chars().collect();
-    for (from, to) in test_item_ranges(masked) {
-        for c in &mut out[from..to] {
-            if *c != '\n' {
-                *c = ' ';
-            }
-        }
-    }
-    out.into_iter().collect()
+    let starts: Vec<usize> = masked.char_indices().map(|(i, _)| i).chain([masked.len()]).collect();
+    let bytes = |(from, to): (usize, usize)| (starts[from], starts[to]);
+    let items: Vec<(usize, usize)> = test_item_ranges(masked).into_iter().map(bytes).collect();
+    blank_ranges(masked, &items)
 }
 
 /// The `[start, end)` char ranges of the test-only items of `masked` (a [`mask`] result), attribute included, in order.
@@ -342,7 +337,7 @@ mod tests {
         assert_eq!(mask("x // abc"), "x       ");
         assert_eq!(mask("r#\"x\"#"), "r#\" \"#");
         assert_eq!(mask("s = \"ab\\\"c\";"), "s = \"     \";");
-        assert_eq!(mask("\"😀\""), "\"  \"");
+        assert_eq!(mask("\"😀\""), "\"    \"");
     }
 
     #[test]

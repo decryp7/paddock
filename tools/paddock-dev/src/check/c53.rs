@@ -13,12 +13,11 @@
 //! A justified site carries `// conformance: pid-kill — <reason>` on the line or the line above. The liveness half is
 //! [`super::c53_liveness`]; the parent-pid half (raw parent-pid struct fields, which Clippy cannot ban) is [`super::c53_parents`].
 //!
-//! The JavaScript check (`C53-pid-kills.mjs`) was retired with pair P3 (ADR 0022 amendment 2026-11-19); `tests/it/check.rs` holds this one to the answers it recorded. Positions are
-//! UTF-16 offsets, as in the JavaScript, so a hit orders the same way next to non-ASCII text.
+//! The JavaScript check (`C53-pid-kills.mjs`) was retired with pair P3 (ADR 0022 amendment 2026-11-19); `tests/it/check.rs` holds this one to the answers it recorded.
 
 use super::finding::Finding;
 use super::inline_waiver::{CommentView, InlineWaiver, Kind};
-use super::jsre::{Positions, rx};
+use super::jsre::{LineIndex, rx};
 use super::mask::mask_rust;
 use super::record::Precondition;
 use super::{Check, CheckOutput, Control, Ctx};
@@ -72,18 +71,16 @@ struct Hit {
 
 /// The pid kills in one Rust source.
 pub fn pid_kills(text: &str) -> Vec<PidKill> {
-    // `mask_units` of the text as text and as units, without the round trip through UTF-16 and back (`text` is valid UTF-8).
     let masked = mask_rust(text);
-    let mask_u: Vec<u16> = masked.encode_utf16().collect();
     let view = CommentView::of(text, Kind::Rust);
-    // JavaScript indexes and lines of the hits, each text counted once and only when it has a hit (not once per hit: quadratic).
-    let (in_masked, in_text) = (Positions::new(&masked), Positions::new(text));
+    // A byte offset is the same place in both texts.
+    let lines = LineIndex::new(text);
     let mut hits: Vec<Hit> = Vec::new();
     for (re, what) in WIN32.iter() {
         for m in re.find_iter(&masked) {
             hits.push(Hit {
-                index: in_masked.unit(m.start()),
-                line: in_masked.line(m.start()),
+                index: m.start(),
+                line: lines.line(m.start()),
                 what: (*what).into(),
                 follow_up: false,
             });
@@ -98,10 +95,10 @@ pub fn pid_kills(text: &str) -> Vec<PidKill> {
             } else {
                 whole.start
             };
-            if mask_u.get(in_text.unit(q)) == Some(&(b'"' as u16)) {
+            if masked.as_bytes().get(q) == Some(&b'"') {
                 hits.push(Hit {
-                    index: in_text.unit(whole.start),
-                    line: in_text.line(whole.start),
+                    index: whole.start,
+                    line: lines.line(whole.start),
                     what: format!("runs `{}`, which ends processes by pid", &m[1]),
                     follow_up: false,
                 });
@@ -110,8 +107,8 @@ pub fn pid_kills(text: &str) -> Vec<PidKill> {
     }
     for m in BLANKET.find_iter(&masked) {
         hits.push(Hit {
-            index: in_masked.unit(m.start()),
-            line: in_masked.line(m.start()),
+            index: m.start(),
+            line: lines.line(m.start()),
             what: "allows `clippy::disallowed_methods` for a whole crate or module, which hides bare-pid kills from Clippy".into(),
             follow_up: false,
         });
@@ -119,8 +116,8 @@ pub fn pid_kills(text: &str) -> Vec<PidKill> {
     for m in FOLLOW_UP.captures_iter(text) {
         let start = m.get(0).map_or(0, |w| w.start());
         hits.push(Hit {
-            index: in_text.unit(start),
-            line: in_text.line(start),
+            index: start,
+            line: lines.line(start),
             what: format!("an open ADR 0033 follow-up ({}): a known bare-pid kill or parent-pid walk", &m[1]),
             follow_up: true,
         });

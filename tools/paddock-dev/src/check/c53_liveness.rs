@@ -70,7 +70,6 @@ pub fn pid_liveness(text: &str, file: &str) -> Vec<Liveness> {
     if IMPLEMENTATION.contains(&file) {
         return Vec::new();
     }
-    // `mask_units` of the text, without the round trip through UTF-16 and back (`text` is valid UTF-8).
     let masked = mask_rust(text);
     let view = CommentView::of(text, Kind::Rust);
     let lines: Vec<&str> = text.split('\n').collect();

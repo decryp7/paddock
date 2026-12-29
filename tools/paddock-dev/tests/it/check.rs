@@ -162,6 +162,21 @@ fn a_tree_reports_the_listing_and_every_file_it_reads_once() {
     assert_eq!(ticks.get(), 3, "two files read from disk, the repeat served from the cache");
 }
 
+/// The mask of `text` as JavaScript's twin writes it: there a character counts UTF-16 units, here bytes.
+fn mask_as_in_js(text: &str) -> String {
+    let masked = mask_rust(text);
+    assert_eq!(masked.len(), text.len(), "a blank for each byte");
+    let mut out = String::with_capacity(text.len());
+    for (i, c) in text.char_indices() {
+        if masked[i..].starts_with(c) {
+            out.push(c);
+        } else {
+            out.extend(std::iter::repeat_n(' ', c.len_utf16()));
+        }
+    }
+    out
+}
+
 #[test]
 fn fixture_masks_equal_the_recorded_js_masks() {
     let want = read_json(&fixtures().join("masked.json"));
@@ -169,7 +184,7 @@ fn fixture_masks_equal_the_recorded_js_masks() {
     let mut n = 0;
     for (rel, masked) in want.as_object().unwrap() {
         let text = String::from_utf8_lossy(&std::fs::read(tree.path().join(rel)).unwrap()).into_owned();
-        assert_eq!(mask_rust(&text), masked.as_str().unwrap(), "{rel}");
+        assert_eq!(mask_as_in_js(&text), masked.as_str().unwrap(), "{rel}");
         n += 1;
     }
     assert!(n >= 14, "{n} cases masked");
@@ -329,7 +344,7 @@ files.forEach((f, i) => { writeFileSync(join(process.env.RT5_OUT, `${i}.txt`), m
         for (i, f) in files.iter().enumerate() {
             let text = String::from_utf8_lossy(&std::fs::read(root.join(f)).unwrap()).into_owned();
             let want = std::fs::read(out.path().join(format!("{i}.txt"))).unwrap();
-            if mask_rust(&text).as_bytes() != want.as_slice() {
+            if mask_as_in_js(&text).as_bytes() != want.as_slice() {
                 differ.push(f.clone());
             }
             progress.tick();
