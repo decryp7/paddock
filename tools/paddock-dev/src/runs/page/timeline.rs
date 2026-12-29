@@ -241,7 +241,11 @@ pub fn section(report: &Report, clock: Clock, room: usize) -> Html {
     let quiet = with(
         "span",
         look::QUIET,
-        words(format!("Times are {}. A tap on a job shows its steps and its log.", clock.name())),
+        [
+            words("Times are "),
+            clock.name(),
+            words(". A tap on a job shows its steps and its log."),
+        ],
     );
     let head = with("div", look::SECTION_HEAD, [Html::fixed("<h2>Everything that ran</h2>"), quiet]);
     let inner = match Scale::of(report) {
@@ -312,7 +316,8 @@ fn chart(report: &Report, clock: Clock, scale: Scale, form: Form) -> Html {
                 "{more} not shown, because the page would be too long. The CI run lists them."
             ))));
         }
-        out.push(lane(name, what, [rows, Html::new()]));
+        let curve = of().find_map(|j| busy(report, j, scale)).unwrap_or_default();
+        out.push(lane(name, what, [curve, rows]));
     }
     if form.steps != Steps::All {
         out.push(paragraph(words(
@@ -333,7 +338,9 @@ fn chart(report: &Report, clock: Clock, scale: Scale, form: Form) -> Html {
 }
 
 fn axis(scale: Scale, clock: Clock) -> Html {
-    with("div", "axis", ticks(scale, clock))
+    // The page's script reads there which time it can zoom into
+    let of = format!("{} {}", scale.from / 1000, scale.to / 1000);
+    Html::element("div", &[(Attribute::Class, "axis"), (Attribute::DataOf, &of)], ticks(scale, clock))
 }
 
 /// The steps of the landing on this machine.
@@ -360,6 +367,18 @@ fn landing(report: &Report, scale: Scale) -> Html {
         count(steps.len(), "step of the landing", "steps of the landing"),
         [rows, missing],
     )
+}
+
+/// How busy the machine of `job` was; nothing when no reading says it.
+fn busy(report: &Report, job: &Job, scale: Scale) -> Option<Html> {
+    // The line of the machine itself has the reason
+    let machine = &job.machine.as_ref().ok()?.as_ref()?.name;
+    let machines = report.load.as_ref().and_then(|l| l.machines.as_ref());
+    // conformance: dropped-error — the warnings' section and the job's own lines have the reasons
+    let of = machines.ok()?.iter().find(|c| c.machine == *machine)?;
+    let track = super::load::curve(of, &scale.style(of.from, of.to));
+    let name = with("span", "x mut", words("Busy processors"));
+    Some(with("div", "ln load", row(name, track, super::load::most(of), Html::new())))
 }
 
 fn lane(name: Html, what: String, rows: [Html; 2]) -> Html {
@@ -445,6 +464,13 @@ fn key(report: &Report) -> Html {
     };
     let some = |wanted: bool, class, text| if wanted { one(class, text) } else { Html::new() };
     let unsure = report.jobs.iter().any(|j| unsure_from(j).is_some());
+    // Without the curves there is nothing to explain, and the warnings' section has the reason
+    let curves = report
+        .load
+        .as_ref()
+        .ok()
+        .and_then(|l| l.machines.as_ref().ok())
+        .is_some_and(|m| !m.is_empty());
     let all = [
         one("p", "decided the end"),
         one("", "other work"),
@@ -452,6 +478,11 @@ fn key(report: &Report) -> Html {
         one("bad", "failed"),
         some(report.is_open(), "o", "still goes on"),
         some(unsure, "u", "worked or waited, not known which"),
+        words(if curves {
+            "Where the busy processors have a gap, nobody looked. "
+        } else {
+            ""
+        }),
         words(
             "The two numbers of a row are how long it worked and how long it waited. A step without a sign passed. In brackets behind a job's name \
              stand its system, its part or what it is about.",
@@ -498,7 +529,11 @@ fn job_row(report: &Report, clock: Clock, at: usize, scale: Scale, form: Form) -
     let links = report.chain.as_ref().ok().map(|c| c.links.as_slice()).unwrap_or_default();
     let nth = links.iter().position(|l| l.job.0 == at);
     let number = nth.map(|n| with("span", "no", words((n + 1).to_string()))).unwrap_or_default();
-    let name = [mark(&job.outcome), number, with("span", "x", said(&name_of(job)))];
+    let name = [
+        mark(&job.outcome, job.outcome.look()),
+        number,
+        with("span", "x", said(&name_of(job))),
+    ];
     let class = match (&job.outcome, nth) {
         (Outcome::Failed, _) => "bad",
         (_, Some(_)) => "p",
@@ -621,6 +656,13 @@ fn about(report: &Report, clock: Clock, job: &Job, ready: &Known<Micros>) -> Htm
         })),
         Err(why) => lines.push([words("Whether it waited for others is "), not_known(why)].into()),
     }
+    // Without the section the warnings' place has the reason
+    let load = report
+        .load
+        .as_ref()
+        .ok()
+        .and_then(|l| l.jobs.iter().find(|l| report.jobs.get(l.job.0) == Some(job)));
+    lines.extend(load.into_iter().flat_map(super::load::lines));
     if job.outcome != Outcome::Passed {
         match &job.last_line {
             Ok(Some(last)) => lines.push(
@@ -663,7 +705,9 @@ fn step_row(step: &Step, name: Html, scale: Scale, waits: &[(Micros, Micros)]) -
     let sign = if step.outcome == Outcome::Passed {
         Html::new()
     } else {
-        mark(&step.outcome)
+        // The server gives no reason for any step that was left out, so that is nothing to look into.
+        let left_out = matches!(step.outcome, Outcome::DidNotRun(_));
+        mark(&step.outcome, if left_out { look::SKIPPED } else { step.outcome.look() })
     };
     let name = [sign, with("span", "x", name)];
     let failed = step.outcome == Outcome::Failed;
@@ -692,9 +736,9 @@ fn step_row(step: &Step, name: Html, scale: Scale, waits: &[(Micros, Micros)]) -
 }
 
 /// The sign of an ending, and its word for whoever can't see the colour.
-fn mark(outcome: &Outcome) -> Html {
+fn mark(outcome: &Outcome, look: &'static str) -> Html {
     let word = with("span", look::FOR_READER, words(outcome.word()));
-    with("span", &format!("ico {}", outcome.look()), [icon(outcome.look()), word])
+    with("span", &format!("ico {}", look), [icon(look), word])
 }
 
 #[cfg(test)]

@@ -3,7 +3,7 @@
 use super::super::model::Micros;
 use super::super::report::{Asked, Here, Job, LandingEnd, Outcome, Report, RunOutcome, look};
 use super::timeline::{begin, used_again};
-use super::{Clock, NOT_KNOWN, icon, known, not_known, paragraph, with, words};
+use super::{Clock, icon, known, not_known, paragraph, with, words};
 use crate::ci_runs::role::Role;
 use crate::shown::{Known, Shown, count, length, number, safe, said};
 use devkit_roadmap::Html;
@@ -100,8 +100,8 @@ fn landed(report: &Report) -> Option<Micros> {
     }
 }
 
-/// The colour and the sentence, and what of the page is not known (`rest` is the page below).
-pub fn section(report: &Report, rest: &Html) -> Html {
+/// The colour and the sentence, and how many answers of the page are `missing`.
+pub fn section(report: &Report, missing: usize) -> Html {
     let outcome = report.outcome();
     let mut out = Html::element("h1", &[], said(&sentence(report)));
     match &outcome {
@@ -130,12 +130,11 @@ pub fn section(report: &Report, rest: &Html) -> Html {
         ])),
         Here::NotAsked | Here::NoLanding => {}
     }
-    let missing = rest.count(NOT_KNOWN);
     if missing > 0 {
-        let marks = count(missing, "place", "places");
+        let are = if missing == 1 { "is" } else { "are" };
         out.push(paragraph(words(format!(
-            "{marks} on this page {} that something is not known, and why.",
-            if missing == 1 { "says" } else { "say" }
+            "{} of the answers about the ending, the time and the failures {are} not known. The reason stands at each.",
+            number(missing)
         ))));
     }
     let big = with("span", &format!("big {}", outcome.look()), icon(outcome.look()));
@@ -150,20 +149,22 @@ pub fn tiles(report: &Report, clock: Clock) -> Html {
     let span = report.run.created.clone().and_then(|from| Ok((from, ended()?)));
     let long = known(&span, |(from, to)| words(length(to - from)));
     let when = match &span {
-        Ok((from, _)) if open => [words("so far, since "), clock.minutes(*from), words(format!(" {}", clock.name()))].into(),
+        Ok((from, _)) if open => [words("so far, since "), clock.minutes(*from), words(" "), clock.name()].into(),
         Ok((from, to)) => [
             words("the CI run, from "),
             clock.minutes(*from),
             words(" to "),
             clock.minutes(*to),
-            words(format!(" {}", clock.name())),
+            words(" "),
+            clock.name(),
         ]
         .into(),
         // The number above it says why
         Err(_) => words("the CI run, from its beginning to its end"),
     };
     let jobs = words(number(real.len()));
-    let tiles: [(Html, Html); 2] = [(long, when), (jobs, words(format!("jobs: {}", tally(real))))];
+    let mut tiles = vec![(long, when), (jobs, words(format!("jobs: {}", tally(real))))];
+    tiles.extend(super::load::reused(report));
     let one = |(value, label): (Html, Html)| -> Html {
         let pair: Html = [Html::element("dt", &[], label), Html::element("dd", &[], value)].into();
         Html::element("div", &[], pair)
@@ -190,7 +191,7 @@ pub fn top(report: &Report, clock: Clock) -> Html {
     let run = &report.run;
     let title = known(&run.title, |t| Html::element("b", &[], said(t)));
     let branch = known(&run.git_ref, said);
-    let day = known(&run.created, |at| words(clock.day(*at)));
+    let day = known(&run.created, |at| clock.day(*at));
     let mut line: Html = [title, words(" · "), branch, words(" · "), day, words(" · ")].into();
     line.push(Html::link(run.url.as_str(), words(format!("CI run {}", run.id))));
     line.push(words(" · "));
@@ -216,7 +217,9 @@ pub fn foot(report: &Report, clock: Clock) -> Html {
             "The numbered jobs are worked out from the times: each is joined to the one that kept it from beginning earlier. Read from the server at ",
         ),
         clock.seconds(report.run.as_of),
-        words(format!(" {}.", clock.name())),
+        words(" "),
+        clock.name(),
+        words("."),
     ]);
     match &report.here {
         Here::NotAsked => out.push(paragraph(words(format!(

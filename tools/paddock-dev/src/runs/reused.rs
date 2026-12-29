@@ -135,6 +135,26 @@ pub fn compile_cache(metrics: &Value) -> Option<String> {
     })
 }
 
+/// What a job asked its compile cache for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Asked {
+    /// So many results came from it.
+    pub hits: u64,
+    /// So many it did not have.
+    pub misses: u64,
+    /// How often it was asked for something that can't be cached; `None` when nobody counted.
+    pub refused: Option<u64>,
+}
+
+/// The numbers of [`compile_cache`].
+pub fn asked(metrics: &Value) -> Option<Asked> {
+    Some(Asked {
+        hits: metrics["cache_hits"].as_u64()?,
+        misses: metrics["cache_misses"].as_u64()?,
+        refused: metrics["cache_not_cacheable"].as_u64(),
+    })
+}
+
 /// How many programs of the job the system ended because its memory was full: what looks like a crash of a compiler or a test is none then.
 pub fn out_of_memory(metrics: &Value) -> Option<String> {
     let n = metrics["oom_kill"].as_u64().filter(|n| *n > 0)?;

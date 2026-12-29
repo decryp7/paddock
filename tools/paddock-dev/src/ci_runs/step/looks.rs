@@ -19,6 +19,9 @@ use std::sync::LazyLock;
 /// How the line begins that says a step's tests did not all look; [`said_in`] finds it in a job's log.
 const SAID: &str = "not measured: ";
 
+/// How that line ends when the step passes all the same.
+const COUNTS: &str = "; such a test counts as passed here";
+
 const NOT_MEASURED: i32 = paddock_cli::Exit::NotMeasured as i32;
 
 /// The file in which the step's tests say that they could not look.
@@ -158,6 +161,11 @@ pub(crate) fn reads(line: &str) -> bool {
     NAMES.iter().any(|n| line.starts_with(n)) || said_at(line, "::warning::").is_some()
 }
 
+/// Whether `line` (ANSI codes and time removed) is the warning of a step whose tests did not all look.
+pub(crate) fn warns(line: &str) -> bool {
+    said_at(line, "::warning::").is_some_and(|said| said.ends_with(COUNTS))
+}
+
 /// What a closing line says behind its marker.
 fn said_at<'a>(line: &'a str, marker: &str) -> Option<&'a str> {
     line.strip_prefix(marker).filter(|said| said.starts_with(SAID))
@@ -238,7 +246,7 @@ fn judged(read: Result<Read, String>, code: i32, must: bool) -> (Vec<String>, i3
         lines.push(error_line(&format!("{what}."), next));
         return (lines, if code == 0 { NOT_MEASURED } else { code });
     }
-    lines.push(format!("::warning::{what}; such a test counts as passed here"));
+    lines.push(format!("::warning::{what}{COUNTS}"));
     (lines, code)
 }
 

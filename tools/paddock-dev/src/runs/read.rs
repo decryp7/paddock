@@ -71,13 +71,8 @@ pub(super) fn raw(c: &mut Client<'_>, place: Place<'_>, id: u64) -> Result<Raw, 
         machines: asked
             .clone()
             .and_then(|a| Ok(machines_at_red(a, &red.as_ref().map_err(Clone::clone)?.red))),
-        records: asked.map(|a| {
-            let tools = a
-                .records
-                .iter()
-                .map(|(id, r)| (*id, r.as_ref().map(|r| r.tools.clone()).map_err(Clone::clone)));
-            tools.collect()
-        }),
+        records: asked.map(|a| a.records.clone()),
+        helpers: place.settings.helpers.clone(),
         red,
         run,
         jobs,

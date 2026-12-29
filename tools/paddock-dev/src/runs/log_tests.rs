@@ -1418,6 +1418,23 @@ fn every_line_that_says_a_helper_is_out_is_known_as_one() {
     }
 }
 
+/// Such a warning names its cause in the line below it; alone it is half a sentence.
+#[test]
+fn a_warning_that_ends_with_a_colon_goes_on_in_the_next_line() {
+    let of = |log: &str| super::warnings::lines(log);
+    assert_eq!(
+        of("::warning::the last 1:\n  no answer \nmore"),
+        ["::warning::the last 1: no answer"]
+    );
+    assert_eq!(of("::warning::whole\nnext"), ["::warning::whole"]);
+    assert_eq!(
+        of("::warning::a:\n::warning::b"),
+        ["::warning::a:", "::warning::b"],
+        "each warning is its own"
+    );
+    assert_eq!(of("::warning::a:"), ["::warning::a:"], "the log ends there");
+}
+
 /// The launcher gives a step's programs a file for what they reused, and a step that runs tests would get invented facts from them. Cargo and
 /// nextest take the variable from the root `.cargo/config.toml`; without that entry this test is red.
 #[test]

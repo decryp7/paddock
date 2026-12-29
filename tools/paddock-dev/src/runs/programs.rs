@@ -296,6 +296,8 @@ pub struct JobPrograms {
     unrecorded: Vec<Gap>,
     /// What the job kept at its end: its compile cache's answers, its build folder.
     pub at_end: Vec<String>,
+    /// What its compile cache was asked for, when the job kept the numbers.
+    pub cache: Option<reused::Asked>,
     /// That the system ended programs of it because its memory was full.
     pub out_of_memory: Option<String>,
     /// Why that is not known. It is a gap of the job and of none of its steps: these are measured without it.
@@ -312,6 +314,7 @@ impl Default for JobPrograms {
             about: None,
             unrecorded: Vec::new(),
             at_end: Vec::new(),
+            cache: None,
             out_of_memory: None,
             memory_unread: None,
             tools: Err(reused::NO_TOOLS.into()),
@@ -341,6 +344,7 @@ pub fn of_zip(zip: &[u8]) -> Result<JobPrograms, String> {
     };
     if let Some(m) = metrics {
         out.tools = reused::tools(&m);
+        out.cache = reused::asked(&m);
         out.out_of_memory = reused::out_of_memory(&m);
         out.at_end = [
             reused::named(&m, "tools", "tools"),
@@ -475,6 +479,11 @@ pub fn ending(end: &End) -> String {
 }
 
 impl StepView {
+    /// Its programs: the name, how many ran, and the processor time of all in milliseconds.
+    pub(super) fn used(&self) -> impl Iterator<Item = (&str, &Measured<u64>, &Measured<u64>)> {
+        self.groups.iter().map(|g| (g.program.as_str(), &g.count, &g.cpu_ms))
+    }
+
     /// Whether every line of its record is here.
     pub(super) fn whole(&self) -> bool {
         self.gaps.is_empty()
@@ -583,6 +592,13 @@ impl JobPrograms {
     /// work without a word.
     pub fn whole(&self) -> bool {
         self.missing().next().is_none()
+    }
+
+    /// What is missing of its record, in one line; `None` when it is whole.
+    pub(super) fn gap(&self) -> Option<String> {
+        let mut gaps: Vec<String> = self.missing().map(Gap::why).collect();
+        gaps.dedup();
+        (!gaps.is_empty()).then(|| gaps.join("; "))
     }
 
     /// How long its steps took that compile, tests that build first included.
