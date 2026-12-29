@@ -115,6 +115,7 @@ fn machines(jobs: Vec<(&str, Versions)>, secrets: &Secrets) -> Vec<Tools> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ci_runs::dispatch::new_dispatch_id;
 
     fn run(title: &str, branch: &str) -> RunInfo {
         RunInfo {
@@ -126,38 +127,44 @@ mod tests {
         }
     }
 
-    /// The titles are those of real runs: 33 of the recorded ones say `member`, and all of these are trials.
+    /// The title that the dispatcher gives a run of this kind; `true` for a landing's.
+    fn title((kind, landing): &(RunKind, bool)) -> String {
+        format!("ci.yml [dispatch {}]", new_dispatch_id(kind, *landing))
+    }
+
+    /// 33 of the recorded runs say `member`, and all of these are trials.
     #[test]
     fn a_dispatched_run_has_a_command_that_is_not_refused() {
-        let of = |kind: &str, branch: &str, red| {
+        let of = |kind: &(RunKind, bool), branch: &str, red| {
             let run = RunInfo {
                 id: 14,
-                ..run(&format!("ci.yml [dispatch 1a2b3c4d5e6f7a8b.{kind}]"), branch)
+                ..run(&title(kind), branch)
             };
             command(&run, red)
         };
+        let (full, member, since) = ((RunKind::Full, false), (RunKind::Member, false), (RunKind::Since(13), false));
         let line = |input: &str| Ok(format!("./dev ci dispatch ci.yml --ref feat/a{input} --max 2h"));
         let trial = Ok("./dev ci dispatch ci.yml --trial feat/a --onto origin/main --max 2h".to_string());
-        assert_eq!(of("full", "feat/a", Ok(false)), line(""));
-        assert_eq!(of("full", "feat/a", Ok(true)), line(" --input since_run=14"));
-        assert_eq!(of("full", "feat/a", Err("no answer")), Err("no answer".into()));
-        assert_eq!(of("since-13", "feat/a", Ok(true)), line(" --input since_run=13"));
-        for kind in ["member", "since-13", "full"] {
-            assert_eq!(of(kind, "trial/feat/a", Ok(true)), trial, "{kind}");
+        assert_eq!(of(&full, "feat/a", Ok(false)), line(""));
+        assert_eq!(of(&full, "feat/a", Ok(true)), line(" --input since_run=14"));
+        assert_eq!(of(&full, "feat/a", Err("no answer")), Err("no answer".into()));
+        assert_eq!(of(&since, "feat/a", Ok(true)), line(" --input since_run=13"));
+        for kind in [&member, &since, &full] {
+            assert_eq!(of(kind, "trial/feat/a", Ok(true)), trial, "{kind:?}");
         }
-        assert_eq!(of("full.landing", "feat/a", Ok(true)), Ok("./dev land feat/a".into()));
+        assert_eq!(of(&(RunKind::Full, true), "feat/a", Ok(true)), Ok("./dev land feat/a".into()));
         for (kind, branch, says) in [
-            ("part", "feat/a", "one part only"),
-            ("member", "feat/a", "does not name"),
-            ("full", "measure/a", "only for a measurement"),
-            ("member", "trial/measure/a", "only for a measurement"),
+            (&(RunKind::Part, false), "feat/a", "one part only"),
+            (&member, "feat/a", "does not name"),
+            (&full, "measure/a", "only for a measurement"),
+            (&member, "trial/measure/a", "only for a measurement"),
         ] {
             let why = of(kind, branch, Ok(false)).unwrap_err();
-            assert!(why.contains(says), "{kind} {branch}: {why}");
+            assert!(why.contains(says), "{branch}: {why}");
         }
         let release = RunInfo {
             path: "dyno-release.yml@refs/heads/feat/a".into(),
-            ..run("dyno-release.yml [dispatch 1a2b3c4d5e6f7a8b.full]", "feat/a")
+            ..run(&title(&full), "feat/a")
         };
         let why = command(&release, Ok(false)).unwrap_err();
         assert!(why.contains("dyno-release.yml") && why.contains("inputs"), "{why}");
@@ -181,8 +188,8 @@ mod tests {
     #[test]
     fn a_name_that_a_shell_would_read_as_more_gives_no_command() {
         for branch in ["a;rm", "a$(id)", "a`id`", "a'b", "a b", "a&b", "a|b", "-a", ""] {
-            let title = "ci [dispatch 1a2b3c4d5e6f7a8b.full]";
-            assert!(command(&run(title, branch), Ok(false)).is_err(), "{branch}");
+            let title = title(&(RunKind::Full, false));
+            assert!(command(&run(&title, branch), Ok(false)).is_err(), "{branch}");
         }
     }
 

@@ -68,11 +68,7 @@ fn failure(j: &RedJob, job: JobAt, machines: Result<&[AtRed], &str>, kept: &Resu
         error,
         tests: read.clone().map(|()| tests(j, secrets)),
         round: read.clone().and(round),
-        // Its own heading stands in front of it on the page.
-        seen_before: match &j.seen_before {
-            Ok(seen) => Ok(line(seen.strip_prefix("seen before: ").unwrap_or(seen))),
-            Err(why) => Err(line(why)),
-        },
+        seen_before: j.seen_before.as_ref().map(|seen| line(seen)).map_err(|why| line(why)),
         programs: match &j.programs {
             Ok(lines) => Ok(lines.iter().map(|l| line(l)).collect()),
             Err(why) => Err(line(why)),
@@ -184,7 +180,7 @@ fn next(f: &Failure, job: &Job) -> Html {
     let cut = f.tests.as_ref().map_or(true, |t| t.more.is_some()) && !matches!(f.error, Ok(Error::Why(_)));
     match (f.todo, fault) {
         (ToDo::Test, _) if failed == 0 && flaky > 0 => {
-            words("The test does not always pass. Find what it races with and remove that, then push once.")
+            words("A test here does not always pass. Find out why, remove that cause, then push once.")
         }
         (ToDo::Test, _) => {
             let which = if failed > 1 { "these tests" } else { "this one test" };
@@ -309,6 +305,7 @@ fn job_box(report: &Report, f: &Failure, form: Form) -> Html {
     let mut out = with("div", look::BOX_HEAD, Html::element("h2", &[], heading(job)));
     out.push(paragraph([words("The step that ended it: "), known(&f.step, said)]));
     out.push(error(f, short));
+    out.push(cut_off(job));
     if let Ok(Some(fault)) = &f.machine_fault {
         out.push(paragraph([words("The machines were at fault: "), said(&fault.what)]));
     }
@@ -316,7 +313,11 @@ fn job_box(report: &Report, f: &Failure, form: Form) -> Html {
     out.push(tests_of(f, form));
     if form.rest {
         out.push(machines_of(&f.machines));
-        out.push(paragraph([words("Seen before: "), known(&f.seen_before, said)]));
+        // The sentence begins with these words itself, in either case.
+        out.push(paragraph(match &f.seen_before {
+            Ok(sentence) => said(sentence),
+            Err(why) => [words("Whether it was seen before is "), not_known(why)].into(),
+        }));
         if let Err(why) = &f.machine_fault {
             out.push(paragraph([words("Whether the machines were at fault is "), not_known(why)]));
         }
@@ -331,6 +332,21 @@ fn job_box(report: &Report, f: &Failure, form: Form) -> Html {
     let label = format!("Why {} is red", job.name);
     let attributes = [(Attribute::Class, frame), (Attribute::AriaLabel, label.as_str())];
     [Html::element("section", &attributes, out), Html::fixed("\n")].into()
+}
+
+/// How far the log goes, when it is not whole. Why it is not stands with the tests.
+fn cut_off(job: &Job) -> Html {
+    // Without the log its error stands above
+    let Some(last) = job.last_line.as_ref().ok().and_then(Option::as_ref).filter(|l| l.cut.is_some()) else {
+        return Html::new();
+    };
+    let line = Html::element("code", &[(Attribute::TabIndex, "0")], words(last.text.to_string()));
+    paragraph([
+        words("Its log is not whole. The last line in it, at "),
+        clock(last.at),
+        words(" UTC: "),
+        line,
+    ])
 }
 
 fn heading(job: &Job) -> Html {

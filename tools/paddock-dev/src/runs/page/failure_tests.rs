@@ -1,9 +1,12 @@
 use super::super::super::machines::{Machines, RedTest};
-use super::super::super::report::{Cause, Chain, Link, Machine};
+use super::super::super::report::{Cause, Chain, LastLine, Link, Machine};
 use super::super::sample::{drawn, job as one_job, read, report};
 use super::*;
 use crate::ci_runs::infra::{CHECKOUT_LOST_WHAT, DISK_ACCESS_WHAT};
+use crate::ci_runs::logfind;
+use crate::ci_runs::step_log::first_error;
 use crate::runs::model::Micros;
+use crate::runs::seen::{self, Failure as Failed};
 use std::collections::BTreeMap;
 
 const S: Micros = 1_000_000;
@@ -18,7 +21,7 @@ fn red(id: u64) -> RedJob {
         step: Some("Tests".into()),
         error: Ok(FirstError::Cause("error: it broke".into())),
         script: None,
-        seen_before: Ok("not seen before in 6 of 6 runs".into()),
+        seen_before: Ok(seen(&[])),
         failed: Vec::new(),
         flaky: Vec::new(),
         red_at: Vec::new(),
@@ -30,6 +33,21 @@ fn red(id: u64) -> RedJob {
         ended: None,
         fault: Ok(Fault::Real),
     }
+}
+
+/// What the reader says of a failure that these earlier jobs had too.
+fn seen(places: &[&str]) -> String {
+    let same = Failed {
+        error: "x".into(),
+        ..Failed::default()
+    };
+    let places: Vec<String> = places.iter().map(|p| (*p).into()).collect();
+    seen::text(&places, &seen::compared(&[("5 tests".into(), Some(&same))]))
+}
+
+/// The log of a run of tests that ends in the middle, with what its reader says.
+fn cut() -> Option<String> {
+    logfind::read_so_far("    Starting 2 tests across 1 binary\n        PASS [   0.100s] (1/2) shop::it a").broken
 }
 
 /// The same job with these failed tests, each at a time of its own.
@@ -120,7 +138,7 @@ fn the_words_fit_the_tests_that_failed() {
         let j = RedJob {
             flaky: names(flaky),
             error: Ok(FirstError::Failed("error: test run failed".into())),
-            seen_before: Ok("seen before: in run 5".into()),
+            seen_before: Ok(seen(&["5 tests"])),
             ..with_tests(&names(failed))
         };
         read(&section(&failures(j, &not_asked())))
@@ -129,11 +147,12 @@ fn the_words_fit_the_tests_that_failed() {
     assert!(none.contains("This line says only that something failed."), "{none}");
     for text in [&one, &two, &flaky] {
         assert!(!text.contains("test run failed"), "{text}");
-        assert!(text.contains("Seen before: in run 5"), "{text}");
+        assert!(text.contains("\nSEEN BEFORE in 5 tests"), "{text}");
+        assert!(!text.contains("Seen before"), "{text}");
     }
     assert!(one.contains("Run this one test"), "{one}");
     assert!(two.contains("Run these tests"), "{two}");
-    assert!(flaky.contains("The test does not always pass."), "{flaky}");
+    assert!(flaky.contains("A test here does not always pass."), "{flaky}");
 }
 
 #[test]
@@ -363,8 +382,8 @@ fn a_test_that_passed_at_its_second_try_says_what_it_said_at_the_first() {
 fn a_cut_or_missing_log_sends_nobody_to_the_log() {
     let of = |j: RedJob| read(&section(&failures(j, &not_asked())));
     let cut = RedJob {
-        error: Ok(FirstError::NotFound("first error not found".into())),
-        tests_cut: Some("a nextest run has no summary".into()),
+        error: Ok(first_error(None, None)),
+        tests_cut: cut(),
         ..red(1)
     };
     let gone = RedJob {
@@ -399,6 +418,26 @@ fn a_cut_or_missing_log_sends_nobody_to_the_log() {
         let text = read(&section(&report));
         assert!(text.contains(words), "{text}");
     }
+}
+
+#[test]
+fn a_log_that_is_not_whole_shows_how_far_it_goes() {
+    let mut report = failures(red(1), &not_asked());
+    let mut with = |cut: Option<&'static str>| {
+        report.jobs[0].last_line = Ok(Some(LastLine {
+            at: 59 * S,
+            text: "    running 1 test".into(),
+            cut: cut.map(Into::into),
+        }));
+        read(&section(&report))
+    };
+    let text = with(Some("why"));
+    assert!(
+        text.contains("Its log is not whole. The last line in it, at 00:00:59 UTC:"),
+        "{text}"
+    );
+    assert!(text.contains("running 1 test"), "{text}");
+    assert!(!with(None).contains("running 1 test"));
 }
 
 fn of_run(run: &RedRun) -> Known<Vec<Failure>> {
