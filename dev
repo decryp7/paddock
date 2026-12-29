@@ -568,7 +568,7 @@ may_use() {
   return 1
 }
 
-# toolchain_install_checked <name> <components> <install-function>: with the install lock held and RUSTUP_HOME set, installs the toolchain and
+# toolchain_install_checked <name> <components> <install-function> [<targets>]: with the install lock held and RUSTUP_HOME set, installs the toolchain and
 # checks it (toolchain_broken). A new one is made in a home of its own beside, and goes to its place in one step when it is finished and works
 # (install_beside). So a run that is ended in the middle leaves nothing in the real home. One that is there and finished gets what it lacks
 # in place, because other jobs may be compiling with it, and is never removed for the same reason (run 8063: a repair's uninstall took std
@@ -591,6 +591,7 @@ toolchain_install_checked() {
   _dh=$(cd / && only_ask rustup show 2>/dev/null | sed -n 's/^Default host: *//p' | head -n 1 | tr -d '\r') || _dh=
   toolchain_state "$RUSTUP_HOME/toolchains/$1-$_dh"
   if [ "$_ts" = none ]; then
+    echo "dev: there is no $1 in $RUSTUP_HOME/toolchains, so it is installed." >&2
     install_beside "$@" || _ti=$?
     [ "$_ti" -eq 4 ] || return "$_ti"
     _ti=0
@@ -609,9 +610,10 @@ toolchain_install_checked() {
   return 3
 }
 
-# install_beside <name> <components> <install-function>: for toolchain_install_checked. Our own home lies in the real one, so on the same disk,
-# and belongs to the install lock of this name: only its holder uses or clears it. A finished toolchain that could not be moved stays in it for
-# the next run; the rest of a run that was ended is cleared by the next one. Returns 4 when somebody else's finished one is there by now.
+# install_beside <name> <components> <install-function> [<targets>]: for toolchain_install_checked. Our own home lies in the real one, so on the
+# same disk, and belongs to the install lock of this name: only its holder uses or clears it. A finished toolchain that could not be moved
+# stays in it, and the next run only checks and moves it, without the network. The rest of a run that was ended is cleared by the next one.
+# Returns 4 when somebody else's finished one is there by now.
 install_beside() {
   toolchain_new=beside
   _ib=$RUSTUP_HOME/.paddock-new-$1
@@ -619,12 +621,62 @@ install_beside() {
     toolchain_why="perl is missing, which puts the finished toolchain in its place; install it"
     return 3
   }
-  # Is there one that only has to be moved? A name that is a link is not ours.
+  if beside_waits "$1" "$2" "${4:-}"; then
+    echo "dev: a finished $1 of an earlier run waits in $_ib; it is only moved." >&2
+  else
+    clear_beside || return 3
+    make_beside "$@" || return $?
+  fi
+  mkdir -p "$RUSTUP_HOME/toolchains" || {
+    toolchain_why="$RUSTUP_HOME/toolchains cannot be made"
+    return 3
+  }
+  _it=$RUSTUP_HOME/toolchains/$_in
+  _tries=1
+  on_windows && _tries=300
+  _ie=0
+  _iw=$(perl -e "$move_pl" "$_ib/toolchains/$_in" "$_it" "$_tries") || _ie=$?
+  case $_ie in
+    0) ;;
+    4)
+      # What stands there is theirs, and if it is unfinished it needs the repair.
+      toolchain_new=
+      may_use "$_it" || return 3
+      clear_beside || true
+      return 4
+      ;;
+    5)
+      clear_beside || true
+      toolchain_why="$RUSTUP_HOME/toolchains lies on another disk than $RUSTUP_HOME, so a finished toolchain cannot be put there in one step"
+      return 3
+      ;;
+    *)
+      toolchain_why="the finished toolchain could not be moved from $_ib/toolchains/$_in to $_it (${_iw:-perl ended with $_ie}): something uses a file in it, or this account has no right to. It stays there, and the next run only moves it"
+      return 3
+      ;;
+  esac
+  clear_beside || echo "dev: $_ib was not removed. The next install of $1 clears it." >&2
+  toolchain_new=yes
+  toolchain_why=
+}
+
+# beside_waits <name> <components> <targets>: for install_beside. Succeeds, with `_in` set, when our own home holds this toolchain, finished, with
+# all that is asked for now, and it works. A name that is a link is not ours.
+beside_waits() {
   _in=
   [ -L "$_ib" ] || _in=$(ls -A "$_ib/toolchains/" 2>/dev/null) || _in=
-  toolchain_state "$_ib/toolchains/${_in:-none}"
-  [ "$_ts" = finished ] || clear_beside || return 3
-  mkdir -p "$_ib" "$RUSTUP_HOME/toolchains" || {
+  case $_in in "$1"-*) ;; *) return 1 ;; esac
+  toolchain_state "$_ib/toolchains/$_in"
+  [ "$_ts" = finished ] || return 1
+  # rustup's own list has a line for each part, for example `clippy-preview-<host>` and `rust-std-<target>`.
+  for _bw in $2; do grep -q "^$_bw\(-.*\)\{0,1\}\$" "$_ib/toolchains/$_in/lib/rustlib/components" 2>/dev/null || return 1; done
+  for _bw in $3; do grep -q "^rust-std-$_bw\$" "$_ib/toolchains/$_in/lib/rustlib/components" 2>/dev/null || return 1; done
+  [ -z "$(RUSTUP_HOME="$_ib" && export RUSTUP_HOME && toolchain_broken "$1" "$2")" ]
+}
+
+# make_beside <name> <components> <install-function>: for install_beside: a new one in our own home, finished and checked, with `_in` set.
+make_beside() {
+  mkdir -p "$_ib" || {
     toolchain_why="$_ib cannot be made"
     return 3
   }
@@ -660,27 +712,6 @@ install_beside() {
     toolchain_why=$_bad
     return 3
   fi
-  _it=$RUSTUP_HOME/toolchains/$_in
-  _tries=1
-  on_windows && _tries=300
-  _ie=0
-  _iw=$(perl -e "$move_pl" "$_ib/toolchains/$_in" "$_it" "$_tries") || _ie=$?
-  case $_ie in
-    0) ;;
-    4)
-      # What stands there is theirs, and if it is unfinished it needs the repair.
-      toolchain_new=
-      may_use "$_it" || return 3
-      clear_beside || true
-      return 4
-      ;;
-    *)
-      toolchain_why="the finished toolchain could not be moved from $_ib/toolchains/$_in to $_it (${_iw:-perl ended with $_ie}): something uses a file in it, or this account has no right to. It stays there, and the next run only moves it"
-      return 3
-      ;;
-  esac
-  clear_beside || echo "dev: $_ib was not removed. The next install of $1 clears it." >&2
-  toolchain_new=yes
   toolchain_why=
 }
 
@@ -693,13 +724,18 @@ clear_beside() {
 }
 
 # The last step of an install, as `move_pl <from> <to> <tries>`: one rename, so nobody ever sees a part of the toolchain. The system refuses it
-# where a folder with something in it, a file or a link is (4: the place is taken). An EMPTY folder is replaced: when another rustup has made
-# it in this moment, its install ends with an error and ours stands. Windows refuses also while a program has a file open, a virus scanner
+# where a folder with something in it, a file or a link is (4: the place is taken), and it is asked before for an empty folder: that is the
+# begin of another rustup's install. Such an install (a person's own cargo) that began before our move, and has made no folder yet, is seen by
+# nobody. It fails when it finds ours there, and then rustup removes the whole folder, because it was missing when that install began. So ours
+# can go again, and the next run of ./dev installs it anew. 5: the place lies on another disk, for example because `toolchains` is a link.
+# Windows refuses also while a program has a file open, a virus scanner
 # for example, and says the same words as for a missing right. So there it is tried again, a counted number of times, one second apart.
 move_pl='
   my ($from, $to, $tries) = @ARGV;
   for (my $n = 1; ; $n++) {
+    exit 4 if -l $to || -e $to;
     rename($from, $to) and exit 0;
+    exit 5 if $!{EXDEV};
     my $why = "$!";
     my $held = $!{EACCES} || $!{EBUSY} || $!{EPERM};
     exit 4 if -l $to || -e $to;
@@ -718,6 +754,10 @@ toolchain_repair_step() {
       ;;
     *"could not be moved"*)
       printf 'end what uses that folder, or give this account the right to change it, then run this again'
+      return 0
+      ;;
+    *"lies on another disk"*)
+      printf "on the machine, with no jobs running, run 'rustup toolchain install %s' by hand, which writes straight into its place, then run this again" "$1"
       return 0
       ;;
     *"cannot be removed"* | *"cannot be made"* | *"cannot be copied"* | *"perl is missing"*)
@@ -761,7 +801,7 @@ if [ "${1:-}" = "--install-toolchain" ]; then
   mkdir -p "$RUSTUP_HOME" 2>/dev/null || true
   toolchain_lock acquire "$_name" || exit 1
   _rc=0
-  toolchain_install_checked "$_name" "$_comps" _install_named || _rc=$?
+  toolchain_install_checked "$_name" "$_comps" _install_named "${4:-}" || _rc=$?
   # An install by name makes the first toolchain of a home the default one. Ours was made in another home.
   if [ "$_rc" -eq 0 ] && [ "${toolchain_new:-}" = yes ] && ! only_ask rustup default >/dev/null 2>&1; then
     rustup default "$_name" >&2 || echo "dev: rustup did not make $_name the default toolchain." >&2

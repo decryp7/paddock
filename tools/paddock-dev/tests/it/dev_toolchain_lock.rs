@@ -55,7 +55,7 @@ fn function_of(first: &str) -> Option<String> {
 }
 
 /// The first existing file `name` on the search path of this process.
-fn find_tool(name: &str) -> Option<PathBuf> {
+pub(crate) fn find_tool(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|d| d.join(name))
         .find(|p| paddock_testkit::path::is_file(p))
