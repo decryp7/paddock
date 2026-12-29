@@ -208,9 +208,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
                     return Err(CliError::failure(format!("not dispatched: {last}."))
                         .with_hint("Wait for that train run with `./dev wait --ci-run <id> --max <duration>`, then dispatch again."));
                 }
-                Ok(Err(dispatch::Dispatched::Yes { .. })) => {
-                    unreachable!("yield_to_trains never sends")
-                }
+                Ok(Err(dispatch::Dispatched::Yes { .. })) => unreachable!("yield_to_trains never sends"),
                 Err(e) => {
                     eprintln!("::error::dispatch: {e}");
                     return Err(CliError::failure(e).with_hint("Check the workflow name, GITEA_TOKEN's scope and the network."));
