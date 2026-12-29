@@ -28,6 +28,7 @@
 //!
 //! A row whose key (its input hash plus the tool version) matches an earlier green run of that row on this machine is not run again:
 //! the table says `reused (green at <time>)` ([`reuse`]; `--no-reuse` or `PADDOCK_NO_REUSE=1` runs everything).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod agent_guard;
 pub mod budget;

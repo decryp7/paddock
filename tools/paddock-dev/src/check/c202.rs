@@ -24,8 +24,7 @@
 //! 1. the function whose result is dropped is one of [`CONVERSIONS`]: its error says only that the value in hand has not the form, which is
 //!    what `None` says too. The list is closed: a call that is not on it is refused, and so is a value whose maker is not seen; or
 //! 2. the result is only borrowed from a name, a field or an element (`x.as_ref().ok()`): its owner still has the error; or
-//! 3. the reason stands beside it: `// conformance: dropped-error — <why the failure does not matter here>` on the line of the site or the line
-//!    above. The report lists every such place. A comment that excuses nothing is a finding of its own.
+//! 3. the reason stands beside it, on the line of the site or the line above, in the comment that [`FIX`] shows. The report lists every such place. A comment that excuses nothing is a finding of its own.
 //!
 //! An exception to the lint needs a reason too: `#[allow(clippy::let_underscore_must_use)]`, or `expect` or `warn`, without `reason = ".."` is a
 //! finding, and at the head of a root it is one with a reason as well, because it takes the `deny` back for the whole crate. Clippy's own
@@ -44,6 +43,7 @@
 //! 26 December 2026, counted by type on macOS outside the test kits: `is_ok()` 65, `is_err()` 64 (but behind [`LOOKS`]), `unwrap_or_else(..)` 395 (most are poisoned
 //! locks), `map_err(|_| ..)` 125 (most give a typed error), `drop(..)` 166 (most are locks). `flatten()` over other results was not counted.
 //! `if r.is_ok()` is a way around this check, so a review looks there.
+//! `look() == Ok(value)` is another one: 17 places in the product code on 29 December 2026, read one by one; 2 hid an error, in the dry run of a landing.
 //!
 //! It blocks, crate by crate. A crate is held when every root of it denies the lint: then each dropped error in it is a finding. A crate that is
 //! not held is one finding with the number of its places, so a new crate can't forget the line.
@@ -938,7 +938,7 @@ fn takes_back(attr: &syn::Meta, names: &[&str], can_hold: &dyn Fn(&syn::Meta) ->
             input.parse::<Option<syn::Token![,]>>()?;
             Ok((condition, Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated(input)?))
         };
-        // conformance: dropped-error — what does not parse stops the compiler, so it lifts nothing
+        // What does not parse stops the compiler, so it lifts nothing.
         let (condition, then) = l.parse_args_with(split).ok()?;
         let holds = syn::parse2(condition).map_or(true, |cfg| can_hold(&cfg));
         return then.iter().filter(|_| holds).filter_map(|m| takes_back(m, names, can_hold)).min();
@@ -946,7 +946,7 @@ fn takes_back(attr: &syn::Meta, names: &[&str], can_hold: &dyn Fn(&syn::Meta) ->
     if !level {
         return None;
     }
-    // conformance: dropped-error — as above
+    // As above.
     let parts = l.parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated).ok()?;
     let named = |p: &syn::Meta| p.path().segments.last().is_some_and(|s| names.iter().any(|n| s.ident == n));
     let said = |p: &syn::Meta| match p {
@@ -1193,7 +1193,11 @@ fn listed(text: &str) -> Result<Vec<String>, String> {
 fn judge_list(ctx: &Ctx, not_held: &[&str]) -> Vec<Finding> {
     let broken = |why: String| {
         let message = format!("which modules of {TOOL} may be not held is not known: {why}");
-        vec![finding(CONFIG, 1, message, FIX_CONFIG).with_outcome(Outcome::NotMeasured)]
+        vec![
+            finding(CONFIG, 1, message, FIX_CONFIG)
+                .unwaivable()
+                .with_outcome(Outcome::NotMeasured),
+        ]
     };
     let text = ctx.read(CONFIG);
     let may = match &text {
@@ -1245,12 +1249,14 @@ fn rows(ctx: &Ctx, text: &str) -> Option<Vec<undone::Row>> {
             count: 1,
         }
     };
+    // conformance: dropped-error — `growth` takes a list of another form for one it could not compare with, and its finding says so
     Some(listed(text).ok()?.into_iter().map(row).collect())
 }
 
 /// The names that the list lacks where this branch began: growth, unless they come back by undoing what a landing did or the user approved them.
 fn judge_growth(ctx: &Ctx, may: &[String]) -> Option<Finding> {
     let exact = |name: &String| name.clone();
+    // conformance: dropped-error — `growth` takes a list of another form for one it could not compare with, and its finding says so
     match growth(ctx.root(), &ctx.base_ref(), CONFIG, may, &|text| listed(text).ok(), &exact, None) {
         Growth::Unmeasured(why) => Some(unmeasured_finding(
             ctx.must_see_its_target(),
@@ -1286,8 +1292,7 @@ fn module_at(rel: &str, name: &str) -> String {
 }
 
 fn not_read(f: &str, line: usize, why: &str) -> Finding {
-    let message = format!("the file was not looked at: {why}");
-    finding(f, line, message, "Repair the file.").with_outcome(Outcome::NotMeasured)
+    Finding::not_looked_at("C202", RULE, f, line, why)
 }
 
 /// The files of some crates.
@@ -1465,6 +1470,7 @@ impl Check for C202 {
                     finding(f, line, message, FIX_BAN)
                 })),
                 Err(why) if !read(f) => findings.push(not_read(f, why.span().start().line, &why.to_string())),
+                // conformance: dropped-error — `judge` has named the file and the reason already
                 Err(_) => {}
             }
         }

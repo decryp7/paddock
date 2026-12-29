@@ -18,7 +18,6 @@
 //! **Errors, blocking from day one** (ER-41), with no list of exceptions. Rust host only.
 
 use super::finding::Finding;
-use super::outcome::Outcome;
 use super::record::Precondition;
 use super::util::test_code::only_tests;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx};
@@ -132,6 +131,7 @@ impl<'ast> Visit<'ast> for Walk {
     }
 
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
+        // conformance: dropped-error — a macro without a list of expressions holds none, and a file that does not parse is a finding
         if let Ok(parts) = m.parse_body_with(Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated) {
             if m.path.is_ident("vec") {
                 self.words(parts.iter());
@@ -209,12 +209,8 @@ impl Check for C204 {
                 owner = true;
                 continue;
             }
-            let not_read = |line: usize, why: &str| {
-                let message = format!("the file was not looked at: {why}");
-                Finding::error("C204", RULE, f, line, message, "Repair the file.").with_outcome(Outcome::NotMeasured)
-            };
             let Some(text) = ctx.read(f) else {
-                findings.push(not_read(1, "it can't be read"));
+                findings.push(Finding::not_looked_at("C204", RULE, f, 1, "it can't be read"));
                 continue;
             };
             probes += 1;
@@ -224,7 +220,7 @@ impl Check for C204 {
                         "this asks git a question that can end in \"no\" with words of its own, so a git that failed can be read as a no";
                     Finding::error("C204", RULE, f, line, message, FIX)
                 })),
-                Err(why) => findings.push(not_read(why.span().start().line, &why.to_string())),
+                Err(why) => findings.push(Finding::no_rust("C204", RULE, f, &why)),
             }
         }
         CheckOutput {

@@ -211,7 +211,7 @@ fn back_later(git: &Git, asked: &Asked, undone: &LiveRevert, holding: &str) -> R
 
 /// Where the way out starts: on the side that isn't main's, which is the branch. Without main known it is the first parent.
 fn start(git: &Git, first: &str, incoming: &str) -> Start {
-    // conformance: dropped-error — it only chooses which of two right ways the text prints; what hangs on main is asked in `meant`, and said there
+    // It only chooses which of two right ways the text prints; what hangs on main is asked in `meant`, and said there
     let into_main = on_main(git, first) == Ok(true);
     let (at, other) = if into_main { (incoming, first) } else { (first, incoming) };
     Start {

@@ -2,6 +2,7 @@
 //! report-only, ratcheted or planned, each with a reason and an owner (no deadline: user decision 526). It is parsed once into typed values;
 //! the rules of §3.1 and §3.2 are checked here, in a pure function of the register text and the history. There is no deadline in the register (user decision 526).
 
+pub use crate::check::base_register::BASE_FIX;
 use paddock_approvals::{Approver, Verdict, date_move_claim};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -195,11 +196,17 @@ fn text(t: &toml::Table, k: &str) -> Option<String> {
     t.get(k).and_then(|v| v.as_str()).map(str::to_string)
 }
 
-fn strings(t: &toml::Table, k: &str) -> Vec<String> {
-    t.get(k)
-        .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
-        .unwrap_or_default()
+/// The texts of `k`, and an error for anything else there: an entry whose `apps` can't be read would count for every app, a ratchet whose
+/// `not_yet` can't be read for one that has nothing left.
+fn strings(t: &toml::Table, k: &str, ctx: &str, errors: &mut Vec<String>) -> Vec<String> {
+    let texts = match t.get(k) {
+        None => return Vec::new(),
+        Some(v) => v.as_array().map(|all| all.iter().map(|x| x.as_str().map(str::to_string))),
+    };
+    texts.and_then(Iterator::collect).unwrap_or_else(|| {
+        errors.push(format!("{ctx}: {k} is not a list of texts"));
+        Vec::new()
+    })
 }
 
 fn date(t: &toml::Table, k: &str) -> Option<Date> {
@@ -240,11 +247,33 @@ fn stamp(t: &toml::Table, ctx: &str, lenient: bool, errors: &mut Vec<String>) ->
     })
 }
 
-fn tables<'a>(t: &'a toml::Table, k: &str) -> Vec<&'a toml::Table> {
-    t.get(k)
-        .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|x| x.as_table()).collect())
-        .unwrap_or_default()
+/// The `[[k]]` tables, and an error for what stands there in another form.
+fn tables<'a>(t: &'a toml::Table, k: &str, errors: &mut Vec<String>) -> Vec<&'a toml::Table> {
+    let all = match t.get(k) {
+        None => return Vec::new(),
+        Some(toml::Value::Array(all)) => all,
+        Some(_) => {
+            errors.push(format!("[[{k}]] is no list of tables: write it with two brackets"));
+            return Vec::new();
+        }
+    };
+    let mut found = Vec::new();
+    for (i, entry) in all.iter().enumerate() {
+        match entry.as_table() {
+            Some(entry) => found.push(entry),
+            None => errors.push(format!("[[{k}]] #{} is no table", i + 1)),
+        }
+    }
+    found
+}
+
+/// The `[k]` table, and an error for what stands there in another form.
+fn table_of<'a>(t: &'a toml::Table, k: &str, errors: &mut Vec<String>) -> Option<&'a toml::Table> {
+    let found = t.get(k)?;
+    if !found.is_table() {
+        errors.push(format!("[{k}] is no table"));
+    }
+    found.as_table()
 }
 
 /// Parses the register. Every problem is returned, none is skipped (fail closed).
@@ -254,9 +283,87 @@ pub fn parse(src: &str) -> (Register, Vec<String>) {
 
 /// [`parse`] for the register at the MERGE BASE only: a base that still has `review_by` dates (the change that removes them is being
 /// judged against it) is read with the dates ignored, so the base's entries can be compared. It is the one place a date is tolerated,
-/// and the base is never judged for its own content.
-pub fn parse_base(src: &str) -> (Register, Vec<String>) {
-    parse_with(src, true)
+/// and the base is never judged for its own content. An entry of another kind that doesn't fit is left out, so the branch's entry of that name
+/// counts as new: a `[[report_only]]` one is then refused when its check has findings, and nothing else of the base is compared here.
+///
+/// # Errors
+/// The text is no TOML, or it has a `[[ratchet]]` that this reader doesn't know: a list is only compared with one that both sides have, so
+/// without it the branch's could grow unseen.
+pub fn parse_base(src: &str) -> Result<Register, String> {
+    // Asked here too, because `parse_with` gives an empty register for it.
+    src.parse::<toml::Table>().map_err(|e| format!("it is not valid TOML: {e}"))?;
+    let (r, errors) = parse_with(src, true);
+    let left_out: Vec<String> = errors.into_iter().filter(|e| e.starts_with("[[ratchet]]")).collect();
+    if left_out.is_empty() { Ok(r) } else { Err(left_out.join("; ")) }
+}
+
+/// What each table of the register is written with; `None` where the names are the author's own (`[vars]`). A name that isn't here is read by
+/// nobody, and a typing mistake (`[[ratchets]]`, `not_yett`) would take a rule away as quietly as deleting it does.
+const NAMES: [(&str, Option<&[&str]>); 14] = [
+    ("version", None),
+    ("vars", None),
+    ("docs", Some(&["include", "exclude"])),
+    ("measurements", Some(&["files"])),
+    ("harness", Some(&["name", "paths"])),
+    ("not_gated", Some(ENTRY)),
+    ("conditional", Some(ENTRY)),
+    ("report_only", Some(ENTRY)),
+    ("level", Some(ENTRY)),
+    ("planned", Some(&["id", "adr", "reason", "owner", "since", "approved", "review_by"])),
+    ("retired", Some(&["id", "commit", "moved_to"])),
+    (
+        "ignored",
+        Some(&["path", "tests", "gate", "reason", "owner", "since", "approved", "review_by"]),
+    ),
+    (
+        "ratchet",
+        Some(&[
+            "id",
+            "app",
+            "not_yet",
+            "clippy_not_yet",
+            "owner",
+            "target",
+            "blocks_tag",
+            "approved",
+        ]),
+    ),
+    ("defect", Some(&["path", "reason", "owner", "since", "approved", "review_by"])),
+];
+
+/// `review_by` is known only so that [`stamp`] can say why it has to go.
+const ENTRY: &[&str] = &["id", "apps", "level", "reason", "owner", "since", "approved", "review_by"];
+
+/// One error for each name of the register that nobody reads.
+fn unknown_names(table: &toml::Table, errors: &mut Vec<String>) {
+    let all = || {
+        NAMES
+            .into_iter()
+            .chain([("register_growth", Some(&paddock_approvals::GrowthRecord::NAMES[..]))])
+    };
+    for (name, value) in table {
+        let Some((_, known)) = all().find(|(known, _)| known == name) else {
+            let known: Vec<&str> = all().map(|(name, _)| name).collect();
+            errors.push(format!("docs/gates.toml: nobody reads {name}. The names are {}", known.join(", ")));
+            continue;
+        };
+        let Some(known) = known else { continue };
+        let entries = match value {
+            toml::Value::Table(one) if matches!(name.as_str(), "docs" | "measurements") => vec![(format!("[{name}]"), one)],
+            toml::Value::Array(all) => all
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| Some((format!("[[{name}]] #{}", i + 1), e.as_table()?)))
+                .collect(),
+            // Another form: its own reader says so.
+            _ => Vec::new(),
+        };
+        for (at, entry) in entries {
+            for wrong in entry.keys().filter(|k| !known.contains(&k.as_str())) {
+                errors.push(format!("{at}: nobody reads {wrong}. The names are {}", known.join(", ")));
+            }
+        }
+    }
 }
 
 fn parse_with(src: &str, lenient: bool) -> (Register, Vec<String>) {
@@ -269,24 +376,30 @@ fn parse_with(src: &str, lenient: bool) -> (Register, Vec<String>) {
     if table.get("version").and_then(|v| v.as_integer()) != Some(1) {
         errors.push("docs/gates.toml: version must be 1".into());
     }
-    if let Some(v) = table.get("vars").and_then(|v| v.as_table()) {
-        r.vars = v.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect();
+    unknown_names(&table, &mut errors);
+    if let Some(vars) = table_of(&table, "vars", &mut errors) {
+        for (name, value) in vars {
+            match value.as_str() {
+                Some(value) => drop(r.vars.insert(name.clone(), value.to_string())),
+                None => errors.push(format!("[vars]: {name} is no text")),
+            }
+        }
     }
-    if let Some(d) = table.get("docs").and_then(|v| v.as_table()) {
-        r.docs_include = strings(d, "include");
-        r.docs_exclude = strings(d, "exclude");
+    if let Some(d) = table_of(&table, "docs", &mut errors) {
+        r.docs_include = strings(d, "include", "[docs]", &mut errors);
+        r.docs_exclude = strings(d, "exclude", "[docs]", &mut errors);
     }
-    if let Some(m) = table.get("measurements").and_then(|v| v.as_table()) {
-        r.measurements = strings(m, "files");
+    if let Some(m) = table_of(&table, "measurements", &mut errors) {
+        r.measurements = strings(m, "files", "[measurements]", &mut errors);
     }
-    for h in tables(&table, "harness") {
+    for h in tables(&table, "harness", &mut errors) {
         r.harness.push(Harness {
             name: text(h, "name").unwrap_or_default(),
-            paths: strings(h, "paths"),
+            paths: strings(h, "paths", "[[harness]]", &mut errors),
         });
     }
     for (key, dst) in [("not_gated", 0), ("conditional", 1), ("report_only", 2), ("level", 3)] {
-        for (i, e) in tables(&table, key).into_iter().enumerate() {
+        for (i, e) in tables(&table, key, &mut errors).into_iter().enumerate() {
             let ctx = format!("[[{key}]] #{} ({})", i + 1, text(e, "id").unwrap_or_default());
             let Some(id) = text(e, "id") else {
                 errors.push(format!("{ctx} lacks id"));
@@ -295,7 +408,7 @@ fn parse_with(src: &str, lenient: bool) -> (Register, Vec<String>) {
             let Some(st) = stamp(e, &ctx, lenient, &mut errors) else { continue };
             let entry = Entry {
                 id,
-                apps: strings(e, "apps"),
+                apps: strings(e, "apps", &ctx, &mut errors),
                 level: text(e, "level"),
                 stamp: st,
             };
@@ -307,7 +420,7 @@ fn parse_with(src: &str, lenient: bool) -> (Register, Vec<String>) {
             }
         }
     }
-    for (i, e) in tables(&table, "planned").into_iter().enumerate() {
+    for (i, e) in tables(&table, "planned", &mut errors).into_iter().enumerate() {
         let ctx = format!("[[planned]] #{} ({})", i + 1, text(e, "id").unwrap_or_default());
         let (Some(id), Some(adr)) = (text(e, "id"), text(e, "adr")) else {
             errors.push(format!("{ctx} lacks id or adr"));
@@ -320,14 +433,14 @@ fn parse_with(src: &str, lenient: bool) -> (Register, Vec<String>) {
             r.planned.push(Planned { id, adr, stamp });
         }
     }
-    for e in tables(&table, "retired") {
+    for e in tables(&table, "retired", &mut errors) {
         r.retired.push(Retired {
             id: text(e, "id").unwrap_or_default(),
             commit: text(e, "commit").unwrap_or_default(),
             moved_to: text(e, "moved_to").unwrap_or_default(),
         });
     }
-    for (i, e) in tables(&table, "ignored").into_iter().enumerate() {
+    for (i, e) in tables(&table, "ignored", &mut errors).into_iter().enumerate() {
         let path = text(e, "path").unwrap_or_default();
         let ctx = format!("[[ignored]] #{} ({path})", i + 1);
         let gate = match text(e, "gate").as_deref() {
@@ -343,7 +456,7 @@ fn parse_with(src: &str, lenient: bool) -> (Register, Vec<String>) {
                 continue;
             }
         };
-        let tests = strings(e, "tests");
+        let tests = strings(e, "tests", &ctx, &mut errors);
         if tests.is_empty() {
             errors.push(format!("{ctx} lists no tests"));
             continue;
@@ -352,7 +465,7 @@ fn parse_with(src: &str, lenient: bool) -> (Register, Vec<String>) {
             r.ignored.push(IgnoredEntry { path, tests, gate, stamp });
         }
     }
-    for (i, e) in tables(&table, "ratchet").into_iter().enumerate() {
+    for (i, e) in tables(&table, "ratchet", &mut errors).into_iter().enumerate() {
         let ctx = format!(
             "[[ratchet]] #{} ({} {})",
             i + 1,
@@ -373,20 +486,22 @@ fn parse_with(src: &str, lenient: bool) -> (Register, Vec<String>) {
         r.ratchet.push(Ratchet {
             id,
             app,
-            not_yet: strings(e, "not_yet"),
-            clippy_not_yet: strings(e, "clippy_not_yet"),
+            not_yet: strings(e, "not_yet", &ctx, &mut errors),
+            clippy_not_yet: strings(e, "clippy_not_yet", &ctx, &mut errors),
             owner,
             target,
             blocks_tag,
         });
     }
-    for (i, e) in tables(&table, "defect").into_iter().enumerate() {
+    for (i, e) in tables(&table, "defect", &mut errors).into_iter().enumerate() {
         let path = text(e, "path").unwrap_or_default();
         let ctx = format!("[[defect]] #{} ({path})", i + 1);
         if let Some(stamp) = stamp(e, &ctx, lenient, &mut errors) {
             r.defects.push(Defect { path, stamp });
         }
     }
+    // Its entries are read by `paddock_approvals` alone; a form that it doesn't know is an error here, as for every other table.
+    tables(&table, "register_growth", &mut errors);
     (r, errors)
 }
 
@@ -479,7 +594,8 @@ fn ratchet_state(r: &Register) -> BTreeMap<String, (String, String)> {
 const GATES_DATE: &str = "Gates-date";
 
 /// Ratchet history (§3.2): a change of a ratchet's target or of its `blocks_tag` between two versions needs the user's
-/// `Gates-date:` trailer in the commit that made it. `versions` are oldest first.
+/// `Gates-date:` trailer in the commit that made it. `versions` are oldest first. A version that can't be compared ([`parse_base`]) is passed
+/// over, because history can't be repaired: what it moved is seen at the next one, whose trailers and its own count together.
 pub fn ratchet_history(versions: &[Version]) -> Vec<Problem> {
     ratchet_history_by_commit(versions).into_iter().map(|(_, p)| p).collect()
 }
@@ -489,8 +605,15 @@ pub fn ratchet_history(versions: &[Version]) -> Vec<Problem> {
 pub fn ratchet_history_by_commit(versions: &[Version]) -> Vec<(String, Problem)> {
     let mut out = Vec::new();
     let mut prev_state: Option<BTreeMap<String, (String, String)>> = None;
+    let mut passed_over = String::new();
     for v in versions {
-        let (r, _) = parse(&v.text);
+        // conformance: dropped-error — the next version is compared with the one before this
+        let Ok(r) = parse_base(&v.text) else {
+            passed_over.push_str(&v.trailers);
+            passed_over.push('\n');
+            continue;
+        };
+        let trailers = std::mem::take(&mut passed_over) + &v.trailers;
         let now_state = ratchet_state(&r);
         if let Some(before) = &prev_state {
             for (k, (target, blocks)) in &now_state {
@@ -512,7 +635,7 @@ pub fn ratchet_history_by_commit(versions: &[Version]) -> Vec<(String, Problem)>
                 for (what, move_) in wants {
                     // The user alone approves a ratchet's move; the one judge is `paddock_approvals` (user decision 125).
                     let line = format!("{GATES_DATE}: {move_}; approved: user");
-                    let verdict = date_move_claim(&v.trailers, GATES_DATE, &move_).verdict("approved", Approver::User, line.clone());
+                    let verdict = date_move_claim(&trailers, GATES_DATE, &move_).verdict("approved", Approver::User, line.clone());
                     if verdict != Verdict::Approved {
                         out.push((
                             v.sha.clone(),
@@ -714,7 +837,7 @@ pub fn release_reports(register: Option<&str>, tag: &str) -> Vec<String> {
 /// Whether the release tag is refused, from the register text and the register at the base (ADR 0060 3.2): by the ratchets of the
 /// tag's app. A gap of another app or a docs finding never refuses a release (ER-31). Returns the reasons it is refused; empty means
 /// the tag may be made.
-pub fn release_refusals(register: Option<&str>, base: Option<&str>, tag: &str) -> Vec<String> {
+pub fn release_refusals(register: Option<&str>, base: Result<&str, &str>, tag: &str) -> Vec<String> {
     let line = |p: Problem| format!("{} Fix: {}", p.message, p.fix);
     let Some(text) = register else {
         return vec![format!(
@@ -741,13 +864,18 @@ pub fn release_refusals(register: Option<&str>, base: Option<&str>, tag: &str) -
     if mine.ratchet.is_empty() {
         return refusals;
     }
-    let Some(base_text) = base else {
-        refusals.push(format!(
-            "tag {tag} is refused: not measured, the register at the base revision could not be read, so a ratchet list cannot be compared. Fix: fetch the full history (fetch-depth: 0)."
-        ));
-        return refusals;
+    let read = base
+        .map_err(|why| (why.to_string(), crate::base_ref::NOT_READ))
+        .and_then(|text| parse_base(text).map_err(|why| (why, BASE_FIX)));
+    let base_reg = match read {
+        Ok(base) => base,
+        Err((why, fix)) => {
+            refusals.push(format!(
+                "tag {tag} is refused: not measured, the register at the base revision could not be read, so a ratchet list cannot be compared: {why}. Fix: {fix}"
+            ));
+            return refusals;
+        }
     };
-    let base_reg = parse(base_text).0;
     let mut out = check_ratchets(&mine, Some(&base_reg), None);
     out.extend(ratchet_release_problems(&mine, tag));
     refusals.extend(out.into_iter().map(line));
@@ -770,7 +898,6 @@ paths = ["scripts/vm-smoke/**"]
 
 [[not_gated]]
 id = "C13"
-scope = "apps"
 apps = ["dyno"]
 reason = "missing disallowed-methods"
 owner = "ADR 0060 WP-4"
@@ -994,8 +1121,7 @@ approved = "user"
     #[test]
     fn a_base_with_dates_is_read_for_comparison_and_the_branch_with_dates_is_refused() {
         let dated = report_only("C900", "", "2026-12-01").replace("approved", "review_by = 2027-01-01\napproved");
-        let (base, errs) = parse_base(&dated);
-        assert!(errs.is_empty(), "{errs:?}");
+        let base = parse_base(&dated).unwrap();
         let now = parse(&report_only("C900", "", "2026-12-01")).0;
         assert!(
             new_report_only_ids(&now, Some(&base)).is_empty(),
@@ -1026,12 +1152,12 @@ approved = "user"
     #[test]
     fn a_tag_is_refused_only_by_the_ratchets_of_its_app() {
         // an unrelated entry that expired long ago does not refuse a patch tag below the target
-        assert!(release_refusals(Some(RATCHET), Some(RATCHET), "debrief-v1.1.5").is_empty());
+        assert!(release_refusals(Some(RATCHET), Ok(RATCHET), "debrief-v1.1.5").is_empty());
         // another app's tag is not looked at
-        assert!(release_refusals(Some(RATCHET), None, "dyno-v9.0.0").is_empty());
+        assert!(release_refusals(Some(RATCHET), Err("no base"), "dyno-v9.0.0").is_empty());
         // the target release and later ones are refused while a list is not empty, naming what is left
         for tag in ["debrief-v1.2.0", "debrief-v1.2.0-rc.1", "debrief-v1.2.1", "debrief-v2.0.0"] {
-            let r = release_refusals(Some(RATCHET), Some(RATCHET), tag);
+            let r = release_refusals(Some(RATCHET), Ok(RATCHET), tag);
             assert_eq!(r.len(), 1, "{tag}: {r:?}");
             assert!(
                 r[0].contains("xtask") && r[0].contains("crates/a") && r[0].contains("clippy path std::env::temp_dir"),
@@ -1042,7 +1168,7 @@ approved = "user"
         let empty = RATCHET
             .replace("not_yet = [\"xtask\", \"crates/a\"]", "not_yet = []")
             .replace("clippy_not_yet = [\"std::env::temp_dir\"]", "clippy_not_yet = []");
-        assert!(release_refusals(Some(&empty), Some(RATCHET), "debrief-v1.2.0").is_empty());
+        assert!(release_refusals(Some(&empty), Ok(RATCHET), "debrief-v1.2.0").is_empty());
     }
 
     #[test]
@@ -1052,14 +1178,14 @@ approved = "user"
             "target = \"debrief-v1.2.0\"\nblocks_tag = \"report-only\"\n",
         );
         for tag in ["debrief-v1.2.0", "debrief-v1.2.1", "debrief-v2.0.0"] {
-            assert!(release_refusals(Some(&report_only), Some(&report_only), tag).is_empty(), "{tag}");
+            assert!(release_refusals(Some(&report_only), Ok(&report_only), tag).is_empty(), "{tag}");
             let rep = release_reports(Some(&report_only), tag);
             assert_eq!(rep.len(), 1, "{tag}: {rep:?}");
             assert!(rep[0].contains("report-only") && rep[0].contains("xtask"), "{rep:?}");
         }
         // below the target nothing is reported; without the value the tag is still refused and nothing is only reported
         assert!(release_reports(Some(&report_only), "debrief-v1.1.5").is_empty());
-        assert!(!release_refusals(Some(RATCHET), Some(RATCHET), "debrief-v1.2.0").is_empty());
+        assert!(!release_refusals(Some(RATCHET), Ok(RATCHET), "debrief-v1.2.0").is_empty());
         assert!(release_reports(Some(RATCHET), "debrief-v1.2.0").is_empty());
     }
 
@@ -1153,10 +1279,96 @@ approved = "user"
         assert!(parse(&good).1.is_empty());
     }
 
+    /// The approvals have a reader of their own ([`paddock_approvals::parse_gates`]): what it can't read, this one refuses too.
+    #[test]
+    fn a_form_that_the_approvals_do_not_know_is_an_error_here_too() {
+        let names = paddock_approvals::ENTRY_TABLES.iter().map(|(name, _)| *name);
+        for name in names.chain(["register_growth"]) {
+            for form in [format!("{name} = 3"), format!("{name} = [3]"), format!("[{name}]\nid = \"C1\"")] {
+                let text = format!("version = 1\n{form}\n");
+                assert!(paddock_approvals::parse_gates(&text).is_err(), "{form}");
+                let errors = parse(&text).1;
+                assert!(
+                    errors.len() == 1 && errors[0].starts_with(&format!("[[{name}]]")),
+                    "{form}: {errors:?}"
+                );
+            }
+        }
+        for form in [
+            "vars = 3",
+            "[vars]\na = 3",
+            "docs = 3",
+            "[docs]\ninclude = \"a\"",
+            "harness = 3",
+            "[[retired]]\n[retired.x]",
+            "retired = 3",
+        ] {
+            assert_eq!(parse(&format!("version = 1\n{form}\n")).1.len(), 1, "{form}");
+        }
+    }
+
+    /// A name that nobody reads, at the top or in an entry of any table, is an error that names it.
+    #[test]
+    fn a_name_that_nobody_reads_is_an_error() {
+        for (table, wrong) in [
+            ("ratchets", "ratchets"),
+            ("ratchet", "not_yett"),
+            ("register_growth", "bye"),
+            ("ignored", "test"),
+        ] {
+            let text = format!("version = 1\n[[{table}]]\n{wrong} = [\"x\"]\n");
+            let errors = parse(&text).1;
+            assert!(
+                errors.iter().any(|e| e.contains(&format!("nobody reads {wrong}."))),
+                "{table}: {errors:?}"
+            );
+        }
+        for (table, known) in NAMES {
+            if known.is_some() {
+                let head = if matches!(table, "docs" | "measurements") {
+                    format!("[{table}]")
+                } else {
+                    format!("[[{table}]]")
+                };
+                let errors = parse(&format!("version = 1\n{head}\nzz = 1\n")).1;
+                assert!(errors.iter().any(|e| e.contains("nobody reads zz.")), "{table}: {errors:?}");
+            }
+        }
+        // The tag that such a list held is refused, not let through.
+        let mistyped = RATCHET.replace("[[ratchet]]", "[[ratchets]]");
+        assert_ne!(mistyped, RATCHET);
+        assert!(!release_refusals(Some(&mistyped), Ok(RATCHET), "debrief-v1.3.0").is_empty());
+        // Main's list with a name that nobody reads can't be compared.
+        assert!(parse_base(&RATCHET.replace("not_yet", "not_yett")).is_err());
+    }
+
+    /// A version of the history that can't be compared hides no move, and an approval in its commit counts.
+    #[test]
+    fn a_target_that_moves_across_a_broken_version_is_seen() {
+        let moved = RATCHET.replace("debrief-v1.2.0", "debrief-v1.3.0");
+        let approval = "Gates-date: C13 debrief debrief-v1.2.0 -> debrief-v1.3.0; approved: user";
+        for broken in ["[[".to_string(), RATCHET.replace("owner = \"Debrief 1.2\"\n", "")] {
+            let across = |trailers: &str| {
+                let versions = [
+                    version("a1", "", RATCHET),
+                    version("b2", trailers, &broken),
+                    version("c3", "", &moved),
+                    version("d4", "", &moved),
+                ];
+                ratchet_history_by_commit(&versions)
+                    .into_iter()
+                    .map(|(sha, _)| sha)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(across(""), ["c3"], "{broken}");
+            assert_eq!(across(&format!("x\n{approval}")), Vec::<String>::new(), "{broken}");
+        }
+    }
+
     #[test]
     fn a_broken_ratchet_is_named_with_its_app() {
         let broken = RATCHET.replace("target = \"debrief-v1.2.0\"\n", "");
-        let r = release_refusals(Some(&broken), Some(RATCHET), "debrief-v1.1.5");
+        let r = release_refusals(Some(&broken), Ok(RATCHET), "debrief-v1.1.5");
         assert!(
             r[0].contains("[[ratchet]] #1 (C13 debrief)") && r[0].contains("does not parse"),
             "{r:?}"
@@ -1165,20 +1377,20 @@ approved = "user"
 
     #[test]
     fn what_cannot_be_read_refuses_the_tag() {
-        assert!(release_refusals(None, Some(RATCHET), "debrief-v1.1.5")[0].contains("could not be read"));
-        assert!(release_refusals(Some("not = toml = at all"), Some(RATCHET), "debrief-v1.1.5")[0].contains("does not parse"));
+        assert!(release_refusals(None, Ok(RATCHET), "debrief-v1.1.5")[0].contains("could not be read"));
+        assert!(release_refusals(Some("not = toml = at all"), Ok(RATCHET), "debrief-v1.1.5")[0].contains("does not parse"));
         // a ratchet of the app and no base: not measured
-        assert!(release_refusals(Some(RATCHET), None, "debrief-v1.1.5")[0].contains("not measured"));
+        assert!(release_refusals(Some(RATCHET), Err("no base"), "debrief-v1.1.5")[0].contains("not measured"));
         // a tag that is not <app>-v<numbers>, or whose version is not numeric
         for tag in ["v1.2.0", "debrief-vx.y", "debrief"] {
             assert!(
-                release_refusals(Some(RATCHET), Some(RATCHET), tag)[0].contains("not of the form"),
+                release_refusals(Some(RATCHET), Ok(RATCHET), tag)[0].contains("not of the form"),
                 "{tag}"
             );
         }
         // growth against the base refuses too
         let grown = RATCHET.replace("\"crates/a\"]", "\"crates/a\", \"crates/new\"]");
-        assert!(release_refusals(Some(&grown), Some(RATCHET), "debrief-v1.1.5")[0].contains("was added to not_yet"));
+        assert!(release_refusals(Some(&grown), Ok(RATCHET), "debrief-v1.1.5")[0].contains("was added to not_yet"));
     }
 
     #[test]

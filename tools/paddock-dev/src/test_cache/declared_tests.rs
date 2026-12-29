@@ -299,6 +299,17 @@ fn graph_a_script_that_cannot_be_read_gives_no_hash_and_no_key_and_everything_ru
         all.iter().all(|c| c.blind.iter().any(|why| why.contains("scripts/bad.mjs"))),
         "{all:?}"
     );
+    // A plan ends there too. Going on, it would say once for each workspace and system that nothing is planned, and end as if it had looked.
+    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/test-cache.toml");
+    std::fs::copy(config, d.path().join("docs/test-cache.toml")).unwrap();
+    let store = super::store::FsStore::new(&d.path().join("store"));
+    let planned = |allowed| super::cmd::plan(&Default::default(), d.path(), &store, allowed);
+    let e = planned(Ok(())).unwrap_err();
+    assert!(e.message.contains("scripts/bad.mjs is not UTF-8 text"), "{}", e.message);
+    assert!(
+        planned(Err("a tag".into())).is_ok(),
+        "control: a run that may not read asks for no model"
+    );
     let none = candidates_for("run", d.path(), &w, "gone", "linux").unwrap_err();
     assert!(none.message.contains("no package in the workspace"), "{}", none.message);
 }

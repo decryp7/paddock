@@ -33,6 +33,7 @@ fn head_of(root: &Path) -> String {
 
 /// Arguments of `ci test-cache`.
 #[derive(Args)]
+#[cfg_attr(test, derive(Default))]
 pub struct TestCacheArgs {
     /// `run`, `lookup` or `audit`.
     action: String,
@@ -311,7 +312,7 @@ fn command_of(a: &TestCacheArgs) -> Result<Report, CliError> {
         "selfcheck" => selfcheck(shared.as_ref()),
         "probe" => probe(shared.as_ref()),
         "blind" => blind_sites(&root, &a.workspace),
-        "plan" => plan(a, &root, store),
+        "plan" => plan(a, &root, store, read_allowed(&env_get)),
         "shadow-run" => shadow_run(a, &root),
         "lookup" | "run" | "forget" | "record" => {
             let class = class_of(a);
@@ -996,12 +997,11 @@ fn leg_filters(root: &Path, w: &World, workspace: &str, class: &RunnerClass) -> 
 /// [`super::plan::ReusePlan`] `./dev plan --ci` reads. While the switch is off (`docs/test-cache.toml`, shadow) and `--reuse` is not given,
 /// the file holds an empty plan and the lines say what would be reused: nothing is skipped (ER-41). Fails open: a store that cannot be
 /// read, a run that may not read (tag, release, nightly) or a workspace that cannot be hashed gives no reuse for it, with the cause.
-fn plan(a: &TestCacheArgs, root: &Path, store: &dyn Store) -> Result<Report, CliError> {
+pub(super) fn plan(a: &TestCacheArgs, root: &Path, store: &dyn Store, allowed: Result<(), String>) -> Result<Report, CliError> {
     let cfg = Config::read(root).map_err(fail)?;
     let skip = cfg.mode() == Mode::On || a.reuse;
     let mut out = super::plan::ReusePlan::default();
     let mut text: Vec<String> = Vec::new();
-    let allowed = read_allowed(&env_get);
     if let Err(w) = &allowed {
         text.push(format!("::notice::test-cache: reuse is off for this run: {w}. Every target runs."));
     }

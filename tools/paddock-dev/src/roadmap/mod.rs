@@ -120,8 +120,9 @@ pub fn after_write(store: &Store, map: &Roadmap, sight: &dyn Sight) -> Vec<Strin
         Push::Shared => lines.push(format!("roadmap: {}", push.text(store.folder()))),
         Push::Done | Push::NoServer => {}
     }
-    let (found, _) = idle(map, sight);
+    let (found, unread) = idle(map, sight);
     lines.extend(found.iter().map(|w| format!("::warning::roadmap: {}", typed(&w.text))));
+    lines.extend(unread.iter().map(|what| format!("::warning::roadmap: not measured: {what}")));
     lines
 }
 
@@ -437,6 +438,26 @@ pub fn cleared_head(map: &Roadmap, branch: &str, given: Option<&str>) -> Result<
 
 #[cfg(test)]
 mod tests {
+    /// "Nothing lies still" and "it could not be looked at" are two answers.
+    #[test]
+    fn what_could_not_be_looked_at_is_said_after_a_write() {
+        let d = tempfile::tempdir().unwrap();
+        let out = crate::git_env::git().args(["init", "-q"]).current_dir(d.path()).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let store = super::store(d.path()).unwrap();
+        let lines = |state: &str, more: &str| {
+            let text = format!("format = 1\n\n[[entry]]\nid = 1\ntitle = \"t\"\nstate = \"{state}\"\nadded = 2026-03-02\n{more}");
+            let open = devkit_roadmap::parse("roadmap.toml", &text).unwrap();
+            let map = super::Roadmap::new(open.into_iter().map(|(_, e)| e).collect(), Vec::new());
+            super::after_write(&store, &map, &devkit_roadmap::Blind)
+        };
+        let not_measured = |lines: &[String]| lines.iter().filter(|l| l.contains("not measured")).count();
+        assert_eq!(not_measured(&lines("next", "")), 0, "the control: nothing to look at");
+        let cleared = "branch = [\"w1\"]\ncleared = { head = \"0123456789\", review = \"r.md\", at = 2026-03-02 }\n";
+        let said = lines("landing", cleared);
+        assert_eq!(not_measured(&said), 2, "the landing and the branch: {said:?}");
+    }
+
     /// A roadmap that cannot be looked at (a link to itself, for root too) is not "none": a worktree would start without its entry.
     #[cfg(unix)]
     #[test]

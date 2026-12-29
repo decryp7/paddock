@@ -85,8 +85,8 @@ impl Source for Counted<'_> {
             self.green
         ))
     }
-    fn pass_record(&self, head: &str, _base: &str) -> Option<String> {
-        (head == self.green).then(|| format!("{}@1", &head[..12]))
+    fn pass_record(&self, head: &str, _base: &str) -> Result<Option<String>, String> {
+        Ok((head == self.green).then(|| format!("{}@1", &head[..12])))
     }
     fn trial_green(&self, _branch: &str, _head: &str) -> Option<bool> {
         None
@@ -102,7 +102,7 @@ fn counted(f: &Fixture) -> Counted<'_> {
         real: Real {
             root: f.dir.path(),
             trials: false,
-            records: |_, _, _| None,
+            records: |_, _, _| Ok(None),
         },
         green: f.green_head.clone(),
         listed: Cell::new(0),
@@ -166,6 +166,8 @@ fn a_trial_is_green_only_when_the_state_and_the_exit_code_say_so() {
         assert!(trial_said(code, &said(state)).is_err(), "{state} {code:?}");
     }
     assert!(trial_said(Some(0), "").is_err());
+    let cut = trial_said(Some(0), "{\"state\": \"gre").unwrap_err();
+    assert!(cut.contains("is no JSON"), "{cut}");
 }
 
 /// Without the token the reader can't look, and says so in `why`. That is what a person needs to read, not the state's name.
@@ -175,6 +177,24 @@ fn a_trial_that_was_not_measured_says_why() {
     assert_eq!(
         trial_said(Some(6), printed),
         Err("GITEA_TOKEN is not set, so the runs cannot be read".to_string())
+    );
+}
+
+/// A pre-push record that does not count is shown with its reason: "no green record" alone would send its owner to work again.
+#[test]
+fn a_record_that_does_not_count_says_why() {
+    let f = fixture();
+    let src = Real {
+        root: f.dir.path(),
+        trials: false,
+        records: |_, _, _| Err("the pass record x cannot be read".into()),
+    };
+    let open = open_branches(&src, "origin/main", NOW, false).unwrap();
+    assert_eq!(open[0].standing, Standing::Working);
+    assert!(
+        line(&open[0]).ends_with("no green record: the pass record x cannot be read"),
+        "{}",
+        line(&open[0])
     );
 }
 

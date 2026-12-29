@@ -1129,6 +1129,20 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
 mod tests {
     use super::*;
 
+    /// A workflow that can't be read is said; a name that is no file name asks for none.
+    #[test]
+    fn a_workflow_that_cannot_be_read_is_said() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join(".gitea/workflows/ci.yml")).unwrap();
+        let heard = |file: &str| crate::log_text::heard(|| workflow_text(d.path(), file));
+        let (none, said) = heard("ci.yml");
+        assert!(
+            none.is_none() && said.contains("::warning::dev plan: what ci.yml holds is not known"),
+            "{said}"
+        );
+        assert_eq!(heard("../x"), (None, String::new()));
+    }
+
     #[test]
     fn only_a_landing_run_with_a_landing_base_switches_on_the_apps_its_plan_reaches() {
         use crate::ci_runs::role::Role;

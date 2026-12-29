@@ -135,6 +135,7 @@ mod scan_shapes {
 
     fn got(text: &str) -> Vec<(usize, String)> {
         scan(text, "apps/a/crates/c/src/lib.rs", "apps/a/crates/c", false)
+            .unwrap()
             .0
             .into_iter()
             .map(|s| (s.line, s.path))
@@ -174,7 +175,7 @@ mod scan_shapes {
     }
 
     #[test]
-    fn a_file_that_does_not_parse_has_no_site() {
-        assert!(got("fn f( {\n include_str!(").is_empty());
+    fn a_file_that_does_not_parse_is_an_error() {
+        assert!(scan("fn f( {\n include_str!(", "apps/a/crates/c/src/lib.rs", "apps/a/crates/c", false).is_err());
     }
 }

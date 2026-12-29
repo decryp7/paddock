@@ -8,6 +8,7 @@ use super::config::Config;
 use super::outcome::{self, exit_status};
 use super::util::full_checkout;
 use super::{Check, RunOptions, registry, report, run_checks_at, sources, today_utc};
+use crate::log_text::{or_warn, write_line};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -45,6 +46,12 @@ const VALUE: [&str; 17] = [
     "rules-md",
 ];
 const FLAGS: [&str; 5] = ["json", "write", "blocks-only", "record", "no-graph"];
+
+/// One line of the answer or of what is said beside it. A reader that went away changes nothing: the exit code is the answer.
+fn say(to: &mut dyn Write, line: impl std::fmt::Display) {
+    let written = write_line(to, &line.to_string());
+    or_warn(written, "paddock-conformance: a line of its output could not be written");
+}
 
 /// The parsed `--key value` / `--flag` options.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -113,15 +120,15 @@ fn abs(root: Option<&str>) -> PathBuf {
 /// Runs the command line `argv` (without the program name), writing to `out` and `err`; returns the exit status.
 pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn Fn(&str) -> Option<String>, main_run: bool) -> i32 {
     let usage_error = |err: &mut dyn Write, m: &str| {
-        let _ = writeln!(err, "paddock-conformance: {m}");
+        say(err, format!("paddock-conformance: {m}"));
         outcome::USAGE
     };
     let Some(cmd) = argv.first() else {
-        let _ = writeln!(err, "{USAGE}");
+        say(err, USAGE);
         return outcome::USAGE;
     };
     if cmd == "--help" || cmd == "-h" {
-        let _ = writeln!(err, "{USAGE}");
+        say(err, USAGE);
         return 0;
     }
     if JS_ONLY.contains(&cmd.as_str()) {
@@ -135,19 +142,19 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
     if cmd == "list" || cmd == "commands" {
         // `dev gates check` reads both from the current folder: a sparse checkout is named here, not by a later ENOENT.
         if let Some(p) = full_checkout::problem(&abs(None), env) {
-            let _ = writeln!(err, "{p}");
+            say(err, p);
             return outcome::USAGE;
         }
         if cmd == "commands" {
-            let _ = writeln!(out, "{}", json!(COMMANDS));
+            say(out, json!(COMMANDS));
             return 0;
         }
         let reg = registry();
         if argv[1..].iter().any(|a| a == "--json") {
-            let _ = writeln!(out, "{}", list_checks(&reg));
+            say(out, list_checks(&reg));
         } else {
             for c in &reg {
-                let _ = writeln!(out, "{}{}  {}", c.id(), super::finding::in_rule(c.rule()), c.title());
+                say(out, format!("{}{}  {}", c.id(), super::finding::in_rule(c.rule()), c.title()));
             }
         }
         return 0;
@@ -159,7 +166,7 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
     let root = abs(o.value("root"));
     let subject = crate::subject::subject_of(&root, None);
     if let Some(p) = full_checkout::problem(&root, env) {
-        let _ = writeln!(err, "{p}");
+        say(err, p);
         return outcome::USAGE;
     }
     let config = match Config::load(&root, o.value("app")) {
@@ -202,15 +209,17 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
     };
     let md = report::format_markdown(&result);
     let json = report::result_json(&result);
-    let pretty = serde_json::to_string_pretty(&json).unwrap_or_default();
+    let pretty = format!("{json:#}");
     // A report file that cannot be written does not hide the result: the report is printed, the cause and the next step go to
     // standard error as an annotation, and the run ends with its own status (ER-27).
     let mut unwritten = false;
     let mut cannot_write = |err: &mut dyn Write, what: &str, path: &str, e: &std::io::Error| {
         unwritten = true;
-        let _ = writeln!(
+        say(
             err,
-            "::error::paddock-conformance: cannot write the {what} {path}: {e}. Fix: create the folder and make it writable, or give another path to --{what}."
+            format!(
+                "::error::paddock-conformance: cannot write the {what} {path}: {e}. Fix: create the folder and make it writable, or give another path to --{what}."
+            ),
         );
     };
     for (key, text) in [("out", format!("{pretty}\n")), ("summary", md.clone())] {
@@ -231,9 +240,13 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
         }
     }
     if o.flag("json") {
-        let _ = writeln!(out, "{pretty}");
+        say(out, pretty);
     } else {
-        let _ = writeln!(out, "{}", report::format_text(&result));
+        say(out, report::format_text(&result));
+    }
+    // Beside the report, whose form both hosts share.
+    if let Some(line) = result.left_out() {
+        say(err, line);
     }
     // `--strict C36`: the warnings of these checks fail the run too (a check that is a warning for apps may block in one repo).
     let strict: BTreeSet<String> = o

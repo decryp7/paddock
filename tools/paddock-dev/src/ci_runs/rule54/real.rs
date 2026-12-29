@@ -336,8 +336,7 @@ pub fn run(
     plan: &str,
 ) -> Result<Report, CliError> {
     let mut begun = crate::wait::begin(max);
-    let token = super::super::token_from(crate::process_env::var("GITEA_TOKEN"))
-        .map_err(|e| e.with_hint("The dispatch needs a token that can write Actions and push the throwaway ref."))?;
+    let token = super::super::token_that_can(crate::process_env::var("GITEA_TOKEN"), "write Actions and push the throwaway ref")?;
     let scratch = crate::places::trial_dir(
         crate::kept_names::For::Kept(crate::kept_names::Kept::TrialClone),
         root,

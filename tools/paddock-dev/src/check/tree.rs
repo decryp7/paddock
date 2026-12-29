@@ -1,6 +1,7 @@
 //! The inspected tree: the files under a root listed once and read on demand, as `openTree` in `conformance/src/util/fs.mjs`
 //! does (a file-system walk that skips build output and dependencies, not `git ls-files`: the two hosts see the same files).
 
+use paddock_env::{There, there};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -18,14 +19,69 @@ const SKIP_DIRS: [&str; 8] = [
     "playwright-report",
 ];
 
+/// Something of the tree that could not be read.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Unread {
+    /// The relative POSIX path, `.` for the root.
+    pub at: String,
+    /// What the system said.
+    pub why: String,
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({})", self.at, self.why)
+    }
+}
+
+/// What a look for the text of a file gave.
+#[derive(Debug, Clone)]
+pub enum Read {
+    /// Its text.
+    Text(Rc<String>),
+    /// Test data that is no text on purpose: a binary golden, a registry export in UTF-16. There is nothing in it for a check that reads text.
+    NoText,
+    /// It is not there, or it could not be read ([`Tree::unlisted`] names it then).
+    Nothing,
+}
+
+/// Whether `rel` is test data, which may hold any bytes: a file in a folder of such data, or a golden. Never code or a setting, wherever it
+/// lies: a program takes those for text, and one zero byte would hide a source file from every check.
+fn is_data(rel: &str) -> bool {
+    const FOLDERS: [&str; 11] = [
+        "fixture",
+        "fixtures",
+        "golden",
+        "goldens",
+        "sample",
+        "samples",
+        "corpus",
+        "testdata",
+        "snapshot",
+        "snapshots",
+        "recorded",
+    ];
+    const CODE: [&str; 19] = [
+        "rs", "mjs", "cjs", "js", "jsx", "ts", "tsx", "sh", "bash", "ps1", "psm1", "cmd", "bat", "py", "toml", "yml", "yaml", "html",
+        "lock",
+    ];
+    let (folder, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+    let kind = name.rsplit_once('.').map_or(String::new(), |(_, kind)| kind.to_ascii_lowercase());
+    !CODE.contains(&kind.as_str()) && (folder.split('/').any(|f| FOLDERS.contains(&f)) || ["golden", "snap"].contains(&kind.as_str()))
+}
+
+/// Whether `bytes` are no text on purpose: they hold a zero byte or begin with a UTF-16 mark.
+fn no_text(bytes: &[u8]) -> bool {
+    bytes.contains(&0) || bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff])
+}
+
 /// A read-only view of a checkout.
 pub struct Tree {
     root: PathBuf,
     files: RefCell<Option<Rc<Vec<String>>>>,
-    cache: RefCell<HashMap<String, Option<Rc<String>>>>,
-    /// Folders (relative POSIX paths, `.` for the root) whose entries the listing could not read: the tree is then not completely
-    /// known.
-    unlisted: RefCell<Vec<String>>,
+    cache: RefCell<HashMap<String, Read>>,
+    /// What could not be read, in the order of the looks: folders, entries and files. The tree is then not completely known.
+    unlisted: RefCell<Vec<Unread>>,
     /// A tree held in memory (a check's positive control), instead of a folder.
     memory: Option<BTreeMap<String, String>>,
     /// Called once per file read from disk and once when the listing is done: how a whole-repository run on a slow disk shows
@@ -71,7 +127,13 @@ impl Tree {
     #[cfg(test)]
     pub fn in_memory_with_unlisted(files: &[(&str, &str)], unlisted: &[&str]) -> Tree {
         let t = Tree::in_memory(files);
-        *t.unlisted.borrow_mut() = unlisted.iter().map(|d| d.to_string()).collect();
+        *t.unlisted.borrow_mut() = unlisted
+            .iter()
+            .map(|d| Unread {
+                at: d.to_string(),
+                why: "locked".into(),
+            })
+            .collect();
         t
     }
 
@@ -80,13 +142,30 @@ impl Tree {
         self.unlisted().is_empty()
     }
 
-    /// The folders the listing could not read, sorted (empty when the listing is complete).
-    pub fn unlisted(&self) -> Vec<String> {
+    /// What could not be read, sorted (empty when the tree is completely known).
+    pub fn unlisted(&self) -> Vec<Unread> {
+        self.unlisted_but(0, 0)
+    }
+
+    /// How many looks failed so far, for [`Tree::unlisted_but`].
+    pub fn failed_looks(&self) -> usize {
         self.files();
-        let mut v = self.unlisted.borrow().clone();
+        self.unlisted.borrow().len()
+    }
+
+    /// [`Tree::unlisted`] without the looks that failed from `from` to `to`: what one check could not read says nothing about the next one.
+    pub fn unlisted_but(&self, from: usize, to: usize) -> Vec<Unread> {
+        self.files();
+        let all = self.unlisted.borrow();
+        let mut v: Vec<Unread> = all[..from].iter().chain(&all[to..]).cloned().collect();
         v.sort();
         v.dedup();
         v
+    }
+
+    fn not_read(&self, at: &str, e: &std::io::Error) {
+        let (at, why) = (at.to_string(), e.to_string());
+        self.unlisted.borrow_mut().push(Unread { at, why });
     }
 
     /// Whether this tree is made of memory (a check's positive control): it has no folder, no git history and no base ref.
@@ -127,7 +206,7 @@ impl Tree {
     /// What a look for `rel` gave. One that failed makes the listing incomplete, so no check passes on "it is not there".
     fn looked_for(&self, rel: &str, look: std::io::Result<bool>) -> bool {
         look.unwrap_or_else(|e| {
-            self.unlisted.borrow_mut().push(format!("{rel} ({e})"));
+            self.not_read(rel, &e);
             false
         })
     }
@@ -140,11 +219,24 @@ impl Tree {
         }
     }
 
+    /// The bytes on disk. One that is there and can't be read makes the tree incomplete, as in [`Tree::looked_for`]: a check goes on without
+    /// it, and the run does not pass.
+    fn read_disk(&self, rel: &str) -> There<Vec<u8>> {
+        let found = there(std::fs::read(self.root.join(rel)));
+        if let There::NotKnown(e) = &found {
+            self.not_read(rel, e);
+        }
+        found
+    }
+
     /// The file's bytes (an image, a binary), or `None` when it cannot be read. Not cached: a caller hashes or scans it once.
     pub fn read_bytes(&self, rel: &str) -> Option<Vec<u8>> {
         let bytes = match &self.memory {
             Some(m) => m.get(rel).map(|t| t.as_bytes().to_vec()),
-            None => std::fs::read(self.root.join(rel)).ok(),
+            None => match self.read_disk(rel) {
+                There::Yes(bytes) => Some(bytes),
+                There::No | There::NotKnown(_) => None,
+            },
         };
         if bytes.is_some() {
             self.progressed();
@@ -152,43 +244,66 @@ impl Tree {
         bytes
     }
 
-    /// The file's text (invalid UTF-8 becomes U+FFFD, as Node does), or `None` when it cannot be read.
+    /// The file's text, or `None` when there is none to look at ([`Tree::look`] says why).
     pub fn read(&self, rel: &str) -> Option<Rc<String>> {
+        match self.look(rel) {
+            Read::Text(text) => Some(text),
+            Read::NoText | Read::Nothing => None,
+        }
+    }
+
+    /// The file's text, and what stands there when it has none. Code, a setting or a list with a zero byte or without UTF-8 counts as not
+    /// read: whoever reads the same file strictly (git's version of it, another tool) refuses what this check would have passed.
+    pub fn look(&self, rel: &str) -> Read {
         if let Some(hit) = self.cache.borrow().get(rel) {
             return hit.clone();
         }
-        if let Some(m) = &self.memory {
-            return m.get(rel).map(|t| Rc::new(t.clone()));
-        }
-        let text = std::fs::read(self.root.join(rel))
-            .ok()
-            .map(|b| Rc::new(String::from_utf8_lossy(&b).into_owned()));
-        self.cache.borrow_mut().insert(rel.to_string(), text.clone());
+        let found = match &self.memory {
+            Some(m) => m.get(rel).map_or(There::No, |t| There::Yes(t.as_bytes().to_vec())),
+            None => self.read_disk(rel),
+        };
+        // What could not be read is not kept: the next check that asks for it could not read it either.
+        let seen = match found {
+            There::Yes(bytes) if no_text(&bytes) && is_data(rel) => Read::NoText,
+            There::Yes(bytes) if bytes.contains(&0) => {
+                self.not_read(rel, &std::io::Error::other("a zero byte stands in it, save it as UTF-8 text"));
+                return Read::Nothing;
+            }
+            There::Yes(bytes) => match String::from_utf8(bytes) {
+                Ok(text) => Read::Text(Rc::new(text)),
+                Err(e) => {
+                    self.not_read(rel, &std::io::Error::other(format!("no UTF-8 text, save it as such: {e}")));
+                    return Read::Nothing;
+                }
+            },
+            There::No => Read::Nothing,
+            There::NotKnown(_) => return Read::Nothing,
+        };
+        self.cache.borrow_mut().insert(rel.to_string(), seen.clone());
         self.progressed();
-        text
+        seen
     }
 }
 
-fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>, unlisted: &RefCell<Vec<String>>) {
-    let here = || {
-        unlisted
-            .borrow_mut()
-            .push(if prefix.is_empty() { ".".into() } else { prefix.to_string() })
+fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>, unlisted: &RefCell<Vec<Unread>>) {
+    let here = |e: std::io::Error| {
+        let at = if prefix.is_empty() { "." } else { prefix };
+        let (at, why) = (at.to_string(), e.to_string());
+        unlisted.borrow_mut().push(Unread { at, why });
     };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        here();
-        return;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => return here(e),
     };
     for entry in entries {
-        let Ok(entry) = entry else {
-            here();
-            continue;
+        let (entry, kind) = match entry.and_then(|entry| entry.file_type().map(|kind| (entry, kind))) {
+            Ok(both) => both,
+            Err(e) => {
+                here(e);
+                continue;
+            }
         };
         let name = entry.file_name().to_string_lossy().into_owned();
-        let Ok(kind) = entry.file_type() else {
-            here();
-            continue;
-        };
         let rel = if prefix.is_empty() {
             name.clone()
         } else {
@@ -209,7 +324,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lists_sorted_skips_build_output_and_reads_lossily() {
+    fn lists_sorted_and_skips_build_output() {
         let d = tempfile::tempdir().unwrap();
         for (p, c) in [
             ("b/x.rs", "x"),
@@ -225,9 +340,42 @@ mod tests {
         std::fs::write(d.path().join("bad.rs"), [b'a', 0xff]).unwrap();
         let t = Tree::open(d.path());
         assert_eq!(*t.files(), vec!["a.rs", "b/x.rs", "bad.rs"]);
-        assert_eq!(t.read("bad.rs").unwrap().as_str(), "a\u{fffd}");
         assert!(t.read("missing.rs").is_none());
         assert!(t.listing_complete());
+        assert!(t.read_bytes("bad.rs").is_some() && t.listing_complete(), "bytes are no text");
+        assert!(t.read("bad.rs").is_none() && !t.listing_complete(), "no UTF-8");
+    }
+
+    /// Test data may be anything, and the run goes on without it. Code, a setting or a list is refused: a zero byte would hide it from every check.
+    #[test]
+    fn data_that_is_no_text_is_passed_over_and_code_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let utf16: Vec<u8> = [0xff, 0xfe]
+            .into_iter()
+            .chain("a = 1".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        let rows: [(&str, &[u8], bool); 11] = [
+            ("tests/golden/export.txt", &utf16, true),
+            ("tests/fixtures/app.reg", &utf16, true),
+            ("tests/fixtures/odd.json", b"{}\0", true),
+            ("docs/page.snap", b"\xfe\xff", true),
+            ("samples/latin.txt", b"caf\xe9", false),
+            ("src/lib.rs", b"fn a() {}\0", false),
+            ("tests/fixtures/run.PS1", &utf16, false),
+            ("tests/fixtures/sample.toml", b"a = 1\0", false),
+            (".gitea/workflows/ci.yml", &utf16, false),
+            ("conformance/list.json", b"{}\0", false),
+            ("inputs.txt", b"a\0", false),
+        ];
+        for (rel, bytes, passes) in rows {
+            let at = d.path().join(rel);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, bytes).unwrap();
+            let t = Tree::open(d.path());
+            assert!(t.read(rel).is_none(), "{rel}");
+            assert_eq!(matches!(t.look(rel), Read::NoText), passes, "{rel}");
+            assert_eq!(t.listing_complete(), passes, "{rel}: {:?}", t.unlisted());
+        }
     }
 
     #[test]
@@ -261,14 +409,23 @@ mod tests {
             complete, readable_anyway,
             "the locked folder must make the listing incomplete unless it can be read"
         );
-        assert_eq!(
-            unlisted,
-            if readable_anyway {
-                Vec::<String>::new()
-            } else {
-                vec!["locked".to_string()]
-            }
-        );
+        assert_eq!(unlisted.len(), usize::from(!readable_anyway));
+        assert!(unlisted.iter().all(|u| u.at == "locked"), "{unlisted:?}");
+    }
+
+    /// A folder where a check reads a file: "it is not there" would let the check pass.
+    #[test]
+    fn what_is_there_and_cannot_be_read_makes_the_tree_incomplete() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("a.rs")).unwrap();
+        let t = Tree::open(d.path());
+        assert!(t.read("none.rs").is_none() && t.read_bytes("none.png").is_none());
+        assert!(t.listing_complete(), "a file that isn't there");
+        assert!(t.read("a.rs").is_none());
+        let unread = t.unlisted();
+        assert!(unread.len() == 1 && unread[0].at == "a.rs", "{unread:?}");
+        let t = Tree::open(d.path());
+        assert!(t.read_bytes("a.rs").is_none() && !t.listing_complete());
     }
 
     #[test]

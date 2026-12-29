@@ -202,6 +202,10 @@ fn an_ending_test_that_does_not_exist_or_never_names_the_endpoint_fails() {
             .any(|f| f.contains("tests/endings.rs") && f.contains("does not exist")),
         "{missing:?}"
     );
+    // One that is there and can't be read is not one that doesn't exist: a folder where the file should be.
+    let unread = run(&[("src/server.rs", SERVER), ("tests/endings.rs/x", "")], GOOD_REGISTER, "");
+    assert!(unread.iter().any(|f| f.contains("cannot be read")), "{unread:?}");
+    assert!(!unread.iter().any(|f| f.contains("does not exist")), "{unread:?}");
     let no_fn = run(&[("src/server.rs", SERVER), ("tests/endings.rs", "// \"ep\"\n")], GOOD_REGISTER, "");
     assert!(no_fn.iter().any(|f| f.contains("no `fn the_ending_test`")), "{no_fn:?}");
     let unnamed = run(

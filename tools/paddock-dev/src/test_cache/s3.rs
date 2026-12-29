@@ -171,21 +171,8 @@ impl S3Store {
             (PARALLEL, CALL_SECS)
         };
         let (success, stdout, stderr) = self.curl(blocks, parallel, call_secs, WRITE_OUT, None)?;
-        let why = || self.mask(&format!("curl failed: {}", stderr.trim().chars().take(200).collect::<String>()));
-        let done = parse_done(&stdout);
-        if success {
-            return Ok((done?, None));
-        }
-        match done {
-            Ok(d) if d.len() == blocks.len() => Ok((d, Some(why()))),
-            Ok(d) => Err(StoreError(format!(
-                "{}; it answered for {} of {} requests",
-                why(),
-                d.len(),
-                blocks.len()
-            ))),
-            Err(unread) => Err(StoreError(format!("{}; {unread}", why()))),
-        }
+        let why = self.mask(&format!("curl failed: {}", stderr.trim().chars().take(200).collect::<String>()));
+        each_of(parse_done(&stdout), blocks.len(), (!success).then_some(why))
     }
 
     /// One curl run over `blocks`: whether it exited 0, its standard output and its standard error (keys masked). `Err` when curl did not
@@ -221,6 +208,16 @@ impl S3Store {
 
     pub(super) fn body_path(&self, i: usize) -> PathBuf {
         self.scratch.join(format!("{}-{i}", std::process::id()))
+    }
+}
+
+/// What a curl run says about its `asked` requests: `done` is what it printed, `failed` its own words when it exited non-zero.
+fn each_of(done: Result<Vec<(u16, String)>, StoreError>, asked: usize, failed: Option<String>) -> Result<Each, StoreError> {
+    let Some(why) = failed else { return Ok((done?, None)) };
+    match done {
+        Ok(d) if d.len() == asked => Ok((d, Some(why))),
+        Ok(d) => Err(StoreError(format!("{why}; it answered for {} of {asked} requests", d.len()))),
+        Err(unread) => Err(StoreError(format!("{why}; {unread}"))),
     }
 }
 
@@ -579,6 +576,32 @@ mod config_tests {
             ),
             scratch: PathBuf::from(scratch),
         }
+    }
+
+    /// A curl that failed says so, and beside it what its answers lack: one alone doesn't lead to the cause.
+    #[test]
+    fn a_failed_curl_says_what_it_said_and_what_is_missing() {
+        let one = || vec![(200, "a".to_string())];
+        let failed = || Some("curl failed: (28) timeout".to_string());
+        assert_eq!(each_of(Ok(one()), 1, None).unwrap(), (one(), None));
+        assert_eq!(each_of(Ok(one()), 1, failed()).unwrap(), (one(), failed()));
+        let err = |done| each_of(done, 2, failed()).unwrap_err().0;
+        assert_eq!(err(Ok(one())), "curl failed: (28) timeout; it answered for 1 of 2 requests");
+        assert_eq!(err(parse_done("no answer")), "curl failed: (28) timeout; curl said \"no answer\"");
+        assert!(each_of(parse_done("no answer"), 1, None).is_err());
+    }
+
+    /// A scratch file that stays is said; one that was never made is not.
+    #[test]
+    fn a_scratch_file_that_stays_is_said() {
+        let d = tempfile::tempdir().unwrap();
+        let said = |file: &Path| crate::log_text::heard(|| discard(file)).1;
+        assert_eq!(said(&d.path().join("none")), "");
+        let folder = said(d.path());
+        assert!(
+            folder.contains("::warning::test-cache: the scratch file") && folder.contains("stays"),
+            "{folder}"
+        );
     }
 
     /// Run 9265: on the Windows runner the scratch folder is `D:\a\_temp\...`; curl drops a backslash before a letter and reads `\t` and `\r`

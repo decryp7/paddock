@@ -229,13 +229,15 @@ pub struct StreamMask {
 }
 
 impl StreamMask {
-    /// Takes the next bytes and writes what can be passed on to `out`.
-    pub fn feed(&mut self, secrets: &Secrets, mut bytes: &[u8], out: &mut Vec<u8>) {
+    /// Takes the next bytes and writes what can be passed on to `out`. Gives how many of them are left out, with the gap before them.
+    pub fn feed(&mut self, secrets: &Secrets, mut bytes: &[u8], out: &mut Vec<u8>) -> u64 {
+        let mut left_out = 0;
         if let Some(missing) = &mut self.missing {
             // The rest of a line whose beginning is missing may be the rest of a secret.
             let line = bytes.iter().position(|b| *b == b'\n').map(|i| i + 1);
-            *missing += line.unwrap_or(bytes.len()) as u64;
-            let Some(line) = line else { return };
+            left_out = line.unwrap_or(bytes.len()) as u64;
+            *missing += left_out;
+            let Some(line) = line else { return left_out };
             bytes = &bytes[line..];
             self.say_missing(out);
         }
@@ -244,7 +246,7 @@ impl StreamMask {
         let mut cut = match line {
             Some(i) => i + 1,
             None if self.held.len() > HOLD => self.held.len() - KEEP,
-            None => return,
+            None => return left_out,
         };
         let mut found = secrets.found(&self.held);
         if let Some(r) = found.iter().find(|r| r.start < cut && cut < r.end) {
@@ -253,12 +255,16 @@ impl StreamMask {
         found.retain(|r| r.end <= cut);
         hide_into(&self.held[..cut], &found, out);
         self.held.drain(..cut);
+        left_out
     }
 
     /// `lost` bytes that came next were left out. The unfinished line before them goes too: it may end in the first half of a secret.
-    pub fn gap(&mut self, lost: u64) {
-        *self.missing.get_or_insert(0) += lost + self.held.len() as u64;
+    /// Gives how many bytes that line has.
+    pub fn gap(&mut self, lost: u64) -> u64 {
+        let line = self.held.len() as u64;
+        *self.missing.get_or_insert(0) += lost + line;
         self.held.clear();
+        line
     }
 
     /// Everything still held, with a line break when it has none: nothing more comes.

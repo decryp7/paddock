@@ -1075,7 +1075,7 @@ impl Ports for Real {
         if tree.growth.is_empty() {
             return Ok(nothing());
         }
-        let on_main = self.git_ok("main-gates", &wt, &["show", &format!("{main}:{register}")])?;
+        let on_main = crate::check::base_register::register_to_compare(&wt, main)?.unwrap_or_default();
         let main_records = paddock_approvals::parse_gates(&on_main)
             .map_err(|e| format!("{register} of {main}: {e}"))?
             .growth;
@@ -2296,6 +2296,22 @@ mod tests {
             (got.head.as_str(), 0),
             "nothing more to remove"
         );
+        // Main's register got broken, and the branch repairs it: what the one before it had is used up.
+        let commit = |text: &str| {
+            std::fs::write(dir.join("docs/gates.toml"), text).unwrap();
+            git_in(dir, &["commit", "-qam", "chore: the register"]);
+            git_in(dir, &["rev-parse", "HEAD"])
+        };
+        let broken = commit("[[");
+        let repaired = commit(&register(&[("C139", "bb"), ("C1", "cc")]));
+        let got = p.release_growth("fix/x", &broken, &repaired).unwrap();
+        assert_eq!(got.removed, vec![("C139".to_string(), "bb".to_string())]);
+        // No version of main's that can be read: which are used up is not known, and that is no "none".
+        git_in(dir, &["checkout", "-q", "--orphan", "never"]);
+        let never = commit("[[");
+        let own = commit(&register(&[("C139", "bb")]));
+        let why = p.release_growth("fix/x", &never, &own).unwrap_err();
+        assert!(why.contains("every version before it"), "{why}");
     }
 
     /// A clone with a real `origin` (a bare repository in a temporary folder) that has a branch whose `docs/rules.md` numbers rule 130.

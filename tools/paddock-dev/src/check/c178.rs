@@ -256,13 +256,16 @@ impl<'ast> Visit<'ast> for Collect {
     }
 }
 
-/// The `crate::<name>` references of one file's production code, in source order. A file that does not parse has none.
-pub fn edges(text: &str) -> Vec<Edge> {
-    let Ok(file) = syn::parse_file(text) else { return Vec::new() };
+/// The `crate::<name>` references of one file's production code, in source order.
+///
+/// # Errors
+/// The text is no Rust.
+pub fn edges(text: &str) -> Result<Vec<Edge>, syn::Error> {
+    let file = syn::parse_file(text)?;
     let mut c = Collect::default();
     c.visit_file(&file);
     c.edges.sort_by_key(|e| e.line);
-    c.edges
+    Ok(c.edges)
 }
 
 /// The check.
@@ -387,7 +390,14 @@ impl Check for C178 {
             let Some(text) = ctx.read(f) else { continue };
             probes += 1;
             let Some(from_layer) = layers.layer(&from) else { continue };
-            for e in edges(&text) {
+            let found = match edges(&text) {
+                Ok(found) => found,
+                Err(why) => {
+                    findings.push(Finding::no_rust("C178", RULE, f, &why));
+                    continue;
+                }
+            };
+            for e in found {
                 // An item of lib.rs, or the module's own name, is no edge between modules.
                 if e.target == from || !modules.contains_key(&e.target) {
                     continue;

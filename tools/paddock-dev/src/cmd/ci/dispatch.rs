@@ -1,6 +1,6 @@
 // ci-runs-reader: a builder's trial after a red trial reads the trial ref's runs through the failed-first guard's reader (read_runs, trial_round), never for a verdict
 use crate::ci_runs::tool_clone::{OpenError, ToolClone};
-use crate::ci_runs::{SERVER, dispatch, dispatch_guards, dispatch_queue, landing, token_from, trial};
+use crate::ci_runs::{SERVER, dispatch, dispatch_guards, dispatch_queue, landing, token_that_can, trial};
 use crate::cmd::{Flow, Io};
 use crate::wait::CurlHttp;
 use paddock_cli::{CliError, Exit, Report};
@@ -122,8 +122,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
                  list of the tests that may run there.",
         ));
     }
-    let token = token_from(crate::process_env::var("GITEA_TOKEN"))
-        .map_err(|e| e.with_hint("Run `source ~/.zshenv`, or export a token that can write Actions."))?;
+    let token = token_that_can(crate::process_env::var("GITEA_TOKEN"), "write Actions")?;
     let root = a
         .root
         .clone()

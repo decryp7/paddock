@@ -9,6 +9,7 @@
 //! built from git's objects. A side that cannot be read is not measured (exit 6), never a pass. One exception (roadmap 1869): a file that is no
 //! text on the merge base and that the range changes. Else no branch could repair it. The base is read without the text of that file, so every
 //! other file is compared as always; the file's own references at the tip can't be, so each is named in a warning. The tip must be whole.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::input_hash::{Exec, Real};
 use crate::plan::read_graph;
@@ -321,7 +322,13 @@ pub fn command_with(root: &Path, range: &str, read_side: &ReadSide<'_>) -> Resul
         }
     };
     let at = tip.unwrap_or_else(|_| b.to_string());
-    let text_of = |f: &str| Real.run("git", &["show", &format!("{at}:{f}")], root, None).ok();
+    let text_of = |f: &str| {
+        let text = Real.run("git", &["show", &format!("{at}:{f}")], root, None);
+        crate::log_text::or_warn(
+            text,
+            &format!("unresolved-imports: the line in {f} is not known, so line 1 is named"),
+        )
+    };
     let (known, repaired) = match base {
         Ok(base) => (Ok(base.known), base.repaired),
         Err(why) => (Err(why), BTreeMap::new()),
@@ -655,6 +662,28 @@ mod tests {
         assert_eq!(run("c1..c0").unwrap().json()["new"], 0);
         // Not measured: a revision git does not know.
         assert_eq!(run("c0..nope").err().unwrap().exit, Exit::NotMeasured);
+    }
+
+    /// The finding stands when the file's text can't be had; that its line is a guess is said.
+    #[test]
+    fn a_line_that_cannot_be_looked_up_is_said() {
+        let dir = history();
+        let tip = crate::git::Git::new(dir.path()).known_commit("c1").unwrap();
+        let read = |rev: &str, _: &BTreeSet<String>| {
+            let found = Unresolved {
+                referrer: "ghost.ts".into(),
+                node: None,
+                reference: "./gone".into(),
+                why: NO_TRACKED_FILE.into(),
+            };
+            Ok(Read {
+                unresolved: if rev == tip { vec![found] } else { vec![] },
+                ..Read::default()
+            })
+        };
+        let (answer, said) = crate::log_text::heard(|| command_with(dir.path(), "c0..c1", &read));
+        assert_eq!(answer.err().unwrap().exit, Exit::Refused);
+        assert!(said.contains("the line in ghost.ts is not known"), "{said}");
     }
 
     /// Where git does not say whether the tip has the file, the hole stays, and git's words stand beside cargo's.

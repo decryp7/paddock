@@ -8,10 +8,16 @@ use std::path::Path;
 /// The numbers of the files `<prefix><n>.rs` in `dir`, as written in the file name (`06` keeps its zero: the id of a check ported from
 /// the JavaScript host is `C06`), ascending by value; an unreadable folder is an error that names it.
 pub fn numbered(dir: &Path, prefix: &str) -> Result<Vec<String>, String> {
-    let rd = std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
-    let mut out: Vec<(u32, String)> = rd
-        .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter_map(|f| {
+    let not_read = |e: std::io::Error| format!("cannot read {}: {e}", dir.display());
+    let files: Vec<std::fs::DirEntry> = std::fs::read_dir(dir)
+        .map_err(not_read)?
+        .collect::<Result<_, _>>()
+        .map_err(not_read)?;
+    let mut out: Vec<(u32, String)> = files
+        .iter()
+        .filter_map(|e| {
+            let name = e.file_name();
+            let f = name.to_str()?;
             let n = f.strip_prefix(prefix)?.strip_suffix(".rs")?;
             if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
                 return None;

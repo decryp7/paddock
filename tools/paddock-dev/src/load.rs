@@ -352,7 +352,10 @@ pub fn disks_of(a: &LoadArgs, dev_targets: &dyn Fn() -> Result<std::path::PathBu
     if !a.disks.is_empty() {
         return Ok(a.disks.clone());
     }
-    let dt = dev_targets().map_err(|e| e.with_hint("Pass --disk <folder>, or derive it: `git config paddock.worktreeRoot <dev-targets>/wt` once, or PADDOCK_DEV_TARGETS (docs/dev-setup.md)."))?;
+    let dt = dev_targets().map_err(|e| {
+        let next = format!("{} Or pass --disk <folder>.", e.hint);
+        e.with_hint_instead(next.trim_start())
+    })?;
     Ok(vec![dt.to_string_lossy().into_owned()])
 }
 
@@ -536,6 +539,19 @@ mod tests {
             assert!(validate(a, b).is_err(), "{a} {b}");
         }
         assert!(validate(21.0, 20.0).is_err());
+    }
+
+    /// The reason below stays, and the flag is named beside it.
+    #[test]
+    fn a_disk_that_cannot_be_derived_names_both_ways_out() {
+        #[derive(clap::Parser)]
+        struct Line {
+            #[command(flatten)]
+            load: LoadArgs,
+        }
+        let line = <Line as clap::Parser>::parse_from(["load"]);
+        let e = disks_of(&line.load, &|| Err(CliError::usage("Not set.").with_hint("Set it."))).unwrap_err();
+        assert_eq!(e.text(), "Not set. Set it. Or pass --disk <folder>.");
     }
 
     #[test]

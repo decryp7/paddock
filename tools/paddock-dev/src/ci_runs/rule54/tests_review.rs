@@ -3,7 +3,9 @@
 //! Findings are numbered as the review numbered them; decision 307 (what a pass must show) and 306 (a member's trial with the apps on)
 //! are named where they apply.
 
-use super::tests::{MAX, TIP, checkout, git_in, no_history, read_shape, real_target, register, required, row, source_path, template};
+use super::tests::{
+    MAX, TIP, checkout, cli_in, git_in, no_history, read_shape, real_target, register, repo_with, required, row, source_path, template,
+};
 use super::*;
 use crate::ci_runs::held_dispatch::Sent;
 use crate::ci_runs::testutil::Fake;
@@ -99,41 +101,6 @@ fn no_gates_is_refused_for_every_app_the_tips_active_set_does_not_name() {
     );
 }
 
-/// A repository of its own with one release app (`dyno`) and `active` as its registry, committed; the command reads it at its tip.
-fn registry_repo(active: &[&str]) -> tempfile::TempDir {
-    let d = tempfile::tempdir().unwrap();
-    let p = d.path();
-    git_in(p, &["init", "-q", "-b", "main"]);
-    let put = |path: &str, text: &str| {
-        std::fs::create_dir_all(p.join(path).parent().unwrap()).unwrap();
-        std::fs::write(p.join(path), text).unwrap();
-    };
-    for f in [
-        "apps/dyno/paddock.ci.json",
-        ".gitea/workflows/dyno-release.yml",
-        "docs/ci-rule54.toml",
-    ] {
-        put(f, &std::fs::read_to_string(source_path(f)).unwrap());
-    }
-    let names: Vec<String> = active.iter().map(|a| a.to_string()).collect();
-    put(
-        "docs/ci-active-apps.toml",
-        &real::active_text(crate::active_apps::TEST_FIXTURE, &names).unwrap(),
-    );
-    git_in(p, &["add", "-A"]);
-    git_in(p, &["commit", "-q", "-m", "registry"]);
-    d
-}
-
-fn cli_in(root: &Path, args: &[&str]) -> (i32, String, String) {
-    let mut full: Vec<String> = ["ci", "rule54", "--root"].iter().map(|s| s.to_string()).collect();
-    full.push(root.to_str().unwrap().to_string());
-    full.extend(args.iter().map(|s| s.to_string()));
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = crate::run(&full, &mut out, &mut err);
-    (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
-}
-
 /// The answer depends on the registry of the tip and on nothing else: with any active set (the live one is never read) an inactive app is
 /// refused `--no-gates` and an active one is not, and a member flag no longer exists.
 #[test]
@@ -144,12 +111,12 @@ fn the_command_refuses_no_gates_for_an_inactive_app_whatever_the_live_registry_s
         (vec!["dyno"], false),
         (vec!["dyno", "pitwall", "debrief"], false),
     ] {
-        let repo = registry_repo(&active);
+        let repo = repo_with(&["dyno"], &active);
         let (code, _, err) = cli_in(repo.path(), &["--train", "HEAD", "--apps", "dyno", "--no-gates", "--dry-run"]);
         if refused {
             assert_eq!(code, Exit::Usage.code(), "{active:?}: {err}");
             assert!(
-                err.contains("--no-gates is refused for dyno") && err.contains("not active"),
+                err.contains("--no-gates is refused for dyno") && err.contains("not active") && err.contains("Run it with the gates on"),
                 "{err}"
             );
         } else {
@@ -157,7 +124,7 @@ fn the_command_refuses_no_gates_for_an_inactive_app_whatever_the_live_registry_s
         }
     }
     // A member runs the trial with its apps on (decision 306), never this command: `--member` is gone.
-    let (code, _, err) = super::tests::cli(&["--member", "HEAD", "--dry-run"]);
+    let (code, _, err) = cli_in(repo_with(&[], &[]).path(), &["--member", "HEAD", "--dry-run"]);
     assert_ne!(code, 0, "{err}");
 }
 

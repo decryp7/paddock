@@ -2219,16 +2219,20 @@ pub fn plan_one(ports: &mut dyn Ports, ev: &mut Events, branch: &str, place: usi
             "after the {place} branch(es) before it land, main moves: while the one before it is tested it is prepared on that tip (merge, merge check, fast push check; nothing pushed, overlap, decision 788 a); once that one has landed at that exact commit the prepared merge is pushed and the branch gets its run, otherwise it merges the real main again"
         ));
     }
-    if ports.holds(&main, &head) == Ok(true) {
-        lines.push(format!(
-            "head {} is already in main {}: nothing to land",
-            short(&head),
-            short(&main)
-        ));
-        return Ended::Planned {
-            branch: branch.into(),
-            lines,
-        };
+    match ports.holds(&main, &head) {
+        Ok(true) => {
+            lines.push(format!(
+                "head {} is already in main {}: nothing to land",
+                short(&head),
+                short(&main)
+            ));
+            return Ended::Planned {
+                branch: branch.into(),
+                lines,
+            };
+        }
+        Ok(false) => {}
+        Err(e) => lines.push(format!("whether it is in main already: not measured: {e}")),
     }
     match ports.holds(&head, &main) {
         Ok(true) => {
@@ -2239,12 +2243,15 @@ pub fn plan_one(ports: &mut dyn Ports, ev: &mut Events, branch: &str, place: usi
                 CiState::Red { run, reason } => {
                     format!("verdict: run {run} is red ({reason}): it would stop here, or rerun once if only infra")
                 }
-                CiState::NoRun(why) => match ports.failed_first(branch, &head) {
-                    Ok(Some(due)) if ports.only_main_merges(&due.head, &head) == Ok(true) => format!(
+                CiState::NoRun(why) => match ports
+                    .failed_first(branch, &head)
+                    .and_then(|due| due.map(|due| Ok((ports.only_main_merges(&due.head, &head)?, due))).transpose())
+                {
+                    Ok(Some((true, due))) => format!(
                         "verdict: none ({why}); the last full run {} is red but the head differs from it only by merges of main: one full ci.yml run, no failed-only round",
                         due.run
                     ),
-                    Ok(Some(due)) => format!(
+                    Ok(Some((false, due))) => format!(
                         "verdict: none ({why}); the last full run {} is red: a failed-only round (since_run={}) first, then one full ci.yml run",
                         due.run, due.run
                     ),

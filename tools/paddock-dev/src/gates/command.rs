@@ -73,7 +73,7 @@ pub fn check(a: &CheckArgs, dev_commands: std::collections::BTreeSet<String>, pr
     let history = edge::register_history(&root, &a.base);
     let register_text = register_text(&root)?;
     let base_register_text = edge::base_register(&root, &a.base);
-    let new_entry_findings = edge::new_entry_findings(&root, register_text.as_deref(), base_register_text.as_deref());
+    let new_entry_findings = edge::new_entry_findings(&root, register_text.as_deref(), base_register_text.as_deref().ok());
     // conformance: dropped-error — a clone that git can't answer for counts as cut: its ratchet history is then not measured
     let shallow = Git::new(&root).is_shallow().unwrap_or(true);
     let input = evaluate::Input {
@@ -171,7 +171,12 @@ pub fn list(
             "::warning file={file}::gates list: {file} cannot be read, and nothing of it is listed: {why}"
         ));
     }
-    let (reg, _) = register::parse(input.register_text.as_deref().unwrap_or(""));
+    let (reg, errors) = register::parse(input.register_text.as_deref().unwrap_or("version = 1"));
+    for why in errors {
+        crate::log_text::eline(&format!(
+            "::warning file=docs/gates.toml::gates list: {why}. What stands there is missing below; `./dev gates check` is red for it."
+        ));
+    }
     let rows: Vec<Value> = out
         .rows
         .iter()
@@ -236,7 +241,7 @@ pub fn ratchet(root: Option<&Path>, base: &str, tag: &str) -> Result<Report, Cli
     let root = repo_root(root)?;
     let register = register_text(&root)?;
     let base_text = edge::base_register(&root, base);
-    let refusals = super::register::release_refusals(register.as_deref(), base_text.as_deref(), tag);
+    let refusals = super::register::release_refusals(register.as_deref(), base_text.as_deref().map_err(String::as_str), tag);
     let mut text = String::new();
     for r in &refusals {
         text.push_str(&format!("::error file=docs/gates.toml::C100 ratchet {r}\n"));
@@ -261,6 +266,7 @@ mod tests {
     use super::*;
     use crate::gates::checks::{Check, Kind, Needs, Scope};
     use crate::gates::register;
+    use crate::input_hash::{Exec, Real};
 
     /// A register that is there and cannot be read is no register that is missing, which has no ratchet to hold.
     #[test]
@@ -286,6 +292,59 @@ mod tests {
             let e = run(d.path()).err().unwrap();
             assert!(e.text().contains("the gate register cannot be read"), "{}", e.text());
         }
+    }
+
+    /// Main's register has no version that can be read: both commands that compare with it say so.
+    #[test]
+    fn a_base_that_cannot_be_read_is_said_by_every_command_that_compares() {
+        let d = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let who = [
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            Real.run("git", &[&who[..], args].concat(), d.path(), None).unwrap();
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::create_dir_all(d.path().join("docs")).unwrap();
+        let own = "version = 1\n[[ratchet]]\nid = \"C13\"\napp = \"dyno\"\nnot_yet = [\"a\"]\nowner = \"o\"\ntarget = \"dyno-v9.0.0\"\napproved = \"user\"\n";
+        for text in ["[[", own] {
+            std::fs::write(d.path().join("docs/gates.toml"), text).unwrap();
+            git(&["add", "-A"]);
+            git(&["commit", "-qm", "register"]);
+        }
+        let refused = ratchet(Some(d.path()), "HEAD^", "dyno-v1.0.0").unwrap();
+        let checked = CheckArgs {
+            base: "HEAD^".into(),
+            release_tag: None,
+            warn: false,
+            stage: paddock_approvals::Stage::Landing,
+            root: Some(d.path().to_path_buf()),
+        };
+        let checked = super::check(&checked, Default::default(), Vec::new()).unwrap();
+        for said in [refused, checked] {
+            let text = said.text;
+            assert!(text.contains("not measured") && text.contains("every version before it"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_list_says_which_entries_of_the_register_it_could_not_read() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("docs")).unwrap();
+        assert!(Git::new(d.path()).text(&["init", "-q"]).is_ok());
+        let said = |register: &str| {
+            std::fs::write(d.path().join("docs/gates.toml"), register).unwrap();
+            let (listed, said) = crate::log_text::heard(|| list(Some(d.path()), "HEAD", Default::default(), Vec::new()));
+            assert!(listed.is_ok(), "{}", listed.err().unwrap().text());
+            said
+        };
+        assert!(!said("version = 1\n").contains("docs/gates.toml"));
+        assert!(said("version = 1\n[not_gated]\n").contains("gates list: [[not_gated]] is no list of tables"));
     }
 
     const REG: &str = r#"

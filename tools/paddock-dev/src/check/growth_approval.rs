@@ -8,8 +8,10 @@
 //! the run's [`Stage`]: a warning at a push, an error at a landing ([`paddock_approvals::severity`]).
 
 use super::Ctx;
+use super::base_register::BASE_FIX;
 use super::finding::{Finding, Severity as FindingSeverity};
 use super::undone::{self, Back, List};
+use crate::log_text::or_warn;
 use paddock_approvals::{Severity, Verdict, judge_growth, parse_gates, severity};
 use paddock_ci_config::settings::{PADDOCK_APPROVAL_STAGE, PADDOCK_APPROVAL_STAGE_FROM_REF};
 
@@ -59,36 +61,65 @@ pub fn approved_for_a_test(root: &std::path::Path, list: &str, fresh: &[String])
 
 /// The growth records of the register of this run's tree; a register that cannot be read approves nothing.
 fn records(ctx: &Ctx) -> Vec<paddock_approvals::GrowthRecord> {
-    ctx.read(REGISTER)
-        .and_then(|t| parse_gates(&t).ok())
-        .map(|g| g.growth)
-        .unwrap_or_default()
+    let Some(text) = ctx.read(REGISTER) else {
+        return Vec::new();
+    };
+    let gates = parse_gates(&text).map_err(|why| format!("{why:?}"));
+    or_warn(gates, &format!("{REGISTER} can't be used, so it approves nothing")).map_or(Vec::new(), |g| g.growth)
 }
 
-/// The text of `path` at the plain merge base of HEAD and the run's target ([`crate::base_ref::plain_merge_base`]): on main, HEAD itself.
-/// `None` for a tree in memory, a folder that is no work tree, a base git cannot give, or a file the base lacks: what it cannot see it
-/// does not count as inherited (the stricter reading).
-pub fn register_at_merge_base(ctx: &Ctx, path: &str) -> Option<String> {
+/// The bytes of `path` at the plain merge base of HEAD and the run's target ([`crate::base_ref::plain_merge_base`]): on main, HEAD itself.
+/// `None` for a tree in memory, a folder that is no work tree, or a file the base lacks.
+///
+/// # Errors
+/// Git can't give the base or the file.
+pub fn register_at_merge_base(ctx: &Ctx, path: &str) -> Result<Option<Vec<u8>>, String> {
     if ctx.is_in_memory() || !super::baseline::is_work_tree(ctx.root()) {
-        return None;
+        return Ok(None);
     }
-    let base = crate::base_ref::plain_merge_base(ctx.root(), &ctx.base_ref()).ok()?;
-    super::baseline::git(ctx.root(), &["show", &format!("{base}:{path}")]).ok()
+    let base = crate::base_ref::plain_merge_base(ctx.root(), &ctx.base_ref()).map_err(|e| format!("{}: {}", e.command, e.why))?;
+    crate::git::Git::new(ctx.root()).file_at(&base, path)
+}
+
+/// Why it is not known which records are used up, and the step that helps.
+struct NotKnown {
+    why: String,
+    next: String,
+}
+
+impl NotKnown {
+    /// Git can't give what stands at the base.
+    fn unread(why: String) -> NotKnown {
+        let next = crate::base_ref::NOT_READ.to_string();
+        NotKnown { why, next }
+    }
+
+    /// It is there, in a form that the reader doesn't know: no fetch helps, and no new record either.
+    fn form(why: String) -> NotKnown {
+        let next = format!("{BASE_FIX} Land that first, without a growth record; the growth and its record come after it.");
+        NotKnown { why, next }
+    }
 }
 
 /// What `check`'s growth finding does given the additions (`fresh` of the growth, their exact keys) and the register of this run's tree.
 pub fn standing(ctx: &Ctx, check: &str, added: &[String], reverts: &Reverts<'_>) -> Standing {
-    // On a branch (HEAD is not its own merge base) a record the base already carries is spent: it approved growth that landed, and the
-    // same digest (a count going 2 to 3 on the same key) must not approve a repeat. New growth is judged on the records the base
-    // lacks. On main the record landed with its growth, so nothing is filtered there.
-    let all = records(ctx);
-    let own = match inherited_records(ctx) {
-        Some(base) => paddock_approvals::not_used_up(&base, &all),
-        None => all,
+    // Not known which of them are used up: none counts.
+    let (own, not_known) = match own_records(ctx) {
+        Ok(own) => (own, None),
+        Err(not_known) => (Vec::new(), Some(not_known)),
+    };
+    // The step that helps stands in place of "the user records it": the record may be there already.
+    let told = |detail: String, ask: String| match &not_known {
+        None => (detail, ask),
+        Some(NotKnown { why, next }) => (
+            format!("{detail} (not measured: which records of {REGISTER} are used up, so none counts: {why})"),
+            next.clone(),
+        ),
     };
     let standing = judged(check, added, &own, ctx.stage());
     let list = match (standing, reverts) {
         (Standing::Stands { detail, ask, severity }, Reverts::NeedTheUser) => {
+            let (detail, ask) = told(detail, ask);
             return Standing::Stands {
                 detail,
                 ask: format!("{ask} {UNDO_NEEDS_THE_USER}"),
@@ -107,11 +138,14 @@ pub fn standing(ctx: &Ctx, check: &str, added: &[String], reverts: &Reverts<'_>)
         return Standing::Approved;
     }
     match judged(check, &left, &own, ctx.stage()) {
-        Standing::Stands { detail, ask, severity } => Standing::Stands {
-            detail: format!("{detail}{}", why_not(&back, added.len() - left.len())),
-            ask: format!("{ask} {}", undone::HOW_TO_UNDO),
-            severity,
-        },
+        Standing::Stands { detail, ask, severity } => {
+            let (detail, ask) = told(detail, ask);
+            Standing::Stands {
+                detail: format!("{detail}{}", why_not(&back, added.len() - left.len())),
+                ask: format!("{ask} {}", undone::HOW_TO_UNDO),
+                severity,
+            }
+        }
         Standing::Approved => Standing::Approved,
     }
 }
@@ -144,19 +178,46 @@ fn why_not(back: &Back, came_back: usize) -> String {
     format!(" ({some}not taken as a revert: {})", why.join("; "))
 }
 
-/// The growth records the plain merge base carries, when HEAD is not that base itself (a branch); `None` on main, or when the base
-/// cannot be read (the stricter reading: nothing is treated as spent here, for new growth).
-fn inherited_records(ctx: &Ctx) -> Option<Vec<paddock_approvals::GrowthRecord>> {
+/// The commit that this tree is compared with, and the growth records of its register: those are used up. `None` for a tree in memory and a
+/// folder that is no work tree.
+///
+/// # Errors
+/// It is not known which records are used up.
+fn used_up_at_base(ctx: &Ctx) -> Result<Option<(String, Vec<paddock_approvals::GrowthRecord>)>, NotKnown> {
     if ctx.is_in_memory() || !super::baseline::is_work_tree(ctx.root()) {
-        return None;
+        return Ok(None);
     }
-    let base = crate::base_ref::plain_merge_base(ctx.root(), &ctx.base_ref()).ok()?;
-    let head = super::baseline::git(ctx.root(), &["rev-parse", "HEAD"]).ok()?;
-    if head.trim() == base {
-        return None;
+    let base = crate::base_ref::plain_merge_base(ctx.root(), &ctx.base_ref())
+        .map_err(|e| NotKnown::unread(format!("{}: {}", e.command, e.why)))?;
+    let growth = match super::base_register::register_to_compare(ctx.root(), &base).map_err(NotKnown::unread)? {
+        Some(text) => {
+            parse_gates(&text)
+                .map_err(|e| NotKnown::form(format!("{REGISTER} at {}: {e}", crate::git::short(&base))))?
+                .growth
+        }
+        None => Vec::new(),
+    };
+    Ok(Some((base, growth)))
+}
+
+/// The growth records of this tree that still count. On a branch (HEAD is not its own merge base) a record that the base already carries is
+/// spent: it approved growth that landed, and the same digest (a count going 2 to 3 on the same key) must not approve a repeat. On main the
+/// record landed with its growth, so all of them count there.
+fn own_records(ctx: &Ctx) -> Result<Vec<paddock_approvals::GrowthRecord>, NotKnown> {
+    let all = records(ctx);
+    if all.is_empty() {
+        return Ok(all);
     }
-    let text = super::baseline::git(ctx.root(), &["show", &format!("{base}:{REGISTER}")]).ok()?;
-    parse_gates(&text).ok().map(|g| g.growth)
+    let Some((base, used)) = used_up_at_base(ctx)? else {
+        return Ok(all);
+    };
+    let head = super::baseline::git(ctx.root(), &["rev-parse", "HEAD"])
+        .map_err(|(asked, why)| NotKnown::unread(format!("{asked}: {}", why.trim())))?;
+    Ok(if head.trim() == base {
+        all
+    } else {
+        paddock_approvals::not_used_up(&used, &all)
+    })
 }
 
 /// [`standing`] over `records` at `stage`.
@@ -194,14 +255,20 @@ fn judged(check: &str, added: &[String], records: &[paddock_approvals::GrowthRec
 pub fn stale_finding(ctx: &Ctx, check: &str, rule: u32) -> Option<Finding> {
     // A record the merge base's register already carries is spent: its growth is in the base this tree inherits, so it is not stale for
     // the tree (on main, the base is HEAD itself). Only a record the branch adds, with no growth behind it, is (decision 811).
-    let base = register_at_merge_base(ctx, REGISTER)
-        .and_then(|t| parse_gates(&t).ok())
-        .map(|g| g.growth)
-        .unwrap_or_default();
-    let own = paddock_approvals::not_used_up(&base, &records(ctx));
-    let Standing::Stands { detail, ask, severity } = judged(check, &[], &own, ctx.stage()) else {
+    let all = records(ctx);
+    let judged_with = |used: &[_]| judged(check, &[], &paddock_approvals::not_used_up(used, &all), ctx.stage());
+    let (standing, not_known) = match used_up_at_base(ctx) {
+        Ok(base) => (judged_with(&base.map(|(_, used)| used).unwrap_or_default()), None),
+        Err(why) => (judged_with(&[]), Some(why)),
+    };
+    let Standing::Stands { detail, ask, severity } = standing else {
         return None;
     };
+    if let Some(NotKnown { why, next }) = not_known {
+        let message = format!("not measured: whether the growth approval for {check} is used up: {why}");
+        let finding = Finding::error(check, rule, REGISTER, 1, message, next).with_outcome(super::outcome::Outcome::NotMeasured);
+        return Some(at_severity(finding, severity));
+    }
     Some(at_severity(
         Finding::error(check, rule, REGISTER, 1, format!("stale growth approval{detail}"), ask),
         severity,
@@ -234,4 +301,21 @@ pub fn stage_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<paddock_ap
         return Ok(paddock_approvals::Stage::from_ref(&r));
     }
     paddock_approvals::Stage::or_strictest(explicit.as_deref()).map_err(|e| format!("{STAGE_ENV}: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::check::config::Config;
+    use crate::check::tree::Tree;
+
+    /// Nothing is approved then, and whoever wrote a record learns why it does not count.
+    #[test]
+    fn a_register_of_another_form_approves_nothing_and_says_so() {
+        let tree = Tree::in_memory(&[(REGISTER, "[[register_growth]")]);
+        let config = Config::bare("t");
+        let ctx = Ctx::new(&tree, tree.files(), None, &config, None, String::new());
+        let (none, said) = crate::log_text::heard(|| records(&ctx));
+        assert!(none.is_empty() && said.contains("so it approves nothing"), "{said}");
+    }
 }

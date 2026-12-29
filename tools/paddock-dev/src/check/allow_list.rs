@@ -31,6 +31,7 @@ use super::finding::Finding;
 use super::growth_approval::{self, Reverts, Standing};
 use super::outcome::Outcome;
 use super::record::Precondition;
+use super::tree::Read;
 use super::{CheckOutput, Ctx, undone};
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -244,11 +245,16 @@ impl AllowList {
     }
 
     /// The text of `path`, a file the check looks at, or, when it cannot be read, a not-measured error at that file, which the check
-    /// reports in its place (the file is then neither scanned nor a reason to call an entry stale).
-    pub fn read(&mut self, ctx: &Ctx, path: &str) -> Result<Rc<String>, Box<Finding>> {
-        if let Some(text) = ctx.read(path) {
-            self.scanned.insert(path.to_string());
-            return Ok(text);
+    /// reports in its place (the file is then neither scanned nor a reason to call an entry stale). `None` for data that is no text: it is
+    /// passed over, so an entry for it names a file the check does not read, and it is no probe.
+    pub fn read(&mut self, ctx: &Ctx, path: &str) -> Result<Option<Rc<String>>, Box<Finding>> {
+        match ctx.look(path) {
+            Read::Text(text) => {
+                self.scanned.insert(path.to_string());
+                return Ok(Some(text));
+            }
+            Read::NoText => return Ok(None),
+            Read::Nothing => {}
         }
         self.unread.insert(path.to_string());
         let Spec { id, rule, unseen, .. } = *self.spec;
@@ -264,12 +270,6 @@ impl AllowList {
             .unwaivable()
             .with_outcome(Outcome::NotMeasured),
         ))
-    }
-
-    /// Passes over `path` after reading it (C131: a file with a NUL byte is not text): it is not scanned, so an entry for it names a
-    /// file the check does not read, and it is no probe.
-    pub fn skip(&mut self, path: &str) {
-        self.scanned.remove(path);
     }
 
     /// The check's output: its `findings`, then the warnings of the entries; every file the run read is a probe.
@@ -384,7 +384,7 @@ impl AllowList {
     pub fn warnings(&self, ctx: &Ctx) -> Vec<Finding> {
         let Spec { id, rule, file, .. } = *self.spec;
         let mut out = self.growth_findings(ctx);
-        let looked = |p: &str| self.scanned.contains(p) || (!self.unread.contains(p) && ctx.read(p).is_none());
+        let looked = |p: &str| self.scanned.contains(p) || (!self.unread.contains(p) && matches!(ctx.look(p), Read::Nothing));
         let moved = |a: &Entry| self.at(a) != a.path;
         let files = ctx.files();
         let run: HashSet<&str> = files.iter().map(String::as_str).collect();
@@ -587,7 +587,7 @@ mod tests {
             let Ok((mut l, ())) = read(ctx, &SPEC, entries_only(FILE)) else {
                 panic!("the allow file is read")
             };
-            assert_eq!(l.read(ctx, "a/b.rs").unwrap().as_str(), "x");
+            assert_eq!(l.read(ctx, "a/b.rs").unwrap().unwrap().as_str(), "x");
             let out = l.output(ctx, Vec::new());
             assert_eq!(out.probes, 1);
             let said: Vec<String> = out.findings.into_iter().map(|f| f.message).collect();

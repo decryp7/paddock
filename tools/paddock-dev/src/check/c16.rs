@@ -73,23 +73,28 @@ impl Check for C16 {
 
     fn run(&self, ctx: &Ctx) -> CheckOutput {
         let tauri_dir = ctx.config().str("tauriDir").to_string();
-        let Some(version) = app_version(ctx) else {
-            return CheckOutput {
-                findings: vec![Finding::error(
+        let refused = |finding: Finding| CheckOutput {
+            findings: vec![finding],
+            probes: 1,
+            completed: true,
+            precondition: Precondition {
+                met: true,
+                detail: "no app version (reported)".to_string(),
+            },
+        };
+        let version = match app_version(ctx) {
+            Ok(Some(version)) => version,
+            Ok(None) => {
+                return refused(Finding::error(
                     "C16",
                     6,
                     &tauri_dir,
                     1,
                     "cannot read the app version, so nothing can be compared",
                     "Write the version in tauri.conf.json or package.json.",
-                )],
-                probes: 1,
-                completed: true,
-                precondition: Precondition {
-                    met: true,
-                    detail: "no app version (reported)".to_string(),
-                },
-            };
+                ));
+            }
+            Err(broken) => return refused(Finding::not_looked_at("C16", 6, &broken.file, 1, &broken.why)),
         };
         let esc = version.replace('.', "\\.");
         let quoted = rx(&format!(r#"['"`]{esc}['"`]|\bv?{esc}\b"#));

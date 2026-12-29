@@ -2,6 +2,7 @@
 //! and the delete-by warning through real tags (the in-memory control has no git, so this is where the tag reading is measured).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_dev::check::finding::Severity;
+use paddock_dev::check::outcome::Outcome;
 use paddock_dev::check::{RunOptions, registry, run_checks};
 use std::path::Path;
 use std::process::Command;
@@ -142,4 +143,17 @@ fn a_register_that_cannot_be_read_is_check_broken() {
             r.findings[0]
         );
     }
+}
+
+/// Git can't list the tags: a tag that was reached would not be seen, so the check does not pass.
+#[test]
+fn tags_that_cannot_be_read_are_not_measured() {
+    let d = tree(&GOOD, &["a-v1.2.0"]);
+    std::fs::write(d.path().join(".git/packed-refs"), "no list of refs\n").unwrap();
+    let r = run(d.path());
+    let said: Vec<_> = r.findings.iter().map(|f| (f.outcome, f.message.as_str())).collect();
+    assert!(
+        matches!(said[..], [(Some(Outcome::NotMeasured), says)] if says.contains("the tags can't be read")),
+        "{said:?}"
+    );
 }

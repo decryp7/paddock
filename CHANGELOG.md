@@ -4,6 +4,27 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### A conformance run names the new files that it left out (roadmap 1892)
+
+- `./dev conformance`, `./dev check run` and `paddock-conformance` read what git tracks. When there are new files that git doesn't track yet, one line at the end names them (20 at most) and says
+  `git -C <root> add -N -- <file>`. A new link is named too, though no check reads it. Before, such a run said "0 errors", and the push refused the same files. `check run --json` lists them as `newFiles`. The result and the exit code don't change.
+
+### A register of gates that cannot be read is no empty one (roadmap 1861)
+
+- `./dev gates check`, `./dev gates ratchet --release-tag`, the growth approvals of the lists and `./dev land` read the register at the base through one function. One that is no TOML gives way to the
+  newest version before it, and a warning names that commit, so a branch that repairs the register lands. A list or an approval in a form that the reader does not know is "not measured", and the text names the
+  next step. Before, the release check compared with an empty list, a ratchet could grow unseen, and an approval that was used up could count again.
+- The branch's own register is refused when a table or a list in it has another form than its readers know, such as `[defect]` for `[[defect]]` or `not_yet = "x"`. Before, one such table let every entry
+  without `approved` pass `./dev gates check`. `./dev gates list` names what it left out.
+- A name that nobody reads is refused too, at the top of the register and in every entry: `[[ratchets]]` or `not_yett` took a list away as quietly as deleting it, and the tag it held went through.
+- A base that can't be read is said by `./dev gates check` for every register, also one without a ratchet. C155 refuses when it can't read which approvals main has.
+- The next steps fit the situation: a base that can't be read names `git fetch --unshallow origin` for a shallow clone and `git ls-remote origin main` otherwise, no longer a plain fetch, which changed
+  nothing. `CliError::with_hint` keeps the hint nearest to the cause (`with_hint_instead` replaces it), so `./dev check new-id` says what it could not read. A missing token's hint names the right it needs.
+- A conformance check no longer passes over what it could not look at: a file that can't be read or is no UTF-8 text, a file that is no Rust or YAML, tags and a repository that git can't read. A list of approvals
+  or exceptions in that state is refused on the branch, before it could stop every branch from main. `./dev check run` fails when a check is broken. `./dev gates check` refuses a `[[ratchet]]` of an app that doesn't exist. Where the target can't be seen, the
+  next step fits a shallow clone too, and renames that git can't tell are named in a warning. Test data that is no text (a golden or a fixture with a zero byte or in UTF-16) is passed over; code, a setting or a
+  list in that state is refused.
+
 ### The code of the old landing is gone (roadmap 1556)
 
 - `./dev queue`, `./dev pr`, the label file `.gitea/labels.toml` and `./dev ci triage --members` no longer exist. `./dev land` lands branches one after the other, and the roadmap says where

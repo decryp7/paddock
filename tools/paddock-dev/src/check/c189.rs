@@ -127,6 +127,7 @@ impl Walk<'_> {
             match t {
                 TokenTree::Group(g) => self.tokens(g.stream()),
                 TokenTree::Literal(l) => {
+                    // conformance: dropped-error — a literal that is no string holds none
                     if let Ok(syn::Lit::Str(s)) = syn::parse_str::<syn::Lit>(&l.to_string()) {
                         self.lit(l.span().start().line, s.value());
                     }
@@ -262,15 +263,15 @@ impl<'ast> Visit<'ast> for Walk<'_> {
     }
 }
 
-/// The outside reads of one file's text, in source order, and the names of its functions. `test_file`: the whole file is test code. A
-/// file that does not parse has none.
-pub fn scan(text: &str, rel: &str, package_dir: &str, test_file: bool) -> (Vec<Site>, Vec<String>) {
+/// The outside reads of one file's text, in source order, and the names of its functions. `test_file`: the whole file is test code.
+///
+/// # Errors
+/// The text is no Rust.
+pub fn scan(text: &str, rel: &str, package_dir: &str, test_file: bool) -> Result<(Vec<Site>, Vec<String>), syn::Error> {
     let Some(app) = rel.strip_prefix("apps/").and_then(|r| r.split('/').next()) else {
-        return (Vec::new(), Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     };
-    let Ok(file) = syn::parse_file(text) else {
-        return (Vec::new(), Vec::new());
-    };
+    let file = syn::parse_file(text)?;
     let place = Place {
         file_dir: rel.rsplit_once('/').map_or(String::new(), |(d, _)| d.to_string()),
         package_dir: package_dir.to_string(),
@@ -286,7 +287,7 @@ pub fn scan(text: &str, rel: &str, package_dir: &str, test_file: bool) -> (Vec<S
     };
     w.visit_file(&file);
     w.sites.sort_by_key(|s| s.line);
-    (w.sites, w.functions)
+    Ok((w.sites, w.functions))
 }
 
 /// Whether `path` (a file, or a folder some declaration lies under) is named by `audits`' `reads`.
@@ -414,7 +415,13 @@ impl Check for C189 {
                 continue;
             }
             probes += 1;
-            let (sites, names) = scan(&text, f, &package_of(f, &set), test_file(f));
+            let (sites, names) = match scan(&text, f, &package_of(f, &set), test_file(f)) {
+                Ok(found) => found,
+                Err(why) => {
+                    findings.push(Finding::no_rust("C189", RULE, f, &why));
+                    continue;
+                }
+            };
             functions.entry(app.clone()).or_default().extend(names);
             let own = audits.get(&app).map(Vec::as_slice).unwrap_or_default();
             for s in sites.iter().filter(|s| !declared(own, &s.path)) {

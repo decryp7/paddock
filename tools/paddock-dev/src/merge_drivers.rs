@@ -5,8 +5,10 @@
 //! `./dev hooks install` conflicted on files the drivers merge cleanly (`conformance/paddock.ci.json`, the generated lists). Every merge
 //! the tool makes ([`crate::git::merge_tree_args`] for `git merge-tree`; [`merge_prefix`] for `git merge` in a checkout: `./dev land`,
 //! the trials) reads this table, not the clone's configuration.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::git::Git;
+use paddock_env::{There, there};
 use std::path::Path;
 
 /// One merge driver of `.gitattributes` (`merge=<name>`).
@@ -96,7 +98,16 @@ fn check_with(root: &Path, drivers: &[&Driver]) -> Result<(), String> {
         })?;
     let mut bad: Vec<(String, Vec<String>)> = Vec::new();
     for file in files {
-        let text = std::fs::read_to_string(root.join(&file)).unwrap_or_default();
+        let text = match there(std::fs::read_to_string(root.join(&file))) {
+            There::Yes(text) => text,
+            // Git knows it and this checkout has it no more: git merges without it too.
+            There::No => continue,
+            There::NotKnown(e) => {
+                return Err(format!(
+                    "::error::merge drivers: {file} cannot be read, so which drivers it names is not known: {e}. Next step: make it UTF-8 text that this user may read."
+                ));
+            }
+        };
         let unknown = unknown_in(&text, &known);
         if !unknown.is_empty() {
             bad.push((file, unknown));
@@ -129,6 +140,7 @@ pub fn merge_prefix(root: &Path, exe: Option<&str>) -> Result<Vec<String>, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input_hash::{Exec, Real};
 
     /// Real inputs (ER-33): the repository's own `.gitattributes` passes, and hiding any driver it uses turns the check red.
     #[test]
@@ -151,6 +163,21 @@ mod tests {
             DRIVERS.iter().all(|d| used.contains(&format!("merge={}", d.name))),
             "a driver of the table no attribute uses"
         );
+    }
+
+    /// An attributes file that is no UTF-8 may name any driver: it is not one that names none.
+    #[test]
+    fn attributes_that_cannot_be_read_are_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join(".gitattributes");
+        std::fs::write(&file, "/a merge=lists\n").unwrap();
+        for args in [&["init", "-q"][..], &["add", "-A"]] {
+            Real.run("git", args, d.path(), None).unwrap();
+        }
+        assert_eq!(check_attributes(d.path()), Ok(()));
+        std::fs::write(&file, b"/a merge=\xff\n").unwrap();
+        let why = check_attributes(d.path()).unwrap_err();
+        assert!(why.contains(".gitattributes cannot be read") && why.contains("Next step"), "{why}");
     }
 
     #[test]

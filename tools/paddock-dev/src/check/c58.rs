@@ -27,19 +27,16 @@ fn line_of(text: &str, id: &str) -> usize {
     text.lines().position(|l| l.trim() == want).map_or(1, |n| n + 1)
 }
 
-/// The repository's tags, `None` when they cannot be read (an in-memory tree, no git, a failed call).
-fn tags(ctx: &Ctx) -> Option<Vec<String>> {
-    if ctx.is_in_memory() {
-        return None;
+/// The repository's tags, `None` where there are none to read (an in-memory tree, no git).
+///
+/// # Errors
+/// Git could not list them.
+fn tags(ctx: &Ctx) -> Result<Option<Vec<String>>, String> {
+    if ctx.is_in_memory() || !super::baseline::work_tree(ctx.root())? {
+        return Ok(None);
     }
-    let out = crate::git_env::git()
-        .args(["tag", "--list"])
-        .current_dir(ctx.root())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).lines().map(|l| l.trim().to_string()).collect())
+    let listed = super::baseline::git(ctx.root(), &["tag", "--list"]).map_err(|(asked, why)| format!("{asked}: {}", why.trim()))?;
+    Ok(Some(listed.lines().map(|l| l.trim().to_string()).collect()))
 }
 
 impl Check for C58 {
@@ -105,7 +102,10 @@ impl Check for C58 {
             Err(e) => return broken(e),
         };
         let files = ctx.files();
-        let tags = tags(ctx);
+        let (tags, unread) = match tags(ctx) {
+            Ok(tags) => (tags, None),
+            Err(why) => (None, Some(why)),
+        };
         let read = |p: &str| ctx.read(p).map(|t| (*t).clone());
         let problems = known_copies::judge(&reg, &files, tags.as_deref(), &read);
         let findings = problems
@@ -133,14 +133,14 @@ impl Check for C58 {
             probes: 1 + reg.mechanisms.len(),
             completed: true,
             precondition: Precondition {
-                met: true,
+                met: unread.is_none(),
                 detail: format!(
                     "{} mechanisms are read; {}",
                     reg.mechanisms.len(),
-                    if tags.is_some() {
-                        "the tags are read"
-                    } else {
-                        "the tags are not read: no delete-by warning is judged"
+                    match (&tags, unread) {
+                        (_, Some(why)) => format!("the tags can't be read, so no delete-by tag is judged: {why}"),
+                        (Some(_), None) => "the tags are read".into(),
+                        (None, None) => "there are no tags to read: no delete-by warning is judged".into(),
                     }
                 ),
             },

@@ -49,9 +49,9 @@ fn names_test(cfg: &syn::Meta, asked: bool) -> bool {
     let syn::Meta::List(l) = cfg else {
         return asked && is_test_name(cfg);
     };
-    // What does not parse stops the compiler.
     let parts = l.parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated);
     let asked = asked != l.path.is_ident("not");
+    // conformance: dropped-error — what does not parse stops the compiler
     parts.is_ok_and(|parts| parts.iter().any(|p| names_test(p, asked)))
 }
 

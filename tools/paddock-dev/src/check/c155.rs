@@ -34,6 +34,7 @@
 use super::baseline::{self, Growth};
 use super::finding::Finding;
 use super::growth_approval::{self, Reverts, Standing, UNDO_NEEDS_THE_USER};
+use super::outcome::Outcome;
 use super::record::Precondition;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
 use crate::host_tests::{Derived, Exception, Exceptions, resolved_covers};
@@ -246,6 +247,7 @@ impl C155 {
         let old: std::cell::RefCell<BTreeSet<String>> = Default::default();
         let entries_of = |text: &str| -> Option<Vec<String>> {
             // An older commit's contract: parsed leniently (`contract::parse_text` says why).
+            // conformance: dropped-error — `growth` takes a list of another form for one it could not compare with, and its finding says so
             let v: serde_json::Value = serde_json::from_str(text).ok()?;
             let parsed = Exceptions::parse(&v, w.contract).ok()?;
             let keys = parsed.map(|e| removal_keys(&e)).unwrap_or_default();
@@ -270,10 +272,13 @@ impl C155 {
                 let added_set: BTreeSet<String> = current_set.iter().filter(|k| !old.contains(*k)).cloned().collect();
                 let stage = ctx.stage();
                 // An approval the merge base's register already carries is spent for the tree that inherits it, never stale (decision 811).
-                let inherited: BTreeSet<String> = growth_approval::register_at_merge_base(ctx, APPROVALS)
-                    .and_then(|t| parse_os_removals(&t).ok())
-                    .map(|r| r.keys().into_iter().collect())
-                    .unwrap_or_default();
+                let inherited = match inherited_approvals(ctx) {
+                    Ok(keys) => keys,
+                    Err(why) => {
+                        out.push(*why);
+                        return;
+                    }
+                };
                 let mut missing = 0;
                 for kv in paddock_approvals::judge_os_removals(register, w.contract, &current_set, &added_set) {
                     let Some(severity) = paddock_approvals::severity(stage, &kv.verdict, true) else {
@@ -334,6 +339,26 @@ impl C155 {
     }
 }
 
+/// The approvals that the merge base's register has.
+///
+/// # Errors
+/// They are not known, so no approval is judged: the finding that refuses the run.
+fn inherited_approvals(ctx: &Ctx) -> Result<BTreeSet<String>, Box<Finding>> {
+    let refused = |why: String, next: &str| {
+        let message = format!("[os-removal] not measured: which approvals {APPROVALS} has at the merge base: {why}");
+        Box::new(Finding::error("C155", RULE, APPROVALS, 1, message, next).with_outcome(Outcome::NotMeasured))
+    };
+    let bytes = growth_approval::register_at_merge_base(ctx, APPROVALS).map_err(|why| refused(why, crate::base_ref::NOT_READ))?;
+    // No older version stands in here, as it does for the gates' register: it may hold an approval that the user took back since.
+    let person = "Main's own file got there past C155, so no branch can repair it alone: ask the user, who decides which approvals hold.";
+    let text = String::from_utf8(bytes.unwrap_or_default()).map_err(|_| refused("it is not UTF-8".into(), person))?;
+    text.parse::<toml::Table>()
+        .map_err(|why| refused(format!("it is no TOML: {why}"), person))?;
+    let form = "Let `paddock_approvals::parse_os_removals` read the form that the merge base has, here or in a landing before this one.";
+    let register = parse_os_removals(&text).map_err(|why| refused(why.to_string(), form))?;
+    Ok(register.keys().into_iter().collect())
+}
+
 /// The finding for an approval the register no longer needs (it only shrinks, ER-46).
 fn stale_approval(contract: &str, key: &str, why: &str) -> Finding {
     Finding::error(
@@ -355,6 +380,7 @@ fn register_growth(ctx: &Ctx, register: &OsRemovals) -> Option<Finding> {
     if current.is_empty() || ctx.is_in_memory() || !baseline::is_work_tree(ctx.root()) {
         return None;
     }
+    // conformance: dropped-error — `growth` takes a list of another form for one it could not compare with, and its finding says so
     let entries_of = |text: &str| parse_os_removals(text).ok().map(|a| a.keys());
     let exact = |k: &String| k.clone();
     match baseline::growth(ctx.root(), &ctx.base_ref(), APPROVALS, &current, &entries_of, &exact, None) {
@@ -462,10 +488,14 @@ impl Check for C155 {
         let files = ctx.tree_files();
         let mut declared = 0;
         // The user's approvals; a register that cannot be read approves nothing and is a finding (fail closed).
-        let register = match ctx.read(APPROVALS).map(|t| parse_os_removals(&t)) {
-            None => OsRemovals::default(),
-            Some(Ok(a)) => a,
-            Some(Err(why)) => {
+        let own = match ctx.read(APPROVALS) {
+            Some(text) => parse_os_removals(&text).map_err(|why| why.to_string()),
+            None if ctx.exists(APPROVALS) => Err("it is there and can't be read as UTF-8 text".into()),
+            None => Ok(OsRemovals::default()),
+        };
+        let register = match own {
+            Ok(a) => a,
+            Err(why) => {
                 findings.push(
                     Finding::error(
                         "C155",
@@ -473,7 +503,7 @@ impl Check for C155 {
                         APPROVALS,
                         1,
                         format!("[os-removal] the register of approvals cannot be used: {why}"),
-                        "Fix the register: each [[approved]] names contract, by = \"user\", date, why and entries (the keys C155 reports).",
+                        "Fix the register: it is UTF-8 text, and each [[approved]] names contract, by = \"user\", date, why and entries (the keys C155 reports).",
                     )
                     .unwaivable(),
                 );

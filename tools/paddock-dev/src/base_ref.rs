@@ -11,12 +11,17 @@
 //! A ref with no remote behind it (a commit id, a ref of a clone with no remote, a local-only branch) is checked to name a commit
 //! and returned as written. One answer per clone and remote branch is kept for the process, so a run that reads the base many times asks the
 //! remote once.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::fan_out::held;
 use crate::git::Git;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
+
+/// The next step where the base or a file at it could not be read. This module asks the server and fetches by itself, so a plain `git fetch` brings
+/// nothing new: either the history is cut, or the server doesn't answer.
+pub const NOT_READ: &str = "In a shallow clone run `git fetch --unshallow origin` (in a CI job: fetch-depth: 0). Else the reason names what failed; `git ls-remote origin main` shows whether the server answers.";
 
 /// An answer of [`resolve`]: the commit id, or why it cannot be told.
 type Answer = Result<String, String>;
@@ -141,15 +146,15 @@ pub fn origin_is_a_server(root: &Path) -> Result<(), String> {
 /// this machine, the test fails here, loudly: a fixture remote (a local bare repository, `paddock_testkit::git_fixture`) is what a test
 /// resolves against. Outside a test run nothing happens.
 fn refuse_a_service_under_test(git: &Git<'_>, remote: &str) {
-    if !crate::ci_server::under_test(&|k| std::env::var(k).ok().filter(|v| !v.is_empty())) {
+    if !crate::ci_server::under_test(&|k| crate::process_env::var(k).filter(|v| !v.is_empty())) {
         return;
     }
-    let url = git
-        .text(&["remote", "get-url", remote])
-        .map(|t| t.trim().to_string())
-        .unwrap_or_default();
+    let (leads_to, url) = match git.text(&["remote", "get-url", remote]) {
+        Ok(url) => (leads(&url), url.trim().to_string()),
+        Err(why) => (Leads::NotKnown, format!("an address that can't be read ({why})")),
+    };
     assert!(
-        leads(&url) == Leads::ToAFolder,
+        leads_to == Leads::ToAFolder,
         "a test resolved a base against the remote {remote} at {url}, which is not on this machine: tests never reach a real service (ER-14); \
          resolve against a fixture remote (a local bare repository from paddock_testkit::git_fixture) or pass the base as a commit id"
     );

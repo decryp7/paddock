@@ -408,6 +408,64 @@ fn a_spent_record_a_branch_inherits_by_merging_main_is_not_stale_either() {
     );
 }
 
+/// Main's register at the base: broken text gives way to the version before it, whose record is used up; approvals of a form that nobody
+/// knows are said, and then no record counts, neither for growth nor as a stale one.
+#[test]
+fn a_base_register_that_cannot_be_read_uses_nothing_up_in_silence() {
+    let findings_on = |d: TempDir, main_gates: &str, grown: bool| {
+        write(d.path(), "docs/gates.toml", main_gates);
+        git(d.path(), &["add", "."]);
+        git(d.path(), &["commit", "-q", "-m", "main's register"]);
+        git(d.path(), &["checkout", "-q", "-b", "topic"]);
+        write(d.path(), "docs/gates.toml", &spent_record());
+        if grown {
+            write(d.path(), ALLOW, &allow_text(&["scripts/old.sh", "scripts/hidden.sh"]));
+            write(d.path(), "scripts/hidden.sh", "x\n");
+        }
+        write(d.path(), "notes.txt", "x\n");
+        git(d.path(), &["add", "."]);
+        git(d.path(), &["commit", "-q", "-m", "topic"]);
+        let found = c173_run(d.path()).into_iter().filter(|f| f.severity == Severity::Error);
+        found.collect::<Vec<_>>()
+    };
+    let findings = |gates: &str, grown: bool| findings_on(main_with_spent_record(), gates, grown);
+    let run = |gates: &str, grown: bool| findings(gates, grown).into_iter().map(|f| f.message).collect::<Vec<_>>();
+    let no_toml = format!("{}\n[[", spent_record());
+    assert_eq!(run(&no_toml, false), Vec::<String>::new(), "the branch that repairs it lands");
+    let used = run(&no_toml, true);
+    assert!(
+        used.len() == 1 && !used[0].contains("not measured"),
+        "the record is used up: {used:?}"
+    );
+    // Main has no version that can be read: no record counts, and the step doesn't ask for a new one.
+    let never = main_with_spent_record();
+    git(never.path(), &["checkout", "-q", "--orphan", "never"]);
+    write(never.path(), "docs/gates.toml", "[[");
+    git(never.path(), &["add", "."]);
+    git(never.path(), &["commit", "-q", "-m", "broken from the start"]);
+    git(never.path(), &["branch", "-qf", "main", "never"]);
+    git(never.path(), &["checkout", "-q", "main"]);
+    let said = findings_on(never, "[[ # still", true);
+    assert!(
+        said.len() == 1 && said[0].message.contains("every version before it") && !said[0].fix.contains("The user records it"),
+        "{said:?}"
+    );
+    let other_form = format!("defect = 3\n{}", spent_record());
+    for grown in [true, false] {
+        let said = findings(&other_form, grown);
+        assert!(
+            said.len() == 1 && said[0].message.contains("not measured") && said[0].message.contains("is not an array of tables"),
+            "{grown}: {said:?}"
+        );
+        // The record is there already, and a fetch changes nothing.
+        assert!(said[0].fix.contains("both its readers"), "{grown}: {said:?}");
+        assert!(
+            !said[0].fix.contains("The user records it") && !said[0].fix.contains("git fetch"),
+            "{said:?}"
+        );
+    }
+}
+
 /// Positive control: a record the branch itself adds, with no growth behind it, is still a stale growth approval (an error at landing).
 #[test]
 fn a_record_the_branch_adds_with_no_growth_behind_it_is_still_stale() {

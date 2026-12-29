@@ -438,7 +438,7 @@ fn the_landing_leaves_nothing_to_a_later_check() {
     assert!(ok && said.contains("is not enforced here"), "{said}");
     let (ok, said) = run(&[nobody, landing]);
     assert!(
-        !ok && said.contains("not measured:") && said.contains("once `git fetch origin main` works"),
+        !ok && said.contains("not measured:") && said.contains("`git fetch --unshallow origin`"),
         "{said}"
     );
 }

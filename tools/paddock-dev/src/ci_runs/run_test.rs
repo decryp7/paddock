@@ -1399,8 +1399,7 @@ fn run_one(a: &RunTestArgs) -> Result<(Request, Tool, RunReport), paddock_cli::C
     let req = parse(a).map_err(|e| CliError::usage(e).with_hint(hint))?;
     // One end for the whole command: the waits, the questions and the search.
     let mut begun = crate::wait::begin(req.max);
-    let token = super::token_from(crate::process_env::var("GITEA_TOKEN"))
-        .map_err(|e| e.with_hint("The dispatch needs a token that can write Actions."))?;
+    let token = super::token_that_can(crate::process_env::var("GITEA_TOKEN"), "write Actions")?;
     let root = a
         .root
         .clone()

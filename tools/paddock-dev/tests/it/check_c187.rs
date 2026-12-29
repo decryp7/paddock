@@ -234,7 +234,7 @@ mod scan_shapes {
     use paddock_dev::check::c187::{DELETES, Kind, scan};
 
     fn got(text: &str) -> Vec<(usize, Kind)> {
-        scan(text, false).into_iter().map(|s| (s.line, s.kind)).collect()
+        scan(text, false).unwrap().into_iter().map(|s| (s.line, s.kind)).collect()
     }
 
     /// The `sweep_scratch` of c1951dbba (E1), reduced to the part the check reads.
@@ -340,11 +340,11 @@ mod scan_shapes {
     fn test_code_is_not_read() {
         let t = "#[cfg(test)]\nmod t {\n    fn b() {\n        let _ = sys.process(p);\n        remove_file(&p);\n    }\n}\n#[test]\nfn c() {\n    let _ = sys.process(p);\n    remove_file(&p);\n}\n";
         assert!(got(t).is_empty());
-        assert!(scan(SWEEP_SCRATCH, true).is_empty(), "a test file is not read");
+        assert!(scan(SWEEP_SCRATCH, true).unwrap().is_empty(), "a test file is not read");
     }
 
     #[test]
-    fn a_file_that_does_not_parse_has_no_site() {
-        assert!(got("fn f( {\n remove_file(").is_empty());
+    fn a_file_that_does_not_parse_is_an_error() {
+        assert!(scan("fn f( {\n remove_file(", false).is_err());
     }
 }

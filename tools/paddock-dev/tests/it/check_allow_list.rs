@@ -194,3 +194,70 @@ fn an_unreadable_file_is_not_measured_at_that_file_on_both_hosts() {
         }
     }
 }
+
+/// Each list that a check reads for itself (approvals, exceptions, settings), with one byte that is no UTF-8 in it: the check does not pass.
+/// The readers of git's version of such a file refuse it, so a pass here would let a list land that then stops everybody.
+#[test]
+fn a_list_that_is_no_utf8_passes_no_check() {
+    use paddock_dev::check::{c53_liveness, c131, c155, c173, c178, c186, c201, c202, config::Config, waivers};
+    let all = registry();
+    let lists = [
+        ("C155", c155::APPROVALS),
+        ("C131", c131::ALLOW),
+        ("C173", c173::ALLOW),
+        ("C186", c186::ALLOW),
+        ("C195", paddock_dev::npm_allow::ALLOW_FILE),
+        ("C53", c53_liveness::LIVENESS_BASELINE),
+        ("C202", c202::CONFIG),
+        ("C201", c201::CONFIG),
+        ("C178", c178::LAYERS),
+        ("C58", "docs/known-copies.toml"),
+        ("C31", "docs/rules.md"),
+        ("C189", "apps/a/paddock.ci.json"),
+        ("C178", waivers::FILE),
+    ];
+    let mut wrong = Vec::new();
+    for (id, list) in lists {
+        for spoilt in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let write = |rel: &str, bytes: &[u8]| {
+                let to = d.path().join(rel);
+                std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+                std::fs::write(to, bytes).unwrap();
+            };
+            let control = all.iter().find(|c| c.id() == id).unwrap().control();
+            control.files.iter().for_each(|(rel, text)| write(rel, text.as_bytes()));
+            let own = control.files.iter().find(|(rel, _)| *rel == list).map_or("", |(_, text)| text);
+            // C195's control is a broken list; this one is right.
+            let own = if id == "C195" { "{\"allow\": []}" } else { own };
+            let odd: Vec<u8> = match own.strip_prefix('{') {
+                Some(rest) => [b"{\"note\": \"caf\xe9\",", rest.as_bytes()].concat(),
+                None => [own.as_bytes(), b"\n# caf\xe9\n"].concat(),
+            };
+            if spoilt {
+                write(list, &odd);
+            } else if !own.is_empty() {
+                write(list, own.as_bytes());
+            }
+            let o = RunOptions {
+                root: d.path().to_path_buf(),
+                config: Config::bare("paddock"),
+                scope: None,
+                only: Some(vec![id.into()]),
+                files: None,
+                today: "2026-12-29".into(),
+                base_ref: None,
+                ci: Some(false),
+                main_run: false,
+            };
+            let r = run_checks(&o, &all).unwrap();
+            // The approvals of C155 are named at the file, with their own next step.
+            let named = |f: &paddock_dev::check::finding::Finding| f.file == list || (id != "C155" && f.message.contains(list));
+            let refused = r.findings.iter().any(|f| f.unwaivable && named(f));
+            if refused != spoilt {
+                wrong.push((id, list, spoilt, r.findings));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

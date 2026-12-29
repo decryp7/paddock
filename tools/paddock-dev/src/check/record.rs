@@ -3,6 +3,7 @@
 //! ADR 0088's stale-entry engine reads these records to decide which ratchet entries a run covered (§2): the fields are the ones
 //! it names (ran, completed, precondition, probe count, scope, OS), so it extends this type instead of replacing it.
 
+use super::tree::Unread;
 use serde_json::{Value, json};
 
 /// How far a run looked.
@@ -35,8 +36,8 @@ pub struct RunRecord {
     pub completed: bool,
     /// The panic message when the check crashed.
     pub crash: Option<String>,
-    /// The folders the listing could not read (empty: the tree is completely known).
-    pub unlisted: Vec<String>,
+    /// What could not be read: by the listing, and by this check (empty: the tree is completely known).
+    pub unlisted: Vec<Unread>,
     /// What its input had to be for the run to mean anything, and whether it was.
     pub precondition: Precondition,
     /// Its built-in positive control saw what it is built to see.
@@ -100,7 +101,7 @@ impl RunRecord {
         matches!(self.judge(false).0, Status::Clean | Status::Findings)
     }
 
-    /// Every folder of the tree was listed.
+    /// Every folder was listed, and every file that was asked for was read.
     pub fn listing_complete(&self) -> bool {
         self.unlisted.is_empty()
     }
@@ -119,10 +120,10 @@ impl RunRecord {
             reasons.push("it did not complete (a file could not be read)".into());
         }
         if !self.listing_complete() {
-            let shown: Vec<&str> = self.unlisted.iter().take(5).map(String::as_str).collect();
+            let shown: Vec<String> = self.unlisted.iter().take(5).map(ToString::to_string).collect();
             let more = self.unlisted.len() - shown.len();
             reasons.push(format!(
-                "the tree could not be listed completely: cannot read folder(s) {}{}{}",
+                "the tree could not be read completely: cannot read {}{}{}",
                 shown.join(", "),
                 if more > 0 { format!(" and {more} more") } else { String::new() },
                 if matches!(self.scope, Scope::Files(_)) {
@@ -175,7 +176,7 @@ impl RunRecord {
             "ran": self.ran,
             "completed": self.completed,
             "listingComplete": self.listing_complete(),
-            "unlisted": self.unlisted,
+            "unlisted": self.unlisted.iter().map(ToString::to_string).collect::<Vec<_>>(),
             "precondition": {"met": self.precondition.met, "detail": self.precondition.detail},
             "control": self.control,
             "probes": self.probes,
@@ -192,6 +193,11 @@ impl RunRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn unread(at: &str) -> Unread {
+        let (at, why) = (at.into(), "locked".into());
+        Unread { at, why }
+    }
 
     fn rec() -> RunRecord {
         RunRecord {
@@ -245,7 +251,7 @@ mod tests {
             (
                 "unlisted folder",
                 RunRecord {
-                    unlisted: vec!["locked".into()],
+                    unlisted: vec![unread("locked")],
                     ..rec()
                 },
             ),
@@ -271,7 +277,7 @@ mod tests {
             }),
             ("incomplete", |r| RunRecord { completed: false, ..r }),
             ("unlistable folder", |r| RunRecord {
-                unlisted: vec!["locked".into()],
+                unlisted: vec![unread("locked")],
                 ..r
             }),
             ("failed control", |r| RunRecord { control: false, ..r }),
@@ -324,12 +330,12 @@ mod tests {
     #[test]
     fn an_unlisted_folder_is_named_and_a_scoped_run_says_it_is_outside_the_files() {
         let r = RunRecord {
-            unlisted: vec!["locked/dir".into(), "other".into()],
+            unlisted: vec![unread("locked/dir"), unread("other")],
             scope: Scope::Files(vec!["a.rs".into()]),
             ..rec()
         };
         let message = r.judge(false).1.unwrap();
-        assert!(message.contains("locked/dir, other"), "{message}");
+        assert!(message.contains("locked/dir (locked), other (locked)"), "{message}");
         assert!(message.contains("outside the scoped files"), "{message}");
         let message = RunRecord { scope: Scope::Root, ..r }.judge(false).1.unwrap();
         assert!(

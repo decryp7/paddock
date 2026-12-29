@@ -9,8 +9,10 @@
 //! The retry is ours: pauses of 1, 2, 4 s and so on through the [`Clock`] (a test's clock never sleeps), together five minutes
 //! (`paddock_proc::STALL`), and only for what curl itself calls transient: a timeout, a connection error, an HTTP 408, 429 or 5xx. A failed try
 //! leaves no partial file. Every try is logged: its number, the exit code, the HTTP status and the next step.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::ci_tool::{ToolCall, tail};
+use crate::log_text::{or_warn, write_line};
 use crate::wait::Clock;
 use paddock_env::{There, there};
 use std::collections::HashMap;
@@ -24,7 +26,7 @@ const FIRST_PAUSE: Duration = Duration::from_secs(1);
 /// Why a download did not happen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failed {
-    /// curl could not be started (the message names what to do).
+    /// curl was not started (the message names what to do).
     Start(String),
     /// The last try failed: how it ended, what it said, and how many tries were made.
     Tries {
@@ -61,9 +63,17 @@ pub fn transient(how: &str, status: u32) -> bool {
     }
 }
 
-fn forget(dest: &Path) {
-    // A file that cannot be removed is caught by the caller's checksum; a missing one is the normal case.
-    let _ = std::fs::remove_file(dest);
+/// Takes what an earlier try left. A missing file is the normal case.
+fn forget(dest: &Path) -> Result<(), String> {
+    match there(std::fs::remove_file(dest)) {
+        There::Yes(()) | There::No => Ok(()),
+        There::NotKnown(e) => Err(format!("{} from an earlier try can't be removed: {e}", dest.display())),
+    }
+}
+
+/// A line of the log. It decides nothing, so one that can't be written is only a warning.
+fn note(log: &mut dyn Write, line: &str) {
+    or_warn(write_line(log, line), "a line of the download's log is lost");
 }
 
 /// Makes curl give up a server that sends not one byte for `paddock_proc::STALL`: the one limit of every call to a server that may be slow.
@@ -90,8 +100,9 @@ pub fn fetch(
     let mut n = 0;
     let mut pauses = paddock_env::patience::pauses(FIRST_PAUSE);
     loop {
+        // It would pass for the new file, where curl ends well and writes none.
+        forget(dest).map_err(|stays| Failed::Start(format!("nothing was downloaded: {stays}. Remove it, then start again.")))?;
         n += 1;
-        forget(dest);
         // The rest after the URL, so the positions of these do not move (curl takes options anywhere).
         let mut call = base
             .clone()
@@ -106,10 +117,12 @@ pub fn fetch(
         // A file that cannot be looked at is no download anybody can use: the try counts as failed and says so.
         let present = matches!(there(dest.metadata()), There::Yes(m) if m.is_file());
         if ran.success && present {
-            let _ = writeln!(log, "download: try {n} of {shown}: {} and HTTP {status}; done.", ran.how);
+            note(log, &format!("download: try {n} of {shown}: {} and HTTP {status}; done.", ran.how));
             return Ok(());
         }
-        forget(dest);
+        if let Err(stays) = forget(dest) {
+            note(log, &format!("download: {stays}"));
+        }
         let how = if ran.success {
             "exit 0 but no file was written".to_string()
         } else {
@@ -131,7 +144,7 @@ pub fn fetch(
             let said = "given up after five minutes of pauses; check the network path to the server and run it again";
             (said.to_string(), None)
         };
-        let _ = writeln!(log, "download: try {n} of {shown}: {how}, HTTP {status}; {next}.");
+        note(log, &format!("download: try {n} of {shown}: {how}, HTTP {status}; {next}."));
         let Some(pause) = pause else {
             return Err(Failed::Tries { how, stderr, tries: n });
         };
@@ -203,6 +216,26 @@ mod tests {
             );
             paddock_testkit::exe::write_program(&path, body).unwrap();
             ToolCall::new(path.to_string_lossy().into_owned())
+        }
+
+        /// A file of an earlier try that stays would pass for the new one, so nothing is fetched. Here a folder stands in its place.
+        #[test]
+        fn what_an_earlier_try_left_and_cannot_be_removed_ends_it() {
+            let d = tempfile::tempdir().unwrap();
+            let base = curl(d.path(), "exit 0");
+            let dest = d.path().join("got");
+            std::fs::create_dir(&dest).unwrap();
+            let r = fetch(
+                &HashMap::new(),
+                &base,
+                "https://h/x",
+                &dest,
+                &mut Sleeps::default(),
+                &mut Vec::new(),
+            );
+            let Err(Failed::Start(why)) = r else { panic!("{r:?}") };
+            assert!(why.contains("can't be removed"), "{why}");
+            assert!(!d.path().join("count").try_exists().unwrap(), "curl was started");
         }
 
         fn run(script: &str) -> (Result<(), Failed>, Vec<Duration>, String, bool) {

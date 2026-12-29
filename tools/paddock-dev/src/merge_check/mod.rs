@@ -37,6 +37,7 @@
 //! shallow clone, an unparsable file, a git failure). Never a silent pass: whatever the check could not read is reported as
 //! not measured. Generated files ([`generated`]) are skipped by all three detectors. Not done: `git cat-file --batch` (the
 //! shared process runner closes standard input).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod backwards;
 pub mod branches_open;

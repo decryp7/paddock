@@ -40,7 +40,23 @@ pub fn write_line(w: &mut dyn Write, line: &str) -> std::io::Result<()> {
 
 /// A whole line on standard error (a command's log). A write that fails (a closed pipe) is dropped: the log is not the answer.
 pub fn eline(line: &str) {
+    #[cfg(test)]
+    SAID.with_borrow_mut(|said| said.push(line.to_string()));
     if write_line(&mut std::io::stderr().lock(), line).is_err() {}
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The lines that this thread, one test, gave to [`eline`].
+    static SAID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What `act` gives, and the lines that it said on this thread.
+#[cfg(test)]
+pub fn heard<T>(act: impl FnOnce() -> T) -> (T, String) {
+    let before = SAID.with_borrow(Vec::len);
+    let given = act();
+    (given, SAID.with_borrow(|said| said[before..].join("\n")))
 }
 
 /// The answer of a look, or `None` after a warning that says what is not known now, and why. For a look without which the caller goes on in a

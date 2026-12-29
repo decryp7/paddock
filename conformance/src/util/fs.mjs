@@ -1,6 +1,6 @@
 // Read-only helpers over an app checkout. Paths are POSIX-style and relative to the root, so findings read the same everywhere.
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, normalize, relative, sep } from 'node:path';
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'target', 'dist', '.angular', 'coverage', 'test-results', 'playwright-report']);
@@ -80,6 +80,31 @@ export function trackedOf(root, onDisk) {
   if (!inside) return onDisk;
   const tracked = new Set(gitIn(root, ['ls-files', '-z']).split('\0'));
   return onDisk.filter((f) => tracked.has(f));
+}
+
+/** A path in a line of text: in quotes, as JSON writes it, where it could be misread (`named` of the Rust host). */
+// eslint-disable-next-line no-control-regex
+const named = (path) => (/[,"'` \u0000-\u001f\u007f-\u009f]/.test(path) ? JSON.stringify(path) : path);
+
+/**
+ * The line about new files that a run over `root` left out, because git neither tracks nor ignores them; `null` when there are none (the
+ * same words as the Rust host, `RunResult::left_out`). It never stops a run: what git can't list is said in the line.
+ */
+export function leftOut(root, most = 20) {
+  const onDisk = walk(root);
+  let files;
+  try {
+    if (trackedOf(root, onDisk) === onDisk) return null;
+    const seen = new Set(onDisk);
+    const others = gitIn(root, ['ls-files', '-z', '--others', '--exclude-standard']).split('\0').filter(Boolean);
+    // The walk has no links; C57 reads them from git's list.
+    files = others.filter((f) => seen.has(f) || lstatSync(join(root, f)).isSymbolicLink()).sort();
+  } catch (e) {
+    return `::warning::not known which new files this run left out: ${String(e.message).trim().replace(/\s*\n\s*/g, '; ')}. Next: run \`git status\` there.`;
+  }
+  if (!files.length) return null;
+  const more = files.length > most ? ` and ${files.length - most} more` : '';
+  return `::warning::${files.length} new file(s) not checked, because git doesn't track them yet: ${files.slice(0, most).map(named).join(', ')}${more}. Next: \`git -C ${named(root)} add -N -- <file>\` for each that you will commit, then run this again.`;
 }
 
 /**

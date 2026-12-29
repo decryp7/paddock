@@ -6,6 +6,7 @@ import { checks } from './checks/index.mjs';
 import { fullCheckoutProblem } from './util/full-checkout.mjs';
 import { formatText, writeOutputs } from './report.mjs';
 import { runChecks } from './runner.mjs';
+import { leftOut } from './util/fs.mjs';
 import { exitStatus } from './outcome.mjs';
 import { ownPaddock } from './sync/paddock-root.mjs';
 import { syncMain } from './sync/main.mjs';
@@ -136,6 +137,9 @@ export async function main(argv, { log = console.log, err = console.error, env =
     const { outcomes: _outcomes, ...report } = result;
     writeOutputs(report, { out: o.out, summary: o.summary, env });
     log(o.json ? JSON.stringify(report, null, 2) : formatText(report));
+    // Beside the report, whose form both hosts share.
+    const left = leftOut(resolve(o.root ?? '.'));
+    if (left) err(left);
     // `--strict C36`: the warnings of these checks fail the run too (a check that is a warning for apps may block in one repo).
     const strict = new Set((o.strict ?? '').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean));
     // 7 a check is broken, 1 findings, 6 a check did not look (outcome.mjs); `--strict` makes the named checks' warnings fail too.

@@ -49,9 +49,9 @@ const PADDOCK_DEV: &str = "tools/paddock-dev";
 /// not modules). Sorted.
 pub fn js_module_ids(root: &Path) -> Result<BTreeSet<String>, String> {
     let dir = root.join(JS_CHECKS);
-    let rd = std::fs::read_dir(&dir).map_err(|e| format!("cannot read {JS_CHECKS}: {e}"))?;
+    let modules = crate::look::listing(&dir).map_err(|e| format!("cannot read {JS_CHECKS}: {e}"))?;
     let mut out = BTreeSet::new();
-    for entry in rd.flatten() {
+    for entry in modules {
         let name = entry.file_name().to_string_lossy().into_owned();
         let Some(stem) = name.strip_suffix(".mjs") else { continue };
         let id = stem.split('-').next().unwrap_or("");
@@ -247,7 +247,7 @@ pub fn line_diff(have: &str, want: &str) -> Vec<String> {
 
 /// `./dev check lists [--check]`.
 pub fn command(root: Option<PathBuf>, check: bool) -> Result<Report, CliError> {
-    command_with(root, check, std::env::var("CI").is_ok_and(|v| v == "true"))
+    command_with(root, check, crate::process_env::var("CI").is_some_and(|v| v == "true"))
 }
 
 /// [`command`] with its one input from the environment, whether this is a CI run (`CI=true`), passed in (ER-47: a test declares it
@@ -270,7 +270,11 @@ pub fn command_with(root: Option<PathBuf>, check: bool, ci: bool) -> Result<Repo
     let mut stale: Vec<String> = Vec::new();
     let mut lines = String::new();
     for (path, want) in &out {
-        let have = std::fs::read_to_string(root.join(path)).unwrap_or_default();
+        let have = match there(std::fs::read_to_string(root.join(path))) {
+            There::Yes(have) => have,
+            There::No => String::new(),
+            There::NotKnown(e) => return Err(CliError::failure(format!("::error::check lists: cannot read {path}: {e}."))),
+        };
         if have == *want {
             continue;
         }

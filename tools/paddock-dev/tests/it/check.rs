@@ -1195,6 +1195,58 @@ fn the_shared_file_list_is_what_git_tracks_and_untracked_files_come_by_a_second_
     );
     let named = lister_run(Some(vec!["u/c.rs".into()]), d.path());
     assert_eq!(named, vec![pair("u/c.rs", "tracked")], "a --files run reads the file it names");
+
+    // The run says which new file it left out (roadmap 1892), never the ignored one, and nothing once git knows the file.
+    let left_out = |files: Option<Vec<String>>| {
+        let mut o = options(d.path());
+        o.only = None;
+        o.files = files;
+        let registry: Vec<Box<dyn Check>> = vec![Box::new(Lister)];
+        run_checks_in(&Tree::open(d.path()), &o, &registry).unwrap()
+    };
+    let r = left_out(None);
+    let line = r.left_out().unwrap();
+    assert!(
+        line.starts_with("::warning::1 new file(s) not checked, because git doesn't track them yet: u/c.rs. Next: `git -C "),
+        "{line}"
+    );
+    assert!(r.text().ends_with(&line) && r.json()["newFiles"] == serde_json::json!(["u/c.rs"]));
+    assert_eq!(
+        left_out(Some(vec!["t/a.rs".into()])).left_out(),
+        None,
+        "a --files run was asked for no other file"
+    );
+    let conformance = || {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let argv = ["--root", d.path().to_str().unwrap(), "--app", "x", "--only", "C57"].map(String::from);
+        paddock_dev::check::conformance::run(&argv, &mut out, &mut err, &|_| None, false);
+        String::from_utf8(err).unwrap()
+    };
+    assert!(conformance().contains(&line), "{}", conformance());
+    git(d.path(), &["add", "-N", "u/c.rs"]);
+    assert_eq!(left_out(None).left_out(), None);
+    assert!(!conformance().contains("new file(s)"));
+    assert!(lister_run(None, d.path()).contains(&pair("u/c.rs", "tracked")));
+
+    // Odd names: one that looks like a switch, one with a comma, and a link, which no check's tree holds. The named step takes them all.
+    for name in ["-n.rs", "it's, too.rs"] {
+        std::fs::write(d.path().join(name), "x").unwrap();
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("t/a.rs", d.path().join("link.rs")).unwrap();
+    let want: &[&str] = if cfg!(unix) {
+        &["-n.rs", "\"it's, too.rs\"", "link.rs"]
+    } else {
+        &["-n.rs", "\"it's, too.rs\""]
+    };
+    let r = left_out(None);
+    let line = r.left_out().unwrap();
+    assert!(line.contains(&format!(": {}. Next: `git -C ", want.join(", "))), "{line}");
+    assert!(line.contains(" add -N -- <file>`"), "a name that begins with a dash: {line}");
+    let mut add = vec!["-C", d.path().to_str().unwrap(), "add", "-N", "--"];
+    add.extend(r.new_files.iter().map(String::as_str));
+    git(d.path(), &add);
+    assert_eq!(left_out(None).left_out(), None);
 }
 
 /// Every check, as its id and rule number: the ones of this tool, and the ones that are still JavaScript.

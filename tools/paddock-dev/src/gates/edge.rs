@@ -1,6 +1,8 @@
 //! The thin edge of C100: reads the checkout into the pure core's inputs.
 
 use super::ci::Sources;
+pub use crate::check::base_register::register_read;
+use crate::check::base_register::register_to_compare;
 use crate::ci_files;
 use crate::git::Git;
 use paddock_env::{There, there};
@@ -201,7 +203,8 @@ pub fn new_entry_findings(
     register_text: Option<&str>,
     base_text: Option<&str>,
 ) -> std::collections::BTreeMap<String, super::register::Count> {
-    let parse = |t: Option<&str>| t.map(|t| super::register::parse_base(t).0);
+    // conformance: dropped-error — `evaluate` reports a register that can't be compared, the branch's and the base's; without one no entry is new
+    let parse = |t: Option<&str>| t.and_then(|t| super::register::parse_base(t).ok());
     let (reg, base) = (parse(register_text), parse(base_text));
     let Some(reg) = reg else { return Default::default() };
     super::register::new_report_only_ids(&reg, base.as_ref())
@@ -287,27 +290,6 @@ pub fn parse_count(code: i32, out: &str, err: &str) -> super::register::Count {
         Ok(None) => Count::NotMeasured("its --json report has no findings list".to_string()),
         Err(why) => Count::NotMeasured(format!("its --json report is no JSON: {why}")),
     }
-}
-
-/// The register at a revision: `Ok(None)` only when the revision's tree really has no `docs/gates.toml` (it was never made, or deleted).
-/// A register the tree lists but whose contents cannot be read (a `blob:none` clone whose remote cannot be reached, a pruned object)
-/// is an error naming the object and the next step: unreadable is never "absent" (ER-33).
-pub fn register_read(root: &Path, rev: &str) -> Result<Option<String>, String> {
-    let listing = Real
-        .run("git", &["ls-tree", rev, "--", "docs/gates.toml"], root, None)
-        .map_err(|e| format!("the register at {rev} cannot be listed: {}", first_line(&e.message)))?;
-    let Some(entry) = listing.lines().next() else { return Ok(None) };
-    // `<mode> blob <object>\t<path>`
-    let object = entry.split_whitespace().nth(2).unwrap_or("?");
-    Real.run("git", &["show", &format!("{rev}:docs/gates.toml")], root, None)
-        .map(Some)
-        .map_err(|e| {
-            format!(
-                "the register at {rev} is NOT MEASURED: its file object {object} is missing from this clone and could not be fetched ({}). \
-                 Next: fetch the old file versions (`./dev ci old-versions`) or use a clone with full history",
-                first_line(&e.message)
-            )
-        })
 }
 
 /// The merge base of what `base` means now ([`crate::base_ref::resolve`]: never a stale local ref, user decision 336) and HEAD, or
@@ -471,25 +453,13 @@ pub fn planner(root: &Path) -> RustPlanner {
 /// The register at the merge base of `base` and HEAD, so that a branch is compared with the commit it started from and a growing
 /// ratchet is caught before the merge (on main itself the base is HEAD, and the nightly has nothing to compare). Falls back to the
 /// register at `base` itself when there is no merge base.
-pub fn base_register(root: &Path, base: &str) -> Option<String> {
-    let rev = match merge_base(root, base) {
-        Ok(rev) => rev,
-        Err(why) => {
-            // Not measured, said aloud: `None` alone reads as "the branch creates the register" (ER-33). `register_history` carries the
-            // same cause to the check's own report.
-            crate::log_text::eline(&format!("::warning::gates: the register at the base {base} is NOT MEASURED: {why}"));
-            return None;
-        }
-    };
-    match register_read(root, &rev) {
-        Ok(Some(text)) => Some(text),
-        // A revision that exists but has no register: the branch creates it, so there is no list that could have grown.
-        Ok(None) => Some("version = 1\n".to_string()),
-        Err(why) => {
-            crate::log_text::eline(&format!("::warning::gates: {why}"));
-            None
-        }
-    }
+///
+/// # Errors
+/// It is not known what stands there, and why.
+pub fn base_register(root: &Path, base: &str) -> Result<String, String> {
+    let rev = merge_base(root, base)?;
+    // A revision that exists but has no register: the branch creates it, so there is no list that could have grown.
+    Ok(register_to_compare(root, &rev)?.unwrap_or_else(|| "version = 1\n".to_string()))
 }
 
 #[cfg(test)]
@@ -788,6 +758,38 @@ mod tests {
         );
     }
 
+    /// Main's register got broken: the branch that repairs it is compared with the one before, not with a text that no reader knows.
+    #[test]
+    fn the_base_of_a_repair_is_the_newest_register_that_can_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let init = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        git(root, &["init", "-q", "-b", "main"]);
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        for text in ["version = 1\n# whole\n", "[["] {
+            std::fs::write(root.join("docs/gates.toml"), text).unwrap();
+            git(root, &["add", "."]);
+            git(root, &[&init[..], &["commit", "-q", "-m", "register"]].concat());
+        }
+        git(root, &["checkout", "-q", "-b", "repair"]);
+        let (base, said) = crate::log_text::heard(|| base_register(root, "main"));
+        assert_eq!(base.as_deref(), Ok("version = 1\n# whole\n"));
+        assert!(said.contains("::warning::") && said.contains("not valid TOML"), "{said}");
+        assert!(said.contains("can grow back unseen"), "{said}");
+        // No version that can be read: an error, and never an empty register.
+        git(root, &["checkout", "-q", "--orphan", "broken"]);
+        git(root, &[&init[..], &["commit", "-q", "-m", "broken from the start"]].concat());
+        let why = base_register(root, "broken").unwrap_err();
+        assert!(why.contains("so is every version before it"), "{why}");
+    }
+
     #[test]
     fn a_branch_is_compared_with_its_merge_base_not_with_the_moved_target() {
         let dir = tempfile::tempdir().unwrap();
@@ -817,14 +819,14 @@ mod tests {
         // bad (what the plain base would give): main's later text
         assert_eq!(register_read(root, "main").unwrap().unwrap(), "version = 1\n# main moved\n");
         // no such revision: nothing to compare with, the caller reports "not measured"
-        assert!(base_register(root, "nope").is_none());
+        assert!(base_register(root, "nope").is_err());
         // a revision without a register (the branch creates it): an empty register, nothing could have grown
         git(root, &["checkout", "-q", "--orphan", "bare"]);
         git(root, &["rm", "-rfq", "."]);
         std::fs::write(root.join("x"), "x").unwrap();
         git(root, &["add", "x"]);
         git(root, &[&init[..], &["commit", "-q", "-m", "bare"]].concat());
-        assert_eq!(base_register(root, "bare").as_deref(), Some("version = 1\n"));
+        assert_eq!(base_register(root, "bare").as_deref(), Ok("version = 1\n"));
         git(root, &["checkout", "-q", "topic"]);
         // the history: the base's commits one by one, then HEAD with the messages of the branch's commits together
         std::fs::write(root.join("docs/gates.toml"), "version = 1\n# topic one\n").unwrap();
@@ -895,6 +897,26 @@ mod tests {
         git(&clone, &["remote", "set-url", "origin", "file:///no/such/server"]);
         let why = register_history(&clone, &tip).expect_err("two of three versions are unreadable: not measured, not a shorter history");
         assert!(why.contains("NOT MEASURED") && why.contains("ci old-versions"), "{why}");
+        // The branch's own version is missing, and those of main are there.
+        let write = |text: &str| {
+            std::fs::write(origin.join("docs/gates.toml"), text).unwrap();
+            commit("docs: register");
+        };
+        write(&entry("debrief-v1.4.0"));
+        let reachable = dir.path().join("reachable");
+        git(&reachable, &["fetch", "-q", "origin"]);
+        git(&reachable, &["remote", "set-url", "origin", "file:///no/such/server"]);
+        git(&reachable, &["update-ref", "HEAD", "refs/remotes/origin/main"]);
+        let why = register_history(&reachable, &tip).expect_err("the branch's version is unreadable");
+        assert!(why.contains("the register at HEAD is NOT MEASURED"), "{why}");
+        // The version before a broken one can't be read: which list was there is not known, and the one before that is not taken for it.
+        write("[[ # one");
+        write("[[ # two");
+        git(dir.path(), &["clone", "-q", "--filter=blob:none", &url, "broken"]);
+        let broken = dir.path().join("broken");
+        git(&broken, &["remote", "set-url", "origin", "file:///no/such/server"]);
+        let why = register_to_compare(&broken, "HEAD").unwrap_err();
+        assert!(why.contains("NOT MEASURED"), "{why}");
     }
 
     /// A commit that really deleted the register has no version: that is not an error.

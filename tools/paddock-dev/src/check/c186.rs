@@ -261,16 +261,13 @@ impl Check for C186 {
                 continue;
             }
             let text = match allow.read(ctx, f) {
-                Ok(text) => text,
+                Ok(Some(text)) => text,
+                Ok(None) => continue,
                 Err(unread) => {
                     findings.push(*unread);
                     continue;
                 }
             };
-            if text.contains('\0') {
-                allow.skip(f);
-                continue;
-            }
             for s in sites(f, &text) {
                 let (kind, site) = (s.kind, &s.site);
                 if kind == "server" {

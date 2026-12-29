@@ -57,6 +57,7 @@ pub struct Site {
 
 /// The text of a node, empty when it is not UTF-8.
 fn text<'a>(node: TsNode, src: &'a str) -> &'a str {
+    // conformance: dropped-error — the source is a `str`, and a node begins and ends between its characters
     node.utf8_text(src.as_bytes()).unwrap_or("")
 }
 

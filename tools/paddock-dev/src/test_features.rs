@@ -17,6 +17,7 @@
 //!
 //! ER-42: `cargo metadata` is read through its JSON. `cargo tree` has no JSON output; the check asks for its own line format
 //! (`{p}<TAB>{f}`, no prefix), whose separator cargo never prints inside a package id, and parses only that.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::ci_run::contract;
 use paddock_cli::{CliError, Exit, Report};
@@ -191,6 +192,7 @@ fn packages(metadata: &str) -> Result<Vec<(String, PathBuf, Vec<String>)>, Strin
 fn same_file(a: &Path, b: &Path) -> bool {
     match (paddock_env::winpath::real(a), paddock_env::winpath::real(b)) {
         (Ok(a), Ok(b)) => a == b,
+        // conformance: dropped-error — compared as they are written then; a manifest that no package has is an error of its own
         _ => a == b,
     }
 }

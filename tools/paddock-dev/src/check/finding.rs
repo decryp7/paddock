@@ -96,6 +96,19 @@ impl Finding {
         }
     }
 
+    /// The error for a file that the check could not look at: it is not measured, which is never "nothing found".
+    pub fn not_looked_at(check: &str, rule: u32, file: &str, line: usize, why: &str) -> Finding {
+        let message = format!("the file was not looked at: {why}");
+        Finding::error(check, rule, file, line, message, "Repair the file.")
+            .unwaivable()
+            .with_outcome(Outcome::NotMeasured)
+    }
+
+    /// [`Finding::not_looked_at`] for a file that is no Rust.
+    pub fn no_rust(check: &str, rule: u32, file: &str, why: &syn::Error) -> Finding {
+        Finding::not_looked_at(check, rule, file, why.span().start().line, &why.to_string())
+    }
+
     /// The same, as the waiver engine builds it (`W001`, `W003`, `W004`): `file` and `line` come before `rule` in the JSON.
     pub fn waiver_problem(
         check: &str,
