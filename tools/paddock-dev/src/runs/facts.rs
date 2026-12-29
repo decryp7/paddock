@@ -16,6 +16,7 @@ use super::schedule;
 use super::step_begin;
 use super::worklog::{self, Kinds, Span};
 use crate::ci_runs::client::{JobTimes, ListedJob, RunInfo, WholeJob};
+use crate::ci_runs::job_record::RECORD_STEP;
 use crate::ci_runs::step::looks::{Blinds, blinds};
 use crate::job_outcome::JobOutcome;
 use crate::run_scope::Declared;
@@ -681,6 +682,7 @@ impl<'a> Facts<'a> {
             gaps: Vec::new(),
             logs: Share { read: 0, of: 0 },
             records: Share { read: 0, of: 0 },
+            unrecorded: Vec::new(),
         };
         for i in (0..self.raw.jobs.len()).filter(|i| ran(&self.raw.jobs[*i])) {
             out.logs.of += 1;
@@ -705,9 +707,29 @@ impl<'a> Facts<'a> {
                 });
             }
         }
-        out.records.of = out.logs.of;
+        let keeps = |j: &WholeJob| j.times.steps.iter().any(|s| s.name == RECORD_STEP);
+        let (keep, none): (Vec<usize>, Vec<usize>) = (0..self.raw.jobs.len())
+            .filter(|i| ran(&self.raw.jobs[*i]))
+            .partition(|i| keeps(&self.raw.jobs[*i]));
+        out.unrecorded = none.into_iter().map(JobAt).collect();
+        out.records.of = keep.len();
         match &self.raw.records {
-            Ok(read) => out.records.read = read.values().filter(|r| r.is_ok()).count(),
+            Ok(read) => {
+                for job in keep.iter().map(|i| &self.raw.jobs[*i].times) {
+                    let why = match read.get(&job.id) {
+                        Some(Ok(_)) => {
+                            out.records.read += 1;
+                            continue;
+                        }
+                        Some(Err(why)) => self.safe(why),
+                        None => "it was not asked for".into(),
+                    };
+                    out.gaps.push(Gap {
+                        what: ["the record of ".into(), self.safe(&job.name)].into(),
+                        why,
+                    });
+                }
+            }
             Err(why) => out.gaps.push(Gap {
                 what: "the records of the jobs".into(),
                 why: self.safe(why),

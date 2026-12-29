@@ -58,15 +58,26 @@ fn that_nothing_is_missing_is_said_only_when_it_is_so() {
             after(|m| m.left_out = left_out(Err("its log was cut".into()))),
             "two: not known: its log was cut",
         ),
-        (after(|m| m.logs.read = 1), "Only 1 of 2 jobs that ran have a log that was read."),
+        (after(|m| m.logs.read = 1), "The log of 1 of the 2 jobs that ran could not be read."),
         (
             after(|m| m.records.read = 0),
-            "Only 0 of 2 jobs that ran have a record that was read.",
+            "The record of 2 of the 2 jobs that ran could not be read.",
         ),
     ];
     for (text, want) in said {
         assert!(text.contains(want) && !text.contains(NOTHING), "{want}\n{text}");
     }
+    // A job that never keeps a record misses none: that is a fact.
+    let one = after(|m| m.unrecorded = vec![JobAt(1)]);
+    assert!(
+        one.contains("every job that keeps one was read (2 jobs).\ntwo keeps none.\n") && one.contains(NOTHING),
+        "{one}"
+    );
+    let both = after(|m| m.unrecorded = vec![JobAt(0), JobAt(1)]);
+    assert!(
+        both.contains("Jobs that keep no record (2)\none\ntwo") && both.contains(NOTHING),
+        "{both}"
+    );
     let mut not = two_jobs();
     not.not_measured = Err("nobody looked".into());
     assert_eq!(

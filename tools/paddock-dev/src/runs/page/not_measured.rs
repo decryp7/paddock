@@ -1,7 +1,7 @@
 //! What nobody looked at, and what could not be read. It never gets shorter without a word: what does not fit is counted.
 
 use super::super::report::{Blind, Gap, JobAt, NotMeasured, Report, Share, look};
-use super::{folded, known, list, not_known, paragraph, with, words};
+use super::{breakable, folded, known, list, not_known, paragraph, with, words};
 use crate::shown::{count, number, said};
 use devkit_roadmap::Html;
 
@@ -32,6 +32,7 @@ fn body(report: &Report, of: &NotMeasured, lines: usize) -> Html {
         gaps,
         logs,
         records,
+        unrecorded,
     } = of;
     let name = |job: JobAt| {
         report
@@ -50,8 +51,12 @@ fn body(report: &Report, of: &NotMeasured, lines: usize) -> Html {
     };
     out.push(some(left_out.iter().map(counted).collect(), "Tests that a job left out", lines));
     out.push(some(gaps.iter().map(gap).collect(), "What else is missing on this page", lines));
-    out.push(share(logs, "log"));
-    out.push(share(records, "record"));
+    out.push(share(logs, "log", "ran"));
+    out.push(share(records, "record", if unrecorded.is_empty() { "ran" } else { "keeps one" }));
+    out.push(match &unrecorded[..] {
+        [one] => paragraph([name(*one), words(" keeps none.")]),
+        all => some(all.iter().map(|j| name(*j)).collect(), "Jobs that keep no record", lines),
+    });
     let whole = |s: &Share| s.read == s.of;
     if blind.is_empty() && left_out.is_empty() && gaps.is_empty() && whole(logs) && whole(records) {
         // says-none: every log and every record was read, and the numbers above say of how many jobs
@@ -79,7 +84,7 @@ fn blind_job(name: Html, b: &Blind, lines: usize) -> Html {
 }
 
 fn gap(g: &Gap) -> Html {
-    [said(&g.what), words(": "), said(&g.why)].into()
+    [breakable(&g.what), words(": "), said(&g.why)].into()
 }
 
 /// The first `lines` of `all`, folded, and how many more there are.
@@ -95,12 +100,15 @@ fn some(all: Vec<Html>, head: &str, lines: usize) -> Html {
     folded(format!("{head} ({})", number(n)), inner)
 }
 
-fn share(s: &Share, what: &str) -> Html {
+fn share(s: &Share, what: &str, which: &str) -> Html {
     let jobs = count(s.of, "job", "jobs");
     let text = match (s.read, s.of) {
         (_, 0) => return Html::new(),
-        (read, of) if read == of => format!("The {what} of every job that ran was read ({jobs})."),
-        (read, _) => format!("Only {} of {jobs} that ran have a {what} that was read.", number(read)),
+        (read, of) if read == of => format!("The {what} of every job that {which} was read ({jobs})."),
+        (read, of) => {
+            let which = if which == "ran" { which } else { "keep one" };
+            format!("The {what} of {} of the {jobs} that {which} could not be read.", number(of - read))
+        }
     };
     paragraph(words(text))
 }

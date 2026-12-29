@@ -395,6 +395,30 @@ fn the_files_that_a_workflow_calls_are_read_too() {
     assert!(why.as_str().contains("part.yml can't be read"), "{why}");
 }
 
+/// The one job of both runs without the step that keeps a record.
+#[test]
+fn a_job_that_keeps_no_record_is_a_fact_and_a_lost_record_is_named() {
+    let of = |r: &Report| {
+        let of = r.not_measured.as_ref().unwrap();
+        let without: Vec<&str> = of.unrecorded.iter().map(|j| job_name(r, j)).collect();
+        let gaps: Vec<String> = of.gaps.iter().map(|g| format!("{}: {}", g.what.as_str(), g.why.as_str())).collect();
+        (without.join(", "), (of.records.read, of.records.of), gaps)
+    };
+    let none = "dev-tool-prebuild (windows-latest)".to_string();
+    assert_eq!(of(&ask(&mut server(PASSED, |_| {}), PASSED)), (none.clone(), (18, 18), Vec::new()));
+    let mut f = server(PASSED, |_| {});
+    f.error(
+        &format!("{API}/actions/runs/{PASSED}/artifacts?limit=50&page=1"),
+        "the server is away",
+    );
+    let (without, share, gaps) = of(&ask(&mut f, PASSED));
+    assert_eq!((without, share, gaps.len()), (none, (0, 18), 18));
+    assert!(
+        gaps[0].starts_with("the record of plan (affected projects): ") && gaps[0].contains("the server is away"),
+        "{gaps:?}"
+    );
+}
+
 /// The recorded job list of `run`, without its logs and records. The files of its workflows hold only what they say of each job: its name,
 /// condition, needs, and what it calls.
 fn lists(run: u64, edit: impl Fn(&mut Value)) -> Fake {
@@ -600,7 +624,13 @@ fn a_machine_whose_clock_is_off_gives_no_times() {
     let wrong = moved(-5);
     assert_eq!(
         parts(&wrong),
-        named(&[("NotKnown", 1165), ("setup", 121), ("Other", 30), ("WaitedForMachine", 4), ("records", 0)])
+        named(&[
+            ("NotKnown", 1165),
+            ("setup", 121),
+            ("Other", 30),
+            ("WaitedForMachine", 4),
+            ("records", 0)
+        ])
     );
     let job = wrong
         .jobs

@@ -3,7 +3,7 @@
 use super::super::log::{BadEnd, Ending, RedJob, RedRun};
 use super::super::machines::AtRed;
 use super::super::report::{Error, FailedTest, Failure, Job, JobAt, MachineFault, Moment, Outcome, Report, Round, Tests, ToDo, look};
-use super::{clock, folded, known, list, not_known, paragraph, with, words};
+use super::{breakable, clock, folded, known, list, not_known, paragraph, with, words};
 use crate::ci_runs::dispatch::{self, RunnerClass};
 use crate::ci_runs::infra::Fault;
 use crate::ci_runs::step_log::{FirstError, is_rustc_error};
@@ -411,7 +411,7 @@ fn tests_of(f: &Failure, form: Form) -> Html {
             .iter()
             .map(|l| [words(l.as_str()), Html::fixed("\n")].into())
             .collect::<Html>();
-        let head = [Html::element("b", &[], said(name)), words(how)];
+        let head = [Html::element("b", &[], breakable(name)), words(how)];
         match lines.is_empty() {
             true => head.into(),
             false => [head.into(), Html::element("pre", &[(Attribute::TabIndex, "0")], lines)].into(),
@@ -421,7 +421,7 @@ fn tests_of(f: &Failure, form: Form) -> Html {
     let names: Vec<Html> = each
         .by_ref()
         .take(form.names)
-        .map(|(name, _, how)| [said(name), words(how)].into())
+        .map(|(name, _, how)| [breakable(name), words(how)].into())
         .collect();
     let left = all - first.len() - names.len();
     let mut first = first.into_iter();
