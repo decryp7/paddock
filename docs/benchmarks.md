@@ -5681,6 +5681,9 @@ other job ran on Windows; each run started after the one before it had ended.
 | rustup's own commands on a toolchain that was renamed into its place (`target add`, `component add`, `uninstall`) | all work (13271) | all work (13272) |
 | `./dev --install-toolchain` ended after `bin`, after the component list, after the last file: the real home stays empty and the next run works | 3 of 3 (13286) | 3 of 3 (13287) |
 | a program has a file of the finished toolchain open | no matter | the move waits and is done after the file is closed (13287) |
+| another rustup, begun before, waits for the list of parts when ours is moved in: it says "unchanged" and leaves ours | 1 of 1 (13317) | not measured |
+| the same, it has read the list and unpacked nothing: it fails ("detected conflict") and removes ours; the next `./dev` installs it again | 2 of 2 (13324) | not measured |
+| the same, it has unpacked a part: the place is taken, `./dev` stops with an error, theirs is finished; the next `./dev` works | 5 of 5 (13317, 13324) | not measured |
 
 - **Long homes on Windows:** the linker opens no path over 259 characters. While it is checked, the toolchain lies 21 characters deeper than later. So rustup's home may
   have at most 107 characters for an install; 102 worked, 116 failed (13287). Later the compiler is used at the same path as before, where up to 128 work. An ordinary home

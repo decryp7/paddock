@@ -6397,6 +6397,7 @@ just begun, because rustup has no lock.
 - Don't repair a half-made thing afterwards; let none come into being. Make it beside, check it there, and move it in one step.
 - What was not made by us is not removed by us. The error names the one line that repairs it.
 - A stand-in for rustup that was kinder than rustup had hidden this: it never left anything half made. Measure the real program first.
+  It happened twice more in the repair: its compiler ran without a toolchain, and its failed install did not remove the folder, as the real one does.
 
 **Enforced by:** `tests/it/wrapper.rs` (`a_toolchain_comes_to_its_place_only_when_it_is_finished`, `what_is_there_already_is_never_removed` and
 their neighbours). The real rustup needs the network, so its proof is no kept test.
