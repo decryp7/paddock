@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 /// The recordings that these tests read, below `tests/fixtures/runs`.
 pub(crate) const PAGE_SHAPES: [&str; 2] = ["run-page-passed", "run-page-failed"];
-const PASSED: u64 = 13480;
+pub(crate) const PASSED: u64 = 13480;
 const FAILED: u64 = 13367;
 const S: Micros = 1_000_000;
 const SERVER: &str = "https://gitea.invalid";
@@ -25,7 +25,7 @@ fn folder(run: u64) -> PathBuf {
 }
 
 /// The recorded server of `run`, with its jobs after `edit`.
-fn server(run: u64, edit: impl Fn(&mut Vec<Value>)) -> Fake {
+pub(crate) fn server(run: u64, edit: impl Fn(&mut Vec<Value>)) -> Fake {
     let dir = folder(run);
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
     let mut f = Fake::from_dir(&dir, "example/paddock");
@@ -40,6 +40,11 @@ fn server(run: u64, edit: impl Fn(&mut Vec<Value>)) -> Fake {
 }
 
 fn ask(f: &mut Fake, run: u64) -> Report {
+    ask_with(f, |c, place| report(c, place, run)).unwrap()
+}
+
+/// What `of` says to the recorded server and the place that every test here uses.
+pub(crate) fn ask_with<T>(f: &mut Fake, of: impl FnOnce(&mut Client<'_>, Place<'_>) -> T) -> T {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let settings = Settings::read(&root).unwrap();
     let place = Place {
@@ -49,7 +54,7 @@ fn ask(f: &mut Fake, run: u64) -> Report {
         secrets: Secrets::default(),
         now: 1_798_550_000 * S,
     };
-    report(&mut Client::new(f, SERVER, "example/paddock", "t"), place, run).unwrap()
+    of(&mut Client::new(f, SERVER, "example/paddock", "t"), place)
 }
 
 fn job_name<'r>(r: &'r Report, at: &JobAt) -> &'r str {

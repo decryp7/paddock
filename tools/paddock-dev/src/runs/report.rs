@@ -653,6 +653,8 @@ pub enum LandingEnd {
     Landed(Micros),
     /// It ended without it, and how.
     DidNotLand(Shown),
+    /// It went on with this other run, which decided about it.
+    WentOn(u64),
     /// It still works on it.
     Goes,
     /// That is not known, and why.

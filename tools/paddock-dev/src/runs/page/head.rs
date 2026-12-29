@@ -8,6 +8,18 @@ use crate::shown::{Known, Shown, count, length, number, safe, said};
 use devkit_roadmap::Html;
 use paddock_run::mask::Secrets;
 
+/// A job's name as people know it. That of a job which never became its variants still has the workflow's own words for them in it.
+pub fn name_of(job: &Job) -> Shown {
+    match job.name.as_str().split_once("${{") {
+        Some((name, _)) if !name.trim_matches(['(', ' ']).is_empty() => {
+            let name = name.trim_end_matches(['(', ' ']);
+            // It was masked when it was read
+            safe(&Secrets::default(), &format!("{name} (all its variants)"))
+        }
+        _ => job.name.clone(),
+    }
+}
+
 /// What the run is, how it ended and why, in one or two sentences. The summary of its job and the page say the same.
 pub fn sentence(report: &Report) -> Shown {
     let outcome = report.outcome();
@@ -31,7 +43,16 @@ pub fn sentence(report: &Report) -> Shown {
         RunOutcome::PassedBut { .. } => format!("{ended}. {}.", outcome.words()),
         RunOutcome::Other(Outcome::Failed) => after("Failed", "after") + ".",
         RunOutcome::Other(Outcome::Cancelled) => after("Cancelled", "after") + ".",
-        RunOutcome::Other(Outcome::Open) => "Not over yet.".into(),
+        RunOutcome::Other(Outcome::Open) => {
+            let real = || report.jobs.iter().filter(|j| !j.calls);
+            let done = real().filter(|j| j.outcome != Outcome::Open).count();
+            let so_far = match &report.run.created {
+                Ok(created) => format!("Running for {}", length(report.run.as_of - created)),
+                // The number below the sentence has the reason
+                Err(_) => "Running".into(),
+            };
+            format!("{so_far}, {} of {} done.", number(done), count(real().count(), "job", "jobs"))
+        }
         RunOutcome::Other(Outcome::DidNotRun(_)) => "Nothing ran.".into(),
         RunOutcome::Other(Outcome::NotMeasured) => format!("{ended}. A job could not look."),
         RunOutcome::Other(Outcome::NotKnown(_) | Outcome::Passed) => format!("{ended}. How it ended is not known."),
@@ -50,13 +71,13 @@ fn who(report: &Report, outcome: &RunOutcome) -> Option<String> {
     let failed = |j: &&Job| j.outcome == Outcome::Failed && j.optional != Ok(true);
     // The section of the chain says why nobody knows it
     let links = report.chain.as_ref().ok().map(|c| c.links.as_slice()).unwrap_or_default();
-    let last = links.last().and_then(|l| report.jobs.get(l.job.0)).map(|j| j.name.as_str());
+    let last = links.last().and_then(|l| report.jobs.get(l.job.0)).map(name_of);
     match outcome {
         RunOutcome::Passed | RunOutcome::PassedBut { .. } => last.map(|name| format!("{name} decided the end.")),
         RunOutcome::Other(Outcome::Failed) => {
             let red: Vec<&Job> = report.jobs.iter().filter(failed).collect();
             match (red.as_slice(), last) {
-                ([one], _) => Some(format!("{} failed.", one.name)),
+                ([one], _) => Some(format!("{} failed.", name_of(one))),
                 (all, Some(first)) => Some(format!("{first} failed first, {} in all.", count(all.len(), "job", "jobs"))),
                 (all, None) => Some(format!("{} failed.", count(all.len(), "job", "jobs"))),
             }
@@ -91,6 +112,9 @@ pub fn section(report: &Report, rest: &Html) -> Html {
         Here::Landing { end, .. } => match end {
             LandingEnd::Landed(_) => {}
             LandingEnd::DidNotLand(how) => out.push(paragraph([words("It did not land: "), said(how)])),
+            LandingEnd::WentOn(run) => out.push(paragraph(words(format!(
+                "The landing went on with run {run}, which decided about it."
+            )))),
             LandingEnd::Goes => out.push(paragraph(words("Its landing still goes on."))),
             LandingEnd::NotKnown(why) => out.push(paragraph([words("Whether it landed is "), not_known(why)])),
         },
@@ -115,9 +139,12 @@ pub fn section(report: &Report, rest: &Html) -> Html {
 /// The numbers below the sentence. Another one is another entry here.
 pub fn tiles(report: &Report) -> Html {
     let real: Vec<&Job> = report.jobs.iter().filter(|j| !j.calls).collect();
-    let span = report.run.created.clone().and_then(|from| Ok((from, report.ended()?)));
+    let open = report.is_open();
+    let ended = || if open { Ok(report.run.as_of) } else { report.ended() };
+    let span = report.run.created.clone().and_then(|from| Ok((from, ended()?)));
     let long = known(&span, |(from, to)| words(length(to - from)));
     let when = match &span {
+        Ok((from, _)) if open => [words("so far, since "), clock_minutes(*from), words(" UTC")].into(),
         Ok((from, to)) => [
             words("the CI run, from "),
             clock_minutes(*from),

@@ -11,7 +11,10 @@ fn events(of: &[(u32, &str, &str, &str)], over: Option<&str>) -> String {
     for (second, step, how, detail) in of {
         let rest = match *how {
             "start" => format!("\"Event\":\"start\",\"SpanId\":\"{step}\",\"Step\":\"{step}\""),
-            how => format!("\"Event\":\"end\",\"SpanId\":\"{step}\",\"Outcome\":\"{how}\",\"Detail\":\"{detail}\""),
+            how => format!(
+                "\"Event\":\"end\",\"SpanId\":\"{step}\",\"Outcome\":\"{how}\",\"Detail\":{}",
+                serde_json::json!(detail)
+            ),
         };
         text += &line(rest, *second);
     }
@@ -78,6 +81,55 @@ fn a_step_without_an_end_is_told_by_whether_the_landing_runs() {
         assert!(why.as_str().contains(said), "{why}");
         assert!(matches!(steps[0].outcome, Outcome::NotKnown(_)) && steps[0].ended.is_err());
     }
+}
+
+/// The events of a landing whose first run was only a round of the failed jobs, from their own writer.
+#[test]
+fn only_the_last_run_that_a_landing_waited_for_decided_about_it() {
+    use crate::land::{
+        Step as Of,
+        events::{Events, Outcome as How},
+    };
+    let now = std::sync::atomic::AtomicU64::new(TEN as u64);
+    let clock = move || now.fetch_add(1_000_000, std::sync::atomic::Ordering::Relaxed);
+    let mut ev = Events::new("land-1".into(), Box::new(clock), None, Box::new(|_| {}));
+    let wait = |ev: &mut Events, branch, run| {
+        ev.run(branch, run, "waits");
+        let span = ev.start(Of::Wait, branch, "");
+        ev.end(span, How::Ok, "");
+    };
+    wait(&mut ev, "a", 7);
+    wait(&mut ev, "a", 8);
+    let span = ev.start(Of::PushMain, "a", "");
+    ev.end(span, How::Ok, "");
+    ev.run("a", 10, "main's own run");
+    ev.branch_over("a", "landed");
+    wait(&mut ev, "b", 9);
+    let text = ev.lines().join("\n");
+
+    let names = |steps: &[Step]| steps.iter().map(|s| s.name.as_str().to_string()).collect::<Vec<_>>();
+    let (end, steps, _) = read(&text, Ok(None));
+    assert_eq!((end, names(&steps)), (LandingEnd::WentOn(8), vec!["wait".to_string()]));
+    let Here::Landing { end, steps, .. } = of(Ok(Some(&text)), Ok(None), 8, &Secrets::default()) else {
+        panic!("{text}")
+    };
+    assert!(matches!(end, LandingEnd::Landed(_)), "{end:?}");
+    assert_eq!(names(&steps), ["wait", "wait", "push-main"]);
+}
+
+/// The step that reads the run's end went well, and what it read is for programs.
+#[test]
+fn a_landing_that_stopped_at_a_red_run_says_it_in_words() {
+    let red = format!(
+        "{:?}",
+        crate::land::CiState::Red {
+            run: 7,
+            reason: "x".into()
+        }
+    );
+    let text = events(&[(1, "verdict", "start", ""), (9, "verdict", "ok", &red)], Some("stopped"));
+    let (end, ..) = read(&text, Ok(None));
+    assert_eq!(end, LandingEnd::DidNotLand("stopped after it had read how the run ended".into()));
 }
 
 #[test]

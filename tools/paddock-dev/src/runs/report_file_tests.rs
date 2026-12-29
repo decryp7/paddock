@@ -191,6 +191,7 @@ fn what_is_written_reads_back_the_same() {
         Here::NotKnown("no file".into()),
         landing(LandingEnd::Landed(8)),
         landing(LandingEnd::DidNotLand("red".into())),
+        landing(LandingEnd::WentOn(9)),
         landing(LandingEnd::Goes),
         landing(LandingEnd::NotKnown("cut".into())),
     ];

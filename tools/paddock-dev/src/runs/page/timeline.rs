@@ -2,7 +2,7 @@
 
 use super::super::model::Micros;
 use super::super::report::{Here, Job, Machine, Outcome, Report, Step, WaitedFor, look};
-use super::head::tally;
+use super::head::{name_of, tally};
 use super::{NOT_KNOWN, clock, folded, icon, known, list, not_known, paragraph, with, words};
 use crate::shown::{Known, Shown, count, moment, said};
 use devkit_roadmap::{Attribute, Html};
@@ -115,13 +115,17 @@ impl Scale {
         format!("left:{};width:{}", percent(left), percent((right - left).max(0)))
     }
 
+    /// The distance between two marks of the clock.
+    fn every(self) -> Micros {
+        let long = self.to - self.from;
+        let day = 1440 * MINUTE;
+        let fits = TICKS.into_iter().find(|t| long / t < MOST_TICKS);
+        fits.unwrap_or(day * (long / (MOST_TICKS * day) + 1))
+    }
+
     /// The marks of the clock, at whole minutes where there is room.
     fn ticks(self) -> Vec<Micros> {
-        let long = self.to - self.from;
-        let every = TICKS
-            .into_iter()
-            .find(|t| long / t < MOST_TICKS)
-            .unwrap_or(1440 * MINUTE * (long / (MOST_TICKS * 1440 * MINUTE) + 1));
+        let every = self.every();
         let first = (self.from / every + 1) * every;
         (0..=MOST_TICKS).map(|n| first + n * every).take_while(|t| *t < self.to).collect()
     }
@@ -255,7 +259,11 @@ fn chart(report: &Report, scale: Scale, form: Form) -> Html {
     if let Here::Landing { steps, gaps, .. } = &report.here {
         // Most steps of a landing take no time worth a look; those that do, and every one that did not go well, stand open.
         let (short, shown): (Vec<&Step>, Vec<&Step>) = steps.iter().partition(|s| is_short(s));
-        let draw = |of: Vec<&Step>| of.into_iter().map(|s| step_row(s, scale, &[])).collect::<Html>();
+        let draw = |of: Vec<&Step>| {
+            of.into_iter()
+                .map(|s| step_row(s, landing_step(&s.name), scale, &waiting(s, scale)))
+                .collect::<Html>()
+        };
         let head = format!("{} that took under {} s each", count(short.len(), "step", "steps"), SHORT / SECOND);
         let fold = if short.is_empty() { Html::new() } else { folded(head, draw(short)) };
         let rows: Html = [draw(shown), fold].into();
@@ -308,7 +316,7 @@ fn chart(report: &Report, scale: Scale, form: Form) -> Html {
             "This run is so long that some steps are left out here. The logs have them.",
         )));
     }
-    out.push(key());
+    out.push(key(report));
     with("div", "box chart", out)
 }
 
@@ -319,6 +327,51 @@ fn lane(name: Html, what: String, rows: [Html; 2]) -> Html {
         [Html::element("h3", &[], name), with("span", look::QUIET, words(what))],
     );
     with("div", "lanes", [head, rows.into()])
+}
+
+/// What a step of the landing does, in words. The name in its events is for programs.
+fn landing_step(name: &Shown) -> Html {
+    let all = [
+        ("preflight", "Try the merges of the whole queue"),
+        ("fetch", "Fetch from the server"),
+        ("head", "Look at the branch's head"),
+        ("prepare", "Make the folder for the landing ready"),
+        ("merge-main", "Merge main into the branch"),
+        ("tree-tool", "Get the tool of the merged code"),
+        ("prerequisites", "Install what the checks need"),
+        ("merge-check", "Check that the merge lost nothing"),
+        ("number-rules", "Number the new rules"),
+        ("release-growth", "Remove used-up permissions"),
+        ("push-check", "Check before the push"),
+        ("push-branch", "Push the branch"),
+        ("overlap", "Prepare the next branch"),
+        ("verdict", "Read how the run ended"),
+        ("failed-only-round", "Run only what failed"),
+        ("dispatch", "Start the run"),
+        ("cancel-run", "Cancel the run"),
+        ("wait", "Wait for the run"),
+        ("rerun", "Run failed jobs again"),
+        ("rule54-gates", "Choose the checks for the installers"),
+        ("rule54", "Build the installers"),
+        ("nightly-hold", "Look at the last nightly run"),
+        ("landing-held", "Ask whether it may land"),
+        ("push-main", "Put the branch on main"),
+        ("confirm", "Confirm that main moved"),
+        ("fix-items", "Note what is left to repair"),
+        ("front", "Install the new tool"),
+        ("clean", "Remove the branch's worktrees"),
+        ("leftovers", "List the branches that are left"),
+    ];
+    let known = all.into_iter().find(|(of, _)| *of == name.as_str());
+    known.map_or_else(|| said(name), |(_, text)| words(text))
+}
+
+/// While a landing waits for the run, it does nothing else.
+fn waiting(step: &Step, scale: Scale) -> Vec<(Micros, Micros)> {
+    // A step without a time has no bar, and its row says why
+    let from = step.started.as_ref().ok().copied().flatten();
+    let from = from.filter(|_| step.name.as_str() == crate::runs::landing_events::WAIT);
+    from.map(|from| (from, scale.to)).into_iter().collect()
 }
 
 fn is_short(step: &Step) -> bool {
@@ -332,40 +385,52 @@ fn is_short(step: &Step) -> bool {
 fn ticks(scale: Scale) -> Html {
     let mark = |at: Micros| {
         let left = format!("left:{}", percent(scale.at(at)));
-        Html::element("i", &[(Attribute::Style, &left)], clock_minutes(at))
+        // Marks that are closer than a minute would say the same without their seconds
+        let time = if scale.every() < MINUTE { clock(at) } else { clock_minutes(at) };
+        Html::element("i", &[(Attribute::Style, &left)], time)
     };
     with("div", "lay", scale.ticks().into_iter().map(mark).collect::<Html>())
 }
 
-fn key() -> Html {
+fn key(report: &Report) -> Html {
     let one = |class: &str, text: &'static str| -> Html {
         let bar = with("i", &format!("bar {class}"), Html::new());
         Html::element("span", &[], [bar, words(text)])
     };
+    let some = |wanted: bool, class, text| if wanted { one(class, text) } else { Html::new() };
+    let unsure = report.jobs.iter().any(|j| unsure_from(j).is_some());
     let all = [
         one("p", "decided the end"),
         one("", "other work"),
         one("w", "waited"),
         one("bad", "failed"),
+        some(report.is_open(), "o", "still goes on"),
+        some(unsure, "u", "worked or waited, not known which"),
         words("The two numbers of a row are how long it worked and how long it waited. A step without a sign passed."),
     ];
     with("div", "key", all)
 }
 
-fn bars(from: Micros, to: Micros, waits: &[(Micros, Micros)], class: &str, scale: Scale) -> Html {
-    let one = |p: Piece| {
-        let class = if p.waits {
-            format!("bar w {class}")
-        } else {
-            format!("bar {class}")
-        };
+/// The bars of these pieces. The last one of something that still goes on has an open end.
+fn bars(all: &[Piece], class: &str, open: bool, scale: Scale) -> Html {
+    let one = |(n, p): (usize, &Piece)| {
+        let waits = if p.waits { " w" } else { "" };
+        let end = if open && n + 1 == all.len() { " o" } else { "" };
+        let class = format!("bar{waits}{end} {class}");
         Html::element(
             "i",
             &[(Attribute::Class, &class), (Attribute::Style, &scale.style(p.from, p.to))],
             Html::new(),
         )
     };
-    pieces(from, to, waits).into_iter().map(one).collect()
+    all.iter().enumerate().map(one).collect()
+}
+
+/// From when on nobody knows whether a job worked or waited: a wait began, and its end is not in the log.
+fn unsure_from(job: &Job) -> Option<Micros> {
+    // A log that can't be read gives no such time, and the row says that the wait is not known
+    let waits = job.waits.as_deref().unwrap_or_default();
+    waits.iter().filter(|w| w.to.is_err()).map(|w| w.from).min()
 }
 
 /// A row: its name, its place in the time, how long it worked and how long it waited.
@@ -384,7 +449,7 @@ fn job_row(report: &Report, at: usize, scale: Scale, form: Form) -> Html {
     let links = report.chain.as_ref().ok().map(|c| c.links.as_slice()).unwrap_or_default();
     let nth = links.iter().position(|l| l.job.0 == at);
     let number = nth.map(|n| with("span", "no", words((n + 1).to_string()))).unwrap_or_default();
-    let name = [mark(&job.outcome), number, with("span", "x", said(&job.name))];
+    let name = [mark(&job.outcome), number, with("span", "x", said(&name_of(job)))];
     let class = match (&job.outcome, nth) {
         (Outcome::Failed, _) => "bad",
         (_, Some(_)) => "p",
@@ -401,13 +466,21 @@ fn job_row(report: &Report, at: usize, scale: Scale, form: Form) -> Html {
             let waits = waits_of(job, queued);
             let all = pieces(queued, to, &waits);
             let sum = |waits: bool| all.iter().filter(|p| p.waits == waits).map(Piece::long).sum::<Micros>();
-            let sure = ready.is_ok() && job.waits.as_ref().is_ok_and(|w| w.iter().all(|w| w.to.is_ok()));
-            let waited = match (sure, sum(true)) {
+            let unsure = unsure_from(job);
+            let sure = job.waits.is_ok() && unsure.is_none();
+            let waited = match (sure && ready.is_ok(), sum(true)) {
                 (false, _) => Html::fixed(NOT_KNOWN),
                 (true, w) if w < SECOND => Html::new(),
                 (true, w) => words(short(w)),
             };
-            (bars(queued, to, &waits, class, scale), words(short(sum(false))), waited)
+            let mut track = bars(&all, class, job.outcome == Outcome::Open, scale);
+            if let Some(from) = unsure {
+                let style = scale.style(from, to);
+                let look = [(Attribute::Class, "bar u"), (Attribute::Style, style.as_str())];
+                track.push(Html::element("i", &look, Html::new()));
+            }
+            let most = if sure { "" } else { "at most " };
+            (track, words(format!("{most}{}", short(sum(false)))), waited)
         }
     };
     let head = Html::element(
@@ -424,7 +497,12 @@ fn job_row(report: &Report, at: usize, scale: Scale, form: Form) -> Html {
     let mut inner = about(report, job, &ready);
     if steps {
         let waits = inner_waits(job);
-        inner.push(job.steps.iter().map(|s| step_row(s, scale, &waits)).collect::<Html>());
+        inner.push(
+            job.steps
+                .iter()
+                .map(|s| step_row(s, super::time::step(&s.name), scale, &waits))
+                .collect::<Html>(),
+        );
     }
     let class = if job.outcome == Outcome::Failed { "row bad" } else { "row" };
     [with("details", class, [head, inner]), Html::fixed("\n")].into()
@@ -436,7 +514,7 @@ fn about(report: &Report, job: &Job, ready: &Known<Micros>) -> Html {
         report
             .jobs
             .get(at)
-            .map_or_else(|| words("a job that this page does not have"), |j| said(&j.name))
+            .map_or_else(|| words("a job that this page does not have"), |j| said(&name_of(j)))
     };
     let mut lines = vec![ending(job)];
     match &job.optional {
@@ -499,14 +577,14 @@ fn ending(job: &Job) -> Html {
     }
 }
 
-fn step_row(step: &Step, scale: Scale, waits: &[(Micros, Micros)]) -> Html {
+fn step_row(step: &Step, name: Html, scale: Scale, waits: &[(Micros, Micros)]) -> Html {
     // Most steps passed: a sign at each of them would hide the others and take most of the page.
     let sign = if step.outcome == Outcome::Passed {
         Html::new()
     } else {
         mark(&step.outcome)
     };
-    let name = [sign, with("span", "x", said(&step.name))];
+    let name = [sign, with("span", "x", name)];
     let failed = step.outcome == Outcome::Failed;
     let class = if failed { "bad" } else { "" };
     let (track, worked, waited) = match (&step.started, &step.ended) {
@@ -514,12 +592,18 @@ fn step_row(step: &Step, scale: Scale, waits: &[(Micros, Micros)]) -> Html {
         // The server gives a step that did not run the time at which its turn came.
         _ if matches!(step.outcome, Outcome::DidNotRun(_)) => (with("span", "txt", words(step.outcome.word())), Html::new(), Html::new()),
         (Ok(None), _) => (with("span", "txt", words(step.outcome.word())), Html::new(), Html::new()),
-        (Ok(Some(_)), Ok(None)) => (with("span", "txt", words("Not over yet")), Html::new(), Html::new()),
-        (Ok(Some(from)), Ok(Some(to))) => {
-            let all = pieces(*from, *to, waits);
+        (Ok(Some(_)), Ok(None)) if step.outcome != Outcome::Open => {
+            (with("span", "txt", words(step.outcome.word())), Html::new(), Html::new())
+        }
+        (Ok(Some(from)), Ok(to)) => {
+            // The drawing of a run that still goes ends now
+            let all = pieces(*from, to.unwrap_or(scale.to), waits);
             let sum = |waits: bool| all.iter().filter(|p| p.waits == waits).map(Piece::long).sum::<Micros>();
             let waited = if sum(true) < SECOND { Html::new() } else { words(short(sum(true))) };
-            (bars(*from, *to, waits, class, scale), words(short(sum(false))), waited)
+            // Of a step that only waited, a "0:00" of work says nothing
+            let only = sum(true) >= SECOND && sum(false) < SECOND;
+            let worked = if only { Html::new() } else { words(short(sum(false))) };
+            (bars(&all, class, to.is_none(), scale), worked, waited)
         }
     };
     let class = if failed { "ln step bad" } else { "ln step" };

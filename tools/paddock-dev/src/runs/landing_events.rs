@@ -15,6 +15,11 @@ pub const BRANCH_OVER: &str = "branch-over";
 /// The outcome of a branch that ended the queue.
 pub const STOPPED: &str = "stopped";
 
+/// The steps whose meaning a reader needs, by the names that their events carry (`land::Step`; a test holds the two together).
+pub const VERDICT: &str = "verdict";
+/// The landing waits for the run.
+pub const WAIT: &str = "wait";
+
 /// One step of a landing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LandingSpan {

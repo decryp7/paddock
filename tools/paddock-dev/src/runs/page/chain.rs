@@ -1,10 +1,11 @@
 //! What decided when the run ended: its jobs in their order, as one strip and as a list.
 
 use super::super::model::Micros;
-use super::super::report::{Cause, Chain, Holder, Link, Outcome, Report, WaitedFor, look};
-use super::timeline::{Piece, pieces, short, waits_of};
+use super::super::report::{Cause, Chain, Here, Holder, LandingEnd, Link, Outcome, Report, RunOutcome, WaitedFor, look};
+use super::head::name_of;
+use super::timeline::{Piece, begin, pieces, short, waits_of};
 use super::{known, not_known, paragraph, with, words};
-use crate::shown::{Shown, count, length, said};
+use crate::shown::{Known, Shown, count, length, said};
 use devkit_roadmap::{Attribute, Html};
 
 /// So many jobs are shown, the last ones: those before them are counted.
@@ -12,18 +13,23 @@ const MOST_LINKS: usize = 25;
 
 /// The section.
 pub fn section(report: &Report) -> Html {
-    let failed = matches!(report.outcome(), super::super::report::RunOutcome::Other(Outcome::Failed));
+    let failed = report.outcome() == RunOutcome::Other(Outcome::Failed);
     let title = if failed {
         "What led to the failure"
     } else {
         "What decided the end time"
     };
     let inner = match &report.chain {
+        _ if report.is_open() => paragraph(words("The run is not over yet, so nothing has decided its end.")),
         Ok(chain) if chain.links.is_empty() => paragraph(words("No job of this run has ended.")),
         Ok(chain) => drawn(report, chain),
         Err(why) => paragraph([words("Which jobs decided it is "), not_known(why)]),
     };
-    let quiet = with("span", look::QUIET, words("Each job had to wait for the one before it."));
+    let quiet = with(
+        "span",
+        look::QUIET,
+        words("Each job had to wait for the one before it, and its time counts from the end of that one."),
+    );
     let head = with("div", look::SECTION_HEAD, [Html::element("h2", &[], words(title)), quiet]);
     [Html::element("section", &[], [head, inner]), Html::fixed("\n")].into()
 }
@@ -67,7 +73,7 @@ fn drawn(report: &Report, chain: &Chain) -> Html {
         if waited > 0 {
             took.push(words(format!(" ({} waiting)", short(waited))));
         }
-        let name = Html::element("b", &[], said(&job.name));
+        let name = Html::element("b", &[], said(&name_of(job)));
         let why = with("small", look::QUIET, cause(report, link));
         lines.push(Html::element("li", &[], [number, Html::element("div", &[], [name, took, why])]));
         before = to;
@@ -87,7 +93,32 @@ fn drawn(report: &Report, chain: &Chain) -> Html {
         let more = format!("The run went on for {} after that.", length(chain.ran_on));
         out.push(paragraph(words(more)));
     }
+    out.push(landing(report));
     out
+}
+
+/// What the landing took beside the run, so that the length in the page's first sentence can be added up.
+fn landing(report: &Report) -> Html {
+    let Here::Landing {
+        end: LandingEnd::Landed(at),
+        ..
+    } = &report.here
+    else {
+        return Html::new();
+    };
+    let around = || -> Known<(Micros, Micros)> { Ok((report.run.created.clone()?, report.ended()?)) };
+    let (created, ended) = match around() {
+        Ok(times) => times,
+        Err(why) => return paragraph([words("How long the landing took beside the run is "), not_known(&why)]),
+    };
+    let before = begin(report).map_or(0, |b| created - b).max(0);
+    let after = (at - ended).max(0);
+    paragraph(words(format!(
+        "The landing took {} more: {} before the run was made, and {} after its end, to check the results and to put the branch on main.",
+        length(before + after),
+        length(before),
+        length(after)
+    )))
 }
 
 /// Why the job did not begin earlier, and what it waited for while it ran.
@@ -96,7 +127,7 @@ fn cause(report: &Report, link: &Link) -> Html {
         report
             .jobs
             .get(at)
-            .map_or_else(|| "a job that this page does not have".into(), |j| j.name.clone())
+            .map_or_else(|| "a job that this page does not have".into(), name_of)
     };
     let mut out = match &link.cause {
         Cause::First => words("The first one."),

@@ -334,6 +334,7 @@ choice!(ToDo {
 choice!(LandingEnd { Goes = "goes" } {
     Landed(i64) = "landed",
     DidNotLand(Shown) = "didNotLand",
+    WentOn(u64) = "wentOnWithRun",
     NotKnown(Shown) = "notKnown",
 });
 

@@ -64,7 +64,7 @@ const WORDS: [(&str, &str); 5] = [
 ];
 
 /// The step's name; of one that only runs an action (`Run ./.gitea/actions/kept-clone`, `Run actions/checkout@v4`) the action's.
-fn step(name: &Shown) -> Html {
+pub(super) fn step(name: &Shown) -> Html {
     let action = name
         .as_str()
         .strip_prefix("Run ")

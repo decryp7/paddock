@@ -14,13 +14,14 @@ pub fn of(found: Result<Option<&str>, String>, now: Result<Option<String>, Strin
         Ok(None) => return Here::NoLanding,
         Err(why) => return Here::NotKnown(safe(&why)),
     };
-    let of_run = landing_events::for_run(text, run);
+    let mut of_run = landing_events::for_run(text, run);
     let id = landing_events::id(text);
     let runs = now.map(|now| now.is_some() && now == id);
     let branch = landing_events::branch_of_run(text, run);
     let standing = landing_events::standings(&of_run, &[], runs.as_ref().map(|r| *r).map_err(String::as_str));
     let standing = standing.into_iter().find(|(b, _)| branch.as_ref() == Some(b)).map(|(_, s)| s);
-    let end = match (landing_events::moved(&of_run.spans), standing) {
+    let moved = landing_events::moved(&of_run.spans);
+    let end = match (moved, standing) {
         (Some(at), _) => LandingEnd::Landed(at),
         (None, Some(Standing::Over(how))) if how == "landed" => {
             // says-none: its end was read, and the step that moves main was not there
@@ -35,6 +36,17 @@ pub fn of(found: Result<Option<&str>, String>, now: Result<Option<String>, Strin
         (None, None) => LandingEnd::NotKnown("its events name no step of this branch".into()), // says-none: they were read
     };
     let goes = end == LandingEnd::Goes;
+    // Only the last run that the landing named before it moved main decided about it. What it did from then on belongs to that one.
+    let mut runs = landing_events::runs(text);
+    runs.retain(|(_, b, at)| branch.as_ref() == Some(b) && moved.is_none_or(|moved| *at <= moved));
+    let last = runs.last().filter(|(id, ..)| *id != run);
+    let end = match last {
+        Some((next, _, at)) => {
+            of_run.spans.retain(|s| s.start < *at);
+            LandingEnd::WentOn(*next)
+        }
+        None => end,
+    };
     let gap = (of_run.damaged > 0).then(|| Gap {
         what: "other steps of the landing".into(),
         why: safe(&landing_events::did_more(of_run.damaged)),
@@ -50,6 +62,10 @@ pub fn of(found: Result<Option<&str>, String>, now: Result<Option<String>, Strin
 fn why_not(how: &str, steps: &[LandingSpan]) -> String {
     let last = steps.iter().filter(|s| s.end.is_some()).max_by_key(|s| s.end);
     match last.and_then(|s| Some((s, s.detail.as_ref()?))) {
+        // That step says it in words for programs, and the page has the run's own.
+        Some((s, _)) if s.step == landing_events::VERDICT && s.outcome.as_deref() == Some("ok") => {
+            format!("{how} after it had read how the run ended")
+        }
         Some((s, said)) => format!("{how} in {}: {said}", s.step),
         None => how.to_string(),
     }

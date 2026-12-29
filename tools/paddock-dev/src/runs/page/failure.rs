@@ -351,7 +351,7 @@ fn cut_off(job: &Job) -> Html {
 }
 
 fn heading(job: &Job) -> Html {
-    let name = said(&job.name);
+    let name = said(&super::head::name_of(job));
     match &job.outcome {
         Outcome::NotMeasured => [name, words(" could not look")].into(),
         Outcome::NotKnown(why) => [name, words(": how it ended is "), not_known(why)].into(),

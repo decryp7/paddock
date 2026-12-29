@@ -101,6 +101,9 @@ summary .nme::before { content: "\203a"; flex: none; width: 8px; color: var(--so
 footer { margin-top: 28px; padding-bottom: 40px; font-size: 13px; }
 footer p { max-width: 110ch; }
 
+.bar.o { border-radius: 3px 0 0 3px; background: linear-gradient(90deg, var(--k) 40%, transparent); }
+.bar.u { background: repeating-linear-gradient(90deg, var(--card) 0 3px, transparent 3px 6px); }
+
 @media (max-width: 1000px) { .chart { --name: 14rem; } }
 @media (max-width: 720px) {
   .ans { grid-template-columns: minmax(0, 1fr); } .big { width: 36px; height: 36px; padding: 8px; }

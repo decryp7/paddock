@@ -66,28 +66,39 @@ fn write_page(a: &Args, run: u64) -> Result<Report, CliError> {
         server: &a.server,
         repo: &a.repo,
         settings: &settings,
-        secrets: secrets.clone(),
+        secrets,
         now: now_micros(),
     };
-    let mut report = read::report(&mut client, place, run).map_err(|e| not_read(run, &e, &token))?;
     let folder = crate::git::state_dir(
         crate::kept_names::For::Reading("the steps of the landing that waited for a run"),
         &repo.primary,
     );
-    let folder = folder.join("land");
-    let found = landing_events::find(&folder, run);
-    let found = found
-        .as_ref()
-        .map(|f| f.as_ref().map(|(_, text)| text.as_str()))
-        .map_err(Clone::clone);
-    let now = watch::landing(&folder).map(|l| l.map(|l| l.id));
-    report.here = here::of(found, now, run, &secrets);
+    let report = read_with_landing(&mut client, place, run, &folder.join("land")).map_err(|e| not_read(run, &e, &token))?;
     roadmap::write_page(&file, page::MARK, &page::page(&report))?;
     let said = page::sentence(&report);
     Ok(Report::new(
         serde_json::json!({"run": run, "said": said.as_str(), "page": file}),
         format!("{said}\nthe page is in {}", file.display()),
     ))
+}
+
+/// The report of `run`, with the landing that waited for it and whose events lie in `folder`.
+fn read_with_landing(
+    client: &mut Client<'_>,
+    place: read::Place<'_>,
+    run: u64,
+    folder: &Path,
+) -> Result<crate::runs::report::Report, String> {
+    let secrets = place.secrets.clone();
+    let mut report = read::report(client, place, run)?;
+    let found = landing_events::find(folder, run);
+    let found = found
+        .as_ref()
+        .map(|f| f.as_ref().map(|(_, text)| text.as_str()))
+        .map_err(Clone::clone);
+    let now = watch::landing(folder).map(|l| l.map(|l| l.id));
+    report.here = here::of(found, now, run, &secrets);
+    Ok(report)
 }
 
 fn not_read(run: u64, why: &str, token: &str) -> CliError {
@@ -164,6 +175,34 @@ fn write_trace(path: &Path, text: &str) -> Result<(), CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_has_the_landing_that_waited_for_the_run() {
+        use crate::land::{
+            Step,
+            events::{Events, Outcome},
+        };
+        use crate::runs::{
+            read_tests,
+            report::{Here, LandingEnd},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let read = || {
+            let mut server = read_tests::server(read_tests::PASSED, |_| {});
+            read_tests::ask_with(&mut server, |c, place| read_with_landing(c, place, read_tests::PASSED, dir.path())).unwrap()
+        };
+        assert_eq!(read().here, Here::NoLanding);
+        let file = dir.path().join("land-a/events.clef");
+        let mut ev = Events::new("land-a".into(), Box::new(|| 1_798_550_000_000_000), Some(file), Box::new(|_| {}));
+        ev.run("a", read_tests::PASSED, "waits");
+        let push = ev.start(Step::PushMain, "a", "");
+        ev.end(push, Outcome::Ok, "");
+        ev.branch_over("a", "landed");
+        let Here::Landing { end, steps, .. } = read().here else {
+            panic!("no landing")
+        };
+        assert_eq!((end, steps.len()), (LandingEnd::Landed(1_798_550_000_000_000), 1));
+    }
 
     #[test]
     fn the_token_is_cut_out_of_an_error_text() {

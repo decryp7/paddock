@@ -38,7 +38,7 @@ fn body(report: &Report, of: &NotMeasured, lines: usize) -> Html {
         report
             .jobs
             .get(job.0)
-            .map_or_else(|| words("a job that this page does not have"), |j| said(&j.name))
+            .map_or_else(|| words("a job that this page does not have"), |j| said(&super::head::name_of(j)))
     };
     let mut out: Html = blind.iter().map(|b| blind_job(name(b.job), b, lines)).collect();
     let counted = |l: &super::super::report::LeftOut| -> Html {

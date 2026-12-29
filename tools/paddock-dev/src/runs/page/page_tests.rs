@@ -82,7 +82,7 @@ fn the_sentence_says_how_it_ended_after_how_long_and_who_decided_it() {
 
     let mut open = green();
     open.jobs[2].outcome = Outcome::Open;
-    assert_eq!(said(&open), "Not over yet.");
+    assert_eq!(said(&open), "Running for 15.0 min, 2 of 3 jobs done.");
 
     let mut lost = green();
     lost.jobs[2].outcome = Outcome::NotKnown("the server says nothing".into());
@@ -104,7 +104,7 @@ fn the_sentence_says_how_it_ended_after_how_long_and_who_decided_it() {
 fn a_landing_counts_from_its_first_step_until_main_moved() {
     let mut r = green();
     let step = Step {
-        name: "merge main".into(),
+        name: crate::land::Step::MergeMain.name().into(),
         outcome: Outcome::Passed,
         started: Ok(Some(TEN - 60 * S)),
         ended: Ok(Some(TEN - 30 * S)),
@@ -115,8 +115,18 @@ fn a_landing_counts_from_its_first_step_until_main_moved() {
         gaps: Vec::new(),
     };
     assert_eq!(sentence(&r).as_str(), "Landed in 12.0 min, all passed. tests decided the end.");
+    assert!(
+        read(&chain::section(&r)).ends_with(
+            "The landing took 2.0 min more: 1.0 min before the run was made, and 1.0 min after its end, to check the results and to put the \
+             branch on main."
+        ),
+        "10 min of the run and 2 of the landing are the 12 of the sentence"
+    );
     let body = whole(&r);
-    assert!(body.contains("This machine") && body.contains("merge main"), "{body}");
+    assert!(
+        body.contains("This machine") && body.contains("Merge main into the branch"),
+        "{body}"
+    );
     assert!(!body.contains("that took under"), "a long step stands open: {body}");
     let Here::Landing { steps, .. } = &mut r.here else { unreachable!() };
     let mut fetch = steps[0].clone();
@@ -169,7 +179,7 @@ fn the_chain_says_why_each_job_began_when_it_did_and_what_it_waited_for() {
     let text = read(&chain::section(&green()));
     assert_eq!(
         text,
-        "What decided the end time\nEach job had to wait for the one before it.\n1\n2\n1\nplan · 1:00The first one.\n2\n\
+        "What decided the end time\nEach job had to wait for the one before it, and its time counts from the end of that one.\n1\n2\n1\nplan · 1:00The first one.\n2\n\
          tests · 9:00 (1:10 waiting)It needs plan. It waited 1.0 min while lint was building our tool."
     );
     let html = super::sample::drawn(&chain::section(&green()));
@@ -267,4 +277,148 @@ fn a_page_never_gets_longer_than_its_limit() {
     assert!(page.len() < MOST, "{} bytes", page.len());
     assert!(page.contains("more jobs are not shown"), "the page says what it left out");
     assert!(page.contains("975 more jobs"), "the chain too");
+}
+
+/// The row that `name` stands in, up to the next one.
+fn row_of(html: &str, name: &str) -> String {
+    let at = html.find(name).unwrap_or_else(|| panic!("no {name} in {html}"));
+    let from = html[..at].rfind("ln").unwrap_or(0);
+    let to = html[at..].find("\"ln").map_or(html.len(), |n| at + n);
+    html[from..to].to_string()
+}
+
+fn chart(r: &Report) -> String {
+    super::sample::drawn(&timeline::section(r, MOST))
+}
+
+#[test]
+fn a_run_that_still_goes_is_drawn_up_to_now_with_an_open_end() {
+    let mut r = green();
+    let step = Step {
+        name: "Build it".into(),
+        outcome: Outcome::Open,
+        started: Ok(Some(TEN + 700 * S)),
+        ended: Ok(None),
+    };
+    let open = &mut r.jobs[1];
+    (open.outcome, open.ended, open.steps) = (Outcome::Open, Ok(None), vec![step]);
+    let html = chart(&r);
+    // The clock goes to 900 s, when the page was made: the step has the last 200 of them.
+    let row = row_of(&html, "Build it");
+    assert!(row.contains("left:77.77%;width:22.23%") && row.contains("bar o"), "{row}");
+    assert!(row_of(&html, ">tests<").contains(" o "), "{html}");
+    assert!(
+        html.contains("still goes on") && !chart(&green()).contains("still goes on"),
+        "the key says it when it is there"
+    );
+    let body = whole(&r);
+    assert!(body.contains("<dt>so far, since <time"), "{body}");
+    assert!(body.contains("The run is not over yet, so nothing has decided its end."), "{body}");
+    let marks = |body: &str| body.matches(NOT_KNOWN).count();
+    assert_eq!(marks(&body), marks(&whole(&green())), "what comes later is no gap: {body}");
+}
+
+#[test]
+fn a_wait_without_an_end_leaves_only_a_most_for_the_work() {
+    let mut r = green();
+    r.jobs[1].waits.as_mut().unwrap()[0].to = Err("no line says when it ended".into());
+    let html = chart(&r);
+    let row = row_of(&html, ">tests<");
+    assert!(row.contains("at most 8:50") && row.contains(NOT_KNOWN), "{row}");
+    // From 100 s to 600 s of the 600 that the clock has
+    assert!(row.contains("bar u\" style=\"left:16.66%;width:83.34%"), "{row}");
+    assert!(html.contains("not known which"), "{html}");
+    r.jobs[1].waits = Err("no log".into());
+    let html = chart(&r);
+    let row = row_of(&html, ">tests<");
+    assert!(
+        row.contains("at most 8:50") && row.contains(NOT_KNOWN) && !row.contains("bar u"),
+        "{row}"
+    );
+}
+
+#[test]
+fn the_landings_wait_for_the_run_is_drawn_as_a_wait() {
+    let mut r = green();
+    let step = |of: crate::land::Step, from: i64, to: i64| Step {
+        name: of.name().into(),
+        outcome: Outcome::Passed,
+        started: Ok(Some(TEN + from * S)),
+        ended: Ok(Some(TEN + to * S)),
+    };
+    r.here = Here::Landing {
+        end: LandingEnd::Landed(TEN + 660 * S),
+        steps: vec![step(crate::land::Step::Wait, 0, 620), step(crate::land::Step::PushMain, 620, 660)],
+        gaps: Vec::new(),
+    };
+    let html = chart(&r);
+    let (wait, push) = (row_of(&html, "Wait for the run"), row_of(&html, "Put the branch on main"));
+    assert!(wait.contains("bar w") && wait.contains("10:20"), "{wait}");
+    assert!(!push.contains("bar w") && push.contains("0:40"), "{push}");
+}
+
+#[test]
+fn a_failed_job_has_a_red_bar() {
+    let mut r = green();
+    r.jobs[1].outcome = Outcome::Failed;
+    let html = chart(&r);
+    let red = |name: &str| row_of(&html, name).contains("bar bad");
+    assert_eq!([">tests<", ">plan<", ">lint<"].map(red), [true, false, false], "{html}");
+}
+
+#[test]
+fn the_head_says_how_it_stands_with_the_landing() {
+    let mut r = green();
+    let mut said = |end| {
+        let gap = Gap {
+            what: "other steps of the landing".into(),
+            why: crate::shown::safe(&paddock_run::mask::Secrets::default(), &crate::runs::landing_events::did_more(2)),
+        };
+        r.here = Here::Landing {
+            end,
+            steps: Vec::new(),
+            gaps: vec![gap],
+        };
+        whole(&r)
+    };
+    let body = said(LandingEnd::Goes);
+    assert!(body.contains("Its landing still goes on."), "{body}");
+    assert!(body.contains("2 lines of its events cannot be read"), "{body}");
+    let body = said(LandingEnd::NotKnown("cut-off".into()));
+    assert!(
+        body.contains(&format!("Whether it landed is {NOT_KNOWN}: <bdi>cut-off</bdi>")),
+        "{body}"
+    );
+    let body = said(LandingEnd::WentOn(8));
+    assert!(
+        body.contains("Finished in 10.0 min") && body.contains("The landing went on with run 8"),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_run_with_too_many_steps_says_that_some_are_left_out() {
+    const LEFT_OUT: &str = "some steps are left out here";
+    let mut r = green();
+    assert!(!whole(&r).contains(LEFT_OUT));
+    let step = |n: i64| Step {
+        name: "a step".into(),
+        outcome: Outcome::Passed,
+        started: Ok(Some(TEN + n * S)),
+        ended: Ok(Some(TEN + (n + 5) * S)),
+    };
+    for job in &mut r.jobs {
+        job.steps = (0..5000).map(step).collect();
+    }
+    assert!(whole(&r).contains(LEFT_OUT));
+}
+
+/// A job that never became its variants still has the workflow's own words in its name. The file for programs keeps them.
+#[test]
+fn a_job_without_its_variants_is_called_by_its_plain_name() {
+    let of = |name: &'static str| head::name_of(&job(name, Outcome::Passed)).as_str().to_string();
+    assert_eq!(of("app ${{ matrix.app }} (${{ matrix.os }})"), "app (all its variants)");
+    assert_eq!(of("crate (${{ matrix.os }}${{ matrix.part_label }})"), "crate (all its variants)");
+    assert_eq!(of("crate (windows-latest)"), "crate (windows-latest)");
+    assert_eq!(of("${{ matrix.app }}"), "${{ matrix.app }}");
 }

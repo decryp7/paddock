@@ -26,6 +26,16 @@ fn the_clock_has_at_most_six_marks_and_at_least_one_at_every_length() {
         assert!((1..=6).contains(&ticks.len()), "{long} s: {} marks", ticks.len());
         assert!(ticks.iter().all(|t| s.from < *t && *t < s.to && t % (10 * SECOND) == 0), "{long} s");
     }
+    let said = |s: Scale| -> Vec<String> {
+        let text = super::super::sample::drawn(&ticks(s));
+        text.split('<')
+            .filter_map(|t| t.split_once('>'))
+            .map(|(_, t)| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect()
+    };
+    assert_eq!(said(scale(0, 49)), ["10:00:10", "10:00:20", "10:00:30", "10:00:40"]);
+    assert_eq!(said(scale(0, 700)), ["10:02", "10:04", "10:06", "10:08", "10:10"]);
     let minutes: Vec<i64> = scale(0, 1320).ticks().iter().map(|t| (t - TEN) / MINUTE).collect();
     assert_eq!(minutes, [5, 10, 15, 20]);
 }
@@ -55,4 +65,52 @@ fn the_pieces_of_a_time_are_as_long_as_the_whole() {
 fn a_length_in_a_column_has_minutes_and_seconds() {
     let said = [0, 9, 390, 3729].map(|s| short(s * SECOND));
     assert_eq!(said, ["0:00", "0:09", "6:30", "1:02:09"]);
+}
+
+/// The names of the landing's steps are the landing's; the page only has the words for them.
+#[test]
+fn every_step_of_a_landing_has_its_words() {
+    use crate::land::Step as Of;
+    let all = [
+        Of::Preflight,
+        Of::Fetch,
+        Of::Head,
+        Of::Prepare,
+        Of::MergeMain,
+        Of::TreeTool,
+        Of::Prerequisites,
+        Of::MergeCheck,
+        Of::NumberRules,
+        Of::ReleaseGrowth,
+        Of::PushCheck,
+        Of::PushBranch,
+        Of::Overlap,
+        Of::Verdict,
+        Of::Round,
+        Of::Dispatch,
+        Of::CancelRun,
+        Of::Wait,
+        Of::Rerun,
+        Of::Rule54Gates,
+        Of::Rule54,
+        Of::NightlyHold,
+        Of::LandingHeld,
+        Of::PushMain,
+        Of::Confirm,
+        Of::FixItems,
+        Of::Front,
+        Of::Clean,
+        Of::Leftovers,
+    ];
+    for step in all {
+        let name: Shown = step.name().into();
+        assert_ne!(landing_step(&name), said(&name), "{name}");
+    }
+    assert_eq!(
+        landing_step(&"new-one".into()),
+        said(&"new-one".into()),
+        "a step without words keeps its name"
+    );
+    let read = [crate::runs::landing_events::VERDICT, crate::runs::landing_events::WAIT];
+    assert_eq!(read, [Of::Verdict.name(), Of::Wait.name()]);
 }
