@@ -4,10 +4,11 @@ use crate::cmd::{Flow, Io};
 use crate::runs::page::{self, summary};
 use crate::runs::{read, report_file};
 use crate::shown::{Shown, safe};
-use crate::wait::CurlHttp;
+use crate::wait::CurlUntil;
 use paddock_cli::{CliError, Exit, Report};
 use paddock_run::mask::Secrets;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 /// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
 #[allow(dead_code)]
 pub const ORDER: u32 = 426;
@@ -16,6 +17,9 @@ pub const ORDER: u32 = 426;
 const PAGE: &str = "run-page.html";
 /// For so many days the two files are kept, or for as long as the server allows, whichever is less: as long as the run itself.
 const DAYS: u32 = 400;
+/// All the reading together takes at most this long. The job that makes the page ends after 10 minutes, and by then the page has to be sent,
+/// with what was read and the names of the rest.
+const READING: Duration = Duration::from_secs(4 * 60);
 
 /// Makes the page of one CI run, and beside it the same as a file for programs.
 ///
@@ -92,7 +96,7 @@ fn make(a: &Args, secrets: Secrets) -> Result<Made, String> {
     let token = token().map_err(|e| e.to_string())?;
     let root = crate::ci_runs::root_here().ok_or("not inside a checkout of the repository")?;
     let settings = crate::run_settings::Settings::read(&root)?;
-    let mut http = CurlHttp;
+    let mut http = CurlUntil::after(READING);
     let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
     let place = read::Place {
         server: &a.server,
