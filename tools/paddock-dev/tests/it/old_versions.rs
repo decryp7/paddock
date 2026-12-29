@@ -122,7 +122,7 @@ fn reads_succeed(clone: &Path) -> Vec<(Vec<String>, bool)> {
     let base = git(clone, &["merge-base", "HEAD", "origin/main"]);
     let reads: Vec<Vec<String>> = vec![
         vec!["log".into(), "-p".into(), "-U0".into(), "origin/main..HEAD".into()],
-        vec!["diff".into(), "-M".into(), base.clone(), "HEAD".into()],
+        vec!["diff".into(), "--no-ext-diff".into(), "-M".into(), base.clone(), "HEAD".into()],
         vec!["show".into(), format!("{base}:docs/gates.toml")],
         vec!["show".into(), format!("{base}:big.txt")],
     ];
