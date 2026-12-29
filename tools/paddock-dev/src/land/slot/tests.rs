@@ -244,6 +244,26 @@ fn the_record_is_written_before_the_switch_and_a_killed_landing_leaves_a_slot_th
     assert_eq!(judge(Some(&rec), &tree), Ok(()));
 }
 
+/// The switch deletes the new files that nobody named. So when one of git's two lists broke off, which files are there is not known.
+#[test]
+fn a_list_of_new_files_that_broke_off_is_no_tree() {
+    let f = fixture();
+    let path = f.make(1, &f.a);
+    std::fs::write(path.join("kept.txt"), "the only copy").unwrap();
+    std::fs::write(path.join("late.txt"), "the only copy").unwrap();
+    let git = SlotGit::new(&path, Vec::new());
+    let said = || git.git.uncommitted_told(&[], &["--untracked-files=all"]).unwrap();
+    let files = || untracked_in(&git).unwrap();
+    assert_eq!(files(), ["kept.txt", "late.txt"]);
+    assert_eq!(tree_from(&git, said(), files()).unwrap().untracked, files(), "whole lists agree");
+    let why = tree_from(&git, said(), files()[..1].to_vec()).unwrap_err();
+    assert!(why.contains("git status names 2 and git ls-files 1"), "{why}");
+    // By its name: on Windows files with other line endings can stand in the list too.
+    let short = said().into_iter().filter(|e| !e.ends_with("late.txt")).collect();
+    let why = tree_from(&git, short, files()).unwrap_err();
+    assert!(why.contains("git status names 1 and git ls-files 2"), "{why}");
+}
+
 /// A look that failed is not "no merge": the slot is left alone, the reason names the file, and the next slot is used. A link to itself can
 /// be followed by nobody, root included.
 #[cfg(unix)]
@@ -287,6 +307,21 @@ fn a_slot_someone_worked_in_is_skipped_with_the_reason_and_nothing_in_it_is_touc
         "an untracked file is not cleaned in a slot that was skipped"
     );
     assert_eq!(git_in(&path, &["rev-parse", "HEAD"]), f.a, "not switched");
+}
+
+/// Git goes over a changed file that it was told not to look at, and the switch would write over it.
+#[test]
+fn a_changed_file_that_git_was_told_not_to_look_at_makes_the_slot_foreign() {
+    let f = fixture();
+    git_in(&f.main, &["config", SETTING, "1"]);
+    let path = f.make(1, &f.a);
+    f.write_record(1, State::Ended, "earlier", &f.a, &[]);
+    git_in(&path, &["update-index", "--assume-unchanged", "a.txt"]);
+    std::fs::write(path.join("a.txt"), "the only copy").unwrap();
+    assert_eq!(git_in(&path, &["status", "--porcelain"]), "", "the control: git says nothing");
+    let why = busy_of(f.claim("next", &f.b));
+    assert!(why[0].contains("tracked files in it are changed: M a.txt"), "{why:?}");
+    assert_eq!(std::fs::read_to_string(path.join("a.txt")).unwrap(), "the only copy");
 }
 
 #[test]

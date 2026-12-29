@@ -427,8 +427,16 @@ pub fn clean_reverts(root: &std::path::Path, from: &str, to: &str) -> Result<Opt
             if parents(&x)? < 2 {
                 continue;
             }
-            let merged_diff = git.text(&["diff", "--binary", "--no-color", &format!("{x}^1"), &x])?;
-            let put_back_diff = git.text(&["diff", "--binary", "--no-color", c, &undone])?;
+            let merged_diff = git.text(&[
+                "diff",
+                "--binary",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                &format!("{x}^1"),
+                &x,
+            ])?;
+            let put_back_diff = git.text(&["diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", c, &undone])?;
             let (merged, put_back) = (changed_lines(&merged_diff), changed_lines(&put_back_diff));
             if !merged.is_empty() && merged == put_back {
                 clean = Some(x);

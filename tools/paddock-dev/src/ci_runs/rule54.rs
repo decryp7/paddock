@@ -41,9 +41,10 @@ pub use proof::Proof;
 pub use real::{active_tree, rerun_failed_jobs};
 
 use super::client::{Client, TimedJob};
+use super::dispatch::{Enough, FoundRuns, Token};
 pub use super::step_log::first_error;
 use crate::job_outcome::JobOutcome;
-use crate::queue::ports::Sent;
+use crate::queue::real::Posted;
 use clap::Args;
 use paddock_ci_config::jobs::triggers;
 use paddock_cli::{CliError, Exit, Report};
@@ -919,8 +920,11 @@ pub fn dispatch_inputs(t: &Target, gates: bool) -> Vec<(String, String)> {
 
 /// What [`execute`] needs from the world: the real ones are in `real.rs`, a test's are a script.
 pub trait Ports {
-    /// Dispatches `t` on `git_ref` (with `gates` when it takes them) and holds the run it started.
-    fn dispatch(&mut self, t: &Target, git_ref: &str, gates: bool) -> Sent;
+    /// Dispatches `t` on `git_ref` (with `gates` when it takes them): the token its run is found by.
+    fn dispatch(&mut self, t: &Target, git_ref: &str, gates: bool) -> Posted;
+    /// Looks for the runs of these dispatches. With [`Enough::All`] it gives back after a few minutes what it has by then; with
+    /// [`Enough::One`] it goes on until one is found or `--max` is over.
+    fn find(&mut self, wanted: &[Token], enough: Enough) -> Result<FoundRuns, String>;
     /// Waits for `run` to finish, for at most `within` (what is left of the one `--max` of the whole wait phase).
     fn wait(&mut self, run: u64, within: std::time::Duration) -> Waited;
     /// Time since the command started, on a monotonic clock ([`execute`] sets the one deadline of the wait phase from it; a test's is
@@ -936,14 +940,14 @@ pub trait Ports {
     fn sent(&mut self, _t: &Target, _run: u64, _gates: bool) {}
 }
 
-/// Runs the targets at once (user decision 381): every target is dispatched first, in the declared order (`last`: Pitcrew), and its run
-/// id held; then each held run is waited on, read, and rerun at most once for an infra fault. The runs of one throwaway ref are one
+/// Runs the targets at once (user decision 381): every target is dispatched first, in the declared order (`last`: Pitcrew); then their runs
+/// are looked for together, and each one found is waited on, read, and rerun at most once for an infra fault. The runs of one throwaway ref are one
 /// integration branch's CI (ER-24): the dispatcher waits for no run on a runner (decision 783), so a later dispatch never waits for an
 /// earlier app's run. The slowest app, not the sum, sets the time. Rows keep the targets' order.
 ///
-/// `max` is ONE deadline for the whole wait phase (least astonishment): set once when the last dispatch is sent, each later wait gets
-/// only what is left, and a run reached after the deadline is `not measured` without another wait. Stalled runs end at `max`, never at
-/// apps x `max`.
+/// `max` is ONE deadline for the whole command (least astonishment): each wait gets only what is left, and a run reached after the deadline
+/// is `not measured` without another wait. Stalled runs end at `max`, never at apps x `max`. A run that the server never lists holds up no
+/// other: it is looked for again when the ones that were found are done.
 #[allow(clippy::too_many_arguments)]
 pub fn execute(
     targets: &[Target],
@@ -955,83 +959,134 @@ pub fn execute(
     log: &mut dyn Write,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
+    let mut missing: Vec<(usize, Token)> = Vec::new();
     // Phase 1. per-item: one release run per reached app is the command's job.
     for t in targets {
         let mut row = Row::new(&t.app, Some(&t.workflow), Verdict::NotMeasured("not started".into()));
         row.gates = t.gates_on(gates);
         paddock_cli::note(log, &format!("rule54: {}: dispatching {} on {git_ref}", t.app, t.workflow));
         match ports.dispatch(t, git_ref, gates && t.takes_gates) {
-            Sent::Yes { run } => {
-                row.run = Some(run);
-                paddock_cli::note(log, &format!("rule54: {}: run {run}", t.app));
-                ports.sent(t, run, row.gates);
-            }
-            Sent::Busy(why) => row.verdict = Verdict::NotMeasured(format!("not dispatched: the runner stayed busy ({why})")),
-            Sent::Refused { why, .. } => row.verdict = Verdict::NotMeasured(format!("not dispatched: {why}")),
-            Sent::Lost(why) => {
-                row.verdict = Verdict::NotMeasured(format!("dispatched but its run was not found ({why}); do not dispatch it again"))
-            }
+            Posted::Sent(token) => missing.push((rows.len(), token)),
+            Posted::Busy(why) => row.verdict = Verdict::NotMeasured(format!("not dispatched: the runner stayed busy ({why})")),
+            Posted::Refused { why, .. } => row.verdict = Verdict::NotMeasured(format!("not dispatched: {why}")),
         }
         rows.push(row);
     }
-    // Phase 2. per-item: each held run id is waited on through its handle (ER-51); the runs already run side by side.
-    let deadline = ports.elapsed() + max;
-    for (row, t) in rows.iter_mut().zip(targets) {
-        let Some(run) = row.run else { continue };
-        let mut rerun_done = false;
-        row.verdict = loop {
-            let left = deadline.saturating_sub(ports.elapsed());
-            if left.is_zero() {
-                break Verdict::NotMeasured(format!(
-                    "run {run} did not finish within --max {} (one deadline for every run)",
-                    crate::wait::fmt_duration(max)
-                ));
+    // Phase 2: the runs that were found, then again what is still missing.
+    let mut enough = Enough::All;
+    let mut seen = "no time was left to look for it".to_string();
+    while !missing.is_empty() && ports.elapsed() < max {
+        let wanted: Vec<Token> = missing.iter().map(|(_, token)| token.clone()).collect();
+        let found = match ports.find(&wanted, enough) {
+            Ok(found) => found,
+            Err(why) => {
+                seen = why;
+                break;
             }
-            if let Waited::Unfinished(last) = ports.wait(run, left) {
-                break Verdict::NotMeasured(format!("run {run} did not finish: {last}"));
-            }
-            let read = match ports.read(run) {
-                Ok(r) => r,
-                Err(e) => break Verdict::NotMeasured(format!("run {run} could not be read: {e}")),
-            };
-            let verdict = judge(&read, t, gates, register);
-            if matches!(verdict, Verdict::Red { .. }) && !rerun_done && infra_only(&read, &t.app, register) {
-                rerun_done = true;
-                let why = read
-                    .failed
-                    .iter()
-                    .find_map(|j| j.fault.is_infra().then(|| j.fault.to_string()))
-                    .unwrap_or_default();
-                // A state mismatch (user decision 388) or a lost runner (393) on the run's one failed job: that job alone is rerun; any
-                // other infra fault reruns the run's failed jobs, all of them infra.
-                let alone = match read.failed.as_slice() {
-                    [j] if j.fault.reruns_alone() => Some(j.id),
-                    _ => None,
-                };
-                let what = alone.map_or_else(|| "its failed jobs".to_string(), |id| format!("job {id} alone"));
-                paddock_cli::note(
-                    log,
-                    &format!(
-                        "rule54: {}: run {run} failed only on an infra fault ({why}); rerunning {what} once",
-                        t.app
-                    ),
-                );
-                if let Err(e) = ports.rerun_failed(run, read.attempt, alone) {
-                    break Verdict::NotMeasured(format!(
-                        "run {run} hit an infra fault ({why}) and the rerun could not be started: {e}"
-                    ));
-                }
-                row.reran = Some(why);
-                continue;
-            }
-            break verdict;
         };
-        paddock_cli::note(log, &format!("rule54: {}", row.line()));
+        seen = "no run showed it".into();
+        let mut runs = Vec::new();
+        missing.retain(|(at, token)| match found.get(&token.id) {
+            None => true,
+            Some(Ok(run)) => {
+                runs.push((*at, *run));
+                false
+            }
+            Some(Err(why)) => {
+                rows[*at].verdict = lost(token, why);
+                false
+            }
+        });
+        for (at, run) in &runs {
+            let (row, t) = (&mut rows[*at], &targets[*at]);
+            row.run = Some(*run);
+            paddock_cli::note(log, &format!("rule54: {}: run {run}", t.app));
+            ports.sent(t, *run, row.gates);
+        }
+        let none = runs.is_empty();
+        for (at, _) in runs {
+            wait_and_judge(&mut rows[at], &targets[at], gates, max, ports, register, log);
+        }
+        // Where the answer to the dispatch got lost there may be no run: some minutes are enough for those.
+        enough = match missing.iter().all(|(_, token)| token.doubt.is_some()) {
+            true if none => break,
+            true => Enough::All,
+            false => Enough::One,
+        };
+    }
+    for (at, token) in &missing {
+        rows[*at].verdict = lost(token, &seen);
     }
     for row in rows.iter().filter(|r| r.run.is_none()) {
         paddock_cli::note(log, &format!("rule54: {}", row.line()));
     }
     rows
+}
+
+fn lost(token: &Token, why: &str) -> Verdict {
+    Verdict::NotMeasured(format!("{}; do not dispatch it again", token.lost(why)))
+}
+
+/// Waits for the run of `row` through its handle (ER-51), reads it, and reruns it at most once for an infra fault. `max` is the command's.
+fn wait_and_judge(
+    row: &mut Row,
+    t: &Target,
+    gates: bool,
+    max: std::time::Duration,
+    ports: &mut dyn Ports,
+    register: &Register,
+    log: &mut dyn Write,
+) {
+    let Some(run) = row.run else { return };
+    let mut rerun_done = false;
+    row.verdict = loop {
+        let left = max.saturating_sub(ports.elapsed());
+        if left.is_zero() {
+            break Verdict::NotMeasured(format!(
+                "run {run} did not finish within --max {} (one deadline for every run)",
+                crate::wait::fmt_duration(max)
+            ));
+        }
+        if let Waited::Unfinished(last) = ports.wait(run, left) {
+            break Verdict::NotMeasured(format!("run {run} did not finish: {last}"));
+        }
+        let read = match ports.read(run) {
+            Ok(r) => r,
+            Err(e) => break Verdict::NotMeasured(format!("run {run} could not be read: {e}")),
+        };
+        let verdict = judge(&read, t, gates, register);
+        if matches!(verdict, Verdict::Red { .. }) && !rerun_done && infra_only(&read, &t.app, register) {
+            rerun_done = true;
+            let why = read
+                .failed
+                .iter()
+                .find_map(|j| j.fault.is_infra().then(|| j.fault.to_string()))
+                .unwrap_or_default();
+            // A state mismatch (user decision 388) or a lost runner (393) on the run's one failed job: that job alone is rerun; any
+            // other infra fault reruns the run's failed jobs, all of them infra.
+            let alone = match read.failed.as_slice() {
+                [j] if j.fault.reruns_alone() => Some(j.id),
+                _ => None,
+            };
+            let what = alone.map_or_else(|| "its failed jobs".to_string(), |id| format!("job {id} alone"));
+            paddock_cli::note(
+                log,
+                &format!(
+                    "rule54: {}: run {run} failed only on an infra fault ({why}); rerunning {what} once",
+                    t.app
+                ),
+            );
+            if let Err(e) = ports.rerun_failed(run, read.attempt, alone) {
+                break Verdict::NotMeasured(format!(
+                    "run {run} hit an infra fault ({why}) and the rerun could not be started: {e}"
+                ));
+            }
+            row.reran = Some(why);
+            continue;
+        }
+        break verdict;
+    };
+    paddock_cli::note(log, &format!("rule54: {}", row.line()));
 }
 
 // ---- what a landing asks ----

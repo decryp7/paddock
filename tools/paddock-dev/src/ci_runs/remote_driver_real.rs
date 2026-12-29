@@ -75,6 +75,7 @@ impl Ports for RealPorts {
     }
 
     fn dispatch(&mut self, gate_ref: &str, sha: &str, rows_json: &str, dispatch_id: &str, stop: &AtomicBool) -> Result<Sent, String> {
+        let mut begun = crate::wait::begin(self.max);
         let held = crate::queue::real::HeldDispatch {
             target: Target {
                 server: &self.server,
@@ -83,40 +84,41 @@ impl Ports for RealPorts {
             },
             root: &self.root,
             git_ref: gate_ref,
-            max_wait: self.max,
-            find_max: dispatch::FIND_MAX,
-            find_interval: dispatch::FIND_INTERVAL,
+            until: begun.until,
         };
         let inputs = vec![
             ("sha".to_string(), sha.to_string()),
             ("rows".to_string(), rows_json.to_string()),
             (dispatch::DISPATCH_ID.to_string(), dispatch_id.to_string()),
         ];
-        let mut http = CurlHttp;
-        let mut real = dispatch::system_clock();
         // The stop flag ends the busy-runner wait and the look for the run (the Cancel of the push reaches the dispatch, ER-18).
-        let mut clock = StopClock::new(&mut real, stop);
-        crate::queue::real::dispatch_held(&mut http, &held, WORKFLOW, &inputs, &mut clock, None, &mut std::io::stderr())
+        let mut clock = StopClock::new(&mut begun.clock, stop);
+        crate::queue::real::dispatch_held(&mut begun.http, &held, WORKFLOW, &inputs, &mut clock, None, &mut std::io::stderr())
     }
 
     fn find_run(&mut self, dispatch_id: &str) -> Result<Option<u64>, String> {
-        let mut http = CurlHttp;
-        let mut clock = dispatch::system_clock();
+        // clock: matter — whether a dispatch that is lost already shows up after all
+        let mut begun = crate::wait::begin(Duration::from_secs(20));
         let target = Target {
             server: &self.server,
             repo: &self.repo,
             token: &self.token,
         };
-        dispatch::find_run(
-            &mut http,
+        let token = dispatch::Token {
+            workflow: WORKFLOW.into(),
+            id: dispatch_id.into(),
+            doubt: None,
+        };
+        let found = dispatch::find_runs(
+            &mut begun.http,
             &target,
-            WORKFLOW,
-            dispatch_id,
-            &mut clock,
-            Duration::from_secs(20),
-            Duration::from_secs(5),
+            &[token],
+            dispatch::Enough::All,
+            &mut begun.clock,
+            begun.until,
             &mut std::io::stderr(),
-        )
+        );
+        found?.remove(dispatch_id).transpose()
     }
 
     fn wait(&mut self, run: u64, stop: &AtomicBool) -> Result<RunEnd, String> {

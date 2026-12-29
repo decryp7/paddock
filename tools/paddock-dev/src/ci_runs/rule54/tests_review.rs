@@ -6,6 +6,7 @@
 use super::tests::{MAX, TIP, checkout, git_in, no_history, read_shape, real_target, register, required, row, source_path, template};
 use super::*;
 use crate::ci_runs::testutil::Fake;
+use crate::queue::ports::Sent;
 use crate::queue::real::GitTrain;
 use std::path::Path;
 

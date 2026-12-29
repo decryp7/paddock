@@ -11,8 +11,8 @@
 //! `Limits::hang_guarded()`, `.stall(..)`, `LockWait`.
 //!
 //! Not seen: a time in a form of its own (`now > until`), one that an argument of a program holds (`curl --max-time`), the areas that are
-//! not listed, `Instant::now().checked_add(..)`, a pause times a count of tries, and a constant that goes to a function of our own
-//! (`find_run(.., FIND_MAX, ..)` in `ci_runs/dispatch.rs`): such a constant says why where it stands.
+//! not listed, `Instant::now().checked_add(..)`, a pause times a count of tries, and a constant that goes to a function of our own:
+//! such a constant says why where it stands.
 
 use super::super::jsre::rx;
 use super::super::lex::rust::{mask, production_lines};

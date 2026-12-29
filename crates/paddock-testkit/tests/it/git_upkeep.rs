@@ -1,18 +1,12 @@
-//! No git of a test tidies up in the background (roadmap 1886). `git commit`, `fetch` and the side that receives a push leave
+//! What every git of a test is told: no signing, and no tidying up in the background (roadmap 1886). `git commit`, `fetch` and the side that receives a push leave
 //! `git maintenance run --auto --detach` behind; it took folders of a template away while a test copied it (docs/lessons.md, 2026-12-29).
 
 use paddock_testkit::git_fixture::{copy_tree, lf_only, template_in};
 use std::path::Path;
 use std::process::Command;
 
-/// The settings that the root `.cargo/config.toml` gives every test.
-const FROM_CARGO: [&str; 5] = [
-    "GIT_CONFIG_COUNT",
-    "GIT_CONFIG_KEY_0",
-    "GIT_CONFIG_VALUE_0",
-    "GIT_CONFIG_KEY_1",
-    "GIT_CONFIG_VALUE_1",
-];
+/// How many settings the root `.cargo/config.toml` gives every test. Without it git reads none of them.
+const FROM_CARGO: &str = "GIT_CONFIG_COUNT";
 
 /// Plain git, as a test starts it that uses nothing of the kit.
 #[expect(
@@ -93,9 +87,7 @@ fn a_repository_of_a_template_gets_no_upkeep_from_any_git() {
     let (work, origin) = (copy.path().join("work"), copy.path().join("origin.git"));
     let alone = |at: &Path| {
         let mut git = git(at);
-        for name in FROM_CARGO {
-            git.env_remove(name);
-        }
+        git.env_remove(FROM_CARGO);
         git
     };
     for at in [&work, &origin] {
@@ -119,4 +111,40 @@ fn a_repository_of_a_template_gets_no_upkeep_from_any_git() {
             .arg(&origin)
             .arg("main:other")
     ));
+}
+
+/// Without the lines in `.cargo/config.toml` this is red: a person who signs their commits and merges only forwards could not run the tests.
+#[test]
+fn a_persons_own_settings_stop_no_commit_tag_or_merge_of_a_test() {
+    let d = paddock_testkit::tempdir();
+    let (home, work) = (d.path().join("home"), d.path().join("work"));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    let theirs = "[user]\n\tname = t\n\temail = t@example.invalid\n[commit]\n\tgpgSign = true\n[tag]\n\tgpgSign = true\n[gpg]\n\tprogram = no-such-gpg\n[merge]\n\tff = only\n";
+    std::fs::write(home.join(".gitconfig"), theirs).unwrap();
+    // Whether that person's git could do it, with what cargo gives a test or without.
+    let could = |cargo: bool, args: &[&str]| {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the git of a test that doesn't know the kit; the test waits for it"
+        )]
+        let mut git = Command::new("git");
+        git.arg("-C").arg(&work).args(args);
+        git.env("HOME", &home).env_remove("XDG_CONFIG_HOME");
+        if !cargo {
+            git.env_remove(FROM_CARGO);
+        }
+        git.output().unwrap().status.success()
+    };
+    let commit = ["commit", "-q", "--allow-empty", "-m", "one"];
+    let tag = ["tag", "-a", "-m", "one", "v1"];
+    let merge = ["merge", "-q", "--no-edit", "side"];
+    assert!(could(true, &["init", "-q", "-b", "main"]) && could(true, &commit));
+    assert!(could(true, &["checkout", "-q", "-b", "side"]) && could(true, &commit));
+    assert!(could(true, &["checkout", "-q", "main"]));
+    assert!(could(true, &["commit", "-q", "--allow-empty", "-m", "two"]));
+    for args in [&commit[..], &tag, &merge] {
+        assert!(!could(false, args), "the control: {args:?}");
+        assert!(could(true, args), "{args:?}");
+    }
 }

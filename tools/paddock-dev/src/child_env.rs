@@ -8,6 +8,17 @@ pub use paddock_env::secret_names::{NAMED, is_secret_name as is_secret};
 /// The variables and configuration a child must not see: the queue's tokens, git credentials, and any other variable whose name
 /// says it is a secret ([`is_secret`]). `parent` is the environment names of this process.
 pub fn scrub(cmd: &mut std::process::Command, parent: &[String]) {
+    scrub_secrets(cmd, parent);
+    // No credential helper or extra header from any git configuration the job brought.
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    cmd.env("GIT_CONFIG_GLOBAL", null)
+        .env("GIT_CONFIG_SYSTEM", null)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0");
+}
+
+/// Only the variables, for a git that has to read files as the person's own does (line endings, filters).
+pub fn scrub_secrets(cmd: &mut std::process::Command, parent: &[String]) {
     for name in parent {
         if is_secret(name) {
             cmd.env_remove(name);
@@ -16,12 +27,6 @@ pub fn scrub(cmd: &mut std::process::Command, parent: &[String]) {
     for n in NAMED {
         cmd.env_remove(n);
     }
-    // No credential helper or extra header from any git configuration the job brought.
-    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-    cmd.env("GIT_CONFIG_GLOBAL", null)
-        .env("GIT_CONFIG_SYSTEM", null)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0");
 }
 
 /// Variables a child of the push gate may see besides the base list (every gate but the rows of CI's own tests, which take CI's job

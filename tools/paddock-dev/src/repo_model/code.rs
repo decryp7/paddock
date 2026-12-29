@@ -247,6 +247,11 @@ impl CodeExtractor {
                 .into_iter()
                 .collect()
         };
+        if let Some(other) = found.iter().find(|f| !tracked.contains(*f)) {
+            return Err(format!(
+                "git grep named {other:?}, which is no file of this tree, so its answer cannot be read. Next: see what `git grep -l include_str` prints here"
+            ));
+        }
         self.memo.grepped(new.len());
         let mut out = Vec::new();
         for (i, f) in sources.iter().enumerate() {

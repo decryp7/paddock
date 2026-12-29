@@ -118,8 +118,8 @@ fn rows_with(repo: &Repo, base: &str, folders: Option<Result<Vec<PathBuf>, Strin
             Err("its checkout is not there".to_string())
         } else {
             git_at(Path::new(&w.path))
-                .text(&["status", "--porcelain"])
-                .map(|s| !s.trim().is_empty())
+                .uncommitted(&[])
+                .map(|lines| !lines.is_empty())
                 .map_err(|e| e.to_string())
         };
         let in_use = match &folders {
@@ -579,6 +579,11 @@ fn clean_rows(
             continue;
         }
         if dry_run {
+            if let Err(why) = crate::safe_remove::hidden_work(Path::new(&k)) {
+                text.push_str(&format!("keep {k} ({why})\n"));
+                kept.push(json!({"path": k, "reason": why}));
+                continue;
+            }
             let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, true, env);
             let released = r.life.filter(|l| landed.is_none() && l.releasable()).map(Life::describe);
             text.push_str(&format!(
@@ -944,6 +949,19 @@ mod tests {
         git(&main, &["worktree", "add", "--detach", "-q", wt.to_str().unwrap(), "HEAD"]);
         let repo = Repo::discover(&main).unwrap();
         (d, repo, wt)
+    }
+
+    /// This setting in the repository hides a new file from git's status. Git's own refusal, the second barrier: tests/it/worktree/list_clean.rs.
+    #[test]
+    fn a_setting_of_the_repository_hides_no_new_file_from_a_removal() {
+        let (_d, repo, wt) = repo_with_worktree("other");
+        std::fs::write(wt.join("only-here.txt"), "x").unwrap();
+        repo.git().text(&["config", "status.showUntrackedFiles", "no"]).unwrap();
+        let Err(super::super::pool::Kept(why)) = super::super::pool::remove(&repo, wt.to_str().unwrap(), None) else {
+            panic!("the worktree is gone");
+        };
+        assert!(why.contains("only-here.txt"), "{why}");
+        assert!(wt.join("only-here.txt").try_exists().unwrap());
     }
 
     fn caller() -> super::super::ops::Caller {

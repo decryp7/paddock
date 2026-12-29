@@ -58,7 +58,9 @@ impl CurlNet {
             return Err("the URL or the credential has a line break, which cannot be sent".into());
         }
         let mut child = paddock_proc::command("curl")
-            .args(["-q", "-sS", "--max-time", "15", "-K", "-"])
+            .args(["-q", "-sS", "-K", "-"])
+            .args(crate::download::SILENT_SERVER)
+            .args(["--connect-timeout", crate::download::CONNECT_TIMEOUT_SECS])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

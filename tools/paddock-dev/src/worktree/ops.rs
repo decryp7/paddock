@@ -794,6 +794,8 @@ pub fn drop_own(
                 not_in_use(&k, procs::process_folders())?;
             }
             if opts.dry_run {
+                crate::safe_remove::hidden_work(Path::new(&k))
+                    .map_err(|why| CliError::refused(format!("{k} would not be removed: {why}.")))?;
                 return Ok((k, None));
             }
             // The one removal (it holds the lane or slot lock): a lock that is lifted for it is put back when git refuses.

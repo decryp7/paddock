@@ -499,6 +499,24 @@ fn a_crate_changed_under_a_published_version_is_named_with_the_tag_that_publishe
     assert!(unbumped_text(None).unwrap().starts_with("not measured"));
 }
 
+/// A line that cannot be read is no crate less: the crate would count as one that was never published.
+#[test]
+fn an_answer_of_git_that_is_not_as_asked_is_an_error() {
+    use paddock_dev::packages::rules::crate_trees;
+    let trees = "040000 tree t1\tcrates/a\n";
+    let good = "v1:crates/Cargo.toml:[workspace]\nv1:crates/a/Cargo.toml:version = \"1.0.0\"\n";
+    let found = crate_trees(trees, good).unwrap();
+    assert_eq!(found["a"], ("1.0.0".to_string(), "t1".to_string()));
+    // Coloured, and with the number of the line in front of it.
+    for bad in [
+        "\u{1b}[35mv1:crates/a/Cargo.toml\u{1b}[m:version",
+        "v1:3:crates/a/Cargo.toml:version",
+        "nothing",
+    ] {
+        assert!(crate_trees(trees, bad).is_err(), "{bad:?}");
+    }
+}
+
 #[test]
 fn offline_and_unreachable_registries_decide_publish_with_that_reason() {
     assert_eq!(

@@ -53,6 +53,7 @@ kept! {
     LandFixNotes "land-fix-notes",
     DevToolCache "dev-tool-cache",
     DevSelfBuild "dev-self-build",
+    NewToolchain "new-toolchain",
     DepsCache "deps-cache",
     SccacheLocal "sccache-local",
     SccacheLauncher "sccache-launcher",

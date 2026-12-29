@@ -3,7 +3,9 @@ use super::real::{active_text, make_throwaway};
 use super::*;
 use crate::ci_runs::testutil::Fake;
 use crate::git::Git;
+use crate::queue::ports::Sent;
 use crate::queue::real::GitTrain;
+use crate::wait::Until;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
@@ -732,17 +734,56 @@ pub(super) struct Script {
     pub(super) clock: std::time::Duration,
     /// The time each wait was given.
     pub(super) given: Vec<std::time::Duration>,
+    /// The tokens of the dispatches whose run is not listed yet, with the search that finds it (`None`: none does).
+    pub(super) late: Vec<(String, Option<usize>)>,
+    /// The searches so far.
+    pub(super) searches: usize,
 }
 
 /// The `--max` the scripted runs are given.
 pub(super) const MAX: std::time::Duration = std::time::Duration::from_secs(3 * 3600);
 
 impl Ports for Script {
-    fn dispatch(&mut self, t: &Target, _git_ref: &str, gates: bool) -> Sent {
+    fn dispatch(&mut self, t: &Target, _git_ref: &str, gates: bool) -> Posted {
         self.calls += 1;
         self.dispatched.push((t.app.clone(), gates));
         self.order.push(format!("dispatch {}", t.app));
-        self.sent.pop_front().expect("a scripted dispatch")
+        let token = |id: String, doubt: Option<String>| {
+            Posted::Sent(Token {
+                workflow: t.workflow.clone(),
+                id,
+                doubt,
+            })
+        };
+        match self.sent.pop_front().expect("a scripted dispatch") {
+            Sent::Yes { run } => token(run.to_string(), None),
+            // "never": it is never listed. Else its answer got lost, and there may be no run.
+            Sent::Lost(why) => token(t.app.clone(), (why != "never").then_some(why)),
+            Sent::Busy(why) => Posted::Busy(why),
+            Sent::Refused { why, measured } => Posted::Refused { why, measured },
+        }
+    }
+    fn find(&mut self, wanted: &[Token], enough: Enough) -> Result<FoundRuns, String> {
+        self.calls += 1;
+        self.searches += 1;
+        self.order.push(format!("find {}", wanted.len()));
+        let mut found = FoundRuns::new();
+        for t in wanted {
+            let late = self.late.iter().find(|(id, _)| *id == t.id).map_or(Some(0), |(_, search)| *search);
+            if let Ok(run) = t.id.parse::<u64>()
+                && late.is_some_and(|search| search < self.searches)
+            {
+                found.insert(t.id.clone(), Ok(run));
+            }
+        }
+        let over = match enough {
+            Enough::All if found.len() == wanted.len() => self.clock,
+            Enough::All => self.clock + crate::wait::UNUSUAL_AFTER,
+            Enough::One if !found.is_empty() => self.clock,
+            Enough::One => MAX,
+        };
+        self.clock = over.min(MAX);
+        Ok(found)
     }
     fn wait(&mut self, run: u64, within: std::time::Duration) -> Waited {
         self.calls += 1;
@@ -827,8 +868,8 @@ fn every_app_is_dispatched_waited_and_read_in_order_one_at_a_time_and_a_green_ru
         "the run ids are held"
     );
     assert!(rows.iter().all(|r| r.verdict == Verdict::Green && r.reran.is_none()));
-    // Budget (rule 85): per app one dispatch, one wait, one read; no rerun, no extra look.
-    assert_eq!(s.calls, 6);
+    // Budget (rule 85): one search for all, and per app one dispatch, one wait, one read; no rerun, no extra look.
+    assert_eq!(s.calls, 7);
     assert_eq!(exit_of(&rows), Exit::Ok);
     assert_eq!(rows[0].line(), "dyno: green [run 11]");
 }
@@ -853,6 +894,7 @@ fn every_reached_app_is_dispatched_before_the_first_wait_and_each_held_run_is_th
             "dispatch dyno",
             "dispatch spotter",
             "dispatch pitcrew",
+            "find 3",
             "wait 31",
             "wait 32",
             "wait 33"
@@ -861,7 +903,54 @@ fn every_reached_app_is_dispatched_before_the_first_wait_and_each_held_run_is_th
     );
     assert_eq!(rows.iter().map(|r| r.run).collect::<Vec<_>>(), [Some(31), Some(32), Some(33)]);
     assert!(rows.iter().all(|r| r.verdict == Verdict::Green));
-    assert_eq!(s.calls, 9, "per app one dispatch, one wait, one read (rule 85)");
+    assert_eq!(s.calls, 10, "one search, and per app one dispatch, one wait, one read (rule 85)");
+}
+
+/// A run that the server doesn't list holds up no other: the others are waited for and judged first, then it is looked for again until the one
+/// end of the command.
+#[test]
+fn a_run_that_nobody_finds_blocks_no_other_app() {
+    let green = |runs: &[u64]| {
+        runs.iter()
+            .map(|r| read_of(*r, 1, "success", vec![], true))
+            .collect::<VecDeque<_>>()
+    };
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Lost("never".into()), Sent::Yes { run: 3 }]),
+        reads: green(&[3]),
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["dyno", "pitcrew"]);
+    assert_eq!(s.order, ["dispatch dyno", "dispatch pitcrew", "find 2", "wait 3", "find 1"]);
+    assert_eq!(rows[1].verdict, Verdict::Green);
+    let line = rows[0].line();
+    assert!(
+        line.contains("dispatch id dyno was not found") && line.contains("do not dispatch it again"),
+        "{line}"
+    );
+    assert_eq!(s.given, [MAX - crate::wait::UNUSUAL_AFTER], "what is left of the one --max");
+    assert_eq!(s.clock, MAX);
+    // One that is listed late still counts, and another late one is looked for after it.
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Yes { run: 1 }, Sent::Yes { run: 2 }, Sent::Yes { run: 3 }]),
+        reads: green(&[3, 1, 2]),
+        late: vec![("1".into(), Some(1)), ("2".into(), Some(2))],
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["dyno", "spotter", "pitcrew"]);
+    assert_eq!(s.order[3..], ["find 3", "wait 3", "find 2", "wait 1", "find 1", "wait 2"]);
+    assert!(rows.iter().all(|r| r.verdict == Verdict::Green), "{rows:?}");
+    // Where only an answer got lost there may be no run at all: some minutes are enough, and nothing is sent again.
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Lost("HTTP 502".into()), Sent::Yes { run: 3 }]),
+        reads: green(&[3]),
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["dyno", "pitcrew"]);
+    assert_eq!(s.clock, crate::wait::UNUSUAL_AFTER * 2, "{:?}", s.order);
+    assert_eq!(s.dispatched.len(), 2);
+    let line = rows[0].line();
+    assert!(line.contains("whether it was sent is not known (HTTP 502)"), "{line}");
 }
 
 #[test]
@@ -1041,7 +1130,7 @@ fn a_dispatch_that_did_not_start_a_known_run_is_not_measured_and_the_next_app_st
     let mut s = Script {
         sent: VecDeque::from([
             Sent::Busy("run 9 holds the Mac runner".into()),
-            Sent::Lost("no run showed it".into()),
+            Sent::Lost("never".into()),
             Sent::Refused {
                 why: "guard".into(),
                 measured: false,
@@ -1079,6 +1168,127 @@ fn the_exit_is_red_before_not_measured_before_ok_and_skipped_and_accepted_pass()
 
 // ---- the rerun call and the dry run ----
 
+#[derive(Default)]
+struct FakeClock(std::time::Duration);
+impl crate::wait::Clock for FakeClock {
+    fn elapsed(&self) -> std::time::Duration {
+        self.0
+    }
+    fn sleep(&mut self, d: std::time::Duration) {
+        self.0 += d;
+    }
+}
+
+/// The real searches and waits of the command: the first search is over after some minutes, everything else with the command, and nothing
+/// begins its `--max` anew.
+#[test]
+fn the_real_search_and_wait_end_with_the_command() {
+    use crate::ci_runs::rule54::real::HttpPorts;
+    let at = |step: &dyn Fn(&mut HttpPorts<'_>)| {
+        let mut fake = Fake::default();
+        fake.json(
+            "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs?event=workflow_dispatch&limit=50&page=1",
+            json!({"total_count": 0, "workflow_runs": []}),
+        );
+        fake.json(
+            "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/77",
+            json!({"id": 77, "status": "in_progress", "conclusion": "", "run_attempt": 1, "path": "dyno-release.yml@refs/heads/x"}),
+        );
+        let mut clock = FakeClock(MAX / 3);
+        step(&mut HttpPorts {
+            http: &mut fake,
+            server: "https://gitea.invalid",
+            repo: "example/paddock",
+            token: "t",
+            root: Path::new("."),
+            clock: &mut clock,
+            until: Until::test(MAX),
+            record: None,
+        });
+        clock.0
+    };
+    let wanted = [Token {
+        workflow: "dyno-release.yml".into(),
+        id: "0123456789abcdef.full".into(),
+        doubt: None,
+    }];
+    let find = |enough| at(&|p| assert!(p.find(&wanted, enough).unwrap().is_empty()));
+    assert_eq!(find(Enough::All), MAX / 3 + crate::wait::UNUSUAL_AFTER);
+    assert_eq!(find(Enough::One), MAX);
+    let wait = |within| at(&|p| assert!(matches!(p.wait(77, within), Waited::Unfinished(_))));
+    assert_eq!(wait(MAX / 3), MAX / 3 * 2);
+    assert_eq!(wait(MAX * 9), MAX);
+}
+
+/// A server that shows the next attempt from the look `shows` on, and gives `answer` to the question for the rerun.
+struct Reruns {
+    answer: Result<(), &'static str>,
+    shows: Option<usize>,
+    asked: usize,
+    looks: usize,
+}
+
+impl crate::http::Http for Reruns {
+    fn get_json(&mut self, _url: &str, _token: &str) -> Result<serde_json::Value, String> {
+        self.looks += 1;
+        let attempt = if self.shows.is_some_and(|at| self.looks >= at) { 2 } else { 1 };
+        Ok(json!({"id": 77, "status": "queued", "conclusion": "", "run_attempt": attempt, "path": "ci.yml@refs/heads/x"}))
+    }
+    fn post_json(&mut self, _url: &str, _token: &str, _body: &serde_json::Value) -> Result<serde_json::Value, String> {
+        self.asked += 1;
+        self.answer.map(|()| json!(null)).map_err(str::to_string)
+    }
+}
+
+/// The new attempt is looked for until the command's one last moment, however much of it was used before; a rerun is asked for once.
+#[test]
+fn a_rerun_is_seen_whenever_it_starts_until_the_commands_last_moment() {
+    const LOST: &str = "curl exited with exit status: 52: Empty reply from server";
+    const END: std::time::Duration = std::time::Duration::from_secs(60);
+    let go = |answer, shows, begun: u64, until| {
+        let mut http = Reruns {
+            answer,
+            shows,
+            asked: 0,
+            looks: 0,
+        };
+        let mut clock = FakeClock(std::time::Duration::from_secs(begun));
+        let r = rerun_failed_jobs(&mut http, "s", "o/r", "t", 77, 1, None, &mut clock, Until::test(until));
+        assert_eq!(http.asked, 1, "asked for once");
+        (r, clock.0.as_secs(), http.looks)
+    };
+    assert_eq!(go(Ok(()), Some(1), 0, END), (Ok(()), 0, 1), "at once");
+    // In a minute there are 44 looks, the last one at its end.
+    let (r, at, _) = go(Ok(()), Some(43), 0, END);
+    assert!(r.is_ok() && (57..60).contains(&at), "just before the end: {at}");
+    assert_eq!(go(Ok(()), Some(44), 0, END), (Ok(()), 60, 44), "at the end");
+    let (r, at, _) = go(Ok(()), Some(45), 0, END);
+    assert!(
+        r.unwrap_err().contains("did not show it within 1m") && at == 60,
+        "just after the end"
+    );
+    assert_eq!(go(Ok(()), Some(45), 0, END * 10).0, Ok(()), "with ten times the time");
+    let (r, at, _) = go(Ok(()), None, 20, END);
+    assert!(
+        r.unwrap_err().contains("within 40s") && at == 60,
+        "never, and 20 s were used before"
+    );
+    // The answer got lost: it may have started, and some minutes are enough to see it.
+    assert_eq!(go(Err(LOST), Some(3), 0, MAX).0, Ok(()));
+    let (r, at, _) = go(Err(LOST), None, 0, MAX);
+    let e = r.unwrap_err();
+    assert!(e.contains("is not known") && e.contains("Empty reply"), "{e}");
+    assert_eq!(at, crate::wait::UNUSUAL_AFTER.as_secs());
+    // A clear no is one.
+    let (r, _, looks) = go(
+        Err("curl exited with exit status: 22: The requested URL returned error: 409"),
+        Some(1),
+        0,
+        END,
+    );
+    assert!(r.is_err() && looks == 0);
+}
+
 #[test]
 fn the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only() {
     use crate::ci_runs::rule54::real::HttpPorts;
@@ -1094,8 +1304,8 @@ fn the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only() {
         repo: "example/paddock",
         token: "t",
         root: Path::new("."),
-        max: std::time::Duration::from_secs(5),
-        started: std::time::Instant::now(),
+        clock: &mut FakeClock::default(),
+        until: Until::test(MAX),
         record: None,
     };
     ports.rerun_failed(77, 1, None).unwrap();

@@ -324,7 +324,7 @@ impl Probe for Held<'_, '_> {
             Err(e)
                 if !self.slow_said && {
                     let policy = self.inner.policy();
-                    policy.outage_bound.is_some() && !(policy.permanent)(e) && !(policy.few_looks)(e)
+                    policy.outlasts && !(policy.permanent)(e) && !(policy.few_looks)(e)
                 } =>
             {
                 self.slow_said = true;

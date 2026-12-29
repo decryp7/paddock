@@ -251,7 +251,11 @@ function runToolchainStep(env, { toolchains = '', components = '', targets = '',
       `  "toolchain list") printf '${lines(toolchains)}\\n' ;;`,
       `  "component list") printf '${lines(components)}\\n' ;;`,
       `  "target list") printf '${lines(targets)}\\n' ;;`,
-      `  "toolchain install") echo "info: syncing channel updates" >&2; exit ${installRc} ;;`,
+      '  "show home") echo "$RUSTUP_HOME" ;;',
+      '  "show ") echo "Default host: h" ;;',
+      `  "toolchain install") echo "info: syncing channel updates" >&2; [ ${installRc} = 0 ] || exit ${installRc}`,
+      // What rustup writes last: without it no install was ever finished.
+      '    mkdir -p "$RUSTUP_HOME/toolchains/$3-h/lib/rustlib"; : >"$RUSTUP_HOME/toolchains/$3-h/lib/rustlib/multirust-channel-manifest.toml" ;;',
       'esac',
       'exit 0',
       '',
@@ -264,6 +268,7 @@ function runToolchainStep(env, { toolchains = '', components = '', targets = '',
     env: {
       PATH: `${join(dir, 'bin')}:/usr/bin:/bin`,
       HOME: dir,
+      RUSTUP_HOME: join(dir, 'rustup'),
       RUNNER_OS: 'Windows',
       TOOLCHAIN: 'stable',
       COMPONENTS: 'clippy rustfmt',
@@ -440,10 +445,10 @@ test('a failed toolchain install fails the step with a message that names the ca
   assert.equal(failed.status, 1, failed.out);
   assert.match(failed.out, /::error::rustup could not install the stable toolchain \(exit 1\)/);
   assert.doesNotMatch(failed.out, /NTSTATUS/);
-  // ER-26 (CI runs 8060, 8063): CI never uninstalls a toolchain (other jobs may be compiling with it); the error names the manual
-  // repair, done with no jobs running.
+  // ER-26 (CI runs 8060, 8063): CI never uninstalls a toolchain (other jobs may be compiling with it). A new one is made beside, so there
+  // is nothing to repair either.
   assert.doesNotMatch(failed.calls, /uninstall/);
-  assert.match(failed.out, /with no jobs running, run 'rustup toolchain uninstall stable'/);
+  assert.match(failed.out, /Nothing in \S+ was changed/);
   assert.equal((failed.out.match(/::error::/g) ?? []).length, 1, 'one error line (ER-27)');
 });
 

@@ -284,30 +284,6 @@ pub fn ignored_to_remove(ignored: &[String], provides: &[String]) -> Vec<String>
         .collect()
 }
 
-/// The unfinished operation of a checkout, from the files git keeps in its folder for it. `Err`: one of them could not be looked at.
-fn unfinished_in(git_dir: &Path) -> Result<Option<&'static str>, String> {
-    for (name, what) in [
-        ("MERGE_HEAD", "merge"),
-        ("rebase-merge", "rebase"),
-        ("rebase-apply", "rebase"),
-        ("CHERRY_PICK_HEAD", "cherry-pick"),
-        ("REVERT_HEAD", "revert"),
-    ] {
-        let file = git_dir.join(name);
-        match there(file.metadata()) {
-            There::Yes(_) => return Ok(Some(what)),
-            There::No => {}
-            There::NotKnown(e) => {
-                return Err(format!(
-                    "whether a {what} is unfinished in it is not known: {} cannot be looked at: {e}; give this user the right to look at it",
-                    file.display()
-                ));
-            }
-        }
-    }
-    Ok(None)
-}
-
 /// The untracked files of a checkout that are not ignored (one start, NUL separated so a name with a space or a quote is exact).
 fn untracked_in(git: &SlotGit) -> Result<Vec<String>, String> {
     let text = git
@@ -322,19 +298,38 @@ pub fn read_tree(path: &Path) -> Result<Tree, String> {
 }
 
 fn read_tree_with(git: &SlotGit) -> Result<Tree, String> {
+    let said = git
+        .git
+        .uncommitted_told(&settings_of(git), &["--untracked-files=all"])
+        .map_err(String::from)?;
+    tree_from(git, said, untracked_in(git)?)
+}
+
+fn settings_of(git: &SlotGit) -> Vec<&str> {
+    git.cfg.iter().flat_map(|c| ["-c", c.as_str()]).collect()
+}
+
+/// The tree, from git's two answers about new files: the entries of `git status` (`said`) and the list of `git ls-files` (`untracked`).
+/// A list that broke off without an error would hide a file from the judgement, and the switch deletes it: so the two must agree.
+fn tree_from(git: &SlotGit, said: Vec<String>, untracked: Vec<String>) -> Result<Tree, String> {
     let text = |args: &[&str]| git.text(args).map_err(|e| format!("git {}: {e}", args.join(" ")));
-    let head = text(&["rev-parse", "HEAD"])?.trim().to_string();
-    let dirty = text(&["status", "--porcelain", "--untracked-files=no"])?;
+    let is_new = |entry: &String| entry.starts_with("??");
+    let new = said.iter().filter(|e| is_new(e)).count();
+    if new != untracked.len() {
+        return Err(format!(
+            "which new files are in it is not known: git status names {new} and git ls-files {}",
+            untracked.len()
+        ));
+    }
+    let mut tracked_changed = said;
+    tracked_changed.extend(git.git.told_not_to_look(&settings_of(git), &[]).map_err(String::from)?);
+    tracked_changed.retain(|e| !is_new(e));
     let git_dir = text(&["rev-parse", "--absolute-git-dir"])?;
     Ok(Tree {
-        head,
-        tracked_changed: dirty
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .map(|l| l.trim().to_string())
-            .collect(),
-        unfinished: unfinished_in(Path::new(git_dir.trim()))?,
-        untracked: untracked_in(git)?,
+        head: text(&["rev-parse", "HEAD"])?.trim().to_string(),
+        tracked_changed: tracked_changed.iter().map(|l| l.trim().to_string()).collect(),
+        unfinished: crate::worktree::git::unfinished_in(Path::new(git_dir.trim()))?,
+        untracked,
     })
 }
 

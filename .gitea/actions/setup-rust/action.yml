@@ -93,9 +93,9 @@ runs:
           done
         fi
         # One install of a toolchain at a time per runner (a lock in RUSTUP_HOME, shared with ./dev's own install), then a check that
-        # rustc, cargo and the components really run; a half-installed or conflicted toolchain is uninstalled and installed again inside
-        # the lock (CI run 8060: two Windows jobs installed 1.100.0 at once and left cargo-clippy "not applicable"; ER-26). It prints the
-        # one ::error:: line with the cause and the next step itself.
+        # rustc, cargo and the components really run (CI run 8060: two Windows jobs installed 1.100.0 at once and left cargo-clippy "not
+        # applicable"; ER-26). A new toolchain comes to its place only when it is finished; none is ever removed. It prints the one
+        # ::error:: line with the cause and the next step itself.
         sh "$PADDOCK_DEV_SCRIPT" --install-toolchain "$TOOLCHAIN" "$COMPONENTS" "$TARGETS" || exit 1
         # no launcher: as above
         rustup default "$TOOLCHAIN"

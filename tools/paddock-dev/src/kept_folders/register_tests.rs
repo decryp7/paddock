@@ -18,6 +18,7 @@ pub const ELSEWHERE: &[(&str, &str, &str)] = &[
     // Hooks and scripts.
     ("recurring-guard", ".claude/hooks/recurring-guard.py", "NAME = \"recurring-guard\""),
     ("dev-self-build", "dev", "PADDOCK_DEV_TARGET_DIR"),
+    ("new-toolchain", "dev", "_ib=$RUSTUP_HOME/.paddock-new-$1"),
     ("run-latest", "scripts/run-latest.sh", "$common/paddock/run-latest"),
     (
         "windows-git-copy",

@@ -207,6 +207,42 @@ fn a_candidate_that_cannot_be_read_fails_the_adapter() {
     assert!(adapter(&["x/cli.mjs"]).extract(&files, &MemoryRead::new().with("a.rs", "")).is_ok());
 }
 
+/// git searches the whole tree when there are many sources. A name that is not among the tree's files is an answer that nobody can read, and
+/// not "this file reads nothing": with coloured names the graph once had no reader at all, and nothing said so.
+#[test]
+fn a_name_that_is_no_file_of_the_tree_fails_the_adapter() {
+    use paddock_repo_graph::model::extract::MemoryRead;
+    let d = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let mut c = paddock_testkit::TestCommand::new("git");
+        assert!(c.arg("-C").arg(d.path()).args(args).status().unwrap().success(), "{args:?}");
+    };
+    run(&["init", "-q"]);
+    for name in ["a.rs", "other.rs"] {
+        std::fs::write(d.path().join(name), "const W: &str = include_str!(\"w.txt\");\n").unwrap();
+    }
+    run(&["add", "."]);
+    let adapter = || CodeExtractor {
+        root: d.path().to_path_buf(),
+        cargo: Graph::new(),
+        npm: Graph::new(),
+        scripts: BTreeSet::new(),
+        rev: None,
+        spawned: Default::default(),
+        memo: Default::default(),
+        tests: Vec::new(),
+        dynamic: BTreeMap::new(),
+    };
+    // More than one command names, so that the whole tree is searched.
+    let mut files: Vec<String> = (0..=MAX_NAMED).map(|i| format!("quiet{i}.rs")).collect();
+    files.push("a.rs".into());
+    let read = MemoryRead::new().with("a.rs", "").with("other.rs", "");
+    let e = adapter().extract(&files, &read).unwrap_err();
+    assert!(e.reason.contains("\"other.rs\", which is no file of this tree"), "{e:?}");
+    files.push("other.rs".into());
+    assert!(adapter().extract(&files, &read).is_ok(), "the control: the tree's own files");
+}
+
 /// A code model over `m` with the given crates and test declarations (no CI scripts).
 fn model_of(
     m: &paddock_repo_graph::model::extract::MemoryRead,

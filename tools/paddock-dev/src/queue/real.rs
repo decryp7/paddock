@@ -1059,6 +1059,7 @@ impl Ci for GiteaCi<'_> {
     }
 
     fn dispatch(&mut self, workflow: &str, inputs: &[(String, String)]) -> Result<Sent, String> {
+        let mut begun = crate::wait::begin(self.max_wait);
         let d = HeldDispatch {
             target: dispatch::Target {
                 server: &self.server,
@@ -1067,11 +1068,8 @@ impl Ci for GiteaCi<'_> {
             },
             root: &self.root,
             git_ref: TRAIN_BRANCH,
-            max_wait: self.max_wait,
-            find_max: dispatch::FIND_MAX,
-            find_interval: dispatch::FIND_INTERVAL,
+            until: begun.until,
         };
-        let mut clock = dispatch::system_clock();
         let mut reach = crate::health::CurlReach;
         let mut health = crate::health::Health::new(crate::health::real_services(&self.server, "dispatch", false), &mut reach);
         dispatch_held(
@@ -1079,7 +1077,7 @@ impl Ci for GiteaCi<'_> {
             &d,
             workflow,
             inputs,
-            &mut clock,
+            &mut begun.clock,
             Some(&mut health),
             &mut std::io::stderr(),
         )
@@ -1111,16 +1109,28 @@ pub struct HeldDispatch<'a> {
     pub root: &'a Path,
     /// The branch to run on (the train branch, a member's scratch ref).
     pub git_ref: &'a str,
-    /// How long a dispatch waits for a busy runner.
-    pub max_wait: Duration,
-    /// How long the run that carries the dispatch's token is looked for ([`dispatch::FIND_MAX`]).
-    pub find_max: Duration,
-    /// How often it is looked for.
-    pub find_interval: Duration,
+    /// The caller's last moment, on its clock: for the wait for a runner and for the search of the run together.
+    pub until: crate::wait::Until,
+}
+
+/// What [`post_held`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Posted {
+    /// It was sent: its run is to be looked for by this token, and it is never sent again.
+    Sent(dispatch::Token),
+    /// Nothing was sent: a runner or the service is busy ([`Sent::Busy`]).
+    Busy(String),
+    /// Nothing was sent: see [`Sent::Refused`].
+    Refused {
+        /// What stands against it.
+        why: String,
+        /// See [`Sent::Refused`].
+        measured: bool,
+    },
 }
 
 /// The dispatch of the queue, the same path as `./dev ci dispatch`: the landing base, the dispatch guards ([`dispatch_guards::check_train`],
-/// with no override), a `dispatch_id` token, the wait for a free runner, the send, and the run that carries the token
+/// with no override), a `dispatch_id` token, the wait for a free runner, the send ([`post_held`]), and the run that carries the token
 /// ([`dispatch::find_run`]): the handle the tick records. A service that stays down or a busy runner is a busy answer (nothing sent).
 pub fn dispatch_held(
     http: &mut dyn Http,
@@ -1131,15 +1141,43 @@ pub fn dispatch_held(
     health: Option<&mut crate::health::Health<'_>>,
     log: &mut dyn std::io::Write,
 ) -> Result<Sent, String> {
+    let token = match post_held(http, d, workflow, inputs, clock, health, log)? {
+        Posted::Sent(token) => token,
+        Posted::Busy(why) => return Ok(Sent::Busy(why)),
+        Posted::Refused { why, measured } => return Ok(Sent::Refused { why, measured }),
+    };
+    Ok(match dispatch::find_run(http, &d.target, &token, clock, d.until, log) {
+        Ok(run) => Sent::Yes { run },
+        Err(why) => Sent::Lost(why),
+    })
+}
+
+/// [`dispatch_held`] up to the send. Whoever has several to send sends them all before it looks for the first run ([`dispatch::find_runs`]).
+pub fn post_held(
+    http: &mut dyn Http,
+    d: &HeldDispatch<'_>,
+    workflow: &str,
+    inputs: &[(String, String)],
+    clock: &mut dyn crate::wait::Clock,
+    health: Option<&mut crate::health::Health<'_>>,
+    log: &mut dyn std::io::Write,
+) -> Result<Posted, String> {
     // The landing dispatch (a full ci.yml run on the train) tests the train's diff from main's last complete commit (ADR 0117 WP-8).
     let inputs = crate::ci_runs::landing::with_real_landing_base(http, &d.target, d.root, workflow, d.git_ref, false, inputs.to_vec());
     let kv: Vec<String> = inputs.iter().map(|(k, v)| format!("{k}={v}")).collect();
     let local = dispatch::LocalLanding::of_repo(d.root.to_path_buf());
-    let mut req = dispatch::parse_request(workflow, d.git_ref, &kv, &format!("{}s", d.max_wait.as_secs().max(1)), None, local)?;
+    let mut req = dispatch::parse_request(
+        workflow,
+        d.git_ref,
+        &kv,
+        &format!("{}s", d.until.on_clock().as_secs().max(1)),
+        None,
+        local,
+    )?;
     let root = d.root.to_path_buf();
     let read = move |name: &str| dispatch::workflow_text(&root, name);
     if let Err(stop) = dispatch_guards::check_train(http, &d.target, d.root, &read, &req, Default::default(), log) {
-        return Ok(Sent::Refused {
+        return Ok(Posted::Refused {
             why: stop.message,
             measured: !stop.not_measured,
         });
@@ -1155,24 +1193,19 @@ pub fn dispatch_held(
     // ER-51: the other caller of the raw dispatch; the run it starts is found by its dispatch token below.
     #[expect(
         clippy::disallowed_methods,
-        reason = "dispatch_held holds the run it starts: find_run by the dispatch token"
+        reason = "its caller holds the run it starts: find_run or find_runs by the token it gives back"
     )]
     let sent = dispatch::run(http, &d.target, &req, &read, clock, log, health)?;
-    match sent {
-        dispatch::Dispatched::Yes { .. } => {}
-        dispatch::Dispatched::StillBusy { last } | dispatch::Dispatched::ServiceDown { last } => return Ok(Sent::Busy(last)),
-        dispatch::Dispatched::RunnerOffline { runners } => return Ok(Sent::Busy(format!("runner offline: {runners}"))),
-    }
-    Ok(
-        match dispatch::find_run(http, &d.target, workflow, &id, clock, d.find_max, d.find_interval, log) {
-            Ok(Some(run)) => Sent::Yes { run },
-            Ok(None) => Sent::Lost(format!(
-                "no run showed dispatch id {id} within {}",
-                crate::wait::fmt_duration(d.find_max)
-            )),
-            Err(e) => Sent::Lost(format!("the run with dispatch id {id} could not be found: {e}")),
-        },
-    )
+    let doubt = match sent {
+        dispatch::Dispatched::Yes { doubt, .. } => doubt,
+        dispatch::Dispatched::StillBusy { last } | dispatch::Dispatched::ServiceDown { last } => return Ok(Posted::Busy(last)),
+        dispatch::Dispatched::RunnerOffline { runners } => return Ok(Posted::Busy(format!("runner offline: {runners}"))),
+    };
+    Ok(Posted::Sent(dispatch::Token {
+        workflow: workflow.to_string(),
+        id,
+        doubt,
+    }))
 }
 
 /// The failures of a triaged run as the queue and `ci triage --members` blame them: the projects each row belongs to and, for a

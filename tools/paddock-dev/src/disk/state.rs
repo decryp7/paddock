@@ -169,6 +169,10 @@ fn git_facts(dir: &Path, rec: &Record, ctx: &Context) -> GitFacts {
         }
     };
     f.live = entry.locked.is_some() || owned || branch.starts_with("train/") || rec.owner.starts_with("integrator");
+    match git.uncommitted(&["--", ".", &format!(":(exclude){}", record::FILE)]) {
+        Ok(lines) => f.dirty = Some(!lines.is_empty()),
+        Err(why) => f.unread = f.unread.take().or_else(|| not_told(&why)),
+    }
     let unread = &mut f.unread;
     let mut ask = |args: &[&str]| match git.text(args) {
         Ok(text) => Some(text.trim().to_string()),
@@ -177,8 +181,6 @@ fn git_facts(dir: &Path, rec: &Record, ctx: &Context) -> GitFacts {
             None
         }
     };
-    let exclude = format!(":(exclude){}", record::FILE);
-    let dirty = ask(&["status", "--porcelain", "--untracked-files=normal", "--", ".", &exclude]);
     let unpushed = ask(&["rev-list", "--count", "HEAD", "--not", "--remotes"]);
     let merged = ask(&[
         "for-each-ref",
@@ -188,7 +190,6 @@ fn git_facts(dir: &Path, rec: &Record, ctx: &Context) -> GitFacts {
         "refs/remotes/origin/main",
         "refs/remotes/origin/train",
     ]);
-    f.dirty = dirty.map(|s| !s.is_empty());
     f.unpushed = unpushed.and_then(|s| s.parse::<u64>().ok()).map(|n| n > 0);
     f.merged = merged.map(|s| !s.is_empty());
     // Where they can't be read, the caller has said so (`Context`).

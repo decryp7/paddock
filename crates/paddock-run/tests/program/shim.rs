@@ -1026,7 +1026,7 @@ fn a_front_that_cannot_record_runs_the_real_tool_and_leaves_a_line() {
     });
 }
 
-/// The lines of the troubleshooting log about typed commands that are not on record.
+/// The lines of the troubleshooting log about typed commands whose record is missing or lacks its end.
 fn not_on_record(r: &Rig) -> String {
     let source = format!(
         "\"SourceContext\":\"{}\"",

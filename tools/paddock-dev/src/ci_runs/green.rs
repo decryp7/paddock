@@ -1018,7 +1018,7 @@ pub struct BaseSearch {
     pub refused: Vec<Refusal>,
 }
 
-/// What every stale-base warning starts with ([`BaseSearch::stale_warning`]): `./dev land` finds the line in a dispatch's output by it.
+/// What every stale-base warning starts with ([`BaseSearch::stale_warning`]). `./dev land` shows it, as every warning of a dispatch.
 pub const STALE_BASE_MARK: &str = "::warning::the landing base is ";
 
 impl BaseSearch {

@@ -180,6 +180,9 @@ package. The repro tests are cherry-picked from `test/live-loss-repros`. Days ar
   **Proposed amendment, 27 December 2026 (roadmap 1778):** it can, but such a lock counts inside one copy of Git only, and CI jobs use copies of their own. "Dead when we hold the kernel lock" then
   took over from a living owner (3 of 3, run 12774). So on Windows neither (1), (2) nor the `mkdir` record is used: the whole install runs under a lock that Windows keeps
   (`dev`, `toolchain_under_lock`), held by a program that lives as long as the install. macOS and Linux keep P6 as written.
+  **Proposed amendment, 29 December 2026 (roadmap 1855):** the wait has no end of its own any more and `PADDOCK_DEV_TOOLCHAIN_TIMEOUT` is gone: an install may take as long as it
+  takes, and a line each minute says who is waited for. Today's `::error::` is left for a lock folder that cannot be made, one in which no name can be written (it is taken
+  away again) and one that named nobody at 60 looks in a row: its run was cut off between the two steps, and nobody can say whether an install goes on, so it stays.
 - **Transition:** none to end: the `mkdir` record is the fallback without `perl`.
 - **Size:** 1 to 1.75 (guess).
 

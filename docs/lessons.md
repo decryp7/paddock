@@ -6370,3 +6370,49 @@ developer tool ships. Ten checks leave out a file named `*_tests.rs`, so they ha
 the file really is what its name says.
 
 **Enforced by:** C201, which asks how the compiler builds the file, in the whole tree.
+
+## A folder was "clean" because git had been told not to look (2026-12-29, roadmap 1855; ER-33)
+
+**What happened.** Before a worktree is deleted, git is asked whether something is left in it. A person's own settings, a mark on a file
+(`assume-unchanged`, `skip-worktree`), a file monitor and a filter that doesn't exist each make git answer "nothing", although a changed file lies
+there. An unfinished bisect, a stopped rebase, references of the worktree's own and a whole clone inside were not asked for at all.
+
+**What we learned.**
+- An empty answer means "nothing" only when the one who was asked could look. Say in the question which settings may not count, and ask separately
+  what git was told to leave out.
+- List what is proven harmless. A list of the dangerous things was too short in three reviews in a row.
+- Ask the folder itself what is asked of the folders inside it.
+- "It is on the server" is what this clone heard last. For a clone that a person made, that is no proof.
+
+**Enforced by:** the table in `tools/paddock-dev/src/safe_remove/cases.rs`, `tests/it/worktree/list_clean.rs`, and `git_env::git`, the one start of
+git, with its audit.
+
+## An install of the compiler that was cut off broke every later one (2026-12-29, roadmap 1855; ER-44)
+
+**What happened.** `./dev` ended an install after 15 minutes and then removed what was there. Rustup writes a toolchain straight into its place, so
+one that was cut off stays half made, and rustup itself then says "up to date". The removal could have hit an install that somebody else had
+just begun, because rustup has no lock.
+
+**What we learned.**
+- Don't repair a half-made thing afterwards; let none come into being. Make it beside, check it there, and move it in one step.
+- What was not made by us is not removed by us. The error names the one line that repairs it.
+- A stand-in for rustup that was kinder than rustup had hidden this: it never left anything half made. Measure the real program first.
+  It happened twice more in the repair: its compiler ran without a toolchain, and its failed install did not remove the folder, as the real one does.
+
+**Enforced by:** `tests/it/wrapper.rs` (`a_toolchain_comes_to_its_place_only_when_it_is_finished`, `what_is_there_already_is_never_removed` and
+their neighbours). The real rustup needs the network, so its proof is no kept test.
+
+## A `--max` that was handed on as a new time counted twice (2026-12-29, roadmap 1855; ER-32)
+
+**What happened.** Fixed times in the waits for the CI server were replaced by the caller's `--max`. Each step then began that time anew: the wait
+for a runner, the search for the run, the rerun. The program around it ended after one `--max`, so its own "do not dispatch again" never came out,
+and one run that nobody could find kept all other apps waiting.
+
+**What we learned.**
+- A maximum is a moment, not a duration. Make it once, where the setting is read, and hand on that moment.
+- Before a time is made longer, look at who waits outside it. That one gets some minutes more, so that the inner one can say why it ended.
+- Send all first, then look for all together. What can't be found holds up nothing else.
+- An answer that got lost doesn't say "not done". Look for the thing by its own mark, and never do it again blindly.
+
+**Enforced by:** `wait::Until`, which only `wait::begin` makes and which can only come sooner; `a_run_that_nobody_finds_blocks_no_other_app` and
+`a_dispatch_whose_answer_got_lost_is_not_known_and_never_sent_again`.

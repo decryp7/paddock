@@ -500,12 +500,12 @@ fn job_isolation_refuses_a_process_pattern_that_names_no_folder_of_the_job() {
 pub(crate) fn markdown_that_code_reads(root: &Path) -> BTreeSet<String> {
     // include_str!("rel.md") is resolved from its file; quoted repo paths ('docs/x.md', "apps/a/README.md") are taken as is.
     let pattern = r#"include_str!\("[^"]+\.md"\)|['"](docs|apps|crates|ui)/[A-Za-z0-9_./-]+\.md['"]"#;
-    let out = paddock_proc::command("git")
+    let out = paddock_dev::git_env::git()
         .current_dir(root)
         .args(["grep", "-E", pattern, "--", "*.rs", "*.mjs", "*.ts", "*.cjs"])
         .output()
         .unwrap();
-    let ls = paddock_proc::command("git").current_dir(root).args(["ls-files"]).output().unwrap();
+    let ls = paddock_dev::git_env::git().current_dir(root).args(["ls-files"]).output().unwrap();
     let tracked: BTreeSet<String> = String::from_utf8_lossy(&ls.stdout).lines().map(String::from).collect();
     let re = Regex::new(pattern).unwrap();
     let include = Regex::new(r#"include_str!\("([^"]+)"\)"#).unwrap();

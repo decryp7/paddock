@@ -13,13 +13,90 @@ use std::process::Command;
 /// Names of the variables that select a repository, work tree, index or object store (one list, with the planner's reader).
 pub use paddock_repo_graph::GIT_REPO_VARS as REPO_VARS;
 
-/// A `git` child with no repository-selecting variable of ours: the one way paddock-dev starts git (a bare `command("git")` is
+/// Variables that change what git answers and that no setting on the command line can take back: another program that prints the difference
+/// (difftastic is set up this way), its options, another reading of the paths we name, and another commit's file attributes.
+pub const ANSWER_VARS: [&str; 7] = [
+    "GIT_EXTERNAL_DIFF",
+    "GIT_DIFF_OPTS",
+    "GIT_LITERAL_PATHSPECS",
+    "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
+    "GIT_ATTR_SOURCE",
+];
+
+/// What no git of ours is given: [`REPO_VARS`] and [`ANSWER_VARS`].
+pub fn never_given() -> impl Iterator<Item = &'static str> {
+    REPO_VARS.into_iter().chain(ANSWER_VARS)
+}
+
+/// A `git` child with no repository-selecting variable of ours: the one way paddock-dev starts git itself (a bare `command("git")` is
 /// refused by the source check below, ER-21: the class "a hook's `GIT_DIR` reaches a `git -C <other folder>`" had four instances).
+///
+/// Two others start git and are told none of this: the planner's reader (`paddock_repo_graph::GitHistory`), which asks for names only and
+/// without renames, and `run` (`crates/paddock-run`: `program.rs`, `rules/copy.rs`, `rules/status.rs`).
 pub fn git() -> Command {
     let mut cmd = paddock_proc::command("git");
     remove_from(&mut cmd);
-    cmd.envs(NEVER_WAITS);
+    cmd.envs(NEVER_WAITS).args(plain_args());
     cmd
+}
+
+/// `program` as a child: [`git`] for git, any other as it is. For the places that start whatever program they are given.
+pub fn program(program: &str) -> Command {
+    if program == "git" { git() } else { paddock_proc::command(program) }
+}
+
+/// What a person or a repository can set in git that changes an answer this tool reads, each at the value git has without it. Every git
+/// that paddock-dev starts itself is told these first ([`git`], [`crate::ci_tool::ToolCall`]); what a caller asks for behind them wins.
+///
+/// Example: with `color.ui = always` the names that `git grep -l` prints carry colours, no file has such a name, and the planner's graph had
+/// no reader at all. Measured with git 2.98 over the forms in the test below; each of these changed at least one of them.
+///
+/// `diff.external` has no neutral value, so a `git diff` whose lines are read says `--no-ext-diff --no-textconv` ([`crate::git_diff::DIFF_FLAGS`]).
+pub const PLAIN: [&str; 20] = [
+    // `grep -l`, `diff`, `branch`, `status --short` with `always`: escape codes in the names and lines. No file has such a name, so the
+    // planner found no reader of anything. `color.ui` alone is not enough, because the narrower key wins.
+    "color.ui=false",
+    "color.grep=false",
+    "color.diff=false",
+    "color.branch=false",
+    "color.status=false",
+    // `grep -n` with `true`: one more number in the line, and the roadmap's search dropped every line.
+    "grep.column=false",
+    // `grep` with `true`: a number in front of the text.
+    "grep.lineNumber=false",
+    // `grep` with `fixed`: the pattern is taken for the text itself, and nothing is found. `basic` is git's own, and with it
+    // `grep.extendedRegexp` counts for nothing.
+    "grep.patternType=basic",
+    // `status`, `diff` with a file monitor that says "nothing changed": a changed file and a new one are left out. Git looks by itself.
+    "core.fsmonitor=false",
+    // `branch`, `tag` with `always`: many names in one line. It wins over `column.branch` and `column.tag`.
+    "column.ui=never",
+    // `log --format=...` with `true`: "Good signature" and the key stand before each answer.
+    "log.showSignature=false",
+    // `log --name-only` with `false`: the first commit names no files, so nobody sees what it added.
+    "log.showRoot=true",
+    // `log --format=%s` with another one: bytes that are no UTF-8.
+    "i18n.logOutputEncoding=UTF-8",
+    // `diff --name-status` and `log --name-only` with `false` or `copies`: a moved file is a deleted and a new one, or a copy.
+    "diff.renames=true",
+    // `diff --name-status` in a subfolder with `true`: only that folder, and names without it.
+    "diff.relative=false",
+    // `diff` and `log -p`: the names in the patch without `a/` and `b/`, or with other letters.
+    "diff.noprefix=false",
+    "diff.srcPrefix=a/",
+    "diff.dstPrefix=b/",
+    // `status --porcelain` with `false`: as `diff.renames`.
+    "status.renames=true",
+    // `status --porcelain` with `no`: a folder with a new file in it is clean, and `git worktree remove` deletes it
+    // (`a_setting_of_the_repository_takes_nothing_from_gits_own_refusal`).
+    "status.showUntrackedFiles=normal",
+];
+
+/// [`PLAIN`] as the first arguments of a git.
+pub fn plain_args() -> impl Iterator<Item = &'static str> {
+    PLAIN.into_iter().flat_map(|setting| ["-c", setting])
 }
 
 /// What keeps every git of ours from waiting for somebody: no question for a name or a password (nobody would see it, and git says itself
@@ -49,7 +126,7 @@ pub fn config_env(taken: usize, settings: impl IntoIterator<Item = (String, Stri
 
 /// Removes them from one child's environment.
 pub fn remove_from(cmd: &mut Command) {
-    for v in REPO_VARS {
+    for v in never_given() {
         cmd.env_remove(v);
     }
 }
@@ -143,6 +220,167 @@ mod tests {
         }
         let other = crate::ci_tool::ToolCall::new("npm").command(&none);
         assert!(!other.get_envs().any(|(k, _)| k == NEVER_WAITS[0].0));
+    }
+
+    /// Every setting of [`PLAIN`], as a person could have it: a plain git answers differently then, and ours as if it were not there.
+    #[test]
+    fn a_persons_settings_change_no_answer_of_ours() {
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path().join("repo");
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        // One home for each setting, and one without any.
+        let plain = |home: &str, folder: &str, args: &[&str]| {
+            let mut c = paddock_testkit::TestCommand::new_in("git", &d.path().join(home));
+            let out = c.current_dir(repo.join(folder)).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            out.stdout
+        };
+        let make = |args: &[&str]| drop(plain("no-setting", "", args));
+        make(&["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("sub/a.txt"), "token \u{fc}\n".repeat(9)).unwrap();
+        make(&["add", "."]);
+        make(&["commit", "-q", "-m", "one \u{fc}"]);
+        make(&["branch", "second"]);
+        make(&["mv", "sub/a.txt", "b.txt"]);
+        std::fs::write(repo.join("untracked"), "").unwrap();
+        let log = ["log", "-1", "--format=%s"];
+        let changed = ["diff", "--name-status", "HEAD"];
+        let status = ["status", "--porcelain"];
+        let text = ["diff", "--no-color", "HEAD"];
+        #[rustfmt::skip]
+        let mut table: Vec<(&str, &str, &str, &[&str])> = vec![
+            ("color.ui", "always", "", &["grep", "-l", "token"]),
+            ("color.grep", "always", "", &["grep", "-l", "token"]),
+            ("color.diff", "always", "", &["diff", "HEAD"]),
+            ("color.branch", "always", "", &["branch"]),
+            ("color.status", "always", "", &["status", "--short"]),
+            ("grep.column", "true", "", &["grep", "-n", "token"]),
+            ("grep.lineNumber", "true", "", &["grep", "token"]),
+            ("grep.patternType", "fixed", "", &["grep", "-o", "-e", "tok.n", "-e", "k"]),
+            ("column.ui", "always", "", &["branch"]),
+            ("log.showRoot", "false", "", &["log", "--name-only", "--format=%s"]),
+            ("i18n.logOutputEncoding", "ISO-8859-1", "", &log),
+            ("diff.renames", "false", "", &changed),
+            ("diff.relative", "true", "sub", &changed),
+            ("diff.noprefix", "true", "", &text),
+            ("diff.srcPrefix", "x/", "", &text),
+            ("diff.dstPrefix", "y/", "", &text),
+            ("status.renames", "false", "", &status),
+            ("status.showUntrackedFiles", "no", "", &status),
+        ];
+        // The words about a signature come from a program that is named here; git for Windows starts no script by its path alone.
+        let gpg = d.path().join("gpg");
+        if cfg!(unix) {
+            let says = "#!/bin/sh\ncat >/dev/null\necho 'Good signature' >&2\necho '[GNUPG:] GOODSIG 1 t'\n";
+            paddock_testkit::exe::write_program(&gpg, says).unwrap();
+            let commit = String::from_utf8(plain("no-setting", "", &["cat-file", "-p", "HEAD"])).unwrap();
+            let (head, message) = commit.split_once("\n\n").unwrap();
+            let seal = "gpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----";
+            std::fs::write(d.path().join("commit"), format!("{head}\n{seal}\n\n{message}")).unwrap();
+            let file = d.path().join("commit").display().to_string();
+            let signed = String::from_utf8(plain("no-setting", "", &["hash-object", "-w", "-t", "commit", &file])).unwrap();
+            make(&["tag", "signed", signed.trim()]);
+            table.push(("log.showSignature", "true", "", &["log", "-1", "--format=%s", "signed"]));
+        }
+        let told: std::collections::BTreeSet<&str> = PLAIN.iter().map(|s| s.split_once('=').unwrap().0).collect();
+        let tried: std::collections::BTreeSet<&str> = table.iter().map(|row| row.0).collect();
+        let left: Vec<_> = told
+            .symmetric_difference(&tried)
+            .filter(|k| **k != "core.fsmonitor" && (cfg!(unix) || **k != "log.showSignature"))
+            .collect();
+        assert!(left.is_empty(), "each has a row, the file monitor a test of its own: {left:?}");
+        for (n, (key, value, folder, args)) in table.into_iter().enumerate() {
+            let home = format!("home{n}");
+            let config = d.path().join(&home).join("home/.gitconfig");
+            std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+            let (section, name) = key.split_once('.').unwrap();
+            let (kit, gpg) = (paddock_testkit::process::GITCONFIG, gpg.display());
+            std::fs::write(&config, format!("{kit}[gpg]\n\tprogram = {gpg}\n[{section}]\n\t{name} = {value}\n")).unwrap();
+            let without = plain("no-setting", folder, args);
+            assert_ne!(plain(&home, folder, args), without, "the control: {key} changes git {args:?}");
+            let ours: Vec<&str> = plain_args().chain(args.iter().copied()).collect();
+            assert_eq!(
+                String::from_utf8_lossy(&plain(&home, folder, &ours)),
+                String::from_utf8_lossy(&without),
+                "{key}"
+            );
+        }
+    }
+
+    /// A file monitor that always says "nothing changed" hides a changed file from a plain git. Ours looks by itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_monitor_is_not_believed() {
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run = |args: &[&str]| {
+            let out = paddock_testkit::TestCommand::new_in("git", &d.path().join("home"))
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap()
+        };
+        run(&["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "old").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "one"]);
+        let quiet = d.path().join("quiet");
+        paddock_testkit::exe::write_program(&quiet, "#!/bin/sh\nprintf 'token\\0'\n").unwrap();
+        run(&["config", "core.fsmonitor", quiet.to_str().unwrap()]);
+        run(&["update-index", "--fsmonitor"]);
+        // The second look is the first one that relies on the monitor for every file.
+        run(&["status", "--porcelain"]);
+        run(&["status", "--porcelain"]);
+        std::fs::write(repo.join("a.txt"), "new, and longer").unwrap();
+        let status = ["status", "--porcelain"];
+        assert_eq!(run(&status), "", "the control: a plain git believes the monitor");
+        let ours: Vec<&str> = plain_args().chain(status).collect();
+        assert_eq!(run(&ours), " M a.txt\n");
+    }
+
+    /// Whoever starts git, by its name or as whatever program it was given, tells it [`PLAIN`] before the caller's own words.
+    #[test]
+    fn every_git_is_told_the_plain_settings_first() {
+        let call = crate::ci_tool::ToolCall::new("git").args(["grep", "x"]).command(&HashMap::new());
+        let mut named = git();
+        named.args(["grep", "x"]);
+        let mut any = program("git");
+        any.args(["grep", "x"]);
+        let words: Vec<&str> = plain_args().chain(["grep", "x"]).collect();
+        for cmd in [call, named, any] {
+            assert_eq!(cmd.get_args().collect::<Vec<_>>(), words);
+        }
+        assert_eq!(program("npm").get_args().count(), 0);
+        assert_eq!(crate::ci_tool::ToolCall::new("npm").command(&HashMap::new()).get_args().count(), 0);
+    }
+
+    /// Two parts start whatever program they are given. The git among them says itself what it was told.
+    #[test]
+    fn a_git_started_by_a_name_that_was_handed_on_is_told_them_too() {
+        use crate::input_hash::Exec;
+        use crate::packages::io::{Procs, RealProcs};
+        let d = tempfile::tempdir().unwrap();
+        let ask = ["config", "--get", "color.ui", "^false$"];
+        assert_eq!(crate::input_hash::Real.run("git", &ask, d.path(), None).unwrap().trim(), "false");
+        assert_eq!(RealProcs.capture("git", &ask, d.path()).unwrap().trim(), "false");
+        assert_eq!(RealProcs.run_env("git", &ask, d.path(), &[]).unwrap().code, 0);
+        RealProcs.run("git", &ask, d.path()).unwrap();
+    }
+
+    /// Whatever variable changes the answer, no git of ours has it, however it is started.
+    #[test]
+    fn no_git_of_ours_is_given_a_variable_that_changes_the_answer() {
+        let call = crate::ci_tool::ToolCall::new("git").command(&HashMap::from([("GIT_EXTERNAL_DIFF".into(), "x".into())]));
+        for name in ["GIT_DIR", "GIT_EXTERNAL_DIFF", "GIT_ATTR_SOURCE", "GIT_ICASE_PATHSPECS"] {
+            for cmd in [&git(), &call] {
+                let set = cmd.get_envs().find(|(k, _)| *k == name).map(|(_, v)| v);
+                assert!(!matches!(set, Some(Some(_))), "{name}");
+            }
+            assert_eq!(git().get_envs().find(|(k, _)| *k == name).map(|(_, v)| v), Some(None), "{name}");
+        }
     }
 
     #[test]

@@ -204,6 +204,8 @@ pub struct Git<'a> {
     /// Whether the child keeps the caller's environment and git configuration (a lookup that leaves the machine needs the user's
     /// own credentials); the default removes both ([`crate::child_env::scrub`]).
     own_environment: bool,
+    /// An index of our own in place of the checkout's ([`Git::work_a_delete_takes`]). This git keeps the person's settings, not the secrets.
+    index: Option<PathBuf>,
     /// Texts already read, by full object id and path: the detectors read the same file at the same revision more than once.
     texts: RefCell<HashMap<(String, String), Option<String>>>,
     /// Answers of the reads [`cacheable`] allows, by arguments: they depend only on immutable objects.
@@ -322,6 +324,7 @@ impl<'a> Git<'a> {
             max_output: MAX_OUTPUT,
             optional_locks: true,
             own_environment: false,
+            index: None,
             texts: RefCell::new(HashMap::new()),
             memo: RefCell::new(HashMap::new()),
             look: None,
@@ -447,7 +450,13 @@ impl<'a> Git<'a> {
     /// The git child of one call: stable output, hooks off, and none of the queue's credentials (`parent`: the names of this
     /// process's environment) - the merge check reads a merged tree that holds pull request code.
     pub(crate) fn command_for(&self, args: &[&str], parent: &[String]) -> std::process::Command {
-        git_command(&self.root, args, parent, self.optional_locks, self.own_environment)
+        let Some(index) = &self.index else {
+            return git_command(&self.root, args, parent, self.optional_locks, self.own_environment);
+        };
+        let mut cmd = git_command(&self.root, args, parent, self.optional_locks, true);
+        crate::child_env::scrub_secrets(&mut cmd, parent);
+        cmd.env("GIT_INDEX_FILE", index);
+        cmd
     }
 
     fn run(&self, args: &[&str], status_1_is_empty: bool) -> Result<Vec<u8>, GitError> {
@@ -516,6 +525,83 @@ impl<'a> Git<'a> {
     /// Standard output as text (lossy UTF-8).
     pub fn text(&self, args: &[&str]) -> Result<String, GitError> {
         self.bytes(args).map(|b| String::from_utf8_lossy(&b).into_owned())
+    }
+
+    /// What `git status` names in this checkout that is in no commit, one line for each. `within` narrows it. New files are named whatever the
+    /// repository's settings say, because [`crate::git_env::PLAIN`] says so to every git of ours.
+    ///
+    /// With `--branch` git always says at least where the checkout stands, so an answer without that line is no answer, and never "clean". Nor
+    /// is one with words on the error output: that is where git names a folder it could not look into, and then ends well.
+    ///
+    /// This is for a list and a first look: git leaves out a changed file that it was told not to look at. Before a delete ask
+    /// [`Git::work_a_delete_takes`].
+    pub fn uncommitted(&self, within: &[&str]) -> Result<Vec<String>, GitError> {
+        self.uncommitted_told(&[], within)
+    }
+
+    /// [`Git::uncommitted`] with `settings` (`-c`, `key=value`) for this one question.
+    pub fn uncommitted_told(&self, settings: &[&str], within: &[&str]) -> Result<Vec<String>, GitError> {
+        let ask = ["status", "--porcelain", "-z", "--branch", "--ignore-submodules=none"];
+        let args = [settings, &ask, within].concat();
+        uncommitted_in(&self.without_a_word(&args)?).map_err(|stderr| GitError {
+            args: args.join(" "),
+            stderr,
+        })
+    }
+
+    /// Every file of this checkout that a delete would take the only copy of: [`Git::uncommitted`], and what git was told not to look at.
+    ///
+    /// Such marks (`--assume-unchanged`, `--skip-worktree`, `core.ignoreStat`) and the times of the files stand in git's index. So git is asked
+    /// a second time with an index that is made new from HEAD: it has no marks, and git compares the content of each file. That takes 2 to 3
+    /// seconds for a checkout of 16,000 files (docs/benchmarks.md), so only a delete asks this way. A file that is not there is no work: a sparse
+    /// checkout leaves files out. Not seen: a change of a file's rights alone, where `core.fileMode` is off.
+    pub fn work_a_delete_takes(&self, within: &[&str]) -> Result<Vec<String>, GitError> {
+        let mut found = self.uncommitted(within)?;
+        found.extend(self.told_not_to_look(&[], within)?);
+        found.sort();
+        found.dedup();
+        Ok(found)
+    }
+
+    /// The second question of [`Git::work_a_delete_takes`]: the files whose content is not HEAD's, whatever git's index says of them.
+    /// New files are among them, because the index can also hold a list of the folders in which nothing is new. Every entry counts, except one
+    /// that is proven harmless: a file that git misses, and nothing at all lies in its place.
+    /// `settings` as for [`Git::uncommitted_told`].
+    pub fn told_not_to_look(&self, settings: &[&str], within: &[&str]) -> Result<Vec<String>, GitError> {
+        let folder = tempfile::tempdir().map_err(|e| GitError {
+            args: "read-tree HEAD".into(),
+            stderr: format!("there is no temporary folder for an index: {e}"),
+        })?;
+        let mut fresh = Git::owned(&self.root).without_optional_locks();
+        fresh.index = Some(folder.path().join("index"));
+        fresh.without_a_word(&["read-tree", "HEAD"])?;
+        let lines = fresh.uncommitted_told(settings, within)?;
+        // The names are told from the top of the checkout.
+        let up = fresh.without_a_word(&["rev-parse", "--show-cdup"])?;
+        let top = self.root.join(up.trim_end_matches(['\r', '\n']));
+        let mut found = Vec::new();
+        for line in lines {
+            let harmless = nothing_is_there(&top, &line).map_err(|stderr| GitError {
+                args: "status".into(),
+                stderr,
+            })?;
+            if !harmless {
+                found.push(line);
+            }
+        }
+        Ok(found)
+    }
+
+    /// The text of a question that a delete rests on: words on git's error output make it no answer, though git ended well.
+    pub(crate) fn without_a_word(&self, args: &[&str]) -> Result<String, GitError> {
+        let out = self.output(args)?;
+        if out.ok && out.stderr.trim().is_empty() {
+            return Ok(out.stdout);
+        }
+        Err(GitError {
+            args: args.join(" "),
+            stderr: out.stderr,
+        })
     }
 
     /// The NUL-separated paths `args` print. A path that is not UTF-8 is an error: decoded lossily, two such paths would become one.
@@ -742,6 +828,34 @@ fn trusted(root: &Path) -> String {
     paddock_env::winpath::real_for_tools(root).unwrap_or_else(|_| root.display().to_string())
 }
 
+/// The entries of a `git status --porcelain -z --branch` behind its first one. An old name of a moved file is an entry of its own.
+fn uncommitted_in(answer: &str) -> Result<Vec<String>, String> {
+    let mut lines = answer.split_terminator('\0');
+    match lines.next() {
+        Some(first) if first.starts_with("## ") => Ok(lines.map(str::to_string).collect()),
+        first => Err(format!(
+            "answered {:?} and not where the checkout stands",
+            first.unwrap_or_default()
+        )),
+    }
+}
+
+/// Whether this entry of a status is a file that is missing, with nothing in its place: a sparse checkout leaves files out. Git calls a file
+/// missing too where a folder has its name now, and names nothing of what is in that folder.
+fn nothing_is_there(top: &Path, entry: &str) -> Result<bool, String> {
+    let Some(name) = entry.strip_prefix(" D ") else { return Ok(false) };
+    // Letters that were not text became this sign, so it is not the name on the disk.
+    if name.contains(char::REPLACEMENT_CHARACTER) {
+        return Ok(false);
+    }
+    let path = top.join(name);
+    match there(path.symlink_metadata()) {
+        There::No => Ok(true),
+        There::Yes(_) => Ok(false),
+        There::NotKnown(e) => Err(format!("{} cannot be looked at: {e}", path.display())),
+    }
+}
+
 /// The git child of one merge-check call (see [`Git::command_for`]).
 fn git_command(root: &Path, args: &[&str], parent: &[String], optional_locks: bool, own_environment: bool) -> std::process::Command {
     let mut cmd = crate::git_env::git();
@@ -842,6 +956,22 @@ pub fn short(rev: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only an answer that says where the checkout stands can say that nothing is uncommitted. Anything else is not known, and nothing is deleted.
+    #[test]
+    fn an_answer_that_is_none_is_not_a_clean_checkout() {
+        assert_eq!(uncommitted_in("## main...origin/main\0"), Ok(vec![]));
+        assert_eq!(
+            uncommitted_in("## HEAD (no branch)\0?? a\0 M b\0"),
+            Ok(vec!["?? a".into(), " M b".into()])
+        );
+        for answer in ["", "\0", "?? a\0"] {
+            assert!(
+                uncommitted_in(answer).unwrap_err().contains("not where the checkout stands"),
+                "{answer:?}"
+            );
+        }
+    }
 
     /// Every end of git with every text: a "no" of which a part is missing is not known, and neither is a list.
     #[test]

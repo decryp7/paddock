@@ -151,8 +151,7 @@ impl Sight for Machine {
         args.extend(left_out.iter().map(String::as_str));
         // Exit 1 is git's "no such line".
         let found = self.git.bytes_or_none(&args).map_err(|e| e.to_string())?;
-        let found = String::from_utf8_lossy(&found);
-        Ok(found.lines().filter_map(|l| read_line(l, main)).collect())
+        lines_in(&String::from_utf8_lossy(&found), main)
     }
 
     fn records(&self, places: &[String]) -> (Vec<Text>, Vec<String>) {
@@ -245,7 +244,15 @@ impl Sight for Machine {
     }
 }
 
-/// One line of `git grep -nz <rev>`: `<rev>:<file>`, the number and the text, each behind a NUL.
+/// The lines of a `git grep`. One that cannot be read is no line less: the search would say "not written anywhere".
+fn lines_in(answer: &str, rev: &str) -> Seen<Vec<Line>> {
+    answer
+        .lines()
+        .map(|l| read_line(l, rev).ok_or_else(|| format!("git grep answered {l:?}, which is not a file, a number and a line")))
+        .collect()
+}
+
+/// One line of `git grep -nIiFz <rev>`: `<rev>:<file>`, the number and the text, with a zero byte between them.
 fn read_line(line: &str, rev: &str) -> Option<Line> {
     let mut parts = line.splitn(3, '\0');
     let file = parts.next()?.strip_prefix(rev)?.strip_prefix(':')?;
@@ -254,4 +261,25 @@ fn read_line(line: &str, rev: &str) -> Option<Line> {
         line: parts.next()?.parse().ok()?,
         text: parts.next()?.into(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lines_in;
+
+    #[test]
+    fn a_line_of_git_that_cannot_be_read_ends_the_search() {
+        let good = "abc:docs/a.md\u{0}3\u{0}the text\u{0}more\n";
+        let read = lines_in(good, "abc").unwrap();
+        assert_eq!(
+            (read[0].file.as_str(), read[0].line, read[0].text.as_str()),
+            ("docs/a.md", 3, "the text\u{0}more")
+        );
+        assert!(lines_in("", "abc").unwrap().is_empty());
+        // With `grep.column`, with colours, and without the number.
+        for bad in ["abc:a.md\u{0}3:7\u{0}x", "\u{1b}[35mabc:a.md\u{1b}[m\u{0}3\u{0}x", "abc:a.md\u{0}x"] {
+            let told = lines_in(&format!("{good}{bad}\n"), "abc").err().unwrap();
+            assert!(told.contains("which is not a file, a number and a line"), "{told}");
+        }
+    }
 }

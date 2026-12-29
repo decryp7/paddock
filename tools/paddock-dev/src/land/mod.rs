@@ -56,7 +56,7 @@ use events::{Events, Outcome};
 /// `--landing`, which declares the run's role in its dispatch token (`ci_runs::role`): without it the run writes no test-cache records,
 /// publishes no tool, switches no app on and yields to nobody. `main`: the commit of main that the landing has made the branch ready for.
 /// A pure function so a test sees both.
-pub fn dispatch_args(branch: &str, main: Option<&str>, max: &str, since: Option<u64>) -> Vec<String> {
+pub fn dispatch_args(branch: &str, main: Option<&str>, since: Option<u64>) -> Vec<String> {
     let mut args: Vec<String> = ["ci", "dispatch", "ci.yml", "--ref", branch, "--landing"].map(String::from).into();
     if let Some(main) = main {
         args.extend(["--main".to_string(), main.to_string()]);
@@ -64,16 +64,54 @@ pub fn dispatch_args(branch: &str, main: Option<&str>, max: &str, since: Option<
     if let Some(run) = since {
         args.extend(["--input".to_string(), format!("since_run={run}")]);
     }
-    args.extend(["--max".to_string(), max.to_string()]);
     args
 }
-/// The stale-base warnings in the output of a dispatch ([`crate::ci_runs::green::STALE_BASE_MARK`]: one function words them for the dispatch
-/// and the plan), for the console of `./dev land`, whose dispatch output goes to a file.
-pub fn stale_base_lines(output: &str) -> Vec<&str> {
-    output
-        .lines()
-        .filter(|l| l.contains(crate::ci_runs::green::STALE_BASE_MARK))
-        .collect()
+/// The warnings of a step, for the console of `./dev land` while the step's output goes to a file: an old base, or a run that nobody finds.
+#[derive(Default)]
+pub struct Warnings {
+    /// The end of what was read, until its line is whole.
+    rest: String,
+}
+
+impl Warnings {
+    /// The whole warning lines in `more`, the next piece of the output.
+    pub fn in_piece(&mut self, more: &str) -> Vec<String> {
+        self.rest.push_str(more);
+        let whole = self.rest.rfind('\n').map_or(0, |at| at + 1);
+        let lines: String = self.rest.drain(..whole).collect();
+        lines.lines().filter(|l| l.contains("::warning::")).map(str::to_string).collect()
+    }
+}
+
+/// Why a dispatch gave no run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoRun {
+    /// What the command said.
+    pub why: String,
+    /// It was sent, or may have been: another one could be a second run of the same commit.
+    pub perhaps_sent: bool,
+}
+
+impl From<String> for NoRun {
+    fn from(why: String) -> NoRun {
+        NoRun { why, perhaps_sent: false }
+    }
+}
+
+fn no_run(step: Step, branch: &str) -> impl Fn(NoRun) -> Stop + '_ {
+    move |no: NoRun| {
+        if !no.perhaps_sent {
+            return not_measured(step)(no.why);
+        }
+        stop(
+            step,
+            StopKind::NotMeasured,
+            no.why,
+            format!(
+                "don't dispatch or land again yet: look on the server's Actions page for the run with the dispatch id above in its title. When it is there, `./dev land {branch}` waits on it. When it is not there although the server answers well, `./dev land {branch}` starts one"
+            ),
+        )
+    }
 }
 
 use std::fmt;
@@ -372,7 +410,7 @@ pub trait Ports {
     /// The landing verdict of `head`, and any run of it still going.
     fn ci_state(&mut self, head: &str) -> CiState;
     /// Dispatches one full `ci.yml` run on `branch` (at `head`): the run id.
-    fn dispatch(&mut self, branch: &str, head: &str) -> Result<u64, String>;
+    fn dispatch(&mut self, branch: &str, head: &str) -> Result<u64, NoRun>;
     /// Cancels `run`, which this landing started: what the server answered.
     fn cancel(&mut self, run: u64) -> Result<String, String>;
     /// Waits for `run` to end (one wait, ended at `budget` at the latest).
@@ -388,7 +426,7 @@ pub trait Ports {
     /// the walk rule 54's member records use ([`crate::ci_runs::rule54::member::chain`]).
     fn only_main_merges(&mut self, from: &str, to: &str) -> Result<bool, String>;
     /// Dispatches the failed-only round of `branch` (`since_run` = `since`): the run id.
-    fn dispatch_round(&mut self, branch: &str, head: &str, since: u64) -> Result<u64, String>;
+    fn dispatch_round(&mut self, branch: &str, head: &str, since: u64) -> Result<u64, NoRun>;
     /// Whether finished `run` ended green.
     fn run_green(&mut self, run: u64) -> Result<bool, String>;
     /// Why `run` failed.
@@ -1846,7 +1884,7 @@ fn dispatch_full(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &st
     let run = traced(ports, ev, Step::Dispatch, branch, &what, |p| {
         p.dispatch(branch, head)
             .map(|r| (r, format!("run {r}")))
-            .map_err(not_measured(Step::Dispatch))
+            .map_err(no_run(Step::Dispatch, branch))
     })?;
     ev.ci_run(branch);
     Ok(run)
@@ -1979,7 +2017,7 @@ fn failed_only_round(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head:
         |p| {
             p.dispatch_round(branch, head, red)
                 .map(|r| (r, format!("round {r}")))
-                .map_err(not_measured(Step::Round))
+                .map_err(no_run(Step::Round, branch))
         },
     )?;
     ev.ci_run(branch);
@@ -2090,37 +2128,19 @@ fn round_due(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -
     Ok(Some(due.run))
 }
 
-/// How many times in all the landing waits on one run when the wait keeps giving up on a server that does not answer (each wait has
-/// waited out that outage for [`crate::wait::CI_OUTAGE_BOUND`] already, so three is over an hour and a half of silence).
-const MAX_OUTAGE_WAITS: usize = 3;
-
 fn wait(ports: &mut dyn Ports, ev: &mut Events, branch: &str, run: u64) -> Result<(), Stop> {
     // The run id as a field of its own: `./dev runs open` finds the landing that waited on a run by it.
     ev.run(branch, run);
     let next = format!(
         "run `./dev land {branch}` again: it finds run {run} and waits on it while it runs, or reuses it when it is green (never a second run); or read it with `./dev wait --ci-run {run} --max <duration>`"
     );
-    let mut attempt = 1;
-    // The waits of one run share one budget: the time left of `--max`, never a fresh one per wait.
-    let (started, total) = (ports.now(), ports.wait_budget());
-    loop {
-        let left = total.saturating_sub(ports.now().saturating_sub(started));
-        let ended = traced(ports, ev, Step::Wait, branch, &format!("wait --ci-run {run}"), |p| {
-            p.wait(run, left)
-                .map(|()| ((), format!("run {run} ended")))
-                .map_err(|e| stop(Step::Wait, StopKind::NotMeasured, e, next.clone()))
-        });
-        match ended {
-            // Only the wait's own ending on a silent server is taken up again: the run is the same, the look is what failed.
-            Err(s) if crate::wait::ended_on_outage(&s.why) && attempt < MAX_OUTAGE_WAITS && ports.now().saturating_sub(started) < total => {
-                ev.note(&format!(
-                    "the wait on run {run} gave up on a silent server (wait {attempt} of {MAX_OUTAGE_WAITS}): waiting on it again"
-                ));
-                attempt += 1;
-            }
-            other => return other,
-        }
-    }
+    // How long that may take is the landing's own `--max`: a server that is away is waited out until then.
+    let left = ports.wait_budget();
+    traced(ports, ev, Step::Wait, branch, &format!("wait --ci-run {run}"), |p| {
+        p.wait(run, left)
+            .map(|()| ((), format!("run {run} ended")))
+            .map_err(|e| stop(Step::Wait, StopKind::NotMeasured, e, next.clone()))
+    })
 }
 
 /// Step 4: rule 54 once, with its gates decided first.

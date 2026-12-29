@@ -99,12 +99,18 @@ fn files_naming(git: &Git, rev: &str, names: &[&String]) -> Result<BTreeSet<Stri
         args.extend(types.iter().map(|t| t.to_string()));
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let out = git.bytes_or_none(&refs)?;
-        let prefix = format!("{rev}:");
-        for p in String::from_utf8_lossy(&out).split('\0').filter(|p| !p.is_empty()) {
-            found.insert(p.strip_prefix(prefix.as_str()).unwrap_or(p).to_string());
+        for name in String::from_utf8_lossy(&out).split('\0').filter(|p| !p.is_empty()) {
+            found.insert(file_at(name, rev)?.to_string());
         }
     }
     Ok(found)
+}
+
+/// The file in `<rev>:<file>`, as `git grep` names it.
+fn file_at<'a>(name: &'a str, rev: &str) -> Result<&'a str, String> {
+    name.strip_prefix(rev)
+        .and_then(|rest| rest.strip_prefix(':'))
+        .ok_or_else(|| format!("git grep named {name:?}, which is not `{rev}:<file>`"))
 }
 
 /// Whether a file can hold a lost test: a side changed it (base to this parent, or another parent to the result). A file
@@ -221,6 +227,14 @@ mod tests {
             vec!["keeps cargo's default", "keeps cargo\\'s default"]
         );
         assert_eq!(search_patterns("plain words"), vec!["plain words"]);
+    }
+
+    #[test]
+    fn a_name_that_git_does_not_write_this_way_is_no_file() {
+        assert_eq!(file_at("HEAD:a:b.rs", "HEAD"), Ok("a:b.rs"));
+        for name in ["a.rs", "HEADa.rs", "\u{1b}[35mHEAD:a.rs"] {
+            assert!(file_at(name, "HEAD").unwrap_err().contains("which is not `HEAD:<file>`"));
+        }
     }
 
     #[test]

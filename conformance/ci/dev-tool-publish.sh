@@ -12,6 +12,9 @@
 set -euo pipefail
 # No shell trace from here on (a runner may start the script with bash -x): the write token is expanded in this script.
 set +x
+# Every transfer goes on as long as bytes move and is given up after 5 minutes without one (paddock_proc::STALL). A big file on a slow line
+# is no fault.
+silent=(--speed-limit 1 --speed-time 300)
 
 base=${PADDOCK_DEV_PACKAGES:-https://dev.decryptology.net/api/packages/paddock-build-inputs/generic}
 root=$(git rev-parse --show-toplevel)
@@ -81,7 +84,7 @@ ci_tier() {
 
   # A hash the main store holds needs no copy (the reader finds it there first). A read token, not the write one.
   # probe-quiet: the redirect only hides bash's own trace line of `set +x`, which would print the token
-  code=$({ set +x; } 2>/dev/null; printf 'header = "Authorization: token %s"\n' "${PADDOCK_DEV_TOKEN:-}" | curl -sS -K - --connect-timeout 10 --max-time 60 -o /dev/null -w '%{http_code}' "$main_base/paddock-dev/$hash/$name.sha256" 2>/dev/null) || code=000
+  code=$({ set +x; } 2>/dev/null; printf 'header = "Authorization: token %s"\n' "${PADDOCK_DEV_TOKEN:-}" | curl -sS -K - --connect-timeout 10 "${silent[@]}" -o /dev/null -w '%{http_code}' "$main_base/paddock-dev/$hash/$name.sha256" 2>/dev/null) || code=000
   [ "$code" != 200 ] || done_with "already (main store)"
 
   work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
@@ -90,7 +93,7 @@ ci_tier() {
   cp "$file" "$work/$name"
   printf '%s  %s\n' "$sum" "$name" >"$work/$name.sha256"
   # curl_ci <curl args...>: the CI token through curl's stdin config, never a command line, with tracing off while it is written.
-  curl_ci() { { set +x; } 2>/dev/null; printf 'header = "Authorization: token %s"\n' "$CI_PUBLISH_TOKEN" | curl -sS -K - --connect-timeout 10 --max-time 300 "$@"; }
+  curl_ci() { { set +x; } 2>/dev/null; printf 'header = "Authorization: token %s"\n' "$CI_PUBLISH_TOKEN" | curl -sS -K - --connect-timeout 10 "${silent[@]}" "$@"; }
   put() { # put <file name>: the HTTP code of the upload (`-T`, not `--data-binary`: Gitea answers 500 to a form-labelled body)
     curl_ci -o "$work/put.out" -w '%{http_code}' -T "$work/$1" "$ci_base/paddock-dev/$hash/$1" || echo 000
   }
@@ -166,7 +169,7 @@ esac
 step_output() { [ -z "${GITHUB_OUTPUT:-}" ] || echo "$1=$2" >>"$GITHUB_OUTPUT"; }
 sha_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
 # curl_auth <token> <curl args...>: the token through curl's stdin config, never a command line, with tracing off while it is written.
-curl_auth() { { set +x; } 2>/dev/null; local token=$1; shift; printf 'header = "Authorization: token %s"\n' "$token" | curl -sS -K - --connect-timeout 10 --max-time 300 "$@"; }
+curl_auth() { { set +x; } 2>/dev/null; local token=$1; shift; printf 'header = "Authorization: token %s"\n' "$token" | curl -sS -K - --connect-timeout 10 "${silent[@]}" "$@"; }
 
 if [ "$mode" = --plan ]; then
   out=$(./dev --wrapper-hash)

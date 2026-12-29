@@ -127,7 +127,7 @@ fn git(env: &Env, dir: &Path, args: &[&str]) -> Result<(Option<i32>, String, Str
     cmd.args(args).current_dir(dir);
     env.clear_into(&mut cmd);
     for (k, v) in &env.0 {
-        if !crate::git_env::REPO_VARS.contains(&k.as_str()) {
+        if !crate::git_env::never_given().any(|never| never == k) {
             cmd.env(k, v);
         }
     }

@@ -1403,10 +1403,11 @@ mod tests {
         );
         assert!(!text.contains("'check out' did not get on"), "{text}");
         let ran: Vec<String> = git.calls().unwrap().iter().map(|c| c.join(" ")).collect();
-        assert_eq!(
-            ran.into_iter().filter(|l| l.contains("fetch")).collect::<Vec<_>>(),
-            vec!["-c core.hooksPath=".to_string() + &bin.join("no-hooks").display().to_string() + " fetch first"],
-            "the abandoned phase started no git after it was abandoned"
+        let fetches: Vec<&String> = ran.iter().filter(|l| l.contains("fetch")).collect();
+        let first = format!(" -c core.hooksPath={} fetch first", bin.join("no-hooks").display());
+        assert!(
+            fetches.len() == 1 && fetches[0].ends_with(&first),
+            "the abandoned phase started no git after it was abandoned: {ran:?}"
         );
     }
 

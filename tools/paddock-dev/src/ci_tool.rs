@@ -141,7 +141,7 @@ impl ToolCall {
         let program: String = program.into();
         // Whatever a caller passes through, git never gets the variables that select a repository (crate::git_env).
         let unset = if program == "git" {
-            crate::git_env::REPO_VARS.iter().map(|v| v.to_string()).collect()
+            crate::git_env::never_given().map(str::to_string).collect()
         } else {
             Vec::new()
         };
@@ -343,6 +343,9 @@ impl ToolCall {
     /// The program with its arguments, folder and environment ([`ToolCall::child_env`]), for a caller that starts it another way.
     pub fn command(&self, parent: &HashMap<String, String>) -> std::process::Command {
         let mut cmd = command(&self.program);
+        if self.program == "git" {
+            cmd.args(crate::git_env::plain_args());
+        }
         cmd.args(&self.args);
         // The one clearing function, over the caller's map: it passes the restricting variables (ER-47); the listed ones follow.
         paddock_env::clear_env_from(&mut cmd, &[], |k| parent.get(k).map(std::ffi::OsString::from));

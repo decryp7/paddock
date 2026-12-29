@@ -34,7 +34,7 @@ use super::client::{Client, RunInfo};
 use crate::health::{Health, Ready, wait_held};
 use crate::http::Http;
 use crate::land_hold::Landing;
-use crate::wait::{Clock, MAX_LIMIT, MIN_INTERVAL, Outcome, Poll, Probe, SystemClock, fmt_duration, parse_duration, wait_for};
+use crate::wait::{Clock, MAX_LIMIT, MIN_INTERVAL, Outcome, Poll, Probe, SystemClock, Until, fmt_duration, parse_duration, wait_for};
 use paddock_ci_config::jobs::{MatrixValues, runner_jobs, triggers};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -378,10 +378,12 @@ pub fn parse_request(
 /// How a dispatch ended.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Dispatched {
-    /// Dispatched after waiting `waited` (zero when the runner was free at once).
+    /// Dispatched after waiting `waited` (zero when the runner was free at once). It is never sent again.
     Yes {
         /// How long the runner was busy.
         waited: Duration,
+        /// Why it is not known whether the server took it: its answer got lost. Its run is looked for by its token.
+        doubt: Option<String>,
     },
     /// The runner stayed busy for `--max`; nothing was dispatched.
     StillBusy {
@@ -642,7 +644,19 @@ fn send(http: &mut dyn Http, target: &Target<'_>, req: &Request, waited: Duratio
         req.workflow
     );
     let inputs: serde_json::Map<String, Value> = req.inputs.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-    http.post_json(&url, target.token, &json!({"ref": req.git_ref, "inputs": inputs}))?;
+    if let Err(why) = http.post_json(&url, target.token, &json!({"ref": req.git_ref, "inputs": inputs})) {
+        if crate::wait::surely_not_done(&why) {
+            return Err(why);
+        }
+        paddock_cli::note(
+            log,
+            &format!(
+                "::warning::dispatch: whether {} was dispatched on {} is not known: {why}",
+                req.workflow, req.git_ref
+            ),
+        );
+        return Ok(Dispatched::Yes { waited, doubt: Some(why) });
+    }
     paddock_cli::note(
         log,
         &format!(
@@ -652,7 +666,7 @@ fn send(http: &mut dyn Http, target: &Target<'_>, req: &Request, waited: Duratio
             fmt_duration(waited)
         ),
     );
-    Ok(Dispatched::Yes { waited })
+    Ok(Dispatched::Yes { waited, doubt: None })
 }
 
 /// The branch prefix of `./dev ci rule54`'s throwaway refs (`throwaway/rule54-<train>-<tip>-<apps>`, [`super::rule54::throwaway_ref`]).
@@ -844,51 +858,101 @@ pub fn with_dispatch_id(
     Ok((inputs, Some(id)))
 }
 
-/// How long [`find_run`] looks for the run a dispatch made: the server lists a dispatched run within seconds.
-// clock: matter — the caller then says that the run is not found, "not measured", and never dispatches again
-pub const FIND_MAX: Duration = Duration::from_secs(120);
-/// How often [`find_run`] looks.
-pub const FIND_INTERVAL: Duration = Duration::from_secs(1);
-/// How long failed looks go on before [`find_run`] gives up (five looks at the old five-second interval): by time, so a faster poll
-/// does not end the search sooner on a 429 or a page that is not JSON.
-pub const FIND_ERROR_WINDOW: Duration = Duration::from_secs(20);
+/// Begins the line that `./dev ci dispatch` prints when its run is not known although it was sent, or may have been; the ref stands behind it.
+pub const PERHAPS_SENT: &str = "dispatch: sent, its run is not known: ";
 
-/// Looks for the run whose title carries exactly `id` among the newest dispatch runs of `workflow`.
+/// How often a run just dispatched is looked for at first ([`crate::wait::Policy::soon`]).
+pub const FIND_INTERVAL: Duration = Duration::from_secs(1);
+
+/// The one dispatch that a run is looked for by: the workflow and the dispatch's own token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Token {
+    /// The workflow file.
+    pub workflow: String,
+    /// The [`DISPATCH_ID`] it was sent with.
+    pub id: String,
+    /// Why it is not known whether the dispatch was made at all: its answer got lost.
+    pub doubt: Option<String>,
+}
+
+impl Token {
+    /// What to say when no run shows it: `why` is what the search saw.
+    pub fn lost(&self, why: &str) -> String {
+        match &self.doubt {
+            None => format!("the run with dispatch id {} was not found: {why}", self.id),
+            Some(doubt) => format!(
+                "whether it was sent is not known ({doubt}), and the run with dispatch id {} was not found: {why}",
+                self.id
+            ),
+        }
+    }
+}
+
+/// When a search for the runs of several dispatches is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Enough {
+    /// All of them are found.
+    All,
+    /// One is found.
+    One,
+}
+
+/// The runs found by their dispatch ids. `Err`: two runs show the same token.
+pub type FoundRuns = std::collections::BTreeMap<String, Result<u64, String>>;
+
+/// Looks for the runs whose titles carry exactly these tokens, among the newest dispatch runs.
 struct RunFinder<'a, 'b> {
     client: &'a mut Client<'b>,
-    workflow: &'a str,
-    id: &'a str,
-    found: Option<u64>,
+    wanted: &'a [Token],
+    enough: Enough,
+    found: FoundRuns,
 }
 
 impl Probe for RunFinder<'_, '_> {
     fn describe(&self) -> String {
-        format!("the run of {} with dispatch id {}", self.workflow, self.id)
+        let names: Vec<String> = self
+            .wanted
+            .iter()
+            .map(|t| format!("the run of {} with dispatch id {}", t.workflow, t.id))
+            .collect();
+        names.join(" and ")
     }
     fn poll(&mut self) -> Result<Poll, String> {
         let page = self.client.runs_page_where(1, "event=workflow_dispatch")?;
-        let ids: Vec<u64> = page
-            .runs
+        for t in self.wanted {
+            let ids: Vec<u64> = page
+                .runs
+                .iter()
+                .filter(|r| r.workflow() == t.workflow && DispatchTag::of_title(&r.title).is_some_and(|tag| tag.id == t.id))
+                .map(|r| r.id)
+                .collect();
+            let run = match ids.as_slice() {
+                [] => continue,
+                [one] => Ok(*one),
+                many => Err(format!("runs {many:?} all show dispatch id {}: the token is not unique", t.id)),
+            };
+            self.found.insert(t.id.clone(), run);
+        }
+        let missing: Vec<&str> = self
+            .wanted
             .iter()
-            .filter(|r| r.workflow() == self.workflow && DispatchTag::of_title(&r.title).is_some_and(|t| t.id == self.id))
-            .map(|r| r.id)
+            .filter(|t| !self.found.contains_key(&t.id))
+            .map(|t| t.id.as_str())
             .collect();
-        Ok(match ids.as_slice() {
-            [] => Poll::Pending(format!("no run of {} shows dispatch id {} yet", self.workflow, self.id)),
-            [one] => {
-                self.found = Some(*one);
-                Poll::Done(format!("run {one}"))
-            }
-            many => Poll::Failed(format!("runs {many:?} all show dispatch id {}: the token is not unique", self.id)),
+        Ok(if missing.is_empty() || (self.enough == Enough::One && !self.found.is_empty()) {
+            Poll::Done(format!("{} of {} found", self.found.len(), self.wanted.len()))
+        } else {
+            Poll::Pending(format!("no run shows dispatch id {} yet", missing.join(", ")))
         })
     }
     fn policy(&self) -> crate::wait::Policy {
-        crate::wait::Policy::count_within(FIND_ERROR_WINDOW)
+        crate::wait::Policy::soon()
     }
     fn next_step(&self) -> String {
+        let tags: Vec<String> = self.wanted.iter().map(|t| format!("`[dispatch {}]`", t.id)).collect();
         format!(
-            "find the run in Gitea's Actions list by its title `[dispatch {}]`; do not dispatch again (the dispatch was sent)",
-            self.id
+            "look in Gitea's Actions list for a run with {} in its title; do not dispatch again before",
+            tags.join(" or ")
         )
     }
     fn take_notes(&mut self) -> Vec<String> {
@@ -896,31 +960,57 @@ impl Probe for RunFinder<'_, '_> {
     }
 }
 
-/// The run a dispatch made, found by its exact token (guard A6): `Ok(Some(id))`, `Ok(None)` when no listed run showed it within
-/// `max` (the dispatch was sent; it is never sent again), `Err` when the list could not be read or two runs show the token.
-#[allow(clippy::too_many_arguments)]
-pub fn find_run(
+/// The runs that these dispatches made, found by their exact tokens (guard A6), never "the newest run". It ends when `enough` are found or
+/// at `until`; a token that is missing in the answer was shown by no listed run. `Err`: the list may not be read.
+///
+/// The server lists a run within seconds. The runs go on whether we see them or not, so a slow server is no reason to end earlier.
+pub fn find_runs(
     http: &mut dyn Http,
     target: &Target<'_>,
-    workflow: &str,
-    id: &str,
+    wanted: &[Token],
+    enough: Enough,
     clock: &mut dyn Clock,
-    max: Duration,
-    interval: Duration,
+    until: Until,
     log: &mut dyn Write,
-) -> Result<Option<u64>, String> {
+) -> Result<FoundRuns, String> {
     let mut client = Client::new(http, target.server, target.repo, target.token);
     let mut probe = RunFinder {
         client: &mut client,
-        workflow,
-        id,
-        found: None,
+        wanted,
+        enough,
+        found: FoundRuns::new(),
     };
-    match wait_for(&mut probe, clock, max, interval, log) {
-        Outcome::Done { .. } => Ok(probe.found),
-        Outcome::TimedOut { .. } => Ok(None),
+    match wait_for(&mut probe, clock, until.on_clock(), FIND_INTERVAL, log) {
+        Outcome::Done { .. } | Outcome::TimedOut { .. } => Ok(probe.found),
+        // What was found is not lost with the end of the search; who still misses one asks again and gets the error.
+        Outcome::Broken { .. } if !probe.found.is_empty() => Ok(probe.found),
         Outcome::Broken { error, .. } => Err(format!("the run list could not be read: {error}")),
         Outcome::Failed { detail, .. } => Err(detail),
+    }
+}
+
+/// [`find_runs`] for one dispatch. `Err` says that it was not found, and why. When its answer got lost there may be no run, so then a few
+/// minutes are enough ([`crate::wait::UNUSUAL_AFTER`]); else it is looked for until the end.
+pub fn find_run(
+    http: &mut dyn Http,
+    target: &Target<'_>,
+    token: &Token,
+    clock: &mut dyn Clock,
+    until: Until,
+    log: &mut dyn Write,
+) -> Result<u64, String> {
+    let until = match token.doubt {
+        None => until,
+        Some(_) => until.sooner(clock, crate::wait::UNUSUAL_AFTER),
+    };
+    let begun = clock.elapsed();
+    let mut found = find_runs(http, target, std::slice::from_ref(token), Enough::All, clock, until, log).map_err(|why| token.lost(&why))?;
+    match found.remove(&token.id) {
+        Some(run) => run.map_err(|why| token.lost(&why)),
+        None => Err(token.lost(&format!(
+            "no run showed it within {}",
+            fmt_duration(clock.elapsed().saturating_sub(begun))
+        ))),
     }
 }
 
@@ -936,6 +1026,8 @@ mod tests {
 
     const SERVER: &str = "https://gitea.invalid";
     const REPO: &str = "decryp7/paddock";
+    /// The caller's `--max` for the search of a run.
+    const FIND_MAX: Duration = Duration::from_secs(3600);
 
     /// Run lists in order (the last one repeats), and the posts it got.
     struct Script {
@@ -1086,6 +1178,12 @@ mod tests {
         parse_request(wf, "main", &["gates=on".to_string()], max, Some("15s"), LocalLanding::none()).unwrap()
     }
 
+    /// Sent at once, with a good answer.
+    const SENT: Dispatched = Dispatched::Yes {
+        waited: Duration::ZERO,
+        doubt: None,
+    };
+
     fn go(http: &mut Script, wf: &str, max: &str) -> (Result<Dispatched, String>, String, Duration) {
         let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
         #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
@@ -1142,7 +1240,7 @@ mod tests {
             .script("bucket-x", vec![Reach::Down("connection refused".into()), Reach::Answered(403)]);
         let mut http = Script::new(vec![runs(&[])]);
         let (r, log, t) = go_held(&mut http, "linux.yml", "10m", &mut reach);
-        assert_eq!(r.unwrap(), Dispatched::Yes { waited: Duration::ZERO }, "{log}");
+        assert_eq!(r.unwrap(), SENT, "{log}");
         assert_eq!(http.posts.len(), 1);
         assert_eq!(t, Duration::from_secs(30), "held for two intervals: {log}");
         assert!(log.contains("Gitea is down") && log.contains("RustFS is down"), "{log}");
@@ -1248,7 +1346,7 @@ mod tests {
         // Decision 783: runs 7960 (mac.yml, running) and 7961 (mac2.yml, queued) hold the Mac runner for ever; the dispatch still goes at once.
         let mut http = Script::new(vec![runs(&[(7960, "mac.yml", "in_progress"), (7961, "mac2.yml", "queued")])]);
         let (r, log, t) = go(&mut http, "mac.yml", "1m");
-        assert_eq!(r.unwrap(), Dispatched::Yes { waited: Duration::ZERO }, "{log}");
+        assert_eq!(r.unwrap(), SENT, "{log}");
         assert_eq!(t, Duration::ZERO, "nothing slept: {log}");
         assert!(!log.contains("runner to be free"), "{log}");
         assert!(
@@ -1276,11 +1374,11 @@ mod tests {
     fn a_run_of_another_class_or_a_finished_one_is_not_in_flight_and_a_linux_workflow_reads_no_list() {
         let mut http = Script::new(vec![runs(&[(1, "mac.yml", "completed"), (2, "linux.yml", "in_progress")])]);
         let (r, log, _) = go(&mut http, "mac.yml", "1m");
-        assert_eq!(r.unwrap(), Dispatched::Yes { waited: Duration::ZERO });
+        assert_eq!(r.unwrap(), SENT);
         assert!(log.contains("no other run is in flight on macOS"), "{log}");
         let mut http = Script::new(vec![runs(&[(7967, "mac.yml", "in_progress")])]);
         let (r, log, t) = go(&mut http, "linux.yml", "1m");
-        assert_eq!(r.unwrap(), Dispatched::Yes { waited: Duration::ZERO });
+        assert_eq!(r.unwrap(), SENT);
         assert_eq!(t, Duration::ZERO);
         assert_eq!(http.gets, 1, "only the one look for a train run: {log}");
         assert!(log.contains("uses no single-machine runner"), "{log}");
@@ -1318,7 +1416,7 @@ mod tests {
         let mut http = Script::new(vec![train_run(9248, "linux.yml", "queued"), runs(&[])]);
         let (r, log) = go_ref(&mut http, "linux.yml", "refs/heads/trial/fix/x");
         match r.unwrap() {
-            Dispatched::Yes { waited } => assert!(waited >= Duration::from_secs(15), "{waited:?}\n{log}"),
+            Dispatched::Yes { waited, .. } => assert!(waited >= Duration::from_secs(15), "{waited:?}\n{log}"),
             other => panic!("{other:?}\n{log}"),
         }
         assert!(log.contains("waiting for the landing run of linux.yml to finish"), "{log}");
@@ -1381,12 +1479,12 @@ mod tests {
         }]});
         let mut http = Script::new(vec![trial]);
         let (r, log) = go_ref(&mut http, "linux.yml", "train/2026-11-27-z");
-        assert_eq!(r.unwrap(), Dispatched::Yes { waited: Duration::ZERO }, "{log}");
+        assert_eq!(r.unwrap(), SENT, "{log}");
         assert_eq!(http.gets, 0, "a train asks nothing about trials: {log}");
         // ... and a train run of ANOTHER workflow does not hold a trial.
         let mut http = Script::new(vec![train_run(9249, "mac.yml", "queued")]);
         let (r, log) = go_ref(&mut http, "linux.yml", "refs/heads/trial/fix/x");
-        assert_eq!(r.unwrap(), Dispatched::Yes { waited: Duration::ZERO }, "{log}");
+        assert_eq!(r.unwrap(), SENT, "{log}");
     }
 
     /// A run on `git_ref` of workflow `wf`, as the run list shows it.
@@ -1414,7 +1512,7 @@ mod tests {
         ]);
         let (r, log) = go_ref(&mut http, "matrix.yml", "refs/heads/run-test/x");
         assert!(
-            matches!(r.unwrap(), Dispatched::Yes { waited } if waited >= Duration::from_secs(15)),
+            matches!(r.unwrap(), Dispatched::Yes { waited, doubt: None } if waited >= Duration::from_secs(15)),
             "{log}"
         );
         assert!(
@@ -1429,7 +1527,7 @@ mod tests {
     fn a_landing_never_waits_for_stress_and_a_run_on_other_runners_ignores_a_landing() {
         let mut http = Script::new(vec![run_of(11401, "matrix.yml", "refs/heads/run-test/x", "in_progress")]);
         let (r, log) = go_ref(&mut http, "planned.yml", "train/2026-12-22-b");
-        assert_eq!(r.unwrap(), Dispatched::Yes { waited: Duration::ZERO }, "{log}");
+        assert_eq!(r.unwrap(), SENT, "{log}");
         assert!(
             log.contains("not waiting") && log.contains("11401"),
             "it only logs the stress run in flight: {log}"
@@ -1437,7 +1535,7 @@ mod tests {
         // A Linux-only workflow shares no single-machine class with the landing: it goes at once.
         let mut http = Script::new(vec![run_of(11400, "planned.yml", "refs/heads/train/2026-12-22-a", "queued")]);
         let (r, log) = go_ref(&mut http, "linux.yml", "refs/heads/run-test/x");
-        assert_eq!(r.unwrap(), Dispatched::Yes { waited: Duration::ZERO }, "{log}");
+        assert_eq!(r.unwrap(), SENT, "{log}");
     }
 
     /// A `run-test` dispatch picks its runner from its `os` input: a Linux one shares no class with a landing and goes at once; a Windows
@@ -1606,7 +1704,7 @@ mod tests {
         // mac.yml is macOS only, matrix.yml is Windows (and Linux) only: no shared class, so the stress run goes.
         let mut http = Script::new(vec![run_of(11501, "mac.yml", "refs/heads/train/2026-12-22-c", "queued")]);
         let (r, log) = go_ref(&mut http, "matrix.yml", "refs/heads/run-test/x");
-        assert_eq!(r.unwrap(), Dispatched::Yes { waited: Duration::ZERO }, "{log}");
+        assert_eq!(r.unwrap(), SENT, "{log}");
     }
 
     /// The wait names the first and the last run it was behind.
@@ -1672,7 +1770,7 @@ mod tests {
             let r = run(&mut http, &target, &req, &files, &mut clock, &mut log, None);
             let log = String::from_utf8(log).unwrap();
             assert!(
-                matches!(r, Ok(Dispatched::Yes { waited }) if waited.is_zero()),
+                matches!(r, Ok(Dispatched::Yes { waited, .. }) if waited.is_zero()),
                 "{git_ref}: {r:?}\n{log}"
             );
             assert_eq!(http.posts.len(), 1, "{git_ref}: {log}");
@@ -1748,14 +1846,30 @@ mod tests {
         })).collect::<Vec<_>>()})
     }
 
-    fn find(http: &mut Script, id: &str) -> (Result<Option<u64>, String>, Duration) {
+    const TARGET: Target<'static> = Target {
+        server: SERVER,
+        repo: REPO,
+        token: "secret-token",
+    };
+
+    fn token(workflow: &str, id: &str, doubt: Option<&str>) -> Token {
+        Token {
+            workflow: workflow.into(),
+            id: id.into(),
+            doubt: doubt.map(str::to_string),
+        }
+    }
+
+    fn find(http: &mut Script, id: &str) -> (Result<u64, String>, Duration) {
         let mut clock = FakeClock(Duration::ZERO);
-        let target = Target {
-            server: SERVER,
-            repo: REPO,
-            token: "secret-token",
-        };
-        let r = find_run(http, &target, "ci.yml", id, &mut clock, FIND_MAX, FIND_INTERVAL, &mut Vec::new());
+        let r = find_run(
+            http,
+            &TARGET,
+            &token("ci.yml", id, None),
+            &mut clock,
+            Until::test(FIND_MAX),
+            &mut Vec::new(),
+        );
         (r, clock.0)
     }
 
@@ -1773,16 +1887,16 @@ mod tests {
             ]),
         ]);
         let (r, t) = find(&mut http, mine);
-        assert_eq!(r.unwrap(), Some(9000));
+        assert_eq!(r.unwrap(), 9000);
         assert_eq!(t, FIND_INTERVAL, "found on the second look");
         // Positive control: when no run shows the token the finder never takes the newest run; it ends at its limit with none.
         let mut http = Script::new(vec![titled(&[(9002, "ci.yml", &format!("ci [dispatch {other}]"))])]);
         let (r, t) = find(&mut http, mine);
-        assert_eq!(r.unwrap(), None);
-        assert!(t >= FIND_MAX);
+        assert!(r.unwrap_err().contains("no run showed it within 1h"));
+        assert_eq!(t, FIND_MAX);
         // Another workflow's run with the token does not count, and two runs with it are an error, not a pick.
         let mut http = Script::new(vec![titled(&[(9003, "debrief.yml", &format!("debrief [dispatch {mine}]"))])]);
-        assert_eq!(find(&mut http, mine).0.unwrap(), None);
+        assert!(find(&mut http, mine).0.unwrap_err().contains("was not found"));
         let mut http = Script::new(vec![titled(&[
             (9005, "ci.yml", &format!("ci [dispatch {mine}]")),
             (9004, "ci.yml", &format!("ci [dispatch {mine}]")),
@@ -1885,6 +1999,7 @@ mod tests {
     /// Looks that fail (a 429, a page that is not JSON) for `fails` times, then answer with the list.
     struct FailsThenAnswers {
         fails: usize,
+        status: u16,
         list: Value,
         looks: usize,
     }
@@ -1892,45 +2007,246 @@ mod tests {
         fn get_json(&mut self, _url: &str, _token: &str) -> Result<Value, String> {
             self.looks += 1;
             if self.looks <= self.fails {
-                return Err("curl exited with 22: The requested URL returned error: 429".into());
+                return Err(format!(
+                    "curl exited with exit status: 22: The requested URL returned error: {}",
+                    self.status
+                ));
             }
             Ok(self.list.clone())
         }
     }
 
-    /// The search polls every second, so five failed looks must not end it after four seconds as they did at five: it waits the errors
-    /// out by time (`FIND_ERROR_WINDOW`), and gives up only when they last that long.
+    const MINE: &str = "0123456789abcdef.full";
+
+    /// The run goes on whether we see it or not: a server that is away is asked until the command's one last moment, however much of the time
+    /// was used before the search began.
     #[test]
-    fn the_run_search_tolerates_errors_by_time_not_by_the_number_of_looks() {
-        let mine = "0123456789abcdef.full";
-        let list = titled(&[(9000, "ci.yml", &format!("ci [dispatch {mine}]"))]);
-        let target = Target {
-            server: SERVER,
-            repo: REPO,
-            token: "secret-token",
+    fn the_run_search_goes_on_until_the_commands_last_moment_whatever_the_server_does() {
+        let list = titled(&[(9000, "ci.yml", &format!("ci [dispatch {MINE}]"))]);
+        for waited in [Duration::ZERO, FIND_MAX / 3] {
+            let at = |fails: usize, status: u16| {
+                let mut http = FailsThenAnswers {
+                    fails,
+                    status,
+                    list: list.clone(),
+                    looks: 0,
+                };
+                let mut clock = FakeClock(waited);
+                let r = find_run(
+                    &mut http,
+                    &TARGET,
+                    &token("ci.yml", MINE, None),
+                    &mut clock,
+                    Until::test(FIND_MAX),
+                    &mut Vec::new(),
+                );
+                (r, clock.0, http.looks)
+            };
+            for (fails, status) in [(1, 502), (8, 429), (30, 503)] {
+                let (r, t, _) = at(fails, status);
+                assert_eq!(r, Ok(9000), "{fails} looks failed with {status}, {t:?}");
+            }
+            let (r, t, _) = at(usize::MAX, 502);
+            assert!(r.unwrap_err().contains("was not found"));
+            assert_eq!(t, FIND_MAX, "it ends with the command, not a --max later");
+            // A refusal that is certain is no silence.
+            let (r, _, looks) = at(usize::MAX, 403);
+            assert!(looks == 1 && r.unwrap_err().contains("could not be read"));
+        }
+    }
+
+    /// A run that is never listed costs the server a bounded number of questions, and one warning says early what to do.
+    #[test]
+    fn a_run_that_is_never_listed_is_looked_for_ever_less_often_and_said_after_five_minutes() {
+        let search = |until: Duration| {
+            let mut http = FailsThenAnswers {
+                fails: 0,
+                status: 0,
+                list: titled(&[]),
+                looks: 0,
+            };
+            let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
+            find_run(
+                &mut http,
+                &TARGET,
+                &token("ci.yml", MINE, None),
+                &mut clock,
+                Until::test(until),
+                &mut log,
+            )
+            .unwrap_err();
+            (http.looks, String::from_utf8(log).unwrap())
         };
-        let at = |http: &mut FailsThenAnswers| {
+        let (looks, _) = search(Duration::from_secs(20));
+        assert_eq!(looks, 21, "each second at first, when a run is listed");
+        let (looks, log) = search(Duration::from_secs(4 * 3600));
+        assert!((200..=400).contains(&looks), "{looks} looks in 4 hours, not 14400");
+        let warnings: Vec<&str> = log.lines().filter(|l| l.contains("::warning::")).collect();
+        assert_eq!(warnings.len(), 1, "{log}");
+        assert!(
+            warnings[0].contains(&format!("`[dispatch {MINE}]`")) && warnings[0].contains("do not dispatch again"),
+            "{}",
+            warnings[0]
+        );
+        let (_, log) = search(crate::wait::UNUSUAL_AFTER - Duration::from_secs(1));
+        assert!(!log.contains("::warning::"), "{log}");
+    }
+
+    /// Several dispatches, one search: it is over when all are found, or one, and says of each missing one that it is missing.
+    #[test]
+    fn several_runs_are_looked_for_together() {
+        let (a, b) = (MINE, "fedcba9876543210.full");
+        let wanted = [token("a.yml", a, None), token("b.yml", b, None)];
+        let one = titled(&[(1, "a.yml", &format!("a [dispatch {a}]"))]);
+        let both = titled(&[
+            (1, "a.yml", &format!("a [dispatch {a}]")),
+            (2, "b.yml", &format!("b [dispatch {b}]")),
+        ]);
+        let search = |answers: Vec<Value>, enough| {
             let mut clock = FakeClock(Duration::ZERO);
-            let r = find_run(http, &target, "ci.yml", mine, &mut clock, FIND_MAX, FIND_INTERVAL, &mut Vec::new());
+            let found = find_runs(
+                &mut Script::new(answers),
+                &TARGET,
+                &wanted,
+                enough,
+                &mut clock,
+                Until::test(FIND_MAX),
+                &mut Vec::new(),
+            );
+            let ids: Vec<_> = found.unwrap().into_values().map(Result::unwrap).collect();
+            (ids, clock.0)
+        };
+        assert_eq!(search(vec![one.clone(), both], Enough::All), (vec![1, 2], FIND_INTERVAL));
+        assert_eq!(search(vec![one.clone()], Enough::One), (vec![1], Duration::ZERO));
+        assert_eq!(search(vec![one], Enough::All), (vec![1], FIND_MAX), "what was found is given back");
+        // The server says no after one was found: that one stays found.
+        struct ThenNo(Option<Value>);
+        impl Http for ThenNo {
+            fn get_json(&mut self, _url: &str, _token: &str) -> Result<Value, String> {
+                self.0
+                    .take()
+                    .ok_or_else(|| "curl exited with exit status: 22: The requested URL returned error: 403".into())
+            }
+        }
+        let search = |first| {
+            let mut clock = FakeClock(Duration::ZERO);
+            find_runs(
+                &mut ThenNo(first),
+                &TARGET,
+                &wanted,
+                Enough::All,
+                &mut clock,
+                Until::test(FIND_MAX),
+                &mut Vec::new(),
+            )
+        };
+        let found = search(Some(titled(&[(1, "a.yml", &format!("a [dispatch {a}]"))]))).unwrap();
+        assert_eq!(found.into_iter().collect::<Vec<_>>(), [(a.to_string(), Ok(1))]);
+        assert!(search(None).unwrap_err().contains("could not be read"));
+    }
+
+    /// The dispatch ends with `error`; then the list shows what `list` says.
+    struct AnswerLost {
+        error: &'static str,
+        list: Value,
+        sent: usize,
+    }
+    impl Http for AnswerLost {
+        fn get_json(&mut self, _url: &str, _token: &str) -> Result<Value, String> {
+            Ok(self.list.clone())
+        }
+        fn post_json(&mut self, _url: &str, _token: &str, _body: &Value) -> Result<Value, String> {
+            self.sent += 1;
+            Err(self.error.into())
+        }
+    }
+
+    /// An answer that got lost says nothing about the dispatch: it is never sent again, and its run is looked for by its token for some
+    /// minutes. Only a clear no, or a question that never left, is "not dispatched".
+    #[test]
+    fn a_dispatch_whose_answer_got_lost_is_not_known_and_never_sent_again() {
+        const HTTP: &str = "curl exited with exit status: 22: The requested URL returned error: ";
+        let send_with = |error: &'static str| {
+            let mut http = AnswerLost {
+                error,
+                list: titled(&[]),
+                sent: 0,
+            };
+            #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
+            let r = run(
+                &mut http,
+                &TARGET,
+                &request("linux.yml", "10m"),
+                &files,
+                &mut FakeClock(Duration::ZERO),
+                &mut Vec::new(),
+                None,
+            );
+            assert_eq!(http.sent, 1, "{error}");
+            r
+        };
+        for error in [
+            "HTTP 502",
+            "HTTP 504",
+            "HTTP 408",
+            "curl exited with exit status: 28: Operation timed out",
+            "curl exited with exit status: 52: Empty reply from server",
+            "curl exited with exit status: 56: Recv failure",
+            "curl was ended by signal 9",
+        ] {
+            let error: &'static str = match error.strip_prefix("HTTP ") {
+                Some(status) => format!("{HTTP}{status}").leak(),
+                None => error,
+            };
+            let r = send_with(error);
+            assert!(
+                matches!(&r, Ok(Dispatched::Yes { doubt: Some(why), .. }) if why == error),
+                "{error}: {r:?}"
+            );
+        }
+        for error in [
+            "HTTP 401",
+            "HTTP 404",
+            "HTTP 422",
+            "curl exited with exit status: 6: Could not resolve host",
+            "curl exited with exit status: 7: Failed to connect",
+            "cannot start curl: not found",
+        ] {
+            let error: &'static str = match error.strip_prefix("HTTP ") {
+                Some(status) => format!("{HTTP}{status}").leak(),
+                None => error,
+            };
+            assert_eq!(send_with(error), Err(error.to_string()));
+        }
+        let look = |list: Value| {
+            let mut http = AnswerLost { error: "", list, sent: 0 };
+            let mut clock = FakeClock(Duration::ZERO);
+            let r = find_run(
+                &mut http,
+                &TARGET,
+                &token("ci.yml", MINE, Some("HTTP 502")),
+                &mut clock,
+                Until::test(FIND_MAX),
+                &mut Vec::new(),
+            );
+            assert_eq!(http.sent, 0);
             (r, clock.0)
         };
-        // Eight failed looks in a row (eight seconds): still found.
-        let mut http = FailsThenAnswers {
-            fails: 8,
-            list: list.clone(),
-            looks: 0,
-        };
-        let (r, t) = at(&mut http);
-        assert_eq!(r.unwrap(), Some(9000), "errors for 8 s are waited out");
-        assert_eq!(t, Duration::from_secs(8));
-        // A lasting error ends the search, no sooner than the window.
-        let mut http = FailsThenAnswers {
-            fails: usize::MAX,
-            list,
-            looks: 0,
-        };
-        let (r, t) = at(&mut http);
-        assert!(r.unwrap_err().contains("could not be read"));
-        assert!(t >= FIND_ERROR_WINDOW, "gave up after {t:?}, before the window");
+        assert_eq!(
+            look(titled(&[(9000, "ci.yml", &format!("ci [dispatch {MINE}]"))])),
+            (Ok(9000), Duration::ZERO)
+        );
+        let (r, t) = look(titled(&[]));
+        let e = r.unwrap_err();
+        assert!(e.contains("whether it was sent is not known (HTTP 502)") && e.contains(MINE), "{e}");
+        assert_eq!(t, crate::wait::UNUSUAL_AFTER);
+    }
+
+    /// A page without its list is no page without runs.
+    #[test]
+    fn an_answer_without_a_list_of_runs_is_an_error() {
+        let mut http = Script::new(vec![json!({"message": "maintenance"})]);
+        let e = Client::new(&mut http, SERVER, REPO, "t").runs_page(1).err().unwrap();
+        assert!(e.contains("no list of runs") && e.contains("maintenance"), "{e}");
     }
 }

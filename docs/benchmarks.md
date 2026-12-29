@@ -5671,3 +5671,37 @@ other job ran on Windows; each run started after the one before it had ended.
 
 - **Chosen:** `local_sccache` waits 5 s. That is over twice the time that Windows needs, and Linux has sent a lost first packet again twice by then. A wait that runs out is "not known". On
   Windows a true "no" costs 2 s in place of 0.3 s, and "refused" there can also mean a full queue.
+
+### 2026-12-29: what the last question before a worktree goes costs (roadmap 1855)
+
+- **Question:** what does it cost to ask git with a new index, which compares each file's content, and to look for repositories in ignored folders?
+- **Where:** the Mac (14 processors, load 18 to 35), git 2.98.0, three runs each. `devkit-node-front` has 16,291 tracked files and 63,503 entries, `land-1` 443,211 entries.
+
+| Step | Time |
+| --- | --- |
+| `git status` with the checkout's own index | 0.08 s |
+| `git read-tree HEAD` into a new index, then `git status` with it | 2.0 to 3.5 s |
+| `git ls-files -v`, the list of the marks | 0.01 s |
+| the walk that looks for a `.git`, 63,503 entries | 0.4 to 0.6 s |
+| the same walk, 443,211 entries | 2.5 to 7.2 s |
+
+- **Chosen:** the new index, although the list of marks is quicker. It has no marks and no times of files, so the next kind of mark is seen too. Only a delete asks it; the list of worktrees doesn't.
+
+### 2026-12-29: an install of the compiler that is ended in the middle (roadmap 1855)
+
+- **Question:** what does an ended install leave, and does "make it beside, then rename" hold with the real rustup?
+- **Where:** Linux and Windows CI, a home in a temporary folder, rustup 1.29.2 and 1.29.3, toolchain 1.100.0 with rustfmt and Clippy.
+
+| What was tried | Linux | Windows |
+| --- | --- | --- |
+| rustup straight into its place, ended at many points: a plain next install never works again | 4 of 16 (run 13155) | 4 of 14 (run 13159) |
+| rustup's own commands on a toolchain that was renamed into its place (`target add`, `component add`, `uninstall`) | all work (13271) | all work (13272) |
+| `./dev --install-toolchain` ended after `bin`, after the component list, after the last file: the real home stays empty and the next run works | 3 of 3 (13286) | 3 of 3 (13287) |
+| a program has a file of the finished toolchain open | no matter | the move waits and is done after the file is closed (13287) |
+| another rustup, begun before, waits for the list of parts when ours is moved in: it says "unchanged" and leaves ours | 1 of 1 (13317) | not measured |
+| the same, it has read the list and unpacked nothing: it fails ("detected conflict") and removes ours; the next `./dev` installs it again | 2 of 2 (13324) | not measured |
+| the same, it has unpacked a part: the place is taken, `./dev` stops with an error, theirs is finished; the next `./dev` works | 5 of 5 (13317, 13324) | not measured |
+
+- **Long homes on Windows:** the linker opens no path over 259 characters. While it is checked, the toolchain lies 21 characters deeper than later. So rustup's home may
+  have at most 107 characters for an install; 102 worked, 116 failed (13287). Later the compiler is used at the same path as before, where up to 128 work. An ordinary home
+  (`C:\Users\<name>\.rustup`) has fewer than 40.
