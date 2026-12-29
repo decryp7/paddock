@@ -9,6 +9,8 @@ use std::cell::RefCell;
 
 /// 2026-03-02 09:00 in a zone 8 hours ahead of UTC.
 const NOW: Micros = 1_772_413_200 * SECOND;
+const MINUTE: Micros = 60 * SECOND;
+const HOUR: Micros = 60 * MINUTE;
 const DAY: Micros = 24 * HOUR;
 
 /// Makes the texts of the facts. A hostile one gets signs that mean something in HTML and a number, by which it is found again.
@@ -19,14 +21,14 @@ struct Texts {
 }
 
 impl Texts {
-    fn s(&self, text: &'static str) -> Safe {
+    fn s(&self, text: &'static str) -> Shown {
         if !self.hostile {
             return text.into();
         }
         let mut made = self.made.borrow_mut();
         let text = format!("\"'></p><script>alert({})</script>&amp;", made.len());
         made.push(text.clone());
-        Safe::from(&*text.leak())
+        Shown::from(&*text.leak())
     }
 }
 
@@ -67,7 +69,7 @@ fn later(r: &Run, id: u64, age: Micros, state: RunState, jobs: Vec<Job>) -> Run 
 
 fn ended(t: &Texts, name: &'static str, green: usize, red: usize) -> Job {
     // The jobs of several runs have one name, so a hostile one has no number.
-    let hostile = || Safe::from(&*format!("<script>{name}</script>").leak());
+    let hostile = || Shown::from(&*format!("<script>{name}</script>").leak());
     Job {
         name: if t.hostile { hostile() } else { name.into() },
         green,
@@ -90,7 +92,7 @@ fn landing(t: &Texts, branch: &'static str, age: Micros, minutes: i64) -> Landin
     }
 }
 
-fn red_job(t: &Texts, name: &'static str, step: Known<Safe>, error: Known<Safe>, cause: Cause) -> RedJob {
+fn red_job(t: &Texts, name: &'static str, step: Known<Shown>, error: Known<Shown>, cause: Cause) -> RedJob {
     let seen_before = if step.is_ok() {
         Ok(t.s("SEEN BEFORE in 890 rooms"))
     } else {
@@ -404,7 +406,7 @@ fn the_page_with_everything_with_gaps_and_with_nothing() {
 /// One source after the other: its reason stands there, nothing of it, and all of the others as before.
 #[test]
 fn a_source_that_failed_leaves_its_reason_and_the_other_parts_whole() {
-    type Take = fn(&mut Facts, Safe);
+    type Take = fn(&mut Facts, Shown);
     // What only this source shows, and what would stand there had it been read and found empty.
     let sources: [(Take, &str, &str); 10] = [
         (|f, e| f.fetched = Err(e), "from: 2 Mar 08:48", "from: ."),
@@ -653,7 +655,7 @@ fn a_hostile_text_stays_a_text_in_every_place() {
     let old = runs.iter().filter(|r| r.state != RunState::Going).skip(RUNS);
     let old: Vec<&Run> = old.filter(|r| r.state == RunState::Skipped).collect();
     let mut nowhere: Vec<&str> = old.iter().map(|r| r.workflow.as_str()).collect();
-    nowhere.extend(old.iter().filter_map(|r| branch(&r.place)).map(Safe::as_str));
+    nowhere.extend(old.iter().filter_map(|r| branch(&r.place)).map(Shown::as_str));
     nowhere.push(runs[0].workflow.as_str());
     assert!(html.contains("&lt;script&gt;rooms&lt;/script&gt;"), "a job that was repaired");
     assert!(made.len() > 80, "{}", made.len());

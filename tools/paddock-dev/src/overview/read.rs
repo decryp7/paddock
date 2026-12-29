@@ -7,7 +7,7 @@
 //! several of them need is read once: the lists of red and of green jobs, and the notes. The jobs of a week in one list are some 120 pages;
 //! asked for run by run they would be twice as many requests (docs/benchmarks.md, "overview").
 //!
-//! **Text from outside** passes [`Place::safe`] before it is a fact, a reason included. There is no other way: a fact is a [`Safe`].
+//! **Text from outside** passes [`Place::safe`] before it is a fact, a reason included. There is no other way: a fact is a [`Shown`].
 
 use super::facts::{
     self, Cause, Commands, Entry, EntryBranch, Errors, Facts, Flaky, Going, Job, JobsNow, Landing, LandingCi, LandingEnd, LandingNow,
@@ -29,7 +29,7 @@ use crate::roadmap::{self, Machine};
 use crate::runs::landing_events::{Standing, Steps};
 use crate::runs::model::Micros;
 use crate::runs::{landing_events, log, seen, watch};
-use crate::shown::{Known, safe};
+use crate::shown::{Known, Shown, safe};
 use crate::trailers;
 use crate::wait::{self, fmt_duration};
 use crate::worktree::REMOTE_MAIN;
@@ -38,7 +38,6 @@ use devkit_roadmap::{Now, Sight, State};
 use paddock_ci_config::jobs::triggers;
 use paddock_run::capture::{opened_since, read_end_of};
 use paddock_run::mask::Secrets;
-use paddock_run::safe::Safe;
 use paddock_run::timefmt::stamp_text;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -177,7 +176,7 @@ struct Written {
     entries: Vec<(u32, String)>,
     notes: Vec<(String, String)>,
     commits: Vec<(String, String, String)>,
-    unread: Vec<Safe>,
+    unread: Vec<Shown>,
 }
 
 impl<'a> Place<'a> {
@@ -202,7 +201,7 @@ impl<'a> Place<'a> {
     }
 
     /// [`safe`] with the secrets of this place.
-    pub fn safe(&self, text: &str) -> Safe {
+    pub fn safe(&self, text: &str) -> Shown {
         safe(&self.secrets, text)
     }
 
@@ -210,7 +209,7 @@ impl<'a> Place<'a> {
         value.map_err(|e| self.safe(&e))
     }
 
-    fn all(&self, texts: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<Safe> {
+    fn all(&self, texts: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<Shown> {
         texts.into_iter().map(|t| self.safe(t.as_ref())).collect()
     }
 

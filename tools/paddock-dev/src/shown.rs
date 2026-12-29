@@ -1,25 +1,96 @@
 //! What may stand on a page of ours, and how it is written there: texts from outside, values that may be unknown, numbers and moments. Every
 //! page takes these from here, the overview and the page of a run.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+use devkit_roadmap::{Attribute, Html};
 use paddock_run::mask::Secrets;
-use paddock_run::safe::Safe;
+use std::fmt;
 
-/// The longest text from outside, in characters.
+/// The longest text from outside in a line of ours, in characters.
 const WIDE: usize = 240;
+/// The longest line of a log. What an assertion found and expected stands far behind, and so does what a machine's readings come to.
+const LOG_WIDE: usize = 4000;
+
+/// A text that may stand on a page: on one line, without colours and characters that nobody sees, masked, and cut. Only [`safe`] and
+/// [`log_text`] make one from a text from outside; every other one is words of ours or put together from such texts.
+///
+/// Hidden are the values that this process knows as secret, and what has the form of a token. A secret that only another job knew is hidden
+/// by the runner, or it is in the log for everybody to read already.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Shown(String);
+
+impl Shown {
+    /// The text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Shown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<&'static str> for Shown {
+    fn from(ours: &'static str) -> Shown {
+        Shown(ours.into())
+    }
+}
+
+impl<const N: usize> From<[Shown; N]> for Shown {
+    fn from(parts: [Shown; N]) -> Shown {
+        Shown(parts.into_iter().map(|p| p.0).collect())
+    }
+}
 
 /// A value, or why it is not known.
-pub type Known<T> = Result<T, Safe>;
+pub type Known<T> = Result<T, Shown>;
 
 /// A text from outside as it may stand on the page: on one line, without colours and characters that nobody sees, masked, cut. The
 /// mask comes after what is taken out, for that can stand in the middle of a secret, and before the cut, which could leave half of one.
-pub fn safe(secrets: &Secrets, text: &str) -> Safe {
+pub fn safe(secrets: &Secrets, text: &str) -> Shown {
+    masked(secrets, text, WIDE)
+}
+
+/// The same for a line of a log, which may be much longer and keeps how far it is set in.
+pub fn log_text(secrets: &Secrets, text: &str) -> Shown {
+    let plain = crate::log_text::plain(text);
+    let before = plain.chars().take_while(|c| *c == ' ').take(LOG_WIDE / 4).count();
+    let Shown(line) = masked(secrets, text, LOG_WIDE - before);
+    Shown(" ".repeat(if line.is_empty() { 0 } else { before }) + &line)
+}
+
+fn masked(secrets: &Secrets, text: &str, wide: usize) -> Shown {
     let seen = |c: char| match c {
         '\n' | '\t' => Some(' '),
         '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' => None,
         c => (!c.is_control()).then_some(c),
     };
     let line: String = crate::log_text::plain(text).chars().filter_map(seen).collect();
-    secrets.text(line.trim()).cut(WIDE)
+    Shown(secrets.text(line.trim()).cut(wide).as_str().into())
+}
+
+/// A text from outside on a page. `bdi` keeps one that is written from right to left from turning the words around it.
+pub fn said(text: &Shown) -> Html {
+    Html::element("bdi", &[], Html::text(text.as_str()))
+}
+
+/// Words of ours with a colour behind them.
+pub fn mark(look: &'static str, text: impl AsRef<str>) -> Html {
+    Html::element("span", &[(Attribute::Class, &format!("mark {look}"))], Html::text(text.as_ref()))
+}
+
+/// How long it took, from microseconds: `42 s`, `10.9 min`, `2 h 05 min`.
+pub fn length(took: i64) -> String {
+    const SECOND: i64 = 1_000_000;
+    const MINUTE: i64 = 60 * SECOND;
+    const HOUR: i64 = 60 * MINUTE;
+    match took.max(0) {
+        t @ ..MINUTE => format!("{} s", t / SECOND),
+        t @ ..HOUR => format!("{}.{} min", t / MINUTE, t % MINUTE / (MINUTE / 10)),
+        t => format!("{} h {:02} min", t / HOUR, t % HOUR / MINUTE),
+    }
 }
 
 /// A moment as a program reads it, from microseconds since 1970.
@@ -62,6 +133,23 @@ mod tests {
         assert!(cut.as_str().ends_with(" ***"), "{cut}");
         let cut = safe(&"y".repeat(1000));
         assert!(cut.as_str().ends_with("y…") && cut.as_str().chars().count() == WIDE, "{cut}");
+    }
+
+    /// The end of a long line is what a reader came for: what was found, or how often a machine was full.
+    #[test]
+    fn a_line_of_a_log_keeps_its_end_and_how_far_it_is_set_in() {
+        const KEY: &str = "0123456789abcdef0123456789abcdef01234567";
+        let secrets = Secrets::of([("MY_TOKEN", KEY)]);
+        let log = |text: &str| log_text(&secrets, text).to_string();
+        let long = format!("   linux: {}; full (processors) at 6 of 22 readings", "x".repeat(300));
+        assert_eq!(log(&long), long);
+        assert_eq!(log("\u{1b}[31m  red\u{1b}[0m\n"), "  red", "a colour in front of the line");
+        assert_eq!(log("   "), "");
+        assert_eq!(log(&format!("  {}\u{1b}[31m{}", &KEY[..10], &KEY[10..])), "  ***");
+        for text in ["y".repeat(9000), format!("{}{}", " ".repeat(9000), "y".repeat(9000))] {
+            let cut = log(&text);
+            assert!(cut.ends_with("y…") && cut.chars().count() == LOG_WIDE, "{}", cut.chars().count());
+        }
     }
 
     #[test]
