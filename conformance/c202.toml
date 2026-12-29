@@ -34,7 +34,6 @@ not_held = [
     "mutants_gate",
     "overview",
     "packages",
-    "pathfind",
     "port",
     "port_retire",
     "pre_push",

@@ -1,5 +1,6 @@
 //! Finding a program the way the job would: on the job's own `PATH`, with Windows' spelling of the variable (`Path`) and its program
 //! extensions, never through the parent's `PATH`. The platform is a parameter so that every OS tests both behaviours.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 /// This file's own text, for source audits of its users (rule 79: read through the owner's export).
 #[cfg(test)]
@@ -116,7 +117,8 @@ pub fn on_path(env: &std::collections::HashMap<String, String>, program: &str) -
 #[cfg(unix)]
 fn is_executable(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    // One that cannot be looked at cannot be run either.
+    matches!(there(p.metadata()), There::Yes(m) if m.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(not(unix))]

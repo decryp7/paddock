@@ -110,13 +110,14 @@ fn one_command(text: &str) -> String {
     out + rest
 }
 
-/// How a script names the tool in quotes: a path or a variable (`"$root/dev"`, `"$dev"`), the variable of a CI job, the array of the cache script. With
-/// each stands what comes before it.
+/// How a script names the tool in quotes: a path or a variable (`"$root/dev"`, `"$dev"`), the variable of a CI job, the arrays of the cache script and of two
+/// actions. With each stands what comes before it.
 const QUOTED: &[(&str, &[&str])] = &[
     ("dev\" ", &["/", "$"]),
     ("PADDOCK_DEV\" ", &["$"]),
     ("PADDOCK_DEV}\" ", &["${"]),
     ("dev[@]}\" ", &["${"]),
+    ("DEVCMD[@]}\" ", &["${"]),
 ];
 
 /// The mentions in `text`.
@@ -380,6 +381,7 @@ fn a_wrong_command_is_found_where_a_command_stands() {
         "  \"$PADDOCK_DEV\" ci setup-rsut --sccache-backend \"$B\"\n",
         "if [ -n x ]; then \"${PADDOCK_DEV}\" ci setup-rsut; fi\n",
         "  said=\"$(\"${dev[@]}\" self hsah --json 2>\"$log\")\" || exit 1\n",
+        "        \"${DEVCMD[@]}\" start-chekc --needs \"$NEEDS\"\n",
         "  if ! lines=\"$(\"${dev[@]}\" --wrapper-hsah 2>\"$errlog\")\"; then\n",
     ] {
         assert!(
@@ -394,6 +396,7 @@ fn a_wrong_command_is_found_where_a_command_stands() {
         "./dev merge check \\\n  --range x\ngit --other\n",
         "./dev merge check # not --all\n",
         "  \"$PADDOCK_DEV\" ci setup-rust --sccache-backend \"$B\"\n",
+        "          if out=\"$(\"${DEVCMD[@]}\" ci slot check --slot \"$S\" 2>&1)\"; then\n",
         "  hash=\"$(\"${dev[@]}\" --wrapper-hash 2>\"$log\" | sed -n 1p)\"\n",
     ] {
         assert_eq!(said(right, Kind::Script), [Said::Right], "a script: {right}");

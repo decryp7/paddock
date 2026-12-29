@@ -27,7 +27,9 @@ DEVKIT_FACTS_FILE = { value = "", force = true }
 # 13108, the fourth sight; docs/lessons.md, 2026-12-29). Two holes:
 # - git takes these variables away from the side that receives a local push. A repository from a template has the settings in its own file
 #   (`paddock_testkit::git_fixture::REPO_CONFIG`); another one that a test pushes to needs `lf_only`.
-# - Code that sets a `GIT_CONFIG_COUNT` of its own, or empties the environment, replaces them. `TestCommand` gives its programs the same settings.
+# - Code that sets a `GIT_CONFIG_COUNT` of its own, empties the environment or takes these names out of it (`child_env::scrub`, a detached start)
+#   goes without them. `TestCommand` gives its programs the same settings.
+# And `force` works the other way too: the settings that a person or a job gave in a `GIT_CONFIG_COUNT` of their own don't reach the tests.
 # `GIT_CONFIG_GLOBAL` would close the first hole, but it hides the `.gitconfig` of a home folder that a test gives (C123).
 # The last three are for the person whose computer this is: with `commit.gpgSign` in their own `.gitconfig` 77 tests could not commit or tag,
 # and with `merge.ff = only` 2 could not merge (run 13216). Only what a fixture needs to make its commits stands here. A setting that changes
