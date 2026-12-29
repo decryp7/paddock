@@ -1156,3 +1156,23 @@ fn a_number_is_mentioned_only_as_a_word_of_its_own() {
         assert_eq!(names(text, "9007"), there, "{text}");
     }
 }
+
+/// A job that was started again after the list was read leaves the run open: its length is not that of the others.
+#[test]
+fn a_run_with_an_open_job_has_no_length() {
+    let job = |started, completed, conclusion: &str| JobTimes {
+        conclusion: conclusion.into(),
+        created: Some(1),
+        started,
+        completed,
+        ..JobTimes::default()
+    };
+    let over = job(Some(2), Some(9), "success");
+    assert_eq!(length(std::slice::from_ref(&over)), Ok(7), "control: the job that is over has one");
+    for (open, why) in [
+        (job(Some(4), None, ""), "a job of it still runs"),
+        (job(None, None, ""), "a job of it has not begun"),
+    ] {
+        assert_eq!(length(&[over.clone(), open]), Err(why.into()));
+    }
+}
