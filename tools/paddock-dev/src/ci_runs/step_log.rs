@@ -87,7 +87,7 @@ fn annotation(line: &str) -> Option<&str> {
 }
 
 /// Whether `line` is a rustc error (`error[E0433]: ...`).
-fn rustc_error(line: &str) -> bool {
+pub fn is_rustc_error(line: &str) -> bool {
     let l = line.trim_start();
     l.strip_prefix("error[E").is_some_and(|code| {
         let digits = code.bytes().take_while(u8::is_ascii_digit).count();
@@ -241,7 +241,7 @@ fn error_in(step: &str, lines: &[String]) -> Option<FirstError> {
     if let Some((error, place)) = placed_error(body) {
         return cause(format!("{} at {}", clip(error), clip(place)));
     }
-    if let Some(l) = body.iter().rev().find(|l| rustc_error(l)) {
+    if let Some(l) = body.iter().rev().find(|l| is_rustc_error(l)) {
         return cause(clip(l));
     }
     let code = exit.and_then(|at| lines[at].trim_start().trim_start_matches("##[error]").strip_prefix(RUNNER_EXIT));

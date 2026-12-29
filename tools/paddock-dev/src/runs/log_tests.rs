@@ -720,6 +720,28 @@ fn the_failed_tests_of_a_recorded_stress_run_are_named_with_what_they_said() {
     );
 }
 
+/// The page names the round in which the first test failed.
+#[test]
+fn the_round_of_the_first_failed_test_is_read_from_its_line() {
+    let round = |line: &str| {
+        let mut f = red_run();
+        let log = [
+            "        PASS [   2.000s] [ 1/20] (1/1) shop::it cart::pays",
+            line,
+            "error: test run failed",
+        ];
+        f.log(1, &log.map(|l| format!("2026-12-23T10:01:00.0000000Z {l}\n")).concat());
+        let red = super::log::red_jobs(&mut client(&mut f), RUN, &[], None).unwrap().red;
+        red[0].round
+    };
+    assert_eq!(
+        round("        FAIL [   2.000s] [ 3/20] (1/1) shop::it cart::pays"),
+        Some((3, Some(20)))
+    );
+    assert_eq!(round("        FAIL [   2.000s] [3] (1/1) shop::it cart::pays"), Some((3, None)));
+    assert_eq!(round("        FAIL [   2.000s] (1/1) shop::it cart::pays"), None);
+}
+
 /// A run that stops at its first failure is not read whole: what failed until then is named, and that it may not be all.
 #[test]
 fn a_test_run_that_was_cut_short_names_what_failed_and_says_why_it_may_not_be_all() {

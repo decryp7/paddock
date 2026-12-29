@@ -1,0 +1,386 @@
+//! The failure box: for each red job what failed, what to do, and what is known of the cause.
+
+use super::super::log::{BadEnd, Ending, RedJob, RedRun};
+use super::super::machines::AtRed;
+use super::super::report::{Error, FailedTest, Failure, Job, JobAt, Moment, Outcome, Report, Round, Tests, ToDo, look};
+use super::{clock, folded, known, list, not_known, paragraph, with, words};
+use crate::ci_runs::infra::Fault;
+use crate::ci_runs::step_log::{FirstError, is_rustc_error};
+use crate::shown::{Known, Shown, count, log_text, safe, said};
+use devkit_roadmap::{Attribute, Html};
+use paddock_run::mask::Secrets;
+
+/// The box takes at most this many bytes of the page while a smaller form of it is left ([`FORMS`]).
+const MOST: usize = 160 << 10;
+/// The words of so many failed tests of a job are kept and shown; of the others the name says enough.
+const WHOLE: usize = 20;
+/// So many times at which tests failed are shown with their machines.
+const TIMES: usize = 3;
+
+/// Why each red job of `red` is red. `machines` is how the machines were, for each of these jobs in their order, and `at` finds a job in the
+/// report. A red job that the report does not have makes the whole answer unknown: it must not be left out without a word.
+pub fn of(
+    red: &RedRun,
+    machines: &Result<Vec<Vec<AtRed>>, String>,
+    at: impl Fn(u64) -> Option<JobAt>,
+    secrets: &Secrets,
+) -> Known<Vec<Failure>> {
+    let one = |(i, j): (usize, &RedJob)| {
+        let job = at(j.id).ok_or_else(|| {
+            let what = format!("the job {} failed and is not in the list of the run's jobs", j.name);
+            safe(secrets, &what)
+        })?;
+        let machines = match machines {
+            Ok(all) => all.get(i).map(Vec::as_slice).ok_or("nobody looked at them for this job"),
+            Err(why) => Err(why.as_str()),
+        };
+        Ok(failure(j, job, machines, secrets))
+    };
+    red.red.iter().enumerate().map(one).collect()
+}
+
+fn failure(j: &RedJob, job: JobAt, machines: Result<&[AtRed], &str>, secrets: &Secrets) -> Failure {
+    let line = |text: &str| log_text(secrets, text);
+    let error = match &j.error {
+        Ok(FirstError::Cause(text)) => Ok(Error::Why(line(text))),
+        Ok(FirstError::Failed(text)) => Ok(Error::Only(line(text))),
+        Ok(FirstError::NotFound(why)) | Err(why) => Err(line(why)),
+    };
+    // Without the log its error is the reason why there is none.
+    let read = j.error.as_ref().map(|_| ()).map_err(|why| line(why));
+    let no_test = j.failed.is_empty() && j.flaky.is_empty();
+    let round = match (j.round, &j.tests_cut) {
+        (Some((nth, Some(of))), _) => Ok(Some(Round { nth, of })),
+        (Some((nth, None)), _) => Err(line(&format!("it was round {nth}, and its log does not say of how many"))),
+        (None, Some(why)) if no_test => Err(line(why)),
+        (None, _) => Ok(None),
+    };
+    Failure {
+        job,
+        step: j
+            .step
+            .as_deref()
+            .map(|s| safe(secrets, s))
+            .ok_or("the server lists no failed step".into()),
+        error,
+        tests: read.clone().map(|()| tests(j, secrets)),
+        round: read.clone().and(round),
+        seen_before: j.seen_before.as_deref().map(line).map_err(|why| line(why)),
+        programs: match &j.programs {
+            Ok(lines) => Ok(lines.iter().map(|l| line(l)).collect()),
+            Err(why) => Err(line(why)),
+        },
+        machines: read.and_then(|()| match machines {
+            _ if no_test => Ok(Vec::new()),
+            _ if j.red_at.is_empty() => Err("its log does not say when its tests ran".into()),
+            Ok(at) => Ok(at.iter().map(|a| moment(a, secrets)).collect()),
+            Err(why) => Err(line(why)),
+        }),
+        machine_fault: match &j.fault {
+            Ok(Fault::Real) => Ok(None),
+            Ok(fault @ Fault::RunnerNotKnown(_)) => Err(line(&fault.to_string())),
+            Ok(fault) => {
+                let said = fault.to_string();
+                Ok(Some(line(said.strip_prefix("infra: ").unwrap_or(&said))))
+            }
+            Err(why) => Err(line(why)),
+        },
+        todo: todo(j),
+    }
+}
+
+fn tests(j: &RedJob, secrets: &Secrets) -> Tests {
+    let failed = |(i, t): (usize, &String)| {
+        // `<binary> <test>`: a panic names the test alone.
+        let said = j.said.get(t.rsplit(' ').next().unwrap_or(t));
+        let said = said.into_iter().flatten().map(|l| log_text(secrets, l));
+        FailedTest {
+            name: safe(secrets, t),
+            said: if i < WHOLE {
+                said.collect()
+            } else {
+                vec!["What it said is only in the log.".into()]
+            },
+        }
+    };
+    Tests {
+        failed: j.failed.iter().enumerate().map(failed).collect(),
+        flaky: j.flaky.iter().map(|t| safe(secrets, t)).collect(),
+        more: j.tests_cut.as_deref().map(|why| log_text(secrets, why)),
+    }
+}
+
+fn moment(at: &AtRed, secrets: &Secrets) -> Moment {
+    let lines = |of: &[String]| of.iter().map(|l| log_text(secrets, l)).collect();
+    let (machines, not_known, sentence) = match &at.machines {
+        Some(m) => (
+            lines(&m.lines),
+            lines(&m.unread),
+            m.sentence.as_deref().map(|s| log_text(secrets, s)),
+        ),
+        None => (
+            Vec::new(),
+            Vec::new(),
+            Some("Nobody worked out how the machines were then: that is done only for the first times.".into()),
+        ),
+    };
+    Moment {
+        from: at.ran.0,
+        to: at.ran.1,
+        tests: at.tests.iter().map(|t| safe(secrets, t)).collect(),
+        machines,
+        not_known,
+        sentence,
+    }
+}
+
+/// What kind of failure it is. The surest sign comes first: a fault of the machines explains a failed test, not the other way round.
+fn todo(j: &RedJob) -> ToDo {
+    // conformance: dropped-error — whether the machines were at fault, or what the log says, has a reason of its own in the box
+    let (fault, error) = (j.fault.as_ref().ok(), j.error.as_ref().ok());
+    let rustc = matches!(error, Some(FirstError::Cause(text)) if is_rustc_error(text));
+    match (&j.ending, fault, &j.ended) {
+        (Ending::NotMeasured | Ending::NotKnown(_), ..) => ToDo::NotKnown,
+        (_, Some(fault), _) if fault.is_network() => ToDo::Network,
+        (_, Some(fault), _) if fault.is_infra() => ToDo::Machine,
+        (_, _, Some(BadEnd { judged: true, .. })) => ToDo::Hung,
+        _ if !j.failed.is_empty() || !j.flaky.is_empty() => ToDo::Test,
+        _ if rustc => ToDo::Build,
+        (_, _, Some(BadEnd { work, .. })) if work == "compile" => ToDo::Build,
+        (_, _, Some(BadEnd { work, .. })) if work == "check" => ToDo::Lint,
+        _ => ToDo::NotKnown,
+    }
+}
+
+/// The next step for each kind.
+fn next(todo: ToDo) -> &'static str {
+    match todo {
+        ToDo::Test => "Run this one test on your own machine, fix what it found, then push once.",
+        ToDo::Build => "Build it on your own machine, fix the first error, then push once.",
+        ToDo::Lint => "Run the same check on your own machine and fix what it lists, then push once.",
+        ToDo::Hung => "Nothing moved any more, or a limit was reached. Find out what it did last before you run it again.",
+        ToDo::Network => "Another server did not answer; your change is not the cause. Run this job again.",
+        ToDo::Machine => "The machine gave up; your change is not the cause. Look at the machine, then run the job again.",
+        ToDo::NotKnown => "Open the log and read the first error.",
+    }
+}
+
+/// How much of each red job is shown.
+#[derive(Debug, Clone, Copy)]
+struct Form {
+    /// So many tests with what they said.
+    whole: usize,
+    /// So many more by their names.
+    names: usize,
+    /// The machines, the programs and the earlier runs too.
+    rest: bool,
+}
+
+/// From the largest to the smallest. The first one that is small enough is taken. The last one is taken in any case: it has each red job with
+/// its step, its error and its log, so none is ever left out.
+const FORMS: [Form; 4] = [
+    Form {
+        whole: WHOLE,
+        names: 200,
+        rest: true,
+    },
+    Form {
+        whole: 5,
+        names: 50,
+        rest: true,
+    },
+    Form {
+        whole: 1,
+        names: 10,
+        rest: false,
+    },
+    Form {
+        whole: 0,
+        names: 0,
+        rest: false,
+    },
+];
+
+/// The box of every red job; nothing when no job is red.
+pub fn section(report: &Report) -> Html {
+    let failures = match &report.failures {
+        Ok(failures) => failures,
+        Err(why) => {
+            let text = [words("Why jobs of this run failed is "), not_known(why)];
+            return with("section", look::BOX_NOT_KNOWN, paragraph(text));
+        }
+    };
+    let drawn = |form: Form| -> Html { failures.iter().map(|f| job_box(report, f, form)).collect() };
+    let [first @ .., last] = FORMS;
+    let fits = first.into_iter().map(drawn).find(|html| html.len() <= MOST);
+    fits.unwrap_or_else(|| drawn(last))
+}
+
+fn job_box(report: &Report, f: &Failure, form: Form) -> Html {
+    let Some(job) = report.jobs.get(f.job.0) else {
+        // The types can't rule it out. The box stays, so that no failure is lost.
+        return with(
+            "section",
+            look::BOX_NOT_KNOWN,
+            paragraph(words("A job failed that this page does not have.")),
+        );
+    };
+    let short = !form.rest;
+    let frame = if matches!(job.outcome, Outcome::NotKnown(_)) {
+        look::BOX_NOT_KNOWN
+    } else {
+        look::BOX_FAILED
+    };
+    let mut out = with("div", look::BOX_HEAD, Html::element("h2", &[], heading(job)));
+    out.push(paragraph([words("The step that ended it: "), known(&f.step, said)]));
+    out.push(error(f, short));
+    if let Ok(Some(fault)) = &f.machine_fault {
+        out.push(paragraph([words("The machines were at fault: "), said(fault)]));
+    }
+    out.push(with("p", look::TO_DO, [Html::fixed("<b>What to do:</b> "), words(next(f.todo))]));
+    out.push(tests_of(f, form));
+    if form.rest {
+        out.push(machines_of(&f.machines));
+        out.push(paragraph([words("Seen before: "), known(&f.seen_before, said)]));
+        if let Err(why) = &f.machine_fault {
+            out.push(paragraph([words("Whether the machines were at fault is "), not_known(why)]));
+        }
+        out.push(programs(&f.programs));
+    } else {
+        out.push(paragraph(words(
+            "This run has so many failures that the page shows them shorter. The log has all of it.",
+        )));
+    }
+    let log = Html::link(job.url.as_str(), words("Open the log"));
+    out.push(with("p", look::ACTIONS, log));
+    let label = format!("Why {} is red", job.name);
+    let attributes = [(Attribute::Class, frame), (Attribute::AriaLabel, label.as_str())];
+    [Html::element("section", &attributes, out), Html::fixed("\n")].into()
+}
+
+fn heading(job: &Job) -> Html {
+    let name = said(&job.name);
+    match &job.outcome {
+        Outcome::NotMeasured => [name, words(" could not look")].into(),
+        Outcome::NotKnown(why) => [name, words(": how it ended is "), not_known(why)].into(),
+        Outcome::Failed | Outcome::Passed | Outcome::DidNotRun(_) | Outcome::Cancelled | Outcome::Open => [name, words(" failed")].into(),
+    }
+}
+
+fn error(f: &Failure, short: bool) -> Html {
+    // In the short form a line of a log is cut: 100 red jobs still fit.
+    let line = |text: &Shown| -> Html {
+        let cut: String = text.as_str().chars().take(300).collect();
+        let whole = !short || cut.len() == text.as_str().len();
+        let text = if whole { text.to_string() } else { cut + "…" };
+        Html::element("code", &[(Attribute::TabIndex, "0")], words(text))
+    };
+    match &f.error {
+        Ok(Error::Why(text)) => paragraph(line(text)),
+        Ok(Error::Only(text)) => paragraph([line(text), words(" This line says only that something failed.")]),
+        Err(why) => paragraph([words("Its first error is "), Html::fixed(super::NOT_KNOWN), words(": "), line(why)]),
+    }
+}
+
+fn tests_of(f: &Failure, form: Form) -> Html {
+    let tests = match &f.tests {
+        Ok(tests) => tests,
+        Err(why) => return paragraph([words("Which tests failed is "), not_known(why)]),
+    };
+    let mut out = Html::new();
+    let all = tests.failed.len() + tests.flaky.len();
+    if all > 0 {
+        let mut sum = Vec::new();
+        if !tests.failed.is_empty() {
+            sum.push(format!("{} failed", count(tests.failed.len(), "test", "tests")));
+        }
+        if !tests.flaky.is_empty() {
+            sum.push(format!("{} passed only at a second try", count(tests.flaky.len(), "test", "tests")));
+        }
+        out.push(paragraph(words(sum.join(", ") + ".")));
+    }
+    match &f.round {
+        Ok(Some(r)) => out.push(paragraph(words(format!("The first one failed in round {} of {}.", r.nth, r.of)))),
+        Err(why) if all > 0 => out.push(paragraph([words("In which round the first one failed is "), not_known(why)])),
+        Ok(None) | Err(_) => {}
+    }
+    if let Some(why) = &tests.more {
+        out.push(paragraph([words("More may have failed: "), said(why)]));
+    }
+    let failed = tests.failed.iter().map(|t| (&t.name, t.said.as_slice(), ""));
+    let flaky = tests.flaky.iter().map(|t| (t, &[][..], " (passed at a second try)"));
+    let mut each = failed.chain(flaky);
+    let whole = |(name, lines, how): (&Shown, &[Shown], &'static str)| -> Html {
+        let lines = lines
+            .iter()
+            .map(|l| [words(l.as_str()), Html::fixed("\n")].into())
+            .collect::<Html>();
+        let head = [Html::element("b", &[], said(name)), words(how)];
+        match lines.is_empty() {
+            true => head.into(),
+            false => [head.into(), Html::element("pre", &[(Attribute::TabIndex, "0")], lines)].into(),
+        }
+    };
+    let first: Vec<Html> = each.by_ref().take(form.whole).map(whole).collect();
+    let names: Vec<Html> = each
+        .by_ref()
+        .take(form.names)
+        .map(|(name, _, how)| [said(name), words(how)].into())
+        .collect();
+    let left = all - first.len() - names.len();
+    let mut first = first.into_iter();
+    // The first one is open to see; the others are one tap away.
+    out.push(first.next().map(|t| list([t])).unwrap_or_default());
+    let others = first.len() + names.len();
+    if others > 0 {
+        out.push(folded(count(others, "more test", "more tests"), list(first.chain(names))));
+    }
+    if left > 0 {
+        out.push(paragraph(words(format!(
+            "{} only in the log.",
+            count(left, "test is", "tests are")
+        ))));
+    }
+    out
+}
+
+fn machines_of(at: &Known<Vec<Moment>>) -> Html {
+    let at = match at {
+        Ok(at) => at,
+        Err(why) => return paragraph([words("How the machines were while its tests failed is "), not_known(why)]),
+    };
+    let mut out = Html::new();
+    for m in at.iter().take(TIMES) {
+        let from = [words("From "), clock(m.from), words(" to "), clock(m.to)];
+        let what = format!(" UTC, while {} ran that failed", count(m.tests.len(), "test", "tests"));
+        out.push(Html::element("h3", &[], [from.into(), words(what)]));
+        // What the numbers say stands first; without it, nobody can say it.
+        out.push(m.sentence.as_ref().map(|s| paragraph(said(s))).unwrap_or_default());
+        let unread = m.not_known.iter().map(|j| [words("not known of the job "), said(j)].into());
+        let lines: Vec<Html> = m.machines.iter().map(said).chain(unread).collect();
+        out.push(if lines.is_empty() { Html::new() } else { list(lines) });
+    }
+    if at.len() > TIMES {
+        let more = count(at.len() - TIMES, "more time", "more times");
+        out.push(paragraph(words(format!(
+            "Tests failed at {more}; the machines are not shown for them."
+        ))));
+    }
+    if at.is_empty() {
+        out
+    } else {
+        folded("How the machines were while its tests failed", out)
+    }
+}
+
+fn programs(of: &Known<Vec<Shown>>) -> Html {
+    match of {
+        Ok(lines) if lines.is_empty() => Html::new(),
+        Ok(lines) => folded("Its programs that did not end well", list(lines.iter().map(said))),
+        Err(why) => paragraph([words("What its programs did is "), not_known(why)]),
+    }
+}
+
+#[cfg(test)]
+#[path = "failure_tests.rs"]
+mod tests;

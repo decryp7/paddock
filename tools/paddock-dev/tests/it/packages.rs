@@ -4,7 +4,7 @@
 use paddock_dev::packages::io::{Done, Procs, entry_points, list_crate, list_npm, npm_packages, publish_crate, publish_npm};
 #[cfg(unix)]
 use paddock_dev::packages::io::{RealProcs, pack_npm, unpack_npm};
-use paddock_dev::packages::net::{Net, Reply, create_release, link_packages, registry_versions};
+use paddock_dev::packages::net::{Net, NoReply, Reply, create_release, link_packages, registry_versions};
 use paddock_dev::packages::rules::*;
 use paddock_env::MapVars;
 use paddock_secrets::Secret;
@@ -597,18 +597,18 @@ impl FakeNet {
 }
 
 impl Net for FakeNet {
-    fn get(&mut self, url: &str, a: Option<&Secret>) -> Result<Reply, String> {
+    fn get(&mut self, url: &str, a: Option<&Secret>) -> Result<Reply, NoReply> {
         self.calls.push(("GET".into(), url.into(), a.map(|s| s.expose().to_string()), None));
-        (self.answer)(url)
+        (self.answer)(url).map_err(NoReply::None)
     }
-    fn post(&mut self, url: &str, a: Option<&Secret>, json: Option<&str>) -> Result<Reply, String> {
+    fn post(&mut self, url: &str, a: Option<&Secret>, json: Option<&str>) -> Result<Reply, NoReply> {
         self.calls.push((
             "POST".into(),
             url.into(),
             a.map(|s| s.expose().to_string()),
             json.map(str::to_string),
         ));
-        (self.answer)(url)
+        (self.answer)(url).map_err(NoReply::None)
     }
 }
 

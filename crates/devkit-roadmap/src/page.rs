@@ -109,6 +109,11 @@ impl Html {
         self.0.matches(mark).count()
     }
 
+    /// How many bytes it takes in the file.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
     /// Whether nothing is in it.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()

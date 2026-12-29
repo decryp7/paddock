@@ -146,6 +146,14 @@ impl Fault {
 }
 
 impl Fault {
+    /// Whether another server did not answer, and not the machine itself was at fault.
+    pub fn is_network(&self) -> bool {
+        matches!(
+            self,
+            Fault::Infra(UPLOAD_TIMEOUT_WHAT | CHECKOUT_LOST_WHAT | AUDIT_NOT_REACHED_WHAT)
+        )
+    }
+
     /// Whether the rerun of a run with this one failed job applies to that job alone (Gitea's per-job rerun): the job's own state or runner
     /// was at fault (users decisions 388, 393 and 421), not something the whole run's failed jobs share.
     pub fn reruns_alone(&self) -> bool {

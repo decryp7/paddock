@@ -99,6 +99,7 @@ pub fn text(all: &[Warning], places: &Places, compiled: &BTreeMap<String, Result
         } else {
             String::new()
         };
+        // conformance: dropped-error — `without` names each of these jobs with its reason
         let known: Vec<u64> = w.jobs.iter().filter_map(|j| compiled.get(j)?.clone().ok()).collect();
         let without = w.jobs.iter().filter_map(|j| match compiled.get(j) {
             Some(Ok(_)) => None,

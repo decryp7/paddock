@@ -22,16 +22,32 @@ pub struct Reply {
     pub body: String,
 }
 
-/// What the publisher asks of the network; errors are texts without the credentials.
+/// Why there is no answer: a text without the credentials.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoReply {
+    /// Nothing was sent, and that stays so: no `curl`, no room for a file, an address that must not be asked.
+    NotSent(String),
+    /// The server gave none.
+    None(String),
+}
+
+impl From<NoReply> for String {
+    fn from(why: NoReply) -> String {
+        let (NoReply::NotSent(why) | NoReply::None(why)) = why;
+        why
+    }
+}
+
+/// What the publisher asks of the network.
 pub trait Net {
     /// A GET, within 15 s.
-    fn get(&mut self, url: &str, authorization: Option<&Secret>) -> Result<Reply, String>;
+    fn get(&mut self, url: &str, authorization: Option<&Secret>) -> Result<Reply, NoReply>;
     /// A POST with an optional JSON body, within 15 s.
-    fn post(&mut self, url: &str, authorization: Option<&Secret>, json: Option<&str>) -> Result<Reply, String>;
+    fn post(&mut self, url: &str, authorization: Option<&Secret>, json: Option<&str>) -> Result<Reply, NoReply>;
     /// A PUT of `bytes` to an address that is its own permission.
-    fn put(&mut self, url: &str, bytes: &[u8]) -> Result<Reply, String> {
+    fn put(&mut self, url: &str, bytes: &[u8]) -> Result<Reply, NoReply> {
         let _ = bytes;
-        Err(format!("this one sends no file to {url}"))
+        Err(NoReply::NotSent(format!("this one sends no file to {url}")))
     }
 }
 
@@ -56,17 +72,18 @@ impl CurlNet {
         out
     }
 
-    fn call(method: &str, url: &str, authorization: Option<&Secret>, json: Option<&str>) -> Result<Reply, String> {
+    fn call(method: &str, url: &str, authorization: Option<&Secret>, json: Option<&str>) -> Result<Reply, NoReply> {
         CurlNet::told(&CurlNet::config(method, url, authorization, json), url, authorization)
     }
 
     /// Runs curl with `config` on its standard input.
-    fn told(config: &str, url: &str, authorization: Option<&Secret>) -> Result<Reply, String> {
+    fn told(config: &str, url: &str, authorization: Option<&Secret>) -> Result<Reply, NoReply> {
         use std::process::Stdio;
-        crate::ci_server::check_url(url)?;
+        crate::ci_server::check_url(url).map_err(NoReply::NotSent)?;
         let secret = authorization.map(Secret::expose).unwrap_or("");
         if url.contains(['\n', '\r']) || secret.contains(['\n', '\r']) {
-            return Err("the URL or the credential has a line break, which cannot be sent".into());
+            let why = "the URL or the credential has a line break, which cannot be sent";
+            return Err(NoReply::NotSent(why.into()));
         }
         let mut child = paddock_proc::command("curl")
             .args(["-q", "-sS", "-K", "-"])
@@ -76,18 +93,21 @@ impl CurlNet {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("cannot start curl: {e}"))?;
+            .map_err(|e| NoReply::NotSent(format!("cannot start curl: {e}")))?;
         let told = child.stdin.take().map_or(Ok(()), |mut stdin| stdin.write_all(config.as_bytes()));
-        let out = child.wait_with_output().map_err(|e| format!("curl failed: {e}"))?;
+        let out = child.wait_with_output().map_err(|e| NoReply::None(format!("curl failed: {e}")))?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
-            return Err(authorization.map_or(err.trim().to_string(), |a| mask(err.trim(), &[a])));
+            let why = authorization.map_or(err.trim().to_string(), |a| mask(err.trim(), &[a]));
+            return Err(NoReply::None(why));
         }
         // When curl failed, its own words said more.
-        told.map_err(|e| format!("curl did not read its settings: {e}"))?;
+        told.map_err(|e| NoReply::None(format!("curl did not read its settings: {e}")))?;
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        let (body, code) = text.rsplit_once('\n').ok_or("curl gave no status")?;
-        let status = code.trim().parse().map_err(|_| format!("curl gave the status {code:?}"))?;
+        let no_status = || NoReply::None(format!("curl gave no status, but {text:?}"));
+        let (body, code) = text.rsplit_once('\n').ok_or_else(no_status)?;
+        // conformance: dropped-error — the answer itself stands in the error
+        let status = code.trim().parse().map_err(|_| no_status())?;
         Ok(Reply {
             status,
             body: body.to_string(),
@@ -96,17 +116,17 @@ impl CurlNet {
 }
 
 impl Net for CurlNet {
-    fn get(&mut self, url: &str, authorization: Option<&Secret>) -> Result<Reply, String> {
+    fn get(&mut self, url: &str, authorization: Option<&Secret>) -> Result<Reply, NoReply> {
         CurlNet::call("GET", url, authorization, None)
     }
-    fn post(&mut self, url: &str, authorization: Option<&Secret>, json: Option<&str>) -> Result<Reply, String> {
+    fn post(&mut self, url: &str, authorization: Option<&Secret>, json: Option<&str>) -> Result<Reply, NoReply> {
         CurlNet::call("POST", url, authorization, json)
     }
-    fn put(&mut self, url: &str, bytes: &[u8]) -> Result<Reply, String> {
+    fn put(&mut self, url: &str, bytes: &[u8]) -> Result<Reply, NoReply> {
         // Curl's settings have its standard input, and a line of them is too short for a page.
-        let mut file = tempfile::NamedTempFile::new().map_err(|e| format!("no file for the bytes: {e}"))?;
+        let mut file = tempfile::NamedTempFile::new().map_err(|e| NoReply::NotSent(format!("no file for the bytes: {e}")))?;
         file.write_all(bytes)
-            .map_err(|e| format!("the bytes cannot be written down: {e}"))?;
+            .map_err(|e| NoReply::NotSent(format!("the bytes cannot be written down: {e}")))?;
         let upload = curl_config::line("upload-file", &file.path().display().to_string());
         CurlNet::told(&(CurlNet::config("PUT", url, None, None) + &upload), url, None)
     }
@@ -123,7 +143,7 @@ pub fn registry_versions(
 ) -> Result<Published, String> {
     let mut out = Published::new();
     let mut ask = |name: &str, url: String, parse: &dyn Fn(&str) -> Result<BTreeSet<String>, String>| -> Result<(), String> {
-        let answer = net.get(&url, None).and_then(|r| match r.status {
+        let answer = net.get(&url, None).map_err(String::from).and_then(|r| match r.status {
             404 => Ok(BTreeSet::new()),
             200..=299 => parse(&r.body),
             s => Err(format!("HTTP {s}")),
