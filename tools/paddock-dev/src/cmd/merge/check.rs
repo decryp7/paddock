@@ -34,7 +34,7 @@ pub(crate) struct Args {
     #[arg(long)]
     no_generators: bool,
     /// Also run the heavy generators the merge makes due (each builds a workspace: minutes per merge). By default they are named as
-    /// deferred to the final `./dev gen check --base origin/main`.
+    /// deferred: the row `goldens` of the push and the landing runs them.
     #[arg(long, conflicts_with = "no_generators")]
     heavy_generators: bool,
 }

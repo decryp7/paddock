@@ -143,7 +143,7 @@ pub fn with_block(subject: &str, lines: &[String]) -> String {
     format!("{subject}\n\n{}\n", lines.join("\n"))
 }
 
-/// The branch a merge commit's subject names: `Merge branch 'x'`, `... merge x into train N`, `Merge x (hex) into trial of y`;
+/// The branch a merge commit's subject names: `Merge branch 'x'`, `Merge remote-tracking branch 'origin/x'`, `... merge x into train N`, `Merge x (hex) into trial of y`;
 /// a trailing `(hex)` is dropped; else the subject itself. The fallback of [`merge_member`], for merges made by hand.
 pub(super) fn branch_of(subject: &str) -> String {
     let subject = strip_hex_suffix(subject.trim());
@@ -151,6 +151,12 @@ pub(super) fn branch_of(subject: &str) -> String {
         && let Some((name, _)) = rest.split_once('\'')
     {
         return name.to_string();
+    }
+    // Git writes the remote's name in front: whatever the remote is called, the branch is what follows.
+    if let Some(rest) = subject.split("Merge remote-tracking branch '").nth(1)
+        && let Some((name, _)) = rest.split_once('\'')
+    {
+        return name.split_once('/').map_or(name, |(_, branch)| branch).to_string();
     }
     let named = subject
         .split(": merge ")
@@ -313,6 +319,8 @@ mod tests {
     fn a_merge_without_the_trailer_is_read_from_its_subject_as_before() {
         for (s, want) in [
             ("Merge branch 'feat/x' into main", "feat/x"),
+            ("Merge remote-tracking branch 'origin/feat/x' into main", "feat/x"),
+            ("Merge remote-tracking branch 'other/measure/x' into feat/y", "measure/x"),
             ("chore(train): merge feat/x into train 12", "feat/x"),
             ("chore(train): merge feat/x (abc1234) into train 12", "feat/x"),
             ("Merge feat/x (abc1234def) into trial of main", "feat/x"),

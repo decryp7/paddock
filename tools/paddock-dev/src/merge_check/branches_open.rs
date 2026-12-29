@@ -203,14 +203,17 @@ fn ask_trial(root: &Path, branch: &str, head: &str) -> Result<bool, String> {
 /// What `ci trial-verdict` ended and said: green or not. A running trial, or none, is not green; a state that its exit code contradicts is
 /// no answer.
 fn trial_said(code: Option<i32>, printed: &str) -> Result<bool, String> {
-    let state = printed
+    let said = printed
         .lines()
         .find(|l| l.starts_with('{'))
-        .and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .and_then(|said| said["state"].as_str().map(str::to_string));
-    match (state.as_deref(), code) {
+        .and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok());
+    let word = |key: &str| said.as_ref().and_then(|s| s[key].as_str());
+    match (word("state"), code) {
         (Some("green"), Some(0)) => Ok(true),
         (Some("red"), Some(5)) | (Some("running" | "no-run"), Some(6)) => Ok(false),
+        (Some("not-measured"), Some(6)) => Err(word("why")
+            .unwrap_or("`ci trial-verdict` could not measure it and gave no reason")
+            .to_string()),
         (state, code) => Err(format!("`ci trial-verdict` said {state:?} and ended with {code:?}")),
     }
 }

@@ -168,6 +168,16 @@ fn a_trial_is_green_only_when_the_state_and_the_exit_code_say_so() {
     assert!(trial_said(Some(0), "").is_err());
 }
 
+/// Without the token the reader can't look, and says so in `why`. That is what a person needs to read, not the state's name.
+#[test]
+fn a_trial_that_was_not_measured_says_why() {
+    let printed = r#"{"state":"not-measured","run":null,"why":"GITEA_TOKEN is not set, so the runs cannot be read"}"#;
+    assert_eq!(
+        trial_said(Some(6), printed),
+        Err("GITEA_TOKEN is not set, so the runs cannot be read".to_string())
+    );
+}
+
 /// Rule 85: one `for-each-ref`, whatever the number of branches.
 #[test]
 fn the_refs_cost_one_git_start() {
