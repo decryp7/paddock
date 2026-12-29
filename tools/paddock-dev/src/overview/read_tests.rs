@@ -1156,3 +1156,23 @@ fn a_number_is_mentioned_only_as_a_word_of_its_own() {
         assert_eq!(names(text, "9007"), there, "{text}");
     }
 }
+
+/// The list of runs calls a run ended while a job of it was started again: the time of its other jobs is not the length of the run.
+#[test]
+fn a_run_with_an_open_job_has_no_length_yet() {
+    let done = JobTimes {
+        conclusion: "success".into(),
+        created: Some(1),
+        started: Some(2),
+        completed: Some(9),
+        ..JobTimes::default()
+    };
+    let open = |started| JobTimes {
+        created: Some(3),
+        started,
+        ..JobTimes::default()
+    };
+    assert_eq!(length(std::slice::from_ref(&done)), Ok(7));
+    assert_eq!(length(&[done.clone(), open(Some(4))]), Err("a job of it still runs".into()));
+    assert_eq!(length(&[done, open(None)]), Err("a job of it has not begun".into()));
+}
