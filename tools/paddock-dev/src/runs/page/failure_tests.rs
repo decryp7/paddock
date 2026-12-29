@@ -1,4 +1,5 @@
 use super::super::super::machines::{Machines, RedTest};
+use super::super::super::report::{Cause, Chain, Link};
 use super::super::sample::{drawn, job as one_job, read, report};
 use super::*;
 use crate::ci_runs::infra::{CHECKOUT_LOST_WHAT, DISK_ACCESS_WHAT};
@@ -302,4 +303,41 @@ fn a_job_that_could_not_look_is_not_called_failed() {
     let odd = not(Ending::NotKnown("odd".into()));
     assert!(odd.starts_with("tests: how it ended is not known: the server calls it"), "{odd}");
     assert!(not(Ending::Failed).starts_with("tests failed\n"));
+}
+
+#[test]
+fn the_job_that_decided_comes_first_and_the_others_by_their_end() {
+    let ends = [
+        ("late", Ok(Some(9))),
+        ("unknown", Err("no".into())),
+        ("early", Ok(Some(2))),
+        ("decided", Ok(Some(5))),
+    ];
+    let jobs = ends.map(|(name, ended)| Job {
+        ended,
+        ..one_job(name, Outcome::Failed)
+    });
+    let mut report = report(jobs.into());
+    let at = |id| Some(JobAt(usize::try_from(id).unwrap()));
+    report.failures = of(&run((0..4).map(red).collect()), &not_asked(), at, &Secrets::default());
+    let order = |report: &Report| {
+        let text = read(&section(report));
+        let mut found = headings(&text);
+        found.sort_unstable();
+        found.map(|(_, name)| name)
+    };
+    assert_eq!(order(&report), ["early", "decided", "late", "unknown"], "without the chain");
+    report.chain = Ok(Chain {
+        links: vec![Link {
+            job: JobAt(3),
+            cause: Cause::First,
+        }],
+        ran_on: 4,
+    });
+    assert_eq!(order(&report), ["decided", "early", "late", "unknown"]);
+}
+
+/// Where the heading of each job stands in `text`.
+fn headings(text: &str) -> [(usize, &'static str); 4] {
+    ["late", "unknown", "early", "decided"].map(|name| (text.find(&format!("{name} failed\n")).unwrap(), name))
 }

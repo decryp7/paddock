@@ -217,10 +217,25 @@ pub fn section(report: &Report) -> Html {
             return with("section", look::BOX_NOT_KNOWN, paragraph(text));
         }
     };
-    let drawn = |form: Form| -> Html { failures.iter().map(|f| job_box(report, f, form)).collect() };
+    let ordered = in_order(report, failures);
+    let drawn = |form: Form| -> Html { ordered.iter().map(|f| job_box(report, f, form)).collect() };
     let [first @ .., last] = FORMS;
     let fits = first.into_iter().map(drawn).find(|html| html.len() <= MOST);
     fits.unwrap_or_else(|| drawn(last))
+}
+
+/// The job that decided the run comes first, as the head of the page names it, and the others behind it by their end. Those without a known
+/// end stand last.
+fn in_order<'a>(report: &Report, failures: &'a [Failure]) -> Vec<&'a Failure> {
+    // Without the chain nobody knows which one decided; its own section says why.
+    let decided = report.chain.as_ref().ok().and_then(|c| c.links.last()).map(|l| l.job);
+    let end = |f: &Failure| {
+        let ended = report.jobs.get(f.job.0).and_then(|j| j.ended.as_ref().ok().copied().flatten());
+        (decided != Some(f.job), ended.is_none(), ended)
+    };
+    let mut all: Vec<&Failure> = failures.iter().collect();
+    all.sort_by_key(|f| end(f));
+    all
 }
 
 fn job_box(report: &Report, f: &Failure, form: Form) -> Html {
