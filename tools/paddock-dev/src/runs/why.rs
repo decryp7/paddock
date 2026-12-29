@@ -10,6 +10,7 @@ use super::log::stamped;
 use super::model::Micros;
 use super::needs::{Declaration, declarations, declared};
 use super::schedule::{self, Cause, Change, Job, Waits, what_if};
+use super::step_begin;
 use super::worklog::{self, Kinds};
 use crate::ci_runs::client::{Client, ListedJob, RunInfo};
 use crate::looked::Looked;
@@ -240,7 +241,7 @@ impl World {
         let of = in_file.and_then(|d| declared(d, &t.name));
         self.about.push(About {
             id: of.map_or_else(String::new, |d| d.id.clone()),
-            steps: t.steps.iter().filter_map(|s| Some((s.started?, s.name.clone()))).collect(),
+            steps: step_begin::worked(&t.steps),
             unrecorded: t.conclusion == "success" && t.steps.iter().any(|s| s.name == record_step && s.conclusion == "skipped"),
         });
         // What a neighbour's job waited for is not read, and an earlier attempt is over: both stand where they were.
@@ -321,14 +322,6 @@ impl World {
             .collect();
         (jobs, kept)
     }
-}
-
-/// The lines with each step's beginning put in, by time.
-fn with_steps(lines: &[(Micros, String)], steps: &[(Micros, String)]) -> Vec<(Micros, String)> {
-    let begun = steps.iter().map(|(at, name)| (*at, format!("{}{name}", worklog::STEP)));
-    let mut out: Vec<(Micros, String)> = begun.chain(lines.iter().cloned()).collect();
-    out.sort_by_key(|(at, _)| *at);
-    out
 }
 
 /// A test's own line: how it ended, its seconds, its package, its name. `SLOW [> 60s]` is a note, not an end.
@@ -559,7 +552,7 @@ impl Logs {
             }
             if chain.contains(&i) {
                 let job = &w.jobs[i];
-                let split = lines.map(|l| worklog::split(&with_steps(&l, &w.about[i].steps), &kinds, job.start, job.end));
+                let split = lines.map(|l| worklog::split(&step_begin::put_in(l, &w.about[i].steps).lines, &kinds, job.start, job.end));
                 out.phases.insert(id, split.into());
             }
         });

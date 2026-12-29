@@ -42,6 +42,14 @@ pub struct Span {
     pub to: Micros,
 }
 
+/// The lines with each step's beginning put in, by time.
+pub fn with_steps(lines: &[(Micros, String)], steps: &[(Micros, String)]) -> Vec<(Micros, String)> {
+    let begun = steps.iter().map(|(at, name)| (*at, format!("{}{name}", STEP)));
+    let mut out: Vec<(Micros, String)> = begun.chain(lines.iter().cloned()).collect();
+    out.sort_by_key(|(at, _)| *at);
+    out
+}
+
 /// The time each kind of work took in a job that ran from `start` to `end`.
 pub fn split(lines: &[(Micros, String)], kinds: &Kinds, start: Micros, end: Micros) -> BTreeMap<String, Micros> {
     let mut out: BTreeMap<String, Micros> = BTreeMap::new();

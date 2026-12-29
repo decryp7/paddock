@@ -32,6 +32,7 @@ pub mod reused;
 mod sample_tests;
 pub mod schedule;
 pub mod seen;
+mod step_begin;
 pub mod trace;
 pub mod warnings;
 pub mod watch;
