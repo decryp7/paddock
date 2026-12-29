@@ -185,6 +185,13 @@ impl Shared {
         self.moved.notify_all();
     }
 
+    #[cfg(test)]
+    fn with_a_full_buffer(&self, add: impl FnOnce()) {
+        self.lock().waiting += BUFFER;
+        add();
+        self.lock().waiting -= BUFFER;
+    }
+
     /// The writer: masks what comes and writes it until [`Piece::End`]. After an error it goes on counting, so nothing ever waits for it.
     /// The file is closed before `done` is said: who waits for that may ask at once whether somebody still writes the log.
     fn write_all(&self, to: impl Write, secrets: &Secrets) {
@@ -200,12 +207,13 @@ impl Shared {
             };
             for piece in pieces {
                 let (mut out, mut free, mut last) = (Vec::new(), 0, false);
+                let mut with_a_gap = 0;
                 match piece {
                     Piece::Output(from, bytes) => {
                         free = bytes.len() + PIECE;
-                        masks[from as usize].feed(secrets, &bytes, &mut out);
+                        with_a_gap = masks[from as usize].feed(secrets, &bytes, &mut out);
                     }
-                    Piece::Gap(from, lost) => masks[from as usize].gap(lost),
+                    Piece::Gap(from, lost) => with_a_gap = masks[from as usize].gap(lost),
                     Piece::Line(line) => out = format!("{line}\n").into_bytes(),
                     Piece::End(lines) => {
                         masks.iter_mut().for_each(|m| m.rest(secrets, &mut out));
@@ -225,6 +233,7 @@ impl Shared {
                 q.waiting -= free;
                 q.written += 1;
                 q.done = last;
+                q.lost.bytes += with_a_gap;
                 if failed || result.is_err() {
                     q.lost.bytes += out.len() as u64;
                 }
@@ -662,8 +671,7 @@ mod tests {
             let stuck = Duration::from_millis(50);
             // clock: expires — a disk that takes nothing
             let (text, lost, held, all) = much_output(fails, stuck, |shared, all_said, go| {
-                // To the last line: one that comes when the disk takes again may rightly wait again, and the log leaves it out with the
-                // gap before it, because its beginning may be missing.
+                // To the last line: one that comes when the disk takes again may rightly wait again.
                 paddock_testkit::wait::wait_until("the streams have given up", all_said);
                 // clock: expires — a disk that takes nothing
                 let end = shared.finished(Duration::from_millis(1));
@@ -698,6 +706,34 @@ mod tests {
             assert_eq!(said, lost.bytes, "each gap is said where it is");
             assert!(text.ends_with("the end\n"));
         }
+    }
+
+    /// What goes with a gap, the line it cut in two, counts in the sum of the run as it does in the log.
+    #[test]
+    fn the_sum_counts_what_the_marker_in_the_log_counts() {
+        let shared = Shared::default();
+        let say = |text: &str| shared.add(Piece::Output(Stream::Out, text.into()));
+        say("whole\nbegin");
+        shared.with_a_full_buffer(|| say("0123456789"));
+        say("rest\nwhole again\n");
+        shared.add(Piece::End(String::new()));
+        let mut to = Vec::new();
+        shared.write_all(&mut to, &Secrets::default());
+        let text = String::from_utf8(to).unwrap();
+        let (before, after) = text
+            .split_once("[run: 20 bytes of output are missing here")
+            .unwrap();
+        assert!(
+            before == "whole\n" && after.ends_with("]\nwhole again\n"),
+            "{text}"
+        );
+        assert_eq!(
+            shared.lock().lost,
+            Lost {
+                bytes: 20,
+                why: None
+            }
+        );
     }
 
     /// A stop frees both streams at once, however long a stuck disk may take otherwise, and the end waits no longer than a moment.
