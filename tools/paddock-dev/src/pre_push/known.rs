@@ -243,7 +243,7 @@ pub fn reusable_rows(root: &Path, state: &Path, sha: &str, base: &str, need: Sco
 }
 
 /// One pass record, adopted.
-struct Adopted {
+pub(super) struct Adopted {
     id: String,
     outcome: Outcome,
     scope: Scope,
@@ -258,7 +258,7 @@ struct Adopted {
 }
 
 /// The record of `sha`, when it is one of at least `need` and proves this commit. `Err` says why one that is there cannot be used.
-fn read_one(root: &Path, state: &Path, sha: &str, need: Scope) -> Result<Option<Adopted>, String> {
+pub(super) fn read_one(root: &Path, state: &Path, sha: &str, need: Scope) -> Result<Option<Adopted>, String> {
     let path = record_path(state, sha);
     let unread = |e: &dyn std::fmt::Display| format!("the pass record {} cannot be read: {e}", path.display());
     let v: Value = match there(std::fs::read_to_string(&path)) {

@@ -1,4 +1,7 @@
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 use crate::cmd::{Command, Flow, Io};
+use crate::log_text::{or_warn, write_line};
 use clap::Parser;
 use paddock_cli::{CliError, Exit, Format, finish};
 use std::io::Write;
@@ -21,10 +24,16 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     // whichever of the two `PADDOCK_DEV` names.
     if args == ["--print-binary"] {
         return match std::env::current_exe() {
-            Ok(p) => {
-                let _ = writeln!(out, "{}", p.display());
-                Exit::Ok.code()
-            }
+            Ok(p) => match write_line(out, &p.display().to_string()) {
+                Ok(()) => Exit::Ok.code(),
+                Err(e) => finish(
+                    Format::Text,
+                    Err(CliError::failure(format!("the program's own path could not be written: {e}."))),
+                    out,
+                    err,
+                )
+                .code(),
+            },
             Err(e) => finish(
                 Format::Text,
                 Err(CliError::failure(format!("the program's own path is unknown: {e}."))),
@@ -43,7 +52,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let cli = match Cli::try_parse_from(argv) {
         Ok(cli) => cli,
         Err(e) if !e.use_stderr() => {
-            let _ = write!(out, "{e}");
+            or_warn(write!(out, "{e}"), "the help could not be written");
             return Exit::Ok.code();
         }
         Err(e) => {
@@ -89,6 +98,22 @@ pub(crate) fn dev_command_paths() -> std::collections::BTreeSet<String> {
 
 #[cfg(test)]
 mod named_commands_tests;
+
+#[cfg(test)]
+mod print_binary_tests {
+    /// Whoever asks for the path would go on with an empty one.
+    #[test]
+    fn a_path_that_could_not_be_written_is_a_failure() {
+        let args = ["--print-binary".to_string()];
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(super::run(&args, &mut out, &mut err), 0, "the control");
+        assert!(!out.is_empty() && err.is_empty());
+        let mut full = [0u8; 0];
+        assert_ne!(super::run(&args, &mut full.as_mut_slice(), &mut err), 0);
+        let err = String::from_utf8(err).unwrap();
+        assert!(err.contains("could not be written"), "{err}");
+    }
+}
 
 #[cfg(test)]
 mod exit_tools_tests {

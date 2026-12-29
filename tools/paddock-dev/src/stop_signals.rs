@@ -1,7 +1,9 @@
 //! Ends a run's work on Ctrl+C, SIGTERM or SIGHUP: the signal sets a flag that the run's loops read (`./dev check --pre-push`, `./dev ci run`),
 //! so the running steps end, their tables print and the process leaves in order; a second signal leaves at once. Unix: `signal-hook`;
 //! Windows: `ctrlc` (as `paddock-run` does).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+use crate::log_text::or_warn;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -50,6 +52,11 @@ pub fn came() -> bool {
     LISTENER.get().is_some_and(|l| l.stop.load(Ordering::SeqCst))
 }
 
+/// What a stop that can't be listened for means.
+fn not_heard(stop: impl std::fmt::Display) -> String {
+    format!("listening for the stop {stop} failed, so it may end this process at once or not at all")
+}
+
 /// The stops to listen for. One that this process was started to ignore stays ignored: `nohup ./dev ...` goes on after a hang-up.
 #[cfg(unix)]
 fn to_hear() -> impl Iterator<Item = i32> {
@@ -63,9 +70,10 @@ fn to_hear() -> impl Iterator<Item = i32> {
 fn hear(l: &Listener) {
     for sig in to_hear() {
         // In this order: the first stop finds the flag unset and only sets it, the second one leaves.
-        let _ = signal_hook::flag::register_conditional_default(sig, Arc::clone(&l.unread));
-        let _ = signal_hook::flag::register_conditional_shutdown(sig, SECOND_SIGNAL_EXIT, Arc::clone(&l.stop));
-        let _ = signal_hook::flag::register(sig, Arc::clone(&l.stop));
+        let heard = signal_hook::flag::register_conditional_default(sig, Arc::clone(&l.unread))
+            .and_then(|_| signal_hook::flag::register_conditional_shutdown(sig, SECOND_SIGNAL_EXIT, Arc::clone(&l.stop)))
+            .and_then(|_| signal_hook::flag::register(sig, Arc::clone(&l.stop)));
+        or_warn(heard, &not_heard(sig));
     }
 }
 
@@ -73,11 +81,12 @@ fn hear(l: &Listener) {
 #[cfg(windows)]
 fn hear(l: &Listener) {
     let (stop, unread) = (Arc::clone(&l.stop), Arc::clone(&l.unread));
-    let _ = ctrlc::set_handler(move || {
+    let heard = ctrlc::set_handler(move || {
         if unread.load(Ordering::SeqCst) || stop.swap(true, Ordering::SeqCst) {
             std::process::exit(SECOND_SIGNAL_EXIT);
         }
     });
+    or_warn(heard, &not_heard("Ctrl+C"));
 }
 
 /// The stop signals this process gets, handed on one by one: for a step whose command is told the same signal.
@@ -91,7 +100,8 @@ impl Told {
         for sig in to_hear() {
             let number = usize::try_from(sig).unwrap_or_default();
             // One that cannot be taken keeps ending this process, as before.
-            let _ = signal_hook::flag::register_usize(sig, Arc::clone(&last), number);
+            let heard = signal_hook::flag::register_usize(sig, Arc::clone(&last), number);
+            or_warn(heard, &not_heard(sig));
         }
         Told(last)
     }
@@ -101,7 +111,8 @@ impl Told {
     pub fn listen() -> Told {
         let last = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen = Arc::clone(&last);
-        let _ = ctrlc::set_handler(move || seen.store(2, Ordering::SeqCst));
+        let heard = ctrlc::set_handler(move || seen.store(2, Ordering::SeqCst));
+        or_warn(heard, &not_heard("Ctrl+C"));
         Told(last)
     }
 
@@ -116,7 +127,11 @@ impl Told {
         #[cfg(unix)]
         {
             crate::tool_cache::release_self();
-            let _ = signal_hook::low_level::emulate_default_handler(signal);
+            let ended = signal_hook::low_level::emulate_default_handler(signal);
+            or_warn(
+                ended,
+                &format!("this process could not end by signal {signal}, so its exit code says how it ended"),
+            );
         }
         #[cfg(not(unix))]
         let _: i32 = signal;

@@ -2,7 +2,6 @@
 # held by the line `#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]` at the head of its own file; then its name goes from here.
 # No name comes in, a new or renamed module is held at once. When only `lib` is left, the line moves there and to main.rs, and this file goes.
 not_held = [
-    "base_ref",
     "ci_build_env",
     "ci_build_jobs",
     "ci_dyno_linux_units",
@@ -14,25 +13,16 @@ not_held = [
     "ci_setup_rust",
     "ci_setup_windows",
     "ci_tool",
-    "cli",
     "cmd",
     "debrief_test_setup",
-    "deny_policy",
     "deps_cache",
-    "download",
-    "health",
     "lib",
     "load",
     "local_sccache",
-    "locks_guard",
-    "merge_check",
     "overview",
     "packages",
     "port",
     "port_retire",
-    "pre_push",
     "release_isolation",
     "runs",
-    "stop_signals",
-    "test_features",
 ]

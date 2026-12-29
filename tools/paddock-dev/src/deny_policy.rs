@@ -16,7 +16,9 @@
 //! The kind comes from the run's event and ref, never from a machine fact (ER-62): the planner's `PLAN_RELEASE` or a tag ref is strict,
 //! everything else (the nightly included) warns. `dev ci deny-flags` prints the flags for the CI steps
 //! (`cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}`: with no tool the step stays strict).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+use crate::log_text::{or_warn, write_line};
 use clap::Args;
 use paddock_ci_config::settings::{EnvFn, PADDOCK_AUDIT_BESIDE, Settings};
 use std::io::Write;
@@ -81,13 +83,21 @@ pub const PUSH_FLAGS: [&str; 2] = ["--warn", "yanked"];
 #[derive(Args, Debug)]
 pub struct DenyFlagsArgs {}
 
-/// Prints the flags of this run's kind on one line (nothing for a strict run) and a note naming the kind; always exit 0.
+/// Prints the flags of this run's kind on one line (nothing for a strict run) and a note naming the kind. Exit 0; 1 when the flags could
+/// not be written, because an empty line means a strict run.
 pub fn run(out: &mut dyn Write, err: &mut dyn Write) -> i32 {
-    let env = |k: &str| std::env::var(k).ok();
-    let kind = run_kind(&env);
-    let _ = writeln!(out, "{}", flags(kind).join(" "));
-    let _ = writeln!(
-        err,
+    let kind = run_kind(&crate::process_env::var);
+    if let Err(e) = write_line(out, &flags(kind).join(" ")) {
+        or_warn(
+            write_line(
+                err,
+                &format!("::error::deny-flags: the flags could not be written: {e}. Run the step again."),
+            ),
+            "why there are no flags could not be written",
+        );
+        return 1;
+    }
+    let note = format!(
         "deny-flags: {}",
         match kind {
             RunKind::Strict => "strict run (tag or release): an advisory is an error",
@@ -96,6 +106,7 @@ pub fn run(out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             RunKind::Warn => "an advisory is a warning here; the nightly `audit` job is the one that turns red (user decision 569)",
         }
     );
+    or_warn(write_line(err, &note), "the note about the kind of this run could not be written");
     0
 }
 
@@ -105,6 +116,16 @@ mod tests {
 
     fn kind(vars: &[(&str, &str)]) -> RunKind {
         run_kind(&|k: &str| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()))
+    }
+
+    /// An empty line is what a strict run prints, so flags that are lost may not look like one.
+    #[test]
+    fn flags_that_could_not_be_written_are_a_failure() {
+        let (mut full, mut err) = ([0u8; 0], Vec::new());
+        assert_eq!(run(&mut Vec::new(), &mut err), 0, "the control");
+        assert_eq!(run(&mut full.as_mut_slice(), &mut err), 1);
+        let err = String::from_utf8(err).unwrap();
+        assert!(err.contains("the flags could not be written"), "{err}");
     }
 
     #[test]

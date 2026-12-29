@@ -102,16 +102,21 @@ mod tests {
     use crate::check::tree::Tree;
 
     #[test]
-    fn the_next_file_does_not_answer_for_a_broken_one() {
-        let good = ("app/package.json", "{\"version\": \"1.2.2\"}");
-        for (text, version) in [("{\"version\": \"1.2.3\"}", Some("1.2.3")), ("{}", Some("1.2.2")), ("{ nope", None)] {
-            let tree = Tree::in_memory(&[("app/src-tauri/tauri.conf.json", text), good]);
+    fn no_file_answers_for_a_broken_one() {
+        const TAURI: &str = "app/src-tauri/tauri.conf.json";
+        const NPM: &str = "app/package.json";
+        let (new, old) = ("{\"version\": \"1.2.3\"}", "{\"version\": \"1.2.2\"}");
+        for (tauri, npm, want) in [
+            (new, old, Ok("1.2.3")),
+            ("{}", old, Ok("1.2.2")),
+            ("{ nope", old, Err(TAURI)),
+            (new, "{ nope", Err(NPM)),
+        ] {
+            let tree = Tree::in_memory(&[(TAURI, tauri), (NPM, npm)]);
             let config = Config::bare("t");
             let ctx = Ctx::new(&tree, tree.files(), None, &config, None, String::new());
-            match app_version(&ctx) {
-                Ok(found) => assert_eq!(found.as_deref(), version),
-                Err(broken) => assert!(version.is_none() && broken.file.ends_with("tauri.conf.json"), "{broken:?}"),
-            }
+            let got = app_version(&ctx).map_err(|b| b.file);
+            assert_eq!(got.as_ref().map(|v| v.as_deref().unwrap_or("none")).map_err(String::as_str), want);
         }
     }
 }

@@ -200,7 +200,7 @@ fn install_in(step: &mut Step<'_>, pin: &Pin, asset: &Asset, dest: &Path, work: 
             return fail(
                 step,
                 format!("cargo-nextest {} download failed: {e}", pin.version),
-                "install curl on the runner, then re-run the job.",
+                "do what it says (curl has to be on the runner), then re-run the job.",
             );
         }
     }

@@ -1294,7 +1294,7 @@ fn graph_a_push_from_a_worktree_builds_in_the_worktrees_own_recorded_folder() {
 #[test]
 fn a_pass_record_that_cannot_be_read_is_no_pass_and_the_trail_says_why() {
     use known::Scope;
-    let (_d, r, _one, two) = repo();
+    let (_d, r, one, two) = repo();
     let l = fake(None, Err("no run"));
     let pushed = std::slice::from_ref(&two);
     let file = state(&r).join("records").join(format!("{two}.json"));
@@ -1315,6 +1315,11 @@ fn a_pass_record_that_cannot_be_read_is_no_pass_and_the_trail_says_why() {
     };
     std::fs::write(&file, "{ cut").unwrap();
     unread("cut");
+    // `./dev branches open` must not call a branch unfinished whose record it can't read.
+    let shown = |head: &str| crate::pre_push::open_records::pass_record(&r, head, "origin/main");
+    let why = shown(&two).unwrap_err();
+    assert!(why.contains("cannot be read"), "{why}");
+    assert_eq!(shown(&one), Ok(None), "a head without a record");
     std::fs::remove_file(&file).unwrap();
     std::fs::create_dir(&file).unwrap();
     unread("a folder in its place");

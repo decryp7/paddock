@@ -256,6 +256,7 @@ fn c183_not_measured_is_an_error_in_ci_and_a_warning_locally() {
         // The one finding about the base is picked by its type (split_base_findings), never by its words (ER-42).
         assert_eq!(base.len(), 1, "{:?}", r.findings);
         let f = base[0];
+        assert!(f.fix.contains("git fetch"), "the next step: {}", f.fix);
         (f.severity, f.unwaivable)
     };
     assert_eq!(severity(true), (Severity::Error, true));

@@ -27,8 +27,16 @@ impl Lookups for NoLookups {
 }
 
 /// The id of the pre-push record of `head` against `base`, when it has a green one.
-pub fn pass_record(root: &Path, head: &str, base: &str) -> Option<String> {
-    let state = crate::git::state_dir(crate::kept_names::For::Reading("the pass records, for `./dev branches open`"), root);
-    let (found, _) = known::find(root, &state, None, std::slice::from_ref(&head.to_string()), &[base], &NoLookups);
-    found?.first().map(|e| e.id())
+///
+/// # Errors
+/// One is there and does not count, or could not be read.
+pub fn pass_record(root: &Path, head: &str, base: &str) -> Result<Option<String>, String> {
+    let state = crate::git::known_state_dir(crate::kept_names::For::Reading("the pass records, for `./dev branches open`"), root)?;
+    let (found, trail) = known::find(root, &state, None, std::slice::from_ref(&head.to_string()), &[base], &NoLookups);
+    if let Some(all) = found {
+        return Ok(all.first().map(|e| e.id()));
+    }
+    // The trail also tells of a head without a record, which is nothing to say here.
+    let there = known::read_one(root, &state, head, known::Scope::Full)?;
+    there.map_or(Ok(None), |_| Err(trail.join("; ")))
 }

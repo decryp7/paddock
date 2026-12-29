@@ -25,8 +25,8 @@ pub trait Source {
     fn not_in_base(&self, base: &str) -> Result<Vec<Listed>, String>;
     /// `git worktree list --porcelain`: which worktree holds which branch and the lock note that says who owns it.
     fn worktrees(&self) -> Result<String, String>;
-    /// The id of the green pre-push pass record of `head`, read from the record store.
-    fn pass_record(&self, head: &str, base: &str) -> Option<String>;
+    /// The id of the green pre-push pass record of `head`, read from the record store. `Err` says why one that is there does not count.
+    fn pass_record(&self, head: &str, base: &str) -> Result<Option<String>, String>;
     /// Whether `branch` at `head` has a green trial (`Some(true)`), looked up only when asked (`None`: not asked or not measured).
     fn trial_green(&self, branch: &str, head: &str) -> Option<bool>;
 }
@@ -38,6 +38,8 @@ pub enum Record {
     PrePush(String),
     /// A green trial run.
     Trial,
+    /// A pre-push record that does not count, and why: the branch may be finished all the same.
+    Unused(String),
     /// No green record of either kind.
     None,
 }
@@ -91,14 +93,15 @@ fn open_among(src: &dyn Source, all: &[Listed], base: &str, now: u64, with_trial
     for b in all.iter().filter(|b| !b.never_lands()) {
         // per-item: the record is one small file of this head (and a trial lookup is one request, only with --trials)
         let record = match src.pass_record(&b.head, base) {
-            Some(id) => Record::PrePush(id),
-            None if with_trials && src.trial_green(&b.name, &b.head) == Some(true) => Record::Trial,
-            None => Record::None,
+            Ok(Some(id)) => Record::PrePush(id),
+            _ if with_trials && src.trial_green(&b.name, &b.head) == Some(true) => Record::Trial,
+            Ok(None) => Record::None,
+            Err(why) => Record::Unused(why),
         };
         let days = now.saturating_sub(b.date) / 86_400;
         let standing = match (&record, days >= STALE_DAYS) {
-            (Record::None, true) => Standing::Stale,
-            (Record::None, false) => Standing::Working,
+            (Record::None | Record::Unused(_), true) => Standing::Stale,
+            (Record::None | Record::Unused(_), false) => Standing::Working,
             _ => Standing::Candidate,
         };
         out.push(Open {
@@ -130,6 +133,7 @@ fn record_text(r: &Record) -> String {
     match r {
         Record::PrePush(id) => format!("green pre-push {id}"),
         Record::Trial => "green trial".to_string(),
+        Record::Unused(why) => format!("no green record: {why}"),
         Record::None => "no green record".to_string(),
     }
 }
@@ -157,8 +161,8 @@ pub struct Real<'a> {
     pub records: PassRecord,
 }
 
-/// The pre-push record reader a caller passes in: root, head, base, and the record's id when the head has a green one.
-pub type PassRecord = fn(&Path, &str, &str) -> Option<String>;
+/// The pre-push record reader a caller passes in: root, head, base, and what [`Source::pass_record`] gives.
+pub type PassRecord = fn(&Path, &str, &str) -> Result<Option<String>, String>;
 
 impl Source for Real<'_> {
     fn not_in_base(&self, base: &str) -> Result<Vec<Listed>, String> {
@@ -172,7 +176,7 @@ impl Source for Real<'_> {
             .map_err(|e| format!("the worktrees cannot be listed: {e}"))
     }
 
-    fn pass_record(&self, head: &str, base: &str) -> Option<String> {
+    fn pass_record(&self, head: &str, base: &str) -> Result<Option<String>, String> {
         (self.records)(self.root, head, base)
     }
 
@@ -203,10 +207,9 @@ fn ask_trial(root: &Path, branch: &str, head: &str) -> Result<bool, String> {
 /// What `ci trial-verdict` ended and said: green or not. A running trial, or none, is not green; a state that its exit code contradicts is
 /// no answer.
 fn trial_said(code: Option<i32>, printed: &str) -> Result<bool, String> {
-    let said = printed
-        .lines()
-        .find(|l| l.starts_with('{'))
-        .and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok());
+    let answer = printed.lines().find(|l| l.starts_with('{'));
+    let said = answer.map(serde_json::from_str::<serde_json::Value>).transpose();
+    let said = said.map_err(|e| format!("`ci trial-verdict` ended with {code:?}, and its answer is no JSON: {e}"))?;
     let word = |key: &str| said.as_ref().and_then(|s| s[key].as_str());
     match (word("state"), code) {
         (Some("green"), Some(0)) => Ok(true),
