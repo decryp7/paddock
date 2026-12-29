@@ -1017,8 +1017,9 @@ fn the_sign_of_a_landing_changes_only_with_its_tests() {
         (run["id"], run["event"]) = (json!(id), json!(event));
         run
     };
-    let all = [of(8, "workflow_dispatch"), of(7, "schedule"), of(6, "schedule")];
-    f.json(&green, json!({"total_count": 3, "workflow_runs": all}));
+    let mut all = vec![of(8, "workflow_dispatch")];
+    all.extend((1..8).rev().map(|id| of(id, "schedule")));
+    f.json(&green, json!({"total_count": all.len(), "workflow_runs": all}));
     let nightly = {
         let mut one = Fake::default();
         one.json(&format!("{API}/actions/runs/9"), of(9, "schedule"));
@@ -1029,6 +1030,10 @@ fn the_sign_of_a_landing_changes_only_with_its_tests() {
         job: "setup".into(),
         labels: Vec::new(),
     };
-    let seen = super::before::read(&mut Client::new(&mut f, SERVER, "example/paddock", "t"), &nightly, &[test]).unwrap();
-    assert_eq!(seen.iter().map(|e| e.run).collect::<Vec<_>>(), [7, 6]);
+    let read = |f: &mut Fake, of: &[_]| super::before::read(&mut Client::new(f, SERVER, "example/paddock", "t"), &nightly, of).unwrap();
+    let seen = read(&mut f, &[test]);
+    assert_eq!(seen.iter().map(|e| e.run).collect::<Vec<_>>(), [7, 6, 5, 4, 3]);
+    let mut f = Fake::default();
+    assert_eq!(read(&mut f, &[]), [], "nothing to ask about");
+    assert!(f.requested().is_empty(), "so nobody is asked");
 }
