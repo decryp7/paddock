@@ -327,7 +327,7 @@ impl AllowList {
             return Vec::new();
         }
         let current = expand(&self.entries);
-        let entries_of = |text: &str| parse(text, file).ok().map(|e| expand(&e));
+        let entries_of = |text: &str| parse(text, file).map(|e| expand(&e));
         let exact = |k: &String| k.clone();
         // An entry key is `path NUL site`: its path follows the file's rename on both sides of the comparison.
         let rekey = |k: String, map: &Renames| match k.split_once('\0') {
@@ -345,7 +345,7 @@ impl AllowList {
             )],
             Growth::Added { added: 0, .. } => growth_approval::stale_finding(ctx, id, rule).into_iter().collect(),
             Growth::Added { base, added, fresh, .. } => {
-                let rows = |text: &str| parse(text, file).ok().map(|e| e.into_iter().map(Entry::into_row).collect());
+                let rows = |text: &str| parse(text, file).map(|e| e.into_iter().map(Entry::into_row).collect());
                 let list = undone::List { file, rows: &rows };
                 let reverts = if revert_counts {
                     Reverts::Count(&list)

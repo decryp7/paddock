@@ -1235,7 +1235,7 @@ fn judge_list(ctx: &Ctx, not_held: &[&str]) -> Vec<Finding> {
 }
 
 /// What the list says of `text` as an undo is judged: a name with the file whose head lost or got the line.
-fn rows(ctx: &Ctx, text: &str) -> Option<Vec<undone::Row>> {
+fn rows(ctx: &Ctx, text: &str) -> Result<Vec<undone::Row>, String> {
     let row = |name: String| {
         let own = format!("{TOOL}/src/{name}.rs");
         undone::Row {
@@ -1249,15 +1249,13 @@ fn rows(ctx: &Ctx, text: &str) -> Option<Vec<undone::Row>> {
             count: 1,
         }
     };
-    // conformance: dropped-error — `growth` takes a list of another form for one it could not compare with, and its finding says so
-    Some(listed(text).ok()?.into_iter().map(row).collect())
+    Ok(listed(text)?.into_iter().map(row).collect())
 }
 
 /// The names that the list lacks where this branch began: growth, unless they come back by undoing what a landing did or the user approved them.
 fn judge_growth(ctx: &Ctx, may: &[String]) -> Option<Finding> {
     let exact = |name: &String| name.clone();
-    // conformance: dropped-error — `growth` takes a list of another form for one it could not compare with, and its finding says so
-    match growth(ctx.root(), &ctx.base_ref(), CONFIG, may, &|text| listed(text).ok(), &exact, None) {
+    match growth(ctx.root(), &ctx.base_ref(), CONFIG, may, &listed, &exact, None) {
         Growth::Unmeasured(why) => Some(unmeasured_finding(
             ctx.must_see_its_target(),
             "C202",
@@ -1470,7 +1468,7 @@ impl Check for C202 {
                     finding(f, line, message, FIX_BAN)
                 })),
                 Err(why) if !read(f) => findings.push(not_read(f, why.span().start().line, &why.to_string())),
-                // conformance: dropped-error — `judge` has named the file and the reason already
+                // conformance: dropped-error — `read_crates` has put the file on the list with this reason already, and each of that list is a finding
                 Err(_) => {}
             }
         }

@@ -25,6 +25,10 @@ fn c204_finds_each_question_however_it_is_written() {
         r#"git(&["cat-file", "-e", &format!("{a}^{{commit}}")])"#,
         r#"git(&["check-ignore".to_string(), path])"#,
         r#"assert!(git(&["merge-base", a, b]).is_ok())"#,
+        r#"let held = matches!(git(&["merge-base", a, b]), Ok(o) if o.ok)"#,
+        r#"let set = matches!(run(vec!["config", "--get", key]), Some(v) if v.is_empty())"#,
+        r#"let all = json!({ "asked": [&["merge-base", a, b]] })"#,
+        r#"let told = json!({ "held": git(&["merge-base", "--is-ancestor", a, b]).is_ok() })"#,
     ] {
         assert_eq!(asked(command), [2], "{command}");
     }
@@ -38,6 +42,7 @@ fn c204_leaves_other_commands_other_words_and_tests_alone() {
         r#"cmd.arg("rev-parse").arg("HEAD")"#,
         r#"git(&["cat-file", "-t", id])"#,
         r#"let (label, base) = ("merge-base", known)"#,
+        r#"let told = json!({ "base": known["merge-base"], "of": f(x)["merge-base"], "in": t["a"]["merge-base"] })"#,
         r#"const READS: &[&str] = &["ls-tree", "merge-base"]"#,
     ] {
         assert!(asked(command).is_empty(), "{command}");

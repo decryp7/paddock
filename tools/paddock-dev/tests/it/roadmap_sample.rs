@@ -321,7 +321,7 @@ fn harbour() -> (tempfile::TempDir, Machine) {
         ];
         make(dir, &s.concat());
     }));
-    let machine = Machine::new(Repo::discover(&at).unwrap());
+    let machine = Machine::new(Repo::discover(&at).unwrap(), |_, _| Ok(false));
     (dir, machine)
 }
 

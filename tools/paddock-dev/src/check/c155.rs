@@ -245,14 +245,13 @@ impl C155 {
             return;
         }
         let old: std::cell::RefCell<BTreeSet<String>> = Default::default();
-        let entries_of = |text: &str| -> Option<Vec<String>> {
+        let entries_of = |text: &str| -> Result<Vec<String>, String> {
             // An older commit's contract: parsed leniently (`contract::parse_text` says why).
-            // conformance: dropped-error — `growth` takes a list of another form for one it could not compare with, and its finding says so
-            let v: serde_json::Value = serde_json::from_str(text).ok()?;
-            let parsed = Exceptions::parse(&v, w.contract).ok()?;
+            let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+            let parsed = Exceptions::parse(&v, w.contract)?;
             let keys = parsed.map(|e| removal_keys(&e)).unwrap_or_default();
             *old.borrow_mut() = keys.iter().cloned().collect();
-            Some(keys)
+            Ok(keys)
         };
         let exact = |k: &String| k.clone();
         match baseline::growth(ctx.root(), &ctx.base_ref(), w.contract, &current, &entries_of, &exact, None) {
@@ -380,8 +379,7 @@ fn register_growth(ctx: &Ctx, register: &OsRemovals) -> Option<Finding> {
     if current.is_empty() || ctx.is_in_memory() || !baseline::is_work_tree(ctx.root()) {
         return None;
     }
-    // conformance: dropped-error — `growth` takes a list of another form for one it could not compare with, and its finding says so
-    let entries_of = |text: &str| parse_os_removals(text).ok().map(|a| a.keys());
+    let entries_of = |text: &str| parse_os_removals(text).map(|a| a.keys()).map_err(|e| e.to_string());
     let exact = |k: &String| k.clone();
     match baseline::growth(ctx.root(), &ctx.base_ref(), APPROVALS, &current, &entries_of, &exact, None) {
         Growth::Unmeasured(why) => Some(baseline::unmeasured_finding(

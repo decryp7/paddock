@@ -184,8 +184,7 @@ pub mod safe_remove;
 pub mod secrets;
 // Private: its parts are `pub(crate)`, and `run` is re-exported below.
 mod cli;
-// Unix only: it starts the helper through a POSIX shell, and every test that uses it is `#[cfg(unix)]`.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod test_sleeper;
 
 pub use cli::run;

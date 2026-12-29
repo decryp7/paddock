@@ -36,6 +36,12 @@ impl Sight for Judge {
     fn records(&self, _: &[String]) -> (Vec<Text>, Vec<String>) {
         (vec![], vec![])
     }
+    fn unmerged(&self, _: &[String]) -> Answer<Vec<String>> {
+        devkit_roadmap::Blind.unmerged(&[])
+    }
+    fn record(&self, folder: &str, key: &str) -> Answer<devkit_roadmap::Record> {
+        devkit_roadmap::Blind.record(folder, key)
+    }
 }
 
 /// A repository whose branch `feat/tide` is pushed and checked out in the main checkout.

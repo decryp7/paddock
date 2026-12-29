@@ -80,16 +80,62 @@ fn hear(l: &Listener) {
 /// Windows: Ctrl+C reaches the whole console group.
 #[cfg(windows)]
 fn hear(l: &Listener) {
-    let (stop, unread) = (Arc::clone(&l.stop), Arc::clone(&l.unread));
-    let heard = ctrlc::set_handler(move || {
-        if unread.load(Ordering::SeqCst) || stop.swap(true, Ordering::SeqCst) {
-            std::process::exit(SECOND_SIGNAL_EXIT);
-        }
-    });
-    or_warn(heard, &not_heard("Ctrl+C"));
+    console::hearers().flag = Some((Arc::clone(&l.stop), Arc::clone(&l.unread)));
+    console::listen();
 }
 
-/// The stop signals this process gets, handed on one by one: for a step whose command is told the same signal.
+/// Windows lets a process set one handler, once. So everybody here who listens stands behind that one; on Unix each has a handler of its own.
+#[cfg(windows)]
+mod console {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::{Mutex, MutexGuard, PoisonError, Weak};
+
+    pub(super) struct Hearers {
+        /// Each [`Told`](super::Told) that is still there.
+        pub told: Vec<Weak<AtomicUsize>>,
+        /// `stop` and `unread` of the [`Listener`](super::Listener).
+        pub flag: Option<(Arc<AtomicBool>, Arc<AtomicBool>)>,
+    }
+
+    static HEARERS: Mutex<Hearers> = Mutex::new(Hearers {
+        told: Vec::new(),
+        flag: None,
+    });
+
+    pub(super) fn hearers() -> MutexGuard<'static, Hearers> {
+        HEARERS.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Sets the handler of this process, the first time.
+    pub(super) fn listen() {
+        static SET: OnceLock<Result<(), String>> = OnceLock::new();
+        let set = SET.get_or_init(|| {
+            ctrlc::set_handler(|| {
+                if tell() {
+                    std::process::exit(SECOND_SIGNAL_EXIT);
+                }
+            })
+            .map_err(|e| e.to_string())
+        });
+        or_warn(set.as_ref(), &not_heard("Ctrl+C"));
+    }
+
+    /// Tells a Ctrl+C to everybody who listens. Whether it ends this process: it is the second one for the flag, or nobody listens any more.
+    fn tell() -> bool {
+        let mut hearers = hearers();
+        hearers
+            .told
+            .retain(|t| t.upgrade().inspect(|t| t.store(2, Ordering::SeqCst)).is_some());
+        match &hearers.flag {
+            Some((stop, unread)) if !unread.load(Ordering::SeqCst) => stop.swap(true, Ordering::SeqCst),
+            _ => hearers.told.is_empty(),
+        }
+    }
+}
+
+/// The stop signals this process gets, handed on one by one: for a step whose command is told the same signal. Several can listen at once, and
+/// each hears every stop. After the last one is gone a Ctrl+C ends the process on Windows; on Unix a stop is then not heard.
 pub struct Told(Arc<std::sync::atomic::AtomicUsize>);
 
 impl Told {
@@ -109,10 +155,9 @@ impl Told {
     /// See the Unix version. Windows: a Ctrl+C is told as the interrupt it is.
     #[cfg(windows)]
     pub fn listen() -> Told {
-        let last = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let seen = Arc::clone(&last);
-        let heard = ctrlc::set_handler(move || seen.store(2, Ordering::SeqCst));
-        or_warn(heard, &not_heard("Ctrl+C"));
+        let last = Arc::default();
+        console::hearers().told.push(Arc::downgrade(&last));
+        console::listen();
         Told(last)
     }
 
@@ -202,6 +247,70 @@ mod tests {
             assert!(said("trap '' HUP INT;", signal), "{signal}");
             assert!(!said("", signal), "control: {signal}");
         }
+    }
+
+    /// The child half of `each_listener_hears_every_stop`: a console of its own, where a stop is made as a person makes it.
+    #[test]
+    fn stopped_child() {
+        if std::env::var_os("PADDOCK_STOPPED_CHILD").is_none() {
+            return;
+        }
+        let heard = |who: &str, told: &Told| {
+            paddock_testkit::wait::wait_until(who, || told.next().is_some());
+        };
+        let ((first, second), said) = crate::log_text::heard(|| (Told::listen(), Told::listen()));
+        assert_eq!(said, "", "both listen");
+        stop_this_process();
+        heard("the first", &first);
+        heard("the second", &second);
+        drop(first);
+        stop_this_process();
+        heard("the one that is left", &second);
+        drop(second);
+        let later = Told::listen();
+        stop_this_process();
+        heard("one that came after the others were gone", &later);
+        println!("all heard");
+        #[cfg(windows)]
+        {
+            drop(later);
+            stop_this_process();
+            // The stop ends this process, with nobody left to hear it.
+            let (_open, never) = std::sync::mpsc::channel::<()>();
+            paddock_testkit::wait::recv("the stop to end this process", &never);
+        }
+    }
+
+    #[cfg(unix)]
+    fn stop_this_process() {
+        let me = std::process::id().to_string();
+        let sent = paddock_testkit::TestCommand::new("kill").args(["-INT", &me]).output().unwrap();
+        assert!(sent.status.success());
+    }
+
+    #[cfg(windows)]
+    #[allow(unsafe_code)]
+    fn stop_this_process() {
+        use windows_sys::Win32::System::Console::{CTRL_C_EVENT, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler};
+        // SAFETY: takes no pointer. A parent may have told this process to ignore the key.
+        unsafe { SetConsoleCtrlHandler(None, 0) };
+        // SAFETY: takes no pointer; 0 names every program of this console, and this process has one of its own.
+        assert_ne!(unsafe { GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) }, 0);
+    }
+
+    #[test]
+    fn each_listener_hears_every_stop() {
+        // Started without a window, a program has a console of its own on Windows.
+        let out = crate::test_sleeper::this_test_alone_as_a_command("stop_signals::tests::stopped_child")
+            .env("PADDOCK_STOPPED_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains("all heard"), "{out:?}");
+        assert_eq!(
+            out.status.code(),
+            Some(if cfg!(windows) { SECOND_SIGNAL_EXIT } else { 0 }),
+            "{out:?}"
+        );
     }
 
     /// A program that reads the flag only in one step is ended at once by a stop before and after it.

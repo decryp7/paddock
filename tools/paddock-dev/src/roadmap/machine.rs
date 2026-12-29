@@ -1,4 +1,5 @@
-//! What this machine sees of a repository without the landing's own code.
+//! What this machine sees of a repository. One answer is the landing's own ([`Merges`]): whoever makes a [`Machine`] hands it in, because this
+//! module stands below the landing (`layers.toml`).
 //!
 //! **Cost (rule 85).** One `for-each-ref` for all branches, one `git grep` for all files, one `git log` for a decision record; texts come
 //! from the shared object reader. Only the comparison by content costs one `git cherry` for a branch, and the roadmap asks it for the few
@@ -13,21 +14,39 @@ use devkit_roadmap::{Branch, Line, Record, Seen, Sight, Text};
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
+/// Whether the branch is only at a pure merge of main into its cleared commit: `land::real::merges_cleared`.
+pub type Merges = fn(&Repo, Cleared<'_>) -> Seen<bool>;
+
+/// What [`Merges`] is asked.
+#[derive(Debug, Clone, Copy)]
+pub struct Cleared<'a> {
+    /// The branch.
+    pub branch: &'a str,
+    /// The commit that a review cleared.
+    pub cleared: &'a str,
+    /// The commit the branch is at now.
+    pub at: &'a str,
+    /// The commit of the main branch.
+    pub main: &'a str,
+}
+
 /// The eyes of the roadmap on this machine.
 pub struct Machine {
     /// The repository.
     pub repo: Repo,
     git: Git<'static>,
+    merges: Merges,
     main: OnceCell<Seen<String>>,
     lost: OnceCell<Seen<BTreeMap<String, (Listed, bool)>>>,
 }
 
 impl Machine {
     /// The eyes on `repo`; nothing is read yet.
-    pub fn new(repo: Repo) -> Machine {
+    pub fn new(repo: Repo, merges: Merges) -> Machine {
         Machine {
             git: repo.git(),
             repo,
+            merges,
             main: OnceCell::new(),
             lost: OnceCell::new(),
         }
@@ -103,6 +122,26 @@ impl Sight for Machine {
             Hold::Running(who) => Ok(Some(who)),
             Hold::Unreadable(why) => Err(why),
         }
+    }
+
+    /// The same answer `./dev land` gives: the branch is at the cleared commit, or at a pure merge of main into it.
+    fn holds(&self, branch: &str, head: &str) -> Seen<bool> {
+        let git = &self.git;
+        let read = |what: &str| git.commit_id(what)?.ok_or_else(|| format!("{what} is not known here"));
+        let at = read(&format!("refs/remotes/origin/{branch}"))?;
+        if at.starts_with(head) {
+            return Ok(true);
+        }
+        let main = read(REMOTE_MAIN)?;
+        (self.merges)(
+            &self.repo,
+            Cleared {
+                branch,
+                cleared: head,
+                at: &at,
+                main: &main,
+            },
+        )
     }
 
     fn branches(&self) -> Seen<Vec<Branch>> {

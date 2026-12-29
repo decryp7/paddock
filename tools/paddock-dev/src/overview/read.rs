@@ -797,7 +797,7 @@ fn waiting(p: &Place<'_>) -> (Known<Waiting>, Written) {
     written.notes = notes.into_iter().map(|t| (t.file, t.text)).collect();
     written.unread.extend(p.all(unread));
     let branches: Known<BTreeMap<String, Micros>> = p
-        .known(Machine::new(p.repo.clone()).branches())
+        .known(Machine::new(p.repo.clone(), crate::land::real::merges_cleared).branches())
         .map(|all| all.into_iter().map(|b| (b.name, b.last.saturating_mul(1_000_000))).collect());
     let entry = |e: &devkit_roadmap::Entry| Entry {
         id: e.id,

@@ -31,7 +31,7 @@ use std::sync::LazyLock;
 
 /// The host's Rust lexer (rustc's own, in paddock-dev): what the extractor needs to read code and not comments or strings.
 pub trait RustLex {
-    /// `text` with comments and the insides of literals blanked (newlines and offsets kept).
+    /// `text` with comments and the insides of literals blanked, one blank a byte: newlines and byte offsets are kept.
     fn mask(&self, text: &str) -> String;
     /// `text` with comments blanked and literals kept (a build script's `"CARGO_CFG_TARGET_OS"` is a literal).
     fn uncommented(&self, text: &str) -> String;

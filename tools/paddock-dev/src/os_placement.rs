@@ -182,3 +182,38 @@ pub fn workspaces(files: &[String]) -> Vec<(String, String)> {
     out.sort();
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use paddock_repo_graph::model::os::rust_sites;
+
+    /// The graph reads the text at the offsets of the masked one, so no character before a place may move it (C155 missed Windows code
+    /// behind a "§" in a comment).
+    #[test]
+    fn a_longer_character_before_a_place_moves_nothing() {
+        let code = "#[cfg(windows)]\nfn a() {}\n#[cfg(test)]\nfn t\u{e9}() {}\nfn b() { windows_sys::x(); }\n";
+        for before in [
+            "",
+            "// \u{a7} \u{2014} \u{1f600}\n",
+            "const T: &str = \"\u{a7}\u{2014}\u{1f600}\";\n",
+        ] {
+            let text = format!("{before}{code}");
+            let lines = before.lines().count();
+            let windows: Vec<usize> = rust_sites(&text, false, false, &RustcLex)
+                .iter()
+                .filter(|s| s.windows)
+                .map(|s| s.line - lines)
+                .collect();
+            assert_eq!(windows, [1, 5], "{before:?}");
+            let masked = RustcLex.mask(&text);
+            for (what, blanked) in [
+                ("mask", masked.clone()),
+                ("uncommented", RustcLex.uncommented(&text)),
+                ("production", RustcLex.production(&masked)),
+            ] {
+                assert_eq!(blanked.len(), text.len(), "{what} of {before:?}");
+            }
+        }
+    }
+}

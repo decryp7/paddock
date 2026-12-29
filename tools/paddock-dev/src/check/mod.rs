@@ -928,17 +928,15 @@ pub fn run_checks_in_at(
             } else {
                 Outcome::NotMeasured
             };
+            // The first file that could not be read is where the annotation points.
+            let (file, fix) = match record.unlisted.first() {
+                Some(u) if u.at != "." => (u.at.as_str(), "Repair what can't be read; a run that did not look is not a pass."),
+                _ => ("", "Fix the check or its input; a run that did not look is not a pass."),
+            };
             found.push(
-                Finding::error(
-                    check.id(),
-                    check.rule(),
-                    "",
-                    1,
-                    message,
-                    "Fix the check or its input; a run that did not look is not a pass.",
-                )
-                .unwaivable()
-                .with_outcome(outcome),
+                Finding::error(check.id(), check.rule(), file, 1, message, fix)
+                    .unwaivable()
+                    .with_outcome(outcome),
             );
         }
         findings.extend(found);

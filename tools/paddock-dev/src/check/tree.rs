@@ -65,9 +65,13 @@ fn is_data(rel: &str) -> bool {
         "rs", "mjs", "cjs", "js", "jsx", "ts", "tsx", "sh", "bash", "ps1", "psm1", "cmd", "bat", "py", "toml", "yml", "yaml", "html",
         "lock",
     ];
+    // No ending says nothing: a log of SQL Server is data (`samples/../ERRORLOG`, in UTF-16). These two are read as code (C186).
+    const CODE_NAMES: [&str; 2] = ["Dockerfile", "dev"];
     let (folder, name) = rel.rsplit_once('/').unwrap_or(("", rel));
     let kind = name.rsplit_once('.').map_or(String::new(), |(_, kind)| kind.to_ascii_lowercase());
-    !CODE.contains(&kind.as_str()) && (folder.split('/').any(|f| FOLDERS.contains(&f)) || ["golden", "snap"].contains(&kind.as_str()))
+    !CODE.contains(&kind.as_str())
+        && !CODE_NAMES.contains(&name)
+        && (folder.split('/').any(|f| FOLDERS.contains(&f)) || ["golden", "snap"].contains(&kind.as_str()))
 }
 
 /// Whether `bytes` are no text on purpose: they hold a zero byte or begin with a UTF-16 mark.
@@ -354,11 +358,14 @@ mod tests {
             .into_iter()
             .chain("a = 1".encode_utf16().flat_map(u16::to_le_bytes))
             .collect();
-        let rows: [(&str, &[u8], bool); 11] = [
+        let rows: [(&str, &[u8], bool); 14] = [
             ("tests/golden/export.txt", &utf16, true),
             ("tests/fixtures/app.reg", &utf16, true),
             ("tests/fixtures/odd.json", b"{}\0", true),
             ("docs/page.snap", b"\xfe\xff", true),
+            ("samples/SQL01/ERRORLOG", &utf16, true),
+            ("tests/fixtures/Dockerfile", b"FROM x\0", false),
+            ("tests/golden/dev", b"#!/bin/sh\0", false),
             ("samples/latin.txt", b"caf\xe9", false),
             ("src/lib.rs", b"fn a() {}\0", false),
             ("tests/fixtures/run.PS1", &utf16, false),

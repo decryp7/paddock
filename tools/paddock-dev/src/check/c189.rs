@@ -21,8 +21,8 @@
 //!
 //! **Blind spots, by design (a lexical check):** a root made in one function and joined in another (`fn root() -> PathBuf` returning
 //! `CARGO_MANIFEST_DIR/../../../..`, joined in the test) is seen as a read of that folder, declared by any entry below it; a root computed
-//! at run time (`ancestors()`, `git rev-parse`) is not seen; macro bodies other than literals are not parsed. A finding is a place to
-//! read, not a proof.
+//! at run time (`ancestors()`, `git rev-parse`) is not seen; of macros only the arguments of `include_str!`, `include_bytes!` and `concat!` are
+//! read, so a path inside `assert!`, `matches!` or `json!` is not seen. A finding is a place to read, not a proof.
 //!
 //! Cost per run: see docs/benchmarks.md, "C189 per run" (a text prefilter parses only the files that hold a word). Justification (PRINCIPLES,
 //! one in, one out): it replaces no check; it holds the declarations that the planner and the `text-audits` row act on complete.

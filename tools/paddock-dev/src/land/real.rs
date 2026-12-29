@@ -20,7 +20,9 @@ use crate::ci_runs::{dispatch_guards, rule54, verdict};
 use crate::ci_tool::build_limits;
 use crate::git_ask;
 use crate::input_hash;
+use crate::roadmap::Cleared;
 use crate::wait::CurlHttp;
+use crate::worktree::git::Repo;
 use paddock_cli::Exit;
 use paddock_env::{There, there};
 use paddock_proc::waiting_lock::{LockWait, NamedLock};
@@ -153,6 +155,19 @@ pub fn push_check_args(tree_tool: &str) -> Vec<String> {
     ["check", "--pre-push", "--set", "land", "--tree-tool", tree_tool]
         .map(String::from)
         .into()
+}
+
+/// The answer of [`Ports::merges_cleared`] outside a landing, for the roadmap.
+///
+/// # Errors
+/// Git could not say it.
+pub fn merges_cleared(repo: &Repo, asked: Cleared<'_>) -> Result<bool, String> {
+    let logs = tempfile::tempdir().map_err(|e| format!("no place for the logs: {e}"))?;
+    let tool = crate::tool_cache::self_exe().map_err(|e| format!("this tool cannot name its own binary: {e}"))?;
+    let names = (String::new(), String::new());
+    Real::new(repo.primary.clone(), Duration::MAX, logs.path().to_path_buf(), names, tool, None)
+        .quietly()
+        .merges_cleared(asked.at, asked.cleared, asked.main, asked.branch)
 }
 
 /// The two parents of `head` in the one line `git rev-list --parents -n 1 <head>` prints (`<head> <parent> <parent>`); `None` for a commit
