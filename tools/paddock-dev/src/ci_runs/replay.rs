@@ -1061,6 +1061,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         .chain(FIRST_ERROR_SHAPES.iter().map(|s| s.name.to_string()))
         .chain([NIGHTLY_HOLD_SHAPE, NIGHTLY_GAVE_WAY_SHAPE].map(str::to_string))
         .chain(std::iter::once(TRACE_SHAPE.to_string()))
+        .chain(crate::runs::PAGE_SHAPES.map(str::to_string))
         .chain(
             [
                 RUN_TEST_SHAPE,

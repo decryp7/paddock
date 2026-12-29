@@ -28,6 +28,10 @@ pub mod model;
 pub mod needs;
 pub mod programs;
 pub mod read;
+#[cfg(test)]
+mod read_tests;
+#[cfg(test)]
+pub(crate) use read_tests::PAGE_SHAPES;
 pub mod report;
 pub mod reused;
 #[cfg(test)]

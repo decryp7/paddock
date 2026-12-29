@@ -1,0 +1,51 @@
+2026-12-29T10:57:58.7358213Z ::group::Runner Information
+2026-12-29T10:57:58.7358278Z Job: conformance
+2026-12-29T10:57:58.7358321Z ::group::Inputs
+2026-12-29T10:57:58.7358423Z ::group::Operating System
+2026-12-29T10:57:58.7597858Z ::group::Starting job container
+2026-12-29T10:58:00.2232518Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-29T10:58:00.4060041Z ::group::Getting Git version info
+2026-12-29T10:58:00.4170685Z ::group::Initializing the repository
+2026-12-29T10:58:00.4240753Z ::group::Disabling automatic garbage collection
+2026-12-29T10:58:00.4263623Z ::group::Setting up auth
+2026-12-29T10:58:00.5245453Z ::group::Fetching the repository
+2026-12-29T10:58:01.9943397Z ::group::Determining the checkout info
+2026-12-29T10:58:02.0003288Z ::group::Checking out the ref
+2026-12-29T10:58:27.3189293Z ::group::Removing auth
+2026-12-29T10:58:27.5447078Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-29T10:58:27.5613516Z ::group::Run set -euo pipefail
+2026-12-29T10:58:27.7632692Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-29T10:58:27.7809798Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-29T10:58:27.8893994Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-29T10:58:28.3812968Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "08324d2e919f4c2a8fdfa11a2d8aa1769fee5aec"
+2026-12-29T10:58:28.5670675Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-08324d2e919f4c2a8fdfa11a2d8aa1769fee5aec"
+2026-12-29T10:58:29.0098728Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-08324d2e919f4c2a8fdfa11a2d8aa1769fee5aec"
+2026-12-29T10:58:29.1538279Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev" ci build-jobs
+2026-12-29T10:58:29.4191221Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-29T10:58:29.6824942Z ::group::Run if [ -n "${PADDOCK_DEV:-}" ]; then DEVCMD=("$PADDOCK_DEV"); else DEVCMD=(bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev"); fi
+2026-12-29T10:58:29.9882835Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3): the
+2026-12-29T10:58:32.2215043Z ::group::Run ./.gitea/actions/old-versions
+2026-12-29T10:58:32.2360993Z ::group::Run "${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "$BASE"
+2026-12-29T10:59:03.8593959Z ::group::Run ./dev ci step --name "Install (yaml for C111, from the root package-lock.json)" --kind setup -- npm ci --ignore-scripts -w conformance
+2026-12-29T10:59:05.1556494Z ::group::Run ./dev ci run conformance tests --kind test
+2026-12-29T10:59:05.4991646Z ::group::npm test
+2026-12-29T10:59:21.3048407Z ::group::cargo nextest run --manifest-path tools/paddock-dev/Cargo.toml --profile ci --no-tests=fail -E 'test(/^contracts::/) | test(/^audit::tests::(every_shared_|the_rust_reader_and_the_script_agree|the_families_real_list)/)'
+2026-12-29T10:59:22.8558527Z [1m[92m   Compiling[0m unicode-ident v1.0.27
+2026-12-29T11:01:50.4727423Z [32;1m    Starting[0m [1m24[0m tests across [1m3[0m binaries ([1m5661[0m tests [33;1mskipped[0m)
+2026-12-29T11:01:55.0609238Z [32;1m     Summary[0m [   4.588s] [1m24[0m tests run: [1m24[0m [32;1mpassed[0m, [1m5661[0m [33;1mskipped[0m
+2026-12-29T11:01:55.2838709Z ::group::Run ./dev ci run conformance paddock --kind check
+2026-12-29T11:01:55.7118643Z ::group::node conformance/bin/paddock-conformance.mjs $PADDOCK_CONFORMANCE_ARGS
+2026-12-29T11:03:21.8079836Z ::group::./dev conformance $PADDOCK_CONFORMANCE_RUST_ARGS
+2026-12-29T11:03:59.5755098Z ::group::./dev check test-features
+2026-12-29T11:04:17.9315858Z ::group::Run ./dev gates check
+2026-12-29T11:04:30.1366438Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-29T11:04:30.1898223Z ::group::Run # Without sccache there are no statistics, so no tool is fetched or built for it.
+2026-12-29T11:04:30.6982187Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2026-12-29T11:04:31.5605912Z ::group::Run ./.gitea/actions/job-record
+2026-12-29T11:04:31.6149676Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-29T11:04:32.7394064Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-29T11:04:34.1441217Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-29T11:04:34.8954457Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-29T11:04:36.6479160Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-29T11:04:36.6480916Z Cleaning up container for job conformance (checks, release scripts)
+2026-12-29T11:04:44.6472503Z Job succeeded
