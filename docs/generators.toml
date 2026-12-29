@@ -428,8 +428,6 @@ paths = ["docs/rules.md", "docs/blocks/*", "apps/*/AGENTS.md", "apps/*/docs/rele
 outputs = ["apps/*/AGENTS.md", "apps/*/docs/releasing.md", "apps/*/docs/suite-lessons.md"]   # in part: what stands between the markers
 cost = "fast"
 drift_marker = ["test result: FAILED"]
-needs = ["node-modules"]
-requires = ["node_modules/.package-lock.json"]   # the command imports yaml
 
 [[generator]]
 id = "rust-check-lists"

@@ -743,6 +743,28 @@ Multi-level cache levels              2
     }
 
     #[test]
+    fn a_stop_that_nobody_could_ask_for_is_a_warning() {
+        let d = crate::ci_host::canonical_tempdir();
+        let env = HashMap::from([
+            ("PATH".to_string(), d.path().display().to_string()),
+            ("SCCACHE_SERVER_PORT".into(), "4501".into()),
+        ]);
+        let mut out = Vec::new();
+        let mut step = Step {
+            env: &env,
+            out: &mut out,
+            windows: false,
+            name: "sccache-stats",
+        };
+        job_end(&env, &mut step, true);
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.contains("::warning::") && out.contains("compile cache server ended is not known: sccache could not be run"),
+            "{out}"
+        );
+    }
+
+    #[test]
     fn the_statistics_are_printed_and_only_the_jobs_own_server_is_stopped() {
         let d = crate::ci_host::canonical_tempdir();
         let calls = d.path().join("calls").display().to_string();

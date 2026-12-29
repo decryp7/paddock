@@ -5,7 +5,7 @@
 //! tests/it/check_c31.rs (`c31_a_citation_of_a_placeholder_is_fine_and_one_of_a_hand_numbered_rule_is_an_error`).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_dev::input_hash::Real;
-use paddock_dev::rules_number::{RULES_FILE, apply, format_rust, plan, read_tree, taken_numbers, write};
+use paddock_dev::rules_number::{RULES_FILE, apply, command, format_rust, number_tree, plan, read_tree, taken_numbers};
 use paddock_testkit::TestCommand;
 use paddock_testkit::git_fixture::{copy_tree, template_with};
 use std::collections::{BTreeMap, BTreeSet};
@@ -134,6 +134,11 @@ fn the_copies_of_the_rules_in_the_apps_are_in_order_after_a_numbering() {
     put(d.path(), "apps/an-app/AGENTS.md", head);
     put(d.path(), RULES_FILE, &RULES.replacen("# Rules\n", "# Rules\n\n## All\n", 1));
     git(d.path(), &["add", "--all"]);
+    git(d.path(), &["commit", "-q", "-m", "an app"]);
+    let origin = tempfile::tempdir().unwrap();
+    git(origin.path(), &["init", "-q", "--bare", "-b", "main"]);
+    git(d.path(), &["remote", "add", "origin", &origin.path().display().to_string()]);
+    git(d.path(), &["push", "-q", "origin", "main"]);
     let in_order = || {
         let sync = [
             "conformance/bin/paddock-conformance.mjs",
@@ -154,14 +159,20 @@ fn the_copies_of_the_rules_in_the_apps_are_in_order_after_a_numbering() {
             format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
         )
     };
-    let before = read_tree(d.path()).unwrap();
     let (code, said) = in_order();
     assert!(code == Some(1) && said.contains("block rules is outdated"), "{code:?} {said}");
-    write(&Real, d.path(), &before, &plan(&before, &none()).unwrap()).unwrap();
+    number_tree(&Real, d.path(), false).unwrap();
     let (code, said) = in_order();
     assert_eq!(code, Some(0), "{said}");
     let copy = std::fs::read_to_string(d.path().join("apps/an-app/AGENTS.md")).unwrap();
     assert!(copy.contains("\n3. **Alpha.** Cited as rule 3.\n"), "{copy}");
+    // Stopped after the numbers, before the copies: the next run finds no new rule and still writes them.
+    put(d.path(), "apps/an-app/AGENTS.md", head);
+    command(Some(d.path().to_path_buf()), true, false).unwrap();
+    assert_eq!(in_order().0, Some(1), "a dry run writes nothing");
+    command(Some(d.path().to_path_buf()), false, false).unwrap();
+    let (code, said) = in_order();
+    assert_eq!(code, Some(0), "{said}");
 }
 
 #[test]

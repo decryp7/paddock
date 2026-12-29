@@ -44,7 +44,7 @@ pub fn stopped(ran: Result<Ran, String>) -> Stop {
             ..Stop::default()
         },
         Err(why) => Stop {
-            said: Some(format!("{why} (without a server that is its normal answer)")),
+            said: Some(format!("{why} (normal without a server)")),
             ..Stop::default()
         },
     }
@@ -93,7 +93,13 @@ fn said(ran: Result<Ran, String>) -> Result<String, String> {
         .filter(|l| !l.is_empty())
         .map(String::from)
         .collect();
-    Err(format!("sccache ended with {}: {}", ran.how, why.join("; ")))
+    // Some releases end badly without a word.
+    let words = if why.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", why.join("; "))
+    };
+    Err(format!("sccache ended with {}{words}", ran.how))
 }
 
 #[cfg(test)]
@@ -113,7 +119,7 @@ mod tests {
 
     #[test]
     fn a_stop_is_done_answered_badly_or_not_known() {
-        let bad = |gave_up| {
+        let bad = |gave_up, words: &str| {
             let how = if gave_up { "ended, because it did not get on" } else { "exit 2" };
             Ok(Ran {
                 success: false,
@@ -121,14 +127,22 @@ mod tests {
                 how: how.into(),
                 gave_up,
                 stdout: Ok(String::new()),
-                stderr: "nobody answers\n".into(),
+                stderr: words.into(),
             })
         };
         assert_eq!(stopped(ran("")), Stop::default());
         // Without a server this is the usual answer, so nothing is in doubt.
-        let answered = stopped(bad(false));
-        assert!(answered.said.is_some_and(|s| s.contains("exit 2: nobody answers")) && answered.not_known.is_none());
-        for unsure in [bad(true), Err("no such file".into())] {
+        for (words, want) in [
+            (
+                "nobody answers\n",
+                "sccache ended with exit 2: nobody answers (normal without a server)",
+            ),
+            ("", "sccache ended with exit 2 (normal without a server)"),
+        ] {
+            let answered = stopped(bad(false, words));
+            assert_eq!((answered.said.as_deref(), answered.not_known), (Some(want), None));
+        }
+        for unsure in [bad(true, ""), Err("no such file".into())] {
             let stop = stopped(unsure);
             assert!(stop.said.is_none() && stop.not_known.is_some(), "{stop:?}");
         }

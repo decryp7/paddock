@@ -300,12 +300,8 @@ fn copy_blocks(exec: &dyn Exec, root: &Path, files: &BTreeMap<String, String>) -
         // per-item: `sync` takes one app, and there are seven
         let args = ["conformance/bin/paddock-conformance.mjs", "sync", "--app", app, "--root", &folder];
         let args = [&args[..], &["--paddock", ".", "--blocks-only", "--write"]].concat();
-        exec.run("node", &args, root, None).map_err(|e| {
-            format!(
-                "the shared blocks of {folder} are not written again: {}. If a module is missing, run `./dev worktree ready --needs node-modules` first",
-                e.message
-            )
-        })?;
+        exec.run("node", &args, root, None)
+            .map_err(|e| format!("the shared blocks of {folder} are not written again: {}", e.message))?;
     }
     Ok(())
 }
@@ -386,14 +382,18 @@ pub fn command(root: Option<PathBuf>, dry_run: bool, follow_up: bool) -> Result<
             PathBuf::from(String::from_utf8_lossy(&out.stdout).trim())
         }
     };
-    let (plan, _) = number_tree(&crate::input_hash::Real, &root, dry_run).map_err(|e| {
+    let (plan, files) = number_tree(&crate::input_hash::Real, &root, dry_run).map_err(|e| {
         fail(e)
             .with_hint("Fix what it names (docs/rules.md, the network, or a rustfmt error: the files may be written), then run it again.")
     })?;
     let list: Vec<String> = plan.numbered.iter().map(|n| format!("NEW-{} -> {}", n.slug, n.number)).collect();
     let data = json!({ "numbered": list, "files": plan.edits.keys().collect::<Vec<_>>(), "dryRun": dry_run });
     if plan.numbered.is_empty() {
-        return Ok(Report::new(data, "rules number: no NEW- rule in docs/rules.md; nothing to do."));
+        // An earlier run may have stopped between the numbers and the copies.
+        if !dry_run {
+            copy_blocks(&crate::input_hash::Real, &root, &files).map_err(&fail)?;
+        }
+        return Ok(Report::new(data, "rules number: no NEW- rule in docs/rules.md; nothing to number."));
     }
     let text = format!(
         "rules number: {} rule(s), {} file(s)\n  {}",

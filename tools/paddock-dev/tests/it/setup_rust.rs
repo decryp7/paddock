@@ -370,7 +370,7 @@ fn an_sccache_that_fails_when_asked_for_its_version_is_named() {
         r.bin.join("sccache").display()
     );
     assert!(rs.out.contains(&of), "{}", rs.out);
-    let stop = "sccache ended with exit 126: bad CPU type (without a server that is its normal answer)";
+    let stop = "sccache ended with exit 126: bad CPU type (normal without a server)";
     assert!(rs.out.contains(stop), "{}", rs.out);
 }
 
