@@ -28,6 +28,12 @@ that was red, partial (a base or `since_run` dispatch), or green with a FLAKY te
 is a real full run that `tag.yml`'s reader can use (a landing that was red only with FLAKY tests needs it). Anything that cannot be
 read (the list, a job, a log, the token) runs the commit (fail open to running, never to skipping).
 
+**Every run of ci.yml has a page (roadmap 1704).** Its last job, `run page`, makes `run-page.html` and the same for programs, and sends both
+to the run: `<repository>/actions/runs/<run>/artifacts/run-page.html` opens without signing in. The page says how the run ended, why it failed,
+what decided its length and what ran when. The job also runs after a red or a cancelled run, never makes a run red, and no verdict counts it.
+A landing waits for it like for every other job, because the server gives a run no result before its last job has ended.
+`./dev ci run-page --run <run> --to <folder>` makes the page of any run by hand; `./dev runs open <run>` adds the steps of the landing.
+
 **"Complete" is a declared scope, compared by one reader (ER-15, ADR 0113, 2026-11-21).** Each plan job prints one line,
 `plan scope: {json}`: what the run did (`ran`: jobs, the crate and paddock-dev jobs on each runner, app legs, browser engines, whole
 or narrowed tests) and what a push to main does for the same tree (`need`), both written by the planner (`./dev plan --ci` for
