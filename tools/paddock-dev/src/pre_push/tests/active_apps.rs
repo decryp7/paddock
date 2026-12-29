@@ -168,9 +168,8 @@ fn an_inactive_apps_windows_clippy_runs_when_the_push_reaches_the_app() {
         },
     );
     assert_eq!(rows.iter().filter(|(_, r)| r.kind() == Kind::Failed).count(), 1, "{rows:?}");
-    // The row is part of the fast set the train runs first, and of the sync-member rows.
+    // A developer's push runs it.
     assert!(!crate::gate_rows::is_slow("clippy-windows apps/dyno"));
-    assert!(crate::gate_rows::sync_selectors().contains(&"clippy-windows"));
 }
 
 /// Decision 229 (2026-12-03), after decision 218: an inactive app the push reaches also gets the normal host-target Clippy

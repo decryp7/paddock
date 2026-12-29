@@ -1,4 +1,4 @@
-//! The pre-push record of a head, for `./dev branches open` and the cut-off list of `merge ready-check` (decision 423).
+//! The pre-push record of a head, for `./dev branches open` (decision 423).
 //!
 //! `merge_check` is in a layer that does not use `pre_push`, so the reader lives here and the commands pass it in
 //! (`merge_check::branches_open::PassRecord`). It reads the store through [`known::find`], the one reader of pass records, and looks

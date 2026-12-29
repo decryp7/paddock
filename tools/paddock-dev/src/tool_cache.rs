@@ -461,41 +461,6 @@ pub fn hold_self(env: &HashMap<String, String>) -> Option<&'static Path> {
         .map(Held::path)
 }
 
-/// The hold the process `pid` made of paddock-dev ([`hold_self`]), if it has made one: `held/<entry>/paddock-dev-<pid>-*`. `Err`: why that is
-/// not known.
-pub fn hold_of_pid(env: &HashMap<String, String>, pid: u32) -> Result<Option<PathBuf>, String> {
-    let held = home(For::Kept(Kept::DevToolCache), env)?.join("held");
-    let list = |dir: &Path| match there(listing(dir)) {
-        There::Yes(entries) => Ok(entries),
-        There::No => Ok(Vec::new()),
-        There::NotKnown(e) => Err(format!("{} cannot be listed ({e})", dir.display())),
-    };
-    let prefix = format!("paddock-dev-{pid}-");
-    // per-item: one folder per cached entry that was ever held, a handful
-    for entry in list(&held)? {
-        // Older versions put their holds here, beside the folders.
-        if !entry
-            .file_type()
-            .map_err(|e| format!("{} cannot be looked at ({e})", entry.path().display()))?
-            .is_dir()
-        {
-            continue;
-        }
-        let found = list(&entry.path())?
-            .into_iter()
-            .find(|f| f.file_name().to_string_lossy().starts_with(&prefix));
-        if let Some(found) = found {
-            return Ok(Some(found.path()));
-        }
-    }
-    Ok(None)
-}
-
-/// Whether this process holds itself ([`hold_self`] made a hold): the parent of a detached run waits for the run's own hold only then.
-pub fn holds_self() -> bool {
-    matches!(SELF_HOLD.get(), Some(Some(_)))
-}
-
 /// Ends this process's own hold ([`hold_self`]): `std::process::exit` runs no destructors.
 #[cfg(unix)]
 pub fn release_self() {
@@ -1132,37 +1097,14 @@ mod tests {
         assert_eq!(entry_of(home, &home.join("elsewhere").join("e3").join("paddock-dev")), None);
     }
 
-    #[test]
-    fn the_hold_of_a_pid_is_found_by_its_name_and_a_missing_one_is_none() {
-        let home = tempfile::tempdir().unwrap();
-        let dir = home.path().join("held").join("e1");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("paddock-dev-77-abc.0"), b"x").unwrap();
-        let env = env_for(home.path());
-        assert_eq!(hold_of_pid(&env, 77), Ok(Some(dir.join("paddock-dev-77-abc.0"))));
-        assert_eq!(
-            hold_of_pid(&env, 7),
-            Ok(None),
-            "a pid that only starts with the same digits is another run"
-        );
-        assert_eq!(hold_of_pid(&env, 78), Ok(None));
-    }
-
     /// A folder of holds that can't be read (a file in its place, for root too) is neither an empty one nor one without the hold.
     #[test]
     fn a_folder_of_holds_that_cannot_be_read_is_said() {
         let home = tempfile::tempdir().unwrap();
         let held = home.path().join("held");
-        let env = env_for(home.path());
-        let empty = sweep_as_own(&held);
-        assert_eq!(
-            (hold_of_pid(&env, 7), empty),
-            (Ok(None), SweepReport::default()),
-            "nobody has held anything yet"
-        );
+        assert_eq!(sweep_as_own(&held), SweepReport::default(), "nobody has held anything yet");
         std::fs::write(&held, "x").unwrap();
         assert!(std::fs::read_dir(&held).is_err(), "the look fails here");
-        assert!(hold_of_pid(&env, 7).unwrap_err().contains("cannot be listed"));
         let r = sweep_as_own(&held);
         assert!(
             r.unverified == 1 && r.why.is_some_and(|w| w.contains("held")),

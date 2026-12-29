@@ -99,9 +99,9 @@ fn the_check_reads_the_real_tree_and_finds_no_model_problem() {
     );
 }
 
-/// Removal tests (ER-33): the check runs in ci.yml's plan job and in the member gate, and a change that deletes either line fails here.
+/// Removal tests (ER-33): the check runs in ci.yml's plan job, and a change that deletes the line fails here.
 #[test]
-fn the_plan_job_runs_the_check_on_every_run_and_the_member_gate_has_its_row() {
+fn the_plan_job_runs_the_check_on_every_run() {
     let ci = ci_text();
     let doc = paddock_ci_config::yaml::parse(&ci).unwrap();
     let plan = doc.get("jobs").unwrap().get("plan").unwrap();
@@ -115,10 +115,6 @@ fn the_plan_job_runs_the_check_on_every_run_and_the_member_gate_has_its_row() {
     assert!(
         step.get("if").is_none(),
         "the step runs on every event, whatever the change (ER-41)"
-    );
-    assert!(
-        paddock_dev::gate_rows::row_set().contains(&"job-model"),
-        "the member gate's job-model row (pre_push/gates/job_model.rs)"
     );
 }
 

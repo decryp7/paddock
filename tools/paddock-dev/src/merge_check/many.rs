@@ -5,8 +5,8 @@
 //! branch. The selection is one function, [`merges_not_in`], used by the push row (`merge-check`) and by `./dev land` alike: the merges
 //! of the given ranges that `origin/main` does not hold yet, so a branch that merged main never re-checks main's own old merges.
 //!
-//! No generator checks run here (they need the checkout to be one merge result, which a range has many of) and no member gate; the
-//! single-merge form `./dev merge check <merge>` keeps both. Whether a merge loses work that one of its sides had undone
+//! No generator checks run here (they need the checkout to be one merge result, which a range has many of); the
+//! single-merge form `./dev merge check <merge>` keeps them. Whether a merge loses work that one of its sides had undone
 //! ([`super::merged_intake`]) is part of each merge's measurement, as it is in the single-merge form.
 //!
 //! Cost: each merge is its own measurement ([`analyze`]) and merges are independent, so up to [`LANES`] run at once, each with its

@@ -271,15 +271,11 @@ fn dry_push(root: &Path) -> PrePushArgs {
         dry_run: true,
         files: vec![],
         refs_from_stdin: true,
-        member_gate: false,
         all_apps: false,
         accept_not_measured: vec![],
         no_reuse: false,
-        overlap_since: None,
-        slow_held_by: None,
         tree_tool: None,
         set: Default::default(),
-        cancel_ci_run: None,
     }
 }
 

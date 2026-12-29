@@ -7,7 +7,7 @@
 //! this module holds the one per-worktree lock, the real commands and the callers' entry points:
 //!
 //! - `worktree add` makes the eager entries ([`ready_note`]; a failure is a warning with the next step, never a failed `add`);
-//! - `merge sync-member` makes the eager entries and what the generators its change makes due `need` ([`crate::merge_check::sync_member`]);
+//! - the push gate makes the eager entries and what the generators its change makes due `need` ([`before_rows`]);
 //! - `./dev worktree ready [--needs <id>,...]` by hand.
 //!
 //! The lock is `<git dir of the worktree>/paddock-ready/ready.lock` (kernel file lock, [`std::fs::File::try_lock`]), held for a whole run so

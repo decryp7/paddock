@@ -331,8 +331,7 @@ pub const APPEND_DRIVER: (&str, &str) = (crate::git::APPEND_DRIVER_KEY, "./dev m
 pub const LISTS_DRIVER: (&str, &str) = ("merge.lists.driver", "./dev merge lists-driver %O %A %B %P");
 
 /// rerere (user decision 513): a recorded hand resolution is applied again, but `autoupdate=false` leaves it unstaged, so it still has to
-/// be looked at and `git add`ed; `merge member` stops on a conflict whatever rerere did and names the files it replayed
-/// ([`crate::merge_drivers::replayed_note`]). The cache is the clone's, shared by every worktree.
+/// be looked at and `git add`ed, and the merge still stops. The cache is the clone's, shared by every worktree.
 pub const RERERE: [(&str, &str); 2] = [("rerere.enabled", "true"), ("rerere.autoupdate", "false")];
 
 /// Copies `exe` to the common git folder and writes the stamp beside it, and sets the one git configuration the repository needs,

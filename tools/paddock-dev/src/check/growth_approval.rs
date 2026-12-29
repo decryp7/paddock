@@ -5,7 +5,7 @@
 //! The approval is one `[[register_growth]]` record in docs/gates.toml (the register of gates), made by the user and never by an agent;
 //! it names the `count` and the SHA-256 digest of exactly the added keys ([`paddock_approvals::growth_line`]). The added keys come
 //! from [`super::baseline::Growth::Added`]'s `fresh`; a broken register approves nothing. What a missing approval counts as depends on
-//! the run's [`Stage`]: a warning at a push, an error at the member gate and landing ([`paddock_approvals::severity`]).
+//! the run's [`Stage`]: a warning at a push, an error at a landing ([`paddock_approvals::severity`]).
 
 use super::Ctx;
 use super::finding::{Finding, Severity as FindingSeverity};
@@ -216,7 +216,7 @@ pub fn at_severity(mut finding: Finding, severity: Severity) -> Finding {
     finding
 }
 
-/// The variable through which a caller says where the run is ([`paddock_approvals::Stage`]): the push gate and the member gate set it
+/// The variable through which a caller says where the run is ([`paddock_approvals::Stage`]): the push gate sets it
 /// for their rows; a caller that sets nothing (CI) gets the stage of its ref ([`STAGE_FROM_REF_ENV`]), else the strictest, landing.
 pub const STAGE_ENV: &str = PADDOCK_APPROVAL_STAGE.name;
 

@@ -49,15 +49,11 @@ fn args() -> PrePushArgs {
         dry_run: false,
         files: vec![],
         refs_from_stdin: true,
-        member_gate: false,
         all_apps: false,
         accept_not_measured: vec![],
         no_reuse: false,
-        overlap_since: None,
-        slow_held_by: None,
         tree_tool: None,
         set: Default::default(),
-        cancel_ci_run: None,
     }
 }
 
@@ -589,36 +585,6 @@ fn the_push_entry_prepares_the_rows_needs_first_and_a_missing_one_is_named_by_it
     assert!(!ran.is_empty(), "a ready tree runs its rows: {}", rep.text);
 }
 
-/// User decision 171 (2026-11-29): a push to a scratch ref (`sync/*`, `trial/sync/*`) runs the fast rows only; a full-gate push (a
-/// tag here; a developer's branch has run only the fast rows since decision 323) still runs the slow ones. Both pushes are of the
-/// same commit, so the rows differ by the shape alone.
-#[test]
-fn a_scratch_push_runs_only_the_fast_rows_and_a_branch_push_the_slow_ones_too() {
-    use super::super::push_shape::skipped_row;
-    let (_d, r, _one, two) = repo();
-    let zero = "0".repeat(40);
-    let to = |remote_ref: &str| format!("refs/heads/x {two} {remote_ref} {zero}\n");
-    let (branch_ran, _) = rows_run(&to("refs/tags/x-v1.0.0"), &r);
-    let slow_in_branch: Vec<&String> = branch_ran.iter().filter(|id| skipped_row(id)).collect();
-    assert!(
-        !slow_in_branch.is_empty(),
-        "positive control: a branch push runs a slow row here, or this test sees nothing: {branch_ran:?}"
-    );
-    for scratch in ["refs/heads/sync/feat/x/abcdef123", "refs/heads/trial/sync/feat/x/abcdef123"] {
-        let (ran, rep) = rows_run(&to(scratch), &r);
-        assert!(ran.iter().all(|id| !skipped_row(id)), "{scratch}: {ran:?}");
-        assert!(ran.contains(&"gates-register".to_string()), "the fast rows still run: {ran:?}");
-        let rows = rep.data["gates"].as_array().unwrap();
-        for id in &slow_in_branch {
-            let row = rows
-                .iter()
-                .find(|g| g["id"] == id.as_str())
-                .unwrap_or_else(|| panic!("{id} is in the table: {rep:?}"));
-            assert_eq!(row["verdict"], "skipped", "{id} is skipped, never a pass: {row}");
-        }
-    }
-}
-
 /// Decision 550: a developer's push runs no slow row (the host tests CI runs) and starts no detached run; the control is the same commit
 /// pushed as a tag (the full gate), which says nothing of a developer push. What the push left out is named by `untested_line`
 /// (`push_shape.rs`), pinned there with its positive control.
@@ -657,23 +623,11 @@ fn a_developer_push_runs_no_slow_row_and_starts_no_detached_run() {
     assert!(!tag.text.contains("developer push:"), "{}", tag.text);
 }
 
-/// A scratch run skipped rows, so it is not a complete pass and leaves no pass record (the table's `leaves_record` is tested
-/// with its positive control in push_shape.rs; these fixtures never reach a green run, so here only the absence is checked).
-#[test]
-fn a_scratch_push_leaves_no_pass_record() {
-    let (_d, r, _one, two) = repo();
-    let zero = "0".repeat(40);
-    let (_, rep) = rows_run(&format!("refs/heads/x {two} refs/heads/sync/feat/x/abcdef123 {zero}\n"), &r);
-    assert!(rep.text.contains("leaves no pass record"), "{}", rep.text);
-    assert!(!state(&r).join("records").join(format!("{two}.json")).try_exists().unwrap());
-}
-
 /// Decision 550 (review P1-3): a push to main is judged by the guard and runs only the rows CI does not run for their reach, measured from
 /// main's old tip. A landing that is not held refuses with no row run; a due row that fails refuses a push whose CI is green (positive
 /// control: the same row passing lets it through); no other row runs (the control: a tag's full gate runs them).
 #[test]
 fn a_main_push_runs_only_the_guard_and_the_rows_ci_does_not_run() {
-    use super::super::push_shape::skipped_row;
     let (_d, r, one, two) = repo();
     let line = format!("refs/heads/x {two} refs/heads/main {one}\n");
     let run = |landing: Landing, fail: &[&str]| {
@@ -726,7 +680,7 @@ fn a_main_push_runs_only_the_guard_and_the_rows_ci_does_not_run() {
     assert!(
         branch_ran
             .iter()
-            .any(|id| !skipped_row(id) && !crate::gate_rows::runs_at_main_push(id)),
+            .any(|id| !crate::gate_rows::is_slow(id) && !crate::gate_rows::runs_at_main_push(id)),
         "positive control: a tag runs the other rows: {branch_ran:?}"
     );
 }
@@ -877,11 +831,9 @@ fn only_the_land_set_and_the_all_set_leave_a_record_each_with_its_own_scope() {
     };
     assert_eq!(known::scope_of(&with(RowSet::All)), Some(Scope::Full));
     assert_eq!(known::scope_of(&with(RowSet::Land)), Some(Scope::Land));
-    assert_eq!(known::scope_of(&with(RowSet::Fast)), None);
     assert_eq!(known::scope_of(&with(RowSet::Slow)), None);
     assert!(known::recordable(&with(RowSet::Land), 0, 0, Exit::Ok));
     assert!(!known::recordable(&with(RowSet::Land), 0, 0, Exit::NotMeasured));
-    assert!(!known::recordable(&with(RowSet::Fast), 0, 0, Exit::Ok));
     assert!(!known::recordable(&with(RowSet::Slow), 0, 0, Exit::Ok));
     // The hook's own run with the land set is not a hook run: evidence is looked up only for the all set.
     let mut a = args();

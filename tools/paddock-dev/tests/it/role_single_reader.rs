@@ -37,17 +37,7 @@ const TRAIN_CODE: &[(&str, usize, &str)] = &[
     ),
     ("tools/paddock-dev/src/ci_runs/trial.rs", 1, "the trial's open train (audit 2b)"),
     ("tools/paddock-dev/src/disk/state.rs", 1, "a train worktree is live (audit 2b)"),
-    (
-        "tools/paddock-dev/src/merge_check/branches_open.rs",
-        1,
-        "the open trains of the list (audit 2b)",
-    ),
     ("tools/paddock-dev/src/worktree/branches.rs", 1, "tool branch prefixes (audit 2b)"),
-    (
-        "tools/paddock-dev/src/merge_check/stale_base.rs",
-        3,
-        "the old-base block of a train member (audit 2b)",
-    ),
     ("tools/paddock-dev/src/pre_push/mod.rs", 1, "the push's candidate bases (audit 2b)"),
     ("tools/paddock-dev/src/queue/ports.rs", 1, "the parked merge queue (audit item 1)"),
     (

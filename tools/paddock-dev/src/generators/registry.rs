@@ -59,7 +59,7 @@ pub struct Generator {
     /// Files that must exist for the check to be possible on this tree; a missing one is NOT MEASURED ("not on this tree").
     pub requires: Vec<String>,
     /// Ids of the prerequisites (docs/prerequisites.toml) the check needs on a fresh worktree: a NOT MEASURED result prints
-    /// `./dev worktree ready --needs <ids>` as the next step, and `merge sync-member` makes them before its rows. The check never makes
+    /// `./dev worktree ready --needs <ids>` as the next step, and the push gate makes them before its rows. The check never makes
     /// them itself (ER-45). `Registry::unknown_needs` finds an id the register does not declare.
     pub needs: Vec<String>,
     /// Text a failing check prints when the files really are stale (any one of them, searched in all its output). When the entry

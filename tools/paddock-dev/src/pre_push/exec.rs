@@ -260,13 +260,6 @@ impl Row {
         r
     }
 
-    /// A pass the gate job of run `run` on a CI runner measured for this commit (user decision 481a): a pass like any other for the
-    /// verdict, and the table says where it ran. Never stored for reuse (it is not a fresh local pass).
-    pub fn remote_pass(id: &str, subject: &Subject, run: u64, secs: f64) -> Row {
-        let o = measure(check_id(id), subject.clone(), tool(), UnixSeconds::now(), || Ok(Vec::new()));
-        Row::plain(o, secs, format!("passed in the gate job of run {run}"), String::new())
-    }
-
     /// A pass this run measured itself: the only kind stored for reuse (never a reused row, a failure, a skipped, not-measured,
     /// broken or excused row).
     pub fn is_fresh_pass(&self) -> bool {
@@ -612,7 +605,7 @@ pub const BROWSER_WORKSPACE: &str = "crates";
 /// Whether the recorded test is CI's to run and not this push's: a real-browser test of [`BROWSER_WORKSPACE`] on a machine that was
 /// given no test browser (ER-14: a local test installs none).
 fn ci_owned(r: &paddock_env::not_measured::Record, gate: &Gate, browser: bool) -> bool {
-    !browser && r.group == BROWSER_GROUP && gate.remote.as_ref().is_some_and(|i| i.workspace == BROWSER_WORKSPACE)
+    !browser && r.group == BROWSER_GROUP && gate.flaky.as_ref().is_some_and(|f| f.workspace == BROWSER_WORKSPACE)
 }
 
 fn unmeasured_by(read: std::io::Result<paddock_env::not_measured::Read>, file: &Path) -> Option<(String, String)> {
@@ -1883,7 +1876,6 @@ mod tests {
                 ci_env: false,
                 reads_not_measured: false,
                 flaky: None,
-                remote: None,
             }
         }
 
@@ -2271,9 +2263,9 @@ mod tests {
                 ex.env.insert(TEST_BROWSER_VAR.into(), b.into());
             }
             let gate = Gate {
-                remote: Some(Box::new(crate::pre_push::gates::RemoteInfo {
+                flaky: Some(Box::new(crate::pre_push::flaky::Grading {
                     workspace: ws.into(),
-                    filter: String::new(),
+                    reach: Err("not asked here".into()),
                 })),
                 ..tests_row(&format!("tests {ws}"), command)
             };

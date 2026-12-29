@@ -2,7 +2,7 @@
 //! ER-42, ER-52; [`crate::text_audits`]). ER-21 class: **CI plans nothing of an inactive app, so a shared file that an inactive app's test
 //! reads as text changes with no test run**. Pitwall's `service::tests::the_elevated_registration_touches_no_folder_the_user_controls`
 //! reads the non-test text of `crates/paddock-proc/src/identity.rs`; the change passed its own trial (9746) and failed only on the
-//! rule-54 run 9765. The planner now names such a test NOT MEASURED in CI and the push and member gate run it (row `text-audits`), but
+//! rule-54 run 9765. The planner now names such a test NOT MEASURED in CI and the push gate runs it (row `text-audits`), but
 //! only for a test that is declared; this check finds the test that is not.
 //!
 //! Read: every tracked `.rs` file under `apps/<app>/` that holds `include_str!`, `include_bytes!` or `..`, parsed with `syn` (ER-42:

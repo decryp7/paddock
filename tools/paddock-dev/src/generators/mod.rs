@@ -326,7 +326,7 @@ pub fn needs_of(root: &Path, changed: &dyn Fn() -> Result<Vec<String>, String>) 
         Ok(reg) => reg,
         Err(why) => return (Vec::new(), Some(format!("the generator registry cannot be read ({why})"))),
     };
-    // Read only now: a tree with no registry costs no git start (ready-check's spawn budget counts them).
+    // Read only now: a tree with no registry costs no git start.
     let changed = match changed() {
         Ok(c) => c,
         Err(e) => return (Vec::new(), Some(format!("the paths the change touches cannot be listed ({e})"))),

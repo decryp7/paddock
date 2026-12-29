@@ -5,10 +5,9 @@ use std::path::PathBuf;
 #[allow(dead_code)]
 pub const ORDER: u32 = 10;
 
-/// Every pushed branch that is neither in the base nor in an open train: head, last commit date, owner (the worktree's lock note)
-/// and whether the head has a green pre-push pass record (or, with `--trials`, a green trial). Reads the remote-tracking refs with one
-/// `git for-each-ref` (plus one per open train); never fetches (run `git fetch origin` first). `merge ready-check` prints the
-/// finished ones as candidates and the stale ones with a keep-or-drop line at the train's cut-off.
+/// Every pushed branch that the base lacks: head, last commit date, owner (the worktree's lock note) and whether the head has a green
+/// pre-push pass record (or, with `--trials`, a green trial). Reads the remote-tracking refs with one `git for-each-ref`; never fetches
+/// (run `git fetch origin` first).
 #[derive(clap::Args)]
 pub(crate) struct Args {
     /// The repository root (default: the folder containing .git, found from the current folder).

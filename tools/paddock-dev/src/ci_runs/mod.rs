@@ -212,13 +212,6 @@ pub fn nightly_hold_through(
     )
 }
 
-/// Cancels run `id` of the family's server (the pre-push slow set calls this when a slow row fails): the line to print, or why not.
-pub fn cancel_by_id(id: u64) -> Result<String, String> {
-    let token = token().map_err(|e| e.to_string())?;
-    let mut http = CurlHttp;
-    cancel::cancel_run(&mut http, SERVER, crate::ci_server::REPO, &token, id).map(|d| d.line())
-}
-
 fn no_token(e: &CliError) -> String {
     format!("{}, so the runs cannot be read", e.message.trim_end_matches('.'))
 }

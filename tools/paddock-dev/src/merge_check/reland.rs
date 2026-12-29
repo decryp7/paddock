@@ -1,4 +1,4 @@
-//! The `Reverted:` lines of a re-land (`./dev merge check --write-reverted`). A member that re-lands work the train reverted
+//! The `Reverted:` lines of a re-land, for the message of a merge that a tool makes ([`super::answer_lines`]). A member that re-lands work the train reverted
 //! (subject `revert: reapply ...` or `Reapply "..."`, git's own `This reverts commit <revert>`) undoes the revert's lines, which the
 //! backwards detector ([`super::backwards`]) reports file by file; the integrator then wrote one `Reverted: <path>: <reason>` per
 //! file by hand (the Dyno screenshots merge needed 23). This writes them, and only for a finding it can tie to the re-land:
@@ -19,7 +19,7 @@
 //! Every other finding (a file the re-land does not touch, a member that only looks like one, a revert `S` of something else) is
 //! left for a person; this never answers a finding it cannot tie. It reads and prints; it changes no merge.
 
-use super::reverted_base::{resolve, subject_and_member, trailer_targets};
+use super::reverted_base::{resolve, trailer_targets};
 use super::{Finding, Kind, Merge};
 use crate::git::{Git, short};
 use std::collections::HashSet;
@@ -34,7 +34,7 @@ struct Reland {
 }
 
 /// Whether a subject says the commit re-applies work (any case): `revert: reapply ...` (scope and `!` allowed), git's `Reapply "..."`, or the default
-/// subject of `git revert` of a revert, `Revert "Revert ..."` (what `merge sync-member` tells the author to run).
+/// subject of `git revert` of a revert, `Revert "Revert ..."` (what a refused author is told to run).
 pub fn is_reland_subject(subject: &str) -> bool {
     let s = subject.trim().to_ascii_lowercase();
     if s.starts_with("reapply \"") || s.starts_with("revert \"revert ") {
@@ -135,41 +135,6 @@ fn relands(git: &Git, target: &str, member: &str, base: &str) -> Result<Vec<Rela
             undoes,
             files: files_of(git, sha)?.into_iter().collect(),
         });
-    }
-    Ok(out)
-}
-
-/// The reverts on `head` (the train) of a merge of the member's own branch that the member tip `sha` re-adds, found without
-/// `--reland` (full shas, oldest commit of the member first): a commit in `head..sha` that git's `This reverts commit X` names, where
-/// `X` is on `head`, is a revert, undoes a merge whose `Paddock-Member` (else its subject) is `member`'s own branch, and is not itself
-/// reverted on `head` yet. A revert that names no such line (a hand-made `Revert "..."`) is not found here; `--reland` names it.
-pub fn own_relands(git: &Git, head: &str, sha: &str, member: &str) -> Result<Vec<String>, String> {
-    let log = git.text(&[
-        "log",
-        "--no-merges",
-        "--reverse",
-        "--format=%H%x00%B%x01",
-        &format!("{head}..{sha}"),
-    ])?;
-    let mut out: Vec<String> = Vec::new();
-    for body in log
-        .split('\u{1}')
-        .filter_map(|rec| rec.trim_start().split_once('\0').map(|(_, b)| b))
-    {
-        for name in trailer_targets(body) {
-            let Some((x, _)) = target_revert(git, head, &name)? else { continue };
-            if out.contains(&x) || !reverts_of(git, head, &x)?.is_empty() {
-                continue;
-            }
-            for merge in trailer_targets(&git.text(&["show", "-s", "--format=%B", &x])?) {
-                let Some(m) = resolve(git, &merge)? else { continue };
-                let is_merge = git.text(&["rev-list", "--parents", "-n", "1", &m])?.split_whitespace().count() > 2;
-                if is_merge && super::sync_member::is_own(&subject_and_member(git, &m)?.1.branch, member) {
-                    out.push(x.clone());
-                    break;
-                }
-            }
-        }
     }
     Ok(out)
 }

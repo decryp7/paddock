@@ -1,13 +1,12 @@
-//! The one entry for every merge a tool makes (user decision 337): the trial's merge (`ci dispatch --trial`, which `merge sync-member`
-//! and the active-apps switch-on reach through `--trial` and `--activate`), the train merge of `merge member` and the parked queue's
-//! merge of a pull request. [`merge`] writes the message (the subject, the member's trailers, the `Reverted:` lines known before, other
+//! The one entry for every merge a tool makes (user decision 337): the trial's merge (`ci dispatch --trial`, with
+//! `--activate` too) and the parked queue's merge of a pull request. [`merge`] writes the message (the subject, the member's trailers, the `Reverted:` lines known before, other
 //! trailers), makes the merge through a [`Maker`], reads the branch's own answers from the merge as made (the one generator,
 //! [`super::answer_lines`]), rewrites the message when they add lines, and runs the caller's merge check on the result.
 //!
 //! Before this, each tool wrote its message its own way, and the queue's merge carried no answers at all, so a member whose own
 //! commits delete lines passed its trial and stopped the queue (rule 114, decision 322). How a merge is made stays the maker's:
 //! [`TreeMaker`] writes the commit from a merged tree with `commit-tree` (no checkout, no hooks: the trial's clone), [`MergeMaker`] runs
-//! `git merge --no-ff` in a checkout (hooks on for `merge member`, the queue's clone has them off). The audit
+//! `git merge --no-ff` in a checkout (the queue's clone has hooks off). The audit
 //! `no_source_file_writes_a_merge_message_outside_the_entry` fails when a tool makes a merge or writes its message anywhere else.
 
 use crate::trailers;
@@ -19,7 +18,7 @@ pub type Answers<'a> = dyn Fn(&Path, &str) -> Result<Vec<String>, String> + 'a;
 
 /// What the merge is and what its message says before the merge is read.
 pub struct Spec<'a> {
-    /// What makes the merge, for the error text (`trial`, `queue`, `merge member`).
+    /// What makes the merge, for the error text (`trial`, `queue`).
     pub what: &'a str,
     /// The subject line.
     pub subject: String,

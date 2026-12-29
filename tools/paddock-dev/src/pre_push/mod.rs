@@ -42,7 +42,6 @@ pub mod xwin_env;
 const KEEP_RUN_LOGS: usize = 20;
 pub mod build_folders;
 pub mod deny;
-pub mod detached_slow;
 pub mod exec;
 pub mod flaky;
 pub mod gates;
@@ -52,10 +51,8 @@ pub mod landing_held;
 pub mod main_guard;
 pub mod open_records;
 pub mod outcome;
-pub mod overlap;
 pub mod proof_guard;
 pub mod push_shape;
-pub mod remote_phase;
 pub mod reuse;
 pub mod row_timings;
 pub mod skip;
@@ -81,7 +78,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 /// The arguments of `./dev check --pre-push`.
@@ -112,11 +109,6 @@ pub struct PrePushArgs {
     /// per line) and check exactly that commit in a throw-away worktree, not the working tree. The hook passes it.
     #[arg(long)]
     pub refs_from_stdin: bool,
-    /// The member gate of `./dev merge check --gates`, run on the merge commit: the repository-wide audits (`member-audits`) and the
-    /// whole-tree rows run whatever changed. A developer's push runs the source audits (no `graph_`, `tree_` class) unless the change
-    /// is prose no audit reads.
-    #[arg(long)]
-    pub member_gate: bool,
     /// Run every app's rows, whatever `docs/ci-active-apps.toml` says: for a release, or for the person bringing an app back. Without
     /// it an inactive app's own build checks (format, Clippy, the Windows and Linux lints, Pitwall's scripts and deny) are
     /// not run and are shown as `inactive (docs/ci-active-apps.toml)`, never as passed; the foundation's rows and the generators
@@ -128,30 +120,16 @@ pub struct PrePushArgs {
     #[arg(long, value_delimiter = ',')]
     pub accept_not_measured: Vec<String>,
     /// The rows this run takes. Without it a run by hand does what a developer's push does: the fast rows, and it names the host tests it
-    /// left to CI. `all` is the full gate, with the host tests of everything the change reaches; `fast` is everything but the host tests, run
-    /// before CI is dispatched; `slow` is the host tests (`tests <ws>`, member gate), run beside CI. A `slow` run
-    /// records its result for the commit it checked, which `./dev ci landing-held` reads. Neither a fast nor a slow run leaves the
-    /// pass record of a whole run. `land` is `./dev land`'s push check: the fast rows run and each slow row is listed as skipped for the landing CI run.
+    /// left to CI. `all` is the full gate, with the host tests of everything the change reaches; `slow` is the host tests alone (`tests <ws>`) and leaves
+    /// no pass record. `land` is `./dev land`'s push check: the fast rows run and each slow row is listed as skipped for the landing CI run.
     #[arg(long, value_enum)]
     pub set: Option<train_split::RowSet>,
-    /// With `--set slow`: when a slow row fails, cancel this CI run at once (`./dev ci cancel`; the id `./dev ci dispatch` printed).
-    #[arg(long)]
-    pub cancel_ci_run: Option<u64>,
     /// Has no effect: nothing queues. An older `./dev land` still gives it to the tool of the tree it lands.
     #[arg(long, hide = true)]
     pub priority: Option<String>,
     /// Run every row even when an earlier green run with the same key is on record ([`reuse`]; `PADDOCK_NO_REUSE=1` is the same switch).
     #[arg(long)]
     pub no_reuse: bool,
-    /// Set by `./dev merge sync-member`: the commit the member forked from main. With `--base` the train, the `overlap-tests` row runs the
-    /// tests of the packages that both the member's change (`--base`..HEAD) and main's (this commit..`--base`) reach ([`overlap`]).
-    #[arg(long)]
-    pub overlap_since: Option<String>,
-    /// Set by `./dev merge check --gates` (user decision 323): the member's head, whose finished GREEN slow-row record (a developer's push
-    /// runs the host tests detached and records them) already holds the member's own `tests <ws>` and `text-audits <ws>` rows. This run
-    /// reads that record itself and leaves out exactly the rows it says passed; with no such record every row runs.
-    #[arg(long)]
-    pub slow_held_by: Option<String>,
     /// The checked tree's own tool binary (decision 766 a; `./dev land` passes the merged tree's): the self-check rows, which read the
     /// tree's own registers (`gates-register`, `goldens`), run with it; every row that touches shared state stays with this program.
     #[arg(long, value_name = "PATH")]
@@ -165,7 +143,7 @@ impl PrePushArgs {
     }
     /// Whether the caller says which rows it wants.
     fn names_its_rows(&self) -> bool {
-        self.set.is_some() || !self.only.is_empty() || self.member_gate
+        self.set.is_some() || !self.only.is_empty()
     }
 }
 
@@ -482,11 +460,6 @@ impl known::Lookups for RealLookups {
 
 /// The command.
 pub fn command(args: &PrePushArgs) -> Result<Report, CliError> {
-    // A detached slow run (decision 323) holds nothing of the hook that started it: the descriptors git handed the hook are closed
-    // before anything is opened, so the push never waits for them (the contract of paddock_proc::spawn_detached).
-    if paddock_env::vars().any(|(k, _)| k == detached_slow::ENTRY_VAR) {
-        paddock_proc::close_inherited();
-    }
     let root = crate::repo_root::repo_root(args.root.as_deref())?;
     let stdin = if args.refs_from_stdin { read_stdin()? } else { String::new() };
     let agent = std::env::var_os(paddock_run::rules::AGENT_VAR).is_some_and(|v| !v.is_empty());
@@ -535,10 +508,6 @@ fn command_in(
     wrapper: crate::local_sccache::Lazy,
     given: Option<&dyn exec::Exec>,
 ) -> Result<Report, CliError> {
-    // A detached slow run (decision 323) removes its own registry entry however it ends (ER-51); any other run has none.
-    let _entry_guard = paddock_env::vars()
-        .find(|(k, _)| k == detached_slow::ENTRY_VAR)
-        .map(|(_, v)| detached_slow::EntryGuard::new(PathBuf::from(v)));
     // Input that was cut says nothing of the push: it is refused, never read as "nothing to check".
     if args.refs_from_stdin
         && let Some(why) = push_shape::cut(stdin)
@@ -555,19 +524,6 @@ fn command_in(
         })
     } else {
         push_shape::by_hand(args.names_its_rows())
-    };
-    // A gate ref is accepted without a gate only while a slow run is under way for the very commit it carries (`slow_record::started`):
-    // anything else that looks like one is the full gate, so the namespace is no way past the hook (fail closed, ER-33).
-    let shape = match shape {
-        push_shape::Shape::Gate
-            if !gate_push_started(
-                &state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), root),
-                stdin,
-            ) =>
-        {
-            push_shape::Shape::Branch
-        }
-        other => other,
     };
     let rule = shape.rule();
     // A push to main lands only a landing-held fast-forward (a delete of it is refused): before any gate, known commit or checkout (ER-49, ER-33).
@@ -778,7 +734,6 @@ fn command_in(
     } else {
         node_env_problem(cfg!(windows) && work != root, &|p| crate::look::text(&work.join(p)))
     };
-    facts.member_gate = args.member_gate;
     facts.landing = judges_the_landing;
     facts.tree_exe = args.tree_tool.as_ref().map(|p| p.display().to_string());
     if let Some(t) = &facts.tree_exe {
@@ -787,7 +742,7 @@ fn command_in(
         ));
     }
     facts.builds = builds;
-    // The member gate's tests narrow each workspace to the packages the change reaches, exactly as CI's member run does (one copy).
+    // The host tests narrow each workspace to the packages the change reaches, exactly as CI does (one copy).
     facts.test_filters = gates::workspaces(&plan)
         .into_iter()
         .filter_map(|ws| {
@@ -810,24 +765,6 @@ fn command_in(
         Err("the planner gave no per-workspace package list".into())
     };
     facts.goldens = crate::generators::row_due_in(&work, &history, &graph, &change.files);
-    facts.rule54 = rule54_fact(args, &shape, &pushes, &work, &plan);
-    facts.overlap = match (&args.overlap_since, &change.base) {
-        (None, _) => overlap::Overlap::NotAsked,
-        (Some(_), None) => overlap::Overlap::Unknown("the change has no base to measure main's side from".into()),
-        (Some(since), Some(base)) => {
-            let (member_side, main_side) = overlap::requests(base, since);
-            let plan_of = |what: &str, req: &Request| {
-                crate::plan::planned_on_graph(&work, &history, req, &graph).map_err(|e| format!("{what} could not be planned: {e}"))
-            };
-            match (
-                plan_of("the member's side", &member_side),
-                plan_of(&format!("main's side ({since}..{base})"), &main_side),
-            ) {
-                (Ok(member_plan), Ok(main_plan)) => overlap::of_plans(&member_plan, &main_plan),
-                (Err(e), _) | (_, Err(e)) => overlap::Overlap::Unknown(e),
-            }
-        }
-    };
     let mut planned = gates::plan_gates(&plan, &change, &facts);
     planned = select_rows(planned, &args.only)?;
     planned = train_split::select(planned, args.rows());
@@ -838,18 +775,8 @@ fn command_in(
             "land push check: {left_out} row(s) (the host tests and conformance-tests) are left to the landing CI run, which runs each once on the exact commit (ER-8); they are skipped here, never passed, and this run leaves a pass record of scope land: it stands for the same commit's developer push and the rows of a push to main it passed, for nothing wider (ER-33)"
         ));
     }
-    if let Some(sha) = &args.slow_held_by {
-        let (rest, held) = train_split::hold(std::mem::take(&mut planned), &train_split::held_rows(&state, sha), sha);
-        planned = rest;
-        if held > 0 {
-            notes.push(format!(
-                "{held} slow row(s) held by the green slow-row record of {} (decision 323); `overlap-tests` runs on this tree",
-                sha.get(..9).unwrap_or(sha)
-            ));
-        }
-    }
-    // A scratch push leaves the slow rows and member-audits to the train's member gate (push_shape.rs, user decision 171); a developer's
-    // push leaves the host tests to CI (decision 550) and says which ones did not run here, so a green push is not read as tested.
+    // A developer's push leaves the host tests to CI (decision 550) and says which ones did not run here, so a green push is not read as
+    // tested.
     if red_proof {
         let (rest, line) = push_shape::skip_for_red_proof(planned);
         planned = rest;
@@ -880,12 +807,6 @@ fn command_in(
             if !args.refs_from_stdin {
                 notes.push("by hand this runs the rows of a developer's push and leaves no pass record; the full gate is `./dev check --pre-push --set all`".into());
             }
-        } else {
-            let (rest, left_out) = push_shape::skip_for_scratch(planned);
-            planned = rest;
-            notes.push(format!(
-                "scratch ref push: {left_out} slow row(s) (member-audits, the host tests) are left to the train's member gate (user decision 171, 2026-11-29); this run leaves no pass record"
-            ));
         }
     }
     notes.extend(
@@ -952,75 +873,15 @@ fn command_in(
     } else {
         None
     };
-    // The slow rows of the train's split are recorded for the commit they check: unfinished until they end (a run that dies is "not held").
-    let slow_sha = checked
-        .clone()
-        .or_else(|| head_sha.clone())
-        .filter(|_| args.set == Some(train_split::RowSet::Slow) && !args.dry_run && !red_proof);
-    if let Some(sha) = &slow_sha
-        && let Err(e) = train_split::start(&state, sha)
-    {
-        eprintln!(
-            "::warning::pre-push: the slow-row record of {sha} was not started: {e}. The record is for a person's use only (a landing does not read it, decision 550)."
-        );
-    }
     let opts = RunOpts {
         queue_stall,
         stop: &stop,
         subject: &subject,
         reuse: reuse.as_ref(),
     };
-    // User decision 481a: the host-test rows of the detached slow run go to an idle CI runner when `docs/gate-rows.toml` says so; the
-    // Mac keeps the OS-specific half and every row the runner did not measure. Off in a test's executor and in the member gate.
-    let remote_job = remote_job_of(args, given.is_none(), &work, pushes.first(), slow_sha.as_deref(), &facts, &graph);
-    // Decide where the rows run BEFORE any row is split: an unusable runner leaves every row whole on this machine (no Mac half, no rerun).
-    let remote_plan = remote_job.as_ref().map(RemoteJob::plan);
-    if let Some(crate::ci_runs::remote_rows::Plan::Local { why }) = &remote_plan {
-        eprintln!("::notice::remote gate rows unavailable: {why}; running the rows locally");
-    }
-    let (to_run, pending) = match (&remote_job, &remote_plan) {
-        (Some(_), Some(plan)) => {
-            let prepared = remote_phase::prepare(
-                planned.clone(),
-                plan,
-                &|ws| facts.reached.get(ws).map(|n| n.iter().cloned().collect::<Vec<_>>()),
-                &|ws| remote_scope(&work, &graph, ws),
-            );
-            (prepared.local, prepared.pending)
-        }
-        _ => (planned.clone(), Vec::new()),
-    };
-    let stop_flag: &AtomicBool = &stop;
-    let (detail, driven) = std::thread::scope(|s| {
-        let driven = remote_job.as_ref().filter(|_| !pending.is_empty()).map(|job| {
-            let specs: Vec<_> = pending.iter().map(|p| p.spec.clone()).collect();
-            s.spawn(move || job.drive(&specs, stop_flag))
-        });
-        let detail = run_all_detailed(&to_run, ex, &opts);
-        (detail, driven.map(|h| h.join()))
-    });
-    let mut row_lines = row_timings::lines(&detail);
-    let exec::RunDetail {
-        rows: detail_rows,
-        timings,
-        ..
-    } = detail;
-    let mut rows = detail_rows;
-    if let Some(joined) = driven {
-        let outcome = joined.unwrap_or_else(|_| crate::ci_runs::remote_driver::Outcome::Local {
-            why: "the remote driver panicked".into(),
-        });
-        let sha = slow_sha.clone().unwrap_or_default();
-        let settled = remote_phase::settle(rows, &pending, &outcome, &subject, &sha, &mut |gates| {
-            run_all_detailed(gates, ex, &opts).rows
-        });
-        for n in &settled.notes {
-            eprintln!("{n}");
-        }
-        row_lines.extend(settled.remote_lines);
-        remote_job.as_ref().inspect(|j| j.log(&state, &settled.log));
-        rows = settled.rows;
-    }
+    let detail = run_all_detailed(&planned, ex, &opts);
+    let row_lines = row_timings::lines(&detail);
+    let exec::RunDetail { mut rows, timings, .. } = detail;
     if let Some(table) = row_timings::table(&row_lines) {
         eprint!("pre-push: {table}");
     }
@@ -1031,19 +892,7 @@ fn command_in(
         }
     }
     rows.extend(extra_ref_rows(&extra));
-    excuse_advisory(&mut rows);
     accept_not_measured(&mut rows, &accept, &state);
-    if let Some(sha) = &slow_sha {
-        if let Err(e) = train_split::finish(&state, sha, &rows) {
-            eprintln!(
-                "::warning::pre-push: the slow-row record of {sha} was not written: {e}. The record is for a person's use only (a landing does not read it, decision 550)."
-            );
-        }
-        let mut cancel = |id: u64| crate::ci_runs::cancel_by_id(id);
-        if let Some(line) = train_split::cancel_failed_run(&rows, args.cancel_ci_run, &mut cancel) {
-            eprintln!("{line}");
-        }
-    }
     file_flaky_outside(&root, checked.as_deref().or(head_sha.as_deref()), &rows);
     log_queue_times(&state, checked.as_deref(), &base, &timings);
     // The kept build folders of the throw-away worktrees stay bounded (kept.rs): stale incremental state goes, a folder a build
@@ -1114,7 +963,7 @@ fn record_extras(passed: &[String], goldens: &Result<Vec<String>, String>, stage
     extra
 }
 
-/// The report of a push whose shape runs no gate: a delete, the push of a gate ref of a slow run under way, or a reservation. Each says
+/// The report of a push whose shape runs no gate: nothing, a delete or a reservation. Each says
 /// what it is (never another shape's words) and none is a pass.
 fn nothing_to_check(shape: &push_shape::Shape) -> Report {
     match shape {
@@ -1125,10 +974,6 @@ fn nothing_to_check(shape: &push_shape::Shape) -> Report {
         push_shape::Shape::DeleteOnly(refs) => Report::new(
             json!({"gates": [], "changed": 0, "outcome": outcome::delete_only_push().json()}),
             format!("pre-push: deleting {}, nothing to check.", refs.join(", ")),
-        ),
-        push_shape::Shape::Gate => Report::new(
-            json!({"gates": [], "changed": 0, "outcome": outcome::gate_push().json()}),
-            "pre-push: the push only sends a gate ref (gate/...) of a slow run already under way for that commit; nothing to check.".to_string(),
         ),
         _ => Report::new(
             json!({"gates": [], "changed": 0, "outcome": outcome::reservation_push().json()}),
@@ -1145,127 +990,6 @@ fn not_read(why: &str) -> Report {
         format!("::error::pre-push: not measured: {why}. Next step: push again; report it if git sent this."),
     )
     .with_exit(Exit::NotMeasured)
-}
-
-/// Whether every commit a `gate/*` push sends has a slow run under way in this repository's state folder ([`crate::ci_runs::slow_record::started`]).
-fn gate_push_started(state: &Path, stdin: &str) -> bool {
-    match parse_push(stdin) {
-        Ok(pushed) => !pushed.is_empty() && pushed.iter().all(|p| crate::ci_runs::slow_record::started(state, &p.sha)),
-        Err(_) => false,
-    }
-}
-
-/// The remote job of this run, when the switch is on and the run is a developer's detached slow run of a pushed branch (user decision 481a).
-fn remote_job_of(
-    args: &PrePushArgs,
-    real: bool,
-    work: &Path,
-    push: Option<&Pushed>,
-    sha: Option<&str>,
-    facts: &gates::Facts,
-    _graph: &crate::plan::RepoGraph,
-) -> Option<RemoteJob> {
-    let _ = facts;
-    if !real || args.set != Some(train_split::RowSet::Slow) || args.member_gate || args.dry_run {
-        return None;
-    }
-    let cfg = crate::ci_runs::gate_config::GateConfig::read(work).ok().filter(|c| c.remote)?;
-    let branch = push?.remote_ref.strip_prefix("refs/heads/")?.to_string();
-    let sha = sha?.to_string();
-    let token = std::env::var("GITEA_TOKEN").ok().filter(|t| !t.is_empty());
-    Some(RemoteJob {
-        root: work.to_path_buf(),
-        branch,
-        sha,
-        token,
-        _cfg: cfg,
-    })
-}
-
-/// The longest the driver waits for the gate job (and for a busy runner), 60 minutes: the workflow's `timeout-minutes` (40) plus the longest
-/// queue measured before a gate job started on the Linux runner (about 17 minutes while a train and rule 54 runs held it, run 10453,
-/// docs/benchmarks.md, "Remote gate rows, phase 1") plus 3 minutes for the log read. A hang detector, never a speed limit (ER-12); a job
-/// that is cut by it is cancelled by its own run id and its rows are `not measured`, then run on the Mac.
-const REMOTE_MAX: std::time::Duration = std::time::Duration::from_secs(60 * 60);
-
-/// What the driver needs of one run; the real ports are made inside [`RemoteJob::drive`].
-struct RemoteJob {
-    root: PathBuf,
-    branch: String,
-    sha: String,
-    token: Option<String>,
-    _cfg: crate::ci_runs::gate_config::GateConfig,
-}
-
-impl RemoteJob {
-    /// The real ports of this checkout, or why there are none (no token: the runners cannot be read).
-    fn ports(&self) -> Result<crate::ci_runs::remote_driver_real::RealPorts, String> {
-        let token = self
-            .token
-            .clone()
-            .ok_or_else(|| "GITEA_TOKEN is not set, so the runners cannot be read".to_string())?;
-        Ok(crate::ci_runs::remote_driver_real::RealPorts {
-            root: self.root.clone(),
-            server: crate::ci_runs::SERVER.to_string(),
-            repo: crate::ci_server::REPO.to_string(),
-            token,
-            max: REMOTE_MAX,
-        })
-    }
-
-    /// Where the rows run, decided before any row is split ([`remote_phase::prepare`]): the driver's own first decision, with the push
-    /// assumed to work.
-    fn plan(&self) -> crate::ci_runs::remote_rows::Plan {
-        use crate::ci_runs::remote_driver::Ports;
-        use crate::ci_runs::remote_rows::{Plan, decide};
-        match self.ports() {
-            Err(why) => Plan::Local { why },
-            Ok(mut ports) => {
-                let mut facts = ports.facts();
-                facts.ref_pushed = true;
-                decide(&facts)
-            }
-        }
-    }
-
-    fn drive(&self, specs: &[crate::ci_runs::gate_job::RowSpec], stop: &AtomicBool) -> crate::ci_runs::remote_driver::Outcome {
-        use crate::ci_runs::remote_driver::{Outcome, drive};
-        let mut ports = match self.ports() {
-            Ok(p) => p,
-            Err(why) => return Outcome::Local { why },
-        };
-        let out = drive(&mut ports, &self.branch, &self.sha, specs, stop);
-        // Decision 484: nothing is deleted here; the stale refs are only listed for the user's script.
-        if let Ok(refs) = crate::ci_runs::remote_driver_real::gate_refs(&self.root) {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
-            let max_age = self._cfg.gate_ref_max_age_days;
-            for l in crate::ci_runs::remote_driver::stale_refs(&refs, now, max_age) {
-                eprintln!("pre-push: stale gate ref for your prune script: {l}");
-            }
-        }
-        out
-    }
-
-    /// Appends the verdicts to the first-week log beside the state folder's other records; a failed write is a warning, never a verdict.
-    fn log(&self, state: &Path, entries: &[crate::ci_runs::remote_log::Entry]) {
-        let path = state.join("remote-rows.tsv");
-        let wrote = std::fs::create_dir_all(state).and_then(|()| crate::ci_runs::remote_log::append(&path, entries));
-        if let Err(e) = wrote {
-            eprintln!("::warning::pre-push: the first-week log {} was not written: {e}", path.display());
-        }
-    }
-}
-
-/// The host placement of workspace `ws` for this machine's own OS (`None`: not scoped, a Linux host, or unreadable: the row then stays whole).
-fn remote_scope(work: &Path, graph: &crate::plan::RepoGraph, ws: &str) -> Option<crate::host_tests::HostScope> {
-    let os = crate::host_tests::own_os()?;
-    let contract = format!("{ws}/paddock.ci.json");
-    crate::plan_cmd::read_host_tests(work, &contract, &graph.derived(ws).ok()?)
-        .ok()
-        .flatten()
-        .map(|h| h.scope(os))
 }
 
 /// Files the FLAKY tests outside the change's reach that the host-test rows passed with as fix items in the lessons file of `root`
@@ -1841,45 +1565,6 @@ pub fn parse_refs(input: &str) -> Vec<String> {
     shas
 }
 
-/// Who excuses an advisory row ([`crate::gate_rows::RowKind::advisory_at_push`]): the table, not a person.
-pub const ADVISORY: &str = "the push gate (advisory at push)";
-
-/// What rule 54 says of the pushed branch (user decision 340), for a developer's push or a person's run; `NotAsked` for every other shape,
-/// the member gate and `sync-member`, which read it for a train member themselves (decision 306). A dry run reads no server.
-fn rule54_fact(args: &PrePushArgs, shape: &push_shape::Shape, pushes: &[Pushed], work: &Path, plan: &Value) -> gates::Rule54Fact {
-    if args.member_gate || !matches!(shape, push_shape::Shape::Developer | push_shape::Shape::Branch) {
-        return gates::Rule54Fact::NotAsked;
-    }
-    if args.dry_run {
-        return gates::Rule54Fact::Read(Err("a dry run does not read the trial".into()));
-    }
-    let git = Git::new(work);
-    let seen = match pushes.first() {
-        Some(p) => Ok((p.sha.clone(), p.remote_ref.strip_prefix("refs/heads/").map(str::to_string))),
-        None => git.known_commit("HEAD").and_then(|head| Ok((head, git.branch()?))),
-    };
-    let (head, branch) = match seen {
-        Ok(seen) => seen,
-        Err(why) => return gates::Rule54Fact::Read(Err(format!("the head commit cannot be read: {why}"))),
-    };
-    gates::Rule54Fact::Read(Ok(crate::merge_check::member_rule54::reach_in_plan(
-        work,
-        &head,
-        branch.as_deref(),
-        plan,
-    )))
-}
-
-/// Excuses the not-measured rows whose table entry says a developer's push goes on without them ([`ADVISORY`]): still not proven and never
-/// a pass, shown with their next step, but not a reason to stop the push (a push cannot hold the trial of its own pushed head).
-pub fn excuse_advisory(rows: &mut [(String, Row)]) {
-    for (id, v) in rows.iter_mut() {
-        if v.kind() == Kind::NotMeasured && crate::gate_rows::advisory_at_push(id) {
-            v.excused_by = Some(ADVISORY.to_string());
-        }
-    }
-}
-
 /// Turns the not-measured rows a person named (by full row id) into accepted ones and logs each use: when, who, which row and why.
 pub fn accept_not_measured(rows: &mut [(String, Row)], accept: &[String], state: &Path) {
     for (id, v) in rows.iter_mut() {
@@ -2048,14 +1733,7 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
             }
             Kind::Accepted => {
                 accepted += 1;
-                let by = if v.excused_by.as_deref() == Some(ADVISORY) {
-                    format!(
-                        "advisory at a push, which cannot hold the trial of its own pushed head, so it does not stop the push (decision 340). Next: {}",
-                        v.next
-                    )
-                } else {
-                    "named by its full id in PADDOCK_ACCEPT_NOT_MEASURED, logged".to_string()
-                };
+                let by = "named by its full id in PADDOCK_ACCEPT_NOT_MEASURED, logged";
                 (format!("ACCEPTED      {id:<34} not measured ({reason}); {by}"), "accepted")
             }
             Kind::Failed => {
@@ -2117,7 +1795,7 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
         if let Some(s) = &v.skip {
             row["skip_reason"] = json!(s.code());
         }
-        // The cause and the step's log beside the verdict (ER-27): a reader that prints only the verdict (merge sync-member) cannot say
+        // The cause and the step's log beside the verdict (ER-27): a reader that prints only the verdict cannot say
         // why a row failed, which left a failed `gates-register` with no reason on train z.
         if !matches!(v.kind(), Kind::Passed | Kind::Skipped) {
             row["reason"] = json!(reason);
@@ -2416,7 +2094,6 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         conformance: Some(ci),
         conformance_env: None,
         windows_clippy: windows,
-        member_gate: false,
         landing: false,
         builds: BuildsIn::Checkout,
         pitwall_tests: tests,
@@ -2429,8 +2106,6 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         nextest_config,
         reached: Default::default(),
         goldens: Ok(Vec::new()),
-        overlap: Default::default(),
-        rule54: Default::default(),
         repo_inputs: crate::repo_inputs::load(root),
     }
 }

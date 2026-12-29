@@ -10,7 +10,7 @@
 //! branch holds such a commit, so history can't tell whether its loss is meant.
 
 use crate::git::{Git, short};
-use crate::trailers::{self, TRAILERS_FORMAT, merge_member};
+use crate::trailers::{TRAILERS_FORMAT, merge_member};
 use std::collections::{HashMap, HashSet};
 
 /// The commit names a message reverts, from git's own line `This reverts commit <hex>` (7 to 64 hex digits, as written).
@@ -138,14 +138,6 @@ fn by_subject(git: &Git, from: &str, subject: &str) -> Result<Option<String>, St
         .map(|(sha, _)| sha.to_string()))
 }
 
-/// A commit's subject and the member its trailers (or, for a merge made by hand, its subject) name: one read, one reader
-/// ([`merge_member`]).
-pub(super) fn subject_and_member(git: &Git, sha: &str) -> Result<(String, trailers::MergeMember), String> {
-    let (subject, block) = subject_and_trailers(git, sha)?;
-    let member = merge_member(&subject, &block);
-    Ok((subject, member))
-}
-
 fn subject_and_trailers(git: &Git, sha: &str) -> Result<(String, String), String> {
     let out = git.text(&["show", "-s", &format!("--format=%s%x00{TRAILERS_FORMAT}"), sha])?;
     let (subject, block) = out.split_once('\0').unwrap_or((out.as_str(), ""));
@@ -230,11 +222,6 @@ pub(super) struct LiveRevert {
     pub kept: String,
 }
 
-/// The live undos of merges that `member` holds, oldest undo first: what `merge sync-member` lists.
-pub(super) fn live_for_member(git: &Git, target: &str, member: &str) -> Result<Vec<LiveRevert>, String> {
-    look(git, target, member).map(|(live, _)| live)
-}
-
 /// The merges in `commits` (`git log` arguments that name them) that bring the work of `undone` in anew: a merge of the branch of that
 /// name whose side holds none of the undone commits, so it was made anew and git takes all of it. A merge of the same old commits brings
 /// back nothing: for git they are merged already.
@@ -262,12 +249,7 @@ pub(super) fn came_back(git: &Git, undone: &LiveRevert, before: &str, merge: Opt
     brings_anew(git, undone, &log(git, &[&["--merges"], heads, &[&format!("^{merge}")]].concat())?)
 }
 
-/// Whether a commit in `after..head` re-applies `revert` (git's `This reverts commit <revert>`: the `git revert <revert>` that
-/// `merge sync-member` tells the author to run). The one reader of "already re-applied" for `sync-member` and the intake warning.
-pub(super) fn reapplied(git: &Git, revert: &str, after: &str, head: &str) -> Result<bool, String> {
-    reapplied_in(git, revert, after, &[head])
-}
-
+/// Whether one of `heads` holds a commit that undoes `revert`, that `after` lacks and that nothing undid again.
 fn reapplied_in(git: &Git, revert: &str, after: &str, heads: &[&str]) -> Result<bool, String> {
     let (says, not) = (format!("This reverts commit {revert}"), format!("^{after}"));
     let hits = git.text(&[&["log", "--format=%H", "--fixed-strings", "--grep", &says], heads, &[&not]].concat())?;
@@ -367,44 +349,6 @@ pub(super) fn look(git: &Git, target: &str, member: &str) -> Result<(Vec<LiveRev
         }
     }
     Ok((found, unresolved))
-}
-
-/// The live reverts of merges of the member's own branch that a plain merge of it would leave in force: the member's commits are
-/// already part of the train through the reverted merge, so the merge brings nothing back and the work stays out without a word
-/// (train bq: `feat/e2e-prod-build-all` kept 684 reverted lines). `(merge, revert, merge subject, branch)` for each one that the member
-/// has not re-applied (`This reverts commit <revert>` in `target..member`) and that `named` (the `Paddock-Reland` trailers or the
-/// `--reland` values, full shas) does not carry. A member that only holds another branch's reverted merge stays a warning.
-pub(super) fn own_open(git: &Git, target: &str, member: &str, member_name: &str, named: &[String]) -> Result<Vec<LiveRevert>, String> {
-    let mut open = Vec::new();
-    for r in look(git, target, member)?.0 {
-        if !super::sync_member::is_own(&r.branch, member_name) {
-            continue;
-        }
-        let mut carried = false;
-        for n in named {
-            carried |= resolve(git, n)?.as_deref() == Some(r.revert.as_str());
-        }
-        if carried {
-            continue;
-        }
-        if !reapplied(git, &r.revert, target, member)? {
-            open.push(r);
-        }
-    }
-    Ok(open)
-}
-
-/// The one error line for the reverts [`own_open`] found: what happened, the revert, and the two ways out.
-pub(super) fn own_open_line(label: &str, member_name: &str, open: &[LiveRevert]) -> String {
-    let list = |f: fn(&LiveRevert) -> &str| open.iter().map(|r| short(f(r))).collect::<Vec<_>>().join(", ");
-    let first = open.first().map_or("", |r| short(&r.revert));
-    format!(
-        "::error::{label}: {member_name} was merged into the train and then reverted (merge {}; revert {}), so a plain merge of it brings back nothing \
-and the work stays out. Next step: re-apply the revert in the member (`git revert {first}` on {member_name}, merge the train first), push, \
-then run `./dev merge member {member_name} --reland {first}`; or name it on a merge made by hand with a `Paddock-Reland: {first}` trailer.",
-        list(|r| &r.merge),
-        list(|r| &r.revert),
-    )
 }
 
 #[cfg(test)]

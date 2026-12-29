@@ -29,7 +29,7 @@ pub fn app_of_workflow<'a>(path: &str, apps: &'a BTreeSet<String>) -> Option<&'a
 }
 
 /// The project that owns a folder (`crates`, `paddock-dev`, `app:<name>`, `tools`, `ui`, ...), for the callers that map a workspace to
-/// its project (the overlap test row, the warm run).
+/// its project (the warm run).
 pub(crate) fn project_of_dir(dir: &str) -> Option<String> {
     let path = format!("{dir}/x");
     if let Some(rest) = path.strip_prefix("apps/")
@@ -286,7 +286,7 @@ pub struct Request {
 }
 
 /// THE planner entry (user decision 178, 2026-11-30: one planner): the graph planner's plan for a request against the repository at
-/// `root`. Every reader of a plan (the FLAKY grade, the push and member gate, overlap-tests, warm, the gate register's marks, the
+/// `root`. Every reader of a plan (the FLAKY grade, the push gate, warm, the gate register's marks, the
 /// command line) takes its answer from here.
 pub fn planned(root: &Path, history: &dyn History, req: &Request) -> Result<Value, GraphError> {
     planned_with_graph(root, history, req).map(|(_, plan)| plan)
@@ -358,14 +358,6 @@ pub enum Members {
 }
 
 impl Members {
-    /// What both reach: `All` with `All` is `All`, `All` with `Named` the named ones.
-    pub fn intersect(&self, other: &Members) -> Members {
-        match (self, other) {
-            (Members::All, o) | (o, Members::All) => o.clone(),
-            (Members::Named(a), Members::Named(b)) => Members::Named(a.intersection(b).cloned().collect()),
-        }
-    }
-
     /// The names, or `None` for every package.
     pub fn names(&self) -> Option<&BTreeSet<String>> {
         match self {
@@ -456,7 +448,7 @@ pub fn reach_workspace_in_full(plan: &mut Value, ws: &str) {
 
 /// The Cargo workspaces `plan` reaches and the packages of each: the one reader of the plan's package lists (ER-21, twice: readers took
 /// the graph's `"packages": {}` for a change to a crate's test files only to mean "no workspace", first in the push gate's format and
-/// Clippy rows, then in the `overlap-tests` row; `no_source_file_reads_the_plans_packages_outside_the_accessor` keeps every other reader
+/// Clippy rows, then in a row for tests; `no_source_file_reads_the_plans_packages_outside_the_accessor` keeps every other reader
 /// off the field). It reads the plan alone, never the changed files:
 /// - a plan that reaches everything reaches each workspace in full, unless every project it names is graded (`packageGraded`): then
 ///   the `gradePackages` of each workspace, the dependents of the changed crates' code;
@@ -556,16 +548,6 @@ mod tests {
         assert!(!reached_workspaces(&json!({})).listed);
     }
 
-    /// `All` meets `Named` as the named ones; `Named` meets `Named` as the common ones.
-    #[test]
-    fn members_intersect_as_sets_with_all_as_the_identity() {
-        assert_eq!(Members::All.intersect(&Members::All), Members::All);
-        assert_eq!(Members::All.intersect(&named(&["a"])), named(&["a"]));
-        assert_eq!(named(&["a"]).intersect(&Members::All), named(&["a"]));
-        assert_eq!(named(&["a", "b"]).intersect(&named(&["b", "c"])), named(&["b"]));
-        assert!(named(&["a"]).intersect(&named(&["b"])).is_none());
-    }
-
     /// The lines of `text` that read a plan's package list directly (`plan["packages"]`, `plan.get("packages")`, `plan_json[..]`), with
     /// their 1-based numbers: only [`reached_workspaces`] and [`recorded_packages`] may (ER-21, twice). A plan being built (`out[..]`)
     /// and another file's `packages` (cargo metadata, a lockfile) are not plans and are not named.
@@ -598,7 +580,7 @@ mod tests {
     }
 
     /// Every source file but this one reads the plan's package lists through [`reached_workspaces`]: the class is a reader that takes an
-    /// empty list for "no Cargo workspace" (the push gate's rows, then the overlap row).
+    /// empty list for "no Cargo workspace" (the push gate's rows, then another one).
     #[test]
     fn no_source_file_reads_the_plans_packages_outside_the_accessor() {
         fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {

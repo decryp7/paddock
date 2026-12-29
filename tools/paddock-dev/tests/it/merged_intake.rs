@@ -394,8 +394,7 @@ fn every_way_to_ask_gives_the_same_answer_for_every_shape() {
         ask("several", &twice, s.lost);
         for m in s.merges {
             let one = usize::from(s.lost > 0 && !(*m == "pre" && s.tip != "pre"));
-            // The block on an old base asks about something else, and would answer first.
-            ask("one", &[m, "--old-base-anyway", "another question"], one);
+            ask("one", &[m], one);
         }
         let there = d.path().join("x.txt").try_exists().unwrap();
         if there != s.there {

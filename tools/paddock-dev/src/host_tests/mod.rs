@@ -38,16 +38,6 @@ pub const LINUX: &str = "ubuntu-latest";
 /// The host runners a `only` key may name.
 pub const HOST_OSES: [&str; 2] = ["windows-latest", "macos-latest"];
 
-/// The runner label of the OS this process runs on (`macos-latest`, `windows-latest`), or `None` on Linux, which is never scoped: the one
-/// place a push gate asks what its own host is, instead of naming the developer's OS.
-pub fn own_os() -> Option<&'static str> {
-    match std::env::consts::OS {
-        "macos" => Some("macos-latest"),
-        "windows" => Some("windows-latest"),
-        _ => None,
-    }
-}
-
 /// The declared `hostTests` of one workspace.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostTests {
@@ -192,8 +182,8 @@ impl HostTests {
         self.scope_with(self.only.get(os).map(Vec::as_slice).unwrap_or(&[]))
     }
 
-    /// The packages and filterset of the code that behaves differently per OS, without any one host's own `only` entries: what the
-    /// member gate's Linux container run tests beside its macOS run (user, 2026-11-25).
+    /// The packages and filterset of the code that behaves differently per OS, without any one host's own `only` entries: what a
+    /// run on one more system has to test (user, 2026-11-25).
     pub fn common_scope(&self) -> HostScope {
         self.scope_with(&[])
     }
@@ -489,15 +479,6 @@ pub fn and_filters(a: &str, b: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_hosts_own_os_is_read_never_assumed_and_a_listed_host_is_one_the_legs_know() {
-        assert_eq!(
-            own_os().is_some(),
-            cfg!(any(target_os = "macos", target_os = "windows")),
-            "Linux is never scoped"
-        );
-        assert!(own_os().is_none_or(|os| HOST_OSES.contains(&os)), "{:?}", own_os());
-    }
     use serde_json::json;
 
     fn parse(v: Value) -> HostTests {

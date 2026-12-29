@@ -545,7 +545,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         }
     }
     // The tests of an inactive app that read the changed files as text (crate::text_audits): CI runs nothing of that app, so each is
-    // NOT MEASURED here (ER-33); the member gate and the push gate run them (row `text-audits`).
+    // NOT MEASURED here (ER-33); the push gate runs them (row `text-audits`).
     for hit in crate::text_audits::from_plan(&plan).iter().filter(|h| inactive.contains(&h.app)) {
         let line = crate::text_audits::not_measured_line(&hit.app, &hit.test, &hit.files, graph.config(&hit.app));
         if app.is_some() {

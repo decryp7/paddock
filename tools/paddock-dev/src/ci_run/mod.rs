@@ -389,7 +389,7 @@ pub const JOB_ENV_DROPPED: [&str; 3] = [PADDOCK_DEV_TOKEN.name, "BUILD_INPUTS_TO
 
 /// The environment CI gives a job's commands: the job's whole environment as the runner and the step's `env:` give it (the account,
 /// HOME, TMPDIR, the toolchain, the job's settings), less [`JOB_ENV_DROPPED`]. The one definition: `ci run` runs every contract line
-/// with it, and the member gate's test rows (`tests <ws>`) take it, less the secrets (`pre_push::exec`), instead
+/// with it, and the push gate's test rows (`tests <ws>`) take it, less the secrets (`pre_push::exec`), instead
 /// of a list of their own that twice differed from CI (`USER` missing; train 2026-11-26-g).
 pub fn job_env(env: &HashMap<String, String>) -> HashMap<String, String> {
     env.iter()

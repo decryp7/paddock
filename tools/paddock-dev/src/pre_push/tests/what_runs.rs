@@ -59,7 +59,6 @@ fn graph_what_is_pushed_decides_which_rows_run() {
     let main = format!("refs/heads/x {head} refs/heads/main {old}\n");
     let delete = format!("(delete) {zero} refs/heads/old {head}\n");
     let developer = full_without(&["tests crates"]);
-    let scratch = full_without(&["tests crates", "member-audits"]);
     let cases: Vec<(&str, String, Vec<&str>, Exit)> = vec![
         // Before: FULL.
         ("nothing", String::new(), vec![], Exit::Ok),
@@ -82,8 +81,10 @@ fn graph_what_is_pushed_decides_which_rows_run() {
             Exit::Ok,
         ),
         ("a delete and a branch", delete.clone() + &branch, developer.clone(), Exit::Ok),
-        ("sync", sync.clone(), scratch, Exit::Ok),
-        ("sync and a branch", sync + &branch, FULL.to_vec(), Exit::Ok),
+        // The names of the trains and the remote rows are branches like any other.
+        ("gate", to("refs/heads/gate/feat/x/abcdef123456"), developer.clone(), Exit::Ok),
+        ("sync", sync.clone(), developer.clone(), Exit::Ok),
+        ("sync and a branch", sync + &branch, developer.clone(), Exit::Ok),
         // Before: the rows of a sync push.
         ("a red proof", measure.clone(), READS.to_vec(), Exit::Ok),
         ("a red proof and a delete", measure.clone() + &delete, READS.to_vec(), Exit::Ok),
@@ -99,15 +100,9 @@ fn graph_what_is_pushed_decides_which_rows_run() {
     // Before: FULL.
     assert_eq!(rows(None), developer, "by hand");
     assert_eq!(rows(Some(RowSet::All)), FULL, "by hand with --set all");
-    assert_eq!(rows(Some(RowSet::Fast)), developer);
     assert_eq!(rows(Some(RowSet::Slow)), ["tests crates"]);
     let only = rows_with(&r, None, |a| a.only = vec!["tests".into()]).0;
-    assert_eq!(only, ["tests crates"], "--only names what it wants, as merge member does");
-    let member = rows_with(&r, None, |a| a.member_gate = true).0;
-    assert!(
-        member.contains(&"tests crates".to_string()),
-        "the member gate is the full gate: {member:?}"
-    );
+    assert_eq!(only, ["tests crates"], "--only names what it wants");
 }
 
 #[test]

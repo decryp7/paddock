@@ -25,9 +25,7 @@ use super::many::main_commit;
 use super::reverted_base::{LiveRevert, came_back, look};
 use crate::git::{Git, short};
 use crate::git_ask::Ancestry;
-use paddock_cli::{CliError, Report};
 use serde_json::json;
-use std::path::Path;
 
 /// One merge that loses work.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -287,33 +285,6 @@ pub fn lines(found: &Intake) -> Vec<String> {
     text
 }
 
-/// What the merges of the ranges lose that main lacks; a range that cannot be read is `unread`, never clean.
-fn read(root: &Path, ranges: &[String]) -> Intake {
-    let git = Git::new(root);
-    let asked = || -> Result<Intake, String> {
-        let heads = tips(&git, ranges)?;
-        let mut args = vec!["rev-list", "--merges", "--parents", "--reverse"];
-        args.extend(ranges.iter().map(String::as_str));
-        let mut out = Intake::default();
-        for line in git.text(&args)?.lines() {
-            let ids: Vec<String> = line.split_whitespace().map(str::to_string).collect();
-            let Some((commit, parents)) = ids.split_first() else { continue };
-            // per-item: each merge has its own two sides to ask about
-            out.add(of_merge(
-                &git,
-                &Asked {
-                    label: &format!("merge {}", short(commit)),
-                    parents,
-                    commit: Some(commit),
-                    heads: &heads,
-                },
-            ));
-        }
-        Ok(out)
-    };
-    asked().unwrap_or_else(Intake::not_read)
-}
-
 /// The exit a look ends with: a lost merge is a finding, an unread one is not measured (ER-33), else `None`.
 pub fn exit_of(found: &Intake) -> Option<super::Exit> {
     if !found.lost.is_empty() {
@@ -342,24 +313,6 @@ pub(super) fn step(git: &Git, merge: &super::Merge) -> Option<super::generator_s
 fn data(found: &Intake) -> serde_json::Value {
     let item = |l: &Lost| json!({"intake": l.intake, "revert": l.revert, "undone": l.undone, "subject": l.subject, "branch": l.branch});
     json!({"lost": found.lost.iter().map(item).collect::<Vec<_>>(), "unread": found.unread})
-}
-
-/// `merge intake-reverts --range <base>..<tip>...`: exit 5 for a lost merge, 6 for a range it could not read.
-pub fn command(root: Option<&Path>, ranges: &[String]) -> Result<Report, CliError> {
-    let root = crate::repo_root::repo_root(root)?;
-    let found = read(&root, ranges);
-    let mut text = lines(&found);
-    if text.is_empty() {
-        text.push(format!(
-            "merged-revert-intake: no merge in {} brings in a revert of work its branch merged.",
-            ranges.join(", ")
-        ));
-    }
-    let report = Report::new(data(&found), text.join("\n"));
-    Ok(match exit_of(&found) {
-        Some(e) => report.with_exit(e),
-        None => report,
-    })
 }
 
 #[cfg(test)]

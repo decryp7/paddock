@@ -4,8 +4,7 @@
 //! base folders once, from `git worktree list` at the server's start, and compiled a worktree made later cold (landing 53's goldens row:
 //! 537 s, 16 builds, against about 180 s before). A slot is made once, stays in that list and is switched to the commit of each landing; its
 //! build folders (`gen-check`, `worktree build-dir`) follow the worktree's name, so they stay warm too, and they replace the per-branch ones.
-//! The pool is the one the `merge ready-check` lanes use ([`crate::kept_folders::lanes`]: a numbered folder, one OS lock, the lock read by
-//! the eviction), with another prefix.
+//! What the rest of the tool knows of a slot is [`crate::kept_folders::lanes`]: a numbered folder, one OS lock, the lock read by the eviction.
 //!
 //! - **Lock:** a slot is held under ONE lock for the whole landing (`slot-<k>.lock` under the git folder); the kernel drops it when the holder
 //!   ends, however it ends, so nothing is judged from a pid read earlier (rule 53). A held slot is skipped; every slot skipped stops the
@@ -22,11 +21,14 @@
 //!   stay warm, and a prerequisite whose input changed is renewed by `worktree ready` from its content key, not from its existence.
 //! - **Setting:** `git config paddock.landSlots` (default 2, at most 8). `./dev worktree add` could take a free slot of the same pool later.
 
-use crate::kept_folders::lanes::{land_lock_path, land_record_path, land_slot_name};
+use crate::ci_host::prune;
+use crate::kept_folders::lanes::{build_folders, kept_builds, land_lock_path, land_record_path, land_slot_name};
 use crate::worktree::git::{Repo, git_at};
 use crate::worktree::pool::{self, Taken};
+use paddock_ci_config::settings::PADDOCK_PRUNE_UNIT;
 use paddock_env::{There, there};
 use paddock_proc::InstanceLock;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// The slots a landing may use when `paddock.landSlots` is not set.
@@ -662,11 +664,7 @@ impl Slot {
             lines.push(format!("::warning::land: the end of slot {} could not be recorded: {e}", self.k));
             return lines;
         }
-        lines.extend(crate::merge_check::ready_check::scratch::cap_builds_of(
-            &self.path,
-            self.cap,
-            self.dev_targets.as_deref(),
-        ));
+        lines.extend(cap_builds_of(&self.path, self.cap, self.dev_targets.as_deref()));
         lines
     }
 
@@ -683,6 +681,35 @@ impl Slot {
             self.say(write_record(&self.record, &self.rec));
         }
     }
+}
+
+/// Cuts each build folder of the held checkout `path` to `cap` bytes, the incremental caches first, then the folder. The lines it printed,
+/// and a warning for each folder it could not cut.
+fn cap_builds_of(path: &Path, cap: u64, dev_targets: Option<&Path>) -> Vec<String> {
+    // The cap in KiB (the prune unit setting set to `kb`) and the home folder the removal guard refuses.
+    let mut env: HashMap<String, String> = HashMap::from([(PADDOCK_PRUNE_UNIT.name.to_string(), "kb".to_string())]);
+    env.extend(crate::process_env::var("HOME").map(|home| ("HOME".to_string(), home)));
+    let mut said = Vec::new();
+    let of = |found: crate::kept_folders::Folders, said: &mut Vec<String>| {
+        said.extend(found.unread.iter().map(|(p, why)| {
+            format!(
+                "::warning::land: {} is not cut to its cap: {why}. Next step: give this user the right to read it",
+                p.display()
+            )
+        }));
+        found.folders
+    };
+    let mut folders = of(build_folders(path), &mut said);
+    folders.extend(of(dev_targets.map(|d| kept_builds(path, d)).unwrap_or_default(), &mut said));
+    // per-item: one size walk per build folder of the slot (a handful), no process
+    for dir in folders {
+        let mut out = Vec::new();
+        if let Err(e) = prune::cap_folder(&env, &dir, cap.div_ceil(1024), &mut out) {
+            said.push(format!("::warning::land: {} could not be cut to its cap: {e}", dir.display()));
+        }
+        said.extend(String::from_utf8_lossy(&out).lines().map(str::to_string));
+    }
+    said
 }
 
 impl Drop for Slot {

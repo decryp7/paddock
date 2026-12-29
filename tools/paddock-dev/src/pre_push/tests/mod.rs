@@ -3,7 +3,7 @@
 use super::budget::Timing;
 use super::build_folders::BuildsIn;
 use super::exec::{Done, Exec, Kind, Limits, Row, RunOpts, run_all_timed, run_all_with, test_subject};
-use super::gates::{AUDIT_PROFILE, Change, Facts, Gate, Need, Planned, Rule54Fact, audit_dev_filter, plan_gates, windows_skip_reason};
+use super::gates::{AUDIT_PROFILE, Change, Facts, Gate, Need, Planned, audit_dev_filter, plan_gates, windows_skip_reason};
 use super::{accept_not_measured, parse_refs, render, render_timed};
 use crate::run_step::QUEUE_STALL;
 use paddock_cli::Exit;
@@ -44,7 +44,6 @@ fn facts() -> Facts {
             .to_vec())),
         conformance_env: None,
         windows_clippy: BTreeSet::from(["apps/dyno".to_string(), "apps/pitwall".to_string()]),
-        member_gate: true,
         landing: false,
         builds: BuildsIn::Checkout,
         pitwall_tests: Ok(vec!["scripts/ci/a.test.mjs".into()]),
@@ -57,8 +56,6 @@ fn facts() -> Facts {
         nextest_config: Default::default(),
         reached: Default::default(),
         goldens: Ok(Vec::new()),
-        overlap: Default::default(),
-        rule54: Default::default(),
         repo_inputs: crate::repo_inputs::load(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").as_path()),
     }
 }
@@ -562,7 +559,6 @@ fn heavy_gate(id: &str, rank: u8) -> Planned {
         child_builds: false,
         reads_not_measured: false,
         flaky: None,
-        remote: None,
     })
 }
 
@@ -739,36 +735,8 @@ mod only_selection;
 /// apps' rows; an inactive app's own build checks are named as inactive, never run and never a pass.
 mod active_apps;
 
-/// The member gate runs the full nextest `ci` profile of every Cargo workspace the member touches, on this host and in the Linux CI
-/// container, and the orphan guardian's acting tests as uid 65534 when the guardian changed (user, 2026-11-25: six members passed their
-/// own checks and then failed on another OS in CI; the report-only other-OS row never ran). Windows stays CI's.
+/// The host tests of the workspaces that a change touches.
 mod member_tests;
-
-fn with_overlap(o: super::overlap::Overlap) -> Facts {
-    Facts { overlap: o, ..facts() }
-}
-
-fn overlap_of(ws: &str, names: &[&str]) -> super::overlap::Overlap {
-    super::overlap::Overlap::Packages(std::collections::BTreeMap::from([(
-        ws.to_string(),
-        crate::plan::Members::Named(names.iter().map(|n| n.to_string()).collect()),
-    )]))
-}
-
-fn named(n: &str) -> crate::plan::Members {
-    crate::plan::Members::Named([n.to_string()].into())
-}
-
-fn overlap_rows(planned: &[Planned]) -> Vec<&Planned> {
-    planned.iter().filter(|p| id_of(p).starts_with("overlap-tests")).collect()
-}
-
-fn id_of(p: &Planned) -> &str {
-    match p {
-        Planned::Run(g) => &g.id,
-        Planned::Skip { id, .. } | Planned::NotMeasured { id, .. } | Planned::Broken { id, .. } => id,
-    }
-}
 
 /// Decision 221 (2026-12-02; ER-33): a plan that names no reach never ends in "Safe to push", in any shape of run.
 mod no_reach_is_never_safe;

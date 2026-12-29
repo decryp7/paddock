@@ -14,13 +14,8 @@ pub(crate) struct Args {
 // generated-mods:begin (`./dev check lists` writes these lines from the file names; never edited by hand, ER-40)
 mod append_driver;
 mod check;
-mod intake_reverts;
 mod lessons_driver;
 mod lists_driver;
-mod member;
-mod ready_check;
-mod reland;
-mod sync_member;
 // generated-mods:end
 include!(concat!(env!("OUT_DIR"), "/cmd_merge.rs"));
 
