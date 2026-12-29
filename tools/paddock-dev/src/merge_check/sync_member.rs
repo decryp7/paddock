@@ -23,7 +23,7 @@
 //! as NOT MEASURED. Apart from those git-ignored prerequisites the command changes no file of the checkout; the trial pushes only the
 //! scratch ref `trial/<member>`.
 
-use super::reverted_base::live_for_member;
+use super::reverted_base::{LiveRevert, live_for_member};
 use super::static_rows::{self, StaticGates};
 use super::trial_dispatch::{self, Dispatcher, Pusher};
 use crate::git::{Git, short};
@@ -217,7 +217,8 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
     if after {
         let mut open = Vec::new();
         for r in reverts {
-            let hit = super::reverted_base::reapplied(&git, &r.1, &train_tip, &head).map_err(|e| step(e, "run `git log` to see why"))?;
+            let hit =
+                super::reverted_base::reapplied(&git, &r.revert, &train_tip, &head).map_err(|e| step(e, "run `git log` to see why"))?;
             if hit {
                 done += 1;
             } else {
@@ -226,7 +227,7 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
         }
         reverts = open;
     }
-    let (own, other): (Vec<_>, Vec<_>) = reverts.into_iter().partition(|(_, _, _, branch)| is_own(branch, &name));
+    let (own, other): (Vec<_>, Vec<_>) = reverts.into_iter().partition(|r| is_own(&r.branch, &name));
     let mut text = vec![format!(
         "merge sync-member: {name} against {} ({}): {} revert(s) of this member's own merges to re-apply, {} of other branches.{}",
         train,
@@ -250,12 +251,24 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
             format!("Merge the train first (`git merge {train}`), then re-apply the member's work, oldest first")
         };
         text.push(format!("{lead} (git's howto \"revert a faulty merge\": revert the revert):"));
-        text.extend(
-            own.iter()
-                .map(|(m, r, s, _)| format!("  git revert {r}   # {} reverted the merge {} \"{s}\"", short(r), short(m))),
-        );
+        text.extend(own.iter().map(|l| {
+            format!(
+                "  git revert {}   # {} reverted the merge {} \"{}\"",
+                l.revert,
+                short(&l.revert),
+                short(&l.merge),
+                l.subject
+            )
+        }));
     }
-    for (m, r, s, branch) in &other {
+    for LiveRevert {
+        merge: m,
+        revert: r,
+        subject: s,
+        branch,
+        ..
+    } in &other
+    {
         text.push(format!(
             "::warning::{} reverted the merge {} of {branch} (\"{s}\"), work this member holds but did not make: re-base on the train, or land {branch} first.",
             short(r),
@@ -392,7 +405,7 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
         .into_iter()
         .find(|e| *e != paddock_cli::Exit::Ok)
         .unwrap_or(paddock_cli::Exit::Ok);
-    let item = |(m, r, s, b): &(String, String, String, String)| json!({"merge": m, "revert": r, "subject": s, "branch": b});
+    let item = |l: &LiveRevert| json!({"merge": l.merge, "revert": l.revert, "subject": l.subject, "branch": l.branch});
     Ok(Report::new(
         json!({"member": name, "train": train_tip, "own": own.iter().map(item).collect::<Vec<_>>(), "other": other.iter().map(item).collect::<Vec<_>>(), "ready": ready_data, "static": step.data, "trial": trial.data, "rule54": rule54.data, "slow": slow.data}),
         text.join("\n"),

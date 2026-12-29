@@ -9,8 +9,8 @@
 //! 4. files taken whole from one parent although the other changed them too ([`whole_file`]); answered by `Hunks-dropped`;
 //!    and lines the target removed since the merge base that the result brings back ([`readded`], decision 408: a merge driver
 //!    that kept a section the target reverted); answered by `Reverted: <path>: <reason>`;
-//!    (and a member built on a merge the target reverted: [`reverted_base`], a `::warning::` per merge, report-only; the push gate's
-//!    same look at each merge of the pushed range, [`merged_intake`]);
+//!    (and work that the merge loses because one of its sides had undone it: [`merged_intake`], a refusal of its own beside the
+//!    detectors);
 //! 5. a stale workspace-hack, which no merge message can excuse ([`hakari`]): the fix is `cargo hakari generate` (the check compares the
 //!    generated file only; refreshing the lockfiles is the author's step and is not verified).
 //!
@@ -202,6 +202,16 @@ impl Merge {
         self.target_name = target.into();
         self.member_name = member.into();
         self
+    }
+
+    /// What [`merged_intake`] is asked about this merge; `heads` are the heads of the branches it is on.
+    fn asked<'a>(&'a self, heads: &'a [String]) -> merged_intake::Asked<'a> {
+        merged_intake::Asked {
+            label: &self.label,
+            parents: &self.parents,
+            commit: self.commit.as_deref(),
+            heads,
+        }
     }
 
     /// What a check of this merge is about: the merge commit and its tree, or (before it exists) the two parents joined by `+`.

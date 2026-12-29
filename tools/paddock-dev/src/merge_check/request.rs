@@ -1,6 +1,6 @@
 // Extracted from mod.rs (user decision 417): one file per concern, so a change edits one place.
 use super::{
-    CliError, Exit, Finding, Git, Merge, Request, analyze, command, generator_step, json, not_measured, reland, reverted_base, short,
+    CliError, Exit, Finding, Git, Merge, Request, analyze, command, generator_step, json, merged_intake, not_measured, reland, short,
 };
 
 /// The `Reverted:` lines the merge commit `commit` of the repository at `root` needs, found as `--write-reverted` finds them
@@ -43,8 +43,12 @@ pub fn check_synthetic(root: &std::path::Path, commit: &str) -> Result<(), Strin
         no_rule54: None,
         gates_base: None,
     })
-    .map(|_| ())
     .map_err(|e| e.message)
+    .and_then(|report| match report.exit {
+        Exit::Ok => Ok(()),
+        // A step after the detectors refused or could not look: its text is in the report.
+        _ => Err(report.text),
+    })
 }
 
 /// The step for `--write-reverted`: the lines a re-land explains, written with the message to `file`; says plainly when it tied none.
@@ -155,15 +159,11 @@ pub(super) fn resolve(git: &Git, req: &Request) -> Result<Merge, CliError> {
                 )
                 .map_err(|e| {
                     let mut err = gap(format!("{b} does not merge cleanly into {t}, so there is no result to check: {e}"));
-                    // The usual cause is a member built on a merge the target reverted: say so (report-only warnings).
-                    let names = reverted_base::Names {
-                        target: t,
-                        member: b,
-                        merged: false,
-                    };
-                    if let Some(step) = reverted_base::of_refs(git, &format!("{b} into {t}"), &first, &second, &names) {
+                    // The usual cause is a branch that holds a merge which the target undid: say so.
+                    let merge = Merge::new(vec![first.clone(), second.clone()], "", format!("{b} into {t}"));
+                    for line in merged_intake::lines(&merged_intake::of_merge(git, &merge.asked(&[]))) {
                         err.message.push('\n');
-                        err.message.push_str(&step.text.join("\n"));
+                        err.message.push_str(&line);
                     }
                     err
                 })?;

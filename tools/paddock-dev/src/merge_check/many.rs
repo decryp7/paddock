@@ -6,8 +6,8 @@
 //! of the given ranges that `origin/main` does not hold yet, so a branch that merged main never re-checks main's own old merges.
 //!
 //! No generator checks run here (they need the checkout to be one merge result, which a range has many of) and no member gate; the
-//! single-merge form `./dev merge check <merge>` keeps both. The reader of the push's other history look, [`super::merged_intake`], runs
-//! over the same ranges and only warns (decision 526), so the push has one row over its merges, not two.
+//! single-merge form `./dev merge check <merge>` keeps both. Whether a merge loses work that one of its sides had undone
+//! ([`super::merged_intake`]) is part of each merge's measurement, as it is in the single-merge form.
 //!
 //! Cost: each merge is its own measurement ([`analyze`]) and merges are independent, so up to [`LANES`] run at once, each with its
 //! own `Git` (its answer caches are not shared between threads). The selection and the readability of `origin/main` are two git starts
@@ -40,10 +40,10 @@ pub fn merges_not_in(git: &Git, main: &str, ranges: &[String]) -> Result<Vec<Str
     Ok(out.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
 }
 
-/// One merge's verdict: its label, its findings, or why it could not be measured.
-type Verdict = (String, Result<Vec<Finding>, String>);
+/// One merge's verdict: its label, its findings, or why it could not be measured; and the work it loses to an undo.
+type Verdict = (String, Result<Vec<Finding>, String>, merged_intake::Intake);
 
-fn measure_one(root: &Path, commit: &str) -> Verdict {
+fn measure_one(root: &Path, commit: &str, heads: &[String]) -> Verdict {
     let git = Git::new(root);
     let request = Request {
         root: Some(root.to_path_buf()),
@@ -61,7 +61,13 @@ fn measure_one(root: &Path, commit: &str) -> Verdict {
     };
     let merge: Merge = match resolve(&git, &request) {
         Ok(m) => m,
-        Err(e) => return (format!("merge {}", super::short(commit)), Err(e.message)),
+        Err(e) => {
+            return (
+                format!("merge {}", super::short(commit)),
+                Err(e.message),
+                merged_intake::Intake::default(),
+            );
+        }
     };
     let label = merge.label.clone();
     let analysis = analyze(&git, &merge);
@@ -70,7 +76,7 @@ fn measure_one(root: &Path, commit: &str) -> Verdict {
         Outcome::NotMeasured(why) | Outcome::CheckBroken(why) => Err(why.as_str().to_string()),
         Outcome::KnownCommit(_) | Outcome::NotApplicable(_) => Err("the merge check returned a result it does not make".to_string()),
     };
-    (label, verdict)
+    (label, verdict, merged_intake::of_merge(&git, &merge.asked(heads)))
 }
 
 /// The commands of the next step, in order, with their placeholders: the text of a red merge is built from these and the test that runs
@@ -141,6 +147,9 @@ pub fn check_many(root: &Path, ranges: &[String], commits: &[String]) -> Result<
     let git = Git::new(root);
     let gap = |why: String| CliError::new(Exit::NotMeasured, not_measured(&why));
     let mut merges: Vec<String> = Vec::new();
+    // Work that a merge lost may be back at the head: the tip of a range, or the checkout for a merge that is given by name.
+    let mut heads = merged_intake::tips(&git, ranges).map_err(gap)?;
+    heads.extend(git.commit_id("HEAD").map_err(gap)?);
     if !ranges.is_empty() {
         let main = main_commit(&git).map_err(gap)?;
         merges.extend(merges_not_in(&git, &main, ranges).map_err(gap)?);
@@ -150,47 +159,42 @@ pub fn check_many(root: &Path, ranges: &[String], commits: &[String]) -> Result<
             merges.push(c.clone());
         }
     }
-    // The push's other look at the same ranges (decision 932 of 2026-12-23: it blocks like the rest of this check).
-    let found = (!ranges.is_empty()).then(|| merged_intake::read(root, ranges));
-    let intake_exit = found.as_ref().and_then(merged_intake::exit_of);
-    let intake = found.map(|f| merged_intake::lines(&f).join("\n"));
     let scope = if ranges.is_empty() { commits.join(", ") } else { ranges.join(", ") };
     if merges.is_empty() {
-        let mut text = format!("merge check: no merge in {scope} that origin/main lacks: nothing to read; generators not run.");
-        if let Some(i) = intake.filter(|i| !i.is_empty()) {
-            text.push('\n');
-            text.push_str(&i);
-        }
-        return match intake_exit {
-            Some(exit) => Err(CliError::new(exit, text)),
-            None => Ok(Report::new(json!({"outcome": "clean", "merges": []}), text)),
-        };
+        let text = format!("merge check: no merge in {scope} that origin/main lacks: nothing to read; generators not run.");
+        return Ok(Report::new(json!({"outcome": "clean", "merges": []}), text));
     }
     let verdicts: Vec<Verdict> = merges
         .chunks(LANES)
         // per-item: each merge is its own measurement with its own `Git`; LANES of them run at once
         .flat_map(|chunk| {
+            let heads = &heads;
             std::thread::scope(|s| {
-                let handles: Vec<_> = chunk.iter().map(|c| s.spawn(move || measure_one(root, c))).collect();
+                let handles: Vec<_> = chunk.iter().map(|c| s.spawn(move || measure_one(root, c, heads))).collect();
                 handles
                     .into_iter()
                     .zip(chunk)
                     .map(|(h, c)| {
-                        h.join()
-                            .unwrap_or_else(|_| (format!("merge {}", super::short(c)), Err("the check panicked".to_string())))
+                        h.join().unwrap_or_else(|_| {
+                            let why = Err("the check panicked".to_string());
+                            (format!("merge {}", super::short(c)), why, merged_intake::Intake::default())
+                        })
                     })
                     .collect::<Vec<_>>()
             })
         })
         .collect();
     let (mut red, mut unread, mut clean) = (Vec::new(), Vec::new(), Vec::new());
-    for (label, verdict) in &verdicts {
+    let mut intake = merged_intake::Intake::default();
+    for (label, verdict, lost) in verdicts {
+        intake.add(lost);
         match verdict {
-            Ok(found) if found.is_empty() => clean.push(label.clone()),
-            Ok(found) => red.push(red_text(label, found)),
+            Ok(found) if found.is_empty() => clean.push(label),
+            Ok(found) => red.push(red_text(&label, &found)),
             Err(why) => unread.push(not_measured(&format!("{label}: {why}"))),
         }
     }
+    let intake_exit = merged_intake::exit_of(&intake);
     let data = json!({"merges": merges, "clean": clean, "red": red.len(), "not_measured": unread.len()});
     let mut text = Vec::new();
     text.extend(red.iter().cloned());
@@ -205,9 +209,7 @@ pub fn check_many(root: &Path, ranges: &[String], commits: &[String]) -> Result<
         "generators not run (several merges or a range: the generator checks read one merge's checkout; `./dev merge check <merge>` runs them)"
             .to_string(),
     );
-    if let Some(i) = intake.filter(|i| !i.is_empty()) {
-        text.push(i);
-    }
+    text.extend(merged_intake::lines(&intake));
     let text = text.join("\n");
     if !red.is_empty() || intake_exit == Some(Exit::Findings) {
         Err(CliError::new(Exit::Findings, text))

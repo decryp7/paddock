@@ -1,7 +1,7 @@
 // Extracted from mod.rs (user decision 417): one file per concern, so a change edits one place.
 use super::{
     Checked, CliError, Exit, Git, Merge, Outcome, Request, Steps, analyze, both, gates, generator_step, json, member_rule54, member_slow,
-    member_trial, not_measured, resolve, reverted_base, short, stale_base, write_reverted_step,
+    member_trial, merged_intake, not_measured, resolve, short, stale_base, write_reverted_step,
 };
 
 pub(super) fn check(req: &Request) -> Result<Checked, CliError> {
@@ -71,8 +71,7 @@ pub(super) fn check(req: &Request) -> Result<Checked, CliError> {
             };
             let mut steps = Steps::default();
             steps.push("generators", step);
-            // Report-only (ER-41): a member built on a merge the target reverted; never a finding, never an exit code.
-            steps.push("reverted-base", reverted_base::run(&git, &merge));
+            steps.push("merged-revert-intake", merged_intake::step(&git, &merge));
             // A member that lacks the train's base is refused (stale_base::ENFORCED, user 2026-11-25) unless --old-base-anyway names a
             // reason; a train with no declared base is only noticed.
             if let [train, member] = merge.parents.as_slice() {

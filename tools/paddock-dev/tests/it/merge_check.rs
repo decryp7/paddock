@@ -2120,7 +2120,7 @@ mod member_gate {
 
 /// main merges `feat/x` (M), `member` starts from `from` ("M", "x": the reverted branch's own tip, or "base": before the merge),
 /// and main then does `after` (reverts). `member` and main touch other files, so the member merges cleanly into main and only the
-/// reverted-base warning can speak.
+/// question about undone work can speak. Main is origin's main too: the question asks what is on it.
 fn reverted_base_from(from: &str, after: impl Fn(&Repo, &str)) -> Repo {
     let r = Repo::new();
     r.write("base.txt", "base\n");
@@ -2143,6 +2143,7 @@ fn reverted_base_from(from: &str, after: impl Fn(&Repo, &str)) -> Repo {
     r.write("other.txt", "other\n");
     r.commit("feat: other");
     after(&r, &m);
+    r.git(&["update-ref", "refs/remotes/origin/main", "main"]);
     r
 }
 
@@ -2155,109 +2156,57 @@ fn revert_merge(r: &Repo, sha: &str) -> String {
     r.git(&["rev-parse", "HEAD"])
 }
 
-const WARNING: &str = "::warning::";
-const NEXT: &str = "on main, or land the reverted branch first";
+const BRANCH_ARGS: [&str; 5] = ["--branch", "member", "--target", "main", "--no-generators"];
+
+/// The refusals that name lost work: one line for each undone merge. The shapes of a history are in `merged_intake.rs`; the tests here
+/// are about how an undo is read.
+fn lost(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|l| l.contains("::error::merged-revert-intake: merge"))
+        .collect()
+}
+
+/// What the check says of a member that started at `from`, after main did `after`.
+fn undone(from: &str, after: impl Fn(&Repo, &str)) -> (i32, String) {
+    reverted_base_from(from, after).check(&BRANCH_ARGS)
+}
 
 #[test]
-fn a_member_based_on_a_merge_the_target_reverted_warns_and_still_passes() {
-    // The positive control (ER-33): the same history as the two silent cases below, with the revert present.
+fn a_member_that_holds_a_merge_which_the_target_undid_is_refused_with_the_undo_named() {
     let r = reverted_base_repo(|r, m| {
         revert_merge(r, m);
     });
-    let (code, text) = r.check(&["--branch", "member", "--target", "main", "--no-generators"]);
-    assert_eq!(code, 0, "report-only, never a refusal: {text}");
-    assert_eq!(text.matches(WARNING).count(), 1, "{text}");
-    assert!(text.contains("feat/x") && text.contains(NEXT), "{text}");
+    let (code, text) = r.check(&BRANCH_ARGS);
+    assert_eq!((code, lost(&text).len()), (5, 1), "{text}");
     let revert = r.git(&["rev-parse", "--short=9", "HEAD"]);
-    assert!(text.contains(&revert), "names the revert commit: {text}");
+    assert!(text.contains(&revert) && text.contains("Merge branch 'feat/x'"), "{text}");
 }
 
 #[test]
-fn a_reland_by_revert_of_revert_does_not_warn() {
-    let r = reverted_base_repo(|r, m| {
+fn a_member_forked_from_the_undone_branch_itself_is_refused_and_one_forked_before_the_merge_is_not() {
+    let revert = |r: &Repo, m: &str| {
+        revert_merge(r, m);
+    };
+    let (code, text) = undone("x", revert);
+    assert_eq!((code, lost(&text).len()), (5, 1), "{text}");
+    let (code, text) = undone("base", revert);
+    assert_eq!((code, lost(&text).len()), (0, 0), "{text}");
+}
+
+#[test]
+fn an_undo_that_was_undone_and_a_member_of_an_untouched_target_are_silent() {
+    let (code, text) = undone("M", |r, m| {
         let rev = revert_merge(r, m);
         r.git(&["revert", "--no-edit", &rev]);
     });
-    let (code, text) = r.check(&["--branch", "member", "--target", "main", "--no-generators"]);
-    assert_eq!(code, 0, "{text}");
-    assert!(!text.contains(WARNING), "{text}");
-}
-
-/// main merges `feat/x` (M) and reverts it (R); `feat/x` then gets a new commit, as `feat/e2e-prod-build-all` did after train bp's
-/// revert 808b0186e. A plain merge of it brings only that new commit: the revert stays in force and the work is lost without a word.
-/// Returns the repository (on main) and R.
-fn own_merge_reverted() -> (Repo, String) {
-    let r = Repo::new();
-    r.write("base.txt", "base\n");
-    r.commit("base");
-    r.git(&["checkout", "-q", "-b", "feat/x"]);
-    r.write("x.txt", "x\n");
-    r.commit("feat: x");
-    r.git(&["checkout", "-q", "main"]);
-    r.git(&["merge", "-q", "--no-ff", "-m", "Merge branch 'feat/x'", "feat/x"]);
-    let m = r.git(&["rev-parse", "HEAD"]);
-    let revert = revert_merge(&r, &m);
-    r.git(&["checkout", "-q", "feat/x"]);
-    r.write("x2.txt", "x2\n");
-    r.commit("feat: x again");
-    r.git(&["checkout", "-q", "main"]);
-    (r, revert)
-}
-
-const OWN_ARGS: [&str; 5] = ["--branch", "feat/x", "--target", "main", "--no-generators"];
-
-#[test]
-fn a_member_whose_own_merge_the_target_reverted_is_refused_without_a_reland() {
-    let (r, revert) = own_merge_reverted();
-    let (code, text) = r.check(&OWN_ARGS);
-    assert_eq!(code, 5, "a plain merge would keep the revert in force: {text}");
-    let errors: Vec<&str> = text.lines().filter(|l| l.contains("::error::")).collect();
-    assert_eq!(errors.len(), 1, "{text}");
-    assert!(errors[0].contains(&revert[..9]), "names the revert: {text}");
-    assert!(
-        errors[0].contains("merge member") && errors[0].contains("--reland"),
-        "names the command: {text}"
-    );
+    assert_eq!((code, lost(&text).len()), (0, 0), "{text}");
+    let (code, text) = undone("M", |_, _| {});
+    assert_eq!((code, lost(&text).len()), (0, 0), "{text}");
 }
 
 #[test]
-fn a_member_that_re_applied_the_revert_passes() {
-    let (r, revert) = own_merge_reverted();
-    r.git(&["checkout", "-q", "feat/x"]);
-    r.write("reapply.txt", "x is back\n");
-    r.commit(&format!("revert: reapply x\n\nThis reverts commit {revert}.\n"));
-    r.git(&["checkout", "-q", "main"]);
-    let (code, text) = r.check(&OWN_ARGS);
-    assert_eq!(code, 0, "{text}");
-    assert!(!text.contains("::error::"), "{text}");
-}
-
-#[test]
-fn a_train_merge_that_names_the_reland_passes_and_one_that_does_not_is_refused() {
-    let (r, revert) = own_merge_reverted();
-    r.git(&["merge", "-q", "--no-ff", "-m", "Merge feat/x into main", "feat/x"]);
-    let (code, text) = r.check(&["HEAD", "--no-generators"]);
-    assert_eq!(code, 5, "{text}");
-    assert!(text.contains("::error::") && text.contains(&revert[..9]), "{text}");
-    r.git(&["reset", "-q", "--hard", "HEAD^"]);
-    let msg = format!("Merge feat/x into main\n\nPaddock-Member: feat/x\nPaddock-Reland: {revert}\n");
-    r.git(&["merge", "-q", "--no-ff", "-m", &msg, "feat/x"]);
-    let (code, text) = r.check(&["HEAD", "--no-generators"]);
-    assert_eq!(code, 0, "named in the trailer, so the merge is accepted: {text}");
-    assert!(!text.contains("::error::"), "{text}");
-}
-
-#[test]
-fn a_clean_member_is_silent() {
-    let r = reverted_base_repo(|_, _| {});
-    let (code, text) = r.check(&["--branch", "member", "--target", "main", "--no-generators"]);
-    assert_eq!(code, 0, "{text}");
-    assert!(!text.contains(WARNING), "{text}");
-}
-
-#[test]
-fn a_member_that_conflicts_with_the_revert_is_not_measured_and_names_the_reverted_merge() {
-    // The case that started it: the member edits what the revert took out, so it does not merge at all.
+fn a_member_that_conflicts_with_the_undo_is_not_measured_and_names_the_undone_merge() {
+    // The case that started it: the member edits what the undo took out, so it does not merge at all.
     let r = reverted_base_repo(|r, m| {
         revert_merge(r, m);
     });
@@ -2265,56 +2214,10 @@ fn a_member_that_conflicts_with_the_revert_is_not_measured_and_names_the_reverte
     r.write("x.txt", "member edit\n");
     r.commit("feat: member edits x");
     r.git(&["checkout", "-q", "main"]);
-    let (code, text) = r.check(&["--branch", "member", "--target", "main", "--no-generators"]);
+    let (code, text) = r.check(&BRANCH_ARGS);
     assert_eq!(code, 6, "{text}");
     assert!(text.contains("does not merge cleanly"), "{text}");
-    assert_eq!(text.matches(WARNING).count(), 1, "{text}");
-    assert!(text.contains("feat/x") && text.contains(NEXT), "{text}");
-}
-
-const BRANCH_ARGS: [&str; 5] = ["--branch", "member", "--target", "main", "--no-generators"];
-
-fn warnings(text: &str) -> Vec<&str> {
-    text.lines().filter(|l| l.contains(WARNING)).collect()
-}
-
-#[test]
-fn a_member_forked_from_the_reverted_branch_itself_warns() {
-    let r = reverted_base_from("x", |r, m| {
-        revert_merge(r, m);
-    });
-    let (code, text) = r.check(&BRANCH_ARGS);
-    assert_eq!(code, 0, "{text}");
-    assert_eq!(warnings(&text).len(), 1, "{text}");
-    assert!(text.contains("is built on feat/x, which main reverted"), "{text}");
-}
-
-#[test]
-fn a_member_forked_before_the_merge_is_silent_although_the_target_reverted_it() {
-    let r = reverted_base_from("base", |r, m| {
-        revert_merge(r, m);
-    });
-    let (code, text) = r.check(&BRANCH_ARGS);
-    assert_eq!(code, 0, "{text}");
-    assert!(warnings(&text).is_empty(), "{text}");
-}
-
-#[test]
-fn a_reverted_commit_that_is_not_a_merge_is_silent() {
-    // The member holds a plain commit the target reverted: no merge, nothing brought in, so only a merge counts.
-    let r = Repo::new();
-    r.write("base.txt", "base\n");
-    r.commit("base");
-    r.write("p.txt", "p\n");
-    let plain = r.commit("feat: plain");
-    r.git(&["checkout", "-q", "-b", "member"]);
-    r.write("member.txt", "member\n");
-    r.commit("feat: member");
-    r.git(&["checkout", "-q", "main"]);
-    r.git(&["revert", "--no-edit", &plain]);
-    let (code, text) = r.check(&BRANCH_ARGS);
-    assert_eq!(code, 0, "{text}");
-    assert!(warnings(&text).is_empty(), "{text}");
+    assert_eq!(lost(&text).len(), 1, "{text}");
 }
 
 fn revert_by_subject(r: &Repo, m: &str, subject: &str) {
@@ -2323,121 +2226,37 @@ fn revert_by_subject(r: &Repo, m: &str, subject: &str) {
 }
 
 #[test]
-fn a_pull_out_without_the_trailer_is_found_by_its_subject() {
-    let r = reverted_base_repo(|r, m| revert_by_subject(r, m, "Revert \"Merge branch 'feat/x'\""));
-    let (code, text) = r.check(&BRANCH_ARGS);
-    assert_eq!(code, 0, "{text}");
-    assert_eq!(warnings(&text).len(), 1, "{text}");
-    assert!(text.contains("feat/x") && text.contains(NEXT), "{text}");
+fn an_undo_is_read_from_its_subject_and_from_a_short_sha_too() {
+    for (what, message) in [
+        ("subject", "Revert \"Merge branch 'feat/x'\"".to_string()),
+        ("pull", "revert: pull feat/x from train t".to_string()),
+        ("short", "Revert x\n\n  This reverts commit <m>, reversing\nchanges.\n".to_string()),
+    ] {
+        let (code, text) = undone("M", |r, m| revert_by_subject(r, m, &message.replace("<m>", &m[..8])));
+        assert_eq!((code, lost(&text).len()), (5, 1), "{what}: {text}");
+    }
 }
 
 #[test]
-fn a_revert_subject_that_names_another_commit_is_silent_and_one_that_names_none_is_not_measured() {
-    let r = reverted_base_repo(|r, _| {
-        r.write("other.txt", "again\n");
-        r.commit("Revert \"feat: other\"");
-    });
-    let (_, text) = r.check(&BRANCH_ARGS);
-    assert!(warnings(&text).is_empty(), "a plain commit was named: {text}");
-    let r = reverted_base_repo(|r, _| {
-        r.write("other.txt", "again\n");
-        r.commit("Revert \"nothing has this subject\"");
-    });
-    let (code, text) = r.check(&BRANCH_ARGS);
-    assert_eq!(code, 0, "{text}");
+fn an_undo_whose_subject_names_a_plain_commit_is_silent_and_one_that_names_nothing_is_not_measured() {
+    let again = |subject: &'static str| {
+        undone("M", move |r, _| {
+            r.write("other.txt", "again\n");
+            r.commit(subject);
+        })
+    };
+    let (code, text) = again("Revert \"feat: other\"");
+    assert_eq!((code, lost(&text).len()), (0, 0), "{text}");
+    let (code, text) = again("Revert \"nothing has this subject\"");
+    assert_eq!(code, 6, "{text}");
     assert!(
-        text.contains("::warning::reverted-base check NOT MEASURED") && text.contains("nothing has this subject"),
+        text.contains("::error::merged-revert-intake NOT MEASURED") && text.contains("nothing has this subject"),
         "{text}"
     );
 }
 
 #[test]
-fn a_later_merge_of_the_same_branch_re_lands_it() {
-    let r = reverted_base_repo(|r, m| {
-        revert_merge(r, m);
-        r.git(&["checkout", "-q", "feat/x"]);
-        r.write("x2.txt", "x2\n");
-        r.commit("feat: x again");
-        r.git(&["checkout", "-q", "main"]);
-        r.git(&["merge", "-q", "--no-ff", "-m", "Merge branch 'feat/x'", "feat/x"]);
-    });
-    let (code, text) = r.check(&BRANCH_ARGS);
-    assert_eq!(code, 0, "{text}");
-    assert!(warnings(&text).is_empty(), "{text}");
-}
-
-#[test]
-fn an_abbreviated_sha_in_the_trailer_is_resolved() {
-    let r = reverted_base_repo(|r, m| {
-        r.git(&["revert", "-m", "1", "--no-commit", m]);
-        r.commit(&format!("Revert x\n\n  This reverts commit {}, reversing\nchanges.\n", &m[..8]));
-    });
-    let (_, text) = r.check(&BRANCH_ARGS);
-    assert_eq!(warnings(&text).len(), 1, "{text}");
-}
-
-#[test]
-fn several_reverted_merges_of_one_branch_are_one_line() {
-    let r = Repo::new();
-    r.write("base.txt", "base\n");
-    r.commit("base");
-    r.git(&["checkout", "-q", "-b", "feat/x"]);
-    r.write("x.txt", "x\n");
-    r.commit("feat: x");
-    r.git(&["checkout", "-q", "main"]);
-    r.git(&[
-        "merge",
-        "-q",
-        "--no-ff",
-        "-m",
-        "chore(train): merge feat/x (abc1234) into train 1",
-        "feat/x",
-    ]);
-    let m1 = r.git(&["rev-parse", "HEAD"]);
-    r.git(&["checkout", "-q", "feat/x"]);
-    r.write("x2.txt", "x2\n");
-    r.commit("feat: x again");
-    r.git(&["checkout", "-q", "main"]);
-    r.git(&["merge", "-q", "--no-ff", "-m", "chore(train): merge feat/x into train 1", "feat/x"]);
-    let m2 = r.git(&["rev-parse", "HEAD"]);
-    r.git(&["checkout", "-q", "-b", "member"]);
-    r.write("member.txt", "member\n");
-    r.commit("feat: member");
-    r.git(&["checkout", "-q", "main"]);
-    revert_merge(&r, &m2);
-    revert_merge(&r, &m1);
-    let (code, text) = r.check(&BRANCH_ARGS);
-    assert_eq!(code, 0, "{text}");
-    let lines = warnings(&text);
-    assert_eq!(lines.len(), 1, "{text}");
-    assert!(
-        lines[0].contains("merge of feat/x, which") && !lines[0].contains("abc1234"),
-        "{text}"
-    );
-    assert!(
-        lines[0].contains(&m1[..9]) && lines[0].contains(&m2[..9]),
-        "both merges are listed: {text}"
-    );
-}
-
-#[test]
-fn the_warning_names_the_target_not_a_sha_and_the_commit_form_says_to_build_and_test() {
-    let r = reverted_base_repo(|r, m| {
-        revert_merge(r, m);
-    });
-    let (_, text) = r.check(&BRANCH_ARGS);
-    assert!(text.contains("re-base member on main"), "{text}");
-    r.git(&["merge", "-q", "--no-ff", "-m", "Merge member", "member"]);
-    let (code, text) = r.check(&["HEAD", "--no-generators"]);
-    assert_eq!(code, 0, "{text}");
-    assert!(
-        text.contains("::warning::") && text.contains("may depend on feat/x; build and test the merge"),
-        "{text}"
-    );
-}
-
-#[test]
-fn a_shallow_clone_on_the_conflict_path_is_not_measured() {
+fn a_shallow_clone_is_not_measured() {
     let r = reverted_base_repo(|r, m| {
         revert_merge(r, m);
     });
@@ -2462,7 +2281,7 @@ fn a_shallow_clone_on_the_conflict_path_is_not_measured() {
     );
     assert_eq!(code, 6, "{text}");
     assert!(
-        text.contains("::warning::reverted-base check NOT MEASURED") && text.contains("shallow"),
+        text.contains("::error::merged-revert-intake NOT MEASURED") && text.contains("shallow"),
         "{text}"
     );
 }

@@ -80,8 +80,8 @@ pub fn command(root: Option<&Path>, member: &str, base: &str) -> Result<Report, 
     // Oldest revert first, own branch only: a revert of another branch's merge that the member happens to hold is not this one's.
     let reverts: Vec<String> = live
         .iter()
-        .filter(|(_, _, _, branch)| is_own(branch, &who.branch))
-        .map(|(_, revert, _, _)| revert.clone())
+        .filter(|r| is_own(&r.branch, &who.branch))
+        .map(|r| r.revert.clone())
         .collect();
     let mut notes = unresolved
         .iter()
