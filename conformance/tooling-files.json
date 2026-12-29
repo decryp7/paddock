@@ -1657,6 +1657,11 @@
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
     },
     {
+      "path": "tools/paddock-dev/src/runs/page.js",
+      "site": "tooling file",
+      "reason": "part of the page of a run: it runs in the browser, and the page allows it by its hash"
+    },
+    {
       "path": "tools/test/bootstrap.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"

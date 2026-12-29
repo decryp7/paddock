@@ -1041,7 +1041,7 @@ fn what_the_earlier_runs_did_comes_from_the_server_and_the_branchs_own_commits()
     let named = |path: &str, file: &str| {
         let mut t = super::new::tests::new_test("a", path, &["linux", "windows", "macos"]);
         t.file = file.into();
-        t.clean_up = file.contains("disk");
+        t.off_mac = file.contains("disk").then_some("deletes");
         t
     };
     let tests = [

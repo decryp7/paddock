@@ -6,6 +6,7 @@ use super::model::Micros;
 use super::read::{Place, raw, report};
 use super::report::{Cause, FailedTest, Holder, Job, JobAt, Kind, OtherWork, Outcome, Report, RunOutcome, WaitedFor};
 use crate::ci_runs::client::Client;
+use crate::ci_runs::dispatch::{RunKind, new_dispatch_id};
 use crate::ci_runs::testutil::Fake;
 use crate::run_settings::Settings;
 use paddock_run::mask::Secrets;
@@ -81,7 +82,7 @@ fn named(parts: &[(&str, i64)]) -> Vec<(String, i64)> {
 fn a_run_that_passed_says_where_its_time_went() {
     let mut f = server(PASSED, |_| {});
     let r = ask(&mut f, PASSED);
-    assert_eq!(r.outcome().words(), "Passed, 3 tests could not look");
+    assert_eq!(r.outcome().words(), "Passed, 3 tests could not check what they are for");
     assert_eq!(r.ended(), Ok(1_798_543_045 * S));
     let chain = r.chain.as_ref().unwrap();
     let links: Vec<(&str, &Cause)> = chain.links.iter().map(|l| (job_name(&r, &l.job), &l.cause)).collect();
@@ -209,6 +210,112 @@ fn with_last(change: impl Fn(&mut Value)) -> Report {
         change(last);
     };
     ask(&mut server(PASSED, edit), PASSED)
+}
+
+/// What the page says of who decided, and why no chain is known.
+fn decided(r: &Report) -> (String, String) {
+    let why = r.chain.as_ref().map(|_| ()).unwrap_err();
+    (super::page::sentence(r).as_str().into(), why.as_str().into())
+}
+
+/// The recorded jobs of `run`, where `change` is made to the one named `name`.
+fn with_job(run: u64, name: &str, change: impl Fn(&mut Value)) -> Report {
+    let edit = |jobs: &mut Vec<Value>| change(jobs.iter_mut().find(|j| j["name"] == name).unwrap());
+    ask(&mut server(run, edit), run)
+}
+
+/// Another one than the page would name may have decided, so it names none.
+#[test]
+fn a_job_that_may_have_decided_and_is_not_in_the_times_leaves_no_chain() {
+    let passed = "Finished in 22.0 min. Passed, 3 tests could not check what they are for.";
+    for (key, value, why) in [
+        ("started_at", Value::Null, "the server gives no start"),
+        ("runner_name", json!(""), "the server names no machine"),
+    ] {
+        let last = "paddock-dev (windows-latest)";
+        let r = with_job(PASSED, last, |j| j[key] = value.clone());
+        assert_eq!(decided(&r), (passed.into(), format!("{last}: {why}")));
+        assert!(r.time.is_err(), "{:?}", r.time);
+        // One that ended before the last one did not decide.
+        let r = with_job(PASSED, "crate (macos-latest)", |j| j[key] = value.clone());
+        assert_eq!(chain(&r).last().unwrap().0, last);
+        // The first job, which that last one needs.
+        let plan = "plan (affected projects)";
+        let r = with_job(PASSED, plan, |j| j[key] = value.clone());
+        assert_eq!(chain(&r), [(last, format!("not known: {plan}: {why}"))]);
+    }
+}
+
+/// A job of a chain that needs several ones waited for the last of them, so only what is missing of that one makes the cause unknown.
+#[test]
+fn a_chain_goes_past_a_missing_job_that_nobody_waited_for() {
+    let run = 12350;
+    let whole = listed(run);
+    let links = &whole.chain.as_ref().unwrap().links;
+    let end = |j: &JobAt| whole.jobs[j.0].ended.clone().unwrap();
+    let needed = |l: &super::report::Link| {
+        let mut needs = whole.jobs[l.job.0].needs.clone().unwrap();
+        needs.retain(|n| end(n).is_some() && whole.jobs[n.0].machine.as_ref().is_ok_and(Option::is_some));
+        needs.sort_by_key(end);
+        needs
+    };
+    // One that ended before the last of them, and that no other link waited for either.
+    let beside = |of: &[JobAt]| {
+        let on_the_chain = |n: &JobAt| links.iter().any(|l| l.job == *n);
+        of.iter().copied().find(|n| !on_the_chain(n) && end(n) < end(&of[of.len() - 1]))
+    };
+    let several = links.iter().map(needed).collect::<Vec<_>>();
+    let (earlier, last) = several.iter().find_map(|n| Some((beside(n)?, n[n.len() - 1]))).unwrap();
+    let without = |at: &JobAt| {
+        let id = whole.jobs[at.0].id;
+        let edit = |all: &mut Value| {
+            let jobs = all["jobs"].as_array_mut().unwrap();
+            jobs.iter_mut().find(|j| j["id"] == id).unwrap()["runner_name"] = json!("");
+        };
+        chain(&ask(&mut lists(run, edit), run))
+            .into_iter()
+            .map(|(_, why)| why)
+            .collect::<Vec<_>>()
+    };
+    let all: Vec<String> = chain(&whole).into_iter().map(|(_, why)| why).collect();
+    assert_eq!(without(&earlier), all);
+    let why = format!("not known: {}: the server names no machine", job_name(&whole, &last));
+    assert_eq!(without(&last)[0], why);
+}
+
+#[test]
+fn a_job_that_may_have_failed_first_leaves_no_chain() {
+    let whole = ask(&mut server(FAILED, |_| {}), FAILED);
+    let first = chain(&whole).last().unwrap().0.to_string();
+    let red = "Failed, and how long it took is not known. ";
+    let said = |r: &Report| {
+        let (sentence, why) = decided(r);
+        assert!(sentence.starts_with(red) && sentence.ends_with(" jobs failed."), "{sentence}");
+        why
+    };
+    // A name that its file does not have: whether it may fail is not known.
+    let why = said(&with_job(FAILED, &first, |j| j["name"] = json!("a job of no file")));
+    assert!(
+        why.starts_with("a job of no file: it failed, and whether it may is not known: "),
+        "{why}"
+    );
+    let why = said(&with_job(FAILED, &first, |j| j["started_at"] = Value::Null));
+    assert_eq!(why, format!("{first}: the server gives no start"));
+    let why = said(&with_job(FAILED, &first, |j| j["conclusion"] = json!("a_new_word")));
+    assert_eq!(
+        why,
+        format!("{first}: it may have failed first, for how it ended is not known: the server calls it \"a_new_word\"")
+    );
+    // One that failed later was not the first, whatever is missing of it.
+    let end = |j: &Job| j.ended.clone().unwrap();
+    let later = whole
+        .jobs
+        .iter()
+        .filter(|j| j.outcome == Outcome::Failed)
+        .max_by_key(|j| end(j))
+        .unwrap();
+    let r = with_job(FAILED, later.name.as_str(), |j| j["name"] = json!("a job of no file"));
+    assert_eq!(chain(&r).last().unwrap().0, first);
 }
 
 #[test]
@@ -433,14 +540,14 @@ fn lists(run: u64, edit: impl Fn(&mut Value)) -> Fake {
     edit(&mut all);
     let mut f = Fake::default();
     let jobs = all["jobs"].as_array().unwrap().clone();
-    let list = |jobs: Vec<Value>| json!({"total_count": jobs.len(), "jobs": jobs});
     f.json(&format!("{API}/actions/runs/{run}"), all["run"].clone());
-    f.json(
-        &format!("{API}/actions/runs/{run}/jobs?limit=50&page=1"),
-        list(jobs.iter().take(50).cloned().collect()),
-    );
-    let near = all["near"].as_array().unwrap().iter().chain(&jobs).take(50).cloned();
-    f.json(&format!("{API}/actions/jobs?limit=50&page=1"), list(near.collect()));
+    let near: Vec<Value> = all["near"].as_array().unwrap().iter().chain(&jobs).cloned().collect();
+    for (of, all) in [(format!("runs/{run}/jobs"), jobs), ("jobs".into(), near)] {
+        for (n, page) in all.chunks(50).enumerate() {
+            let url = format!("{API}/actions/{of}?limit=50&page={}", n + 1);
+            f.json(&url, json!({"total_count": all.len(), "jobs": page}));
+        }
+    }
     for (path, text) in all["files"].as_object().unwrap() {
         let sha = all["run"]["head_sha"].as_str().unwrap();
         f.file(&format!("{API}/raw/{path}?ref={sha}"), text.as_str().unwrap());
@@ -524,11 +631,20 @@ fn calls_that_nothing_tells_apart_are_not_known() {
             .iter()
             .all(|j| j.needs.as_ref().is_err_and(|w| w.as_str().contains("can't be told")))
     );
+    // It ended with Pitwall, and three calls would be left without a job that ends with them.
+    let plan = r.jobs.iter().find(|j| j.id == 91903).unwrap();
+    assert!(
+        plan.needs
+            .as_ref()
+            .is_err_and(|w| w.as_str().starts_with("which of several calls brought")),
+        "{:?}",
+        plan.needs
+    );
     let [(_, cause)] = chain(&r).try_into().unwrap();
     assert!(cause.starts_with("not known: which of several calls brought"), "{cause}");
     assert_eq!(
         parts(&r),
-        named(&[("NotKnown", 446)]),
+        named(&[("NotKnown", 810)]),
         "the time before such a job is no wait for a machine"
     );
 }
@@ -554,6 +670,8 @@ fn a_job_that_did_not_run_has_the_reason_of_its_own_file() {
         (13148, "installers (Dyno, no publish)", condition),
         (12350, "installers (Dyno, no publish)", condition),
         (12350, "dialog window probe (windows-latest)", condition),
+        // One that it needs was left out too, and its condition lets it run all the same.
+        (12350, "mark the nightly that built every listed installer", condition),
         (12350, "dev-tool-prebuild (windows-latest)", "its condition in ci.yml was not met"),
     ] {
         assert_eq!(why(run, job), expected, "{run}: {job}");
@@ -573,6 +691,17 @@ fn a_job_that_did_not_run_has_the_reason_of_its_own_file() {
     let mut night = with_place(|place| raw(&mut Client::new(&mut lists(12350, |_| {}), SERVER, place.repo, "t"), place, 12350));
     night.scope = plan;
     let r = facts::report(&night);
+    let title = night.run.title.clone();
+    night.run.title = format!("ci [dispatch {}]", new_dispatch_id(&RunKind::Since(6), false));
+    let round = facts::report(&night);
+    night.run.title = title;
+    let job = round
+        .jobs
+        .iter()
+        .find(|j| j.name.as_str() == "dev-tool-prebuild (windows-latest)")
+        .unwrap();
+    let why = "the run was started only for what had failed in run 6";
+    assert_eq!(job.outcome, Outcome::DidNotRun(Ok(why.into())));
     for (name, expected) in [
         ("installers (Dyno, no publish)", condition),
         (
@@ -670,4 +799,95 @@ fn a_machine_whose_clock_is_off_gives_no_times() {
         .unwrap();
     let why = job.waits.as_ref().unwrap_err().as_str();
     assert!(why.starts_with("the machine's clock is -29") && why.ends_with(" s off"), "{why}");
+    let last = |j: &Job| j.last_line.as_ref().unwrap().clone().unwrap().at;
+    assert_eq!(last(job), Err(job.waits.clone().unwrap_err()));
+    let same = right.jobs.iter().find(|j| j.id == job.id).unwrap();
+    assert!(last(same).is_ok(), "control");
+}
+
+/// What a job did after its last step belongs to no step, however long it took.
+#[test]
+fn a_job_that_goes_on_after_its_last_step_gives_that_time_to_no_step() {
+    let longest = |later: &str| {
+        let mut f = server(PASSED, |jobs| {
+            let last = jobs.iter_mut().find(|j| j["id"] == 94593).unwrap();
+            last["completed_at"] = later.into();
+        });
+        let r = ask(&mut f, PASSED);
+        let time = r.time.unwrap();
+        let other = time.parts.iter().find(|p| p.kind == Kind::Other).unwrap();
+        (other.took / S, other.longest_step.clone().unwrap())
+    };
+    let (took, step) = longest("2026-12-29T11:17:25Z");
+    let (later, same) = longest("2026-12-29T11:47:25Z");
+    assert_eq!(later - took, 1800, "control: the time after the steps is in this part");
+    assert_eq!(same, step);
+}
+
+/// How busy the machines were and what the programs did, from the records of the jobs.
+#[test]
+fn a_run_says_how_busy_its_machines_were() {
+    let of = |run| ask(&mut server(run, |_| {}), run);
+    for run in [PASSED, FAILED] {
+        let r = of(run);
+        let curves = r.load.as_ref().unwrap().machines.as_ref().unwrap();
+        assert_eq!(curves.len(), 3, "{run}");
+        for c in curves {
+            assert!(c.most <= *c.all.as_ref().unwrap(), "{c:?}");
+            assert!(c.busy.iter().flatten().all(|b| *b <= c.most), "{c:?}");
+            assert!(c.busy.iter().any(Option::is_some) && c.busy.iter().any(Option::is_none), "{c:?}");
+        }
+    }
+    let r = of(PASSED);
+    let load = r.load.as_ref().unwrap();
+    let curve = &load.machines.as_ref().unwrap()[0];
+    assert_eq!((curve.most, &curve.all, curve.busy.len()), (3167, &Ok(3200), 133));
+    let of_job = |name| load.jobs.iter().find(|l| r.jobs[l.job.0].name.as_str() == name).unwrap();
+    let did = of_job("crate (ubuntu-latest, 1/3)").did.as_ref().unwrap();
+    let busy = did.busy.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!((busy.own, busy.all, busy.seen / S), (213, 3099, 163));
+    assert_eq!(did.least_free, Ok(Some(30_149_705_728)));
+    let cache = did.cache.as_ref().unwrap();
+    assert_eq!((cache.hits, cache.misses, cache.refused), (1761, 0, Some(684)));
+    let quiet = did.quiet.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!((quiet.long / S, quiet.step.as_str()), (1, "Clippy (workspace, every feature)"));
+    let programs = did.programs.as_ref().unwrap().iter().map(|p| (p.name.as_str(), p.took.is_ok()));
+    assert_eq!(
+        programs.collect::<Vec<_>>(),
+        [("cargo", true), ("sccache", true), ("rustc", true), ("other", false)]
+    );
+    assert_eq!(load.warnings, [], "the tests that could not look stand in a section of their own");
+    // Without its records the run still has a report, and each job says why it has no numbers.
+    let mut f = server(PASSED, |_| {});
+    f.error(&format!("{API}/actions/runs/{PASSED}/artifacts?limit=50&page=1"), "HTTP 500");
+    let r = ask(&mut f, PASSED);
+    let load = r.load.as_ref().unwrap();
+    assert_eq!(load.machines, Ok(Vec::new()));
+    assert!(!load.jobs.is_empty() && load.jobs.iter().all(|j| j.did.is_err()), "{:?}", load.jobs);
+}
+
+/// A warning keeps its words and its job, and one about a helper of the settings is told apart.
+#[test]
+fn the_warnings_of_the_logs_are_in_the_report() {
+    let mut f = server(PASSED, |_| {});
+    let log = std::fs::read_to_string(folder(PASSED).join("log-94593.txt")).unwrap();
+    let at = log.split(' ').next().unwrap();
+    let helper = with_place(|place| Ok(place.settings.helpers[0].clone()));
+    f.log(
+        94593,
+        &format!("{at} ::warning::the image is old\n{at} ::warning::{helper} is gone\n{at} ::warning::{helper} is gone\n{log}"),
+    );
+    let r = ask(&mut f, PASSED);
+    let load = r.load.as_ref().unwrap();
+    let said = load.warnings.iter().map(|w| {
+        let jobs: Vec<u64> = w.jobs.iter().map(|j| r.jobs[j.0].id).collect();
+        (w.text.as_str(), w.times, w.helper, jobs)
+    });
+    let mut said: Vec<_> = said.collect();
+    said.sort_by_key(|w| w.2);
+    let gone = format!("{helper} is gone");
+    assert_eq!(
+        said,
+        [("the image is old", 1, false, vec![94593]), (gone.as_str(), 2, true, vec![94593])]
+    );
 }

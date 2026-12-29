@@ -12,7 +12,7 @@
 
 use super::model::Micros;
 use crate::ci_runs::role::Role;
-use crate::shown::{Known, Shown, count};
+use crate::shown::{Known, Shown, count, number};
 
 /// One run, whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +30,8 @@ pub struct Report {
     pub failures: Known<Vec<Failure>>,
     /// What nobody looked at or could read. An error when nobody looked for that.
     pub not_measured: Known<NotMeasured>,
+    /// How busy the machines were, what the programs did, and the warnings.
+    pub load: Known<Load>,
     /// What this machine did for the run.
     pub here: Here,
     /// What it takes to do the run again.
@@ -44,6 +46,8 @@ pub enum RunOutcome {
     Passed,
     /// Every job that ran is good, and this stands beside it.
     PassedBut {
+        /// The run was started for a part of the work: so many jobs passed, and so many were left out.
+        part: Option<(usize, usize)>,
         /// This many tests could not look, as far as it is known.
         blind: usize,
         /// Why there may be more.
@@ -58,25 +62,29 @@ pub enum RunOutcome {
 impl RunOutcome {
     /// The words for it, which stand at the head of the page.
     pub fn words(&self) -> String {
-        let (blind, maybe_more, unexplained) = match self {
+        let (part, blind, maybe_more, unexplained) = match self {
             RunOutcome::Passed => return Outcome::Passed.word().into(),
             RunOutcome::Other(o) => return o.word().into(),
             RunOutcome::PassedBut {
+                part,
                 blind,
                 maybe_more,
                 unexplained,
-            } => (*blind, maybe_more.is_some(), *unexplained),
+            } => (*part, *blind, maybe_more.is_some(), *unexplained),
         };
-        let tests = count(blind, "test", "tests");
         let blind = match (blind, maybe_more) {
             (0, false) => None,
-            (0, true) => Some("how many tests could not look is not known".into()),
-            (_, false) => Some(format!("{tests} could not look")),
-            (_, true) => Some(format!("at least {tests} could not look")),
+            (0, true) => Some("whether every test could check what it is for is not known".into()),
+            (_, false) => Some(could_not_check(blind)),
+            (_, true) => Some(format!("at least {}", could_not_check(blind))),
         };
         // says-none: it counts jobs that the server lists as left out
         let left_out = (unexplained > 0).then(|| format!("why {} did not run is not known", count(unexplained, "job", "jobs")));
-        let mut words = vec![Outcome::Passed.word().to_string()];
+        let passed = part.map(|(passed, left_out)| {
+            let were = if left_out == 1 { "was" } else { "were" };
+            format!("{} passed, {} {were} left out", count(passed, "job", "jobs"), number(left_out))
+        });
+        let mut words = vec![passed.unwrap_or_else(|| Outcome::Passed.word().to_string())];
         words.extend(blind);
         words.extend(left_out);
         words.join(", ")
@@ -90,6 +98,12 @@ impl RunOutcome {
             RunOutcome::Other(o) => o.look(),
         }
     }
+}
+
+/// That so many tests could not check what they are for.
+pub fn could_not_check(tests: usize) -> String {
+    let what = if tests == 1 { "it is" } else { "they are" };
+    format!("{} could not check what {what} for", count(tests, "test", "tests"))
 }
 
 impl Report {
@@ -142,9 +156,13 @@ impl Report {
         // conformance: dropped-error — the reason stands with the job itself; here they are counted
         let left_out = |j: &&Job| j.optional != Ok(true) && matches!(j.outcome, Outcome::DidNotRun(Err(_)));
         let unexplained = self.jobs.iter().filter(left_out).count();
-        match (blind, &maybe_more, unexplained) {
-            (0, None, 0) => RunOutcome::Passed,
+        let real = |is: fn(&Outcome) -> bool| self.jobs.iter().filter(|j| !j.calls && is(&j.outcome)).count();
+        let missing = real(|o| matches!(o, Outcome::DidNotRun(_)));
+        let part = (self.run.asked != Asked::Whole && missing > 0).then(|| (real(|o| *o == Outcome::Passed), missing));
+        match (part, blind, &maybe_more, unexplained) {
+            (None, 0, None, 0) => RunOutcome::Passed,
             _ => RunOutcome::PassedBut {
+                part,
                 blind,
                 maybe_more,
                 unexplained,
@@ -216,11 +234,24 @@ impl Outcome {
             Outcome::Failed => look::FAILED,
             Outcome::NotMeasured => look::NOT_MEASURED,
             Outcome::NotKnown(_) => look::NOT_KNOWN,
-            Outcome::DidNotRun(_) => look::SKIPPED,
+            Outcome::DidNotRun(Ok(_)) => look::SKIPPED,
+            // conformance: dropped-error — the reason stands on the page beside the mark; the mark says that nobody knows whether that is right
+            Outcome::DidNotRun(Err(_)) => look::NOT_KNOWN,
             Outcome::Cancelled => look::CANCELLED,
             Outcome::Open => look::OPEN,
         }
     }
+}
+
+/// Which part of the work a run was started for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    /// All that its plan finds to do.
+    Whole,
+    /// Only what had failed in this run.
+    FailedOf(u64),
+    /// One part, for example one system's.
+    Part,
 }
 
 /// Which run it is.
@@ -242,6 +273,8 @@ pub struct Run {
     pub commit: Shown,
     /// The branch or the tag.
     pub git_ref: Known<Shown>,
+    /// Which part of the work it was started for.
+    pub asked: Asked,
     /// The commit that the plan compared it with; `None` when it was to run everything.
     pub compared_with: Known<Option<Shown>>,
     /// When it was made. Another try keeps the time of the first.
@@ -287,7 +320,7 @@ pub struct Job {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LastLine {
     /// Its time.
-    pub at: Micros,
+    pub at: Known<Micros>,
     /// What it says.
     pub text: Shown,
     /// Why the log is not whole: a test runner began in it and did not end, or its counts name more tests than the log does. `None` when
@@ -440,6 +473,121 @@ pub enum Kind {
     Other,
     /// Nobody could read what was done.
     NotKnown,
+}
+
+/// How busy the machines were, what the programs did, and the warnings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Load {
+    /// The machines, in the order in which they took their first job.
+    pub machines: Known<Vec<Curve>>,
+    /// The jobs that keep a record.
+    pub jobs: Vec<JobLoad>,
+    /// What the jobs warned of, the helpers that did not work first.
+    pub warnings: Vec<Warned>,
+    /// How many more warnings are about a place in the code.
+    pub in_code: usize,
+    /// The jobs that gave them.
+    pub in_code_by: Vec<JobAt>,
+}
+
+/// How many processors of a machine were busy, in hundredths of one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Curve {
+    /// The machine.
+    pub machine: Shown,
+    /// The moment of the first value.
+    pub from: Micros,
+    /// The end of the last one, which can be shorter than the others.
+    pub to: Micros,
+    /// How much time one value stands for.
+    pub every: Micros,
+    /// The values, each an average; `None` where nobody looked.
+    pub busy: Vec<Option<u64>>,
+    /// The most that one reading said.
+    pub most: u64,
+    /// How many the machine has, times 100.
+    pub all: Known<u64>,
+}
+
+/// What the programs of a job did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobLoad {
+    /// The job.
+    pub job: JobAt,
+    /// What they did, or why its record says nothing.
+    pub did: Known<Used>,
+}
+
+/// What the programs of a job did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Used {
+    /// The processors that they had busy; `None` when no step took long enough to look.
+    pub busy: Known<Option<BusyShare>>,
+    /// The least memory that was free, in bytes; `None` as above.
+    pub least_free: Known<Option<u64>>,
+    /// The longest time in which nothing moved; `None` when no program ran.
+    pub quiet: Known<Option<Quiet>>,
+    /// Those with the most processor time, then those of which it is not known.
+    pub programs: Known<Vec<Program>>,
+    /// What was asked of the compile cache; `None` when the job kept no numbers.
+    pub cache: Option<CacheUse>,
+    /// That the system ended some of them because its memory was full.
+    pub killed: Option<Shown>,
+}
+
+/// How many processors were busy, in hundredths of one, on average.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BusyShare {
+    /// With the programs of the job.
+    pub own: u64,
+    /// With everything on the machine.
+    pub all: u64,
+    /// How much time was looked at.
+    pub seen: Micros,
+}
+
+/// A time in which nothing moved: no output, no processor time, nothing read or written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Quiet {
+    /// How long.
+    pub long: Micros,
+    /// In which step.
+    pub step: Shown,
+}
+
+/// The programs of one name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    /// The name.
+    pub name: Shown,
+    /// How many ran.
+    pub count: u64,
+    /// Their processor time, with that of everything they started.
+    pub took: Known<Micros>,
+}
+
+/// What a job asked its compile cache for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheUse {
+    /// So many results came from it.
+    pub hits: u64,
+    /// So many it did not have.
+    pub misses: u64,
+    /// How often it was asked for something that can't be cached; `None` when nobody counted.
+    pub refused: Option<u64>,
+}
+
+/// A warning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Warned {
+    /// Its text.
+    pub text: Shown,
+    /// How often it was said.
+    pub times: usize,
+    /// By which jobs.
+    pub jobs: Vec<JobAt>,
+    /// It says that a helper which makes the run fast did not work.
+    pub helper: bool,
 }
 
 /// Why a job is red on the server. Its [`Outcome`] says whether it failed, could not look, or ended nobody knows how.
@@ -732,7 +880,7 @@ mod tests {
             Outcome::Failed,
             Outcome::NotMeasured,
             Outcome::NotKnown(Shown::default()),
-            Outcome::DidNotRun(Err("no reason".into())),
+            Outcome::DidNotRun(Ok("left out".into())),
             Outcome::Cancelled,
             Outcome::Open,
         ];
@@ -773,6 +921,7 @@ mod tests {
                 title: Err(no()),
                 commit: Shown::default(),
                 git_ref: Err(no()),
+                asked: Asked::Whole,
                 compared_with: Err(no()),
                 created: Ok(1),
                 as_of: 10,
@@ -781,6 +930,7 @@ mod tests {
             chain: Err(no()),
             time: Err(no()),
             failures: Err(no()),
+            load: Err(no()),
             not_measured: Ok(NotMeasured {
                 blind,
                 left_out: Vec::new(),
@@ -848,19 +998,28 @@ mod tests {
             tests: (0..n).map(|_| gap()).collect(),
             maybe_more: more.iter().map(|m| Shown::from(*m)).collect(),
         };
+        const NOBODY_KNOWS: &str = "Passed, whether every test could check what it is for is not known";
         let one_lost = Share { read: 16, of: 17 };
         for (of, logs, words) in [
             (vec![], ALL, "Passed"),
-            (vec![blind(17, &[])], ALL, "Passed, 17 tests could not look"),
-            (vec![blind(1, &[]), blind(0, &[])], ALL, "Passed, 1 test could not look"),
+            (vec![blind(17, &[])], ALL, "Passed, 17 tests could not check what they are for"),
+            (
+                vec![blind(1, &[]), blind(0, &[])],
+                ALL,
+                "Passed, 1 test could not check what it is for",
+            ),
             (
                 vec![blind(2, &[]), blind(1, &["cut"])],
                 ALL,
-                "Passed, at least 3 tests could not look",
+                "Passed, at least 3 tests could not check what they are for",
             ),
-            (vec![blind(0, &["cut"])], ALL, "Passed, how many tests could not look is not known"),
-            (vec![], one_lost, "Passed, how many tests could not look is not known"),
-            (vec![blind(2, &[])], one_lost, "Passed, at least 2 tests could not look"),
+            (vec![blind(0, &["cut"])], ALL, NOBODY_KNOWS),
+            (vec![], one_lost, NOBODY_KNOWS),
+            (
+                vec![blind(2, &[])],
+                one_lost,
+                "Passed, at least 2 tests could not check what they are for",
+            ),
         ] {
             let said = report(vec![job(Outcome::Passed, Ok(false))], of, logs).outcome();
             assert_eq!(said.words(), words);
@@ -869,16 +1028,38 @@ mod tests {
         // Nobody looked for such tests at all.
         let mut nobody = report(vec![job(Outcome::Passed, Ok(false))], Vec::new(), ALL);
         nobody.not_measured = Err("not read".into());
-        assert_eq!(nobody.outcome().words(), "Passed, how many tests could not look is not known");
+        assert_eq!(nobody.outcome().words(), NOBODY_KNOWS);
         nobody.jobs.push(job(Outcome::DidNotRun(Err("no reason".into())), Ok(false)));
         let both = nobody.outcome();
-        assert_eq!(
-            both.words(),
-            "Passed, how many tests could not look is not known, why 1 job did not run is not known"
-        );
+        assert_eq!(both.words(), format!("{NOBODY_KNOWS}, why 1 job did not run is not known"));
         assert_eq!(both.look(), look::NOT_MEASURED);
         let red = report(vec![job(Outcome::Failed, Ok(false))], vec![blind(3, &[])], ALL).outcome();
         assert_eq!(red, RunOutcome::Other(Outcome::Failed));
+    }
+
+    /// Run 12891: a round of the failed jobs, with 5 of 14 jobs.
+    #[test]
+    fn a_run_for_a_part_of_the_work_is_no_whole_pass() {
+        let left_out = || job(Outcome::DidNotRun(Ok("left out".into())), Ok(false));
+        let passed = || job(Outcome::Passed, Ok(false));
+        let ended = |asked, jobs| {
+            let mut r = report(jobs, Vec::new(), ALL);
+            r.run.asked = asked;
+            let ended = r.outcome();
+            (ended.words(), ended.look() == look::PASSED)
+        };
+        for (asked, words, green) in [
+            (Asked::Whole, "Passed", true),
+            (Asked::FailedOf(6), "2 jobs passed, 1 was left out", false),
+            (Asked::Part, "2 jobs passed, 1 was left out", false),
+        ] {
+            assert_eq!(
+                ended(asked, vec![passed(), passed(), left_out()]),
+                (words.into(), green),
+                "{asked:?}"
+            );
+        }
+        assert_eq!(ended(Asked::Part, vec![passed()]), ("Passed".into(), true), "it left nothing out");
     }
 
     #[test]
@@ -901,6 +1082,12 @@ mod tests {
         );
         assert_eq!(ended(vec![skipped()]), Err("none of its jobs ran".into()));
         assert_eq!(ended(Vec::new()), Err("none of its jobs ran".into()));
+    }
+
+    #[test]
+    fn a_job_that_did_not_run_looks_unknown_when_nobody_knows_why() {
+        assert_eq!(Outcome::DidNotRun(Ok("left out".into())).look(), look::SKIPPED);
+        assert_eq!(Outcome::DidNotRun(Err("no reason".into())).look(), look::NOT_KNOWN);
     }
 
     #[test]

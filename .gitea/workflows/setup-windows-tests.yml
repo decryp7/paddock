@@ -26,6 +26,10 @@ on:
         default: ""
   workflow_call:
     inputs:
+      called:
+        description: "Always true here, and not set by any caller: the run that calls this workflow has a page of its own, so no second one is made"
+        type: boolean
+        default: true
       rehearsal:
         description: "Called by a rehearsal of a tag (tag-rehearsal.yml): its steps are not recorded, as on the tag"
         type: boolean
@@ -52,6 +56,19 @@ env:
   DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
 
 jobs:
+  # The page of this run: the last job, written first so that its line stands on top of the summary. See run-page.yml.
+  run-page:
+    name: run page
+    needs: [setup-windows-tests]
+    if: ${{ always() && inputs.called != true }}
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.gitea/workflows/run-page.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
   setup-windows-tests:
     name: paddock-setup Windows tests (confined)
     runs-on: windows-latest

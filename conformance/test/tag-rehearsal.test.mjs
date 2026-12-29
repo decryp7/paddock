@@ -200,9 +200,11 @@ test('tag-rehearsal.yml: a dispatch only (decision 549: no schedule), main only,
   assert.doesNotMatch(code, /contents: write/);
   // the only secrets read are the dev tool's read token (BUILD_INPUTS_TOKEN) and the compile cache's key pair (C141, rule 79): no release credential
   assert.deepEqual([...new Set([...code.matchAll(/secrets\.([A-Z0-9_]+)/g)].map((m) => m[1]))].sort(), ['BUILD_INPUTS_TOKEN', 'PADDOCK_SCCACHE_S3_ACCESS_KEY_ID', 'PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY']);
-  // a job passes no secrets block, except the Windows tests of paddock-setup, which passes the dev tool's read token and the compile cache's key (C141)
+  // a job passes no secrets block, except the Windows tests of paddock-setup, which passes the dev tool's read token and the compile cache's key (C141),
+  // and the job that makes the run's page, which passes that read token alone
   for (const id of Object.keys(rehearsal.jobs)) {
     if (id === 'rehearse-setup-windows-tests') assert.deepEqual(Object.keys(rehearsal.jobs[id].secrets), ['BUILD_INPUTS_TOKEN', 'PADDOCK_SCCACHE_S3_ACCESS_KEY_ID', 'PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY']);
+    else if (id === 'run-page') assert.deepEqual(rehearsal.jobs[id].secrets, { BUILD_INPUTS_TOKEN: '${{ secrets.BUILD_INPUTS_TOKEN }}' });
     else assert.equal(rehearsal.jobs[id].secrets, undefined, `${id} passes no secrets block`);
   }
 });

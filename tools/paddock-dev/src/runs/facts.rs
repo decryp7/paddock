@@ -2,25 +2,30 @@
 //! The [`Report`] of one run from what was read of it ([`Raw`]). Pure: it asks nothing and reads no clock.
 
 use super::dev_waits::{self, Did, On, Waited};
+use super::load;
 use super::log::{Ending, RedRun, stamped};
 use super::machines::AtRed;
 use super::model::Micros;
 use super::needs::{Files, Row, Said};
 use super::page;
-use super::repeat::{self, Versions};
+use super::programs::JobPrograms;
+use super::repeat;
 use super::report::{
-    Blind, Cause, Chain, Counted, Failure, Gap, Here, Holder, Job, JobAt, Kind, LastLine, LeftOut, Link, Machine, NotMeasured, OtherWork,
-    Outcome, Repeat, Report, Run, Share, Step, Time, TimePart, Wait, WaitedFor,
+    Asked, Blind, BusyShare, CacheUse, Cause, Chain, Counted, Curve, Failure, Gap, Here, Holder, Job, JobAt, JobLoad, Kind, LastLine,
+    LeftOut, Link, Load, Machine, NotMeasured, OtherWork, Outcome, Program, Quiet, Repeat, Report, Run, Share, Step, Time, TimePart, Used,
+    Wait, WaitedFor, Warned,
 };
 use super::schedule;
 use super::step_begin;
+use super::warnings;
 use super::worklog::{self, Kinds, Span};
 use crate::ci_runs::client::{JobTimes, ListedJob, RunInfo, WholeJob};
 use crate::ci_runs::job_record::RECORD_STEP;
-use crate::ci_runs::step::looks::{Blinds, blinds};
+use crate::ci_runs::step::looks::{Blinds, blinds, warns};
 use crate::job_outcome::JobOutcome;
 use crate::run_scope::Declared;
 use crate::shown::{Known, Shown, log_text, safe};
+use paddock_cli::outcome::Measured;
 use paddock_run::mask::Secrets;
 use regex::Regex;
 use std::collections::BTreeMap;
@@ -49,8 +54,10 @@ pub(super) struct Raw {
     pub red: Result<RedRun, String>,
     /// How the machines were while its tests failed, for each red job.
     pub machines: Result<Vec<Vec<AtRed>>, String>,
-    /// The tools of each job that ran, from its record; or why that was not read, for the job or for all.
-    pub records: Result<BTreeMap<u64, Result<Versions, String>>, String>,
+    /// The record of each job that ran, or why it was not read, for the job or for all.
+    pub records: Result<BTreeMap<u64, Result<JobPrograms, String>>, String>,
+    /// Words of a warning about a helper that should work, in lower case.
+    pub helpers: Vec<String>,
     /// What its plan chose; `None` when it kept none.
     pub scope: Result<Option<Declared>, String>,
     /// The first line of the commit; `None` when the server has no such commit.
@@ -80,6 +87,8 @@ pub(super) struct Digest {
     pub clock_off: Option<Micros>,
     /// Why it is not whole, when it shows that.
     pub cut: Option<String>,
+    /// Its lines that are warnings.
+    pub warned: Vec<String>,
     /// Its tests that could not look.
     pub blinds: Blinds,
     /// How many tests its test runs ran and left out; `None` when no test run has a sum.
@@ -106,6 +115,7 @@ pub(super) fn digest(log: &str, job: &JobTimes, kinds: &Kinds) -> Digest {
         }
     }
     let with_steps = step_begin::put_in(lines.clone(), &step_begin::worked(&job.steps));
+    let blinds = blinds(log);
     Digest {
         work: worklog::spans(&with_steps.lines, kinds, start, end),
         steps: with_steps.steps,
@@ -118,7 +128,12 @@ pub(super) fn digest(log: &str, job: &JobTimes, kinds: &Kinds) -> Digest {
             Some(first - start).filter(|off| off.abs() > CLOCK)
         }),
         cut: crate::ci_runs::logfind::read(log).broken,
-        blinds: blinds(log),
+        // The page names the tests that could not look in a section of their own.
+        warned: warnings::lines(log)
+            .into_iter()
+            .filter(|l| blinds.tests.is_empty() || !warns(l))
+            .collect(),
+        blinds,
         tests,
     }
 }
@@ -148,6 +163,12 @@ pub(super) fn ran(j: &WholeJob) -> bool {
     j.timed.outcome != JobOutcome::Skipped && !j.times.is_caller() && !j.timed.never_ran() && j.times.started.is_some()
 }
 
+/// Why a job that ran has no place in the schedule: its start or its machine is missing.
+fn lost(job: &Job) -> Option<Shown> {
+    let started = job.started.as_ref().err();
+    started.or(job.machine.as_ref().err()).cloned()
+}
+
 /// The job as the reader of the workflow files takes it.
 pub(super) fn row(j: &WholeJob) -> Row<'_> {
     Row {
@@ -155,6 +176,7 @@ pub(super) fn row(j: &WholeJob) -> Row<'_> {
         name: &j.times.name,
         created: j.times.created,
         ended: j.times.completed,
+        runs: ran(j) && j.times.completed.is_none(),
         calls: j.times.is_caller(),
     }
 }
@@ -169,6 +191,7 @@ pub(super) fn report(raw: &Raw) -> Report {
         time: Err("it is not worked out yet".into()),
         failures: f.failures(),
         not_measured: Ok(f.not_measured()),
+        load: Ok(f.load()),
         here: Here::NotAsked,
         repeat: Ok(f.repeat()),
     };
@@ -256,6 +279,7 @@ impl<'a> Facts<'a> {
             commit: self.safe(&r.head_sha),
             // says-none: the server answered, and its answer lacks this
             git_ref: named(branch, "the server names no branch"),
+            asked: repeat::asked(r),
             compared_with: match &self.raw.scope {
                 Ok(Some(d)) => match &d.base {
                     Some(base) => Ok(Some(self.safe(base))),
@@ -319,7 +343,11 @@ impl<'a> Facts<'a> {
         if let Some(plan) = plan
             && !plan.expected.contains_key(name)
         {
-            return Ok("the plan left it out: the change does not reach it".into());
+            return Ok(match repeat::asked(&self.raw.run) {
+                Asked::Whole => "the plan left it out: the change does not reach it".into(),
+                Asked::FailedOf(run) => self.safe(&format!("the run was started only for what had failed in run {run}")),
+                Asked::Part => "the run was started for a part of the work".into(),
+            });
         }
         let needs = match &self.said[i].needs {
             Ok(needs) => needs,
@@ -383,7 +411,7 @@ impl<'a> Facts<'a> {
                 let d = d?;
                 let (at, text) = d.last.as_ref()?;
                 Some(LastLine {
-                    at: *at,
+                    at: self.clock(d).map(|()| *at),
                     text: log_text(&self.raw.secrets, text),
                     cut: d.cut.as_ref().map(|why| log_text(&self.raw.secrets, why)),
                 })
@@ -426,11 +454,15 @@ impl<'a> Facts<'a> {
         }
     }
 
+    /// The times of a log are those of its machine.
+    fn clock(&self, d: &Digest) -> Known<()> {
+        let off = |off: Micros| Err(self.safe(&format!("the machine's clock is {} s off", off / 1_000_000)));
+        d.clock_off.map_or(Ok(()), off)
+    }
+
     fn waits(&self, i: usize) -> Known<Vec<Wait>> {
         let Some(d) = self.of_log(i)? else { return Ok(Vec::new()) };
-        if let Some(off) = d.clock_off {
-            return Err(self.safe(&format!("the machine's clock is {} s off", off / 1_000_000)));
-        }
+        self.clock(d)?;
         let wait = |w: &Waited| Wait {
             from: w.from,
             to: if w.said {
@@ -535,9 +567,12 @@ impl<'a> Facts<'a> {
         let first_failure = own().filter(failed).min_by_key(|i| self.all[*i].end);
         let last = first_failure.or_else(|| own().max_by_key(|i| self.all[*i].end));
         let last = last.ok_or("none of its jobs ran")?;
+        if let Some(why) = self.may_be_another(jobs, first_failure, last) {
+            return Err(why);
+        }
         let mut links = Vec::new();
         for link in schedule::chain_to(&self.all, last).into_iter().rev() {
-            let (cause, goes_on) = self.cause(&link);
+            let (cause, goes_on) = self.cause(jobs, &link);
             links.push(Link {
                 job: JobAt(link.job),
                 cause,
@@ -553,12 +588,44 @@ impl<'a> Facts<'a> {
         })
     }
 
+    /// Why a job that the schedule lacks, or of which it is not known whether it counts, may have failed before `first` or ended after `last`.
+    /// Every end is known here, or there would be no chain.
+    fn may_be_another(&self, jobs: &[Job], first: Option<usize>, last: usize) -> Option<Shown> {
+        let end = |i: usize| self.raw.jobs[i].times.completed;
+        let before = |i: usize| first.is_none_or(|first| end(i) <= end(first));
+        let why = |i: usize| -> Option<Shown> {
+            let job = &jobs[i];
+            if job.calls || job.optional == Ok(true) && job.outcome == Outcome::Failed {
+                return None;
+            }
+            match &job.outcome {
+                Outcome::Failed if before(i) => match &job.optional {
+                    Err(why) => Some(["it failed, and whether it may is not known: ".into(), why.clone()].into()),
+                    Ok(_) => lost(job),
+                },
+                Outcome::NotKnown(why) if first.is_some() && before(i) => {
+                    Some(["it may have failed first, for how it ended is not known: ".into(), why.clone()].into())
+                }
+                _ if first.is_none() && end(i) >= end(last) => lost(job),
+                _ => None,
+            }
+        };
+        (0..jobs.len()).find_map(|i| Some([jobs[i].name.clone(), ": ".into(), why(i)?].into()))
+    }
+
     /// Why a job of the chain did not begin earlier, and whether the chain goes on behind it.
-    fn cause(&self, link: &schedule::Link) -> (Cause, bool) {
+    fn cause(&self, jobs: &[Job], link: &schedule::Link) -> (Cause, bool) {
         let i = link.job;
         let job = &self.all[i];
         if let Err(why) = &self.said[i].needs {
             return (Cause::NotKnown(self.safe(why)), false);
+        }
+        // One that it needs and that the schedule lacks may be the one that it waited for.
+        let end = |k: usize| self.raw.jobs[k].times.completed;
+        let known = job.needs.iter().map(|k| end(*k)).max().flatten();
+        let missing = |k: &usize| Some([jobs[*k].name.clone(), ": ".into(), lost(&jobs[*k]).filter(|_| end(*k) >= known)?].into());
+        if let Some(why) = self.said[i].needs.iter().flatten().find_map(missing) {
+            return (Cause::NotKnown(why), false);
         }
         // What it needs belongs to the earlier try: nothing of this one came before it.
         let needed = job.needs.iter().map(|n| self.all[*n].end).max();
@@ -676,7 +743,7 @@ impl<'a> Facts<'a> {
             let of = |j: &'a WholeJob| {
                 let machine = j.times.runner.as_deref()?;
                 let read = records.get(&j.times.id)?;
-                Some((machine, read.clone().unwrap_or_else(Err)))
+                Some((machine, read.as_ref().map_err(Clone::clone).and_then(|r| r.tools.clone())))
             };
             self.raw.jobs.iter().filter_map(of).collect()
         });
@@ -687,6 +754,129 @@ impl<'a> Facts<'a> {
             tools.map_err(String::as_str),
             &self.raw.secrets,
         )
+    }
+
+    /// The jobs that ran and keep a record of their programs, and those that keep none.
+    fn keep_a_record(&self) -> (Vec<usize>, Vec<usize>) {
+        let keeps = |j: &WholeJob| j.times.steps.iter().any(|s| s.name == RECORD_STEP);
+        (0..self.raw.jobs.len())
+            .filter(|i| ran(&self.raw.jobs[*i]))
+            .partition(|i| keeps(&self.raw.jobs[*i]))
+    }
+
+    /// The record of a job that keeps one.
+    fn record(&self, i: usize) -> Result<&JobPrograms, Shown> {
+        let all = self.raw.records.as_ref().map_err(|why| self.safe(why))?;
+        match all.get(&self.raw.jobs[i].times.id) {
+            Some(record) => record.as_ref().map_err(|why| self.safe(why)),
+            // says-none: this program asked for the records of the jobs that it knew then
+            None => Err("it was not asked for".into()),
+        }
+    }
+
+    /// How busy the machines were, what the programs did, and the warnings.
+    fn load(&self) -> Load {
+        let (keep, _) = self.keep_a_record();
+        let jobs = keep.iter().map(|i| JobLoad {
+            job: JobAt(*i),
+            did: self.record(*i).map(|r| self.did(r)),
+        });
+        let names: Vec<String> = (0..self.raw.jobs.len()).map(|i| i.to_string()).collect();
+        // conformance: dropped-error — "Not measured" counts the logs that could not be read, and each job has the reason
+        let logs = (0..names.len()).filter_map(|i| Some((names[i].as_str(), self.of_log(i).ok()??.warned.clone())));
+        let (found, places) = warnings::collect(logs, &self.raw.helpers);
+        let at = |of: &[String]| of.iter().filter_map(|n| names.iter().position(|m| m == n)).map(JobAt).collect();
+        Load {
+            machines: self.curves(&keep),
+            jobs: jobs.collect(),
+            warnings: found
+                .iter()
+                .map(|w| Warned {
+                    text: self.safe(&w.text),
+                    times: w.times,
+                    jobs: at(&w.jobs),
+                    helper: w.helper,
+                })
+                .collect(),
+            in_code: places.count,
+            in_code_by: at(&places.jobs),
+        }
+    }
+
+    fn did(&self, record: &JobPrograms) -> Used {
+        let of = load::did(record);
+        Used {
+            busy: self.measured(of.busy, |b| {
+                b.map(|b| BusyShare {
+                    own: b.own,
+                    all: b.all,
+                    seen: b.seen,
+                })
+            }),
+            least_free: self.measured(of.least_free, |b| b),
+            quiet: self.measured(of.quiet, |q| {
+                q.map(|(long, step)| Quiet {
+                    long,
+                    step: self.safe(&step),
+                })
+            }),
+            programs: self.measured(of.programs, |all| {
+                let one = |p: load::Program| Program {
+                    name: self.safe(&p.name),
+                    count: p.count,
+                    took: self.measured(p.took, |t| t),
+                };
+                all.into_iter().map(one).collect()
+            }),
+            cache: record.cache.map(|c| CacheUse {
+                hits: c.hits,
+                misses: c.misses,
+                refused: c.refused,
+            }),
+            killed: record.out_of_memory.as_deref().map(|k| self.safe(k)),
+        }
+    }
+
+    fn measured<T, U>(&self, value: Measured<T>, then: impl FnOnce(T) -> U) -> Known<U> {
+        match value {
+            Measured::Value(v) => Ok(then(v)),
+            Measured::Not(why) => Err(self.safe(why.as_str())),
+        }
+    }
+
+    /// The curve of each machine whose jobs have readings, over the time of the run.
+    fn curves(&self, keep: &[usize]) -> Known<Vec<Curve>> {
+        let from = micros(&self.raw.run.created_at).ok_or_else(|| Shown::from("the server gives no time of the run"))?;
+        let open = self.outcomes.contains(&Outcome::Open);
+        let last = self.raw.jobs.iter().filter_map(|j| j.times.completed).max();
+        let to = if open { Some(self.raw.now) } else { last }.unwrap_or(from).max(from + 1);
+        let mut of: Vec<(&str, Vec<&JobPrograms>)> = Vec::new();
+        for i in keep {
+            // conformance: dropped-error — a job without a machine or a record adds nothing, and its own lines have the reason
+            let (Some(machine), Ok(record)) = (&self.raw.jobs[*i].times.runner, self.record(*i)) else {
+                continue;
+            };
+            match of.iter_mut().find(|(m, _)| m == machine) {
+                Some((_, all)) => all.push(record),
+                None => of.push((machine, vec![record])),
+            }
+        }
+        let curve = |(machine, records): (&str, Vec<&JobPrograms>)| {
+            let busy = load::busy(&records, from, to)?;
+            Some(Curve {
+                machine: self.safe(machine),
+                from,
+                to,
+                every: load::every(to - from),
+                busy: busy.values,
+                most: busy.most,
+                all: busy
+                    .cores
+                    .map(|n| n.saturating_mul(100))
+                    .ok_or_else(|| "its records do not say it".into()),
+            })
+        };
+        Ok(of.into_iter().filter_map(curve).collect())
     }
 
     fn not_measured(&self) -> NotMeasured {
@@ -721,10 +911,7 @@ impl<'a> Facts<'a> {
                 });
             }
         }
-        let keeps = |j: &WholeJob| j.times.steps.iter().any(|s| s.name == RECORD_STEP);
-        let (keep, none): (Vec<usize>, Vec<usize>) = (0..self.raw.jobs.len())
-            .filter(|i| ran(&self.raw.jobs[*i]))
-            .partition(|i| keeps(&self.raw.jobs[*i]));
+        let (keep, none) = self.keep_a_record();
         out.unrecorded = none.into_iter().map(JobAt).collect();
         out.records.of = keep.len();
         match &self.raw.records {

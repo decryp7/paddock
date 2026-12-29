@@ -32,6 +32,21 @@ fn said(line: &str) -> Option<&str> {
     Some(text.trim()).filter(|t| !t.is_empty())
 }
 
+/// The lines of a log that are warnings. One that ends with a colon says the rest in the line below it, and gets that line.
+pub fn lines(log: &str) -> Vec<String> {
+    let mut lines = log.lines().map(crate::log_text::plain).peekable();
+    let mut out = Vec::new();
+    while let Some(line) = lines.next() {
+        let Some(text) = said(&line) else { continue };
+        let goes_on = text.ends_with(':');
+        match lines.peek().filter(|below| goes_on && said(below).is_none()) {
+            Some(below) => out.push(format!("{} {}", line.trim_end(), below.trim())),
+            None => out.push(line),
+        }
+    }
+    out
+}
+
 /// Whether a warning is a check's finding about a place in the code (`src/a.rs:12: ...`): the check that said it is where it is read.
 fn of_a_place(text: &str) -> bool {
     let mut parts = text.split(':');

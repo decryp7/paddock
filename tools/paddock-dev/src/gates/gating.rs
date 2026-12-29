@@ -1110,6 +1110,36 @@ mod tests {
             let found = ask(&part, &check(Kind::Action, action));
             assert!(found.gated.is_empty() && found.report_only == branch, "{action}: {found:?}");
         }
+        // The same with the job in a workflow of its own, which the last job of the run calls.
+        let calls = |last: &str| {
+            let ci = format!(
+                "on:\n  pull_request:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n  last:\n    needs: [a]\n{last}    uses: ./.gitea/workflows/page.yml\n"
+            );
+            let page = "on:\n  workflow_call:\njobs:\n  page:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.gitea/actions/page\n      - run: node conformance/test/b.test.mjs\n";
+            world(
+                &[
+                    (".gitea/workflows/ci.yml", &ci),
+                    (".gitea/workflows/page.yml", page),
+                    (".gitea/actions/page/action.yml", &check_it),
+                ],
+                &[],
+                &[("conformance/test/a.test.mjs", ""), ("conformance/test/b.test.mjs", "")],
+            )
+        };
+        let page = calls("    continue-on-error: true\n");
+        for used in [".gitea/actions/page", ".gitea/workflows/page.yml"] {
+            assert!(page.model.reporting.contains(used), "{used}");
+        }
+        assert!(page.model.actions.is_empty() && page.model.called.is_empty());
+        for file in ["conformance/test/a.test.mjs", "conformance/test/b.test.mjs"] {
+            let found = ask(&page, &check(Kind::Script, file));
+            assert!(found.gated.is_empty() && found.report_only == branch, "{file}: {found:?}");
+        }
+        let fatal = calls("");
+        assert!(fatal.model.reporting.is_empty());
+        let mut called = check(Kind::Workflow, "workflow:page.yml");
+        called.file = Some(".gitea/workflows/page.yml".into());
+        assert_eq!(ask(&fatal, &called).gated, branch);
         let graded = ask_of("    needs: [a, b]\n");
         assert_eq!(ask(&graded, &check(Kind::Action, "action:page")).gated, branch);
         assert!(graded.model.reporting.is_empty());

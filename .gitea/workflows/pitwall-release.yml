@@ -43,6 +43,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The page of this run: the last job, written first so that its line stands on top of the summary. See run-page.yml.
+  run-page:
+    name: run page
+    needs: [plan, gates, installers, setup-windows-tests, release, verdict]
+    if: always()
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.gitea/workflows/run-page.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
   # Runs the rest only when the change reaches Pitwall; a push to main whose commit carries a pitwall-v* tag is covered by
   # the tag run.
   plan:
@@ -166,6 +179,10 @@ jobs:
     name: paddock-setup Windows tests
     needs: [plan]
     if: ${{ needs.plan.outputs.run == 'true' && startsWith(github.ref, 'refs/tags/pitwall-v') }}
+    # `actions: read` is asked by the job of its page, which only makes one in a run of its own.
+    permissions:
+      contents: read
+      actions: read
     uses: ./.gitea/workflows/setup-windows-tests.yml
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}

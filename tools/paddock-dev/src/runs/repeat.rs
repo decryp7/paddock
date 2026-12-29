@@ -1,7 +1,7 @@
 // ci-runs-reader: takes the client's type of a run; it asks no server
 //! What it takes to do a run again: the command, and the programs that each machine worked with. Pure.
 
-use super::report::{Repeat, Tools};
+use super::report::{Asked, Repeat, Tools};
 use crate::ci_runs::client::RunInfo;
 use crate::ci_runs::dispatch::{DispatchTag, RunKind};
 use crate::ci_runs::role::{self, Role};
@@ -29,6 +29,16 @@ pub(super) fn of(
             .map(|c| safe(secrets, &c))
             .map_err(|why| safe(secrets, &why)),
         tools: tools.map(|t| machines(t, secrets)).map_err(|why| safe(secrets, why)),
+    }
+}
+
+/// Which part of the work the run was started for, as far as its title says.
+pub(super) fn asked(run: &RunInfo) -> Asked {
+    match DispatchTag::of_title(&run.title).map(|tag| tag.kind) {
+        // A trial is compared with a commit, and does all that this comparison finds.
+        None | Some(RunKind::Full | RunKind::Member) => Asked::Whole,
+        Some(RunKind::Since(first)) => Asked::FailedOf(first),
+        Some(RunKind::Part) => Asked::Part,
     }
 }
 
@@ -156,6 +166,15 @@ mod tests {
     /// The title that the dispatcher gives a run of this kind; `true` for a landing's.
     fn title((kind, landing): &(RunKind, bool)) -> String {
         format!("ci.yml [dispatch {}]", new_dispatch_id(kind, *landing))
+    }
+
+    #[test]
+    fn a_title_says_for_which_part_of_the_work_the_run_was_started() {
+        let of = |kind| asked(&run(&title(&(kind, false)), "feat/a"));
+        assert_eq!(of(RunKind::Since(13)), Asked::FailedOf(13));
+        assert_eq!([of(RunKind::Full), of(RunKind::Member)], [Asked::Whole; 2]);
+        assert_eq!(of(RunKind::Part), Asked::Part);
+        assert_eq!(asked(&run("a title of the server", "main")), Asked::Whole);
     }
 
     /// 33 of the recorded runs say `member`, and all of these are trials.

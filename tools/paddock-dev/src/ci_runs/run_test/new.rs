@@ -6,8 +6,7 @@
 //! A test is named by its workspace, test binary and path inside the binary (module path from the file path and the `mod` blocks, then
 //! the name), never by its bare name: `generated_typescript_is_current` exists 24 times in `crates`. It is new when its file at the head
 //! holds a path the same file at the base lacks and no other changed file of the same workspace and binary lost the bare name (a move).
-//! Limits: `#[path]` modules and a `mod` declared in a file of another folder are not seen (nextest's list then says whether the system built
-//! it). A changed item macro call in test code (a file under `tests/`, a `#[cfg(test)]` module: `limit_cases!`, `model_test!`, `proptest!`,
+//! A file that a `#[path]` brings in has its place from that line ([`super::mounts`]). A changed item macro call in test code (a file under `tests/`, a `#[cfg(test)]` module: `limit_cases!`, `model_test!`, `proptest!`,
 //! whatever its text holds), or elsewhere one that holds a test attribute, may make tests, and their names stand nowhere in the code. So
 //! every test of its module that the code doesn't name is run with it, on Linux and Windows. In a crate's root that would be the whole crate:
 //! there the command ends "not measured: a changed macro call .. that may make tests", exit 6, even when everything else is green. Only
@@ -22,6 +21,7 @@
 //! test of a changed file, a move and every script test. No test changed at all exits 0; changed test files with nothing new exit 6.
 
 use super::clean_up;
+use super::mounts::Mounts;
 use super::work::{self, Before, Id, Work};
 use super::{CouldNotLook, Os, RunReport, RunTestArgs, StressLog, Verdict};
 use crate::git::Git;
@@ -54,8 +54,8 @@ pub struct NewTest {
     /// `Some`: not one test but all that a macro call makes in the module that `path` names (`module::*`). Their names stand nowhere in the
     /// code, so these are the tests that it does name there, and any other in that module is one of the macro's.
     pub made_beside: Option<Vec<String>>,
-    /// It tests code that deletes or ends things ([`super::clean_up`]).
-    pub clean_up: bool,
+    /// Why it never runs on the user's own Mac ([`super::clean_up`]); `None`: it may.
+    pub off_mac: Option<&'static str>,
 }
 
 /// What makes a test "unchanged": its attributes (a doc comment aside), signature and block as tokens, so a reformatted or recommented
@@ -215,9 +215,9 @@ pub(super) fn rust_tests(text: &str, module: &str, test_code: bool) -> Result<(V
     Ok((out, macros))
 }
 
-/// Where a file's tests run: workspace folder, test binary id and the file's module path; `None` for a file that is no unit or integration
+/// Where a file's tests run, by where it lies ([`Mounts::locate`] is the one to ask): workspace folder, test binary id and module path; `None` for a file that is no unit or integration
 /// test source (a bench, an example, a build script).
-pub(super) fn locate(git: &Git, rev: &str, path: &str) -> Result<Option<(String, String, String)>, String> {
+pub(super) fn by_path(git: &Git, rev: &str, path: &str) -> Result<Option<(String, String, String)>, String> {
     let (mut dir, mut package) = (path.rsplit_once('/').map_or("", |(d, _)| d), None::<(String, &str, toml::Table)>);
     while !dir.is_empty() {
         if let Some(t) = git
@@ -313,16 +313,17 @@ struct Changed {
     place: (String, String),
     before: Vec<Placed>,
     after: Vec<Placed>,
-    /// Of each of `after`: whether it tests code that deletes or ends things.
-    clean_up: Vec<bool>,
+    /// Of each of `after`: why it never runs on the user's own Mac.
+    off_mac: Vec<Option<&'static str>>,
 }
 
 /// The tests the branch adds between `base` and `head`, and what it leaves out.
 pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
     let (mut found, mut files) = (Found::default(), Vec::new());
+    let mounts = Mounts::read(git, head)?;
     for p in git.changed_paths(base, head)? {
         if p.ends_with(".rs") {
-            let place = locate(git, head, &p)?.or(locate(git, base, &p)?);
+            let place = mounts.locate(git, head, &p)?.or(by_path(git, base, &p)?);
             let module = place.as_ref().map_or(String::new(), |l| l.2.clone());
             // A file under a `tests/` folder is test code whatever it holds.
             let in_tests_dir = p.split('/').any(|c| c == "tests");
@@ -348,8 +349,8 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
                 }
             }
             let acts = !after.is_empty() || !modules.is_empty();
-            let acts = acts && clean_up::by_code(&|p| git.text_at(head, p), &p);
-            let is_clean_up = |module: &str| acts || clean_up::by_name(&p, module);
+            let acts = acts && clean_up::by_code(&mounts, &|p| git.text_at(head, p), &p);
+            let off_mac = |module: &str| clean_up::why(&mounts, &p, module, || acts);
             for (module, (ws, binary, _)) in modules.into_iter().zip(place.iter().cycle()) {
                 let star = if module.is_empty() {
                     "*".to_string()
@@ -363,15 +364,15 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
                     file: p.clone(),
                     on: SYSTEMS.iter().map(|o| o.input()).collect(),
                     made_beside: Some(after.iter().map(|t| t.0.clone()).collect()),
-                    clean_up: is_clean_up(module),
+                    off_mac: off_mac(module),
                 });
             }
             match place {
                 _ if before.is_empty() && after.is_empty() => {}
                 Some((ws, binary, _)) => files.push(Changed {
-                    clean_up: after
+                    off_mac: after
                         .iter()
-                        .map(|t| is_clean_up(t.0.rsplit_once("::").map_or("", |(m, _)| m)))
+                        .map(|t| off_mac(t.0.rsplit_once("::").map_or("", |(m, _)| m)))
                         .collect(),
                     path: p.clone(),
                     place: (ws, binary),
@@ -404,7 +405,7 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
         .collect();
     for (i, f) in files.iter().enumerate() {
         let mut left = 0;
-        for ((path, on, body), clean_up) in f.after.iter().zip(&f.clean_up) {
+        for ((path, on, body), off_mac) in f.after.iter().zip(&f.off_mac) {
             let earlier = f.before.iter().find(|b| b.0 == *path);
             // Unchanged: the same fingerprint and no system added (a `cfg` that rules out fewer brings the test to a new system).
             if earlier.is_some_and(|b| b.2 == *body && on.iter().all(|os| b.1.contains(os))) {
@@ -426,7 +427,7 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
                     file: f.path.clone(),
                     on: on.clone(),
                     made_beside: None,
-                    clean_up: *clean_up,
+                    off_mac: *off_mac,
                 });
             }
         }
@@ -1281,7 +1282,7 @@ pub(super) mod tests {
             file: "ws/a/src/t.rs".into(),
             on: on.to_vec(),
             made_beside: None,
-            clean_up: false,
+            off_mac: None,
         }
     }
 

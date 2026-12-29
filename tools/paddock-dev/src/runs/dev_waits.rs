@@ -1,5 +1,6 @@
-//! What our own `./dev` writes into a job's log while it waits for another job of the same machine or for room on it, and what the job that it
-//! waited for writes. Pure: the lines come with their times. The words are those of the script `dev` and of `paddock_run::room`; tests compare them.
+//! What our own `./dev` writes into a job's log while it waits for another job of the same machine or for room on it, what the job that it
+//! waited for writes, and what cargo writes when another cargo has its package cache. Pure: the lines come with their times. Our own words are
+//! those of the script `dev` and of `paddock_run::room`; tests compare them.
 
 use super::model::Micros;
 use regex::Regex;
@@ -22,7 +23,7 @@ pub struct Waited {
     pub from: Micros,
     /// When it was over: the log says so, or it is the next line that is not about the wait.
     pub to: Micros,
-    /// The log says when it was over.
+    /// `to` is given as the end. Of cargo's wait it is the latest one, and the words of the wait say so.
     pub said: bool,
     /// What for.
     pub on: On,
@@ -52,6 +53,13 @@ static ROOM: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^run: (.+?)
 static ROOM_OVER: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^(?:::warning::)?run: (.+?) (?:waited (\d+) s for room\b|no room after (\d+) s: )").ok());
 
+/// Cargo says when it begins to wait, and never when that is over.
+static CARGO: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^\s*Blocking waiting for file lock on package cache$").ok());
+/// What the page says of it, after "was".
+const PACKAGE_CACHE: &str = "using cargo's package cache (at most so long: cargo does not say when it was free)";
+/// Cargo asks for it many times in a build, and most answers come at once.
+const LEAST: Micros = 1_000_000;
+
 fn word(pattern: &LazyLock<Option<Regex>>, line: &str, nth: usize) -> Option<String> {
     Some(pattern.as_ref()?.captures(line)?.get(nth)?.as_str().to_string())
 }
@@ -60,6 +68,7 @@ fn word(pattern: &LazyLock<Option<Regex>>, line: &str, nth: usize) -> Option<Str
 pub fn waits(lines: &[(Micros, String)], end: Micros) -> Vec<Waited> {
     let mut out = for_others(lines, end);
     out.extend(for_room(lines, end));
+    out.extend(for_cargo(lines, end));
     out.sort_by_key(|w| w.from);
     out
 }
@@ -92,6 +101,31 @@ fn for_room(lines: &[(Micros, String)], end: Micros) -> Vec<Waited> {
         said: false,
         on: On::Room,
     }));
+    out
+}
+
+/// Each lasts until cargo writes something else.
+fn for_cargo(lines: &[(Micros, String)], end: Micros) -> Vec<Waited> {
+    let mut out = Vec::new();
+    let mut open: Option<Micros> = None;
+    let mut over = |from: Option<Micros>, to: Micros| {
+        if let Some(from) = from.filter(|from| to - from >= LEAST) {
+            out.push(Waited {
+                from,
+                to,
+                said: true,
+                on: On::Work(PACKAGE_CACHE.into()),
+            });
+        }
+    };
+    for (at, line) in lines {
+        if word(&CARGO, line, 0).is_some() {
+            open.get_or_insert(*at);
+        } else {
+            over(open.take(), *at);
+        }
+    }
+    over(open, end);
     out
 }
 
@@ -237,6 +271,8 @@ mod tests {
                 vec![room(9, 97, true)],
             ),
             (vec![(97, ended("Clippy"))], vec![room(10, 97, true)]),
+            // Its first line came late.
+            (vec![(12, begins("Clippy")), (97, ended("Clippy"))], vec![room(10, 97, true)]),
             (vec![(9, begins("Clippy")), (610, late)], vec![room(9, 610, true)]),
             // Its job ended, or was stopped, while it waited.
             (vec![(9, begins("Clippy"))], vec![room(9, 900, false)]),
@@ -249,6 +285,26 @@ mod tests {
             let lines: Vec<(Micros, String)> = lines.into_iter().map(|(t, l)| (t * S, l)).collect();
             assert_eq!(short(&waits(&lines, 900 * S)), expected, "{lines:?}");
         }
+    }
+
+    /// The words are those of run 13367, job 94391. Most of these waits are short.
+    #[test]
+    fn a_wait_for_cargos_package_cache_lasts_to_the_next_other_line() {
+        const BLOCKING: &str = "    Blocking waiting for file lock on package cache";
+        let cache = |from, to| (from, to, true, PACKAGE_CACHE.to_string());
+        for (lines, expected) in [
+            (
+                vec![(2, BLOCKING), (3, BLOCKING), (12, "    Checking paddock-env v0.1.0")],
+                vec![cache(2, 12)],
+            ),
+            (vec![(2, BLOCKING), (2, "    Checking paddock-env v0.1.0")], vec![]),
+            (vec![(2, BLOCKING)], vec![cache(2, 900)]),
+            // This lock is the build folder's: the job's own cargo has it.
+            (vec![(2, "    Blocking waiting for file lock on build directory"), (9, "a")], vec![]),
+        ] {
+            assert_eq!(short(&waits(&at(&lines), 900 * S)), expected, "{lines:?}");
+        }
+        assert!(!may_be_told(&waits(&at(&[(2, BLOCKING)]), 900 * S)[0]), "no log tells who had it");
     }
 
     #[test]

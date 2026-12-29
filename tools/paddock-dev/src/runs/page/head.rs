@@ -1,9 +1,10 @@
 //! The head of the page: how the run ended, in a sentence, and its numbers.
 
 use super::super::model::Micros;
-use super::super::report::{Here, Job, LandingEnd, Outcome, Report, RunOutcome, look};
-use super::timeline::begin;
-use super::{Clock, NOT_KNOWN, icon, known, not_known, paragraph, with, words};
+use super::super::report::{Asked, Here, Job, LandingEnd, Outcome, Report, RunOutcome, look};
+use super::timeline::{begin, used_again};
+use super::{Clock, icon, known, not_known, paragraph, with, words};
+use crate::ci_runs::role::Role;
 use crate::shown::{Known, Shown, count, length, number, safe, said};
 use devkit_roadmap::Html;
 use paddock_run::mask::Secrets;
@@ -35,6 +36,7 @@ pub fn sentence(report: &Report) -> Shown {
         Err(_) => format!("{verb}, and how long it took is not known"),
     };
     let ended = match landed(report) {
+        Some(took) if used_again(report).is_some() => format!("Landed in {} with a run that was green already", length(took)),
         Some(took) => format!("Landed in {}", length(took)),
         None => after("Finished", "in"),
     };
@@ -54,7 +56,7 @@ pub fn sentence(report: &Report) -> Shown {
             format!("{so_far}, {} of {} done.", number(done), count(real().count(), "job", "jobs"))
         }
         RunOutcome::Other(Outcome::DidNotRun(_)) => "Nothing ran.".into(),
-        RunOutcome::Other(Outcome::NotMeasured) => format!("{ended}. A job could not look."),
+        RunOutcome::Other(Outcome::NotMeasured) => format!("{ended}. A job could not check what it is for."),
         RunOutcome::Other(Outcome::NotKnown(_) | Outcome::Passed) => format!("{ended}. How it ended is not known."),
     };
     let whole = [Some(ended_so), who(report, &outcome)]
@@ -86,35 +88,39 @@ fn who(report: &Report, outcome: &RunOutcome) -> Option<String> {
     }
 }
 
-/// How long it took from the first step on this machine, or from the run's beginning, until main moved.
+/// How long it took from the first step on this machine, or from the run's beginning, until main moved. When the landing took a run that was
+/// over, the time before its own first step is nobody's work.
 fn landed(report: &Report) -> Option<Micros> {
     match &report.here {
         Here::Landing {
             end: LandingEnd::Landed(at),
             ..
-        } => Some(at - begin(report)?),
+        } => Some(at - used_again(report).or_else(|| begin(report))?),
         _ => None,
     }
 }
 
-/// The colour and the sentence, and what of the page is not known (`rest` is the page below).
-pub fn section(report: &Report, rest: &Html) -> Html {
+/// The colour and the sentence, and how many answers of the page are `missing`.
+pub fn section(report: &Report, missing: usize) -> Html {
     let outcome = report.outcome();
     let mut out = Html::element("h1", &[], said(&sentence(report)));
     match &outcome {
         RunOutcome::Other(Outcome::NotKnown(why)) => out.push(paragraph([words("How it ended is "), not_known(why)])),
         RunOutcome::PassedBut { maybe_more: Some(why), .. } => {
-            out.push(paragraph([words("There may be more tests that could not look: "), said(why)]));
+            out.push(paragraph([words("There may be more of these tests: "), said(why)]));
         }
         _ => {}
+    }
+    match report.run.asked {
+        Asked::Whole => {}
+        Asked::FailedOf(run) => out.push(paragraph(words(format!("It ran only what had failed in run {run}.")))),
+        Asked::Part => out.push(paragraph(words("It was started for a part of the work only."))),
     }
     match &report.here {
         Here::Landing { end, .. } => match end {
             LandingEnd::Landed(_) => {}
             LandingEnd::DidNotLand(how) => out.push(paragraph([words("It did not land: "), said(how)])),
-            LandingEnd::WentOn(run) => out.push(paragraph(words(format!(
-                "The landing went on with run {run}, which decided about it."
-            )))),
+            LandingEnd::WentOn(run) => out.push(paragraph(words(format!("The landing went on with run {run}. That one counts.")))),
             LandingEnd::Goes => out.push(paragraph(words("Its landing still goes on."))),
             LandingEnd::NotKnown(why) => out.push(paragraph([words("Whether it landed is "), not_known(why)])),
         },
@@ -124,12 +130,11 @@ pub fn section(report: &Report, rest: &Html) -> Html {
         ])),
         Here::NotAsked | Here::NoLanding => {}
     }
-    let missing = rest.count(NOT_KNOWN);
     if missing > 0 {
-        let marks = count(missing, "place", "places");
+        let are = if missing == 1 { "is" } else { "are" };
         out.push(paragraph(words(format!(
-            "{marks} on this page {} that something is not known, and why.",
-            if missing == 1 { "says" } else { "say" }
+            "{} of the answers about the ending, the time and the failures {are} not known. The reason stands at each.",
+            number(missing)
         ))));
     }
     let big = with("span", &format!("big {}", outcome.look()), icon(outcome.look()));
@@ -144,20 +149,22 @@ pub fn tiles(report: &Report, clock: Clock) -> Html {
     let span = report.run.created.clone().and_then(|from| Ok((from, ended()?)));
     let long = known(&span, |(from, to)| words(length(to - from)));
     let when = match &span {
-        Ok((from, _)) if open => [words("so far, since "), clock.minutes(*from), words(format!(" {}", clock.name()))].into(),
+        Ok((from, _)) if open => [words("so far, since "), clock.minutes(*from), words(" "), clock.name()].into(),
         Ok((from, to)) => [
             words("the CI run, from "),
             clock.minutes(*from),
             words(" to "),
             clock.minutes(*to),
-            words(format!(" {}", clock.name())),
+            words(" "),
+            clock.name(),
         ]
         .into(),
         // The number above it says why
         Err(_) => words("the CI run, from its beginning to its end"),
     };
     let jobs = words(number(real.len()));
-    let tiles: [(Html, Html); 2] = [(long, when), (jobs, words(format!("jobs: {}", tally(real))))];
+    let mut tiles = vec![(long, when), (jobs, words(format!("jobs: {}", tally(real))))];
+    tiles.extend(super::load::reused(report));
     let one = |(value, label): (Html, Html)| -> Html {
         let pair: Html = [Html::element("dt", &[], label), Html::element("dd", &[], value)].into();
         Html::element("div", &[], pair)
@@ -184,10 +191,18 @@ pub fn top(report: &Report, clock: Clock) -> Html {
     let run = &report.run;
     let title = known(&run.title, |t| Html::element("b", &[], said(t)));
     let branch = known(&run.git_ref, said);
-    let day = known(&run.created, |at| words(clock.day(*at)));
+    let day = known(&run.created, |at| clock.day(*at));
     let mut line: Html = [title, words(" · "), branch, words(" · "), day, words(" · ")].into();
     line.push(Html::link(run.url.as_str(), words(format!("CI run {}", run.id))));
-    line.push(words(format!(" · {}, ", run.role.name())));
+    line.push(words(" · "));
+    line.push(words(match run.role {
+        Role::Landing => "run for a landing, ",
+        Role::Trial => "trial before a landing, ",
+        Role::Rule54 => "run for the installers, ",
+        Role::Main => "run on main, ",
+        Role::Scheduled => "run by the clock, ",
+        Role::Other => "",
+    }));
     line.push(said(&run.workflow));
     if run.attempt > 1 {
         line.push(words(format!(" · try {}", run.attempt)));
@@ -202,7 +217,9 @@ pub fn foot(report: &Report, clock: Clock) -> Html {
             "The numbered jobs are worked out from the times: each is joined to the one that kept it from beginning earlier. Read from the server at ",
         ),
         clock.seconds(report.run.as_of),
-        words(format!(" {}.", clock.name())),
+        words(" "),
+        clock.name(),
+        words("."),
     ]);
     match &report.here {
         Here::NotAsked => out.push(paragraph(words(format!(

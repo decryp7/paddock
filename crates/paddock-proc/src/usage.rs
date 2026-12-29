@@ -456,24 +456,53 @@ pub fn read_pss(proc_root: &Path, pid: u32) -> Option<u64> {
     parse_pss(&std::fs::read_to_string(proc_root.join(pid.to_string()).join("smaps_rollup")).ok()?)
 }
 
+/// What the system says of the memory that a process holds for itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) enum OwnMemory {
+    /// So many bytes.
+    Bytes(u64),
+    /// It has ended, or there is no such process: nothing else has to be asked.
+    Ended,
+    /// The system didn't say it.
+    NotRead,
+}
+
+impl From<Option<u64>> for OwnMemory {
+    fn from(read: Option<u64>) -> OwnMemory {
+        read.map_or(OwnMemory::NotRead, OwnMemory::Bytes)
+    }
+}
+
+/// The memory to take for a process: what it holds for itself, else its resident size, never 0. A program that has ended is listed until it is
+/// collected, with a size of 0; that is no reading, because whatever runs holds some. The resident size of one that is known to have ended isn't
+/// asked: while it ends, that is all it ever shared with others too.
+fn memory_from(own: OwnMemory, resident: impl FnOnce() -> Option<u64>) -> Option<u64> {
+    match own {
+        OwnMemory::Bytes(bytes) if bytes > 0 => Some(bytes),
+        OwnMemory::Bytes(_) | OwnMemory::NotRead => resident().filter(|bytes| *bytes > 0),
+        OwnMemory::Ended => None,
+    }
+}
+
 #[cfg(target_os = "linux")]
-fn proportional(pid: u32) -> Option<u64> {
-    read_pss(Path::new("/proc"), pid)
+fn proportional(pid: u32) -> OwnMemory {
+    read_pss(Path::new("/proc"), pid).into()
 }
 
 #[cfg(target_os = "macos")]
-fn proportional(pid: u32) -> Option<u64> {
-    crate::sys::phys_footprint(pid)
+fn proportional(pid: u32) -> OwnMemory {
+    crate::sys::phys_footprint(pid).into()
 }
 
 #[cfg(windows)]
-fn proportional(pid: u32) -> Option<u64> {
+fn proportional(pid: u32) -> OwnMemory {
     crate::sys::private_working_set(pid)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-fn proportional(_pid: u32) -> Option<u64> {
-    None
+fn proportional(_pid: u32) -> OwnMemory {
+    OwnMemory::NotRead
 }
 
 /// Where the figures of a process come from. A watcher tick asks only [`ProcessSource::memory`] and
@@ -600,11 +629,7 @@ fn scan_table() -> Table {
 
 impl ProcessSource for OsSource {
     fn memory(&self, pid: u32) -> Option<u64> {
-        // A program that has ended is listed until it is collected, with a size of 0. That is no reading: whatever runs holds some.
-        let holds = |bytes: &u64| *bytes > 0;
-        proportional(pid)
-            .filter(holds)
-            .or_else(|| resident(pid).filter(holds))
+        memory_from(proportional(pid), || resident(pid))
     }
 
     fn listed_children(&self, pid: u32) -> Vec<u32> {
@@ -1502,6 +1527,32 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
         assert_eq!(tree_memory(u32::MAX - 1), 0);
     }
 
+    #[test]
+    fn the_resident_size_stands_in_only_for_what_was_not_read_and_never_for_an_ended_program() {
+        use OwnMemory::{Bytes, Ended, NotRead};
+        for (own, resident, taken) in [
+            (Bytes(7), Some(9), Some(7)),
+            (Bytes(7), None, Some(7)),
+            (Bytes(0), Some(9), Some(9)),
+            (Bytes(0), Some(0), None),
+            (NotRead, Some(9), Some(9)),
+            (NotRead, Some(0), None),
+            (NotRead, None, None),
+            (Ended, Some(9), None),
+            (Ended, None, None),
+        ] {
+            assert_eq!(
+                memory_from(own, || resident),
+                taken,
+                "{own:?} and {resident:?}"
+            );
+        }
+        assert_eq!(
+            (OwnMemory::from(Some(3)), OwnMemory::from(None)),
+            (Bytes(3), NotRead)
+        );
+    }
+
     /// Roadmap 1704: a step that ended before the first look was recorded with "most memory 0 bytes", which nobody had read.
     #[test]
     fn a_program_that_ended_and_waits_to_be_collected_has_no_memory_to_read() {
@@ -2111,7 +2162,7 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
     #[cfg(target_os = "linux")]
     #[test]
     fn a_real_linux_process_has_a_readable_pss() {
-        assert!(proportional(std::process::id()).is_some_and(|m| m > 0));
+        assert!(matches!(proportional(std::process::id()), OwnMemory::Bytes(m) if m > 0));
     }
 
     /// Regression: mimalloc's freed pages stay resident until the kernel needs them, and a store worker with a footprint of
@@ -2170,7 +2221,12 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
     #[cfg(windows)]
     #[test]
     fn the_private_working_set_of_this_process_is_readable() {
-        assert!(crate::sys::private_working_set(std::process::id()).is_some_and(|m| m > 0));
-        assert_eq!(crate::sys::private_working_set(u32::MAX - 1), None);
+        let of = crate::sys::private_working_set;
+        assert!(matches!(of(std::process::id()), OwnMemory::Bytes(m) if m > 0));
+        assert_eq!(
+            of(u32::MAX - 1),
+            OwnMemory::Ended,
+            "there is no such process"
+        );
     }
 }

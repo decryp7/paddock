@@ -122,15 +122,17 @@ impl Fake {
     }
 
     /// The run at `of` (`<api>/runs/<id>`), whose jobs are there on one page, has the job that makes its page too, and it ended with `conclusion`.
-    pub fn page_job(&mut self, of: &str, conclusion: &str) {
+    /// The answer is how the server then calls the whole run. Both are recorded: runs 13742 (made), 13784 (the limit of its step ran out) and
+    /// 13778 (the limit of the job).
+    pub fn page_job(&mut self, of: &str, conclusion: &str) -> String {
+        let recorded: Value = serde_json::from_str(include_str!("../../tests/ci-runs/run-page-ended.json")).unwrap();
+        let ended = |r: &&Value| r["jobs"].as_array().unwrap().last().unwrap()["conclusion"] == conclusion;
+        let run = recorded.as_array().unwrap().iter().find(ended).expect("a recorded end");
         let page = self.json.get_mut(&format!("{of}/jobs?limit=50&page=1")).expect("the run has jobs");
-        let at = "2026-12-30T10:00:00Z";
-        page["jobs"].as_array_mut().unwrap().push(serde_json::json!({
-            "id": 999_999, "name": crate::ci_runs::client::PAGE_JOB, "status": "completed", "conclusion": conclusion, "runner_id": 1,
-            "runner_name": "linux", "started_at": at, "completed_at": at,
-            "steps": [{"name": "Page", "number": 1, "status": "completed", "conclusion": conclusion, "started_at": at, "completed_at": at}],
-        }));
-        page["total_count"] = page["jobs"].as_array().unwrap().len().into();
+        let jobs = page["jobs"].as_array_mut().unwrap();
+        jobs.extend(run["jobs"].as_array().unwrap().iter().cloned());
+        page["total_count"] = jobs.len().into();
+        run["conclusion"].as_str().unwrap().to_string()
     }
 
     /// Answer `url` with `body`.

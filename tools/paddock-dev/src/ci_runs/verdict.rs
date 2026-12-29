@@ -1379,27 +1379,29 @@ mod tests {
         })
     }
 
-    /// The job that makes a run's page changes no verdict, however it ended. The server's word for the run is the same with and without it.
+    /// The job that makes a run's page changes no verdict, whether the page was made, or failed, or its step ran out of time. Only when the job
+    /// itself does, the server calls the whole run cancelled, and then it is no verdict: so the steps have limits, well below the job's.
     #[test]
     fn the_verdict_is_the_same_with_and_without_the_job_that_makes_the_page() {
         let red = json!({"id": 11, "name": "ui", "conclusion": "failure", "runner_id": 1,
             "steps": [{"name": "Tests", "number": 1, "conclusion": "failure", "started_at": "2026-12-30T10:00:00Z", "completed_at": "2026-12-30T10:00:09Z"}]});
-        let run = |failed: bool| {
-            let mut f = server(vec![main_push(5, if failed { "failure" } else { "success" })], &[]);
+        let named = |failed: bool, conclusion: &str| {
+            let mut f = server(vec![main_push(5, conclusion)], &[]);
             if failed {
                 deciding(&mut f, red.clone());
                 f.log(11, "2026-12-30T10:00:05Z ::error::the pin is 1.2.3\n");
             }
             f
         };
+        let run = |failed: bool| named(failed, if failed { "failure" } else { "success" });
         assert_eq!(ask(&mut run(false)), Verdict::Green { run: 5 }, "the control");
         let red = ask(&mut run(true));
         assert!(matches!(&red, Verdict::Red { .. }), "the control: {red:?}");
         for failed in [false, true] {
             let without = ask(&mut run(failed));
-            for page in ["failure", "success", "cancelled"] {
+            for page in ["failure", "success"] {
                 let mut f = run(failed);
-                f.page_job(&format!("{API}/runs/5"), page);
+                assert_eq!(f.page_job(&format!("{API}/runs/5"), page), "success");
                 assert_eq!(
                     ask(&mut f),
                     without,
@@ -1407,6 +1409,11 @@ mod tests {
                 );
             }
         }
+        let called = run(false).page_job(&format!("{API}/runs/5"), "cancelled");
+        assert_eq!(called, "cancelled");
+        let mut f = named(false, &called);
+        f.page_job(&format!("{API}/runs/5"), "cancelled");
+        assert!(!matches!(ask(&mut f), Verdict::Green { .. }), "nobody takes such a run for green");
     }
 
     fn code(v: &Verdict) -> i32 {

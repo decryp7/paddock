@@ -74,17 +74,20 @@ fn write_page(a: &Args, run: u64) -> Result<Report, CliError> {
         &repo.primary,
     );
     let report = read_with_landing(&mut client, place, run, &folder.join("land")).map_err(|e| not_read(run, &e, &token))?;
-    // The page is read on this machine. Without a beginning of the run, its clock now.
-    let clock = page::Clock::at(
-        &jiff::tz::TimeZone::system(),
-        report.run.created.clone().unwrap_or(report.run.as_of),
-    );
-    roadmap::write_page(&file, page::MARK, &page::page(&report, clock))?;
+    // The page is read on this machine.
+    roadmap::write_page(&file, page::MARK, &page_in(&jiff::tz::TimeZone::system(), &report))?;
     let said = page::sentence(&report);
     Ok(Report::new(
         serde_json::json!({"run": run, "said": said.as_str(), "page": file}),
         format!("{said}\nthe page is in {}", file.display()),
     ))
+}
+
+/// The page with the times as the clocks of `zone` stood when the run began; without a beginning, as they stand now.
+fn page_in(zone: &jiff::tz::TimeZone, report: &crate::runs::report::Report) -> String {
+    // conformance: dropped-error — the page itself says why the run's beginning is not known; here any moment of the run gives the clock
+    let at = report.run.created.clone().unwrap_or(report.run.as_of);
+    page::page(report, page::Clock::at(zone, at))
 }
 
 /// The report of `run`, with the landing that waited for it and whose events lie in `folder`.
@@ -210,6 +213,23 @@ mod tests {
             panic!("no landing")
         };
         assert_eq!((end, steps.len()), (LandingEnd::Landed(1_798_550_000_000_000), 1));
+    }
+
+    #[test]
+    fn the_page_shows_the_clock_of_the_zone_that_it_is_read_in() {
+        use crate::runs::read_tests;
+        let mut server = read_tests::server(read_tests::PASSED, |_| {});
+        let report = read_tests::with_place(|place| {
+            let mut client = Client::new(&mut server, place.server, place.repo, "t");
+            read::report(&mut client, place, read_tests::PASSED)
+        });
+        let zone = jiff::tz::TimeZone::fixed(jiff::tz::offset(8));
+        let (there, utc) = (page_in(&zone, &report), page_in(&jiff::tz::TimeZone::UTC, &report));
+        assert!(
+            there.contains("UTC+8") && !utc.contains("UTC+8"),
+            "the page does not name its clock"
+        );
+        assert_ne!(there.replace("UTC+8", "UTC"), utc, "the times are the same in both zones");
     }
 
     #[test]

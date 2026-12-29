@@ -201,8 +201,9 @@ fn each_fault_is_seen_in_the_real_workflows() {
     let kept = with("debrief-fuzz.yml", "persist-credentials: false", "persist-credentials: true");
     assert!(kept.len() == 1 && kept[0].contains("on disk"), "{kept:?}");
     let both = "    permissions:\n      contents: read\n      actions: read\n";
+    let gate = "    if: github.event_name == 'schedule'\n";
     assert_eq!(
-        with("debrief-fuzz.yml", both, ""),
+        with("debrief-fuzz.yml", &format!("{gate}{both}"), gate),
         ["debrief-fuzz.yml gate: reads runs without `actions: read`"]
     );
     let template = with("template bench-nightly.yml", both, "");

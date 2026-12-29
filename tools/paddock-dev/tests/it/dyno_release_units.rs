@@ -17,13 +17,17 @@ fn read(rel: &str) -> String {
     std::fs::read_to_string(root().join(rel)).unwrap().replace("\r\n", "\n")
 }
 
-/// The jobs that name `JOB` in their `needs`.
+/// The jobs that name `JOB` in their `needs`. The job that makes the run's page names every job, and its own result counts nowhere
+/// (`continue-on-error`): it is left out, as long as it says so.
 fn counted_by(workflow: &str) -> Vec<String> {
     let doc = &YamlLoader::load_from_str(workflow).unwrap()[0];
     let Yaml::Hash(jobs) = &doc["jobs"] else { panic!("no jobs") };
     let mut out = Vec::new();
     for (id, job) in jobs {
         let id = id.as_str().unwrap();
+        if job["uses"].as_str() == Some("./.gitea/workflows/run-page.yml") && job["continue-on-error"].as_bool() == Some(true) {
+            continue;
+        }
         let needs = match &job["needs"] {
             Yaml::String(s) => vec![s.as_str()],
             Yaml::Array(a) => a.iter().filter_map(Yaml::as_str).collect(),
@@ -77,4 +81,11 @@ fn nothing_needs_the_units_job_so_it_cannot_fail_the_verdict_or_the_release() {
 fn a_verdict_that_needs_the_units_job_is_seen() {
     let bad = "jobs:\n  linux-units:\n    runs-on: x\n  verdict:\n    needs: [plan, linux-units]\n    runs-on: x\n";
     assert_eq!(counted_by(bad), ["verdict"]);
+    let page = "jobs:\n  run-page:\n    needs: [linux-units]\n    continue-on-error: true\n    uses: ./.gitea/workflows/run-page.yml\n";
+    assert_eq!(counted_by(page), [""; 0]);
+    assert_eq!(
+        counted_by(&page.replace("true", "false")),
+        ["run-page"],
+        "a page job whose result counts"
+    );
 }

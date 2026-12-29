@@ -48,6 +48,21 @@ concurrency:
 
 
 jobs:
+  # The page of this run: the last job, written first so that its line stands on top of the summary. See run-page.yml.
+  run-page:
+    name: run page
+    needs: [guard, tag-checks, rehearse-setup-windows-tests, rehearse-dyno, rehearse-pitcrew, rehearse-pitwall, rehearse-spotter, verdict]
+    if: always()
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.gitea/workflows/run-page.yml
+    with:
+      rehearsal: true
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
   # Only main: a rehearsal never runs from a tag or another ref.
   guard:
     name: guard (main only)
@@ -124,6 +139,10 @@ jobs:
     name: rehearse paddock-setup Windows tests
     needs: [guard, tag-checks]
     if: ${{ !cancelled() && needs.guard.result == 'success' }}
+    # `actions: read` is asked by the job of its page, which only makes one in a run of its own.
+    permissions:
+      contents: read
+      actions: read
     uses: ./.gitea/workflows/setup-windows-tests.yml
     with:
       rehearsal: true

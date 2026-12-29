@@ -67,13 +67,30 @@ const FORMS: [Form; 4] = [
     },
 ];
 
+/// The steps of the landing.
+fn landing_steps(report: &Report) -> &[Step] {
+    match &report.here {
+        Here::Landing { steps, .. } => steps,
+        _ => &[],
+    }
+}
+
+fn first_step(report: &Report) -> Option<Micros> {
+    // A step without a time has no place, and its row says so
+    let times = landing_steps(report).iter().map(|s| s.started.as_ref().ok().copied().flatten());
+    times.flatten().min()
+}
+
+/// When a landing began that took this run although it was over: another start of it, or somebody, had made it. Hours can lie between them.
+pub fn used_again(report: &Report) -> Option<Micros> {
+    // conformance: dropped-error — without the end of the run nobody can say it, and the first number of the page has the reason
+    let ended = report.ended().ok()?;
+    first_step(report).filter(|first| *first > ended)
+}
+
 /// When the page begins: with the first step of this machine or with the run. `None` when nobody knows when the run was made.
 pub fn begin(report: &Report) -> Option<Micros> {
-    let first = match &report.here {
-        // A step without a time has no place, and its row says so
-        Here::Landing { steps, .. } => steps.iter().filter_map(|s| s.started.as_ref().ok().copied().flatten()).min(),
-        _ => None,
-    };
+    let first = first_step(report).filter(|_| used_again(report).is_none());
     // The section says that the beginning is not known, with its reason
     let created = report.run.created.as_ref().ok().copied()?;
     Some(first.map_or(created, |f| f.min(created)))
@@ -89,10 +106,7 @@ struct Scale {
 impl Scale {
     fn of(report: &Report) -> Option<Scale> {
         let from = begin(report)?;
-        let steps = match &report.here {
-            Here::Landing { steps, .. } => steps.as_slice(),
-            _ => &[],
-        };
+        let steps = if used_again(report).is_some() { &[] } else { landing_steps(report) };
         // An end that nobody knows moves no edge; its row says it
         let ends = report.jobs.iter().map(|j| &j.ended).chain(steps.iter().map(|s| &s.ended));
         let last = ends.filter_map(|e| e.as_ref().ok().copied().flatten()).max();
@@ -102,6 +116,19 @@ impl Scale {
             from,
             to: to.unwrap_or(from).max(from + SECOND),
         })
+    }
+
+    /// The time of the landing's own steps.
+    fn of_landing(report: &Report, from: Micros) -> Scale {
+        let steps = landing_steps(report);
+        // As above
+        let last = steps.iter().filter_map(|s| s.ended.as_ref().ok().copied().flatten()).max();
+        let open = steps.iter().any(|s| s.outcome == Outcome::Open);
+        let to = if open { report.run.as_of } else { last.unwrap_or(from) };
+        Scale {
+            from,
+            to: to.max(from + SECOND),
+        }
     }
 
     /// The place of a time, in hundredths of a percent from the left end.
@@ -214,7 +241,11 @@ pub fn section(report: &Report, clock: Clock, room: usize) -> Html {
     let quiet = with(
         "span",
         look::QUIET,
-        words(format!("Times are {}. A tap on a job shows its steps and its log.", clock.name())),
+        [
+            words("Times are "),
+            clock.name(),
+            words(". A tap on a job shows its steps and its log."),
+        ],
     );
     let head = with("div", look::SECTION_HEAD, [Html::fixed("<h2>Everything that ran</h2>"), quiet]);
     let inner = match Scale::of(report) {
@@ -248,27 +279,10 @@ fn place(job: &Job) -> (String, Html) {
 }
 
 fn chart(report: &Report, clock: Clock, scale: Scale, form: Form) -> Html {
-    let mut out = with("div", "axis", ticks(scale, clock));
-    if let Here::Landing { steps, gaps, .. } = &report.here {
-        // Most steps of a landing take no time worth a look; those that do, and every one that did not go well, stand open.
-        let (short, shown): (Vec<&Step>, Vec<&Step>) = steps.iter().partition(|s| is_short(s));
-        let draw = |of: Vec<&Step>| {
-            of.into_iter()
-                .map(|s| step_row(s, landing_step(&s.name), scale, &waiting(s, scale)))
-                .collect::<Html>()
-        };
-        let head = format!("{} that took under {} s each", count(short.len(), "step", "steps"), SHORT / SECOND);
-        let fold = if short.is_empty() { Html::new() } else { folded(head, draw(short)) };
-        let rows: Html = [draw(shown), fold].into();
-        let missing = gaps
-            .iter()
-            .map(|g| paragraph([said(&g.what), words(": "), said(&g.why)]))
-            .collect::<Html>();
-        out.push(lane(
-            words("This machine"),
-            count(steps.len(), "step of the landing", "steps of the landing"),
-            [rows, missing],
-        ));
+    let mut out = axis(scale, clock);
+    let again = used_again(report);
+    if again.is_none() {
+        out.push(landing(report, scale));
     }
     let mut lanes: Vec<(String, Html, Vec<usize>)> = Vec::new();
     for (at, job) in report.jobs.iter().enumerate() {
@@ -302,7 +316,8 @@ fn chart(report: &Report, clock: Clock, scale: Scale, form: Form) -> Html {
                 "{more} not shown, because the page would be too long. The CI run lists them."
             ))));
         }
-        out.push(lane(name, what, [rows, Html::new()]));
+        let curve = of().find_map(|j| busy(report, j, scale)).unwrap_or_default();
+        out.push(lane(name, what, [curve, rows]));
     }
     if form.steps != Steps::All {
         out.push(paragraph(words(
@@ -310,7 +325,60 @@ fn chart(report: &Report, clock: Clock, scale: Scale, form: Form) -> Html {
         )));
     }
     out.push(key(report));
-    with("div", "box chart", out)
+    let mut all = with("div", "box chart", out);
+    if let Some(began) = again {
+        // Hours can lie between the two, and on one clock both would shrink to lines.
+        let own = Scale::of_landing(report, began);
+        all.push(paragraph(words(
+            "The landing began after this run had ended. Its steps have a clock of their own.",
+        )));
+        all.push(with("div", "box chart", [axis(own, clock), landing(report, own)]));
+    }
+    all
+}
+
+fn axis(scale: Scale, clock: Clock) -> Html {
+    // The page's script reads there which time it can zoom into
+    let of = format!("{} {}", scale.from / 1000, scale.to / 1000);
+    Html::element("div", &[(Attribute::Class, "axis"), (Attribute::DataOf, &of)], ticks(scale, clock))
+}
+
+/// The steps of the landing on this machine.
+fn landing(report: &Report, scale: Scale) -> Html {
+    let Here::Landing { steps, gaps, .. } = &report.here else {
+        return Html::new();
+    };
+    // Most steps of a landing take no time worth a look; those that do, and every one that did not go well, stand open.
+    let (short, shown): (Vec<&Step>, Vec<&Step>) = steps.iter().partition(|s| is_short(s));
+    let draw = |of: Vec<&Step>| {
+        of.into_iter()
+            .map(|s| step_row(s, landing_step(&s.name), scale, &waiting(s, scale)))
+            .collect::<Html>()
+    };
+    let head = format!("{} that took under {} s each", count(short.len(), "step", "steps"), SHORT / SECOND);
+    let fold = if short.is_empty() { Html::new() } else { folded(head, draw(short)) };
+    let rows: Html = [draw(shown), fold].into();
+    let missing = gaps
+        .iter()
+        .map(|g| paragraph([said(&g.what), words(": "), said(&g.why)]))
+        .collect::<Html>();
+    lane(
+        words("This machine"),
+        count(steps.len(), "step of the landing", "steps of the landing"),
+        [rows, missing],
+    )
+}
+
+/// How busy the machine of `job` was; nothing when no reading says it.
+fn busy(report: &Report, job: &Job, scale: Scale) -> Option<Html> {
+    // The line of the machine itself has the reason
+    let machine = &job.machine.as_ref().ok()?.as_ref()?.name;
+    let machines = report.load.as_ref().and_then(|l| l.machines.as_ref());
+    // conformance: dropped-error — the warnings' section and the job's own lines have the reasons
+    let of = machines.ok()?.iter().find(|c| c.machine == *machine)?;
+    let track = super::load::curve(of, &scale.style(of.from, of.to));
+    let name = with("span", "x mut", words("Busy processors"));
+    Some(with("div", "ln load", row(name, track, super::load::most(of), Html::new())))
 }
 
 fn lane(name: Html, what: String, rows: [Html; 2]) -> Html {
@@ -334,7 +402,7 @@ fn landing_step(name: &Shown) -> Html {
         ("prerequisites", "Install what the checks need"),
         ("merge-check", "Check that the merge lost nothing"),
         ("number-rules", "Number the new rules"),
-        ("release-growth", "Remove used-up permissions"),
+        ("release-growth", "Delete exceptions that are no longer needed"),
         ("push-check", "Check before the push"),
         ("push-branch", "Push the branch"),
         ("overlap", "Prepare the next branch"),
@@ -344,8 +412,8 @@ fn landing_step(name: &Shown) -> Html {
         ("cancel-run", "Cancel the run"),
         ("wait", "Wait for the run"),
         ("rerun", "Run failed jobs again"),
-        ("rule54-gates", "Choose the checks for the installers"),
-        ("rule54", "Build the installers"),
+        ("rule54-gates", "Decide which installers must be built"),
+        ("rule54", "Build installers, if any are needed"),
         ("nightly-hold", "Look at the last nightly run"),
         ("landing-held", "Ask whether it may land"),
         ("push-main", "Put the branch on main"),
@@ -396,6 +464,13 @@ fn key(report: &Report) -> Html {
     };
     let some = |wanted: bool, class, text| if wanted { one(class, text) } else { Html::new() };
     let unsure = report.jobs.iter().any(|j| unsure_from(j).is_some());
+    // Without the curves there is nothing to explain, and the warnings' section has the reason
+    let curves = report
+        .load
+        .as_ref()
+        .ok()
+        .and_then(|l| l.machines.as_ref().ok())
+        .is_some_and(|m| !m.is_empty());
     let all = [
         one("p", "decided the end"),
         one("", "other work"),
@@ -403,7 +478,15 @@ fn key(report: &Report) -> Html {
         one("bad", "failed"),
         some(report.is_open(), "o", "still goes on"),
         some(unsure, "u", "worked or waited, not known which"),
-        words("The two numbers of a row are how long it worked and how long it waited. A step without a sign passed."),
+        words(if curves {
+            "Where the busy processors have a gap, nobody looked. "
+        } else {
+            ""
+        }),
+        words(
+            "The two numbers of a row are how long it worked and how long it waited. A step without a sign passed. In brackets behind a job's name \
+             stand its system, its part or what it is about.",
+        ),
     ];
     with("div", "key", all)
 }
@@ -446,7 +529,11 @@ fn job_row(report: &Report, clock: Clock, at: usize, scale: Scale, form: Form) -
     let links = report.chain.as_ref().ok().map(|c| c.links.as_slice()).unwrap_or_default();
     let nth = links.iter().position(|l| l.job.0 == at);
     let number = nth.map(|n| with("span", "no", words((n + 1).to_string()))).unwrap_or_default();
-    let name = [mark(&job.outcome), number, with("span", "x", said(&name_of(job)))];
+    let name = [
+        mark(&job.outcome, job.outcome.look()),
+        number,
+        with("span", "x", said(&name_of(job))),
+    ];
     let class = match (&job.outcome, nth) {
         (Outcome::Failed, _) => "bad",
         (_, Some(_)) => "p",
@@ -539,24 +626,54 @@ fn about(report: &Report, clock: Clock, job: &Job, ready: &Known<Micros>) -> Htm
     }
     match &job.waits {
         Ok(waits) => lines.extend(waits.iter().map(|w| -> Html {
-            let until = known(&w.to, |to| clock.seconds(*to));
-            [
-                words("From "),
-                clock.seconds(w.from),
-                words(" to "),
-                until,
-                match &w.on {
-                    WaitedFor::Room => words(format!(" it waited {}", super::chain::ROOM)),
-                    WaitedFor::Other(work) => [words(" it waited for another job that was "), said(&work.what)].into(),
-                },
-            ]
-            .into()
+            let what = match &w.on {
+                WaitedFor::Room => words(super::chain::ROOM),
+                WaitedFor::Other(work) => [words("for another job that was "), said(&work.what)].into(),
+            };
+            let from = clock.seconds(w.from);
+            match &w.to {
+                Ok(to) => [
+                    words("From "),
+                    from,
+                    words(" to "),
+                    clock.seconds(*to),
+                    words(" it waited "),
+                    what,
+                    words("."),
+                ]
+                .into(),
+                Err(why) => [
+                    words("It began to wait at "),
+                    from,
+                    words(" "),
+                    what,
+                    words(". Until when is "),
+                    not_known(why),
+                    words("."),
+                ]
+                .into(),
+            }
         })),
         Err(why) => lines.push([words("Whether it waited for others is "), not_known(why)].into()),
     }
+    // Without the section the warnings' place has the reason
+    let load = report
+        .load
+        .as_ref()
+        .ok()
+        .and_then(|l| l.jobs.iter().find(|l| report.jobs.get(l.job.0) == Some(job)));
+    lines.extend(load.into_iter().flat_map(super::load::lines));
     if job.outcome != Outcome::Passed {
         match &job.last_line {
-            Ok(Some(last)) => lines.push([words("Its last line, at "), clock.seconds(last.at), words(": "), said(&last.text)].into()),
+            Ok(Some(last)) => lines.push(
+                [
+                    words("Its last line, at "),
+                    known(&last.at, |at| clock.seconds(*at)),
+                    words(": "),
+                    said(&last.text),
+                ]
+                .into(),
+            ),
             Ok(None) => {}
             Err(why) => lines.push([words("Its last line is "), not_known(why)].into()),
         }
@@ -570,7 +687,16 @@ fn ending(job: &Job) -> Html {
         Outcome::NotKnown(why) => [words("How it ended is "), not_known(why)].into(),
         Outcome::DidNotRun(Ok(why)) => [words("Did not run: "), said(why)].into(),
         Outcome::DidNotRun(Err(why)) => [words("Did not run, and why is "), not_known(why)].into(),
+        o if job.started == Ok(None) => words(format!("{}.", not_begun(o))),
         o => words(format!("{}.", o.word())),
+    }
+}
+
+/// The word for an ending of something that has no beginning.
+fn not_begun(outcome: &Outcome) -> &'static str {
+    match outcome {
+        Outcome::Open => "Not begun yet",
+        o => o.word(),
     }
 }
 
@@ -579,7 +705,9 @@ fn step_row(step: &Step, name: Html, scale: Scale, waits: &[(Micros, Micros)]) -
     let sign = if step.outcome == Outcome::Passed {
         Html::new()
     } else {
-        mark(&step.outcome)
+        // The server gives no reason for any step that was left out, so that is nothing to look into.
+        let left_out = matches!(step.outcome, Outcome::DidNotRun(_));
+        mark(&step.outcome, if left_out { look::SKIPPED } else { step.outcome.look() })
     };
     let name = [sign, with("span", "x", name)];
     let failed = step.outcome == Outcome::Failed;
@@ -588,7 +716,7 @@ fn step_row(step: &Step, name: Html, scale: Scale, waits: &[(Micros, Micros)]) -
         (Err(why), _) | (_, Err(why)) => (not_known(why), Html::new(), Html::new()),
         // The server gives a step that did not run the time at which its turn came.
         _ if matches!(step.outcome, Outcome::DidNotRun(_)) => (with("span", "txt", words(step.outcome.word())), Html::new(), Html::new()),
-        (Ok(None), _) => (with("span", "txt", words(step.outcome.word())), Html::new(), Html::new()),
+        (Ok(None), _) => (with("span", "txt", words(not_begun(&step.outcome))), Html::new(), Html::new()),
         (Ok(Some(_)), Ok(None)) if step.outcome != Outcome::Open => {
             (with("span", "txt", words(step.outcome.word())), Html::new(), Html::new())
         }
@@ -608,9 +736,9 @@ fn step_row(step: &Step, name: Html, scale: Scale, waits: &[(Micros, Micros)]) -
 }
 
 /// The sign of an ending, and its word for whoever can't see the colour.
-fn mark(outcome: &Outcome) -> Html {
+fn mark(outcome: &Outcome, look: &'static str) -> Html {
     let word = with("span", look::FOR_READER, words(outcome.word()));
-    with("span", &format!("ico {}", outcome.look()), [icon(outcome.look()), word])
+    with("span", &format!("ico {}", look), [icon(look), word])
 }
 
 #[cfg(test)]

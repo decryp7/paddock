@@ -96,7 +96,8 @@ pub struct CiModel {
     pub workflows: Reach,
     /// Local actions reachable from a root, by folder (`.gitea/actions/licences`).
     pub actions: Reach,
-    /// Local actions that a job uses which only reports on the run. One that is in here and not in [`CiModel::actions`] checks nothing.
+    /// The local actions and workflows that a job uses which only reports on the run. One that is in here and neither in [`CiModel::actions`] nor
+    /// in [`CiModel::called`] checks nothing.
     pub reporting: BTreeSet<String>,
     /// Workflows reached through a `uses:` of a reachable job (a root that nobody calls is not in here).
     pub called: Reach,
@@ -922,7 +923,11 @@ impl Walker<'_> {
                     let i = expr::interpolate(v, &scope);
                     bound.insert(k.clone(), if i.unresolved { Val::Unknown } else { Val::Str(i.text) });
                 }
-                Self::mark(&mut self.called, callee, ctx.level, Self::status(&acc, false, false, false));
+                if acc.reports {
+                    self.reporting.insert(callee.to_string());
+                } else {
+                    Self::mark(&mut self.called, callee, ctx.level, Self::status(&acc, false, false, false));
+                }
                 self.walk_workflow(callee, ctx, &bound, &acc, depth + 1);
                 continue;
             }

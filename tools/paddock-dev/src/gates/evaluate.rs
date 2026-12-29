@@ -460,15 +460,15 @@ pub fn evaluate(input: &Input) -> Outcome {
     all.extend(checks::dev_checks());
     all.extend(checks::script_checks(input.tree));
     all.extend(checks::npm_checks(input.tree));
-    // An action that only a job uses which reports on the run is no check: nothing of a change can fail there.
-    let reports = |dir: &String| model.reporting.contains(dir) && !model.actions.contains_key(dir);
+    // An action or a workflow that only a job uses which reports on the run is no check: nothing of a change can fail there.
+    let reports = |p: &String| model.reporting.contains(p) && !model.actions.contains_key(p) && !model.called.contains_key(p);
     all.extend(checks::action_checks(
         &src.actions.keys().filter(|d| !reports(d)).cloned().collect(),
     ));
     let callable: BTreeSet<String> = src
         .workflows
         .iter()
-        .filter(|(_, t)| t.contains("workflow_call"))
+        .filter(|(p, t)| t.contains("workflow_call") && !reports(p))
         .map(|(p, _)| p.clone())
         .collect();
     all.extend(checks::workflow_checks(&callable));
@@ -1070,7 +1070,7 @@ mod tests {
         o.findings.iter().map(|f| format!("{} {}", f.id, f.message)).collect()
     }
 
-    /// The actions of the real tree that the register leaves out, because only a job uses them that reports on the run: the page's, and no other.
+    /// What of the real tree the register leaves out, because only a job uses it that reports on the run: the page's workflow and action, no other.
     /// A check that is moved into that job would leave the register without a word, and one that other jobs use too must stay in it.
     #[test]
     fn tree_only_the_action_of_the_runs_page_is_left_out() {
@@ -1078,6 +1078,8 @@ mod tests {
         let sources = crate::gates::edge::load_sources(&root).expect("the checkout reads");
         let name = |dir: &String| format!("action:{}", dir.rsplit('/').next().unwrap());
         let mut left: BTreeSet<String> = sources.actions.keys().map(name).collect();
+        let callable = sources.workflows.iter().filter(|(_, text)| text.contains("workflow_call"));
+        left.extend(callable.map(|(p, _)| format!("workflow:{}", p.rsplit('/').next().unwrap())));
         assert!(left.len() > 10 && left.contains("action:dev-tool-cache"), "{left:?}");
         let out = evaluate(&Input {
             tree: &MemTree::new(&[]),
@@ -1100,7 +1102,10 @@ mod tests {
         for row in &out.rows {
             left.remove(&row.check.id);
         }
-        assert_eq!(left, BTreeSet::from(["action:run-page".to_string()]));
+        assert_eq!(
+            left,
+            BTreeSet::from(["action:run-page".to_string(), "workflow:run-page.yml".to_string()])
+        );
     }
 
     /// Every file turns every output on.

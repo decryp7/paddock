@@ -23,6 +23,7 @@
 //! Never on `main`: those runs are what a landing reads, and this one tests a branch's question, not a landing.
 
 mod clean_up;
+mod mounts;
 pub mod new;
 #[cfg(test)]
 mod tests;
@@ -1351,7 +1352,7 @@ fn kept_off(os: Os, report: &RunReport) -> Option<String> {
         .map(|(b, t)| format!("{b} {t}"))
         .filter(|name| !ran.contains(name))
         .collect();
-    let why = "tests of modules that delete or end something, or whose file isn't known, don't run on the user's own Mac. Linux and Windows run them; \
+    let why = "tests of modules that delete or end something, or whose file isn't known or not read yet, don't run on the user's own Mac. Linux and Windows run them; \
                on macOS the landing's and the nightly's own jobs run some of them in folders apart";
     match left.len() {
         0 => None,

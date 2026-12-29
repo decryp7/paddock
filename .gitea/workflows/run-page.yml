@@ -1,0 +1,80 @@
+# The page of a run (roadmap 1704), as one workflow that the others call, so that its job and its image are written once. It is a run's
+# last job, written first so that its line stands on top of the summary:
+#
+#   run-page:
+#     name: run page
+#     needs: [<every other job>]
+#     if: always()
+#     continue-on-error: true
+#     permissions:
+#       contents: read
+#       actions: read
+#     uses: ./.gitea/workflows/run-page.yml
+#     secrets:
+#       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+#
+# Measured on the server (runs 13737 to 13739): with `always()` in both places the page is also made when a job failed or the run was cancelled,
+# and with `continue-on-error: true` here a page that fails makes no run red. The server lists two jobs, the calling one and this one under its
+# own name alone, so both are named `run page`: by that name the readers of a run leave them out (ci_runs/client.rs, PAGE_JOB).
+# tests/it/workflow_steps.rs holds all this and that every workflow that starts by itself has a page.
+name: run-page
+
+on:
+  workflow_call:
+    inputs:
+      tool_hash:
+        description: "The hash of main's published ./dev, for a run that uses that one and no other (run-test.yml). Empty: the ./dev of the commit."
+        type: string
+        default: ""
+      rehearsal:
+        description: "Called by a rehearsal of a tag (tag-rehearsal.yml, run-test.yml): ./dev is built from source, as on the tag"
+        type: boolean
+        default: false
+    secrets:
+      BUILD_INPUTS_TOKEN:
+        description: Reads the store that holds the built ./dev. Without it the job builds ./dev from source.
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  run-page:
+    name: run page
+    if: always()
+    continue-on-error: true
+    # When this limit ends the job, the server calls the whole run cancelled, and a green run of a landing is lost (runs 13778 and 13779). When a
+    # step's own limit ends it, the run stays green (13784 and 13785). So each step has one, and this one is only the last net, well above their
+    # sum. A newer run that ends this one while its page is made cancels it too: it takes the older one's place.
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci:v3
+    env:
+      # A release never downloads its tool.
+      PADDOCK_DEV_DOWNLOAD: ${{ (startsWith(github.ref, 'refs/tags/') || inputs.rehearsal == true) && '0' || '' }}
+      PADDOCK_DEV_EXACT_HASH: ${{ inputs.tool_hash }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        # 15 s in run 13742.
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+          filter: blob:none
+          # What ./dev is built from, and docs/runs.toml.
+          sparse-checkout: |
+            .cargo
+            .gitea
+            conformance
+            scripts
+            tools
+            crates
+            docs/benchmarks
+      - uses: ./.gitea/actions/run-page
+        # Building ./dev from source, as on a tag, took 290 s at most in this image (run 12823, a full machine; 149 to 278 s elsewhere). Reading the
+        # run and sending both files took 6 s in run 13742. All of that happens in this step.
+        timeout-minutes: 8
+        env:
+          # Not where ./dev is built: the code of others runs then.
+          PADDOCK_DEV_TOKEN: ${{ !(startsWith(github.ref, 'refs/tags/') || inputs.rehearsal == true) && secrets.BUILD_INPUTS_TOKEN || '' }}
