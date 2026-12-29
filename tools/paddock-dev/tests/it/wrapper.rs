@@ -1314,20 +1314,13 @@ fn a_wrapper_hash_costs_a_bounded_number_of_starts_whatever_the_folder_depth() {
     let shims = scratch.path().join("shims");
     std::fs::create_dir_all(&shims).unwrap();
     let log = scratch.path().join("starts.log");
-    let path: Vec<PathBuf> = paddock_dev::process_env::vars()
-        .find(|(k, _)| k == "PATH")
-        .map(|(_, v)| std::env::split_paths(&v).collect())
-        .unwrap_or_default();
+    let path = paddock_dev::process_env::var("PATH").unwrap_or_default();
     let shim = |name: &str, real: &Path| {
         let body = format!("#!/bin/sh\necho {name} >> '{}'\nexec '{}' \"$@\"\n", log.display(), real.display());
         paddock_testkit::exe::write_program(shims.join(name), body).unwrap();
     };
     for name in COUNTED {
-        let real = path
-            .iter()
-            .map(|d| d.join(name))
-            .find(|p| paddock_testkit::path::is_file(p))
-            .unwrap_or_else(|| panic!("{name} is not on PATH"));
+        let real = paddock_dev::pathfind::find_program(&path, name, false, &[]).unwrap_or_else(|| panic!("{name} is not on PATH"));
         shim(name, &real);
     }
     shim("rustc", Path::new(&rustc));

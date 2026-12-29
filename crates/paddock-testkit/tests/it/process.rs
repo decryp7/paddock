@@ -315,6 +315,45 @@ fn a_listed_tool_brings_its_machine_folder_and_an_unlisted_one_does_not() {
     );
 }
 
+/// A front finds its real tool on its caller's `PATH`, and the curated one may not have it: in a push hook git's own folder stands first, so
+/// the folder of the real `node` came in by nobody (29 December 2026).
+#[cfg(unix)]
+#[test]
+fn a_folder_of_fronts_is_passed_over_for_the_real_programs() {
+    let d = paddock_testkit::tempdir();
+    let (fronts, real) = (d.path().join("fronts"), d.path().join("real"));
+    for dir in [&fronts, &real] {
+        std::fs::create_dir(dir).unwrap();
+        for name in ["node", "npm", "npx", "git", "rustup"] {
+            paddock_testkit::StandIn::new(dir, name).install().unwrap();
+        }
+    }
+    let path = std::env::join_paths([&fronts, &real]).unwrap();
+    let mark = fronts.join(paddock_env::fronts::FILE);
+    // A link root of its own each time: what was worked out for the same machine values is kept.
+    let seen = |links: &str| {
+        let c = TestCommand::on("node", &machine_with(&path, &d.path().join(links)));
+        let report = c.path_report();
+        let child = [&fronts, &real].map(|dir| report.child.contains(dir));
+        let mut linked = report.targets.into_iter().map(|(_, program)| program);
+        let rustup = linked.find(|program| program.ends_with("rustup")).unwrap();
+        (std::path::PathBuf::from(c.get_program()), child, rustup)
+    };
+    let first = (fronts.join("node"), [true, false], fronts.join("rustup"));
+    let passed_over = (real.join("node"), [false, true], real.join("rustup"));
+    assert_eq!(
+        seen("a"),
+        first,
+        "without the mark they are programs like any other"
+    );
+    std::fs::write(&mark, "{}").unwrap();
+    assert_eq!(seen("b"), passed_over);
+    // Something else under that name: whether these are fronts is not known, so they are not taken either.
+    std::fs::remove_file(&mark).unwrap();
+    std::fs::create_dir(&mark).unwrap();
+    assert_eq!(seen("c"), passed_over);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_bare_program_name_is_resolved_once_from_the_test_process() {

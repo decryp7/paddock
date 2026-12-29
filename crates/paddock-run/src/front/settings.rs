@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 /// The file beside the names, in the installed folder.
-pub const FILE: &str = "devkit-front.json";
+pub const FILE: &str = paddock_env::fronts::FILE;
 
 /// The last install that came to its end.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -2793,12 +2793,10 @@ static PLANNER_DIRS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec:
 /// the proxy honours a `rust-toolchain.toml` that names a toolchain folder. A bare `cargo` starts the cargo that runs the tests,
 /// which ignores that file (ADR 0100).
 fn rustup_proxy_cargo() -> PathBuf {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let name = if cfg!(windows) { "cargo.exe" } else { "cargo" };
-    std::env::split_paths(&path)
-        .map(|d| d.join(name))
-        .find(|p| paddock_testkit::path::is_file(p))
-        .unwrap_or_else(|| PathBuf::from(name))
+    let var = crate::process_env::var;
+    let extensions = crate::pathfind::extensions(var("PATHEXT").as_deref());
+    crate::pathfind::find_program(&var("PATH").unwrap_or_default(), "cargo", cfg!(windows), &extensions)
+        .expect("cargo is on PATH")
 }
 
 /// The most dangerous thing a planner can do: `cargo check` (it runs build scripts, wrappers and toolchain files) in the folder

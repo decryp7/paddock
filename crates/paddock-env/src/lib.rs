@@ -32,6 +32,7 @@
 //!   and the test kit).
 //! - [`shown_address`]: an address in a message, without its login, query and fragment; the one place that says where a login ends.
 //! - [`RepeatedFailure`]: a failure that comes back at every look is said once per cause.
+//! - [`fronts`]: which folder on `PATH` holds fronts instead of the tools themselves.
 //! - [`there()`]: the one way to ask whether something is there; a look that failed is [`There::NotKnown`], never "not there".
 //!
 //! Tests use temporary folders only and never read or write the user's real folders.
@@ -52,6 +53,7 @@ mod error;
 pub mod file_identity;
 pub mod file_time;
 mod folder;
+pub mod fronts;
 pub mod handle_info;
 pub mod hang_guard;
 pub mod held_lock;
