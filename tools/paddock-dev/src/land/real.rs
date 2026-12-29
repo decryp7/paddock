@@ -271,8 +271,13 @@ fn warned_of<T>(log: &Path, say: &(dyn Fn(&str) + Sync), run: impl FnOnce() -> T
                     file = std::fs::File::open(log).ok();
                 }
                 let mut more = Vec::new();
-                // conformance: dropped-error — as above
-                let _ = file.as_mut().map(|f| f.read_to_end(&mut more));
+                if let Some(Err(e)) = file.as_mut().map(|f| f.read_to_end(&mut more)) {
+                    say(&format!(
+                        "::warning::{} cannot be read, so its warnings are not shown here: {e}",
+                        log.display()
+                    ));
+                    return;
+                }
                 for line in seen.in_piece(&String::from_utf8_lossy(&more)) {
                     say(&line);
                 }
