@@ -11,6 +11,13 @@ Conventional Commits; one semver tag for the whole repo.
   `./dev land` then says to look on the Actions page first. It knew that by a printed line before, and for rule 54 not at all.
 - With less than a minute of `--max` left nothing is dispatched any more: nobody would find the run. A `--max` of a minute or less is refused at the start.
 
+### A half-made compiler no longer stops `./dev` (roadmap 1855)
+
+- When rustup's install of the pinned compiler was cut off, `./dev` leaves it as it is, installs one of its own into `.paddock-own` in rustup's home and
+  uses that. One warning names the two commands that repair rustup's. After the repair rustup's own is used again.
+- Your own cargo and your editor still meet the half-made one until you repair it. Our copy (about 0.8 GB) is never removed automatically.
+- `./dev --install-toolchain` prints what `RUSTUP_TOOLCHAIN` has to be: the name, or the path of our copy. `setup-rust` uses it.
+
 ### The developer tool: `./dev next` says what stands still, and a watcher wakes the agent (roadmap 1880)
 
 - `./dev next` names what stands still and the next step of each: a cleared entry that nobody lands, a red nightly without a recorded fix and a free building place. A landing

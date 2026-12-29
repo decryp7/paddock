@@ -6383,6 +6383,8 @@ there. An unfinished bisect, a stopped rebase, references of the worktree's own 
 - List what is proven harmless. A list of the dangerous things was too short in three reviews in a row.
 - Ask the folder itself what is asked of the folders inside it.
 - "It is on the server" is what this clone heard last. For a clone that a person made, that is no proof.
+- Git's index is also a memory: a list of new files, the marks, the times. A look before a delete takes a new index. For every other look git is told
+  not to believe it (`git_env::PLAIN`, with a test for each setting).
 
 **Enforced by:** the table in `tools/paddock-dev/src/safe_remove/cases.rs`, `tests/it/worktree/list_clean.rs`, and `git_env::git`, the one start of
 git, with its audit.
@@ -6395,12 +6397,13 @@ just begun, because rustup has no lock.
 
 **What we learned.**
 - Don't repair a half-made thing afterwards; let none come into being. Make it beside, check it there, and move it in one step.
-- What was not made by us is not removed by us. The error names the one line that repairs it.
+- What was not made by us is not removed by us. Where nobody can tell whether it is in use, go around it: ours stands beside, and a warning names the
+  one line that repairs theirs.
 - A stand-in for rustup that was kinder than rustup had hidden this: it never left anything half made. Measure the real program first.
   It happened twice more in the repair: its compiler ran without a toolchain, and its failed install did not remove the folder, as the real one does.
 
-**Enforced by:** `tests/it/wrapper.rs` (`a_toolchain_comes_to_its_place_only_when_it_is_finished`, `what_is_there_already_is_never_removed` and
-their neighbours). The real rustup needs the network, so its proof is no kept test.
+**Enforced by:** `tests/it/wrapper.rs` (`a_toolchain_comes_to_its_place_only_when_it_is_finished`, `what_is_there_already_is_never_removed`,
+`a_half_made_toolchain_is_left_alone_and_gone_around` and their neighbours). The real rustup needs the network, so its proof is no kept test.
 
 ## A `--max` that was handed on as a new time counted twice (2026-12-29, roadmap 1855; ER-32)
 

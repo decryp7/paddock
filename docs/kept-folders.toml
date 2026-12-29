@@ -52,6 +52,16 @@ cap = "one toolchain and its downloads, about 1.5 GB, per version"
 eviction = "removed by the run that made it, also after a failed install; a run that was ended, or that could not move the finished toolchain, leaves it, and the next install of the same version uses it or removes it. Where nobody installs that version again it stays until a person deletes it"
 
 [[entry]]
+id = "own-toolchain"
+path = "<rustup's home>/.paddock-own"
+shared_by = "every run of `./dev` on this machine that finds the pinned compiler half-made in rustup's own place"
+key = "the version of the compiler and its host (`toolchains/<version>-<host>`)"
+lock = "the install lock of this version (`toolchain_lock`, on Windows `toolchain_under_lock`), held while one is made or gets a part it lacks; its use takes no lock, because a finished one is never replaced"
+owner = "`toolchain_install_checked` in dev"
+cap = "one toolchain, about 0.8 GB, per pinned version that was ever half-made in rustup's place"
+eviction = "never removed automatically, because programs use it by its path and nobody can see for certain that none does; when rustup's own is finished and no job runs, a person deletes the folder"
+
+[[entry]]
 id = "gen-check"
 path = "<dev-targets>/gen-check/<worktree>-<hash of its path>/<workspace>"
 shared_by = "one worktree (its `./dev gen check` and generator checks)"

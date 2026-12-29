@@ -95,11 +95,12 @@ runs:
         # One install of a toolchain at a time per runner (a lock in RUSTUP_HOME, shared with ./dev's own install), then a check that
         # rustc, cargo and the components really run (CI run 8060: two Windows jobs installed 1.100.0 at once and left cargo-clippy "not
         # applicable"; ER-26). A new toolchain comes to its place only when it is finished; none is ever removed. It prints the one
-        # ::error:: line with the cause and the next step itself.
-        sh "$PADDOCK_DEV_SCRIPT" --install-toolchain "$TOOLCHAIN" "$COMPONENTS" "$TARGETS" || exit 1
+        # ::error:: line with the cause and the next step itself, and on standard output what to use: the name, or the path of ./dev's own copy
+        # where rustup's was never finished. rustup can't make a path its default, and RUSTUP_TOOLCHAIN outranks the default anyway.
+        used=$(sh "$PADDOCK_DEV_SCRIPT" --install-toolchain "$TOOLCHAIN" "$COMPONENTS" "$TARGETS") || exit 1
         # no launcher: as above
-        rustup default "$TOOLCHAIN"
-        settle "$TOOLCHAIN"
+        if [ "$used" = "$TOOLCHAIN" ]; then rustup default "$TOOLCHAIN"; fi
+        settle "$used"
         rustc --version
         cargo --version
     # ./dev's own binary through the Actions cache (the dev-tool-cache action, ADR 0111 and 0115). It comes before the first ./dev call of

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 /// A folder with a stand-in tool `built` that prints its arguments and what it was handed, and ends with 3.
 fn tool(at: &Path, name: &str) -> PathBuf {
     std::fs::create_dir_all(at).unwrap();
-    let says = "{args} held={env:DEVKIT_RUN_HELD} tmp={env:TMPDIR} dt={env:PADDOCK_DEV_TARGETS}\n";
+    let says = "{args} held={env:DEVKIT_RUN_HELD} tmp={env:TMPDIR} dt={env:PADDOCK_DEV_TARGETS} rust={env:RUSTUP_TOOLCHAIN}\n";
     let tool = StandIn::new(at, name)
         .answers(Actions::new().stdout_with(says).exit(3))
         .install()
@@ -20,6 +20,8 @@ fn dev(cwd: &Path, dev_targets: &Path, args: &[&str]) -> (i32, String, String) {
         .args(args)
         .current_dir(cwd)
         .env("PADDOCK_DEV_TARGETS", dev_targets)
+        // As `dev` hands it to this tool where it goes around a half-made compiler.
+        .env("RUSTUP_TOOLCHAIN", "/of/dev")
         .output()
         .unwrap();
     let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
@@ -78,7 +80,7 @@ fn a_command_runs_with_its_exit_code_and_its_log_in_the_dev_targets_folder() {
             out.contains("--json --help -- x held=") && !out.contains("held= "),
             "{line:?}: {out}"
         );
-        assert!(out.contains(&format!("dt={}", dt.display())), "{line:?}: {out}");
+        assert!(out.contains(&format!("dt={} rust=/of/dev", dt.display())), "{line:?}: {out}");
         assert_eq!(err.contains("is now `./dev run"), line[0] == "throttle", "{line:?}: {err}");
         assert_eq!(err.contains("--high"), line.contains(&"--high"), "{line:?}: {err}");
     }

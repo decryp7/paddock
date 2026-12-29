@@ -406,6 +406,14 @@ fn toolchain_of(
     Ok((compiler, flag_lines(vars, &digests)))
 }
 
+/// The folder's name (`<version>-<host>`) when `RUSTUP_TOOLCHAIN` holds the path of a toolchain that `./dev` installed for itself, because
+/// rustup's own was never finished (`use_own` in `dev`).
+fn own_toolchain(named: &str) -> Option<&str> {
+    let mut parts = named.rsplit(['/', '\\']);
+    let name = parts.next().filter(|n| !n.is_empty())?;
+    (parts.next() == Some("toolchains") && parts.next() == Some(".paddock-own")).then_some(name)
+}
+
 /// [`toolchain`] as a clean checkout of the commit `rev` has it: its cargo configs and its compiler pin come from the commit, the configs
 /// above the repository and in `CARGO_HOME` from the machine. The compiler is asked outside the checkout, so nothing that the checkout
 /// names is started.
@@ -457,8 +465,10 @@ fn toolchain_at(
         configs.extend(texts_of(&machine)?);
     }
 
-    // The variable outranks the file, in the commit's own checkout too.
-    let chosen = env("RUSTUP_TOOLCHAIN").is_some_and(|t| !t.is_empty());
+    // The variable outranks the file, in the commit's own checkout too. Only `./dev`'s own toolchain counts for the version that it is.
+    let named = env("RUSTUP_TOOLCHAIN").filter(|t| !t.is_empty());
+    let own = named.as_deref().and_then(own_toolchain);
+    let chosen = named.is_some() && own.is_none();
     let pin = dirs
         .iter()
         .flat_map(|d| PINS.iter().map(move |n| format!("{d}{n}")))
@@ -470,6 +480,11 @@ fn toolchain_at(
                 .ok_or_else(|| CliError::failure(format!("{path} of {rev} names no channel, so its compiler is not known")))?,
         ),
     };
+    let is_own = |pin: &String| {
+        own.and_then(|o| o.strip_prefix(pin.as_str()))
+            .is_some_and(|host| host.starts_with('-'))
+    };
+    let pin = if pin.as_ref().is_some_and(is_own) { named.clone() } else { pin };
     let outside = root.ancestors().last().unwrap_or(root.as_path());
     toolchain_of(exec, env, vars, root, &configs, pin.as_deref(), outside)
 }
@@ -977,6 +992,24 @@ mod tests {
             assert_ne!(now, last, "positive control: {what} counts");
             last = now;
             assert_eq!(hash("main-copy").unwrap(), own, "{what} of the worktree is not main's");
+        }
+        // What the variable names outranks the pin. A toolchain of `./dev`'s own is one version: for a commit with another pin it is as if
+        // nobody had named one.
+        let named = |toolchain: &str| {
+            let env = |name: &str| (name == "RUSTUP_TOOLCHAIN").then(|| toolchain.to_string());
+            compute_at(&GitAndRustup, &env, &[], root, "tools/paddock-dev", "main-copy")
+                .unwrap()
+                .hash
+        };
+        assert_eq!(named("/h/.paddock-own/toolchains/2.0.0-h"), own);
+        assert_eq!(named("C:\\h\\.paddock-own\\toolchains\\1.0.01-h"), own, "1.0.0 is not 1.0.01");
+        for path in [
+            "/h/.paddock-own/toolchains/1.0.0-h",
+            "C:\\h\\.paddock-own\\toolchains\\1.0.0-h",
+            "nightly",
+            "/h/toolchains/2.0.0-h",
+        ] {
+            assert_ne!(named(path), own, "{path} is asked itself");
         }
         // A pin without a channel (a `path` names a folder of programs) is not known, never the default compiler.
         write("rust-toolchain.toml", "[toolchain]\npath = \"x\"\n");

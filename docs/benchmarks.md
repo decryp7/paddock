@@ -5688,3 +5688,19 @@ other job ran on Windows; each run started after the one before it had ended.
 - **Long homes on Windows:** the linker opens no path over 259 characters. While it is checked, the toolchain lies 21 characters deeper than later. So rustup's home may
   have at most 107 characters for an install; 102 worked, 116 failed (13287). Later the compiler is used at the same path as before, where up to 128 work. An ordinary home
   (`C:\Users\<name>\.rustup`) has fewer than 40.
+
+### 2026-12-29: a half-made compiler: swapped or gone around (roadmap 1855)
+
+- **Question:** can `./dev` put a half-made toolchain in order by itself, while another rustup may be at work in the same folder?
+- **Where:** Linux and Windows CI, a home in a temporary folder, the real rustup, toolchain 1.100.0. Two installs at once, ours begun at a moment that moved over the whole length of theirs.
+
+| What was tried | Linux | Windows |
+| --- | --- | --- |
+| swap the folder at any moment, a half-made one there before | 20 of 26 broken | 5 of 9 broken, 1 gone |
+| swap it, theirs has made the folder | 21 of 26 gone | 6 of 9 gone |
+| going around: ours beside, used by its path, while theirs is at work | 25 of 25 work | 9 of 9 work |
+| the same build folder, first with the compiler by its name, then by its path | 0 of 17 crates compiled again | 0 of 17 |
+| sccache, by name, then by path | 15 of 15 hits | 15 of 15 hits |
+
+- **Is somebody at work there?** Nobody can know for certain: in 186 looks at an install that had begun its folder, no file was open.
+- **Chosen:** going around. It costs 0.8 GB, only where it happens.
