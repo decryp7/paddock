@@ -551,7 +551,15 @@ fn a_program_is_written_below_the_one_that_started_it() {
             .collect();
         assert_eq!(starts, want, "{what}");
         let ends: Vec<_> = ended(&said).into_iter().map(|(s, _)| s).collect();
-        assert_eq!(ends, ["10-3", "20-3", "30-2"], "{what}");
+        let want = if what == "the starters end first" {
+            ["20-3", "30-2", "10-3"]
+        } else {
+            ["10-3", "20-3", "30-2"]
+        };
+        assert_eq!(
+            ends, want,
+            "{what}: those below first, among the ones that end together"
+        );
     }
     // A look that misses the starter, which goes on: its line comes later, and the one below it names it all the same.
     let mut tree = Tree::new(root, a_step(), Program::of("cc", listed), &listed, &name);
@@ -797,13 +805,14 @@ fn a_program_that_did_not_end_is_written_as_still_running() {
     assert_eq!(
         said,
         [
+            // The youngest first.
+            ("4-4".into(), Outcome::NotEnded, still),
+            ("3-3".into(), Outcome::NotEnded, still),
             (
                 "2-2".into(),
                 Outcome::SteppedDown,
                 Left::Unread(Unread::NotOffered)
             ),
-            ("3-3".into(), Outcome::NotEnded, still),
-            ("4-4".into(), Outcome::NotEnded, still),
         ]
     );
 }
