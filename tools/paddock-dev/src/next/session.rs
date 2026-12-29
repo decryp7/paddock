@@ -17,14 +17,14 @@ const NUMBER: &str = "CLAUDE_CODE_SESSION_ID";
 
 /// The line that a hook of Claude Code runs, for all three events. Code 2 wakes the session, and `./dev` itself ends with 2 after a mistake or
 /// writes about a build, so the line wakes only with our own code and our own first words, and hands on nothing else. The time is taken before
-/// anything can wait.
+/// anything can wait. The shell also names itself, on Windows by the number that the system knows: only it can tell the session.
 ///
 /// The session may have gone to another folder, one that is gone since or another repository, and `./dev` belongs to the folder it runs in. So
 /// the line goes to the project first. When it can't, it ends with 1, which stops no turn, and the reason stands where `./dev next` finds it.
 pub const LINE: &str = concat!(
-    "at=$(date +%s); d=\"${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}\"; mkdir -p \"$d\"; e=\"$d/next-hook.err\"; p=\"$CLAUDE_PROJECT_DIR\"; ",
+    "at=$(date +%s); s=$(cat /proc/$$/winpid 2>/dev/null || echo $$); d=\"${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}\"; mkdir -p \"$d\"; e=\"$d/next-hook.err\"; p=\"$CLAUDE_PROJECT_DIR\"; ",
     "{ [ -n \"$p\" ] && cd \"$p/\" 2>\"$e\"; } || { echo \"no project is at CLAUDE_PROJECT_DIR, which is '$p'\" >\"$e\"; exit 1; }; ",
-    "t=$(./dev next hook --at \"$at\" 2>\"$e\"); ",
+    "t=$(./dev next hook --at \"$at\" --shell \"$s\" 2>\"$e\"); ",
     "case \"$?:$t\" in \"93:From the devkit: \"*) printf '%s\\n' \"$t\" >&2; exit 2;; 0:*) exit 0;; *) exit 1;; esac",
 );
 
@@ -97,22 +97,29 @@ fn process(id: ProcessId) -> Process {
     }
 }
 
-/// The programs between this process and the session `of`. When one of them is gone, nobody hears this one any more. Only those that can be
-/// seen now: Git's shell on Windows leaves gaps.
-pub fn between(of: Process) -> Vec<ProcessId> {
+/// The hook's shell and the programs between it and the session `of`: when one of them is gone, nobody hears this one any more. `shell` is the
+/// number that the shell gave for itself at `at`: from below, the way up to it can't be followed on Windows, where Git's shell leaves gaps.
+///
+/// `None`: the shell is gone already, for example because `./dev` built for minutes before.
+pub fn between(of: Process, shell: u32, at: i64) -> Option<Vec<ProcessId>> {
+    let first = ProcessId::of(shell)?;
+    // Somebody else has its number by now: he began after the shell wrote it down. The two clocks may differ by a moment.
+    if i64::try_from(first.started().as_micros() / 1_000_000).is_ok_and(|began| began > at + 2) {
+        return None;
+    }
     let table = snapshot();
-    let mut found = Vec::new();
-    let mut at = std::process::id();
-    while let Some(parent) = parent_of(&table, at) {
+    let mut found = vec![first];
+    let mut from = shell;
+    while let Some(parent) = parent_of(&table, from) {
         if parent == of.pid {
-            return found;
+            return Some(found);
         }
         found.extend(identity(&table, parent));
-        at = parent;
+        from = parent;
     }
     // The session is none of them, so nobody knows which ones matter but the first.
     found.truncate(1);
-    found
+    Some(found)
 }
 
 /// Whether all of `them` still run.

@@ -500,14 +500,35 @@ fn a_look_without_an_answer_forgets_nothing() {
     }
 }
 
+/// The settings stand before the facts, so the check-in comes also when no look at the facts ever works.
+#[test]
+fn the_settings_of_a_failed_look_hold() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut world = made(&dir);
+    world.fails = |_| true;
+    world.session = |m| Fact::Is(m < 60);
+    world.settings = |_| Settings {
+        every: CheckIn::parse("15m").unwrap(),
+        ..Settings::default()
+    };
+    let (ran, reasons, _) = run(&world);
+    assert_eq!((ran, reasons), (15, vec!["check-in, 15 minutes are over.".to_string()]));
+}
+
 /// The page shows the last line alone, so it holds everything that is wrong at that time, and since when.
 #[test]
 fn the_last_line_says_all_that_is_wrong_now() {
     let dir = tempfile::tempdir().unwrap();
     let mut world = made(&dir);
     world.takes = |at| if at == 10 { 1_000 } else { 0 };
-    world.may = |_| Fact::Is(false);
-    world.session = |m| Fact::Is(m < 24);
+    world.may = |m| {
+        if m < 24 {
+            Fact::Is(false)
+        } else {
+            Fact::NotKnown("claude gave no list")
+        }
+    };
+    world.session = |m| Fact::Is(m < 29);
     world.settings = |_| Settings {
         every: CheckIn::parse("15m").unwrap(),
         ..Settings::default()
@@ -518,6 +539,11 @@ fn the_last_line_says_all_that_is_wrong_now() {
     let log = world.log.borrow();
     assert!(log.contains(&format!("{look}; {wake}")), "{log:?}");
     assert!(log.contains(&wake.to_string()), "{log:?}");
+    // Another reason, and nobody could be woken since the first one.
+    assert!(
+        log.contains(&"wakes nobody: claude gave no list (since 22:15)".to_string()),
+        "{log:?}"
+    );
 }
 
 /// A turn ends each minute, and each end begins a new watcher.

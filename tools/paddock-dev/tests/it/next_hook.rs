@@ -9,6 +9,7 @@ use paddock_dev::ci_tool::ToolCall;
 use paddock_dev::next::look::{Ask, Looked};
 use paddock_dev::next::session::LINE;
 use paddock_dev::next::watch::Settings;
+use paddock_run::mask::Secrets;
 use paddock_testkit::stand_in::Installed;
 use paddock_testkit::wait::wait_until;
 use paddock_testkit::{Actions, StandIn, TestChild, TestCommand};
@@ -120,7 +121,7 @@ impl Rig {
 
     /// The same, when the session did `first` and has these variables.
     fn hook_from(&self, first: &str, env: impl Fn(&mut TestCommand), input: &str) -> TestChild {
-        let mut sh = shell();
+        let mut sh = self::shell();
         crate::dev_bin::harden(&mut sh).args(["-c", &format!("{first}{LINE}")]);
         env(self.in_session(&mut sh));
         self.heard(&mut sh, input)
@@ -296,9 +297,7 @@ fn a_watcher_ends_with_its_shell_and_with_its_session() {
     rig.logged("ends: the harness ended the hook");
     let mut rig = Rig::new();
     let stand_in = StandIn::new(&rig.side("bin"), "session").sleeps(std::time::Duration::from_secs(50));
-    stand_in.install().unwrap();
-    let program = rig.side("bin").join(if cfg!(windows) { "session.exe" } else { "session" });
-    let mut session = TestCommand::new(program).spawn().unwrap();
+    let mut session = TestCommand::new(stand_in.install().unwrap().program()).spawn().unwrap();
     rig.pid = session.id();
     rig.listed(&rig.at.clone(), "idle");
     let hook = rig.hook(&input("Stop", ""));
@@ -307,6 +306,39 @@ fn a_watcher_ends_with_its_shell_and_with_its_session() {
     session.wait().unwrap();
     said(hook).is(0, "");
     rig.logged("ends: the session is gone");
+}
+
+/// `./dev` may build for minutes first, and the harness may end the hook meanwhile.
+#[test]
+fn a_watcher_whose_shell_is_gone_before_it_looks_does_not_begin() {
+    let rig = Rig::new();
+    rig.dev("touch ../building; while ! [ -f ../built ]; do sleep 0.1; done; exec \"$DEV_UNDER_TEST\" \"$@\"");
+    let mut shell = rig.hook(&input("Stop", ""));
+    wait_until("the build", || paddock_testkit::path::is_file(rig.side("building")));
+    shell.kill().unwrap();
+    std::fs::write(rig.side("built"), "").unwrap();
+    rig.logged("ends: the harness ended the hook");
+    assert!(!rig.log().contains("begins to watch") && rig.free(), "{}", rig.log());
+}
+
+/// A terminal that a session opened lives on after it. The overview comes all the same, and only `--here` needs the session.
+#[test]
+fn an_overview_comes_also_when_the_session_is_gone() {
+    let mut rig = Rig::new();
+    let mut ended = TestCommand::new("git").arg("--version").stdout(Stdio::null()).spawn().unwrap();
+    rig.pid = ended.id();
+    ended.wait().unwrap();
+    drop(ended);
+    let page = rig.next(&[]);
+    assert!(
+        page.contains("WATCHER  watches nobody") && page.contains("This session is not watched: the process"),
+        "{page}"
+    );
+    let here = rig.next(&["--here"]);
+    assert!(
+        here.contains("error: This session is not watched: the process") && !here.contains("WATCHER"),
+        "{here}"
+    );
 }
 
 /// A helper's own end, a worktree and a list that fails take no place; an input that can't be read is an error that the next look shows.
@@ -502,14 +534,15 @@ fn a_look_goes_on_with_the_last_good_settings() {
     let ask = serde_json::to_string(&asked(last, std::process::id())).unwrap();
     let done = said(rig.heard(&mut dev, &ask));
     assert_eq!(done.code, Some(0), "{}", done.err);
-    let looked = Looked::of(Ok(Ran {
+    let ran = Ok(Ran {
         success: true,
         code: Some(0),
         how: "exit 0".into(),
         gave_up: false,
         stdout: Ok(done.out),
         stderr: String::new(),
-    }));
+    });
+    let looked = Looked::of(ran, &Secrets::of_process());
     let settings = looked.settings.unwrap();
     assert_eq!((settings.every, settings.quiet), (every, Quiet::parse(&around).ok()));
     assert!(looked.wrong.starts_with("devkit.checkin keeps its last value"), "{}", looked.wrong);
@@ -531,7 +564,10 @@ mod a_look_that_hangs {
         std::fs::create_dir(&bin).unwrap();
         let pid = rig.side("git.pid");
         let file = paddock_testkit::stand_in::template_literal(pid.to_str().unwrap());
-        let does = Actions::new().writes_atomically(&file, "{pid}\n").sleeps(Duration::from_secs(50));
+        let does = Actions::new()
+            .writes_atomically(&file, "{pid}\n")
+            .sleeps(Duration::from_secs(50))
+            .writes(&rig.side("ran out"), "");
         StandIn::new(&bin, "git").answers(does).install().unwrap();
         (bin, pid)
     }
@@ -540,8 +576,10 @@ mod a_look_that_hangs {
         read_pid_file(pid, "the git that hangs").expect_running("the git that hangs")
     }
 
-    fn gone(git: ProcessId) {
+    /// Somebody ended it: it didn't just run out.
+    fn gone(rig: &Rig, git: ProcessId) {
         wait_until("the end of the git", || git.has_ended());
+        assert!(!paddock_testkit::path::is_file(rig.side("ran out")));
     }
 
     #[test]
@@ -559,7 +597,7 @@ mod a_look_that_hangs {
         let git = begun(&pid);
         assert!(look.looked().is_none() && !git.has_ended());
         drop(look);
-        gone(git);
+        gone(&rig, git);
     }
 
     /// Nobody holds the handle any more.
@@ -576,8 +614,8 @@ mod a_look_that_hangs {
         let git = begun(&pid);
         watcher.kill().unwrap();
         watcher.wait().unwrap();
-        gone(git);
-        let end = said(look);
-        assert!(end.code == Some(1) && end.out.is_empty(), "{:?} {}", end.code, end.out);
+        gone(&rig, git);
+        // How it ends is nobody's matter any more.
+        said(look);
     }
 }

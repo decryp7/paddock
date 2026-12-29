@@ -272,7 +272,12 @@ fn execute(a: Args) -> Result<Report, CliError> {
     let here = Here::open()?;
     let repo = here.sight.machine.repo.clone();
     let env: HashMap<String, String> = crate::process_env::vars().collect();
-    let own = Own::of(&env).map_err(CliError::failure)?;
+    // A terminal that a session opened keeps the name of its process, also when that is gone. The overview is for a person too.
+    let (own, gone) = match Own::of(&env) {
+        Ok(own) => (own, None),
+        Err(why) if a.here => return Err(CliError::failure(format!("This session is not watched: {why}."))),
+        Err(why) => (None, Some(format!("This session is not watched: {why}."))),
+    };
     let folder = Folder::of(&repo.primary).map_err(CliError::failure)?;
     let not_watched = take(&folder, &repo, own.as_ref(), a.here, &env)?;
     let lost = RefCell::new(Vec::new());
@@ -289,7 +294,7 @@ fn execute(a: Args) -> Result<Report, CliError> {
     let mut data = json(judged, now, without, &Commands);
     let mut text = page(judged, now, without, &Commands);
     let mut watch = watched(&folder, &repo.primary, own.as_ref(), set, now, &found, &env);
-    watch.extend(not_watched);
+    watch.extend(gone.or(not_watched));
     watch.iter().for_each(|line| text.push_str(&format!("\n{line}")));
     data["watcher"] = watch.into();
     for (key, why) in wrong {

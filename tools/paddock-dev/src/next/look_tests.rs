@@ -13,6 +13,10 @@ fn ran(stdout: &str) -> Ran {
     }
 }
 
+fn of(ran: Result<Ran, String>) -> Looked {
+    Looked::of(ran, &Secrets::of([("TIDE_TOKEN", "seven-bells-and-a-gale")]))
+}
+
 /// Everything that the watcher decides by crosses over. The reasons stay with whoever looked.
 #[test]
 fn an_answer_reads_as_it_was_written() {
@@ -41,7 +45,7 @@ fn an_answer_reads_as_it_was_written() {
     let wrong = || (settings, "one\n is odd".to_string());
     tell(&mut out, || 12 * 60, wrong, |_| Ok(judged)).unwrap();
     let text = String::from_utf8(out).unwrap();
-    let looked = Looked::of(Ok(ran(&text)));
+    let looked = of(Ok(ran(&text)));
     assert_eq!((looked.settings, looked.wrong.as_str()), (Some(settings), "one\n is odd"));
     let read = looked.judged.unwrap().unwrap();
     assert_eq!((read.findings, read.read), (findings, 5));
@@ -49,7 +53,7 @@ fn an_answer_reads_as_it_was_written() {
 
     let mut out = Vec::new();
     tell(&mut out, || 23 * 60, wrong, |_| panic!("it is quiet")).unwrap();
-    assert!(matches!(Looked::of(Ok(ran(&String::from_utf8(out).unwrap()))).judged, Ok(None)));
+    assert!(matches!(of(Ok(ran(&String::from_utf8(out).unwrap()))).judged, Ok(None)));
 }
 
 /// Every end without a whole answer has its reason, and the settings count as soon as they are there.
@@ -70,6 +74,7 @@ fn a_look_without_a_whole_answer_says_why() {
     let odd = Ran {
         success: false,
         how: "exit 101".into(),
+        stderr: "building\nthe mast is gone: seven-bells-and-a-gale\n\nnote: run with a backtrace\n".into(),
         ..ran(&whole)
     };
     let unread = Ran {
@@ -79,7 +84,7 @@ fn a_look_without_a_whole_answer_says_why() {
     let rows = [
         (Ok(ran(&whole)), true, "the disk is gone"),
         (Ok(hung), true, "timed out after 300 s"),
-        (Ok(odd), true, "exit 101"),
+        (Ok(odd), true, "it ended with exit 101: the mast is gone: "),
         (Ok(ran(&first)), true, "before its answer was whole"),
         (Ok(ran(cut)), true, "can't be read"),
         (Ok(ran(&first[..9])), false, "before its answer was whole"),
@@ -88,10 +93,13 @@ fn a_look_without_a_whole_answer_says_why() {
         (Err("git is not there".to_string()), false, "git is not there"),
     ];
     for (ran, known, why) in rows {
-        let looked = Looked::of(ran);
+        let looked = of(ran);
         assert_eq!(looked.settings.is_some(), known, "{why}");
         let said = looked.judged.unwrap_err();
-        assert!(said.contains(why), "{said}: {why}");
+        assert!(
+            said.contains(why) && !said.contains("bells") && !said.contains("note"),
+            "{said}: {why}"
+        );
     }
 }
 
@@ -118,4 +126,15 @@ fn a_look_that_can_not_begin_is_an_answer() {
         let said = looked.unwrap().judged.unwrap_err();
         assert!(said.contains(why), "{said}");
     }
+}
+
+/// Its thread is gone without a word.
+#[test]
+fn a_look_that_broke_off_is_an_answer() {
+    let look = UnderWay {
+        held: Arc::default(),
+        answer: channel().1,
+    };
+    let said = look.looked().unwrap().judged.unwrap_err();
+    assert_eq!(said, "it broke off");
 }

@@ -30,8 +30,11 @@ pub(crate) struct Args {
     /// When the hook began, in seconds since 1970, as `date +%s` prints it. Without it nobody knows which of two hooks was the later one.
     #[arg(long, value_name = "SECONDS")]
     at: Option<String>,
+    /// The process that runs the hook's line. The watcher ends when it is gone, since nobody hears it then.
+    #[arg(long, value_name = "PID")]
+    shell: Option<u32>,
     /// What the watcher starts for itself: it looks once, asked on the standard input, and answers on the standard output.
-    #[arg(long, hide = true, conflicts_with = "at")]
+    #[arg(long, hide = true, conflicts_with_all = ["at", "shell"])]
     look: bool,
 }
 
@@ -125,7 +128,11 @@ fn hear(args: Args) -> Result<Option<String>, String> {
         log("the hook gave no time that can be read, so the order of the hooks is not known");
     }
     let real = Real {
-        before: between(own.process),
+        before: between(
+            own.process,
+            args.shell.unwrap_or_else(std::process::id),
+            at.unwrap_or_else(now_secs),
+        ),
         end: TurnEnd {
             at: at.unwrap_or_else(now_secs),
             helpers: helping.clone().unwrap_or(Fact::HasNone),
@@ -161,8 +168,8 @@ struct Real<'a> {
     own: Own,
     env: HashMap<String, String>,
     repo: Repo,
-    /// The programs between this one and the session.
-    before: Vec<ProcessId>,
+    /// The programs that would tell the session, as [`between`] says.
+    before: Option<Vec<ProcessId>>,
     end: TurnEnd,
     log: &'a dyn Fn(&str),
     under_way: RefCell<Option<UnderWay>>,
@@ -200,7 +207,7 @@ impl World for Real<'_> {
     }
 
     fn hook(&self) -> Fact<bool> {
-        all_run(&self.before)
+        self.before.as_deref().map_or(Fact::Is(false), all_run)
     }
 
     fn begin(&self, last: Settings) {

@@ -2077,6 +2077,9 @@ Options:
       --json
           Write exactly one JSON object to standard output (errors included)
 
+      --shell <PID>
+          The process that runs the hook's line. The watcher ends when it is gone, since nobody hears it then
+
   -h, --help
           Print help (see a summary with '-h')
 

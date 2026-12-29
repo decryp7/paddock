@@ -10,7 +10,9 @@ use super::folder::runs_now;
 use super::watch::{PAUSE, Settings};
 use crate::ci_host::phase::Held;
 use crate::ci_tool::{Ran, ToolCall};
+use crate::overview::read::safe;
 use devkit_next::{Fact, Judged, Process, Silence};
+use paddock_run::mask::Secrets;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Write;
@@ -97,8 +99,8 @@ impl Looked {
         }
     }
 
-    /// Reads the answer of a look that has ended.
-    pub fn of(ran: Result<Ran, String>) -> Looked {
+    /// Reads the answer of a look that has ended. `secrets` are masked in what it said on its error output.
+    pub fn of(ran: Result<Ran, String>, secrets: &Secrets) -> Looked {
         let ran = match ran {
             Ok(ran) => ran,
             Err(why) => return Looked::failed(why),
@@ -112,7 +114,12 @@ impl Looked {
         let known = lines.next().and_then(|l| serde_json::from_str::<Known>(l).ok());
         let answer = lines.next().map(serde_json::from_str::<Answer>);
         let judged = match answer {
-            _ if !ran.success => Err(format!("it ended with {}", ran.how)),
+            _ if !ran.success => {
+                // A panic says after its reason how to see more.
+                let mut said = ran.stderr.lines().filter(|l| !l.trim().is_empty() && !l.starts_with("note: "));
+                let last = said.next_back().map(|l| format!(": {}", safe(secrets, l)));
+                Err(format!("it ended with {}{}", ran.how, last.unwrap_or_default()))
+            }
             Some(Ok(Answer::Quiet)) => Ok(None),
             Some(Ok(Answer::Judged(judged))) => Ok(Some(judged)),
             Some(Ok(Answer::Failed(why))) => Err(why),
@@ -142,7 +149,7 @@ impl UnderWay {
             Ok(call.input(input?).held_by(held.clone()))
         });
         let run = move || {
-            let looked = Looked::of(call.and_then(|call| call.run(&env, &mut std::io::sink())));
+            let looked = Looked::of(call.and_then(|call| call.run(&env, &mut std::io::sink())), &Secrets::of(&env));
             if tell.send(looked).is_err() {
                 // Nobody waits for the answer any more.
             }
