@@ -2,8 +2,8 @@
 //! name says something else, and a filter made from it takes no test at all.
 //!
 //! Not followed: a module that a file brought in this way takes from beside itself. It is named by where it lies, and so is a file that two
-//! places bring in; nextest's list then says that no system built its tests, which is never green. What may run on the user's Mac asks for
-//! all names of a file ([`Mounts::names`]).
+//! places bring in; nextest's list then says that no system built its tests, which is never green. For what may run on the user's Mac that is
+//! not enough, because another file can have the name: `clean_up.rs` closes every place that such a line names, with all below it.
 
 use super::new::by_path;
 use crate::git::Git;
@@ -96,6 +96,11 @@ impl Mounts {
         itself
             .or_else(|| path.match_indices('/').rev().find_map(with_its_folder))
             .map(|(m, modules)| (m.by.as_str(), modules))
+    }
+
+    /// Every file that a line brings in.
+    pub(super) fn files(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
     }
 
     /// The files that bring `path` in, itself or as part of a folder.
