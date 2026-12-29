@@ -70,7 +70,9 @@ const GROUPS: [&str; 4] = [
 ];
 
 /// The files that a `#[path]` brings in and whose tests may run on the Mac: each was read (30 December 2026), and it deletes, ends and replaces
-/// nothing outside a folder of its own. Any other such file stays off, because until that day a wrong name kept them all off and so nobody asked.
+/// nothing outside a folder of its own. Any other such file stays off until somebody has read it. Until that day a wrong name kept most of them
+/// off, so nobody had asked. Two that lie where their name says had been on the Mac's list and are off since: privileged/trust/tests.rs of
+/// crates/paddock-service, and versionres.rs.
 const READ: [&str; 9] = [
     "tools/paddock-dev/src/overview/open_tests.rs",
     "tools/paddock-dev/src/overview/page_tests.rs",
@@ -259,7 +261,15 @@ impl MayRun {
         let files = git.paths(&["ls-tree", "-r", "-z", "--name-only", rev, "--", ws])?;
         let read = |p: &str| git.text_at(rev, p);
         let mounts = Mounts::read(git, rev)?;
-        let (mut fine, mut not) = (Modules::new(), Vec::new());
+        // Which files can have tests in a module, by all the places a file may have, and which modules may run.
+        let mut claims: BTreeMap<(String, String), BTreeSet<&str>> = BTreeMap::new();
+        let mut fine = Modules::new();
+        // What stands at and below these places isn't known: the names of the modules there come from file names, and those can mislead.
+        let mut closed: Vec<((String, String), &str)> = Vec::new();
+        for file in mounts.files() {
+            let names = mounts.names(git, rev, file)?.into_iter().filter(|(of, ..)| of == ws);
+            closed.extend(names.map(|(_, binary, module)| ((binary, module), file)));
+        }
         for file in files.iter().filter(|f| f.ends_with(".rs")) {
             // A workspace of its own below this one is not part of the run.
             let mut names = mounts.names(git, rev, file)?;
@@ -270,7 +280,7 @@ impl MayRun {
             // One that doesn't parse may hold any test at or below its place.
             let left_out = format!("run-test: no test of {file} runs on the Mac, which of them delete or end something is not known");
             let Some((tests, _)) = crate::log_text::or_warn(rust_tests(&text, "", true), &left_out) else {
-                not.extend(names.into_iter().map(|(_, binary, module)| (binary, module, true)));
+                closed.extend(names.into_iter().map(|(_, binary, module)| ((binary, module), file.as_str())));
                 continue;
             };
             let inside: BTreeSet<&str> = tests.iter().map(|t| t.0.rsplit_once("::").map_or("", |(m, _)| m)).collect();
@@ -285,18 +295,20 @@ impl MayRun {
                     .filter(|m| !m.is_empty())
                     .collect::<Vec<_>>()
                     .join("::");
-                if why(&mounts, file, &module, || acts).is_some() {
-                    not.push((at.1.clone(), module, false));
-                } else if own.as_ref() == Some(at) {
+                claims.entry((at.1.clone(), module.clone())).or_default().insert(file);
+                if own.as_ref() == Some(at) && why(&mounts, file, &module, || acts).is_none() {
                     fine.entry(at.1.clone()).or_default().insert(module);
                 }
             }
         }
-        // Last, so that a no wins: two files can have one module name, each on another system.
-        for (binary, module, with_below) in &not {
-            if let Some(names) = fine.get_mut(binary) {
-                names.retain(|n| n != module && !(*with_below && (module.is_empty() || n.starts_with(&format!("{module}::")))));
-            }
+        // Last, so that a no always wins: a name that two files can have is never allowed, whatever they hold.
+        for (binary, modules) in &mut fine {
+            modules.retain(|module| {
+                let of = &claims[&(binary.clone(), module.clone())];
+                let below = |place: &str| place.is_empty() || module == place || module.starts_with(&format!("{place}::"));
+                let shut = |((b, place), by): &((String, String), &str)| b == binary && below(place) && !of.contains(by);
+                of.len() == 1 && !closed.iter().any(shut)
+            });
         }
         Ok(MayRun {
             filter: filter_of(&fine),
@@ -569,6 +581,10 @@ mod tests {
         for file in READ {
             assert_eq!(mounts.holders(file).len(), 1, "{file} is no such file any more");
             assert_eq!(why(&mounts, file, "a::tests", || false), None, "{file}");
+            assert!(
+                why(&mounts, file, "a::tests", || true).is_some(),
+                "{file}: that it was read is no pass for a delete"
+            );
         }
         for (file, reason) in [
             ("tools/paddock-dev/src/next/claude_tests.rs", "nobody has read"),
@@ -623,6 +639,42 @@ mod tests {
             ("z/os.rs", "mod deep;"),
             ("z/os/deep.rs", plain),
             ("z/broken.rs", "#[test] fn t( {"),
+            // Which file holds `q::deep` stands in a line that can't be read.
+            ("q.rs", "#[path = \"q/other.rs\"]\nmod deep;\n#[test] fn t( {"),
+            ("q/other.rs", &format!("{deletes}{plain}")),
+            ("q/deep.rs", plain),
+            // Below a file that a line brings in, rustc takes the modules from beside that file: `v::os::deep` is v/deep.rs on Unix.
+            (
+                "v.rs",
+                "#[cfg(unix)]\n#[path = \"v/unix.rs\"]\nmod os;\n#[cfg(windows)]\nmod os;\nmod alone;\n",
+            ),
+            ("v/unix.rs", "mod deep;"),
+            ("v/deep.rs", &format!("{deletes}{plain}")),
+            ("v/os.rs", "mod deep;"),
+            ("v/os/deep.rs", plain),
+            ("v/alone.rs", plain),
+            // A folder that two lines bring in, and one inside that.
+            (
+                "w.rs",
+                "#[cfg(unix)]\n#[path = \"w/u/mod.rs\"]\nmod a;\n#[cfg(unix)]\n#[path = \"w/u/mod.rs\"]\nmod b;\n\
+                 #[cfg(windows)]\nmod a;\n#[cfg(windows)]\nmod b;\n",
+            ),
+            ("w/u/mod.rs", "mod deep;\n#[path = \"in/x.rs\"]\nmod inner;\n"),
+            ("w/u/deep.rs", &format!("{deletes}{plain}")),
+            ("w/u/in/x.rs", "mod low;"),
+            ("w/u/in/low.rs", &format!("{deletes}{plain}")),
+            ("w/a.rs", "mod deep;\nmod inner;"),
+            ("w/a/deep.rs", plain),
+            ("w/a/inner.rs", "mod low;"),
+            ("w/a/inner/low.rs", plain),
+            ("w/b.rs", "mod deep;"),
+            ("w/b/deep.rs", plain),
+            // A module written out for one system and in a file of its own for the other.
+            (
+                "s.rs",
+                &format!("#[cfg(unix)]\nmod os {{ {deletes}{plain} }}\n#[cfg(windows)]\nmod os;\n"),
+            ),
+            ("s/os.rs", plain),
         ] {
             let file = d.path().join("ws/a/src").join(file);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -634,7 +686,7 @@ mod tests {
         let list = MayRun::of(Os::Macos, &git, "HEAD", "ws").unwrap();
         let clauses = regex_of(list.input());
         let runs = |test: &str| clauses.iter().any(|c| c.is_match(test));
-        assert!(runs("x::fine::t"));
+        assert!(runs("x::fine::t") && runs("v::alone::t"));
         for not in [
             "x::os::t",
             "x::again::t",
@@ -642,6 +694,14 @@ mod tests {
             "y::tests::t",
             "cases::t",
             "z::os::deep::t",
+            "v::os::deep::t",
+            "v::deep::t",
+            "w::a::deep::t",
+            "w::b::deep::t",
+            "w::a::inner::low::t",
+            "w::u::deep::t",
+            "s::os::t",
+            "q::deep::t",
         ] {
             assert!(!runs(not), "{not}: {}", list.input());
         }
