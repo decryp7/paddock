@@ -56,7 +56,7 @@ use events::{Events, Outcome};
 /// `--landing`, which declares the run's role in its dispatch token (`ci_runs::role`): without it the run writes no test-cache records,
 /// publishes no tool, switches no app on and yields to nobody. `main`: the commit of main that the landing has made the branch ready for.
 /// A pure function so a test sees both.
-pub fn dispatch_args(branch: &str, main: Option<&str>, max: &str, since: Option<u64>) -> Vec<String> {
+pub fn dispatch_args(branch: &str, main: Option<&str>, since: Option<u64>) -> Vec<String> {
     let mut args: Vec<String> = ["ci", "dispatch", "ci.yml", "--ref", branch, "--landing"].map(String::from).into();
     if let Some(main) = main {
         args.extend(["--main".to_string(), main.to_string()]);
@@ -64,7 +64,6 @@ pub fn dispatch_args(branch: &str, main: Option<&str>, max: &str, since: Option<
     if let Some(run) = since {
         args.extend(["--input".to_string(), format!("since_run={run}")]);
     }
-    args.extend(["--max".to_string(), max.to_string()]);
     args
 }
 /// The warnings of a step, for the console of `./dev land` while the step's output goes to a file: an old base, or a run that nobody finds.

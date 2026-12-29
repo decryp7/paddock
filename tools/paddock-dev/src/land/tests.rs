@@ -86,6 +86,7 @@ struct Fake {
     cancel: Result<String, String>,
     /// The red run a failed-only round would rerun (decision 759), when one is due.
     round_due: Option<Due>,
+    round: Result<u64, NoRun>,
     /// Whether the head differs from the red run's commit only by merges of main.
     only_main: bool,
     /// The tools the steps ran since the last look (as the real ports name them).
@@ -157,6 +158,7 @@ impl Default for Fake {
             dispatch: Ok(9),
             cancel: Ok("run 9: cancel sent".into()),
             round_due: None,
+            round: Ok(11),
             only_main: false,
             tools: Vec::new(),
             round_green: VecDeque::from([true]),
@@ -346,7 +348,7 @@ impl Ports for Fake {
     }
     fn dispatch_round(&mut self, branch: &str, _: &str, since: u64) -> Result<u64, NoRun> {
         self.log(format!("round {branch} since {since}"));
-        Ok(11)
+        self.round.clone()
     }
     fn run_green(&mut self, run: u64) -> Result<bool, String> {
         self.log(format!("green? {run}"));
@@ -775,17 +777,26 @@ fn a_wait_has_the_landings_whole_max_is_not_repeated_and_names_the_exact_next_co
 /// A run that is there, or may be, and that nobody saw: the next step never says that sending again is safe.
 #[test]
 fn a_dispatch_whose_run_is_not_known_says_to_look_for_it_first() {
-    for perhaps_sent in [true, false] {
+    for (perhaps_sent, step) in [
+        (true, Step::Dispatch),
+        (false, Step::Dispatch),
+        (true, Step::Round),
+        (false, Step::Round),
+    ] {
+        let lost = Err(NoRun {
+            why: "ci dispatch ended exit 6: the run with dispatch id 0123456789abcdef.full.landing was not found".into(),
+            perhaps_sent,
+        });
+        let round = step == Step::Round;
         let mut f = Fake {
             ci: VecDeque::from([CiState::NoRun("no run of this head".into())]),
-            dispatch: Err(NoRun {
-                why: "ci dispatch ended exit 6: the run with dispatch id 0123456789abcdef.full.landing was not found".into(),
-                perhaps_sent,
-            }),
+            round_due: round.then(red7),
+            round: if round { lost.clone() } else { Ok(11) },
+            dispatch: lost,
             ..Fake::default()
         };
         let e = land(&mut f);
-        assert_eq!(stopped_at(&e), Some((Step::Dispatch, StopKind::NotMeasured)), "{e:?}");
+        assert_eq!(stopped_at(&e), Some((step, StopKind::NotMeasured)), "{e:?}");
         let Ended::Stopped { next, why, .. } = &e else { unreachable!() };
         assert!(why.contains("0123456789abcdef.full.landing"), "{why}");
         assert_eq!(next.contains("don't dispatch or land again yet"), perhaps_sent, "{next}");
@@ -1288,8 +1299,8 @@ fn each_step_names_the_tools_it_ran_in_its_end_event() {
 fn both_the_full_run_and_the_failed_only_round_dispatch_as_a_landing() {
     // Without `--landing` the run's token carries no role: it writes no test-cache records, publishes no tool, switches no app on and
     // yields to nobody (the five train-only mechanisms, ER-21). A change that drops the flag from either dispatch fails here.
-    let full = dispatch_args("ci/x", Some(MAIN), "2h", None);
-    let round = dispatch_args("ci/x", Some(MAIN), "2h", Some(10950));
+    let full = dispatch_args("ci/x", Some(MAIN), None);
+    let round = dispatch_args("ci/x", Some(MAIN), Some(10950));
     for (what, args) in [("the full run", &full), ("the failed-only round", &round)] {
         assert!(args.iter().any(|a| a == "--landing"), "{what}: {args:?}");
         assert_eq!(&args[..3], ["ci", "dispatch", "ci.yml"], "{what}");
@@ -1297,8 +1308,6 @@ fn both_the_full_run_and_the_failed_only_round_dispatch_as_a_landing() {
         assert_eq!(args[at + 1], "ci/x", "{what}");
         let at = args.iter().position(|a| a == "--main").unwrap();
         assert_eq!(args[at + 1], MAIN, "{what}");
-        let at = args.iter().position(|a| a == "--max").unwrap();
-        assert_eq!(args[at + 1], "2h", "{what}");
     }
     assert!(!full.iter().any(|a| a == "--input"), "{full:?}");
     let at = round.iter().position(|a| a == "--input").unwrap();

@@ -228,7 +228,7 @@ fn run_of(ran: &Ran, what: &str) -> Result<u64, NoRun> {
 enum Time {
     /// These limits.
     Limits(Limits),
-    /// It waits on the server and was told this `--max`. It ends itself with its reason; its warnings are shown at once.
+    /// It waits on the server and is told this `--max`. It ends itself with its reason; its warnings are shown at once.
     Told(Duration),
 }
 
@@ -244,6 +244,14 @@ impl Time {
             Time::Limits(limits) => limits,
             // clock: matter — the command's own `--max`, and time for it to say so
             Time::Told(max) => Limits::new(max.saturating_add(Duration::from_secs(600))),
+        }
+    }
+
+    /// The `--max` that the command itself gets, so that it always is the first of the two to end.
+    fn told(self) -> Vec<String> {
+        match self {
+            Time::Limits(_) => Vec::new(),
+            Time::Told(max) => vec!["--max".into(), crate::wait::fmt_duration(max)],
         }
     }
 }
@@ -398,7 +406,7 @@ impl Real {
 
     /// The call that starts a run of this landing, or with `since` its failed-only round: both name the main that the branch was made ready for.
     fn landing_run(&self, branch: &str, since: Option<u64>) -> Vec<String> {
-        super::dispatch_args(branch, self.on_main.as_deref(), &crate::wait::fmt_duration(self.max), since)
+        super::dispatch_args(branch, self.on_main.as_deref(), since)
     }
 
     /// The one repository-wide lock of what reads or updates the remote's refs from this repository: the fetch of the landing thread and
@@ -458,6 +466,8 @@ impl Real {
     fn child(&mut self, name: &str, program: &Path, args: &[&str], cwd: &Path, time: impl Into<Time>) -> Result<Ran, String> {
         let time = time.into();
         let limits = time.limits();
+        let mut args: Vec<String> = args.iter().map(ToString::to_string).collect();
+        args.extend(time.told());
         self.seq += 1;
         std::fs::create_dir_all(&self.logs).map_err(|e| format!("{}: {e}", self.logs.display()))?;
         let log = self.logs.join(format!("{:02}-{name}.log", self.seq));
@@ -467,7 +477,7 @@ impl Real {
         } else {
             paddock_proc::command(program)
         };
-        cmd.args(args)
+        cmd.args(&args)
             .current_dir(cwd)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GCM_INTERACTIVE", "never")
@@ -1168,11 +1178,10 @@ impl Ports for Real {
 
     fn wait(&mut self, run: u64, budget: Duration) -> Result<(), String> {
         let wt = self.wt()?.to_path_buf();
-        let max = crate::wait::fmt_duration(budget);
         let ran = self.own(
             &format!("wait-{run}"),
             &wt,
-            &["wait", "--ci-run", &run.to_string(), "--max", &max],
+            &["wait", "--ci-run", &run.to_string()],
             Time::Told(budget),
         )?;
         // A run that ended red ends the wait non-zero too: it ended, and the verdict reader judges it.
@@ -1351,17 +1360,11 @@ impl Ports for Real {
             Err(e) => return Rule54::NotMeasured(e),
         };
         let train = format!("origin/{branch}");
-        let max = crate::wait::fmt_duration(self.max);
         let flag = match gates {
             Gates::On => "--gates",
             Gates::Off => "--no-gates",
         };
-        let ran = match self.tree_run(
-            "rule54",
-            &wt,
-            &["ci", "rule54", "--train", &train, "--max", &max, flag],
-            Time::Told(self.max),
-        ) {
+        let ran = match self.tree_run("rule54", &wt, &["ci", "rule54", "--train", &train, flag], Time::Told(self.max)) {
             Ok(r) => r,
             Err(e) => return Rule54::NotMeasured(e),
         };
@@ -1697,7 +1700,9 @@ mod tests {
     #[test]
     fn a_step_with_a_max_of_its_own_gets_time_to_say_why_it_ended() {
         let most = |t: Time| t.limits().timeout;
-        assert!(most(Time::Told(Duration::from_secs(3600))) > Duration::from_secs(3600));
+        let told = Time::Told(Duration::from_secs(3600));
+        assert!(most(told) > Duration::from_secs(3600));
+        assert_eq!(told.told(), ["--max", "1h"]);
         assert_eq!(most(Limits::new(Duration::from_secs(9)).into()), Duration::from_secs(9));
     }
 
@@ -1758,12 +1763,17 @@ mod tests {
         p.on_main = Some("abc1234".into());
         assert_eq!(p.dispatch("fix/x", "head"), Ok(7));
         assert_eq!(p.dispatch_round("fix/x", "head", 41), Ok(7));
+        assert!(p.wait(7, Duration::from_secs(60)).is_err(), "it says nothing of an end");
         let start = "ci dispatch ci.yml --ref fix/x --landing --main abc1234";
         let said = std::fs::read_to_string(&asked).unwrap();
         let lines: Vec<&str> = said.lines().collect();
         assert_eq!(
             lines,
-            [format!("{start} --max 2m"), format!("{start} --input since_run=41 --max 2m")]
+            [
+                format!("{start} --max 2m"),
+                format!("{start} --input since_run=41 --max 2m"),
+                "wait --ci-run 7 --max 1m".into()
+            ]
         );
     }
 

@@ -2967,6 +2967,8 @@ struct Server {
     posted: Vec<serde_json::Value>,
     /// Whether the server ever lists the run.
     lists_run: bool,
+    /// The answer to the dispatch gets lost.
+    answer_lost: bool,
 }
 
 impl crate::http::Http for Server {
@@ -2998,6 +3000,9 @@ impl crate::http::Http for Server {
             "{method} {url}"
         );
         self.posted.push(body.cloned().unwrap_or_default());
+        if self.answer_lost {
+            return Err("curl exited with exit status: 52: curl: (52) Empty reply from server".into());
+        }
         Ok(serde_json::Value::Null)
     }
 }
@@ -3049,6 +3054,7 @@ fn the_real_adapter_sends_a_token_runs_the_guards_and_returns_the_run_that_carri
     let mut server = Server {
         posted: Vec::new(),
         lists_run: true,
+        answer_lost: false,
     };
     let (r, log) = adapter_dispatch(&mut server, root.path(), "feat/f");
     assert_eq!(
@@ -3065,12 +3071,28 @@ fn the_real_adapter_sends_a_token_runs_the_guards_and_returns_the_run_that_carri
     let mut silent = Server {
         posted: Vec::new(),
         lists_run: false,
+        answer_lost: false,
     };
     let (r, _) = adapter_dispatch(&mut silent, root.path(), "feat/f");
     assert!(
         matches!(r.unwrap(), Sent::Lost(why) if why.contains(&silent.posted[0]["inputs"]["dispatch_id"].as_str().unwrap().to_string()))
     );
     assert_eq!(silent.posted.len(), 1);
+    // The answer to the dispatch got lost: the run is found by its token all the same, or it is not known, and nothing is sent again.
+    for lists_run in [true, false] {
+        let mut lost = Server {
+            posted: Vec::new(),
+            lists_run,
+            answer_lost: true,
+        };
+        let sent = adapter_dispatch(&mut lost, root.path(), "feat/f").0.unwrap();
+        match sent {
+            Sent::Yes { run: 9001 } => assert!(lists_run),
+            Sent::Lost(why) => assert!(!lists_run && why.contains("whether it was sent is not known"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(lost.posted.len(), 1);
+    }
 }
 
 /// A stress run (`./dev ci run-test`) is sent through `dispatch_held`; it once built its request with no look at the landing lock
@@ -3105,6 +3127,7 @@ fn the_real_adapter_waits_for_a_landing_that_holds_the_lock_before_it_sends_a_st
     let mut server = Server {
         posted: Vec::new(),
         lists_run: false,
+        answer_lost: false,
     };
     let (r, log) = dispatch(&mut server);
     assert!(matches!(r, Ok(Sent::Busy(why)) if why.contains("landing fix/a (local)")), "{log}");

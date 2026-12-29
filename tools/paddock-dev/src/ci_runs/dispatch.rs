@@ -2119,6 +2119,30 @@ mod tests {
         assert_eq!(search(vec![one.clone(), both], Enough::All), (vec![1, 2], FIND_INTERVAL));
         assert_eq!(search(vec![one.clone()], Enough::One), (vec![1], Duration::ZERO));
         assert_eq!(search(vec![one], Enough::All), (vec![1], FIND_MAX), "what was found is given back");
+        // The server says no after one was found: that one stays found.
+        struct ThenNo(Option<Value>);
+        impl Http for ThenNo {
+            fn get_json(&mut self, _url: &str, _token: &str) -> Result<Value, String> {
+                self.0
+                    .take()
+                    .ok_or_else(|| "curl exited with exit status: 22: The requested URL returned error: 403".into())
+            }
+        }
+        let search = |first| {
+            let mut clock = FakeClock(Duration::ZERO);
+            find_runs(
+                &mut ThenNo(first),
+                &TARGET,
+                &wanted,
+                Enough::All,
+                &mut clock,
+                Until::test(FIND_MAX),
+                &mut Vec::new(),
+            )
+        };
+        let found = search(Some(titled(&[(1, "a.yml", &format!("a [dispatch {a}]"))]))).unwrap();
+        assert_eq!(found.into_iter().collect::<Vec<_>>(), [(a.to_string(), Ok(1))]);
+        assert!(search(None).unwrap_err().contains("could not be read"));
     }
 
     /// The dispatch ends with `error`; then the list shows what `list` says.

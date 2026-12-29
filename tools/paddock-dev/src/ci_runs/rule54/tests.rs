@@ -1179,6 +1179,47 @@ impl crate::wait::Clock for FakeClock {
     }
 }
 
+/// The real searches and waits of the command: the first search is over after some minutes, everything else with the command, and nothing
+/// begins its `--max` anew.
+#[test]
+fn the_real_search_and_wait_end_with_the_command() {
+    use crate::ci_runs::rule54::real::HttpPorts;
+    let at = |step: &dyn Fn(&mut HttpPorts<'_>)| {
+        let mut fake = Fake::default();
+        fake.json(
+            "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs?event=workflow_dispatch&limit=50&page=1",
+            json!({"total_count": 0, "workflow_runs": []}),
+        );
+        fake.json(
+            "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/77",
+            json!({"id": 77, "status": "in_progress", "conclusion": "", "run_attempt": 1, "path": "dyno-release.yml@refs/heads/x"}),
+        );
+        let mut clock = FakeClock(MAX / 3);
+        step(&mut HttpPorts {
+            http: &mut fake,
+            server: "https://gitea.invalid",
+            repo: "example/paddock",
+            token: "t",
+            root: Path::new("."),
+            clock: &mut clock,
+            until: Until::test(MAX),
+            record: None,
+        });
+        clock.0
+    };
+    let wanted = [Token {
+        workflow: "dyno-release.yml".into(),
+        id: "0123456789abcdef.full".into(),
+        doubt: None,
+    }];
+    let find = |enough| at(&|p| assert!(p.find(&wanted, enough).unwrap().is_empty()));
+    assert_eq!(find(Enough::All), MAX / 3 + crate::wait::UNUSUAL_AFTER);
+    assert_eq!(find(Enough::One), MAX);
+    let wait = |within| at(&|p| assert!(matches!(p.wait(77, within), Waited::Unfinished(_))));
+    assert_eq!(wait(MAX / 3), MAX / 3 * 2);
+    assert_eq!(wait(MAX * 9), MAX);
+}
+
 /// A server that shows the next attempt from the look `shows` on, and gives `answer` to the question for the rerun.
 struct Reruns {
     answer: Result<(), &'static str>,
