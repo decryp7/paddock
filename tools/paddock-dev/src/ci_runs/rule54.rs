@@ -1428,6 +1428,10 @@ pub fn result_data(
 
 /// `ci rule54`.
 pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
+    // Its release runs go to the macOS runner too, the user's own Mac, and under a name that no longer says what the branch is.
+    if let Some(why) = crate::trailers::measurement_refusal(&a.train) {
+        return Err(usage(format!("not dispatched: {why}")));
+    }
     let root = a
         .root
         .clone()

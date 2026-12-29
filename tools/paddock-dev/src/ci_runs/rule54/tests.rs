@@ -2469,3 +2469,21 @@ fn mutation_testing_runs_once_a_night_after_the_nightly_window_and_not_after_eac
     );
     assert!(text.contains("uses: ./.gitea/actions/schedule-skip\n        with:\n          workflow: mutants.yml\n"));
 }
+
+/// Refused before anything is read or sent: the installers of a measurement branch would be built on the user's own Mac.
+#[test]
+fn a_measurement_branch_gets_no_release_run() {
+    #[derive(clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: Rule54Args,
+    }
+    let said = |train: &str| {
+        let cli = <Cli as clap::Parser>::try_parse_from(["x", "--root", "/nowhere", "--train", train]).unwrap();
+        command(&cli.args).unwrap_err().text()
+    };
+    for train in ["measure/x", "origin/measure/x"] {
+        assert!(said(train).contains("is a measurement branch"), "{}", said(train));
+    }
+    assert!(!said("fix/x").contains("measurement"), "{}", said("fix/x"));
+}

@@ -854,6 +854,37 @@ fn a_measurement_branch_without_mains_tool_stops_at_the_input_check() {
     assert!(check("refs/heads/fix/x", "").0);
 }
 
+/// The macOS runner is the user's own Mac. A run started by hand from the web page is refused there too, with main's tool or without it.
+#[cfg(unix)]
+#[test]
+fn a_measurement_branch_stops_on_the_mac_at_the_input_check() {
+    let check = |os: &str, git_ref: &str| {
+        run_step(
+            "Check the inputs",
+            "unused",
+            &[
+                ("OS", os),
+                ("WORKSPACE", "crates"),
+                ("STRESS", "1"),
+                ("FILTER", "test(=a)"),
+                ("GITHUB_REF", git_ref),
+                ("PADDOCK_DEV_EXACT_HASH", "ab12"),
+            ],
+        )
+    };
+    for git_ref in ["refs/heads/measure/x", "refs/heads/trial/measure/x"] {
+        let (ok, said) = check("macos", git_ref);
+        assert!(
+            !ok && said.contains("user's own Mac") && said.contains("the item's own branch"),
+            "{said}"
+        );
+        for os in ["linux", "windows"] {
+            assert!(check(os, git_ref).0, "{os} {git_ref}");
+        }
+    }
+    assert!(check("macos", "refs/heads/fix/x").0);
+}
+
 /// A rehearsal that was asked for and did not reach the job's environment, or runs on a real tag, stops before anything else.
 #[cfg(unix)]
 #[test]

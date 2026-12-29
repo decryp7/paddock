@@ -1122,7 +1122,7 @@ Options:
           Write exactly one JSON object to standard output (errors included)
 
       --os <OS>
-          The OS whose CI runner runs the test
+          The OS whose CI runner runs the test. A `measure/*` branch doesn't run on macOS: that runner is the user's own Mac
 
           Possible values:
           - linux:   The Linux runner (the CI image)

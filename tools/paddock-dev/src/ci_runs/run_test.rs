@@ -94,7 +94,7 @@ impl Os {
 /// The command line.
 #[derive(Debug, Clone, clap::Args)]
 pub struct RunTestArgs {
-    /// The OS whose CI runner runs the test.
+    /// The OS whose CI runner runs the test. A `measure/*` branch doesn't run on macOS: that runner is the user's own Mac.
     #[arg(long, value_enum, required_unless_present = "new")]
     pub os: Option<Os>,
     /// The Cargo workspace folder, relative to the repository root: `crates`, `tools/paddock-dev`, `apps/<app>` (it must have a
@@ -339,6 +339,7 @@ pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
     check_stress(stress, MAX_STRESS)?;
     let max = super::dispatch::max_of(&a.max)?;
     let git_ref = branch(&a.git_ref)?;
+    refuse_proof_on_mac(os, &git_ref)?;
     refuse_own_tool(a, &git_ref)?;
     Ok(Request {
         os,
@@ -350,6 +351,19 @@ pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
         git_ref,
         max,
     })
+}
+
+/// The macOS runner is the user's own Mac, so a test whose guard was taken out doesn't run there. The workflow asks the same of a run that is
+/// started by hand.
+fn refuse_proof_on_mac(os: Os, git_ref: &str) -> Result<(), String> {
+    if os != Os::Macos || crate::trailers::measurement_refusal(git_ref).is_none() {
+        return Ok(());
+    }
+    Err(format!(
+        "{git_ref} is a measurement branch and doesn't run on macOS: that runner is the user's own Mac, and a guard may be taken out in the \
+         branch. Next step: for macOS push the tests without the change under the item's own branch name and run that; the proof itself runs with \
+         --os linux or --os windows"
+    ))
 }
 
 /// A measurement branch never runs a tool of its own in a job: the guards it took out would be missing in the job's own steps, not only in
