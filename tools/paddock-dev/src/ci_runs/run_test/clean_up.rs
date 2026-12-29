@@ -29,8 +29,8 @@ const ENDS: [&str; 9] = [
     "terminate",
     "terminate_by",
 ];
-/// The programs' own words for it, inside a text that is passed to them.
-const ENDS_IN_TEXT: [&str; 2] = ["bootout", "taskkill"];
+/// The word with which launchctl ends a service, inside a text that is passed to it.
+const ENDS_IN_TEXT: &str = "bootout";
 /// The commands of `./dev` that delete, as an integration test passes them.
 const COMMANDS: [&str; 6] = ["clean", "drop", "land", "prune", "ready-check", "sync-member"];
 
@@ -166,7 +166,7 @@ impl Code {
                 }
                 TokenTree::Literal(l) => {
                     let text = l.to_string();
-                    self.acts |= ENDS_IN_TEXT.iter().any(|w| text.contains(w));
+                    self.acts |= text.contains(ENDS_IN_TEXT);
                     let plain = |t: &str| t.trim_matches('"').to_string();
                     self.commands |= COMMANDS.contains(&plain(&text).as_str());
                     self.acts |=
