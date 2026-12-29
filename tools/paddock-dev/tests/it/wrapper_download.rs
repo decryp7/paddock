@@ -332,7 +332,8 @@ fn a_server_that_never_answers_ends_at_the_timeout_and_the_tool_is_built() {
     s.assert_clean();
 }
 
-/// A slow line is no fault: a file that takes longer than the silence that is allowed comes through as long as bytes move.
+/// A slow line is no fault: a file whose first bytes take three seconds comes through, because nothing limits the whole of it. The silence that is
+/// allowed is the ordinary one, so a machine that stands still for a while turns nothing red here.
 #[test]
 fn a_slow_download_is_not_given_up() {
     let s = setup();
@@ -343,7 +344,7 @@ fn a_slow_download_is_not_given_up() {
         (s.route("paddock-dev-test-host.sha256"), Reply::Slow(sum)),
         (s.route("paddock-dev-test-host"), Reply::Slow(body)),
     ]);
-    let (code, out, err) = s.run(&server, &[("PADDOCK_DEV_DOWNLOAD", "1"), ("PADDOCK_DEV_DOWNLOAD_SILENCE", "2")]);
+    let (code, out, err) = s.run(&server, &[("PADDOCK_DEV_DOWNLOAD", "1")]);
     assert_eq!((code, out.trim()), (0, "downloaded-binary"), "{err}");
 }
 

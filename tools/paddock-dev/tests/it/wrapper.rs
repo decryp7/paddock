@@ -767,18 +767,26 @@ fn without_a_compiler_no_cached_binary_is_run_and_the_error_names_the_next_step(
     }
 }
 
-/// How the fake rustup answers a call after logging it (its folder and arguments).
+/// What the stand-in for rustup does with `toolchain install`. Everything else it answers as the real one.
 #[cfg(unix)]
 #[derive(Clone, Copy)]
 enum Rustup {
-    /// `toolchain install` makes the toolchain appear; any other call fails.
-    Installs,
-    /// `toolchain install` makes the toolchain appear; any other call succeeds.
-    InstallsOk,
-    /// As `InstallsOk`, and `--version` prints a version line.
-    Reports,
-    /// Every call fails.
+    Works,
+    /// It ends with 1 and leaves nothing.
     Fails,
+    /// It is killed in the middle: a compiler that runs, without the last file.
+    Killed,
+    /// It works, and meanwhile somebody else's install of the same version, without our lock, comes this far in the real home.
+    Beside(Theirs),
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq)]
+enum Theirs {
+    Finished,
+    Unfinished,
+    /// A folder with nothing in it, as in the moment when an install begins to write.
+    Empty,
 }
 
 /// What `rustc -vV` prints for the pinned toolchain.
@@ -814,19 +822,50 @@ fn rustup_without_toolchain(f: &Fixture, how: Rustup) -> (PathBuf, PathBuf) {
         )
         .install()
         .unwrap();
-    let logged = || Actions::new().appends_with(&log.display().to_string(), "{cwd}: {args}\n");
-    let install = Case::new().args_start_with(&["toolchain", "install"]);
-    let rustup = StandIn::new(&shims, "rustup");
-    let rustup = match how {
-        Rustup::Installs => rustup.answers(logged().exit(1)).when(&install, logged().writes(&marker, "")),
-        Rustup::InstallsOk => rustup.answers(logged()).when(&install, logged().writes(&marker, "")),
-        Rustup::Reports => rustup
-            .answers(logged())
-            .when(&install, logged().writes(&marker, ""))
-            .when_args(&["--version"], logged().stdout("rustup 9.9.9 (test)")),
-        Rustup::Fails => rustup.answers(logged().exit(1)),
+    let real = f.cargo_home.path().join("rustup");
+    let made = |what: &str, last: bool| {
+        let folder = format!("{}/toolchains/$name-test-host", real.display());
+        let last = if last { format!(": >\"{folder}/{LAST_FILE}\"") } else { ":".into() };
+        format!("mkdir -p \"{folder}{what}\"; {last}")
     };
-    rustup.install().unwrap();
+    let middle = match how {
+        Rustup::Works => String::new(),
+        Rustup::Fails => "exit 1".into(),
+        Rustup::Killed => "kill -9 $$".into(),
+        Rustup::Beside(Theirs::Finished) => made("/lib/rustlib", true),
+        Rustup::Beside(Theirs::Unfinished) => made("/lib/rustlib", false),
+        Rustup::Beside(Theirs::Empty) => made("", false),
+    };
+    // As the real one behaves (measured on 29 December 2026): an install onto a folder without the last file fails, and works after an
+    // uninstall; the first toolchain that is installed by its name is the default one.
+    let script = format!(
+        r#"#!/bin/sh
+: "${{RUSTUP_HOME:?}}"
+echo "$PWD: $* [auto=${{RUSTUP_AUTO_INSTALL-}} home=$RUSTUP_HOME]" >>'{log}'
+name=1.90.0
+case "$1 $2" in
+  "show home") echo "$RUSTUP_HOME"; exit ;;
+  "show ") echo "Default host: test-host"; echo "rustup home:  $RUSTUP_HOME"; exit ;;
+  "--version ") echo "rustup 9.9.9 (test)"; exit ;;
+  "default ") grep -q default_toolchain "$RUSTUP_HOME/settings.toml" 2>/dev/null; exit ;;
+  "default "*) echo "default_toolchain = \"$2-test-host\"" >>"$RUSTUP_HOME/settings.toml"; exit ;;
+  "toolchain uninstall") rm -rf "$RUSTUP_HOME/toolchains/${{3:?}}"; exit ;;
+  "toolchain install") [ -z "$3" ] || name=$3 ;;
+  *) exit 1 ;;
+esac
+here=$RUSTUP_HOME/toolchains/$name-test-host
+[ ! -d "$here" ] || [ -e "$here/{LAST_FILE}" ] || {{ echo "error: could not rename" >&2; exit 1; }}
+[ -n '{fails}' ] || mkdir -p "$here/lib/rustlib"
+{middle}
+: >"$here/{LAST_FILE}"
+[ -z "$3" ] || grep -q default_toolchain "$RUSTUP_HOME/settings.toml" 2>/dev/null || echo 'default_toolchain = "it"' >>"$RUSTUP_HOME/settings.toml"
+: >'{marker}'
+"#,
+        log = log.display(),
+        marker = marker.display(),
+        fails = if matches!(how, Rustup::Fails) { "yes" } else { "" },
+    );
+    paddock_testkit::exe::write_program(shims.join("rustup"), &script).unwrap();
     // The install is checked by running cargo and the components the file asks for (clippy here); a test may replace this one.
     install_cargo(&shims, true, |c| c.stdout("cargo 1.90.0"));
     (shims, log)
@@ -837,7 +876,7 @@ fn rustup_without_toolchain(f: &Fixture, how: Rustup) -> (PathBuf, PathBuf) {
 fn a_runner_with_rustup_but_without_the_pinned_toolchain_installs_it_before_building() {
     let f = Fixture::new();
     let scratch = tempfile::tempdir().unwrap();
-    let (_, log) = rustup_without_toolchain(&f, Rustup::Installs);
+    let (_, log) = rustup_without_toolchain(&f, Rustup::Works);
     let (code, out, err) = run_wrapper(
         &f,
         &scratch.path().join("home"),
@@ -867,7 +906,7 @@ fn a_failed_toolchain_install_is_an_error_with_the_next_step_and_runs_no_cached_
     let (code, out, err) = run_wrapper(&f, &home, &[]);
     assert_eq!(code, 2, "{out}{err}");
     assert!(
-        err.contains("::error::./dev: 'rustup toolchain install'") && err.contains("exit 1") && err.contains("by hand"),
+        err.contains("::error::./dev: 'rustup toolchain install'") && err.contains("exit 1") && err.contains("network, disk, a proxy"),
         "{err}"
     );
     assert!(!out.contains("cached ran"), "{out}");
@@ -877,7 +916,7 @@ fn a_failed_toolchain_install_is_an_error_with_the_next_step_and_runs_no_cached_
 #[test]
 fn ensure_toolchain_succeeds_when_the_compiler_runs_after_the_install() {
     let f = Fixture::new();
-    let (shims, _) = rustup_without_toolchain(&f, Rustup::Installs);
+    let (shims, _) = rustup_without_toolchain(&f, Rustup::Works);
     let shims_dir = shims.to_path_buf();
     let run = || {
         TestCommand::new("sh")
@@ -911,7 +950,7 @@ fn ensure_toolchain_succeeds_when_the_compiler_runs_after_the_install() {
 #[cfg(unix)]
 #[test]
 fn on_windows_the_toolchain_is_installed_under_the_machines_lock() {
-    const LOCK: [&str; 1] = [".paddock-install-1.90.0.machine-lock"];
+    const LEFT: [&str; 2] = [".paddock-install-1.90.0.machine-lock", "toolchains"];
     let windows = |shims: &Path| {
         StandIn::new(shims, "uname")
             .stdout("MINGW64_NT-10.0")
@@ -939,7 +978,7 @@ fn on_windows_the_toolchain_is_installed_under_the_machines_lock() {
             .unwrap();
         (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
     };
-    for (how, want, errors) in [(Rustup::InstallsOk, 0, 0), (Rustup::Fails, 2, 2)] {
+    for (how, want, errors) in [(Rustup::Works, 0, 0), (Rustup::Fails, 2, 2)] {
         let f = Fixture::new();
         let (shims, log) = rustup_without_toolchain(&f, how);
         windows(&shims);
@@ -950,9 +989,9 @@ fn on_windows_the_toolchain_is_installed_under_the_machines_lock() {
             1,
             "{err}"
         );
-        assert_eq!(files(&f), LOCK, "{err}");
+        assert_eq!(files(&f), LEFT, "{err}");
     }
-    for (how, want) in [(Rustup::InstallsOk, 0), (Rustup::Fails, 1)] {
+    for (how, want) in [(Rustup::Works, 0), (Rustup::Fails, 1)] {
         let f = Fixture::new();
         let (shims, _) = rustup_without_toolchain(&f, how);
         windows(&shims);
@@ -960,7 +999,9 @@ fn on_windows_the_toolchain_is_installed_under_the_machines_lock() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(want), "{err}");
         assert_eq!(err.matches("::error::").count(), want as usize, "{err}");
-        assert_eq!(files(&f), LOCK, "{err}");
+        // An install by name makes the first toolchain the default one.
+        let default = if want == 0 { &["settings.toml"][..] } else { &[] };
+        assert_eq!(files(&f), [&LEFT[..1], default, &LEFT[1..]].concat(), "{err}");
     }
 }
 
@@ -969,7 +1010,7 @@ fn on_windows_the_toolchain_is_installed_under_the_machines_lock() {
 /// running jobs (run 8063: "can't find crate for `std`"). Returns the shims and rustup's log.
 #[cfg(unix)]
 fn rustup_installing_broken(f: &Fixture, what: &str) -> (PathBuf, PathBuf) {
-    let (shims, log) = rustup_without_toolchain(f, Rustup::InstallsOk);
+    let (shims, log) = rustup_without_toolchain(f, Rustup::Works);
     let marker = f.cargo_home.path().join("installed");
     match what {
         "clippy" => install_cargo(&shims, true, |c| {
@@ -1019,7 +1060,7 @@ fn install_toolchain(f: &Fixture, shims: &Path, args: &[&str]) -> std::process::
 #[cfg(unix)]
 #[test]
 fn a_broken_toolchain_is_an_error_naming_the_manual_repair_and_is_never_uninstalled() {
-    for (what, says) in [
+    for (what, says, was_there) in [
         (
             "clippy",
             "cargo clippy does not run (exit 1): error: the 'cargo-clippy' binary is not applicable to the toolchain",
@@ -1028,17 +1069,29 @@ fn a_broken_toolchain_is_an_error_naming_the_manual_repair_and_is_never_uninstal
             "std",
             "a std program does not compile (exit 1): error[E0463]: can't find crate for 'std'",
         ),
-    ] {
+    ]
+    .into_iter()
+    .flat_map(|(what, says)| [(what, says, true), (what, says, false)])
+    {
         let f = Fixture::new();
         let (shims, log) = rustup_installing_broken(&f, what);
+        let folder = toolchain_folder(&f, "1.90.0-test-host");
+        if was_there {
+            std::fs::create_dir_all(folder.join("lib/rustlib")).unwrap();
+            std::fs::write(folder.join(LAST_FILE), "").unwrap();
+        }
         let out = install_toolchain(&f, &shims, &["1.90.0", "clippy", ""]);
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{what}: {err}");
         assert_eq!(err.matches("::error::").count(), 1, "{what}: one error line (ER-27): {err}");
         assert!(
-            err.contains(says) && err.contains("with no jobs running") && err.contains("rustup toolchain uninstall 1.90.0"),
+            err.contains(says)
+                && was_there == err.contains("with no jobs running, run 'rustup toolchain uninstall 1.90.0'")
+                && was_there != err.contains("was changed"),
             "{what}: {err}"
         );
+        // One that is there already stays, a new one that doesn't work never comes to its place.
+        assert_eq!(folder.try_exists().unwrap(), was_there, "{what}");
         let log = std::fs::read_to_string(log).unwrap();
         assert!(!log.contains("uninstall"), "{what}: a finished toolchain stays: {log}");
         assert_eq!(log.matches("toolchain install").count(), 1, "{what}: {log}");
@@ -1074,10 +1127,8 @@ fn ensure_toolchain_refuses_a_broken_install_without_uninstalling_it() {
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert_ne!(out.status.code(), Some(0), "{err}");
-    assert!(
-        err.contains("cargo clippy does not run") && err.contains("with no jobs running"),
-        "{err}"
-    );
+    assert!(err.contains("cargo clippy does not run") && err.contains("was changed"), "{err}");
+    assert!(!toolchain_folder(&f, "1.90.0-test-host").try_exists().unwrap());
     assert!(!std::fs::read_to_string(log).unwrap().contains("uninstall"));
 }
 
@@ -1086,7 +1137,7 @@ fn ensure_toolchain_refuses_a_broken_install_without_uninstalling_it() {
 #[test]
 fn a_working_toolchain_passes_the_check_after_its_install() {
     let f = Fixture::new();
-    let (shims, log) = rustup_without_toolchain(&f, Rustup::Reports);
+    let (shims, log) = rustup_without_toolchain(&f, Rustup::Works);
     let out = install_toolchain(&f, &shims, &["1.90.0", "clippy", "x86_64-pc-windows-msvc"]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{err}");
@@ -2088,35 +2139,6 @@ fn toolchain_folder(f: &Fixture, name: &str) -> PathBuf {
 #[cfg(unix)]
 const LAST_FILE: &str = "lib/rustlib/multirust-channel-manifest.toml";
 
-/// A machine whose compiler runs already, and a rustup that behaves as the real one does after an install that was cut off (measured on 29
-/// December 2026): installing onto a folder without the last file fails, and works after an uninstall. Returns the shims and rustup's log;
-/// each line of an uninstall says whether the install lock was held.
-#[cfg(unix)]
-fn rustup_after_a_cut_off_install(f: &Fixture) -> (PathBuf, PathBuf) {
-    let (shims, log) = rustup_without_toolchain(f, Rustup::InstallsOk);
-    std::fs::write(f.cargo_home.path().join("installed"), "").unwrap();
-    let script = format!(
-        r#"#!/bin/sh
-: "${{RUSTUP_HOME:?}}"
-lock=free
-[ ! -e "$RUSTUP_HOME/.paddock-install-1.90.0.lock/owner" ] || lock=held
-echo "$* lock=$lock" >>'{log}'
-here=$RUSTUP_HOME/toolchains
-case "$1 $2" in
-  "show ") echo "Default host: test-host"; echo "rustup home:  $RUSTUP_HOME" ;;
-  "toolchain uninstall") rm -rf "$here/${{3:?}}" ;;
-  "toolchain install")
-    [ ! -d "$here/1.90.0-test-host" ] || [ -e "$here/1.90.0-test-host/{LAST_FILE}" ] || {{ echo "error: could not rename" >&2; exit 1; }}
-    mkdir -p "$here/1.90.0-test-host/lib/rustlib"
-    : >"$here/1.90.0-test-host/{LAST_FILE}" ;;
-esac
-"#,
-        log = log.display()
-    );
-    paddock_testkit::exe::write_program(shims.join("rustup"), &script).unwrap();
-    (shims, log)
-}
-
 /// `./dev <args>` in the fixture, with its own `RUSTUP_HOME`: the exit code and what it said.
 #[cfg(unix)]
 fn dev_says(f: &Fixture, shims: &Path, args: &[&str]) -> (Option<i32>, String) {
@@ -2137,32 +2159,131 @@ fn dev_says(f: &Fixture, shims: &Path, args: &[&str]) -> (Option<i32>, String) {
     (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
 }
 
-/// An install that was killed leaves a compiler that runs, and every later install fails (8 of 30 on 29 December 2026). Both ways to
-/// install see that, remove it under the install lock and install it again.
+/// An unfinished toolchain in the real home, with a compiler that runs.
+#[cfg(unix)]
+fn half(f: &Fixture, name: &str) -> PathBuf {
+    let folder = toolchain_folder(f, name);
+    std::fs::create_dir_all(folder.join("lib/rustlib")).unwrap();
+    std::fs::write(f.cargo_home.path().join("installed"), "").unwrap();
+    folder
+}
+
+/// Our own home for a new toolchain, beside the others.
+#[cfg(unix)]
+fn beside(f: &Fixture) -> PathBuf {
+    f.cargo_home.path().join("rustup/.paddock-new-1.90.0")
+}
+
+#[cfg(unix)]
+const BOTH_WAYS: [&[&str]; 2] = [&["--ensure-toolchain"], &["--install-toolchain", "1.90.0"]];
+
+/// A new toolchain is made in a home of its own and comes to its place in one step. So an install that ends in the middle leaves nothing in the
+/// real home, and the next one works.
 #[cfg(unix)]
 #[test]
-fn an_install_that_was_cut_off_is_removed_and_done_again() {
-    for args in [&["--ensure-toolchain"][..], &["--install-toolchain", "1.90.0"]] {
+fn a_toolchain_comes_to_its_place_only_when_it_is_finished() {
+    for args in BOTH_WAYS {
         let f = Fixture::new();
-        let (shims, log) = rustup_after_a_cut_off_install(&f);
         let folder = toolchain_folder(&f, "1.90.0-test-host");
-        std::fs::create_dir_all(folder.join("lib/rustlib")).unwrap();
+        for (how, says) in [(Rustup::Killed, "(exit 137"), (Rustup::Fails, "(exit 1")] {
+            let (shims, _) = rustup_without_toolchain(&f, how);
+            let (code, err) = dev_says(&f, &shims, args);
+            assert_ne!(code, Some(0), "{args:?}: {err}");
+            assert!(err.contains(says) && err.contains("was changed"), "{args:?}: {err}");
+            assert!(
+                !folder.try_exists().unwrap() && !beside(&f).try_exists().unwrap(),
+                "{args:?}: {err}"
+            );
+        }
+        // ./dev itself was ended too: the rest of its install lies in our own home.
+        std::fs::create_dir_all(beside(&f).join("toolchains/1.90.0-test-host/lib/rustlib")).unwrap();
+        let (shims, log) = rustup_without_toolchain(&f, Rustup::Works);
         let (code, err) = dev_says(&f, &shims, args);
         assert_eq!(code, Some(0), "{args:?}: {err}");
-        assert!(
-            err.contains(&format!("the install in {} was never finished", folder.display())) && err.contains("removed the unfinished"),
-            "{args:?}: {err}"
-        );
+        assert!(folder.join(LAST_FILE).try_exists().unwrap() && !beside(&f).try_exists().unwrap());
         let calls = std::fs::read_to_string(&log).unwrap();
-        let at = |call: &str| calls.find(call).unwrap_or_else(|| panic!("no {call}: {calls}"));
+        let made: Vec<_> = calls.lines().filter(|l| l.contains("toolchain install")).collect();
         assert!(
-            at("toolchain uninstall 1.90.0-test-host lock=held") < at("toolchain install"),
-            "{args:?}: {calls}"
+            made.last().unwrap().ends_with(&format!("home={}]", beside(&f).display())),
+            "made in our own home: {calls}"
         );
-        assert!(folder.join(LAST_FILE).try_exists().unwrap());
         // The second time there is nothing to do.
-        let (code, err) = dev_says(&f, &shims, &["--ensure-toolchain"]);
-        assert_eq!((code, err.as_str()), (Some(0), ""));
+        assert_eq!(dev_says(&f, &shims, &["--ensure-toolchain"]), (Some(0), String::new()));
+    }
+}
+
+/// Somebody else's rustup asks nobody and may be quicker. A finished one of theirs is used, one that is not is left alone.
+#[cfg(unix)]
+#[test]
+fn a_place_that_is_taken_meanwhile_is_left_as_it_is() {
+    for args in BOTH_WAYS {
+        for theirs in [Theirs::Finished, Theirs::Unfinished, Theirs::Empty] {
+            let f = Fixture::new();
+            let (shims, _) = rustup_without_toolchain(&f, Rustup::Beside(theirs));
+            let (code, err) = dev_says(&f, &shims, args);
+            let there = toolchain_folder(&f, "1.90.0-test-host").join(LAST_FILE).try_exists().unwrap();
+            if theirs == Theirs::Unfinished {
+                assert_ne!(code, Some(0), "{args:?}: {err}");
+                assert!(!there, "{args:?}: ours went over theirs");
+                assert!(
+                    err.contains("was never finished") && err.contains("toolchain uninstall 1.90.0"),
+                    "{err}"
+                );
+            } else {
+                assert_eq!((code, there), (Some(0), true), "{args:?}: {err}");
+                assert_eq!(err.contains("somebody else installed"), theirs == Theirs::Finished, "{err}");
+                assert!(!beside(&f).try_exists().unwrap());
+            }
+        }
+    }
+}
+
+/// A finished toolchain that could not be moved waits in our own home, and the next run only moves it. A link with that name is not ours.
+#[cfg(unix)]
+#[test]
+fn what_lies_in_our_own_home_is_used_or_cleared() {
+    let f = Fixture::new();
+    let (shims, _) = rustup_without_toolchain(&f, Rustup::Works);
+    let waits = beside(&f).join("toolchains/1.90.0-test-host");
+    std::fs::create_dir_all(waits.join("lib/rustlib")).unwrap();
+    std::fs::write(waits.join(LAST_FILE), "").unwrap();
+    std::fs::write(waits.join("this one"), "").unwrap();
+    let (code, err) = dev_says(&f, &shims, &["--ensure-toolchain"]);
+    assert_eq!(code, Some(0), "{err}");
+    let folder = toolchain_folder(&f, "1.90.0-test-host");
+    assert!(folder.join("this one").try_exists().unwrap(), "{err}");
+
+    std::fs::rename(&folder, f.cargo_home.path().join("somebodys")).unwrap();
+    std::fs::remove_file(f.cargo_home.path().join("installed")).unwrap();
+    let somebodys = f.cargo_home.path().join("elsewhere");
+    std::fs::create_dir_all(somebodys.join("toolchains")).unwrap();
+    std::fs::rename(f.cargo_home.path().join("somebodys"), somebodys.join("toolchains/1.90.0-test-host")).unwrap();
+    std::os::unix::fs::symlink(&somebodys, beside(&f)).unwrap();
+    let (code, err) = dev_says(&f, &shims, &["--ensure-toolchain"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(somebodys.join("toolchains/1.90.0-test-host/this one").try_exists().unwrap());
+    assert!(!folder.join("this one").try_exists().unwrap() && beside(&f).symlink_metadata().is_err());
+}
+
+/// The person's settings count for our own home too, and are never written: an install by name makes the first toolchain the default one, and
+/// changes nothing where there is one.
+#[cfg(unix)]
+#[test]
+fn a_default_toolchain_that_is_set_stays() {
+    for before in [Some("profile = \"default\"\ndefault_toolchain = \"mine\"\n"), None] {
+        let f = Fixture::new();
+        let (shims, _) = rustup_without_toolchain(&f, Rustup::Works);
+        let settings = f.cargo_home.path().join("rustup/settings.toml");
+        if let Some(text) = before {
+            std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+            std::fs::write(&settings, text).unwrap();
+        }
+        let (code, err) = dev_says(&f, &shims, &["--install-toolchain", "1.90.0"]);
+        assert_eq!(code, Some(0), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(settings).unwrap(),
+            before.unwrap_or("default_toolchain = \"1.90.0-test-host\"\n")
+        );
     }
 }
 
@@ -2172,106 +2293,119 @@ fn an_install_that_was_cut_off_is_removed_and_done_again() {
 fn a_compiler_that_was_never_finished_is_not_used() {
     let f = Fixture::new();
     let scratch = tempfile::tempdir().unwrap();
-    let (_, log) = rustup_after_a_cut_off_install(&f);
-    std::fs::create_dir_all(toolchain_folder(&f, "1.90.0-test-host").join("lib/rustlib")).unwrap();
+    rustup_without_toolchain(&f, Rustup::Works);
+    let folder = half(&f, "1.90.0-test-host");
     // The cargo that runs the tests names a version of its own.
     let pinned = [("PADDOCK_DEV_DOWNLOAD", "0".to_string()), ("RUSTUP_TOOLCHAIN", UNSET.into())];
     let failed_before = [&pinned[..], &[("PADDOCK_TOOLCHAIN_FAILED", "1".into())]].concat();
-    let (code, out, err) = run_wrapper(&f, &scratch.path().join("home"), &failed_before);
-    assert_eq!(code, 2, "{out}{err}");
-    assert!(err.contains("or its install was never finished"), "{err}");
-    assert!(!out.contains("built-by-shim"), "{out}");
+    for env in [&failed_before[..], &pinned] {
+        let (code, out, err) = run_wrapper(&f, &scratch.path().join("home"), env);
+        assert_eq!(code, 2, "{out}{err}");
+        assert!(err.contains("or its install was never finished"), "{err}");
+        assert!(!out.contains("built-by-shim"), "{out}");
+    }
+    std::fs::write(folder.join(LAST_FILE), "").unwrap();
     let (code, out, err) = run_wrapper(&f, &scratch.path().join("home"), &pinned);
     assert_eq!((code, out.trim()), (0, "built-by-shim"), "{err}");
-    assert!(
-        std::fs::read_to_string(log)
-            .unwrap()
-            .contains("toolchain uninstall 1.90.0-test-host")
-    );
 }
 
-/// Removed is only the pinned version, only a folder of its own, and only when the last file is certainly missing.
+/// What is in the place of the toolchain already. An unfinished one is an error with the one line that repairs it, and so is one that nobody
+/// can look at. Nothing there is ever removed: somebody may be installing it, or compiling with it.
 #[cfg(unix)]
 #[test]
-fn nothing_else_is_ever_uninstalled() {
+fn what_is_there_already_is_never_removed() {
     type Before = fn(&Fixture, &Path);
-    fn half(f: &Fixture, name: &str) -> PathBuf {
-        let folder = toolchain_folder(f, name);
-        std::fs::create_dir_all(folder.join("lib/rustlib")).unwrap();
-        folder
-    }
-    let pin = &["--install-toolchain", "1.90.0"][..];
-    let cases: [(&str, &[&str], Before, &str); 7] = [
+    let cases: [(&str, Before, Option<&str>); 5] = [
         (
             "finished",
-            pin,
             |f, _| std::fs::write(half(f, "1.90.0-test-host").join(LAST_FILE), "").unwrap(),
-            "",
+            None,
         ),
         (
             "a link to a toolchain somewhere else",
-            pin,
             |f, _| {
-                let own = f.cargo_home.path().join("own");
-                std::fs::create_dir_all(own.join("lib/rustlib")).unwrap();
-                std::fs::create_dir_all(f.cargo_home.path().join("rustup/toolchains")).unwrap();
-                std::os::unix::fs::symlink(own, toolchain_folder(f, "1.90.0-test-host")).unwrap();
+                half(f, "elsewhere");
+                std::os::unix::fs::symlink("elsewhere", toolchain_folder(f, "1.90.0-test-host")).unwrap();
             },
-            "",
+            // The stand-in, like the real one, installs nothing onto it.
+            Some("exit 1"),
         ),
         (
-            "a version that the repository doesn't pin",
-            &["--install-toolchain", "1.91.0"],
-            |f, _| drop(half(f, "1.91.0-test-host")),
-            "",
-        ),
-        (
-            "a repository without a pin",
-            pin,
-            |f, _| {
-                half(f, "1.90.0-test-host");
-                std::fs::remove_file(f.root().join("rust-toolchain.toml")).unwrap();
-            },
-            "",
-        ),
-        (
-            "an unfinished one of another version beside it",
-            pin,
-            |f, _| drop(half(f, "1.91.0-test-host")),
-            "",
+            "unfinished",
+            |f, _| drop(half(f, "1.90.0-test-host")),
+            Some("with no jobs running, run 'rustup toolchain uninstall 1.90.0' and then 'rustup toolchain install 1.90.0"),
         ),
         (
             "a folder that cannot be looked at",
-            pin,
             |f, shims| {
                 half(f, "1.90.0-test-host");
                 paddock_testkit::exe::write_program(shims.join("ls"), "#!/bin/sh\nexit 2\n").unwrap();
             },
-            "cannot be looked at. Nothing is removed",
+            Some("give this account the right to read that folder"),
         ),
         (
-            "a rustup that doesn't name its system",
-            pin,
-            |f, shims| {
-                half(f, "1.90.0-test-host");
-                let text = std::fs::read_to_string(shims.join("rustup")).unwrap();
-                let text = text.replace("Default host: test-host", "error: no answer");
-                paddock_testkit::exe::write_program(shims.join("rustup"), &text).unwrap();
+            "a link in it that leads nowhere",
+            |f, _| {
+                let folder = half(f, "1.90.0-test-host");
+                std::fs::remove_dir_all(folder.join("lib")).unwrap();
+                std::os::unix::fs::symlink("nowhere", folder.join("lib")).unwrap();
             },
-            "does not say for which system",
+            Some("give this account the right to read that folder"),
         ),
     ];
-    for (what, args, before, says) in cases {
+    for (what, before, wrong) in cases {
         let f = Fixture::new();
-        let (shims, log) = rustup_after_a_cut_off_install(&f);
+        let (shims, log) = rustup_without_toolchain(&f, Rustup::Works);
         before(&f, &shims);
-        let (_, err) = dev_says(&f, &shims, args);
-        let calls = std::fs::read_to_string(&log).unwrap();
-        assert!(!calls.contains("uninstall"), "{what}: {calls}{err}");
-        assert_eq!(calls.matches("toolchain install").count(), 1, "{what}: {calls}{err}");
-        assert!(err.contains(says), "{what}: {err}");
-        assert!(says.is_empty() != err.contains("Nothing is removed"), "{what}: {err}");
+        let folder = toolchain_folder(&f, "1.90.0-test-host");
+        std::fs::write(folder.join("theirs"), "").unwrap();
+        let (code, err) = dev_says(&f, &shims, &["--install-toolchain", "1.90.0"]);
+        assert_eq!(code, Some(i32::from(wrong.is_some())), "{what}: {err}");
+        assert!(err.contains(wrong.unwrap_or("")), "{what}: {err}");
+        assert_eq!(err.matches("::error::").count(), usize::from(wrong.is_some()), "{what}: {err}");
+        assert!(folder.join("theirs").try_exists().unwrap(), "{what}: {err}");
+        assert!(!std::fs::read_to_string(&log).unwrap().contains("uninstall"), "{what}");
     }
+}
+
+/// rustup's stand-ins for rustc and cargo install a missing toolchain by themselves, beside our lock. So each of our questions tells them not
+/// to; the tool that is started then doesn't hear of it.
+#[cfg(unix)]
+#[test]
+fn no_question_installs_a_toolchain() {
+    let f = Fixture::new();
+    let scratch = tempfile::tempdir().unwrap();
+    let (shims, log) = rustup_without_toolchain(&f, Rustup::Works);
+    let marker = f.cargo_home.path().join("installed");
+    let logged = || Actions::new().appends_with(&log.display().to_string(), "{name} {args} [auto={env:RUSTUP_AUTO_INSTALL} home=]\n");
+    StandIn::new(&shims, "rustc")
+        .answers(rustc_version_lines(logged()))
+        .when(&Case::new().file_missing(&marker), logged().exit(1))
+        .install()
+        .unwrap();
+    let env = [("PADDOCK_DEV_DOWNLOAD", "0".to_string()), ("RUSTUP_AUTO_INSTALL", UNSET.into())];
+    let (code, out, err) = run_wrapper_with_cargo(&f, &scratch.path().join("home"), &env, |c| {
+        let tool = built_tool("auto={{env:RUSTUP_AUTO_INSTALL}}", "{env:PADDOCK_DEV_HASH}");
+        building(
+            c.answers(logged().stdout("cargo 1.90.0")),
+            cargo_builds(BUILD_FOLDER, logged(), &tool),
+        )
+    });
+    assert_eq!((code, out.trim()), (0, "auto="), "{err}");
+    let calls = std::fs::read_to_string(&log).unwrap();
+    for asked in [
+        "rustc -vV",
+        "rustc --version",
+        "rustc --edition",
+        "cargo --version",
+        "cargo clippy",
+        "cargo build",
+        "show home",
+    ] {
+        assert!(calls.contains(asked), "{asked}: {calls}");
+    }
+    let without: Vec<_> = calls.lines().filter(|l| !l.contains("[auto=0 ")).collect();
+    assert!(without.len() == 1 && without[0].contains("toolchain install"), "{without:?}");
 }
 
 /// A check that gets no answer says that it is not known, and sends nobody to repair a compiler that may be fine. (The stand-in ends with
@@ -2280,7 +2414,7 @@ fn nothing_else_is_ever_uninstalled() {
 #[test]
 fn a_check_without_an_answer_is_not_known_and_asks_for_no_repair() {
     let f = Fixture::new();
-    let (shims, log) = rustup_without_toolchain(&f, Rustup::InstallsOk);
+    let (shims, log) = rustup_without_toolchain(&f, Rustup::Works);
     install_cargo(&shims, true, |c| {
         c.stdout("cargo 1.90.0")
             .when_args(&["clippy", "--version"], Actions::new().exit(124))
@@ -2300,7 +2434,7 @@ fn a_check_without_an_answer_is_not_known_and_asks_for_no_repair() {
 fn an_install_waits_for_a_live_holder_of_the_lock_and_never_runs_beside_it() {
     use std::io::{BufRead, BufReader};
     let f = Fixture::new();
-    let (shims, log) = rustup_without_toolchain(&f, Rustup::InstallsOk);
+    let (shims, log) = rustup_without_toolchain(&f, Rustup::Works);
     let installs = || match std::fs::read_to_string(&log) {
         Ok(text) => text.matches("toolchain install").count(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
@@ -2327,6 +2461,41 @@ fn an_install_waits_for_a_live_holder_of_the_lock_and_never_runs_beside_it() {
     let rest: Vec<String> = said.collect();
     assert_eq!(run.wait().unwrap().code(), Some(0), "{rest:?}");
     assert_eq!(installs(), 1, "{rest:?}");
+}
+
+/// A run that was cut off between the folder of the lock and the name in it: nobody can say whether it is still at work. That ends with an
+/// error that names the folder, and the folder stays. A name that cannot be written leaves no such folder.
+#[cfg(unix)]
+#[test]
+fn a_lock_that_names_nobody_ends_with_an_error() {
+    let f = Fixture::new();
+    let (shims, log) = rustup_without_toolchain(&f, Rustup::Works);
+    paddock_testkit::exe::write_program(shims.join("sleep"), "#!/bin/sh\n[ \"$1\" = 1 ] || exec /bin/sleep \"$@\"\n").unwrap();
+    let lock = f.cargo_home.path().join("rustup/.paddock-install-1.90.0.lock");
+    std::fs::create_dir_all(&lock).unwrap();
+    let (code, err) = dev_says(&f, &shims, &["--install-toolchain", "1.90.0"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(
+        err.contains(&format!(
+            "::error::./dev installs no toolchain: the lock folder {} has named nobody",
+            lock.display()
+        )),
+        "{err}"
+    );
+    assert!(lock.try_exists().unwrap());
+
+    // The disk is full: `cat` reads back something else than what was written.
+    std::fs::remove_dir(&lock).unwrap();
+    paddock_testkit::exe::write_program(
+        shims.join("cat"),
+        "#!/bin/sh\ncase $1 in *.lock/owner) exit 0 ;; esac\nexec /bin/cat \"$@\"\n",
+    )
+    .unwrap();
+    let (code, err) = dev_says(&f, &shims, &["--install-toolchain", "1.90.0"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("::error::./dev cannot write its name into the lock folder"), "{err}");
+    assert!(!lock.try_exists().unwrap());
+    assert!(!std::fs::read_to_string(log).unwrap().contains("toolchain install"));
 }
 
 #[cfg(unix)]
@@ -2357,7 +2526,7 @@ fn a_lock_of_a_gone_owner_or_of_a_reused_pid_is_taken_over_whatever_its_age() {
     for (lines, what) in cases {
         let f = Fixture::new();
         let scratch = tempfile::tempdir().unwrap();
-        let (_, log) = rustup_without_toolchain(&f, Rustup::Installs);
+        let (_, log) = rustup_without_toolchain(&f, Rustup::Works);
         let lock = install_lock(&f, 0, "");
         std::fs::write(lock.join("owner"), format!("{}\n", lines.join("\n"))).unwrap();
         let (code, _, err) = run_wrapper(

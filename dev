@@ -340,6 +340,10 @@ toolchain_lock() {
   # The second open can still fail only if the file changes in between.
   if (exec 9>>"$_lk.flock") 2>/dev/null && exec 9>>"$_lk.flock"; then _fl=1; else echo "dev: cannot open $_lk.flock; the toolchain install lock is the mkdir lock alone, without the kernel lock." >&2; fi
   umask "$_um"
+  _nobody=0
+  _me="$$
+$(proc_stamp "$$")"
+  _my=$(proc_stamp "$$" utc)
   while :; do
     if [ "$_fl" = 1 ] && [ "$_held" = 0 ]; then
       _fr=0
@@ -367,6 +371,14 @@ toolchain_lock() {
       _ok=$(sed -n 3p "$_lk/owner" 2>/dev/null || true)
       _ou=$(sed -n 4p "$_lk/owner" 2>/dev/null || true)
       _gone=0
+      # The holder writes its name right after it made the folder. One that names nobody was cut off between the two, and nobody can say
+      # whether an install goes on. So this ends with an error, and the folder stays.
+      if [ -z "$_op" ] && [ -e "$_lk" ]; then _nobody=$((_nobody + 1)); else _nobody=0; fi
+      if [ "$_nobody" -ge 60 ]; then
+        echo "::error::./dev installs no toolchain: the lock folder $_lk has named nobody at $_nobody looks in a row, so it was left by a run that was cut off. Next step: when no install runs on this machine, delete that folder, then run this again." >&2
+        exec 9>&-
+        return 1
+      fi
       if [ -n "$_op" ]; then
         _al=0
         proc_alive "$_op" || _al=$?
@@ -407,8 +419,16 @@ toolchain_lock() {
   done
   _kind="mkdir"
   if [ "$_held" = 1 ]; then _kind=flock; fi
-  printf '%s\n%s\n%s\n%s\n' "$$" "$(proc_stamp "$$")" "$_kind" "$(proc_stamp "$$" utc)" >"$_lk/owner"
-  return 0
+  _me="$_me
+$_kind
+$_my"
+  # Read again: a full disk can lose it without an error. A lock that names nobody would stop every later install.
+  { printf '%s\n' "$_me" >"$_lk/owner"; } 2>/dev/null || true
+  [ "$(cat "$_lk/owner" 2>/dev/null || true)" != "$_me" ] || return 0
+  rm -rf "${_lk:?}" || true
+  echo "::error::./dev cannot write its name into the lock folder $_lk, so it installs no toolchain and took the folder away again. Next step: see whether the disk has room and whether this account may write there, then run this again." >&2
+  exec 9>&-
+  return 1
 }
 
 # toolchain_under_lock <pin> <arguments of ./dev>: Windows: this script again with these arguments, while no other run on the machine installs
@@ -426,6 +446,10 @@ toolchain_under_lock() {
   mkdir -p "${_tl%/*}" || return 1
   under_lock "$_tl" "" "installing the toolchain $_tp" env PADDOCK_DEV_TOOLCHAIN_LOCKED=1 sh "$0" "$@"
 }
+
+# only_ask <command>...: a question to rustup or the compiler. rustup's stand-ins for rustc and cargo install a missing toolchain by
+# themselves, and without the install lock: then two installs of one pin can run at once (run 8060). The tool itself doesn't get the variable.
+only_ask() { RUSTUP_AUTO_INSTALL=0 "$@"; }
 
 # toolchain_broken <name> <components>: prints the first part of the toolchain that does not work and what it said, nothing when all do: rustc,
 # cargo, a one-line program with std (a toolchain whose std went missing still answers --version; run 8063), and `cargo clippy` and
@@ -454,7 +478,7 @@ part_broken() {
   _pw=$1
   shift
   _pc=0
-  run_bounded 900 env RUSTUP_TOOLCHAIN="$_tn" "$@" >"$_tb/said" 2>&1 || _pc=$?
+  run_bounded 900 env RUSTUP_AUTO_INSTALL=0 RUSTUP_TOOLCHAIN="$_tn" "$@" >"$_tb/said" 2>&1 || _pc=$?
   [ "$_pc" -ne 0 ] || return 1
   if [ "$_pc" -eq 124 ]; then
     echo "it is not known whether it works: $1 gave no answer in 15 minutes"
@@ -463,8 +487,16 @@ part_broken() {
   fi
 }
 
-# rustup_home: where rustup keeps its toolchains.
-rustup_home() { printf '%s\n' "${RUSTUP_HOME:-${HOME:-/nonexistent}/.rustup}"; }
+# rustup_home: where rustup itself keeps its toolchains, whatever RUSTUP_HOME says and wherever this account's home is. Ends with 1 when it
+# does not say it. With `/` between the names: Git's sh takes that on Windows too.
+rustup_home() {
+  _rq=$(only_ask rustup show home 2>/dev/null | tr -d '\r' | tr '\\' '/') || _rq=
+  if [ -z "$_rq" ]; then
+    echo "::error::./dev installs no toolchain: rustup does not say where it keeps them ('rustup show home' has no answer). Next step: run that by hand and repair what it says." >&2
+    return 1
+  fi
+  printf '%s\n' "$_rq"
+}
 
 # pin_in <file>: sets `pin` to the toolchain that a rust-toolchain(.toml) names. Read by the shell itself, because each run of ./dev asks.
 pin_in() {
@@ -487,7 +519,7 @@ pin_in() {
 
 # there_in <folder> <name>: 0 when the folder's own list has the name, 1 when it certainly has not, 2 when the list cannot be read.
 there_in() {
-  _tl=$(ls -A "$1" 2>/dev/null) || return 2
+  _tl=$(ls -A "$1/" 2>/dev/null) || return 2
   case "
 $_tl
 " in *"
@@ -496,76 +528,73 @@ $2
   return 1
 }
 
-# What rustup writes last. Without it no install of the toolchain was ever finished, though its compiler may run already (measured on 29
-# December 2026: after 8 of 30 killed installs the next one failed too, and each time after that).
+# What rustup writes last. Without it no install of the toolchain was ever finished, though its compiler may run already, and every later
+# install fails (measured on 29 December 2026: after 4 of 16 killed installs on Linux, and after 4 of 14 on Windows).
 last_file=lib/rustlib/multirust-channel-manifest.toml
 
-# half_installed <folder of a toolchain>: 0 when it is there and certainly lacks that file, 1 when it is finished, not there, or a link to a
-# toolchain that a person has elsewhere, 2 when it is not known, because a folder on the way cannot be looked at.
-half_installed() {
-  [ ! -L "$1" ] || return 1
+# toolchain_state <folder of a toolchain>: sets `_ts` to `none`, `unfinished` (it certainly lacks that file), `finished` (a link to a
+# toolchain that a person has elsewhere too) or `not known`, because a folder on the way cannot be looked at.
+toolchain_state() {
+  _ts=finished
+  [ ! -L "$1" ] || return 0
   _hh=${1%/toolchains/*}
-  for _hn in toolchains "${1##*/}"; do
+  _hw=none
+  for _hn in toolchains "${1##*/}" lib rustlib "${last_file##*/}"; do
     _hc=0
     there_in "$_hh" "$_hn" || _hc=$?
-    [ "$_hc" -eq 0 ] || return "$_hc"
+    case $_hc in
+      1) _ts=$_hw ;;
+      2) _ts='not known' ;;
+    esac
+    [ "$_hc" -eq 0 ] || return 0
+    [ "$_hn" != "${1##*/}" ] || _hw=unfinished
     _hh=$_hh/$_hn
   done
-  for _hn in lib rustlib "${last_file##*/}"; do
-    _hc=0
-    there_in "$_hh" "$_hn" || _hc=$?
-    case $_hc in 1) return 0 ;; 2) return 2 ;; esac
-    _hh=$_hh/$_hn
-  done
+}
+
+# may_use <folder of a toolchain>: succeeds when its install was finished; else it sets toolchain_why. Nothing here removes a toolchain: a
+# person's own cargo or rustup installs without our lock, and may be at work in it right now.
+may_use() {
+  toolchain_state "$1"
+  case $_ts in
+    finished) return 0 ;;
+    unfinished) toolchain_why="an install in $1 was never finished ($last_file is missing), or somebody installs it right now" ;;
+    none) toolchain_why="there is no $1" ;;
+    *) toolchain_why="it is not known whether the install in $1 was finished, because a folder in it cannot be looked at" ;;
+  esac
   return 1
 }
 
-# clear_half_install <pin>: with the install lock held, removes this toolchain when an install of it was cut off, and only then, so that the next
-# one can succeed. The one place that removes a toolchain, and it looks itself, right before. Called only for the version that the
-# repository pins; each removal is said. A job that an older ./dev started on it turns red.
-clear_half_install() {
+# toolchain_install_checked <name> <components> <install-function>: with the install lock held and RUSTUP_HOME set, installs the toolchain and
+# checks it (toolchain_broken). A new one is made in a home of its own beside, and goes to its place in one step when it is finished and works
+# (install_beside). So a run that is ended in the middle leaves nothing in the real home. One that is there and finished gets what it lacks
+# in place, because other jobs may be compiling with it, and is never removed for the same reason (run 8063: a repair's uninstall took std
+# away from four running jobs). Returns 0 when it works; otherwise sets toolchain_why and returns the install's exit code, or 3 when it
+# installed but does not work or when that is not known.
+toolchain_install_checked() {
+  toolchain_why= toolchain_new=
+  _ti=0
   # The name becomes part of a path that is removed: only a version or a channel, nothing that leads elsewhere.
-  case $1 in '' | *[!A-Za-z0-9._-]* | .*) return 0 ;; esac
-  # From the root folder: rustup would read the toolchain file of any other. `rustup show` of an old rustup installs what it finds there.
-  _dh=$(cd / && RUSTUP_AUTO_INSTALL=0 rustup show 2>/dev/null | sed -n 's/^Default host: *//p' | head -n 1 | tr -d '\r') || _dh=
-  if [ -z "$_dh" ]; then
-    echo "dev: rustup does not say for which system it installs, so it is not known whether an earlier install of $1 was cut off. Nothing is removed." >&2
-    return 0
-  fi
-  _cd=$(rustup_home)/toolchains/$1-$_dh
-  _cc=0
-  half_installed "$_cd" || _cc=$?
-  case $_cc in
-    1) return 0 ;;
-    2)
-      echo "dev: whether an earlier install of $_cd was finished is not known, because a folder in it cannot be looked at. Nothing is removed." >&2
-      return 0
+  case $1 in
+    '' | *[!A-Za-z0-9._-]* | .*)
+      toolchain_why="'$1' is no name of a toolchain"
+      return 3
       ;;
   esac
-  echo "dev: the install in $_cd was never finished: $last_file is missing. Removing it and installing it again." >&2
-  _cc=0
-  (cd / && told_each_minute "removing the unfinished toolchain $1" rustup toolchain uninstall "$1-$_dh" >&2) || _cc=$?
-  [ "$_cc" -ne 0 ] || echo "dev: removed the unfinished $_cd." >&2
-  return "$_cc"
-}
-
-# toolchain_install_checked <name> <components> <install-function> <pinned>: with the install lock held, installs the toolchain and checks it
-# (toolchain_broken). `yes` as the last word says that the repository pins it: then an install that was cut off is removed first
-# (clear_half_install). Any other broken one stays: on a shared runner other jobs may be compiling with it (run 8063: a repair's uninstall
-# took std away from four running jobs), so it is repaired by hand with no jobs running. Returns 0 when it works; otherwise sets
-# toolchain_why and returns the install's exit code, or 3 when it installed but does not work or when that is not known.
-toolchain_install_checked() {
-  toolchain_why=
-  _ti=0
-  if [ "$4" = yes ]; then
-    clear_half_install "$1" || _ti=$?
-    if [ "$_ti" -ne 0 ]; then
-      toolchain_why="the unfinished toolchain could not be removed, exit $_ti"
-      return "$_ti"
-    fi
-  fi
   # rustup itself gives up a server that is silent this long, for each read. There is no other end: a slow install may take its time.
   export RUSTUP_DOWNLOAD_TIMEOUT="${RUSTUP_DOWNLOAD_TIMEOUT:-180}"
+  # From the root folder: rustup would read the toolchain file of any other. Without an answer the new one is made beside, and the last step
+  # finds what is in its place.
+  _dh=$(cd / && only_ask rustup show 2>/dev/null | sed -n 's/^Default host: *//p' | head -n 1 | tr -d '\r') || _dh=
+  toolchain_state "$RUSTUP_HOME/toolchains/$1-$_dh"
+  if [ "$_ts" = none ]; then
+    install_beside "$@" || _ti=$?
+    [ "$_ti" -eq 4 ] || return "$_ti"
+    _ti=0 toolchain_new=
+    echo "dev: somebody else installed $1 meanwhile; using that one." >&2
+  else
+    may_use "$RUSTUP_HOME/toolchains/$1-$_dh" || return 3
+  fi
   told_each_minute "installing the toolchain $1" "$3" || _ti=$?
   if [ "$_ti" -ne 0 ]; then
     toolchain_why="exit $_ti"
@@ -577,17 +606,129 @@ toolchain_install_checked() {
   return 3
 }
 
+# install_beside <name> <components> <install-function>: for toolchain_install_checked. Our own home lies in the real one, so on the same disk,
+# and belongs to the install lock of this name: only its holder uses or clears it. A finished toolchain that could not be moved stays in it for
+# the next run; the rest of a run that was ended is cleared by the next one. Returns 4 when somebody else's finished one is there by now.
+install_beside() {
+  toolchain_new=beside
+  _ib=$RUSTUP_HOME/.paddock-new-$1
+  command -v perl >/dev/null 2>&1 || {
+    toolchain_why="perl is missing, which puts the finished toolchain in its place; install it"
+    return 3
+  }
+  # Is there one that only has to be moved? A name that is a link is not ours.
+  _in=
+  [ -L "$_ib" ] || _in=$(ls -A "$_ib/toolchains/" 2>/dev/null) || _in=
+  toolchain_state "$_ib/toolchains/${_in:-none}"
+  [ "$_ts" = finished ] || clear_beside || return 3
+  mkdir -p "$_ib" "$RUSTUP_HOME/toolchains" || {
+    toolchain_why="$_ib cannot be made"
+    return 3
+  }
+  # The person's settings (host, profile) count here too. They are only read.
+  if [ -e "$RUSTUP_HOME/settings.toml" ]; then
+    cp "$RUSTUP_HOME/settings.toml" "$_ib/settings.toml" || {
+      toolchain_why="$RUSTUP_HOME/settings.toml cannot be copied"
+      return 3
+    }
+  fi
+  _ie=0
+  (
+    export RUSTUP_HOME="$_ib"
+    told_each_minute "installing the toolchain $1" "$3"
+  ) || _ie=$?
+  if [ "$_ie" -ne 0 ]; then
+    clear_beside || true
+    toolchain_why="exit $_ie"
+    return "$_ie"
+  fi
+  _in=$(ls -A "$_ib/toolchains/" 2>/dev/null) || _in=
+  if ! may_use "$_ib/toolchains/${_in:-$1}"; then
+    clear_beside || true
+    return 3
+  fi
+  _bad=$(RUSTUP_HOME="$_ib" && export RUSTUP_HOME && toolchain_broken "$1" "$2")
+  if [ -n "$_bad" ]; then
+    toolchain_why="after the install $_bad"
+    _bad=$toolchain_why
+    clear_beside || true
+    toolchain_why=$_bad
+    return 3
+  fi
+  _it=$RUSTUP_HOME/toolchains/$_in
+  _tries=1
+  on_windows && _tries=300
+  _ie=0
+  _iw=$(perl -e "$move_pl" "$_ib/toolchains/$_in" "$_it" "$_tries") || _ie=$?
+  case $_ie in
+    0) ;;
+    4)
+      may_use "$_it" || return 3
+      clear_beside || true
+      return 4
+      ;;
+    *)
+      toolchain_why="the finished toolchain could not be moved from $_ib/toolchains/$_in to $_it (${_iw:-perl ended with $_ie}): something uses a file in it, or this account has no right to. It stays there, and the next run only moves it"
+      return 3
+      ;;
+  esac
+  clear_beside || echo "dev: $_ib was not removed. The next install of $1 clears it." >&2
+  toolchain_new=yes
+  toolchain_why=
+}
+
+# clear_beside: removes our own home, or the link with its name, never what a link leads to.
+clear_beside() {
+  rm -rf "${_ib:?}" 2>/dev/null || true
+  [ -e "$_ib" ] || [ -L "$_ib" ] || return 0
+  toolchain_why="$_ib, the rest of an install that was ended, cannot be removed"
+  return 1
+}
+
+# The last step of an install, as `move_pl <from> <to> <tries>`: one rename, so nobody ever sees a part of the toolchain. The system refuses it
+# where a folder with something in it, a file or a link is (4: the place is taken). An EMPTY folder is replaced: when another rustup has made
+# it in this moment, its install ends with an error and ours stands. Windows refuses also while a program has a file open, a virus scanner
+# for example, and says the same words as for a missing right. So there it is tried again, a counted number of times, one second apart.
+move_pl='
+  my ($from, $to, $tries) = @ARGV;
+  for (my $n = 1; ; $n++) {
+    rename($from, $to) and exit 0;
+    my $why = "$!";
+    my $held = $!{EACCES} || $!{EBUSY} || $!{EPERM};
+    exit 4 if -l $to || -e $to;
+    if (!$held || $n >= $tries) { print $why; exit 3; }
+    print STDERR "dev: waiting to move $from to its place: $why. A program uses a file in it, or this account has no right to. Try $n of $tries.\n" if $n % 60 == 1;
+    sleep 1;
+  }
+'
+
 # toolchain_repair_step <name> <components>: the next step, for the ::error:: lines: the manual repair, unless it is not known what is wrong.
 toolchain_repair_step() {
   case $toolchain_why in
+    *"cannot be looked at"*)
+      printf 'give this account the right to read that folder, then run this again'
+      return 0
+      ;;
+    *"could not be moved"*)
+      printf 'end what uses that folder, or give this account the right to change it, then run this again'
+      return 0
+      ;;
+    *"cannot be removed"* | *"cannot be made"* | *"cannot be copied"* | *"perl is missing"*)
+      printf 'repair that, then run this again'
+      return 0
+      ;;
     *"it is not known whether"*)
       printf 'see whether the machine stands still (./dev health), then run this again; the toolchain itself needs no repair by what is known'
       return 0
       ;;
   esac
+  if [ "$toolchain_new" = beside ]; then
+    printf 'see what it says (network, disk, a proxy), then run this again. Nothing in %s was changed' "$RUSTUP_HOME"
+    return 0
+  fi
   _rs="rustup toolchain install $1 --profile minimal"
   for _c in $2; do _rs="$_rs --component $_c"; done
-  printf "on the machine, with no jobs running, run 'rustup toolchain uninstall %s' and then '%s'" "$1" "$_rs"
+  printf "on the machine, with no jobs running, run 'rustup toolchain uninstall %s' and then '%s', then run this again" "$1" "$_rs"
 }
 
 # --install-toolchain <toolchain> [<components>] [<targets>] (space-separated lists): the setup-rust action's install, before anything
@@ -597,6 +738,8 @@ toolchain_repair_step() {
 if [ "${1:-}" = "--install-toolchain" ]; then
   _name=${2:-}
   [ -n "$_name" ] || { echo "::error::usage: ./dev --install-toolchain <toolchain> [<components>] [<targets>]" >&2; exit 2; }
+  RUSTUP_HOME=$(rustup_home) || exit 1
+  export RUSTUP_HOME
   if [ -z "${PADDOCK_DEV_TOOLCHAIN_LOCKED:-}" ] && on_windows; then
     toolchain_under_lock "$_name" "$@" || exit $?
     exit 0
@@ -608,17 +751,18 @@ if [ "${1:-}" = "--install-toolchain" ]; then
   _args="$_args --no-self-update"
   # shellcheck disable=SC2086,SC2329 # the lists are words; called through toolchain_install_checked
   _install_named() { rustup toolchain install "$_name" $_args >&2; }
-  mkdir -p "$(rustup_home)" 2>/dev/null || true
-  # The pin of the repository that this script lies in. Without that file it is not known, and nothing is removed.
-  _pinned=no _here=$(dirname "$0")/rust-toolchain.toml
-  if [ -f "$_here" ] && pin_in "$_here" && [ "$pin" = "$_name" ]; then _pinned=yes; fi
+  mkdir -p "$RUSTUP_HOME" 2>/dev/null || true
   toolchain_lock acquire "$_name" || exit 1
   _rc=0
-  toolchain_install_checked "$_name" "$_comps" _install_named "$_pinned" || _rc=$?
+  toolchain_install_checked "$_name" "$_comps" _install_named || _rc=$?
+  # An install by name makes the first toolchain of a home the default one. Ours was made in another home.
+  if [ "$_rc" -eq 0 ] && [ "${toolchain_new:-}" = yes ] && ! only_ask rustup default >/dev/null 2>&1; then
+    rustup default "$_name" >&2 || echo "dev: rustup did not make $_name the default toolchain." >&2
+  fi
   toolchain_lock release "$_name"
   # Once per job, which rustup and which compiler it got: drift (a rustup self-update, a moved channel) shows in the log (ER-26).
-  _rv=$(run_bounded 30 rustup --version 2>/dev/null | head -n 1) || true
-  _cv=$(run_bounded 30 env RUSTUP_TOOLCHAIN="$_name" rustc -V 2>/dev/null | head -n 1) || true
+  _rv=$(run_bounded 30 env RUSTUP_AUTO_INSTALL=0 rustup --version 2>/dev/null | head -n 1) || true
+  _cv=$(run_bounded 30 env RUSTUP_AUTO_INSTALL=0 RUSTUP_TOOLCHAIN="$_name" rustc -V 2>/dev/null | head -n 1) || true
   echo "dev: ${_rv:-rustup --version printed nothing}; toolchain $_name: ${_cv:-rustc -V printed nothing}" >&2
   if [ "$_rc" -ne 0 ]; then
     _why=$toolchain_why
@@ -626,7 +770,7 @@ if [ "${1:-}" = "--install-toolchain" ]; then
     if [ "$_rc" -eq 127 ] && [ "${RUNNER_OS:-}" = Windows ]; then
       _why="$_why: rustup was found but Windows ended it with an NTSTATUS crash code, which Git Bash reports as 127"
     fi
-    echo "::error::rustup could not install the $_name toolchain ($_why). A toolchain whose install was finished is never removed, since other jobs may be using it. Next step: $(toolchain_repair_step "$_name" "$_comps")." >&2
+    echo "::error::rustup could not install the $_name toolchain ($_why). No toolchain is removed by this, because somebody may be using it. Next step: $(toolchain_repair_step "$_name" "$_comps")." >&2
     exit 1
   fi
   exit 0
@@ -738,12 +882,12 @@ toolchain_file() {
 
 # compiler_ready: the compiler of the tool's folder runs, and it is no unfinished install of the pinned one. Sets `vv` to what `rustc -vV` says.
 compiler_ready() {
-  vv=$(cd "$tool" && "${rustc_cmd:-rustc}" -vV 2>/dev/null | tr -d '\r') || vv=
+  vv=$(cd "$tool" && only_ask "${rustc_cmd:-rustc}" -vV 2>/dev/null | tr -d '\r') || vv=
   [ -n "$vv" ] && ! unfinished_pin
 }
 
 # unfinished_pin: the compiler that said `vv` is the pinned one of rustup, and the last file of its install is not there. Another run may
-# remove it soon (clear_half_install), so nothing is compiled with it. Each run of ./dev asks, so no program is started. This is no proof: a
+# be installing it right now, so nothing is compiled with it. Each run of ./dev asks, so no program is started. This is no proof: a
 # folder that cannot be looked at looks the same here, and the answer that counts is the one under the lock.
 unfinished_pin() {
   [ -z "${rustc_cmd:-}" ] && toolchain_file && command -v rustup >/dev/null 2>&1 || return 1
@@ -772,13 +916,23 @@ ensure_toolchain() {
     return 1
   fi
   pin_in "$tf"
+  _i0=$(date +%s)
+  # Only the install hears of the home that rustup named, not the tool that is built later.
+  (
+    RUSTUP_HOME=$(cd "$tool" && rustup_home) || exit 1
+    export RUSTUP_HOME
+    install_pin
+  )
+}
+
+# install_pin: for ensure_toolchain, with `pin`, `tf` and RUSTUP_HOME set.
+install_pin() {
   if [ -z "${PADDOCK_DEV_TOOLCHAIN_LOCKED:-}" ] && on_windows; then
     # The run under the lock looks again whether the compiler runs: the one before it may have installed it.
     toolchain_under_lock "$pin" --ensure-toolchain || return 1
     return 0
   fi
-  _i0=$(date +%s)
-  mkdir -p "$(rustup_home)" 2>/dev/null || true
+  mkdir -p "$RUSTUP_HOME" 2>/dev/null || true
   comps=$(sed -n 's/^[[:space:]]*components[[:space:]]*=[[:space:]]*\[\(.*\)\].*/\1/p' "$tf" | head -n 1 | tr -d '",\r')
   toolchain_lock acquire "$pin" || return 1
   # The holder before us may have installed it.
@@ -790,10 +944,10 @@ ensure_toolchain() {
   echo "dev: no finished compiler is here; installing the toolchain $tf pins ($pin) with rustup." >&2
   _install_pinned() { (cd "$tool" && rustup toolchain install >&2); }
   _rc=0
-  toolchain_install_checked "$pin" "$comps" _install_pinned yes || _rc=$?
+  toolchain_install_checked "$pin" "$comps" _install_pinned || _rc=$?
   toolchain_lock release "$pin"
   if [ "$_rc" -ne 0 ]; then
-    echo "::error::./dev: 'rustup toolchain install' for $tf failed ($toolchain_why, $(($(date +%s) - _i0)) s). A toolchain whose install was finished is never removed, since other jobs may be using it. Next step: $(toolchain_repair_step "$pin" "$comps"), by hand in tools/paddock-dev to see why (network, disk, a proxy), then run ./dev again." >&2
+    echo "::error::./dev: 'rustup toolchain install' for $tf failed ($toolchain_why, $(($(date +%s) - _i0)) s). No toolchain is removed by this, because somebody may be using it. Next step: $(toolchain_repair_step "$pin" "$comps")." >&2
     # Remembered for the rest of the job: its later steps do not try again and stop at once with their own message.
     if [ "${GITHUB_ACTIONS:-}" = true ] && [ -n "${GITHUB_ENV:-}" ]; then echo "PADDOCK_TOOLCHAIN_FAILED=1" >> "$GITHUB_ENV" || true; fi
     return 1
@@ -806,7 +960,7 @@ if [ "${1:-}" = "--ensure-toolchain" ]; then
   # For the setup steps of a job: succeeds when the compiler runs (installed if need be).
   rustc_cmd=${RUSTC:-${CARGO_BUILD_RUSTC:-}}
   ! compiler_ready || exit 0
-  ensure_toolchain && (cd "$tool" && "${rustc_cmd:-rustc}" -vV >/dev/null 2>&1) && exit 0
+  ensure_toolchain && (cd "$tool" && only_ask "${rustc_cmd:-rustc}" -vV >/dev/null 2>&1) && exit 0
   # Under the lock the run that started this one says it.
   [ -z "${PADDOCK_DEV_TOOLCHAIN_LOCKED:-}" ] || exit 2
   echo "::error::./dev --ensure-toolchain: no Rust compiler runs here. Install Rust with rustup (https://rustup.rs) or the toolchain rust-toolchain.toml pins, then run ./dev again." >&2
@@ -816,7 +970,7 @@ fi
 if ! compiler_ready; then
   # A compiler that runs and is not finished is not used either when the install fails.
   vv=
-  if ensure_toolchain; then vv=$(cd "$tool" && "${rustc_cmd:-rustc}" -vV 2>/dev/null | tr -d '\r' || true); fi
+  if ensure_toolchain; then vv=$(cd "$tool" && only_ask "${rustc_cmd:-rustc}" -vV 2>/dev/null | tr -d '\r' || true); fi
 fi
 if [ -z "${vv:-}" ]; then
   # Without a compiler the hash cannot be computed, and no cached binary is run in its place: it may be older than this commit's
@@ -852,7 +1006,7 @@ while [ "${#ckey}" -gt 12 ]; do ckey=${ckey%?}; done
 
 # compiler_now: the `compiler` lines of the compiler as it is now (empty when it does not run), asked the way it was asked above.
 compiler_now() {
-  (cd "$tool" && "${rustc_cmd:-rustc}" -vV 2>/dev/null | tr -d '\r' | grep -E '^(commit-hash|release):') || true
+  (cd "$tool" && only_ask "${rustc_cmd:-rustc}" -vV 2>/dev/null | tr -d '\r' | grep -E '^(commit-hash|release):') || true
 }
 
 # only_build_folder <file>: the config sets nothing but the build folder or the compile wrapper (`target-dir` or `rustc-wrapper` in `[build]`, or a top-level
@@ -996,7 +1150,7 @@ run_cargo_build() {
   # A caller's own CARGO_TARGET_DIR is dropped, because the variable would outrank the configuration.
   (
     cd "$tool" && unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR && mkdir -p "$_rt" || exit 1
-    set -- env PADDOCK_DEV_HASH="$_rh" cargo build --release --locked --quiet "$@" --config "build.target-dir='$(config_path "$_rt")'"
+    set -- env RUSTUP_AUTO_INSTALL=0 PADDOCK_DEV_HASH="$_rh" cargo build --release --locked --quiet "$@" --config "build.target-dir='$(config_path "$_rt")'"
     if command -v perl >/dev/null 2>&1; then under_lock "$_rt/.paddock-dev.lock" 3600 "building paddock-dev in $_rt" "$@"; else "$@"; fi
   )
 }
@@ -1280,7 +1434,7 @@ if [ "${PADDOCK_DEV_FRESH:-}" = 1 ]; then
   refuse_build_target
   fresh=$(mktemp -d)
   trap 'rm -rf "$fresh"' EXIT
-  (unset RUSTC_WRAPPER CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR; cd "$tool" && PADDOCK_DEV_HASH="$hash" cargo build --release --locked --quiet --config "build.target-dir='$(config_path "$fresh")'")
+  (unset RUSTC_WRAPPER CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR; cd "$tool" && RUSTUP_AUTO_INSTALL=0 PADDOCK_DEV_HASH="$hash" cargo build --release --locked --quiet --config "build.target-dir='$(config_path "$fresh")'")
   built_check "$fresh"
   "$fresh/release/paddock-dev$exe" "$@"
   exit $?

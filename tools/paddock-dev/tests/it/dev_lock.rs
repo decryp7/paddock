@@ -160,8 +160,13 @@ fn two_installs_of_one_toolchain_take_turns() {
         let dir = tempfile::tempdir().unwrap();
         let shims = dir.path().join("shims");
         std::fs::create_dir(&shims).unwrap();
-        let rustup = "#!/bin/sh\n[ \"$1\" = toolchain ] || exit 0\nmkdir \"$WORK/busy\" || echo beside >>\"$WORK/log\"\necho started >&2\n\
-                      until [ -e \"$WORK/go\" ]; do sleep 0.1; done\necho installed >>\"$WORK/log\"\nrmdir \"$WORK/busy\"\n";
+        // The last file of an install is what makes a toolchain a finished one.
+        let rustup = "#!/bin/sh\ncase \"$1 $2\" in\n  \"show home\") echo \"$RUSTUP_HOME\"; exit ;;\n  \"show \") echo \"Default host: h\"; exit ;;\n\
+                      \x20 \"toolchain install\") ;;\n  *) exit 0 ;;\nesac\n\
+                      mkdir \"$WORK/busy\" || echo beside >>\"$WORK/log\"\necho started >&2\n\
+                      until [ -e \"$WORK/go\" ]; do sleep 0.1; done\n\
+                      mkdir -p \"$RUSTUP_HOME/toolchains/1.90.0-h/lib/rustlib\"\n: >\"$RUSTUP_HOME/toolchains/1.90.0-h/lib/rustlib/multirust-channel-manifest.toml\"\n\
+                      echo installed >>\"$WORK/log\"\nrmdir \"$WORK/busy\"\n";
         for (name, text) in [
             ("uname", "#!/bin/sh\necho MINGW64_NT-10.0\n"),
             ("rustup", rustup),
