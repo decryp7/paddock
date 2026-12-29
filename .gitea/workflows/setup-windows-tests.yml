@@ -110,9 +110,9 @@ jobs:
         working-directory: crates
         run: >-
           ../dev ci step --name "The ignored tests of tests/vm" --kind test
-          --may-not-look windows::stop_all_ends_a_listed_program_from_the_folder_and_leaves_a_namesake_alone
-          --may-not-look windows::apply_update_refuses_a_hard_link_a_symlink_a_junction_and_a_file_larger_than_announced
-          --may-not-look windows::guard_blocks_on_the_installer_accounts_uninstall_key_only
+          --may-not-look "windows::stop_all_ends_a_listed_program_from_the_folder_and_leaves_a_namesake_alone=G5: it needs SeDebugPrivilege"
+          --may-not-look "windows::apply_update_refuses_a_hard_link_a_symlink_a_junction_and_a_file_larger_than_announced=G4: a file symlink needs the symlink privilege or Developer Mode"
+          --may-not-look "windows::guard_blocks_on_the_installer_accounts_uninstall_key_only=G8: it needs a second account"
           -- cargo nextest run --profile ci -p paddock-setup --features test-seams --test vm --run-ignored only --test-threads 1 --no-fail-fast --no-tests=fail
 
       # The compiled positive control of the release gate: the program under test is the seam build, and conformance/release/check-per-machine-installer.mjs must refuse its `self-test`.

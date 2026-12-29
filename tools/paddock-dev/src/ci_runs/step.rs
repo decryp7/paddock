@@ -46,10 +46,10 @@ pub struct StepArgs {
     /// measured). Without it a step of the kind test only names them.
     #[arg(long)]
     pub must_look: bool,
-    /// As --must-look, but this test (its name as nextest prints it inside the package) may say that it could not look: the machine can't show
-    /// it, and that is known. May be given more than once.
-    #[arg(long, value_name = "TEST")]
-    pub may_not_look: Vec<String>,
+    /// As --must-look, but this test (its name as nextest prints it inside the package) may say that it could not look, and why the machine
+    /// can't show what it checks. When it doesn't say so, a note names it, so that it can leave the list. May be given more than once.
+    #[arg(long, value_name = "TEST=WHY", value_parser = looks::MayNot::read)]
+    pub may_not_look: Vec<looks::MayNot>,
     /// The system refuses the command what the rights of a file forbid, also where the job is root on Linux, which else may read and write every
     /// file. The tests of a lost right need it. The files stay root's. For a user, and on another system, it changes nothing.
     #[arg(long)]
