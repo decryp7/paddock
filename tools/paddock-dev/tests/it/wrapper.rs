@@ -2559,7 +2559,7 @@ fn a_half_made_toolchain_is_left_alone_and_gone_around() {
             "the person's settings count: {err}"
         );
 
-        std::fs::remove_file(&log).unwrap();
+        std::fs::write(&log, "").unwrap();
         let (shims, _) = rustup_without_toolchain(&f, Rustup::Fails);
         let (code, out, err) = dev_answers(&f, &shims, args, None);
         assert_eq!((code, out), (Some(0), says(ours.clone())), "without a network: {err}");
@@ -2582,6 +2582,15 @@ fn a_half_made_toolchain_is_left_alone_and_gone_around() {
         assert_eq!((code, out), (Some(0), says("1.90.0".into())), "{err}");
         assert!(!err.contains(WARNED), "rustup's own is finished: {err}");
         assert!(own(&f).try_exists().unwrap(), "ours is never removed: a program may be using it");
+
+        // Nothing in rustup's place is no half-made one: it is installed there, whatever we have.
+        std::fs::remove_dir_all(&theirs).unwrap();
+        let (code, out, err) = dev_answers(&f, &shims, args, None);
+        assert_eq!((code, out), (Some(0), says("1.90.0".into())), "{err}");
+        assert!(
+            theirs.join(LAST_FILE).try_exists().unwrap() && !err.contains(WARNED),
+            "{args:?}: {err}"
+        );
     }
 }
 
