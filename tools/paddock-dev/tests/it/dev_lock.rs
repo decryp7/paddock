@@ -256,7 +256,7 @@ impl HalfMade {
         c.path_first(&self.dir.path().join("shims"))
             .arg(named)
             .args(args)
-            .current_dir(self.dir.path())
+            .current_dir(repo())
             .env("WORK", self.dir.path())
             .env("HOME", self.dir.path().join("home"))
             .env("USERPROFILE", self.dir.path().join("profile"));

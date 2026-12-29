@@ -18,14 +18,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 const PIN: &str = "1.90.0";
-/// The functions of `./dev` the lock needs, in the order they are defined; a name `./dev` does not have (yet) is skipped.
-const FUNCS: [&str; 5] = [
-    "told_each_minute() {",
-    "proc_stamp() {",
-    "ps_lists() {",
-    "proc_alive() {",
-    "toolchain_lock() {",
-];
 /// The pause between two looks at the lock, taken over: it takes no time, and after `NAPS` of them the script ends with this code.
 const GAVE_UP: i32 = 75;
 const NAPS: &str = "sleep() {\n  _naps=$((${_naps:-0} + 1))\n  [ \"$_naps\" -lt \"${NAPS:-3}\" ] || { echo gave-up >&2; exit 75; }\n}\n";
@@ -34,24 +26,30 @@ fn repo_root() -> PathBuf {
     crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap())
 }
 
-/// The lines of `./dev` from the line that starts `first` to the next line that is exactly `}`; `None` when `./dev` has no such function.
-fn function_of(first: &str) -> Option<String> {
+/// Every function that `./dev` defines at the start of a line, with its name: a new one that the lock uses is there without a list here.
+fn functions() -> Vec<(String, String)> {
     let text = std::fs::read_to_string(repo_root().join("dev")).unwrap();
-    let mut out = String::new();
+    let mut all: Vec<(String, String)> = Vec::new();
     let mut inside = false;
     for line in text.lines() {
-        if line.starts_with(first) {
-            inside = true;
-        }
-        if inside {
-            out.push_str(line);
-            out.push('\n');
-            if line == "}" {
-                return Some(out);
+        if !inside {
+            let Some((name, rest)) = line.split_once("() {") else { continue };
+            if name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+                continue;
             }
+            all.push((name.to_string(), format!("{line}\n")));
+            inside = !rest.ends_with('}');
+        } else {
+            all.last_mut().unwrap().1.push_str(&format!("{line}\n"));
+            inside = line != "}";
         }
     }
-    None
+    assert!(
+        !inside && all.iter().any(|(n, _)| n == "toolchain_lock"),
+        "{} functions were read",
+        all.len()
+    );
+    all
 }
 
 /// The first existing file `name` on the search path of this process.
@@ -100,7 +98,7 @@ impl Rig {
             dir: tempfile::tempdir().unwrap(),
             live: spawn_sleeper(),
         };
-        let lib: String = FUNCS.iter().filter_map(|f| function_of(f)).collect::<Vec<_>>().join("\n");
+        let lib: String = functions().into_iter().map(|(_, text)| text).collect();
         std::fs::write(rig.dir.path().join("lib.sh"), format!("{NAPS}{lib}")).unwrap();
         rig
     }
@@ -117,7 +115,7 @@ impl Rig {
     fn hooked(names: &[&str]) -> String {
         let mut s = String::new();
         for n in names {
-            let Some(text) = function_of(&format!("{n}() {{")) else { continue };
+            let (_, text) = functions().into_iter().find(|(name, _)| name == n).expect(n);
             s.push_str(&text.replacen(&format!("{n}()"), &format!("real_{n}()"), 1));
             s.push_str(&format!("{n}() {{ hook \"$1\"; real_{n} \"$@\"; }}\n"));
         }
