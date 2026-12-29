@@ -32,6 +32,12 @@ impl Sight for Eyes {
     fn records(&self, _: &[String]) -> (Vec<devkit_roadmap::Text>, Vec<String>) {
         (vec![], vec![])
     }
+    fn unmerged(&self, _: &[String]) -> Seen<Vec<String>> {
+        devkit_roadmap::Blind.unmerged(&[])
+    }
+    fn record(&self, folder: &str, key: &str) -> Seen<devkit_roadmap::Record> {
+        devkit_roadmap::Blind.record(folder, key)
+    }
 }
 
 fn well() -> Eyes {

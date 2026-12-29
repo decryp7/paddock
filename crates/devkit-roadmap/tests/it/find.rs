@@ -2,7 +2,8 @@
 
 use crate::common::{decision, entry, map, now, titled};
 use devkit_roadmap::{
-    Filter, Kind, Record, Seen, Settings, Sight, State, Text, about_record, find, overview,
+    Blind, Branch, Filter, Kind, Line, Record, Seen, Settings, Sight, State, Text, about_record,
+    find, overview,
 };
 
 /// A question that was asked although it had been decided two days before, in the words of both sides.
@@ -228,6 +229,27 @@ fn a_question_waits_for_its_person_until_a_decision_answers_it() {
 struct Records(Seen<Record>);
 
 impl Sight for Records {
+    fn worktrees(&self) -> Seen<Vec<String>> {
+        Blind.worktrees()
+    }
+    fn landing(&self) -> Seen<Option<String>> {
+        Blind.landing()
+    }
+    fn holds(&self, branch: &str, head: &str) -> Seen<bool> {
+        Blind.holds(branch, head)
+    }
+    fn branches(&self) -> Seen<Vec<Branch>> {
+        Blind.branches()
+    }
+    fn unmerged(&self, names: &[String]) -> Seen<Vec<String>> {
+        Blind.unmerged(names)
+    }
+    fn lines_with(&self, words: &[String], not_in: &[String]) -> Seen<Vec<Line>> {
+        Blind.lines_with(words, not_in)
+    }
+    fn records(&self, places: &[String]) -> (Vec<Text>, Vec<String>) {
+        Blind.records(places)
+    }
     fn record(&self, folder: &str, key: &str) -> Seen<Record> {
         if folder == "docs/adr" && key == "0012" {
             self.0.clone()

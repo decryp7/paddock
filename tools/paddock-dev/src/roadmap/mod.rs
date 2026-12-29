@@ -458,6 +458,39 @@ mod tests {
         assert_eq!(not_measured(&said), 2, "the landing and the branch: {said:?}");
     }
 
+    /// `worktree add` and `drop` say nothing of a branch that waits at the commit that was cleared, and name one that has moved.
+    #[test]
+    fn a_branch_at_its_cleared_commit_is_nothing_to_say_after_a_write() {
+        let d = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = crate::git_env::git().args(args).current_dir(d.path()).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q"]);
+        let commit = |message: &str| {
+            let me = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+            git(&[&me[..], &["commit", "-q", "--allow-empty", "-m", message]].concat());
+            git(&["rev-parse", "HEAD"])
+        };
+        let head = commit("cleared");
+        git(&["update-ref", "refs/remotes/origin/main", &head]);
+        git(&["update-ref", "refs/remotes/origin/w1", &head]);
+        let store = super::store(d.path()).unwrap();
+        let text = format!(
+            "format = 1\n\n[[entry]]\nid = 1\ntitle = \"t\"\nstate = \"landing\"\nadded = 2026-03-02\nbranch = [\"w1\"]\n\
+             cleared = {{ head = \"{head}\", review = \"r.md\", at = 2026-03-02 }}\n"
+        );
+        let open = devkit_roadmap::parse("roadmap.toml", &text).unwrap();
+        let map = super::Roadmap::new(open.into_iter().map(|(_, e)| e).collect(), Vec::new());
+        let said = || super::after_write(&store, &map, &super::Machine::new(super::Repo::discover(d.path()).unwrap()));
+        let still = said();
+        assert!(still.iter().all(|l| !l.contains("not measured")), "{still:?}");
+        git(&["update-ref", "refs/remotes/origin/w1", &commit("one more")]);
+        let moved = said();
+        assert_ne!(moved, still, "the control");
+    }
+
     /// A roadmap that cannot be looked at (a link to itself, for root too) is not "none": a worktree would start without its entry.
     #[cfg(unix)]
     #[test]

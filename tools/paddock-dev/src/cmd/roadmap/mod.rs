@@ -1,11 +1,9 @@
 use crate::cmd::{Flow, Io};
-use crate::land::{self, Ended, Ports};
+use crate::land::{self, Ended};
 use crate::roadmap::{self as own, Machine};
-use crate::worktree::REMOTE_MAIN;
 use crate::worktree::git::Repo;
 use devkit_roadmap::{
-    BOARD_MARK, Branch, Fields, Filter, Found, Landing, Line, Now, Record, Refusal, Roadmap, Seen, Settings, Sight, Snapshot, Store, Text,
-    Written, board, find, overview,
+    BOARD_MARK, Fields, Filter, Found, Landing, Now, Refusal, Roadmap, Settings, Sight, Snapshot, Store, Written, board, find, overview,
 };
 use paddock_cli::{CliError, Report};
 use paddock_env::{There, there};
@@ -66,7 +64,6 @@ fn page(args: &Args) -> Result<Report, CliError> {
     let here = Here::open()?;
     if args.fetch {
         here.sight
-            .machine
             .repo
             .git()
             .with_own_environment()
@@ -90,7 +87,7 @@ fn page(args: &Args) -> Result<Report, CliError> {
     if let Some(file) = &args.board {
         let file = match file {
             Some(file) => std::path::absolute(file).map_err(|e| CliError::usage(format!("{} is no file: {e}.", file.display())))?,
-            None => here.sight.machine.repo.common_dir.join(BOARD),
+            None => here.sight.repo.common_dir.join(BOARD),
         };
         let html = board(
             &seen.roadmap,
@@ -234,84 +231,10 @@ impl FieldArgs {
     }
 }
 
-/// What this repository and machine know, the landing's own judgement of a cleared commit included.
-pub(crate) struct Eyes {
-    pub(crate) machine: Machine,
-}
-
-impl Sight for Eyes {
-    fn worktrees(&self) -> Seen<Vec<String>> {
-        self.machine.worktrees()
-    }
-
-    fn landing(&self) -> Seen<Option<String>> {
-        self.machine.landing()
-    }
-
-    /// The same answer `./dev land` gives: the branch is at the cleared commit, or at a pure merge of main into it.
-    fn holds(&self, branch: &str, head: &str) -> Seen<bool> {
-        let git = self.machine.repo.git();
-        let read = |what: &str| git.commit_id(what)?.ok_or_else(|| format!("{what} is not known here"));
-        let at = read(&format!("refs/remotes/origin/{branch}"))?;
-        if at.starts_with(head) {
-            return Ok(true);
-        }
-        let main = read(REMOTE_MAIN)?;
-        let logs = tempfile::tempdir().map_err(|e| format!("no place for the logs: {e}"))?;
-        let tool = crate::tool_cache::self_exe().map_err(|e| format!("this tool cannot name its own binary: {e}"))?;
-        land::real::Real::new(
-            self.machine.repo.primary.clone(),
-            std::time::Duration::MAX,
-            logs.path().to_path_buf(),
-            (String::new(), String::new()),
-            tool,
-            None,
-        )
-        .quietly()
-        .merges_cleared(&at, head, &main, branch)
-    }
-
-    fn branches(&self) -> Seen<Vec<Branch>> {
-        self.machine.branches()
-    }
-
-    fn unmerged(&self, branches: &[String]) -> Seen<Vec<String>> {
-        self.machine.unmerged(branches)
-    }
-
-    fn lines_with(&self, words: &[String], not_in: &[String]) -> Seen<Vec<Line>> {
-        self.machine.lines_with(words, not_in)
-    }
-
-    fn records(&self, folders: &[String]) -> (Vec<Text>, Vec<String>) {
-        self.machine.records(folders)
-    }
-
-    fn record(&self, folder: &str, key: &str) -> Seen<Record> {
-        self.machine.record(folder, key)
-    }
-
-    fn land_command(&self, branch: &str) -> String {
-        self.machine.land_command(branch)
-    }
-
-    fn branches_command(&self) -> String {
-        self.machine.branches_command()
-    }
-
-    fn facts(&self) -> Vec<String> {
-        self.machine.facts()
-    }
-
-    fn unread(&self) -> Vec<String> {
-        self.machine.unread()
-    }
-}
-
 /// The roadmap of the repository the command runs in.
 pub(crate) struct Here {
     pub(crate) store: Store,
-    pub(crate) sight: Eyes,
+    pub(crate) sight: Machine,
     pub(crate) now: Now,
 }
 
@@ -335,9 +258,7 @@ impl Here {
     pub(crate) fn of(repo: Repo, store: Store) -> Result<Here, CliError> {
         Ok(Here {
             store,
-            sight: Eyes {
-                machine: Machine::new(repo),
-            },
+            sight: Machine::new(repo),
             now: own::now()?,
         })
     }
@@ -395,7 +316,7 @@ impl Here {
             texts.extend(found);
             unread.extend(not_read.iter().map(|why| format!("{what} ({why})")));
         }
-        let (notes, missing) = own::notes(&self.sight.machine.repo, &self.store, &seen.settings);
+        let (notes, missing) = own::notes(&self.sight.repo, &self.store, &seen.settings);
         texts.extend(notes);
         unread.extend(missing);
         let found = find(&seen.roadmap, &texts, question).map_err(own::refused)?;
@@ -403,7 +324,7 @@ impl Here {
     }
 
     fn landings(&self) -> Result<Vec<Landing>, CliError> {
-        let landed = land::records::landed(&land::records::file_of(&self.sight.machine.repo.primary)).map_err(CliError::failure)?;
+        let landed = land::records::landed(&land::records::file_of(&self.sight.repo.primary)).map_err(CliError::failure)?;
         Ok(landed
             .into_iter()
             .map(|l| Landing {

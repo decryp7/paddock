@@ -1,10 +1,11 @@
-//! What this machine sees of a repository without the landing's own code.
+//! What this machine sees of a repository, the landing's own judgement of a cleared commit included.
 //!
 //! **Cost (rule 85).** One `for-each-ref` for all branches, one `git grep` for all files, one `git log` for a decision record; texts come
 //! from the shared object reader. Only the comparison by content costs one `git cherry` for a branch, and the roadmap asks it for the few
 //! it is about to warn of.
 
 use crate::git::Git;
+use crate::land::{self, Ports};
 use crate::land_hold::{self, Landing as Hold};
 use crate::worktree::REMOTE_MAIN;
 use crate::worktree::branches::{self, Listed};
@@ -103,6 +104,29 @@ impl Sight for Machine {
             Hold::Running(who) => Ok(Some(who)),
             Hold::Unreadable(why) => Err(why),
         }
+    }
+
+    /// The same answer `./dev land` gives: the branch is at the cleared commit, or at a pure merge of main into it.
+    fn holds(&self, branch: &str, head: &str) -> Seen<bool> {
+        let git = &self.git;
+        let read = |what: &str| git.commit_id(what)?.ok_or_else(|| format!("{what} is not known here"));
+        let at = read(&format!("refs/remotes/origin/{branch}"))?;
+        if at.starts_with(head) {
+            return Ok(true);
+        }
+        let main = read(REMOTE_MAIN)?;
+        let logs = tempfile::tempdir().map_err(|e| format!("no place for the logs: {e}"))?;
+        let tool = crate::tool_cache::self_exe().map_err(|e| format!("this tool cannot name its own binary: {e}"))?;
+        land::real::Real::new(
+            self.repo.primary.clone(),
+            std::time::Duration::MAX,
+            logs.path().to_path_buf(),
+            (String::new(), String::new()),
+            tool,
+            None,
+        )
+        .quietly()
+        .merges_cleared(&at, head, &main, branch)
     }
 
     fn branches(&self) -> Seen<Vec<Branch>> {
