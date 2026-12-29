@@ -477,7 +477,8 @@ mod tests {
         // ci.yml has no static matrix of its own (the reference-app shards went with decision 938): one is added to the real file.
         let yaml = format!(
             "{}{}",
-            include_str!("../../../../.gitea/workflows/ci.yml"),
+            // The page's job needs every other one.
+            include_str!("../../../../.gitea/workflows/ci.yml").replacen("needs: [plan,", "needs: [sharded, plan,", 1),
             "\n  sharded:\n    needs: [plan]\n    if: ${{ needs.plan.outputs.ui == 'true' }}\n    name: sharded (shard ${{ matrix.shard }}/2)\n    strategy:\n      matrix:\n        shard: [1, 2]\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n"
         );
         let model = load_model_from(&yaml, include_str!("../../../../docs/repo-graph.toml")).unwrap();

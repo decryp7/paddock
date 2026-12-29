@@ -512,3 +512,65 @@ fn only_the_job_that_makes_the_page_bears_its_name_and_it_makes_no_run_red() {
     let faults: Vec<String> = workflows().iter().flat_map(|(file, text)| page_job_faults(file, text)).collect();
     assert!(faults.is_empty(), "{faults:#?}");
 }
+
+/// What the page's job in `text` lacks. A forgotten job in `needs` would end after the page was made, and a page job that a cancelled run ends with it
+/// gives no page of the runs that need one most.
+fn page_job_gaps(text: &str) -> Vec<String> {
+    let doc = parse(text);
+    let jobs: Vec<(&str, &Yaml)> = doc["jobs"]
+        .as_hash()
+        .into_iter()
+        .flatten()
+        .filter_map(|(id, job)| Some((id.as_str()?, job)))
+        .collect();
+    let Some((("run-page", page), others)) = jobs.split_first().map(|(first, rest)| (*first, rest)) else {
+        return vec!["the first job is not `run-page`".into()];
+    };
+    let mut gaps = Vec::new();
+    let needs: Vec<&str> = page["needs"].as_vec().into_iter().flatten().filter_map(Yaml::as_str).collect();
+    let ids: Vec<&str> = others.iter().map(|(id, _)| *id).collect();
+    if needs != ids {
+        gaps.push(format!("`needs` is {needs:?}, and the other jobs are {ids:?}"));
+    }
+    let called = &doc["on"]["workflow_call"];
+    let condition = match called.is_badvalue() {
+        true => "${{ always() }}",
+        false => "${{ always() && inputs.called != true }}",
+    };
+    if page["if"].as_str() != Some(condition) {
+        gaps.push(format!("`if` is not {condition}"));
+    }
+    if !called.is_badvalue() && called["inputs"]["called"]["default"].as_bool() != Some(true) {
+        gaps.push("the input `called` is not true by itself".into());
+    }
+    if !(1..=10).contains(&page["timeout-minutes"].as_i64().unwrap_or(0)) {
+        gaps.push("it has no `timeout-minutes` of at most 10".into());
+    }
+    gaps
+}
+
+#[test]
+fn the_pages_job_waits_for_every_other_one_also_in_a_cancelled_run() {
+    let all = workflows();
+    let of = |name: &str| all.iter().find(|(file, _)| file == name).map(|(_, text)| text.clone()).unwrap();
+    for file in ["ci.yml", "run-test.yml"] {
+        assert_eq!(page_job_gaps(&of(file)), Vec::<String>::new(), "{file}");
+    }
+    let ci = of("ci.yml");
+    for (from, to, gap) in [
+        ("  run-page:\n", "  first: { runs-on: a }\n  run-page:\n", "the first job"),
+        ("needs: [plan, paddock-dev,", "needs: [plan,", "`needs` is"),
+        ("always() && inputs.called != true", "!cancelled()", "`if` is not"),
+        (
+            "        type: boolean\n        default: true\n",
+            "        type: boolean\n        default: false\n",
+            "the input `called`",
+        ),
+        ("    timeout-minutes: 10\n    runs-on", "    runs-on", "it has no `timeout-minutes`"),
+    ] {
+        let broken = ci.replacen(from, to, 1);
+        assert_ne!(broken, ci, "{from}");
+        let gaps = page_job_gaps(&broken);
+        assert!(gaps.len() == 1 && gaps[0].starts_with(gap), "{from}: {gaps:?}");
+    }
+}

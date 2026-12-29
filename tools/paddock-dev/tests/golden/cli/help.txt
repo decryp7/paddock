@@ -130,6 +130,7 @@ Commands:
   cache-audit          The cache keys of the last runs that no job ever saved, read from the `cache-report:` lines of the job logs (ADR 0115). Report-only (exit 0) unless `--fail-on-never-saved` (5); no report line in the window exits 6, check broken
   test-cache           The test-result cache (ADR 0116): `run` the nextest of a Cargo workspace with each unchanged package's pass reused, `lookup` what would be reused, or `audit` the local store. Shadow mode (report-only) until docs/test-cache.toml records two green train runs
   role                 The role of the CI run this process is in (landing, trial, main, scheduled, rule54 or other): the one reader of a run's role (`ci_runs::role`), for the workflow steps that depend on it. It prints the role, and with `GITHUB_OUTPUT` set it writes `role=<name>`
+  run-page             Makes the page of one CI run, and beside it the same as a file for programs
   schedule-skip        Whether a scheduled run ends early because a landing's dispatch run is queued or running (skip=true|false to GITHUB_OUTPUT). Fails open: an unreadable API lets the run proceed, with a warning
   scope                The scope line of an app's own workflow (`plan scope: {json}`, ADR 0113): what the run did and what a push to main does, which `ci verdict` compares. ci.yml's plan prints its own (`dev plan --ci`)
   reuse                Whether a push to main ends early because a full green run of the workflow, with no FLAKY test, already tested this exact commit (`reuse=true|false` and `run=<id>` to GITHUB_OUTPUT; ER-49). Fails open: anything unreadable lets the run proceed
@@ -1037,6 +1038,36 @@ Options:
       --is <ROLE>  Fail (exit 1) unless the run's role is this one: `landing`, `main`, `trial`, `scheduled`, `rule54` or `other`
       --json       Write exactly one JSON object to standard output (errors included)
   -h, --help       Print help
+
+=== ci run-page
+Makes the page of one CI run, and beside it the same as a file for programs.
+
+As the last job of a run it sends both to that run and writes one line with the link into the job's summary. With `--to <folder>` it writes them there and sends nothing; that works on any machine and for every run that the server still has. A page that can't be made never says anything about the run: how the run ended stands on the server.
+
+Usage: dev ci run-page [OPTIONS] --run <RUN>
+
+Options:
+      --json
+          Write exactly one JSON object to standard output (errors included)
+
+      --run <RUN>
+          The CI run
+
+      --to <FOLDER>
+          Write the two files into this folder instead of sending them
+
+      --repo <REPO>
+          The repository
+          
+          [default: decryp7/paddock]
+
+      --server <SERVER>
+          The Gitea server
+          
+          [default: https://dev.decryptology.net]
+
+  -h, --help
+          Print help (see a summary with '-h')
 
 === ci schedule-skip
 Whether a scheduled run ends early because a landing's dispatch run is queued or running (skip=true|false to GITHUB_OUTPUT). Fails open: an unreadable API lets the run proceed, with a warning

@@ -39,6 +39,7 @@ mod reuse;
 mod role;
 mod rule54;
 mod run;
+mod run_page;
 mod run_test;
 mod rust_pin;
 mod s3_guard;

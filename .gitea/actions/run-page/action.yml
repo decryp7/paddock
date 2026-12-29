@@ -1,0 +1,26 @@
+name: run-page
+description: "The last job of a run: its page and the same as a file for programs (`./dev ci run-page`), sent to the run itself, with one line and the link in the summary. It never makes the run red and never changes what the run says: what goes wrong stands in the summary with the command that makes the page on any machine. The caller checks out the folders ./dev is built from and passes PADDOCK_DEV_TOKEN, for the download of ./dev alone."
+runs:
+  using: composite
+  steps:
+    - name: ./dev tool cache
+      continue-on-error: true
+      uses: ./.gitea/actions/dev-tool-cache
+    - name: Make the page and send it
+      if: always()
+      shell: bash
+      env:
+        GITEA_TOKEN: ${{ github.token }}
+        RUN_ID: ${{ github.run_id }}
+      run: |
+        cd "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+        # Where ./dev has to be built, the build runs code of others: it gets neither the token that reads the runs nor the one that sends files.
+        if tool=$(env -u GITEA_TOKEN -u ACTIONS_RUNTIME_TOKEN ./dev --print-binary) && [ -n "$tool" ]; then
+          "$tool" ci run-page --run "$RUN_ID" --server "$GITHUB_SERVER_URL" --repo "$GITHUB_REPOSITORY" \
+            || echo "::warning::this run has no page, or not all of it; the reason stands above and in the summary. The run itself is not affected."
+        fi
+        # The command writes its line itself, also when it fails. Without one it never ran.
+        if [ ! -s "$GITHUB_STEP_SUMMARY" ]; then
+          echo "::warning::./dev did not start, so this run has no page"
+          echo "The report of this run could not be made, because \`./dev\` did not start in its job. This says nothing about the run itself. \`./dev ci run-page --run $RUN_ID --to <folder>\` makes the report." >> "$GITHUB_STEP_SUMMARY"
+        fi

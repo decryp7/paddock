@@ -32,7 +32,10 @@ fn real_model() -> JobModel {
 fn the_models_projects_equal_the_planners_job_table_for_every_job() {
     let m = real_model();
     let table: BTreeSet<&str> = CI_JOBS.iter().map(|(j, _)| *j).collect();
-    let modelled: BTreeSet<&str> = m.jobs.iter().map(|j| j.id.as_str()).collect();
+    // The job that reports on the whole run runs for no project, so the table doesn't have it.
+    let (whole, of_projects): (Vec<_>, Vec<_>) = m.jobs.iter().partition(|j| j.projects.is_empty());
+    assert_eq!(whole.iter().map(|j| j.id.as_str()).collect::<Vec<_>>(), ["run-page"]);
+    let modelled: BTreeSet<&str> = of_projects.iter().map(|j| j.id.as_str()).collect();
     assert_eq!(modelled, table, "ci.yml's jobs and plan_gitea::CI_JOBS name the same jobs");
     assert!(modelled.len() >= 10, "a positive control: ci.yml's jobs were read: {modelled:?}");
     for (job, projects) in CI_JOBS {

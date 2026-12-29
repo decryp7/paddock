@@ -7,13 +7,42 @@ pub mod failure;
 pub mod not_measured;
 #[cfg(test)]
 pub(super) mod sample;
+pub mod summary;
 
 use super::model::Micros;
-use crate::shown::{Known, Shown, moment, said};
-use devkit_roadmap::{Attribute, Html};
+use super::report::{Outcome, Report};
+use crate::shown::{Known, Shown, count, moment, safe, said};
+use devkit_roadmap::{Attribute, Frame, Html};
+use paddock_run::mask::Secrets;
 
 /// The mark of every value that is not known; the head of the page can count it.
 pub const NOT_KNOWN: &str = "<span class=\"mark c-unknown\">not known</span>";
+
+const FRAME: Frame = Frame {
+    mark: "<!doctype html><!-- the page of a CI run -->",
+    title: "A CI run",
+    look: "",
+    script: None,
+};
+
+/// The whole file.
+pub fn page(report: &Report) -> String {
+    let main = [failure::section(report), not_measured::section(report)].into();
+    FRAME.page(&Html::element("h1", &[], said(&sentence(report))), &main, &Html::new())
+}
+
+/// How the run ended, in one sentence: the head of the page and the job's summary say the same.
+pub fn sentence(report: &Report) -> Shown {
+    let of = |wanted: &Outcome| report.jobs.iter().filter(|j| j.outcome == *wanted).count();
+    let (all, passed, failed) = (report.jobs.len(), of(&Outcome::Passed), of(&Outcome::Failed));
+    let words = format!(
+        "Run {}: {passed} of {} passed, {failed} failed, and {} ended in another way or not yet.",
+        report.run.id,
+        count(all, "job", "jobs"),
+        all - passed - failed
+    );
+    safe(&Secrets::default(), &words)
+}
 
 /// Words and numbers of ours.
 fn words(text: impl AsRef<str>) -> Html {
