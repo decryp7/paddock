@@ -1377,12 +1377,12 @@ mod tests {
             for (register, approved) in [(now.clone(), false), (format!("{now}{record}"), true)] {
                 let known = says == grew;
                 let o = run_approvals(&register, base, Landing);
-                let of_base: Vec<&Finding> = o.findings.iter().filter(|f| f.message.contains(says)).collect();
+                let of_base: Vec<&Finding> = o.findings.iter().filter(|f| f.id == "register").collect();
                 assert_eq!(of_base.len(), usize::from(!(known && approved)), "{form}: {:?}", o.findings);
                 assert!(
                     of_base
                         .iter()
-                        .all(|f| f.fix.contains(next) && (known || f.message.contains("not measured"))),
+                        .all(|f| f.message.contains(says) && f.fix.contains(next) && (known || f.message.contains("not measured"))),
                     "{form}: {of_base:?}"
                 );
             }
