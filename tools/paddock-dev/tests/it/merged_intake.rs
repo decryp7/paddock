@@ -356,8 +356,18 @@ fn repo() -> tempfile::TempDir {
 
 /// The output of `merge check` with `args` on the checkout of `tip`, where `main` is what origin's main is, with its exit code.
 fn check(d: &Path, main: &str, tip: &str, args: &[&str]) -> (i32, String) {
+    stand(d, main, tip);
+    ask(d, args)
+}
+
+/// Checks `tip` out, and says that origin's main is `main`.
+fn stand(d: &Path, main: &str, tip: &str) {
     git(d, &["update-ref", "refs/remotes/origin/main", main]);
     git(d, &["checkout", "-q", "--detach", tip]);
+}
+
+/// [`check`] where the repository stands.
+fn ask(d: &Path, args: &[&str]) -> (i32, String) {
     let out = crate::dev_bin::command()
         .args(["merge", "check", "--no-generators", "--root"])
         .arg(d)
@@ -640,34 +650,51 @@ const SHAPES: &[Shape] = &[
 /// One merge, several and a range give the same answer for every shape, and red means that the work is gone.
 #[test]
 fn every_way_to_ask_gives_the_same_answer_for_every_shape() {
-    let d = repo();
-    let mut wrong = Vec::new();
-    for s in SHAPES {
-        let mut ask = |form: &str, args: &[&str], lost: usize| {
-            let (code, text) = check(d.path(), s.main, s.tip, args);
-            let said = text.matches(ERROR).count();
-            let want = if lost > 0 { 5 } else { 0 };
-            if (code, said) != (want, lost) {
-                wrong.push(format!(
-                    "{} ({}), {form}: exit {code}, {said} lost, not {lost}:\n{text}",
-                    s.tip, s.why
-                ));
-            }
-        };
-        ask("range", &["--range", &format!("{}..{}", s.main, s.tip)], s.lost);
-        let twice: Vec<&str> = s.merges.iter().copied().chain(["pre"]).collect();
-        ask("several", &twice, s.lost);
-        for m in s.merges {
-            let one = usize::from(s.lost > 0 && !(*m == "pre" && s.tip != "pre"));
-            ask("one", &[m], one);
-        }
-        let work_in = |f: &str| std::fs::read_to_string(d.path().join(f)).is_ok_and(|text| text.contains("WORK"));
-        let there = d.path().join("x.txt").try_exists().unwrap() || work_in("w.txt") || work_in("moved.txt");
-        if there != s.there {
-            wrong.push(format!("{} ({}): the work is there: {there}", s.tip, s.why));
-        }
-    }
+    // Each group has a copy of the repository, because a shape is checked out: every fourth shape, so that the slow ones are spread.
+    const GROUPS: usize = 4;
+    let wrong: Vec<String> = std::thread::scope(|scope| {
+        let groups: Vec<_> = (0..GROUPS)
+            .map(|g| {
+                scope.spawn(move || {
+                    let d = repo();
+                    let shapes = SHAPES.iter().skip(g).step_by(GROUPS);
+                    shapes.flat_map(|s| wrong_answers(d.path(), s)).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        groups.into_iter().flat_map(|g| g.join().unwrap()).collect()
+    });
     assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Asks for `s` in every way, and gives the answers that are not the ones it has to give.
+fn wrong_answers(d: &Path, s: &Shape) -> Vec<String> {
+    stand(d, s.main, s.tip);
+    let mut wrong = Vec::new();
+    let mut asked = |form: &str, args: &[&str], lost: usize| {
+        let (code, text) = ask(d, args);
+        let said = text.matches(ERROR).count();
+        let want = if lost > 0 { 5 } else { 0 };
+        if (code, said) != (want, lost) {
+            wrong.push(format!(
+                "{} ({}), {form}: exit {code}, {said} lost, not {lost}:\n{text}",
+                s.tip, s.why
+            ));
+        }
+    };
+    asked("range", &["--range", &format!("{}..{}", s.main, s.tip)], s.lost);
+    let twice: Vec<&str> = s.merges.iter().copied().chain(["pre"]).collect();
+    asked("several", &twice, s.lost);
+    for m in s.merges {
+        let one = usize::from(s.lost > 0 && !(*m == "pre" && s.tip != "pre"));
+        asked("one", &[m], one);
+    }
+    let work_in = |f: &str| std::fs::read_to_string(d.join(f)).is_ok_and(|text| text.contains("WORK"));
+    let there = d.join("x.txt").try_exists().unwrap() || work_in("w.txt") || work_in("moved.txt");
+    if there != s.there {
+        wrong.push(format!("{} ({}): the work is there: {there}", s.tip, s.why));
+    }
+    wrong
 }
 
 /// An undo that was meant before it landed is still meant when somebody asks for its merge afterwards: main has the undo then, but it also has
