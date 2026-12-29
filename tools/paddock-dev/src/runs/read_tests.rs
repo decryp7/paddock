@@ -433,14 +433,14 @@ fn lists(run: u64, edit: impl Fn(&mut Value)) -> Fake {
     edit(&mut all);
     let mut f = Fake::default();
     let jobs = all["jobs"].as_array().unwrap().clone();
-    let list = |jobs: Vec<Value>| json!({"total_count": jobs.len(), "jobs": jobs});
     f.json(&format!("{API}/actions/runs/{run}"), all["run"].clone());
-    f.json(
-        &format!("{API}/actions/runs/{run}/jobs?limit=50&page=1"),
-        list(jobs.iter().take(50).cloned().collect()),
-    );
-    let near = all["near"].as_array().unwrap().iter().chain(&jobs).take(50).cloned();
-    f.json(&format!("{API}/actions/jobs?limit=50&page=1"), list(near.collect()));
+    let near: Vec<Value> = all["near"].as_array().unwrap().iter().chain(&jobs).cloned().collect();
+    for (of, all) in [(format!("runs/{run}/jobs"), jobs), ("jobs".into(), near)] {
+        for (n, page) in all.chunks(50).enumerate() {
+            let url = format!("{API}/actions/{of}?limit=50&page={}", n + 1);
+            f.json(&url, json!({"total_count": all.len(), "jobs": page}));
+        }
+    }
     for (path, text) in all["files"].as_object().unwrap() {
         let sha = all["run"]["head_sha"].as_str().unwrap();
         f.file(&format!("{API}/raw/{path}?ref={sha}"), text.as_str().unwrap());
@@ -537,7 +537,7 @@ fn calls_that_nothing_tells_apart_are_not_known() {
     assert!(cause.starts_with("not known: which of several calls brought"), "{cause}");
     assert_eq!(
         parts(&r),
-        named(&[("NotKnown", 446)]),
+        named(&[("NotKnown", 810)]),
         "the time before such a job is no wait for a machine"
     );
 }

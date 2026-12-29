@@ -51,14 +51,13 @@ fn pattern(title: &str) -> Result<(Regex, usize), String> {
 }
 
 impl Declaration {
-    /// Whether the job is called `name` when a call gives its file these values. A value that is itself an expression says nothing.
+    /// Whether the job is called `name` when a call gives its file these values. A value that is itself an expression may be anything.
     fn fits(&self, name: &str, with: &BTreeMap<String, String>) -> bool {
         let Some(input) = INPUT.as_ref().filter(|i| i.is_match(&self.title)) else {
             return self.name.is_match(name);
         };
         let title = input.replace_all(&self.title, |found: &regex::Captures<'_>| {
-            let value = with.get(&found[1]).filter(|v| !v.contains("${{"));
-            value.cloned().unwrap_or_else(|| found[0].to_string())
+            with.get(&found[1]).cloned().unwrap_or_else(|| found[0].to_string())
         });
         // conformance: dropped-error — a pattern that can't be made rules nobody out
         pattern(&title).map_or(true, |(p, _)| p.is_match(name))
