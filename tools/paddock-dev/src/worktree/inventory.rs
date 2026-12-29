@@ -579,6 +579,11 @@ fn clean_rows(
             continue;
         }
         if dry_run {
+            if let Err(why) = crate::safe_remove::hidden_work(Path::new(&k)) {
+                text.push_str(&format!("keep {k} ({why})\n"));
+                kept.push(json!({"path": k, "reason": why}));
+                continue;
+            }
             let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, true, env);
             let released = r.life.filter(|l| landed.is_none() && l.releasable()).map(Life::describe);
             text.push_str(&format!(

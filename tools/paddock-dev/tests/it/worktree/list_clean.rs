@@ -281,6 +281,114 @@ fn a_setting_of_the_repository_hides_no_new_file_from_a_removal() {
     }
 }
 
+/// Runs both removals on their worktree, each first as a dry run: both stay, and the reason has `says` in it.
+fn both_stay(fx: &Fixture, cleaned: &Path, dropped: &Path, says: &str) {
+    for dry in [&["--dry-run"][..], &[]] {
+        let r = fx.dev(&[&["worktree", "clean"], dry].concat());
+        let kept = r.json["kept"].as_array().unwrap().iter().find(|v| v["path"] == p(cleaned));
+        let reason = kept.unwrap_or_else(|| panic!("not kept: {}", r.json))["reason"].as_str().unwrap();
+        assert!(reason.contains(says), "{says:?} is not in {reason}");
+        let r = fx.dev(&[&["worktree", "drop", p(dropped)], dry].concat());
+        assert!(r.code != 0 && r.err.contains(says), "{} {}", r.code, r.err);
+    }
+    assert!(cleaned.try_exists().unwrap() && dropped.try_exists().unwrap());
+}
+
+/// Git calls a changed file unchanged when it was told not to look at it, for one file or for all, and removes the worktree with it.
+#[test]
+fn a_changed_file_that_git_was_told_not_to_look_at_keeps_the_worktree() {
+    for mark in ["--assume-unchanged", "--skip-worktree", "core.ignoreStat"] {
+        let fx = Fixture::new();
+        let (cleaned, dropped) = (finished(&fx, "cleaned", true), finished(&fx, "dropped", true));
+        if mark == "core.ignoreStat" {
+            fx.git(&fx.primary, &["config", mark, "true"]);
+        }
+        for path in [&cleaned, &dropped] {
+            let file = format!("{}.txt", path.file_name().unwrap().to_str().unwrap());
+            if mark == "core.ignoreStat" {
+                std::fs::remove_file(path.join(&file)).unwrap();
+                fx.git(path, &["checkout", "-q", "HEAD", "--", &file]);
+            } else {
+                fx.git(path, &["update-index", mark, &file]);
+            }
+            std::fs::write(path.join(&file), "the only copy").unwrap();
+            assert_eq!(
+                fx.git(path, &["status", "--porcelain"]),
+                "",
+                "the control: git says nothing of {mark}"
+            );
+        }
+        both_stay(&fx, &cleaned, &dropped, "1 changed file(s) in it, though git was told not to look");
+        for path in [&cleaned, &dropped] {
+            let file = path.join(format!("{}.txt", path.file_name().unwrap().to_str().unwrap()));
+            assert_eq!(std::fs::read_to_string(file).unwrap(), "the only copy", "{mark}");
+        }
+    }
+}
+
+/// A file that a sparse checkout leaves out is no work: such a worktree goes.
+#[test]
+fn a_sparse_worktree_goes() {
+    let fx = Fixture::new();
+    let path = finished(&fx, "sparse", true);
+    fx.git(&path, &["sparse-checkout", "set", "nowhere"]);
+    std::fs::create_dir(path.join("nowhere")).unwrap();
+    fx.git(&path, &["update-index", "--skip-worktree", "sparse.txt"]);
+    std::fs::remove_file(path.join("sparse.txt")).unwrap();
+    let r = fx.dev(&["worktree", "drop", p(&path)]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert!(!path.try_exists().unwrap());
+}
+
+/// A repository of its own in an ignored folder: git goes over it without a word, and its commits may be nowhere else.
+#[test]
+fn a_repository_in_an_ignored_folder_with_commits_of_its_own_keeps_the_worktree() {
+    let fx = Fixture::new();
+    let (cleaned, dropped) = (finished(&fx, "cleaned", true), finished(&fx, "dropped", true));
+    std::fs::write(fx.primary.join(".git/info/exclude"), "/tmp/\n").unwrap();
+    for path in [&cleaned, &dropped] {
+        let own = path.join("tmp/own");
+        std::fs::create_dir_all(&own).unwrap();
+        fx.git(&own, &["init", "-q"]);
+        fx.git(&own, &["commit", "-q", "--allow-empty", "-m", "nowhere else"]);
+        assert_eq!(fx.git(path, &["status", "--porcelain"]), "", "the control: git doesn't name it");
+    }
+    both_stay(&fx, &cleaned, &dropped, "tmp/own: it has no remote branch");
+}
+
+/// Git names a folder that it cannot open only on its error output, says nothing else and ends well.
+#[test]
+fn a_word_on_gits_error_output_makes_clean_not_known() {
+    let fx = Fixture::new();
+    let (cleaned, dropped) = (finished(&fx, "cleaned", true), finished(&fx, "dropped", true));
+    let warns = Actions::new()
+        .stdout("## x")
+        .stderr("warning: could not open directory 'new/': Permission denied");
+    let git = fx.fake_git(
+        "warns",
+        Actions::new(),
+        vec![(Case::new().args_text_contains("status --porcelain"), warns)],
+    );
+    let clean = run_of(fx.cmd(&fx.primary, &["worktree", "clean"]).path_first(&git).output().unwrap());
+    assert!(
+        clean.json["kept"].to_string().contains("could not open directory"),
+        "{}",
+        clean.json
+    );
+    let refused = run_of(
+        fx.cmd(&fx.primary, &["worktree", "drop", p(&dropped)])
+            .path_first(&git)
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        refused.code != 0 && refused.err.contains("could not open directory"),
+        "{}",
+        refused.err
+    );
+    assert!(cleaned.try_exists().unwrap() && dropped.try_exists().unwrap());
+}
+
 #[test]
 fn clean_names_the_owner_note_of_a_locked_worktree_it_keeps() {
     let fx = Fixture::new();

@@ -201,6 +201,8 @@ pub struct Git<'a> {
     /// Whether the child keeps the caller's environment and git configuration (a lookup that leaves the machine needs the user's
     /// own credentials); the default removes both ([`crate::child_env::scrub`]).
     own_environment: bool,
+    /// An index of our own in place of the checkout's ([`Git::work_a_delete_takes`]). This git keeps the person's settings, not the secrets.
+    index: Option<PathBuf>,
     /// Texts already read, by full object id and path: the detectors read the same file at the same revision more than once.
     texts: RefCell<HashMap<(String, String), Option<String>>>,
     /// Answers of the reads [`cacheable`] allows, by arguments: they depend only on immutable objects.
@@ -317,6 +319,7 @@ impl<'a> Git<'a> {
             max_output: MAX_OUTPUT,
             optional_locks: true,
             own_environment: false,
+            index: None,
             texts: RefCell::new(HashMap::new()),
             memo: RefCell::new(HashMap::new()),
             starts: Cell::new(0),
@@ -406,7 +409,13 @@ impl<'a> Git<'a> {
     /// The git child of one call: stable output, hooks off, and none of the queue's credentials (`parent`: the names of this
     /// process's environment) - the merge check reads a merged tree that holds pull request code.
     pub(crate) fn command_for(&self, args: &[&str], parent: &[String]) -> std::process::Command {
-        git_command(&self.root, args, parent, self.optional_locks, self.own_environment)
+        let Some(index) = &self.index else {
+            return git_command(&self.root, args, parent, self.optional_locks, self.own_environment);
+        };
+        let mut cmd = git_command(&self.root, args, parent, self.optional_locks, true);
+        crate::child_env::scrub_secrets(&mut cmd, parent);
+        cmd.env("GIT_INDEX_FILE", index);
+        cmd
     }
 
     fn run(&self, args: &[&str], status_1_is_empty: bool) -> Result<Vec<u8>, GitError> {
@@ -477,15 +486,63 @@ impl<'a> Git<'a> {
         self.bytes(args).map(|b| String::from_utf8_lossy(&b).into_owned())
     }
 
-    /// What `git status` names in this checkout that is in no commit, one line for each: every delete asks this first. `within` narrows it.
-    /// New files are named whatever the repository's settings say, because [`crate::git_env::PLAIN`] says so to every git of ours.
+    /// What `git status` names in this checkout that is in no commit, one line for each. `within` narrows it. New files are named whatever the
+    /// repository's settings say, because [`crate::git_env::PLAIN`] says so to every git of ours.
     ///
-    /// With `--branch` git always says at least where the checkout stands, so an answer without that line is no answer, and never "clean".
+    /// With `--branch` git always says at least where the checkout stands, so an answer without that line is no answer, and never "clean". Nor
+    /// is one with words on the error output: that is where git names a folder it could not look into, and then ends well.
+    ///
+    /// This is for a list and a first look: git leaves out a changed file that it was told not to look at. Before a delete ask
+    /// [`Git::work_a_delete_takes`].
     pub fn uncommitted(&self, within: &[&str]) -> Result<Vec<String>, GitError> {
-        let args = [&["status", "--porcelain", "--branch"], within].concat();
-        uncommitted_in(&self.text(&args)?).map_err(|stderr| GitError {
+        self.uncommitted_told(&[], within)
+    }
+
+    /// [`Git::uncommitted`] with `settings` (`-c`, `key=value`) for this one question.
+    pub fn uncommitted_told(&self, settings: &[&str], within: &[&str]) -> Result<Vec<String>, GitError> {
+        let ask = ["status", "--porcelain", "--branch", "--ignore-submodules=none"];
+        let args = [settings, &ask, within].concat();
+        uncommitted_in(&self.without_a_word(&args)?).map_err(|stderr| GitError {
             args: args.join(" "),
             stderr,
+        })
+    }
+
+    /// Every file of this checkout that a delete would take the only copy of: [`Git::uncommitted`], and what git was told not to look at.
+    ///
+    /// Such marks (`--assume-unchanged`, `--skip-worktree`, `core.ignoreStat`) and the times of the files stand in git's index. So git is asked
+    /// a second time with an index that is made new from HEAD: it has no marks, and git compares the content of each file. That takes 2 to 3
+    /// seconds for a checkout of 16,000 files (docs/benchmarks.md), so only a delete asks this way. A file that is not there is no work: a sparse
+    /// checkout leaves files out. Not seen: a change of a file's rights alone, where `core.fileMode` is off.
+    pub fn work_a_delete_takes(&self, within: &[&str]) -> Result<Vec<String>, GitError> {
+        let mut found = self.uncommitted(within)?;
+        found.extend(self.told_not_to_look(&[], within)?);
+        Ok(found)
+    }
+
+    /// The second question of [`Git::work_a_delete_takes`]: the tracked files whose content is not HEAD's, whatever git's index says of them.
+    /// `settings` as for [`Git::uncommitted_told`].
+    pub fn told_not_to_look(&self, settings: &[&str], within: &[&str]) -> Result<Vec<String>, GitError> {
+        let folder = tempfile::tempdir().map_err(|e| GitError {
+            args: "read-tree HEAD".into(),
+            stderr: format!("there is no temporary folder for an index: {e}"),
+        })?;
+        let mut fresh = Git::owned(&self.root).without_optional_locks();
+        fresh.index = Some(folder.path().join("index"));
+        fresh.without_a_word(&["read-tree", "HEAD"])?;
+        let lines = fresh.uncommitted_told(settings, within)?;
+        Ok(lines.into_iter().filter(|l| !l.starts_with("??") && !l.starts_with(" D")).collect())
+    }
+
+    /// The text of a question that a delete rests on: words on git's error output make it no answer, though git ended well.
+    fn without_a_word(&self, args: &[&str]) -> Result<String, GitError> {
+        let out = self.output(args)?;
+        if out.ok && out.stderr.trim().is_empty() {
+            return Ok(out.stdout);
+        }
+        Err(GitError {
+            args: args.join(" "),
+            stderr: out.stderr,
         })
     }
 

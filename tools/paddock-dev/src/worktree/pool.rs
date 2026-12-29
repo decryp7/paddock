@@ -127,7 +127,8 @@ pub struct Removed {
 /// holds is kept, and so is one whose state is not known (ER-33). `locked` is the git lock reason of the worktree, when it has one: the lock
 /// is lifted for the removal and put back when git refuses. No `--force`: git refuses a modified worktree. That is the second barrier, behind
 /// the caller's own look ([`crate::git::Git::uncommitted`]), and it holds only because [`crate::git_env::PLAIN`] is told to this git too: with
-/// `status.showUntrackedFiles = no` in the repository's settings git removes a worktree with a new file in it.
+/// `status.showUntrackedFiles = no` in the repository's settings git removes a worktree with a new file in it. What git itself overlooks is
+/// asked here ([`crate::safe_remove::hidden_work`]).
 pub fn remove(repo: &Repo, path: &str, locked: Option<&str>) -> Result<Removed, Kept> {
     crate::safe_remove::only_a_tests_own(Path::new(path)).map_err(Kept)?;
     let _held = match lanes::hold(Path::new(path)) {
@@ -142,6 +143,7 @@ pub fn remove(repo: &Repo, path: &str, locked: Option<&str>) -> Result<Removed, 
             "whether its checkout is there is not known ({why}); give this user the right to look at it, then run this again"
         )));
     }
+    crate::safe_remove::hidden_work(Path::new(path)).map_err(Kept)?;
     let git = repo.git();
     if locked.is_some()
         && let Err(e) = git.text(&["worktree", "unlock", path])

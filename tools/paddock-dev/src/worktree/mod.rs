@@ -54,7 +54,7 @@ pub enum WorktreeCommand {
     /// Every worktree: branch, lock note, owner, lock age, merged, dirty and in use.
     List(ListArgs),
     /// Remove worktrees that are unlocked, merged, clean and not in use (never rm, never force), with their recorded build
-    /// folders. `--landed <train> --member <branch>...` is the landing step: it also drops the train's own, its members' and their
+    /// folders. Files that git ignores go with the folder. `--landed <train> --member <branch>...` is the landing step: it also drops the train's own, its members' and their
     /// sync worktrees although they are locked, once the train is in `--base`.
     Clean(CleanArgs),
     /// Print the build folder for the worktree you are in and one workspace (`<dev-targets>/<worktree>-<hash>-<workspace>`), made

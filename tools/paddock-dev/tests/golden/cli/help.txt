@@ -2378,7 +2378,7 @@ Commands:
   release    Unlock a worktree and forget its owner (its owner, or the coordinator)
   drop       Remove your own worktree, or any unlocked unowned one (after `release`), whoever calls; refuses unpushed commits and uncommitted changes. Files that git ignores go with the folder. `--kept-in <bundle>` lets commits no remote has go when that git bundle holds them; `--dry-run` shows the plan
   list       Every worktree: branch, lock note, owner, lock age, merged, dirty and in use
-  clean      Remove worktrees that are unlocked, merged, clean and not in use (never rm, never force), with their recorded build folders. `--landed <train> --member <branch>...` is the landing step: it also drops the train's own, its members' and their sync worktrees although they are locked, once the train is in `--base`
+  clean      Remove worktrees that are unlocked, merged, clean and not in use (never rm, never force), with their recorded build folders. Files that git ignores go with the folder. `--landed <train> --member <branch>...` is the landing step: it also drops the train's own, its members' and their sync worktrees although they are locked, once the train is in `--base`
   build-dir  Print the build folder for the worktree you are in and one workspace (`<dev-targets>/<worktree>-<hash>-<workspace>`), made and recorded so that `drop` and `clean` remove it with the worktree; pass it as `--config build.target-dir='<it>'`
   ready      Make the worktree you are in ready: the prerequisites of docs/prerequisites.toml that are missing or stale (the eager ones, or the ones `--needs` names with what they require), once each under one lock of this worktree. A machine tool is checked and named, never installed
 
@@ -2522,7 +2522,7 @@ Options:
   -h, --help                     Print help
 
 === worktree clean
-Remove worktrees that are unlocked, merged, clean and not in use (never rm, never force), with their recorded build folders. `--landed <train> --member <branch>...` is the landing step: it also drops the train's own, its members' and their sync worktrees although they are locked, once the train is in `--base`
+Remove worktrees that are unlocked, merged, clean and not in use (never rm, never force), with their recorded build folders. Files that git ignores go with the folder. `--landed <train> --member <branch>...` is the landing step: it also drops the train's own, its members' and their sync worktrees although they are locked, once the train is in `--base`
 
 Usage: dev worktree clean [OPTIONS]
 

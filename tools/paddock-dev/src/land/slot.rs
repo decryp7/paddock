@@ -324,17 +324,28 @@ pub fn read_tree(path: &Path) -> Result<Tree, String> {
 fn read_tree_with(git: &SlotGit) -> Result<Tree, String> {
     let text = |args: &[&str]| git.text(args).map_err(|e| format!("git {}: {e}", args.join(" ")));
     let head = text(&["rev-parse", "HEAD"])?.trim().to_string();
-    let dirty = text(&["status", "--porcelain", "--untracked-files=no"])?;
+    let settings: Vec<&str> = git.cfg.iter().flat_map(|c| ["-c", c.as_str()]).collect();
+    let said = git
+        .git
+        .uncommitted_told(&settings, &["--untracked-files=all"])
+        .map_err(String::from)?;
+    let (new, mut tracked_changed): (Vec<String>, Vec<String>) = said.into_iter().partition(|l| l.starts_with("??"));
+    tracked_changed.extend(git.git.told_not_to_look(&settings, &[]).map_err(String::from)?);
+    let untracked = untracked_in(git)?;
+    // Two questions, one answer: a list that broke off without an error would hide a file from the judgement, and the switch deletes it.
+    if new.len() != untracked.len() {
+        return Err(format!(
+            "which new files are in it is not known: git status names {} and git ls-files {}",
+            new.len(),
+            untracked.len()
+        ));
+    }
     let git_dir = text(&["rev-parse", "--absolute-git-dir"])?;
     Ok(Tree {
         head,
-        tracked_changed: dirty
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .map(|l| l.trim().to_string())
-            .collect(),
+        tracked_changed: tracked_changed.iter().map(|l| l.trim().to_string()).collect(),
         unfinished: unfinished_in(Path::new(git_dir.trim()))?,
-        untracked: untracked_in(git)?,
+        untracked,
     })
 }
 

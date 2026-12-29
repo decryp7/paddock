@@ -289,6 +289,21 @@ fn a_slot_someone_worked_in_is_skipped_with_the_reason_and_nothing_in_it_is_touc
     assert_eq!(git_in(&path, &["rev-parse", "HEAD"]), f.a, "not switched");
 }
 
+/// Git goes over a changed file that it was told not to look at, and the switch would write over it.
+#[test]
+fn a_changed_file_that_git_was_told_not_to_look_at_makes_the_slot_foreign() {
+    let f = fixture();
+    git_in(&f.main, &["config", SETTING, "1"]);
+    let path = f.make(1, &f.a);
+    f.write_record(1, State::Ended, "earlier", &f.a, &[]);
+    git_in(&path, &["update-index", "--assume-unchanged", "a.txt"]);
+    std::fs::write(path.join("a.txt"), "the only copy").unwrap();
+    assert_eq!(git_in(&path, &["status", "--porcelain"]), "", "the control: git says nothing");
+    let why = busy_of(f.claim("next", &f.b));
+    assert!(why[0].contains("tracked files in it are changed: M a.txt"), "{why:?}");
+    assert_eq!(std::fs::read_to_string(path.join("a.txt")).unwrap(), "the only copy");
+}
+
 #[test]
 fn a_held_slot_is_skipped_for_the_next_one_and_all_held_stops_before_anything_else() {
     let f = fixture();

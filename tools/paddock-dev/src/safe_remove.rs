@@ -225,6 +225,29 @@ fn git_fail(repo: &Path, what: &str, e: impl std::fmt::Display) -> Refusal {
     format!("git could not say whether {} has {what} ({e})", repo.display())
 }
 
+/// What git's own refusal to remove the worktree `top` does not see: a changed file that git was told not to look at, and the only copy of
+/// a commit, in a repository of its own that lies in an ignored folder. The one removal of a worktree asks this ([`crate::worktree::pool::remove`]).
+pub(crate) fn hidden_work(top: &Path) -> Result<(), Refusal> {
+    let changed = git_at(top)
+        .told_not_to_look(&[], &[])
+        .map_err(|e| git_fail(top, "changed files that git was told not to look at", e))?;
+    if let Some(first) = changed.first() {
+        return Err(format!(
+            "{} changed file(s) in it, though git was told not to look at them: {}. Commit them, or put the old content back with `git update-index \
+             --no-assume-unchanged --no-skip-worktree <file>` and `git restore <file>`, then run this again",
+            changed.len(),
+            first.trim()
+        ));
+    }
+    for repo in find_repos(top, WALK_LIMIT, WALK_ENTRIES, &std::fs::DirEntry::file_type)? {
+        // A test's own repository says so itself.
+        if repo.path != top && !paddock_env::test_fixture::is_marked(&repo.path) {
+            repo_proof(&repo, top)?;
+        }
+    }
+    Ok(())
+}
+
 /// The proof for one repository or worktree: clean, no stash, a remote, nothing unpushed; a linked worktree is also unlocked and
 /// unclaimed.
 fn repo_proof(repo: &RepoDir, top: &Path) -> Result<(), Refusal> {
@@ -241,7 +264,7 @@ fn repo_proof(repo: &RepoDir, top: &Path) -> Result<(), Refusal> {
         )
     };
     let status = git
-        .uncommitted(&["--", ".", &format!(":(exclude){}", record::FILE)])
+        .work_a_delete_takes(&["--", ".", &format!(":(exclude){}", record::FILE)])
         .map_err(|e| named(&git_fail(repo_dir, "uncommitted work", e)))?;
     if !status.is_empty() {
         return Err(named("it holds uncommitted or untracked files"));

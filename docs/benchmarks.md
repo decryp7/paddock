@@ -5654,3 +5654,18 @@ other job ran on Windows; each run started after the one before it had ended.
 - For nightly 11848 (24 December) the list says "not known", because the time of its fix isn't kept. The program said it from 05:59 to 11:37.
 - Three cleared entries lay for 5 minutes (1754, 1814, 1865), right at the limit. The list calls the last two too short; 1754 isn't on it.
 - The program and its result are in the roadmap repository, `coordinator-scripts/replay-1880`: `facts.py`, `signs.py` and `runs.py` gather the facts (650 MB, not kept), `go.sh` judges them.
+
+### 2026-12-29: what the last question before a worktree goes costs (roadmap 1855)
+
+- **Question:** what does it cost to ask git with a new index, which compares each file's content, and to look for repositories in ignored folders?
+- **Where:** the Mac (14 processors, load 18 to 35), git 2.98.0, three runs each. `devkit-node-front` has 16,291 tracked files and 63,503 entries, `land-1` 443,211 entries.
+
+| Step | Time |
+| --- | --- |
+| `git status` with the checkout's own index | 0.08 s |
+| `git read-tree HEAD` into a new index, then `git status` with it | 2.0 to 3.5 s |
+| `git ls-files -v`, the list of the marks | 0.01 s |
+| the walk that looks for a `.git`, 63,503 entries | 0.4 to 0.6 s |
+| the same walk, 443,211 entries | 2.5 to 7.2 s |
+
+- **Chosen:** the new index, although the list of marks is quicker. It has no marks and no times of files, so the next kind of mark is seen too. Only a delete asks it; the list of worktrees doesn't.
