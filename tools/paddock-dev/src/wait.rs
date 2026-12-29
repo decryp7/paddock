@@ -1010,6 +1010,28 @@ impl CurlOnce {
         out
     }
 
+    /// What curl is told on its command line. Only a server that sends nothing ends a request, and the caller's last moment when there is one.
+    fn limits(max_bytes: u64, most: Option<u32>) -> Vec<String> {
+        // First: no ~/.curlrc, so only this config shapes the request.
+        let mut args = [
+            "-q",
+            "-sS",
+            "--fail-with-body",
+            "-K",
+            "-",
+            "--connect-timeout",
+            CONNECT_TIMEOUT_SECS,
+        ]
+        .map(String::from)
+        .to_vec();
+        args.extend(SILENT_SERVER.map(String::from));
+        args.extend(["--max-filesize".into(), max_bytes.to_string()]);
+        if let Some(seconds) = most {
+            args.extend(["--max-time".into(), seconds.to_string()]);
+        }
+        args
+    }
+
     /// One request through curl; a body is sent as JSON through the config on standard input (never an argument). It goes on while bytes come:
     /// curl gives up a server that sends none for five minutes (`paddock_proc::STALL`).
     fn request(
@@ -1031,21 +1053,8 @@ impl CurlOnce {
         if method.is_empty() || !method.bytes().all(|b| b.is_ascii_uppercase()) {
             return Err(format!("{method:?} is not an HTTP method"));
         }
-        let most = most.map(|seconds| ["--max-time".to_string(), seconds.to_string()]);
         let mut child = paddock_proc::command("curl")
-            .args([
-                // First: no ~/.curlrc, so only this config shapes the request.
-                "-q",
-                "-sS",
-                "--fail-with-body",
-                "--max-filesize",
-                &max_bytes.to_string(),
-                "-K",
-                "-",
-            ])
-            .args(SILENT_SERVER)
-            .args(["--connect-timeout", CONNECT_TIMEOUT_SECS])
-            .args(most.iter().flatten())
+            .args(CurlOnce::limits(max_bytes, most))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -2962,6 +2971,17 @@ mod tests {
             drop(layer);
             assert_eq!(http.get_calls, calls, "{took:?}");
         }
+    }
+
+    /// A slow server that still sends is never cut off, except at the caller's own last moment.
+    #[test]
+    fn curl_is_told_a_whole_time_only_by_a_caller_with_a_last_moment() {
+        let told = |until| CurlOnce::limits(7, CurlOnce { until }.most()).join(" ");
+        let silent = "-q -sS --fail-with-body -K - --connect-timeout 20 --speed-limit 1 --speed-time 300 --max-filesize 7";
+        assert_eq!(told(None), silent);
+        // The moment has passed: curl takes 0 for "no limit".
+        assert_eq!(told(Some(Instant::now())), format!("{silent} --max-time 1"));
+        assert_eq!(SILENT_SERVER[3], paddock_proc::STALL.as_secs().to_string());
     }
 
     #[test]
