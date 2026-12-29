@@ -22,6 +22,7 @@
 //!
 //! Never on `main`: those runs are what a landing reads, and this one tests a branch's question, not a landing.
 
+mod clean_up;
 pub mod new;
 #[cfg(test)]
 mod tests;
@@ -31,6 +32,7 @@ use crate::ci_runs::client::{Client, TimedJob};
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
 use crate::nextest_list::Listing;
+use clean_up::MayRun;
 use paddock_cli::Exit;
 use regex::Regex;
 use serde_json::{Value, json};
@@ -43,7 +45,16 @@ pub const WORKFLOW: &str = "run-test.yml";
 
 /// The inputs the command sends, besides the `dispatch_id` the dispatch adds: the workflow declares exactly these (a tree test holds
 /// the two equal, `tests/it/run_test_workflow.rs`).
-pub const INPUTS: [&str; 7] = ["os", "workspace", "filter", "stress", "rehearsal", "tool_hash", "own_tool"];
+pub const INPUTS: [&str; 8] = [
+    "os",
+    "workspace",
+    "filter",
+    "stress",
+    "rehearsal",
+    "tool_hash",
+    "own_tool",
+    "may_run",
+];
 
 /// The artifact the workflow uploads: the nextest log and the JUnit report of the run.
 pub const ARTIFACT: &str = "run-test-results";
@@ -113,7 +124,8 @@ pub struct RunTestArgs {
     /// `Cargo.toml` with `[workspace]` and a `.config/nextest.toml` with a `ci` profile at the ref).
     #[arg(long, required_unless_present = "new", requires = "filter")]
     pub workspace: Option<String>,
-    /// The nextest filterset of the test(s), for example `test(=wait::tests::a_run_that_never_ends_times_out)`.
+    /// The nextest filterset of the test(s), for example `test(=wait::tests::a_run_that_never_ends_times_out)`. On macOS, the user's own Mac,
+    /// it runs without the tests of code that deletes or ends things, and the report names them.
     #[arg(long, requires = "workspace")]
     pub filter: Option<String>,
     /// How many times the selection runs, 1 to 1000 (nextest's `--stress-count`).
@@ -133,9 +145,11 @@ pub struct RunTestArgs {
     /// system (`run_test::new`). Nothing found exits 0; too many or unreadable is not measured.
     #[arg(long, conflicts_with_all = ["workspace", "filter", "os"])]
     pub new: bool,
-    /// With `--new`: on macOS too, each test once, whatever `--stress` says. That runner is the user's own Mac, so start it once, on the head
-    /// that the review has cleared. Tests of code that deletes or ends things never run there. A second time it starts there only the tests that were red there or were changed since; what
-    /// ran there is read from the server, and when that can't be read, nothing starts there.
+    /// With `--new`: on macOS too, each test once, whatever `--stress` says. That runner is the user's own Mac, so start it on the
+    /// joined head that the review has cleared, never on a side branch. Tests of code that deletes or ends things never run there; the code itself
+    /// decides which those are. A second time it starts there only the tests that were red there or were changed since. What ran there is read
+    /// from the server by the name of the branch, and when that can't be read, nothing starts there. Two commands at the same moment don't see
+    /// each other.
     // `requires` alone lets it through beside `--os`: clap drops a requirement that conflicts with what is given.
     #[arg(long, requires = "new", conflicts_with = "os")]
     pub mac: bool,
@@ -182,7 +196,7 @@ pub struct Request {
 
 impl Request {
     /// The workflow inputs, in [`INPUTS`]' order.
-    pub fn inputs(&self, tool: &Tool) -> Vec<(String, String)> {
+    pub fn inputs(&self, tool: &Tool, may_run: &MayRun) -> Vec<(String, String)> {
         let (hash, own) = match tool {
             Tool::Mains(hash) => (hash.clone(), String::new()),
             Tool::Own(why) => (String::new(), why.clone()),
@@ -195,6 +209,7 @@ impl Request {
             self.rehearsal.to_string(),
             hash,
             own,
+            may_run.input().to_string(),
         ];
         INPUTS.iter().map(|k| k.to_string()).zip(values).collect()
     }
@@ -431,6 +446,13 @@ pub fn check_tree(read: ReadAtRef<'_>, req: &Request) -> Result<bool, String> {
     if req.rehearsal && !declares(&workflow, "rehearsal") {
         return Err(format!(
             "{wf} on {} has no input `rehearsal`, so --rehearsal would run the ordinary path: merge origin/main into the branch and push it",
+            req.git_ref
+        ));
+    }
+    if req.os == Os::Macos && !declares(&workflow, "may_run") {
+        return Err(format!(
+            "{wf} on {} has no input `may_run`, so on macOS, the user's own Mac, it would also run tests of code that deletes or ends things: \
+             merge origin/main into the branch and push it",
             req.git_ref
         ));
     }
@@ -1292,6 +1314,45 @@ fn utc_now() -> String {
     jiff::Timestamp::from_second(super::time::now_secs()).map_or_else(|_| "unknown time".to_string(), |t| t.to_string())
 }
 
+/// The most names that one line shows.
+const SHOWN_NAMES: usize = 20;
+
+/// The names, or the first of many and how many follow.
+fn some(names: &[String]) -> String {
+    let more = names.len().saturating_sub(SHOWN_NAMES);
+    let shown = names[..names.len() - more].join(", ");
+    if more == 0 { shown } else { format!("{shown} and {more} more") }
+}
+
+/// What a run on macOS left out of its filter ([`clean_up`]).
+fn kept_off(os: Os, report: &RunReport) -> Option<String> {
+    if os != Os::Macos {
+        return None;
+    }
+    let (listed, ran) = match (&report.built, &report.ran) {
+        (Ok(listed), Ok(ran)) => (listed, ran.as_slice()),
+        // Without a test that ran there is no results file.
+        (Ok(listed), Err(_)) if report.stress.tests.is_empty() => (listed, &[][..]),
+        (Err(e), _) => return Some(format!("macOS: which tests were left out is not known: {e}")),
+        (_, Err(e)) => return Some(format!("macOS: which tests were left out is not known: {e}")),
+    };
+    let left: Vec<String> = listed
+        .to_run()
+        .map(|(b, t)| format!("{b} {t}"))
+        .filter(|name| !ran.contains(name))
+        .collect();
+    let why = "tests of code that deletes or ends things, or whose file isn't known, don't run on the user's own Mac. Linux and Windows run them; \
+               on macOS the landing's and the nightly's own jobs run some of them in folders apart";
+    match left.len() {
+        0 => None,
+        n if ran.is_empty() => Some(format!(
+            "macOS: started no test, all {n} that the filter takes were left out: {why}: {}",
+            some(&left)
+        )),
+        n => Some(format!("macOS: {n} left out: {why}: {}", some(&left))),
+    }
+}
+
 /// `ci run-test`: one run ([`run_one`]) with its report, or with `--new` the runs of the branch's own tests.
 pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliError> {
     if a.new {
@@ -1300,11 +1361,20 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
     let (req, tool, report) = run_one(a)?;
     let own = own_tool_hint(&tool, &req.git_ref, &report);
     let mut text = report.text();
+    let root = a.root.clone().or_else(super::root_here);
+    let beside: Vec<String> = kept_off(req.os, &report)
+        .into_iter()
+        .chain(root.map(|root| new::beside(&crate::git::Git::new(&root), &req, &report.built)))
+        .collect();
+    for line in beside.iter().filter(|l| !l.is_empty()) {
+        text.push_str(&format!("\n{line}"));
+    }
     if let Some(own) = &own {
         text.push_str(&format!("\nnext: {own}"));
     }
     let mut data = report.data();
     data["next"] = json!(own);
+    data["beside"] = json!(beside);
     data["request"] = json!({
         "os": req.os.input(), "workspace": req.workspace, "filter": req.filter, "stress": req.stress,
         "rehearsal": req.rehearsal, "ref": req.git_ref, "tool": tool.to_string(),
@@ -1328,7 +1398,8 @@ fn run_one(a: &RunTestArgs) -> Result<(Request, Tool, RunReport), paddock_cli::C
         .ok_or_else(|| CliError::usage("not inside a repository checkout.").with_hint("Pass --root <checkout>."))?;
     let git = crate::git::Git::new(&root);
     let at = format!("refs/remotes/origin/{}", req.git_ref);
-    git.commit_id(&at)
+    let tested = git
+        .commit_id(&at)
         .map_err(|why| CliError::failure(format!("Whether origin/{} is in this checkout is not known: {why}.", req.git_ref)))?
         .ok_or_else(|| {
             CliError::usage(format!("origin/{} is not in this checkout.", req.git_ref))
@@ -1339,6 +1410,10 @@ fn run_one(a: &RunTestArgs) -> Result<(Request, Tool, RunReport), paddock_cli::C
         is_published(&mut begun.http, &a.server, &token, req.os, hash)
     })
     .map_err(|e| CliError::failure(format!("not dispatched: {e}.")).with_hint(hint))?;
+    let may_run = MayRun::of(req.os, &git, &tested, &req.workspace).map_err(|e| {
+        CliError::failure(format!("not dispatched: which tests may run on macOS is not known: {e}."))
+            .with_hint("Run `git fetch origin`, then this again.")
+    })?;
     // ER-27: one start and one end line, sharing the request as their key.
     let path = if req.rehearsal { " (release rehearsal)" } else { "" };
     let key = format!("{} {} on {} x{}{path}", req.os.input(), req.what(), req.git_ref, req.stress);
@@ -1376,7 +1451,7 @@ fn run_one(a: &RunTestArgs) -> Result<(Request, Tool, RunReport), paddock_cli::C
         &mut begun.http,
         &d,
         WORKFLOW,
-        &req.inputs(&tool),
+        &req.inputs(&tool, &may_run),
         &mut begun.clock,
         Some(&mut health),
         &mut std::io::stderr(),

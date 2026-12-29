@@ -495,6 +495,17 @@ fn list_problems(text: &str) -> Vec<&'static str> {
             out.push("the list and the run differ");
         }
     }
+    // Between them the run, and only the run, is held to what may run on the user's own Mac.
+    let join = r#"[ -z "$MAY_RUN" ] || FILTER="($FILTER) & ($MAY_RUN)""#;
+    if !(list + 1..run).any(|i| lines[i].trim() == join) {
+        out.push("the run is not held to what may run");
+    }
+    let doc = &YamlLoader::load_from_str(text).unwrap()[0];
+    let steps = doc["jobs"]["run-test"]["steps"].as_vec().unwrap();
+    let step = steps.iter().find(|s| s["name"].as_str() == Some("Tests (stress)")).unwrap();
+    if step["env"]["MAY_RUN"].as_str() != Some("${{ inputs.may_run }}") {
+        out.push("MAY_RUN is not the input");
+    }
     out
 }
 
@@ -515,6 +526,16 @@ fn the_list_of_what_a_system_built_is_made_as_the_run_is() {
         assert_eq!(list_problems(&broken), [want], "{from}");
     }
     assert_eq!(list_problems(&w.replace(line, "")), ["no list, or no run"]);
+    let join = w.lines().find(|l| l.contains("FILTER=\"($FILTER)")).unwrap();
+    for broken in [
+        w.replace(join, ""),
+        w.replace(join, "").replacen(line, &format!("{join}\n{line}"), 1),
+    ] {
+        assert_eq!(list_problems(&broken), ["the run is not held to what may run"]);
+    }
+    let wired = "MAY_RUN: ${{ inputs.may_run }}\n          ACTIONS_RUNTIME_TOKEN";
+    let unwired = w.replace(wired, "OTHER: ''\n          ACTIONS_RUNTIME_TOKEN");
+    assert_eq!(list_problems(&unwired), ["MAY_RUN is not the input"]);
 }
 
 /// The step whose failure alone lets a run be "not green only because tests could not look" is one that the job has, and the only one that
@@ -951,6 +972,7 @@ fn a_measurement_branch_stops_on_the_mac_at_the_input_check() {
                 ("FILTER", "test(=a)"),
                 ("GITHUB_REF", git_ref),
                 ("PADDOCK_DEV_EXACT_HASH", "ab12"),
+                ("MAY_RUN", "none()"),
             ],
         )
     };
@@ -965,6 +987,26 @@ fn a_measurement_branch_stops_on_the_mac_at_the_input_check() {
         }
     }
     assert!(check("macos", "refs/heads/fix/x").0);
+}
+
+/// A run on the user's own Mac that doesn't say what may run there, as one from the web page, stops before anything is built.
+#[cfg(unix)]
+#[test]
+fn a_run_on_the_mac_without_the_list_of_what_may_run_stops_at_the_input_check() {
+    let check = |os: &str, may_run: &str| {
+        let env = [
+            ("OS", os),
+            ("MAY_RUN", may_run),
+            ("WORKSPACE", "crates"),
+            ("STRESS", "1"),
+            ("FILTER", "test(=a)"),
+            ("GITHUB_REF", "refs/heads/fix/x"),
+        ];
+        run_step("Check the inputs", "unused", &env)
+    };
+    let (ok, said) = check("macos", "");
+    assert!(!ok && said.contains("./dev ci run-test --os macos"), "{said}");
+    assert!(check("macos", "none()").0 && check("linux", "").0 && check("windows", "").0);
 }
 
 /// A rehearsal that was asked for and did not reach the job's environment, or runs on a real tag, stops before anything else.

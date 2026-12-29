@@ -22,10 +22,8 @@ pub struct Case {
 pub enum Place {
     /// It was built.
     Built(Case),
-    /// Its program was asked and doesn't hold it.
+    /// Its program was asked and doesn't hold it, or there is no such program.
     NotBuilt,
-    /// There is no such program: not built there, or of another workspace.
-    NoProgram,
     /// nextest didn't ask its program.
     NotAsked,
 }
@@ -88,8 +86,13 @@ impl Listing {
         match self.0.get(binary) {
             Some(None) => Place::NotAsked,
             Some(Some(tests)) => tests.get(test).map_or(Place::NotBuilt, |c| Place::Built(*c)),
-            None => Place::NoProgram,
+            None => Place::NotBuilt,
         }
+    }
+
+    /// The tests of the program `binary`; `None` when nextest didn't ask it or doesn't know it.
+    pub fn tests_of(&self, binary: &str) -> Option<&BTreeMap<String, Case>> {
+        self.0.get(binary)?.as_ref()
     }
 
     /// The tests that the filter takes, as `(binary id, test)`.
@@ -98,6 +101,14 @@ impl Listing {
             let tests = tests.iter().flatten().filter(|(_, c)| c.taken);
             tests.map(move |(test, _)| (binary.as_str(), test.as_str()))
         })
+    }
+}
+
+impl Listing {
+    /// The tests that the filter takes and that a run starts: not the ignored ones.
+    pub fn to_run(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.taken()
+            .filter(|(b, t)| matches!(self.place(b, t), Place::Built(c) if !c.ignored))
     }
 }
 
@@ -135,7 +146,7 @@ mod tests {
             ("a", "t::y", built(false, false)),
             ("a", "t::z", built(true, false)),
             ("a", "t::gone", Place::NotBuilt),
-            ("b", "t::x", Place::NoProgram),
+            ("b", "t::x", Place::NotBuilt),
             ("a::it", "t::x", Place::NotAsked),
         ] {
             assert_eq!(l.place(binary, test), place, "{binary} {test}");

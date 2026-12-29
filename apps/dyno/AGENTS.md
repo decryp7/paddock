@@ -5,7 +5,7 @@ Dyno watches your PC and, when you ask, manages its power and nothing else ([ADR
 (`crates/dyno-plugin-api`, `crates/dyno-plugin-host`), a Tauri 2 shell (`app/src-tauri`) and an Angular UI
 (`app/src`). See README.md for what it does and `docs/adr/` for why it is built this way.
 
-<!-- paddock:block rules rev=b5c4f0bf -->
+<!-- paddock:block rules rev=4b4584a5 -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -229,8 +229,10 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     red, and "12 of 12" was 4 of 150 red (`fix/debrief-events-grid-live-tail`, `fix/debrief-live-tail-adr`).
     (f) New and changed Rust tests run 20 times each on Linux and on Windows before they land (`./dev ci run-test --new`, default 20), under load
     once `run-test` can add it; a test that cannot run on one of them says why in code. The user's Mac (`--mac`, after the review) runs each of
-    them once per branch, and again before the landing only when it was red there or was changed since it ran there, never a red proof (user,
-    29 December 2026); tests of code that deletes or ends things stay off it. These runs come besides the one run of rule 50 (a). The
+    them once per branch name, and again before the landing only when it was red there or was changed since it ran there, never a red proof (user,
+    29 December 2026). `--mac` starts on the joined head that lands, never on a side branch. Tests of code that deletes or ends things don't start
+    there with `run-test`, also not with a filter by hand; the code of the module they test decides which those are. The landing's own macOS job
+    runs some of them in its separated folders, as before. These runs come besides the one run of rule 50 (a). The
     nightly runs every test of `tools/paddock-dev` and `crates/` 10 times under load, and each race it finds is a fix item. Check: no check yet (no
     landing reads these runs, `run-test` adds no load and the nightly repeats nothing). Status: in force (user decision 873, 2026-12-22; decisions 848 and 851 of 2026-12-21).
     (g) A claim about how a CI runner behaves (busy, lost, slow, broken, without a tool) names the CI run and job it was read from; without them

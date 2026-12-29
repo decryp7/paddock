@@ -1,0 +1,528 @@
+//! Which tests never run on the user's own Mac: those of code that deletes files or ends programs and services. One that goes wrong deletes or
+//! ends something real there.
+//!
+//! The code decides, read at the commit that the run tests: a test counts when the module it tests (its file; for a test module in a file of its
+//! own also the file above it) calls a delete or ends something. A rename doesn't count, nor a delete inside the body of a test: that is the
+//! test's own temporary folder. A file that can't be read counts. Beside that count the names in [`WORDS`] and [`NAMES`], and for an integration
+//! test the commands of `./dev` that delete.
+//!
+//! What this doesn't see: a module that only calls another one which deletes. Its tests then may run on the Mac.
+//!
+//! Linux and Windows run them all. On macOS some of them run in the landing's and the nightly's own jobs, in folders apart, as before.
+use super::new::{locate, rust_tests};
+use super::{Os, ReadAtRef};
+use crate::git::Git;
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The functions that delete.
+const DELETES: [&str; 4] = ["remove_dir", "remove_dir_all", "remove_file", "safe_remove"];
+/// The functions that end a program. `end` counts only as `paddock_proc::end`.
+const ENDS: [&str; 9] = [
+    "TerminateProcess",
+    "end_all",
+    "end_unreaped_group",
+    "kill",
+    "kill_tree",
+    "kill_with",
+    "killpg",
+    "terminate",
+    "terminate_by",
+];
+/// The programs' own words for it, inside a text that is passed to them.
+const ENDS_IN_TEXT: [&str; 2] = ["bootout", "taskkill"];
+/// The commands of `./dev` that delete, as an integration test passes them.
+const COMMANDS: [&str; 6] = ["clean", "drop", "land", "prune", "ready-check", "sync-member"];
+
+/// The same in the product's code, where one of those words alone may mean something else: a pair of texts beside each other.
+const PAIRS: ([&str; 2], [&str; 4]) = (["worktree", "disk"], ["clean", "drop", "prune", "remove"]);
+
+/// The words that mark such code by the name of a folder, a file or a module, so that `tests/it/worktree/ops.rs` counts like
+/// `src/worktree/ops.rs`.
+const WORDS: [&str; 18] = [
+    "clean",
+    "disk",
+    "env_health",
+    "guardian",
+    "isolation",
+    "kept",
+    "kill",
+    "leftover",
+    "prune",
+    "reap",
+    "remove",
+    "retire",
+    "sleeper",
+    "slot",
+    "stop_signal",
+    "supervised",
+    "sweep",
+    "worktree",
+];
+/// The same, for words that count only as a whole name: inside a longer one they mean something else (`full_tree`).
+const NAMES: [&str; 5] = ["ci_host", "paddock-proc", "process", "scope", "tree"];
+
+/// Whether the names of `file` or of `modules` (`a::b`) mark such code.
+pub fn by_name(file: &str, modules: &str) -> bool {
+    let names = file.trim_end_matches(".rs").split('/').chain(modules.split("::"));
+    names
+        .filter(|n| !n.is_empty())
+        .any(|n| NAMES.contains(&n) || WORDS.iter().any(|word| n.contains(word)))
+}
+
+/// Whether the code that the tests of `file` test deletes or ends something. A file that can't be read counts, and a line says so.
+pub fn by_code(read: ReadAtRef<'_>, file: &str) -> bool {
+    let what = format!("whether {file} tests code that deletes or ends things is not known, so its tests stay off the Mac");
+    crate::log_text::or_warn(acts(read, file), &what).unwrap_or(true)
+}
+
+fn acts(read: ReadAtRef<'_>, file: &str) -> Result<bool, String> {
+    let mut at = file.to_string();
+    loop {
+        let text = read(&at)?.ok_or_else(|| format!("{at} is not in the commit"))?;
+        let code = Code::of(&text).map_err(|e| format!("{at}: {e}"))?;
+        // Every crate keeps its code below `src`; its integration tests stand beside that.
+        let integration = !format!("/{at}").contains("/src/");
+        if code.acts || (integration && code.commands) {
+            return Ok(true);
+        }
+        let (dir, name) = at.rsplit_once('/').unwrap_or(("", &at));
+        let stem = name.trim_end_matches(".rs");
+        let is_test_module = code.tests_at_root || stem == "tests" || stem.ends_with("_tests");
+        if integration || !is_test_module || matches!(stem, "lib" | "main") {
+            return Ok(false);
+        }
+        at = above(read, dir, stem)?.ok_or_else(|| format!("the file that declares the module of {at} was not found"))?;
+    }
+}
+
+/// The file that the test module `dir/stem.rs` belongs to.
+fn above(read: ReadAtRef<'_>, dir: &str, stem: &str) -> Result<Option<String>, String> {
+    let dir = if stem == "mod" {
+        dir.rsplit_once('/').map_or("", |(d, _)| d)
+    } else {
+        dir
+    };
+    let beside = stem.strip_suffix("_tests").map(|s| format!("{dir}/{s}.rs"));
+    let all = [
+        format!("{dir}.rs"),
+        format!("{dir}/mod.rs"),
+        format!("{dir}/lib.rs"),
+        format!("{dir}/main.rs"),
+    ];
+    for file in beside.into_iter().chain(all) {
+        if read(&file)?.is_some() {
+            return Ok(Some(file));
+        }
+    }
+    Ok(None)
+}
+
+/// What the text of one file says.
+#[derive(Default)]
+struct Code {
+    /// It deletes or ends something, not counting a delete in the body of a test.
+    acts: bool,
+    /// A text in it is a command of `./dev` that deletes.
+    commands: bool,
+    /// A test stands outside every `mod { .. }`: the file itself is a test module.
+    tests_at_root: bool,
+}
+
+impl Code {
+    fn of(text: &str) -> Result<Code, String> {
+        // `#!/..` and `#![..]` are the only lines that a token stream doesn't take, and only the first is no Rust.
+        let tokens: TokenStream = text.parse().map_err(|e| format!("is no Rust: {e}"))?;
+        let mut code = Code::default();
+        code.look(tokens, true, false);
+        Ok(code)
+    }
+
+    /// Reads the words of the code; an attribute's text (a comment is one) is no code.
+    fn look(&mut self, tokens: TokenStream, at_root: bool, in_test: bool) {
+        let (mut test_next, mut before) = (false, [String::new(), String::new(), String::new()]);
+        let mut tokens = tokens.into_iter().peekable();
+        while let Some(token) = tokens.next() {
+            let word = match token {
+                TokenTree::Punct(p) if p.as_char() == '#' => {
+                    tokens.next_if(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == '!'));
+                    if let Some(TokenTree::Group(g)) = tokens.next_if(|t| matches!(t, TokenTree::Group(_))) {
+                        test_next |= is_test(g.stream());
+                        self.tests_at_root |= test_next && at_root;
+                    }
+                    continue;
+                }
+                TokenTree::Group(g) => {
+                    let body = g.delimiter() == Delimiter::Brace;
+                    self.look(g.stream(), false, in_test || (test_next && body));
+                    test_next &= !body;
+                    String::new()
+                }
+                TokenTree::Ident(i) => {
+                    let word = i.to_string();
+                    self.acts |= ENDS.contains(&word.as_str()) || (!in_test && DELETES.contains(&word.as_str()));
+                    self.acts |= word == "end" && before == ["paddock_proc", ":", ":"];
+                    word
+                }
+                TokenTree::Literal(l) => {
+                    let text = l.to_string();
+                    self.acts |= ENDS_IN_TEXT.iter().any(|w| text.contains(w));
+                    let plain = |t: &str| t.trim_matches('"').to_string();
+                    self.commands |= COMMANDS.contains(&plain(&text).as_str());
+                    self.acts |=
+                        before[2] == "," && PAIRS.0.contains(&plain(&before[1]).as_str()) && PAIRS.1.contains(&plain(&text).as_str());
+                    text
+                }
+                TokenTree::Punct(p) => p.to_string(),
+            };
+            before.rotate_left(1);
+            before[2] = word;
+        }
+    }
+}
+
+/// Whether the attribute makes the function a test: the last name of its path, before any argument.
+fn is_test(attribute: TokenStream) -> bool {
+    let path = attribute.into_iter().take_while(|t| !matches!(t, TokenTree::Group(_)));
+    let last = path.filter_map(|t| matches!(t, TokenTree::Ident(_)).then(|| t.to_string())).last();
+    last.is_some_and(|w| ["test", "rstest", "test_case"].contains(&w.as_str()))
+}
+
+/// The filterset of the tests that a run on macOS may start: every run passes one with its filter, and the job runs only what both take. Empty
+/// for another system.
+pub struct MayRun(String);
+
+impl MayRun {
+    /// What the Mac may run of the workspace `ws` at `rev`. It names the modules that are known to be fine, so a test whose place isn't known is
+    /// left out.
+    ///
+    /// # Errors
+    /// The files of the workspace can't be listed.
+    pub fn of(os: Os, git: &Git<'_>, rev: &str, ws: &str) -> Result<MayRun, String> {
+        if os != Os::Macos {
+            return Ok(MayRun(String::new()));
+        }
+        let files = git.paths(&["ls-tree", "-r", "-z", "--name-only", rev, "--", ws])?;
+        let read = |p: &str| git.text_at(rev, p);
+        let (mut fine, mut not) = (Modules::new(), Modules::new());
+        for file in files.iter().filter(|f| f.ends_with(".rs")) {
+            // A workspace of its own below this one is not part of the run.
+            let Some((_, binary, module)) = locate(git, rev, file)?.filter(|(of, ..)| of == ws) else {
+                continue;
+            };
+            // One that doesn't parse is named nowhere, so its tests are left out.
+            let Some(text) = read(file)? else { continue };
+            let Ok((tests, _)) = rust_tests(&text, &module, true) else {
+                continue;
+            };
+            let modules: BTreeSet<&str> = tests.iter().map(|t| t.0.rsplit_once("::").map_or("", |(m, _)| m)).collect();
+            if modules.is_empty() {
+                continue;
+            }
+            let acts = by_code(&read, file);
+            for m in modules {
+                let to = if acts || by_name(file, m) { &mut not } else { &mut fine };
+                to.entry(binary.clone()).or_default().insert(m.to_string());
+            }
+        }
+        // Two files can name one module; then in doubt it stays off.
+        for (binary, modules) in &mut fine {
+            modules.retain(|m| !not.get(binary).is_some_and(|n| n.contains(m)));
+        }
+        Ok(MayRun(filter_of(&fine)))
+    }
+
+    /// The value of the workflow's input.
+    pub fn input(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The modules of each program (binary id).
+type Modules = BTreeMap<String, BTreeSet<String>>;
+
+/// The filterset of the tests that stand directly in these modules; one that takes none when there are none.
+fn filter_of(modules: &Modules) -> String {
+    let clause = |(binary, modules): (&String, &BTreeSet<String>)| {
+        let paths: Vec<Vec<&str>> = modules.iter().map(|m| m.split("::").filter(|p| !p.is_empty()).collect()).collect();
+        format!("(binary_id(={binary}) & test(/^{}[^:]+$/))", pattern(&paths))
+    };
+    let all: Vec<String> = modules.iter().filter(|(_, m)| !m.is_empty()).map(clause).collect();
+    if all.is_empty() { "none()".to_string() } else { all.join(" | ") }
+}
+
+/// The regular expression of `paths`, each with its `::`: what they begin with stands once, because a whole workspace has to fit into one input
+/// (the largest, `crates`, took under 20 KB on 29 December 2026).
+fn pattern(paths: &[Vec<&str>]) -> String {
+    let mut below: BTreeMap<&str, Vec<Vec<&str>>> = BTreeMap::new();
+    for p in paths {
+        if let Some((first, rest)) = p.split_first() {
+            below.entry(first).or_default().push(rest.to_vec());
+        }
+    }
+    let parts: Vec<String> = below.iter().map(|(name, rest)| format!("{name}::{}", pattern(rest))).collect();
+    match (parts.as_slice(), paths.iter().any(Vec::is_empty)) {
+        ([], _) => String::new(),
+        ([one], false) => one.clone(),
+        (all, false) => format!("({})", all.join("|")),
+        (all, true) => format!("({})?", all.join("|")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ci_runs::rule54::{Checkout, Source as _};
+
+    fn read_of<'a>(files: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Result<Option<String>, String> + 'a {
+        move |p| match files.iter().find(|(f, _)| *f == p) {
+            Some((_, "unreadable")) => Err("disk error".into()),
+            found => Ok(found.map(|(_, text)| text.to_string())),
+        }
+    }
+
+    /// The modules whose tests never run on the user's Mac, each in the shapes that its tests have, and ordinary ones beside them.
+    #[test]
+    fn a_place_named_after_deleting_or_ending_counts() {
+        for file in [
+            "tools/paddock-dev/src/safe_remove.rs",
+            "tools/paddock-dev/src/safe_remove/leftover/tests.rs",
+            "tools/paddock-dev/tests/it/safe_remove_lint.rs",
+            "tools/paddock-dev/src/disk/clean.rs",
+            "tools/paddock-dev/src/worktree/ops.rs",
+            "tools/paddock-dev/tests/it/worktree/landed.rs",
+            "tools/paddock-dev/src/env_health/tests.rs",
+            "tools/paddock-dev/src/ci_isolation/tmpdir.rs",
+            "tools/paddock-dev/tests/it/ci_isolation.rs",
+            "tools/paddock-dev/src/release_isolation/setup.rs",
+            "tools/paddock-dev/src/kept_folders/register_tests.rs",
+            "tools/paddock-dev/src/ci_host/cleanup.rs",
+            "tools/paddock-dev/src/ci_host/phase.rs",
+            "tools/paddock-dev/src/land/slot/tests.rs",
+            "crates/paddock-proc/src/supervised.rs",
+            "crates/paddock-proc/src/tree.rs",
+            "crates/paddock-proc/tests/it/scope.rs",
+            "crates/paddock-proc/src/identity.rs",
+            "crates/other/src/supervised.rs",
+            "crates/other/src/tree.rs",
+            "crates/other/src/scope.rs",
+            "crates/devkit-build-sweep/src/unused.rs",
+            "crates/paddock-testkit/tests/it/process.rs",
+        ] {
+            assert!(by_name(file, "tests"), "{file}");
+        }
+        assert!(by_name("a/src/lib.rs", "worktree::tests"), "a module inside a file");
+        for (file, path) in [
+            ("tools/paddock-dev/src/ci_runs/run_test/new.rs", "ci_runs::run_test::new::tests"),
+            ("tools/paddock-dev/src/plan_whole_tree.rs", "plan_whole_tree::tests"),
+            ("tools/paddock-dev/src/process_env.rs", "process_env::tests"),
+            (
+                "tools/paddock-dev/src/merge_check/undone_work.rs",
+                "merge_check::undone_work::tests",
+            ),
+            ("tools/paddock-dev/src/trailers.rs", ""),
+        ] {
+            assert!(!by_name(file, path), "{file}");
+        }
+    }
+
+    /// The code itself decides: a new module that nobody named falls under it.
+    #[test]
+    fn code_that_deletes_or_ends_something_keeps_its_tests_off_the_mac() {
+        let test = |body: &str| format!("fn plain() {{}}\n#[cfg(test)]\nmod tests {{ #[test] fn t() {{ {body} }} }}\n");
+        let after = |code: &str| format!("{code}\n{}", test(""));
+        for (text, want) in [
+            (after("fn f() { std::fs::remove_dir_all(\"x\"); }"), true),
+            (after("use std::fs::remove_file; fn f() {}"), true),
+            (after("fn f() { safe_remove::now(p) }"), true),
+            (after("fn f(c: &mut Child) { c.kill(); }"), true),
+            (after("fn f() { paddock_proc::end(id) }"), true),
+            (after("fn f() { ask(&[\"bootout\", \"x\"]) }"), true),
+            (after("fn f() { assert!(terminate(id)) }"), true),
+            (after("fn f() { dev(&[\"worktree\", \"drop\", p]) }"), true),
+            // A rename, a comment and another `end` are none.
+            (
+                after("/// remove_dir_all\nfn f() { fs::rename(a, b); /* kill() */ clock.end(\"x\") }"),
+                false,
+            ),
+            (after("fn f() { ask(\"land it\", &[\"drop\"]) }"), false),
+            // The test's own folder, and a helper of the tests, whose folder nobody knows.
+            (test("std::fs::remove_dir_all(d.path())"), false),
+            (test("paddock_proc::kill_tree(id)"), true),
+            (
+                "#[cfg(test)]\nmod tests { fn helper() { fs::remove_file(p) } #[test] fn t() {} }".into(),
+                true,
+            ),
+            // A second function behind a test is code again.
+            (
+                "mod m { #[tokio::test] async fn t() { remove_file(p) } fn f() { remove_file(p) } }".into(),
+                true,
+            ),
+            ("fn f( {".into(), true),
+        ] {
+            assert_eq!(by_code(&read_of(&[("a/src/new.rs", &text)]), "a/src/new.rs"), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_test_module_in_a_file_of_its_own_counts_by_the_file_above_it() {
+        let deletes = "mod tests;\nfn f() { fs::remove_file(p) }";
+        let plain = "mod tests;\nfn f() {}";
+        let tests = "#[test]\nfn t() {}";
+        for (file, over) in [
+            ("a/src/m/tests.rs", "a/src/m.rs"),
+            ("a/src/m/tests.rs", "a/src/m/mod.rs"),
+            ("a/src/m_tests.rs", "a/src/m.rs"),
+            ("a/src/m/cases.rs", "a/src/m.rs"),
+            ("a/src/tests.rs", "a/src/lib.rs"),
+            ("a/src/tests/mod.rs", "a/src/main.rs"),
+        ] {
+            assert!(by_code(&read_of(&[(file, tests), (over, deletes)]), file), "{file}");
+            assert!(!by_code(&read_of(&[(file, tests), (over, plain)]), file), "{file}");
+        }
+        let two = [
+            ("a/src/m/tests/one.rs", tests),
+            ("a/src/m/tests.rs", "mod one;"),
+            ("a/src/m.rs", deletes),
+        ];
+        assert!(by_code(&read_of(&two), "a/src/m/tests/one.rs"));
+        // What can't be read or found counts.
+        assert!(by_code(&read_of(&[("a/src/m/tests.rs", tests)]), "a/src/m/tests.rs"));
+        assert!(by_code(&read_of(&[("a/src/m.rs", "unreadable")]), "a/src/m.rs"));
+        // A file with its tests in a `mod` stands for itself.
+        let own = "#[cfg(test)] mod tests { #[test] fn t() {} }";
+        assert!(!by_code(
+            &read_of(&[("a/src/m/n.rs", own), ("a/src/m.rs", deletes)]),
+            "a/src/m/n.rs"
+        ));
+    }
+
+    #[test]
+    fn an_integration_test_counts_by_the_commands_that_it_calls() {
+        let calls = |c: &str| format!("#[test]\nfn t() {{ dev(&[\"x\", \"{c}\"]) }}");
+        let is = |text: String| by_code(&read_of(&[("a/tests/it/x.rs", &text)]), "a/tests/it/x.rs");
+        assert!(COMMANDS.iter().all(|c| is(calls(c))));
+        assert!(!is(calls("plan")));
+        assert!(is("fn over() { fs::remove_dir_all(p) } #[test] fn t() {}".into()));
+    }
+
+    /// The modules that the review of 29 December 2026 named, as they are in this tree, and three that only compute.
+    #[test]
+    fn the_modules_of_this_tree_that_delete_or_end_things_are_known() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let read = |p: &str| Checkout(root.clone()).read(p);
+        for file in [
+            "tools/paddock-dev/src/deps_cache.rs",
+            "tools/paddock-dev/src/local_sccache.rs",
+            "tools/paddock-dev/src/mutants_gate.rs",
+            "tools/paddock-dev/src/pre_push/exec.rs",
+            "tools/paddock-dev/src/land/real.rs",
+            "tools/paddock-dev/src/ci_dev_tool_store.rs",
+            "tools/paddock-dev/src/ci_cargo_downloads.rs",
+            "crates/paddock-run/src/front/install.rs",
+            "crates/paddock-run/src/launch.rs",
+            "crates/paddock-ipc/src/launch.rs",
+            "crates/paddock-chromium/src/launch.rs",
+            "crates/paddock-service/src/stop.rs",
+            "crates/paddock-setup/src/native/apply.rs",
+            "crates/paddock-runtime/src/store.rs",
+        ] {
+            assert!(by_code(&read, file), "{file}");
+        }
+        for file in [
+            "tools/paddock-dev/src/ci_runs/run_test/work.rs",
+            "tools/paddock-dev/src/nextest_list.rs",
+            "tools/paddock-dev/src/trailers.rs",
+        ] {
+            assert!(!by_code(&read, file), "{file}");
+        }
+    }
+
+    #[test]
+    fn the_filter_names_what_may_run_and_nothing_else() {
+        let set = |all: &[&str]| all.iter().map(|m| m.to_string()).collect::<BTreeSet<_>>();
+        let of = |all: &[(&str, &[&str])]| filter_of(&all.iter().map(|(b, m)| (b.to_string(), set(m))).collect());
+        assert_eq!(of(&[]), "none()");
+        assert_eq!(of(&[("a", &[])]), "none()");
+        assert_eq!(
+            of(&[("a", &["b::tests", "b::c::tests", "b"]), ("a::it", &[""])]),
+            "(binary_id(=a) & test(/^b::(c::tests::|tests::)?[^:]+$/)) | (binary_id(=a::it) & test(/^[^:]+$/))"
+        );
+    }
+
+    /// The list of a workspace: only the modules known to be fine, and only for the Mac.
+    #[test]
+    fn the_mac_gets_the_modules_that_only_compute() {
+        let d = super::super::new::tests::repo();
+        let git = Git::new(d.path());
+        let write = |p: &str, text: &str| {
+            std::fs::create_dir_all(d.path().join(p).parent().unwrap()).unwrap();
+            std::fs::write(d.path().join(p), text).unwrap();
+        };
+        write(
+            "ws/a/src/other.rs",
+            "fn f() { fs::remove_dir_all(p) }\n#[cfg(test)]\nmod tests { #[test] fn t() {} }\n",
+        );
+        write("ws/a/src/broken.rs", "#[test] fn t( {");
+        write("ws/a/src/worktree.rs", "#[test] fn t() {}");
+        // No program of the workspace: a package of its own, an excluded one, a library without tests and a folder of fixtures. nextest would
+        // refuse a filter with their names.
+        let plain = "#[test] fn t() {}";
+        write("ws/own/Cargo.toml", "[package]\nname = \"own\"\n[workspace]\n");
+        write("ws/own/src/lib.rs", plain);
+        write(
+            "ws/Cargo.toml",
+            "[workspace]\nmembers = [\"a\", \"b\", \"c\", \"d\"]\nexclude = [\"vendor\"]\n",
+        );
+        write("ws/vendor/v/Cargo.toml", "[package]\nname = \"vendored\"\n");
+        write("ws/vendor/v/src/lib.rs", plain);
+        write("ws/c/Cargo.toml", "[package]\nname = \"silent\"\n[lib]\ntest = false\n");
+        write("ws/c/src/lib.rs", plain);
+        write("ws/b/tests/data/x.rs", plain);
+        // A package without a library: its modules belong to its binary.
+        write(
+            "ws/d/Cargo.toml",
+            "[package]\nname = \"d\"\n[[bin]]\nname = \"tool\"\npath = \"src/main.rs\"\n",
+        );
+        write("ws/d/src/main.rs", "mod part;");
+        write("ws/d/src/part.rs", plain);
+        for args in [&["add", "-A"][..], &["commit", "-qm", "feat: more modules"]] {
+            super::super::new::tests::git_in(d.path(), args);
+        }
+        let of = |os: Os| MayRun::of(os, &git, "HEAD", "ws").unwrap().input().to_string();
+        let mac = of(Os::Macos);
+        assert!(mac.contains("modcfg::m::") && mac.contains("tests::"), "{mac}");
+        for not in ["other", "broken", "worktree", "tree", "own", "vendored", "silent", "data", "(=d)"] {
+            assert!(!mac.contains(not), "{not}: {mac}");
+        }
+        assert!(mac.contains("binary_id(=d::bin/tool) & test(/^part::"), "{mac}");
+        assert_eq!((of(Os::Linux), of(Os::Windows)), (String::new(), String::new()));
+        assert!(MayRun::of(Os::Macos, &git, "nowhere", "ws").is_err());
+    }
+
+    /// nextest refuses a filter that names a program which cargo doesn't build, and then nothing would run on the Mac.
+    #[test]
+    fn graph_the_list_names_only_programs_that_cargo_builds() {
+        use paddock_repo_graph::CargoMetadata as _;
+        crate::test_cost::charge(crate::test_cost::Class::Graph, "clean_up::tests").unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let cargo = paddock_repo_graph::CargoCli::new(&root);
+        let git = Git::new(&root);
+        let head = git.commit_id("HEAD").unwrap().unwrap();
+        for ws in ["tools/paddock-dev", "crates"] {
+            let list = MayRun::of(Os::Macos, &git, &head, ws).unwrap();
+            let json = cargo.metadata(&format!("{ws}/Cargo.toml")).unwrap();
+            let targets = paddock_repo_graph::parse_targets(&json, &root.display().to_string()).unwrap();
+            let built: BTreeSet<String> = targets.iter().filter_map(|t| t.binary_id()).collect();
+            let named: BTreeSet<String> = list
+                .input()
+                .split("binary_id(=")
+                .skip(1)
+                .filter_map(|r| r.split_once(')').map(|(id, _)| id.to_string()))
+                .collect();
+            assert!(!named.is_empty(), "{ws}");
+            assert_eq!(named.difference(&built).collect::<Vec<_>>(), Vec::<&String>::new(), "{ws}");
+            assert!(list.input().len() <= super::super::MAX_FILTER, "{ws}: {}", list.input().len());
+        }
+    }
+}

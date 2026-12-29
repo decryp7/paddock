@@ -48,6 +48,10 @@ on:
         description: "Without tool_hash: why the job builds the branch's own ./dev (shown in the log)."
         required: false
         default: ""
+      may_run:
+        description: "Set by ./dev ci run-test for macos: the tests that may run on the user's own Mac. Only what filter and this both take runs."
+        required: false
+        default: ""
       dispatch_id:
         description: "Set by ./dev ci run-test: the token it finds this run by (shown in the run's title). Leave empty."
         required: false
@@ -135,6 +139,7 @@ jobs:
         id: inputs
         env:
           OS: ${{ inputs.os }}
+          MAY_RUN: ${{ inputs.may_run }}
           REHEARSAL: ${{ github.event.inputs.rehearsal }}
         run: |
           case "$WORKSPACE" in ''|/*|*..*|*[!A-Za-z0-9._/-]*) echo "::error::workspace '$WORKSPACE' is not a relative folder of plain names. Next: pass e.g. crates or apps/dyno"; exit 1;; esac
@@ -149,6 +154,7 @@ jobs:
             macos:measure/*) echo "::error::$GITHUB_REF is a measurement branch and doesn't run on macOS: that runner is the user's own Mac, and a guard may be taken out in the branch. Next: push the tests without the change under the item's own branch name and run that; the proof itself runs on linux or windows"; exit 1;;
             *:measure/*:) echo "::error::$GITHUB_REF is a measurement branch and runs only with main's tool, and no tool_hash was passed. Next: start it with the command 'ci run-test', which passes it"; exit 1;;
           esac
+          if [ "$OS" = macos ] && [ -z "$MAY_RUN" ]; then echo "::error::on macOS, the user's own Mac, a run starts only with the command: it leaves out the tests of code that deletes or ends things. Next: ./dev ci run-test --os macos --workspace $WORKSPACE --filter '<filter>' --stress $STRESS --ref <branch> --max 1h"; exit 1; fi
           case "$REHEARSAL:${PADDOCK_TAG_REHEARSAL:-}:${PADDOCK_DEV_DOWNLOAD:-}:$GITHUB_REF" in
             true:*:refs/tags/*) echo "::error::a rehearsal on the real tag $GITHUB_REF is refused. Next: run it on a branch"; exit 1;;
             true:1:0:*) echo "::notice::REHEARSAL: the path of a release tag. Nothing is signed, published or tagged";;
@@ -242,6 +248,7 @@ jobs:
         if: ${{ success() && env.PADDOCK_JOB_ABORTED != '1' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ inputs.workspace }}
         env:
+          MAY_RUN: ${{ inputs.may_run }}
           ACTIONS_RUNTIME_TOKEN: ''
         run: |
           [ -f Cargo.toml ] || { echo "::error::$WORKSPACE has no Cargo.toml at this commit. Next: name a Cargo workspace folder"; exit 1; }
@@ -264,6 +271,9 @@ jobs:
           # What this system builds, in nextest's own words: `ci run-test --new` tells a test that is not built or ignored here from one that is
           # missing. `ci step` writes no line of its own to this output.
           env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Tests, the list" --kind compile -- cargo nextest list --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked -E "$FILTER" --message-format json > "$RUNNER_TEMP/run-test-results/listed.json" || { echo "::error::run-test: cargo nextest list failed. Next: read the build error above"; exit 1; }
+          # The list above has all that the filter takes, so the report can name what the user's own Mac leaves out. The filter stands alone there
+          # first: one whose brackets don't match has failed by now and can't open the ones here.
+          [ -z "$MAY_RUN" ] || FILTER="($FILTER) & ($MAY_RUN)"
           # Debrief's tests run on a virtual display, as in debrief.yml.
           # paddock-dev's and those of the shared crates run without root's right to pass over file rights, as in ci.yml.
           wrap=(); rights=()

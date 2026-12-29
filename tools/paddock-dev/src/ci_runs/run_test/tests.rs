@@ -4,7 +4,7 @@ use super::*;
 use crate::ci_runs::testutil::{Fake, zip_of, zip_of_all};
 use serde_json::json;
 
-fn args(os: Os, ws: &str, filter: &str, stress: u32, git_ref: &str, max: &str) -> RunTestArgs {
+pub(super) fn args(os: Os, ws: &str, filter: &str, stress: u32, git_ref: &str, max: &str) -> RunTestArgs {
     RunTestArgs {
         os: Some(os),
         new: false,
@@ -27,13 +27,19 @@ fn ok_args() -> RunTestArgs {
     args(Os::Windows, "tools/paddock-dev/", "test(=a::b)", 3, "refs/heads/fix/x", "2h")
 }
 
+/// What the Mac may run of the request's workspace, in the repository of `new`'s tests.
+fn may_run_of(r: &Request) -> MayRun {
+    let d = super::new::tests::repo();
+    MayRun::of(r.os, &crate::git::Git::new(d.path()), "fix/x", &r.workspace).unwrap()
+}
+
 #[test]
 fn a_request_is_checked_and_its_inputs_are_the_declared_ones_in_order() {
     let r = parse(&ok_args()).unwrap();
     assert_eq!(r.git_ref, "fix/x");
     assert_eq!(r.workspace, "tools/paddock-dev");
     assert_eq!(r.max, Duration::from_secs(7200));
-    let inputs = r.inputs(&Tool::Mains("ab12".into()));
+    let inputs = r.inputs(&Tool::Mains("ab12".into()), &may_run_of(&r));
     assert_eq!(inputs.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), INPUTS);
     assert_eq!(
         inputs,
@@ -44,7 +50,8 @@ fn a_request_is_checked_and_its_inputs_are_the_declared_ones_in_order() {
             ("stress", "3"),
             ("rehearsal", "false"),
             ("tool_hash", "ab12"),
-            ("own_tool", "")
+            ("own_tool", ""),
+            ("may_run", "")
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()))
     );
@@ -202,7 +209,7 @@ fn a_rehearsal_is_sent_and_a_branch_whose_workflow_does_not_know_it_is_refused()
     a.rehearsal = true;
     let req = parse(&a).unwrap();
     assert!(
-        req.inputs(&Tool::Own("why".into()))
+        req.inputs(&Tool::Own("why".into()), &may_run_of(&req))
             .contains(&("rehearsal".to_string(), "true".to_string()))
     );
     let read = |wf: &'static str| {
@@ -228,6 +235,14 @@ fn a_rehearsal_is_sent_and_a_branch_whose_workflow_does_not_know_it_is_refused()
         let e = check_tree(&read(old), &req).unwrap_err();
         assert!(e.contains("--rehearsal"), "{e}");
     }
+    // The user's own Mac: a workflow that doesn't know what may run there would run every test of the filter.
+    let mut mac = args(Os::Macos, "tools/paddock-dev", "test(=a)", 1, "fix/x", "1h");
+    let e = check_tree(&read(both), &parse(&mac).unwrap()).unwrap_err();
+    assert!(e.contains("may_run"), "{e}");
+    let told = "on:\n  workflow_dispatch:\n    inputs:\n      may_run:\n        type: string\n";
+    assert_eq!(check_tree(&read(told), &parse(&mac).unwrap()), Ok(false));
+    mac.os = Some(Os::Linux);
+    assert_eq!(check_tree(&read(new), &parse(&mac).unwrap()), Ok(false));
     // Without the flag such a branch still runs.
     assert_eq!(check_tree(&read("on: {}\n"), &parse(&ok_args()).unwrap()), Ok(false));
 }
@@ -1011,6 +1026,7 @@ fn what_the_earlier_runs_did_comes_from_the_server_and_the_branchs_own_commits()
     let named = |path: &str, file: &str| {
         let mut t = super::new::tests::new_test("a", path, &["linux", "windows", "macos"]);
         t.file = file.into();
+        t.clean_up = file.contains("disk");
         t
     };
     let tests = [
@@ -1018,7 +1034,9 @@ fn what_the_earlier_runs_did_comes_from_the_server_and_the_branchs_own_commits()
         named("tests::same_name", "ws/a/src/lib.rs"),
         named("tests::del", "ws/a/src/disk.rs"),
     ];
-    let of = |label: &str, sha: &str, mac: bool| {
+    let with = |label: &str, sha: &str, mac: bool, stress: u32| {
+        let mut a = args(Os::Linux, "", "", 1, "fix/x", "1h");
+        a.mac = mac;
         let api = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
         let mut f = served("", "success", true);
         let run = json!({"id": 7, "status": "completed", "conclusion": "success", "path": format!("{WORKFLOW}@refs/heads/fix/x"),
@@ -1047,8 +1065,9 @@ fn what_the_earlier_runs_did_comes_from_the_server_and_the_branchs_own_commits()
             ("not-measured.jsonl", b""),
         ];
         f.zip(&format!("{api}/artifacts/5/zip"), zip_of_all(&entries, true));
-        super::work::past(&mut client(&mut f), mac, &git, "fix/x", &head, &tests, 1)
+        super::work::past(&mut client(&mut f), &a, &git, "fix/x", &head, &tests, stress)
     };
+    let of = |label: &str, sha: &str, mac: bool| with(label, sha, mac, 1);
     let paths = |t: Vec<&super::new::NewTest>| t.iter().map(|t| t.path.clone()).collect::<Vec<_>>();
     let start = |p: &super::work::Plan| paths(p.start.iter().map(|(t, _)| t).collect());
     let done = |p: &super::work::Plan| paths(p.done.iter().map(|(t, _)| t).collect());
@@ -1070,6 +1089,11 @@ fn what_the_earlier_runs_did_comes_from_the_server_and_the_branchs_own_commits()
         done(&linux.ci["linux"]).len(),
         3,
         "two ran, and its list says that the third isn't built"
+    );
+    let more = with("ubuntu-latest", &head, true, 2);
+    assert!(
+        !done(&more.ci["linux"]).contains(&"tests::extra".into()),
+        "it passed once and twice is asked"
     );
     assert_eq!(done(&linux.ci["windows"]).len(), 0);
     assert_eq!(start(linux.mac.as_ref().unwrap()).len(), 2, "that was no run on the Mac");

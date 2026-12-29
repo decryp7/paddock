@@ -4,15 +4,17 @@
 //! The macOS runner is the user's own Mac. The user allows each new or changed test of a branch once there, and again only when it was red
 //! there or was changed since it last ran there (29 December 2026). What ran there is read from the server: the branch's runs of
 //! `run-test.yml` and their results. When one of them can't be read, nobody knows what the Mac has run, and nothing is started there. A test
-//! of code that deletes or ends things never starts there ([`CLEAN_UP`]).
+//! of code that deletes or ends things never starts there ([`super::clean_up`]).
+//!
+//! "Once" is counted by the name of the branch, so a branch with a new name starts again, and two commands at the same moment don't see each
+//! other. `--mac` belongs to the joined head that lands, never to a side branch.
 //!
 //! With `--mac`, Linux and Windows start only what has no whole result on this very commit yet.
-use super::new::{Cell, Did, NewTest, Outcome, added_tests, filter_for};
+use super::new::{Cell, Did, NewTest, Outcome, added_tests, bare, filter_for};
 use super::{CouldNotLook, Os, RunReport, RunTestArgs, Unlisted, WORKFLOW, read};
 use crate::ci_runs::client::{Client, RunInfo, TimedJob};
 use crate::git::Git;
 use crate::job_outcome::JobOutcome;
-use crate::nextest_list::Place;
 use paddock_cli::CliError;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -25,44 +27,22 @@ pub type Id = (String, String);
 
 // ---- which tests may run on the Mac ----
 
-/// The words that mark code that deletes folders or ends programs. Its tests never run on the user's own Mac: one that goes wrong deletes or
-/// ends something real there. A test counts when a folder, a file or a module on its path holds one of these words, so in doubt it counts, and
-/// `tests/it/worktree/ops.rs` counts like `src/worktree/ops.rs`. Linux and Windows run them.
-const CLEAN_UP: [&str; 18] = [
-    "clean",
-    "disk",
-    "env_health",
-    "guardian",
-    "isolation",
-    "kept",
-    "kill",
-    "leftover",
-    "prune",
-    "reap",
-    "remove",
-    "retire",
-    "sleeper",
-    "slot",
-    "stop_signal",
-    "supervised",
-    "sweep",
-    "worktree",
-];
-/// The same, for words that count only as a whole name: inside a longer one they mean something else (`full_tree`).
-const CLEAN_UP_NAMES: [&str; 5] = ["ci_host", "paddock-proc", "process", "scope", "tree"];
-
-/// Whether `t` tests code that deletes or ends things.
-fn is_clean_up(t: &NewTest) -> bool {
-    let modules = t.path.rsplit_once("::").map_or("", |(modules, _)| modules);
-    let names = t.file.trim_end_matches(".rs").split('/').chain(modules.split("::"));
-    names
-        .filter(|n| !n.is_empty())
-        .any(|n| CLEAN_UP_NAMES.contains(&n) || CLEAN_UP.iter().any(|word| n.contains(word)))
+/// Why `t` never starts on the user's Mac, whatever ran there before; `None`: it may.
+fn kept_off_mac(t: &NewTest) -> Option<Outcome> {
+    if !t.is_for(Os::Macos) {
+        Some(Outcome::NotForSystem)
+    } else if t.clean_up {
+        Some(Outcome::KeptOff("tests of code that deletes or ends things"))
+    } else if t.made_beside.is_some() {
+        // The user allows new and changed tests there.
+        Some(Outcome::KeptOff("a macro makes them, so which of them are new isn't known"))
+    } else {
+        None
+    }
 }
 
-/// Whether `t` may start on the user's Mac at all.
 fn may_run_on_mac(t: &NewTest) -> bool {
-    t.is_for(Os::Macos) && !is_clean_up(t)
+    kept_off_mac(t).is_none()
 }
 
 // ---- what one system did before, and what is left ----
@@ -83,15 +63,12 @@ pub struct Before {
 }
 
 impl Before {
-    /// Whether the run answers for `t`: it ran, or that system doesn't build it or ignores it.
-    fn answers(&self, t: &NewTest) -> bool {
-        self.did.ran.contains(&t.id())
-            || self.did.built.as_ref().is_ok_and(|l| match l.place(&t.binary, &t.path) {
-                Place::NotBuilt => true,
-                Place::Built(case) => case.ignored,
-                // Another workspace's run says nothing about this program.
-                Place::NoProgram | Place::NotAsked => false,
-            })
+    /// Whether `t` was red there, also under the path that it had before an unchanged move.
+    fn is_red(&self, t: &NewTest) -> bool {
+        let built = self.did.built.as_ref().ok().and_then(|l| l.tests_of(&t.binary));
+        let is_new_path = built.is_some_and(|tests| !tests.contains_key(&t.path));
+        let moved = |b: &str, p: &str| is_new_path && b == t.binary && bare(p) == bare(&t.path);
+        self.red.iter().any(|(b, p)| t.is(b, p) || moved(b, p))
     }
 
     /// The run as far as it stands for a new one with `stress` repeats of the commit `head`: without the tests that passed less often or could
@@ -155,7 +132,7 @@ pub fn plan(
         let Some(run) = before.next().transpose()? else {
             break;
         };
-        let (here, rest): (Vec<_>, Vec<_>) = open.into_iter().partition(|t| run.answers(t));
+        let (here, rest): (Vec<_>, Vec<_>) = open.into_iter().partition(|t| run.did.answers(t));
         open = rest;
         if here.is_empty() {
             continue;
@@ -164,7 +141,7 @@ pub fn plan(
         let differs = changed(&run.head)?;
         out.last.get_or_insert_with(|| (run.run, run.head.clone()));
         for t in here {
-            if run.red.contains(&t.id()) {
+            if run.is_red(&t) {
                 out.start.push((t, Why::Red(run.run)));
             } else if differs.contains(&t.id()) {
                 out.start.push((t, Why::Changed(run.run)));
@@ -244,18 +221,18 @@ pub struct Work {
     pub why: Vec<String>,
 }
 
-/// The one place that says what starts where and how often: Linux and Windows always, `stress` times; the Mac only with `mac`, each test
+/// The one place that says what starts where and how often: Linux and Windows always, `stress` times; the Mac only with `--mac`, each test
 /// once, never one that may not run there, and nothing when what ran there is not known.
-pub fn works(tests: &[NewTest], stress: u32, mac: bool, past: &Past) -> Vec<Work> {
+pub fn works(a: &RunTestArgs, tests: &[NewTest], stress: u32, past: &Past) -> Vec<Work> {
     let ci = [Os::Linux, Os::Windows].into_iter().map(|os| {
         let all = Plan::whole(tests);
         Work::of(os, stress, past.ci.get(os.input()).unwrap_or(&all))
     });
-    ci.chain(mac.then(|| on_mac(tests, &past.mac))).collect()
+    ci.chain(a.mac.then(|| on_mac(tests, &past.mac))).collect()
 }
 
 fn on_mac(tests: &[NewTest], past: &Result<Plan, String>) -> Work {
-    let (allowed, not): (Vec<NewTest>, Vec<NewTest>) = tests.iter().cloned().partition(may_run_on_mac);
+    let allowed: Vec<NewTest> = tests.iter().filter(|t| may_run_on_mac(t)).cloned().collect();
     let mut out = match past {
         Ok(plan) => {
             // The one place that starts anything there, so it looks itself and doesn't rely on who made the plan.
@@ -274,9 +251,22 @@ fn on_mac(tests: &[NewTest], past: &Result<Plan, String>) -> Work {
         }
     };
     out.why = past.iter().flat_map(Plan::reasons).map(|r| format!("macos starts {r}")).collect();
-    let (clean_up, not_for): (Vec<_>, Vec<_>) = not.into_iter().partition(|t| t.is_for(Os::Macos));
-    out.cells.extend(cells(Os::Macos, &clean_up, &Outcome::KeptOff));
-    out.cells.extend(cells(Os::Macos, &not_for, &Outcome::NotForSystem));
+    for t in by_reason(tests) {
+        out.cells.extend(cells(Os::Macos, &t.1, &t.0));
+    }
+    out
+}
+
+/// The tests that never start on the Mac, by the reason.
+fn by_reason(tests: &[NewTest]) -> Vec<(Outcome, Vec<NewTest>)> {
+    let mut out: Vec<(Outcome, Vec<NewTest>)> = Vec::new();
+    for t in tests {
+        let Some(why) = kept_off_mac(t) else { continue };
+        match out.iter_mut().find(|(w, _)| *w == why) {
+            Some((_, group)) => group.push(t.clone()),
+            None => out.push((why, vec![t.clone()])),
+        }
+    }
     out
 }
 
@@ -470,12 +460,12 @@ pub fn past_of(
     let token = crate::ci_runs::token_from(crate::process_env::var("GITEA_TOKEN"))?;
     let mut http = crate::wait::begin(max).http;
     let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
-    Ok(past(&mut client, a.mac, git, branch, head, tests, stress))
+    Ok(past(&mut client, a, git, branch, head, tests, stress))
 }
 
 /// What the earlier runs of the branch did on each system. Linux and Windows are asked only with `--mac`, whose own work is the Mac's: what has
 /// a whole result on this commit isn't run again there. What can't be read of them is simply run.
-pub fn past(client: &mut Client, mac: bool, git: &Git<'_>, branch: &str, head: &str, tests: &[NewTest], stress: u32) -> Past {
+pub fn past(client: &mut Client, a: &RunTestArgs, git: &Git<'_>, branch: &str, head: &str, tests: &[NewTest], stress: u32) -> Past {
     let mut runs = match runs_of(client, branch) {
         Ok(runs) => runs,
         Err(why) => {
@@ -487,7 +477,7 @@ pub fn past(client: &mut Client, mac: bool, git: &Git<'_>, branch: &str, head: &
     };
     runs.retain(|r| r.finished());
     let mut ci = BTreeMap::new();
-    for os in [Os::Linux, Os::Windows].into_iter().filter(|_| mac) {
+    for os in [Os::Linux, Os::Windows].into_iter().filter(|_| a.mac) {
         // per-item: the runs of this commit, two or three
         let here = runs.iter().filter(|r| r.head_sha == head).map(|r| before(client, r, os));
         let whole = here.filter_map(|b| b.map(|b| b.and_then(|b| b.stands_for(head, stress))).transpose());
@@ -524,7 +514,7 @@ impl Did {
 
 #[cfg(test)]
 mod tests {
-    use super::super::new::tests::{BOTH, blind_record, listing, new_test};
+    use super::super::new::tests::{BOTH, blind_record, listing, made, new_test};
     use super::*;
 
     const ALL: [&str; 3] = ["linux", "windows", "macos"];
@@ -553,58 +543,28 @@ mod tests {
         p.start.iter().map(|(t, w)| (t.path.as_str(), *w)).collect()
     }
 
-    fn at(file: &str, path: &str) -> NewTest {
-        let mut t = new_test("a", path, &ALL);
-        t.file = file.into();
-        t
+    /// `ci run-test --new`, with `--mac` or without.
+    fn command(mac: bool) -> RunTestArgs {
+        let mut a = super::super::tests::args(Os::Linux, "", "", 1, "fix/x", "1h");
+        (a.os, a.workspace, a.filter, a.stress, a.new, a.mac) = (None, None, None, None, true, mac);
+        a
     }
 
-    /// The modules whose tests never run on the user's Mac, each in the shapes that its tests have, and ordinary ones beside them.
+    /// A move changes no test, so a red one stays red under its new path. A namesake that was built there under its own path is another test.
     #[test]
-    fn a_test_of_code_that_deletes_or_ends_things_is_known_by_its_place() {
-        for file in [
-            "tools/paddock-dev/src/safe_remove.rs",
-            "tools/paddock-dev/src/safe_remove/leftover/tests.rs",
-            "tools/paddock-dev/tests/it/safe_remove_lint.rs",
-            "tools/paddock-dev/src/disk/clean.rs",
-            "tools/paddock-dev/src/worktree/ops.rs",
-            "tools/paddock-dev/tests/it/worktree/landed.rs",
-            "tools/paddock-dev/src/env_health/tests.rs",
-            "tools/paddock-dev/src/ci_isolation/tmpdir.rs",
-            "tools/paddock-dev/tests/it/ci_isolation.rs",
-            "tools/paddock-dev/src/release_isolation/setup.rs",
-            "tools/paddock-dev/src/kept_folders/register_tests.rs",
-            "tools/paddock-dev/src/ci_host/cleanup.rs",
-            "tools/paddock-dev/src/ci_host/phase.rs",
-            "tools/paddock-dev/src/land/slot/tests.rs",
-            "crates/paddock-proc/src/supervised.rs",
-            "crates/paddock-proc/src/tree.rs",
-            "crates/paddock-proc/tests/it/scope.rs",
-            "crates/paddock-proc/src/identity.rs",
-            "crates/other/src/supervised.rs",
-            "crates/other/src/tree.rs",
-            "crates/other/src/scope.rs",
-            "crates/devkit-build-sweep/src/unused.rs",
-            "crates/paddock-testkit/tests/it/process.rs",
-        ] {
-            assert!(is_clean_up(&at(file, "tests::x")), "{file}");
-        }
-        assert!(is_clean_up(&at("a/src/lib.rs", "worktree::tests::x")), "a module inside a file");
-        for (file, path) in [
-            (
-                "tools/paddock-dev/src/ci_runs/run_test/new.rs",
-                "ci_runs::run_test::new::tests::a_clean_disk",
-            ),
-            ("tools/paddock-dev/src/plan_whole_tree.rs", "plan_whole_tree::tests::x"),
-            ("tools/paddock-dev/src/process_env.rs", "process_env::tests::x"),
-            (
-                "tools/paddock-dev/src/merge_check/undone_work.rs",
-                "merge_check::undone_work::tests::x",
-            ),
-            ("tools/paddock-dev/src/trailers.rs", "x"),
-        ] {
-            assert!(!is_clean_up(&at(file, path)), "{file}");
-        }
+    fn a_test_that_was_red_on_the_mac_and_moved_is_left_for_it() {
+        let run = || earlier(9, &["old::x", "old::y", "t::z"], &["old::x", "old::y", "t::z"], &["old::x"]);
+        let why = |path: &str| {
+            let t = [new_test("a", path, &ALL)];
+            let p = plan_mac(&t, [Ok(run())].into_iter(), |_| Ok(BTreeSet::new())).unwrap();
+            p.start.first().map(|(_, w)| *w)
+        };
+        assert_eq!(why("new::x"), Some(Why::Red(9)));
+        assert_eq!(why("new::y"), None, "it was green there");
+        assert_eq!(why("t::z"), None);
+        let mut other = run();
+        other.red = ids(&["old::z"]);
+        assert!(!other.is_red(&new_test("a", "t::z", &ALL)));
     }
 
     /// The user's rule: once, and again only when it was red there or was changed since it last ran there.
@@ -687,20 +647,21 @@ mod tests {
         let (x, y) = (new_test("a", "t::x", &ALL), new_test("a", "t::y", &ALL));
         let (win, mut other) = (new_test("a", "t::win", &["windows"]), new_test("b", "t::o", &ALL));
         other.ws = "other".into();
-        let del = at("ws/a/src/disk/clean.rs", "disk::clean::x");
-        let tests = [x.clone(), y.clone(), win, other.clone(), del];
+        let mut del = new_test("a", "disk::clean::x", &ALL);
+        del.clean_up = true;
+        let tests = [x.clone(), y.clone(), win, other.clone(), del, made("m", &[])];
         let past = |mac: Result<Plan, String>| Past { ci: BTreeMap::new(), mac };
         let first = || plan_mac(&tests, std::iter::empty(), |_| unreachable!());
         let table = |mac: bool, past: &Past| -> Vec<(&str, Vec<String>, u32)> {
             let paths = |r: &Run| r.tests.iter().map(|t| t.path.clone()).collect();
             let mut out = Vec::new();
-            for w in works(&tests, 20, mac, past) {
+            for w in works(&command(mac), &tests, 20, past) {
                 out.extend(w.runs.iter().map(|r| (w.os.input(), paths(r), r.stress)));
             }
             out
         };
         let names = |n: &[&str]| n.iter().map(|n| n.to_string()).collect::<Vec<_>>();
-        let here = names(&["t::x", "t::y", "t::win", "disk::clean::x"]);
+        let here = names(&["t::x", "t::y", "t::win", "disk::clean::x", "m::*"]);
         let ci = [
             ("linux", names(&["t::o"]), 20),
             ("linux", here.clone(), 20),
@@ -719,6 +680,7 @@ mod tests {
             let kind = |o: &Outcome| match o {
                 Outcome::NotMeasured(why) if why.contains("ask the user") => "unknown".to_string(),
                 Outcome::Before(b) => format!("run {}", b.run),
+                Outcome::KeptOff(why) => why.to_string(),
                 other => format!("{other:?}"),
             };
             let paths = |c: &Cell| c.named.iter().map(|t| t.path.clone()).collect();
@@ -726,8 +688,12 @@ mod tests {
             work.cells.iter().map(|c| (paths(c), kind(&c.outcome))).collect()
         };
         let kept = [
-            (names(&["disk::clean::x"]), "KeptOff".to_string()),
             (names(&["t::win"]), "NotForSystem".to_string()),
+            (names(&["disk::clean::x"]), "tests of code that deletes or ends things".to_string()),
+            (
+                names(&["m::*"]),
+                "a macro makes them, so which of them are new isn't known".to_string(),
+            ),
         ];
         assert_eq!(cells(first()), kept);
         // Not known: nothing starts there, and each test that may run there has a cell that says so.
