@@ -151,7 +151,7 @@ fn a_watcher_ends_when_nobody_would_hear_it() {
             &yes,
             mine(),
             23 * 60 + 30,
-            Some(1),
+            Some(5),
             Ends(End::Over),
         ),
         (
@@ -160,7 +160,7 @@ fn a_watcher_ends_when_nobody_would_hear_it() {
             &yes,
             Fact::NotKnown("lost"),
             24 * 60,
-            Some(1),
+            Some(5),
             Ends(End::Over),
         ),
     ];
@@ -170,7 +170,7 @@ fn a_watcher_ends_when_nobody_would_hear_it() {
             process: ME,
             began: BEGAN,
             looked: looked.map(|ago| now - ago * MIN),
-            renewing: (ran >= 23 * 60).then_some(BEGAN + 23 * 60 * MIN),
+            tries: if ran >= 23 * 60 + 30 { 6 } else { 0 },
         };
         let around = Around {
             session: session.clone(),
@@ -232,26 +232,35 @@ fn the_quiet_hours_may_go_over_midnight() {
     }
 }
 
-/// It sleeps with the machine for as long as that takes, and tries for half an hour after it.
+/// It sleeps with the machine for as long as that takes. Six tries are left after it, a look apart, however long it sleeps between them.
 #[test]
-fn the_time_to_be_renewed_counts_from_the_first_try() {
-    let new = Watcher {
-        process: ME,
-        began: BEGAN,
-        looked: None,
-        renewing: None,
-    };
-    let around = Around {
+fn it_tries_six_times_to_be_renewed() {
+    let around = |known| Around {
         session: Fact::Is(true),
         hook: Fact::Is(true),
-        place: place(Some(ME), None),
+        place: if known {
+            place(Some(ME), None)
+        } else {
+            Fact::NotKnown("lost")
+        },
     };
-    assert_eq!(new.at(BEGAN + (23 * 60 - 1) * MIN), new);
-    let woke_up = BEGAN + 60 * 60 * MIN;
-    let first = new.at(woke_up);
-    assert_eq!(first.next(&around, woke_up), Next::Renew);
-    let later = woke_up + 29 * MIN;
-    assert_eq!(first.at(later).next(&around, later), Next::Renew);
-    let over = woke_up + 30 * MIN;
-    assert_eq!(first.at(over).next(&around, over), Next::End(End::Over));
+    let now = BEGAN + 60 * 60 * MIN;
+    for (tries, ago, expected) in [
+        (0, 5, Next::Renew),
+        (5, 540, Next::Renew),
+        (5, 4, Next::Wait),
+        (6, 4, Next::Wait),
+        (6, 5, Next::End(End::Over)),
+    ] {
+        let watcher = Watcher {
+            process: ME,
+            began: BEGAN,
+            looked: Some(now - ago * MIN),
+            tries,
+        };
+        for known in [true, false] {
+            let next = watcher.next(&around(known), now);
+            assert_eq!(next, expected, "{tries} {ago} {known}");
+        }
+    }
 }

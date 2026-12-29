@@ -1,7 +1,9 @@
 //! The hours in which nobody is woken.
 
+use serde::{Deserialize, Serialize};
+
 /// From when to when nobody is woken, in the local time of the computer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Quiet {
     /// Minutes since midnight.
     from: u16,

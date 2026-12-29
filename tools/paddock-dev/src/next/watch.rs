@@ -5,7 +5,9 @@
 
 use super::Commands;
 use super::folder::{Folder, Outcome, Watch};
+use super::look::{LONGEST, Looked};
 use devkit_next::{Answer, Around, CheckIn, End, Fact, Judged, Next, Process, Quiet, Silence, Watcher, Why, wake};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -13,7 +15,8 @@ use std::time::Duration;
 pub const PAUSE: Duration = Duration::from_secs(2);
 
 /// What a person can set.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Settings {
     /// How long an entry may be silent.
     pub silence: Silence,
@@ -33,7 +36,8 @@ pub trait World {
     fn session(&self) -> Fact<bool>;
     /// Whether the program runs that would tell the session.
     fn hook(&self) -> Fact<bool>;
-    /// Begins a look at everything beside the watcher, which goes on meanwhile. `last` are the settings that held before.
+    /// Begins a look at everything beside the watcher, which goes on meanwhile. `last` are the settings that held before. There is only one at a
+    /// time.
     fn begin(&self, last: Settings);
     /// What came of it; `None`: it isn't there yet.
     fn looked(&self) -> Option<Looked>;
@@ -44,32 +48,6 @@ pub trait World {
     /// Writes a line for somebody who asks later why it did or didn't wake.
     fn log(&self, line: &str);
 }
-
-/// What came of a look at everything.
-#[derive(Debug, Clone)]
-pub struct Looked {
-    /// The settings now.
-    pub settings: Settings,
-    /// What is wrong with them; empty: nothing.
-    pub wrong: String,
-    /// What stands still, or why nobody could look. `None`: in the quiet hours nobody looks.
-    pub judged: Option<Result<Judged, String>>,
-}
-
-/// Looks at everything, on the thread that [`World::begin`] starts: first the settings, then the facts. `minute` is the time of day.
-pub fn look(
-    minute: &dyn Fn() -> u16,
-    settings: impl FnOnce() -> (Settings, String),
-    judged: impl FnOnce(Silence) -> Result<Judged, String>,
-) -> Looked {
-    let (settings, wrong) = settings();
-    let quiet = settings.quiet.is_some_and(|q| q.holds(minute()));
-    let judged = (!quiet).then(|| judged(settings.silence));
-    Looked { settings, wrong, judged }
-}
-
-/// A look that took longer is not used: the machine slept meanwhile, or a program hangs, and nobody knows how old its facts are.
-const LONGEST: i64 = 5 * 60;
 
 /// How often a watcher asks again when nobody knows whether its session may be watched.
 const AGAIN: i64 = 60;
@@ -111,24 +89,37 @@ pub fn claim(world: &dyn World, ask: &dyn Fn() -> Result<Answer, String>) -> boo
     }
 }
 
-/// What was said last of each kind, so that the same line every few seconds doesn't hide the others.
+/// What keeps it from looking or from waking now, one line of each kind with the time of day when that began.
+///
+/// The log gets a line only when this changes, and then all that holds: `./dev next` shows the last line, and that is the whole truth.
 #[derive(Default)]
-struct Noted(BTreeMap<&'static str, String>);
+struct Troubles(BTreeMap<&'static str, (String, String)>);
 
-impl Noted {
+impl Troubles {
+    /// `line` is empty when all is well with this kind.
     fn note(&mut self, world: &dyn World, kind: &'static str, line: &str) {
-        let before = self.0.insert(kind, line.into());
-        if !line.is_empty() && before.as_deref() != Some(line) {
-            world.log(line);
+        let before = self.0.get(kind);
+        if before.map_or(line.is_empty(), |(held, _)| held == line) {
+            return;
         }
+        let minute = world.minute();
+        let since = before.map_or_else(|| format!("{:02}:{:02}", minute / 60, minute % 60), |(_, since)| since.clone());
+        if line.is_empty() {
+            self.0.remove(kind);
+        } else {
+            self.0.insert(kind, (line.into(), since));
+        }
+        let all = self.0.values().map(|(line, since)| format!("{line} (since {since})"));
+        let all = all.collect::<Vec<_>>().join("; ");
+        world.log(if all.is_empty() { "all is well again" } else { &all });
     }
 }
 
 /// Watches as `me`, whom the place names, and returns the words that wake the session; `None`: it ended without a reason to wake anybody.
 pub fn watch(folder: &Folder, me: Process, world: &dyn World) -> Option<String> {
-    let mut noted = Noted::default();
+    let mut troubles = Troubles::default();
     let looked = folder.said().unwrap_or_else(|why| {
-        noted.note(world, "record", &why);
+        troubles.note(world, "record", &why);
         None
     });
     let mut watcher = Watcher {
@@ -136,7 +127,7 @@ pub fn watch(folder: &Folder, me: Process, world: &dyn World) -> Option<String> 
         began: world.now(),
         // The watcher before it looked for this one too.
         looked: looked.and_then(|r| r.looked()),
-        renewing: None,
+        tries: 0,
     };
     let mut settings: Option<Settings> = None;
     let mut lock: Option<Watch<'_>> = None;
@@ -145,8 +136,7 @@ pub fn watch(folder: &Folder, me: Process, world: &dyn World) -> Option<String> 
     loop {
         let around = around(folder, world);
         let lost = around.place.not_known().map_or(String::new(), |why| format!("wakes nobody: {why}"));
-        noted.note(world, "place", &lost);
-        watcher = watcher.at(world.now());
+        troubles.note(world, "place", &lost);
         let next = watcher.next(&around, world.now());
         if let Next::End(why) = next {
             world.log(&format!("ends: {}", why.words()));
@@ -161,7 +151,11 @@ pub fn watch(folder: &Folder, me: Process, world: &dyn World) -> Option<String> 
                 }
                 Err(why) => Some(why),
             };
-            noted.note(world, "lock", &why.map_or(String::new(), |why| format!("wakes nobody: {why}")));
+            troubles.note(world, "lock", &why.map_or(String::new(), |why| format!("wakes nobody: {why}")));
+        }
+        if next == Next::Renew {
+            watcher.tries += 1;
+            watcher.looked = Some(world.now());
         }
         if let Some(lock) = &lock {
             let one = One {
@@ -172,10 +166,7 @@ pub fn watch(folder: &Folder, me: Process, world: &dyn World) -> Option<String> 
                 jobs: around.place.is().and_then(Option::as_ref).and_then(|p| p.jobs),
             };
             let text = match (next, looking) {
-                (Next::Renew, _) => {
-                    watcher.looked = Some(world.now());
-                    one.renew()
-                }
+                (Next::Renew, _) => one.renew(),
                 (Next::Look, None) => {
                     looking = Some(world.now());
                     world.begin(settings.unwrap_or_default());
@@ -184,7 +175,7 @@ pub fn watch(folder: &Folder, me: Process, world: &dyn World) -> Option<String> 
                 _ => Ok(None),
             };
             let text = match (text, looking) {
-                (Ok(None), Some(since)) => match one.answer(since, &mut settings, &mut noted) {
+                (Ok(None), Some(since)) => match one.answer(since, &mut settings, &mut troubles) {
                     Some((text, looked)) => {
                         looking = None;
                         watcher.looked = looked;
@@ -200,7 +191,7 @@ pub fn watch(folder: &Folder, me: Process, world: &dyn World) -> Option<String> 
                     return Some(text);
                 }
                 Ok(None) => {}
-                Err(why) => noted.note(world, "wake", &format!("wakes nobody: {why}")),
+                Err(why) => troubles.note(world, "wake", &format!("wakes nobody: {why}")),
             }
         }
         world.rest();
@@ -233,42 +224,47 @@ struct One<'a> {
 }
 
 impl One<'_> {
-    /// What the look that began at `since` comes to, and when it counts as done; `None`: it isn't there yet.
-    fn answer(&self, since: i64, settings: &mut Option<Settings>, noted: &mut Noted) -> Option<(Words, Option<i64>)> {
-        let looked = self.world.looked();
+    /// What the look that began at `since` comes to, and when it counts as done; `None` for that: it looks
+    /// anew at once. `None` for all: it goes on.
+    fn answer(&self, since: i64, settings: &mut Option<Settings>, troubles: &mut Troubles) -> Option<(Words, Option<i64>)> {
+        let looked = self.world.looked()?;
         let now = self.world.now();
+        if let Some(new) = looked.settings {
+            *settings = Some(new);
+            troubles.note(self.world, "settings", &looked.wrong);
+        }
         // clock: matter — the facts are only of use while they are new
         let late = !(0..=LONGEST).contains(&(now - since));
-        if looked.is_none() && !late {
-            return None;
-        }
-        let judged = looked.and_then(|l| {
-            *settings = Some(l.settings);
-            noted.note(self.world, "settings", &l.wrong);
-            l.judged
-        });
-        let (judged, why) = match judged {
-            _ if late => (
+        let (judged, why, done) = match looked.judged {
+            Err(why) => (Judged::unread("the look failed"), why, Some(now)),
+            Ok(None) => {
+                troubles.note(self.world, "look", "");
+                return Some((Err(QUIET.into()), Some(now)));
+            }
+            // The machine slept: whoever opens it wants to know at once.
+            Ok(Some(_)) if late => (
                 Judged::unread("the look took too long"),
-                "it took longer than 5 minutes".to_string(),
+                "it took longer than 5 minutes".into(),
+                None,
             ),
-            None => return Some((Err(QUIET.into()), Some(now))),
-            Some(Ok(judged)) => (judged, String::new()),
-            Some(Err(why)) => (Judged::unread("the look failed"), why),
+            Ok(Some(judged)) => (judged, String::new(), Some(now)),
         };
-        let line = if why.is_empty() {
-            why
-        } else {
-            format!("a look is not used, so only the check-in is left: {why}")
+        let line = match (&settings, why.as_str()) {
+            (_, "") => String::new(),
+            (Some(_), why) => format!("it can't look, so only the check-in is left: {why}"),
+            // Before the first answer nobody knows whether there is a check-in at all.
+            // says-none: the reason stands behind it.
+            (None, why) => format!("it can't look, and its settings are not known, so it says nothing: {why}"),
         };
-        noted.note(self.world, "look", &line);
-        // Before the first answer nobody knows whether there is a check-in at all.
-        let text = settings.map_or(Ok(None), |s| self.due(&judged, s, now, noted));
-        // It looks anew at once when nobody knows how old the facts were.
-        Some((text, (!late).then_some(now)))
+        troubles.note(self.world, "look", &line);
+        let words = settings.map_or(Ok(None), |s| self.due(&judged, s, now, troubles));
+        if matches!(words, Ok(None)) {
+            troubles.note(self.world, "wake", "");
+        }
+        Some((words, done))
     }
 
-    fn due(&self, judged: &Judged, settings: Settings, now: i64, noted: &mut Noted) -> Words {
+    fn due(&self, judged: &Judged, settings: Settings, now: i64, troubles: &mut Troubles) -> Words {
         let may = || {
             // They may have begun during the look.
             if settings.quiet.is_some_and(|q| q.holds(self.world.minute())) {
@@ -277,7 +273,7 @@ impl One<'_> {
             self.may()
         };
         let (outcome, wrong) = self.lock.look(judged, settings.every, self.watcher.began, now, &may);
-        noted.note(self.world, "record", &wrong.unwrap_or_default());
+        troubles.note(self.world, "record", &wrong.unwrap_or_default());
         match outcome {
             Outcome::Nothing => Ok(None),
             Outcome::Say(due) => Ok(wake(Why::Due(&due, settings.every), self.jobs, now, &Commands)),
@@ -301,12 +297,13 @@ impl One<'_> {
         let around = around(self.folder, self.world);
         let anew = Watcher {
             looked: None,
+            tries: 0,
             ..self.watcher
         };
-        match anew.next(&around, self.world.now()) {
-            Next::Look | Next::Renew => {}
-            Next::Wait => return Err("nobody knows which session is watched".into()),
-            Next::End(why) => return Err(why.words().into()),
+        match (anew.next(&around, self.world.now()), &around.place) {
+            (Next::End(why), _) => return Err(why.words().into()),
+            (_, Fact::NotKnown(_)) => return Err("nobody knows which session is watched".into()),
+            (Next::Look | Next::Renew | Next::Wait, _) => {}
         }
         let asks = [
             (around.session, "the session is gone"),

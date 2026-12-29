@@ -221,12 +221,13 @@ impl Folder {
         write().map_err(|e| format!("{LOG} can't be written: {e}"))
     }
 
-    /// The last line of the log; `None`: nothing was written yet.
+    /// The last line of the log, or the last one that the process `by` wrote; `None`: there is none.
     ///
     /// # Errors
     /// The log can't be read.
-    pub fn last_line(&self) -> Result<Option<String>, String> {
-        last_line(&self.dir.join(LOG))
+    pub fn last_line(&self, by: Option<Process>) -> Result<Option<String>, String> {
+        let by = by.map_or(String::new(), |p| format!(" [{}] ", p.pid));
+        last_line(&self.dir.join(LOG), &by)
     }
 
     /// Where the file `name` goes that can't be used. The next one takes its place, so there is never more than one of each.
@@ -334,11 +335,11 @@ fn runs(holder: Presence) -> Fact<bool> {
     }
 }
 
-/// The last line of the file at `path`, of which only the end is read; `None`: the file is missing or empty.
+/// The last line with `part` in the file at `path`, of which only the end is read; `None`: there is no such line.
 ///
 /// # Errors
 /// It can't be read.
-pub fn last_line(path: &Path) -> Result<Option<String>, String> {
+pub fn last_line(path: &Path, part: &str) -> Result<Option<String>, String> {
     use std::io::{Seek, SeekFrom};
     const END: u64 = 8 * 1024;
     let read = || {
@@ -352,7 +353,7 @@ pub fn last_line(path: &Path) -> Result<Option<String>, String> {
         let mut bytes = Vec::new();
         file.take(END).read_to_end(&mut bytes)?;
         let text = String::from_utf8_lossy(&bytes);
-        Ok(text.lines().rfind(|l| !l.trim().is_empty()).map(str::to_string))
+        Ok(text.lines().rfind(|l| !l.trim().is_empty() && l.contains(part)).map(str::to_string))
     };
     read().map_err(|e| format!("{} can't be read: {e}", path.display()))
 }

@@ -1,0 +1,121 @@
+#![allow(clippy::unwrap_used)]
+use super::*;
+use devkit_next::{CheckIn, Finding, Kind, NotKnown, Quiet, What};
+
+fn ran(stdout: &str) -> Ran {
+    Ran {
+        success: true,
+        code: Some(0),
+        how: "exit 0".into(),
+        gave_up: false,
+        stdout: Ok(stdout.into()),
+        stderr: String::new(),
+    }
+}
+
+/// Everything that the watcher decides by crosses over. The reasons stay with whoever looked.
+#[test]
+fn an_answer_reads_as_it_was_written() {
+    let settings = Settings {
+        silence: Silence::parse("45m").unwrap(),
+        every: CheckIn::Off,
+        quiet: Quiet::parse("22:00-07:00").ok(),
+    };
+    let kind = Kind::Free {
+        ready: 3,
+        held: vec![7],
+        by: Some(90),
+    };
+    let findings = vec![Finding { kind, since: Some(-1) }];
+    let judged = Judged {
+        findings: findings.clone(),
+        not_known: vec![NotKnown {
+            what: What::Runs,
+            entries: vec![7],
+            why: "lost",
+        }],
+        read: 5,
+        ..Judged::default()
+    };
+    let mut out = Vec::new();
+    let wrong = || (settings, "one\n is odd".to_string());
+    tell(&mut out, || 12 * 60, wrong, |_| Ok(judged)).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let looked = Looked::of(Ok(ran(&text)));
+    assert_eq!((looked.settings, looked.wrong.as_str()), (Some(settings), "one\n is odd"));
+    let read = looked.judged.unwrap().unwrap();
+    assert_eq!((read.findings, read.read), (findings, 5));
+    assert_eq!((&read.not_known[0].what, &read.not_known[0].entries), (&What::Runs, &vec![7]));
+
+    let mut out = Vec::new();
+    tell(&mut out, || 23 * 60, wrong, |_| panic!("it is quiet")).unwrap();
+    assert!(matches!(Looked::of(Ok(ran(&String::from_utf8(out).unwrap()))).judged, Ok(None)));
+}
+
+/// Every end without a whole answer has its reason, and the settings count as soon as they are there.
+#[test]
+fn a_look_without_a_whole_answer_says_why() {
+    let mut out = Vec::new();
+    let settings = || (Settings::default(), String::new());
+    tell(&mut out, || 0, settings, |_| Err("the disk is gone".into())).unwrap();
+    let whole = String::from_utf8(out).unwrap();
+    let first = whole.lines().next().unwrap().to_string();
+    let cut = &whole[..whole.len() - 5];
+    let hung = Ran {
+        success: false,
+        gave_up: true,
+        how: "timed out after 300 s".into(),
+        ..ran(&first)
+    };
+    let odd = Ran {
+        success: false,
+        how: "exit 101".into(),
+        ..ran(&whole)
+    };
+    let unread = Ran {
+        stdout: Err("too long".into()),
+        ..ran("")
+    };
+    let rows = [
+        (Ok(ran(&whole)), true, "the disk is gone"),
+        (Ok(hung), true, "timed out after 300 s"),
+        (Ok(odd), true, "exit 101"),
+        (Ok(ran(&first)), true, "before its answer was whole"),
+        (Ok(ran(cut)), true, "can't be read"),
+        (Ok(ran(&first[..9])), false, "before its answer was whole"),
+        (Ok(ran("")), false, "before its answer was whole"),
+        (Ok(unread), false, "too long"),
+        (Err("git is not there".to_string()), false, "git is not there"),
+    ];
+    for (ran, known, why) in rows {
+        let looked = Looked::of(ran);
+        assert_eq!(looked.settings.is_some(), known, "{why}");
+        let said = looked.judged.unwrap_err();
+        assert!(said.contains(why), "{said}: {why}");
+    }
+}
+
+/// A program that can't be started is an answer too.
+#[test]
+fn a_look_that_can_not_begin_is_an_answer() {
+    let ask = Ask {
+        last: Settings::default(),
+        at: 0,
+        helpers: None,
+        watcher: (1, 1),
+    };
+    let calls = [
+        (Err("no program".to_string()), "no program"),
+        (Ok(ToolCall::new("/no/such/program")), "/no/such/program"),
+    ];
+    for (call, why) in calls {
+        let look = UnderWay::begin(call, &ask, HashMap::new());
+        let mut looked = None;
+        paddock_testkit::wait::wait_until("the answer", || {
+            looked = look.looked();
+            looked.is_some()
+        });
+        let said = looked.unwrap().judged.unwrap_err();
+        assert!(said.contains(why), "{said}");
+    }
+}

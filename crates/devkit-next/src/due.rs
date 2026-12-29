@@ -2,6 +2,7 @@
 
 use crate::finding::{Finding, Judged, Kind};
 use crate::record::Record;
+use serde::{Deserialize, Serialize};
 
 const MINUTE: i64 = 60;
 /// How long after a finding was said it is said again, as long as it stands there.
@@ -28,7 +29,7 @@ impl Due {
 }
 
 /// How often somebody is woken without a finding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CheckIn {
     /// After so many seconds.
     Every(i64),

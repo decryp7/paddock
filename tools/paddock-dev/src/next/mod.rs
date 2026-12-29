@@ -411,6 +411,7 @@ impl Steps for Commands {
 
 pub mod claude;
 pub mod folder;
+pub mod look;
 pub mod session;
 pub mod status;
 pub mod switch;

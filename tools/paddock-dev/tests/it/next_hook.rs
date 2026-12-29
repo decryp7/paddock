@@ -2,13 +2,21 @@
 #![allow(clippy::unwrap_used)]
 
 use crate::roadmap_sample::{ok, tide_tables};
+use devkit_next::{CheckIn, Quiet};
+use paddock_dev::ci_tool::Ran;
+#[cfg(not(target_os = "macos"))]
+use paddock_dev::ci_tool::ToolCall;
+use paddock_dev::next::look::{Ask, Looked};
 use paddock_dev::next::session::LINE;
+use paddock_dev::next::watch::Settings;
 use paddock_testkit::stand_in::Installed;
 use paddock_testkit::wait::wait_until;
 use paddock_testkit::{Actions, StandIn, TestChild, TestCommand};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
+#[cfg(not(target_os = "macos"))]
+use std::{collections::HashMap, time::Duration};
 
 /// It stands in every text of the input, and nothing repeats it.
 const SECRET: &str = "seven-bells-and-a-gale";
@@ -458,4 +466,124 @@ fn the_look_knows_the_helpers_of_the_session() {
     let woken = rig.done(alone);
     assert_eq!(woken.code, Some(2), "{}: {}", woken.err, rig.log());
     assert!(woken.err.contains("no sign of work on entry 1"), "{}", woken.err);
+}
+
+fn asked(last: Settings, watcher: u32) -> Ask {
+    let watcher = paddock_proc::ProcessId::of(watcher).unwrap();
+    Ask {
+        last,
+        at: 0,
+        helpers: Some(0),
+        watcher: (watcher.pid(), watcher.started().as_micros()),
+    }
+}
+
+/// A setting that can't be read keeps its last value at the next look, and somebody hears of it. In the quiet hours nothing else is asked.
+#[test]
+fn a_look_goes_on_with_the_last_good_settings() {
+    let rig = Rig::new();
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let around = [1_435, 60]
+        .map(|m| (secs / 60 + m) % 1_440)
+        .map(|m| format!("{:02}:{:02}", m / 60, m % 60))
+        .join("-");
+    rig.git(&rig.at, &["config", "devkit.quiet", &around]);
+    rig.git(&rig.at, &["config", "devkit.checkin", "often"]);
+    let every = CheckIn::parse("15m").unwrap();
+    let last = Settings {
+        every,
+        ..Settings::default()
+    };
+    let mut dev = crate::dev_bin::command();
+    rig.in_session(dev.args(["next", "hook", "--look"])).env("TZ", "UTC");
+    let ask = serde_json::to_string(&asked(last, std::process::id())).unwrap();
+    let done = said(rig.heard(&mut dev, &ask));
+    assert_eq!(done.code, Some(0), "{}", done.err);
+    let looked = Looked::of(Ok(Ran {
+        success: true,
+        code: Some(0),
+        how: "exit 0".into(),
+        gave_up: false,
+        stdout: Ok(done.out),
+        stderr: String::new(),
+    }));
+    let settings = looked.settings.unwrap();
+    assert_eq!((settings.every, settings.quiet), (every, Quiet::parse(&around).ok()));
+    assert!(looked.wrong.starts_with("devkit.checkin keeps its last value"), "{}", looked.wrong);
+    assert!(matches!(looked.judged, Ok(None)), "{:?}", looked.judged);
+}
+
+/// Nothing of a look stays behind that hangs in one of its programs. Not on macOS: the runner there is a person's own computer, and this ends
+/// programs.
+#[cfg(not(target_os = "macos"))]
+mod a_look_that_hangs {
+    use super::*;
+    use paddock_dev::next::look::UnderWay;
+    use paddock_proc::{Presence, ProcessId};
+
+    /// A git that says who it is and then does nothing.
+    fn hanging(rig: &Rig) -> (PathBuf, PathBuf) {
+        let bin = rig.side("hangs");
+        std::fs::create_dir(&bin).unwrap();
+        let pid = rig.side("git.pid");
+        let file = paddock_testkit::stand_in::template_literal(pid.to_str().unwrap());
+        let does = Actions::new().writes_atomically(&file, "{pid}").sleeps(Duration::from_secs(50));
+        StandIn::new(&bin, "git").answers(does).install().unwrap();
+        (bin, pid)
+    }
+
+    fn begun(pid: &Path) -> ProcessId {
+        let mut git = None;
+        wait_until("the git that hangs", || {
+            git = std::fs::read_to_string(pid)
+                .ok()
+                .and_then(|text| ProcessId::of(text.trim().parse().unwrap()));
+            git.is_some()
+        });
+        git.unwrap()
+    }
+
+    fn gone(git: ProcessId) {
+        wait_until("the end of the git", || git.presence() == Presence::Gone);
+    }
+
+    #[test]
+    fn ends_with_its_handle() {
+        let rig = Rig::new();
+        let (bin, pid) = hanging(&rig);
+        let mut dev = crate::dev_bin::command();
+        rig.in_session(&mut dev).path_first(&bin);
+        let text = |s: &std::ffi::OsStr| s.to_str().unwrap().to_string();
+        let mut env: HashMap<String, String> = std::env::vars().collect();
+        env.extend(dev.get_envs().filter_map(|(k, v)| Some((text(k), text(v?)))));
+        let call = ToolCall::new(crate::dev_bin::PATH).args(["next", "hook", "--look"]);
+        let call = call.pass(env.keys().cloned()).cwd(&rig.at);
+        let look = UnderWay::begin(Ok(call), &asked(Settings::default(), std::process::id()), env);
+        let git = begun(&pid);
+        assert!(look.looked().is_none() && git.presence() == Presence::Running);
+        drop(look);
+        gone(git);
+    }
+
+    /// Nobody holds the handle any more.
+    #[test]
+    fn ends_when_its_watcher_is_killed() {
+        let rig = Rig::new();
+        let (bin, pid) = hanging(&rig);
+        let stand_in = StandIn::new(&rig.side("bin"), "watcher").sleeps(Duration::from_secs(50));
+        let mut watcher = TestCommand::new(stand_in.install().unwrap().program()).spawn().unwrap();
+        let mut dev = crate::dev_bin::command();
+        rig.in_session(dev.args(["next", "hook", "--look"])).path_first(&bin);
+        let ask = serde_json::to_string(&asked(Settings::default(), watcher.id())).unwrap();
+        let look = rig.heard(&mut dev, &ask);
+        let git = begun(&pid);
+        watcher.kill().unwrap();
+        watcher.wait().unwrap();
+        gone(git);
+        let end = said(look);
+        assert!(end.code == Some(1) && end.out.is_empty(), "{:?} {}", end.code, end.out);
+    }
 }

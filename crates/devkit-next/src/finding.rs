@@ -2,9 +2,10 @@
 
 use crate::fact::{Active, Clearance, Fact, Facts, Landing, Nightly, Stage, Work};
 use crate::sign::{Hands, hands};
+use serde::{Deserialize, Serialize};
 
 /// Something that stands still.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finding {
     /// What.
     pub kind: Kind,
@@ -13,7 +14,7 @@ pub struct Finding {
 }
 
 /// What stands still.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     /// The nightly is red without a recorded fix.
     Nightly {
@@ -119,18 +120,19 @@ pub(crate) fn hidden(key: &str, judged: &Judged) -> bool {
 }
 
 /// Something nobody can say.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotKnown {
     /// What.
     pub what: What,
     /// The entries it is about.
     pub entries: Vec<u32>,
-    /// Why.
+    /// Why. Whoever reads the written form gets no reasons: they stay with whoever looked.
+    #[serde(skip)]
     pub why: &'static str,
 }
 
 /// What is not known.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum What {
     /// What the roadmap says.
     Roadmap,
@@ -147,16 +149,17 @@ pub enum What {
 }
 
 /// It stands still if nobody works on it, and whether somebody does is not known.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Maybe {
     /// What would stand still.
     pub finding: Finding,
-    /// Every reason why it is not known.
+    /// Every reason why it is not known, as in [`NotKnown::why`].
+    #[serde(skip)]
     pub why: Vec<&'static str>,
 }
 
 /// The judgement.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Judged {
     /// What stands still.
     pub findings: Vec<Finding>,

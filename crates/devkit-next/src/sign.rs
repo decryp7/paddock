@@ -1,6 +1,7 @@
 //! Signs that somebody works: on an entry, and in a session.
 
 use crate::fact::{Eyes, Fact};
+use serde::{Deserialize, Serialize};
 
 const MINUTE: i64 = 60;
 /// How old the newest sign may be, in seconds, so that somebody works on the entry now.
@@ -14,7 +15,7 @@ const LOOK: i64 = MINUTE;
 
 /// How long an entry may show no sign of work before that is said, also while a helper of the session works on something. In review it is
 /// twice as long: whoever reads leaves no sign, and often works in a copy of the repository.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Silence(i64);
 
 impl Default for Silence {

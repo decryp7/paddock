@@ -1,21 +1,21 @@
 use super::{asker, settings, zoned};
 use crate::ci_runs::{SERVER, time::now_secs};
+use crate::ci_tool::ToolCall;
 use crate::cmd::roadmap::Here;
 use crate::cmd::{Flow, Io};
 use crate::git::Git;
 use crate::next::claude::{Claude, Happened, heard};
 use crate::next::folder::{Folder, runs_now};
+use crate::next::look::{Ask, Looked, UnderWay, end_with, tell};
 use crate::next::session::{Own, all_run, between, me};
-use crate::next::watch::{Looked, PAUSE, Settings, World, claim, look, watch};
+use crate::next::watch::{PAUSE, Settings, World, claim, watch};
 use crate::worktree::git::Repo;
-use devkit_next::{Answer, Event, Fact, Judged, Silence, TurnEnd, helpers};
+use devkit_next::{Answer, Event, Fact, Judged, Process, Silence, TurnEnd, helpers};
 use paddock_cli::CliError;
 use paddock_proc::ProcessId;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Read;
-use std::sync::mpsc::{Receiver, channel};
-use std::thread::JoinHandle;
 /// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
 #[allow(dead_code)]
 pub const ORDER: u32 = 10;
@@ -30,6 +30,9 @@ pub(crate) struct Args {
     /// When the hook began, in seconds since 1970, as `date +%s` prints it. Without it nobody knows which of two hooks was the later one.
     #[arg(long, value_name = "SECONDS")]
     at: Option<String>,
+    /// What the watcher starts for itself: it looks once, asked on the standard input, and answers on the standard output.
+    #[arg(long, hide = true, conflicts_with = "at")]
+    look: bool,
 }
 
 /// How it ends when the session has to be woken. The hook's line turns it into the 2 that Claude Code waits for: `./dev` itself ends with a 2
@@ -40,6 +43,12 @@ const WAKE: i32 = 93;
 const MOST: u64 = 64 * 1024 * 1024;
 
 pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
+    if args.look {
+        return match answer(io) {
+            Ok(()) => Flow::Exit(0),
+            Err(why) => Flow::Report(Err(CliError::failure(why))),
+        };
+    }
     match hear(args) {
         Ok(None) => Flow::Exit(0),
         Ok(Some(words)) => match writeln!(io.out, "{words}").and_then(|()| io.out.flush()) {
@@ -50,15 +59,42 @@ pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
     }
 }
 
-/// The words that wake the session; `None`: there is no reason to.
-fn hear(args: Args) -> Result<Option<String>, String> {
+fn input() -> Result<String, String> {
     let mut input = Vec::new();
     let read = std::io::stdin().take(MOST).read_to_end(&mut input);
     read.map_err(|e| format!("the input can't be read: {e}"))?;
-    let heard = heard(&String::from_utf8_lossy(&input))?;
-    let env: HashMap<String, String> = crate::process_env::vars().collect();
+    Ok(String::from_utf8_lossy(&input).into_owned())
+}
+
+fn session(env: &HashMap<String, String>) -> Result<Own, String> {
     // says-none: Claude Code names itself to every hook, so this is an error.
-    let own = Own::of(&env)?.ok_or("no session of Claude Code started this")?;
+    Own::of(env)?.ok_or_else(|| "no session of Claude Code started this".into())
+}
+
+/// One look for a watcher, which waits for the answer on the other side.
+fn answer(io: &mut Io<'_>) -> Result<(), String> {
+    let ask: Ask = serde_json::from_str(&input()?).map_err(|e| format!("the watcher's question can't be read: {e}"))?;
+    end_with(ask.watcher);
+    let env: HashMap<String, String> = crate::process_env::vars().collect();
+    let own = session(&env)?;
+    let root = std::env::current_dir().map_err(|e| format!("the current folder can't be read: {e}"))?;
+    let end = TurnEnd {
+        at: ask.at,
+        helpers: ask.helpers.map_or(Fact::NotKnown("the watcher doesn't know the helpers"), Fact::Is),
+    };
+    let set = || {
+        let (set, wrong) = settings(&Git::new(&root), ask.last, |_| ());
+        let wrong = wrong.iter().map(|(key, why)| format!("{key} keeps its last value: {why}"));
+        (set, wrong.collect::<Vec<_>>().join("; "))
+    };
+    tell(io.out, minute, set, |silence| judged(&own, &env, end, silence))
+}
+
+/// The words that wake the session; `None`: there is no reason to.
+fn hear(args: Args) -> Result<Option<String>, String> {
+    let heard = heard(&input()?)?;
+    let env: HashMap<String, String> = crate::process_env::vars().collect();
+    let own = session(&env)?;
     let me = me()?;
     let (event, helping) = match heard.what {
         Happened::Nothing => return Ok(None),
@@ -94,6 +130,7 @@ fn hear(args: Args) -> Result<Option<String>, String> {
             at: at.unwrap_or_else(now_secs),
             helpers: helping.clone().unwrap_or(Fact::HasNone),
         },
+        me,
         own,
         env,
         repo,
@@ -120,6 +157,7 @@ fn hear(args: Args) -> Result<Option<String>, String> {
 
 /// This machine, for the watcher.
 struct Real<'a> {
+    me: Process,
     own: Own,
     env: HashMap<String, String>,
     repo: Repo,
@@ -128,13 +166,6 @@ struct Real<'a> {
     end: TurnEnd,
     log: &'a dyn Fn(&str),
     under_way: RefCell<Option<UnderWay>>,
-}
-
-/// A look that somebody began. Nobody waits for its thread: it ends with this process at the latest.
-struct UnderWay {
-    thread: JoinHandle<()>,
-    /// `None`: the watcher doesn't want the answer any more.
-    answer: Option<Receiver<Looked>>,
 }
 
 /// What stands still, as the watcher of the session `own` sees it.
@@ -173,39 +204,22 @@ impl World for Real<'_> {
     }
 
     fn begin(&self, last: Settings) {
-        let mut under_way = self.under_way.borrow_mut();
-        if let Some(before) = under_way.as_mut().filter(|u| !u.thread.is_finished()) {
-            // It hangs, and a second one would too. Until it ends there is no answer, which counts as one that comes too late.
-            before.answer = None;
-            return;
-        }
-        let (tell, answer) = channel();
-        let (own, env, end, root) = (self.own.clone(), self.env.clone(), self.end.clone(), self.repo.primary.clone());
-        let look = move || {
-            let set = || {
-                let (set, wrong) = settings(&Git::new(&root), last, |_| ());
-                let wrong = wrong.iter().map(|(key, why)| format!("{key} keeps its last value: {why}"));
-                (set, wrong.collect::<Vec<_>>().join("; "))
-            };
-            let looked = look(&minute, set, |silence| judged(&own, &env, end, silence));
-            // conformance: dropped-error — nobody waits for the answer any more
-            let _ = tell.send(looked);
+        let ask = Ask {
+            last,
+            at: self.end.at,
+            helpers: self.end.helpers.is().copied(),
+            watcher: (self.me.pid, self.me.started),
         };
-        *under_way = match std::thread::Builder::new().name("look".into()).spawn(look) {
-            Ok(thread) => Some(UnderWay {
-                thread,
-                answer: Some(answer),
-            }),
-            Err(e) => {
-                (self.log)(&format!("the look can't begin: {e}"));
-                None
-            }
-        };
+        // It is this program again, so it gets all that this one got.
+        let call = crate::tool_cache::self_exe().map_err(|e| e.to_string()).map(|exe| {
+            let call = ToolCall::new(exe.to_string_lossy());
+            call.args(["next", "hook", "--look"]).pass(self.env.keys())
+        });
+        *self.under_way.borrow_mut() = Some(UnderWay::begin(call, &ask, self.env.clone()));
     }
 
     fn looked(&self) -> Option<Looked> {
-        // conformance: dropped-error — no answer yet; one that never comes counts as too late in the end
-        self.under_way.borrow().as_ref()?.answer.as_ref()?.try_recv().ok()
+        self.under_way.borrow().as_ref()?.looked()
     }
 
     fn may_wake(&self) -> Fact<bool> {
@@ -218,65 +232,5 @@ impl World for Real<'_> {
 
     fn log(&self, line: &str) {
         (self.log)(line);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used)]
-    use super::*;
-    use devkit_next::{CheckIn, Quiet};
-
-    /// A setting that can't be read keeps its last value at the next look, and somebody hears of it. In the quiet hours nothing else is asked.
-    #[test]
-    fn a_look_goes_on_with_the_last_good_settings() {
-        let dir = tempfile::tempdir().unwrap();
-        let git = |args: &[&str]| {
-            assert!(
-                crate::git_env::git()
-                    .arg("-C")
-                    .arg(dir.path())
-                    .args(args)
-                    .status()
-                    .unwrap()
-                    .success()
-            )
-        };
-        git(&["init", "-q"]);
-        let around = [1435, 60]
-            .map(|m| (minute() + m) % 1440)
-            .map(|m| format!("{:02}:{:02}", m / 60, m % 60));
-        git(&["config", "devkit.quiet", &around.join("-")]);
-        git(&["config", "devkit.checkin", "often"]);
-        let env = HashMap::from([("CLAUDE_PID".to_string(), std::process::id().to_string())]);
-        let real = Real {
-            own: Own::of(&env).unwrap().unwrap(),
-            env,
-            repo: Repo::discover(dir.path()).unwrap(),
-            before: Vec::new(),
-            end: TurnEnd {
-                at: now_secs(),
-                helpers: Fact::Is(0),
-            },
-            log: &|_| (),
-            under_way: RefCell::default(),
-        };
-        let every = CheckIn::parse("15m").unwrap();
-        real.begin(Settings {
-            every,
-            ..Settings::default()
-        });
-        let mut looked = None;
-        paddock_testkit::wait::wait_until("the look", || {
-            looked = real.looked();
-            looked.is_some()
-        });
-        let looked = looked.unwrap();
-        assert_eq!(
-            (looked.settings.every, looked.settings.quiet),
-            (every, Quiet::parse(&around.join("-")).ok())
-        );
-        assert!(looked.wrong.starts_with("devkit.checkin keeps its last value"), "{}", looked.wrong);
-        assert!(looked.judged.is_none());
     }
 }

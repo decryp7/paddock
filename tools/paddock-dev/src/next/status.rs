@@ -56,9 +56,8 @@ pub fn lines(w: &Watched, now: i64, clock: &dyn Fn(i64) -> String) -> Vec<String
         ". The next normal end of a turn starts it"
     };
     let mut lines = vec![format!("WATCHER  {runs}, for {who} since {}{next}", clock(place.since))];
-    if state != Watching::Runs {
-        lines.extend(w.last.iter().map(|l| format!("  last said: {l}")));
-    }
+    // While it runs too: it may have been unable to look or to wake for hours.
+    lines.extend(w.last.iter().map(|l| format!("  last said: {l}")));
     lines.push(match w.every {
         CheckIn::Every(secs) => {
             let last = w

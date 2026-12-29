@@ -9,8 +9,8 @@ const MINUTE: i64 = 60;
 const LOOK: i64 = 5 * MINUTE;
 /// When a watcher wants to be renewed. The harness ends it after 24 hours without a word.
 const RENEW: i64 = 23 * 60 * MINUTE;
-/// How long it tries that. It counts from the first try, not from its beginning: the machine may have slept for days.
-const TRIES: i64 = 30 * MINUTE;
+/// How often it tries that, a look apart. Tries are counted, and not the time: the machine may sleep between them.
+const TRIES: u32 = 6;
 
 /// A watcher and what it did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,8 +21,8 @@ pub struct Watcher {
     pub began: i64,
     /// When it looked last.
     pub looked: Option<i64>,
-    /// Since when it wants to be renewed.
-    pub renewing: Option<i64>,
+    /// How often it tried to be renewed.
+    pub tries: u32,
 }
 
 /// What it sees.
@@ -72,23 +72,12 @@ impl End {
             End::Hook => "the harness ended the hook, so nobody would hear it",
             End::Replaced => "a newer watcher or another session has the place",
             End::Paused => "the session is paused until its next turn ends normally",
-            End::Over => {
-                "it ran for a day and tried for half an hour to wake the session to be renewed"
-            }
+            End::Over => "it ran for a day and tried six times to wake the session to be renewed",
         }
     }
 }
 
 impl Watcher {
-    /// The watcher at `now`, which wants to be renewed when it ran for long enough.
-    #[must_use]
-    pub fn at(mut self, now: i64) -> Watcher {
-        if now - self.began >= RENEW {
-            self.renewing.get_or_insert(now);
-        }
-        self
-    }
-
     /// What it does at `now`. It goes on without what isn't known, and whoever wakes the session then asks once more.
     pub fn next(&self, around: &Around, now: i64) -> Next {
         if around.session == Fact::Is(false) {
@@ -105,14 +94,14 @@ impl Watcher {
         if place.is_some_and(|p| p.paused.is_some()) {
             return Next::End(End::Paused);
         }
-        if self.renewing.is_some_and(|at| now - at >= TRIES) {
-            return Next::End(End::Over);
-        }
         // A look in the future: the clock was set back.
         let rested = self.looked.is_none_or(|at| at > now || now - at >= LOOK);
-        match rested && place.is_some() {
-            true if self.renewing.is_some() => Next::Renew,
-            true => Next::Look,
+        // When nobody knows who is watched, a try counts too: else it would never end.
+        match now - self.began >= RENEW {
+            _ if !rested => Next::Wait,
+            true if self.tries >= TRIES => Next::End(End::Over),
+            true => Next::Renew,
+            false if place.is_some() => Next::Look,
             false => Next::Wait,
         }
     }

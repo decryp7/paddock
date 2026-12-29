@@ -78,12 +78,7 @@ fn it_says_who_is_watched_and_what_starts_the_watcher() {
     ];
     for (change, expected) in rows {
         let said = said(change);
-        let last = if expected.ends_with("starts it") {
-            "\n  last said: ends: it ran"
-        } else {
-            ""
-        };
-        assert_eq!(said, format!("{expected}{last}{EVERY}{OWN}"));
+        assert_eq!(said, format!("{expected}\n  last said: ends: it ran{EVERY}{OWN}"));
     }
     let gone = said(|w, _| w.session = Fact::Is(false));
     assert!(

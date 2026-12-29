@@ -231,7 +231,9 @@ fn watched(
     // The file that the hook's line writes, for all projects of this person.
     let errors =
         crate::tool_cache::home(crate::kept_names::For::Reading("what the hook said last"), env).map(|home| home.join("next-hook.err"));
-    for line in [folder.last_line(), errors.and_then(|path| last_line(&path))] {
+    // While a watcher runs, its own line counts: another window may have written since.
+    let runs = held.and_then(|p| p.watcher).filter(|_| watcher == Fact::Is(true));
+    for line in [folder.last_line(runs), errors.and_then(|path| last_line(&path, ""))] {
         match line {
             Ok(line) => last.extend(line.map(|l| crate::overview::read::safe(&look.secrets, &l).to_string())),
             Err(why) => more.push(why),
