@@ -22,6 +22,11 @@ fn ran(name: &'static str, on: &'static str, from: i64, to: i64) -> Job {
     }
 }
 
+/// The page with its times in UTC.
+fn page(report: &Report) -> String {
+    super::page(report, Clock::UTC)
+}
+
 /// Two jobs behind each other, and one beside the second.
 fn green() -> Report {
     let mut test = ran("tests", "windows", 70, 600);
@@ -121,6 +126,17 @@ fn a_landing_counts_from_its_first_step_until_main_moved() {
              branch on main."
         ),
         "10 min of the run and 2 of the landing are the 12 of the sentence"
+    );
+    let mut late = r.clone();
+    late.here = Here::Landing {
+        end: LandingEnd::Landed(TEN + 660 * S),
+        steps: Vec::new(),
+        gaps: Vec::new(),
+    };
+    let text = read(&chain::section(&late));
+    assert!(
+        text.contains("The landing took 1.0 min more: 1.0 min after its end, to check"),
+        "{text}"
     );
     let body = whole(&r);
     assert!(
@@ -289,7 +305,7 @@ fn row_of(html: &str, name: &str) -> String {
 }
 
 fn chart(r: &Report) -> String {
-    super::sample::drawn(&timeline::section(r, MOST))
+    super::sample::drawn(&timeline::section(r, Clock::UTC, MOST))
 }
 
 #[test]
@@ -422,4 +438,33 @@ fn a_job_without_its_variants_is_called_by_its_plain_name() {
     assert_eq!(of("crate (${{ matrix.os }}${{ matrix.part_label }})"), "crate (all its variants)");
     assert_eq!(of("crate (windows-latest)"), "crate (windows-latest)");
     assert_eq!(of("${{ matrix.app }}"), "${{ matrix.app }}");
+}
+
+/// Whoever opens the page of a run on their own machine reads the times there; a program still reads the moment itself.
+#[test]
+fn a_page_shows_its_times_by_the_clock_it_is_given_and_says_which() {
+    let mut r = green();
+    r.run.created = Ok(TEN + 15 * 3600 * S);
+    r.run.as_of = TEN + 15 * 3600 * S;
+    let clock = |hours, minutes| Clock(Offset::from_seconds(hours * 3600 + minutes * 60).unwrap());
+    let day = |clock| read(&head::top(&r, clock));
+    assert!(day(Clock::UTC).contains("2026-12-31") && day(clock(-3, 0)).contains("2026-12-30"));
+    let foot = |clock| read(&head::foot(&r, clock));
+    for (clock, want) in [
+        (Clock::UTC, "01:00:00 UTC."),
+        (clock(8, 0), "09:00:00 UTC+8."),
+        (clock(5, 45), "06:45:00 UTC+5:45."),
+        (clock(-3, -30), "21:30:00 UTC-3:30."),
+    ] {
+        assert!(foot(clock).contains(want), "{want}: {}", foot(clock));
+    }
+    let html = super::sample::drawn(&timeline::section(&green(), clock(8, 0), MOST));
+    assert!(
+        html.contains("Times are UTC+8.") && html.contains(r#"<time datetime="2026-12-30T10:02:00Z">18:02</time>"#),
+        "{html}"
+    );
+    // The zone's distance at the run's beginning holds for the whole page.
+    let zone = jiff::tz::TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").unwrap();
+    assert_eq!(Clock::at(&zone, TEN), clock(1, 0));
+    assert_eq!(Clock::at(&zone, TEN - 180 * 24 * 3600 * S), clock(2, 0));
 }

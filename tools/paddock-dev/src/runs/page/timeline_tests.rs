@@ -27,7 +27,7 @@ fn the_clock_has_at_most_six_marks_and_at_least_one_at_every_length() {
         assert!(ticks.iter().all(|t| s.from < *t && *t < s.to && t % (10 * SECOND) == 0), "{long} s");
     }
     let said = |s: Scale| -> Vec<String> {
-        let text = super::super::sample::drawn(&ticks(s));
+        let text = super::super::sample::drawn(&ticks(s, Clock::UTC));
         text.split('<')
             .filter_map(|t| t.split_once('>'))
             .map(|(_, t)| t.trim().to_string())

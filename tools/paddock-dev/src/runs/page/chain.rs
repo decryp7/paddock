@@ -113,10 +113,14 @@ fn landing(report: &Report) -> Html {
     };
     let before = begin(report).map_or(0, |b| created - b).max(0);
     let after = (at - ended).max(0);
+    let first = if before == 0 {
+        String::new()
+    } else {
+        format!("{} before the run was made, and ", length(before))
+    };
     paragraph(words(format!(
-        "The landing took {} more: {} before the run was made, and {} after its end, to check the results and to put the branch on main.",
+        "The landing took {} more: {first}{} after its end, to check the results and to put the branch on main.",
         length(before + after),
-        length(before),
         length(after)
     )))
 }

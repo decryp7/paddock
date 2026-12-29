@@ -3,8 +3,8 @@
 use super::super::model::Micros;
 use super::super::report::{Here, Job, Machine, Outcome, Report, Step, WaitedFor, look};
 use super::head::{name_of, tally};
-use super::{NOT_KNOWN, clock, folded, icon, known, list, not_known, paragraph, with, words};
-use crate::shown::{Known, Shown, count, moment, said};
+use super::{Clock, NOT_KNOWN, folded, icon, known, list, not_known, paragraph, with, words};
+use crate::shown::{Known, Shown, count, said};
 use devkit_roadmap::{Attribute, Html};
 
 /// So many of the jobs that a job needs are named.
@@ -209,24 +209,17 @@ pub fn short(took: Micros) -> String {
     }
 }
 
-/// A moment by the clock without its seconds, which is UTC.
-pub fn clock_minutes(at: Micros) -> Html {
-    let whole = moment(at);
-    let time = whole.get(11..16).unwrap_or(&whole).to_string();
-    Html::element("time", &[(Attribute::DateTime, &whole)], words(time))
-}
-
 /// The section, in the largest form that takes at most `room` bytes.
-pub fn section(report: &Report, room: usize) -> Html {
+pub fn section(report: &Report, clock: Clock, room: usize) -> Html {
     let quiet = with(
         "span",
         look::QUIET,
-        words("Times are UTC. A tap on a job shows its steps and its log."),
+        words(format!("Times are {}. A tap on a job shows its steps and its log.", clock.name())),
     );
     let head = with("div", look::SECTION_HEAD, [Html::fixed("<h2>Everything that ran</h2>"), quiet]);
     let inner = match Scale::of(report) {
         Some(scale) => {
-            let draw = |form: Form| chart(report, scale, form);
+            let draw = |form: Form| chart(report, clock, scale, form);
             let [first @ .., last] = FORMS;
             let fits = first.into_iter().map(draw).find(|html| html.len() <= room);
             fits.unwrap_or_else(|| draw(last))
@@ -254,8 +247,8 @@ fn place(job: &Job) -> (String, Html) {
     }
 }
 
-fn chart(report: &Report, scale: Scale, form: Form) -> Html {
-    let mut out = with("div", "axis", ticks(scale));
+fn chart(report: &Report, clock: Clock, scale: Scale, form: Form) -> Html {
+    let mut out = with("div", "axis", ticks(scale, clock));
     if let Here::Landing { steps, gaps, .. } = &report.here {
         // Most steps of a landing take no time worth a look; those that do, and every one that did not go well, stand open.
         let (short, shown): (Vec<&Step>, Vec<&Step>) = steps.iter().partition(|s| is_short(s));
@@ -301,7 +294,7 @@ fn chart(report: &Report, scale: Scale, form: Form) -> Html {
         let mut rows = jobs
             .iter()
             .take(shown)
-            .map(|at| job_row(report, *at, scale, form))
+            .map(|at| job_row(report, clock, *at, scale, form))
             .collect::<Html>();
         if shown < jobs.len() {
             let more = count(jobs.len() - shown, "more job is", "more jobs are");
@@ -382,11 +375,15 @@ fn is_short(step: &Step) -> bool {
     step.outcome == Outcome::Passed && took.is_some_and(|t| t < SHORT)
 }
 
-fn ticks(scale: Scale) -> Html {
+fn ticks(scale: Scale, clock: Clock) -> Html {
     let mark = |at: Micros| {
         let left = format!("left:{}", percent(scale.at(at)));
         // Marks that are closer than a minute would say the same without their seconds
-        let time = if scale.every() < MINUTE { clock(at) } else { clock_minutes(at) };
+        let time = if scale.every() < MINUTE {
+            clock.seconds(at)
+        } else {
+            clock.minutes(at)
+        };
         Html::element("i", &[(Attribute::Style, &left)], time)
     };
     with("div", "lay", scale.ticks().into_iter().map(mark).collect::<Html>())
@@ -443,7 +440,7 @@ fn row(name: Html, track: Html, worked: Html, waited: Html) -> [Html; 4] {
     ]
 }
 
-fn job_row(report: &Report, at: usize, scale: Scale, form: Form) -> Html {
+fn job_row(report: &Report, clock: Clock, at: usize, scale: Scale, form: Form) -> Html {
     let Some(job) = report.jobs.get(at) else { return Html::new() };
     // The section of the chain says why nobody knows it
     let links = report.chain.as_ref().ok().map(|c| c.links.as_slice()).unwrap_or_default();
@@ -494,7 +491,7 @@ fn job_row(report: &Report, at: usize, scale: Scale, form: Form) -> Html {
         Steps::Important => important,
         Steps::None => false,
     };
-    let mut inner = about(report, job, &ready);
+    let mut inner = about(report, clock, job, &ready);
     if steps {
         let waits = inner_waits(job);
         inner.push(
@@ -509,7 +506,7 @@ fn job_row(report: &Report, at: usize, scale: Scale, form: Form) -> Html {
 }
 
 /// What a job's bar doesn't say.
-fn about(report: &Report, job: &Job, ready: &Known<Micros>) -> Html {
+fn about(report: &Report, clock: Clock, job: &Job, ready: &Known<Micros>) -> Html {
     let name = |at: usize| {
         report
             .jobs
@@ -542,10 +539,10 @@ fn about(report: &Report, job: &Job, ready: &Known<Micros>) -> Html {
     }
     match &job.waits {
         Ok(waits) => lines.extend(waits.iter().map(|w| -> Html {
-            let until = known(&w.to, |to| clock(*to));
+            let until = known(&w.to, |to| clock.seconds(*to));
             [
                 words("From "),
-                clock(w.from),
+                clock.seconds(w.from),
                 words(" to "),
                 until,
                 match &w.on {
@@ -562,7 +559,7 @@ fn about(report: &Report, job: &Job, ready: &Known<Micros>) -> Html {
             Ok(Some(last)) => lines.push(
                 [
                     words("Its last line, at "),
-                    known(&last.at, |at| clock(*at)),
+                    known(&last.at, |at| clock.seconds(*at)),
                     words(": "),
                     said(&last.text),
                 ]

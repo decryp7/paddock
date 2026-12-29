@@ -109,7 +109,7 @@ fn make(a: &Args, secrets: Secrets) -> Result<Made, String> {
     let report = read::report(&mut client, place, a.run)?;
     Ok(Made {
         said: page::sentence(&report),
-        page: page::page(&report),
+        page: page::page(&report, page::Clock::UTC),
         file: report_file::write(&report),
     })
 }

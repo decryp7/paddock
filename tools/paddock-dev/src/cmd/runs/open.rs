@@ -74,7 +74,12 @@ fn write_page(a: &Args, run: u64) -> Result<Report, CliError> {
         &repo.primary,
     );
     let report = read_with_landing(&mut client, place, run, &folder.join("land")).map_err(|e| not_read(run, &e, &token))?;
-    roadmap::write_page(&file, page::MARK, &page::page(&report))?;
+    // The page is read on this machine. Without a beginning of the run, its clock now.
+    let clock = page::Clock::at(
+        &jiff::tz::TimeZone::system(),
+        report.run.created.clone().unwrap_or(report.run.as_of),
+    );
+    roadmap::write_page(&file, page::MARK, &page::page(&report, clock))?;
     let said = page::sentence(&report);
     Ok(Report::new(
         serde_json::json!({"run": run, "said": said.as_str(), "page": file}),

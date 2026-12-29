@@ -318,7 +318,7 @@ fn a_red_run_says_its_step_its_error_and_the_program_that_failed() {
          crate (linux): step \"Build\" failed\n\
          \x20 error[E0425]: cannot find value `x` in this scope\n\
          \x20 its script begins with: cargo build --locked\n\
-         \x20 SEEN BEFORE in 4 crate (macos): 1 of the 2 earlier failed jobs of its name that were read\n\
+         \x20 Seen before, in 1 of 2 earlier failures of this job that were read, from the last 7 days: run 4, crate (macos).\n\
          \x20 OUT OF MEMORY: the system ended 1 programs of this job\n\
          \x20 Build: failed, exit 101 after 1m11s; longest time without a sign of life 1m01s\n\
          \x20 all of it: ./dev runs log 7 --job \"crate (linux)\"\n\
@@ -833,7 +833,7 @@ fn a_red_job_whose_log_names_no_cause_says_that_and_where_its_log_is() {
     let text = of(&mut f, last);
     let says = "\n  no error found; it ended with: warning: `x` (manifest) generated 1 warning (step \"Build\" exited with code 101)\n";
     assert!(
-        text.contains(says) && text.contains(want) && !text.contains("SEEN BEFORE"),
+        text.contains(says) && text.contains(want) && !text.contains("Seen before"),
         "{text}"
     );
 }
@@ -1492,7 +1492,7 @@ fn a_list_of_failed_jobs_that_is_there_already_is_not_asked_for_again() {
     earlier(&mut f, &[(6, "crate (windows)", RED_LOG)]);
     let asked = red_jobs(&mut client(&mut f), RUN, &[], None).unwrap();
     assert!(
-        asked.red[0].seen_before.as_ref().unwrap().starts_with("SEEN BEFORE in 6"),
+        asked.red[0].seen_before.as_ref().unwrap().contains(": run 6, crate (windows)"),
         "{asked:?}"
     );
     let day = |d| (crate::rfc3339::parse_ms(&format!("2026-12-{d}T00:00:00Z")).unwrap() * 1000.0) as i64;
