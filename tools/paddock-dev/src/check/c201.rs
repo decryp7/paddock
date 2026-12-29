@@ -921,6 +921,22 @@ mod tests {
         assert!(hits(inner).is_empty(), "{:?}", hits(inner));
     }
 
+    /// Where a brace stands is counted in bytes, by who finds it and by who looks at what is before it. The name is as long as `Limits {`: counted
+    /// in letters, the look would end in front of the type.
+    #[test]
+    fn a_marker_covers_the_same_behind_letters_of_two_bytes() {
+        let block = "fn t() {\n    // clock: expires — the peer never answers\n    let r = f(|| {\n        if éé {\n            l.accept(Duration::from_millis(300));\n        }\n    });\n}\n";
+        assert_eq!(hits(block), vec![(5, Rule::R1)], "inside a block");
+        let literal = "fn t() {\n    // clock: expires — the peer never answers\n    let éééééééé = Limits {\n        probe: Duration::from_millis(5),\n    };\n}\n";
+        assert!(
+            hits(literal).is_empty(),
+            "a struct literal is part of its statement: {:?}",
+            hits(literal)
+        );
+        let deeper = "fn t() {\n    // clock: expires — the peer never answers\n    let éééééééé = Limits {\n        probe: Some(\n            Duration::from_millis(5),\n        ),\n    };\n}\n";
+        assert!(hits(deeper).is_empty(), "{:?}", hits(deeper));
+    }
+
     #[test]
     fn a_marker_needs_its_reason() {
         for bare in [
