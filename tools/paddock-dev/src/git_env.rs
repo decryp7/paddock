@@ -362,7 +362,9 @@ mod tests {
         let then = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         let back = |path: &std::path::Path| paddock_env::file_time::set_modified(path, then).unwrap();
         type Git<'a> = &'a dyn Fn(&[&str]) -> String;
-        let cases: [(&str, &str, &dyn Fn(&std::path::Path, Git), &str); 4] = [
+        // The setting, what a person has there, the change, and what `status` says of it.
+        type Case<'a> = (&'a str, &'a str, &'a dyn Fn(&std::path::Path, Git), &'a str);
+        let cases: [Case; 4] = [
             (
                 "core.untrackedCache",
                 "true",
