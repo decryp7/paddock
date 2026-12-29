@@ -58,6 +58,17 @@ fn a_request_is_checked_and_its_inputs_are_the_declared_ones_in_order() {
     );
 }
 
+/// The Mac's run takes the list and the commit that it was read at.
+#[test]
+fn a_run_on_the_mac_is_sent_the_list_with_its_commit() {
+    let mac = parse(&args(Os::Macos, "ws", "test(=a)", 1, "fix/x", "1h")).unwrap();
+    let list = may_run_of(&mac);
+    let inputs = mac.inputs(&Tool::Mains("ab12".into()), &list);
+    let value = |name: &str| inputs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str()).unwrap();
+    assert_eq!((value("may_run"), value("may_run_at")), (list.input(), list.at()));
+    assert!(!list.input().is_empty() && list.at().len() >= 40, "{}", list.at());
+}
+
 /// Whose tool each kind of run gets, and what a measurement branch is told: it never runs with its own.
 #[test]
 fn a_run_uses_mains_tool_and_a_measurement_branch_never_another_one() {

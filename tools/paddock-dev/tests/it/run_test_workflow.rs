@@ -929,7 +929,7 @@ fn the_store_is_the_one_that_dev_reads_and_mains_ci_writes() {
     }
 }
 
-/// Main's tool reaches every `./dev` of the job, and a measurement branch without it stops before anything of the branch runs.
+/// Main's tool reaches every `./dev` of the job. A measurement branch without it stops here, and `dev` itself refuses it in every step.
 #[cfg(unix)]
 #[test]
 fn a_measurement_branch_without_mains_tool_stops_at_the_input_check() {

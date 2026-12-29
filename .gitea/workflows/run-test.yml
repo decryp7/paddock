@@ -162,7 +162,23 @@ jobs:
         with:
           scope: kept
 
-      # The same checks as the tool's (run_test::parse), before anything uses an input: a run started by hand from the web page too.
+      # The three steps that make this job's ./dev (download it, or build it) get the download credential, and no other step: `npm ci` runs the
+      # install scripts of packages and the tests are the branch's own code (ER-54; tests/it/run_test_workflow.rs).
+      # The later steps still find the tool: the first of the three records PADDOCK_DEV_JOB_DOWNLOAD=yes for the job (dev-tool-cache.sh). A step
+      # that does not find it prints `dev: building paddock-dev <hash>`.
+      # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
+      - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ inputs.rehearsal != true && secrets.BUILD_INPUTS_TOKEN || '' }}
+
+      # A slot of the host (job isolation; after Git bash on Windows): its kept folders and ports are this job's alone.
+      - uses: ./.gitea/actions/job-isolation
+        env:
+          PADDOCK_DEV_TOKEN: ${{ inputs.rehearsal != true && secrets.BUILD_INPUTS_TOKEN || '' }}
+
+      # The same checks as the tool's (run_test::parse), before a step uses the workspace, the filter or the count: a run
+      # started by hand from the web page too. It comes after the job has its own temp folder, as every step that can (EARLY_STEPS in
+      # conformance/test/ci-actions.test.mjs).
       - name: Check the inputs
         id: inputs
         env:
@@ -186,20 +202,6 @@ jobs:
             true:1:0:*) echo "::notice::REHEARSAL: the path of a release tag. Nothing is signed, published or tagged";;
             true:*) echo "::error::a rehearsal was asked, but the job env is not a release's (PADDOCK_TAG_REHEARSAL '${PADDOCK_TAG_REHEARSAL:-}', PADDOCK_DEV_DOWNLOAD '${PADDOCK_DEV_DOWNLOAD:-}'). Next: check the job env of run-test.yml"; exit 1;;
           esac
-
-      # The three steps that make this job's ./dev (download it, or build it) get the download credential, and no other step: `npm ci` runs the
-      # install scripts of packages and the tests are the branch's own code (ER-54; tests/it/run_test_workflow.rs).
-      # The later steps still find the tool: the first of the three records PADDOCK_DEV_JOB_DOWNLOAD=yes for the job (dev-tool-cache.sh). A step
-      # that does not find it prints `dev: building paddock-dev <hash>`.
-      # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
-      - uses: ./.gitea/actions/build-jobs
-        env:
-          PADDOCK_DEV_TOKEN: ${{ inputs.rehearsal != true && secrets.BUILD_INPUTS_TOKEN || '' }}
-
-      # A slot of the host (job isolation; after Git bash on Windows): its kept folders and ports are this job's alone.
-      - uses: ./.gitea/actions/job-isolation
-        env:
-          PADDOCK_DEV_TOKEN: ${{ inputs.rehearsal != true && secrets.BUILD_INPUTS_TOKEN || '' }}
 
       - uses: ./.gitea/actions/old-versions
         if: ${{ runner.os == 'Linux' && inputs.workspace == 'tools/paddock-dev' }}

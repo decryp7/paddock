@@ -1435,7 +1435,7 @@ const EARLY_STEPS = new Map([
   ['app-release.yml:bundle:The kit is this commit', 'compares two environment values; no file'],
   ['debrief.yml:tauri-smoke:Runner account and npm settings (Windows)', 'cmd: prints whoami and writes three npm settings to the job env file; no temp file'],
   ['debrief.yml:bundle:Runner account and npm settings (Windows)', 'cmd: prints whoami and writes three npm settings to the job env file; no temp file'],
-  ['run-test.yml:run-test:Check the inputs', 'validates inputs with `case`; no file'],
+  ['run-test.yml:run-test:Check the machine', 'compares environment values and prints; no file'],
   // decision 853 of 2026-12-21: the three RUSTUP_TOOLCHAIN=stable entries are replaced by the three guard entries below (none writes anything).
 ]);
 // The installer jobs run their steps through the composite `bundle-app` action (rule 54, decision 784 e): its steps are the job's, in its
