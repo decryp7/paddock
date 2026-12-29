@@ -609,11 +609,19 @@ fn what_a_set_up_says_is_heard_while_it_runs_and_again_when_it_fails() {
 #[cfg(unix)]
 #[test]
 fn a_failed_set_up_whose_output_is_gone_says_that() {
+    use paddock_testkit::{Actions, StandIn};
     let d = tempfile::tempdir().unwrap();
-    let file = d.path().join("set-up.log");
-    let mut cmd = paddock_proc::command("sh");
-    cmd.args(["-c", "mv \"$1\" \"$1.gone\"; exit 3", "sh"]).arg(&file);
-    let why = super::run_followed(cmd, &file, "`deps`", &AtomicBool::new(false), &|_| {}).unwrap_err();
+    let (file, moved) = (d.path().join("set-up.log"), d.path().join("moved.log"));
+    // It goes on, and fails, only when its output has been moved away.
+    let actions = Actions::new().stderr("here").waits_for_file(moved.to_str().unwrap()).exit(3);
+    let deps = StandIn::new(d.path(), "deps").answers(actions).install().unwrap();
+    let log = |line: &str| {
+        if line.contains("here") {
+            std::fs::rename(&file, &moved).unwrap();
+        }
+    };
+    let cmd = paddock_proc::command(deps.program());
+    let why = super::run_followed(cmd, &file, "`deps`", &AtomicBool::new(false), &log).unwrap_err();
     assert!(why.contains("ended with") && why.contains("what it wrote is not known"), "{why}");
 }
 
