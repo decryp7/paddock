@@ -6,7 +6,7 @@
 pub mod failure;
 pub mod not_measured;
 #[cfg(test)]
-mod sample;
+pub(super) mod sample;
 
 use super::model::Micros;
 use crate::shown::{Known, Shown, moment, said};

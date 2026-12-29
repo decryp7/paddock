@@ -11,7 +11,8 @@
 //! - [`log`] is what a run printed, why it is red and what its steps started; [`programs`] reads the launcher's records for it, and
 //!   `machines` puts all machines of a run side by side at the time a test failed.
 //! - [`watch`] is what runs now, on this machine and in the CI.
-//! - [`report`] is what a run's page and its file for programs say: the types only, one for each section.
+//! - [`report`] is what a run's page and its file for programs say: the types only, one for each section. [`page`] draws it, and
+//!   [`report_file`] is the file.
 //! - [`crate::run_settings`] reads `docs/runs.toml`: what is recorded of the programs a step runs, the judge's limits and each program's kind and
 //!   what [`why`] needs to know of the CI's jobs and logs.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
@@ -28,6 +29,7 @@ pub mod needs;
 pub mod page;
 pub mod programs;
 pub mod report;
+pub mod report_file;
 pub mod reused;
 #[cfg(test)]
 mod sample_tests;

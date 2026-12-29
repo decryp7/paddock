@@ -12,6 +12,8 @@ use paddock_run::mask::Secrets;
 
 /// The box takes at most this many bytes of the page while a smaller form of it is left ([`FORMS`]).
 const MOST: usize = 160 << 10;
+/// The words of so many failed tests of a job are kept and shown; of the others the name says enough.
+const WHOLE: usize = 20;
 /// So many times at which tests failed are shown with their machines.
 const TIMES: usize = 3;
 
@@ -88,16 +90,21 @@ fn failure(j: &RedJob, job: JobAt, machines: Result<&[AtRed], &str>, secrets: &S
 }
 
 fn tests(j: &RedJob, secrets: &Secrets) -> Tests {
-    let failed = |t: &String| {
+    let failed = |(i, t): (usize, &String)| {
         // `<binary> <test>`: a panic names the test alone.
         let said = j.said.get(t.rsplit(' ').next().unwrap_or(t));
+        let said = said.into_iter().flatten().map(|l| log_text(secrets, l));
         FailedTest {
             name: safe(secrets, t),
-            said: said.into_iter().flatten().map(|l| log_text(secrets, l)).collect(),
+            said: if i < WHOLE {
+                said.collect()
+            } else {
+                vec!["What it said is only in the log.".into()]
+            },
         }
     };
     Tests {
-        failed: j.failed.iter().map(failed).collect(),
+        failed: j.failed.iter().enumerate().map(failed).collect(),
         flaky: j.flaky.iter().map(|t| safe(secrets, t)).collect(),
         more: j.tests_cut.as_deref().map(|why| log_text(secrets, why)),
     }
@@ -173,7 +180,7 @@ struct Form {
 /// its step, its error and its log, so none is ever left out.
 const FORMS: [Form; 4] = [
     Form {
-        whole: 20,
+        whole: WHOLE,
         names: 200,
         rest: true,
     },
