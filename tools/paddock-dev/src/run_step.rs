@@ -101,15 +101,25 @@ pub fn around_at(cwd: &Path, top: Option<PathBuf>, env: &HashMap<String, String>
                 "run: the usual limits hold, and the judge only reports",
             )
         });
-    let below = |name: &str| dev_targets.as_ref().map(|d| d.join(name));
+    Around {
+        judge: own.as_ref().map(limits),
+        session_var: own.and_then(|s| s.session),
+        set,
+        ..folders(dev_targets.as_deref())
+    }
+}
+
+/// The folders of `run` alone, below the dev-targets folder, for a caller that starts no step.
+pub fn folders(dev_targets: Option<&Path>) -> Around {
+    let below = |name: &str| dev_targets.map(|d| d.join(name));
     Around {
         called: "./dev run".into(),
         state: below("run"),
         runs: below("runs"),
         earlier: below("throttle").into_iter().collect(),
-        judge: own.as_ref().map(limits),
-        session_var: own.and_then(|s| s.session),
-        set,
+        judge: None,
+        session_var: None,
+        set: Vec::new(),
         wait: Arc::default(),
     }
 }

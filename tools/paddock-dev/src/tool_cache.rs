@@ -596,6 +596,7 @@ pub fn self_exe_of(exe: &Path) -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::NOBODY;
     use std::time::Duration;
 
     fn fake_tool(home: &Path, entry: &str, name: &str) -> PathBuf {
@@ -796,9 +797,9 @@ mod tests {
         std::fs::create_dir_all(&entry).unwrap();
         std::fs::create_dir_all(dir.path().join("0123456789abcdef0123456789abcdef01234567")).unwrap();
         let ns = Some(OWN);
-        let dead_in_entry = hold_name("a-tool", dead_pid(), Duration::from_secs(60), ns);
+        let dead_in_entry = hold_name("a-tool", NOBODY, Duration::from_secs(60), ns);
         let live_in_entry = hold_name("a-tool", std::process::id(), Duration::ZERO, ns);
-        let dead_flat = hold_name("paddock-dev", dead_pid(), Duration::from_secs(60), ns);
+        let dead_flat = hold_name("paddock-dev", NOBODY, Duration::from_secs(60), ns);
         touch_all(&entry, &[&dead_in_entry, &live_in_entry]);
         touch_all(dir.path(), &[&dead_flat]);
         let r = sweep_tree(
@@ -851,14 +852,6 @@ mod tests {
 
     const DAY: Duration = Duration::from_secs(24 * 3600);
 
-    /// The pid of a process that has run and been reaped: nothing holds it now.
-    fn dead_pid() -> u32 {
-        let mut c = paddock_testkit::TestCommand::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
-        let pid = c.id();
-        c.wait().unwrap();
-        pid
-    }
-
     /// A cache hit marks its entry folder as used now, on every OS (on Windows a plain `File::open` cannot open a folder).
     #[test]
     fn touch_renews_a_folders_time() {
@@ -885,7 +878,7 @@ mod tests {
     fn the_sweep_removes_a_hold_of_a_dead_run_keeps_a_live_one_and_counts_what_it_cannot_verify() {
         let dir = tempfile::tempdir().unwrap();
         let ns = Some(OWN);
-        let dead = hold_name("paddock-dev", dead_pid(), Duration::from_secs(60), ns);
+        let dead = hold_name("paddock-dev", NOBODY, Duration::from_secs(60), ns);
         // Made after this process started, as a hold is.
         let live = hold_name("a-tool", std::process::id(), Duration::ZERO, ns);
         // The pid of this process, but a hold made before this process started: the pid was handed on, so that run is gone.
@@ -934,7 +927,7 @@ mod tests {
     fn a_hold_of_another_namespace_or_without_one_goes_only_by_age_and_is_counted_apart() {
         let dir = tempfile::tempdir().unwrap();
         let other = format!("{OWN}f");
-        let pid = dead_pid();
+        let pid = NOBODY;
         let young = [
             hold_name("paddock-dev", pid, 6 * DAY, Some(&other)),
             hold_name("a-tool", pid, 6 * DAY, None),
@@ -996,7 +989,7 @@ mod tests {
     #[test]
     fn a_hold_whose_run_cannot_be_checked_stays_and_is_counted() {
         let dir = tempfile::tempdir().unwrap();
-        let name = hold_name("paddock-dev", dead_pid(), Duration::from_secs(60), Some(OWN));
+        let name = hold_name("paddock-dev", NOBODY, Duration::from_secs(60), Some(OWN));
         std::fs::write(dir.path().join(&name), "").unwrap();
         let r = sweep_tree(
             dir.path(),
@@ -1037,7 +1030,7 @@ mod tests {
         assert_eq!(compose_namespace(None, Some(INIT_PID_NS)), "0");
         assert_eq!(compose_namespace(Some("11111111-1111-1111-1111-111111111111"), None), "0");
         let dir = tempfile::tempdir().unwrap();
-        let name = hold_name("paddock-dev", dead_pid(), 2 * DAY, Some(&there));
+        let name = hold_name("paddock-dev", NOBODY, 2 * DAY, Some(&there));
         std::fs::write(dir.path().join(&name), "").unwrap();
         let r = sweep_tree(
             dir.path(),
@@ -1078,8 +1071,8 @@ mod tests {
     #[test]
     fn an_unreadable_own_id_never_judges_a_hold_by_pid_even_when_the_hold_names_the_same_zero() {
         let dir = tempfile::tempdir().unwrap();
-        let young = hold_name("paddock-dev", dead_pid(), 2 * DAY, Some("0"));
-        let old = hold_name("a-tool", dead_pid(), 8 * DAY, Some("0"));
+        let young = hold_name("paddock-dev", NOBODY, 2 * DAY, Some("0"));
+        let old = hold_name("a-tool", NOBODY, 8 * DAY, Some("0"));
         touch_all(dir.path(), &[&young, &old]);
         // A presence that calls every pid gone: any judgement by pid would remove the young hold.
         let r = sweep_tree(
@@ -1185,7 +1178,7 @@ mod tests {
             paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
         }
         let dir = tempfile::tempdir().unwrap();
-        let name = hold_name("paddock-dev", dead_pid(), Duration::from_secs(60), Some(OWN));
+        let name = hold_name("paddock-dev", NOBODY, Duration::from_secs(60), Some(OWN));
         touch_all(dir.path(), &[&name]);
         let shut = paddock_testkit::shut_folder(dir.path(), 0o500);
         let r = sweep_as_own(dir.path());

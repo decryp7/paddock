@@ -24,7 +24,7 @@ const NUMBER: &str = "CLAUDE_CODE_SESSION_ID";
 ///
 /// The session may have gone to another folder, one that is gone since or another repository, and `./dev` belongs to the folder it runs in. So
 /// the line goes to the project first, and there to the top of the checkout: a session may have begun in a folder below it. When it can't, it
-/// ends with 1, which stops no turn, and says so in a file of this person, because there is no project to keep it in.
+/// ends with 1, which stops no turn, and says why in a file of this person, because there is no project to keep it in.
 ///
 /// Every other error is kept with the project ([`super::folder::Folder::heard`]). All its windows share that file, and a watcher writes there
 /// for hours. So the line empties it, and everybody writes at its end. It is emptied by `true` and not by `:`, with which some shells end with 2
@@ -35,7 +35,8 @@ pub const LINE: &str = concat!(
     "d=\"${PADDOCK_PREPUSH_STATE:-$(git rev-parse --path-format=absolute --git-common-dir)/paddock-pre-push}/next\"; } 2>/dev/null || ",
     "{ h=\"${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}\"; mkdir -p \"$h\"; ",
     // says-none: the shell line says that the project was not found.
-    "echo \"$(date '+%d %b %H:%M'): no project is at CLAUDE_PROJECT_DIR, which is '$p'\" >\"$h/next-hook.err\"; exit 1; }; ",
+    "echo \"$(date '+%d %b %H:%M'): no project is at CLAUDE_PROJECT_DIR, which is '$p': $(cd \"$p/\" 2>&1 && git rev-parse --show-toplevel 2>&1)\" ",
+    ">\"$h/next-hook.err\"; exit 1; }; ",
     "mkdir -p \"$d\"; e=\"$d/hook.err\"; true >\"$e\"; ",
     "t=$(./dev next hook --at \"$at\" --shell \"$s\" 2>>\"$e\"); ",
     "case \"$?:$t\" in \"93:From the devkit: \"*) printf '%s\\n' \"$t\" >&2; exit 2;; 0:*) exit 0;; *) exit 1;; esac",
@@ -192,6 +193,14 @@ pub fn between(of: Process, shell: u32, at: i64) -> Fact<Vec<ProcessId>> {
     Fact::Is(found)
 }
 
+/// `held`, asked once more while it is not known: what couldn't be read once may be readable by now.
+pub fn ask_again<T>(held: &mut Fact<T>, ask: impl FnOnce() -> Fact<T>) -> &Fact<T> {
+    if let Fact::NotKnown(_) = held {
+        *held = ask();
+    }
+    held
+}
+
 /// Whether all of `them` still run.
 pub fn all_run(them: &[ProcessId]) -> Fact<bool> {
     let mut unsure = None;
@@ -219,6 +228,14 @@ mod tests {
         let nobody = Process { pid: u32::MAX, started: 1 };
         assert_eq!(between(nobody, own, began), Fact::Is(vec![me]));
         assert_eq!(between(nobody, own, began - 10), Fact::HasNone);
+    }
+
+    #[test]
+    fn what_was_not_known_once_is_asked_again() {
+        let mut held = Fact::NotKnown("busy");
+        assert_eq!(*ask_again(&mut held, || Fact::NotKnown("busy still")), Fact::NotKnown("busy still"));
+        assert_eq!(*ask_again(&mut held, || Fact::Is(3)), Fact::Is(3));
+        assert_eq!(*ask_again(&mut held, || panic!("it is known")), Fact::Is(3));
     }
 
     /// The harness may have begun something that all sessions share, so only the question itself is ended.

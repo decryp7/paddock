@@ -977,6 +977,7 @@ mod tests {
         let repo = Repo {
             common_dir: outside.join(".git"),
             primary: outside,
+            look: None,
         };
         let said = delete_branch(&repo, "sync/a", "0").unwrap_err();
         assert!(said.contains("is outside the temp folder"), "{said}");

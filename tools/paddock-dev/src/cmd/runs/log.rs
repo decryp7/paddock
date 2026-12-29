@@ -90,6 +90,15 @@ pub(in crate::cmd) fn config() -> paddock_run::config::Config {
     paddock_run::boot::config(&crate::run_step::around(&cwd, &env)).0
 }
 
+/// The folder of the logs for whoever has the repository already and starts no step.
+pub(in crate::cmd) fn runs_dir_of(repo: &crate::worktree::git::Repo) -> std::path::PathBuf {
+    let read = crate::kept_names::For::Reading("the logs of the commands that run");
+    // conformance: dropped-error — `run` itself then keeps its logs in the user's own folder, which is what this gives
+    let dev_targets = crate::places::dev_targets_in(read, repo, &|k| crate::process_env::var(k)).ok();
+    let around = crate::run_step::folders(dev_targets.as_deref());
+    paddock_run::boot::config(&around).0.runs_dir()
+}
+
 fn landing(a: &Args, id: &str) -> Result<Report, CliError> {
     if a.errors || a.program || a.warnings || a.follow || !a.job.is_empty() {
         return Err(

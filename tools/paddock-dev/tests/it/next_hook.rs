@@ -358,10 +358,7 @@ fn a_watcher_whose_shell_is_gone_before_it_looks_does_not_begin() {
 #[test]
 fn an_overview_comes_also_when_the_session_is_gone() {
     let mut rig = Rig::new();
-    let mut ended = TestCommand::new("git").arg("--version").stdout(Stdio::null()).spawn().unwrap();
-    rig.pid = ended.id();
-    ended.wait().unwrap();
-    drop(ended);
+    rig.pid = crate::NOBODY;
     let page = rig.next(&[]);
     assert!(
         page.contains("WATCHER  watches nobody") && page.contains("This session is not watched: the process"),
@@ -391,8 +388,10 @@ fn what_is_not_the_sessions_own_turn_takes_no_place() {
     rig.git(&main, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
     std::fs::remove_file(rig.side("state/next/place.json")).unwrap();
     rig.listed(&tree, "idle");
+    // The page shows the last line, which says why nobody is watched. A window that isn't meant leaves it there.
+    let before = rig.log();
     rig.done(&input("Stop", "")).is(0, "");
-    assert!(rig.free());
+    assert!(rig.free() && rig.log() == before, "{}", rig.log());
     let no = rig.next(&["--here"]);
     assert!(no.contains("only a window in the main checkout can be watched"), "{no}");
     let quiet = rig.next(&[]);
@@ -407,6 +406,36 @@ fn what_is_not_the_sessions_own_turn_takes_no_place() {
     assert!(rig.free());
     shell.kill().unwrap();
     rig.logged("ends: the harness ended the hook");
+}
+
+/// A look comes every minute. This one has an entry in building, its checkout and every setting to read.
+#[cfg(unix)]
+#[test]
+fn a_look_asks_git_each_question_once() {
+    let rig = Rig::new();
+    ok(&rig.at, &["roadmap", "add", "Tables for 2027", "--next"]);
+    ok(&rig.at, &["roadmap", "start", "1", "--branch", "tables-2027"]);
+    crate::next::silent_for_two_hours(&rig.at, "tables-2027");
+    rig.git(&rig.at, &["config", "devkit.hasno", "landing, nightly"]);
+    let (bin, asked) = (rig.side("counts"), rig.side("asked.txt"));
+    std::fs::create_dir(&bin).unwrap();
+    let exec = TestCommand::new("git").arg("--exec-path").output().unwrap();
+    let real = format!("{}/git", String::from_utf8_lossy(&exec.stdout).trim());
+    let body = format!("#!/bin/sh\necho \"$*\" >> '{}'\nexec '{real}' \"$@\"\n", asked.display());
+    paddock_testkit::exe::write_program(bin.join("git"), body.as_bytes()).unwrap();
+    let mut dev = crate::dev_bin::command();
+    let out = rig.in_session(dev.arg("next")).path_first(&bin).output().unwrap();
+    let page = String::from_utf8_lossy(&out.stdout);
+    assert!(page.contains("STAND STILL"), "{page} {}", String::from_utf8_lossy(&out.stderr));
+    let asked = std::fs::read_to_string(asked).unwrap();
+    let mut each: Vec<&str> = asked.lines().collect();
+    each.sort_unstable();
+    let twice: Vec<_> = each.windows(2).filter(|two| two[0] == two[1]).collect();
+    assert!(
+        twice.is_empty() && each.len() <= 12,
+        "{} questions, twice: {twice:#?}\n{asked}",
+        each.len()
+    );
 }
 
 /// Where the session works now says nothing about the project. `./dev` runs in the project, whose folder may have spaces in its name.
@@ -447,13 +476,13 @@ fn the_line_goes_to_the_project_first() {
     // It stops no turn, and the next look says it.
     let nowhere = rig.side("nowhere");
     let no_checkout = rig.side("home");
-    let rows: [(Option<&Path>, &str); 4] = [
-        (None, "''"),
-        (Some(Path::new("")), "''"),
-        (Some(&nowhere), "nowhere'"),
-        (Some(&no_checkout), "home'"),
+    let rows: [(Option<&Path>, &str, &str); 4] = [
+        (None, "'': ", "not a git repository"),
+        (Some(Path::new("")), "'': ", "not a git repository"),
+        (Some(&nowhere), "nowhere': ", "cd: "),
+        (Some(&no_checkout), "home': ", "not a git repository"),
     ];
-    for (value, shown) in rows {
+    for (value, shown, why) in rows {
         let odd = |sh: &mut TestCommand| {
             match value {
                 Some(value) => sh.env("CLAUDE_PROJECT_DIR", value),
@@ -463,7 +492,7 @@ fn the_line_goes_to_the_project_first() {
         said(rig.hook_from("", odd, "")).is(1, "");
         let next = rig.next(&[]);
         assert!(
-            next.contains("no project is at CLAUDE_PROJECT_DIR") && next.contains(shown),
+            next.contains("no project is at CLAUDE_PROJECT_DIR") && next.contains(shown) && next.contains(why),
             "{next}"
         );
     }
@@ -723,10 +752,35 @@ fn the_page_shows_what_the_running_watcher_said_last() {
     let mut text = std::fs::read_to_string(&log).unwrap();
     text.push_str("2026-12-29T00:00:00Z [1] ends: a newer watcher took over\n");
     std::fs::write(&log, text).unwrap();
+    // Nor is a hook that found no project somewhere else.
+    std::fs::create_dir_all(rig.side("home")).unwrap();
+    std::fs::write(rig.side("home/next-hook.err"), "no project: elsewhere\n").unwrap();
     let page = rig.next(&[]);
+    assert!(!page.contains("elsewhere"), "{page}");
     assert!(page.contains("begins to watch") && !page.contains("a newer watcher"), "{page}");
     said(rig.hook(&input("Interrupt", r#", "source": "user""#))).is(0, "");
     said(hook).is(0, "");
     let page = rig.next(&[]);
     assert!(!page.contains("begins to watch"), "{page}");
+    // Now nobody is watched, but a hook ran here after that error. The next one is newer.
+    assert!(!page.contains("elsewhere"), "{page}");
+    std::fs::write(rig.side("home/next-hook.err"), "no project: elsewhere\n").unwrap();
+    let page = rig.next(&[]);
+    assert!(page.contains("last said: no project: elsewhere"), "{page}");
+}
+
+/// The settings may still hold a line from before. Its watcher could not hear the end of its shell.
+#[test]
+fn a_line_that_does_not_name_its_shell_is_refused_with_the_next_step() {
+    let rig = Rig::new();
+    let mut dev = crate::dev_bin::command();
+    rig.in_session(dev.args(["next", "hook", "--at", "1"]));
+    let end = said(rig.heard(&mut dev, &input("Stop", "")));
+    assert!(
+        end.code == Some(1) && end.err.contains("./dev next settings"),
+        "{:?} {}",
+        end.code,
+        end.err
+    );
+    assert!(rig.free());
 }

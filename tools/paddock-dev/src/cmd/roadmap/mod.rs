@@ -318,7 +318,11 @@ pub(crate) struct Here {
 impl Here {
     /// The repository of the current folder and its roadmap.
     pub(crate) fn open() -> Result<Here, CliError> {
-        let repo = repo()?;
+        Here::in_repo(repo()?)
+    }
+
+    /// The roadmap of `repo`.
+    pub(crate) fn in_repo(repo: Repo) -> Result<Here, CliError> {
         let store = own::find(&repo)?.ok_or_else(|| {
             CliError::failure("This repository has no roadmap.").with_hint(format!(
                 "Make one with `./dev roadmap init`, or set `git config {} <folder>`.",
@@ -517,7 +521,7 @@ pub(super) fn with_unread(text: String, unread: &[String]) -> String {
 }
 
 /// The repository the command runs in.
-pub(super) fn repo() -> Result<Repo, CliError> {
+pub(crate) fn repo() -> Result<Repo, CliError> {
     let cwd = std::env::current_dir().map_err(|e| CliError::failure(format!("The current folder cannot be read: {e}.")))?;
     Repo::discover(&cwd).map_err(|e| CliError::failure(e.to_string()).with_hint("Run it inside the repository."))
 }

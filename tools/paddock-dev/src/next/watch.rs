@@ -294,6 +294,8 @@ impl One<'_> {
 
     /// Whether the session may be woken now, asked right before it: whatever was seen a moment ago may have changed.
     fn may(&self) -> Result<(), String> {
+        // It may take 10 seconds, in which a person can press Esc. So all the rest is read after it.
+        let open = self.world.may_wake();
         let around = around(self.folder, self.world);
         let anew = Watcher {
             looked: None,
@@ -308,7 +310,7 @@ impl One<'_> {
         let asks = [
             (around.session, "the session is gone"),
             (around.hook, "the harness ended the hook"),
-            (self.world.may_wake(), "a question or a permission is open in the session"),
+            (open, "a question or a permission is open in the session"),
         ];
         for (fact, no) in asks {
             match fact {

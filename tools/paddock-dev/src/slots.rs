@@ -699,15 +699,7 @@ mod tests {
     fn the_lifeline_is_alive_while_its_process_runs_and_absent_means_always() {
         assert!(lifeline(None)(), "no lifeline: the other ends decide");
         assert!(lifeline(Some(std::process::id()))(), "this test process runs");
-        // A child that ran and was reaped: its pid names nobody now (a new process would need the pid space to wrap meanwhile).
-        let mut done = paddock_proc::command(if cfg!(windows) { "cmd" } else { "true" });
-        if cfg!(windows) {
-            done.args(["/C", "exit"]);
-        }
-        let mut child = done.spawn().unwrap();
-        let pid = child.id();
-        child.wait().unwrap();
-        assert!(!lifeline(Some(pid))(), "a pid nobody holds: the starter is gone");
+        assert!(!lifeline(Some(crate::NOBODY))(), "a pid nobody holds: the starter is gone");
     }
 
     #[test]

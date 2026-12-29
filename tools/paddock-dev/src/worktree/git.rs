@@ -18,6 +18,8 @@ pub struct Repo {
     pub common_dir: PathBuf,
     /// The primary checkout: the folder that holds `common_dir`.
     pub primary: PathBuf,
+    /// The answers of one look ([`Repo::for_one_look`]).
+    pub look: Option<crate::git::Answers>,
 }
 
 impl Repo {
@@ -32,6 +34,7 @@ impl Repo {
         Ok(Repo {
             common_dir: common,
             primary,
+            look: None,
         })
     }
 
@@ -84,7 +87,17 @@ impl Repo {
 
     /// Git in the primary checkout.
     pub fn git(&self) -> Git<'static> {
-        git_at(&self.primary)
+        let git = git_at(&self.primary);
+        match &self.look {
+            Some(answers) => git.in_a_look(answers.clone()),
+            None => git,
+        }
+    }
+
+    /// The same repository for one look: whatever its readers ask git twice, git is asked once ([`Git::in_a_look`]).
+    pub fn for_one_look(self) -> Repo {
+        let look = Some(crate::git::Answers::default());
+        Repo { look, ..self }
     }
 }
 

@@ -141,7 +141,7 @@ fn look(here: &Here, server: (&str, &str), silence: Silence, helpers: Fact<usize
     let place = Place {
         repo,
         sight: &here.sight,
-        runs: crate::cmd::runs::config().runs_dir(),
+        runs: crate::cmd::runs::runs_dir_of(&here.sight.machine.repo),
         server: Server {
             address: server.0.into(),
             repo: server.1.into(),
@@ -232,7 +232,15 @@ fn watched(
     let runs = held.and_then(|p| p.watcher).filter(|_| watcher == Fact::Is(true));
     // The hook's line writes there when it found no project, for all projects of this person. A watcher that runs has found its own.
     let lost = || crate::tool_cache::home(crate::kept_names::For::Reading("what the hook said last"), env);
-    let lost = || lost().and_then(|home| last_line(&home.join("next-hook.err"), ""));
+    let lost = || {
+        let lost = lost()?.join("next-hook.err");
+        // Nobody empties it. A hook that ran since then has emptied the file of its project.
+        if folder.nothing_heard_since(&lost)? {
+            last_line(&lost, "")
+        } else {
+            Ok(None)
+        }
+    };
     for line in [
         folder.last_line(runs),
         folder.heard(),
@@ -273,7 +281,7 @@ fn zoned(at: i64) -> Option<jiff::Zoned> {
 }
 
 fn execute(a: Args) -> Result<Report, CliError> {
-    let here = Here::open()?;
+    let here = Here::in_repo(crate::cmd::roadmap::repo()?.for_one_look())?;
     let repo = here.sight.machine.repo.clone();
     let env: HashMap<String, String> = crate::process_env::vars().collect();
     // A terminal that a session opened keeps the name of its process, also when that is gone. The overview is for a person too.
