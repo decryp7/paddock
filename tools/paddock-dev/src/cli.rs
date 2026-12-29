@@ -127,10 +127,18 @@ mod print_binary_tests {
         }
         use std::io::ErrorKind;
         let (green, red) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        std::fs::create_dir(red.path().join("scripts")).unwrap();
-        std::fs::write(red.path().join("scripts/a.sh"), "echo\n").unwrap();
+        for tree in [&green, &red] {
+            let write = |rel: &str, text: &str| {
+                let to = tree.path().join(rel);
+                std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+                std::fs::write(to, text).unwrap();
+            };
+            let listed = r#"{"allow": [{"path": "scripts/a.sh", "site": "tooling file", "reason": "baseline: ported later"}]}"#;
+            write(crate::check::c173::ALLOW, listed);
+            write("scripts/a.sh", "echo\n");
+        }
+        std::fs::write(red.path().join("scripts/new.sh"), "echo\n").unwrap();
         let at = |tree: &tempfile::TempDir| tree.path().to_str().unwrap().to_string();
-        let mut codes = std::collections::BTreeSet::new();
         for asked in [
             &["--help"][..],
             &["conformance", "list"],
@@ -148,13 +156,12 @@ mod print_binary_tests {
             let mut whole = Vec::new();
             let good = super::run(&asked, &mut whole, &mut Vec::new());
             assert!(!whole.is_empty(), "{asked:?}");
-            codes.insert(good);
+            assert_eq!(good, i32::from(asked.contains(&at(&red))), "{asked:?}");
             let (code, err) = run(ErrorKind::BrokenPipe);
             assert_eq!((code, err.contains("could not be written")), (good, false), "{asked:?}: {err}");
             let (code, err) = run(ErrorKind::StorageFull);
             assert!(code != 0 && err.contains("could not be written"), "{asked:?}: {code} {err}");
         }
-        assert_eq!(codes.len(), 2, "one of them did not pass: {codes:?}");
     }
 }
 

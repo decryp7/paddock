@@ -311,6 +311,24 @@ fn each_list_that_says_so_takes_a_revert() {
         git(dir, &["add", "."]);
         git(dir, &["commit", "-q", "--amend", "--no-edit"]);
         assert_eq!(growth_of(id, dir, false).len(), 1, "{id}: the control");
+        // A step of main whose list has another form is no answer, and its reader says why.
+        git(dir, &["checkout", "-q", "main"]);
+        let (broken, says) = match id {
+            "C53" => ("{}", "it lacks the list `sites`"),
+            "C202" => ("not_held = 1\n", "it lacks the list `not_held`"),
+            _ => ("{}", "has no `allow` array"),
+        };
+        write(dir, "g.txt", "x\n");
+        write(dir, "tools/paddock-dev/src/g.rs", "fn g() {}\n");
+        commit(broken, "another form");
+        commit(without, "repaired");
+        git(dir, &["checkout", "-q", "-b", "by-hand"]);
+        commit(&with.replace("\"f", "\"g"), "a new one by hand");
+        let found = growth_of(id, dir, false);
+        assert!(
+            found.len() == 1 && found[0].message.contains("not a list this tool reads") && found[0].message.contains(says),
+            "{id}: {found:?}"
+        );
     }
 }
 
