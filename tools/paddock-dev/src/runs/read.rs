@@ -42,7 +42,7 @@ pub fn report(c: &mut Client<'_>, place: Place<'_>, run: u64) -> Result<Report, 
 fn raw(c: &mut Client<'_>, place: Place<'_>, id: u64) -> Result<Raw, String> {
     let run = c.run(id)?.ok_or("the server has no such run")?;
     let jobs = in_order(c.run_jobs(id)?.ok_or("the server has no list of its jobs")?);
-    let title = c.commit_title(&run.head_sha);
+    let message = c.commit_message(&run.head_sha);
     let created = micros(&run.created_at);
     let own = match run.workflow().contains('/') {
         true => run.workflow().to_string(),
@@ -90,7 +90,7 @@ fn raw(c: &mut Client<'_>, place: Place<'_>, id: u64) -> Result<Raw, String> {
         near,
         logs,
         scope,
-        title,
+        message,
         secrets: place.secrets,
         now: place.now,
     })

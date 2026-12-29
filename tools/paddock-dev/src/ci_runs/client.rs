@@ -614,16 +614,16 @@ impl<'a> Client<'a> {
         }))
     }
 
-    /// The first line of a commit's message as the server has it: raw text, that goes onto a page only through [`crate::shown::safe`]. `Ok(None)` when the server has no such commit (404). An answer without a message is an error, never
-    /// an empty title.
-    pub fn commit_title(&mut self, sha: &str) -> Result<Option<String>, String> {
+    /// A commit's message as the server has it: raw text, that goes onto a page only through [`crate::shown::safe`]. `Ok(None)` when the server has no such commit (404). An answer without a message is an error, never
+    /// an empty message.
+    pub fn commit_message(&mut self, sha: &str) -> Result<Option<String>, String> {
         let url = self.commit_url(sha);
         let Some(commit) = self.retry(|c| c.http.get_json(&url, &c.token))? else {
             return Ok(None);
         };
-        let title = commit["commit"]["message"].as_str().and_then(|m| m.trim().lines().next());
-        title
-            .map(|t| Some(t.trim_end().to_string()))
+        let message = commit["commit"]["message"].as_str().map(str::trim).filter(|m| !m.is_empty());
+        message
+            .map(|m| Some(m.to_string()))
             .ok_or_else(|| format!("the server's answer for commit {sha} holds no message"))
     }
 
@@ -1325,22 +1325,21 @@ mod tests {
     }
 
     #[test]
-    fn a_commit_without_a_message_has_no_title_that_is_known() {
+    fn a_commit_without_a_message_has_none_that_is_known() {
         let mut f = Fake::default();
         let mut ask = |answer: Value| {
             f.json(&format!("{REPO}/git/commits/abc"), answer);
-            at(&mut f).commit_title("abc")
+            at(&mut f).commit_message("abc")
         };
         let said = |m: &str| json!({"sha": "abc", "commit": {"message": m}});
-        assert_eq!(ask(said("fix(ci): one line\n\nand why\n")), Ok(Some("fix(ci): one line".into())));
         assert_eq!(
-            ask(said("one line, written on Windows\r\n\r\nand why")),
-            Ok(Some("one line, written on Windows".into()))
+            ask(said("fix(ci): one line\n\nand why\n")),
+            Ok(Some("fix(ci): one line\n\nand why".into()))
         );
         for nothing in [said(""), said("\n \n"), json!({"sha": "abc"}), json!({"message": "maintenance"})] {
             assert!(ask(nothing).unwrap_err().contains("holds no message"));
         }
-        assert_eq!(at(&mut Fake::default()).commit_title("abc"), Ok(None));
+        assert_eq!(at(&mut Fake::default()).commit_message("abc"), Ok(None));
     }
 
     /// A list of `n` jobs, one a minute from minute 0, as the server pages it.

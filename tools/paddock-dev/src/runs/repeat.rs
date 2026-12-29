@@ -13,10 +13,21 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The tools of a job with their versions, or why they are not known.
 pub type Versions = Result<BTreeMap<String, Result<String, String>>, String>;
 
+/// The message of the commit that a run tested; `Ok(None)` when the server has no such commit.
+type Message<'a> = Result<Option<&'a str>, &'a str>;
+
 /// How to do `run` again. `red` says whether a job failed that counts, and `tools` are the machine and the versions of each job that ran.
-pub(super) fn of(run: &RunInfo, red: Result<bool, &str>, tools: Result<Vec<(&str, Versions)>, &str>, secrets: &Secrets) -> Repeat {
+pub(super) fn of(
+    run: &RunInfo,
+    red: Result<bool, &str>,
+    message: Message<'_>,
+    tools: Result<Vec<(&str, Versions)>, &str>,
+    secrets: &Secrets,
+) -> Repeat {
     Repeat {
-        command: command(run, red).map(|c| safe(secrets, &c)).map_err(|why| safe(secrets, &why)),
+        command: command(run, red, message)
+            .map(|c| safe(secrets, &c))
+            .map_err(|why| safe(secrets, &why)),
         tools: tools.map(|t| machines(t, secrets)).map_err(|why| safe(secrets, why)),
     }
 }
@@ -27,7 +38,7 @@ pub(super) fn ran_whole(run: &RunInfo) -> bool {
 }
 
 /// The command that does the same work on the branch as it is then. It has to be one that `./dev` takes: otherwise the reason why there is none.
-fn command(run: &RunInfo, red: Result<bool, &str>) -> Result<String, String> {
+fn command(run: &RunInfo, red: Result<bool, &str>, message: Message<'_>) -> Result<String, String> {
     let Some(tag) = DispatchTag::of_title(&run.title) else {
         return Err(match run.event.as_str() {
             "schedule" => "it was started by the clock, not by a command".into(),
@@ -50,7 +61,8 @@ fn command(run: &RunInfo, red: Result<bool, &str>) -> Result<String, String> {
     }
     if of_trial.is_some() {
         // It merges the newest main itself, and after a red trial it runs only what failed.
-        return Ok(format!("./dev ci dispatch {file} --trial {own} --onto origin/main --max 2h"));
+        let apps = switched_on(message)?;
+        return Ok(format!("./dev ci dispatch {file} --trial {own} --onto origin/main{apps} --max 2h"));
     }
     if role == Role::Landing {
         return Ok(format!("./dev land {own}"));
@@ -64,6 +76,20 @@ fn command(run: &RunInfo, red: Result<bool, &str>) -> Result<String, String> {
         RunKind::Part => return Err("it ran one part only, and does not say which".into()),
     };
     Ok(format!("./dev ci dispatch {file} --ref {own}{input} --max 2h"))
+}
+
+/// The option for the apps that a trial switched on, which only its commit names. A command without them would quietly test less.
+fn switched_on(message: Message<'_>) -> Result<String, String> {
+    let unknown = |why: &str| format!("which apps the trial switched on is not known: {why}");
+    let message = message.map_err(unknown)?.ok_or_else(|| unknown("the server has no such commit"))?;
+    let apps = trailers::trial_activated(message);
+    for app in &apps {
+        plain(app)?;
+    }
+    Ok(match apps.is_empty() {
+        true => String::new(),
+        false => format!(" --activate {}", apps.join(",")),
+    })
 }
 
 /// `word` as it may stand in a line that somebody pastes into a shell: a name with other characters could be a command of its own.
@@ -140,7 +166,7 @@ mod tests {
                 id: 14,
                 ..run(&title(kind), branch)
             };
-            command(&run, red)
+            command(&run, red, Ok(Some("Merge feat/a")))
         };
         let (full, member, since) = ((RunKind::Full, false), (RunKind::Member, false), (RunKind::Since(13), false));
         let line = |input: &str| Ok(format!("./dev ci dispatch ci.yml --ref feat/a{input} --max 2h"));
@@ -166,8 +192,25 @@ mod tests {
             path: "dyno-release.yml@refs/heads/feat/a".into(),
             ..run(&title(&full), "feat/a")
         };
-        let why = command(&release, Ok(false)).unwrap_err();
+        let why = command(&release, Ok(false), Ok(None)).unwrap_err();
         assert!(why.contains("dyno-release.yml") && why.contains("inputs"), "{why}");
+    }
+
+    #[test]
+    fn a_trials_command_switches_on_the_same_apps_or_there_is_none() {
+        let trial = run(&title(&(RunKind::Member, false)), "trial/feat/a");
+        let of = |message: Message<'_>| command(&trial, Ok(true), message);
+        let apps = |apps: &str| format!("Merge feat/a\n\n{}: {apps}", trailers::TRIAL_ACTIVATE);
+        let line = "./dev ci dispatch ci.yml --trial feat/a --onto origin/main --activate debrief,dyno --max 2h";
+        assert_eq!(of(Ok(Some(&apps("debrief,dyno")))), Ok(line.into()));
+        for (message, says) in [
+            (Err("no answer"), "is not known: no answer"),
+            (Ok(None), "has no such commit"),
+            (Ok(Some(apps("a;rm").as_str())), "can't stand in a command"),
+        ] {
+            let why = of(message).unwrap_err();
+            assert!(why.contains(says), "{why}");
+        }
     }
 
     #[test]
@@ -181,7 +224,7 @@ mod tests {
                 event: event.into(),
                 ..run("a commit", "main")
             };
-            assert!(command(&run, Ok(false)).unwrap_err().contains(says), "{event}");
+            assert!(command(&run, Ok(false), Ok(None)).unwrap_err().contains(says), "{event}");
         }
     }
 
@@ -189,7 +232,7 @@ mod tests {
     fn a_name_that_a_shell_would_read_as_more_gives_no_command() {
         for branch in ["a;rm", "a$(id)", "a`id`", "a'b", "a b", "a&b", "a|b", "-a", ""] {
             let title = title(&(RunKind::Full, false));
-            assert!(command(&run(&title, branch), Ok(false)).is_err(), "{branch}");
+            assert!(command(&run(&title, branch), Ok(false), Ok(None)).is_err(), "{branch}");
         }
     }
 

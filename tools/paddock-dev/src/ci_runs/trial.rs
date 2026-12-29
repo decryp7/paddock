@@ -223,7 +223,7 @@ pub fn prepare_with(g: &ToolClone, t: &Trial) -> Result<Outcome, String> {
     }
     let mut extra = Vec::new();
     if !activate.is_empty() {
-        extra.push(format!("Paddock-Trial-Activate: {}", activate.join(",")));
+        extra.push(format!("{}: {}", crate::trailers::TRIAL_ACTIVATE, activate.join(",")));
     }
     let spec = crate::merge_check::tool_merge::Spec {
         what: "trial",

@@ -128,13 +128,18 @@ fn a_run_that_passed_says_where_its_time_went() {
 #[test]
 fn a_run_that_failed_ends_its_chain_at_the_first_failure() {
     let mut f = server(FAILED, |_| {});
+    // The message of the commit that the run tested.
+    let message = "Merge feat/no-clock-gates (5a8c770cb) into trial of origin/main\n\nPaddock-Member: feat/no-clock-gates\n\
+                   Paddock-Sync-Sha: 5a8c770cbdcdb2651f4bd82411fb6f83100ab283\nPaddock-Trial-Activate: dyno,pitcrew,pitwall,spotter\n";
+    let url = format!("{API}/git/commits/c42adc27cdca27851369f6c906a549b3a486096c");
+    f.json(&url, json!({"commit": {"message": message}}));
     let r = ask(&mut f, FAILED);
     assert_eq!(r.outcome(), RunOutcome::Other(Outcome::Failed));
     // It is a trial: its plan needs everything, and only its log names the commit that it was compared with.
     assert_eq!(r.run.compared_with, Err("its plan names no commit that it compared with".into()));
     assert_eq!(
         r.repeat.as_ref().unwrap().command.as_ref().unwrap().as_str(),
-        "./dev ci dispatch ci.yml --trial feat/no-clock-gates --onto origin/main --max 2h"
+        "./dev ci dispatch ci.yml --trial feat/no-clock-gates --onto origin/main --activate dyno,pitcrew,pitwall,spotter --max 2h"
     );
     let tests = r.failures.as_ref().unwrap().iter().map(|f| f.tests.as_ref().unwrap());
     let flaky: Vec<&FailedTest> = tests.flat_map(|t| &t.flaky).collect();

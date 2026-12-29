@@ -177,6 +177,7 @@ fn next(f: &Failure, job: &Job) -> Html {
         None => ("on your own machine", ""),
     };
     let fault = f.machine_fault.as_ref().ok().and_then(Option::as_ref);
+    // conformance: dropped-error — why the first error is not known stands in the box above this sentence
     let cut = f.tests.as_ref().map_or(true, |t| t.more.is_some()) && !matches!(f.error, Ok(Error::Why(_)));
     match (f.todo, fault) {
         (ToDo::Test, _) if failed == 0 && flaky > 0 => {

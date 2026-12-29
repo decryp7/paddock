@@ -51,7 +51,7 @@ pub(super) struct Raw {
     /// What its plan chose; `None` when it kept none.
     pub scope: Result<Option<Declared>, String>,
     /// The first line of the commit; `None` when the server has no such commit.
-    pub title: Result<Option<String>, String>,
+    pub message: Result<Option<String>, String>,
     /// What must not be shown.
     pub secrets: Secrets,
     /// When the server was asked.
@@ -200,8 +200,8 @@ impl<'a> Facts<'a> {
             url: self.safe(&self.raw.url),
             workflow: self.safe(r.workflow().rsplit('/').next().unwrap_or_default()),
             role: crate::ci_runs::role::of_run(r),
-            title: match &self.raw.title {
-                Ok(Some(title)) => match self.safe(title) {
+            title: match &self.raw.message {
+                Ok(Some(message)) => match self.safe(message.lines().next().unwrap_or_default()) {
                     shown if shown.as_str().trim().is_empty() => Err("it is empty, or has only characters that nobody sees".into()),
                     shown => Ok(shown),
                 },
@@ -614,6 +614,7 @@ impl<'a> Facts<'a> {
         repeat::of(
             &self.raw.run,
             red.map_err(String::as_str),
+            self.raw.message.as_ref().map(Option::as_deref).map_err(String::as_str),
             tools.map_err(String::as_str),
             &self.raw.secrets,
         )
