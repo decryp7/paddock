@@ -101,6 +101,10 @@ fn build(b: &Path, _: &Path) {
     // The work came back, and went again: what counts is how it ends.
     start(b, "reland-undone", "reland");
     git(b, &["revert", "--no-edit", "HEAD"]);
+    // The work came back, and the branch goes on and takes its file away itself.
+    start(b, "reland-changed", "reland");
+    git(b, &["rm", "-q", "x.txt"]);
+    git(b, &["commit", "-q", "-m", "feat: x goes, on purpose"]);
     // A side branch undoes the merge, and the branch that made it takes the side branch in.
     start(b, "off", "pre");
     git(b, &["revert", "-m", "1", "--no-edit", "HEAD"]);
@@ -410,6 +414,14 @@ const SHAPES: &[Shape] = &[
         1,
         false,
         "the work came back and went again",
+    ),
+    shape(
+        "reland-changed",
+        "main",
+        &["pre", "lost"],
+        0,
+        false,
+        "the undo was undone, and what the branch does with the work afterwards is its own",
     ),
     shape("never", "main", &["never"], 0, false, "the branch never had the work"),
     shape(
