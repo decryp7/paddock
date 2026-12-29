@@ -142,9 +142,12 @@ fn of_placed_error(lines: &[&str], at: usize) -> bool {
     })
 }
 
+/// The lines at which a job goes over to other work, for the times of a run's page: groups, what `./dev` says of its waits and builds, a build.
+const WORK: &str = r"^(::group::|nextest-args: |dev: (another run is|waited|waiting,|built) )";
+
 /// The lines of a job log that the nextest reader needs (`Job:` key, `Starting`, a test's end, `Summary`, errors, the line before a runner exit line), and the
 /// stress reader of `ci run-test` ([`super::run_test::read_stress`]: a test's pass in a stress iteration, `PASS [..] [i/N]`, and a panic with its
-/// message, the next line that is not empty), scrubbed as the
+/// message, the next line that is not empty), and the lines that say what the job did when ([`WORK`]), scrubbed as the
 /// API answers are: the server and owner names ([`rename`]), runner and disk names, and the user folder of a home path.
 pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
     let keep = regex::Regex::new(&format!(
@@ -153,6 +156,12 @@ pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
     ));
     // conformance: dropped-error — the pattern is fixed, and the tests of this function are red when it is none
     let Ok(keep) = keep else { return String::new() };
+    // These patterns are fixed too.
+    let (Ok(work), Ok(tests)) = (regex::Regex::new(WORK), regex::Regex::new(r"^\s+Starting \d+ tests?")) else {
+        return String::new();
+    };
+    // Whether a line of this build is kept already: a build prints hundreds, and the first one says when it began.
+    let mut builds = false;
     // (pattern, replacement), in order. Runner work folders name the runner and the disk: `/Volumes/<disk>/gitea-runners/<runner>`;
     // any other folder on a named disk (the CI home `/Volumes/<disk>/ci/home/...`) names the disk too. Home folders name the user:
     // `/Users/<name>` (macOS), `/home/<name>` (Linux), `C:\Users\<name>` and `C:/Users/<name>` (Windows, also JSON-escaped). A
@@ -194,8 +203,17 @@ pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
             .find(|p| !plain(p).trim().is_empty())
             .is_some_and(|p| plain(p).contains("panicked at "))
             && !plain(l).trim().is_empty();
+        let line = plain(l);
+        let turns = work.is_match(&line);
+        if turns || tests.is_match(&line) {
+            builds = false;
+        }
+        let begins_build = !builds && line.trim_start().starts_with("Compiling ") && line.starts_with(' ');
+        builds |= begins_build;
         if before_exit
             || after_panic
+            || turns
+            || begins_build
             || keep.is_match(&plain(l))
             || crate::nextest_log::is_problem_line(&plain(l))
             || crate::ci_runs::logfind::reads(&plain(l))
