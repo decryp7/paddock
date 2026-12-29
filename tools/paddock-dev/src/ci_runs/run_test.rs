@@ -8,7 +8,7 @@
 //! through the same setup actions as `ci.yml`'s test jobs (job isolation, kept clone, build folder, setup-rust, host-tools) and the
 //! same hang guard (the workspace's nextest `ci` profile with its slow-timeouts), and uploads the results as [`ARTIFACT`].
 //!
-//! The pieces are reused, never copied (ER-22): the dispatch is [`crate::queue::real::dispatch_held`] (the runner-busy guard of
+//! The pieces are reused, never copied (ER-22): the dispatch is [`crate::ci_runs::held_dispatch::dispatch_held`] (the runner-busy guard of
 //! `ci dispatch`, the `dispatch_id` token and the run found by that token: the handle held, ER-51), the wait is
 //! [`crate::wait::CiRunProbe`] under the one `--max`, the jobs and logs are read through [`super::client::Client`], and a failed step's
 //! first error is [`super::step_log::first_error`]. The server and the repository are the `ci` commands' `--server` and `--repo`
@@ -1294,7 +1294,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
         }
     }
     left(&begun.clock, "the dispatch")?;
-    let d = crate::queue::real::HeldDispatch {
+    let d = crate::ci_runs::held_dispatch::HeldDispatch {
         target: super::dispatch::Target {
             server: &a.server,
             repo: &a.repo,
@@ -1306,7 +1306,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
     };
     let mut reach = crate::health::CurlReach;
     let mut health = crate::health::Health::new(crate::health::real_services(&a.server, "run-test", false), &mut reach);
-    let sent = crate::queue::real::dispatch_held(
+    let sent = crate::ci_runs::held_dispatch::dispatch_held(
         &mut begun.http,
         &d,
         WORKFLOW,
@@ -1316,16 +1316,16 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
         &mut std::io::stderr(),
     );
     let run = match sent {
-        Ok(crate::queue::ports::Sent::Yes { run }) => run,
-        Ok(crate::queue::ports::Sent::Busy(why)) => {
+        Ok(crate::ci_runs::held_dispatch::Sent::Yes { run }) => run,
+        Ok(crate::ci_runs::held_dispatch::Sent::Busy(why)) => {
             end("not dispatched");
             return Err(CliError::failure(format!("not dispatched: {why}.")).with_hint("Run it again later or with a longer --max."));
         }
-        Ok(crate::queue::ports::Sent::Refused { why, .. }) => {
+        Ok(crate::ci_runs::held_dispatch::Sent::Refused { why, .. }) => {
             end("not dispatched");
             return Err(CliError::refused(format!("not dispatched: {why}")).with_hint(hint));
         }
-        Ok(crate::queue::ports::Sent::Lost(why)) => {
+        Ok(crate::ci_runs::held_dispatch::Sent::Lost(why)) => {
             end("not measured");
             return Err(crate::ci_runs::dispatch::perhaps_sent(&why));
         }

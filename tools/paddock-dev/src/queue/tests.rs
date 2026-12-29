@@ -3,9 +3,10 @@
 //! queue's checkout and an author's checkout) and a scripted CI and gates. No real server, no network (ER-14).
 
 use super::ports::*;
-use super::real::{self, GitTrain, GiteaLedger, MergeCheckFn};
+use super::real::{self, GiteaLedger};
 use super::tick::inputs_for;
 use super::tick::{Env, Ports, Tick, tick};
+use crate::ci_runs::tool_clone::{MergeCheckFn, ToolClone};
 use crate::ci_runs::verdict::Verdict;
 use crate::pr::fake::FakeGitea;
 use crate::pr::gitea::{Api, Pull};
@@ -13,7 +14,6 @@ use crate::pr::labels;
 use paddock_testkit::TestCommand;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = crate::git_env::git()
@@ -103,7 +103,7 @@ impl Repos {
 
 /// The real git adapter with the planner's answer replaced by a table (the planner needs the whole repository).
 struct TestTrain {
-    inner: GitTrain,
+    inner: ToolClone,
     reach: BTreeMap<String, BTreeSet<String>>,
     workflows: Vec<String>,
 }
@@ -269,7 +269,7 @@ fn no_reach(_: &Path, _: &str, _: &str) -> Result<serde_json::Value, String> {
 /// The merge check of a scenario that is not about the merge check: every merge is clean. The real check runs about 25 git
 /// children per merge, a third of a scenario's git calls, and a git child cost 0.11 to 0.15 s on the Windows runner (runs 8054,
 /// 8110), which took scenarios to nextest's 60 s limit; its own tests (`merge_check`) cover it, and
-/// `one_green_pull_request_is_built_dispatched_and_landed`, the conflict test and every `GitTrain::open` scenario still run the
+/// `one_green_pull_request_is_built_dispatched_and_landed`, the conflict test and every `ToolClone::open` scenario still run the
 /// real one through the queue (docs/benchmarks.md, "Queue scenario tests: git children per test").
 fn no_answers(_: &Path, _: &str) -> Result<Vec<String>, String> {
     Ok(Vec::new())
@@ -290,14 +290,14 @@ struct World {
     merge_check: MergeCheckFn,
     /// The train's reader of a merge's own answers: [`no_answers`] unless the test is about them (the real one costs git children as
     /// the merge check does).
-    answers: real::AnswersFn,
+    answers: crate::ci_runs::tool_clone::AnswersFn,
     on_read: Option<fn(usize, &mut Vec<Pull>)>,
     /// The ledger refuses comments.
     fail_comment: bool,
-    /// Run the tick on a real `GitTrain::open` (its own clone under this folder) instead of the table-driven one.
+    /// Run the tick on a real `ToolClone::open` (its own clone under this folder) instead of the table-driven one.
     real_train: Option<PathBuf>,
     /// The planner of the real train.
-    planner: real::PlannerFn,
+    planner: crate::ci_runs::tool_clone::PlannerFn,
 }
 
 impl World {
@@ -398,7 +398,7 @@ impl World {
             };
             let mut table = TestTrain {
                 inner: {
-                    let mut g = GitTrain::for_clone(self.repos.queue.clone(), self.repos.origin.to_str().unwrap());
+                    let mut g = ToolClone::for_clone(self.repos.queue.clone(), self.repos.origin.to_str().unwrap());
                     g.merge_check = self.merge_check;
                     g.answers = self.answers;
                     g
@@ -407,7 +407,7 @@ impl World {
                 workflows: self.workflows.clone(),
             };
             let mut real = self.real_train.as_ref().map(|scratch| {
-                let mut g = GitTrain::open(self.repos.origin.to_str().unwrap(), scratch, None, false, true).unwrap();
+                let mut g = ToolClone::open(self.repos.origin.to_str().unwrap(), scratch, None, false, true).unwrap();
                 g.planner = self.planner;
                 g
             });
@@ -1217,43 +1217,6 @@ fn the_inputs_of_each_workflow_are_the_ones_it_declares() {
     );
 }
 
-// ---- the token stays away from PR code -------------------------------------------------------------------------------------------
-
-#[test]
-fn a_gate_subprocess_sees_no_token_and_no_git_credentials() {
-    let gone = [
-        "GITEA_TOKEN",
-        "QUEUE_BOT_TOKEN",
-        "GIT_ASKPASS",
-        "GIT_CONFIG_KEY_0",
-        "GIT_CONFIG_VALUE_0",
-        "NPM_AUTH_THING",
-        "MY_SECRET",
-        "RUNNER_PASSWORD",
-        "GITHUB_TOKEN",
-    ];
-    let mut parent: Vec<String> = gone.iter().map(|s| s.to_string()).collect();
-    parent.extend(["PATH".to_string(), "HOME".to_string()]);
-    let mut cmd = paddock_proc::command("true");
-    real::scrub(&mut cmd, &parent);
-    let envs: BTreeMap<String, Option<String>> = cmd
-        .get_envs()
-        .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
-        .collect();
-    for name in gone {
-        assert_eq!(envs.get(name), Some(&None), "{name} must be removed from the gate's environment");
-    }
-    assert!(
-        !envs.contains_key("PATH") && !envs.contains_key("HOME"),
-        "ordinary variables are left alone"
-    );
-    assert_eq!(envs.get("GIT_CONFIG_NOSYSTEM"), Some(&Some("1".into())));
-    assert!(
-        envs.get("GIT_CONFIG_GLOBAL").is_some_and(|v| v.is_some()),
-        "no global git configuration (credential helpers)"
-    );
-}
-
 // ---- blame only what can be proved -----------------------------------------------------------------------------------------------
 
 // ---- the backup window everywhere ------------------------------------------------------------------------------------------------
@@ -1706,77 +1669,6 @@ fn a_train_full_of_things_that_run_executes_nothing_during_a_tick() {
 }
 
 #[test]
-fn every_git_child_runs_with_hooks_off_no_file_transport_and_no_token_but_the_push_gets_one_scoped_to_it() {
-    let scratch = tempfile::tempdir().unwrap();
-    let mut g = GitTrain::for_clone(scratch.path().to_path_buf(), "https://example.invalid/o/r.git");
-    g.token = Some("s3cret-token".into());
-    g.allow_file = false;
-    let args = |c: &std::process::Command| c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
-    let envs = |c: &std::process::Command| {
-        c.get_envs()
-            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
-            .collect::<BTreeMap<_, _>>()
-    };
-    for kind in [real::Child::Local, real::Child::Authed] {
-        let c = g.command(None, kind);
-        let a = args(&c);
-        for want in [
-            "core.hooksPath=/dev/null",
-            "protocol.file.allow=never",
-            "core.fsmonitor=false",
-            "credential.helper=",
-        ] {
-            assert!(a.iter().any(|x| x == want), "{kind:?} lacks -c {want}: {a:?}");
-        }
-        assert!(!a.iter().any(|x| x.contains("s3cret")), "the token is never an argument");
-        let e = envs(&c);
-        assert_eq!(e.get("GIT_TERMINAL_PROMPT"), Some(&Some("0".into())));
-        assert!(
-            e.get("GIT_CONFIG_GLOBAL").is_some_and(|v| v.is_some()),
-            "no global git configuration"
-        );
-    }
-    let local = envs(&g.command(None, real::Child::Local));
-    assert_eq!(local.get("GITEA_TOKEN"), Some(&None));
-    assert!(
-        !local.contains_key("GIT_ASKPASS") || local.get("GIT_ASKPASS") == Some(&None),
-        "a local child has no askpass"
-    );
-    assert!(!local.contains_key("PADDOCK_QUEUE_PUSH_TOKEN"));
-    let push = envs(&g.command(None, real::Child::Authed));
-    assert_eq!(push.get("PADDOCK_QUEUE_PUSH_TOKEN"), Some(&Some("s3cret-token".into())));
-    assert!(
-        push.get("GIT_ASKPASS")
-            .is_some_and(|v| v.as_deref().is_some_and(|p| p.ends_with("askpass.sh")))
-    );
-    // Production never allows the file transport; the tests' local origin needs it.
-    g.allow_file = true;
-    assert!(
-        args(&g.command(None, real::Child::Local))
-            .iter()
-            .any(|x| x == "protocol.file.allow=user")
-    );
-}
-
-#[test]
-fn the_planner_child_and_the_merge_check_run_without_the_queue_token() {
-    let parent: Vec<String> = ["PATH", "GITEA_TOKEN", "QUEUE_BOT_TOKEN", "CARGO_REGISTRIES_X_TOKEN", "MY_SECRET"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    let mut cmd = paddock_proc::command("true");
-    crate::child_env::scrub(&mut cmd, &parent);
-    let envs: BTreeMap<String, Option<String>> = cmd
-        .get_envs()
-        .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
-        .collect();
-    for gone in ["GITEA_TOKEN", "QUEUE_BOT_TOKEN", "CARGO_REGISTRIES_X_TOKEN", "MY_SECRET"] {
-        assert_eq!(envs.get(gone), Some(&None), "{gone}");
-    }
-    assert!(!envs.contains_key("PATH"));
-}
-
-#[test]
 fn a_raw_commit_reads_its_tree_its_parents_in_order_and_its_message_byte_for_byte() {
     let t = "a".repeat(40);
     let (p1, p2) = ("b".repeat(40), "c".repeat(40));
@@ -1830,7 +1722,7 @@ fn a_raw_commit_reads_its_tree_its_parents_in_order_and_its_message_byte_for_byt
 #[test]
 fn a_train_head_whose_object_git_would_not_write_is_refused_not_an_error() {
     let w = World::new();
-    let mut g = GitTrain::for_clone(w.repos.queue.clone(), w.repos.origin.to_str().unwrap());
+    let mut g = ToolClone::for_clone(w.repos.queue.clone(), w.repos.origin.to_str().unwrap());
     g.fetch(&["main".into()]).unwrap();
     let main = g.main_head().unwrap();
     let tree = git(&w.repos.queue, &["rev-parse", &format!("{main}^{{tree}}")]);
@@ -1866,7 +1758,7 @@ fn a_train_head_whose_object_git_would_not_write_is_refused_not_an_error() {
 fn contains_is_false_for_a_missing_object_a_tree_and_a_commit_that_is_not_an_ancestor() {
     let w = World::new();
     let head = w.repos.branch("feat/c", "crates/x/c.rs");
-    let mut g = GitTrain::for_clone(w.repos.queue.clone(), w.repos.origin.to_str().unwrap());
+    let mut g = ToolClone::for_clone(w.repos.queue.clone(), w.repos.origin.to_str().unwrap());
     g.fetch(&["main".into(), "feat/c".into()]).unwrap();
     let main = g.main_head().unwrap();
     assert!(g.contains(&main, &head).unwrap(), "main is an ancestor of the branch");
@@ -1882,7 +1774,7 @@ fn contains_is_false_for_a_missing_object_a_tree_and_a_commit_that_is_not_an_anc
 fn a_fetch_of_a_branch_the_server_does_not_have_fails_and_an_absent_train_is_forgotten() {
     let w = World::new();
     w.repos.branch("feat/f", "crates/x/f.rs");
-    let mut g = GitTrain::for_clone(w.repos.queue.clone(), w.repos.origin.to_str().unwrap());
+    let mut g = ToolClone::for_clone(w.repos.queue.clone(), w.repos.origin.to_str().unwrap());
     g.fetch(&["main".into(), super::ports::TRAIN_BRANCH.into(), "feat/f".into()])
         .unwrap();
     assert_eq!(
@@ -1893,67 +1785,6 @@ fn a_fetch_of_a_branch_the_server_does_not_have_fails_and_an_absent_train_is_for
     assert_eq!(g.train_head().unwrap(), None, "no train branch on the server");
     let e = g.fetch(&["main".into(), "feat/gone".into(), "feat/f".into()]).unwrap_err();
     assert!(e.contains("fetch") && e.contains("feat/gone"), "{e}");
-}
-
-/// The way to the server fails after the server took the push, and before it did.
-#[test]
-fn a_push_that_fails_on_its_way_is_done_when_the_server_has_the_commit() {
-    let w = World::new();
-    w.repos.branch("feat/p", "crates/x/p.rs");
-    let mut g = GitTrain::for_clone(w.repos.queue.clone(), w.repos.origin.to_str().unwrap());
-    g.fetch(&["main".into(), "feat/p".into()]).unwrap();
-    let head = git(&w.repos.queue, &["rev-parse", "refs/remotes/origin/feat/p"]);
-    let receives = |program: &str| git(&w.repos.queue, &["config", "remote.origin.receivepack", program]);
-    receives("f() { git receive-pack \"$@\"; exit 1; }; f");
-    g.push(&[], &head, "refs/heads/taken").unwrap();
-    assert_eq!(w.repos.origin_ref("refs/heads/taken"), head);
-    receives("f() { exit 1; }; f");
-    let why = g.push(&[], &head, "refs/heads/not-taken").unwrap_err();
-    assert!(why.contains("the server has nothing at refs/heads/not-taken"), "{why}");
-}
-
-#[test]
-fn open_makes_its_own_clone_of_the_given_url_and_resets_a_wrong_origin() {
-    let w = World::new();
-    let scratch = tempfile::tempdir().unwrap();
-    let url = w.repos.origin.to_str().unwrap();
-    let g = GitTrain::open(url, scratch.path(), None, false, true).unwrap();
-    assert!(
-        g.root.join(".git").try_exists().unwrap() && g.root != w.repos.queue,
-        "a clone of its own, not the job's checkout"
-    );
-    git(&g.root, &["remote", "set-url", "origin", "https://example.invalid/evil.git"]);
-    drop(g); // the clone is held by one run at a time
-    let g = GitTrain::open(url, scratch.path(), None, false, true).unwrap();
-    assert_eq!(
-        git(&g.root, &["remote", "get-url", "origin"]),
-        url,
-        "the URL is the queue's, whatever the clone says"
-    );
-}
-
-/// ER-51: the trial clone is one folder every agent's trial shares; one lock is held for the whole use of it.
-#[test]
-fn a_second_run_cannot_use_the_clone_while_the_first_holds_it_and_gets_it_once_the_first_lets_go() {
-    let w = World::new();
-    let scratch = tempfile::tempdir().unwrap();
-    let url = w.repos.origin.to_str().unwrap();
-    let wait = Some(Duration::ZERO);
-    let mut first = GitTrain::open_waiting(url, scratch.path(), None, false, true, wait).unwrap();
-    let err = GitTrain::open_waiting(url, scratch.path(), None, false, true, wait)
-        .err()
-        .expect("the clone is held");
-    assert!(
-        err.contains("clone.lock is held by") && err.contains(&format!("pid {}", std::process::id())),
-        "{err}"
-    );
-    // The wait ends at its limit, never before, and says which run holds the clone.
-    first.release_clone();
-    let again = GitTrain::open_waiting(url, scratch.path(), None, false, true, wait).unwrap();
-    assert!(again.clone_hold.is_some(), "the second run now holds it");
-    drop(again);
-    // A hold ends with its holder: a run that died leaves nothing to clean up.
-    GitTrain::open_waiting(url, scratch.path(), None, false, true, wait).unwrap();
 }
 
 #[test]
@@ -1967,7 +1798,7 @@ fn the_train_is_pushed_under_a_lease_so_a_train_someone_else_moved_is_not_overwr
         &w.repos.author,
         &["push", "--quiet", "--force", "origin", &format!("{other}:refs/heads/train/queue")],
     );
-    let mut g = GitTrain::for_clone(w.repos.queue.clone(), w.repos.origin.to_str().unwrap());
+    let mut g = ToolClone::for_clone(w.repos.queue.clone(), w.repos.origin.to_str().unwrap());
     git(&w.repos.queue, &["fetch", "--quiet", "origin"]);
     let (stale, none) = (g.push_train(&head, Some(&head)), g.push_train(&head, None));
     assert!(stale.is_err(), "a lease on a head the branch no longer has refuses: {stale:?}");
@@ -2057,7 +1888,7 @@ fn the_reached_workflows_come_from_the_apps_paddock_ci_json_on_main_and_the_plan
     git(&w.repos.author, &["commit", "--quiet", "-m", "feat: evil"]);
     git(&w.repos.author, &["push", "--quiet", "origin", "evil"]);
     let scratch = tempfile::tempdir().unwrap();
-    let mut g = GitTrain::open(w.repos.origin.to_str().unwrap(), scratch.path(), None, false, true).unwrap();
+    let mut g = ToolClone::open(w.repos.origin.to_str().unwrap(), scratch.path(), None, false, true).unwrap();
     g.fetch(&["main".into(), "evil".into()]).unwrap();
     let (main, evil) = (g.main_head().unwrap(), w.repos.origin_ref("refs/heads/evil"));
     g.planner = reaches_debrief;
@@ -2212,31 +2043,6 @@ fn a_train_whose_main_moved_is_rebuilt_even_when_its_pull_requests_did_not_chang
         before,
         "the old tested train did not land on a main it does not contain"
     );
-}
-
-// ---- the workflow the tick dispatches -------------------------------------------------------------------------------------------------
-
-/// ci.yml as the tests read it: a Windows checkout has CRLF line endings (`core.autocrlf`), and every search below is for `\n`.
-fn ci_yml() -> String {
-    include_str!("../../../../.gitea/workflows/ci.yml").replace("\r\n", "\n")
-}
-
-#[test]
-fn ci_yml_is_read_only_and_its_checkouts_keep_no_credentials() {
-    let ci = ci_yml();
-    let top = ci.split("\njobs:\n").next().unwrap();
-    assert!(
-        top.contains("\npermissions:\n  contents: read\n  actions: read\n"),
-        "workflow-level read-only permissions"
-    );
-    let checkouts = ci.matches("uses: actions/checkout@").count();
-    assert!(checkouts > 0);
-    assert_eq!(
-        ci.matches("persist-credentials: false").count(),
-        checkouts,
-        "every checkout drops its credentials, as tag.yml's does"
-    );
-    // Repeated keys (run 7998: two `with:` in a checkout step) are C111's: it parses every workflow with unique keys.
 }
 
 // ---- a train is a train only when its structure says so -------------------------------------------------------------------------------
@@ -2643,7 +2449,7 @@ fn a_rejected_marker_steers_nothing_in_the_rebuild() {
         panic!("rebuilt")
     };
     assert_eq!(prs, vec![1, 2], "the pull requests are the labelled ones, not the forged marker's");
-    let marker = GitTrain::for_clone(w.repos.queue.clone(), w.repos.origin.to_str().unwrap());
+    let marker = ToolClone::for_clone(w.repos.queue.clone(), w.repos.origin.to_str().unwrap());
     git(&w.repos.queue, &["fetch", "--quiet", "origin"]);
     let m = real::parse_marker(&git(&w.repos.queue, &["show", "-s", "--format=%B", &head])).unwrap();
     let _ = marker;
@@ -2740,49 +2546,6 @@ fn the_files_a_gate_log_names_are_read_from_it() {
         real::files_named(text),
         vec!["crates/x/src/lib.rs", "ui/projects/a.ts", "docs/rules.md", "apps/dyno/x.rs"]
     );
-}
-
-// ---- children carry no token ------------------------------------------------------------------------------------------------------
-
-#[test]
-fn the_planner_child_runs_in_the_trusted_checkout_without_the_token() {
-    let parent: Vec<String> = ["PATH", "GITEA_TOKEN", "QUEUE_BOT_TOKEN", "CARGO_REGISTRY_TOKEN"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    let c = real::planner_command(Path::new("/x/dev"), Path::new("/x/trusted"), "m", "h", &parent);
-    assert_eq!(c.get_current_dir(), Some(Path::new("/x/trusted")));
-    assert_eq!(
-        c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>(),
-        ["plan", "m", "h"]
-    );
-    let envs: BTreeMap<String, Option<String>> = c
-        .get_envs()
-        .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
-        .collect();
-    for gone in ["GITEA_TOKEN", "QUEUE_BOT_TOKEN", "CARGO_REGISTRY_TOKEN"] {
-        assert_eq!(envs.get(gone), Some(&None), "{gone}");
-    }
-}
-
-#[test]
-fn the_merge_checks_git_children_have_hooks_off_and_no_token() {
-    let root = tempfile::tempdir().unwrap();
-    let g = crate::git::Git::new(root.path());
-    let parent: Vec<String> = ["GITEA_TOKEN", "QUEUE_BOT_TOKEN", "SOME_SECRET"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    let c = g.command_for(&["log"], &parent);
-    let args: Vec<String> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-    assert!(args.iter().any(|a| a == "core.hooksPath=/dev/null"), "{args:?}");
-    let envs: BTreeMap<String, Option<String>> = c
-        .get_envs()
-        .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
-        .collect();
-    for gone in ["GITEA_TOKEN", "QUEUE_BOT_TOKEN", "SOME_SECRET"] {
-        assert_eq!(envs.get(gone), Some(&None), "{gone}");
-    }
 }
 
 // ---- the planner never runs in the merge clone ------------------------------------------------------------------------------------
@@ -2960,186 +2723,6 @@ fn a_dispatch_a_guard_refuses_records_nothing_and_stops_the_tick() {
     // Positive control: once the guard lets it go, the run is started and held.
     w.ci.refused = None;
     assert!(matches!(w.tick(), Tick::Dispatched { run: 8001, .. }));
-}
-
-/// The real adapter's dispatch over a scripted server: a run is listed with the dispatch token only after the dispatch was posted.
-struct Server {
-    posted: Vec<serde_json::Value>,
-    /// Whether the server ever lists the run.
-    lists_run: bool,
-    /// The answer to the dispatch gets lost.
-    answer_lost: bool,
-}
-
-impl crate::http::Http for Server {
-    fn get_json(&mut self, url: &str, _token: &str) -> Result<serde_json::Value, String> {
-        if url.contains("/branches/") {
-            return Ok(serde_json::json!({"commit": {"id": "a".repeat(40)}}));
-        }
-        if url.contains("/actions/runs?") {
-            let token = self
-                .posted
-                .last()
-                .and_then(|b| b["inputs"]["dispatch_id"].as_str().map(str::to_string));
-            let runs: Vec<serde_json::Value> = match token {
-                Some(t) if self.lists_run && url.contains("event=workflow_dispatch") && !url.contains("branch=") => vec![
-                    serde_json::json!({"id": 9002, "path": "ci.yml@refs/heads/train/queue", "status": "queued", "event": "workflow_dispatch",
-                                       "display_title": "chore(train): the newest run, not ours"}),
-                    serde_json::json!({"id": 9001, "path": "ci.yml@refs/heads/train/queue", "status": "queued", "event": "workflow_dispatch",
-                                       "display_title": format!("ci [dispatch {t}]")}),
-                ],
-                _ => Vec::new(),
-            };
-            return Ok(serde_json::json!({"total_count": runs.len(), "workflow_runs": runs}));
-        }
-        Err(format!("HTTP 404 ({url})"))
-    }
-    fn send_json(&mut self, method: &str, url: &str, _token: &str, body: Option<&serde_json::Value>) -> Result<serde_json::Value, String> {
-        assert!(
-            method == "POST" && url.ends_with("/actions/workflows/ci.yml/dispatches"),
-            "{method} {url}"
-        );
-        self.posted.push(body.cloned().unwrap_or_default());
-        if self.answer_lost {
-            return Err("curl exited with exit status: 52: curl: (52) Empty reply from server".into());
-        }
-        Ok(serde_json::Value::Null)
-    }
-}
-
-struct StepClock(std::time::Duration);
-impl crate::wait::Clock for StepClock {
-    fn elapsed(&self) -> std::time::Duration {
-        self.0
-    }
-    fn sleep(&mut self, d: std::time::Duration) {
-        self.0 += d;
-    }
-}
-
-fn adapter_root() -> tempfile::TempDir {
-    let tmp = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(tmp.path().join(".gitea/workflows")).unwrap();
-    std::fs::create_dir_all(tmp.path().join("apps")).unwrap();
-    std::fs::write(
-        tmp.path().join(".gitea/workflows/ci.yml"),
-        "on:\n  workflow_dispatch:\n    inputs:\n      dispatch_id:\n        default: \"\"\n      since_run:\n        default: \"\"\n      base:\n        default: \"\"\njobs:\n  t:\n    runs-on: ubuntu-latest\n",
-    )
-    .unwrap();
-    tmp
-}
-
-fn adapter_dispatch(server: &mut Server, root: &Path, git_ref: &str) -> (Result<Sent, String>, String) {
-    let target = crate::ci_runs::dispatch::Target {
-        server: "https://gitea.invalid",
-        repo: "decryp7/paddock",
-        token: "t",
-    };
-    let d = real::HeldDispatch {
-        target,
-        root,
-        git_ref,
-        until: crate::wait::Until::test(std::time::Duration::from_secs(60)),
-    };
-    let mut log = Vec::new();
-    let mut clock = StepClock(std::time::Duration::ZERO);
-    let base = vec![("base".to_string(), "b".repeat(40))];
-    let r = real::dispatch_held(server, &d, "ci.yml", &base, &mut clock, None, &mut log);
-    (r, String::from_utf8(log).unwrap())
-}
-
-#[test]
-fn the_real_adapter_sends_a_token_runs_the_guards_and_returns_the_run_that_carries_it() {
-    let root = adapter_root();
-    let mut server = Server {
-        posted: Vec::new(),
-        lists_run: true,
-        answer_lost: false,
-    };
-    let (r, log) = adapter_dispatch(&mut server, root.path(), "feat/f");
-    assert_eq!(
-        r.unwrap(),
-        Sent::Yes { run: 9001 },
-        "the run with the token, not the newest (9002): {log}"
-    );
-    let token = server.posted[0]["inputs"]["dispatch_id"].as_str().unwrap().to_string();
-    assert!(token.ends_with(".member"), "{token}");
-    assert_eq!(server.posted[0]["ref"], "feat/f");
-    // A branch that is not a train has no guard (the guards are the train's: the next test).
-    assert!(!log.contains("guard"), "{log}");
-    // A server that never lists the run: the dispatch was sent once and is lost, never "the newest run".
-    let mut silent = Server {
-        posted: Vec::new(),
-        lists_run: false,
-        answer_lost: false,
-    };
-    let (r, _) = adapter_dispatch(&mut silent, root.path(), "feat/f");
-    assert!(
-        matches!(r.unwrap(), Sent::Lost(why) if why.contains(&silent.posted[0]["inputs"]["dispatch_id"].as_str().unwrap().to_string()))
-    );
-    assert_eq!(silent.posted.len(), 1);
-    // The answer to the dispatch got lost: the run is found by its token all the same, or it is not known, and nothing is sent again.
-    for lists_run in [true, false] {
-        let mut lost = Server {
-            posted: Vec::new(),
-            lists_run,
-            answer_lost: true,
-        };
-        let sent = adapter_dispatch(&mut lost, root.path(), "feat/f").0.unwrap();
-        match sent {
-            Sent::Yes { run: 9001 } => assert!(lists_run),
-            Sent::Lost(why) => assert!(!lists_run && why.contains("whether it was sent is not known"), "{why}"),
-            other => panic!("{other:?}"),
-        }
-        assert_eq!(lost.posted.len(), 1);
-    }
-}
-
-/// A stress run (`./dev ci run-test`) is sent through `dispatch_held`; it once built its request with no look at the landing lock
-/// (the reviewer measured one POST with the lock held). With a landing holding the lock in the checkout, a Windows workflow on
-/// `run-test/x` waits and sends nothing; the control, with no landing, sends.
-#[test]
-fn the_real_adapter_waits_for_a_landing_that_holds_the_lock_before_it_sends_a_stress_run() {
-    let root = adapter_root();
-    std::fs::write(
-        root.path().join(".gitea/workflows/ci.yml"),
-        "on:\n  workflow_dispatch:\n    inputs:\n      dispatch_id:\n        default: \"\"\n      since_run:\n        default: \"\"\n      base:\n        default: \"\"\njobs:\n  t:\n    runs-on: windows-latest\n",
-    )
-    .unwrap();
-    let dispatch = |server: &mut Server| {
-        let d = real::HeldDispatch {
-            target: crate::ci_runs::dispatch::Target {
-                server: "https://gitea.invalid",
-                repo: "decryp7/paddock",
-                token: "t",
-            },
-            root: root.path(),
-            git_ref: "run-test/x",
-            until: crate::wait::Until::test(std::time::Duration::from_secs(60)),
-        };
-        let mut log = Vec::new();
-        let mut clock = StepClock(std::time::Duration::ZERO);
-        let r = real::dispatch_held(server, &d, "ci.yml", &[], &mut clock, None, &mut log);
-        (r, String::from_utf8(log).unwrap())
-    };
-    let landing = crate::land_hold::take(root.path(), &["fix/a".to_string()], false);
-    assert!(matches!(landing, crate::land_hold::Taken::Held(_)));
-    let mut server = Server {
-        posted: Vec::new(),
-        lists_run: false,
-        answer_lost: false,
-    };
-    let (r, log) = dispatch(&mut server);
-    assert!(matches!(r, Ok(Sent::Busy(why)) if why.contains("landing fix/a (local)")), "{log}");
-    assert!(server.posted.is_empty(), "nothing is sent while a landing holds the lock: {log}");
-    // Control: the landing ended, so the same dispatch is sent.
-    drop(landing);
-    paddock_testkit::lock::await_free("the landing lock", || {
-        crate::land_hold::probe(root.path()) != crate::land_hold::Landing::None
-    });
-    let (r, log) = dispatch(&mut server);
-    assert!(!matches!(r, Ok(Sent::Busy(_))), "{log}");
-    assert_eq!(server.posted.len(), 1, "{log}");
 }
 
 #[test]

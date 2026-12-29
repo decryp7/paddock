@@ -2,6 +2,7 @@
 //! repository (git) and CI. The tick runs no code of any pull request: the gates are the first jobs of the dispatched workflow. The tick in [`super::tick`] is pure over them, so the tests run against an
 //! in-memory Gitea, temporary git repositories and a scripted CI; [`super::real`] is the adapter over the real tools.
 
+pub use crate::ci_runs::held_dispatch::Sent;
 use crate::ci_runs::verdict::Verdict;
 use crate::pr::gitea::Pull;
 use std::collections::BTreeSet;
@@ -162,27 +163,6 @@ pub struct Failure {
     pub files: Vec<String>,
     /// The triage answer.
     pub blame: Blame,
-}
-
-/// How a dispatch ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Sent {
-    /// Dispatched, and the run that carries this dispatch's token is `run`: the handle the queue holds (ER-51).
-    Yes {
-        /// The run's id.
-        run: u64,
-    },
-    /// A shared runner stayed busy: nothing was dispatched (`./dev ci dispatch`'s wait).
-    Busy(String),
-    /// A blocking dispatch guard stopped it before anything was sent (`measured: false`: the guard could not look).
-    Refused {
-        /// The guard's message, with the next step.
-        why: String,
-        /// Whether the guard looked.
-        measured: bool,
-    },
-    /// Dispatched, but no run showed its token: it must never be sent again blindly, nor its run guessed.
-    Lost(String),
 }
 
 /// CI: the train's runs.

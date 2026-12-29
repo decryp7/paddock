@@ -150,10 +150,13 @@ pub fn command(c: QueueCommand) -> Result<Report, CliError> {
                 .clone_url
                 .clone()
                 .unwrap_or_else(|| format!("{}/{}.git", a.server.trim_end_matches('/'), a.repo));
-            let mut train = real::GitTrain::open(&url, &a.scratch, Some(token.clone()), a.authenticated_fetch, false).map_err(|e| {
-                CliError::failure(format!("queue tick: {e}"))
-                    .with_hint("The queue clones the repository itself; check --scratch and the URL.")
-            })?;
+            let mut train =
+                crate::ci_runs::tool_clone::ToolClone::open(&url, &a.scratch, Some(token.clone()), a.authenticated_fetch, false).map_err(
+                    |e| {
+                        CliError::failure(format!("queue tick: {e}"))
+                            .with_hint("The queue clones the repository itself; check --scratch and the URL.")
+                    },
+                )?;
             let mut ci = real::GiteaCi {
                 server: a.server.clone(),
                 repo: a.repo.clone(),

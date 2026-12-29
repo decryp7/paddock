@@ -704,7 +704,7 @@ fn prompt_secret(_prompt: &str) -> Result<String, String> {
 /// `./dev setup`, against the real machine.
 pub fn command(a: &SetupArgs) -> Result<Report, CliError> {
     let env: HashMap<String, String> = crate::process_env::vars().collect();
-    let root = crate::pr::root_of(&a.root)?;
+    let root = crate::repo_root::repo_root(a.root.as_deref())?;
     let mut machine = RealMachine {
         root,
         server: a.server.clone(),

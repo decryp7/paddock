@@ -399,8 +399,8 @@ mod tests {
             _: &str,
             _: &str,
             _: &std::sync::atomic::AtomicBool,
-        ) -> Result<crate::queue::ports::Sent, String> {
-            Ok(crate::queue::ports::Sent::Yes { run: 10466 })
+        ) -> Result<crate::ci_runs::held_dispatch::Sent, String> {
+            Ok(crate::ci_runs::held_dispatch::Sent::Yes { run: 10466 })
         }
         fn find_run(&mut self, _: &str) -> Result<Option<u64>, String> {
             panic!("the dispatch was seen")

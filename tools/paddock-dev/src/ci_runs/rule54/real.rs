@@ -6,8 +6,9 @@ use super::{Ports, Register, Row, Rule54Args, Target, Waited, execute, exit_of, 
 use crate::active_apps::{ActiveApps, FILE as ACTIVE_FILE};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::dispatch;
+use crate::ci_runs::held_dispatch::{HeldDispatch, Posted, post_held};
+use crate::ci_runs::tool_clone::{Child, ToolClone};
 use crate::http::Http;
-use crate::queue::real::{Child, GitTrain, HeldDispatch, Posted, post_held};
 use crate::wait::{Clock, CurlHttp, Outcome, Poll, Probe, Until, wait_for};
 use paddock_cli::{CliError, Exit, Report};
 use serde_json::json;
@@ -41,7 +42,7 @@ pub fn active_text(original: &str, apps: &[String]) -> Result<String, String> {
 }
 
 /// Runs git in the clone with `input` on standard input (a blob or a tree listing), bounded.
-fn git_input(g: &GitTrain, args: &[&str], input: Vec<u8>) -> Result<String, String> {
+fn git_input(g: &ToolClone, args: &[&str], input: Vec<u8>) -> Result<String, String> {
     let mut cmd = g.command(None, Child::Local);
     cmd.args(args);
     let out = paddock_proc::run_bounded_with_input(cmd, input, g.limits).map_err(|e| format!("cannot run git: {e}"))?;
@@ -55,7 +56,7 @@ fn git_input(g: &GitTrain, args: &[&str], input: Vec<u8>) -> Result<String, Stri
     Ok(out.stdout().text()?.trim().to_string())
 }
 
-fn git(g: &GitTrain, kind: Child, args: &[&str]) -> Result<String, String> {
+fn git(g: &ToolClone, kind: Child, args: &[&str]) -> Result<String, String> {
     let (ok, out) = g.run_git(kind, args)?;
     if ok {
         Ok(out.trim().to_string())
@@ -90,7 +91,7 @@ fn replace_entry(entries: &str, name: &str, sha: &str) -> Result<String, String>
 /// The tree of `treeish` (a commit or a tree) with `apps` active in its `docs/ci-active-apps.toml`: the one place that rewrites the
 /// file ([`active_text`]). Written through git's own object commands in the clone; nothing is checked out. A trial of a member that
 /// reaches inactive apps (user decision 306) and the throwaway of a train both make their tree here (ER-22).
-pub fn active_tree(g: &GitTrain, treeish: &str, apps: &[String]) -> Result<String, String> {
+pub fn active_tree(g: &ToolClone, treeish: &str, apps: &[String]) -> Result<String, String> {
     let (dir, file) = ACTIVE_FILE.rsplit_once('/').ok_or("the active-apps file has no folder")?;
     let original = git(g, Child::Local, &["cat-file", "blob", &format!("{treeish}:{ACTIVE_FILE}")])?;
     let text = active_text(&original, apps)?;
@@ -105,7 +106,7 @@ pub fn active_tree(g: &GitTrain, treeish: &str, apps: &[String]) -> Result<Strin
 /// commit is the same for the same tip and apps (the tip's own commit date, the clone's fixed identity), and the push is a plain one,
 /// never forced: a throwaway ref that exists at another commit is not moved, it is refused (user decision 305). Returns the commit.
 /// The clone's lock is held by the caller's `g`.
-pub fn make_throwaway(g: &GitTrain, train: &str, tip: &str, git_ref: &str, apps: &[String]) -> Result<String, String> {
+pub fn make_throwaway(g: &ToolClone, train: &str, tip: &str, git_ref: &str, apps: &[String]) -> Result<String, String> {
     let root = active_tree(g, tip, apps)?;
     // tool-merge: one parent, not a merge (the train tip plus the active-apps switch).
     let message = crate::trailers::with_block(
@@ -353,7 +354,7 @@ pub fn run(
     let _held = super::record::lock(&state, tip).map_err(fail)?;
     let apps: Vec<String> = targets.iter().map(|t| t.app.clone()).collect();
     super::record::start(&state, tip, &apps).map_err(fail)?;
-    let mut g = GitTrain::open_at_most(&url, &scratch, Some(token.clone()), max).map_err(fail)?;
+    let mut g = ToolClone::open_at_most(&url, &scratch, Some(token.clone()), max).map_err(fail)?;
     let train_branch = a.train.strip_prefix("origin/").unwrap_or(&a.train);
     git(
         &g,

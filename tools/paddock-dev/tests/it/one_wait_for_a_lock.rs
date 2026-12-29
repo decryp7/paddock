@@ -15,6 +15,7 @@ const WAITS: &[&str] = &[
     "tools/paddock-dev/src/check/c202/types.rs",
     "tools/paddock-dev/src/ci_dev_tool_store.rs",
     "tools/paddock-dev/src/ci_runs/fix_items.rs",
+    "tools/paddock-dev/src/ci_runs/tool_clone.rs",
     "tools/paddock-dev/src/deps_cache.rs",
     "tools/paddock-dev/src/land/real.rs",
     "tools/paddock-dev/src/next/folder.rs",
@@ -22,7 +23,6 @@ const WAITS: &[&str] = &[
     "tools/paddock-dev/src/next/folder_tests.rs",
     "tools/paddock-dev/src/pre_push/exec.rs",
     "tools/paddock-dev/src/prerequisites/mod.rs",
-    "tools/paddock-dev/src/queue/real.rs",
     "tools/paddock-dev/src/worktree/owners.rs",
 ];
 

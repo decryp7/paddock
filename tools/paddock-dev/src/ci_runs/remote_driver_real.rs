@@ -8,7 +8,7 @@ use super::dispatch::{self, Target};
 use super::gate_config::GateConfig;
 use super::remote_driver::{Ports, RunEnd, WORKFLOW};
 use super::remote_rows::Facts;
-use crate::queue::ports::Sent;
+use crate::ci_runs::held_dispatch::Sent;
 use crate::wait::StopClock;
 use crate::wait::{CurlHttp, Outcome, SystemClock, wait_for};
 use std::path::{Path, PathBuf};
@@ -76,7 +76,7 @@ impl Ports for RealPorts {
 
     fn dispatch(&mut self, gate_ref: &str, sha: &str, rows_json: &str, dispatch_id: &str, stop: &AtomicBool) -> Result<Sent, String> {
         let mut begun = crate::wait::begin(self.max);
-        let held = crate::queue::real::HeldDispatch {
+        let held = crate::ci_runs::held_dispatch::HeldDispatch {
             target: Target {
                 server: &self.server,
                 repo: &self.repo,
@@ -93,7 +93,7 @@ impl Ports for RealPorts {
         ];
         // The stop flag ends the busy-runner wait and the look for the run (the Cancel of the push reaches the dispatch, ER-18).
         let mut clock = StopClock::new(&mut begun.clock, stop);
-        crate::queue::real::dispatch_held(&mut begun.http, &held, WORKFLOW, &inputs, &mut clock, None, &mut std::io::stderr())
+        crate::ci_runs::held_dispatch::dispatch_held(&mut begun.http, &held, WORKFLOW, &inputs, &mut clock, None, &mut std::io::stderr())
     }
 
     fn find_run(&mut self, dispatch_id: &str) -> Result<Option<u64>, String> {

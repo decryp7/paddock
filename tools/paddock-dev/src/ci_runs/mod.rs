@@ -25,6 +25,7 @@ pub mod flakes;
 pub mod gate_config;
 pub mod gate_job;
 pub mod green;
+pub mod held_dispatch;
 pub mod infra;
 pub mod job_record;
 pub mod landing;
@@ -55,6 +56,7 @@ pub mod tested;
 #[cfg(test)]
 pub(crate) mod testutil;
 pub mod time;
+pub mod tool_clone;
 pub mod trace;
 pub mod triage;
 pub mod trial;

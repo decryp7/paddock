@@ -1183,6 +1183,26 @@ mod tests {
     }
 
     #[test]
+    fn the_git_children_of_the_readers_have_hooks_off_and_no_token() {
+        let root = tempfile::tempdir().unwrap();
+        let g = Git::new(root.path());
+        let parent: Vec<String> = ["GITEA_TOKEN", "QUEUE_BOT_TOKEN", "SOME_SECRET"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let c = g.command_for(&["log"], &parent);
+        let args: Vec<String> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(args.iter().any(|a| a == "core.hooksPath=/dev/null"), "{args:?}");
+        let envs: std::collections::BTreeMap<String, Option<String>> = c
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
+            .collect();
+        for gone in ["GITEA_TOKEN", "QUEUE_BOT_TOKEN", "SOME_SECRET"] {
+            assert_eq!(envs.get(gone), Some(&None), "{gone}");
+        }
+    }
+
+    #[test]
     fn git_text_runs_with_hooks_off_and_unquoted_paths_like_every_other_reader() {
         let d = empty_repo();
         assert_eq!(

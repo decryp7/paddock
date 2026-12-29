@@ -8,20 +8,7 @@ use super::{
 /// judges the merge as a train merge by `merge member` would be judged (rule 114, decision 322).
 pub fn answer_lines(root: &std::path::Path, commit: &str) -> Result<Vec<String>, String> {
     let git = Git::new(root);
-    let req = Request {
-        root: Some(root.to_path_buf()),
-        commit: Some(commit.to_string()),
-        branch: None,
-        target: None,
-        generators: false,
-        heavy_generators: false,
-        gates: false,
-        write_reverted: None,
-        old_base_anyway: None,
-        no_trial: None,
-        no_rule54: None,
-        gates_base: None,
-    };
+    let req = Request::of_commit(root, commit);
     let merge = resolve(&git, &req).map_err(|e| e.message)?;
     reland::lines(&git, &merge, &analyze(&git, &merge).found)
 }
@@ -29,22 +16,7 @@ pub fn answer_lines(root: &std::path::Path, commit: &str) -> Result<Vec<String>,
 /// The merge check of a tool's synthetic merge (the trial's), as `./dev merge check <commit>` runs it in the repository at `root`
 /// without generators or the member gate (the trial runs no code of the branch); the findings' text is the error.
 pub fn check_synthetic(root: &std::path::Path, commit: &str) -> Result<(), String> {
-    command(&Request {
-        root: Some(root.to_path_buf()),
-        commit: Some(commit.to_string()),
-        branch: None,
-        target: None,
-        generators: false,
-        heavy_generators: false,
-        gates: false,
-        write_reverted: None,
-        old_base_anyway: None,
-        no_trial: None,
-        no_rule54: None,
-        gates_base: None,
-    })
-    .map(|_| ())
-    .map_err(|e| e.message)
+    command(&Request::of_commit(root, commit)).map(|_| ()).map_err(|e| e.message)
 }
 
 /// The step for `--write-reverted`: the lines a re-land explains, written with the message to `file`; says plainly when it tied none.
