@@ -137,6 +137,7 @@ impl Clock {
 
     /// As the clocks of `zone` stood at `at`; UTC when that is no moment.
     pub fn at(zone: &TimeZone, at: Micros) -> Clock {
+        // conformance: dropped-error — a number that is no moment has no hour in any zone, and the page names the clock it uses
         jiff::Timestamp::from_microsecond(at).map_or(Clock::UTC, |t| Clock(zone.to_offset(t)))
     }
 

@@ -1,6 +1,6 @@
 //! What nobody looked at, and what could not be read. It never gets shorter without a word: what does not fit is counted.
 
-use super::super::report::{Blind, Gap, JobAt, NotMeasured, Report, Share, look};
+use super::super::report::{Blind, Gap, JobAt, NotMeasured, Report, Share, could_not_check, look};
 use super::{breakable, folded, known, list, not_known, paragraph, with, words};
 use crate::shown::{count, number, said};
 use devkit_roadmap::Html;
@@ -51,16 +51,22 @@ fn body(report: &Report, of: &NotMeasured, lines: usize) -> Html {
     };
     out.push(some(left_out.iter().map(counted).collect(), "Tests that a job left out", lines));
     out.push(some(gaps.iter().map(gap).collect(), "What else is missing on this page", lines));
-    out.push(share(logs, "log", "ran"));
-    out.push(share(records, "record", if unrecorded.is_empty() { "ran" } else { "keeps one" }));
+    out.push(share(logs, "The log", ["that ran"; 2]));
+    out.push(share(
+        records,
+        "The list of its steps and programs",
+        ["that sends one", "that send one"],
+    ));
     out.push(match &unrecorded[..] {
-        [one] => paragraph([name(*one), words(" keeps none.")]),
-        all => some(all.iter().map(|j| name(*j)).collect(), "Jobs that keep no record", lines),
+        [one] => paragraph([name(*one), words(" sends no such list.")]),
+        all => some(all.iter().map(|j| name(*j)).collect(), "Jobs that send no such list", lines),
     });
     let whole = |s: &Share| s.read == s.of;
     if blind.is_empty() && left_out.is_empty() && gaps.is_empty() && whole(logs) && whole(records) {
         // says-none: every log and every record was read, and the numbers above say of how many jobs
-        out.push(paragraph(words("Every test that ran could look, and nothing is missing.")));
+        out.push(paragraph(words(
+            "Every test that ran could check what it is for, and nothing is missing.",
+        )));
     }
     out
 }
@@ -71,14 +77,14 @@ fn blind_job(name: Html, b: &Blind, lines: usize) -> Html {
         out.push(paragraph([
             name.clone(),
             words(format!(
-                ": {} could not look. {} as passed there.",
-                count(b.tests.len(), "test", "tests"),
+                ": {}. {} as passed there.",
+                could_not_check(b.tests.len()),
                 if b.tests.len() == 1 { "It counts" } else { "They count" }
             )),
         ]));
         out.push(some(b.tests.iter().map(gap).collect(), "Which, and why", lines));
     }
-    let more = |why| paragraph([name.clone(), words(": there may be more that could not look: "), said(why)]);
+    let more = |why| paragraph([name.clone(), words(": there may be more of these tests: "), said(why)]);
     out.push(b.maybe_more.iter().map(more).collect::<Html>());
     out
 }
@@ -100,15 +106,11 @@ fn some(all: Vec<Html>, head: &str, lines: usize) -> Html {
     folded(format!("{head} ({})", number(n)), inner)
 }
 
-fn share(s: &Share, what: &str, which: &str) -> Html {
-    let jobs = count(s.of, "job", "jobs");
+fn share(s: &Share, what: &str, [one, many]: [&str; 2]) -> Html {
     let text = match (s.read, s.of) {
         (_, 0) => return Html::new(),
-        (read, of) if read == of => format!("The {what} of every job that {which} was read ({jobs})."),
-        (read, of) => {
-            let which = if which == "ran" { which } else { "keep one" };
-            format!("The {what} of {} of the {jobs} that {which} could not be read.", number(of - read))
-        }
+        (read, of) if read == of => format!("{what} was read for every job {one} ({}).", number(of)),
+        (read, of) => format!("{what} was read for {} of {} jobs {many}.", number(read), number(of)),
     };
     paragraph(words(text))
 }

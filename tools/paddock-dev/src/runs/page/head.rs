@@ -1,9 +1,10 @@
 //! The head of the page: how the run ended, in a sentence, and its numbers.
 
 use super::super::model::Micros;
-use super::super::report::{Here, Job, LandingEnd, Outcome, Report, RunOutcome, look};
-use super::timeline::begin;
+use super::super::report::{Asked, Here, Job, LandingEnd, Outcome, Report, RunOutcome, look};
+use super::timeline::{begin, used_again};
 use super::{Clock, NOT_KNOWN, icon, known, not_known, paragraph, with, words};
+use crate::ci_runs::role::Role;
 use crate::shown::{Known, Shown, count, length, number, safe, said};
 use devkit_roadmap::Html;
 use paddock_run::mask::Secrets;
@@ -35,6 +36,7 @@ pub fn sentence(report: &Report) -> Shown {
         Err(_) => format!("{verb}, and how long it took is not known"),
     };
     let ended = match landed(report) {
+        Some(took) if used_again(report).is_some() => format!("Landed in {} with a run that was green already", length(took)),
         Some(took) => format!("Landed in {}", length(took)),
         None => after("Finished", "in"),
     };
@@ -54,7 +56,7 @@ pub fn sentence(report: &Report) -> Shown {
             format!("{so_far}, {} of {} done.", number(done), count(real().count(), "job", "jobs"))
         }
         RunOutcome::Other(Outcome::DidNotRun(_)) => "Nothing ran.".into(),
-        RunOutcome::Other(Outcome::NotMeasured) => format!("{ended}. A job could not look."),
+        RunOutcome::Other(Outcome::NotMeasured) => format!("{ended}. A job could not check what it is for."),
         RunOutcome::Other(Outcome::NotKnown(_) | Outcome::Passed) => format!("{ended}. How it ended is not known."),
     };
     let whole = [Some(ended_so), who(report, &outcome)]
@@ -86,13 +88,14 @@ fn who(report: &Report, outcome: &RunOutcome) -> Option<String> {
     }
 }
 
-/// How long it took from the first step on this machine, or from the run's beginning, until main moved.
+/// How long it took from the first step on this machine, or from the run's beginning, until main moved. When the landing took a run that was
+/// over, the time before its own first step is nobody's work.
 fn landed(report: &Report) -> Option<Micros> {
     match &report.here {
         Here::Landing {
             end: LandingEnd::Landed(at),
             ..
-        } => Some(at - begin(report)?),
+        } => Some(at - used_again(report).or_else(|| begin(report))?),
         _ => None,
     }
 }
@@ -104,17 +107,20 @@ pub fn section(report: &Report, rest: &Html) -> Html {
     match &outcome {
         RunOutcome::Other(Outcome::NotKnown(why)) => out.push(paragraph([words("How it ended is "), not_known(why)])),
         RunOutcome::PassedBut { maybe_more: Some(why), .. } => {
-            out.push(paragraph([words("There may be more tests that could not look: "), said(why)]));
+            out.push(paragraph([words("There may be more of these tests: "), said(why)]));
         }
         _ => {}
+    }
+    match report.run.asked {
+        Asked::Whole => {}
+        Asked::FailedOf(run) => out.push(paragraph(words(format!("It ran only what had failed in run {run}.")))),
+        Asked::Part => out.push(paragraph(words("It was started for a part of the work only."))),
     }
     match &report.here {
         Here::Landing { end, .. } => match end {
             LandingEnd::Landed(_) => {}
             LandingEnd::DidNotLand(how) => out.push(paragraph([words("It did not land: "), said(how)])),
-            LandingEnd::WentOn(run) => out.push(paragraph(words(format!(
-                "The landing went on with run {run}, which decided about it."
-            )))),
+            LandingEnd::WentOn(run) => out.push(paragraph(words(format!("The landing went on with run {run}. That one counts.")))),
             LandingEnd::Goes => out.push(paragraph(words("Its landing still goes on."))),
             LandingEnd::NotKnown(why) => out.push(paragraph([words("Whether it landed is "), not_known(why)])),
         },
@@ -187,7 +193,15 @@ pub fn top(report: &Report, clock: Clock) -> Html {
     let day = known(&run.created, |at| words(clock.day(*at)));
     let mut line: Html = [title, words(" · "), branch, words(" · "), day, words(" · ")].into();
     line.push(Html::link(run.url.as_str(), words(format!("CI run {}", run.id))));
-    line.push(words(format!(" · {}, ", run.role.name())));
+    line.push(words(" · "));
+    line.push(words(match run.role {
+        Role::Landing => "run for a landing, ",
+        Role::Trial => "trial before a landing, ",
+        Role::Rule54 => "run for the installers, ",
+        Role::Main => "run on main, ",
+        Role::Scheduled => "run by the clock, ",
+        Role::Other => "",
+    }));
     line.push(said(&run.workflow));
     if run.attempt > 1 {
         line.push(words(format!(" · try {}", run.attempt)));

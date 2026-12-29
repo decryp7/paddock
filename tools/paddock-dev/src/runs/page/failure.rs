@@ -353,7 +353,7 @@ fn cut_off(job: &Job, clock: Clock) -> Html {
 fn heading(job: &Job) -> Html {
     let name = said(&super::head::name_of(job));
     match &job.outcome {
-        Outcome::NotMeasured => [name, words(" could not look")].into(),
+        Outcome::NotMeasured => [name, words(" could not check what it is for")].into(),
         Outcome::NotKnown(why) => [name, words(": how it ended is "), not_known(why)].into(),
         Outcome::Failed | Outcome::Passed | Outcome::DidNotRun(_) | Outcome::Cancelled | Outcome::Open => [name, words(" failed")].into(),
     }

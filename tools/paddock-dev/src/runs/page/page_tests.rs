@@ -181,7 +181,7 @@ fn a_run_with_tests_that_could_not_look_has_the_sign_of_a_warning() {
     });
     let body = whole(&r);
     assert!(
-        body.contains("Finished in 10.0 min. Passed, 1 test could not look. tests decided the end."),
+        body.contains("Finished in 10.0 min. Passed, 1 test could not check what it is for. tests decided the end."),
         "{body}"
     );
     assert!(
@@ -369,9 +369,118 @@ fn the_landings_wait_for_the_run_is_drawn_as_a_wait() {
         gaps: Vec::new(),
     };
     let html = chart(&r);
+    assert_eq!(html.matches("class=\"axis\"").count(), 1, "the landing and the run on one clock");
     let (wait, push) = (row_of(&html, "Wait for the run"), row_of(&html, "Put the branch on main"));
     assert!(wait.contains("bar w") && wait.contains("10:20"), "{wait}");
     assert!(!push.contains("bar w") && push.contains("0:40"), "{push}");
+}
+
+/// Run 13718: it was over at 17:42, and the landing that used it began at 17:51. The minutes between them are nobody's work.
+#[test]
+fn a_landing_that_uses_a_green_run_again_counts_from_its_own_beginning() {
+    let mut r = green();
+    let step = |of: crate::land::Step, from: i64, to: i64| Step {
+        name: of.name().into(),
+        outcome: Outcome::Passed,
+        started: Ok(Some(TEN + from * S)),
+        ended: Ok(Some(TEN + to * S)),
+    };
+    r.here = Here::Landing {
+        end: LandingEnd::Landed(TEN + 1410 * S),
+        steps: vec![
+            step(crate::land::Step::PushCheck, 1140, 1380),
+            step(crate::land::Step::PushMain, 1380, 1410),
+        ],
+        gaps: Vec::new(),
+    };
+    assert_eq!(
+        sentence(&r).as_str(),
+        "Landed in 4.5 min with a run that was green already, all passed. tests decided the end."
+    );
+    let text = read(&chain::section(&r));
+    assert!(
+        text.ends_with(
+            "The landing began 9.0 min after this run had ended, and used it because it was green. It took 4.5 min, to check the results and \
+             to put the branch on main."
+        ),
+        "{text}"
+    );
+    let html = chart(&r);
+    // The run keeps its ten minutes, and the landing has four and a half of its own.
+    assert!(row_of(&html, ">tests<").contains("left:26.66%;width:73.34%"), "{html}");
+    assert_eq!(html.matches("class=\"axis\"").count(), 2, "{html}");
+    let push = row_of(&html, "Put the branch on main");
+    assert!(push.contains("left:88.88%;width:11.12%"), "{push}");
+    // One that began while the run went on waited for it.
+    let Here::Landing { steps, .. } = &mut r.here else { unreachable!() };
+    steps[0].started = Ok(Some(TEN + 599 * S));
+    assert!(
+        sentence(&r).as_str().starts_with("Landed in 23.5 min, all passed."),
+        "{}",
+        sentence(&r)
+    );
+}
+
+/// Run 12891: a round of what had failed before.
+#[test]
+fn a_round_of_the_failed_jobs_says_that_it_was_one() {
+    let mut r = green();
+    r.run.asked = Asked::FailedOf(12890);
+    (r.jobs[2].outcome, r.jobs[2].ended) = (Outcome::DidNotRun(Ok("left out".into())), Ok(None));
+    let body = whole(&r);
+    assert!(
+        body.contains("Finished in 10.0 min. 2 jobs passed, 1 was left out. tests decided the end.")
+            && body.contains("It ran only what had failed in run 12890.")
+            && !body.contains("big c-passed"),
+        "{body}"
+    );
+}
+
+/// What waits for its turn is told from what hangs.
+#[test]
+fn a_step_that_has_not_begun_says_so() {
+    let mut r = green();
+    let step = Step {
+        name: "Build it".into(),
+        outcome: Outcome::Open,
+        started: Ok(None),
+        ended: Ok(None),
+    };
+    let open = &mut r.jobs[1];
+    (open.outcome, open.ended, open.steps) = (Outcome::Open, Ok(None), vec![step]);
+    let html = chart(&r);
+    assert!(row_of(&html, "Build it").contains("Not begun yet"), "{html}");
+    assert!(html.contains("Not over yet."), "the job itself has begun: {html}");
+}
+
+#[test]
+fn a_wait_that_has_no_known_end_is_told_in_whole_sentences() {
+    let mut r = green();
+    let wait = &mut r.jobs[1].waits.as_mut().unwrap()[0];
+    wait.to = Err("no-end".into());
+    let WaitedFor::Other(work) = &mut wait.on else { unreachable!() };
+    work.held_by = Err("no-name".into());
+    let row = read(&timeline::section(&r, Clock::UTC, MOST));
+    assert!(
+        row.contains("It began to wait at 10:01:40 for another job that was building our tool. Until when is not known: no-end."),
+        "{row}"
+    );
+    let text = read(&chain::section(&r));
+    assert!(
+        text.ends_with(
+            "It waited while another job was building our tool. Which job that was is not known: no-name. How long is not known: no-end."
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn one_job_alone_is_no_chain() {
+    let mut r = green();
+    let several = "Each job had to wait";
+    assert!(read(&chain::section(&r)).contains(several));
+    r.chain.as_mut().unwrap().links.truncate(1);
+    assert!(!read(&chain::section(&r)).contains(several));
 }
 
 #[test]

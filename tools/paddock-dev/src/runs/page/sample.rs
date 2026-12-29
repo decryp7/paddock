@@ -1,6 +1,6 @@
 //! An invented run for the tests of the blocks.
 
-use super::super::report::{Here, Job, NotMeasured, Outcome, Report, Run, Share};
+use super::super::report::{Asked, Here, Job, NotMeasured, Outcome, Report, Run, Share};
 use crate::ci_runs::role::Role;
 use crate::shown::Shown;
 use devkit_roadmap::{Frame, Html};
@@ -42,6 +42,7 @@ pub fn report(jobs: Vec<Job>) -> Report {
             title: Err(no()),
             commit: Shown::default(),
             git_ref: Err(no()),
+            asked: Asked::Whole,
             compared_with: Err(no()),
             created: Ok(1),
             as_of: 10,

@@ -1,9 +1,9 @@
 //! What decided when the run ended: its jobs in their order, as one strip and as a list.
 
 use super::super::model::Micros;
-use super::super::report::{Cause, Chain, Here, Holder, LandingEnd, Link, Outcome, Report, RunOutcome, WaitedFor, look};
+use super::super::report::{Cause, Chain, Here, Holder, LandingEnd, Link, OtherWork, Outcome, Report, RunOutcome, WaitedFor, look};
 use super::head::name_of;
-use super::timeline::{Piece, begin, pieces, short, waits_of};
+use super::timeline::{Piece, begin, pieces, short, used_again, waits_of};
 use super::{known, not_known, paragraph, with, words};
 use crate::shown::{Known, Shown, count, length, said};
 use devkit_roadmap::{Attribute, Html};
@@ -25,11 +25,12 @@ pub fn section(report: &Report) -> Html {
         Ok(chain) => drawn(report, chain),
         Err(why) => paragraph([words("Which jobs decided it is "), not_known(why)]),
     };
-    let quiet = with(
-        "span",
-        look::QUIET,
-        words("Each job had to wait for the one before it, and its time counts from the end of that one."),
-    );
+    let several = !report.is_open() && report.chain.as_ref().is_ok_and(|c| c.links.len() > 1);
+    let quiet = match several {
+        true => "Each job had to wait for the one before it, and its time counts from the end of that one.",
+        false => "",
+    };
+    let quiet = with("span", look::QUIET, words(quiet));
     let head = with("div", look::SECTION_HEAD, [Html::element("h2", &[], words(title)), quiet]);
     [Html::element("section", &[], [head, inner]), Html::fixed("\n")].into()
 }
@@ -111,9 +112,18 @@ fn landing(report: &Report) -> Html {
         Ok(times) => times,
         Err(why) => return paragraph([words("How long the landing took beside the run is "), not_known(&why)]),
     };
+    if let Some(began) = used_again(report) {
+        return paragraph(words(format!(
+            "The landing began {} after this run had ended, and used it because it was green. It took {}, to check the results and to put the \
+             branch on main.",
+            length(began - ended),
+            length(at - began)
+        )));
+    }
     let before = begin(report).map_or(0, |b| created - b).max(0);
     let after = (at - ended).max(0);
-    let first = if before == 0 {
+    // Less than a second reads "0 s"
+    let first = if before < 1_000_000 {
         String::new()
     } else {
         format!("{} before the run was made, and ", length(before))
@@ -152,20 +162,26 @@ fn cause(report: &Report, link: &Link) -> Html {
     match waits {
         Some(Ok(waits)) => {
             for w in waits {
-                out.push(words(" It waited "));
-                out.push(known(&w.to, |to| words(length(to - w.from))));
-                let WaitedFor::Other(work) = &w.on else {
-                    out.push(words(format!(" {ROOM}.")));
-                    continue;
-                };
-                out.push(words(" while "));
-                out.push(match &work.held_by {
-                    Ok(h) => holder(h, &name),
-                    Err(why) => [words("another job, which is "), not_known(why), words(",")].into(),
-                });
-                out.push(words(" was "));
-                out.push(said(&work.what));
+                // The words of a wait whose end nobody knows say so behind them
+                let long = w.to.as_ref().map(|to| format!("{} ", length(to - w.from))).unwrap_or_default();
+                out.push(words(format!(" It waited {long}")));
+                match &w.on {
+                    WaitedFor::Room => out.push(words(ROOM)),
+                    WaitedFor::Other(work) => {
+                        let who = match &work.held_by {
+                            Ok(h) => holder(h, &name),
+                            Err(_) => words("another job"),
+                        };
+                        out.push([words("while "), who, words(" was "), said(&work.what)]);
+                    }
+                }
                 out.push(words("."));
+                if let WaitedFor::Other(OtherWork { held_by: Err(why), .. }) = &w.on {
+                    out.push([words(" Which job that was is "), not_known(why), words(".")]);
+                }
+                if let Err(why) = &w.to {
+                    out.push([words(" How long is "), not_known(why), words(".")]);
+                }
             }
         }
         Some(Err(why)) => out.push([words(" Whether it waited for another job is "), not_known(why)]),

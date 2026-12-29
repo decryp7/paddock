@@ -77,6 +77,7 @@ fn write_page(a: &Args, run: u64) -> Result<Report, CliError> {
     // The page is read on this machine. Without a beginning of the run, its clock now.
     let clock = page::Clock::at(
         &jiff::tz::TimeZone::system(),
+        // conformance: dropped-error — the page itself says why the run's beginning is not known; here any moment of the run gives the clock
         report.run.created.clone().unwrap_or(report.run.as_of),
     );
     roadmap::write_page(&file, page::MARK, &page::page(&report, clock))?;

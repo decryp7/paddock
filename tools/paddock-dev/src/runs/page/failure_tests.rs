@@ -328,7 +328,7 @@ fn what_a_log_says_is_masked_and_never_a_tag() {
 #[test]
 fn a_job_that_could_not_look_is_not_called_failed() {
     let not = |ending| read(&section(&failures(RedJob { ending, ..red(1) }, &not_asked())));
-    assert!(not(Ending::NotMeasured).starts_with("tests could not look\n"));
+    assert!(not(Ending::NotMeasured).starts_with("tests could not check what it is for\n"));
     let odd = not(Ending::NotKnown("odd".into()));
     assert!(odd.starts_with("tests: how it ended is not known: the server calls it"), "{odd}");
     assert!(not(Ending::Failed).starts_with("tests failed\n"));

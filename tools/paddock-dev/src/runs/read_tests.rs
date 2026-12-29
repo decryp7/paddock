@@ -6,6 +6,7 @@ use super::model::Micros;
 use super::read::{Place, raw, report};
 use super::report::{Cause, FailedTest, Holder, Job, JobAt, Kind, OtherWork, Outcome, Report, RunOutcome, WaitedFor};
 use crate::ci_runs::client::Client;
+use crate::ci_runs::dispatch::{RunKind, new_dispatch_id};
 use crate::ci_runs::testutil::Fake;
 use crate::run_settings::Settings;
 use paddock_run::mask::Secrets;
@@ -81,7 +82,7 @@ fn named(parts: &[(&str, i64)]) -> Vec<(String, i64)> {
 fn a_run_that_passed_says_where_its_time_went() {
     let mut f = server(PASSED, |_| {});
     let r = ask(&mut f, PASSED);
-    assert_eq!(r.outcome().words(), "Passed, 3 tests could not look");
+    assert_eq!(r.outcome().words(), "Passed, 3 tests could not check what they are for");
     assert_eq!(r.ended(), Ok(1_798_543_045 * S));
     let chain = r.chain.as_ref().unwrap();
     let links: Vec<(&str, &Cause)> = chain.links.iter().map(|l| (job_name(&r, &l.job), &l.cause)).collect();
@@ -584,6 +585,17 @@ fn a_job_that_did_not_run_has_the_reason_of_its_own_file() {
     let mut night = with_place(|place| raw(&mut Client::new(&mut lists(12350, |_| {}), SERVER, place.repo, "t"), place, 12350));
     night.scope = plan;
     let r = facts::report(&night);
+    let title = night.run.title.clone();
+    night.run.title = format!("ci [dispatch {}]", new_dispatch_id(&RunKind::Since(6), false));
+    let round = facts::report(&night);
+    night.run.title = title;
+    let job = round
+        .jobs
+        .iter()
+        .find(|j| j.name.as_str() == "dev-tool-prebuild (windows-latest)")
+        .unwrap();
+    let why = "the run was started only for what had failed in run 6";
+    assert_eq!(job.outcome, Outcome::DidNotRun(Ok(why.into())));
     for (name, expected) in [
         ("installers (Dyno, no publish)", condition),
         (

@@ -7,9 +7,9 @@
 //! - A new section needs no new [`FORM`]; a changed one does.
 
 use super::report::{
-    Blind, Cause, Chain, Counted, Error, FailedTest, Failure, Gap, Here, Holder, Job, JobAt, Kind, LandingEnd, LastLine, LeftOut, Link,
-    Machine, MachineFault, Moment, NotMeasured, OtherWork, Outcome, Repeat, Report, Round, Run, Share, Step, Tests, Time, TimePart, ToDo,
-    Tools, Wait, WaitedFor,
+    Asked, Blind, Cause, Chain, Counted, Error, FailedTest, Failure, Gap, Here, Holder, Job, JobAt, Kind, LandingEnd, LastLine, LeftOut,
+    Link, Machine, MachineFault, Moment, NotMeasured, OtherWork, Outcome, Repeat, Report, Round, Run, Share, Step, Tests, Time, TimePart,
+    ToDo, Tools, Wait, WaitedFor,
 };
 use crate::ci_runs::role::Role;
 use crate::shown::{Known, Shown, log_text};
@@ -221,6 +221,7 @@ object!(Report {
     here = "here",
     repeat = "repeat",
 });
+choice!(Asked { Whole = "whole", Part = "part" } { FailedOf(u64) = "failedOf" });
 object!(Run {
     id = "id",
     attempt = "attempt",
@@ -230,6 +231,7 @@ object!(Run {
     title = "title",
     commit = "commit",
     git_ref = "ref",
+    asked = "asked",
     compared_with = "comparedWith",
     created = "created",
     as_of = "asOf",

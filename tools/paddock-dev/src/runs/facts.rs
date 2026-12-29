@@ -9,8 +9,8 @@ use super::needs::{Files, Row, Said};
 use super::page;
 use super::repeat::{self, Versions};
 use super::report::{
-    Blind, Cause, Chain, Counted, Failure, Gap, Here, Holder, Job, JobAt, Kind, LastLine, LeftOut, Link, Machine, NotMeasured, OtherWork,
-    Outcome, Repeat, Report, Run, Share, Step, Time, TimePart, Wait, WaitedFor,
+    Asked, Blind, Cause, Chain, Counted, Failure, Gap, Here, Holder, Job, JobAt, Kind, LastLine, LeftOut, Link, Machine, NotMeasured,
+    OtherWork, Outcome, Repeat, Report, Run, Share, Step, Time, TimePart, Wait, WaitedFor,
 };
 use super::schedule;
 use super::step_begin;
@@ -257,6 +257,7 @@ impl<'a> Facts<'a> {
             commit: self.safe(&r.head_sha),
             // says-none: the server answered, and its answer lacks this
             git_ref: named(branch, "the server names no branch"),
+            asked: repeat::asked(r),
             compared_with: match &self.raw.scope {
                 Ok(Some(d)) => match &d.base {
                     Some(base) => Ok(Some(self.safe(base))),
@@ -320,7 +321,11 @@ impl<'a> Facts<'a> {
         if let Some(plan) = plan
             && !plan.expected.contains_key(name)
         {
-            return Ok("the plan left it out: the change does not reach it".into());
+            return Ok(match repeat::asked(&self.raw.run) {
+                Asked::Whole => "the plan left it out: the change does not reach it".into(),
+                Asked::FailedOf(run) => self.safe(&format!("the run was started only for what had failed in run {run}")),
+                Asked::Part => "the run was started for a part of the work".into(),
+            });
         }
         let needs = match &self.said[i].needs {
             Ok(needs) => needs,
