@@ -1085,7 +1085,7 @@ fn may_run(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::testchild::{Mode, child, lines};
+    use crate::testchild::{Mode, child};
     use std::io::{BufRead, BufReader, Read};
     use std::process::Stdio;
     use std::sync::Mutex;
