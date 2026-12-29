@@ -166,9 +166,11 @@ pub struct Red {
 pub struct Twice {
     /// The jobs; the one that needed less time for these tests is the first.
     pub jobs: (JobAt, JobAt),
-    /// How many tests both ran.
+    /// How many tests passed in both.
     pub tests: usize,
-    /// How long each job's tries of them took, one behind the other. A test that ran again counts with its longest try.
+    /// How many more both ran that never passed in one of them. They are not compared: a try that failed broke off early, or hung.
+    pub never_passed: usize,
+    /// How long each job needed for those that passed, one behind the other. A test that ran again counts with its longest try that passed.
     pub together: (Micros, Micros),
     /// The tests with the largest difference in the direction of the whole, with both times.
     pub apart: Vec<(TestId, Micros, Micros)>,
@@ -294,17 +296,23 @@ fn red(job: JobAt, all: &Tries, tries: &[&Tried], failed: &Tried) -> Red {
     }
 }
 
+/// The longest of these tries that passed.
+fn passed_in(tries: &[&Tried]) -> Option<Micros> {
+    tries.iter().filter(|t| t.passed).map(|t| t.took()).max()
+}
+
 fn twice(jobs: &[(JobAt, &Tries, OfJob<'_>)]) -> (Vec<Twice>, usize) {
     let mut out = Vec::new();
     for (i, (a_job, _, a)) in jobs.iter().enumerate() {
         for (b_job, _, b) in &jobs[i + 1..] {
-            let mut both: Vec<(&TestId, Micros, Micros)> = a
-                .iter()
-                .filter_map(|(test, t)| Some((*test, longest(t)?.took(), longest(b.get(test)?)?.took())))
+            let of_both = || a.iter().filter_map(|(test, t)| Some((*test, t, b.get(test)?)));
+            let mut both: Vec<(&TestId, Micros, Micros)> = of_both()
+                .filter_map(|(test, x, y)| Some((test, passed_in(x)?, passed_in(y)?)))
                 .collect();
             if both.is_empty() {
                 continue;
             }
+            let never_passed = of_both().count() - both.len();
             let sum = both.iter().fold((0, 0), |s, (_, x, y)| (s.0 + x, s.1 + y));
             let (jobs, together) = if sum.0 <= sum.1 {
                 ((*a_job, *b_job), sum)
@@ -318,6 +326,7 @@ fn twice(jobs: &[(JobAt, &Tries, OfJob<'_>)]) -> (Vec<Twice>, usize) {
             out.push(Twice {
                 jobs,
                 tests,
+                never_passed,
                 together,
                 apart: slower.map(|(test, x, y)| (test.clone(), x, y)).collect(),
             });
