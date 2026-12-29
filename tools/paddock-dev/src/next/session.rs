@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 /// Claude Code names its process, its program and the conversation to everything it starts.
@@ -106,7 +106,13 @@ fn list(call: &mut std::process::Command, late: impl Fn() -> bool) -> Result<Str
     });
     let (mut text, mut end) = (None, None);
     let (text, end) = loop {
-        text = text.or_else(|| answer.try_recv().ok());
+        if text.is_none() {
+            text = match answer.try_recv() {
+                Ok(read) => Some(read),
+                Err(TryRecvError::Empty) => None,
+                Err(e) => return Err(none(format!("its reader broke off: {e}"))),
+            };
+        }
         end = match end {
             None => child.try_wait().map_err(|e| none(e.to_string()))?,
             some => some,

@@ -315,7 +315,22 @@ fn a_watcher_ends_with_its_shell_and_with_its_session() {
     rig.logged("ends: the session is gone");
 }
 
-/// `bin\\bash.exe` of Git for Windows is a program that starts the real shell and waits for it. The harness may take that one.
+/// The harness may start the line through a shell of its own, and that one is what it ends. On Windows Git's shells hide the way up from here.
+#[cfg(unix)]
+#[test]
+fn a_watcher_ends_with_the_shell_around_its_own() {
+    let rig = Rig::new();
+    let first = r#"[ -z "$INNER" ] || { i=$INNER; unset INNER; sh -c "$i"; exit $?; }; "#;
+    let inner = |sh: &mut TestCommand| {
+        sh.env("INNER", LINE);
+    };
+    let mut around = rig.hook_from(first, inner, &input("Stop", ""));
+    rig.logged("begins to watch");
+    around.kill().unwrap();
+    rig.logged("ends: the harness ended the hook");
+}
+
+/// `bin\bash.exe` of Git for Windows is a program that starts the real shell and waits for it. The harness may take that one.
 #[cfg(windows)]
 #[test]
 fn a_watcher_ends_with_the_starter_of_its_shell() {
