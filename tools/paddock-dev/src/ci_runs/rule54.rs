@@ -1301,6 +1301,7 @@ pub fn throwaway_ref(train: &str, tip: &str, apps: &[String]) -> String {
     )
 }
 
+/// A wrong call with no better next step than the help. One that has a step of its own is a plain [`CliError::usage`]: the first hint stays.
 fn usage(msg: impl Into<String>) -> CliError {
     CliError::usage(msg).with_hint("Run `./dev ci rule54 --help`.")
 }
@@ -1429,7 +1430,7 @@ fn refuse_proof(git: &crate::git::Git<'_>, train: &str, tip: &str) -> Result<(),
     let Some(proof) = proofs.first().filter(|_| others.is_empty()) else {
         return Ok(());
     };
-    Err(usage(format!(
+    Err(CliError::usage(format!(
         "not dispatched: {train} is the commit {tip} of the measurement branch {proof}, and no other branch on origin has it: a guard may be \
          taken out in it, and the release runs go to macOS too, the user's own Mac."
     ))
@@ -1446,7 +1447,7 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
         .root
         .clone()
         .or_else(super::root_here)
-        .ok_or_else(|| usage("not inside a repository checkout.").with_hint("Pass --root <checkout>."))?;
+        .ok_or_else(|| CliError::usage("not inside a repository checkout.").with_hint("Pass --root <checkout>."))?;
     let max = super::dispatch::max_of(&a.max).map_err(usage)?;
     let git = crate::git::Git::new(&root);
     let tip = tip_of(&root, &a.train).map_err(|e| {
@@ -1505,7 +1506,7 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
     if a.no_gates {
         let inactive = no_gates_refused(&targets, &active, &tested);
         if !inactive.is_empty() {
-            return Err(usage(format!(
+            return Err(CliError::usage(format!(
                 "--no-gates is refused for {}: not active in {} at the tip, not a phase app and not tested by the counting run, so no ci.yml run of it runs their gates (rule 54 (a3)).",
                 inactive.join(", "),
                 crate::active_apps::FILE

@@ -754,6 +754,7 @@ impl Check for C201 {
 
     fn run(&self, ctx: &Ctx) -> CheckOutput {
         let settings = match ctx.read(CONFIG).map(|t| Settings::parse(&t)) {
+            // Not there. One that can't be read is an error of the run (`Tree::read`).
             None => Settings::default(),
             Some(Ok(s)) => s,
             Some(Err(why)) => {

@@ -321,6 +321,26 @@ pub fn evaluate(input: &Input) -> Outcome {
         );
     }
     out.register_errors = reg_errors.len();
+    // A ratchet of an app that doesn't exist holds no tag: a typing mistake lets a tag through that the list should refuse.
+    let apps = &input.sources.contracts;
+    for (i, rt) in reg.ratchet.iter().enumerate().filter(|(_, rt)| !apps.contains_key(&rt.app)) {
+        let known: Vec<&str> = apps.keys().map(String::as_str).collect();
+        finding(
+            &mut out,
+            Some(REGISTER),
+            None,
+            "register",
+            format!(
+                "[[ratchet]] #{} ({} {}): no app is called {}, so it holds no tag. The apps are {}",
+                i + 1,
+                rt.id,
+                rt.app,
+                rt.app,
+                known.join(", ")
+            ),
+            "Write the name of the app's folder under apps/. If the app is gone, its ratchet goes with it.",
+        );
+    }
     // The approvals (`approved` of every entry) have one reader and one policy: `paddock_approvals`. An entry the branch adds (the
     // base register lacks it) without approval is a warning at a push and an error at a landing.
     let mut problems = register::ratchet_history(&input.history);
@@ -1259,6 +1279,7 @@ mod tests {
         let mut sources = Sources::default();
         sources.workflows.insert(".gitea/workflows/ci.yml".into(), STEP_CI.into());
         sources.root_contracts.insert("tools".into(), STEP_CONTRACT.into());
+        sources.contracts.insert("debrief".into(), "{}".into());
         evaluate(&Input {
             tree: &tree,
             sources: &sources,
@@ -1328,6 +1349,21 @@ mod tests {
         assert!(refused(&now, &base));
         assert!(!refused(&format!("{now}{record}"), &base));
         assert!(refused(&format!("{now}{record}"), &format!("{base}{record}")), "it is used up");
+    }
+
+    /// A list for an app that doesn't exist lets every tag of the app through that was meant.
+    #[test]
+    fn a_ratchet_names_an_app_that_there_is() {
+        let of = |app: &str| {
+            format!(
+                "{REG_HEAD}\n[[ratchet]]\nid = \"C13\"\napp = \"{app}\"\nnot_yet = [\"a\"]\nowner = \"o\"\ntarget = \"debrief-v1.3.0\"\napproved = \"user\"\n"
+            )
+        };
+        for (app, there) in [("debrief", true), ("Debrief", false), ("debreif", false), ("tools", false)] {
+            let register = of(app);
+            let m = messages(&run_approvals(&register, Ok(&register), paddock_approvals::Stage::BranchPush));
+            assert_eq!(!m.iter().any(|m| m.contains("no app is called")), there, "{app}: {m:?}");
+        }
     }
 
     /// Everybody who compares with the register at the base, over each form that a base can have: a list that grew, or an approval that is used

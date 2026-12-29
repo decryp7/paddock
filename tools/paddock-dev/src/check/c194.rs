@@ -260,13 +260,12 @@ impl Check for C194 {
                             shell_findings(f, &text, first_line, &mut findings);
                         }
                     }
-                    None => findings.push(Finding::error(
+                    None => findings.push(Finding::not_looked_at(
                         "C194",
                         RULE,
                         f,
                         1,
-                        "not measured: the YAML does not parse, so its run steps were not read",
-                        "Fix the YAML.",
+                        "the YAML does not parse, so its run steps were not read",
                     )),
                 }
             }

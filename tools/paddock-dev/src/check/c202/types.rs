@@ -437,8 +437,8 @@ pub fn command(area: Area, root: Option<PathBuf>, target: Option<PathBuf>, windo
     let tree = Tree::open(&root);
     if !tree.listing_complete() {
         return Err(not_measured(format!(
-            "these folders could not be read: {}",
-            tree.unlisted().join(", ")
+            "these could not be read: {}",
+            tree.unlisted().iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
         )));
     }
     let config = Config::bare("paddock");

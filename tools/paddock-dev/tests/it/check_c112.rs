@@ -65,3 +65,20 @@ fn c112_a_git_failure_inside_a_checkout_is_not_measured() {
     crate::ported::git(clean.path(), &["add", "a.md"]);
     assert_eq!(status_of("C112", clean.path()), "clean", "positive control");
 }
+
+/// A tracked file that is there and can't be read (a folder in its place, for root too) is said; one that is deleted is not there.
+#[test]
+fn c112_a_file_that_cannot_be_read_is_not_measured() {
+    use crate::check_c57::status_of;
+    for (left, status) in [(false, "clean"), (true, "not measured")] {
+        let d = crate::ported::tree_of(&[("a.md", "# A\n"), ("b.md", "# B\n")]);
+        crate::ported::git(d.path(), &["init", "-q"]);
+        crate::ported::git(d.path(), &["add", "."]);
+        let b = d.path().join("b.md");
+        std::fs::rename(&b, d.path().join("moved")).unwrap();
+        if left {
+            std::fs::create_dir(&b).unwrap();
+        }
+        assert_eq!(status_of("C112", d.path()), status);
+    }
+}

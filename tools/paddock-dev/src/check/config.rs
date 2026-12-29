@@ -59,7 +59,7 @@ impl Config {
         let mut values = defaults();
         match std::fs::read(root.join(FILE)) {
             Ok(bytes) => {
-                let text = String::from_utf8_lossy(&bytes);
+                let text = String::from_utf8(bytes).map_err(|e| format!("{FILE}: {e}"))?;
                 match serde_json::from_str::<Value>(&text) {
                     Ok(Value::Object(m)) => values.extend(m),
                     Ok(_) => return Err(format!("{FILE}: it is not a JSON object")),
@@ -127,6 +127,8 @@ mod tests {
             Config::load(d.path(), Some("a")).unwrap().strings("screenshotDirs"),
             ["docs/screenshots"]
         );
+        std::fs::write(d.path().join(FILE), b"{\"note\": \"caf\xe9\"}").unwrap();
+        assert!(Config::load(d.path(), Some("a")).unwrap_err().contains("utf-8"));
         std::fs::write(d.path().join(FILE), "{ not json").unwrap();
         assert!(
             Config::load(d.path(), Some("a"))

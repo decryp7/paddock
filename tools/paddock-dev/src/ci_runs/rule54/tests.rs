@@ -2105,8 +2105,11 @@ fn a_commit_that_only_a_measurement_branch_holds_gets_no_release_run() {
     let said = |train: &str| {
         let cli =
             <Cli as clap::Parser>::try_parse_from(["x", "--root", work.to_str().unwrap(), "--apps", "nobody", "--train", train]).unwrap();
-        command(&cli.args).unwrap_err().text()
+        command(&cli.args).unwrap_err()
     };
+    let hint = said("HEAD").hint;
+    assert!(hint.contains("give --train origin/<that branch>"), "the way out is said: {hint}");
+    let said = |train: &str| said(train).text();
     let refused = |train: &str| said(train).contains("of the measurement branch");
     assert!(refused("HEAD"), "{}", said("HEAD"));
     assert!(refused(&proof), "an older commit of it: {}", said(&proof));

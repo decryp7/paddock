@@ -20,6 +20,8 @@ Conventional Commits; one semver tag for the whole repo.
 - A base that can't be read is said by `./dev gates check` for every register, also one without a ratchet. C155 refuses when it can't read which approvals main has.
 - The next steps fit the situation: a base that can't be read names `git fetch --unshallow origin` for a shallow clone and `git ls-remote origin main` otherwise, no longer a plain fetch, which changed
   nothing. `CliError::with_hint` keeps the hint nearest to the cause (`with_hint_instead` replaces it), so `./dev check new-id` says what it could not read. A missing token's hint names the right it needs.
+- A conformance check no longer passes over what it could not look at: a file that can't be read or is no UTF-8 text, a file that is no Rust or YAML, tags and a repository that git can't read. A list of approvals
+  or exceptions in that state is refused on the branch, before it could stop every branch from main. `./dev check run` fails when a check is broken. `./dev gates check` refuses a `[[ratchet]]` of an app that doesn't exist.
 
 ### The code of the old landing is gone (roadmap 1556)
 

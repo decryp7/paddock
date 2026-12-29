@@ -1194,7 +1194,11 @@ fn listed(text: &str) -> Result<Vec<String>, String> {
 fn judge_list(ctx: &Ctx, not_held: &[&str]) -> Vec<Finding> {
     let broken = |why: String| {
         let message = format!("which modules of {TOOL} may be not held is not known: {why}");
-        vec![finding(CONFIG, 1, message, FIX_CONFIG).with_outcome(Outcome::NotMeasured)]
+        vec![
+            finding(CONFIG, 1, message, FIX_CONFIG)
+                .unwaivable()
+                .with_outcome(Outcome::NotMeasured),
+        ]
     };
     let text = ctx.read(CONFIG);
     let may = match &text {
@@ -1287,8 +1291,7 @@ fn module_at(rel: &str, name: &str) -> String {
 }
 
 fn not_read(f: &str, line: usize, why: &str) -> Finding {
-    let message = format!("the file was not looked at: {why}");
-    finding(f, line, message, "Repair the file.").with_outcome(Outcome::NotMeasured)
+    Finding::not_looked_at("C202", RULE, f, line, why)
 }
 
 /// The files of some crates.

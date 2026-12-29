@@ -13,9 +13,6 @@ use super::record::Precondition;
 use super::util::md_tables::table_findings;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx};
 
-/// Reads one listed file: its text, or `None` when it is gone or unreadable.
-type Reader<'a> = Box<dyn Fn(&str) -> Option<String> + 'a>;
-
 /// The check.
 pub struct C112;
 
@@ -48,25 +45,19 @@ impl Check for C112 {
     }
 
     fn run(&self, ctx: &Ctx) -> CheckOutput {
-        let (listing, read): (Vec<String>, Reader) = if ctx.is_in_memory() {
-            let files = ctx.files().iter().filter(|f| f.ends_with(".md")).cloned().collect();
-            (files, Box::new(|p: &str| ctx.read(p).map(|t| t.to_string())))
+        let listing: Vec<String> = if ctx.is_in_memory() {
+            ctx.files().iter().filter(|f| f.ends_with(".md")).cloned().collect()
         } else {
-            let root = ctx.root().to_path_buf();
-            let out = match super::util::tracked::git_listing(&root, &["ls-files", "-z", "--", "*.md"]) {
+            let out = match super::util::tracked::git_listing(ctx.root(), &["ls-files", "-z", "--", "*.md"]) {
                 Ok(t) => t,
                 Err(out) => return out,
             };
-            let files = out.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect();
-            // Deleted in the working tree, or not readable: skipped. Bytes that are not UTF-8 read as U+FFFD, as the JavaScript host's `utf8`.
-            (
-                files,
-                Box::new(move |p: &str| std::fs::read(root.join(p)).ok().map(|b| String::from_utf8_lossy(&b).into_owned())),
-            )
+            out.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect()
         };
         let mut findings = Vec::new();
         for p in &listing {
-            let Some(text) = read(p) else { continue };
+            // Deleted in the working tree; one that can't be read is an error of the run (`Tree::read`).
+            let Some(text) = ctx.read(p) else { continue };
             for f in table_findings(&text) {
                 findings.push(Finding::error(
                     "C112",

@@ -514,9 +514,12 @@ impl<'ast> Visit<'ast> for RustWalk {
     }
 }
 
-/// The sites of one Rust file in production code, `(line, statement line)` before the waivers; `Err` when it does not parse.
-pub fn scan_rust(text: &str) -> Result<Vec<(usize, usize)>, String> {
-    let file = syn::parse_file(text).map_err(|e| e.to_string())?;
+/// The sites of one Rust file in production code, `(line, statement line)` before the waivers.
+///
+/// # Errors
+/// The text is no Rust.
+pub fn scan_rust(text: &str) -> Result<Vec<(usize, usize)>, syn::Error> {
+    let file = syn::parse_file(text)?;
     let mut w = RustWalk {
         frames: Vec::new(),
         sites: Vec::new(),
@@ -570,7 +573,10 @@ fn rust_empty_waivers(text: &str) -> Vec<usize> {
 }
 
 /// The findings of one Rust file: its sites and its waivers with no reason, as sorted lines.
-pub fn rust_findings(text: &str) -> Result<Vec<(usize, &'static str)>, String> {
+///
+/// # Errors
+/// The text is no Rust.
+pub fn rust_findings(text: &str) -> Result<Vec<(usize, &'static str)>, syn::Error> {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut out: Vec<(usize, &'static str)> = Vec::new();
     for (line, stmt) in scan_rust(text)? {
@@ -700,13 +706,12 @@ impl Check for C191 {
                             shell_findings(f, &s.text, s.first_line, &mut findings);
                         }
                     }
-                    None => findings.push(Finding::error(
+                    None => findings.push(Finding::not_looked_at(
                         "C191",
                         RULE,
                         f,
                         1,
-                        "not measured: the YAML does not parse, so its run steps were not read",
-                        "Fix the YAML.",
+                        "the YAML does not parse, so its run steps were not read",
                     )),
                 }
             } else if text.contains(".output(") || text.contains(".status(") || text.contains(MARK) {
@@ -721,14 +726,7 @@ impl Check for C191 {
                             findings.push(Finding::error("C191", RULE, f, line, msg, fix));
                         }
                     }
-                    Err(e) => findings.push(Finding::error(
-                        "C191",
-                        RULE,
-                        f,
-                        1,
-                        format!("not measured: the Rust file does not parse ({e})"),
-                        "Fix the syntax.",
-                    )),
+                    Err(e) => findings.push(Finding::no_rust("C191", RULE, f, &e)),
                 }
             }
         }

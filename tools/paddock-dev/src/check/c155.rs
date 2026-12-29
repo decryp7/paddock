@@ -486,10 +486,14 @@ impl Check for C155 {
         let files = ctx.tree_files();
         let mut declared = 0;
         // The user's approvals; a register that cannot be read approves nothing and is a finding (fail closed).
-        let register = match ctx.read(APPROVALS).map(|t| parse_os_removals(&t)) {
-            None => OsRemovals::default(),
-            Some(Ok(a)) => a,
-            Some(Err(why)) => {
+        let own = match ctx.read(APPROVALS) {
+            Some(text) => parse_os_removals(&text).map_err(|why| why.to_string()),
+            None if ctx.exists(APPROVALS) => Err("it is there and can't be read as UTF-8 text".into()),
+            None => Ok(OsRemovals::default()),
+        };
+        let register = match own {
+            Ok(a) => a,
+            Err(why) => {
                 findings.push(
                     Finding::error(
                         "C155",
@@ -497,7 +501,7 @@ impl Check for C155 {
                         APPROVALS,
                         1,
                         format!("[os-removal] the register of approvals cannot be used: {why}"),
-                        "Fix the register: each [[approved]] names contract, by = \"user\", date, why and entries (the keys C155 reports).",
+                        "Fix the register: it is UTF-8 text, and each [[approved]] names contract, by = \"user\", date, why and entries (the keys C155 reports).",
                     )
                     .unwaivable(),
                 );

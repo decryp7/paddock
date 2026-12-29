@@ -371,16 +371,19 @@ impl<'ast> Visit<'ast> for Walk {
     }
 }
 
-/// The findings of one file's text, in source order. `test_file`: the whole file is test code. A file that does not parse has none.
-pub fn scan(text: &str, test_file: bool) -> Vec<Site> {
+/// The findings of one file's text, in source order. `test_file`: the whole file is test code.
+///
+/// # Errors
+/// The text is no Rust.
+pub fn scan(text: &str, test_file: bool) -> Result<Vec<Site>, syn::Error> {
     if test_file || !WORDS.iter().any(|w| text.contains(w)) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let Ok(file) = syn::parse_file(text) else { return Vec::new() };
+    let file = syn::parse_file(text)?;
     let mut w = Walk::default();
     w.visit_file(&file);
     w.sites.sort_by_key(|s| s.line);
-    w.sites
+    Ok(w.sites)
 }
 
 /// The files whose text can hold production code.
@@ -458,7 +461,14 @@ impl Check for C187 {
         for f in ctx.files().iter().filter(|f| read(f)) {
             let Some(text) = ctx.read(f) else { continue };
             probes += 1;
-            for s in scan(&text, test_file(f)) {
+            let sites = match scan(&text, test_file(f)) {
+                Ok(found) => found,
+                Err(why) => {
+                    findings.push(Finding::no_rust("C187", RULE, f, &why));
+                    continue;
+                }
+            };
+            for s in sites {
                 let (message, fix) = match s.kind {
                     Kind::Delete => (
                         format!(

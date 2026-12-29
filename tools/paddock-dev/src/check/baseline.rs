@@ -10,6 +10,7 @@
 
 use super::finding::Finding;
 use super::jsre::is_js_space;
+use crate::log_text::or_warn;
 use paddock_ci_config::settings::PADDOCK_BASE_REF;
 use paddock_proc::{Limits, run_bounded};
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -270,8 +271,26 @@ pub fn unmeasured_finding(must: bool, id: &str, rule: u32, file: &str, what: &st
 }
 
 /// Whether `root` is a git work tree git itself accepts (a folder with a stray `.git` file, as a fixture has, is not).
+///
+/// # Errors
+/// There is a `.git`, and git does not say: it does not start, it refuses the folder (another user owns it), or the repository is damaged.
+pub fn work_tree(root: &Path) -> Result<bool, String> {
+    let root = std::path::absolute(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    if crate::git::repository_above(&root).is_none() {
+        return Ok(false);
+    }
+    git(&root, &["rev-parse", "--is-inside-work-tree"])
+        .map(|said| said.trim_matches(is_js_space) == "true")
+        .map_err(|(asked, why)| format!("{asked}: {}", why.trim()))
+}
+
+/// [`work_tree`], where one that is not known counts as none: a run says before its first check that it is not measured then.
 pub fn is_work_tree(root: &Path) -> bool {
-    git(root, &["rev-parse", "--is-inside-work-tree"]).is_ok_and(|t| t.trim_matches(is_js_space) == "true")
+    let not_known = format!(
+        "conformance: whether {} is a git work tree is not known, so nothing is asked of git",
+        root.display()
+    );
+    or_warn(work_tree(root), &not_known).unwrap_or(false)
 }
 
 /// A current entry whose loose key is in the baseline at the merge base but whose exact key is not.
