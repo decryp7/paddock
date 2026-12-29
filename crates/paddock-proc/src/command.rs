@@ -85,8 +85,16 @@ pub fn lower_spawned(child: &std::process::Child) -> bool {
 pub(crate) fn spawn_retrying(
     cmd: &mut std::process::Command,
 ) -> std::io::Result<std::process::Child> {
+    spawn_retrying_within(cmd, crate::STALL)
+}
+
+/// [`spawn_retrying`] for a caller with a limit of its own: the tries end at `most` when that is sooner.
+pub(crate) fn spawn_retrying_within(
+    cmd: &mut std::process::Command,
+    most: std::time::Duration,
+) -> std::io::Result<std::process::Child> {
     let what = format!("start {}", cmd.get_program().to_string_lossy());
-    paddock_env::text_busy::retry(&what, || cmd.spawn())
+    paddock_env::text_busy::retry_within(&what, most, || cmd.spawn())
 }
 
 #[cfg(test)]

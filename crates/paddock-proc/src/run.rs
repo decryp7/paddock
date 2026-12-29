@@ -35,7 +35,8 @@ pub(crate) const PIPE_GRACE: Duration = Duration::from_secs(2);
 /// How far a run may go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// The run is ended after this long ([`Duration::MAX`] in [`Limits::hang_guarded`]: no wall clock).
+    /// The run is ended after this long ([`Duration::MAX`] in [`Limits::hang_guarded`]: no wall clock). A program file
+    /// that is still busy is tried again for this long too, and for [`STALL`] at most.
     pub timeout: Duration,
     /// End the run when the tree wrote no output, used no CPU and read or wrote no bytes for this long ([`crate::hang`]). The same time ends a
     /// run whose program nobody could look at ([`Output::not_known`]), and, after the program's own end, one whose output another program
@@ -643,7 +644,8 @@ fn run_bounded_inner(
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
     crate::sys::own_group(&mut cmd);
-    let mut child = crate::command::spawn_retrying(&mut cmd).map_err(|e| match e.kind() {
+    let start = crate::command::spawn_retrying_within(&mut cmd, limits.timeout);
+    let mut child = start.map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => RunError::NotFound(name.clone()),
         std::io::ErrorKind::PermissionDenied => RunError::PermissionDenied(name.clone()),
         _ => RunError::Spawn(name.clone(), e),

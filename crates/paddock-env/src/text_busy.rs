@@ -74,16 +74,29 @@ pub fn retries_for(what: &str) -> u64 {
 /// # Errors
 /// The first error that is not `ETXTBSY`, or the last `ETXTBSY` when the bound is reached.
 pub fn retry<T>(what: &str, op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    retry_pausing(what, op, &mut |pause| std::thread::sleep(pause))
+    retry_within(what, crate::patience::STALL, op)
 }
 
-/// [`retry`] with the pause given (a test's own does not wait).
+/// [`retry`] for a caller with a limit of its own: the pauses add up to `most` when that is less than five minutes.
+///
+/// # Errors
+/// As [`retry`].
+pub fn retry_within<T>(
+    what: &str,
+    most: Duration,
+    op: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    retry_pausing(what, most, op, &mut |pause| std::thread::sleep(pause))
+}
+
+/// [`retry_within`] with the pause given (a test's own does not wait).
 fn retry_pausing<T>(
     what: &str,
+    most: Duration,
     mut op: impl FnMut() -> io::Result<T>,
     sleep: &mut dyn FnMut(Duration),
 ) -> io::Result<T> {
-    for (n, pause) in (1..).zip(crate::patience::pauses(FIRST_PAUSE)) {
+    for (n, pause) in (1..).zip(crate::patience::pauses_within(FIRST_PAUSE, most)) {
         match op() {
             Err(e) if is_text_busy(&e) => {
                 RETRIES.fetch_add(1, Ordering::SeqCst);
@@ -124,6 +137,7 @@ mod tests {
         let (mut calls, mut slept) = (0, Vec::new());
         let got: io::Result<()> = retry_pausing(
             "stays-busy",
+            crate::patience::STALL,
             || {
                 calls += 1;
                 Err(io::Error::from(io::ErrorKind::ExecutableFileBusy))

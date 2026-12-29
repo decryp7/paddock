@@ -43,6 +43,24 @@ fn a_bounded_run_of_a_program_held_open_for_writing_starts_after_the_retry() {
     );
 }
 
+/// The run's own limit holds for the tries too: 5, 10, 20, 40 and 25 ms, and not five minutes.
+#[test]
+fn a_run_with_a_limit_gives_up_a_busy_program_at_that_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prog");
+    std::fs::copy("/bin/echo", &path).unwrap();
+    let held = OpenOptions::new().write(true).open(&path).unwrap();
+    // clock: expires — the program stays busy, because the handle is held to the end
+    let limits = Limits::new(std::time::Duration::from_millis(100));
+    let ran = run_bounded(paddock_proc::command(&path), limits);
+    drop(held);
+    assert!(
+        matches!(&ran, Err(paddock_proc::RunError::Spawn(_, e)) if is_text_busy(e)),
+        "{ran:?}"
+    );
+    assert_eq!(retries_for(&format!("start {}", path.display())), 5);
+}
+
 #[test]
 fn a_supervised_child_held_open_for_writing_starts_after_the_retry() {
     let (_dir, path) = held_program();
