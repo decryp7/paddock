@@ -460,7 +460,11 @@ pub fn evaluate(input: &Input) -> Outcome {
     all.extend(checks::dev_checks());
     all.extend(checks::script_checks(input.tree));
     all.extend(checks::npm_checks(input.tree));
-    all.extend(checks::action_checks(&src.actions.keys().cloned().collect()));
+    // An action that only a job uses which reports on the run is no check: nothing of a change can fail there.
+    let reports = |dir: &String| model.reporting.contains(dir) && !model.actions.contains_key(dir);
+    all.extend(checks::action_checks(
+        &src.actions.keys().filter(|d| !reports(d)).cloned().collect(),
+    ));
     let callable: BTreeSet<String> = src
         .workflows
         .iter()

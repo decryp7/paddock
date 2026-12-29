@@ -469,8 +469,9 @@ fn project_reads(
     }
 }
 
-/// Whether the job is one of the run itself and of no project: it needs every other job and is optional, so it can only report what they did.
-fn of_the_whole_run(id: &str, body: &Node, jobs: &Node) -> bool {
+/// Whether the job `id` of `jobs` is one of the run itself: it needs every other job and is optional, so it can only report what they did. It
+/// runs for no project, and what it uses says nothing about what gates a change.
+pub fn reports_on_the_run(id: &str, body: &Node, jobs: &Node) -> bool {
     let needs = text_list(body.get("needs"));
     let mut others = jobs.entries().iter().filter(|(other, _)| other != id);
     optional(body) && !needs.is_empty() && others.all(|(other, _)| needs.contains(other))
@@ -500,7 +501,7 @@ pub fn model(workflow_text: &str, declared: &Declared) -> Result<JobModel, Vec<P
             }
         }
         projects.extend(declared.projects.get(id).into_iter().flatten().cloned());
-        if projects.is_empty() && !of_the_whole_run(id, body, jobs_node) {
+        if projects.is_empty() && !reports_on_the_run(id, body, jobs_node) {
             problems.push(problem(
                 Some(id),
                 body.line,
