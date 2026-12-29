@@ -1,15 +1,16 @@
 //! What a run's page and its file for programs say, as facts: one type for each section. Whoever reads the server fills them in, whoever draws
 //! or writes a file only takes from here, so the two can't differ. Nothing here reads, draws or judges a commit.
 //!
-//! - A value that could not be read is [`Measured::Not`] with its reason, never 0, none or a pass (ER-33).
+//! - A value that could not be read is an error with its reason ([`Known`]), never 0, none or a pass (ER-33).
+//! - Every text is a [`Safe`]: anybody can open the page that lies with a run. [`crate::shown::safe`] makes them.
 //! - A job is named in the other sections by its place in [`Report::jobs`]: [`JobAt`].
 //! - A new section is a new field of [`Report`]; the ones that are there keep their form.
 //! - [`look`] holds the names of the page's look, so that no block writes one by hand.
 
-use super::log::RedJob;
 use super::model::Micros;
 use crate::ci_runs::role::Role;
-use paddock_cli::outcome::Measured;
+use crate::shown::Known;
+use paddock_run::safe::Safe;
 
 /// One run, whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,9 +20,9 @@ pub struct Report {
     /// Its jobs, by their start; those without one last. The job that makes the page is not among them.
     pub jobs: Vec<Job>,
     /// The jobs that decided when it ended.
-    pub chain: Measured<Chain>,
+    pub chain: Known<Chain>,
     /// What the time on the way to the end went into.
-    pub time: Measured<Time>,
+    pub time: Known<Time>,
     /// What failed.
     pub failures: Vec<Failure>,
     /// What nobody looked at or could read.
@@ -44,9 +45,9 @@ pub enum Outcome {
     /// Nothing failed, but it could not look.
     NotMeasured,
     /// How it ended is not known, and why.
-    NotKnown(String),
+    NotKnown(Safe),
     /// It was left out, and why.
-    DidNotRun(Measured<String>),
+    DidNotRun(Known<Safe>),
     /// Somebody or something ended it early.
     Cancelled,
     /// It waits or runs still.
@@ -89,25 +90,25 @@ pub struct Run {
     /// Which attempt of it this is.
     pub attempt: u64,
     /// Its page on the server.
-    pub url: String,
+    pub url: Safe,
     /// The file of its workflow (`ci.yml`).
-    pub workflow: String,
+    pub workflow: Safe,
     /// What it is for.
     pub role: Role,
     /// The first line of the commit.
-    pub title: Measured<String>,
+    pub title: Known<Safe>,
     /// The commit.
-    pub commit: String,
+    pub commit: Safe,
     /// The branch or the tag.
-    pub git_ref: String,
+    pub git_ref: Safe,
     /// The commit that the plan compared it with.
-    pub compared_with: Measured<String>,
+    pub compared_with: Known<Safe>,
     /// How it ended: passed only when every job is known to be good.
     pub outcome: Outcome,
     /// When it was made.
-    pub created: Measured<Micros>,
+    pub created: Known<Micros>,
     /// When the last of its jobs ended. While one is open it is not known.
-    pub ended: Measured<Micros>,
+    pub ended: Known<Micros>,
     /// When the server was asked.
     pub as_of: Micros,
 }
@@ -118,43 +119,43 @@ pub struct Job {
     /// Its id on the server.
     pub id: u64,
     /// Its name, as the server shows it.
-    pub name: String,
+    pub name: Safe,
     /// Its page on the server, where the log is.
-    pub url: String,
+    pub url: Safe,
     /// How it ended.
     pub outcome: Outcome,
     /// The run is not red because of it (`continue-on-error`).
-    pub optional: Measured<bool>,
+    pub optional: Known<bool>,
     /// The machine that took it; `None` when none did.
     pub machine: Option<Machine>,
     /// When it was queued.
-    pub created: Measured<Micros>,
+    pub created: Known<Micros>,
     /// When a machine took it; `None` when none did.
     pub started: Option<Micros>,
     /// When it ended; `None` while it is open or when it never began.
     pub ended: Option<Micros>,
     /// The jobs that had to end before it could begin.
-    pub needs: Measured<Vec<JobAt>>,
+    pub needs: Known<Vec<JobAt>>,
     /// Its steps, in order.
     pub steps: Vec<Step>,
     /// The time in which it only waited for somebody else, as far as its log says.
-    pub waits: Measured<Vec<Wait>>,
+    pub waits: Known<Vec<Wait>>,
 }
 
 /// A machine that takes jobs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Machine {
     /// Its name on the server.
-    pub name: String,
+    pub name: Safe,
     /// What a job asks for to get it (`windows`).
-    pub labels: Vec<String>,
+    pub labels: Vec<Safe>,
 }
 
 /// A step of a job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     /// Its name.
-    pub name: String,
+    pub name: Safe,
     /// How it ended.
     pub outcome: Outcome,
     /// When it began.
@@ -169,11 +170,11 @@ pub struct Wait {
     /// When it began.
     pub from: Micros,
     /// When it was over. Where the log does not say it, the wait took at least until the job's next line.
-    pub to: Measured<Micros>,
+    pub to: Known<Micros>,
     /// What it waited for, in words that go on from "waited for".
-    pub what: String,
+    pub what: Safe,
     /// Who held it up.
-    pub held_by: Measured<Holder>,
+    pub held_by: Known<Holder>,
 }
 
 /// Who kept a job waiting.
@@ -186,7 +187,7 @@ pub enum Holder {
         /// The run.
         run: u64,
         /// The job's name.
-        job: String,
+        job: Safe,
     },
 }
 
@@ -196,7 +197,7 @@ pub struct Chain {
     /// From the first to the one that ended last; in a failed run to the first failure.
     pub links: Vec<Link>,
     /// Why it is known only from its first link on.
-    pub cut: Option<String>,
+    pub cut: Option<Safe>,
     /// How long the run went on after the end of the chain: only after a failure.
     pub ran_on: Micros,
 }
@@ -222,7 +223,7 @@ pub enum Cause {
         /// How long.
         waited: Micros,
         /// Who had the place until then.
-        held_by: Measured<Holder>,
+        held_by: Known<Holder>,
     },
 }
 
@@ -250,18 +251,18 @@ pub struct TimePart {
     /// How long, all together.
     pub took: Micros,
     /// The longest step in it.
-    pub longest_step: Option<String>,
+    pub longest_step: Option<Safe>,
 }
 
 /// What a time went into.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
     /// Everything a job needs had ended, and no machine had taken it yet.
     WaitedForMachine,
     /// A job waited for what another one did.
     WaitedForJob,
     /// A kind of work of the settings (`docs/runs.toml`, `[phases]`), by its name there.
-    Work(String),
+    Work(Safe),
     /// Work that no pattern of the settings knows.
     Other,
     /// Nobody could read what was done.
@@ -273,14 +274,46 @@ pub enum Kind {
 pub struct Failure {
     /// The job.
     pub job: JobAt,
-    /// Its step, its first error, its tests, and whether it was seen before. The texts are neither masked nor cut.
-    pub red: RedJob,
+    /// The step that failed.
+    pub step: Known<Safe>,
+    /// Its first error.
+    pub error: Known<Error>,
+    /// Its failed tests, in the order of the log.
+    pub tests: Vec<FailedTest>,
+    /// Its flaky tests: a second try passed, and the job is red all the same.
+    pub flaky: Vec<Safe>,
+    /// Why its tests are not known as a whole: more may have failed.
+    pub tests_cut: Option<Safe>,
     /// Which round of how many it failed in; `None` when its tests ran once.
-    pub round: Measured<Option<(u32, u32)>>,
+    pub round: Known<Option<(u32, u32)>>,
+    /// Whether an earlier run failed the same way, in the sentence of the reader.
+    pub seen_before: Known<Safe>,
+    /// Its programs that did not end well, in lines.
+    pub programs: Vec<Safe>,
     /// How each machine of the run was at that moment, in lines.
-    pub machines: Measured<Vec<String>>,
+    pub machines: Known<Vec<Safe>>,
+    /// The fault of the machines that its log shows; `None` when it was read and shows none, which does not say what the cause is.
+    pub machine_fault: Known<Option<Safe>>,
     /// What to do about it.
     pub todo: ToDo,
+}
+
+/// The first error of a failed step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    /// The line that says why.
+    Why(Safe),
+    /// A line that says only that something failed.
+    Only(Safe),
+}
+
+/// A test that failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedTest {
+    /// Its name.
+    pub name: Safe,
+    /// What it said as it panicked, by line; empty when its log has nothing.
+    pub said: Vec<Safe>,
 }
 
 /// What kind of failure it is: each has one next step, in a fixed text. What went wrong only a person or an agent can say.
@@ -325,7 +358,7 @@ pub struct Blind {
     /// Each test, and why.
     pub tests: Vec<Gap>,
     /// Why there may be more.
-    pub maybe_more: Vec<String>,
+    pub maybe_more: Vec<Safe>,
 }
 
 /// How many tests a job ran and left out.
@@ -334,16 +367,16 @@ pub struct LeftOut {
     /// The job.
     pub job: JobAt,
     /// It ran this many, and left this many out.
-    pub ran_and_left: Measured<(u64, u64)>,
+    pub ran_and_left: Known<(u64, u64)>,
 }
 
 /// Something that is not known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Gap {
     /// What.
-    pub what: String,
+    pub what: Safe,
     /// Why.
-    pub why: String,
+    pub why: Safe,
 }
 
 /// How many of the things that were to be read were read.
@@ -372,7 +405,7 @@ pub enum Here {
         gaps: Vec<Gap>,
     },
     /// Whether one did is not known, and why.
-    NotKnown(String),
+    NotKnown(Safe),
 }
 
 /// The names of the page's look (`page.css`). A block of the page takes them from here.
@@ -427,8 +460,8 @@ mod tests {
             Outcome::Passed,
             Outcome::Failed,
             Outcome::NotMeasured,
-            Outcome::NotKnown(String::new()),
-            Outcome::DidNotRun(Measured::not("no reason")),
+            Outcome::NotKnown(Safe::default()),
+            Outcome::DidNotRun(Err("no reason".into())),
             Outcome::Cancelled,
             Outcome::Open,
         ];
