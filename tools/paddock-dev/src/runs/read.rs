@@ -39,7 +39,8 @@ pub fn report(c: &mut Client<'_>, place: Place<'_>, run: u64) -> Result<Report, 
     Ok(facts::report(&raw(c, place, run)?))
 }
 
-fn raw(c: &mut Client<'_>, place: Place<'_>, id: u64) -> Result<Raw, String> {
+/// What there is to read of the run `id`.
+pub(super) fn raw(c: &mut Client<'_>, place: Place<'_>, id: u64) -> Result<Raw, String> {
     let run = c.run(id)?.ok_or("the server has no such run")?;
     let jobs = in_order(c.run_jobs(id)?.ok_or("the server has no list of its jobs")?);
     let message = c.commit_message(&run.head_sha);
