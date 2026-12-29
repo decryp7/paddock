@@ -175,7 +175,7 @@ pub(super) fn asks_for_others(raw: &Raw) -> bool {
     let f = Facts::of(raw);
     let report = report(raw);
     let place = |l: &Link| matches!(l.cause, Cause::Place { .. });
-    // A chain that nobody can work out has no place in it
+    // conformance: dropped-error — a chain that nobody can work out has no place in it
     let place = report.chain.is_ok_and(|c| c.links.iter().any(place));
     let alone = |i: usize| {
         // conformance: dropped-error — a log that can't be read tells of no wait, and the job itself has the reason
@@ -722,6 +722,7 @@ impl<'a> Facts<'a> {
                             continue;
                         }
                         Some(Err(why)) => self.safe(why),
+                        // says-none: this program asked for the records of the jobs that it knew then
                         None => "it was not asked for".into(),
                     };
                     out.gaps.push(Gap {
