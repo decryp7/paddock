@@ -2795,8 +2795,7 @@ static PLANNER_DIRS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec:
 fn rustup_proxy_cargo() -> PathBuf {
     let var = crate::process_env::var;
     let extensions = crate::pathfind::extensions(var("PATHEXT").as_deref());
-    crate::pathfind::find_program(&var("PATH").unwrap_or_default(), "cargo", cfg!(windows), &extensions)
-        .expect("cargo is on PATH")
+    crate::pathfind::find_program(&var("PATH").unwrap_or_default(), "cargo", cfg!(windows), &extensions).expect("cargo is on PATH")
 }
 
 /// The most dangerous thing a planner can do: `cargo check` (it runs build scripts, wrappers and toolchain files) in the folder

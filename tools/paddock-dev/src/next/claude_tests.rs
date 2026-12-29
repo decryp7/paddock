@@ -54,9 +54,13 @@ fn helpers_at_work_are_counted_and_programs_are_not() {
     for lost in ["null", "{}", r#"[{"id": "t"}]"#] {
         assert!(told(&stop(lost, "[]")).0.not_known().is_some(), "{lost}");
     }
+    // What stands of a program beside its kind doesn't matter.
+    assert_eq!(told(&stop(r#"[{"type": "shell", "status": 7}]"#, "[]")).0, Fact::Is(0));
     let job = format!(r#"{{"id": "cron-001", "schedule": "0 9 * * 1-5", "recurring": true, "prompt": "{SECRET}"}}"#);
     assert_eq!(told(&stop("[]", &format!("[{job}, {job}]"))).1, Fact::Is(2));
-    assert!(told(&stop("[]", "null")).1.not_known().is_some());
+    for lost in ["null", "7"] {
+        assert!(told(&stop("[]", lost)).1.not_known().is_some(), "{lost}");
+    }
 }
 
 #[test]
