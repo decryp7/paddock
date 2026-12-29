@@ -145,6 +145,43 @@ impl Repo {
 }
 
 /// `git --version` passes, `git no-such-subcommand` fails, and a program that is not installed cannot be started.
+/// A copy of a rule that could not be compared is not a stale copy: writing it again helps nobody who has a broken checkout.
+#[cfg(unix)]
+#[test]
+fn the_shared_blocks_are_stale_only_when_a_difference_was_found() {
+    use paddock_testkit::{Actions, StandIn};
+    let reg = Registry::parse(&fs::read_to_string(repo_root().join("docs/generators.toml")).unwrap()).unwrap();
+    let check = &reg.generators.iter().find(|g| g.id == "app-doc-blocks").unwrap().check;
+    for (says, exit, code, stale) in [
+        ("differs  AGENTS.md: block rules is stale", 1, 1, true),
+        ("no Paddock checkout with templates/repo", 2, 6, false),
+        ("cannot read blocks.json", 1, 6, false),
+        ("in sync", 0, 0, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("apps/a")).unwrap();
+        let bin = dir.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        StandIn::new(&bin, "node")
+            .exact_name()
+            .answers(Actions::new().stdout(says).exit(exit))
+            .install()
+            .unwrap();
+        let out = TestCommand::new(&check[0])
+            .args(&check[1..])
+            .current_dir(dir.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            (out.status.code(), text.contains("test result: FAILED")),
+            (Some(code), stale),
+            "{says}: {text}"
+        );
+    }
+}
+
 fn registry(check: &str, requires: &str) -> String {
     format!(
         "version = 1\n[[generator]]\nid = \"gen\"\nwhat = \"a file\"\ncheck = [{check}]\nregenerate = \"make the file again\"\npaths = [\"gen/**\"]\ncost = \"fast\"\nrequires = [{requires}]\n"
