@@ -55,7 +55,7 @@ fn that_nothing_is_missing_is_said_only_when_it_is_so() {
         (
             after(|m| m.blind = blind(blinds(3), &[])),
             "two: 3 tests could not check what they are for. They count as passed there.\nWhich, and why (3)\na test: no display (It could not in run 6 either.)\n\
-             a test: no display (Run 6 does not name it.)\na test: no display (Whether it could before is not known: no page.)",
+             a test: no display (Run 6 does not name it.)\na test: no display (Whether it could before nobody knows: no page.)",
         ),
         (
             after(|m| m.blind = blind(Vec::new(), &["its log was cut"])),

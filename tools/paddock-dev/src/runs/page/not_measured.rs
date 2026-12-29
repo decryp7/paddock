@@ -93,7 +93,8 @@ fn blind_test(t: &BlindTest) -> Html {
     let before = match &t.before {
         Ok(Before::Also(run)) => words(format!(" (It could not in run {run} either.)")),
         Ok(Before::NotNamed(run)) => words(format!(" (Run {run} does not name it.)")),
-        Err(why) => [words(" (Whether it could before is "), not_known(why), words(".)")].into(),
+        // Without the mark of a missing answer: the head counts those, and says this one itself
+        Err(why) => [words(" (Whether it could before nobody knows: "), said(why), words(".)")].into(),
     };
     [breakable(&t.what), words(": "), said(&t.why), before].into()
 }
