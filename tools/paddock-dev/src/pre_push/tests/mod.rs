@@ -731,7 +731,7 @@ mod xwin_row;
 
 mod only_selection;
 
-/// The active apps (docs/ci-active-apps.toml, user 2026-11-24): the push and member gate run the foundation's rows and the active
+/// The active apps (docs/ci-active-apps.toml, user 2026-11-24): the push check runs the foundation's rows and the active
 /// apps' rows; an inactive app's own build checks are named as inactive, never run and never a pass.
 mod active_apps;
 

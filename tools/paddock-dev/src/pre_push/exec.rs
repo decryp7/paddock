@@ -1919,8 +1919,8 @@ mod tests {
             assert!(row.tail.contains("C100 conformance C999 is run by no reachable"), "{}", row.tail);
         }
 
-        /// A row's child keeps the caller's account (`USER`, `LOGNAME`) as CI's runner gives it (ER-47): the member gate's `tests crates`
-        /// row ran paddock-env's macOS ACL test without `USER`, so it wrote `user: allow ...` and failed (train 2026-11-26-g). A token
+        /// A row's child keeps the caller's account (`USER`, `LOGNAME`) as CI's runner gives it (ER-47): the `tests crates`
+        /// row once ran paddock-env's macOS ACL test without `USER`, so it wrote `user: allow ...` and failed (train 2026-11-26-g). A token
         /// stays out (the control).
         #[test]
         fn a_rows_child_keeps_the_callers_account_and_never_a_token() {
@@ -2061,7 +2061,7 @@ mod tests {
             says(&ex, &tmp.display().to_string());
         }
 
-        /// The member gate's test rows take CI's job environment ([`crate::ci_run::job_env`], what `ci run` gives a contract line), not
+        /// The test rows take CI's job environment ([`crate::ci_run::job_env`], what `ci run` gives a contract line), not
         /// the hand-kept [`crate::child_env::PASS`] list, which twice differed from CI (`USER` missing, train 2026-11-26-g). A variable CI's job has and
         /// PASS never named reaches the row; a credential never does (`GITEA_TOKEN`, `PADDOCK_DEV_TOKEN`: the control).
         #[test]

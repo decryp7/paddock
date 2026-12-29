@@ -1,4 +1,4 @@
-//! The member audits (`member-audits` of the push gate, run only in the member gate of `./dev merge check --gates`): the nextest profile
+//! The member audits (row `member-audits` of the push check): the nextest profile
 //! that declares them is read with a TOML parser (the format's own reader, ER-42), and every clause of its filter is matched against the
 //! names of this binary's own tests (`--list`, no nested nextest: that waits on the build-directory lock the outer run holds, a 120 s
 //! hang measured 2026-11-17). A clause that selects nothing (a renamed audit, a typo) fails here, and so does an exclusion that no longer

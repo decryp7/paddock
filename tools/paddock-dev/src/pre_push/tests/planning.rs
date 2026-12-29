@@ -314,8 +314,8 @@ fn a_text_audit_of_an_inactive_app_runs_just_its_test_and_an_active_one_does_not
     );
 }
 
-/// Decision 228 (the yank train regenerated 20 Cargo.lock files and THIRD_PARTY_NOTICES went stale; neither the push nor the member gate
-/// ran `gen check`): the row that runs `./dev gen check --only <ids>` covers every generator the change touches, not only the goldens.
+/// Decision 228 (the yank train regenerated 20 Cargo.lock files and THIRD_PARTY_NOTICES went stale; the push did not
+/// run `gen check`): the row that runs `./dev gen check --only <ids>` covers every generator the change touches, not only the goldens.
 /// A Cargo.lock selects its lockfile entry and the notices entry that names it, a docs-only push selects none and the skip says why.
 /// The inputs are read from the registry (ER-42).
 #[test]
@@ -742,7 +742,7 @@ fn every_lib_clause_of_the_member_audits_selects_a_test_of_the_lib() {
 
 /// A developer's push runs the audits when the change reaches anything they read (they scan the whole tree: the tool's sources, the
 /// shared crates, conformance, the registers), so a builder meets safe_remove_lint, the parity corpus and the allow-list parity before
-/// the train does (the recurring miss of 2026-11-28: a push passed, the member gate failed member-audits). It skips with a reason only
+/// CI does (the recurring miss of 2026-11-28: a push passed, and the audits failed later). It skips with a reason only
 /// when every changed file is prose no audit reads ([`AUDIT_BLIND`]).
 #[test]
 fn a_developers_push_runs_the_member_audits_when_a_change_reaches_what_they_read_and_skips_prose_only_changes() {

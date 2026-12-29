@@ -3,7 +3,7 @@
 //!
 //! - [`ops`]: `add`, `claim`, `reassign`, `release`, `drop`, each under the owner map's lock;
 //! - [`inventory`]: `list` and `clean` (only unlocked, merged, clean, unused worktrees; `git worktree remove` without force; the one
-//!   exception is the landing step's own `clean --landed`, which also drops the locked worktrees of a landed train, user decision 235);
+//!   exception is the landing step's own `clean --landed`, which also drops the locked worktrees of a landed branch, user decision 235);
 //! - [`branches`]: the branches that are not on a base, the one reader of them;
 //! - [`build_dir`]: `build-dir`, the recorded build folder of the worktree you are in;
 //! - [`owners`]: the owner map `<git-common-dir>/paddock/owners.json`, which the guard hook (RT-7) reuses;
@@ -54,8 +54,8 @@ pub enum WorktreeCommand {
     /// Every worktree: branch, lock note, owner, lock age, merged, dirty and in use.
     List(ListArgs),
     /// Remove worktrees that are unlocked, merged, clean and not in use (never rm, never force), with their recorded build
-    /// folders. Files that git ignores go with the folder. `--landed <train> --member <branch>...` is the landing step: it also drops the train's own, its members' and their
-    /// sync worktrees although they are locked, once the train is in `--base`.
+    /// folders. Files that git ignores go with the folder. `--landed <branch>` is the landing step: once that branch is in `--base`, its worktree goes although
+    /// it is locked, and so do those of the branches `--member` names.
     Clean(CleanArgs),
     /// Print the build folder for the worktree you are in and one workspace (`<dev-targets>/<worktree>-<hash>-<workspace>`), made
     /// and recorded so that `drop` and `clean` remove it with the worktree; pass it as `--config build.target-dir='<it>'`.
@@ -181,13 +181,13 @@ pub struct CleanArgs {
     /// Say what would be removed and remove nothing.
     #[arg(long)]
     dry_run: bool,
-    /// The landing step (integrator only): the train's branch, already in `--base`. Drops the train's own worktree, its
-    /// `--member` branches' and their `sync/<member>/<sha>` ones even when locked; keeps, with the reason, any that is dirty,
-    /// unpushed, stashed, not in the base or used by a process. Run it from outside the train's worktree.
-    #[arg(long, value_name = "TRAIN")]
+    /// The landing step: a branch that is already in `--base`. Drops its worktree and those of the `--member` branches even when
+    /// locked; keeps, with the reason, any that is dirty, unpushed, stashed, not in the base or used by a process. Run it from
+    /// outside these worktrees.
+    #[arg(long, value_name = "BRANCH")]
     landed: Option<String>,
-    /// A member branch of the landed train (repeatable).
-    #[arg(long = "member", requires = "landed")]
+    /// A side branch that was merged into the landed one (repeatable).
+    #[arg(long = "member", value_name = "BRANCH", requires = "landed")]
     members: Vec<String>,
     #[command(flatten)]
     common: Common,
@@ -259,7 +259,7 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
             )?;
             let session = expiry::resolve_session(a.session_pid, &env)?;
             let branch = (!a.detach).then(|| a.branch.as_deref().unwrap_or(&a.name));
-            // Here and not in `ops::add`, which review copies, the pool and `merge ready-check` use too.
+            // Here and not in `ops::add`, which review copies and the pool use too.
             let now = crate::roadmap::now()?;
             let named = crate::roadmap::Named {
                 entry: a.entry,
@@ -316,7 +316,10 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
         }
         WorktreeCommand::List(a) => inventory::list(&repo, &a.base),
         WorktreeCommand::Clean(a) => {
-            let landed = a.landed.map(|train| inventory::Landed { train, members: a.members });
+            let landed = a.landed.map(|branch| inventory::Landed {
+                branch,
+                members: a.members,
+            });
             inventory::clean(&repo, &a.base, a.dry_run, landed.as_ref(), &caller, &env)
         }
         WorktreeCommand::BuildDir(a) => build_dir::run(&repo, &a.workspace, a.windows_lint, &env),

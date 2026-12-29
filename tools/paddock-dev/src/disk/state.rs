@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 /// The state of a folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum State {
-    /// Locked, owned, a train, or used within the live window: never touched.
+    /// Locked, owned, an integrator's, or used within the live window: never touched.
     Live,
-    /// Its branch is merged into main or a train, and nothing in it is unsaved.
+    /// Its branch is merged into main, and nothing in it is unsaved.
     Merged,
     /// Clean, and every commit is on a remote.
     StalePushed,
@@ -59,7 +59,7 @@ impl State {
 pub struct Facts {
     /// The folder has an owner record.
     pub has_record: bool,
-    /// Locked, claimed by an agent, a train worktree, or used within the live window.
+    /// Locked, claimed by an agent, an integrator's, or used within the live window.
     pub live: bool,
     /// The folder is a git worktree of a repository that could be read.
     pub git_ok: bool,
@@ -67,7 +67,7 @@ pub struct Facts {
     pub dirty: Option<bool>,
     /// Commits that are on no remote (`None`: not established).
     pub unpushed: Option<bool>,
-    /// HEAD is in main or a train (`None`: not established).
+    /// HEAD is in main (`None`: not established).
     pub merged: Option<bool>,
     /// The folder holds no git work at all (a build folder or scratch with nothing linked): there is nothing to lose.
     pub no_git_work: bool,
@@ -159,8 +159,7 @@ fn git_facts(dir: &Path, rec: &Record, ctx: &Context) -> GitFacts {
     };
     f.git_ok = true;
     let git = git_at(dir);
-    let branch = entry.branch.clone().unwrap_or_default();
-    // Locked, claimed by an agent (an unreadable owner map counts as claimed), or a train: never touched.
+    // Locked, claimed by an agent (an unreadable owner map counts as claimed), or an integrator's: never touched.
     let owned = match OwnerStore::open(&repo.common_dir).read() {
         Ok(owners) => owners.get(&me).is_some(),
         Err(why) => {
@@ -168,7 +167,7 @@ fn git_facts(dir: &Path, rec: &Record, ctx: &Context) -> GitFacts {
             true
         }
     };
-    f.live = entry.locked.is_some() || owned || branch.starts_with("train/") || rec.owner.starts_with("integrator");
+    f.live = entry.locked.is_some() || owned || rec.owner.starts_with("integrator");
     match git.uncommitted(&["--", ".", &format!(":(exclude){}", record::FILE)]) {
         Ok(lines) => f.dirty = Some(!lines.is_empty()),
         Err(why) => f.unread = f.unread.take().or_else(|| not_told(&why)),
@@ -188,7 +187,6 @@ fn git_facts(dir: &Path, rec: &Record, ctx: &Context) -> GitFacts {
         "HEAD",
         "--format=%(refname)",
         "refs/remotes/origin/main",
-        "refs/remotes/origin/train",
     ]);
     f.unpushed = unpushed.and_then(|s| s.parse::<u64>().ok()).map(|n| n > 0);
     f.merged = merged.map(|s| !s.is_empty());

@@ -566,7 +566,7 @@ fn a_part_of_a_right_is_no_new_right() {
 }
 
 /// The places against the merge base, with the function every shrink-only list uses. Without a merge base (CI's shallow checkout) it is recorded as
-/// not measured; the push and member gates have one.
+/// not measured; the push check has one.
 #[test]
 fn the_open_places_never_grow_and_a_listed_line_may() {
     use paddock_dev::check::baseline::{Growth, growth};

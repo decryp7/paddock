@@ -577,7 +577,7 @@ fn a_unit_test_moves_nothing_outside_the_temp_folder() {
         bytes: 0,
         parts: Vec::new(),
         locks: CargoLocks::default(),
-        lane: None,
+        slot: None,
         free: &|_| Ok(()),
         step: &|_| {},
     };
@@ -740,7 +740,7 @@ fn locked(file: &Path) -> HeldLock {
 }
 
 #[test]
-fn a_running_build_and_a_run_that_holds_the_lane_keep_their_folders() {
+fn a_running_build_and_a_run_that_holds_the_slot_keep_their_folders() {
     let w = world("land-1");
     for kind in [TARGET, ORPHAN, RECORDED] {
         for lock in LOCK_FILES {

@@ -274,8 +274,7 @@ fn the_conformance_tests_row_passes_the_build_folder_to_the_executor_and_runs_he
     assert!(g.heavy);
 }
 
-/// Rule 50 for the member gate: `./dev merge check --gates` plans the rows from the first parent's diff (`--base <merge>^1`), so a
-/// docs-only member plans no per-workspace test, Clippy or fmt row. The only test-time rows left are the two repository-wide
+/// Rule 50: a docs-only change plans no per-workspace test, Clippy or fmt row. The only test-time rows left are the two repository-wide
 /// ones the user put on every change (ER-41, 2026-11-14 and 2026-11-17): `conformance-tests` and `member-audits`. They are the
 /// named exceptions; a third one would fail this test.
 #[test]

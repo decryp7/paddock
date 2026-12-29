@@ -375,7 +375,7 @@ fn red(files: &[(&str, &str)], stage: Stage) -> Vec<String> {
     found.into_iter().map(|f| format!("{}:{} {}", f.file, f.line, f.message)).collect()
 }
 
-const STAGES: [Stage; 3] = [Stage::BranchPush, Stage::MemberGate, Stage::Landing];
+const STAGES: [Stage; 3] = [Stage::BranchPush, Stage::Trial, Stage::Landing];
 
 /// One finding with the number of its places, on a branch as at a landing.
 #[test]

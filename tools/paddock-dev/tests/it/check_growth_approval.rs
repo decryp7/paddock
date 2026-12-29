@@ -320,8 +320,8 @@ fn the_stage_is_the_explicit_variable_else_the_ref_else_landing() {
         stage_from_env(&|k| pairs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()))
     };
     assert_eq!(stage(&[]), Ok(Stage::Landing));
-    assert_eq!(stage(&[(STAGE_FROM_REF_ENV, "refs/heads/train/x")]), Ok(Stage::MemberGate));
-    assert_eq!(stage(&[(STAGE_FROM_REF_ENV, "refs/heads/trial/x")]), Ok(Stage::MemberGate));
+    assert_eq!(stage(&[(STAGE_FROM_REF_ENV, "refs/heads/train/x")]), Ok(Stage::Landing));
+    assert_eq!(stage(&[(STAGE_FROM_REF_ENV, "refs/heads/trial/x")]), Ok(Stage::Trial));
     assert_eq!(stage(&[(STAGE_FROM_REF_ENV, "refs/heads/main")]), Ok(Stage::Landing));
     assert_eq!(
         stage(&[(STAGE_FROM_REF_ENV, "")]),

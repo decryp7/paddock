@@ -341,11 +341,10 @@ pub fn slug(branch: &str) -> String {
         .collect()
 }
 
-/// The remote refs a landed `branch` leaves, from `git ls-remote --heads` lines: the branch, its trials, its sync refs and its rule 54
+/// The remote refs a landed `branch` leaves, from `git ls-remote --heads` lines: the branch, its trial and its rule 54
 /// throwaways. Listed for the user's delete script; this tool never deletes a ref.
 pub fn leftover_refs(ls_remote: &str, branch: &str) -> Vec<String> {
     let exact = [format!("refs/heads/{branch}"), format!("refs/heads/trial/{branch}")];
-    let prefixes = [format!("refs/heads/sync/{branch}/"), format!("refs/heads/trial/sync/{branch}/")];
     // `throwaway/rule54-<slug>-<the tip's 9 hex digits>-<apps>` ([`crate::ci_runs::rule54::throwaway_ref`]): the digits tell this branch's
     // throwaways from those of a branch whose name only starts with this one.
     let throwaway = format!(
@@ -360,7 +359,7 @@ pub fn leftover_refs(ls_remote: &str, branch: &str) -> Vec<String> {
     let mut out: Vec<String> = ls_remote
         .lines()
         .filter_map(|l| l.split_whitespace().nth(1))
-        .filter(|r| exact.iter().any(|e| e == r) || prefixes.iter().any(|p| r.starts_with(p.as_str())) || is_throwaway(r))
+        .filter(|r| exact.iter().any(|e| e == r) || is_throwaway(r))
         .map(str::to_string)
         .collect();
     out.sort();
@@ -2436,12 +2435,11 @@ mod tests {
     }
 
     #[test]
-    fn the_leftover_refs_are_the_branch_its_trials_syncs_and_throwaways_and_nothing_else() {
+    fn the_leftover_refs_are_the_branch_its_trial_and_throwaways_and_nothing_else() {
         let ls = "\
 a1\trefs/heads/ci/one-command-land
 a2\trefs/heads/trial/ci/one-command-land
 a3\trefs/heads/throwaway/rule54-ci-one-command-land-8396815f1-shell-demo
-a4\trefs/heads/sync/ci/one-command-land/abc1234
 a5\trefs/heads/ci/one-command-land-2
 a6\trefs/heads/throwaway/rule54-ci-one-command-land-2-123456789-x
 a7\trefs/heads/main
@@ -2451,7 +2449,6 @@ a7\trefs/heads/main
             got,
             [
                 "refs/heads/ci/one-command-land",
-                "refs/heads/sync/ci/one-command-land/abc1234",
                 "refs/heads/throwaway/rule54-ci-one-command-land-8396815f1-shell-demo",
                 "refs/heads/trial/ci/one-command-land",
             ],

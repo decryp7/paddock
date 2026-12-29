@@ -113,7 +113,7 @@ pub fn remove(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>) -
         bytes: r.bytes,
         parts: r.parts,
         locks: r.builds,
-        lane: r.lane,
+        slot: r.slot,
         // Also by the name the caller has: a process may know it by that.
         free: &|paths| in_use(&[paths, &[path]].concat(), r.worktree.as_deref(), look),
         step: look.step,
@@ -131,7 +131,7 @@ struct Ready {
     bytes: u64,
     parts: Vec<PathBuf>,
     builds: CargoLocks,
-    lane: Option<paddock_proc::InstanceLock>,
+    slot: Option<paddock_proc::InstanceLock>,
 }
 
 /// `real_run`: the removal follows, so the lock files that cargo's folders lack are made.
@@ -158,11 +158,11 @@ fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>, re
     // Before anything is held: a folder in daily use is never locked, and an old one is held for one walk and not two.
     let mut seen = old()?;
 
-    let lane = match worktree.as_deref().map(lanes::hold) {
-        Some(Ok(lanes::Hold::Held)) => return Err(kept("a `merge ready-check` or `land` run holds its worktree".into())),
+    let slot = match worktree.as_deref().map(lanes::hold) {
+        Some(Ok(lanes::Hold::Held)) => return Err(kept("a `land` run holds its worktree".into())),
         Some(Err(why)) => return Err(kept(format!("whether a run holds its worktree is not known ({why})"))),
         Some(Ok(lanes::Hold::Taken(l))) => Some(l),
-        Some(Ok(lanes::Hold::NotALane)) | None => None,
+        Some(Ok(lanes::Hold::NotASlot)) | None => None,
     };
     // Nobody builds in either: npm has no lock, and no build knows the name of a rest.
     let no_build = super::is_going(&real) || real.file_name().is_some_and(|n| n == "node_modules");
@@ -209,7 +209,7 @@ fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>, re
         bytes: seen.bytes,
         parts,
         builds,
-        lane,
+        slot,
     })
 }
 

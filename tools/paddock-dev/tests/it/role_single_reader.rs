@@ -36,15 +36,8 @@ const TRAIN_CODE: &[(&str, usize, &str)] = &[
         "`ci run-test` refuses a train ref (audit 2b)",
     ),
     ("tools/paddock-dev/src/ci_runs/trial.rs", 1, "the trial's open train (audit 2b)"),
-    ("tools/paddock-dev/src/disk/state.rs", 1, "a train worktree is live (audit 2b)"),
     ("tools/paddock-dev/src/worktree/branches.rs", 1, "tool branch prefixes (audit 2b)"),
-    ("tools/paddock-dev/src/pre_push/mod.rs", 1, "the push's candidate bases (audit 2b)"),
     ("tools/paddock-dev/src/queue/ports.rs", 1, "the parked merge queue (audit item 1)"),
-    (
-        "crates/paddock-approvals/src/stage.rs",
-        1,
-        "the approval stage of a train ref is the member gate; a landing branch is the strictest, `landing` (audit 2b)",
-    ),
 ];
 
 /// A train branch name tested in `text` (0-based line numbers). `rust`: skips each `#[cfg(test)]` item and comment lines.

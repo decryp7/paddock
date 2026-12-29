@@ -271,7 +271,7 @@ impl Ground for RealGround<'_> {
             bytes,
             parts,
             locks: idle.locks,
-            lane: None,
+            slot: None,
             free: &|paths| judge(k, paths, self.now, state::mtime(&k.path), &crate::worktree::procs::process_folders),
             step: &|_| {},
         };
