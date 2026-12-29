@@ -605,7 +605,7 @@ fn the_open_findings_never_grow() {
             &base,
             OPEN_LIST,
             &open_findings(list),
-            &|t| Some(open_findings(t)),
+            &|t| Ok(open_findings(t)),
             &String::clone,
             None,
         )

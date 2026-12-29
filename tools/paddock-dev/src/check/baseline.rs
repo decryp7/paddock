@@ -233,7 +233,7 @@ pub(super) fn fetch_fix() -> String {
 }
 const NO_PASS: &str = "A gate that cannot see its target does not pass (ADR 0089). At a landing and at a push to main the base is always origin/main: once it can be read, start it again.";
 const UNREADABLE_FIX: &str = "The clone lacks the file version at the merge base (a blob:none checkout): run `./dev ci old-versions --base <the base>` after the checkout, or use a clone with full history.";
-const PARSE_FIX: &str = "The list at the base is in an older format (an entry without a `site`), so growth cannot be measured against it; nothing to fix here: it is measured once the new format is on the base branch.";
+const PARSE_FIX: &str = "The list at the base has another form, so nobody sees here whether this change makes the list longer. Compare the two by hand; a longer list needs the user. It is measured again once the new form is on the base branch.";
 
 /// The finding for a growth check that could not measure: a warning with the next step, except that where the run must see its target
 /// (`must`: [`super::Ctx::must_see_its_target`]) one that cannot be resolved is a not-measured error no waiver covers (ADR 0089: not measured
@@ -279,7 +279,7 @@ pub fn unmeasured_finding(must: bool, id: &str, rule: u32, file: &str, what: &st
     .as_base_note()
 }
 
-/// Whether `root` is a git work tree git itself accepts (a folder with a stray `.git` file, as a fixture has, is not).
+/// Whether `root` is a git work tree. A folder below no `.git` is none.
 ///
 /// # Errors
 /// There is a `.git`, and git does not say: it does not start, it refuses the folder (another user owns it), or the repository is damaged.
@@ -336,7 +336,7 @@ pub enum Unmeasured {
     NoBase(String),
     /// The list at the merge base cannot be read.
     BaselineUnreadable(String),
-    /// The list at the merge base is in a format this version cannot parse (an older one).
+    /// The list at the merge base is in a format this version cannot parse (another one, or a broken file).
     BaselineUnparsed(String),
 }
 
@@ -380,13 +380,14 @@ pub fn text_at_base(root: &Path, base_ref: &str, path: &str) -> Result<(String, 
 
 /// The entries of `current` that the baseline file `path` at the merge base with `base_ref` does not have, or the reason that
 /// cannot be measured (`baselineGrowth`). On the target branch itself the commit is compared with its first parent. A baseline
-/// absent at the merge base is an empty base: every current entry is growth (ER-46). `entries_of` reads the entries out of the file's text.
+/// absent at the merge base is an empty base: every current entry is growth (ER-46). `entries_of` reads the entries out of the file's text, or says
+/// why it can't.
 pub fn growth<T: Clone>(
     root: &Path,
     base_ref: &str,
     path: &str,
     current: &[T],
-    entries_of: &dyn Fn(&str) -> Option<Vec<T>>,
+    entries_of: &dyn Fn(&str) -> Result<Vec<T>, String>,
     exact: &dyn Fn(&T) -> String,
     loose: Option<&dyn Fn(&T) -> String>,
 ) -> Growth<T> {
@@ -403,7 +404,7 @@ pub fn growth_following<T: Clone>(
     base_ref: &str,
     path: &str,
     current: &[T],
-    entries_of: &dyn Fn(&str) -> Option<Vec<T>>,
+    entries_of: &dyn Fn(&str) -> Result<Vec<T>, String>,
     exact: &dyn Fn(&T) -> String,
     loose: Option<&dyn Fn(&T) -> String>,
     rekey: Option<&Rekey<'_, T>>,
@@ -416,10 +417,10 @@ pub fn growth_following<T: Clone>(
     // with any number of entries in silently (a new apps/<app>/app/eslint-suppressions.json with count 5, the second time this class was found).
     let old: Vec<T> = match text.map(|text| entries_of(&text)) {
         None => Vec::new(),
-        Some(Some(old)) => old,
-        Some(None) => {
+        Some(Ok(old)) => old,
+        Some(Err(why)) => {
             return Growth::Unmeasured(Unmeasured::BaselineUnparsed(format!(
-                "the baseline at {} cannot be parsed",
+                "the baseline at {} cannot be parsed: {why}",
                 short(&base)
             )));
         }
@@ -503,9 +504,9 @@ mod tests {
                 && ci.fix.contains("ADR 0089")
         );
         // An older format at the base is not a missing target: a warning with its own fix, in CI too.
-        let old = Unmeasured::BaselineUnparsed("the baseline at abc cannot be parsed".into());
+        let old = Unmeasured::BaselineUnparsed("the baseline at abc cannot be parsed: x".into());
         let f = unmeasured_finding(true, "CX", 21, "f.json", "the baseline", &old);
-        assert!(f.fix.contains("older format") && f.severity == super::super::finding::Severity::Warn);
+        assert!(f.fix.contains("Compare the two by hand") && f.severity == super::super::finding::Severity::Warn);
         // The words of the reason do not choose the fix: a NoBase reason that says "cannot be parsed" still has the fetch fix.
         let tricky = Unmeasured::NoBase("cannot be parsed".into());
         assert!(
@@ -640,7 +641,7 @@ mod tests {
         std::fs::write(d.path().join("l.txt"), "a\nb\nb\n").unwrap();
         git(d.path(), &["add", "."]);
         git(d.path(), &["commit", "-q", "-m", "the list appears"]);
-        let of = |t: &str| Some(t.lines().map(str::to_string).collect::<Vec<_>>());
+        let of = |t: &str| Ok(t.lines().map(str::to_string).collect::<Vec<_>>());
         let exact = |k: &String| k.clone();
         let current = keys(&["a", "b", "b"]);
         assert!(matches!(
@@ -654,6 +655,19 @@ mod tests {
             ),
             "a new empty list adds nothing"
         );
+        // A list of another form at the base: the reader's own reason stands in the answer.
+        let Growth::Unmeasured(why) = growth::<String>(
+            d.path(),
+            "main",
+            "keep",
+            &current,
+            &|_| Err("line 3 has no key".into()),
+            &exact,
+            None,
+        ) else {
+            panic!("it was compared")
+        };
+        assert!(why.reason().ends_with("cannot be parsed: line 3 has no key"), "{}", why.reason());
         // On the base itself the commit is compared with its first parent, where the list is absent too.
         git(d.path(), &["checkout", "-q", "main"]);
         git(d.path(), &["merge", "-q", "--ff-only", "topic"]);

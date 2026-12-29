@@ -315,7 +315,7 @@ test('allow list growth: a target ref that cannot be seen is a warning locally a
   assert.equal(hasTheLastWord({}), false);
 });
 
-test('allow list growth: a base in the older format says so with its own fix', async () => {
+test('allow list growth: a base in another form says why, with its own fix', async () => {
   const root = makeApp({ 'conformance/c135-allow.json': JSON.stringify({ allow: [{ path: 'apps/a/src/ok.spec.ts', reason: 'an older entry without a site' }] }), 'apps/a/src/ok.spec.ts': 'x\n' });
   sh(root, 'init', '-q', '-b', 'main');
   sh(root, 'add', '.');
@@ -325,6 +325,6 @@ test('allow list growth: a base in the older format says so with its own fix', a
   sh(root, 'commit', '-q', '-a', '-m', 'new');
   const w = (await findingsOf('C135', root, { options: { baseRef: 'main' } })).filter((f) => /allow list's shrink-only rule is not enforced/.test(f.message));
   assert.equal(w.length, 1);
-  assert.match(w[0].message, /cannot be parsed/);
-  assert.match(w[0].fix, /older format/);
+  assert.match(w[0].message, /cannot be parsed: .*every entry needs a path, a site/);
+  assert.match(w[0].fix, /Compare the two by hand/);
 });

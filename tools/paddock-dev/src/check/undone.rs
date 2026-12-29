@@ -54,8 +54,8 @@ pub struct Row {
 pub struct List<'a> {
     /// The list's file.
     pub file: &'a str,
-    /// Reads its entries.
-    pub rows: &'a dyn Fn(&str) -> Option<Vec<Row>>,
+    /// Reads its entries, or says why it can't.
+    pub rows: &'a dyn Fn(&str) -> Result<Vec<Row>, String>,
 }
 
 /// The commits that were main's newest at some time.
@@ -260,7 +260,7 @@ impl Look<'_> {
             None if text.is_empty() => Rows::default(),
             None => {
                 let listed = (self.list.rows)(&text)
-                    .ok_or_else(|| format!("{} at {} is not a list this tool reads", self.list.file, short(commit)))?;
+                    .map_err(|why| format!("{} at {} is not a list this tool reads: {why}", self.list.file, short(commit)))?;
                 let mut by_key: HashMap<String, (String, State)> = HashMap::new();
                 for r in listed {
                     let (_, state) = by_key.entry(r.key).or_insert_with(|| (r.file, State::new()));

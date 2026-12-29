@@ -331,7 +331,7 @@ pub fn evaluate(input: &Input) -> Outcome {
             None,
             "register",
             format!(
-                "[[ratchet]] #{} ({} {}): no app is called {}, so it holds no tag. The apps are {}",
+                "[[ratchet]] #{} ({} {}): there is no apps/{}/paddock.ci.json, so it holds no tag. The apps are {}",
                 i + 1,
                 rt.id,
                 rt.app,
@@ -1362,7 +1362,7 @@ mod tests {
         for (app, there) in [("debrief", true), ("Debrief", false), ("debreif", false), ("tools", false)] {
             let register = of(app);
             let m = messages(&run_approvals(&register, Ok(&register), paddock_approvals::Stage::BranchPush));
-            assert_eq!(!m.iter().any(|m| m.contains("no app is called")), there, "{app}: {m:?}");
+            assert_eq!(!m.iter().any(|m| m.contains("there is no apps/")), there, "{app}: {m:?}");
         }
     }
 

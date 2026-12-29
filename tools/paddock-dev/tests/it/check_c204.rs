@@ -25,6 +25,9 @@ fn c204_finds_each_question_however_it_is_written() {
         r#"git(&["cat-file", "-e", &format!("{a}^{{commit}}")])"#,
         r#"git(&["check-ignore".to_string(), path])"#,
         r#"assert!(git(&["merge-base", a, b]).is_ok())"#,
+        r#"let held = matches!(git(&["merge-base", a, b]), Ok(o) if o.ok)"#,
+        r#"let set = matches!(run(vec!["config", "--get", key]), Some(v) if v.is_empty())"#,
+        r#"let told = json!({ "held": git(&["merge-base", "--is-ancestor", a, b]).is_ok() })"#,
     ] {
         assert_eq!(asked(command), [2], "{command}");
     }

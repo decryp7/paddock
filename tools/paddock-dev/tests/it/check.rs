@@ -1102,6 +1102,19 @@ fn a_scoped_run_over_the_baseline_catches_growth_and_reports_stale_as_not_measur
     assert!(baseline_findings(&r).is_empty());
 }
 
+/// The annotation of a run that could not read a file points at that file, not at nothing.
+#[test]
+fn a_file_that_cannot_be_read_is_where_the_finding_points() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("bad.rs"), [b'a', 0xff]).unwrap();
+    let mut o = options(d.path());
+    o.only = Some(vec!["C39".into()]);
+    let r = run_checks_in(&Tree::open(d.path()), &o, &registry()).unwrap();
+    let files: Vec<&str> = r.findings.iter().map(|f| f.file.as_str()).collect();
+    assert_eq!(files, ["bad.rs"], "{:?}", r.findings);
+    assert!(r.text().contains("::error file=bad.rs,line=1::"), "{}", r.text());
+}
+
 #[test]
 fn an_invalid_baseline_fails_closed_with_one_error_on_both_hosts() {
     let tree = materialize();

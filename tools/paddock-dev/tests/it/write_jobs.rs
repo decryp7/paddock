@@ -578,7 +578,7 @@ fn the_open_places_never_grow_and_a_listed_line_may() {
             &base,
             OPEN_LIST,
             &never_grows(list),
-            &|t| Some(never_grows(t)),
+            &|t| Ok(never_grows(t)),
             &String::clone,
             None,
         )

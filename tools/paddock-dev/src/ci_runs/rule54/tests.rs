@@ -1323,7 +1323,8 @@ fn the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only() {
 }
 
 /// Runs the command on the repository at `root`, never on the checkout under test: which branches of origin hold its commit is the server's
-/// business. Without a token, else the counting run of that commit is asked for on the server (ER-14).
+/// business. Without a token, so that it takes one path on every machine: with one it goes on to ask the server for the counting run of
+/// that commit, and the transport of a test build refuses that (ER-14).
 pub(super) fn cli_in(root: &Path, args: &[&str]) -> (i32, String, String) {
     let mut env = paddock_testkit::env_lock();
     env.remove("GITEA_TOKEN");

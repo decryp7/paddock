@@ -65,7 +65,7 @@ export const hasTheLastWord = (env = process.env) => env.PADDOCK_APPROVAL_STAGE?
 const FETCH_FIX = 'Run `git fetch origin "+refs/heads/main:refs/remotes/origin/main"`, in a shallow clone with `--unshallow` behind `fetch` (in a CI job: fetch-depth: 0). Or set PADDOCK_BASE_REF to the ref to compare with.';
 const NO_PASS = 'A gate that cannot see its target does not pass (ADR 0089). At a landing and at a push to main the base is always origin/main: once it can be read, start it again.';
 const UNREADABLE_FIX = 'The clone lacks the file version at the merge base (a blob:none checkout): run `./dev ci old-versions --base <the base>` after the checkout, or use a clone with full history.';
-const PARSE_FIX = 'The list at the base is in an older format (an entry without a `site`), so growth cannot be measured against it; nothing to fix here: it is measured once the new format is on the base branch.';
+const PARSE_FIX = 'The list at the base has another form, so nobody sees here whether this change makes the list longer. Compare the two by hand; a longer list needs the user. It is measured again once the new form is on the base branch.';
 
 /**
  * The finding for a growth check that could not measure (`g` = { reason, kind } from `baselineGrowth`): a warning with the next step,
@@ -215,8 +215,8 @@ export function baselineGrowth({ root, path, current, keyOf, entriesOf, git = de
   let entries;
   try {
     entries = entriesOf(JSON.parse(text));
-  } catch {
-    return { kind: 'unparsed', reason: `the baseline at ${base.slice(0, 9)} cannot be parsed` };
+  } catch (e) {
+    return { kind: 'unparsed', reason: `the baseline at ${base.slice(0, 9)} cannot be parsed: ${e.message}` };
   }
   if (rekey) {
     const map = renamedFiles(git, base);

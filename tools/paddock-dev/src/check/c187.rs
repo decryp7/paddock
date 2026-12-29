@@ -30,8 +30,8 @@
 //! **Blind spot, by design (a lexical check, never a flow check):** the judgement or the name made in *another* function is not seen: a
 //! helper `fn owner_alive(..)` that wraps `sys.process(p)` and is called from the sweep is a missed site, a lock name held in a `const` or
 //! a parameter outside the function is a missed site, and a call under another name is a missed site. A finding is therefore a place to
-//! read, not a proof of a loss; a site that is right says so with a `Gone` comparison in the same function, never with a waiver. Macro
-//! bodies other than for the literals and the word `Gone` are not parsed.
+//! read, not a proof of a loss; a site that is right says so with a `Gone` comparison in the same function, never with a waiver. Of a
+//! macro's arguments only the literals and the word `Gone` are read: a delete or a judgement in `assert!`, `matches!` or `json!` is not seen.
 //!
 //! Cost per run: see docs/benchmarks.md, "C187 per run". A text prefilter parses only the files that hold one of the words. Justification
 //! (PRINCIPLES, one in, one out): it replaces no check; it is justified by the reproduced rows E1 to E3, E5 to E8, E10 and E11 (a delete

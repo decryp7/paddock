@@ -33,7 +33,7 @@ const TAG: &str = "not-a-program";
 
 const FIX: &str = "Put a program in place with `paddock_env::program_file::place(src, dst)` (a copy on macOS, a hard link elsewhere): on macOS a removed hard link of a starting program gets the processes sharing its file killed (rule 112). A link of a file that is never run takes `// conformance: not-a-program — <why>` on its line or the line above.";
 
-/// The 1-based lines of the `hard_link` calls in one file's text. A file that does not parse has none.
+/// The 1-based lines of the `hard_link` calls in one file's text.
 ///
 /// # Errors
 /// The text is no Rust.

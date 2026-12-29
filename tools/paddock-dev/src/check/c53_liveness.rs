@@ -202,20 +202,21 @@ struct Entry {
     hash: String,
 }
 
-/// The baseline's entries, or `None` when the text is not JSON with a `sites` list (the run then fails closed).
-fn entries_of(raw: &str) -> Option<Vec<Entry>> {
-    // conformance: dropped-error — `None` is a finding of its own for this list, and `growth` says it of an older one
-    let v = serde_json::from_str::<Value>(raw).ok()?;
-    let list = v.get("sites")?.as_array()?;
-    Some(
-        list.iter()
-            .map(|e| Entry {
-                file: e.get("file").and_then(Value::as_str).unwrap_or("").to_string(),
-                line: e.get("line").and_then(Value::as_u64).map(|n| n as usize),
-                hash: e.get("hash").and_then(Value::as_str).unwrap_or("").to_string(),
-            })
-            .collect(),
-    )
+/// The baseline's entries.
+///
+/// # Errors
+/// The text is not JSON with a `sites` list (the run then fails closed).
+fn entries_of(raw: &str) -> Result<Vec<Entry>, String> {
+    let v = serde_json::from_str::<Value>(raw).map_err(|e| format!("it is no JSON: {e}"))?;
+    let list = v.get("sites").and_then(Value::as_array).ok_or("it lacks the list `sites`")?;
+    Ok(list
+        .iter()
+        .map(|e| Entry {
+            file: e.get("file").and_then(Value::as_str).unwrap_or("").to_string(),
+            line: e.get("line").and_then(Value::as_u64).map(|n| n as usize),
+            hash: e.get("hash").and_then(Value::as_str).unwrap_or("").to_string(),
+        })
+        .collect())
 }
 
 /// The key of a site or an entry: its file and the hash of its line; the loose key is the hash alone.
@@ -306,23 +307,25 @@ pub fn liveness_findings(ctx: &Ctx) -> LivenessRun {
     let whole_run = ctx.files().len() == ctx.tree_files().len();
     let baseline_in_scope = ctx.files().iter().any(|f| f == LIVENESS_BASELINE);
     let raw = ctx.read(LIVENESS_BASELINE).filter(|r| !r.is_empty());
-    let invalid = raw.as_ref().is_some_and(|r| entries_of(r).is_none());
-    if invalid {
-        out.push(Finding::error(
+    let listed = raw.map_or_else(|| Ok(Vec::new()), |r| entries_of(&r));
+    let entries = match listed {
+        Ok(entries) => entries,
+        Err(why) => {
+            out.push(Finding::error(
             "C53",
             53,
             LIVENESS_BASELINE,
             1,
-            format!("{LIVENESS_BASELINE} is not JSON with a `sites` list: the liveness baseline cannot be read"),
+            format!("{LIVENESS_BASELINE} is not JSON with a `sites` list: the liveness baseline cannot be read ({why})"),
             "Restore the file from git (`git checkout origin/main -- conformance/baselines/C53.json`); never rewrite it by hand to add entries.",
         ));
-        return LivenessRun {
-            findings: out,
-            baseline_probe: baseline_in_scope,
-            stale_unmeasured: false,
-        };
-    }
-    let entries = raw.map(|r| entries_of(&r).unwrap_or_default()).unwrap_or_default();
+            return LivenessRun {
+                findings: out,
+                baseline_probe: baseline_in_scope,
+                stale_unmeasured: false,
+            };
+        }
+    };
     let now: Vec<Entry> = sites
         .iter()
         .map(|s| Entry {
