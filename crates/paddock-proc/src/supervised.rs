@@ -1802,7 +1802,7 @@ pub(crate) mod tests {
         let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::Polite), None).unwrap();
         let mut r = BufReader::new(s.take_stdout().unwrap());
         let mut l = String::new();
-        while lines(&l) != ["ready"] {
+        while crate::testchild::lines(&l) != ["ready"] {
             l.clear();
             assert!(r.read_line(&mut l).unwrap() > 0);
         }
@@ -1821,7 +1821,7 @@ pub(crate) mod tests {
         let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::IgnoreTerm), None).unwrap();
         let mut r = BufReader::new(s.take_stdout().unwrap());
         let mut l = String::new();
-        while lines(&l) != ["ready"] {
+        while crate::testchild::lines(&l) != ["ready"] {
             l.clear();
             assert!(r.read_line(&mut l).unwrap() > 0);
         }
@@ -1979,7 +1979,10 @@ pub(crate) mod tests {
                 r.read_line(&mut l).unwrap() > 0,
                 "the child ended before it was ready"
             );
-            if lines(&l).first().is_some_and(|p| *p == "ready") {
+            if crate::testchild::lines(&l)
+                .first()
+                .is_some_and(|p| *p == "ready")
+            {
                 break;
             }
         }
