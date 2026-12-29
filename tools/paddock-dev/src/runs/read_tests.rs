@@ -212,6 +212,112 @@ fn with_last(change: impl Fn(&mut Value)) -> Report {
     ask(&mut server(PASSED, edit), PASSED)
 }
 
+/// What the page says of who decided, and why no chain is known.
+fn decided(r: &Report) -> (String, String) {
+    let why = r.chain.as_ref().map(|_| ()).unwrap_err();
+    (super::page::sentence(r).as_str().into(), why.as_str().into())
+}
+
+/// The recorded jobs of `run`, where `change` is made to the one named `name`.
+fn with_job(run: u64, name: &str, change: impl Fn(&mut Value)) -> Report {
+    let edit = |jobs: &mut Vec<Value>| change(jobs.iter_mut().find(|j| j["name"] == name).unwrap());
+    ask(&mut server(run, edit), run)
+}
+
+/// Another one than the page would name may have decided, so it names none.
+#[test]
+fn a_job_that_may_have_decided_and_is_not_in_the_times_leaves_no_chain() {
+    let passed = "Finished in 22.0 min. Passed, 3 tests could not check what they are for.";
+    for (key, value, why) in [
+        ("started_at", Value::Null, "the server gives no start"),
+        ("runner_name", json!(""), "the server names no machine"),
+    ] {
+        let last = "paddock-dev (windows-latest)";
+        let r = with_job(PASSED, last, |j| j[key] = value.clone());
+        assert_eq!(decided(&r), (passed.into(), format!("{last}: {why}")));
+        assert!(r.time.is_err(), "{:?}", r.time);
+        // One that ended before the last one did not decide.
+        let r = with_job(PASSED, "crate (macos-latest)", |j| j[key] = value.clone());
+        assert_eq!(chain(&r).last().unwrap().0, last);
+        // The first job, which that last one needs.
+        let plan = "plan (affected projects)";
+        let r = with_job(PASSED, plan, |j| j[key] = value.clone());
+        assert_eq!(chain(&r), [(last, format!("not known: {plan}: {why}"))]);
+    }
+}
+
+/// A job of a chain that needs several ones waited for the last of them, so only what is missing of that one makes the cause unknown.
+#[test]
+fn a_chain_goes_past_a_missing_job_that_nobody_waited_for() {
+    let run = 12350;
+    let whole = listed(run);
+    let links = &whole.chain.as_ref().unwrap().links;
+    let end = |j: &JobAt| whole.jobs[j.0].ended.clone().unwrap();
+    let needed = |l: &super::report::Link| {
+        let mut needs = whole.jobs[l.job.0].needs.clone().unwrap();
+        needs.retain(|n| end(n).is_some() && whole.jobs[n.0].machine.as_ref().is_ok_and(Option::is_some));
+        needs.sort_by_key(end);
+        needs
+    };
+    // One that ended before the last of them, and that no other link waited for either.
+    let beside = |of: &[JobAt]| {
+        let on_the_chain = |n: &JobAt| links.iter().any(|l| l.job == *n);
+        of.iter().copied().find(|n| !on_the_chain(n) && end(n) < end(&of[of.len() - 1]))
+    };
+    let several = links.iter().map(needed).collect::<Vec<_>>();
+    let (earlier, last) = several.iter().find_map(|n| Some((beside(n)?, n[n.len() - 1]))).unwrap();
+    let without = |at: &JobAt| {
+        let id = whole.jobs[at.0].id;
+        let edit = |all: &mut Value| {
+            let jobs = all["jobs"].as_array_mut().unwrap();
+            jobs.iter_mut().find(|j| j["id"] == id).unwrap()["runner_name"] = json!("");
+        };
+        chain(&ask(&mut lists(run, edit), run))
+            .into_iter()
+            .map(|(_, why)| why)
+            .collect::<Vec<_>>()
+    };
+    let all: Vec<String> = chain(&whole).into_iter().map(|(_, why)| why).collect();
+    assert_eq!(without(&earlier), all);
+    let why = format!("not known: {}: the server names no machine", job_name(&whole, &last));
+    assert_eq!(without(&last)[0], why);
+}
+
+#[test]
+fn a_job_that_may_have_failed_first_leaves_no_chain() {
+    let whole = ask(&mut server(FAILED, |_| {}), FAILED);
+    let first = chain(&whole).last().unwrap().0.to_string();
+    let red = "Failed, and how long it took is not known. ";
+    let said = |r: &Report| {
+        let (sentence, why) = decided(r);
+        assert!(sentence.starts_with(red) && sentence.ends_with(" jobs failed."), "{sentence}");
+        why
+    };
+    // A name that its file does not have: whether it may fail is not known.
+    let why = said(&with_job(FAILED, &first, |j| j["name"] = json!("a job of no file")));
+    assert!(
+        why.starts_with("a job of no file: it failed, and whether it may is not known: "),
+        "{why}"
+    );
+    let why = said(&with_job(FAILED, &first, |j| j["started_at"] = Value::Null));
+    assert_eq!(why, format!("{first}: the server gives no start"));
+    let why = said(&with_job(FAILED, &first, |j| j["conclusion"] = json!("a_new_word")));
+    assert_eq!(
+        why,
+        format!("{first}: it may have failed first, for how it ended is not known: the server calls it \"a_new_word\"")
+    );
+    // One that failed later was not the first, whatever is missing of it.
+    let end = |j: &Job| j.ended.clone().unwrap();
+    let later = whole
+        .jobs
+        .iter()
+        .filter(|j| j.outcome == Outcome::Failed)
+        .max_by_key(|j| end(j))
+        .unwrap();
+    let r = with_job(FAILED, later.name.as_str(), |j| j["name"] = json!("a job of no file"));
+    assert_eq!(chain(&r).last().unwrap().0, first);
+}
+
 #[test]
 fn a_run_with_another_open_job_is_never_passed() {
     let r = with_last(|j| {

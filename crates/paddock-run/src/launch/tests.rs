@@ -1,4 +1,4 @@
-use super::tree::NO_JUDGE;
+use super::tree::{NO_JUDGE, parents_first};
 use super::*;
 use crate::programs::{
     About, Answer, AnswerWord, Fact, FileName, Hundredths, Judged, Made, MissReason, ReuseAnswer,
@@ -484,6 +484,122 @@ fn a_program_is_written_once_its_name_is_right_and_ends_with_what_it_used() {
     );
 }
 
+/// Windows gives any pid that is free, and Linux counts a start in hundredths of a second: neither says who started whom.
+#[test]
+fn a_parent_stands_before_what_it_started_whatever_the_numbers_say() {
+    let order = |of: &[(ProcessId, Option<ProcessId>)]| {
+        let parent = BTreeMap::from_iter(of.iter().copied());
+        parents_first(parent.keys().copied(), |id| parent.get(&id).copied()?)
+    };
+    let (a, b, c) = (id(30, 100), id(20, 200), id(10, 300));
+    assert_eq!(order(&[(c, Some(b)), (b, Some(a)), (a, None)]), [a, b, c]);
+    let (b, c) = (id(20, 100), id(10, 100));
+    let same = [(c, Some(b)), (b, Some(a)), (a, None)];
+    assert_eq!(order(&same), [a, b, c], "one start for all three");
+    // The pid of a parent that has ended belongs to another program now.
+    let before = id(20, 50);
+    assert_eq!(order(&[(c, Some(before)), (b, None)]), [c, b]);
+    // Without a parent among them the older one is first.
+    let (young, old) = (id(1, 9), id(2, 8));
+    assert_eq!(order(&[(young, None), (old, Some(a))]), [old, young]);
+    let circle = order(&[(a, Some(c)), (b, Some(a)), (c, Some(b))]);
+    assert_eq!(circle.len(), 3, "each once: {circle:?}");
+    assert_eq!(order(&[(a, Some(a))]), [a]);
+}
+
+/// Three programs, each started by the one before and each with a lower pid than that one, are written below each other, however many of the
+/// looks saw them.
+#[test]
+fn a_program_is_written_below_the_one_that_started_it() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| Some("cc".to_string());
+    let (root, a, b, c) = (id(40, 1), id(30, 2), id(20, 3), id(10, 3));
+    let all = [
+        row(root, None, 1, None, 0),
+        row(a, Some(root), 1, None, 0),
+        row(b, Some(a), 10, None, 0),
+        row(c, Some(b), 100, None, 0),
+    ];
+    // What an orphan's row says: the one that started it is not in the look.
+    let orphan = [all[0], row(c, None, 100, None, 0)];
+    let step = a_step().as_str().to_string();
+    let want = [("30-2", step.as_str()), ("20-3", "30-2"), ("10-3", "20-3")];
+    // Those below end first, among the ones that end together.
+    let up = ["10-3", "20-3", "30-2"];
+    let last = ["20-3", "30-2", "10-3"];
+    type Case<'a> = (&'a str, &'a [&'a [TreeRow]], [&'a str; 3]);
+    let looks: [Case<'_>; 6] = [
+        ("all stay", &[&all, &all], up),
+        ("all are over at once", &[&all, &all[..1]], up),
+        ("the last one ends first", &[&all, &all[..3], &all[..3]], up),
+        ("the starters end first", &[&all, &orphan, &orphan], last),
+        ("they are over with the step", &[&all], up),
+        ("the starters end later", &[&all, &all, &orphan], last),
+    ];
+    for (what, looks, order) in looks {
+        let mut tree = Tree::new(root, a_step(), Program::of("cc", listed), &listed, &name);
+        let mut said = Vec::new();
+        for (rows, at) in looks.iter().zip(1..) {
+            said.extend(look(&mut tree, at, rows, 0));
+        }
+        let rest = Rest {
+            left: &[],
+            outcome: Outcome::Released,
+            still: &[],
+        };
+        said.extend(tree.finish(9_000_000, 0, None, &good(), &rest).1);
+        let starts = started(&said);
+        let starts: Vec<_> = starts
+            .iter()
+            .map(|(_, s, p)| (s.as_str(), p.as_str()))
+            .collect();
+        assert_eq!(starts, want, "{what}");
+        let ends: Vec<_> = ended(&said).into_iter().map(|(s, _)| s).collect();
+        assert_eq!(ends, order, "{what}");
+    }
+    // A look that misses the starter, which goes on: its line comes later, and the one below it names it all the same.
+    let mut tree = Tree::new(root, a_step(), Program::of("cc", listed), &listed, &name);
+    look(&mut tree, 1, &all, 0);
+    let mut said = tree.look(&Look {
+        gone: &|_| Vec::new(),
+        since: SECOND,
+        ..one_look(&[all[0], all[2], all[3]])
+    });
+    said.extend(look(&mut tree, 3, &all, 0));
+    let starts = started(&said).into_iter();
+    let starts: BTreeMap<_, _> = starts.map(|(_, s, p)| (s, p)).collect();
+    let want = want.map(|(s, p)| (s.to_string(), p.to_string()));
+    assert_eq!(starts, BTreeMap::from(want));
+}
+
+/// What programs used that are over at the last look stays in the step's sum, whichever of them has the lower pid.
+#[test]
+fn what_ended_with_the_step_is_counted_whatever_the_pids() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| Some("cc".to_string());
+    let root = id(20, 1);
+    for (kid, below) in [
+        (id(21, 2), id(22, 3)),
+        (id(22, 2), id(21, 3)),
+        (id(22, 2), id(21, 2)),
+    ] {
+        let mut tree = Tree::new(root, a_step(), Program::of("cc", listed), &listed, &name);
+        let rows = [
+            row(root, None, 1, None, 0),
+            row(kid, Some(root), 10, None, 0),
+            row(below, Some(kid), 100, None, 0),
+        ];
+        look(&mut tree, 1, &rows, 0);
+        // The step printed and used more, but the two are over.
+        tree.look(&Look {
+            over: true,
+            since: SECOND,
+            ..one_look(&[row(root, None, 6, None, 0)])
+        });
+        assert_eq!(tree.cpu_micros(), 116_000, "{kid:?}, {below:?}");
+    }
+}
+
 /// A step too short for a look, of which the system names the time but not the bytes (Linux, once it has ended).
 #[test]
 fn bytes_nobody_read_are_not_a_zero() {
@@ -685,13 +801,14 @@ fn a_program_that_did_not_end_is_written_as_still_running() {
     assert_eq!(
         said,
         [
+            // The youngest first.
+            ("4-4".into(), Outcome::NotEnded, still),
+            ("3-3".into(), Outcome::NotEnded, still),
             (
                 "2-2".into(),
                 Outcome::SteppedDown,
                 Left::Unread(Unread::NotOffered)
             ),
-            ("3-3".into(), Outcome::NotEnded, still),
-            ("4-4".into(), Outcome::NotEnded, still),
         ]
     );
 }
