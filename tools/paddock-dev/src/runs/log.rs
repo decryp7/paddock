@@ -891,7 +891,7 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
             ));
         }
         let programs = j.programs.clone();
-        // conformance: dropped-error — the line holds the reason
+        // The line holds the reason
         let programs = programs.unwrap_or_else(|why| vec![format!("its programs are not measured: {why}")]);
         text.extend(programs.iter().map(|l| format!("  {l}")));
         text.push(format!("  all of it: ./dev runs log {run} --job {:?}", j.name));

@@ -34,6 +34,7 @@ pub mod read;
 mod read_tests;
 #[cfg(test)]
 pub(crate) use read_tests::PAGE_SHAPES;
+mod repeat;
 pub mod report;
 pub mod report_file;
 pub mod reused;

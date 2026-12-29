@@ -106,6 +106,21 @@ fn a_run_that_passed_says_where_its_time_went() {
     let [wait] = waits.as_slice() else { panic!("{waits:?}") };
     let Ok(Holder::Job(at)) = &wait.held_by else { panic!("{wait:?}") };
     assert_eq!(job_name(&r, at), "dev-tool-prebuild (windows-latest)");
+    assert_eq!(r.failures, Ok(Vec::new()));
+    let again = r.repeat.as_ref().unwrap();
+    assert_eq!(
+        again.command.as_ref().unwrap().as_str(),
+        "./dev ci dispatch ci.yml --ref refactor/old-landing-out --max 2h"
+    );
+    let tools = again.tools.as_ref().unwrap();
+    let nodes = tools.iter().map(|t| {
+        let node = t.versions.iter().find(|(name, _)| name.as_str() == "node").unwrap();
+        (t.machine.as_str(), node.1.as_ref().unwrap().as_str())
+    });
+    assert_eq!(
+        nodes.collect::<Vec<_>>(),
+        [("runner-1", "v24.19.0"), ("runner-2", "v24.22.0"), ("runner-3", "v24.15.0")]
+    );
     let left_out = r.jobs.iter().find(|j| matches!(j.outcome, Outcome::DidNotRun(_))).unwrap();
     let Outcome::DidNotRun(Ok(why)) = &left_out.outcome else {
         panic!("{left_out:?}")
@@ -135,6 +150,8 @@ fn a_run_that_failed_ends_its_chain_at_the_first_failure() {
     let chain = r.chain.as_ref().unwrap();
     let links: Vec<&str> = chain.links.iter().map(|l| job_name(&r, &l.job)).collect();
     assert_eq!(links, ["plan (affected projects)", "paddock-dev (macos-latest)"]);
+    let failures: Vec<&str> = r.failures.as_ref().unwrap().iter().map(|f| job_name(&r, &f.job)).collect();
+    assert_eq!(failures, red);
     assert_eq!(chain.ran_on, 1667 * S, "the other jobs ran on after it");
     assert_eq!(
         parts(&r),

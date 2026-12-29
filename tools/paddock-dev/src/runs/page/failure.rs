@@ -136,7 +136,7 @@ fn moment(at: &AtRed, secrets: &Secrets) -> Moment {
 
 /// What kind of failure it is. The surest sign comes first: a fault of the machines explains a failed test, not the other way round.
 fn todo(j: &RedJob) -> ToDo {
-    // conformance: dropped-error — whether the machines were at fault, or what the log says, has a reason of its own in the box
+    // Whether the machines were at fault, or what the log says, has a reason of its own in the box
     let (fault, error) = (j.fault.as_ref().ok(), j.error.as_ref().ok());
     let rustc = matches!(error, Some(FirstError::Cause(text)) if is_rustc_error(text));
     match (&j.ending, fault, &j.ended) {

@@ -3,7 +3,7 @@
 
 use super::dev_waits::held;
 use super::facts::{self, Digest, Raw, digest, in_order, micros, ran};
-use super::log::{Asked, Sent, red_of};
+use super::log::{Asked, Sent, machines_at_red, red_of};
 use super::model::Micros;
 use super::needs::{Files, Row, declarations};
 use super::report::Report;
@@ -70,10 +70,20 @@ fn raw(c: &mut Client<'_>, place: Place<'_>, id: u64) -> Result<Raw, String> {
         asked.read_records(c, &ran);
     }
     let asked = asked.as_ref().map_err(Clone::clone);
+    let red = asked.clone().map(red_of);
     Ok(Raw {
         url: format!("{}/{}/actions/runs/{id}", place.server.trim_end_matches('/'), place.repo),
-        records: asked.clone().map(|a| a.records.values().filter(|r| r.is_ok()).count()),
-        red: asked.map(red_of),
+        machines: asked
+            .clone()
+            .and_then(|a| Ok(machines_at_red(a, &red.as_ref().map_err(Clone::clone)?.red))),
+        records: asked.map(|a| {
+            let tools = a
+                .records
+                .iter()
+                .map(|(id, r)| (*id, r.as_ref().map(|r| r.tools.clone()).map_err(Clone::clone)));
+            tools.collect()
+        }),
+        red,
         run,
         jobs,
         files,
