@@ -590,7 +590,7 @@ toolchain_install_checked() {
   if [ "$_ts" = none ]; then
     install_beside "$@" || _ti=$?
     [ "$_ti" -eq 4 ] || return "$_ti"
-    _ti=0 toolchain_new=
+    _ti=0
     echo "dev: somebody else installed $1 meanwhile; using that one." >&2
   else
     may_use "$RUSTUP_HOME/toolchains/$1-$_dh" || return 3
@@ -663,6 +663,8 @@ install_beside() {
   case $_ie in
     0) ;;
     4)
+      # What stands there is theirs, and if it is unfinished it needs the repair.
+      toolchain_new=
       may_use "$_it" || return 3
       clear_beside || true
       return 4
