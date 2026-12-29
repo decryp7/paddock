@@ -357,6 +357,26 @@ pub struct ListedJob {
     pub times: JobTimes,
 }
 
+/// One job of a run with all that is read of it: what the reasons need and what the timeline needs, from one answer of the server.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WholeJob {
+    /// Its outcome, its steps by outcome, its machine.
+    pub timed: TimedJob,
+    /// When it was made, began and ended, and each step's times.
+    pub times: JobTimes,
+}
+
+/// The job that makes the page of its own run. It judges nothing of the code, and it still runs while it reads: a run's list of jobs leaves it
+/// out, and so do the lists of failed and of green jobs, so that no verdict and no view counts it. Its time is real all the same: the server's end
+/// of a run is this job's end, and [`Client::jobs_between`] keeps it, for the slot it held. The recorder keeps what the server wrote
+/// ([`Client::raw_jobs`]). A test over the workflows holds the name to that one job, which can't make its run red.
+pub const PAGE_JOB: &str = "run page";
+
+/// Whether the job `name` is [`PAGE_JOB`], also one of a called workflow.
+pub fn is_page_job(name: &str) -> bool {
+    crate::run_scope::strip_caller(name) == PAGE_JOB
+}
+
 /// The most pages one bulk read asks for together.
 const TOGETHER: u64 = 8;
 /// The most pages a window may have: 10,000 jobs. A longer one is refused, never cut.
@@ -548,8 +568,26 @@ impl<'a> Client<'a> {
     /// The jobs of a run's last attempt with their times, for the timeline: all of them or an error; `Ok(None)` when the server has no
     /// job list (404).
     pub fn job_times(&mut self, run: u64) -> Result<Option<Vec<JobTimes>>, String> {
-        let raw = self.whole(&self.jobs_of(run, None))?;
-        Ok(raw.map(|jobs| jobs.iter().map(JobTimes::from_json).collect()))
+        self.jobs_as(run, None, JobTimes::from_json)
+    }
+
+    /// The jobs of a run's last attempt in both forms, from one list: for whoever needs [`Client::all_jobs`] and [`Client::job_times`] of the
+    /// same run. All of them or an error; `Ok(None)` when the server has no job list (404).
+    pub fn run_jobs(&mut self, run: u64) -> Result<Option<Vec<WholeJob>>, String> {
+        self.jobs_as(run, None, |j| WholeJob {
+            timed: TimedJob::from_json(j),
+            times: JobTimes::from_json(j),
+        })
+    }
+
+    fn jobs_as<T>(&mut self, run: u64, attempt: Option<u64>, form: impl Fn(&Value) -> T) -> Result<Option<Vec<T>>, String> {
+        let raw = self.raw_jobs(run, attempt)?;
+        Ok(raw.map(|jobs| {
+            jobs.iter()
+                .filter(|j| !is_page_job(j["name"].as_str().unwrap_or("")))
+                .map(form)
+                .collect()
+        }))
     }
 
     /// The head commit of a branch (`GET .../branches/<branch>`); `Ok(None)` when the branch is gone (404) or names no commit.
@@ -634,12 +672,18 @@ impl<'a> Client<'a> {
 
     /// The failed ones of them. The server itself leaves the others out, so weeks cost a few pages.
     pub fn failed_jobs_between(&mut self, from: i64, to: i64) -> Result<Vec<ListedJob>, String> {
-        self.listed("status=failure&", from, to)
+        self.of_the_runs("status=failure&", from, to)
     }
 
     /// The green ones of them.
     pub fn green_jobs_between(&mut self, from: i64, to: i64) -> Result<Vec<ListedJob>, String> {
-        self.listed("status=success&", from, to)
+        self.of_the_runs("status=success&", from, to)
+    }
+
+    fn of_the_runs(&mut self, query: &str, from: i64, to: i64) -> Result<Vec<ListedJob>, String> {
+        let mut jobs = self.listed(query, from, to)?;
+        jobs.retain(|j| !is_page_job(&j.times.name));
+        Ok(jobs)
     }
 
     fn listed(&mut self, query: &str, from: i64, to: i64) -> Result<Vec<ListedJob>, String> {
@@ -866,8 +910,7 @@ impl<'a> Client<'a> {
 
     /// [`Client::all_jobs`] of the attempt `attempt`; `None` is the last one.
     pub fn attempt_jobs(&mut self, run: u64, attempt: Option<u64>) -> Result<Option<Vec<TimedJob>>, String> {
-        let raw = self.raw_jobs(run, attempt)?;
-        Ok(raw.map(|jobs| jobs.iter().map(TimedJob::from_json).collect()))
+        self.jobs_as(run, attempt, TimedJob::from_json)
     }
 
     /// [`Client::attempt_jobs`] as the server wrote them, for the recorder.
@@ -984,6 +1027,7 @@ mod tests {
     use crate::ci_runs::testutil::Fake;
     use crate::http::Http;
     use crate::wait::{READ_HOLD, Retrying};
+    use serde_json::json;
     use std::cell::RefCell;
     use std::sync::atomic::AtomicU32;
     use std::time::Duration;
@@ -1176,6 +1220,62 @@ mod tests {
             assert!(got == jobs || got == jobs + 1, "{jobs}: {got}");
         }
         assert!(ask(120, 1000).unwrap_err().contains("never as a whole"));
+    }
+
+    const REPO: &str = "https://gitea.invalid/api/v1/repos/o/r";
+
+    fn at(http: &mut dyn Http) -> Client<'_> {
+        Client::new(http, "https://gitea.invalid", "o/r", "t")
+    }
+
+    /// Both forms of a run's jobs come from one request, and a list that is cut is an error, never a shorter list.
+    #[test]
+    fn the_jobs_of_a_run_come_in_both_forms_from_one_request() {
+        let url = format!("{REPO}/actions/runs/7/jobs?limit=50&page=1");
+        let time = |m: u32| format!("2026-12-30T10:{m:02}:00Z");
+        let job = |id: u64, name: &str| {
+            json!({"id": id, "name": name, "status": "completed", "conclusion": "success", "run_id": 7, "runner_id": 3, "runner_name": "linux",
+                "created_at": time(0), "started_at": time(1), "completed_at": time(3), "steps": []})
+        };
+        let list = |jobs: Vec<Value>, total: usize| json!({"total_count": total, "jobs": jobs});
+        let mut f = Fake::default();
+        f.json(&url, list(vec![job(2, "ui"), job(1, "plan"), job(9, PAGE_JOB)], 3));
+        let both = at(&mut f).run_jobs(7).unwrap().unwrap();
+        assert_eq!(f.requested().len(), 1);
+        let (timed, times): (Vec<_>, Vec<_>) = both.into_iter().map(|j| (j.timed, j.times)).unzip();
+        assert_eq!(
+            times.iter().map(|t| t.id).collect::<Vec<_>>(),
+            [2, 1],
+            "the server's order, without the page's own job"
+        );
+        assert_eq!(times[0].started.zip(times[0].completed).map(|(a, b)| b - a), Some(120_000_000));
+        assert_eq!(timed[0].outcome, JobOutcome::Passed);
+        assert_eq!(Some(timed), at(&mut f).all_jobs(7).unwrap());
+        assert_eq!(Some(times), at(&mut f).job_times(7).unwrap());
+        // The recorder keeps what the server wrote.
+        assert_eq!(at(&mut f).raw_jobs(7, None).unwrap().unwrap().len(), 3);
+
+        f.json(&url, list(vec![job(1, "plan")], 2));
+        assert!(at(&mut f).run_jobs(7).unwrap_err().contains("never as a whole"));
+        f.error(&url, "curl exited with 22: error: 502");
+        assert!(at(&mut f).run_jobs(7).unwrap_err().contains("502"));
+        assert_eq!(at(&mut Fake::default()).run_jobs(7), Ok(None));
+    }
+
+    #[test]
+    fn the_job_that_makes_a_page_is_no_failed_or_green_job_but_its_time_counts() {
+        let mut f = Fake::default();
+        let job = |id: u64, name: &str| json!({"id": id, "name": name, "run_id": 7, "created_at": "2026-12-30T10:00:00Z"});
+        let page = json!({"total_count": 2, "jobs": [job(1, "plan"), job(2, "nightly / run page")]});
+        for query in ["", "status=failure&", "status=success&"] {
+            f.json(&format!("{REPO}/actions/jobs?{query}limit=50&page=1"), page.clone());
+        }
+        let day = 86_400_000_000;
+        let from = micros(&json!({"a": "2026-12-30T00:00:00Z"}), "a").unwrap();
+        let ids = |jobs: Vec<ListedJob>| jobs.iter().map(|j| j.times.id).collect::<Vec<_>>();
+        assert_eq!(at(&mut f).jobs_between(from, from + day).map(ids), Ok(vec![1, 2]));
+        assert_eq!(at(&mut f).failed_jobs_between(from, from + day).map(ids), Ok(vec![1]));
+        assert_eq!(at(&mut f).green_jobs_between(from, from + day).map(ids), Ok(vec![1]));
     }
 
     /// A list of `n` jobs, one a minute from minute 0, as the server pages it.

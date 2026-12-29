@@ -1379,6 +1379,36 @@ mod tests {
         })
     }
 
+    /// The job that makes a run's page changes no verdict, however it ended. The server's word for the run is the same with and without it.
+    #[test]
+    fn the_verdict_is_the_same_with_and_without_the_job_that_makes_the_page() {
+        let red = json!({"id": 11, "name": "ui", "conclusion": "failure", "runner_id": 1,
+            "steps": [{"name": "Tests", "number": 1, "conclusion": "failure", "started_at": "2026-12-30T10:00:00Z", "completed_at": "2026-12-30T10:00:09Z"}]});
+        let run = |failed: bool| {
+            let mut f = server(vec![main_push(5, if failed { "failure" } else { "success" })], &[]);
+            if failed {
+                deciding(&mut f, red.clone());
+                f.log(11, "2026-12-30T10:00:05Z ::error::the pin is 1.2.3\n");
+            }
+            f
+        };
+        assert_eq!(ask(&mut run(false)), Verdict::Green { run: 5 }, "the control");
+        let red = ask(&mut run(true));
+        assert!(matches!(&red, Verdict::Red { .. }), "the control: {red:?}");
+        for failed in [false, true] {
+            let without = ask(&mut run(failed));
+            for page in ["failure", "success", "cancelled"] {
+                let mut f = run(failed);
+                f.page_job(&format!("{API}/runs/5"), page);
+                assert_eq!(
+                    ask(&mut f),
+                    without,
+                    "another job is red: {failed}; the page's job ended with {page}"
+                );
+            }
+        }
+    }
+
     fn code(v: &Verdict) -> i32 {
         report(v, "ci.yml", SHA, &Knows(true)).exit.code()
     }
