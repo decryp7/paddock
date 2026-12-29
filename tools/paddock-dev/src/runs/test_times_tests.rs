@@ -160,15 +160,34 @@ fn the_same_tests_in_two_jobs_stand_side_by_side_the_faster_job_first() {
         panic!("{:?}", all.twice);
     };
     assert_eq!((both.jobs, both.tests, all.twice.1), ((JobAt(2), JobAt(0)), 2, 0));
-    assert_eq!(both.together, (30_277_000, 11 * 30_277_000));
+    assert_eq!(both.together, (17_399_000, 11 * 17_399_000));
     let apart: Vec<_> = both.apart.iter().map(|(_, a, b)| (*a, *b)).collect();
-    assert_eq!(apart, [(16_857_000, 185_427_000), (13_420_000, 147_620_000)]);
+    assert_eq!(apart, [(13_420_000, 147_620_000), (3_979_000, 43_769_000)]);
 }
 
 #[test]
 fn two_jobs_that_took_the_same_time_have_no_test_that_was_slower() {
     let all = times(&[(JobAt(0), with_rounds()), (JobAt(1), with_rounds())]);
     assert_eq!((all.twice.0[0].jobs, all.twice.0[0].apart.len()), ((JobAt(0), JobAt(1)), 0));
+}
+
+/// In run 12511 a test hung for 302 s and then passed in 5.8 s: beside another system's 7.2 s it stood as the largest difference.
+#[test]
+fn a_try_that_failed_is_no_time_of_a_test_to_compare() {
+    let mut hung = with_retries();
+    for t in hung.all.iter_mut().filter(|t| !t.passed) {
+        t.ran.0 -= 300 * S;
+    }
+    let all = times(&[(JobAt(0), with_retries()), (JobAt(1), hung)]);
+    let both = &all.twice.0[0];
+    assert_eq!((both.tests, both.never_passed), (2, 1), "t::always_fails passed in neither job");
+    assert_eq!(both.together, (120_000, 120_000));
+    assert!(both.apart.is_empty(), "{:?}", both.apart);
+    // It passed in one of the jobs only.
+    let mut passed = with_retries();
+    passed.all[1].passed = true;
+    let all = times(&[(JobAt(0), passed), (JobAt(1), with_retries())]);
+    assert_eq!((all.twice.0[0].tests, all.twice.0[0].never_passed), (2, 1));
 }
 
 #[test]
