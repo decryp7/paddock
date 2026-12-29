@@ -1254,6 +1254,29 @@ mod tests {
         assert!(lacks(&run_approvals(&bad, base, Stage::BranchPush)));
     }
 
+    /// A ratchet that got a member is refused, the user's record lets it in, and the same record on the base is used up.
+    #[test]
+    fn a_ratchet_grows_by_a_record_that_this_branch_brings_and_no_other_way() {
+        let with = |members: &str| {
+            format!(
+                "{REG_HEAD}\n[[ratchet]]\nid = \"C13\"\napp = \"debrief\"\nnot_yet = [{members}]\nowner = \"DBR-LINT\"\ntarget = \"debrief-v1.3.0\"\napproved = \"user\"\n"
+            )
+        };
+        let line = paddock_approvals::growth_line("C100", &["not_yet C13 debrief b".to_string()]);
+        let record = format!(
+            "\n{}\n",
+            line.replace("<day>", "2026-12-29").replacen("]] ", "]]\n", 1).replace(", ", "\n")
+        );
+        let (base, now) = (with("\"a\""), with("\"a\", \"b\""));
+        let refused = |register: &str, base: &str| {
+            let o = run_approvals(register, Some(base), paddock_approvals::Stage::Landing);
+            messages(&o).iter().any(|m| m.contains("`b` was added to not_yet"))
+        };
+        assert!(refused(&now, &base));
+        assert!(!refused(&format!("{now}{record}"), &base));
+        assert!(refused(&format!("{now}{record}"), &format!("{base}{record}")), "it is used up");
+    }
+
     /// User decision 526, positive controls: a report-only entry open since 2025 neither blocks (landing, tag) nor warns, an entry that
     /// still has a `review_by` is a finding, and the same register without the date is clean.
     #[test]
