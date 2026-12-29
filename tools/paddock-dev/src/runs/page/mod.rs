@@ -23,9 +23,10 @@ use devkit_roadmap::{Attribute, Frame, Html};
 /// The mark of every value that is not known; the head of the page can count it.
 pub const NOT_KNOWN: &str = "<span class=\"mark c-unknown\">not known</span>";
 
-/// The page takes at most this many bytes. Each block that can grow has a limit of its own, so that they stay below it together.
-#[cfg(test)]
+/// The page takes at most this many bytes.
 const MOST: usize = 400 << 10;
+/// Of them, what the look, the head and the foot need.
+const AROUND: usize = 40 << 10;
 
 /// The first line of every page of a run, by which a file is known to be one.
 pub const MARK: &str = "<!doctype html><!-- the page of a CI run -->";
@@ -39,15 +40,11 @@ const FRAME: Frame = Frame {
 
 /// The whole file. Each block is a file of its own; another one is another line here.
 pub fn page(report: &Report) -> String {
-    let below: Html = [
-        failure::section(report),
-        chain::section(report),
-        time::section(report),
-        timeline::section(report),
-        repeat::section(report),
-        not_measured::section(report),
-    ]
-    .into();
+    let above: Html = [failure::section(report), chain::section(report), time::section(report)].into();
+    let under: Html = [repeat::section(report), not_measured::section(report)].into();
+    // The others have limits of their own, and the timeline takes what they leave.
+    let room = MOST.saturating_sub(AROUND + above.len() + under.len());
+    let below: Html = [above, timeline::section(report, room), under].into();
     let main = [head::section(report, &below), head::tiles(report), below].into();
     FRAME.page(&head::top(report), &main, &head::foot(report))
 }

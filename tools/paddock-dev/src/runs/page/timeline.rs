@@ -7,8 +7,6 @@ use super::{NOT_KNOWN, clock, folded, icon, known, list, not_known, paragraph, w
 use crate::shown::{Known, Shown, count, moment, said};
 use devkit_roadmap::{Attribute, Html};
 
-/// The section takes at most this many bytes of the page while a smaller form of it is left.
-const MOST: usize = 130 << 10;
 /// So many of the jobs that a job needs are named.
 const MOST_NEEDS: usize = 12;
 const SECOND: Micros = 1_000_000;
@@ -214,8 +212,8 @@ pub fn clock_minutes(at: Micros) -> Html {
     Html::element("time", &[(Attribute::DateTime, &whole)], words(time))
 }
 
-/// The section.
-pub fn section(report: &Report) -> Html {
+/// The section, in the largest form that takes at most `room` bytes.
+pub fn section(report: &Report, room: usize) -> Html {
     let quiet = with(
         "span",
         look::QUIET,
@@ -226,7 +224,7 @@ pub fn section(report: &Report) -> Html {
         Some(scale) => {
             let draw = |form: Form| chart(report, scale, form);
             let [first @ .., last] = FORMS;
-            let fits = first.into_iter().map(draw).find(|html| html.len() <= MOST);
+            let fits = first.into_iter().map(draw).find(|html| html.len() <= room);
             fits.unwrap_or_else(|| draw(last))
         }
         None => {
@@ -511,6 +509,8 @@ fn step_row(step: &Step, scale: Scale, waits: &[(Micros, Micros)]) -> Html {
     let class = if failed { "bad" } else { "" };
     let (track, worked, waited) = match (&step.started, &step.ended) {
         (Err(why), _) | (_, Err(why)) => (not_known(why), Html::new(), Html::new()),
+        // The server gives a step that did not run the time at which its turn came.
+        _ if matches!(step.outcome, Outcome::DidNotRun(_)) => (with("span", "txt", words(step.outcome.word())), Html::new(), Html::new()),
         (Ok(None), _) => (with("span", "txt", words(step.outcome.word())), Html::new(), Html::new()),
         (Ok(Some(_)), Ok(None)) => (with("span", "txt", words("Not over yet")), Html::new(), Html::new()),
         (Ok(Some(from)), Ok(Some(to))) => {
