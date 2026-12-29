@@ -89,6 +89,8 @@ struct Fake {
     round: Result<u64, NoRun>,
     /// Whether the head differs from the red run's commit only by merges of main.
     only_main: bool,
+    /// Git can't say which commit holds which.
+    git_is_silent: bool,
     /// The tools the steps ran since the last look (as the real ports name them).
     tools: Vec<String>,
     /// Whether each failed-only round ended green.
@@ -160,6 +162,7 @@ impl Default for Fake {
             round_due: None,
             round: Ok(11),
             only_main: false,
+            git_is_silent: false,
             tools: Vec::new(),
             round_green: VecDeque::from([true]),
             gates: Gates::On,
@@ -222,6 +225,9 @@ impl Ports for Fake {
         Ok(next(&mut self.heads))
     }
     fn holds(&mut self, head: &str, main: &str) -> Result<bool, String> {
+        if self.git_is_silent && main != MAIN {
+            return Err("git is silent".into());
+        }
         Ok(self.holds.iter().any(|(h, m)| h == head && m == main))
     }
     fn merges_cleared(&mut self, head: &str, cleared: &str, _main: &str, _branch: &str) -> Result<bool, String> {
@@ -344,6 +350,9 @@ impl Ports for Fake {
     }
     fn only_main_merges(&mut self, from: &str, to: &str) -> Result<bool, String> {
         self.log(format!("only-main {} {}", &from[..1], &to[..1]));
+        if self.git_is_silent {
+            return Err("git is silent".into());
+        }
         Ok(self.only_main)
     }
     fn dispatch_round(&mut self, branch: &str, _: &str, since: u64) -> Result<u64, NoRun> {
@@ -1034,6 +1043,37 @@ fn a_dry_run_reads_only_and_says_the_plan() {
     ] {
         assert!(!f.calls.iter().any(|c| c.starts_with(write)), "{write} in a dry run: {:?}", f.calls);
     }
+}
+
+/// What a dry run could not find out is said as that, not as "no".
+#[test]
+fn a_dry_run_says_what_it_could_not_find_out() {
+    let plan = |git_is_silent| {
+        let mut f = Fake {
+            ci: VecDeque::from([CiState::NoRun("none".into())]),
+            round_due: Some(red7()),
+            git_is_silent,
+            ..Fake::default()
+        };
+        let (mut ev, _) = events();
+        let out = land_queue(&mut f, &mut ev, &["a".to_string()], true);
+        let Ended::Planned { lines, .. } = &out[0] else { panic!("{out:?}") };
+        lines.join("\n")
+    };
+    let said = plan(false);
+    assert!(
+        said.contains("a failed-only round (since_run=7) first") && !said.contains("silent"),
+        "control: {said}"
+    );
+    let said = plan(true);
+    assert!(
+        said.contains("whether it is in main already: not measured: git is silent"),
+        "{said}"
+    );
+    assert!(
+        said.contains("whether a failed-only round comes first is not known: git is silent"),
+        "{said}"
+    );
 }
 
 #[test]

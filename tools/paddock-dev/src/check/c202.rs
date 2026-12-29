@@ -44,6 +44,7 @@
 //! 26 December 2026, counted by type on macOS outside the test kits: `is_ok()` 65, `is_err()` 64 (but behind [`LOOKS`]), `unwrap_or_else(..)` 395 (most are poisoned
 //! locks), `map_err(|_| ..)` 125 (most give a typed error), `drop(..)` 166 (most are locks). `flatten()` over other results was not counted.
 //! `if r.is_ok()` is a way around this check, so a review looks there.
+//! `look() == Ok(value)` is another one: 17 places in the product code on 29 December 2026, read one by one; 2 hid an error, in the dry run of a landing.
 //!
 //! It blocks, crate by crate. A crate is held when every root of it denies the lint: then each dropped error in it is a finding. A crate that is
 //! not held is one finding with the number of its places, so a new crate can't forget the line.
