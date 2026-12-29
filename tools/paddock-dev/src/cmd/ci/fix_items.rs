@@ -9,8 +9,8 @@ use paddock_cli::{CliError, Exit, Report};
 pub const ORDER: u32 = 400;
 
 /// Records the fix items of a run that is green with fix items (FLAKY tests of crates and apps the change did not reach, ER-12) in
-/// docs/lessons.md, once whatever the number of calls: the call a landing makes on the landed commit, the queue's or an
-/// integrator's by hand. Exit 0 recorded or already recorded (or nothing to record on a plain green), 5 red or partial, 6 not measured.
+/// docs/lessons.md, once whatever the number of calls: the call a landing makes on the landed commit, or a
+/// person's by hand. Exit 0 recorded or already recorded (or nothing to record on a plain green), 5 red or partial, 6 not measured.
 /// With `--nightly`: one fix item per red job of the newest scheduled nightly on main (or `--run`), with its first error. With `--weekly`:
 /// the same for this week's runs of the inactive apps (weekly-apps.yml and debrief.yml); exit 6 when one of them tested nothing.
 #[derive(clap::Args)]

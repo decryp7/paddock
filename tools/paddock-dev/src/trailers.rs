@@ -227,7 +227,7 @@ pub fn is_measurement(branch: &str) -> bool {
     MEASURE_PREFIX.strip_prefix("refs/heads/").is_some_and(|p| branch.starts_with(p))
 }
 
-/// Why `name` cannot land or join a train, when it is a measurement branch: it was pushed with the fast rows only (ER-33). `name` is a
+/// Why `name` cannot land or be merged, when it is a measurement branch: it was pushed with the fast rows only (ER-33). `name` is a
 /// branch or ref as a person or a merge writes it: `measure/x`, `origin/measure/x`, `refs/heads/measure/x` or `sync/measure/x/<sha>`.
 pub fn measurement_refusal(name: &str) -> Option<String> {
     let mut rest = name;
@@ -240,6 +240,24 @@ pub fn measurement_refusal(name: &str) -> Option<String> {
              Next step: put the work on a branch of another name and push that, which runs its checks."
         )
     })
+}
+
+/// The measurement branch that holds `commit` when no other branch does: a person can name its work by a commit or by `HEAD` too. `among`
+/// are the refs that are asked, as `git for-each-ref` takes them. What the tool pushed itself for such a commit (a throwaway) is no other
+/// branch.
+///
+/// # Errors
+/// Git can't say which branches hold it.
+pub fn only_measured(git: &crate::git::Git<'_>, commit: &str, among: &[&str]) -> Result<Option<String>, String> {
+    let contains = format!("--contains={commit}");
+    let mut args = vec!["for-each-ref", "--format=%(refname)", contains.as_str()];
+    args.extend(among);
+    let held = git.text(&args)?;
+    let (proofs, others): (Vec<&str>, Vec<&str>) = held
+        .lines()
+        .filter(|r| !r.starts_with("refs/remotes/origin/throwaway/"))
+        .partition(|r| measurement_refusal(r).is_some());
+    Ok(proofs.first().filter(|_| others.is_empty()).map(|r| (*r).to_string()))
 }
 
 #[cfg(test)]

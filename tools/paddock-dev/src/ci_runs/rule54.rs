@@ -1405,28 +1405,15 @@ pub fn result_data(
 /// branch holds, here or on origin as fetched last, and no other branch on origin does. A branch that only measures a pushed commit takes
 /// nothing out of it, so it holds no release run up. What the tool pushed itself for such a commit (a trial, a throwaway) is no other branch.
 fn refuse_proof(git: &crate::git::Git<'_>, train: &str, tip: &str) -> Result<(), CliError> {
-    let held = git
-        .text(&[
-            "for-each-ref",
-            "--format=%(refname)",
-            &format!("--contains={tip}"),
-            crate::trailers::MEASURE_PREFIX,
-            "refs/remotes/origin/",
-        ])
-        .map_err(|why| {
-            CliError::new(
-                Exit::NotMeasured,
-                format!(
-                    "::error::rule54: not dispatched: which branches hold {tip} is not known, so it may be a measurement branch's: {why}"
-                ),
-            )
-            .with_hint("Repair what git names, then run it again.")
-        })?;
-    let (proofs, others): (Vec<&str>, Vec<&str>) = held
-        .lines()
-        .filter(|r| !r.starts_with("refs/remotes/origin/throwaway/"))
-        .partition(|r| crate::trailers::measurement_refusal(r).is_some());
-    let Some(proof) = proofs.first().filter(|_| others.is_empty()) else {
+    let among = [crate::trailers::MEASURE_PREFIX, "refs/remotes/origin/"];
+    let proof = crate::trailers::only_measured(git, tip, &among).map_err(|why| {
+        CliError::new(
+            Exit::NotMeasured,
+            format!("::error::rule54: not dispatched: which branches hold {tip} is not known, so it may be a measurement branch's: {why}"),
+        )
+        .with_hint("Repair what git names, then run it again.")
+    })?;
+    let Some(proof) = proof else {
         return Ok(());
     };
     Err(usage(format!(
