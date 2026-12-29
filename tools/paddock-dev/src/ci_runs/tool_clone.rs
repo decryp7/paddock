@@ -7,7 +7,6 @@
 use crate::child_env::scrub;
 use crate::git_ask;
 use paddock_ci_config::settings::PADDOCK_QUEUE_PUSH_TOKEN;
-use paddock_cli::{CliError, Report};
 use paddock_proc::waiting_lock::{LockWait, NamedLock};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -20,15 +19,6 @@ pub enum Child {
     /// The push (and the fetch, when asked): `GIT_ASKPASS` answers with the token, for this child only.
     Authed,
 }
-
-/// The planner as the train asks it: the projects `main..head` reaches, run from a checkout of `main` (never of the pull request).
-pub type PlannerFn = fn(trusted: &Path, main: &str, head: &str) -> Result<serde_json::Value, String>;
-
-/// The merge check as the train builder calls it.
-pub type MergeCheckFn = fn(&crate::merge_check::Request) -> Result<Report, CliError>;
-
-/// What reads a merge the train builder made for the lines its message needs: [`crate::merge_check::answer_lines`] outside the tests.
-pub type AnswersFn = fn(&Path, &str) -> Result<Vec<String>, String>;
 
 /// How a push looks at Gitea before it is sent, and the clock its hold runs on: [`real_gitea_look`] outside the tests, which give a
 /// scripted look and a fake clock so the hold's outcome never depends on how fast a process starts on a loaded host.
@@ -43,25 +33,14 @@ pub fn real_gitea_look() -> (Box<dyn crate::health::Reacher>, Box<dyn crate::wai
 pub struct ToolClone {
     /// The clone the merges are made in.
     pub root: PathBuf,
-    /// A checkout of `main` for the planner (a worktree of the clone); `None` where the planner is not used.
-    pub trusted: Option<PathBuf>,
     /// The explicit URL of the repository (`origin` is set to it, whatever the job's checkout says).
     pub url: String,
-    /// The token for the push (and the fetch with `authed_fetch`); `None` for a clone that never pushes.
+    /// The token for the push (and the fetch, when asked); `None` for a clone that never pushes.
     pub token: Option<String>,
-    /// Whether fetch and clone also get the token (a private repository); the default reads without it.
-    pub authed_fetch: bool,
     /// Whether the `file` transport is allowed (a local path as URL: the tests; never in production).
     pub allow_file: bool,
     /// The folder of the askpass program.
     pub scratch: PathBuf,
-    /// The merge check; [`crate::merge_check::command`] outside the tests.
-    pub merge_check: MergeCheckFn,
-    /// The branch's own answers of a merge ([`crate::merge_check::tool_merge::merge`]); [`crate::merge_check::answer_lines`] outside
-    /// the tests.
-    pub answers: AnswersFn,
-    /// The planner; [`run_planner`] outside the tests.
-    pub planner: PlannerFn,
     /// When a git command is ended: when nothing of it moves, also at a silent server ([`crate::git_env::NEVER_WAITS`]).
     pub limits: paddock_proc::Limits,
     /// How long a push waits while Gitea is down ([`crate::health::hold_gitea`]): the calling command's own `--max`. `None` (a caller that
@@ -70,8 +49,8 @@ pub struct ToolClone {
     /// The look and clock of that hold; [`real_gitea_look`] outside the tests.
     pub gitea_look: GiteaLookFn,
     /// The lock on the clone, held from [`ToolClone::open`] until [`ToolClone::release_clone`] or the drop: the clone is one folder
-    /// every agent's trial and sync-member shares (`<dev-targets>/trials`), and two runs fetching, merging and moving its `trusted`
-    /// worktree at once corrupt each other (ER-51: one lock held for the whole use). `None` for a checkout that is not the clone.
+    /// every agent's trial and sync-member shares (`<dev-targets>/trials`), and two runs fetching and merging in it
+    /// at once corrupt each other (ER-51: one lock held for the whole use). `None` for a checkout that is not the clone.
     pub clone_hold: Option<CloneHold>,
 }
 
@@ -97,8 +76,8 @@ impl CloneHold {
 }
 
 impl ToolClone {
-    /// The tool's clone of `url` under `scratch` (made once, then fetched into), and a worktree of `main` beside it for the
-    /// planner. Nothing here is the job's own checkout, and nothing in it ever runs.
+    /// The tool's clone of `url` under `scratch` (made once, then fetched into); `authed_fetch`: the clone gets the token too (a
+    /// private repository). Nothing here is the job's own checkout, and nothing in it ever runs.
     pub fn open(url: &str, scratch: &Path, token: Option<String>, authed_fetch: bool, allow_file: bool) -> Result<ToolClone, String> {
         ToolClone::open_waiting(url, scratch, token, authed_fetch, allow_file, None)
     }
@@ -118,15 +97,10 @@ impl ToolClone {
         let hold = CloneHold::take(scratch, at_most)?;
         let g = ToolClone {
             root: scratch.join("merge"),
-            trusted: Some(scratch.join("trusted")),
             url: url.to_string(),
             token,
-            authed_fetch,
             allow_file,
             scratch: scratch.to_path_buf(),
-            merge_check: crate::merge_check::command,
-            answers: crate::merge_check::answer_lines,
-            planner: run_planner,
             limits: paddock_proc::Limits::hang_guarded(),
             push_hold: None,
             gitea_look: real_gitea_look,
@@ -162,14 +136,9 @@ impl ToolClone {
         ToolClone {
             scratch: root.clone(),
             root,
-            trusted: None,
             url: url.to_string(),
             token: None,
-            authed_fetch: false,
             allow_file: true,
-            merge_check: crate::merge_check::command,
-            answers: crate::merge_check::answer_lines,
-            planner: run_planner,
             limits: paddock_proc::Limits::hang_guarded(),
             push_hold: None,
             gitea_look: real_gitea_look,
@@ -183,15 +152,10 @@ impl ToolClone {
     pub fn for_checkout(root: &Path, url: &str, scratch: &Path, token: Option<String>) -> ToolClone {
         ToolClone {
             root: root.to_path_buf(),
-            trusted: None,
             url: url.to_string(),
             token,
-            authed_fetch: false,
             allow_file: !url.contains("://"),
             scratch: scratch.to_path_buf(),
-            merge_check: crate::merge_check::command,
-            answers: crate::merge_check::answer_lines,
-            planner: run_planner,
             limits: paddock_proc::Limits::hang_guarded(),
             push_hold: None,
             gitea_look: real_gitea_look,
@@ -358,20 +322,20 @@ fn ident() -> [String; 4] {
     ["-c".into(), "user.name=queue-bot".into(), "-c".into(), mail]
 }
 
-/// The planner child: `plan <main> <head>` in `trusted`, without a token (`parent`: the names of this process's
+/// The planner child: `plan <main> <head>` in `checkout`, without a token (`parent`: the names of this process's
 /// environment).
-pub fn planner_command(me: &Path, trusted: &Path, main: &str, head: &str, parent: &[String]) -> std::process::Command {
+pub fn planner_command(me: &Path, checkout: &Path, main: &str, head: &str, parent: &[String]) -> std::process::Command {
     let mut c = paddock_proc::command(me);
-    c.args(["plan", main, head]).current_dir(trusted);
+    c.args(["plan", main, head]).current_dir(checkout);
     scrub(&mut c, parent);
     c
 }
 
-/// The planner as a child of this tool in `trusted` (a checkout of main), without a token.
-pub fn run_planner(trusted: &Path, main: &str, head: &str) -> Result<serde_json::Value, String> {
+/// The planner as a child of this tool in `checkout`, without a token.
+pub fn run_planner(checkout: &Path, main: &str, head: &str) -> Result<serde_json::Value, String> {
     let me = crate::tool_cache::self_exe().map_err(|e| format!("cannot find this program: {e}"))?;
     let parent: Vec<String> = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()).collect();
-    let mut c = planner_command(&me, trusted, main, head, &parent);
+    let mut c = planner_command(&me, checkout, main, head, &parent);
     let out = c.output().map_err(|e| format!("cannot start the planner: {e}"))?;
     if !out.status.success() {
         return Err(format!(
