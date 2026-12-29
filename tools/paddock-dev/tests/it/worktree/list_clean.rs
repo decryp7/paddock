@@ -1,6 +1,6 @@
 //! list and clean: only unlocked, merged, clean, unused worktrees go; never `rm`, never a forced removal.
 use super::{Fixture, run_of};
-use paddock_testkit::{Actions, Case, StandIn};
+use paddock_testkit::{Actions, Case};
 use serde_json::Value;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -336,9 +336,10 @@ fn a_changed_file_that_git_was_told_not_to_look_at_keeps_the_worktree() {
 fn a_new_file_that_a_file_monitor_does_not_name_keeps_the_worktree() {
     let fx = Fixture::new();
     let (cleaned, dropped) = (finished(&fx, "cleaned", true), finished(&fx, "dropped", true));
-    let quiet = StandIn::new(&fx.root, "quiet").answers(Actions::new().stdout_with("tok\0"));
-    let quiet = p(quiet.install().unwrap().program()).replace('\\', "/");
-    fx.git(&fx.primary, &["config", "core.fsmonitor", &quiet]);
+    // Git takes whatever follows the NUL for a name that changed, a newline too, and then it looks.
+    let quiet = fx.root.join("quiet");
+    paddock_testkit::exe::write_program(&quiet, "#!/bin/sh\nprintf 'tok\\0'\n").unwrap();
+    fx.git(&fx.primary, &["config", "core.fsmonitor", &p(&quiet).replace('\\', "/")]);
     for path in [&cleaned, &dropped] {
         fx.git(path, &["update-index", "--untracked-cache"]);
         fx.git(path, &["update-index", "--fsmonitor"]);
@@ -381,7 +382,7 @@ fn a_repository_in_an_ignored_folder_with_commits_of_its_own_keeps_the_worktree(
         fx.git(&own, &["commit", "-q", "--allow-empty", "-m", "nowhere else"]);
         assert_eq!(fx.git(path, &["status", "--porcelain"]), "", "the control: git doesn't name it");
     }
-    both_stay(&fx, &cleaned, &dropped, "tmp/own: it has no remote branch");
+    both_stay(&fx, &cleaned, &dropped, "tmp/own is a git repository of its own");
 }
 
 /// Git names a folder that it cannot open only on its error output, says nothing else and ends well.

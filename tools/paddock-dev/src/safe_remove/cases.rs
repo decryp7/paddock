@@ -2,7 +2,7 @@
 //!
 //! The rule under test: what a question before a delete leaves out is proven harmless, and every other answer keeps the folder. A reviewer
 //! made the first 42 cases on 29 December 2026, after three filters in a row had turned "there is something" into "nothing".
-use super::hidden_work;
+use super::{RepoDir, RepoKind, hidden_work, repo_proof};
 use crate::worktree::git::git_at;
 use std::path::Path;
 
@@ -23,7 +23,7 @@ fn sh(dir: &Path, script: &str) -> String {
         .replace('\n', " | ")
 }
 
-/// The two questions before git removes a worktree: the ordinary one and [`hidden_work`]. Neither changes the index or leaves a file.
+/// The two questions before git removes a worktree: the ordinary one and [`hidden_work`]. For a clone inside: its proof. None of them changes the index.
 #[test]
 fn a_checkout_goes_only_when_everything_in_it_is_proven_to_be_elsewhere() {
     let base = "g init -q -b main . && mkdir d && printf 'a\\nb\\n' > a && printf x > d/f && printf 's\\n' > r.sh && printf '/ign/\\n' > .gitignore && g add . && g commit -qm base && g update-ref refs/remotes/origin/main HEAD";
@@ -44,7 +44,7 @@ fn a_checkout_goes_only_when_everything_in_it_is_proven_to_be_elsewhere() {
         (GOES, "split index, clean", "g config core.splitIndex true; g update-index --split-index".into()),
         (GOES, "untracked cache, clean", "g config core.untrackedCache true; g update-index --untracked-cache".into()),
         (STAYS, "fsmonitor hook that lies", "printf '#!/bin/sh\\nprintf \"t\\\\0\"\\n' > .git/lie; chmod +x .git/lie; g config core.fsmonitor \"$PWD/.git/lie\"; g status -s; echo new > a; echo by-git: $(g status --porcelain)".into()),
-        (GOES, "autocrlf, only line ends changed", "g config core.autocrlf true; printf 'a\\r\\nb\\r\\n' > a".into()),
+        (STAYS, "autocrlf, only line ends changed", "g config core.autocrlf true; printf 'a\\r\\nb\\r\\n' > a".into()),
         (STAYS, "autocrlf, content changed, marked", format!("g config core.autocrlf true; {mark}; printf 'a\\r\\nc\\r\\n' > a")),
         (STAYS, "CRLF in a commit, text by attributes", "printf 'q\\r\\n' > r.sh; g add r.sh; g commit -qm crlf; g update-ref refs/remotes/origin/main HEAD; printf '*.sh text eol=lf\\n' > .gitattributes; g add .gitattributes; g commit -qm attr; g update-ref refs/remotes/origin/main HEAD; rm .git/index; g reset -q --hard; echo by-git: $(g status --porcelain)".into()),
         (STAYS, "the same after git restore", "printf 'q\\r\\n' > r.sh; g add r.sh; g commit -qm crlf; printf '*.sh text eol=lf\\n' > .gitattributes; g add .gitattributes; g commit -qm attr; g update-ref refs/remotes/origin/main HEAD; rm r.sh; g restore r.sh; echo by-git: $(g status --porcelain)".into()),
@@ -52,7 +52,7 @@ fn a_checkout_goes_only_when_everything_in_it_is_proven_to_be_elsewhere() {
         (STAYS, "clean filter that talks", "echo 'a filter=f' > .git/info/attributes; g config filter.f.clean 'echo hello >&2; cat'".into()),
         (STAYS, "clean filter that fails, not required", "echo 'a filter=f' > .git/info/attributes; g config filter.f.clean false".into()),
         (STAYS, "clean filter that fails, required, marked", format!("{mark}; echo 'a filter=f' > .git/info/attributes; g config filter.f.clean false; g config filter.f.required true; echo new > a")),
-        (GOES, "filter missing, content smudged", "echo 'a filter=lfs' > .git/info/attributes".into()),
+        (GOES, "filter missing, content smudged", "echo 'a filter=nobody-has-this' > .git/info/attributes".into()),
         (STAYS, "core.ignoreStat, touched", "g config core.ignoreStat true; g checkout -q HEAD -- a; echo new > a; echo by-git: $(g status --porcelain)".into()),
         (STAYS, "no commit yet", "rm -rf .git; g init -q; ".into()),
         (STAYS, "way out: add and commit with the mark on", format!("{mark}; echo new > a; g add a; g commit -m x; echo by-git: $(g status --porcelain)")),
@@ -81,8 +81,15 @@ fn a_checkout_goes_only_when_everything_in_it_is_proven_to_be_elsewhere() {
         (STAYS, "nested: clone, a stash", "g clone -q . \"$T/src\"; g clone -q \"$T/src\" ign/n; cd ign/n; echo only > a; g stash -q".into()),
         (STAYS, "nested: clone, a marked file is a folder now", "g clone -q . \"$T/src\"; g clone -q \"$T/src\" ign/n; cd ign/n; g update-index --assume-unchanged a; rm a; mkdir a; echo only > a/x".into()),
         (STAYS, "nested: clone, a broken name", "g clone -q . \"$T/src\"; g clone -q \"$T/src\" ign/n; cd ign/n; echo junk > .git/refs/heads/broken".into()),
-        (STAYS, "nested: worktree of another repo, a commit of its own bisect", "g clone -q . \"$T/src\"; g clone -q \"$T/src\" \"$T/o\"; g -C \"$T/o\" worktree add -q --detach \"$PWD/ign/n\"; cd ign/n; g update-ref refs/worktree/kept $(g commit-tree -m only HEAD^{tree})".into()),
+        (STAYS, "nested: worktree of another repo, a commit that only refs/worktree names", "g clone -q . \"$T/src\"; g clone -q \"$T/src\" \"$T/o\"; g -C \"$T/o\" worktree add -q --detach \"$PWD/ign/n\"; cd ign/n; g update-ref refs/worktree/kept $(g commit-tree -m only HEAD^{tree})".into()),
         (STAYS, "a name with a new line", "printf only > \"$(printf 'n\\nm')\"".into()),
+        (STAYS, "nested: worktree of another repo, a commit of its own bisect", "g clone -q . \"$T/src\"; g clone -q \"$T/src\" \"$T/o\"; g -C \"$T/o\" worktree add -q --detach \"$PWD/ign/n\"; cd ign/n; g update-ref refs/bisect/bad $(g commit-tree -m only HEAD^{tree})".into()),
+        (STAYS, "nested: worktree of another repo, a rebase that stopped", "g clone -q . \"$T/src\"; g clone -q \"$T/src\" \"$T/o\"; g -C \"$T/o\" worktree add -q --detach \"$PWD/ign/n\"; cd ign/n; g commit -q --allow-empty -m only; g rebase -q --exec false HEAD~1; g checkout -q origin/main".into()),
+        (STAYS, "a commit of its own bisect", "g update-ref refs/bisect/bad $(g commit-tree -m only HEAD^{tree})".into()),
+        (STAYS, "a commit that only refs/worktree names", "g update-ref refs/worktree/kept $(g commit-tree -m only HEAD^{tree})".into()),
+        (GOES, "a bisect among pushed commits", "g update-ref refs/bisect/bad HEAD".into()),
+        (STAYS, "a rebase that stopped", "g checkout -q --detach; g commit -q --allow-empty -m only; g rebase -q --exec false HEAD~1".into()),
+        (STAYS, "a tag that names a file's content, of this worktree", "g update-ref refs/worktree/words $(echo only | g hash-object -w --stdin)".into()),
     ];
     let mut wrong = Vec::new();
     for (goes, name, script) in &cases {
@@ -93,7 +100,20 @@ fn a_checkout_goes_only_when_everything_in_it_is_proven_to_be_elsewhere() {
         let index = || std::fs::read(repo.join(".git/index")).ok();
         let before = index();
         let first = git_at(&repo).uncommitted(&[]).map_err(String::from);
-        let second = hidden_work(&repo);
+        // A clone inside always keeps the worktree. Its own proof is what a folder that this tool made is asked before it goes.
+        let nested = repo.join("ign/n");
+        let is_clone = nested.join(".git").symlink_metadata().is_ok_and(|m| m.is_dir());
+        let second = match hidden_work(&repo) {
+            Ok(()) if is_clone => Err("a clone inside was let go".into()),
+            Err(_) if is_clone => repo_proof(
+                &RepoDir {
+                    path: nested,
+                    kind: RepoKind::Full,
+                },
+                &repo,
+            ),
+            other => other,
+        };
         let does = first.as_ref().is_ok_and(Vec::is_empty) && second.is_ok();
         if does != *goes || index() != before {
             wrong.push(format!(

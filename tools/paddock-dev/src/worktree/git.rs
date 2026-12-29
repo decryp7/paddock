@@ -288,6 +288,30 @@ impl WorkState {
     }
 }
 
+/// The unfinished operation of a checkout, from the files git keeps in its folder for it. `Err`: one of them could not be looked at.
+pub fn unfinished_in(git_dir: &Path) -> Result<Option<&'static str>, String> {
+    for (name, what) in [
+        ("MERGE_HEAD", "merge"),
+        ("rebase-merge", "rebase"),
+        ("rebase-apply", "rebase"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+    ] {
+        let file = git_dir.join(name);
+        match there(file.metadata()) {
+            There::Yes(_) => return Ok(Some(what)),
+            There::No => {}
+            There::NotKnown(e) => {
+                return Err(format!(
+                    "whether a {what} is unfinished in it is not known: {} cannot be looked at: {e}; give this user the right to look at it",
+                    file.display()
+                ));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// The path as the owner map and `git worktree list` spell it: absolute, real, with `/` separators and no `\\?\` prefix.
 pub fn key(p: &Path) -> String {
     key_text(&canonical(p), paddock_env::Os::current())

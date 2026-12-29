@@ -957,9 +957,16 @@ mod tests {
         let (_d, repo, wt) = repo_with_worktree("other");
         std::fs::write(wt.join("only-here.txt"), "x").unwrap();
         repo.git().text(&["config", "status.showUntrackedFiles", "no"]).unwrap();
+        // Our own question comes first and names it. Git's refusal is asked by itself, as the removal asks it.
         let Err(super::super::pool::Kept(why)) = super::super::pool::remove(&repo, wt.to_str().unwrap(), None) else {
             panic!("the worktree is gone");
         };
+        assert!(why.contains("only-here.txt"), "{why}");
+        let why = repo
+            .git()
+            .text(&["worktree", "remove", wt.to_str().unwrap()])
+            .unwrap_err()
+            .to_string();
         assert!(why.contains("contains modified or untracked files"), "{why}");
         assert!(wt.join("only-here.txt").try_exists().unwrap());
     }

@@ -244,23 +244,22 @@ fn the_record_is_written_before_the_switch_and_a_killed_landing_leaves_a_slot_th
     assert_eq!(judge(Some(&rec), &tree), Ok(()));
 }
 
-/// The switch deletes the new files that nobody named. A marked file whose name a folder has now makes git's two lists differ: the status
-/// says nothing of what is in the folder.
+/// The switch deletes the new files that nobody named. So when one of git's two lists broke off, which files are there is not known.
 #[test]
-fn a_new_file_that_only_one_of_gits_two_lists_names_makes_the_slot_not_known() {
+fn a_list_of_new_files_that_broke_off_is_no_tree() {
     let f = fixture();
     let path = f.make(1, &f.a);
-    f.write_record(1, State::Ended, "earlier", &f.a, &[]);
-    assert!(read_tree(&path).is_ok(), "the control");
-    git_in(&path, &["update-index", "--assume-unchanged", "a.txt"]);
-    std::fs::remove_file(path.join("a.txt")).unwrap();
-    std::fs::create_dir(path.join("a.txt")).unwrap();
-    std::fs::write(path.join("a.txt/x"), "the only copy").unwrap();
-    let why = read_tree(&path).unwrap_err();
-    assert!(why.contains("git status names 0 and git ls-files 1"), "{why}");
-    let busy = busy_of(f.claim("next", &f.b));
-    assert!(busy[0].contains("which new files are in it is not known"), "{busy:?}");
-    assert_eq!(std::fs::read_to_string(path.join("a.txt/x")).unwrap(), "the only copy");
+    std::fs::write(path.join("kept.txt"), "the only copy").unwrap();
+    std::fs::write(path.join("late.txt"), "the only copy").unwrap();
+    let git = SlotGit::new(&path, Vec::new());
+    let said = || git.git.uncommitted_told(&[], &["--untracked-files=all"]).unwrap();
+    let files = || untracked_in(&git).unwrap();
+    assert_eq!(files(), ["kept.txt", "late.txt"]);
+    assert_eq!(tree_from(&git, said(), files()).unwrap().untracked, files(), "whole lists agree");
+    let why = tree_from(&git, said(), files()[..1].to_vec()).unwrap_err();
+    assert!(why.contains("git status names 2 and git ls-files 1"), "{why}");
+    let why = tree_from(&git, said()[..1].to_vec(), files()).unwrap_err();
+    assert!(why.contains("git status names 1 and git ls-files 2"), "{why}");
 }
 
 /// A look that failed is not "no merge": the slot is left alone, the reason names the file, and the next slot is used. A link to itself can
