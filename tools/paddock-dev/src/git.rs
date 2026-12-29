@@ -9,7 +9,7 @@ use paddock_env::{There, there};
 use paddock_proc::{Limits, run_bounded};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 /// The most any read may print (256 MiB): the larger of the two caps the readers had (the merge check's 256 MiB and the worktree
@@ -602,11 +602,9 @@ impl<'a> Git<'a> {
         }
         let mut at_top = Git::owned(&top).without_optional_locks();
         at_top.index = fresh.index.clone();
-        for name in fresh.not_written_again(&at_top, &folder.path().join("again"), settings, within)? {
-            if !found.iter().any(|line| line.get(3..) == Some(name.as_str())) {
-                found.push(format!("{OTHER_BYTES}{name}"));
-            }
-        }
+        let named: BTreeSet<&str> = found.iter().filter_map(|line| line.get(3..)).collect();
+        let lost = fresh.not_written_again(&at_top, &named, &folder.path().join("again"), settings, within)?;
+        found.extend(lost.iter().map(|name| format!("{OTHER_BYTES}{name}")));
         Ok(found)
     }
 
@@ -615,11 +613,19 @@ impl<'a> Git<'a> {
     /// Git's own comparison is about what it would store: a clean filter and the setting for line ends come first, and what they drop is no
     /// change to it. Since 2.98 not even another size is one, and with every git it is none after `git add`. So a line that a filter drops
     /// stands only in the file. Here the bytes themselves are compared with the stored ones. Where they differ, git writes the file anew into
-    /// the empty folder `again`, for it may have changed the line ends itself. A file with a filter of its own counts without that: the filter
-    /// is somebody's program, and a question before a delete starts none that may fetch something.
+    /// the empty folder `again`, for it may have changed the line ends itself. A file with a filter of its own counts without that: the smudge
+    /// filter, which writes a file, is not started, because it may be missing, hang or fetch something. (The clean filter is: git's status
+    /// starts it.)
     ///
-    /// `self` has the index that is made new from HEAD; `at_top` too, and it stands at the top of the checkout.
-    fn not_written_again(&self, at_top: &Git, again: &Path, settings: &[&str], within: &[&str]) -> Result<Vec<String>, GitError> {
+    /// `named` are the files that the status told of. `self` has the index that is made new from HEAD; `at_top` too, and it stands at the top of the checkout.
+    fn not_written_again(
+        &self,
+        at_top: &Git,
+        named: &BTreeSet<&str>,
+        again: &Path,
+        settings: &[&str],
+        within: &[&str],
+    ) -> Result<Vec<String>, GitError> {
         let ask = ["ls-files", "-s", "-z", "--full-name"];
         let fail = |stderr: String| GitError {
             args: ask.join(" "),
@@ -632,17 +638,24 @@ impl<'a> Git<'a> {
                 let mut about = about.split(' ');
                 Some((about.next()?, about.next()?, name))
             });
-            let Some((mode, id, name)) = read.filter(|(.., name)| !name.contains(char::REPLACEMENT_CHARACTER)) else {
+            let Some((mode, id, name)) = read else {
                 return Err(fail(format!("printed {entry:?}, which can't be read as a file")));
             };
-            // Git changes nothing in a link, and a submodule is a repository of its own.
-            if !mode.starts_with("100") {
+            if name.contains(char::REPLACEMENT_CHARACTER) {
+                return Err(fail(format!(
+                    "the name {name:?} is not UTF-8, so whether that file is safe is not known. Give it another name with `git mv`, commit and \
+                     push that, and run this again"
+                )));
+            }
+            // A submodule is a repository of its own.
+            if mode == "160000" || named.contains(name) {
                 continue;
             }
             let path = at_top.root.join(name);
             match there(path.symlink_metadata()) {
+                // A link too, where git writes links as plain files (`core.symlinks`).
                 There::Yes(meta) if meta.is_file() => stored.push((id, name)),
-                // Nothing is there, or something else is: the status told of it.
+                // Nothing is there, or a link or a folder is, and no filter goes through those: the status told of what is new.
                 There::Yes(_) | There::No => {}
                 There::NotKnown(e) => return Err(fail(format!("{} cannot be looked at: {e}", path.display()))),
             }

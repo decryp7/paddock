@@ -52,8 +52,10 @@ fn a_checkout_goes_only_when_everything_in_it_is_proven_to_be_elsewhere() {
         (STAYS, "clean filter drops the new line: \"secret\" would be gone", "echo 'a filter=f' > .git/info/attributes; g config filter.f.clean 'sed /secret/d'; echo secret >> a; echo by-git: $(g status --porcelain)".into()),
         (STAYS, "after git add, a clean filter: \"secret\" would be gone", "echo 'a filter=f' > .git/info/attributes; g config filter.f.clean 'sed /secret/d'; echo secret >> a; g add a; echo by-git: $(g status --porcelain)".into()),
         (STAYS, "after git add, a clean filter and a mark: \"secret\" would be gone", "echo 'a filter=f' > .git/info/attributes; g config filter.f.clean 'sed /secret/d'; echo secret >> a; g add a; g update-index --assume-unchanged a".into()),
-        (STAYS, "after git add, a filter both ways: it is not started, so what it writes is not known", "echo 'a filter=f' > .git/info/attributes; g config filter.f.clean 'sed s/A/a/'; g config filter.f.smudge 'touch ../started; sed s/a/A/'; printf 'A\\nb\\n' > a; g add a".into()),
+        (STAYS, "after git add, a filter both ways: smudge is not started, so what it writes is not known", "echo 'a filter=f' > .git/info/attributes; g config filter.f.clean 'sed s/A/a/'; g config filter.f.smudge 'touch ../started; sed s/a/A/'; printf 'A\\nb\\n' > a; g add a".into()),
         (STAYS, "nested: worktree of another repo, after git add, a clean filter: \"secret\" would be gone", "g clone -q . \"$T/src\"; g clone -q \"$T/src\" \"$T/o\"; g -C \"$T/o\" worktree add -q --detach \"$PWD/ign/n\"; cd ign/n; echo 'a filter=f' > \"$T/o/.git/info/attributes\"; g config filter.f.clean 'sed /secret/d'; echo secret >> a; g add a; echo by-git: $(g status --porcelain)".into()),
+        (GOES, "a link that git wrote as a plain file", "ln -s b l; g add l; g commit -qm l; g update-ref refs/remotes/origin/main HEAD; g config core.symlinks false; rm l; g checkout -q -- l".into()),
+        (STAYS, "after git add, a link that is a plain file, a clean filter: \"secret\" would be gone", "ln -s b l; g add l; g commit -qm l; g update-ref refs/remotes/origin/main HEAD; g config core.symlinks false; rm l; g checkout -q -- l; echo 'l filter=f' > .git/info/attributes; g config filter.f.clean 'cat >/dev/null; printf b'; echo secret > l; g add l; echo by-git: $(g status --porcelain)".into()),
         (GOES, "way out: the file as it is stored", "echo 'a filter=f' > .git/info/attributes; g config filter.f.clean 'sed /secret/d'; echo secret >> a; g add a; g cat-file blob HEAD:a > a; g add a".into()),
         (STAYS, "after git add, a name with a quotation mark and a new line: its \\r would be gone", "n=$(printf 'q\"\\\\\\nm'); printf 'a\\n' > \"$n\"; g add .; g commit -qm q; g update-ref refs/remotes/origin/main HEAD; g config core.autocrlf input; printf 'a\\r\\n' > \"$n\"; g add .; g ls-files | head -5".into()),
         (GOES, "the same name, unchanged", "n=$(printf 'q\"\\\\\\nm'); printf 'a\\n' > \"$n\"; g add .; g commit -qm q; g update-ref refs/remotes/origin/main HEAD".into()),
@@ -123,8 +125,11 @@ fn a_checkout_goes_only_when_everything_in_it_is_proven_to_be_elsewhere() {
             ),
             other => other,
         };
-        // What a filter would start is a program of somebody's.
-        assert!(!d.path().join("started").try_exists().unwrap(), "{name}: the filter was started");
+        // The smudge filter is a program of somebody's, and the question must not start it.
+        assert!(
+            !d.path().join("started").try_exists().unwrap(),
+            "{name}: the smudge filter was started"
+        );
         let does = first.as_ref().is_ok_and(Vec::is_empty) && second.is_ok();
         if does != *goes || index() != before {
             wrong.push(format!(
