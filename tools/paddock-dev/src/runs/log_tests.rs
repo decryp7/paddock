@@ -677,7 +677,7 @@ fn a_record_that_nobody_read_is_named_beside_the_machines() {
     f.log(1, &log);
     let mut c = client(&mut f);
     let jobs = c.all_jobs(RUN).unwrap().unwrap();
-    let mut asked = Asked::of(&mut c, RUN, jobs, BTreeMap::new(), &[], None).unwrap();
+    let mut asked = Asked::of(&mut c, RUN, jobs, BTreeMap::new(), &[], None, None).unwrap();
     let at = |asked: &Asked| format!("{:?}", machines_at_red(asked, &red_of(asked).red));
     assert!(at(&asked).contains("docs: its record was not read"), "{}", at(&asked));
     asked.read_records(&mut c, &BTreeSet::from([2]));

@@ -192,7 +192,10 @@ impl<'a> Facts<'a> {
             workflow: self.safe(r.workflow().rsplit('/').next().unwrap_or_default()),
             role: crate::ci_runs::role::of_run(r),
             title: match &self.raw.title {
-                Ok(Some(title)) => Ok(self.safe(title)),
+                Ok(Some(title)) => match self.safe(title) {
+                    shown if shown.as_str().trim().is_empty() => Err("it is empty, or has only characters that nobody sees".into()),
+                    shown => Ok(shown),
+                },
                 Ok(None) => Err("the server has no such commit".into()),
                 Err(why) => Err(self.safe(why)),
             },
@@ -372,7 +375,7 @@ impl<'a> Facts<'a> {
     fn held_by(&self, i: usize, w: &Waited) -> Known<Holder> {
         let did_it = |k: &usize| {
             let digest = self.raw.logs.get(&self.all[*k].id);
-            // A log that can't be read names nobody, and then the holder is not known
+            // A log that can't be read names nobody, and then the holder is not known.
             digest.is_some_and(|d| d.as_ref().is_ok_and(|d| d.did.iter().any(|did| dev_waits::held(w, did))))
         };
         let on_it = |k: &usize| *k != i && self.all[*k].pool == self.all[i].pool;

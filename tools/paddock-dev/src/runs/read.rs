@@ -3,7 +3,7 @@
 
 use super::dev_waits::held;
 use super::facts::{self, Digest, Raw, digest, in_order, micros, ran};
-use super::log::{Asked, red_of};
+use super::log::{Asked, Sent, red_of};
 use super::model::Micros;
 use super::needs::{Files, Row, declarations};
 use super::report::Report;
@@ -58,12 +58,13 @@ fn raw(c: &mut Client<'_>, place: Place<'_>, id: u64) -> Result<Raw, String> {
         _ => Err("the server gives no times of the run".into()),
     };
     let kinds = Kinds::new(&place.settings.phases);
-    let (mut logs, full) = logs(c, &jobs, &kinds);
+    let sent = Sent::read(c, id, Ok(run.run_attempt.max(1)));
+    let (mut logs, full) = logs(c, &jobs, &kinds, &sent);
     let holders = holders(&jobs, &logs, near.as_deref().unwrap_or_default());
     read_holders(c, &holders, &mut logs, &kinds);
     let scope = scope_of_run(c, id).and_then(|line| line.and_then(|line| crate::run_scope::read(&line)).transpose());
     let timed = jobs.iter().map(|j| j.timed.clone()).collect();
-    let mut asked = Asked::of(c, id, timed, full, &[], None);
+    let mut asked = Asked::of(c, id, timed, full, &[], None, Some(sent));
     if let Ok(asked) = &mut asked {
         let ran: BTreeSet<u64> = jobs.iter().filter(|j| ran(j)).map(|j| j.times.id).collect();
         asked.read_records(c, &ran);
@@ -109,16 +110,17 @@ fn files(c: &mut Client<'_>, sha: &str, own: String, jobs: &[WholeJob], created:
 }
 
 type Logs = BTreeMap<u64, Result<Digest, String>>;
-/// The logs that are needed whole: those of the red jobs.
+/// The logs that are needed whole: those of the red jobs, and of the jobs that sent no record of their steps.
 type Whole = BTreeMap<u64, Result<Option<String>, String>>;
 
-fn logs(c: &mut Client<'_>, jobs: &[WholeJob], kinds: &Kinds) -> (Logs, Whole) {
+fn logs(c: &mut Client<'_>, jobs: &[WholeJob], kinds: &Kinds, sent: &Sent) -> (Logs, Whole) {
     let of: BTreeMap<u64, &WholeJob> = jobs.iter().filter(|j| ran(j)).map(|j| (j.times.id, j)).collect();
     let ids: Vec<u64> = of.keys().copied().collect();
     let (mut logs, mut whole) = (Logs::new(), Whole::new());
     c.each_log(&ids, |id, log| {
         logs.insert(id, digest_of(&log, &of[&id].times, kinds));
-        if matches!(of[&id].timed.outcome, JobOutcome::Failed | JobOutcome::Unknown(_)) {
+        let job = &of[&id].timed;
+        if matches!(job.outcome, JobOutcome::Failed | JobOutcome::Unknown(_)) || sent.needs_log(job) {
             whole.insert(id, log);
         }
     });
