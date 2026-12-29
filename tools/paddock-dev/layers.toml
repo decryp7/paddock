@@ -13,6 +13,7 @@
 [[layer]]
 name = "core"
 modules = [
+    "gm",
     "base_ref",
     "cargo_target",
     "child_env",
