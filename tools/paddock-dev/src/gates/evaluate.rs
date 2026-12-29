@@ -48,6 +48,16 @@ fn approvals(register: &str, base: Option<&str>, stage: paddock_approvals::Stage
     }
 }
 
+/// The user's approvals of growth that this branch brings. One that the base has is used up.
+fn own_growth_records(register: Option<&str>, base: Option<&str>) -> Vec<paddock_approvals::GrowthRecord> {
+    let of = |text: &str| {
+        // conformance: dropped-error — such a register is already the `register` finding of `evaluate`, and it approves nothing here
+        let gates = paddock_approvals::parse_gates(text).ok();
+        gates.map(|g| g.growth).unwrap_or_default()
+    };
+    paddock_approvals::not_used_up(&base.map(of).unwrap_or_default(), &register.map(of).unwrap_or_default())
+}
+
 /// One row of the probe table (`probe::PROBES`, user decision 476), as C100 reads it: a probe runs one test of the tree by hand, so that test
 /// needs no `[[ignored]]` entry. Handed in by the command, because this module never imports `probe` (which imports the scanners here).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -296,7 +306,8 @@ pub fn evaluate(input: &Input) -> Outcome {
     // Nothing in the register expires (user decision 526): no date is judged here. An old entry that still has one is refused by
     // `register::parse`; the lists only shrink (ER-46, `check_ratchets` below and the approvals above).
     let base_reg = input.base_register_text.as_deref().map(|t| register::parse_base(t).0);
-    problems.extend(register::land_at_zero(&reg, base_reg.as_ref(), &input.new_entry_findings));
+    let records = own_growth_records(input.register_text.as_deref(), input.base_register_text.as_deref());
+    problems.extend(register::growth(&reg, base_reg.as_ref(), &input.new_entry_findings, &records));
     if let Some(why) = &input.history_error {
         finding(
             &mut out,
@@ -328,7 +339,7 @@ pub fn evaluate(input: &Input) -> Outcome {
             "Fetch the base (git fetch origin main), or pass --base <rev>.",
         );
     }
-    problems.extend(register::check_ratchets(&reg, base.as_ref(), input.release_tag.as_deref()));
+    problems.extend(register::check_ratchets(&reg, None, input.release_tag.as_deref()));
     for p in problems {
         finding(&mut out, Some(REGISTER), None, "register", p.message, &p.fix);
     }

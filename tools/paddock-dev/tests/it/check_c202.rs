@@ -590,7 +590,7 @@ fn the_modules_that_are_not_held_are_those_that_the_list_names() {
 fn the_list_never_gets_a_new_name() {
     let list = |names: &[&str]| format!("not_held = {names:?}\n");
     for (before, red) in [
-        (None, None),
+        (None, Some("lacks where this branch began: a, b")),
         (Some(vec!["a"]), Some("lacks where this branch began: b")),
         (Some(vec!["a", "gone"]), Some("lacks where this branch began: b")),
         (Some(vec!["a", "b"]), None),
@@ -624,7 +624,7 @@ fn the_list_never_gets_a_new_name() {
         let got: Vec<&str> = r.findings.iter().map(|f| f.message.as_str()).collect();
         match red {
             None => assert_eq!(got, [] as [&str; 0], "{before:?}"),
-            Some(says) => assert!(got.len() == 1 && got[0].ends_with(says), "{before:?}: {got:?}"),
+            Some(says) => assert!(got.len() == 1 && got[0].contains(says), "{before:?}: {got:?}"),
         }
     }
 }

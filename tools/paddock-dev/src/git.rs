@@ -1009,6 +1009,58 @@ mod tests {
         }
     }
 
+    /// A tree that git wrote with a conflict in it is no undo, and one that follows a file to its new name is, as with `git revert`.
+    #[test]
+    fn an_undo_has_no_conflict_and_follows_a_renamed_file() {
+        let (d, _) = one_commit();
+        let who = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        let git = |args: &[&str]| Git::new(d.path()).text(args).unwrap().trim().to_string();
+        let commit = |name: &str, text: &str| {
+            std::fs::write(d.path().join(name), text).unwrap();
+            git(&["add", "-A"]);
+            git(&[&who[..], &["commit", "-q", "-m", "x"]].concat());
+            git(&["rev-parse", "HEAD"])
+        };
+        let lines = |changed: &str| {
+            (0..20)
+                .map(|n| if n == 9 { format!("{changed}\n") } else { format!("line {n}\n") })
+                .collect::<String>()
+        };
+        let parent = commit("list.txt", &lines("old"));
+        let undone = commit("list.txt", &lines("new"));
+        let edited = commit("list.txt", &lines("newer"));
+        let base = format!("--merge-base={undone}");
+        let conflict = Git::new(d.path())
+            .probe(&["merge-tree", "--write-tree", "-z", "--no-messages", &base, &edited, &parent].map(String::from))
+            .unwrap();
+        assert!(!conflict.conflicted.is_empty(), "the control");
+        assert_eq!(Git::new(d.path()).undoes(&undone, &edited, &parent, &conflict.tree), Ok(false));
+
+        git(&["reset", "-q", "--hard", &undone]);
+        git(&["mv", "list.txt", "other.txt"]);
+        let moved = commit("beside.txt", "x\n");
+        git(&[&who[..], &["revert", "--no-edit", &undone]].concat());
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("other.txt")).unwrap(),
+            lines("old"),
+            "the control"
+        );
+        let tree = git(&["rev-parse", "HEAD^{tree}"]);
+        assert_eq!(Git::new(d.path()).undoes(&undone, &moved, &parent, &tree), Ok(true));
+        assert_eq!(
+            Git::new(d.path()).undoes(&undone, &undone, &parent, &tree),
+            Ok(false),
+            "the undo of something else"
+        );
+    }
+
     /// A read whose answer depends only on object ids (a full hash, no ref or `HEAD`) runs git once per check: the detectors asked
     /// the same `ls-tree`, `diff`, `merge-base` and `log` twice each, 33 git starts for a two-commit merge (about 60 ms each on the
     /// Windows runner). A read that names a ref, and a failed read, run again.

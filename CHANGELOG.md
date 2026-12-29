@@ -9,6 +9,10 @@ Conventional Commits; one semver tag for the whole repo.
 - A push to main runs the row `conformance`, unless the push check of `./dev land` passed it on the same commit. Only this Mac knows whether an entry of a list that only shrinks ever stood on main.
 - At a landing and at a push to main a base that can't be read is an error with its next step, not a warning, and the base is always origin/main: `PADDOCK_BASE_REF`,
   `PADDOCK_PLAN_SELECTION` and `CI` in the shell change nothing there.
+- C202: undoing a landing brings the names of `conformance/c202.toml` back without an approval, as for C53, C131, C173 and C186. Before, nobody could undo a landing that shortened this list.
+- C155: undoing a landing never brings an approval back by itself; the user decides again. The refusal says so, and the same for each list that can't tell an undo.
+- C100 and three lists that a test compares with main take the user's record of growth. Before, some of their refusals had no way out.
+- An undo counts too when the landing had given the entry other words before it took it out.
 
 ### The developer tool: a clock that runs out is no answer (roadmap 1855)
 

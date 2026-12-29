@@ -41,6 +41,22 @@ pub enum Reverts<'a> {
     NeedTheUser,
 }
 
+/// What a finding says where an undo is no exception.
+pub const UNDO_NEEDS_THE_USER: &str = "This holds for the undo of a landing too: it never brings back an approval, a right or a known hole \
+by itself (ER-41). Leave the entry out in a commit of its own, or ask the user, who decides again.";
+
+/// Whether the user approved exactly `fresh`, for a list that a test judges and no check; `Err` says what the user would record.
+pub fn approved_for_a_test(root: &std::path::Path, list: &str, fresh: &[String]) -> Result<(), String> {
+    let line = paddock_approvals::growth_line(list, fresh);
+    let ask = format!("Growth needs the user, the undo of a landing too: the user records it in {REGISTER}: {line} (ER-46).");
+    let text = std::fs::read_to_string(root.join(REGISTER)).map_err(|e| format!("{REGISTER} can't be read ({e}). {ask}"))?;
+    let gates = parse_gates(&text).map_err(|e| format!("{REGISTER} can't be used ({e:?}). {ask}"))?;
+    match judge_growth(&gates.growth, list, fresh) {
+        Verdict::Approved => Ok(()),
+        _ => Err(ask),
+    }
+}
+
 /// The growth records of the register of this run's tree; a register that cannot be read approves nothing.
 fn records(ctx: &Ctx) -> Vec<paddock_approvals::GrowthRecord> {
     ctx.read(REGISTER)
@@ -71,8 +87,16 @@ pub fn standing(ctx: &Ctx, check: &str, added: &[String], reverts: &Reverts<'_>)
         None => all,
     };
     let standing = judged(check, added, &own, ctx.stage());
-    let (Standing::Stands { .. }, Reverts::Count(list)) = (&standing, reverts) else {
-        return standing;
+    let list = match (standing, reverts) {
+        (Standing::Stands { detail, ask, severity }, Reverts::NeedTheUser) => {
+            return Standing::Stands {
+                detail,
+                ask: format!("{ask} {UNDO_NEEDS_THE_USER}"),
+                severity,
+            };
+        }
+        (Standing::Stands { .. }, Reverts::Count(list)) => list,
+        (approved, _) => return approved,
     };
     let back = undone::comes_back(ctx, list, added);
     if !back.keys.is_empty() {

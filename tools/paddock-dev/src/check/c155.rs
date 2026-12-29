@@ -33,12 +33,12 @@
 
 use super::baseline::{self, Growth};
 use super::finding::Finding;
-use super::growth_approval::{self, Reverts, Standing};
+use super::growth_approval::{self, Reverts, Standing, UNDO_NEEDS_THE_USER};
 use super::record::Precondition;
-use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode, undone};
+use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
 use crate::host_tests::{Derived, Exception, Exceptions, resolved_covers};
 use crate::os_placement::{self, Placement, RustcLex};
-use paddock_approvals::{OsRemovalRecord, OsRemovals, Severity, Verdict, parse_os_removals};
+use paddock_approvals::{OsRemovals, Severity, Verdict, parse_os_removals};
 use paddock_repo_graph::model::extract::BulkRead;
 use paddock_repo_graph::model::os::{is_test_file, rust_sites, src_module};
 use std::collections::BTreeSet;
@@ -322,7 +322,7 @@ impl C155 {
                                 if missing == 1 { "y is" } else { "ies are" },
                                 w.contract,
                             ),
-                            "Remove the entries, or get the user's approval for the removal (ER-46); `add` needs none.".into(),
+                            format!("Remove the entries, or get the user's approval for the removal in {APPROVALS} (ER-46); `add` needs none. {UNDO_NEEDS_THE_USER}"),
                         )
                         .unwaivable()
                         .as_base_growth(),
@@ -346,21 +346,10 @@ fn stale_approval(contract: &str, key: &str, why: &str) -> Finding {
     )
 }
 
-/// The approvals of one record, as an undo is judged: each names its contract, and says who approved it, when and why.
-fn rows_of(r: OsRemovalRecord) -> Vec<undone::Row> {
-    let words = format!("{:?} {} {}", r.by, r.date, r.why);
-    let row = |e: &String| undone::Row {
-        key: format!("{} {e}", r.contract),
-        file: r.contract.clone(),
-        words: words.clone(),
-        count: 1,
-    };
-    r.entries.iter().map(row).collect()
-}
-
 /// The register is itself a shrink-only list (ER-46, final review P1-2): an approval the merge base's register lacks is growth, one
 /// unwaivable finding, so no agent can approve a removal by writing `by = "user"`. The user's approval of growth is the shared
-/// reader's ([`growth_approval`]: one `[[register_growth]]` entry in docs/gates.toml).
+/// reader's ([`growth_approval`]: one `[[register_growth]]` entry in docs/gates.toml). An undo never brings an approval back by itself: it is a
+/// right (ER-41), and the user who took it back decides again.
 fn register_growth(ctx: &Ctx, register: &OsRemovals) -> Option<Finding> {
     let current = register.keys();
     if current.is_empty() || ctx.is_in_memory() || !baseline::is_work_tree(ctx.root()) {
@@ -368,15 +357,6 @@ fn register_growth(ctx: &Ctx, register: &OsRemovals) -> Option<Finding> {
     }
     let entries_of = |text: &str| parse_os_removals(text).ok().map(|a| a.keys());
     let exact = |k: &String| k.clone();
-    let rows = |text: &str| {
-        parse_os_removals(text)
-            .ok()
-            .map(|a| a.records.into_iter().flat_map(rows_of).collect())
-    };
-    let list = undone::List {
-        file: APPROVALS,
-        rows: &rows,
-    };
     match baseline::growth(ctx.root(), &ctx.base_ref(), APPROVALS, &current, &entries_of, &exact, None) {
         Growth::Unmeasured(why) => Some(baseline::unmeasured_finding(
             ctx.must_see_its_target(),
@@ -388,7 +368,7 @@ fn register_growth(ctx: &Ctx, register: &OsRemovals) -> Option<Finding> {
         )),
         Growth::Added { added: 0, .. } => growth_approval::stale_finding(ctx, "C155", RULE),
         Growth::Added { base, added, fresh, .. } => {
-            let (detail, ask, severity) = match growth_approval::standing(ctx, "C155", &fresh, &Reverts::Count(&list)) {
+            let (detail, ask, severity) = match growth_approval::standing(ctx, "C155", &fresh, &Reverts::NeedTheUser) {
                 Standing::Approved => return None,
                 Standing::Stands { detail, ask, severity } => (detail, ask, severity),
             };

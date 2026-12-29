@@ -145,7 +145,7 @@ function approve(g, { root, check, register, keyOf }) {
       text = '';
     }
   }
-  return growthApproved(text, check, keys) ? { ...g, added: [] } : { ...g, ask: approvalLine(check, keys) };
+  return growthApproved(text, check, keys) ? { ...g, added: [] } : { ...g, ask: `${approvalLine(check, keys)} The undo of a landing needs it too: this list can't tell one.` };
 }
 
 /** The merge base of HEAD and `baseRef`; on the target branch itself, the commit's first parent. Throws when git cannot say. */

@@ -49,18 +49,20 @@
 //! not held is one finding with the number of its places, so a new crate can't forget the line.
 //!
 //! **The developer tool** is held top module by top module: the same line stands at the head of the module's own file (`<name>.rs` or
-//! `<name>/mod.rs`). [`CONFIG`] names those that are not held yet: exactly those, and none that it lacks at the merge base. So a new module is
+//! `<name>/mod.rs`). [`CONFIG`] names those that are not held yet: exactly those, and none that it lacks at the merge base, unless undoing a landing brings it back ([`undone`]) or the user approved it. So a new module is
 //! held from its first day, a module can't lose its line, and the list only gets shorter. `lib.rs` is one of them: the line there would hold for all. The bans of the tool's own `clippy.toml` need no reason here.
 //!
 //! One in, one out: it takes the place of the planned C93 and its register `crates/wiring.toml`, which nothing read. Rust host only.
 
 pub mod types;
 
-use super::baseline::{Unmeasured, is_work_tree, text_at_base, unmeasured_finding};
+use super::baseline::{Growth, growth, is_work_tree, unmeasured_finding};
 use super::finding::Finding;
+use super::growth_approval::{self, Reverts, Standing};
 use super::inline_waiver::{CommentView, Kind};
 use super::outcome::Outcome;
 use super::record::Precondition;
+use super::undone;
 use super::util::test_code::{can_be, only_tests};
 use super::{Check, CheckOutput, CheckScope, Control, Ctx};
 use paddock_repo_graph::model::os::is_test_file;
@@ -1224,34 +1226,54 @@ fn judge_list(ctx: &Ctx, not_held: &[&str]) -> Vec<Finding> {
     if ctx.is_in_memory() || text.is_none() || !is_work_tree(ctx.root()) {
         return out;
     }
-    // Absent at the base is the change that brings the file.
-    match text_at_base(ctx.root(), &ctx.base_ref(), CONFIG) {
-        Ok((_, None)) => {}
-        Ok((_, Some(before))) => match listed(&before) {
-            Ok(before) => {
-                let grown: Vec<&str> = may.iter().filter(|name| !before.contains(name)).map(String::as_str).collect();
-                if !grown.is_empty() {
-                    let message = format!("names that this list lacks where this branch began: {}", grown.join(", "));
-                    out.push(finding(CONFIG, 1, message, FIX_HEAD).as_base_growth());
-                }
-            }
-            Err(why) => out.push(unmeasured(ctx, &Unmeasured::BaselineUnparsed(why))),
-        },
-        Err(why) => out.push(unmeasured(ctx, &why)),
-    }
+    out.extend(judge_growth(ctx, &may));
     out
 }
 
-/// The base could not be compared with.
-fn unmeasured(ctx: &Ctx, why: &Unmeasured) -> Finding {
-    unmeasured_finding(
-        ctx.must_see_its_target(),
-        "C202",
-        RULE,
-        CONFIG,
-        "the list of modules that are not held",
-        why,
-    )
+/// What the list says of `text` as an undo is judged: a name with the file whose head lost or got the line.
+fn rows(ctx: &Ctx, text: &str) -> Option<Vec<undone::Row>> {
+    let row = |name: String| {
+        let own = format!("{TOOL}/src/{name}.rs");
+        undone::Row {
+            file: if ctx.exists(&own) {
+                own
+            } else {
+                format!("{TOOL}/src/{name}/mod.rs")
+            },
+            key: name,
+            words: String::new(),
+            count: 1,
+        }
+    };
+    Some(listed(text).ok()?.into_iter().map(row).collect())
+}
+
+/// The names that the list lacks where this branch began: growth, unless they come back by undoing what a landing did or the user approved them.
+fn judge_growth(ctx: &Ctx, may: &[String]) -> Option<Finding> {
+    let exact = |name: &String| name.clone();
+    match growth(ctx.root(), &ctx.base_ref(), CONFIG, may, &|text| listed(text).ok(), &exact, None) {
+        Growth::Unmeasured(why) => Some(unmeasured_finding(
+            ctx.must_see_its_target(),
+            "C202",
+            RULE,
+            CONFIG,
+            "the list of modules that are not held",
+            &why,
+        )),
+        Growth::Added { added: 0, .. } => growth_approval::stale_finding(ctx, "C202", RULE),
+        Growth::Added { fresh, .. } => {
+            let of = |text: &str| rows(ctx, text);
+            let list = undone::List { file: CONFIG, rows: &of };
+            let Standing::Stands { detail, ask, severity } = growth_approval::standing(ctx, "C202", &fresh, &Reverts::Count(&list)) else {
+                return None;
+            };
+            let message = format!("names that this list lacks where this branch began: {}{detail}", fresh.join(", "));
+            let found = finding(CONFIG, 1, message, &format!("{FIX_HEAD} {ask}"))
+                .unwaivable()
+                .as_base_growth();
+            Some(growth_approval::at_severity(found, severity))
+        }
+    }
 }
 
 /// Where the module `name` that `rel` declares lies, without the end `.rs` or `/`.

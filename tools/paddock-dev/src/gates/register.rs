@@ -428,10 +428,16 @@ pub fn new_report_only_ids(r: &Register, base: Option<&Register>) -> Vec<String>
 /// what [`new_report_only_ids`] named, run by the one reader of check findings; an id with no count is not judged here, and one that could
 /// not be measured is refused (ER-33).
 pub fn land_at_zero(r: &Register, base: Option<&Register>, counts: &BTreeMap<String, Count>) -> Vec<Problem> {
+    unproven_report_only(r, base, counts).into_iter().map(|(_, p)| p).collect()
+}
+
+/// [`land_at_zero`] with the key that the user's approval names; `None` for one that could not be counted, which nobody can approve.
+fn unproven_report_only(r: &Register, base: Option<&Register>, counts: &BTreeMap<String, Count>) -> Vec<(Option<String>, Problem)> {
     new_report_only_ids(r, base)
         .into_iter()
         .filter_map(|id| {
-            let message = match counts.get(&id)? {
+            let count = counts.get(&id)?;
+            let message = match count {
                 Count::Findings(0) | Count::NotACheck => return None,
                 Count::Findings(n) => format!(
                     "[[report_only]] {id}: a new check lands with zero findings on the real tree, and {id} reports {n} (rule 118)"
@@ -440,10 +446,11 @@ pub fn land_at_zero(r: &Register, base: Option<&Register>, counts: &BTreeMap<Str
                     "[[report_only]] {id}: its findings on the real tree could not be counted ({why}), so it cannot be shown to land at zero (rule 118)"
                 ),
             };
-            Some(Problem {
+            let problem = Problem {
                 message,
                 fix: format!("Fix the {id} findings in this branch (or land the fixes first), then add the entry; or add the check as mode gate with no entry when it has none."),
-            })
+            };
+            Some((matches!(count, Count::Findings(_)).then(|| format!("report_only {id}")), problem))
         })
         .collect()
 }
@@ -541,33 +548,76 @@ fn short(sha: &str) -> &str {
 /// The ratchet rule (§3.2): a list may only shrink against the register at the base. Also the release refusal: a tag of the
 /// target release or a later one of the same app is refused while the list is not empty.
 pub fn check_ratchets(r: &Register, base: Option<&Register>, release_tag: Option<&str>) -> Vec<Problem> {
+    let mut out: Vec<Problem> = ratchet_growth(r, base).into_iter().map(|(_, p)| p).collect();
+    if let Some(tag) = release_tag {
+        out.extend(ratchet_release_problems(r, tag));
+    }
+    out
+}
+
+/// What the register got that only shrinks: a member or a path of a ratchet, a report-only entry whose check has findings. `records` are the
+/// user's approvals of growth that this branch brings; one for `C100` that names exactly these keys lets them in. It is the one way for the
+/// undo of a landing as well, because undoing the rest without these entries would leave a check red.
+pub fn growth(
+    r: &Register,
+    base: Option<&Register>,
+    counts: &BTreeMap<String, Count>,
+    records: &[paddock_approvals::GrowthRecord],
+) -> Vec<Problem> {
+    let (known, mut out): (Vec<_>, Vec<_>) = unproven_report_only(r, base, counts)
+        .into_iter()
+        .partition(|(key, _)| key.is_some());
+    let mut grown: Vec<(String, Problem)> = known.into_iter().filter_map(|(key, p)| Some((key?, p))).collect();
+    grown.extend(ratchet_growth(r, base));
+    let keys: Vec<String> = grown.iter().map(|(key, _)| key.clone()).collect();
+    match paddock_approvals::judge_growth(records, "C100", &keys) {
+        Verdict::Approved => {}
+        Verdict::Stale { why } => out.push((
+            None,
+            Problem {
+                message: format!("stale growth approval: {why}"),
+                fix: "Remove the [[register_growth]] entry for C100.".into(),
+            },
+        )),
+        Verdict::Missing { .. } | Verdict::Mismatch { .. } => out.extend(grown.into_iter().map(|(_, mut p)| {
+            p.fix.push_str(&format!(
+                " If undoing a landing brings it back, the user decides and records it in docs/gates.toml: {}.",
+                paddock_approvals::growth_line("C100", &keys)
+            ));
+            (None, p)
+        })),
+    }
+    out.into_iter().map(|(_, p)| p).collect()
+}
+
+/// What each ratchet's lists have more than at the base, with the key that the user's approval names.
+fn ratchet_growth(r: &Register, base: Option<&Register>) -> Vec<(String, Problem)> {
     let mut out = Vec::new();
     for rt in &r.ratchet {
         if let Some(b) = base.and_then(|b| b.ratchet.iter().find(|x| x.id == rt.id && x.app == rt.app)) {
             let before: BTreeSet<&String> = b.not_yet.iter().collect();
             for m in rt.not_yet.iter().filter(|m| !before.contains(m)) {
-                out.push(Problem {
+                let problem = Problem {
                     message: format!(
                         "[[ratchet]] {} {}: `{m}` was added to not_yet (the list may only shrink)",
                         rt.id, rt.app
                     ),
                     fix: "A new member opts in from its first commit; remove it from not_yet.".into(),
-                });
+                };
+                out.push((format!("not_yet {} {} {m}", rt.id, rt.app), problem));
             }
             let before_paths: BTreeSet<&String> = b.clippy_not_yet.iter().collect();
             for p in rt.clippy_not_yet.iter().filter(|p| !before_paths.contains(p)) {
-                out.push(Problem {
+                let problem = Problem {
                     message: format!(
                         "[[ratchet]] {} {}: clippy path `{p}` was added to clippy_not_yet (the list may only shrink)",
                         rt.id, rt.app
                     ),
                     fix: "Add the path to the app's clippy.toml and justify its call sites instead.".into(),
-                });
+                };
+                out.push((format!("clippy_not_yet {} {} {p}", rt.id, rt.app), problem));
             }
         }
-    }
-    if let Some(tag) = release_tag {
-        out.extend(ratchet_release_problems(r, tag));
     }
     out
 }
@@ -827,6 +877,49 @@ approved = "user"
                 .join("\n"),
             text: text.into(),
         }
+    }
+
+    /// Undoing a landing that opted a member in, or made a check blocking, brings such an entry back: the user's record lets exactly it in.
+    #[test]
+    fn what_grows_in_the_register_has_one_way_in_the_users_record() {
+        let base = parse(GOOD).0;
+        let more = GOOD.replace("[\"xtask\", \"examples/x\"]", "[\"xtask\", \"examples/x\", \"newcrate\"]");
+        let entry = report_only("C900", "", "2026-12-11")
+            .trim_start_matches("version = 1\n")
+            .to_string();
+        let now = parse(&format!("{more}{entry}")).0;
+        let counts = |n: Count| BTreeMap::from([("C900".to_string(), n)]);
+        let findings = || counts(Count::Findings(3));
+        let app = &now.ratchet[0].app;
+        let keys = [
+            "report_only C900".to_string(),
+            format!("not_yet {} {app} newcrate", now.ratchet[0].id),
+        ];
+        let record = |keys: &[String]| {
+            let line = paddock_approvals::growth_line("C100", keys).replace("<day>", "2026-12-29");
+            let toml = format!("version = 1\n{}\n", line.replacen("]] ", "]]\n", 1).replace(", ", "\n"));
+            paddock_approvals::parse_gates(&toml).unwrap().growth
+        };
+        let refused = growth(&now, Some(&base), &findings(), &[]);
+        assert_eq!(refused.len(), 2, "{refused:?}");
+        let line = paddock_approvals::growth_line("C100", &keys);
+        assert!(refused.iter().all(|p| p.fix.contains(&line)), "{refused:?}");
+        assert!(growth(&now, Some(&base), &findings(), &record(&keys)).is_empty());
+        assert_eq!(
+            growth(&now, Some(&base), &findings(), &record(&keys[..1])).len(),
+            2,
+            "it names something else"
+        );
+        let unknown = growth(
+            &now,
+            Some(&base),
+            &counts(Count::NotMeasured("no node".into())),
+            &record(&keys[1..]),
+        );
+        assert_eq!(unknown.len(), 1, "nobody approves what was not counted: {unknown:?}");
+        let stale = growth(&base, Some(&base), &findings(), &record(&keys));
+        assert!(stale.len() == 1 && stale[0].message.contains("stale"), "{stale:?}");
+        assert!(growth(&base, Some(&base), &findings(), &[]).is_empty());
     }
 
     #[test]

@@ -594,10 +594,11 @@ fn the_open_places_never_grow_and_a_listed_line_may() {
     let before = paddock_dev::git::Git::new(&root)
         .text(&["ls-tree", "--name-only", &commit, OPEN_LIST])
         .unwrap();
-    if !before.trim().is_empty() {
+    if !before.trim().is_empty() && !fresh.is_empty() {
+        let user = paddock_dev::check::growth_approval::approved_for_a_test(&root, "write_jobs_open", &fresh);
         assert!(
-            fresh.is_empty(),
-            "a new place, or a new right of one, is a new decision: {}",
+            user.is_ok(),
+            "a new place, or a new right of one, is a new decision: {}. {user:?}",
             fresh.join(", ")
         );
     }

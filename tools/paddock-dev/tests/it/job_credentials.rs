@@ -621,8 +621,13 @@ fn the_open_findings_never_grow() {
     let before = paddock_dev::git::Git::new(&root)
         .text(&["ls-tree", "--name-only", &commit, OPEN_LIST])
         .unwrap();
-    if !before.trim().is_empty() {
-        assert!(fresh.is_empty(), "a new open finding: repair it instead: {}", fresh.join(", "));
+    if !before.trim().is_empty() && !fresh.is_empty() {
+        let user = paddock_dev::check::growth_approval::approved_for_a_test(&root, "job_credentials_open", &fresh);
+        assert!(
+            user.is_ok(),
+            "a new open finding: repair it instead: {}. {user:?}",
+            fresh.join(", ")
+        );
     }
     let with = |line: &str| match added(&format!("{list}{line}\n")) {
         Growth::Added { fresh: now, .. } => now.into_iter().filter(|p| !fresh.contains(p)).collect::<Vec<_>>(),

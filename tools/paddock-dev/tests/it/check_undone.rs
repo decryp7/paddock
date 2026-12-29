@@ -288,12 +288,7 @@ fn each_list_that_says_so_takes_a_revert() {
             r#"{"sites": []}"#,
             r#"{"sites": [{"file": "f.txt", "line": 1, "hash": "h1"}]}"#,
         ),
-        (
-            "C155",
-            "docs/os-removals.toml",
-            "version = 1\n",
-            "version = 1\n[[approved]]\ncontract = \"f.txt\"\nby = \"user\"\ndate = \"2026-12-29\"\nwhy = \"a sample\"\nentries = [\"only linux x\"]\n",
-        ),
+        ("C202", "conformance/c202.toml", "not_held = []\n", "not_held = [\"f\"]\n"),
     ];
     for (id, file, without, with) in lists {
         let d = tempfile::tempdir().unwrap();
@@ -306,6 +301,7 @@ fn each_list_that_says_so_takes_a_revert() {
             git(dir, &["commit", "-q", "-m", subject]);
         };
         write(dir, "f.txt", "x\n");
+        write(dir, "tools/paddock-dev/src/f.rs", "fn f() {}\n");
         commit(with, "with");
         commit(without, "without");
         git(dir, &["checkout", "-q", "-b", "undo"]);
@@ -316,6 +312,56 @@ fn each_list_that_says_so_takes_a_revert() {
         git(dir, &["commit", "-q", "--amend", "--no-edit"]);
         assert_eq!(growth_of(id, dir, false).len(), 1, "{id}: the control");
     }
+}
+
+/// An approval is a right (ER-41): undoing exactly the commit in which the user took it back doesn't give it again. The same for the entry of a
+/// contract that such an approval is for.
+#[test]
+fn an_undo_never_brings_an_approval_back() {
+    const REGISTER: &str = "docs/os-removals.toml";
+    let approval = "version = 1\n[[approved]]\ncontract = \"f.txt\"\nby = \"user\"\ndate = \"2026-12-29\"\nwhy = \"a sample\"\nentries = [\"only linux x\"]\n";
+    let contract = r#"{"hostTests": {"skip": [{"name": "paddock-a", "modules": ["m::"], "reason": "claimed to be pure"}]}}"#;
+    for (file, without, with) in [
+        (REGISTER, "version = 1\n", approval),
+        ("crates/paddock.ci.json", r#"{"hostTests": {"skip": []}}"#, contract),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        git(dir, &["init", "-q", "-b", "main"]);
+        git_fixture::lf_only(dir);
+        write(dir, "crates/Cargo.toml", "[workspace]\nmembers = [\"paddock-a\"]\n");
+        write(dir, "crates/paddock-a/Cargo.toml", "[package]\nname = \"paddock-a\"\n");
+        write(dir, "crates/paddock-a/src/lib.rs", "mod m;\n");
+        write(dir, "crates/paddock-a/src/m.rs", "fn pure() {}\n");
+        for text in [with, without] {
+            write(dir, file, text);
+            git(dir, &["add", "."]);
+            git(dir, &["commit", "-q", "-m", "a step of main"]);
+        }
+        git(dir, &["checkout", "-q", "-b", "undo"]);
+        assert!(growth_of("C155", dir, false).is_empty(), "{file}: the control");
+        revert(dir, &["HEAD"]);
+        let found = growth_of("C155", dir, false);
+        assert_eq!(found.len(), 1, "{file}: {found:?}");
+        assert!(found[0].fix.contains("ask the user, who decides again"), "{file}: {}", found[0].fix);
+    }
+}
+
+/// The script comes back by an exact undo, and the merge of main writes another one under its name.
+#[test]
+fn a_merge_commit_that_changes_the_script_is_growth() {
+    let d = repo();
+    revert(d.path(), &["late-entry"]);
+    revert(d.path(), &["late-script"]);
+    git(d.path(), &["checkout", "-q", "main"]);
+    write(d.path(), "other.txt", "main moved again\n");
+    git(d.path(), &["commit", "-q", "-a", "-m", "main moves"]);
+    git(d.path(), &["checkout", "-q", "undo"]);
+    git(d.path(), &["merge", "-q", "--no-ff", "--no-commit", "main"]);
+    assert!(growth(d.path()).is_empty(), "the control: {:?}", growth(d.path()));
+    write(d.path(), "scripts/late.sh", "echo something else\n");
+    git(d.path(), &["commit", "-q", "-a", "-m", "take main in"]);
+    refused(d.path(), "isn't the exact undo");
 }
 
 /// Two entries on neighbouring lines, removed by two commits: only the list's own merge driver undoes the first one while the second

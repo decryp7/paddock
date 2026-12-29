@@ -8,7 +8,7 @@
 //! 2. **Every commit of the branch that changes the entry, or the file it names, undoes one commit of main exactly:** its tree is the one
 //!    git gives for that undo (a merge with the undone commit as the base, of the commit before and the undone commit's parent), with
 //!    the repository's merge drivers ([`crate::git::merge_tree_args`]).
-//! 3. **One of them brings the entry**, and the commit it undoes is the one that took it out.
+//! 3. **One of them brings the entry**, and the commit it undoes is the one that took it out. One of them gives it the words it has now.
 //! 4. The file it names is there: an entry without its file would wait for a new file of that name.
 //!
 //! For a merge "the parent" is main as it was before: the second one when the merge took main in (`./dev land` merges main into the
@@ -35,7 +35,7 @@ pub const HOW_TO_UNDO: &str = "If this brings back what a landing took out, it n
 Undo the landing commit by commit, the newest first: `git log --first-parent --format='%h %p %s' <main before>..<landing>`. An ordinary commit: \
 `git revert <commit>`. The merge of a side branch: `git revert -m 1 <commit>`. The merge of main: `git revert -m 2 <commit>`, and stop there; it undoes \
 all older ones too. Leave out \"remove the used-up growth approvals\": it would bring back a record that is used up. Put other edits in a commit of \
-their own; on a conflict undo the later changes first.";
+their own; on a conflict undo the later changes first. A commit that changed a file which has another name since isn't recognised: that undo needs the user's record.";
 
 /// One entry of a list, as far as an undo is judged.
 #[derive(Debug, Clone)]
@@ -108,7 +108,8 @@ fn judged(now: &State, steps: &[Step]) -> Result<BTreeSet<String>, String> {
         };
         undone.insert(u.clone());
     }
-    if steps.iter().any(|s| count(&s.before) < count(&s.after) && s.after == *now) {
+    // Not always the same one: a landing may have reworded an entry before it took it out, and then the last undo gives the words back.
+    if steps.iter().any(|s| count(&s.before) < count(&s.after)) && steps.iter().any(|s| s.after == *now) {
         Ok(undone)
     } else {
         Err("no commit of this branch brings the entry back by undoing one of main".into())
@@ -460,7 +461,7 @@ fn lists() -> [&'static str; 5] {
         super::c131::ALLOW,
         super::c173::ALLOW,
         super::c186::ALLOW,
-        super::c155::APPROVALS,
+        super::c202::CONFIG,
         super::c53_liveness::LIVENESS_BASELINE,
     ]
 }

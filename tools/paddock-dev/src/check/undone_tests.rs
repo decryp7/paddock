@@ -29,6 +29,15 @@ fn an_entry_comes_back_only_by_exact_undos_of_which_one_brings_it_as_it_is_now()
         ok(&[step(&[], &one, Some("u")), step(&one, &one, Some("v"))], &one),
         "its file comes back in a commit of its own"
     );
+    let reworded = [("other words", 1)];
+    assert!(
+        ok(&[step(&reworded, &one, Some("u")), step(&[], &reworded, Some("v"))], &one),
+        "the landing gave it other words before it took it out"
+    );
+    assert!(
+        !ok(&[step(&reworded, &one, None), step(&[], &reworded, Some("v"))], &one),
+        "the other words were changed by hand"
+    );
     assert!(!ok(&[], &one), "nothing brought it");
     assert!(!ok(&[step(&[], &one, None)], &one), "it was written by hand");
     assert!(
