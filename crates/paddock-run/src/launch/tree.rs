@@ -218,10 +218,8 @@ pub(super) const NO_JUDGE: Judge = Judge {
 
 /// A process that runs, or ran at the look before.
 struct Known {
-    /// What its time goes to when it ends. When that ends first, this is the one above it.
+    /// What started it. When that ends first, the one above that: always one of the known, so it has a line of its own or gets one.
     parent: Option<ProcessId>,
-    /// What started it, as the first look at it found; that one has a line of its own, also when it is over by now.
-    starter: Option<ProcessId>,
     /// Its own newest numbers, and those of its ended children that the system does not add to it.
     own: Work,
     gone: Work,
@@ -237,7 +235,6 @@ impl Known {
     fn new(name: Option<String>) -> Known {
         Known {
             parent: None,
-            starter: None,
             own: Work::default(),
             gone: Work::default(),
             adds_up: false,
@@ -404,9 +401,7 @@ impl<'a> Tree<'a> {
         for r in look.rows {
             let k = self.known.entry(r.id).or_insert_with(|| Known::new(None));
             k.parent = r.parent.or(k.parent);
-            if k.sums.looks == 0 {
-                k.starter = k.starter.or(r.parent);
-            } else if k.below.is_none() {
+            if k.sums.looks > 0 && k.below.is_none() {
                 due.push(r.id);
             }
             // Again at the second look: a shell or a starter may have become its program meanwhile.
@@ -667,7 +662,7 @@ impl<'a> Tree<'a> {
             return;
         }
         let program = Program::of(k.name.as_deref().unwrap_or(""), self.listed);
-        let starter = k.starter;
+        let parent = k.parent;
         if id == self.root {
             // The program the step was started as has the step's own line.
             if program == self.program || k.name.is_none() {
@@ -675,7 +670,7 @@ impl<'a> Tree<'a> {
             }
             self.became = true;
         }
-        let parent = starter
+        let parent = parent
             .filter(|p| *p != self.root)
             .or(Some(self.root).filter(|root| self.became && id != *root))
             .map_or_else(|| self.span.clone(), Span::program);

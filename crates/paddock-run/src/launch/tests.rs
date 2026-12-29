@@ -553,6 +553,19 @@ fn a_program_is_written_below_the_one_that_started_it() {
         let ends: Vec<_> = ended(&said).into_iter().map(|(s, _)| s).collect();
         assert_eq!(ends, ["10-3", "20-3", "30-2"], "{what}");
     }
+    // A look that misses the starter, which goes on: its line comes later, and the one below it names it all the same.
+    let mut tree = Tree::new(root, a_step(), Program::of("cc", listed), &listed, &name);
+    look(&mut tree, 1, &all, 0);
+    let mut said = tree.look(&Look {
+        gone: &|_| Vec::new(),
+        since: SECOND,
+        ..one_look(&[all[0], all[2], all[3]])
+    });
+    said.extend(look(&mut tree, 3, &all, 0));
+    let starts = started(&said).into_iter();
+    let starts: BTreeMap<_, _> = starts.map(|(_, s, p)| (s, p)).collect();
+    let want = want.map(|(s, p)| (s.to_string(), p.to_string()));
+    assert_eq!(starts, BTreeMap::from(want));
 }
 
 /// What programs used that are over at the last look stays in the step's sum, whichever of them has the lower pid.
