@@ -159,6 +159,22 @@ pub fn named(metrics: &Value, key: &str, what: &str) -> Option<String> {
     Some(format!("{what}: {}", all.join(", ")))
 }
 
+/// Nothing of the job names a version.
+pub const NO_TOOLS: &str = "the job kept no versions of its tools";
+
+/// The job's tools with their versions, for a reader who wants to run the same again.
+pub fn tools(metrics: &Value) -> Result<BTreeMap<String, Result<String, String>>, String> {
+    let kept = match metrics.get("tools") {
+        None => return Err(NO_TOOLS.into()),
+        Some(kept) => kept.as_object().ok_or("the versions of the job's tools were not measured")?,
+    };
+    let of = |(name, version): (&String, &Value)| {
+        let version = version.as_str().map(str::to_string);
+        (name.clone(), version.ok_or_else(|| "it named no version".to_string()))
+    };
+    Ok(kept.iter().map(of).collect())
+}
+
 /// What the job's build folder held at its end, from the same numbers.
 pub fn build_folder(metrics: &Value) -> Option<String> {
     let now = metrics["build_folder_mb"].as_u64()?;
@@ -295,6 +311,17 @@ mod tests {
 
     fn records(n: usize) -> Looked {
         Looked::at(0..n, "job record", "job records")
+    }
+
+    #[test]
+    fn a_tool_without_a_version_is_there_and_no_list_is_no_empty_list() {
+        let kept = json!({"tools": {"cargo": "1.100.0", "node": null}});
+        let want = [("cargo", Ok("1.100.0")), ("node", Err("it named no version"))];
+        let want = want.map(|(tool, v)| (tool.to_string(), v.map(str::to_string).map_err(str::to_string)));
+        assert_eq!(tools(&kept), Ok(BTreeMap::from(want)));
+        for none in [json!({}), json!({"tools": null})] {
+            assert!(tools(&none).is_err(), "{none}");
+        }
     }
 
     #[test]
