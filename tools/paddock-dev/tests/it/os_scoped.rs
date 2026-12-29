@@ -613,7 +613,7 @@ fn tree_stage_decides_whether_a_missing_or_stale_os_removal_approval_fails() {
     };
     assert_eq!(stale(Stage::BranchPush), [false]);
     assert_eq!(stale(Stage::Trial), [false]);
-    assert_eq!(stale(Stage::Landing), [true], "the integrator clears it at landing");
+    assert_eq!(stale(Stage::Landing), [true], "an error at landing");
     // Once it has landed it is the merge base's own approval: spent, not stale, at every stage.
     git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     git(root, &["commit", "-q", "--allow-empty", "-m", "chore: after landing"]);
