@@ -293,6 +293,22 @@ fn a_look_with_an_unread_program_is_no_whole_measurement() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The first program of a step can have no memory to read, because it ended or was swapped out, while one below it holds a lot.
+#[test]
+fn what_the_programs_below_hold_counts_also_when_the_first_one_has_nothing_to_read() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| Some("bash".to_string());
+    let (root, child) = (id(10, 100), id(11, 101));
+    let first = TreeRow {
+        memory: None,
+        ..row(root, None, 10, Some(0), 5)
+    };
+    let below = row(child, Some(root), 10, Some(0), 7);
+    let mut tree = Tree::new(root, a_step(), Program::of("bash", listed), &listed, &name);
+    look(&mut tree, 1, &[first, below], 0);
+    assert_eq!(tree.peak(), below.memory);
+}
+
 /// The look that finds the step's command ended reads no memory of it. Nothing was missed by that, and what earlier looks saw stays; without
 /// one, nobody knows the most memory, and it is not 0.
 #[test]

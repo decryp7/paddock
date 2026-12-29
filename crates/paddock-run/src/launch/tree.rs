@@ -128,7 +128,7 @@ impl Sums {
 
     /// Takes one look. `None` for what could not be read of the program itself. `sum` is it and all below it: one with a part missing counts as
     /// not measured, and what it saw was used, so it counts for the peak. `held`: the program's own memory was read; one that has ended and
-    /// was not collected yet has none, and nothing is missing then. `whole`: everything that belongs to `now` was read. What
+    /// was not collected yet has none, and nothing is missing then. What those below it hold counts all the same. `whole`: everything that belongs to `now` was read. What
     /// the look is worth to a judge comes back: `None` when it saw only a part and nothing of that part moved, because then nobody knows
     /// whether something did.
     fn take(
@@ -144,7 +144,7 @@ impl Sums {
         if now.is_none() || sum.partly {
             self.not_measured += 1;
         }
-        if held {
+        if held || sum.bytes > 0 {
             self.peak = self.peak.max(sum.bytes);
             self.read.2 = true;
         }
