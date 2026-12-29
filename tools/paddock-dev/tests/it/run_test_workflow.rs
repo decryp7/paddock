@@ -943,6 +943,7 @@ fn a_measurement_branch_without_mains_tool_stops_at_the_input_check() {
             "Check the inputs",
             "unused",
             &[
+                ("OS", "linux"),
                 ("WORKSPACE", "crates"),
                 ("STRESS", "1"),
                 ("FILTER", "test(=a)"),
@@ -957,46 +958,67 @@ fn a_measurement_branch_without_mains_tool_stops_at_the_input_check() {
     assert!(check("refs/heads/fix/x", "").0);
 }
 
-/// The macOS runner is the user's own Mac. A run started by hand from the web page is refused there too, with main's tool or without it.
+/// What starts on the user's own Mac is decided by the machine, not by how the input is spelled, before anything of the branch is there.
 #[cfg(unix)]
 #[test]
-fn a_measurement_branch_stops_on_the_mac_at_the_input_check() {
-    let check = |os: &str, git_ref: &str| {
-        run_step(
-            "Check the inputs",
-            "unused",
-            &[
-                ("OS", os),
-                ("WORKSPACE", "crates"),
-                ("STRESS", "1"),
-                ("FILTER", "test(=a)"),
-                ("GITHUB_REF", git_ref),
-                ("PADDOCK_DEV_EXACT_HASH", "ab12"),
-                ("MAY_RUN", "none()"),
-            ],
-        )
+fn the_first_step_decides_what_may_start_on_the_mac() {
+    let steps = YamlLoader::load_from_str(&workflow()).unwrap()[0]["jobs"]["run-test"]["steps"].clone();
+    assert_eq!(steps[0]["name"].as_str(), Some("Check the machine"));
+    // Only on Windows is it left out, and by the runner, not by the input.
+    assert_eq!(steps[0]["if"].as_str(), Some("runner.os != 'Windows'"));
+    let good = [
+        ("OS", "macos"),
+        ("RUNNER_OS", "macOS"),
+        ("GITHUB_REF", "refs/heads/fix/x"),
+        ("GITHUB_SHA", "ab12"),
+        ("MAY_RUN", "none()"),
+        ("MAY_RUN_AT", "ab12"),
+    ];
+    let with = |changes: &[(&'static str, &'static str)]| {
+        let mut env = good.to_vec();
+        for (k, v) in changes {
+            env.retain(|(name, _)| name != k);
+            env.push((k, v));
+        }
+        run_step("Check the machine", "unused", &env)
     };
-    for git_ref in ["refs/heads/measure/x", "refs/heads/trial/measure/x"] {
-        let (ok, said) = check("macos", git_ref);
-        assert!(
-            !ok && said.contains("user's own Mac") && said.contains("the item's own branch"),
-            "{said}"
-        );
-        for os in ["linux", "windows"] {
-            assert!(check(os, git_ref).0, "{os} {git_ref}");
+    assert_eq!(with(&[]), (true, String::new()));
+    let refused = |changes: &[(&'static str, &'static str)], want: &str| {
+        let (ok, said) = with(changes);
+        assert!(!ok && said.contains(want) && said.contains("Next: "), "{changes:?}: {said}");
+    };
+    // The three words and no other spelling, on every machine; a machine that says nothing about itself counts as the Mac.
+    for machine in ["macOS", "Linux", ""] {
+        for os in ["macOS", "MACOS", "macos ", "", "Linux", "ubuntu-latest"] {
+            refused(&[("RUNNER_OS", machine), ("OS", os)], "written exactly so");
         }
     }
-    assert!(check("macos", "refs/heads/fix/x").0);
+    for (machine, os) in [("macOS", "linux"), ("macOS", "windows"), ("", "linux")] {
+        refused(&[("RUNNER_OS", machine), ("OS", os)], "the run is for");
+    }
+    for git_ref in ["refs/heads/measure/x", "refs/heads/trial/measure/x"] {
+        refused(&[("GITHUB_REF", git_ref)], "the item's own branch");
+        refused(&[("GITHUB_REF", git_ref), ("RUNNER_OS", "")], "user's own Mac");
+        assert!(with(&[("GITHUB_REF", git_ref), ("RUNNER_OS", "Linux"), ("OS", "linux")]).0);
+    }
+    refused(&[("MAY_RUN", "")], "'ci run-test --os macos'");
+    // The list is of one commit, and the run is of the branch as it is when the job starts.
+    for at in ["", "cd34"] {
+        refused(&[("MAY_RUN_AT", at)], "git fetch origin");
+    }
+    refused(&[("MAY_RUN_AT", ""), ("GITHUB_SHA", "")], "read at commit");
+    for (machine, os) in [("Linux", "linux"), ("Windows", "windows")] {
+        assert!(with(&[("RUNNER_OS", machine), ("OS", os), ("MAY_RUN", ""), ("MAY_RUN_AT", "")]).0);
+    }
 }
 
-/// A run on the user's own Mac that doesn't say what may run there, as one from the web page, stops before anything is built.
+/// The check that Windows has too, where the first step doesn't run.
 #[cfg(unix)]
 #[test]
-fn a_run_on_the_mac_without_the_list_of_what_may_run_stops_at_the_input_check() {
-    let check = |os: &str, may_run: &str| {
+fn the_input_check_takes_the_three_systems_as_they_are_written() {
+    let check = |os: &str| {
         let env = [
             ("OS", os),
-            ("MAY_RUN", may_run),
             ("WORKSPACE", "crates"),
             ("STRESS", "1"),
             ("FILTER", "test(=a)"),
@@ -1004,9 +1026,13 @@ fn a_run_on_the_mac_without_the_list_of_what_may_run_stops_at_the_input_check() 
         ];
         run_step("Check the inputs", "unused", &env)
     };
-    let (ok, said) = check("macos", "");
-    assert!(!ok && said.contains("'ci run-test --os macos'"), "{said}");
-    assert!(check("macos", "none()").0 && check("linux", "").0 && check("windows", "").0);
+    for os in ["linux", "macos", "windows"] {
+        assert!(check(os).0, "{os}");
+    }
+    for os in ["Windows", "WINDOWS", "windows ", "macOS", ""] {
+        let (ok, said) = check(os);
+        assert!(!ok && said.contains("written exactly so"), "{os}: {said}");
+    }
 }
 
 /// A rehearsal that was asked for and did not reach the job's environment, or runs on a real tag, stops before anything else.
@@ -1014,6 +1040,7 @@ fn a_run_on_the_mac_without_the_list_of_what_may_run_stops_at_the_input_check() 
 #[test]
 fn the_input_check_refuses_a_rehearsal_that_is_none_and_one_on_a_tag() {
     let base = [
+        ("OS", "linux"),
         ("WORKSPACE", "crates"),
         ("STRESS", "1"),
         ("FILTER", "test(=a)"),

@@ -1128,7 +1128,7 @@ Options:
           The Cargo workspace folder, relative to the repository root: `crates`, `tools/paddock-dev`, `apps/<app>` (it must have a `Cargo.toml` with `[workspace]` and a `.config/nextest.toml` with a `ci` profile at the ref)
 
       --filter <FILTER>
-          The nextest filterset of the test(s), for example `test(=wait::tests::a_run_that_never_ends_times_out)`. On macOS, the user's own Mac, it runs without the tests of code that deletes or ends things, and the report names them
+          The nextest filterset of the test(s), for example `test(=wait::tests::a_run_that_never_ends_times_out)`. On macOS, the user's own Mac, it runs without the tests of modules that themselves delete or end something, and the report names them
 
       --stress <STRESS>
           How many times the selection runs, 1 to 1000 (nextest's `--stress-count`). Required, except with `--new`: default 20 with --new (decision 848)
@@ -1145,7 +1145,7 @@ Options:
           Instead of one named test: the Rust tests this branch adds or renamed since `--base`, run on Linux and on Windows (and on macOS with `--mac`) from the pushed branch head, each repeated `--stress` times (default 20 with `--new`), one run per workspace and system (`run_test::new`). Nothing found exits 0; too many or unreadable is not measured
 
       --mac
-          With `--new`: on macOS too, each test once, whatever `--stress` says. That runner is the user's own Mac, so start it on the joined head that the review has cleared, never on a side branch. Tests of code that deletes or ends things never run there; the code itself decides which those are. A second time it starts there only the tests that were red there or were changed since. What ran there is read from the server by the name of the branch, and when that can't be read, nothing starts there. Two commands at the same moment don't see each other
+          With `--new`: on macOS too, each test once, whatever `--stress` says. That runner is the user's own Mac, so start it on the joined head that the review has cleared, never on a side branch. Tests of a module that itself deletes or ends something never run there, nor do a few groups that are named in the tool; a test that gets there through another module's call can. A second time it starts there only the tests that were red there or were changed since. What ran there is read from the server by the name of the branch, and when that can't be read, nothing starts there. Two commands at the same moment don't see each other
 
       --base <REV>
           With `--new`: the revision the branch is compared with (default `origin/main`)

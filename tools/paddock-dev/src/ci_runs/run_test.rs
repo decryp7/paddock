@@ -45,7 +45,7 @@ pub const WORKFLOW: &str = "run-test.yml";
 
 /// The inputs the command sends, besides the `dispatch_id` the dispatch adds: the workflow declares exactly these (a tree test holds
 /// the two equal, `tests/it/run_test_workflow.rs`).
-pub const INPUTS: [&str; 8] = [
+pub const INPUTS: [&str; 9] = [
     "os",
     "workspace",
     "filter",
@@ -54,6 +54,7 @@ pub const INPUTS: [&str; 8] = [
     "tool_hash",
     "own_tool",
     "may_run",
+    "may_run_at",
 ];
 
 /// The artifact the workflow uploads: the nextest log and the JUnit report of the run.
@@ -125,7 +126,7 @@ pub struct RunTestArgs {
     #[arg(long, required_unless_present = "new", requires = "filter")]
     pub workspace: Option<String>,
     /// The nextest filterset of the test(s), for example `test(=wait::tests::a_run_that_never_ends_times_out)`. On macOS, the user's own Mac,
-    /// it runs without the tests of code that deletes or ends things, and the report names them.
+    /// it runs without the tests of modules that themselves delete or end something, and the report names them.
     #[arg(long, requires = "workspace")]
     pub filter: Option<String>,
     /// How many times the selection runs, 1 to 1000 (nextest's `--stress-count`).
@@ -146,8 +147,8 @@ pub struct RunTestArgs {
     #[arg(long, conflicts_with_all = ["workspace", "filter", "os"])]
     pub new: bool,
     /// With `--new`: on macOS too, each test once, whatever `--stress` says. That runner is the user's own Mac, so start it on the
-    /// joined head that the review has cleared, never on a side branch. Tests of code that deletes or ends things never run there; the code itself
-    /// decides which those are. A second time it starts there only the tests that were red there or were changed since. What ran there is read
+    /// joined head that the review has cleared, never on a side branch. Tests of a module that itself deletes or ends something never run there, nor
+    /// do a few groups that are named in the tool; a test that gets there through another module's call can. A second time it starts there only the tests that were red there or were changed since. What ran there is read
     /// from the server by the name of the branch, and when that can't be read, nothing starts there. Two commands at the same moment don't see
     /// each other.
     // `requires` alone lets it through beside `--os`: clap drops a requirement that conflicts with what is given.
@@ -210,6 +211,7 @@ impl Request {
             hash,
             own,
             may_run.input().to_string(),
+            may_run.at().to_string(),
         ];
         INPUTS.iter().map(|k| k.to_string()).zip(values).collect()
     }
@@ -424,6 +426,12 @@ fn refuse_own_tool(a: &RunTestArgs, git_ref: &str) -> Result<(), String> {
 /// Reads a file of the ref's tree: `Ok(None)` when the tree has no such file.
 pub type ReadAtRef<'a> = &'a dyn Fn(&str) -> Result<Option<String>, String>;
 
+/// Whether a dispatch with these `key=value` inputs would start this workflow on the Mac by hand, however `macos` is written.
+pub fn is_by_hand_on_the_mac(workflow: &str, inputs: &[String]) -> bool {
+    let os = inputs.iter().filter_map(|i| i.split_once('=')).filter(|(k, _)| *k == "os");
+    workflow == WORKFLOW && os.into_iter().any(|(_, v)| v.trim().eq_ignore_ascii_case(Os::Macos.input()))
+}
+
 /// Whether the workflow file declares the input `name`.
 fn declares(workflow: &str, name: &str) -> bool {
     crate::log_text::or_warn(
@@ -449,9 +457,11 @@ pub fn check_tree(read: ReadAtRef<'_>, req: &Request) -> Result<bool, String> {
             req.git_ref
         ));
     }
-    if req.os == Os::Macos && !declares(&workflow, "may_run") {
+    if req.os == Os::Macos
+        && let Some(missing) = ["may_run", "may_run_at"].into_iter().find(|i| !declares(&workflow, i))
+    {
         return Err(format!(
-            "{wf} on {} has no input `may_run`, so on macOS, the user's own Mac, it would also run tests of code that deletes or ends things: \
+            "{wf} on {} has no input `{missing}`, so on macOS, the user's own Mac, it could also run tests of code that deletes or ends things: \
              merge origin/main into the branch and push it",
             req.git_ref
         ));
@@ -1337,11 +1347,11 @@ fn kept_off(os: Os, report: &RunReport) -> Option<String> {
         (_, Err(e)) => return Some(format!("macOS: which tests were left out is not known: {e}")),
     };
     let left: Vec<String> = listed
-        .to_run()
+        .taken()
         .map(|(b, t)| format!("{b} {t}"))
         .filter(|name| !ran.contains(name))
         .collect();
-    let why = "tests of code that deletes or ends things, or whose file isn't known, don't run on the user's own Mac. Linux and Windows run them; \
+    let why = "tests of modules that delete or end something, or whose file isn't known, don't run on the user's own Mac. Linux and Windows run them; \
                on macOS the landing's and the nightly's own jobs run some of them in folders apart";
     match left.len() {
         0 => None,

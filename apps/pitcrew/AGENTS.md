@@ -229,9 +229,11 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     (f) New and changed Rust tests run 20 times each on Linux and on Windows before they land (`./dev ci run-test --new`, default 20), under load
     once `run-test` can add it; a test that cannot run on one of them says why in code. The user's Mac (`--mac`, after the review) runs each of
     them once per branch name, and again before the landing only when it was red there or was changed since it ran there, never a red proof (user,
-    29 December 2026). `--mac` starts on the joined head that lands, never on a side branch. Tests of code that deletes or ends things don't start
-    there with `run-test`, also not with a filter by hand; the code of the module they test decides which those are. The landing's own macOS job
-    runs some of them in its separated folders, as before. These runs come besides the one run of rule 50 (a). The
+    29 December 2026). What protects the Mac: no red proof and no `measure/` branch runs there, a run stops when it isn't at the commit that its
+    list of allowed tests was read at, and `--mac` starts only after the review, on the joined head that lands, never on a side branch. Tests of a
+    module that itself deletes or ends something don't start there with `run-test`, also not with a filter by hand, nor do the groups named in
+    `run_test/clean_up.rs`. A test that gets there through another module's call can run, in its own folders, as in the landing's own macOS job.
+    These runs come besides the one run of rule 50 (a). The
     nightly runs every test of `tools/paddock-dev` and `crates/` 10 times under load, and each race it finds is a fix item. Check: no check yet (no
     landing reads these runs, `run-test` adds no load and the nightly repeats nothing). Status: in force (user decision 873, 2026-12-22; decisions 848 and 851 of 2026-12-21).
     (g) A claim about how a CI runner behaves (busy, lost, slow, broken, without a tool) names the CI run and job it was read from; without them

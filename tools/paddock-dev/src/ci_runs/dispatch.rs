@@ -643,9 +643,34 @@ pub struct Classified<'a> {
 /// The single-machine classes of one dispatch, read once: the workflow's ([`classes_of`]), narrowed by the request's `os` input for a job
 /// that reads `inputs.os` ([`classes_for`]), so a Linux stress run shares no class with a landing. Used by the guard, the offline check and
 /// the in-flight log alike.
+///
+/// # Errors
+/// The workflow can't be read, or an input has a value that it doesn't offer ([`choices_offered`]): then nothing is sent.
 pub fn request_classes(req: &Request, read: ReadWorkflow<'_>) -> Result<BTreeSet<RunnerClass>, String> {
+    choices_offered(req, read)?;
     let os = req.inputs.iter().find(|(k, _)| k == "os").map(|(_, v)| v.as_str());
     classes_for(&req.workflow, read, os)
+}
+
+/// Refuses a value that a `choice` input of the workflow doesn't list, letter for letter. The expressions of a workflow compare without regard to
+/// case and its scripts don't, so `os=macOS` chose the Mac's runner and got past what its script asks of `macos`.
+fn choices_offered(req: &Request, read: ReadWorkflow<'_>) -> Result<(), String> {
+    let Some(text) = read(&req.workflow) else { return Ok(()) }; // [`classes_for`] says that it is missing.
+    let docs = yaml_rust2::YamlLoader::load_from_str(&text).map_err(|e| format!("workflow file {} is not YAML: {e}", req.workflow))?;
+    for (name, value) in &req.inputs {
+        let declared = docs.iter().map(|d| &d["on"]["workflow_dispatch"]["inputs"][name.as_str()]);
+        for input in declared.filter(|i| i["type"].as_str() == Some("choice")) {
+            let options: Vec<&str> = input["options"].as_vec().into_iter().flatten().filter_map(|o| o.as_str()).collect();
+            if !options.contains(&value.as_str()) {
+                return Err(format!(
+                    "{} takes one of {} for the input {name}, written exactly so, and got {value:?}",
+                    req.workflow,
+                    options.join(", ")
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The `::error::` of a dispatch that held for `--max` while a service was down, and its outcome.
@@ -1199,6 +1224,7 @@ mod tests {
             "step-text.yml" => Some(
                 "jobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - if: runner.os != 'Windows'\n        run: echo macOS\n".into(),
             ),
+            "run-test.yml" => Some(include_str!("../../../../.gitea/workflows/run-test.yml").into()),
             "bench.yml" => Some(include_str!("../../../../.gitea/workflows/debrief-bench.yml").into()),
             "debrief.yml" => Some(include_str!("../../../../.gitea/workflows/debrief.yml").into()),
             _ => None,
@@ -1232,6 +1258,36 @@ mod tests {
             None,
         );
         (r, String::from_utf8(log).unwrap(), clock.0)
+    }
+
+    /// A workflow's expressions compare without regard to case, so another spelling chose the Mac and got past the checks that its script makes.
+    #[test]
+    fn a_value_that_a_choice_does_not_offer_is_never_sent() {
+        let send = |inputs: &[&str]| {
+            let inputs: Vec<String> = inputs.iter().map(|i| i.to_string()).collect();
+            let req = parse_request("run-test.yml", "fix/x", &inputs, "10m", Some("15s"), LocalLanding::none()).unwrap();
+            let target = Target {
+                server: SERVER,
+                repo: REPO,
+                token: "secret-token",
+            };
+            let mut http = Script::new(vec![runs(&[]), runs(&[])]);
+            let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
+            #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
+            let r = run(&mut http, &target, &req, &files, &mut clock, &mut log, None);
+            (r, http.posts.len(), http.gets)
+        };
+        for os in ["macOS", "MACOS", "macos ", "", "Linux", "ubuntu-latest"] {
+            let (r, posts, gets) = send(&[&format!("os={os}")]);
+            let e = r.unwrap_err();
+            assert!(e.contains("one of linux, macos, windows") && e.contains(&format!("{os:?}")), "{e}");
+            assert_eq!((posts, gets), (0, 0), "{os}");
+        }
+        // Of two values the server takes the last.
+        assert_eq!(send(&["os=macOS", "os=linux"]).1, 0);
+        for inputs in [&["os=linux", "filter=Any Text"][..], &["os=windows"], &["stress=3"]] {
+            assert_eq!(send(inputs).1, 1, "{inputs:?}");
+        }
     }
 
     /// The last moment for a dispatch is a minute before the command's: its run must still be found.

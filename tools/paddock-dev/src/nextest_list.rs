@@ -95,20 +95,12 @@ impl Listing {
         self.0.get(binary)?.as_ref()
     }
 
-    /// The tests that the filter takes, as `(binary id, test)`.
+    /// The tests that the filter takes and that a run starts, as `(binary id, test)`. nextest marks an ignored one as no match.
     pub fn taken(&self) -> impl Iterator<Item = (&str, &str)> {
         self.0.iter().flat_map(|(binary, tests)| {
             let tests = tests.iter().flatten().filter(|(_, c)| c.taken);
             tests.map(move |(test, _)| (binary.as_str(), test.as_str()))
         })
-    }
-}
-
-impl Listing {
-    /// The tests that the filter takes and that a run starts: not the ignored ones.
-    pub fn to_run(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.taken()
-            .filter(|(b, t)| matches!(self.place(b, t), Place::Built(c) if !c.ignored))
     }
 }
 

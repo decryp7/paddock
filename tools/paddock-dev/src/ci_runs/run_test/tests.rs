@@ -51,7 +51,8 @@ fn a_request_is_checked_and_its_inputs_are_the_declared_ones_in_order() {
             ("rehearsal", "false"),
             ("tool_hash", "ab12"),
             ("own_tool", ""),
-            ("may_run", "")
+            ("may_run", ""),
+            ("may_run_at", "")
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()))
     );
@@ -238,8 +239,11 @@ fn a_rehearsal_is_sent_and_a_branch_whose_workflow_does_not_know_it_is_refused()
     // The user's own Mac: a workflow that doesn't know what may run there would run every test of the filter.
     let mut mac = args(Os::Macos, "tools/paddock-dev", "test(=a)", 1, "fix/x", "1h");
     let e = check_tree(&read(both), &parse(&mac).unwrap()).unwrap_err();
-    assert!(e.contains("may_run"), "{e}");
+    assert!(e.contains("`may_run`"), "{e}");
     let told = "on:\n  workflow_dispatch:\n    inputs:\n      may_run:\n        type: string\n";
+    let e = check_tree(&read(told), &parse(&mac).unwrap()).unwrap_err();
+    assert!(e.contains("`may_run_at`") && e.contains("merge origin/main"), "{e}");
+    let told = "on:\n  workflow_dispatch:\n    inputs:\n      may_run:\n        type: string\n      may_run_at:\n        type: string\n";
     assert_eq!(check_tree(&read(told), &parse(&mac).unwrap()), Ok(false));
     mac.os = Some(Os::Linux);
     assert_eq!(check_tree(&read(new), &parse(&mac).unwrap()), Ok(false));

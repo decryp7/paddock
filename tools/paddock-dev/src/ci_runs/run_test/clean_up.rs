@@ -3,10 +3,14 @@
 //!
 //! The code decides, read at the commit that the run tests: a test counts when the module it tests (its file; for a test module in a file of its
 //! own also the file above it) calls a delete or ends something. A rename doesn't count, nor a delete inside the body of a test: that is the
-//! test's own temporary folder. A file that can't be read counts. Beside that count the names in [`WORDS`] and [`NAMES`], and for an integration
+//! test's own temporary folder. A file that can't be read counts. Beside that count the names in [`WORDS`], [`NAMES`] and [`GROUPS`], and for an integration
 //! test the commands of `./dev` that delete.
 //!
-//! What this doesn't see: a module that only calls another one which deletes. Its tests then may run on the Mac.
+//! Calls aren't followed. A test whose module only calls another one that deletes can run on the Mac, in its own folders, as in the landing's
+//! macOS job, unless a name in [`WORDS`], [`NAMES`] or [`GROUPS`] stops it. (Were they followed, or whole crates counted, hardly an integration
+//! test would run there.) So this list isn't what protects the Mac. That is, first: no red proof and no `measure/` branch runs there, a run stops
+//! when it isn't at the commit that the list was read at, and `--mac` starts only on a head whose review is done.
+//! What stays open: a branch whose `run-test.yml` is older than this, started from the web page or with an older tool.
 //!
 //! Linux and Windows run them all. On macOS some of them run in the landing's and the nightly's own jobs, in folders apart, as before.
 use super::new::{locate, rust_tests};
@@ -29,8 +33,8 @@ const ENDS: [&str; 9] = [
     "terminate",
     "terminate_by",
 ];
-/// The word with which launchctl ends a service, inside a text that is passed to it.
-const ENDS_IN_TEXT: &str = "bootout";
+/// The words with which launchctl and sccache end a service, inside a text that is passed to them.
+const ENDS_IN_TEXT: [&str; 2] = ["bootout", "--stop-server"];
 /// The commands of `./dev` that delete, as an integration test passes them.
 const COMMANDS: [&str; 6] = ["clean", "drop", "land", "prune", "ready-check", "sync-member"];
 
@@ -38,21 +42,15 @@ const COMMANDS: [&str; 6] = ["clean", "drop", "land", "prune", "ready-check", "s
 const PAIRS: ([&str; 2], [&str; 4]) = (["worktree", "disk"], ["clean", "drop", "prune", "remove"]);
 
 /// The words that mark such code by the name of a folder, a file or a module, so that `tests/it/worktree/ops.rs` counts like
-/// `src/worktree/ops.rs`.
-const WORDS: [&str; 18] = [
+/// `src/worktree/ops.rs`. Calls aren't followed, so these names are the only thing that catches a test which deletes through another module.
+const WORDS: [&str; 12] = [
     "clean",
     "disk",
     "env_health",
-    "guardian",
     "isolation",
-    "kept",
-    "kill",
-    "leftover",
     "prune",
-    "reap",
     "remove",
     "retire",
-    "sleeper",
     "slot",
     "stop_signal",
     "supervised",
@@ -61,9 +59,19 @@ const WORDS: [&str; 18] = [
 ];
 /// The same, for words that count only as a whole name: inside a longer one they mean something else (`full_tree`).
 const NAMES: [&str; 5] = ["ci_host", "paddock-proc", "process", "scope", "tree"];
+/// Groups of tests that are about a delete which another module makes. No word fits them alone, so each is named by its file.
+const GROUPS: [&str; 4] = [
+    "crates/paddock-archive/tests/it/extract.rs",
+    "crates/paddock-run/src/runner.rs",
+    "crates/paddock-run/tests/program/install.rs",
+    "crates/paddock-storage/src/storage.rs",
+];
 
 /// Whether the names of `file` or of `modules` (`a::b`) mark such code.
 pub fn by_name(file: &str, modules: &str) -> bool {
+    if GROUPS.contains(&file) {
+        return true;
+    }
     let names = file.trim_end_matches(".rs").split('/').chain(modules.split("::"));
     names
         .filter(|n| !n.is_empty())
@@ -166,7 +174,7 @@ impl Code {
                 }
                 TokenTree::Literal(l) => {
                     let text = l.to_string();
-                    self.acts |= text.contains(ENDS_IN_TEXT);
+                    self.acts |= ENDS_IN_TEXT.iter().any(|w| text.contains(w));
                     let plain = |t: &str| t.trim_matches('"').to_string();
                     self.commands |= COMMANDS.contains(&plain(&text).as_str());
                     self.acts |=
@@ -189,19 +197,28 @@ fn is_test(attribute: TokenStream) -> bool {
 }
 
 /// The filterset of the tests that a run on macOS may start: every run passes one with its filter, and the job runs only what both take. Empty
-/// for another system.
-pub struct MayRun(String);
+/// for another system. It goes with the commit that it was read at, and the job stops on the Mac when it is at another one.
+pub struct MayRun {
+    filter: String,
+    at: String,
+}
 
 impl MayRun {
     /// What the Mac may run of the workspace `ws` at `rev`. It names the modules that are known to be fine, so a test whose place isn't known is
     /// left out.
     ///
     /// # Errors
-    /// The files of the workspace can't be listed.
+    /// There is no commit `rev`, or its files can't be listed.
     pub fn of(os: Os, git: &Git<'_>, rev: &str, ws: &str) -> Result<MayRun, String> {
         if os != Os::Macos {
-            return Ok(MayRun(String::new()));
+            return Ok(MayRun {
+                filter: String::new(),
+                at: String::new(),
+            });
         }
+        // By its id from here on: `rev` may be the name of a branch, which can move.
+        let at = git.commit_id(rev)?.ok_or_else(|| format!("{rev} is not in this checkout"))?;
+        let rev = at.as_str();
         let files = git.paths(&["ls-tree", "-r", "-z", "--name-only", rev, "--", ws])?;
         let read = |p: &str| git.text_at(rev, p);
         let mut fine = Modules::new();
@@ -226,12 +243,20 @@ impl MayRun {
                 }
             }
         }
-        Ok(MayRun(filter_of(&fine)))
+        Ok(MayRun {
+            filter: filter_of(&fine),
+            at,
+        })
     }
 
     /// The value of the workflow's input.
     pub fn input(&self) -> &str {
-        &self.0
+        &self.filter
+    }
+
+    /// The commit whose tests [`MayRun::input`] names; empty for another system than macOS.
+    pub fn at(&self) -> &str {
+        &self.at
     }
 }
 
@@ -292,7 +317,6 @@ mod tests {
             "tools/paddock-dev/src/ci_isolation/tmpdir.rs",
             "tools/paddock-dev/tests/it/ci_isolation.rs",
             "tools/paddock-dev/src/release_isolation/setup.rs",
-            "tools/paddock-dev/src/kept_folders/register_tests.rs",
             "tools/paddock-dev/src/ci_host/cleanup.rs",
             "tools/paddock-dev/src/ci_host/phase.rs",
             "tools/paddock-dev/src/land/slot/tests.rs",
@@ -337,6 +361,8 @@ mod tests {
             (after("fn f(c: &mut Child) { c.kill(); }"), true),
             (after("fn f() { paddock_proc::end(id) }"), true),
             (after("fn f() { ask(&[\"bootout\", \"x\"]) }"), true),
+            (after("fn f() { ask(&[\"--stop-server\"]) }"), true),
+            (after("fn f() { ask(&[\"--start-server\"]) }"), false),
             (after("fn f() { assert!(terminate(id)) }"), true),
             (after("fn f() { dev(&[\"worktree\", \"drop\", p]) }"), true),
             // A rename, a comment and another `end` are none.
@@ -405,12 +431,27 @@ mod tests {
         assert!(is("fn over() { fs::remove_file(p) } #[test] fn t() {}".into()));
     }
 
+    /// A group that moved would run on the Mac without a word.
+    #[test]
+    fn each_named_group_is_a_file_with_tests() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for file in GROUPS {
+            assert!(by_name(file, "tests") && by_name(file, ""), "{file}");
+            let text = std::fs::read_to_string(root.join(file)).unwrap();
+            let (tests, _) = rust_tests(&text, "", true).unwrap();
+            assert!(!tests.is_empty(), "{file} has no test any more: name the file that they went to");
+            assert!(!by_name(&file.replace(".rs", "_more.rs"), ""), "{file}: only this one");
+        }
+    }
+
     /// The modules that the review of 29 December 2026 named, as they are in this tree, and three that only compute.
     #[test]
     fn the_modules_of_this_tree_that_delete_or_end_things_are_known() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let read = |p: &str| Checkout(root.clone()).read(p);
         for file in [
+            "tools/paddock-dev/src/ci_s3_guard.rs",
+            "tools/paddock-dev/src/kept_folders/register_tests.rs",
             "tools/paddock-dev/src/deps_cache.rs",
             "tools/paddock-dev/src/local_sccache.rs",
             "tools/paddock-dev/src/mutants_gate.rs",
@@ -505,6 +546,11 @@ mod tests {
         }
         assert!(mac.contains("binary_id(=d::bin/tool) & test(/^part::"), "{mac}");
         assert_eq!((of(Os::Linux), of(Os::Windows)), (String::new(), String::new()));
+        // The list goes with the commit that it was read at, by its id: a name may point elsewhere by the time the job starts.
+        let head = git.commit_id("HEAD").unwrap().unwrap();
+        assert_eq!(MayRun::of(Os::Macos, &git, "HEAD", "ws").unwrap().at(), head);
+        assert_ne!(MayRun::of(Os::Macos, &git, "HEAD~1", "ws").unwrap().at(), head);
+        assert_eq!(MayRun::of(Os::Linux, &git, "HEAD", "ws").unwrap().at(), "");
         assert!(MayRun::of(Os::Macos, &git, "nowhere", "ws").is_err());
     }
 

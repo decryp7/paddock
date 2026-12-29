@@ -4,7 +4,7 @@
 //! The macOS runner is the user's own Mac. The user allows each new or changed test of a branch once there, and again only when it was red
 //! there or was changed since it last ran there (29 December 2026). What ran there is read from the server: the branch's runs of
 //! `run-test.yml` and their results. When one of them can't be read, nobody knows what the Mac has run, and nothing is started there. A test
-//! of code that deletes or ends things never starts there ([`super::clean_up`]).
+//! of a module that itself deletes or ends something never starts there ([`super::clean_up`]).
 //!
 //! "Once" is counted by the name of the branch, so a branch with a new name starts again, and two commands at the same moment don't see each
 //! other. `--mac` belongs to the joined head that lands, never to a side branch.

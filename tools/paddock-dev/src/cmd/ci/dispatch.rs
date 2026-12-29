@@ -111,6 +111,16 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         return Err(CliError::usage(format!("not dispatched: {why}"))
             .with_hint("To run its tests on a CI machine: `./dev ci run-test`, which uses main's tool for the job's own steps."));
     }
+    // The user's own Mac: only `ci run-test` sends the list of the tests that may run there, and an older branch's workflow doesn't ask for it.
+    if crate::ci_runs::run_test::is_by_hand_on_the_mac(&a.workflow, &a.inputs) {
+        return Err(CliError::usage(
+            "not dispatched: on macOS, the user's own Mac, a run of run-test.yml starts only with `./dev ci run-test`.",
+        )
+        .with_hint(
+            "Run `./dev ci run-test --os macos --workspace <folder> --filter <filterset> --stress 1 --ref <branch> --max 2h`: it sends the \
+                 list of the tests that may run there.",
+        ));
+    }
     let token =
         token_from(std::env::var("GITEA_TOKEN").ok()).map_err(|e| e.with_hint("The dispatch needs a token that can write Actions."))?;
     let root = a
@@ -511,6 +521,27 @@ mod tests {
                 "{words:?}: {e}"
             );
         }
+    }
+
+    /// The Mac's tests start with the command that knows which of them may run there; the command that is printed is one.
+    #[test]
+    fn a_run_test_on_the_mac_is_not_dispatched_by_hand() {
+        let refused = |words: &[&str]| {
+            let all = ["x"].iter().chain(words).chain(&["--max", "1h", "--root", "/nowhere"]);
+            let e = execute(&Cli::try_parse_from(all).unwrap().args).unwrap_err().text();
+            e.contains("the user's own Mac").then_some(e)
+        };
+        for os in ["os=macos", "os=macOS", "os= MACOS "] {
+            for of in ["--ref", "--trial"] {
+                let e = refused(&["run-test.yml", of, "fix/x", "--input", "stress=1", "--input", os]).unwrap();
+                let printed = e.split('`').nth(3).unwrap().replace(['<', '>'], "");
+                crate::cli::Cli::try_parse_from(printed.split(' ')).unwrap_or_else(|why| panic!("{printed}: {why}"));
+            }
+        }
+        // The last value is the one that counts for the server, and one of them is enough here.
+        assert!(refused(&["run-test.yml", "--ref", "fix/x", "--input", "os=macos", "--input", "os=linux"]).is_some());
+        let of = |workflow: &str, os: &str| crate::ci_runs::run_test::is_by_hand_on_the_mac(workflow, &[format!("os={os}")]);
+        assert!(!of("run-test.yml", "linux") && !of("run-test.yml", "windows") && !of("ci.yml", "macos"));
     }
 
     fn request() -> dispatch::Request {
