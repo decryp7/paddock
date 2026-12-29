@@ -2017,7 +2017,12 @@ test('a macOS or Windows installer leg of a release workflow keeps the shell pat
 test('dev-tool.yml publishes only from main, in every job (ADR 0022: the store is written only by main)', () => {
   const jobs = parseJobs(readFileSync(join(PADDOCK, '.gitea', 'workflows', 'dev-tool.yml'), 'utf8'));
   assert.ok(jobs.length >= 2, 'the publish jobs');
-  for (const job of jobs) assert.match(job.text, /\n    if: \$\{\{ github\.ref == 'refs\/heads\/main'/, `dev-tool.yml:${job.id}: runs only on refs/heads/main`);
+  // The job that makes the run's page publishes nothing: it calls run-page.yml with the read token and with read rights only.
+  const page = jobs.filter((job) => job.text.includes('\n    uses: ./.gitea/workflows/run-page.yml\n'));
+  assert.deepEqual(page.map((job) => job.id), ['run-page']);
+  assert.deepEqual(page[0].text.match(/secrets\.\w+|: write\b/g), ['secrets.BUILD_INPUTS_TOKEN']);
+  assert.match(page[0].text, /\n    permissions:\n/);
+  for (const job of jobs.filter((job) => job !== page[0])) assert.match(job.text, /\n    if: \$\{\{ github\.ref == 'refs\/heads\/main'/, `dev-tool.yml:${job.id}: runs only on refs/heads/main`);
 });
 
 const TAG_RULE = /PADDOCK_DEV_DOWNLOAD: (?:"0"|\$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| inputs\.rehearsal == true(?: \|\| matrix\.os != 'ubuntu-latest')?\) && '0' \|\| '' \}\}|\$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| matrix\.os != 'ubuntu-latest'\) && '0' \|\| '' \}\}|\$\{\{ startsWith\(github\.ref, 'refs\/tags\/'\) && '0' \|\| '' \}\}|\$\{\{ startsWith\(github\.ref, 'refs\/tags\/'\) && '0' \|\| 'local' \}\}|\$\{\{ \(inputs\.release == true \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\}|\$\{\{ \(inputs\.release == 'true' \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\})/;

@@ -636,7 +636,8 @@ fn debrief_yml_takes_a_rerun_of_its_failures() {
     let app = APP_WORKFLOWS.iter().find(|a| a.file == "debrief.yml").unwrap();
     for (key, body) in &wf.jobs {
         assert!(templates.iter().any(|(k, _)| k == key), "{key} has a name");
-        if key == "plan" || app.never_manual.contains(&key.as_str()) {
+        // The page's job makes the page of a rerun too; workflow_steps.rs holds its `if`.
+        if ["plan", "run-page"].contains(&key.as_str()) || app.never_manual.contains(&key.as_str()) {
             continue;
         }
         let gate = format!("contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"{key}\"]'), '{key}')");

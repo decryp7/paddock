@@ -198,6 +198,10 @@ jobs:
     name: paddock-setup Windows tests
     needs: [plan]
     if: ${{ needs.plan.outputs.run == 'true' && startsWith(github.ref, 'refs/tags/dyno-v') }}
+    # `actions: read` is asked by the job of its page, which only makes one in a run of its own.
+    permissions:
+      contents: read
+      actions: read
     uses: ./.gitea/workflows/setup-windows-tests.yml
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}

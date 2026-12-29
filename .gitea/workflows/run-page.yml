@@ -69,4 +69,4 @@ jobs:
             docs/benchmarks
       - uses: ./.gitea/actions/run-page
         env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          PADDOCK_DEV_TOKEN: ${{ inputs.rehearsal != true && secrets.BUILD_INPUTS_TOKEN || '' }}

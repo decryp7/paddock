@@ -139,6 +139,10 @@ jobs:
     name: rehearse paddock-setup Windows tests
     needs: [guard, tag-checks]
     if: ${{ !cancelled() && needs.guard.result == 'success' }}
+    # `actions: read` is asked by the job of its page, which only makes one in a run of its own.
+    permissions:
+      contents: read
+      actions: read
     uses: ./.gitea/workflows/setup-windows-tests.yml
     with:
       rehearsal: true
