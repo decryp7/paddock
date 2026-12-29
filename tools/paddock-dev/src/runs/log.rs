@@ -2,7 +2,7 @@
 //! `./dev runs log`: what a run said. All lines of its jobs in the order of time with the landing's own steps and its commands on this
 //! machine between them, or only why it is red, or the programs its steps started, or the new lines of a run that is still going.
 //!
-//! It stores nothing and judges nothing: the red jobs are the server's, the reason is the one reader's ([`first_error`]), the failed tests too
+//! It stores nothing and judges nothing: the red jobs are the server's, the reason is the one reader's ([`whole_error`]), the failed tests too
 //! ([`logfind`]). What cannot be read stands in the answer as "not measured" (ER-33).
 
 use super::landing_events::{self, LandingSpan};
@@ -18,7 +18,7 @@ use crate::ci_runs::job_record::{ARTIFACT_PREFIX, MAX_ARTIFACT_BYTES, record_ste
 use crate::ci_runs::{
     logfind,
     step::looks::{Blinds, blinds},
-    step_log::{self, FirstError, StepSpan, exit_line, first_error, not_measured, script_group, step_lines},
+    step_log::{self, FirstError, StepSpan, exit_line, not_measured, script_group, step_lines, whole_error},
 };
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
@@ -231,6 +231,13 @@ impl Sent {
         }
     }
 
+    /// The files that somebody can look into: no record of a job and no page.
+    fn kept(&self) -> Result<Vec<String>, String> {
+        let ours = |name: &str| name.starts_with(ARTIFACT_PREFIX) || name.starts_with("run-page.");
+        let names = self.listed.as_ref().map_err(String::clone)?.iter().map(|a| a.name.clone());
+        Ok(names.filter(|n| !ours(n)).collect::<BTreeSet<_>>().into_iter().collect())
+    }
+
     /// Whether the steps of this job are read from its log, because it sent no record of them.
     pub(super) fn needs_log(&self, j: &TimedJob) -> bool {
         // Without the list no record and no log is read, and each job says why
@@ -417,6 +424,8 @@ pub fn warnings_of(c: &mut Client<'_>, run: u64, wanted: &[String], helpers: &[S
 /// Why a run is red.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedRun {
+    /// What it sent beside the pages and the records of its jobs, by name.
+    pub kept: Result<Vec<String>, String>,
     /// How many jobs were looked at.
     pub jobs: usize,
     /// How many of them were cancelled.
@@ -467,7 +476,7 @@ pub struct RedJob {
     pub flaky: Vec<String>,
     /// When the first failed try of each of these tests ran, as far as its log says it.
     pub red_at: Vec<RedTest>,
-    /// What each test said as it panicked.
+    /// What each test said as it panicked, by the test with its program; by its name alone where the log has no line of nextest above it.
     pub said: BTreeMap<String, Vec<String>>,
     /// Why its tests are not known as a whole.
     pub tests_cut: Option<String>,
@@ -481,6 +490,14 @@ pub struct RedJob {
     pub ended: Option<BadEnd>,
     /// Whether the machines were at fault; not known without its log.
     pub fault: Result<Fault, String>,
+}
+
+impl RedJob {
+    /// What `test`, one of its failed or flaky ones, said as it panicked.
+    pub fn said_of(&self, test: &str) -> &[String] {
+        let name = test.rsplit(' ').next().unwrap_or(test);
+        self.said.get(test).or_else(|| self.said.get(name)).map_or(&[], Vec::as_slice)
+    }
 }
 
 /// A step that did not end well.
@@ -616,7 +633,7 @@ pub(super) fn red_of(asked: &Asked) -> RedRun {
             (Err(why), tests)
         };
         let (error, tests) = match read {
-            Ok(Some(log)) => (Ok(first_error(Some(log), step)), logfind::read_so_far(log)),
+            Ok(Some(log)) => (Ok(whole_error(Some(log), step)), logfind::read_so_far(log)),
             // says-none: the server answered that it has none
             Ok(None) => unread("the server has no log of it".into()),
             Err(e) => unread(format!("its log cannot be read: {e}")),
@@ -660,6 +677,10 @@ pub(super) fn red_of(asked: &Asked) -> RedRun {
         });
     }
     RedRun {
+        kept: asked
+            .sent
+            .as_ref()
+            .map_or_else(|| Err("nobody asked what it sent".into()), Sent::kept),
         jobs: of.len(),
         cancelled: count(&JobOutcome::Cancelled),
         going: count(&JobOutcome::Unfinished),
@@ -798,6 +819,7 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
     let jobs = jobs(c, run)?;
     let mut asked = Asked::of(c, run, jobs, Whole::new(), wanted, None, None)?;
     let RedRun {
+        kept: _,
         jobs,
         cancelled,
         going,
@@ -873,8 +895,7 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
         let flaky = j.flaky.iter().map(|t| (t, "flaky test"));
         for (t, how) in failed.chain(flaky).take(TESTS) {
             text.push(format!("  {how}: {t}"));
-            let test = t.rsplit(' ').next().unwrap_or(t);
-            text.extend(j.said.get(test).into_iter().flatten().map(|l| format!("    {l}")));
+            text.extend(j.said_of(t).iter().map(|l| format!("    {l}")));
         }
         let tests = j.failed.len() + j.flaky.len();
         if tests > TESTS {
@@ -1019,7 +1040,7 @@ fn failed_step(j: &JobTimes) -> Option<StepSpan> {
     })
 }
 
-/// What each test of a log said as it panicked, by the test's name: the place and the first lines of the message, of its first try, and how many
+/// What each test of a log said as it panicked (see [`RedJob::said`]): the place and the first lines of the message, of its first try, and how many
 /// lines of it are left out.
 fn panics(log: &str) -> BTreeMap<String, Vec<String>> {
     const MESSAGE: usize = 3;
@@ -1029,7 +1050,10 @@ fn panics(log: &str) -> BTreeMap<String, Vec<String>> {
         l.is_empty() || ["note: run with", "thread '"].iter().any(|s| l.starts_with(s)) || nextest_log::is_own_line(l)
     };
     let mut lines = log.lines().map(plain).peekable();
+    // The test that nextest named last.
+    let mut named: Option<String> = None;
     while let Some(l) = lines.next() {
+        named = nextest_log::test_of(&l).or(named);
         // thread '<test>' (<number>) panicked at <file>:<line>:<column>:
         let Some((test, at)) = l
             .trim_start()
@@ -1052,7 +1076,8 @@ fn panics(log: &str) -> BTreeMap<String, Vec<String>> {
         if more > 0 {
             said.push(format!("(and {} of its message)", counted(more, "more line", "more lines")));
         }
-        out.entry(test.into()).or_insert(said);
+        let whole = named.as_ref().filter(|n| n.rsplit(' ').next() == Some(test));
+        out.entry(whole.map_or(test, |n| n).into()).or_insert(said);
     }
     out
 }

@@ -182,6 +182,11 @@ pub fn failed_try(line: &str) -> Option<(String, Option<f64>)> {
     Some((format!("{binary} {test}"), e.secs))
 }
 
+/// The test whose end `line` (ANSI codes removed) tells, as `binary test`: what stands below it is what that test printed.
+pub fn test_of(line: &str) -> Option<String> {
+    ended(line).map(|e| format!("{} {}", e.test.0.0, e.test.0.1))
+}
+
 /// The stress iteration that a status line (ANSI codes removed) names, and of how many: a run that a time limits does not say that. `None` for a
 /// line of a plain run.
 pub fn iteration_of(line: &str) -> Option<(u32, Option<u32>)> {

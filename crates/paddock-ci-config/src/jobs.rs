@@ -70,8 +70,10 @@ pub struct Job {
     /// one writer of the runner store and the Actions cache (`with: producer: "true"` on the dev-tool-cache step, or on a declared
     /// action that hands it on; user decision 109).
     pub tool_cache_producer: bool,
-    /// The projects it runs for: derived from the plan outputs its conditions read, plus the declared ones.
+    /// The projects it runs for: derived from the plan outputs its conditions read, plus the declared ones. Empty only where `reports` holds.
     pub projects: BTreeSet<String>,
+    /// Whether it only reports on the run as a whole ([`reports_on_the_run`]).
+    pub reports: bool,
     /// Whether the job is optional: `continue-on-error: true` on the job itself, so its failure never fails the run. An optional job
     /// need not wait for the plan job (it reads no plan output) and no scope line expects it, so a run in which it was skipped,
     /// cancelled or never scheduled is complete (ADR 0126, decision 6).
@@ -468,6 +470,14 @@ fn project_reads(
     }
 }
 
+/// Whether the job `id` of `jobs` is one of the run itself: it needs every other job and is optional, so it can only report what they did. It
+/// runs for no project, and what it uses says nothing about what gates a change.
+pub fn reports_on_the_run(id: &str, body: &Node, jobs: &Node) -> bool {
+    let needs = text_list(body.get("needs"));
+    let mut others = jobs.entries().iter().filter(|(other, _)| other != id);
+    optional(body) && !needs.is_empty() && others.all(|(other, _)| needs.contains(other))
+}
+
 /// Builds the model of a workflow text; every problem is reported together (ER-33: what it cannot tell is never a pass).
 pub fn model(workflow_text: &str, declared: &Declared) -> Result<JobModel, Vec<Problem>> {
     let doc = yaml::parse(workflow_text).map_err(|e| vec![problem(None, 0, e)])?;
@@ -492,7 +502,8 @@ pub fn model(workflow_text: &str, declared: &Declared) -> Result<JobModel, Vec<P
             }
         }
         projects.extend(declared.projects.get(id).into_iter().flatten().cloned());
-        if projects.is_empty() {
+        let reports = reports_on_the_run(id, body, jobs_node);
+        if projects.is_empty() && !reports {
             problems.push(problem(
                 Some(id),
                 body.line,
@@ -518,6 +529,7 @@ pub fn model(workflow_text: &str, declared: &Declared) -> Result<JobModel, Vec<P
                 || tool_cache_before_first_dev(steps, declared),
             tool_cache_producer: tool_cache_producer(steps, declared),
             projects,
+            reports,
             optional: optional(body),
             result_record: result_record(steps),
         });

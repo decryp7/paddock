@@ -32,7 +32,10 @@ fn real_model() -> JobModel {
 fn the_models_projects_equal_the_planners_job_table_for_every_job() {
     let m = real_model();
     let table: BTreeSet<&str> = CI_JOBS.iter().map(|(j, _)| *j).collect();
-    let modelled: BTreeSet<&str> = m.jobs.iter().map(|j| j.id.as_str()).collect();
+    // The job that reports on the whole run runs for no project, so the table doesn't have it.
+    let (whole, of_projects): (Vec<_>, Vec<_>) = m.jobs.iter().partition(|j| j.projects.is_empty());
+    assert_eq!(whole.iter().map(|j| j.id.as_str()).collect::<Vec<_>>(), ["run-page"]);
+    let modelled: BTreeSet<&str> = of_projects.iter().map(|j| j.id.as_str()).collect();
     assert_eq!(modelled, table, "ci.yml's jobs and plan_gitea::CI_JOBS name the same jobs");
     assert!(modelled.len() >= 10, "a positive control: ci.yml's jobs were read: {modelled:?}");
     for (job, projects) in CI_JOBS {
@@ -97,6 +100,13 @@ fn the_check_reads_the_real_tree_and_finds_no_model_problem() {
         derived.contains("dev-tool-cache") && derived.contains("setup-rust"),
         "the actions that restore the dev tool are read from the action files: {derived:?}"
     );
+}
+
+/// What the plan job's step asks: it blocks every run, so each finding of any part would stop them all.
+#[test]
+fn the_check_finds_nothing_on_the_real_tree() {
+    let found = paddock_dev::ci_job_model::findings_at(&root()).unwrap();
+    assert!(found.is_empty(), "{found:#?}");
 }
 
 /// Removal tests (ER-33): the check runs in ci.yml's plan job, and a change that deletes the line fails here.

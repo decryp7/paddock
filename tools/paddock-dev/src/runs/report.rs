@@ -457,9 +457,20 @@ pub struct Failure {
     /// How the machines of the run were while its tests failed, moment by moment.
     pub machines: Known<Vec<Moment>>,
     /// The fault of the machines that its log shows; `None` when it was read and shows none, which does not say what the cause is.
-    pub machine_fault: Known<Option<Shown>>,
+    pub machine_fault: Known<Option<MachineFault>>,
+    /// What else the run sent, by name, when the log of this job is cut or missing; empty when the log has all of it, or the run sent nothing.
+    pub kept: Known<Vec<Shown>>,
     /// What to do about it.
     pub todo: ToDo,
+}
+
+/// A fault of the machines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MachineFault {
+    /// What was seen.
+    pub what: Shown,
+    /// What to do about it.
+    pub next: Shown,
 }
 
 /// The tests of a red job.
@@ -467,8 +478,8 @@ pub struct Failure {
 pub struct Tests {
     /// The failed ones, in the order of the log.
     pub failed: Vec<FailedTest>,
-    /// The flaky ones: a second try passed, and the job is red all the same.
-    pub flaky: Vec<Shown>,
+    /// The flaky ones, with what they said at the first try: a second one passed, and the job is red all the same.
+    pub flaky: Vec<FailedTest>,
     /// Why more may have failed.
     pub more: Option<Shown>,
 }

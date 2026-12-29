@@ -100,7 +100,10 @@ fn everything() -> Report {
             name: "shop::it a".into(),
             said: vec!["src/a.rs:1:1".into()],
         }],
-        flaky: vec!["shop::it b".into()],
+        flaky: vec![FailedTest {
+            name: "shop::it b".into(),
+            said: Vec::new(),
+        }],
         more: Some("cut".into()),
     };
     let moment = Moment {
@@ -120,6 +123,11 @@ fn everything() -> Report {
         ToDo::Machine,
         ToDo::NotKnown,
     ];
+    let lost = MachineFault {
+        what: "the runner is gone".into(),
+        next: "start it again".into(),
+    };
+    let fault = [Ok(Some(lost)), Ok(None), Err("no log".into())];
     let failure = |(i, todo): (usize, ToDo)| Failure {
         job: JobAt(1),
         step: known("Tests".into())[i % 2].clone(),
@@ -129,7 +137,8 @@ fn everything() -> Report {
         seen_before: known("not before".into())[i % 2].clone(),
         programs: known(vec!["Build: failed".into()])[i % 2].clone(),
         machines: known(vec![moment.clone()])[i % 2].clone(),
-        machine_fault: known(None)[i % 2].clone(),
+        machine_fault: fault[i % 3].clone(),
+        kept: known(vec!["test-results".into()])[i % 2].clone(),
         todo,
     };
     all.failures = Ok(todo.into_iter().enumerate().map(failure).collect());

@@ -10,6 +10,7 @@ pub mod not_measured;
 mod repeat;
 #[cfg(test)]
 pub(super) mod sample;
+pub mod summary;
 mod time;
 mod timeline;
 

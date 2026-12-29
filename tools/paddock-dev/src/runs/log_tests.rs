@@ -614,6 +614,36 @@ fn what_a_failed_test_said_is_not_cut_without_a_word() {
     assert!(!text(2).contains("of its message"));
 }
 
+/// Two programs can have a test of the same name, and each shows its own words.
+#[test]
+fn a_tests_words_are_found_by_its_program_too() {
+    let mut f = red_run();
+    let one = |program: &str, words: &str| {
+        [
+            format!("        FAIL [   0.100s] (1/2) {program} views::none"),
+            "    thread 'views::none' (7) panicked at src/views.rs:9:5:".into(),
+            format!("    {words}"),
+        ]
+    };
+    let lines = [
+        vec!["    Starting 2 tests across 2 binaries".to_string()],
+        one("shop", "the first").into(),
+        one("shop::it", "the second").into(),
+    ];
+    let lines: Vec<String> = lines.concat();
+    let lines: Vec<&str> = lines
+        .iter()
+        .map(String::as_str)
+        .chain(["     Summary [   0.100s] 2 tests run: 0 passed, 2 failed, 0 skipped"])
+        .collect();
+    f.log(1, &log_of(&lines));
+    let text = errors(&mut client(&mut f), RUN, &[]).unwrap().1;
+    for (program, words) in [("shop", "the first"), ("shop::it", "the second")] {
+        let want = format!("  failed test: {program} views::none\n    src/views.rs:9:5:\n    {words}\n");
+        assert!(text.contains(&want), "{text}");
+    }
+}
+
 /// The lines of run 11815, the paths shortened.
 #[test]
 fn a_test_that_passed_at_its_second_try_is_named_with_what_it_said() {

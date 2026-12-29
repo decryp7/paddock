@@ -196,6 +196,36 @@ fn a_job_left_with_no_project_is_a_problem_never_always() {
     assert!(p[0].line > 0);
 }
 
+/// Only such a job can do nothing but report what the others did.
+#[test]
+fn an_optional_job_that_needs_every_other_one_belongs_to_the_run_and_to_no_project() {
+    let of = |last: &str| {
+        let text = format!(
+            "jobs:\n  a:\n    runs-on: x\n  b:\n    runs-on: x\n  last:\n    runs-on: x\n{last}"
+        );
+        let declared = Declared {
+            projects: [("a", "p"), ("b", "p")]
+                .map(|(job, project)| (job.to_string(), vec![project.to_string()]))
+                .into(),
+            ..Default::default()
+        };
+        model(&text, &declared)
+    };
+    let whole = of("    needs: [a, b]\n    continue-on-error: true\n").unwrap();
+    assert!(whole.job("last").unwrap().projects.is_empty());
+    for short in [
+        "    needs: [a]\n    continue-on-error: true\n",
+        "    needs: [a, b]\n",
+        "    continue-on-error: true\n",
+    ] {
+        let found = of(short).unwrap_err();
+        assert!(
+            found.len() == 1 && found[0].message.contains("runs for no project"),
+            "{short}: {found:?}"
+        );
+    }
+}
+
 #[test]
 fn an_unknown_plan_output_is_a_problem() {
     let wf = "jobs:\n  j:\n    if: ${{ needs.plan.outputs.mystery == 'true' }}\n    steps:\n      - run: a\n";

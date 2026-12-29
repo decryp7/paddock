@@ -106,7 +106,8 @@ fn findings(ci: &str) -> Vec<String> {
     if job.get("needs").is_some() {
         out.push("the job has `needs`: it would start after the plan job, which is the wait it exists to hide".to_string());
     }
-    for (id, other) in jobs.entries() {
+    // The page of the run is made after every other job, and nothing waits for it.
+    for (id, other) in jobs.entries().iter().filter(|(id, _)| id != "run-page") {
         let needs = other.get("needs");
         let named = needs.is_some_and(|n| n.text() == Some(JOB) || n.items().iter().any(|i| i.text() == Some(JOB)));
         if named {

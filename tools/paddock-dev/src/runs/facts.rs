@@ -53,7 +53,7 @@ pub(super) struct Raw {
     /// What its plan chose; `None` when it kept none.
     pub scope: Result<Option<Declared>, String>,
     /// The first line of the commit; `None` when the server has no such commit.
-    pub title: Result<Option<String>, String>,
+    pub message: Result<Option<String>, String>,
     /// What must not be shown.
     pub secrets: Secrets,
     /// When the server was asked.
@@ -230,8 +230,8 @@ impl<'a> Facts<'a> {
             url: self.safe(&self.raw.url),
             workflow: self.safe(r.workflow().rsplit('/').next().unwrap_or_default()),
             role: crate::ci_runs::role::of_run(r),
-            title: match &self.raw.title {
-                Ok(Some(title)) => match self.safe(title) {
+            title: match &self.raw.message {
+                Ok(Some(message)) => match self.safe(message.lines().next().unwrap_or_default()) {
                     shown if shown.as_str().trim().is_empty() => Err("it is empty, or has only characters that nobody sees".into()),
                     shown => Ok(shown),
                 },
@@ -244,7 +244,7 @@ impl<'a> Facts<'a> {
             compared_with: match &self.raw.scope {
                 Ok(Some(d)) => match &d.base {
                     Some(base) => Ok(Some(self.safe(base))),
-                    None if d.need_whole => Ok(None),
+                    None if d.need_whole && repeat::ran_whole(r) => Ok(None),
                     None => Err("its plan names no commit that it compared with".into()),
                 },
                 Ok(None) => Err("the run kept no plan".into()),
@@ -652,7 +652,11 @@ impl<'a> Facts<'a> {
     }
 
     fn repeat(&self) -> Repeat {
-        let scope = self.raw.scope.as_ref().map(|d| d.as_ref().and_then(|d| d.base.as_deref()));
+        let counts = |id: u64| {
+            let i = self.raw.jobs.iter().position(|j| j.times.id == id);
+            i.is_none_or(|i| self.said[i].optional != Ok(true))
+        };
+        let red = self.raw.red.as_ref().map(|red| red.red.iter().any(|j| counts(j.id)));
         let tools = self.raw.records.as_ref().map(|records| {
             let of = |j: &'a WholeJob| {
                 let machine = j.times.runner.as_deref()?;
@@ -663,7 +667,8 @@ impl<'a> Facts<'a> {
         });
         repeat::of(
             &self.raw.run,
-            scope.map_err(String::as_str),
+            red.map_err(String::as_str),
+            self.raw.message.as_ref().map(Option::as_deref).map_err(String::as_str),
             tools.map_err(String::as_str),
             &self.raw.secrets,
         )

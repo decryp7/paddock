@@ -166,21 +166,28 @@ impl Fault {
     /// The report line of an infra fault and the next step it names, `None` for every other one: the one wording every reader (triage, the
     /// `./dev land`) prints, so they agree on what is rerun.
     pub fn next_step(&self) -> Option<String> {
-        match self {
-            Fault::Real | Fault::RunnerNotKnown(_) => None,
-            Fault::Infra(STATE_MISMATCH_WHAT) => Some(format!(
-                "{STATE_MISMATCH_WHAT}; next step: rerun that job alone once (Gitea's per-job rerun; `./dev ci rule54` does this itself), then triage its new attempt"
-            )),
-            Fault::Infra(DISK_ACCESS_WHAT) => Some(format!(
-                "{DISK_ACCESS_WHAT}; next step: re-grant the runner's disk access (docs/dev-setup.md, Mac CI runner), then rerun that job alone once (Gitea's per-job rerun; `./dev ci rule54` does this itself)"
-            )),
-            Fault::RunnerLost(_) => Some(format!(
-                "{self}; next step: rerun that job alone once, when its runner is back online (Gitea's per-job rerun; `./dev ci rule54` does this itself), then triage its new attempt"
-            )),
-            Fault::Infra(_) => Some(format!(
-                "{self}; next step: rerun the run's failed jobs once (`./dev ci rule54` does this itself)"
-            )),
-        }
+        self.way_out().map(|step| match self {
+            // These two have a beginning of their own.
+            Fault::Infra(what @ (STATE_MISMATCH_WHAT | DISK_ACCESS_WHAT)) => format!("{what}; next step: {step}"),
+            _ => format!("{self}; next step: {step}"),
+        })
+    }
+
+    /// What to do about it, without what it was.
+    pub fn way_out(&self) -> Option<&'static str> {
+        Some(match self {
+            Fault::Real | Fault::RunnerNotKnown(_) => return None,
+            Fault::Infra(STATE_MISMATCH_WHAT) => {
+                "rerun that job alone once (Gitea's per-job rerun; `./dev ci rule54` does this itself), then triage its new attempt"
+            }
+            Fault::Infra(DISK_ACCESS_WHAT) => {
+                "re-grant the runner's disk access (docs/dev-setup.md, Mac CI runner), then rerun that job alone once (Gitea's per-job rerun; `./dev ci rule54` does this itself)"
+            }
+            Fault::RunnerLost(_) => {
+                "rerun that job alone once, when its runner is back online (Gitea's per-job rerun; `./dev ci rule54` does this itself), then triage its new attempt"
+            }
+            Fault::Infra(_) => "rerun the run's failed jobs once (`./dev ci rule54` does this itself)",
+        })
     }
 }
 
