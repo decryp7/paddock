@@ -1,4 +1,5 @@
 //! The line that a person types to switch the watcher on and off, through a shell in a project of its own.
+// windows-twin: none: what is written is tested on each system in src/next/switch_tests.rs; this is the line in `sh` and the rights of the file
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
 

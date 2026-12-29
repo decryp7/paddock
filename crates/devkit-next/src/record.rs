@@ -17,6 +17,8 @@ pub struct Record {
     woken: Option<i64>,
     /// The last check-in, or the first look.
     checked_in: Option<i64>,
+    /// When somebody looked at everything last. Each end of a turn begins a new watcher, and none looks again so soon.
+    looked: Option<i64>,
 }
 
 /// One finding that stands there, or that was said a short while ago.
@@ -38,7 +40,9 @@ impl Record {
         let read: Record = kept::read(text)?;
         let notes = read.findings.values();
         let of_notes = notes.flat_map(|n| [n.begun, n.said]);
-        let mut times = of_notes.chain([read.checked_in, read.woken]).flatten();
+        let mut times = of_notes
+            .chain([read.checked_in, read.woken, read.looked])
+            .flatten();
         if times.any(|at| at < 0) {
             return Err(Unread::Damaged);
         }
@@ -67,6 +71,11 @@ impl Record {
         self.checked_in
     }
 
+    /// When somebody looked at everything last; `None`: there was no look yet.
+    pub fn looked(&self) -> Option<i64> {
+        self.looked
+    }
+
     /// The record after a look at `now`. A time after now becomes now: the clock was set back.
     ///
     /// It keeps what stands there and what was said so short a while ago that it may not be said again. So nothing has to happen before a
@@ -80,6 +89,8 @@ impl Record {
         self.woken = self.woken.filter(|at| *at <= now);
         // Counted from the first look: each end of a turn starts a new watcher, whose own beginning is always new.
         self.checked_in = Some(self.checked_in.unwrap_or(now).min(now));
+
+        self.looked = Some(now);
 
         let mut here = Vec::new();
         for finding in &judged.findings {

@@ -6,6 +6,7 @@
 use super::Commands;
 use super::folder::{Folder, Outcome, Watch};
 use devkit_next::{Answer, Around, CheckIn, End, Fact, Judged, Next, Process, Quiet, Silence, Watcher, Why, wake};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 /// The time between two looks at the session and the place. A closed window waits no longer than that for the watcher.
@@ -32,10 +33,10 @@ pub trait World {
     fn session(&self) -> Fact<bool>;
     /// Whether the program runs that would tell the session.
     fn hook(&self) -> Fact<bool>;
-    /// The settings; what can't be used keeps its value of `last`.
-    fn settings(&self, last: Settings) -> Settings;
-    /// What stands still.
-    fn judged(&self, silence: Silence) -> Judged;
+    /// Begins a look at everything beside the watcher, which goes on meanwhile. `last` are the settings that held before.
+    fn begin(&self, last: Settings);
+    /// What came of it; `None`: it isn't there yet.
+    fn looked(&self) -> Option<Looked>;
     /// Whether the session may be woken now.
     fn may_wake(&self) -> Fact<bool>;
     /// Waits for [`PAUSE`].
@@ -43,6 +44,32 @@ pub trait World {
     /// Writes a line for somebody who asks later why it did or didn't wake.
     fn log(&self, line: &str);
 }
+
+/// What came of a look at everything.
+#[derive(Debug, Clone)]
+pub struct Looked {
+    /// The settings now.
+    pub settings: Settings,
+    /// What is wrong with them; empty: nothing.
+    pub wrong: String,
+    /// What stands still, or why nobody could look. `None`: in the quiet hours nobody looks.
+    pub judged: Option<Result<Judged, String>>,
+}
+
+/// Looks at everything, on the thread that [`World::begin`] starts: first the settings, then the facts. `minute` is the time of day.
+pub fn look(
+    minute: &dyn Fn() -> u16,
+    settings: impl FnOnce() -> (Settings, String),
+    judged: impl FnOnce(Silence) -> Result<Judged, String>,
+) -> Looked {
+    let (settings, wrong) = settings();
+    let quiet = settings.quiet.is_some_and(|q| q.holds(minute()));
+    let judged = (!quiet).then(|| judged(settings.silence));
+    Looked { settings, wrong, judged }
+}
+
+/// A look that took longer is not used: the machine slept meanwhile, or a program hangs, and nobody knows how old its facts are.
+const LONGEST: i64 = 5 * 60;
 
 /// How often a watcher asks again when nobody knows whether its session may be watched.
 const AGAIN: i64 = 60;
@@ -84,51 +111,88 @@ pub fn claim(world: &dyn World, ask: &dyn Fn() -> Result<Answer, String>) -> boo
     }
 }
 
+/// What was said last of each kind, so that the same line every few seconds doesn't hide the others.
+#[derive(Default)]
+struct Noted(BTreeMap<&'static str, String>);
+
+impl Noted {
+    fn note(&mut self, world: &dyn World, kind: &'static str, line: &str) {
+        let before = self.0.insert(kind, line.into());
+        if !line.is_empty() && before.as_deref() != Some(line) {
+            world.log(line);
+        }
+    }
+}
+
 /// Watches as `me`, whom the place names, and returns the words that wake the session; `None`: it ended without a reason to wake anybody.
 pub fn watch(folder: &Folder, me: Process, world: &dyn World) -> Option<String> {
+    let mut noted = Noted::default();
+    let looked = folder.said().unwrap_or_else(|why| {
+        noted.note(world, "record", &why);
+        None
+    });
     let mut watcher = Watcher {
         process: me,
         began: world.now(),
-        looked: None,
+        // The watcher before it looked for this one too.
+        looked: looked.and_then(|r| r.looked()),
+        renewing: None,
     };
-    let mut settings = world.settings(Settings::default());
+    let mut settings: Option<Settings> = None;
     let mut lock: Option<Watch<'_>> = None;
-    let mut noted = String::new();
-    // Said once: the same line every five minutes hides the others.
-    let mut note = |line: String| {
-        if line != noted {
-            world.log(&line);
-            noted = line;
-        }
-    };
+    let mut looking: Option<i64> = None;
     world.log("begins to watch");
     loop {
         let around = around(folder, world);
-        if let Fact::NotKnown(why) = &around.place {
-            note(format!("wakes nobody: {why}"));
-        }
+        let lost = around.place.not_known().map_or(String::new(), |why| format!("wakes nobody: {why}"));
+        noted.note(world, "place", &lost);
+        watcher = watcher.at(world.now());
         let next = watcher.next(&around, world.now());
-        match next {
-            Next::End(why) => {
-                world.log(&format!("ends: {}", why.words()));
-                return None;
-            }
-            Next::Look | Next::Renew if lock.is_none() => match folder.watch() {
-                Ok(Some(mine)) => lock = Some(mine),
-                // The one before it sees the new one within a moment and ends.
-                Ok(None) => {}
-                Err(why) => note(format!("wakes nobody: {why}")),
-            },
-            Next::Look | Next::Renew | Next::Wait => {}
+        if let Next::End(why) = next {
+            world.log(&format!("ends: {}", why.words()));
+            return None;
         }
-        if let (Some(lock), Next::Look | Next::Renew) = (&lock, next) {
-            let jobs = around.place.is().and_then(Option::as_ref).and_then(|p| p.jobs);
-            settings = world.settings(settings);
-            let may = || may(folder, world, &watcher);
-            let text = match next {
-                Next::Renew => renew(lock, world, jobs, &may),
-                _ if settings.quiet.is_some_and(|q| q.holds(world.minute())) => Err("these are the quiet hours".into()),
-                _ => look(lock, world, settings, jobs, watcher.began, &may, &mut note),
+        if lock.is_none() && next != Next::Wait {
+            let why = match folder.watch() {
+                Ok(mine) => {
+                    lock = mine;
+                    // The one before it sees the new one within a moment and ends.
+                    lock.is_none().then(|| "another watcher still has the right to wake".to_string())
+                }
+                Err(why) => Some(why),
+            };
+            noted.note(world, "lock", &why.map_or(String::new(), |why| format!("wakes nobody: {why}")));
+        }
+        if let Some(lock) = &lock {
+            let one = One {
+                folder,
+                world,
+                lock,
+                watcher,
+                jobs: around.place.is().and_then(Option::as_ref).and_then(|p| p.jobs),
+            };
+            let text = match (next, looking) {
+                (Next::Renew, _) => {
+                    watcher.looked = Some(world.now());
+                    one.renew()
+                }
+                (Next::Look, None) => {
+                    looking = Some(world.now());
+                    world.begin(settings.unwrap_or_default());
+                    Ok(None)
+                }
+                _ => Ok(None),
+            };
+            let text = match (text, looking) {
+                (Ok(None), Some(since)) => match one.answer(since, &mut settings, &mut noted) {
+                    Some((text, looked)) => {
+                        looking = None;
+                        watcher.looked = looked;
+                        text
+                    }
+                    None => Ok(None),
+                },
+                (text, _) => text,
             };
             match text {
                 Ok(Some(text)) => {
@@ -136,9 +200,8 @@ pub fn watch(folder: &Folder, me: Process, world: &dyn World) -> Option<String> 
                     return Some(text);
                 }
                 Ok(None) => {}
-                Err(why) => note(format!("wakes nobody: {why}")),
+                Err(why) => noted.note(world, "wake", &format!("wakes nobody: {why}")),
             }
-            watcher.looked = Some(world.now());
         }
         world.rest();
     }
@@ -156,56 +219,115 @@ fn around(folder: &Folder, world: &dyn World) -> Around {
     }
 }
 
-/// The words of the look; `None`: nothing is due. An error says why something that is due waits.
-fn look(
-    lock: &Watch<'_>,
-    world: &dyn World,
-    settings: Settings,
+/// The words that wake the session; `None`: nothing is due. An error says why something that is due waits.
+type Words = Result<Option<String>, String>;
+
+/// One round of a watcher that has the right to wake.
+struct One<'a> {
+    folder: &'a Folder,
+    world: &'a dyn World,
+    lock: &'a Watch<'a>,
+    watcher: Watcher,
+    /// How many jobs the session has scheduled for itself, if that is known.
     jobs: Option<usize>,
-    began: i64,
-    may: &dyn Fn() -> Result<(), String>,
-    note: &mut dyn FnMut(String),
-) -> Result<Option<String>, String> {
-    // It can take a while: the server is asked.
-    let judged = world.judged(settings.silence);
-    let now = world.now();
-    let (outcome, wrong) = lock.look(&judged, settings.every, began, now, may);
-    if let Some(wrong) = wrong {
-        note(wrong);
+}
+
+impl One<'_> {
+    /// What the look that began at `since` comes to, and when it counts as done; `None`: it isn't there yet.
+    fn answer(&self, since: i64, settings: &mut Option<Settings>, noted: &mut Noted) -> Option<(Words, Option<i64>)> {
+        let looked = self.world.looked();
+        let now = self.world.now();
+        // clock: matter — the facts are only of use while they are new
+        let late = !(0..=LONGEST).contains(&(now - since));
+        if looked.is_none() && !late {
+            return None;
+        }
+        let judged = looked.and_then(|l| {
+            *settings = Some(l.settings);
+            noted.note(self.world, "settings", &l.wrong);
+            l.judged
+        });
+        let (judged, why) = match judged {
+            _ if late => (
+                Judged::unread("the look took too long"),
+                "it took longer than 5 minutes".to_string(),
+            ),
+            None => return Some((Err(QUIET.into()), Some(now))),
+            Some(Ok(judged)) => (judged, String::new()),
+            Some(Err(why)) => (Judged::unread("the look failed"), why),
+        };
+        let line = if why.is_empty() {
+            why
+        } else {
+            format!("a look is not used, so only the check-in is left: {why}")
+        };
+        noted.note(self.world, "look", &line);
+        // Before the first answer nobody knows whether there is a check-in at all.
+        let text = settings.map_or(Ok(None), |s| self.due(&judged, s, now, noted));
+        // It looks anew at once when nobody knows how old the facts were.
+        Some((text, (!late).then_some(now)))
     }
-    match outcome {
-        Outcome::Nothing => Ok(None),
-        Outcome::Say(due) => Ok(wake(Why::Due(&due, settings.every), jobs, now, &Commands)),
-        Outcome::NotNow(_, why) => Err(why),
+
+    fn due(&self, judged: &Judged, settings: Settings, now: i64, noted: &mut Noted) -> Words {
+        let may = || {
+            // They may have begun during the look.
+            if settings.quiet.is_some_and(|q| q.holds(self.world.minute())) {
+                return Err(QUIET.into());
+            }
+            self.may()
+        };
+        let (outcome, wrong) = self.lock.look(judged, settings.every, self.watcher.began, now, &may);
+        noted.note(self.world, "record", &wrong.unwrap_or_default());
+        match outcome {
+            Outcome::Nothing => Ok(None),
+            Outcome::Say(due) => Ok(wake(Why::Due(&due, settings.every), self.jobs, now, &Commands)),
+            Outcome::NotNow(_, why) => Err(why),
+        }
+    }
+
+    /// It comes in the quiet hours too.
+    fn renew(&self) -> Words {
+        self.may()?;
+        let now = self.world.now();
+        // It is the last chance before the harness ends the watcher, so it also wakes when the record can't be written.
+        if let Err(why) = self.lock.renewed(now) {
+            self.world.log(&why);
+        }
+        Ok(wake(Why::Renewed, self.jobs, now, &Commands))
+    }
+
+    /// Whether the session may be woken now, asked right before it: whatever was seen a moment ago may have changed.
+    fn may(&self) -> Result<(), String> {
+        let around = around(self.folder, self.world);
+        let anew = Watcher {
+            looked: None,
+            ..self.watcher
+        };
+        match anew.next(&around, self.world.now()) {
+            Next::Look | Next::Renew => {}
+            Next::Wait => return Err("nobody knows which session is watched".into()),
+            Next::End(why) => return Err(why.words().into()),
+        }
+        let asks = [
+            (around.session, "the session is gone"),
+            (around.hook, "the harness ended the hook"),
+            (self.world.may_wake(), "a question or a permission is open in the session"),
+        ];
+        for (fact, no) in asks {
+            match fact {
+                Fact::Is(true) => {}
+                Fact::Is(false) => return Err(no.into()),
+                Fact::NotKnown(why) => return Err(why.into()),
+                // says-none: each of the three has an answer, so this is one that nobody understands.
+                Fact::HasNone => return Err("the system says nothing about the session".into()),
+            }
+        }
+        Ok(())
     }
 }
 
-fn renew(lock: &Watch<'_>, world: &dyn World, jobs: Option<usize>, may: &dyn Fn() -> Result<(), String>) -> Result<Option<String>, String> {
-    may()?;
-    let now = world.now();
-    // It is the last chance before the harness ends the watcher, so it also wakes when the record can't be written.
-    if let Err(why) = lock.renewed(now) {
-        world.log(&why);
-    }
-    Ok(wake(Why::Renewed, jobs, now, &Commands))
-}
-
-/// Whether the session may be woken now, asked right before it. The look itself took a while, so everything is looked at again.
-fn may(folder: &Folder, world: &dyn World, watcher: &Watcher) -> Result<(), String> {
-    let anew = Watcher { looked: None, ..*watcher };
-    match anew.next(&around(folder, world), world.now()) {
-        Next::Look | Next::Renew => {}
-        Next::Wait => return Err("nobody knows which session is watched".into()),
-        Next::End(why) => return Err(End::words(why).into()),
-    }
-    match world.may_wake() {
-        Fact::Is(true) => Ok(()),
-        Fact::Is(false) => Err("a question or a permission is open in the session".into()),
-        Fact::NotKnown(why) => Err(why.into()),
-        // says-none: every session has a state, so this is an answer that nobody understands.
-        Fact::HasNone => Err("the session says nothing about itself".into()),
-    }
-}
+// says-none: the settings and the clock say it.
+const QUIET: &str = "these are the quiet hours";
 
 #[cfg(test)]
 #[path = "watch_tests.rs"]

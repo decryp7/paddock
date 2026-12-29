@@ -21,17 +21,11 @@ fn long_ago(file: &Path) {
     std::fs::write(file, old).unwrap();
 }
 
-/// The whole command: a file that was written now in the checkout of the entry, the same two hours old, and the setting for the silence.
-#[test]
-fn a_new_change_in_the_checkout_is_somebody_at_work() {
-    let (_dir, at) = tide_tables();
-    ok(&at, &["roadmap", "init"]);
-    git(&at, &["config", "devkit.hasno", "server, landing"]);
-    ok(&at, &["roadmap", "add", "Tables for 2027", "--next"]);
-    ok(&at, &["roadmap", "start", "1", "--branch", "tables-2027"]);
+/// The checkout of an entry that began long ago on `branch`, and a file that was written there now.
+fn checkout(at: &Path, branch: &str) -> std::path::PathBuf {
     long_ago(&at.join("roadmap/roadmap.toml"));
-    let tree = at.parent().unwrap().join("tables-2027");
-    git(&at, &["worktree", "add", "-q", "-b", "tables-2027", tree.to_str().unwrap()]);
+    let tree = at.parent().unwrap().join(branch);
+    git(at, &["worktree", "add", "-q", "-b", branch, tree.to_str().unwrap()]);
     let mut commit = paddock_dev::git_env::git();
     commit
         .arg("-C")
@@ -47,12 +41,33 @@ fn a_new_change_in_the_checkout_is_somebody_at_work() {
     );
     let file = tree.join("tables.txt");
     std::fs::write(&file, "neap").unwrap();
+    file
+}
+
+fn two_hours_old(file: &Path) {
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7_260);
+    std::fs::File::options().write(true).open(file).unwrap().set_modified(old).unwrap();
+}
+
+/// The entry on `branch` was silent for two hours.
+pub fn silent_for_two_hours(at: &Path, branch: &str) {
+    two_hours_old(&checkout(at, branch));
+}
+
+/// The whole command: a file that was written now in the checkout of the entry, the same two hours old, and the setting for the silence.
+#[test]
+fn a_new_change_in_the_checkout_is_somebody_at_work() {
+    let (_dir, at) = tide_tables();
+    ok(&at, &["roadmap", "init"]);
+    git(&at, &["config", "devkit.hasno", "server, landing"]);
+    ok(&at, &["roadmap", "add", "Tables for 2027", "--next"]);
+    ok(&at, &["roadmap", "start", "1", "--branch", "tables-2027"]);
+    let file = checkout(&at, "tables-2027");
     let works = ok(&at, &["next"]);
     // No command has run here yet, so there is no folder that says that none runs now.
     std::fs::create_dir_all(at.parent().unwrap().join("run/runs")).unwrap();
     assert!(works.starts_with("Nothing stands still ("), "{works}");
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7_260);
-    std::fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
+    two_hours_old(&file);
     let silent = ok(&at, &["next"]);
     assert!(
         silent.contains("STANDS STILL (1)\n  no sign of work on entry 1 for 2 h, it is in building"),

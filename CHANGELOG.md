@@ -4,7 +4,7 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
-### The developer tool: `./dev next` says what stands still (roadmap 1880, part 1)
+### The developer tool: `./dev next` says what stands still, and a watcher wakes the agent (roadmap 1880)
 
 - `./dev next` names what stands still and the next step of each: a cleared entry that nobody lands, a red nightly without a recorded fix and a free building place. A landing
   that stopped, a branch that changed after its review, a red run and begun work are named when the entry shows no sign of work: a command or a change in its checkout, a CI
@@ -14,7 +14,11 @@ Conventional Commits; one semver tag for the whole repo.
 - What can't be read stands under NOT KNOWN and is never taken for an answer. `--why` prints what git or the server said, with secrets masked.
 - A project without a CI server, a nightly or a landing says so once: `git config devkit.hasno "server, landing"`.
 - Tried against the records of five real days: both red nightlies and all six free building places were named (docs/benchmarks.md).
-- The judgement is a crate of its own, `devkit-next`: it takes facts and gives findings, and knows no server, no git and no agent. It also has the brakes for a watcher that is not built yet: how long something stands before it is said, again after two hours at the earliest, 15 minutes between two wake-ups of any kind, and the time of the check-in (`devkit.checkin`).
+- The judgement is a crate of its own, `devkit-next`: it takes facts and gives findings, and knows no server, no git and no agent. It also holds the brakes of the watcher.
+- **A small watcher wakes the open window of Claude Code.** It begins at the end of a turn, looks every 5 minutes, and wakes the session when something stands still for 5 minutes (a red nightly: 15), and for a check-in every 30 minutes. Between two wake-ups lie 15 minutes; the same thing is said again after two hours at the earliest.
+- It is off until you switch it on: `./dev next settings` prints your settings with three hooks more ([docs/dev-setup.md](docs/dev-setup.md)). `git config devkit.checkin 45m` (or `off`) sets the check-in, `git config devkit.quiet 23:00-07:00` hours without a wake-up.
+- One window is watched: the first one in the main checkout that asked or had a helper at work, or the one that ran `./dev next --here`. An Esc pauses it until the next turn ends, and it wakes nobody while a question is open. When it can't tell something, for example whether the session still runs, it wakes nobody.
+- `./dev next` shows whether somebody watches, since when, and what was said last.
 
 ### The front of a typed command says which line about it is lost (roadmap 1888)
 
