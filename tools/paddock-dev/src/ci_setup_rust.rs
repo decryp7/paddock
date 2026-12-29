@@ -1045,10 +1045,16 @@ impl Step<'_> {
             self.say(v.trim());
         }
         // A server left on this port by an earlier job would keep that job's backend: start it fresh with this job's settings. With no
-        // server there the call fails, which is as good; only one that could not run says nothing about a server.
+        // server there the call fails, which is as good and is shown; one that could not run or did not end says nothing about a server.
         let stop = |step: &mut Self| {
-            let stopped = step.run(&call("--stop-server"));
-            step.or_say(stopped, "whether an sccache server is left on this job's address is not known");
+            let stopped = sccache_answer::stopped(step.run(&call("--stop-server")));
+            if let Some(said) = stopped.said {
+                step.say(said);
+            }
+            step.or_say(
+                stopped.not_known.map_or(Ok(()), Err),
+                "whether an sccache server is left on this job's address is not known",
+            );
         };
         stop(self);
         // Two tries: a slow storage check at the start (run 9274) is not a reason to build uncached.

@@ -101,12 +101,13 @@ impl Landing<'_> {
         let mut out = Vec::new();
         let damaged = landing_events::parse(self.events).damaged;
         if damaged > 0 {
-            let first = spans.first().map_or(0, |s| s.start);
-            let lines = counted(damaged, "line", "lines");
-            out.push((
-                first,
-                format!("landing | whether it did more is not known: {lines} of its events cannot be read"),
-            ));
+            let more = landing_events::did_more(damaged);
+            let Some(first) = spans.first() else {
+                // says-none: it says that nothing is known, for without a step there is no time to look at
+                let local = "which commands on this machine belong to it is not known: no step of it, and so no time, could be read";
+                return vec![(0, format!("landing | {more}")), (0, format!("local | {local}"))];
+            };
+            out.push((first.start, format!("landing | {more}")));
         }
         for s in spans {
             out.push((s.start, format!("landing | {} begins", s.step)));
@@ -173,8 +174,9 @@ pub fn landing(l: &Landing<'_>) -> Vec<String> {
     in_order(out)
 }
 
-/// Every line the chosen jobs printed, by time, and what the landing that waited for the run did around it.
-pub fn lines(c: &mut Client<'_>, run: u64, wanted: &[String], around: Option<&Landing<'_>>) -> Result<Vec<String>, String> {
+/// Every line the chosen jobs printed, by time, and what the landing that waited for the run did around it. `around` says why when nobody knows
+/// whether one waited; that is a line of the answer then.
+pub fn lines(c: &mut Client<'_>, run: u64, wanted: &[String], around: Result<Option<&Landing<'_>>, &str>) -> Result<Vec<String>, String> {
     let all = jobs(c, run)?;
     let of: BTreeMap<u64, &TimedJob> = chosen(&all, |j| &j.name, wanted)?
         .into_iter()
@@ -182,10 +184,19 @@ pub fn lines(c: &mut Client<'_>, run: u64, wanted: &[String], around: Option<&La
         .map(|j| (j.id, j))
         .collect();
     let mut out: Vec<(Micros, String)> = Vec::new();
-    if wanted.is_empty()
-        && let Some(l) = around
-    {
-        out.extend(l.lines(&landing_events::for_run(l.events, run).0));
+    if wanted.is_empty() {
+        match around {
+            Ok(None) => {}
+            Ok(Some(l)) => out.extend(l.lines(&landing_events::for_run(l.events, run).spans)),
+            Err(why) => {
+                // says-none: it is the time of the first line, and without one there is no better place
+                let first = of.values().filter_map(|j| j.start).reduce(f64::min).unwrap_or(0.0);
+                out.push((
+                    (first * 1000.0) as Micros,
+                    format!("landing | whether one waited for this run is not known: {why}"),
+                ));
+            }
+        }
     }
     let ids: Vec<u64> = of.keys().copied().collect();
     c.each_log(&ids, |id, text| {
@@ -623,7 +634,7 @@ fn blind_lines(of: &[(String, Blinds)]) -> (Vec<String>, Vec<String>) {
 }
 
 /// `n` things.
-fn counted(n: usize, one: &str, many: &str) -> String {
+pub(super) fn counted(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 

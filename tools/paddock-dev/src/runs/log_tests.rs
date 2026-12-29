@@ -1001,6 +1001,24 @@ fn no_total_is_a_number_when_a_gap_reaches_it() {
     }
 }
 
+/// A step whose longest quiet time could not be read had none at all in the answer.
+#[test]
+fn a_quiet_time_that_was_not_read_is_named_beside_the_end_of_its_step() {
+    let mut f = red_run();
+    let unread = record(None).replace(
+        r#""LongestQuietMs":61000"#,
+        r#""LongestQuietMs":null,"LongestQuietMsWhy":"gone before a look""#,
+    );
+    assert_ne!(unread, record(None));
+    let zip = zip_of_all(&[(&file_name(), unread.as_bytes())], false);
+    f.zip(&format!("{API}/artifacts/90/zip"), zip);
+    let (_, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
+    assert!(
+        text.contains("its longest time without a sign of life is not measured (gone before a look)"),
+        "{text}"
+    );
+}
+
 #[test]
 fn a_record_that_is_cut_shows_its_step_and_no_program() {
     let mut f = red_run();
@@ -1057,7 +1075,7 @@ fn all_lines_stand_in_the_order_of_time_with_the_landings_steps_between_them() {
         events: &events,
         runs: runs.path(),
     };
-    let all = lines(&mut client(&mut f), RUN, &[], Some(&around)).unwrap();
+    let all = lines(&mut client(&mut f), RUN, &[], Ok(Some(&around))).unwrap();
     let begins = format!("09:59:10 local | pre-push-5 begins: {}", log.path().display());
     let want = [
         "09:59:00 landing | wait begins",
@@ -1075,8 +1093,11 @@ fn all_lines_stand_in_the_order_of_time_with_the_landings_steps_between_them() {
         "10:02:00 crate (linux) | ##[error]Process completed with exit code 101.",
     ];
     assert_eq!(all, want);
-    let one = lines(&mut client(&mut f), RUN, &wanted(&["docs"]), Some(&around)).unwrap();
+    let one = lines(&mut client(&mut f), RUN, &wanted(&["docs"]), Ok(Some(&around))).unwrap();
     assert_eq!(one, ["10:01:10 docs | fine"], "one job alone, without the landing");
+    let unsure = lines(&mut client(&mut f), RUN, &[], Err("land-9 cannot be read")).unwrap();
+    let first = "landing | whether one waited for this run is not known: land-9 cannot be read";
+    assert!(unsure[0].ends_with(first), "{unsure:?}");
     let named = "09:59:01 landing | waits for CI run 7: ./dev runs log 7".to_string();
     assert_eq!(landing(&around)[1..3], [named, begins]);
 }
@@ -1115,8 +1136,17 @@ fn a_landing_alone_shows_its_steps_and_what_runs_on_this_machine() {
         events: &torn,
         runs: runs.path(),
     });
-    let not_known = "09:59:00 landing | whether it did more is not known: 1 line of its events cannot be read";
+    let not_known = "09:59:00 landing | whether the landing did more is not known: 1 line of its events cannot be read";
     assert_eq!(said, [not_known, first, &begins, going]);
+    // Without one step nobody knows its time, so no commands are looked for at a time that is not its own.
+    let said = landing(&Landing {
+        events: "{\"@t\"",
+        runs: runs.path(),
+    });
+    assert!(
+        said.len() == 2 && said[1].contains("which commands on this machine belong to it is not known"),
+        "{said:?}"
+    );
     let nameless = events.replace("SessionId", "Session");
     let said = landing(&Landing {
         events: &nameless,
@@ -1130,13 +1160,13 @@ fn a_landing_alone_shows_its_steps_and_what_runs_on_this_machine() {
 
 #[test]
 fn a_job_nobody_has_is_refused_with_the_names_there_are() {
-    let e = lines(&mut client(&mut red_run()), RUN, &wanted(&["crat (linux)"]), None).unwrap_err();
+    let e = lines(&mut client(&mut red_run()), RUN, &wanted(&["crat (linux)"]), Ok(None)).unwrap_err();
     assert!(e.contains("\"crat (linux)\"") && e.contains("crate (linux); docs"), "{e}");
     // A whole name is that job alone; a part of a name is every job that has it.
     let mut f = Fake::default();
     let docs = |id: u64, name: &str| job(id, name, "success", json!([]));
     serve(&mut f, "success", &[docs(1, "docs"), docs(2, "docs (again)")]);
-    let mut of = |name: &str| lines(&mut client(&mut f), RUN, &wanted(&[name]), None).unwrap().len();
+    let mut of = |name: &str| lines(&mut client(&mut f), RUN, &wanted(&[name]), Ok(None)).unwrap().len();
     assert_eq!((of("docs"), of("Docs"), of("AGAIN")), (1, 2, 1));
 }
 

@@ -443,7 +443,8 @@ fn a_landing_file_that_was_not_read_is_named() {
     let dir = tempfile::tempdir().unwrap();
     let good = r#"{"@t":"2026-12-20T10:00:03Z","Event":"run","Branch":"b","Run":1}"#;
     let torn = format!("{good}\n{{\"@t\"");
-    for (name, text) in [("land-1", Some(good)), ("land-2", None), ("land-3", Some(torn.as_str()))] {
+    std::fs::create_dir_all(dir.path().join("land-2").join("events.clef")).unwrap();
+    for (name, text) in [("land-1", Some(good)), ("land-3", Some(torn.as_str())), ("land-dry", None)] {
         std::fs::create_dir(dir.path().join(name)).unwrap();
         if let Some(text) = text {
             std::fs::write(dir.path().join(name).join("events.clef"), text).unwrap();
@@ -456,6 +457,23 @@ fn a_landing_file_that_was_not_read_is_named() {
     let mut l = ask_last(&mut server(&[]), 1, &[]);
     l.unread = read.unread;
     assert!(last_text(&l).contains("a landing may be missing here: 2: land-2: "));
+    // Beside a landing that was found, too: the torn line may be its own.
+    let files = LandingFiles {
+        texts: texts(&[]),
+        unread: vec!["land-3: 1 of its lines".into()],
+    };
+    let mut fake = server(&[]);
+    let one = why(
+        &mut Client::new(&mut fake, SERVER, "example/paddock", "t"),
+        &settings(),
+        &files,
+        11687,
+        &[],
+    )
+    .unwrap();
+    assert!(matches!(one.landing, Measured::Value(_)), "{:?}", one.landing);
+    assert!(why_text(&one).contains("it may have done more: landing files not read, or only in part: land-3: 1 of its lines"));
+    assert_eq!(why_json(&one)["filesNotRead"][0], "land-3: 1 of its lines");
     assert_eq!(landing_files(&dir.path().join("none")).unread.len(), 1);
 }
 

@@ -24,6 +24,32 @@ pub enum Answer {
     NotKnown(String),
 }
 
+/// What came of asking a server to end (`--stop-server`). Its program ends badly when no server is there, so that alone is no fault; what
+/// matters is a client that did not run or that we ended, for then a server may go on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stop {
+    /// The client's own words when it did not end well.
+    pub said: Option<String>,
+    /// Why nobody knows whether the server was asked.
+    pub not_known: Option<String>,
+}
+
+/// Reads the end of `--stop-server`.
+pub fn stopped(ran: Result<Ran, String>) -> Stop {
+    let gave_up = !matches!(&ran, Ok(r) if !r.gave_up);
+    match said(ran) {
+        Ok(_) => Stop::default(),
+        Err(why) if gave_up => Stop {
+            not_known: Some(why),
+            ..Stop::default()
+        },
+        Err(why) => Stop {
+            said: Some(format!("{why} (without a server that is its normal answer)")),
+            ..Stop::default()
+        },
+    }
+}
+
 /// Asks the server. `run` runs the client with [`QUESTION`] and the argument it is given.
 pub fn ask(mut run: impl FnMut(Option<&'static str>) -> Result<Ran, String>) -> Answer {
     let first = run(None);
@@ -83,6 +109,29 @@ mod tests {
             stdout: Ok(stdout.into()),
             stderr: String::new(),
         })
+    }
+
+    #[test]
+    fn a_stop_is_done_answered_badly_or_not_known() {
+        let bad = |gave_up| {
+            let how = if gave_up { "ended, because it did not get on" } else { "exit 2" };
+            Ok(Ran {
+                success: false,
+                code: None,
+                how: how.into(),
+                gave_up,
+                stdout: Ok(String::new()),
+                stderr: "nobody answers\n".into(),
+            })
+        };
+        assert_eq!(stopped(ran("")), Stop::default());
+        // Without a server this is the usual answer, so nothing is in doubt.
+        let answered = stopped(bad(false));
+        assert!(answered.said.is_some_and(|s| s.contains("exit 2: nobody answers")) && answered.not_known.is_none());
+        for unsure in [bad(true), Err("no such file".into())] {
+            let stop = stopped(unsure);
+            assert!(stop.said.is_none() && stop.not_known.is_some(), "{stop:?}");
+        }
     }
 
     #[test]

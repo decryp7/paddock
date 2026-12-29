@@ -2118,7 +2118,7 @@ fn after_start(
         }
         None => {
             return Err(format!(
-                "after the start the program that listens on port {port} cannot be told or is not this tool's ({}); the release is not proven. Next: look at it yourself (lsof -iTCP:{port} -sTCP:LISTEN) and run `./dev sccache restart` again",
+                "after the start the program that listens on port {port} cannot be told or is not this tool's ({}); the release is not proven. Next: look at it yourself (`sudo lsof -nP -iTCP:{port} -sTCP:LISTEN`) and run `./dev sccache restart` again",
                 program.as_deref().unwrap_or("unknown")
             ));
         }
@@ -2234,7 +2234,7 @@ fn restart_with_setup(env: &HashMap<String, String>, max: Duration, look: &Look<
                         format!(
                             "the server did not answer a test compile either, so it is stuck: end its process {} yourself (this tool never stops a server that answers nothing)",
                             (look.listener_id)(port_n).map_or_else(
-                                || format!("(its pid could not be read; see `lsof -iTCP:{port} -sTCP:LISTEN`)"),
+                                || format!("(its pid could not be read; see `sudo lsof -nP -iTCP:{port} -sTCP:LISTEN`)"),
                                 |id| format!("{id:?}")
                             )
                         )
@@ -2373,7 +2373,7 @@ fn version_notice(env: &HashMap<String, String>, running: &str) -> String {
 fn our_server(look: &Look<'_>, port: u16, tools: &Path) -> Result<PathBuf, String> {
     let command = (look.program_of)(port).ok_or_else(|| {
         format!(
-            "which program listens on port {port} is not known, so it is not touched (the system does not name another user's). Next: look with `lsof -nP -iTCP:{port} -sTCP:LISTEN`, end that program yourself if it should not be there, then run `./dev sccache restart` again"
+            "which program listens on port {port} is not known, so it is not touched (the system does not name another user's). Next: look with `sudo lsof -nP -iTCP:{port} -sTCP:LISTEN`, end that program yourself if it should not be there, then run `./dev sccache restart` again"
         )
     })?;
     program_path(&command, tools).ok_or_else(|| {
@@ -5462,7 +5462,7 @@ mod tests {
         let nobody = |_: u16| None;
         let err = restart_with(&r.env, paddock_testkit::wait::HANG_GUARD, &test_look(&nobody, &kids, &say)).unwrap_err();
         assert!(
-            err.contains("is not known") && err.contains("lsof -nP -iTCP:") && !err.contains("not ours"),
+            err.contains("is not known") && err.contains("`sudo lsof -nP -iTCP:") && !err.contains("not ours"),
             "{err}"
         );
         let run = run_folder(&r.env).unwrap();
