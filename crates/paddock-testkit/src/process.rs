@@ -295,21 +295,13 @@ impl TestCommand {
         }
         // With every folder trusted, git must not look for a repository above the temp root (CVE-2022-24765: a `.git` another user
         // planted in a shared `/tmp`); a repository a test made below it is still found.
-        let vars: [(&str, PathBuf); 12] = [
+        let vars = [
             ("GIT_CEILING_DIRECTORIES", machine.temp_dir.clone()),
-            ("HOME", home.clone()),
-            ("USERPROFILE", home.clone()),
-            ("APPDATA", home.join("AppData/Roaming")),
-            ("LOCALAPPDATA", home.join("AppData/Local")),
-            ("XDG_CONFIG_HOME", home.join(".config")),
-            ("XDG_DATA_HOME", home.join(".local/share")),
-            ("XDG_CACHE_HOME", home.join(".cache")),
-            ("XDG_STATE_HOME", home.join(".local/state")),
             ("TMPDIR", tmp.clone()),
             ("TEMP", tmp.clone()),
             ("TMP", tmp),
         ];
-        for (k, v) in vars {
+        for (k, v) in crate::env::home_vars(&home).into_iter().chain(vars) {
             // Every folder the redirection names exists (except the ceiling, the machine's temp root): Windows resolves a known
             // folder (`SHGetKnownFolderPath`, which the `directories` and `dirs` crates call with no flags) through this environment
             // and fails for an absent folder unless `KF_FLAG_DONT_VERIFY` is passed, so a child that asks for its config folder

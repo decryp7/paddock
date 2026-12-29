@@ -87,7 +87,7 @@ pub mod wait;
 
 pub use ambient::{Ambient, ambient, tempdir};
 pub use cases::{both, case, run_cases};
-pub use env::{EnvLock, env_lock};
+pub use env::{EnvLock, env_lock, home_env};
 pub use golden::{Golden, GoldenError, GoldenMode, assert_golden, check_golden};
 pub use hostile::{assert_never_panics, corpus, never_panics};
 pub use paddock_env::winpath::{real_or_given, same};

@@ -128,9 +128,6 @@ pub fn limits(settings: &crate::run_settings::Settings) -> paddock_run::launch::
 /// (neither is waited for, neither fails the step; both are skipped in CI and under tests), and names the variables of earlier versions that are set
 /// and have no effect any more.
 pub fn run(root: &Path, env: &HashMap<String, String>, around: &Around, job: Job<'_>, stop: &AtomicBool) -> Over {
-    // A test that names no folder would write into the user's own.
-    #[cfg(test)]
-    assert!(around.state.is_some(), "a test names the state folder of its steps");
     static OLD_NAMES: Once = Once::new();
     OLD_NAMES.call_once(|| {
         if let Some(old) = paddock_run::config::former_names(env.keys().cloned()) {
@@ -141,15 +138,25 @@ pub fn run(root: &Path, env: &HashMap<String, String>, around: &Around, job: Job
     let _ = crate::env_health::on_heavy_step(root, env);
     let stopped = || stop.load(Ordering::SeqCst).then_some(paddock_run::exit::TERM);
     #[expect(clippy::disallowed_methods, reason = "the one place that starts a long step")]
-    paddock_run::program::job(job, around, &settings(env), &stopped)
+    paddock_run::program::job(job, around, &settings(env, around), &stopped)
 }
 
-/// `env`. A test of this crate never waits for room on the machine it runs on, unless its `env` names the variable itself (empty: it waits).
-fn settings(env: &HashMap<String, String>) -> HashMap<String, String> {
+/// `env`, where `run` finds its settings.
+#[cfg(not(test))]
+fn settings(env: &HashMap<String, String>, _: &Around) -> HashMap<String, String> {
+    env.clone()
+}
+
+/// The same for a test of this crate. It never waits for room on the machine it runs on, unless its `env` names the variable itself (empty: it
+/// waits). And its home is a folder beside its own state, whatever its `env` says: `run` keeps settings in the home folder, and without one in
+/// the `env` it asks the user database, so it would find those of the person whose computer this is.
+#[cfg(test)]
+fn settings(env: &HashMap<String, String>, around: &Around) -> HashMap<String, String> {
     let mut env = env.clone();
-    if cfg!(test) {
-        env.entry(paddock_run::room::PASSED_VAR.into()).or_insert_with(|| "1".into());
-    }
+    env.entry(paddock_run::room::PASSED_VAR.into()).or_insert_with(|| "1".into());
+    // One that names no folder would write into the person's own.
+    let state = around.state.as_ref().expect("a test names the state folder of its steps");
+    env.extend(paddock_testkit::home_env(&state.join("home")));
     env
 }
 
@@ -171,9 +178,29 @@ mod tests {
     #[test]
     fn a_test_waits_for_room_only_when_it_asks() {
         let passed = paddock_run::room::PASSED_VAR;
-        assert_eq!(settings(&HashMap::new()).get(passed).map(String::as_str), Some("1"));
+        let own = around_of(Path::new("/x"));
+        assert_eq!(settings(&HashMap::new(), &own).get(passed).map(String::as_str), Some("1"));
         let asks = HashMap::from([(passed.to_string(), String::new())]);
-        assert_eq!(settings(&asks), asks);
+        assert_eq!(settings(&asks, &own).get(passed).map(String::as_str), Some(""));
+    }
+
+    fn around_of(state: &Path) -> Around {
+        Around {
+            state: Some(state.to_path_buf()),
+            ..Around::default()
+        }
+    }
+
+    /// Neither without a home in its environment nor with the person's own.
+    #[test]
+    fn a_step_of_a_test_never_finds_the_settings_of_a_person() {
+        let state = Path::new("/x");
+        for env in [HashMap::new(), crate::process_env::vars().collect()] {
+            let given = settings(&env, &around_of(state));
+            for name in ["HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME"] {
+                assert!(Path::new(&given[name]).starts_with(state), "{name}: {}", given[name]);
+            }
+        }
     }
 
     #[test]
