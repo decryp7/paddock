@@ -7,10 +7,12 @@ use crate::place::{Place, Process};
 const MINUTE: i64 = 60;
 /// The time between two looks.
 const LOOK: i64 = 5 * MINUTE;
-/// When a watcher wants to be renewed. The harness ends it after 24 hours without a word.
+/// When a watcher wants to be renewed. The harness ends it without a word when the time in the settings is over.
 const RENEW: i64 = 23 * 60 * MINUTE;
 /// How long it tries that. It counts from the first try, not from its beginning: the machine may have slept for days.
 const TRIES: i64 = 30 * MINUTE;
+/// The most seconds that a watcher runs while the computer is awake. The time in the settings has to be longer.
+pub const WATCH_LASTS: i64 = RENEW + LOOK + TRIES;
 
 /// A watcher and what it did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

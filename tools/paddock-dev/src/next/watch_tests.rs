@@ -5,10 +5,11 @@ use std::cell::{Cell, RefCell};
 const NOW: i64 = 1_798_423_200;
 const MIN: i64 = 60;
 
-/// A machine whose clock moves on a minute with each rest.
+/// A machine whose clock moves on a minute with each rest, or `rests` seconds.
 struct Made {
     folder: Folder,
     now: Cell<i64>,
+    rests: i64,
     /// Asked with the minutes since the beginning.
     session: fn(i64) -> Fact<bool>,
     hook: fn(i64) -> Fact<bool>,
@@ -87,7 +88,7 @@ impl World for Made {
         (self.may)(self.ran())
     }
     fn rest(&self) {
-        self.now.set(self.now.get() + MIN);
+        self.now.set(self.now.get() + self.rests);
         self.held.borrow_mut().take_if(|(until, _)| *until <= self.ran());
         (self.then)(&self.folder, self.ran());
     }
@@ -128,6 +129,7 @@ fn made(dir: &tempfile::TempDir) -> Made {
     Made {
         folder,
         now: Cell::new(NOW),
+        rests: MIN,
         session: YES,
         hook: YES,
         may: YES,
@@ -596,4 +598,26 @@ fn it_asks_again_until_somebody_knows_whether_it_may_watch() {
         assert!(!claim(&world, &|| Ok(Answer::NotKnown("lost"))) && world.ran() == 2, "{gone}");
         assert!(world.log.borrow().last().unwrap().contains(why), "{gone}");
     }
+}
+
+#[test]
+fn it_asks_again_once_a_minute_also_when_the_clock_was_set_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = Made { rests: 20, ..made(&dir) };
+    let asked = Cell::new(0);
+    let ask = || {
+        asked.set(asked.get() + 1);
+        Ok(Answer::NotKnown("lost"))
+    };
+    assert!(!claim(&world, &ask));
+    assert_eq!((asked.get(), world.ran()), (31, 30), "at the start and after each minute");
+
+    let world = Made { rests: 20, ..made(&dir) };
+    let back = NOW - 60 * MIN;
+    let ask = || match world.now.replace(back) {
+        NOW => Ok(Answer::NotKnown("lost")),
+        _ => Ok(Answer::Mine),
+    };
+    assert!(claim(&world, &ask));
+    assert_eq!(world.now.get(), back, "the second time is right after the first");
 }

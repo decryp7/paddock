@@ -12,17 +12,20 @@ use std::path::Path;
 pub const FILE: &str = ".claude/settings.local.json";
 /// The one that all share. An entry that stands in both runs once.
 const SHARED: &str = ".claude/settings.json";
-/// What a person types to switch it on. The file may hold secrets, so the new one is for its owner alone; and only a whole one takes its place.
-pub const ON: &str = "(umask 077; ./dev next settings > .claude/new.json) && mv .claude/new.json .claude/settings.local.json";
+/// What a person types to switch it on. The file may hold secrets, so the new one is for its owner alone,
+/// also when an older try left one; and only a whole one takes its place.
+pub const ON: &str =
+    "(umask 077; rm -f .claude/new.json; ./dev next settings > .claude/new.json) && mv .claude/new.json .claude/settings.local.json";
 
 /// An entry with this in its command is ours, also one of an older version.
 const OURS: &str = "/dev next hook";
-/// Longer than the watcher runs, so that it ends by itself: one that Claude Code ends says nothing.
-const A_DAY: u32 = 86_400;
-/// The other two only write one line, but first `./dev` may wait an hour for another run that builds the tool, then build it, and the hook may
-/// wait for the place ([`super::folder::HOOK_WAITS`]). By itself Claude Code gives `Interrupt` 30 seconds, and an Esc that nobody noted
-/// would be answered with a wake-up.
-const TWO_HOURS: u32 = 7_200;
+/// Seconds, from the start of the line. More than a build, the asking for the place and the watch take together, so that the watcher ends by
+/// itself: one that Claude Code ends says nothing. While the computer sleeps, only the clock of Claude Code decides.
+const WATCH: u32 = 100_000;
+/// The other two only write one line, but first `./dev` may wait an hour each for two other runs that build the tool, then build it, and the hook
+/// may wait for the place ([`super::folder::HOOK_WAITS`]). By itself Claude Code gives `Interrupt` 30 seconds, and an Esc that nobody noted
+/// would be answered with a wake-up. For `StopFailure` it keeps no time, because that one runs in the background.
+const NOTE: u32 = 14_400;
 
 /// The events with our entry in each. Claude Code ignores how a hook of the last two ends, so only the first one can wake. A prompt can follow
 /// while the one of `Interrupt` runs; the page doesn't say so of `StopFailure`, so that one runs in the background.
@@ -35,9 +38,9 @@ fn entries() -> [(&'static str, Value); 3] {
         entry
     };
     [
-        ("Stop", command(json!({"asyncRewake": true, "timeout": A_DAY}))),
-        ("StopFailure", command(json!({"async": true, "timeout": TWO_HOURS}))),
-        ("Interrupt", command(json!({"timeout": TWO_HOURS}))),
+        ("Stop", command(json!({"asyncRewake": true, "timeout": WATCH}))),
+        ("StopFailure", command(json!({"async": true, "timeout": NOTE}))),
+        ("Interrupt", command(json!({"timeout": NOTE}))),
     ]
 }
 
@@ -54,12 +57,19 @@ pub enum Stands {
 
 /// The settings of one file, whole.
 #[derive(Debug, Clone)]
-pub struct Whole(Map<String, Value>);
+pub struct Whole {
+    all: Map<String, Value>,
+    /// Why it can't be written again.
+    lossy: Option<String>,
+}
 
 impl Whole {
     /// Those of a person who has no such file yet.
     pub fn empty() -> Whole {
-        Whole(Map::new())
+        Whole {
+            all: Map::new(),
+            lossy: None,
+        }
     }
 
     /// Reads the text of the file.
@@ -68,7 +78,7 @@ impl Whole {
     /// It is damaged. Its words are not repeated: they can hold a secret.
     pub fn parse(text: &str) -> Result<Whole, String> {
         match serde_json::from_str(text) {
-            Ok(Value::Object(all)) => Ok(Whole(all)),
+            Ok(Value::Object(all)) => Ok(Whole { all, lossy: lossy(text) }),
             Ok(_) => Err("it holds something else than settings".into()),
             Err(e) => Err(format!("it is damaged at line {}, column {}", e.line(), e.column())),
         }
@@ -76,13 +86,13 @@ impl Whole {
 
     /// Whether the person switched off every hook in this file.
     pub fn all_off(&self) -> bool {
-        self.0.get("disableAllHooks") == Some(&Value::Bool(true))
+        self.all.get("disableAllHooks") == Some(&Value::Bool(true))
     }
 
     /// What stands there of our entries.
     pub fn stands(&self) -> Stands {
         let found = |event: &str| -> Vec<&Value> {
-            let groups = self.0.get("hooks").and_then(|h| h.get(event)).and_then(Value::as_array);
+            let groups = self.all.get("hooks").and_then(|h| h.get(event)).and_then(Value::as_array);
             let hooks = groups.into_iter().flatten().filter_map(|g| g.get("hooks")?.as_array());
             hooks.flatten().filter(|h| ours(h)).collect()
         };
@@ -99,27 +109,29 @@ impl Whole {
     /// The same with our three entries, each once.
     ///
     /// # Errors
-    /// The hooks have another form than the one known here.
+    /// The hooks have another form than the one known here, or a number would come back changed.
     pub fn with(self) -> Result<Whole, String> {
+        self.comes_back()?;
         if self.stands() == Stands::All {
             return Ok(self);
         }
-        let Whole(mut all) = self.without()?;
-        let hooks = all.entry("hooks").or_insert_with(|| json!({}));
+        let mut whole = self.without()?;
+        let hooks = whole.all.entry("hooks").or_insert_with(|| json!({}));
         for (event, entry) in entries() {
             let groups = hooks.as_object_mut().map(|h| h.entry(event).or_insert_with(|| json!([])));
             let groups = groups.and_then(Value::as_array_mut).ok_or_else(|| odd(event))?;
             groups.push(json!({"hooks": [entry]}));
         }
-        Ok(Whole(all))
+        Ok(whole)
     }
 
     /// The same without our entries. What only held them goes with them.
     ///
     /// # Errors
-    /// The hooks have another form than the one known here.
+    /// The hooks have another form than the one known here, or a number would come back changed.
     pub fn without(mut self) -> Result<Whole, String> {
-        let Some(hooks) = self.0.get_mut("hooks") else {
+        self.comes_back()?;
+        let Some(hooks) = self.all.get_mut("hooks") else {
             return Ok(self);
         };
         let hooks = hooks.as_object_mut().ok_or("`hooks` has another form than the one known here")?;
@@ -143,15 +155,49 @@ impl Whole {
             }
         }
         if taken && hooks.is_empty() {
-            self.0.shift_remove("hooks");
+            self.all.shift_remove("hooks");
         }
         Ok(self)
     }
 
+    fn comes_back(&self) -> Result<(), String> {
+        self.lossy.clone().map_or(Ok(()), Err)
+    }
+
     /// As a file.
     pub fn text(&self) -> String {
-        format!("{:#}\n", Value::Object(self.0.clone()))
+        format!("{:#}\n", Value::Object(self.all.clone()))
     }
+}
+
+/// Where the first number of `text`, which is JSON, stands that would come back in another form, such as one of 25 digits; `None`: none would.
+fn lossy(text: &str) -> Option<String> {
+    let (mut in_text, mut escaped, mut number) = (false, false, String::new());
+    let (mut line, mut column) = (1, 0);
+    for c in text.chars().chain(['\n']) {
+        if !in_text && matches!(c, '0'..='9' | '+' | '-' | '.' | 'e' | 'E') {
+            // The `e` of `true` and `false` begins no number.
+            if !number.is_empty() || matches!(c, '0'..='9' | '-') {
+                number.push(c);
+            }
+        } else if !number.is_empty() {
+            let again = serde_json::from_str::<Value>(&number).map(|n| n.to_string());
+            if !again.is_ok_and(|again| again == number) {
+                return Some(format!(
+                    "the number that ends at line {line}, column {column} would not come back as it stands there"
+                ));
+            }
+            number.clear();
+        }
+        (in_text, escaped) = match c {
+            _ if escaped => (in_text, false),
+            '\\' => (in_text, in_text),
+            '"' => (!in_text, false),
+            _ => (in_text, false),
+        };
+        (line, column) = if c == '\n' { (line + 1, 0) } else { (line, column + 1) };
+    }
+    None
 }
 
 fn odd(event: &str) -> String {

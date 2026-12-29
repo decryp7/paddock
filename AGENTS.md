@@ -62,7 +62,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   the rules that always hold, or say why it has to wait. Then look at what no program sees: idle helpers, a part without a reviewer, a red run without somebody on it, the next plan.
   A wake-up is no approval: no release, no delete, no switch, no answer in the user's name; a question that is open stays open. If nothing is to do, end in one line. When you begin
   coordinating work, run `./dev next --here`, so that your session is the one that is watched. Keep one half-hourly prompt of your own that runs `./dev next`:
-  after a turn that ended with an error nothing starts the watcher. The user switches the watcher on and off in a terminal of their own, never an agent:
+  after a turn that ended with an error nothing starts the watcher. It and a check-in can both wake you within one half hour; that is meant so. The user switches the watcher on and off in a terminal of their own, never an agent:
   [docs/dev-setup.md](docs/dev-setup.md#the-watcher-that-wakes-a-session).
 - **Command rules for agents: one file, one program (1554).** [.agent-commands.toml](.agent-commands.toml) says which commands an agent must not run, and what to do instead. The rules hold
   from the copy in the common git folder, taken from `origin/main`; a change on a branch changes nothing until it has landed. `run rules status` shows what holds and what nobody sees. A new

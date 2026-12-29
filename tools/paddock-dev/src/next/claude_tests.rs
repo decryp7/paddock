@@ -77,6 +77,7 @@ fn a_person_and_the_limit_stop_the_wake_ups_and_other_ends_do_not() {
         ("Interrupt", r#""source": "session""#, Happened::Failed),
         ("Interrupt", r#""source": "system""#, Happened::Failed),
         ("Interrupt", r#""source": "moon""#, Happened::Paused(Pause::Stopped)),
+        ("Interrupt", r#""source": 7"#, Happened::Paused(Pause::Stopped)),
         ("Interrupt", r#""reason": "stop""#, Happened::Paused(Pause::Stopped)),
     ];
     for (event, more, expected) in rows {
