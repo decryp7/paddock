@@ -771,7 +771,7 @@ pub struct Used {
     pub cpu_ms: Reading<u64>,
     /// The sum of the looks in which nothing moved: no output, processor time, reading or writing.
     pub idle_ms: Reading<u64>,
-    /// The most memory held at one look.
+    /// The most memory held at one look, never 0.
     pub peak_bytes: Reading<u64>,
     /// Bytes read.
     pub read_bytes: Reading<u64>,
@@ -1304,7 +1304,10 @@ impl End {
             used: Used {
                 cpu_ms: k.reading("CpuMs")?,
                 idle_ms: k.reading("IdleMs")?,
-                peak_bytes: k.reading("PeakBytes")?,
+                // A 0 is from before 30 December 2026, for a program that had ended before the first look: nobody read it.
+                peak_bytes: k
+                    .reading("PeakBytes")?
+                    .and_then(|bytes| (bytes > 0).then_some(bytes).ok_or(Unread::Failed)),
                 read_bytes: k.reading("ReadBytes")?,
                 written_bytes: k.reading("WrittenBytes")?,
                 output_bytes: k.reading("OutputBytes")?,

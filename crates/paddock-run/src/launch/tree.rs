@@ -126,24 +126,28 @@ impl Sums {
         }
     }
 
-    /// Takes one look. `None` for what could not be read of the program itself. `memory` is that of all below it too: one with a part missing
-    /// counts as not measured, and what it saw was used, so it counts for the peak. `whole`: everything that belongs to `now` was read. What
+    /// Takes one look. `None` for what could not be read of the program itself. `sum` is it and all below it: one with a part missing counts as
+    /// not measured, and what it saw was used, so it counts for the peak. `held`: the program's own memory was read; one that has ended and
+    /// was not collected yet has none, and nothing is missing then. `whole`: everything that belongs to `now` was read. What
     /// the look is worth to a judge comes back: `None` when it saw only a part and nothing of that part moved, because then nobody knows
     /// whether something did.
     fn take(
         &mut self,
         now: Option<Work>,
         whole: bool,
-        memory: Option<&Sum>,
+        sum: &Sum,
+        held: bool,
         output: u64,
         passed: Duration,
     ) -> Option<Progress> {
         self.looks += 1;
-        if now.is_none() || memory.is_none_or(|m| m.partly) {
+        if now.is_none() || sum.partly {
             self.not_measured += 1;
         }
-        self.peak = self.peak.max(memory.map_or(0, |m| m.bytes));
-        self.read.2 |= memory.is_some();
+        if held {
+            self.peak = self.peak.max(sum.bytes);
+            self.read.2 = true;
+        }
         let (moved, used) = self.moves(now, whole, output);
         if !moved && used.is_some() {
             self.idle_ms = self.idle_ms.saturating_add(ms(passed));
@@ -406,7 +410,7 @@ impl<'a> Tree<'a> {
                 }
                 // Nothing of it was seen: the look is one in which it was not measured, and its numbers are not whole.
                 if let Some(k) = self.known.get_mut(&id) {
-                    k.sums.take(None, false, None, 0, seen);
+                    k.sums.take(None, false, &Sum::default(), false, 0, seen);
                 }
                 continue;
             }
@@ -429,7 +433,7 @@ impl<'a> Tree<'a> {
             };
             let sum = sums.get(&r.id).copied().unwrap_or_default();
             let work = r.sample.map(|_| sum.work);
-            k.sums.take(work, true, r.memory.map(|_| &sum), 0, seen);
+            k.sums.take(work, true, &sum, r.memory.is_some(), 0, seen);
             // Again at the second look: a shell or a starter may have become its program meanwhile.
             if k.sums.looks <= 2 {
                 k.name = (self.name)(r.id).or(k.name.take());
@@ -444,7 +448,8 @@ impl<'a> Tree<'a> {
         let used = self.step.take(
             own.and_then(|r| r.sample).map(|_| whole.work),
             self.unsure.is_empty() && counted,
-            own.and_then(|r| r.memory).map(|_| &whole),
+            &whole,
+            own.is_some_and(|r| r.memory.is_some()),
             look.output,
             seen,
         );

@@ -1418,6 +1418,22 @@ fn the_longest_line_is_shorter_than_a_line_may_be() {
     );
 }
 
+/// Until 30 December 2026 a program that had ended before the first look was written down with 0 bytes. No program uses none.
+#[test]
+fn a_most_memory_of_0_was_not_read() {
+    let peak = |bytes: u64| {
+        let n = LINUX.lines().position(|l| l.contains("PeakBytes")).unwrap();
+        let text = changed(LINUX, n, |o| {
+            drop(o.insert("PeakBytes".into(), json!(bytes)))
+        });
+        match Line::parse(text.as_bytes()).unwrap().event {
+            Event::ProgramEnd(end) | Event::StepEnd(end) => end.used.peak_bytes,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!((peak(0), peak(1)), (Err(Unread::Failed), Ok(1)));
+}
+
 #[test]
 fn an_end_is_never_longer_than_the_room_its_start_kept() {
     let mut place = Line::parse(LINUX.lines().nth(1).unwrap().as_bytes()).unwrap();
@@ -1581,7 +1597,7 @@ proptest! {
         r in proptest::array::uniform7(reading()), sign in proptest::sample::select(Sign::ALL), n in proptest::array::uniform5(any::<u64>()),
     ) {
         let used = Used {
-            cpu_ms: r[0], idle_ms: r[1], peak_bytes: r[2], read_bytes: r[3], written_bytes: r[4], output_bytes: r[5],
+            cpu_ms: r[0], idle_ms: r[1], peak_bytes: r[2].map(|b| b.max(1)), read_bytes: r[3], written_bytes: r[4], output_bytes: r[5],
             longest_quiet_ms: r[6], last_sign: Ok(sign),
         };
         let judge = Judge { found: Ok(Judged::Silence), due: n[0], looks: n[1], not_measured: n[2] };
