@@ -249,7 +249,7 @@ object!(Job {
     waits = "waits",
     last_line = "lastLine",
 });
-object!(LastLine { at = "at", text = "text" });
+object!(LastLine { at = "at", text = "text", cut = "cut" });
 object!(Machine { name = "name", labels = "labels" });
 object!(Step { name = "name", outcome = "outcome", started = "started", ended = "ended" });
 object!(Wait { from = "from", to = "to", what = "what", held_by = "heldBy" });

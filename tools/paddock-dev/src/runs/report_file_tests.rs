@@ -38,6 +38,7 @@ fn everything() -> Report {
     first.last_line = Ok(Some(LastLine {
         at: -5,
         text: "  the end".into(),
+        cut: Some("a test run did not end".into()),
     }));
     let holders = [
         Ok(Holder::Job(JobAt(3))),

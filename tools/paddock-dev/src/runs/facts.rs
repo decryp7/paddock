@@ -71,6 +71,8 @@ pub(super) struct Digest {
     pub did: Vec<Did>,
     /// Its last line.
     pub last: Option<(Micros, String)>,
+    /// Why it is not whole, when it shows that.
+    pub cut: Option<String>,
     /// Its tests that could not look.
     pub blinds: Blinds,
     /// How many tests its test runs ran and left out; `None` when no test run has a sum.
@@ -100,6 +102,7 @@ pub(super) fn digest(log: &str, job: &JobTimes, kinds: &Kinds) -> Digest {
         waits: dev_waits::waits(&lines, end),
         did: dev_waits::did(&lines),
         last: lines.iter().rev().find(|(at, l)| *at > 0 && !l.trim().is_empty()).cloned(),
+        cut: crate::ci_runs::logfind::read(log).broken,
         blinds: blinds(log),
         tests,
     }
@@ -322,10 +325,12 @@ impl<'a> Facts<'a> {
             steps: self.steps(i),
             waits: self.waits(i),
             last_line: self.of_log(i).map(|d| {
-                let last = d.and_then(|d| d.last.as_ref());
-                last.map(|(at, text)| LastLine {
+                let d = d?;
+                let (at, text) = d.last.as_ref()?;
+                Some(LastLine {
                     at: *at,
                     text: log_text(&self.raw.secrets, text),
+                    cut: d.cut.as_ref().map(|why| log_text(&self.raw.secrets, why)),
                 })
             }),
             outcome,

@@ -285,6 +285,9 @@ pub struct LastLine {
     pub at: Micros,
     /// What it says.
     pub text: Shown,
+    /// Why the log is not whole: a test runner began in it and did not end, or its counts name more tests than the log does. `None` when
+    /// nothing in the log says so.
+    pub cut: Option<Shown>,
 }
 
 /// A machine that takes jobs.
