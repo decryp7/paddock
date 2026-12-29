@@ -1322,9 +1322,42 @@ fn the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only() {
     );
 }
 
+/// A repository of the test's own with one commit on `main`: the files of this one that the command reads at the branch's tip. The real
+/// checkout's HEAD would do only while the branch under test isn't a red proof, which the command refuses.
+fn own_repo() -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    let mut files = vec![REGISTER.to_string(), crate::active_apps::FILE.to_string()];
+    for (folder, file) in [("apps", "/paddock.ci.json"), (".gitea/workflows", "")] {
+        let names = std::fs::read_dir(repo_root().join(folder)).unwrap();
+        files.extend(names.map(|e| format!("{folder}/{}{file}", e.unwrap().file_name().to_str().unwrap())));
+    }
+    for file in &files {
+        // An app without a contract (a demo) is a folder without that file.
+        let Some(text) = Checkout(repo_root()).read(file).unwrap() else {
+            continue;
+        };
+        std::fs::create_dir_all(d.path().join(file).parent().unwrap()).unwrap();
+        std::fs::write(d.path().join(file), text).unwrap();
+    }
+    let who = [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+    ];
+    for args in [&["init", "-q", "-b", "main"][..], &["add", "-A"], &["commit", "-qm", "chore: base"]] {
+        let out = crate::git_env::git().args(who).args(args).current_dir(d.path()).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    d
+}
+
 pub(super) fn cli(args: &[&str]) -> (i32, String, String) {
+    let repo = own_repo();
     let mut full: Vec<String> = ["ci", "rule54", "--root"].iter().map(|s| s.to_string()).collect();
-    full.push(repo_root().to_str().unwrap().to_string());
+    full.push(repo.path().to_str().unwrap().to_string());
     full.extend(args.iter().map(|s| s.to_string()));
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = crate::run(&full, &mut out, &mut err);
