@@ -7,9 +7,9 @@
 //! - A new section needs no new [`FORM`]; a changed one does.
 
 use super::report::{
-    Asked, Blind, BusyShare, CacheUse, Cause, Chain, Counted, Curve, Error, FailedTest, Failure, Gap, Here, Holder, Job, JobAt, JobLoad,
-    Kind, LandingEnd, LastLine, LeftOut, Link, Load, Machine, MachineFault, Moment, NotMeasured, OtherWork, Outcome, Program, Quiet,
-    Repeat, Report, Round, Run, Share, Step, Tests, Time, TimePart, ToDo, Tools, Used, Wait, WaitedFor, Warned,
+    Asked, Before, Blind, BlindTest, BusyShare, CacheUse, Cause, Chain, Counted, Curve, Error, FailedTest, Failure, Gap, Here, Holder, Job,
+    JobAt, JobLoad, Kind, LandingEnd, LastLine, LeftOut, Link, Load, Machine, MachineFault, Moment, NotMeasured, OtherWork, Outcome,
+    Program, Quiet, Repeat, Report, Round, Run, Share, Step, Tests, Time, TimePart, ToDo, Tools, Used, Wait, WaitedFor, Warned,
 };
 use crate::ci_runs::role::Role;
 use crate::shown::{Known, Shown, log_text};
@@ -37,13 +37,85 @@ pub fn write(report: &Report) -> String {
 
 /// The report in the file `text`, or why it can't be read.
 pub fn read(text: &str) -> Result<Report, String> {
+    Report::take(&parsed(text)?)
+}
+
+/// What an earlier run's file says of the tests that could not look.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ran {
+    /// The jobs that ran.
+    pub jobs: Vec<RanJob>,
+    /// The log of each of them was read.
+    pub every_log: bool,
+}
+
+/// A job of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RanJob {
+    /// Its name.
+    pub name: Shown,
+    /// What it asked of its machine; empty when that is not known.
+    pub labels: Vec<Shown>,
+    /// Its tests that could not look.
+    pub blind: Vec<Shown>,
+    /// There may be more of these.
+    pub maybe_more: bool,
+}
+
+/// [`Ran`] from the file `text`. Only the fields that it needs are read, so a file that was written before another part of the report changed
+/// says it too.
+pub fn ran(text: &str) -> Result<Ran, String> {
+    struct Blinds(JobAt, Vec<Shown>, bool);
+    impl Filed for Blinds {
+        fn put(&self) -> Value {
+            Value::Null
+        }
+        fn take(from: &Value) -> Result<Self, String> {
+            let tests: Vec<Value> = field(from, "tests")?;
+            let tests = tests.iter().map(|t| field(t, "what")).collect::<Result<_, _>>()?;
+            Ok(Blinds(
+                field(from, "job")?,
+                tests,
+                !field::<Vec<Shown>>(from, "maybeMore")?.is_empty(),
+            ))
+        }
+    }
+    let all = parsed(text)?;
+    let listed: Vec<Value> = field(&all, "jobs")?;
+    let not_measured: Value = field(&all, "notMeasured")?;
+    let logs: Share = field(&not_measured, "logs")?;
+    let mut blind: Vec<Blinds> = field(&not_measured, "couldNotLook")?;
+    let mut jobs = Vec::new();
+    for (i, job) in listed.iter().enumerate() {
+        let (own, others) = blind.into_iter().partition(|b| b.0 == JobAt(i));
+        blind = others;
+        let own: Vec<Blinds> = own;
+        if matches!(field(job, "outcome")?, Outcome::DidNotRun(_) | Outcome::Open) {
+            continue;
+        }
+        let machine: Known<Option<Machine>> = field(job, "machine")?;
+        jobs.push(RanJob {
+            name: field(job, "name")?,
+            // conformance: dropped-error — empty is the word for "not known" here
+            labels: machine.ok().flatten().map(|m| m.labels).unwrap_or_default(),
+            maybe_more: own.iter().any(|b| b.2),
+            blind: own.into_iter().flat_map(|b| b.1).collect(),
+        });
+    }
+    Ok(Ran {
+        jobs,
+        every_log: logs.read == logs.of,
+    })
+}
+
+fn parsed(text: &str) -> Result<Value, String> {
     if text.len() > MOST {
         return Err(format!("it has {} bytes, and no file of ours has more than {MOST}", text.len()));
     }
     // says-none: the text was read, and this is what the parser says of it
     let all: Value = serde_json::from_str(text).map_err(|e| format!("it is no JSON: {e}"))?;
     match all["form"].as_u64() {
-        Some(FORM) => Report::take(&all),
+        Some(FORM) => Ok(all),
         Some(other) => Err(format!("it has the form {other}, and this version of the tool reads only {FORM}")),
         None => Err("it does not say in which form it is written".into()),
     }
@@ -92,6 +164,15 @@ macro_rules! numbers {
     )+ };
 }
 numbers!(u32, u64, usize, i64);
+
+impl Filed for Value {
+    fn put(&self) -> Value {
+        self.clone()
+    }
+    fn take(from: &Value) -> Result<Self, String> {
+        Ok(from.clone())
+    }
+}
 
 impl Filed for bool {
     fn put(&self) -> Value {
@@ -290,6 +371,8 @@ object!(Moment {
 });
 object!(NotMeasured { blind = "couldNotLook", left_out = "leftOut", gaps = "gaps", logs = "logs", records = "records", unrecorded = "keepNoRecord" });
 object!(Blind { job = "job", tests = "tests", maybe_more = "maybeMore" });
+object!(BlindTest { what = "what", why = "why", before = "before" });
+choice!(Before {} { Also(u64) = "alsoIn", NotNamed(u64) = "notNamedIn" });
 object!(LeftOut { job = "job", tests = "tests" });
 object!(Counted { ran = "ran", left_out = "leftOut" });
 object!(Gap { what = "what", why = "why" });

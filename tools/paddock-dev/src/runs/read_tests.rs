@@ -951,3 +951,84 @@ fn the_warnings_of_the_logs_are_in_the_report() {
         [("the image is old", 1, false, vec![94593]), (gone.as_str(), 2, true, vec![94593])]
     );
 }
+
+/// A landing is compared with the newest earlier landing whose page tells: the usual tests that can't look leave it a good run.
+#[test]
+fn the_sign_of_a_landing_changes_only_with_its_tests() {
+    use super::report::Before;
+    let own: Value = serde_json::from_str(&std::fs::read_to_string(folder(PASSED).join(format!("run-{PASSED}.json"))).unwrap()).unwrap();
+    let landing = own["display_title"].as_str().unwrap();
+    assert!(landing.ends_with(".landing]"), "control: {landing}");
+    let file = |run: u64| format!("{SERVER}/example/paddock/actions/runs/{run}/artifacts/run-page.json");
+    let green = format!("{API}/actions/workflows/ci.yml/runs?status=success&limit=50&page=1");
+    let listed = |runs: &[(u64, &str)]| {
+        let mut f = server(PASSED, |_| {});
+        let one = |(id, title): &(u64, &str)| {
+            let mut run = own.clone();
+            (run["id"], run["display_title"]) = (json!(id), json!(title));
+            run
+        };
+        let all: Vec<Value> = runs.iter().map(one).collect();
+        f.json(&green, json!({"total_count": all.len(), "workflow_runs": all}));
+        f
+    };
+    let before = |r: &Report| {
+        let all = r.not_measured.as_ref().unwrap().blind.iter().flat_map(|b| &b.tests);
+        all.map(|t| t.before.clone()).collect::<Vec<_>>()
+    };
+    let runs = [
+        (PASSED + 9, landing),
+        (PASSED - 1, "a push"),
+        (PASSED - 2, landing),
+        (PASSED - 3, landing),
+    ];
+    let mut f = listed(&runs);
+    let first = ask(&mut f, PASSED);
+    assert_eq!(before(&first), vec![Err("no earlier run has a page yet".into()); 3]);
+    assert!(matches!(first.outcome(), RunOutcome::PassedBut { blind: 3, .. }));
+
+    let mut f = listed(&runs);
+    f.zip(&file(PASSED - 2), super::report_file::write(&first).into_bytes());
+    let second = ask(&mut f, PASSED);
+    assert_eq!(before(&second), vec![Ok(Before::Also(PASSED - 2)); 3]);
+    assert_eq!(second.outcome(), RunOutcome::Passed);
+    let asked: Vec<&String> = f.requested().iter().filter(|u| u.ends_with("run-page.json")).collect();
+    assert_eq!(asked, [&file(PASSED - 2)], "only landings before it, and no more than are needed");
+
+    // One of the three is not named there.
+    let mut fewer = first;
+    let of = fewer.not_measured.as_mut().unwrap();
+    of.blind.iter_mut().find(|b| b.tests.len() == 2).unwrap().tests.pop();
+    let mut f = listed(&runs);
+    f.zip(&file(PASSED - 2), super::report_file::write(&fewer).into_bytes());
+    let third = ask(&mut f, PASSED);
+    assert_eq!(before(&third).iter().filter(|b| **b == Ok(Before::NotNamed(PASSED - 2))).count(), 1);
+    assert!(matches!(third.outcome(), RunOutcome::PassedBut { blind: 1, .. }));
+
+    let mut f = server(PASSED, |_| {});
+    f.error(&green, "HTTP 502");
+    let why = before(&ask(&mut f, PASSED));
+    assert_eq!(why, vec![Err("the earlier runs can't be read: HTTP 502".into()); 3]);
+
+    // A nightly is one of main, and is looked at beside the last nightly, however many landings were between them.
+    let mut f = Fake::default();
+    let of = |id: u64, event: &str| {
+        let mut run = own.clone();
+        (run["id"], run["event"]) = (json!(id), json!(event));
+        run
+    };
+    let all = [of(8, "workflow_dispatch"), of(7, "schedule"), of(6, "schedule")];
+    f.json(&green, json!({"total_count": 3, "workflow_runs": all}));
+    let nightly = {
+        let mut one = Fake::default();
+        one.json(&format!("{API}/actions/runs/9"), of(9, "schedule"));
+        Client::new(&mut one, SERVER, "example/paddock", "t").run(9).unwrap().unwrap()
+    };
+    let test = super::before::Asked {
+        test: "t".into(),
+        job: "setup".into(),
+        labels: Vec::new(),
+    };
+    let seen = super::before::read(&mut Client::new(&mut f, SERVER, "example/paddock", "t"), &nightly, &[test]).unwrap();
+    assert_eq!(seen.iter().map(|e| e.run).collect::<Vec<_>>(), [7, 6]);
+}

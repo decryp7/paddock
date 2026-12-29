@@ -381,6 +381,8 @@ pub fn is_page_job(name: &str) -> bool {
 const TOGETHER: u64 = 8;
 /// The most pages a window may have: 10,000 jobs. A longer one is refused, never cut.
 const MAX_PAGES: u64 = 200;
+/// How many pages of green runs [`Client::green_before`] looks through.
+const GREEN_PAGES: u32 = 4;
 /// How often a list that changes while it is read is read: a run is made every few minutes, a read takes seconds.
 const READS: usize = 3;
 /// The most items the server puts on a page.
@@ -721,6 +723,36 @@ impl<'a> Client<'a> {
         Ok(raw.iter().map(RunInfo::from_json).collect())
     }
 
+    /// The green runs of the workflow file `workflow` that the server numbered before `run`, the newest first, at most `most` of them. It looks
+    /// through the newest [`GREEN_PAGES`] pages; a run that is older than they reach is an error, never "none".
+    pub fn green_before(&mut self, workflow: &str, run: u64, most: usize) -> Result<Vec<RunInfo>, String> {
+        let mut found = Vec::new();
+        for page in 1..=GREEN_PAGES {
+            let url = format!(
+                "{}/workflows/{}/runs?status=success&limit={PAGE}&page={page}",
+                self.api(),
+                encode_path(workflow)
+            );
+            let body = self.retry(|c| c.http.get_json(&url, &c.token))?;
+            let runs = RunsPage::from_json(&body.ok_or_else(|| format!("the server has no workflow {workflow}"))?)?.runs;
+            let last = (runs.len() as u64) < PAGE;
+            // The server's word on each run counts, not that it was asked for these alone. A run that comes in moves the others to the next page.
+            let green = |r: &RunInfo| r.id < run && r.status == "completed" && r.conclusion == "success" && r.workflow() == workflow;
+            for r in runs.into_iter().filter(green) {
+                if found.len() < most && found.iter().all(|f: &RunInfo| f.id != r.id) {
+                    found.push(r);
+                }
+            }
+            if last || found.len() == most {
+                return Ok(found);
+            }
+        }
+        Err(format!(
+            "only the newest {} green runs of {workflow} are looked through",
+            u64::from(GREEN_PAGES) * PAGE
+        ))
+    }
+
     /// Every run whose state is `status` (`in_progress`, `queued`...), the newest first.
     pub fn runs_in(&mut self, status: &str) -> Result<Vec<RunInfo>, String> {
         let raw = self.whole(&List {
@@ -920,6 +952,13 @@ impl<'a> Client<'a> {
     pub fn artifact_zip(&mut self, id: u64, max_bytes: u64) -> Result<Option<Vec<u8>>, String> {
         let url = format!("{}/artifacts/{id}/zip", self.api());
         self.retry(|c| c.http.get_bytes(&url, &c.token, max_bytes))
+    }
+
+    /// The file `name` that a job of `run` sent as it is ([`super::artifact_upload`]), at most `most` bytes; `Ok(None)` when the run has none.
+    pub fn run_file(&mut self, run: u64, name: &str, most: u64) -> Result<Option<Vec<u8>>, String> {
+        let server = self.server.trim_end_matches('/');
+        let url = format!("{server}/{}/actions/runs/{run}/artifacts/{}", self.repo, encode_path(name));
+        self.retry(|c| c.http.get_bytes(&url, &c.token, most))
     }
 
     /// The jobs of a run's last attempt, all of them or an error; `Ok(None)` when the server has no job list (404), which is not the same as a

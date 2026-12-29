@@ -1,6 +1,6 @@
 //! What nobody looked at, and what could not be read. It never gets shorter without a word: what does not fit is counted.
 
-use super::super::report::{Blind, Gap, JobAt, NotMeasured, Report, Share, could_not_check, look};
+use super::super::report::{Before, Blind, BlindTest, Gap, JobAt, NotMeasured, Report, Share, could_not_check, look};
 use super::{breakable, folded, known, list, not_known, paragraph, with, words};
 use crate::shown::{count, number, said};
 use devkit_roadmap::Html;
@@ -82,11 +82,20 @@ fn blind_job(name: Html, b: &Blind, lines: usize) -> Html {
                 if b.tests.len() == 1 { "It counts" } else { "They count" }
             )),
         ]));
-        out.push(some(b.tests.iter().map(gap).collect(), "Which, and why", lines));
+        out.push(some(b.tests.iter().map(blind_test).collect(), "Which, and why", lines));
     }
     let more = |why| paragraph([name.clone(), words(": there may be more of these tests: "), said(why)]);
     out.push(b.maybe_more.iter().map(more).collect::<Html>());
     out
+}
+
+fn blind_test(t: &BlindTest) -> Html {
+    let before = match &t.before {
+        Ok(Before::Also(run)) => words(format!(" (It could not in run {run} either.)")),
+        Ok(Before::NotNamed(run)) => words(format!(" (Run {run} does not name it.)")),
+        Err(why) => [words(" (Whether it could before is "), not_known(why), words(".)")].into(),
+    };
+    [breakable(&t.what), words(": "), said(&t.why), before].into()
 }
 
 fn gap(g: &Gap) -> Html {

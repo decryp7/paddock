@@ -212,6 +212,12 @@ fn the_head_says_how_much_came_from_the_cache() {
             "of what 1 job could take from the compile cache came from it; of 1 job it is not known".into()
         ))
     );
+    let lost = Used {
+        cache: Err("the job kept no numbers of it".into()),
+        ..a_did()
+    };
+    let (_, of) = said(vec![with(5, 5), Ok(lost)]).unwrap();
+    assert!(of.ends_with("; of 1 job it is not known"), "{of}");
     assert_eq!(said(vec![with(0, 0)]), None, "nobody asked it");
     let mut r = a_run(load(Vec::new()));
     r.load = Err("not in this report".into());
