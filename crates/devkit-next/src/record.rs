@@ -53,6 +53,20 @@ impl Record {
         kept::write(self)
     }
 
+    /// The record after somebody was woken at `now` only so that the watch goes on. It counts for the pause, and nothing was said.
+    #[must_use]
+    pub fn renewed(self, now: i64) -> Record {
+        Record {
+            woken: Some(now),
+            ..self
+        }
+    }
+
+    /// When the last check-in was, or the first look; `None`: there was no look yet.
+    pub fn checked_in(&self) -> Option<i64> {
+        self.checked_in
+    }
+
     /// The record after a look at `now`. A time after now becomes now: the clock was set back.
     ///
     /// It keeps what stands there and what was said so short a while ago that it may not be said again. So nothing has to happen before a
@@ -110,10 +124,5 @@ impl Record {
     /// When somebody was woken last.
     pub(crate) fn woken(&self) -> Option<i64> {
         self.woken
-    }
-
-    /// The last check-in, or the first look.
-    pub(crate) fn checked_in(&self) -> Option<i64> {
-        self.checked_in
     }
 }

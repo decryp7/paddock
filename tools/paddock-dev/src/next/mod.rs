@@ -408,3 +408,4 @@ pub mod claude;
 pub mod folder;
 #[cfg(test)]
 mod tests;
+pub mod watch;

@@ -13,6 +13,24 @@ const WHOLE: Machine = Machine {
     ..REAL
 };
 
+impl Folder {
+    /// A folder whose processes all run, for the tests of the watcher.
+    pub(crate) fn for_test(dir: &Path) -> Folder {
+        Folder {
+            dir: dir.to_path_buf(),
+            machine: Machine {
+                presence: |_| Presence::Running,
+                ..WHOLE
+            },
+        }
+    }
+
+    /// Another program writes something else into the place.
+    pub(crate) fn damage_for_test(&self) {
+        std::fs::write(self.dir.join(PLACE), "{").unwrap();
+    }
+}
+
 fn folder_in(dir: &tempfile::TempDir, machine: Machine) -> Folder {
     let dir = dir.path().join("next");
     std::fs::create_dir_all(&dir).unwrap();

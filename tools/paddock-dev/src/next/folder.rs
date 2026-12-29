@@ -260,6 +260,15 @@ impl Watch<'_> {
         });
         said.unwrap_or_else(|why| (outcome(due(judged, None, every, began, now).0), Some(why)))
     }
+
+    /// Notes that the session is woken at `now` only so that the watch goes on.
+    ///
+    /// # Errors
+    /// The record can't be read or written.
+    pub fn renewed(&self, now: i64) -> Result<(), String> {
+        let (record, _) = self.folder.record()?;
+        self.folder.write(RECORD, &record.renewed(now).render()?)
+    }
 }
 
 /// The answer to the question whether the session may be woken; `None`: nothing is due, so nobody asks.
