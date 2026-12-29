@@ -37,7 +37,12 @@ pub struct Group {
 /// had no line of it yet, which happens with short programs on every system.
 const MORE_THAN_THE_STEP: &str = "together more than the whole step used, so the record counts some of them twice";
 
+/// Why a group has no processor time when one of its programs went on after the one of its name that started it: the system adds a program's time
+/// to its parent's only when it ends first, and the record does not say how much came later.
+const OUTLIVED: &str = "one of them went on after the one of its name that had started it, so the sum would be too low";
+
 /// Why nothing is known of a job whose record names no step.
+// says-none: the record was read whole, and it names none
 pub(super) const NO_STEP: &str = "no step of it ran through the launcher";
 
 /// The programs of one name while they are counted.
@@ -51,8 +56,8 @@ struct Counted {
 }
 
 impl Counted {
-    /// `below`: another of its name started it, or what started it.
-    fn add(&mut self, end: &End, below: bool) {
+    /// `above`: how the nearest one of its name ended that started it, or what started it.
+    fn add(&mut self, end: &End, above: Option<&End>) {
         self.count += 1;
         self.failed += u64::from(end.outcome == Outcome::Failed);
         let unread = Gap::of_end(end).map(|g| g.why());
@@ -61,8 +66,11 @@ impl Counted {
             None => value.map_or_else(|why| Measured::not(why.word()), Measured::Value),
         };
         self.longest_ms.push(read(Ok(end.duration_ms)));
-        if !below {
-            self.cpu_ms.push(read(end.used.cpu_ms));
+        match above.map(|a| (a.used.cpu_ms, end.used.cpu_ms)) {
+            None => self.cpu_ms.push(read(end.used.cpu_ms)),
+            Some((Ok(above), Ok(own))) if own > above => self.cpu_ms.push(Measured::not(OUTLIVED)),
+            // conformance: dropped-error — its time is in that of the one above; where that one's was not read, the sum says so already
+            Some(_) => {}
         }
         self.peak_bytes.push(read(end.used.peak_bytes));
     }
@@ -385,18 +393,18 @@ pub fn view(run: &RunRecord) -> JobPrograms {
     let (recorded, missing) = run.parts();
     let mut of_step: BTreeMap<&Span, BTreeMap<&str, Counted>> = BTreeMap::new();
     let programs = run.programs();
-    let by_span: BTreeMap<&Span, (&str, Option<&Span>)> = programs
+    let by_span: BTreeMap<&Span, (&str, Option<&Span>, &End)> = programs
         .iter()
-        .map(|p| (&p.place.span, (p.start.program.as_str(), p.place.parent.as_ref())))
+        .map(|p| (&p.place.span, (p.start.program.as_str(), p.place.parent.as_ref(), p.end)))
         .collect();
     for p in &programs {
         let name = p.start.program.as_str();
         // Those above it, up to the step. Parents in a circle end at the number of programs.
         let first = p.place.parent.as_ref().and_then(|s| by_span.get(s));
-        let above = std::iter::successors(first, |(_, parent)| by_span.get((*parent)?)).take(programs.len());
-        let below = above.into_iter().any(|(other, _)| *other == name);
+        let above = std::iter::successors(first, |(_, parent, _)| by_span.get((*parent)?)).take(programs.len());
+        let above = above.into_iter().find(|(other, ..)| *other == name).map(|(.., end)| *end);
         let groups = of_step.entry(&p.step.span).or_default();
-        groups.entry(name).or_default().add(p.end, below);
+        groups.entry(name).or_default().add(p.end, above);
     }
     let spans: BTreeSet<&Span> = recorded.iter().filter_map(|s| Some(&s.place()?.span)).collect();
     let mut steps: Vec<StepView> = recorded

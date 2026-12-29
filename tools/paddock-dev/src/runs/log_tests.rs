@@ -314,6 +314,24 @@ fn a_program_below_one_of_its_name_is_not_counted_twice() {
     );
 }
 
+/// A background server goes on after the program that started it, and its time is in nobody's then.
+#[test]
+fn a_program_that_outlived_the_one_of_its_name_makes_the_sum_unknown() {
+    let server = [
+        ("sccache", 20, 0, 1),
+        ("sh", 21, 20, 1),
+        ("sccache", 22, 21, 100),
+        ("node", 23, 0, 5),
+    ];
+    let [node, sccache, sh] = &processor(&[step_of(10, None, &server, Ok(200))])[..] else {
+        panic!("three names")
+    };
+    assert!(sccache.contains("Value(2) Not") && sccache.contains("went on after"), "{sccache}");
+    assert_eq!([node, sh], ["node Value(1) Value(5000)", "sh Value(1) Value(1000)"]);
+    let same = processor(&[step_of(10, None, &[("node", 20, 0, 7), ("node", 21, 20, 7)], Ok(7))]);
+    assert_eq!(same, ["node Value(2) Value(7000)"], "all of it is in the first one's");
+}
+
 /// More than the step used can't be true: the record then says that a program stood beside the one that started it.
 #[test]
 fn a_time_above_the_steps_own_is_not_known() {
