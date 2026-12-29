@@ -143,8 +143,9 @@ impl UnderWay {
         });
         let run = move || {
             let looked = Looked::of(call.and_then(|call| call.run(&env, &mut std::io::sink())));
-            // conformance: dropped-error — nobody waits for the answer any more
-            let _ = tell.send(looked);
+            if tell.send(looked).is_err() {
+                // Nobody waits for the answer any more.
+            }
         };
         if let Err(e) = std::thread::Builder::new().name("look".into()).spawn(run) {
             // The sender is gone with it, so [`UnderWay::looked`] says that the look broke off.

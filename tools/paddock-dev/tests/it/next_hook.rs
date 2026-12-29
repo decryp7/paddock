@@ -522,7 +522,8 @@ fn a_look_goes_on_with_the_last_good_settings() {
 mod a_look_that_hangs {
     use super::*;
     use paddock_dev::next::look::UnderWay;
-    use paddock_proc::{Presence, ProcessId};
+    use paddock_proc::ProcessId;
+    use paddock_testkit_start::recorded::read_pid_file;
 
     /// A git that says who it is and then does nothing.
     fn hanging(rig: &Rig) -> (PathBuf, PathBuf) {
@@ -530,24 +531,17 @@ mod a_look_that_hangs {
         std::fs::create_dir(&bin).unwrap();
         let pid = rig.side("git.pid");
         let file = paddock_testkit::stand_in::template_literal(pid.to_str().unwrap());
-        let does = Actions::new().writes_atomically(&file, "{pid}").sleeps(Duration::from_secs(50));
+        let does = Actions::new().writes_atomically(&file, "{pid}\n").sleeps(Duration::from_secs(50));
         StandIn::new(&bin, "git").answers(does).install().unwrap();
         (bin, pid)
     }
 
     fn begun(pid: &Path) -> ProcessId {
-        let mut git = None;
-        wait_until("the git that hangs", || {
-            git = std::fs::read_to_string(pid)
-                .ok()
-                .and_then(|text| ProcessId::of(text.trim().parse().unwrap()));
-            git.is_some()
-        });
-        git.unwrap()
+        read_pid_file(pid, "the git that hangs").expect_running("the git that hangs")
     }
 
     fn gone(git: ProcessId) {
-        wait_until("the end of the git", || git.presence() == Presence::Gone);
+        wait_until("the end of the git", || git.has_ended());
     }
 
     #[test]
@@ -557,13 +551,13 @@ mod a_look_that_hangs {
         let mut dev = crate::dev_bin::command();
         rig.in_session(&mut dev).path_first(&bin);
         let text = |s: &std::ffi::OsStr| s.to_str().unwrap().to_string();
-        let mut env: HashMap<String, String> = std::env::vars().collect();
+        let mut env: HashMap<String, String> = paddock_dev::process_env::vars().collect();
         env.extend(dev.get_envs().filter_map(|(k, v)| Some((text(k), text(v?)))));
         let call = ToolCall::new(crate::dev_bin::PATH).args(["next", "hook", "--look"]);
         let call = call.pass(env.keys().cloned()).cwd(&rig.at);
         let look = UnderWay::begin(Ok(call), &asked(Settings::default(), std::process::id()), env);
         let git = begun(&pid);
-        assert!(look.looked().is_none() && git.presence() == Presence::Running);
+        assert!(look.looked().is_none() && !git.has_ended());
         drop(look);
         gone(git);
     }

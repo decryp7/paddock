@@ -182,6 +182,7 @@ fn lossy(text: &str) -> Option<String> {
             }
         } else if !number.is_empty() {
             let again = serde_json::from_str::<Value>(&number).map(|n| n.to_string());
+            // conformance: dropped-error — what is no number for this reader does not come back either, and that is all it says
             if !again.is_ok_and(|again| again == number) {
                 return Some(format!(
                     "the number that ends at line {line}, column {column} would not come back as it stands there"
