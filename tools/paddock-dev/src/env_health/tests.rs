@@ -3,6 +3,7 @@ use super::config::{self, Config};
 use super::judge::{Item, Level, judge, worst};
 use super::read::{DiskUse, Memory, Reading};
 use crate::git_ask::Said;
+use crate::local_sccache::Listening;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -25,7 +26,7 @@ fn reading(used: u8) -> Reading {
             swap_total_mb: 4096,
         }),
         open_files: Ok(Some(10_240)),
-        sccache_listening: true,
+        sccache_listening: Listening::Yes,
         sccache_port: "4226".into(),
     }
 }
@@ -81,7 +82,7 @@ fn memory_swap_and_open_files_only_warn() {
         swap_total_mb: 4096,
     });
     r.open_files = Ok(Some(256));
-    r.sccache_listening = false;
+    r.sccache_listening = Listening::No;
     for item in [Item::Memory, Item::Swap, Item::OpenFiles] {
         assert_eq!(level_of(&r, &c, item), Level::Warn, "{item:?}");
     }
@@ -379,7 +380,7 @@ fn health_never_turns_a_check_red_whatever_it_finds() {
     r.load = Err("no load".into());
     r.memory = Err("no memory".into());
     r.open_files = Err("no limit".into());
-    r.sccache_listening = false;
+    r.sccache_listening = Listening::No;
     let mut g = Fake::new(95, four());
     g.fail = true;
     let o: Outcome = run(&r, &Config::default(), &mut g, true);
@@ -418,9 +419,18 @@ fn the_summary_line_is_one_line_with_a_warning_first_then_not_measured_then_ok()
 }
 
 #[test]
+fn a_server_that_could_not_be_asked_for_is_not_measured() {
+    let mut r = reading(40);
+    r.sccache_listening = Listening::NotKnown("connection timed out".into());
+    let found = judge(&r, &Config::default());
+    let of = found.iter().find(|x| x.item == Item::Sccache).unwrap();
+    assert!(of.level != Level::Ok && of.text.contains("connection timed out"), "{of:?}");
+}
+
+#[test]
 fn sccache_not_listening_and_a_low_open_file_limit_are_not_in_a_jobs_lines() {
     let mut r = reading(40);
-    r.sccache_listening = false;
+    r.sccache_listening = Listening::No;
     r.open_files = Ok(Some(256));
     let o = run(&r, &Config::default(), &mut Fake::new(40, vec![]), false);
     assert_eq!(

@@ -28,6 +28,7 @@
 //! - [`not_measured`]: the channel a test that could not look uses to tell its gate (`PADDOCK_NOT_MEASURED_FILE`), so the run never counts as
 //!   a pass (ER-33); written by `paddock_testkit::not_measured`, read by the push gate and `ci test-cache run`.
 //! - [`program_file`]: the one way to put a program file in place to run it (a copy on macOS, else a hard link).
+//! - [`patience`]: how long our programs go on with what does not get on (`STALL`), and the pauses between the tries.
 //! - [`text_busy`]: the bounded retry of `ETXTBSY` for a program that was written or ended a moment ago (shared by `paddock-proc`
 //!   and the test kit).
 //! - [`shown_address`]: an address in a message, without its login, query and fragment; the one place that says where a login ends.
@@ -61,6 +62,7 @@ pub mod home_guard;
 pub mod lifeline;
 mod nobody_waits;
 pub mod not_measured;
+pub mod patience;
 pub mod private;
 mod process_vars;
 pub mod program_file;

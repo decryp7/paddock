@@ -43,9 +43,8 @@ const RUN_KEY: &str = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Run";
 /// The private keys the Windows tests make for the registry seam S1 (`HKCU\Software\PaddockSetupTest\...`).
 const HIVE_KEY: &str = r"HKCU\Software\PaddockSetupTest";
 const UNINSTALL_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\PaddockSetupTest";
-/// How often a folder is removed again while a program (Defender's scan of one that just started) still holds it: bounded, not a fast poll.
-const REMOVE_TRIES: u32 = 24;
-const REMOVE_EVERY: Duration = Duration::from_millis(500);
+/// The first pause before a folder is removed again, while a program (Defender's scan of one that just started) still holds it.
+const REMOVE_AGAIN: Duration = Duration::from_millis(500);
 
 /// What a run does.
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,6 +209,22 @@ pub trait Machine {
     fn read(&self, path: &Path) -> Result<String, String>;
     /// Makes a folder.
     fn make_dir(&self, dir: &Path) -> Result<(), String>;
+}
+
+/// Tries `remove` until the folder is `gone`, with pauses that together last as long as anything of ours is waited for: whoever holds the folder
+/// may take long. `remove` says whether its program hung; that is not worth another try. The answer is whether the folder is gone.
+fn remove_until(gone: impl Fn() -> bool, remove: impl Fn() -> bool, mut sleep: impl FnMut(Duration)) -> bool {
+    let mut pauses = paddock_env::patience::pauses(REMOVE_AGAIN);
+    loop {
+        let hung = remove();
+        if gone() {
+            return true;
+        }
+        match pauses.next().filter(|_| !hung) {
+            Some(pause) => sleep(pause),
+            None => return false,
+        }
+    }
 }
 
 /// What a sweep found and did.
@@ -619,22 +634,15 @@ impl Machine for Real {
         // One that cannot be looked at is not proven gone.
         let gone = || matches!(there(dir.metadata()), There::No);
         // `rmdir /s /q`, as the tests' own clean-up does: it removes a junction or a link inside without following it.
-        for _ in 0..REMOVE_TRIES {
+        let hung = || {
             let ran = self
                 .tool(&system32_program(&self.env, "cmd.exe"))
                 .args(["/c", "rmdir", "/s", "/q"])
                 .args([dir.display().to_string()])
                 .run(&self.env, &mut std::io::sink());
-            if gone() {
-                return true;
-            }
-            // Only a folder that a scanner holds for a moment is worth another try, not a `rmdir` that hung.
-            if ran.is_ok_and(|r| r.gave_up) {
-                return false;
-            }
-            std::thread::sleep(REMOVE_EVERY); // conformance: hang-guard — a scanner may hold a just-started program's folder; 24 tries x 0.5 s bound the wait to 12 s
-        }
-        gone()
+            ran.is_ok_and(|r| r.gave_up)
+        };
+        remove_until(gone, hung, std::thread::sleep)
     }
 
     fn run_values(&self) -> Result<Vec<String>, String> {
@@ -762,6 +770,26 @@ mod tests {
 
     fn ci_env() -> HashMap<String, String> {
         [("GITEA_ACTIONS".to_string(), "true".to_string())].into_iter().collect()
+    }
+
+    /// A folder that somebody holds for a minute goes when it is let go; one that is held for good, or whose removal hangs, stays, and that is said.
+    #[test]
+    fn a_folder_that_somebody_holds_is_tried_for_five_minutes() {
+        let tried = |free_after: u64, hangs: bool| {
+            let waited = std::cell::Cell::new(Duration::ZERO);
+            let gone = remove_until(
+                || waited.get() >= Duration::from_secs(free_after),
+                || hangs,
+                |p| waited.set(waited.get() + p),
+            );
+            (gone, waited.get().as_secs())
+        };
+        assert_eq!(tried(0, false), (true, 0));
+        assert_eq!(tried(60, false), (true, 63));
+        assert_eq!(tried(300, false), (true, 300));
+        assert_eq!(tried(301, false), (false, 300));
+        assert_eq!(tried(60, true), (false, 0), "a removal that hangs is not started again");
+        assert_eq!(tried(0, true), (true, 0));
     }
 
     /// A machine in memory: folders, Run values, the Uninstall key, and the calls made.

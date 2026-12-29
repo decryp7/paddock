@@ -11,7 +11,7 @@ use std::process::Stdio;
 
 /// A copy of `echo` of its own (a program the kernel maps, not a script), and a write handle on it that is let go when the first start has
 /// failed: the release is a hook of the retry itself ([`paddock_env::text_busy::before_pause_for`]), so it happens before the next try and
-/// no thread races the pause (the product's retry bound is about 1.3 s, a loaded runner can stall a releaser thread for longer).
+/// no thread races the pause.
 fn held_program() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("prog");

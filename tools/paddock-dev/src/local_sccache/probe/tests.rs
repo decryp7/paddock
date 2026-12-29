@@ -403,7 +403,7 @@ fn restart_with_a_fresh_bypass(listening: bool) {
     let who = |_: u16| Some(program.clone());
     let (kids, say) = (|_: u16| false, |_: &str| {});
     let look = restart_look(&who, &kids, &say);
-    let done = crate::local_sccache::restart_with(&env, paddock_testkit::wait::HANG_GUARD, &look, Duration::ZERO);
+    let done = crate::local_sccache::restart_with(&env, paddock_testkit::wait::HANG_GUARD, &look);
     // The restart is over: a thread still waiting for a start that never came ends (a red run is quick, never a hang).
     cancel.store(true, Ordering::SeqCst);
     let _server = thread.join().unwrap();
@@ -442,9 +442,9 @@ fn a_stop_that_does_not_end_the_server(bypass: bool) {
     let (kids, say) = (|_: u16| false, |_: &str| {});
     let err = crate::local_sccache::restart_with(
         &w.env,
-        paddock_testkit::wait::HANG_GUARD,
-        &restart_look(&who, &kids, &say),
+        // clock: expires — a server that never ends after its stop
         Duration::ZERO,
+        &restart_look(&who, &kids, &say),
     )
     .unwrap_err();
     assert!(
@@ -515,20 +515,13 @@ fn a_restart_that_does_not_happen_keeps_the_bypass_and_one_that_cannot_ask_names
     // Busy for longer than it waits: nothing was restarted, so the bypass about the server stays.
     let busy = |_: u16| true;
     // clock: expires — a server whose compile never ends
-    let err = crate::local_sccache::restart_with(&w.env, Duration::from_millis(300), &restart_look(&who, &busy, &say), Duration::ZERO)
-        .unwrap_err();
+    let err = crate::local_sccache::restart_with(&w.env, Duration::from_millis(300), &restart_look(&who, &busy, &say)).unwrap_err();
     assert!(err.contains("still busy"), "{err}");
     assert!(w.bypass(), "a restart that did not happen does not end the bypass");
     // Statistics that cannot be read while a bypass is fresh: the server is stuck, a person ends its process (this tool never does).
     std::fs::write(install_path(&w.env).unwrap().with_file_name("failstats"), "").unwrap();
     let idle = |_: u16| false;
-    let err = crate::local_sccache::restart_with(
-        &w.env,
-        paddock_testkit::wait::HANG_GUARD,
-        &restart_look(&who, &idle, &say),
-        Duration::ZERO,
-    )
-    .unwrap_err();
+    let err = crate::local_sccache::restart_with(&w.env, paddock_testkit::wait::HANG_GUARD, &restart_look(&who, &idle, &say)).unwrap_err();
     assert!(
         err.contains("end its process") && err.contains(&format!("{:?}", me().unwrap())),
         "the process is named: {err}"

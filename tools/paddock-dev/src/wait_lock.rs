@@ -34,22 +34,19 @@ pub struct WaitLock {
 /// Why a lock was not taken.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LockError {
-    /// Another waiter holds it (`pid` 0: a lock file without a holder in it that is seconds old, or a takeover in progress).
+    /// Another waiter holds it (`pid` 0: a takeover is in progress).
     Held {
         /// Its pid.
         pid: u32,
         /// The lock file, for the hint.
         path: PathBuf,
     },
-    /// The lock file or its age cannot be read, so whether somebody holds it is not known: it counts as held. The text names the file and
+    /// The lock file cannot be read, or its text names no process, so whether somebody holds it is not known: it counts as held. The text names the file and
     /// the cause; [`held_unread`] adds what a person can do.
     NotKnown(String),
     /// The lock folder or file could not be written.
     Io(String),
 }
-
-/// An empty lock file older than this was left by a crashed writer and is taken over.
-pub const EMPTY_STALE: Duration = Duration::from_secs(5);
 
 /// The lock file name for a target: a hash, so any target text is a safe file name.
 pub fn file_name(target: &str) -> String {
@@ -63,18 +60,6 @@ fn parse(text: &str) -> Option<ProcessId> {
     let pid = it.next()?.parse().ok()?;
     let start = it.next()?.parse().ok()?;
     Some(ProcessId::new(pid, StartTime::from_micros(start)))
-}
-
-/// Whether `path` was written longer than `d` ago. `Err`: that is not known, also for a time that lies further ahead than `d`.
-fn older_than(path: &Path, d: Duration) -> std::io::Result<bool> {
-    match std::fs::metadata(path)?.modified()?.elapsed() {
-        Ok(age) => Ok(age > d),
-        Err(ahead) if ahead.duration() <= d => Ok(false),
-        Err(ahead) => Err(std::io::Error::other(format!(
-            "its time lies {} s ahead of the clock",
-            ahead.duration().as_secs()
-        ))),
-    }
 }
 
 /// Creates `path` with `content` in one atomic step (write a private file, then hard-link it to `path`), so a reader never sees
@@ -117,14 +102,14 @@ pub fn held_unread(why: &str) -> String {
 
 /// Takes the lock for `target`, or says who holds it.
 ///
-/// A stale lock (its process proven gone, or an empty file older than [`EMPTY_STALE`]) is taken over under a kernel lock on a
+/// A stale lock (its process proven gone, or an empty file: a lock is written whole, so nobody is about to fill it) is taken over under a kernel lock on a
 /// second file, `<lock>.take` (`paddock_proc::InstanceLock`, held by the open file and dropped by the kernel when its holder
 /// ends, so a paused holder keeps it and a crashed one loses it, whatever the file's age): of two waiters that both found the lock
 /// stale only one removes it, and the other reports the lock as held, so a fresh lock is never removed by the loser. The takeover
 /// file is never removed: removing it would let a second waiter lock a new file while the first still holds the old one.
 ///
 /// A lock file that is gone when it is looked at was let go or taken over by somebody else: the round starts again, and nothing is removed.
-/// One that cannot be read is held ([`LockError::NotKnown`]), whatever its age.
+/// One that cannot be read, or that names no process in a way this tool knows, is held ([`LockError::NotKnown`]).
 pub fn acquire(locks: &Locks<'_>, target: &str) -> Result<WaitLock, LockError> {
     acquire_reading(locks, target, &|p| std::fs::read_to_string(p))
 }
@@ -155,13 +140,13 @@ fn acquire_reading(locks: &Locks<'_>, target: &str, read: &dyn Fn(&Path) -> std:
         let Some(text) = seen(&path, read(&path))? else { continue };
         match parse(&text) {
             Some(id) if (locks.presence)(id) != Presence::Gone => return Err(held(id.pid())),
-            // No holder in it: a writer of an older version may be mid-write; after EMPTY_STALE it was left behind.
-            None => match seen(&path, older_than(&path, EMPTY_STALE))? {
-                Some(true) => {}
-                Some(false) => return Err(held(0)),
-                None => continue,
-            },
-            Some(_) => {}
+            None if !text.is_empty() => {
+                return Err(LockError::NotKnown(format!(
+                    "whether somebody holds the lock {} is not known, its text names no process",
+                    path.display()
+                )));
+            }
+            Some(_) | None => {}
         }
         // Stale: take it over under the takeover lock, held until the stale file is removed.
         let take = path.with_extension("take");
@@ -183,7 +168,7 @@ fn acquire_reading(locks: &Locks<'_>, target: &str, read: &dyn Fn(&Path) -> std:
         }
         if let There::NotKnown(why) = there(std::fs::remove_file(&path)) {
             return Err(LockError::Io(format!(
-                "the process that held {} is gone, but the file can't be removed: {why}",
+                "nobody holds {} any more, but the file can't be removed: {why}",
                 path.display()
             )));
         }
@@ -650,7 +635,41 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_lock_file_is_held_while_fresh_and_taken_over_after_five_seconds() {
+    fn an_empty_lock_file_is_taken_over_at_once_and_one_with_unknown_words_is_not() {
+        let d = tempfile::tempdir().unwrap();
+        let running = |_: ProcessId| Presence::Running;
+        let a = Locks {
+            dir: d.path().into(),
+            me: me(10),
+            presence: &running,
+        };
+        let file = d.path().join(file_name("t"));
+        // Its time plays no part: written just now, long ago, or by a clock that ran ahead.
+        for at in [Duration::ZERO, Duration::from_secs(30)] {
+            for ahead in [false, true] {
+                std::fs::write(&file, "").unwrap();
+                let now = std::time::SystemTime::now();
+                let f = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+                f.set_modified(if ahead { now + at } else { now - at }).unwrap();
+                drop(f);
+                let l = acquire(&a, "t").unwrap();
+                assert!(std::fs::read_to_string(&file).unwrap().starts_with("10 "));
+                drop(l);
+            }
+        }
+        std::fs::write(&file, "somebody\n").unwrap();
+        set_age(&file, 30);
+        let taken = acquire(&a, "t");
+        assert!(
+            matches!(&taken, Err(LockError::NotKnown(why)) if why.contains("names no process") && why.contains(&*file.to_string_lossy())),
+            "{taken:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "somebody\n", "it stays");
+    }
+
+    /// An empty file is taken over under the same second lock as one whose holder is gone.
+    #[test]
+    fn an_empty_lock_that_somebody_else_takes_over_right_now_is_held() {
         let d = tempfile::tempdir().unwrap();
         let running = |_: ProcessId| Presence::Running;
         let a = Locks {
@@ -660,19 +679,20 @@ mod tests {
         };
         let file = d.path().join(file_name("t"));
         std::fs::write(&file, "").unwrap();
-        let e = acquire(&a, "t").unwrap_err();
+        let other = match InstanceLock::claim(&file.with_extension("take")).unwrap() {
+            Claim::Acquired(l) => l,
+            other => panic!("{other:?}"),
+        };
         assert_eq!(
-            e,
+            acquire(&a, "t").unwrap_err(),
             LockError::Held {
                 pid: 0,
                 path: file.clone()
-            },
-            "the error carries the lock path"
+            }
         );
-        set_age(&file, 30);
-        let l = acquire(&a, "t").unwrap();
-        assert!(std::fs::read_to_string(&file).unwrap().starts_with("10 "));
-        drop(l);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "", "it stays");
+        drop(other);
+        assert!(acquire(&a, "t").is_ok());
     }
 
     /// A lock file that cannot be read is held, however old it is, at the first look and at the one right before it is removed. The reader is the
@@ -765,7 +785,7 @@ mod tests {
         };
         let taken = acquire_reading(&locks, "t", &read);
         assert!(
-            matches!(&taken, Err(LockError::Io(why)) if why.contains("is gone, but the file can't be removed")),
+            matches!(&taken, Err(LockError::Io(why)) if why.contains("nobody holds") && why.contains("can't be removed")),
             "{taken:?}"
         );
         assert_eq!(looks.get(), 2);
@@ -788,29 +808,6 @@ mod tests {
             std::fs::read_to_string(p)
         };
         assert!(acquire_reading(&a, "t", &read).is_ok());
-    }
-
-    /// An empty lock whose time lies ahead of the clock has no age: that is said, and a few seconds ahead count as fresh.
-    #[test]
-    fn an_empty_lock_from_the_future_is_not_known_and_one_just_ahead_is_fresh() {
-        let d = tempfile::tempdir().unwrap();
-        let running = |_: ProcessId| Presence::Running;
-        let a = Locks {
-            dir: d.path().into(),
-            me: me(10),
-            presence: &running,
-        };
-        let file = d.path().join(file_name("t"));
-        for (ahead, known) in [(3600, false), (4, true)] {
-            std::fs::write(&file, "").unwrap();
-            let f = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
-            f.set_modified(std::time::SystemTime::now() + Duration::from_secs(ahead)).unwrap();
-            match acquire(&a, "t") {
-                Err(LockError::Held { pid: 0, .. }) if known => {}
-                Err(LockError::NotKnown(why)) if !known => assert!(why.contains("ahead of the clock"), "{why}"),
-                other => panic!("{ahead} s ahead: {other:?}"),
-            }
-        }
     }
 
     /// The same through the real reader: an old file that is no text.

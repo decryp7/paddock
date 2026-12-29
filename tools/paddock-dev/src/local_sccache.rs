@@ -80,13 +80,41 @@ pub fn server_port(env: &HashMap<String, String>) -> String {
         .unwrap_or_else(|| DEFAULT_PORT.to_string())
 }
 
+/// Whether a server listens on a port ([`listening`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Listening {
+    /// Somebody took the connection.
+    Yes,
+    /// The system refused it. Windows does that too when a server is there and its queue is full, so a start after this answer can still
+    /// meet a server ([`already_running`]).
+    No,
+    /// Neither, and why.
+    NotKnown(String),
+}
+
+/// The longest wait for a connection to this machine. Windows says its "no" after 2.1 s, and Linux sends a lost first packet again after 1 s
+/// and 3 s, so a shorter wait would take the clock for the answer (measured on 29 December 2026, docs/benchmarks.md).
+const CONNECT_LIMIT: Duration = Duration::from_secs(5);
+
 /// Whether a server listens on [`server_port`] on this machine (sccache listens on 127.0.0.1). Which server it is, ours or not, is decided by
 /// what it answers ([`sccache_answer`]).
-pub fn listening(env: &HashMap<String, String>) -> bool {
-    let Ok(port) = server_port(env).parse::<u16>() else {
-        return false;
+pub fn listening(env: &HashMap<String, String>) -> Listening {
+    let port = server_port(env);
+    let Ok(number) = port.parse::<u16>() else {
+        return Listening::NotKnown(format!("`{port}` is not a port"));
     };
-    std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(300)).is_ok()
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], number));
+    // clock: matter — a wait that runs out is "not known"
+    heard(std::net::TcpStream::connect_timeout(&address, CONNECT_LIMIT))
+}
+
+/// What the end of a try to connect says.
+fn heard<T>(tried: std::io::Result<T>) -> Listening {
+    match tried {
+        Ok(_) => Listening::Yes,
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => Listening::No,
+        Err(e) => Listening::NotKnown(e.to_string()),
+    }
 }
 
 /// Whether [`prepare`] may download the pinned release.
@@ -1439,9 +1467,21 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         );
         return off(bypass_text(&port_text, Some(age)), true);
     }
+    let up = match listening(env) {
+        Listening::Yes => true,
+        Listening::No => false,
+        Listening::NotKnown(why) => {
+            return off(
+                format!(
+                    "whether a sccache server listens on port {port_text} is not known ({why}), so none is started; this build runs without the cache, the next one asks again"
+                ),
+                true,
+            );
+        }
+    };
     let log = error_log(&run);
     let mut roots = cwd.map(worktree_roots).unwrap_or_default();
-    if roots.is_empty() && !listening(env) {
+    if roots.is_empty() && !up {
         // A compile that finds no server may stand in a crate's own folder, outside every repository: the new server gets the last one's.
         let last = std::fs::read_to_string(stamp_file(&run)).unwrap_or_default();
         roots = stamp_bases(&last).into_iter().map(String::from).collect();
@@ -1478,7 +1518,7 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         let mut started_here = false;
         // A server already listening is not started again: the start would only fail with "Address in use" and write that to the
         // running server's error log, the log every warning names (247 times in two days, docs/research/2026-11-19-sccache.md).
-        let start = if listening(env) {
+        let start = if up {
             Ok(crate::ci_tool::Ran {
                 success: true,
                 code: Some(0),
@@ -1792,7 +1832,7 @@ enum Idle {
 /// `./dev sccache restart`: THE ONE place that stops our sccache server (user decision 723: the machine's server has one owner; gates, checks
 /// and every other command only use it and start it when it is absent; an audit, `no_other_code_stops_the_server`, bans every other
 /// `--stop-server` in this file). It waits until nothing compiles through the server (no child of the listener, the request counter
-/// unmoved), at most `max`; still busy then, it says so and leaves the server running. Only a server of ours is stopped (the listener runs our
+/// unmoved), at most `max`; still busy then, it says so and leaves the server running. After the stop it waits as long again for the end. Only a server of ours is stopped (the listener runs our
 /// pinned binary), and never one a newer tool set up. The server is then started with the current settings.
 /// Accepted loss (sccache #2819): with two cache levels a level-2 write in flight can be cancelled by the stop; only a write that finished
 /// after the last look can be lost, and its entry is built again at its next miss.
@@ -1811,7 +1851,6 @@ pub fn restart(env: &HashMap<String, String>, max: Duration) -> Result<String, S
             listener_id: &probe::listener_id,
             limits: probe::Limits::real(),
         },
-        Duration::from_secs(10),
         &setup_of(
             crate::worktree::git::Repo::is_primary(Path::new(".")).map_err(|e| e.to_string()),
             env,
@@ -1867,8 +1906,8 @@ impl Setup {
 }
 
 #[cfg(all(test, unix))]
-fn restart_with(env: &HashMap<String, String>, max: Duration, look: &Look<'_>, unbind_wait: Duration) -> Result<String, String> {
-    restart_with_setup(env, max, look, unbind_wait, &Setup::nothing())
+fn restart_with(env: &HashMap<String, String>, max: Duration, look: &Look<'_>) -> Result<String, String> {
+    restart_with_setup(env, max, look, &Setup::nothing())
 }
 
 /// Before the old server is stopped: the shim, this tool's launcher copy, the file `launcher` and the shared configuration are put on
@@ -2000,13 +2039,7 @@ fn after_start(
     Ok(fixed)
 }
 
-fn restart_with_setup(
-    env: &HashMap<String, String>,
-    max: Duration,
-    look: &Look<'_>,
-    unbind_wait: Duration,
-    setup: &Setup,
-) -> Result<String, String> {
+fn restart_with_setup(env: &HashMap<String, String>, max: Duration, look: &Look<'_>, setup: &Setup) -> Result<String, String> {
     if let Some(why) = declined(env) {
         return Err(format!("no server is managed here: {why}"));
     }
@@ -2019,7 +2052,16 @@ fn restart_with_setup(
     let silent = probe::bypass_age(&run, &port).is_some();
     let mut launch = None;
     let mut stopped: Option<Stopped> = None;
-    if listening(env) {
+    let up = match listening(env) {
+        Listening::Yes => true,
+        Listening::No => false,
+        Listening::NotKnown(why) => {
+            return Err(format!(
+                "whether a server listens on port {port} is not known ({why}); nothing was stopped or started. Run `./dev sccache restart` again"
+            ));
+        }
+    };
+    if up {
         let port_n: u16 = port.parse().map_err(|_| format!("`{port}` is not a port"))?;
         let tools = tool_cache::home(TELLS_OURS, env)?.join("tools").join("sccache");
         if !port_n_is_ours(look, port_n, &tools) {
@@ -2102,42 +2144,48 @@ fn restart_with_setup(
         }
         let before = (look.listener_id)(port_n);
         let stop = server.call("--stop-server").run(env, &mut std::io::sink());
-        stopped = Some(Stopped {
-            before,
-            note: match &stop {
-                Ok(r) if r.success => "its --stop-server answered".to_string(),
-                Ok(r) => format!("its --stop-server failed ({}): {}", r.how, tail(&r.stderr, 2).trim()),
-                Err(e) => format!("its --stop-server could not be run: {e}"),
-            },
-        });
-        let gone = std::time::Instant::now();
-        // clock: matter — a stop that failed ends nothing, so its end can't be waited for; the message says that it may still be ending
-        while listening(env) && gone.elapsed() < unbind_wait {
-            std::thread::sleep(Duration::from_millis(100));
+        let note = match &stop {
+            Ok(r) if r.success => "its --stop-server answered".to_string(),
+            Ok(r) => format!("its --stop-server failed ({}): {}", r.how, tail(&r.stderr, 2).trim()),
+            Err(e) => format!("its --stop-server could not be run: {e}"),
+        };
+        let asked = std::time::Instant::now();
+        loop {
+            let now = listening(env);
+            if now == Listening::No {
+                break;
+            }
+            let id = (look.listener_id)(port_n);
+            // Another process has the port, so the old one let go of it.
+            if now == Listening::Yes && before.is_some() && id.is_some() && id != before {
+                break;
+            }
+            // clock: matter — the longest wait that a person gave; nothing is started then, and that is said
+            if asked.elapsed() >= max {
+                let seen = match &now {
+                    Listening::NotKnown(why) => format!("whether anybody still listens is not known: {why}"),
+                    _ if before.is_some() && id == before => format!(
+                        "the same process still listens: {}",
+                        id.map_or_else(String::new, |i| format!("{i:?}"))
+                    ),
+                    _ => "which process listens is not known".to_string(),
+                };
+                return Err(format!(
+                    "the server on port {port} did not end after its stop within {} ({note}). Whether it is still ending is not known ({seen}), and it is left as it is. Next: run `./dev sccache restart` again in a minute. Only when it says the same then, end that process yourself first",
+                    crate::wait::fmt_duration(max),
+                ));
+            }
+            std::thread::sleep(look.idle_window.max(Duration::from_millis(50)));
         }
-        // The same process still listens: the stop did not end it. Said with what the stop said, never as a bypass or a success.
-        if let Some(st) = &stopped
-            && st.before.is_some()
-            && listening(env)
-            && (look.listener_id)(port_n) == st.before
-        {
-            return Err(format!(
-                "the server on port {port} did not end after its stop within {} ({}). Whether it is still ending is not known; the same process still listens ({}) and is left as it is. Next: run `./dev sccache restart` again in a minute. Only when it says the same then, end that process yourself first",
-                crate::wait::fmt_duration(unbind_wait),
-                st.note,
-                st.before.map_or_else(String::new, |id| format!("{id:?}"))
-            ));
-        }
+        stopped = Some(Stopped { before, note });
     }
     if launch.is_none() {
         // No server ran: nothing to wait for, the same put-right before this call starts one.
         launch = put_launch_right(&bin, &run, setup)?;
     }
-    // Nothing listens any more (stopped here, or it was gone): the bypass was about the server that is gone, and with it still fresh the
-    // start below would start none. A server that still listens keeps its bypass (a restart that did not happen ends nothing).
-    if !listening(env) {
-        probe::clear_bypass(&run, &port);
-    }
+    // The bypass was about the server that is gone (stopped here, or it was gone already), and with it still fresh the start below would start
+    // none. A server that still listens keeps its bypass: the restart has ended above.
+    probe::clear_bypass(&run, &port);
     match prepare_look(env, Install::OnDemand, std::env::current_dir().ok().as_deref(), look) {
         Outcome::Ready(r) => {
             let fixed = after_start(env, &run, &bin, launch.as_deref(), setup, look, stopped.as_ref())?;
@@ -2327,17 +2375,19 @@ pub fn s3_error(body: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    /// As [`test_look`], for a fixture whose listener cannot end (a held socket of the test): its process is not told, so a stop that
-    /// "did not end" cannot be read from the pid (the real ones end, and the table tests below do).
+    /// Who listens, for a fixture whose socket can't end because the test holds it: this process until the fake was stopped (it then writes
+    /// `stopped`), then once another process, so the restart sees that the old one let go of the port. Later nobody can tell.
     #[cfg(unix)]
-    fn test_look_unknown_pid<'a>(
-        program_of: &'a dyn Fn(u16) -> Option<String>,
-        has_children: &'a dyn Fn(u16) -> bool,
-        say: &'a dyn Fn(&str),
-    ) -> Look<'a> {
-        Look {
-            listener_id: &|_| None,
-            ..test_look(program_of, has_children, say)
+    fn taken_over_after(stopped: PathBuf) -> impl Fn(u16) -> Option<paddock_proc::ProcessId> {
+        let told = std::cell::Cell::new(false);
+        let me = paddock_proc::ProcessId::of(std::process::id()).unwrap();
+        move |_| match (stopped.try_exists().unwrap(), told.get()) {
+            (false, _) => Some(me),
+            (true, false) => {
+                told.set(true);
+                Some(paddock_proc::ProcessId::new(paddock_testkit::process::NOBODY, me.started()))
+            }
+            (true, true) => None,
         }
     }
 
@@ -2643,9 +2693,13 @@ mod tests {
         (home, e, installed)
     }
 
-    /// A port that is taken for the rest of the test process and nothing listens on (HeldPort::refusing, kept by `forget`): no
-    /// other process can be given it while a test reads it.
+    /// A port that nobody listens on. On Linux and Windows it is taken for the rest of the test process (HeldPort::refusing, kept by `forget`),
+    /// so no other process can be given it. macOS answers nothing at all for such a port, which is "not known"; port 1 is refused there, and
+    /// the system gives it to nobody by itself.
     fn free_port() -> u16 {
+        if cfg!(target_os = "macos") {
+            return 1;
+        }
         let held = paddock_testkit::net::HeldPort::refusing();
         let port = held.port();
         std::mem::forget(held);
@@ -2656,10 +2710,32 @@ mod tests {
     fn listening_sees_a_listener_and_not_a_free_port() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port().to_string();
-        assert!(listening(&env(&[("SCCACHE_SERVER_PORT", port.as_str())])));
+        assert_eq!(listening(&env(&[("SCCACHE_SERVER_PORT", port.as_str())])), Listening::Yes);
         drop(l);
-        assert!(!listening(&env(&[("SCCACHE_SERVER_PORT", free_port().to_string().as_str())])));
-        assert!(!listening(&env(&[("SCCACHE_SERVER_PORT", "not-a-port")])));
+        // On Windows too, where the system needs 2.1 s for its "no".
+        assert_eq!(
+            listening(&env(&[("SCCACHE_SERVER_PORT", free_port().to_string().as_str())])),
+            Listening::No
+        );
+        assert!(
+            matches!(listening(&env(&[("SCCACHE_SERVER_PORT", "not-a-port")])), Listening::NotKnown(why) if why.contains("not-a-port"))
+        );
+    }
+
+    #[test]
+    fn only_a_refusal_says_that_nobody_listens() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(heard(Ok(())), Listening::Yes);
+        assert_eq!(heard::<()>(Err(ErrorKind::ConnectionRefused.into())), Listening::No);
+        for kind in [
+            ErrorKind::TimedOut,
+            ErrorKind::PermissionDenied,
+            ErrorKind::AddrNotAvailable,
+            ErrorKind::Other,
+        ] {
+            let why = Error::from(kind).to_string();
+            assert_eq!(heard::<()>(Err(kind.into())), Listening::NotKnown(why));
+        }
     }
 
     /// A server already listening on the port is not started again (its error log would get "Address in use" on every call),
@@ -4533,8 +4609,12 @@ mod tests {
         };
         let kids = |_: u16| false;
         let say = |_: &str| {};
-        let look = test_look_unknown_pid(&who, &kids, &say);
-        let done = restart_with(&r.env, paddock_testkit::wait::HANG_GUARD, &look, Duration::ZERO);
+        let id = taken_over_after(older.dir().join("stopped"));
+        let look = Look {
+            listener_id: &id,
+            ..test_look(&who, &kids, &say)
+        };
+        let done = restart_with(&r.env, paddock_testkit::wait::HANG_GUARD, &look);
         assert!(done.is_ok(), "{done:?}");
         assert!(
             calls(&older).iter().any(|c| c == "--stop-server"),
@@ -4588,13 +4668,17 @@ mod tests {
             false
         };
         let say = |_: &str| {};
-        let look = test_look_unknown_pid(&who, &kids, &say);
+        let id = taken_over_after(older.dir().join("stopped"));
+        let look = Look {
+            listener_id: &id,
+            ..test_look(&who, &kids, &say)
+        };
         let setup = Setup {
             exe: Some(exe),
             root: Some(root),
             moves: Move::Always,
         };
-        let done = restart_with_setup(&r.env, paddock_testkit::wait::HANG_GUARD, &look, Duration::ZERO, &setup);
+        let done = restart_with_setup(&r.env, paddock_testkit::wait::HANG_GUARD, &look, &setup);
         assert!(done.is_ok(), "{done:?}");
         assert!(seen_launch.get(), "the launcher was this release's before the stop");
         assert!(
@@ -4811,13 +4895,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_restart_fails_with_a_next_step_when_a_server_of_another_release_holds_the_port_after_the_start() {
-        let (r, _older, program) = older_server_the_pin_cannot_ask(true);
+        let (r, older, program) = older_server_the_pin_cannot_ask(true);
         // The port stays with the older release after the stop: its launcher won the race.
         let who = look_as(program);
         let kids = |_: u16| false;
         let say = |_: &str| {};
-        let look = test_look_unknown_pid(&who, &kids, &say);
-        let err = restart_with(&r.env, paddock_testkit::wait::HANG_GUARD, &look, Duration::ZERO).unwrap_err();
+        let id = taken_over_after(older.dir().join("stopped"));
+        let look = Look {
+            listener_id: &id,
+            ..test_look(&who, &kids, &say)
+        };
+        let err = restart_with(&r.env, paddock_testkit::wait::HANG_GUARD, &look).unwrap_err();
         assert!(
             err.contains("runs release 0.19.0") && err.contains("--stop-server") && err.contains("restart"),
             "{err}"
@@ -4849,7 +4937,7 @@ mod tests {
         let kids = |_: u16| false;
         let say = |_: &str| {};
         let look = test_look(&who, &kids, &say);
-        let err = restart_with(&r.env, paddock_testkit::wait::HANG_GUARD, &look, Duration::ZERO).unwrap_err();
+        let err = restart_with(&r.env, paddock_testkit::wait::HANG_GUARD, &look).unwrap_err();
         assert!(err.contains("cannot be read") && !err.contains("busy"), "{err}");
         assert!(!calls(&older).iter().any(|c| c == "--stop-server"), "not stopped on a guess");
     }
@@ -4981,11 +5069,77 @@ mod tests {
         };
         let who = look_as(bin);
         let say = |_: &str| {};
-        let look = test_look_unknown_pid(&who, &kids, &say);
-        let done = restart_with(&r.env, paddock_testkit::wait::HANG_GUARD, &look, Duration::ZERO);
+        let id = taken_over_after(r.bin.dir().join("stopped"));
+        let look = Look {
+            listener_id: &id,
+            ..test_look(&who, &kids, &say)
+        };
+        let done = restart_with(&r.env, paddock_testkit::wait::HANG_GUARD, &look);
         assert!(done.is_ok(), "{done:?}");
         assert!(asked.get() >= 4, "it looked again and again while a compile ran: {}", asked.get());
         assert_eq!(calls(&r.bin), ["--stop-server"], "one stop, after the compile ended");
+    }
+
+    /// Whether a server is there can't be told: nothing is started, stopped or asked, the reason is said, and a bypass stays.
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_nobody_can_tell_of_is_neither_started_nor_stopped() {
+        let mut r = running_on_another_folder(false);
+        r.env.insert("SCCACHE_SERVER_PORT".into(), "no-port".into());
+        let run = run_folder(&r.env).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        let (who, kids, say) = (look_as(r.bin.program().display().to_string()), |_: u16| false, |_: &str| {});
+        let look = test_look(&who, &kids, &say);
+        match prepare_look(&r.env, Install::Never, None, &look) {
+            Outcome::Off { reason, warn } => assert!(warn && reason.contains("is not known (`no-port` is not a port)"), "{reason}"),
+            Outcome::Ready(_) => panic!("nobody knows of a server"),
+        }
+        probe::set_bypass(&run, "no-port");
+        let err = restart_with(&r.env, paddock_testkit::wait::HANG_GUARD, &look).unwrap_err();
+        assert!(
+            err.contains("is not known") && err.contains("nothing was stopped or started"),
+            "{err}"
+        );
+        assert!(probe::bypass_age(&run, "no-port").is_some());
+        assert_eq!(calls(&r.bin), Vec::<String>::new());
+    }
+
+    /// The old server needs a while for its end: the restart goes on looking, and starts the new one only when the port is free.
+    #[cfg(unix)]
+    #[test]
+    fn the_restart_waits_for_the_end_of_the_server_that_it_stopped() {
+        let r = running_on_another_folder(false);
+        let stopped = r.bin.dir().join("stopped");
+        let Running {
+            _held: held,
+            env,
+            bin,
+            _home,
+        } = r;
+        let (held, looks) = (std::cell::RefCell::new(Some(held)), std::cell::Cell::new(0));
+        let me = paddock_proc::ProcessId::of(std::process::id());
+        let id = |_: u16| {
+            if stopped.try_exists().unwrap() {
+                looks.set(looks.get() + 1);
+                assert!(
+                    !calls(&bin).contains(&"--start-server".to_string()),
+                    "no start while the old one is there"
+                );
+                if looks.get() == 4 {
+                    held.take();
+                }
+            }
+            me
+        };
+        let (who, kids, say) = (look_as(bin.program().display().to_string()), |_: u16| false, |_: &str| {});
+        let look = Look {
+            listener_id: &id,
+            ..test_look(&who, &kids, &say)
+        };
+        let done = restart_with(&env, paddock_testkit::wait::HANG_GUARD, &look);
+        assert!(done.is_ok(), "{done:?}");
+        assert!(looks.get() >= 4, "{}", looks.get());
+        assert_eq!(calls(&bin), ["--stop-server", "--start-server"]);
     }
 
     #[cfg(unix)]
@@ -4998,7 +5152,7 @@ mod tests {
         let say = |_: &str| {};
         let look = test_look(&who, &kids, &say);
         // clock: expires — a server whose compile never ends
-        let err = restart_with(&r.env, Duration::from_millis(200), &look, Duration::ZERO).unwrap_err();
+        let err = restart_with(&r.env, Duration::from_millis(200), &look).unwrap_err();
         assert!(err.contains("still busy") && err.contains("left running"), "{err}");
         assert_eq!(calls(&r.bin), Vec::<String>::new());
     }
@@ -5011,14 +5165,14 @@ mod tests {
         let say = |_: &str| {};
         let other = look_as("/usr/local/bin/some-other-sccache".to_string());
         let look = test_look(&other, &kids, &say);
-        let err = restart_with(&r.env, paddock_testkit::wait::HANG_GUARD, &look, Duration::ZERO).unwrap_err();
+        let err = restart_with(&r.env, paddock_testkit::wait::HANG_GUARD, &look).unwrap_err();
         assert!(err.contains("not ours"), "{err}");
         let run = run_folder(&r.env).unwrap();
         std::fs::create_dir_all(&run).unwrap();
         std::fs::write(format_file(&run), format!("{}\n", STAMP_FORMAT + 1)).unwrap();
         let who = look_as(r.bin.program().display().to_string());
         let ours = test_look(&who, &kids, &say);
-        let err = restart_with(&r.env, paddock_testkit::wait::HANG_GUARD, &ours, Duration::ZERO).unwrap_err();
+        let err = restart_with(&r.env, paddock_testkit::wait::HANG_GUARD, &ours).unwrap_err();
         assert!(err.contains("newer tool"), "{err}");
         assert_eq!(calls(&r.bin), Vec::<String>::new());
     }

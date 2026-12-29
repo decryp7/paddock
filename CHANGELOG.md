@@ -4,6 +4,15 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The developer tool: a clock that runs out is no answer (roadmap 1855)
+
+- `./dev sccache`: whether the compile server is there is asked for 5 s, not for 0.3 s. When that can't be told, no second server is started, and the build runs without the cache and says why.
+- `./dev sccache restart` waits for the end of the old server up to its `--max` again, not for 10 s, and starts the new one only when the port is free.
+- A download, a program file that is still held open and a test folder on Windows that somebody holds are tried again for 5 minutes in all (`paddock_env::patience::STALL`, also
+  `paddock_proc::STALL`). Before, the first two gave up after 7 s and 1.3 s of pauses, and the last one after 12 s. A clear "no", for example "not found", still ends at once.
+- `./dev wait`: an empty lock file is taken over at once. One whose text names no process counts as held, and the message says what to do.
+- The holder of a CI slot no longer takes "this process can't be looked at" for "it has ended", and `./dev next` says which of the two it is.
+
 ### The developer tool: `./dev next` says what stands still, and a watcher wakes the agent (roadmap 1880)
 
 - `./dev next` names what stands still and the next step of each: a cleared entry that nobody lands, a red nightly without a recorded fix and a free building place. A landing

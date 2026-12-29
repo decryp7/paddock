@@ -5798,7 +5798,7 @@ there: `heavy_install::a_bad_checksum_is_refused_with_an_error_line_and_installs
 
 **Class: a program's exit code trusted as the whole verdict.** An OS update changed what a tool's exit code means, and no line of ours had
 changed. The fix is one function, `paddock_dev::download::fetch` (ER-22): no `--retry`, one curl per try, our own bounded retry (4 tries,
-1, 2 and 4 s through the `Clock`) only for what curl calls transient (timeouts, connection errors, HTTP 408, 429, 5xx), success only when
+1, 2 and 4 s through the `Clock`; since December 2026 five minutes of pauses, roadmap 1855) only for what curl calls transient (timeouts, connection errors, HTTP 408, 429, 5xx), success only when
 curl exits 0 AND the file exists, no partial file left, every try logged. The shell sites use a small bounded loop with the same file check.
 `tests/it/download_lint.rs` refuses a `--retry` in tracked source (positive control on a real file's text). A fake curl that prints an
 error, writes no file and exits 0 is a failure in `download::tests::fake`.

@@ -51,7 +51,7 @@ pub struct Reading {
     /// The soft limit of open files per process; `Ok(None)`: the platform has no such limit (Windows) or it is unlimited.
     pub open_files: Result<Option<u64>, String>,
     /// Whether an sccache server listens on its port.
-    pub sccache_listening: bool,
+    pub sccache_listening: crate::local_sccache::Listening,
     /// That port.
     pub sccache_port: String,
 }

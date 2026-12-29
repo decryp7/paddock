@@ -5654,3 +5654,20 @@ other job ran on Windows; each run started after the one before it had ended.
 - For nightly 11848 (24 December) the list says "not known", because the time of its fix isn't kept. The program said it from 05:59 to 11:37.
 - Three cleared entries lay for 5 minutes (1754, 1814, 1865), right at the limit. The list calls the last two too short; 1754 isn't on it.
 - The program and its result are in the roadmap repository, `coordinator-scripts/replay-1880`: `facts.py`, `signs.py` and `runs.py` gather the facts (650 MB, not kept), `go.sh` judges them.
+
+### 2026-12-29: how long a connection to the same machine takes to say "nobody is there" (roadmap 1855)
+
+- **Question:** how long must a look wait before "no answer" can be told from "nobody listens"?
+- **Where:** the CI machines, runs 13149 (Linux, 30 processors) and 13151 (Windows, 16 processors). "Busy" is 2 and 8 computing threads per processor. The nightly ran beside both.
+- **macOS**, asked by hand on the same day: nobody listens, refused at once; a socket that is bound and doesn't listen yet gives no answer at all.
+
+| Who is there | Linux | Windows |
+| --- | --- | --- |
+| Nobody, wait of 20 s, 900 tries | refused; median 0.01 ms, longest 1.2 ms idle and 176 ms busy | refused after 2.00 to 2.08 s, always |
+| Nobody, wait of 0.3 s, 900 tries | refused | never an answer |
+| A server that accepts, wait of 0.3 s, 2,000 busy tries | 3 without an answer | all connected, longest 44 ms |
+| A server that accepts, wait of 20 s, 2,000 busy tries | all connected, longest 1.12 s | all connected, longest 44 ms |
+| A server that listens and never accepts, wait of 3 s, 300 tries | 128 to 131 connect, the rest get no answer | the same number connects, the rest are refused after 2 s |
+
+- **Chosen:** `local_sccache` waits 5 s. That is over twice the time that Windows needs, and Linux has sent a lost first packet again twice by then. A wait that runs out is "not known". On
+  Windows a true "no" costs 2 s in place of 0.3 s, and "refused" there can also mean a full queue.

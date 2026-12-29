@@ -1,6 +1,6 @@
 //! The `ETXTBSY` retry (CI run 8174): its bound, its one error, and the two real refusals it exists for.
 
-use paddock_env::text_busy::{self, MAX_RETRIES, is_text_busy, retry};
+use paddock_env::text_busy::{self, retry};
 use std::io;
 
 fn busy() -> io::Error {
@@ -50,22 +50,12 @@ fn any_other_error_returns_at_once() {
     assert_eq!(calls, 1);
 }
 
-#[test]
-fn a_file_that_stays_busy_fails_after_the_bound_with_the_same_error() {
-    let mut calls = 0;
-    let got: io::Result<()> = retry("test", || {
-        calls += 1;
-        Err(busy())
-    });
-    assert!(is_text_busy(&got.unwrap_err()));
-    assert_eq!(calls, MAX_RETRIES + 1);
-}
-
 // Linux only: macOS lets a file that is open for writing be executed and a running program be written (the probes below
 // would fail there, which is how this was found).
 #[cfg(target_os = "linux")]
 mod real {
     use super::*;
+    use paddock_env::text_busy::is_text_busy;
     use std::fs::OpenOptions;
     use std::sync::mpsc;
 

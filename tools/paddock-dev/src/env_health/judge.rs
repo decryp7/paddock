@@ -2,6 +2,7 @@
 
 use super::config::{Config, Limits};
 use super::read::Reading;
+use crate::local_sccache::Listening;
 
 /// What a finding says about one resource, worst last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -184,19 +185,17 @@ pub fn judge_by(r: &Reading, limits: &Limits) -> Vec<Finding> {
             (warn_if(*n < c.open_files_min), format!(" (warns under {})", c.open_files_min))
         }),
     });
-    out.push(f(
-        Item::Sccache,
-        // The wrapper starts the server on the first build: not listening at the start of a job is the normal state.
-        Level::Ok,
-        if r.sccache_listening {
-            format!("a server listens on port {}", r.sccache_port)
-        } else {
-            format!(
-                "no server listens on port {} yet; the wrapper starts one on the first build (`./dev sccache env` sets it up)",
-                r.sccache_port
-            )
-        },
-    ));
+    let port = &r.sccache_port;
+    // The wrapper starts the server on the first build: not listening at the start of a job is the normal state.
+    out.push(match &r.sccache_listening {
+        Listening::NotKnown(why) => unread(Item::Sccache, why),
+        Listening::Yes => f(Item::Sccache, Level::Ok, format!("a server listens on port {port}")),
+        Listening::No => f(
+            Item::Sccache,
+            Level::Ok,
+            format!("no server listens on port {port} yet; the wrapper starts one on the first build (`./dev sccache env` sets it up)"),
+        ),
+    });
     out
 }
 

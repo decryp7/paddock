@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 /// Most bytes kept of each output stream unless [`Limits::max_output`] says otherwise.
 pub const DEFAULT_MAX_OUTPUT: usize = 4 * 1024 * 1024;
 /// No output, no CPU and no bytes read or written in the whole process tree for this long is a hang (user decision 699).
-pub const STALL: Duration = Duration::from_secs(5 * 60);
+pub use paddock_env::patience::STALL;
 /// This much processor time with no new output and no bytes read or written is a program that spins (user decision 707). It is not the time
 /// that passes: a slow machine gives a healthy program little of it. The same for every outside program and step; nothing sets a shorter one.
 /// Tests have nextest's 15 minutes of wall time instead.
