@@ -3,7 +3,8 @@
 use super::super::report::{CacheUse, Curve, JobAt, JobLoad, Load, Program, Report, Used, Warned, look};
 use super::head::name_of;
 use super::{folded, list, not_known, paragraph, with, words};
-use crate::shown::{Shown, count, length, number, said};
+use crate::runs::warnings::OTHERS;
+use crate::shown::{Known, Shown, count, length, number, said};
 use devkit_roadmap::{Attribute, Html};
 
 /// A time without any movement that is shorter than this is not worth a line.
@@ -84,7 +85,7 @@ fn did_lines(did: &Used) -> Vec<Html> {
     {
         // One reason for all of them stands once.
         out.push(nothing(why));
-        out.extend(cache.as_ref().and_then(cache_line));
+        out.extend(cached(cache));
         return out;
     }
     match own {
@@ -153,8 +154,15 @@ fn did_lines(did: &Used) -> Vec<Html> {
         }
         Err(why) => out.push([words("Which programs took the most processor time is "), not_known(why)].into()),
     }
-    out.extend(cache.as_ref().and_then(cache_line));
+    out.extend(cached(cache));
     out
+}
+
+fn cached(cache: &Known<Option<CacheUse>>) -> Option<Html> {
+    match cache {
+        Ok(cache) => cache.as_ref().and_then(cache_line),
+        Err(why) => Some([words("What came from the compile cache is "), not_known(why)].into()),
+    }
 }
 
 /// What the compile cache gave; nothing when it was not asked for anything.
@@ -191,13 +199,19 @@ fn count_of(n: u64, one: &str, more: &str) -> String {
 pub fn reused(report: &Report) -> Option<(Html, Html)> {
     // Without the section there is no number either, and `warnings` gives the reason
     let load = report.load.as_ref().ok()?;
-    let caches = load.jobs.iter().filter_map(|j| j.did.as_ref().ok()?.cache.as_ref());
+    // conformance: dropped-error — the jobs of which it is not known are counted in the same sentence
+    let caches = load.jobs.iter().filter_map(|j| j.did.as_ref().ok()?.cache.as_ref().ok()?.as_ref());
     let asked: Vec<(u64, u64)> = caches.map(|c| (c.hits, c.hits + c.misses)).filter(|(_, all)| *all > 0).collect();
     let (hits, all) = asked.iter().fold((0, 0), |(h, a), (hits, all)| (h + hits, a + all));
     // Rounded down, so a miss never reads 100 %
     let share = (hits * 100).checked_div(all)?;
+    let unread = |j: &&JobLoad| j.did.as_ref().map_or(true, |d| d.cache.is_err());
+    let rest = match load.jobs.iter().filter(unread).count() {
+        0 => String::new(),
+        n => format!("; of {} it is not known", count(n, "job", "jobs")),
+    };
     let of = format!(
-        "of what {} could take from the compile cache came from it",
+        "of what {} could take from the compile cache came from it{rest}",
         count(asked.len(), "job", "jobs")
     );
     Some((words(format!("{share} %")), words(of)))
@@ -233,10 +247,10 @@ fn logs(report: &Report, jobs: &[JobAt]) -> Html {
 fn all_warnings(report: &Report, load: &Load) -> Html {
     let (helpers, others): (Vec<&Warned>, Vec<&Warned>) = load.warnings.iter().partition(|w| w.helper);
     let line = |w: &&Warned| -> Html {
-        let times = if w.times > 1 {
-            format!(" ({} times)", number(w.times))
-        } else {
-            String::new()
+        let times = match (w.times, w.differs) {
+            (..=1, _) => String::new(),
+            (n, false) => format!(" ({} times)", number(n)),
+            (n, true) => format!(" ({} times, {OTHERS})", number(n)),
         };
         let jobs = logs(report, &w.jobs);
         [said(&w.text), with("span", look::QUIET, [words(format!("{times} · ")), jobs])].into()
@@ -261,10 +275,11 @@ fn all_warnings(report: &Report, load: &Load) -> Html {
         ))));
     }
     if load.in_code > 0 {
-        let places = count(load.in_code, "place", "places");
+        // Several checks can name one place.
+        let given = count(load.in_code, "warning", "warnings");
         out.push(paragraph([
             words(format!(
-                "Our checks of the source code also name {places} to improve. The list is in the log of "
+                "Our checks of the source code also gave {given} about places in it. The list is in the log of "
             )),
             logs(report, &load.in_code_by),
             words("."),

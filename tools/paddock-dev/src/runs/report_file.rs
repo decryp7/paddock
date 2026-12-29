@@ -318,7 +318,7 @@ object!(BusyShare { all = "allHundredths", seen = "seen" });
 object!(Quiet { long = "long", step = "step" });
 object!(Program { name = "name", count = "count", took = "processorTime" });
 object!(CacheUse { hits = "hits", misses = "misses", refused = "cannotBeCached" });
-object!(Warned { text = "text", times = "times", jobs = "jobs", helper = "helper" });
+object!(Warned { text = "text", times = "times", differs = "otherNumbers", jobs = "jobs", helper = "helper" });
 object!(Repeat { command = "command", tools = "tools" });
 object!(Tools { machine = "machine", versions = "versions" });
 

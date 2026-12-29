@@ -43,11 +43,11 @@ fn a_did() -> Used {
                 took: Err("reading failed".into()),
             },
         ]),
-        cache: Some(CacheUse {
+        cache: Ok(Some(CacheUse {
             hits: 98,
             misses: 2,
             refused: Some(5),
-        }),
+        })),
         killed: None,
     }
 }
@@ -121,11 +121,11 @@ fn what_nobody_knows_of_the_programs_is_said() {
         least_free: Err(no()),
         quiet: Err(no()),
         programs: Err(no()),
-        cache: Some(CacheUse {
+        cache: Ok(Some(CacheUse {
             hits: 1,
             misses: 0,
             refused: None,
-        }),
+        })),
         killed: Some("the system ended 2 programs of it".into()),
     };
     assert_eq!(
@@ -157,11 +157,11 @@ fn what_is_as_usual_takes_no_line() {
     let plain = Used {
         quiet: Ok(None),
         programs: Ok(Vec::new()),
-        cache: Some(CacheUse {
+        cache: Ok(Some(CacheUse {
             hits: 0,
             misses: 0,
             refused: Some(0),
-        }),
+        })),
         ..a_did()
     };
     assert_eq!(said_of(Ok(plain.clone())).len(), 3);
@@ -173,11 +173,11 @@ fn what_is_as_usual_takes_no_line() {
     };
     assert_eq!(said_of(Ok(short)), ["Its steps were too short to look how busy the machine was."]);
     let refused = Used {
-        cache: Some(CacheUse {
+        cache: Ok(Some(CacheUse {
             hits: 0,
             misses: 0,
             refused: Some(7),
-        }),
+        })),
         quiet: Ok(Some(Quiet {
             long: QUIET - 1,
             step: "Tests".into(),
@@ -195,11 +195,11 @@ fn what_is_as_usual_takes_no_line() {
 fn the_head_says_how_much_came_from_the_cache() {
     let with = |hits, misses| {
         Ok(Used {
-            cache: Some(CacheUse {
+            cache: Ok(Some(CacheUse {
                 hits,
                 misses,
                 refused: None,
-            }),
+            })),
             ..a_did()
         })
     };
@@ -207,7 +207,10 @@ fn the_head_says_how_much_came_from_the_cache() {
     let two = said(vec![with(999, 1), with(0, 0), Err("lost".into())]);
     assert_eq!(
         two,
-        Some(("99 %".into(), "of what 1 job could take from the compile cache came from it".into()))
+        Some((
+            "99 %".into(),
+            "of what 1 job could take from the compile cache came from it; of 1 job it is not known".into()
+        ))
     );
     assert_eq!(said(vec![with(0, 0)]), None, "nobody asked it");
     let mut r = a_run(load(Vec::new()));
@@ -221,6 +224,7 @@ fn a_helper_that_did_not_work_stands_before_the_other_warnings() {
     let warned = |text: &'static str, times, jobs: usize, helper| Warned {
         text: text.into(),
         times,
+        differs: times > 1,
         jobs: (0..jobs).map(JobAt).collect(),
         helper,
     };
@@ -234,8 +238,8 @@ fn a_helper_that_did_not_work_stands_before_the_other_warnings() {
         read(&warnings(&run)),
         "Warnings\nThey did not stop the run.\nA helper that makes runs faster did not work. That makes no test wrong, only the run slower. \
          What it did stands in the job&#39;s log:\n\
-         the cache &lt;b&gt; is gone (7 times) · a, b, c, d and 2 more\n1 different warning\nold image · a\n\
-         Our checks of the source code also name 2 places to improve. The list is in the log of c."
+         the cache &lt;b&gt; is gone (7 times, also with other numbers) · a, b, c, d and 2 more\n1 different warning\nold image · a\n\
+         Our checks of the source code also gave 2 warnings about places in it. The list is in the log of c."
     );
     of.warnings = (0..MOST + 3).map(|_| warned("w", 1, 1, true)).collect();
     of.in_code = 0;

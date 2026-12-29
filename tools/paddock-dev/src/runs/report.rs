@@ -529,8 +529,8 @@ pub struct Used {
     pub quiet: Known<Option<Quiet>>,
     /// Those with the most processor time, then those of which it is not known.
     pub programs: Known<Vec<Program>>,
-    /// What was asked of the compile cache; `None` when the job kept no numbers.
-    pub cache: Option<CacheUse>,
+    /// What was asked of the compile cache; `None` when the job did not use it.
+    pub cache: Known<Option<CacheUse>>,
     /// That the system ended some of them because its memory was full.
     pub killed: Option<Shown>,
 }
@@ -582,6 +582,8 @@ pub struct Warned {
     pub text: Shown,
     /// How often it was said.
     pub times: usize,
+    /// Not every time with the numbers in `text`.
+    pub differs: bool,
     /// By which jobs.
     pub jobs: Vec<JobAt>,
     /// It says that a helper which makes the run fast did not work.

@@ -284,6 +284,22 @@ fn processor(files: &[(String, String)]) -> Vec<String> {
     job.steps.iter().flat_map(of).collect()
 }
 
+/// A program that took under a second is left out of those with the most time; one whose time nobody knows is not.
+#[test]
+fn a_program_that_took_under_a_second_is_not_named() {
+    let of = |cpu| {
+        let mut run = RunRecord::default();
+        let (name, text) = step_of(10, None, &[("node", 20, 0, 0), ("sh", 21, 0, 1)], cpu);
+        run.take(Id::new("ci-7-1-crate").as_ref(), &name, || Ok(text.into_bytes()));
+        super::load::did(&super::programs::view(&run)).programs
+    };
+    let Measured::Value(all) = of(Ok(5)) else {
+        panic!("the record is whole")
+    };
+    let names: Vec<&str> = all.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["sh"]);
+}
+
 /// A program's time holds what it started, so `node` below `node` is in it already, also with another program between them.
 #[test]
 fn a_program_below_one_of_its_name_is_not_counted_twice() {
@@ -1450,8 +1466,8 @@ fn a_run_says_its_warnings_once_the_dead_helper_first_with_what_compiling_cost()
         text,
         "2 different warnings in the 2 logs that were read; not read: 1 (crate (windows): the server has no log of it):\n\
          \x20 HELPER NOT LIVE: the build runs without the compile cache., in crate (linux); the compile steps of these jobs took 1m11s\n\
-         \x20 slot 3 is busy (3 times), in crate (linux), docs\n\
-         \x20 and 1 findings of checks about places in the code, in docs"
+         \x20 slot 3 is busy (3 times, also with other numbers), in crate (linux), docs\n\
+         \x20 and 1 warning about places in the code, in docs"
     );
     // A job whose record does not say what it compiled is named beside the sum of the others; no log read is no "no warning".
     f.log(2, &format!("{at} ::warning::the build runs without the compile cache.\n"));
@@ -1520,7 +1536,7 @@ fn a_warning_that_ends_with_a_colon_goes_on_in_the_next_line() {
     let of = |log: &str| super::warnings::lines(log);
     assert_eq!(
         of("::warning::the last 1:\n  no answer \nmore"),
-        ["::warning::the last 1: no answer"]
+        ["::warning::the last 1: no answer …"]
     );
     assert_eq!(of("::warning::whole\nnext"), ["::warning::whole"]);
     assert_eq!(
@@ -1529,6 +1545,40 @@ fn a_warning_that_ends_with_a_colon_goes_on_in_the_next_line() {
         "each warning is its own"
     );
     assert_eq!(of("::warning::a:"), ["::warning::a:"], "the log ends there");
+    for command in ["::error::b", "::group::b", "##[error]Process completed with exit code 1."] {
+        let log = format!("::warning::a:\n{command}");
+        assert_eq!(of(&log), ["::warning::a:"], "{command} is for the runner");
+    }
+}
+
+/// What would end a command goes to the runner as a code, and a person reads the sign.
+#[test]
+fn a_warning_is_read_as_it_was_meant() {
+    let collect = |of: &[(&'static str, &[&str])]| {
+        let logs = of
+            .iter()
+            .map(|(job, l)| (*job, l.iter().map(|l| format!("::warning::{l}")).collect()));
+        super::warnings::collect(logs, &[]).0
+    };
+    let [one] = &collect(&[("a", &["72%25 used,%0Awhich is%0D%0Amuch; %250A"])])[..] else {
+        panic!("one warning")
+    };
+    assert_eq!(one.text, "72% used, which is  much; %0A");
+    for (of, differs) in [
+        ([("a", &["load 63 on 14"][..]), ("b", &["load 63 on 14"])], false),
+        ([("a", &["load 63 on 14"]), ("b", &["load 80 on 30"])], true),
+    ] {
+        let all = collect(&of);
+        assert_eq!((all.len(), all[0].times, all[0].differs), (1, 2, differs));
+        let looked = crate::looked::Looked::at(of, "log", "logs");
+        let text = super::warnings::text(&all, &Default::default(), &BTreeMap::new(), &looked).join("\n");
+        let want = if differs {
+            "(2 times, also with other numbers)"
+        } else {
+            "(2 times)"
+        };
+        assert!(text.contains(want), "{text}");
+    }
 }
 
 /// The launcher gives a step's programs a file for what they reused, and a step that runs tests would get invented facts from them. Cargo and

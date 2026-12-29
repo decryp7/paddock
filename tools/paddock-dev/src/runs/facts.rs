@@ -753,6 +753,7 @@ impl<'a> Facts<'a> {
                 .map(|w| Warned {
                     text: self.safe(&w.text),
                     times: w.times,
+                    differs: w.differs,
                     jobs: at(&w.jobs),
                     helper: w.helper,
                 })
@@ -782,11 +783,15 @@ impl<'a> Facts<'a> {
                 };
                 all.into_iter().map(one).collect()
             }),
-            cache: record.cache.map(|c| CacheUse {
-                hits: c.hits,
-                misses: c.misses,
-                refused: c.refused,
-            }),
+            cache: match record.cache {
+                Some(c) => Ok(Some(CacheUse {
+                    hits: c.hits,
+                    misses: c.misses,
+                    refused: c.refused,
+                })),
+                None if load::used_the_cache(record) => Err("the job kept no numbers of it".into()),
+                None => Ok(None),
+            },
             killed: record.out_of_memory.as_deref().map(|k| self.safe(k)),
         }
     }

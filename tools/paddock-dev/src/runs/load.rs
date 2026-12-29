@@ -203,6 +203,11 @@ fn shares(job: &JobPrograms) -> Option<Share> {
     })
 }
 
+/// Whether a program of the job asked the compile cache.
+pub fn used_the_cache(job: &JobPrograms) -> bool {
+    job.steps.iter().flat_map(StepView::used).any(|(name, ..)| name == "sccache")
+}
+
 fn programs(job: &JobPrograms) -> Measured<Vec<Program>> {
     type Both<'a> = (Vec<&'a Measured<u64>>, Vec<&'a Measured<u64>>);
     let mut of: BTreeMap<&str, Both<'_>> = BTreeMap::new();

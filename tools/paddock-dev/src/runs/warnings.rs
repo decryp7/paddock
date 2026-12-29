@@ -7,6 +7,9 @@ use crate::looked::Looked;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+/// What is said of a warning that did not have the same numbers each time.
+pub const OTHERS: &str = "also with other numbers";
+
 /// How many warnings are named; the rest are counted.
 const MOST: usize = 30;
 
@@ -17,6 +20,8 @@ pub struct Warning {
     pub text: String,
     /// How often it was said.
     pub times: usize,
+    /// Not every time with the numbers in `text`.
+    pub differs: bool,
     /// The jobs, each once.
     pub jobs: Vec<String>,
     /// It is about a helper that should be live ([`crate::run_settings::Settings::helpers`]).
@@ -24,23 +29,27 @@ pub struct Warning {
 }
 
 /// The text of a line that is a warning; `None` for every other one, also for the line of a script that would print one.
-fn said(line: &str) -> Option<&str> {
+fn said(line: &str) -> Option<String> {
     let rest = line.trim_start().strip_prefix("::warning")?;
     let text = rest
         .strip_prefix("::")
         .or_else(|| rest.strip_prefix(' ')?.split_once("::").map(|(_, t)| t))?;
-    Some(text.trim()).filter(|t| !t.is_empty())
+    // The runner's codes for what would end the command, in its own order.
+    let text = text.replace("%0D", " ").replace("%0A", " ").replace("%25", "%");
+    Some(text.trim().to_string()).filter(|t| !t.is_empty())
 }
 
-/// The lines of a log that are warnings. One that ends with a colon says the rest in the line below it, and gets that line.
+/// The lines of a log that are warnings. One that ends with a colon says the rest in the lines below it, and nobody marks the last of them: it
+/// gets the first one and a mark that there may be more. A command to the runner is none of them.
 pub fn lines(log: &str) -> Vec<String> {
     let mut lines = log.lines().map(crate::log_text::plain).peekable();
     let mut out = Vec::new();
     while let Some(line) = lines.next() {
         let Some(text) = said(&line) else { continue };
         let goes_on = text.ends_with(':');
-        match lines.peek().filter(|below| goes_on && said(below).is_none()) {
-            Some(below) => out.push(format!("{} {}", line.trim_end(), below.trim())),
+        let command = |l: &str| ["::", "##["].iter().any(|c| l.trim_start().starts_with(c));
+        match lines.peek().filter(|below| goes_on && !command(below)) {
+            Some(below) => out.push(format!("{} {} …", line.trim_end(), below.trim())),
             None => out.push(line),
         }
     }
@@ -71,22 +80,24 @@ pub fn collect<'a>(logs: impl IntoIterator<Item = (&'a str, Vec<String>)>, helpe
     let mut places = Places::default();
     for (job, lines) in logs {
         for text in lines.iter().filter_map(|l| said(l)) {
-            if of_a_place(text) {
+            if of_a_place(&text) {
                 places.count += 1;
                 if places.jobs.last().is_none_or(|j| j != job) {
                     places.jobs.push(job.into());
                 }
                 continue;
             }
-            let same = super::seen::without_numbers(text);
+            let same = super::seen::without_numbers(&text);
             let low = text.to_lowercase();
             let w = of.entry(same).or_insert_with(|| Warning {
-                text: text.into(),
+                text: text.clone(),
                 times: 0,
+                differs: false,
                 jobs: Vec::new(),
                 helper: helpers.iter().any(|h| low.contains(h.as_str())),
             });
             w.times += 1;
+            w.differs |= w.text != text;
             if w.jobs.last().is_none_or(|j| j != job) {
                 w.jobs.push(job.into());
             }
@@ -109,10 +120,10 @@ pub fn text(all: &[Warning], places: &Places, compiled: &BTreeMap<String, Result
         ),
     }];
     for w in all.iter().take(MOST) {
-        let times = if w.times > 1 {
-            format!(" ({} times)", w.times)
-        } else {
-            String::new()
+        let times = match (w.times, w.differs) {
+            (..=1, _) => String::new(),
+            (n, false) => format!(" ({n} times)"),
+            (n, true) => format!(" ({n} times, {OTHERS})"),
         };
         // conformance: dropped-error — `without` names each of these jobs with its reason
         let known: Vec<u64> = w.jobs.iter().filter_map(|j| compiled.get(j)?.clone().ok()).collect();
@@ -135,8 +146,8 @@ pub fn text(all: &[Warning], places: &Places, compiled: &BTreeMap<String, Result
     }
     if places.count > 0 {
         out.push(format!(
-            "  and {} findings of checks about places in the code, in {}",
-            places.count,
+            "  and {} about places in the code, in {}",
+            crate::shown::count(places.count, "warning", "warnings"),
             places.jobs.join(", ")
         ));
     }
@@ -146,6 +157,6 @@ pub fn text(all: &[Warning], places: &Places, compiled: &BTreeMap<String, Result
 /// The same for a program.
 pub fn json(all: &[Warning]) -> Value {
     all.iter()
-        .map(|w| json!({"text": w.text, "times": w.times, "jobs": w.jobs, "helper": w.helper}))
+        .map(|w| json!({"text": w.text, "times": w.times, "otherNumbers": w.differs, "jobs": w.jobs, "helper": w.helper}))
         .collect()
 }

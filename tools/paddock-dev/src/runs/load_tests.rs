@@ -87,6 +87,13 @@ fn a_reading_from_before_or_after_the_time_is_left_out() {
 }
 
 #[test]
+fn what_was_read_after_the_time_is_not_the_most_of_it() {
+    let late = job(0, &[(10, Some(300)), (30, Some(200)), (50, Some(800))]);
+    let of = busy(&[&late], 0, 20 * S).unwrap();
+    assert_eq!((of.values, of.most), (vec![Some(300), Some(200)], 300));
+}
+
+#[test]
 fn the_machines_busy_processors_are_an_average_over_the_readings() {
     let share = did(&job(0, &[(10, Some(300)), (20, None), (40, Some(600))])).busy;
     let Measured::Value(Some(share)) = share else { panic!("{share:?}") };

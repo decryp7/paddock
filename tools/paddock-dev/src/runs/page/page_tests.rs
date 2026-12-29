@@ -620,11 +620,11 @@ fn the_page_shows_how_busy_the_machines_were_and_what_the_jobs_did() {
                 least_free: Ok(None),
                 quiet: Ok(None),
                 programs: Ok(Vec::new()),
-                cache: Some(CacheUse {
+                cache: Ok(Some(CacheUse {
                     hits: 3,
                     misses: 1,
                     refused: Some(0),
-                }),
+                })),
                 killed: None,
             }),
         }],
@@ -632,6 +632,7 @@ fn the_page_shows_how_busy_the_machines_were_and_what_the_jobs_did() {
             text: "old image".into(),
             times: 1,
             jobs: vec![JobAt(1)],
+            differs: false,
             helper: false,
         }],
         in_code: 0,
