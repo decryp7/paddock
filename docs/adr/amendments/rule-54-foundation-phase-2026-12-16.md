@@ -3,6 +3,7 @@
 > State on 28 December 2026. The switch `phase` in docs/ci-rule54.toml is still on, but its list of apps is empty since 23 December, when the demos
 > left CI: a landing builds no installer. The nightly runs the foundation and the active apps only (decision 892). What holds unchanged: a product
 > tag needs a full run of its release workflow on that commit.
+> Remark of 29 December 2026: 447 is decided, not built (roadmap 1899). Until then only the declared `textAudits` run on a push. The member gate is gone (roadmap 1556).
 
 - Status: Accepted (user decisions 431, 432, 435, 436, 438 and 447, 2026-12-16). Amends rule 54 of `docs/rules.md` ((a5) added) and ADR 0080 D13 (the amendment
   to rule 54), and names the other ADRs whose text assumes the per-train or per-member product build. No ADR's decision is changed beyond what these decisions say.

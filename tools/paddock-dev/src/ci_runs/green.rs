@@ -1,5 +1,5 @@
 // ci-runs-reader: the one definition of green (ADR 0117 WP-4)
-//! The one definition of "green" (ER-15, ADR 0117 section 6, WP-4), read by `ci verdict`, `ci reuse`, the landing queue and the
+//! The one definition of "green" (ER-15, ADR 0117 section 6, WP-4), read by `ci verdict`, `ci reuse`, `./dev land` and the
 //! planner's base for a push to main.
 //!
 //! An outcome is a scope times a result:
@@ -668,7 +668,7 @@ fn all_finished(client: &mut Client, run: &RunInfo, jobs: &[TimedJob]) -> Result
 
 /// The outcome of one run. A cancelled or skipped run is `Partial` times `NotMeasured`, and one still going is `NotMeasured` on
 /// the scope it declared: never a pass and never a failure (ER-33). The one function that grades a run: `ci verdict`, `ci reuse`,
-/// the landing queue and the planner's base all read its answer.
+/// `./dev land` and the planner's base all read its answer.
 pub fn grade_run(client: &mut Client, run: &RunInfo, touched: &mut dyn FnMut(&mut Client) -> Option<Touched>) -> Outcome {
     grade_run_for(client, run, false, touched)
 }
@@ -681,7 +681,7 @@ pub fn grade_run_for(client: &mut Client, run: &RunInfo, tag: bool, touched: &mu
 /// [`grade_run_for`] with `base_search` given: the search for a base ([`find_base_in_for`]) only ever takes a [`Scope::Complete`] run
 /// ([`Outcome::is_base`]), so a run whose declared scope is a landing's is left unproven there: its jobs' logs (about 11 a run, 487 of
 /// the 541 requests of a 190 s landing dispatch) are not read to show it finished, and its outcome is `NotMeasured` with the reason,
-/// never a pass. Every other reader (a verdict, a tag, the landing queue, a push's reuse) passes `false` and grades in full.
+/// never a pass. Every other reader (a verdict, a tag, `./dev land`, a push's reuse) passes `false` and grades in full.
 pub fn grade_run_with(
     client: &mut Client,
     run: &RunInfo,
@@ -845,7 +845,7 @@ pub fn commit_outcome(
 }
 
 /// [`commit_outcome`] with the tag rule given (`tag`: an OS-scoped run is partial, so an older every-OS run may decide).
-/// With `landing` a [`Scope::Landing`] run decides like a complete one (the landing queue and a push's reuse); without it, it is
+/// With `landing` a [`Scope::Landing`] run decides like a complete one (`./dev land` and a push's reuse); without it, it is
 /// passed over like any partial run (a base, a tag).
 pub fn commit_outcome_for(
     client: &mut Client,
@@ -867,7 +867,7 @@ enum Take {
     Complete,
     /// A complete run only, and a landing-scope run is left unread (its ~11 job logs would prove nothing this search can take).
     CompleteBase,
-    /// A complete run or a landing-scope run (the landing queue's verdict and a push's reuse of the landing run).
+    /// A complete run or a landing-scope run (the verdict of `./dev land` and a push's reuse of the landing run).
     Landing,
     /// A complete run, or the landing-scope run of a landing or of main itself ([`landing_role`]): a base for the next landing.
     LandingBase,

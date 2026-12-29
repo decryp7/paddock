@@ -197,7 +197,7 @@ fn rule_numbers_of(text: &str, main_run: bool) -> Vec<Finding> {
                     ls.len(),
                     ls.iter().map(usize::to_string).collect::<Vec<_>>().join(", ")
                 ),
-                "Write a new rule as `NEW-<slug>.`; the integrator numbers it at landing.",
+                "Write a new rule as `NEW-<slug>.`; `./dev land` numbers it.",
             ));
         }
     }

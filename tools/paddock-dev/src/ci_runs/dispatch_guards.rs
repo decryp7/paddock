@@ -147,7 +147,7 @@ pub fn applies(kind: RunKind, takes_since: bool) -> Applies {
     }
 }
 
-/// The guards of one dispatch, the one entry point of `ci dispatch` and the landing queue, as [`applies`] picks them: failed-first for a
+/// The guards of one dispatch, the one entry point of `ci dispatch` and `./dev land`, as [`applies`] picks them: failed-first for a
 /// full run of a workflow that takes `since_run` on any branch, decided by its finding and its override. The JSON rows of the guards that let it go, or the stop.
 #[allow(clippy::too_many_arguments)]
 pub fn check(

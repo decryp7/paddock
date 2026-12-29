@@ -139,7 +139,7 @@ pub fn shard_state(job: &ShardJob) -> ShardState {
 /// The record of a run: one summary line, then one NOT MEASURED line per shard that measured nothing or only part, then one per
 /// planned slice the run did not start ([`super::Plan::unplanned`]).
 pub fn record_text(base: &str, head: &str, count: usize, selected: usize, slices: usize, jobs: &[ShardJob]) -> String {
-    let next = format!("Next step: dispatch mutants.yml with base set to {base} once no train runs");
+    let next = format!("Next step: dispatch mutants.yml with base set to {base} once no landing runs");
     let mut lines = Vec::new();
     let (mut measured, mut partial, mut none) = (0, 0, 0);
     let mut sum = ShardResult::default();

@@ -131,7 +131,7 @@ pub fn make_throwaway(g: &ToolClone, train: &str, tip: &str, git_ref: &str, apps
     let target = format!("refs/heads/{git_ref}");
     g.push(&[], &head, &target).map_err(|said| {
         format!(
-            "{git_ref} was not pushed ({}): a throwaway ref that already exists at another commit is never moved. Next step: delete it (`git push origin --delete {git_ref}`) if it is yours, or run again on the new train tip",
+            "{git_ref} was not pushed ({}): a throwaway ref that already exists at another commit is never moved. Next step: delete it (`git push origin --delete {git_ref}`) if it is yours, or run again on the branch's new head",
             said.trim()
         )
     })?;

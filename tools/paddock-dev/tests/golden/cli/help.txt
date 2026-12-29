@@ -1093,7 +1093,7 @@ Usage: dev ci rule54 [OPTIONS] --train <REF>
 
 Options:
       --json             Write exactly one JSON object to standard output (errors included)
-      --train <REF>      The branch that lands: a branch or ref whose tip is what is built (it must be on origin; the throwaway is made on top of it, and the record is keyed by that tip). A branch that is not landing yet runs one `ci.yml` trial instead, with the apps it reaches switched on (user decision 306): `./dev ci dispatch ci.yml --trial <branch> --activate <apps>`
+      --train <REF>      The branch that lands: a branch or ref whose tip is what is built (it must be on origin; the throwaway is made on top of it, and the record is keyed by that tip). A branch that is not landing yet runs one `ci.yml` trial instead, with the apps it reaches switched on (user decision 306): `./dev ci dispatch ci.yml --trial <branch> --onto origin/main --activate <apps> --max 2h`
       --apps <APPS>      Only these apps (comma separated), instead of the apps the planner says the branch reaches
       --all              Every app that has a release workflow
       --no-gates         Dispatch with `gates=false` (rule 54 (a3): only for an app whose tests a full `ci.yml` run of that exact commit runs: an active one, a phase app (the demos, decision 509) or one the counting run tested (decision 382); otherwise it is refused). Default: gates off for the demos, at once and beside the counting run, and for the apps that run has tested; on for the others, an active product too
@@ -2805,7 +2805,7 @@ Options:
       --target <TARGET>    The branch it would be merged into
       --range <BASE..TIP>  Also check every merge of `<base>..<tip>` that `origin/main` lacks (repeatable): what a push or a landing adds. Without a readable `origin/main` it is NOT MEASURED. Like several commits, it runs no generator checks
       --no-generators      Do not run the generator checks of docs/generators.toml (by default the commit form runs those the merge makes due; the checkout must be the merge result, else they are NOT MEASURED)
-      --heavy-generators   Also run the heavy generators the merge makes due (each builds a workspace: minutes per merge). By default they are named as deferred to the final `./dev gen check --base origin/main`
+      --heavy-generators   Also run the heavy generators the merge makes due (each builds a workspace: minutes per merge). By default they are named as deferred: the row `goldens` of the push and the landing runs them
   -h, --help               Print help
 
 === merge lessons-driver

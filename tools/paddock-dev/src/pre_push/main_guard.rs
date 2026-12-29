@@ -77,7 +77,7 @@ pub fn check(root: &Path, stdin: &str, look: &dyn Lookups) -> Option<(Exit, Stri
                     return Some((
                         Exit::Findings,
                         format!(
-                            "::error::pre-push: refused: the push to main is not a fast-forward ({remote} is not an ancestor of {local}). Next step: merge origin/main into the branch, let it land through its train, and push the result."
+                            "::error::pre-push: refused: the push to main is not a fast-forward ({remote} is not an ancestor of {local}). Next step: land the branch with `./dev land <branch>`, which merges origin/main into it first."
                         ),
                     ));
                 }
@@ -235,7 +235,7 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "::error::pre-push: refused: the push to main is not a fast-forward ({two} is not an ancestor of {side}). Next step: merge origin/main into the branch, let it land through its train, and push the result."
+                "::error::pre-push: refused: the push to main is not a fast-forward ({two} is not an ancestor of {side}). Next step: land the branch with `./dev land <branch>`, which merges origin/main into it first."
             )
         );
     }

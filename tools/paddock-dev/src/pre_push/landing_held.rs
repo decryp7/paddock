@@ -16,7 +16,7 @@ pub fn landing_of(server: &str, repo: &str, workflow: &str, sha: &str, root: &st
         &|run| crate::ci_runs::tested_apps(server, repo, workflow, run),
         &|tested| crate::ci_runs::rule54::landing_state(server, repo, root, sha, tested),
     );
-    // A red nightly holds trains (user decision 359; blocking, decision 932 of 2026-12-23).
+    // A red nightly holds landings (user decision 359; blocking, decision 932 of 2026-12-23).
     let hold = crate::ci_runs::landing_nightly_hold(server, repo, root);
     with_nightly(landing, &hold)
 }
@@ -31,14 +31,14 @@ pub fn landing_from(
     let mut tested = std::collections::BTreeSet::new();
     let ci = match v {
         verdict::Verdict::Green { run } | verdict::Verdict::GreenWithFixItems { run, .. } => {
-            // The counting run tested the apps the train reaches (user decision 382): an installer-only rule 54 run of them is held.
+            // The counting run tested the apps the branch reaches (user decision 382): an installer-only rule 54 run of them is held.
             tested = tested_apps(run);
             Ci::Green
         }
         verdict::Verdict::Red { reason, .. } => Ci::Red(reason),
         verdict::Verdict::NotMeasured(why) => Ci::NotMeasured(why),
     };
-    // Rule 54 (user decision 271): when the train reaches an app with a release workflow, `./dev ci rule54` must have recorded it green or accepted.
+    // Rule 54 (user decision 271): when the branch reaches an app with a release workflow, `./dev ci rule54` must have recorded it green or accepted.
     landing_with(&ci, &rule54(&tested))
 }
 

@@ -207,7 +207,7 @@ fn reuse_of(client: &mut Client, v: Verdict) -> Reuse {
             Err(why) => Reuse::Run(why),
         },
         // ADR 0117 WP-4: a complete run whose only failures are FLAKY tests of untouched targets is green for a landing, so the push
-        // after it reuses it. The landing queue recorded its fix items on the pull requests (queue/tick.rs). A tag asks for a run
+        // after it reuses it. `./dev land` recorded its fix items in its note file. A tag asks for a run
         // without them: its one allowed retry is a manual workflow_dispatch of ci.yml on that commit (tag.yml, ER-49), which this
         // step never skips (it runs only for a push to main).
         Verdict::GreenWithFixItems { run, .. } => Reuse::Skip { run, logs: 0 },

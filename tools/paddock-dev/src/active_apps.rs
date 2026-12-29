@@ -1,7 +1,7 @@
 //! The active apps of train and branch CI: the one accessor of `docs/ci-active-apps.toml` (ER-42).
 //!
 //! The user decided on 2026-11-24 to run the foundation only (the shared crates, the ui packages, paddock-dev, conformance, icons,
-//! eslint and the workflow and gates checks) and to bring the apps back one at a time: train and branch CI plan the foundation plus
+//! eslint and the workflow and gates checks) and to bring the apps back one at a time: a branch's CI plans the foundation plus
 //! the apps the set names, and no job of another app is dispatched. Since decision 892 of 2026-12-22 the nightly reads the set too: it plans
 //! the foundation and the apps the set names (the demos left CI on 23 December 2026); every app runs once a week (`weekly-apps.yml`, one call of ci.yml per app, which asks for the app by name)
 //! and a failure there is a fix item, never a red nightly.
@@ -25,7 +25,7 @@ pub const FILE: &str = "docs/ci-active-apps.toml";
 /// The set, parsed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveApps {
-    /// The apps train and branch CI plan beside the foundation.
+    /// The apps that a branch's CI plans beside the foundation.
     pub active: BTreeSet<String>,
     /// The day of the decision (`YYYY-MM-DD`).
     pub decided: String,
