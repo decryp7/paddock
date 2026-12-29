@@ -283,7 +283,8 @@ fn a_page_never_gets_longer_than_its_limit() {
 fn row_of(html: &str, name: &str) -> String {
     let at = html.find(name).unwrap_or_else(|| panic!("no {name} in {html}"));
     let from = html[..at].rfind("ln").unwrap_or(0);
-    let to = html[at..].find("\"ln").map_or(html.len(), |n| at + n);
+    let ends = ["\"ln", "\"key"].map(|end| html[at..].find(end));
+    let to = ends.into_iter().flatten().min().map_or(html.len(), |n| at + n);
     html[from..to].to_string()
 }
 
