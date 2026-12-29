@@ -624,7 +624,6 @@ fn each_migrated_additive_rule_adds_its_reader_and_the_control_removes_it() {
             "conformance/src/checks/c1.mjs",
             "paddock-dev",
         ),
-        ("hooks-parity", "tools/paddock-dev/src/places.rs", "tools"),
         (
             "app-capabilities",
             "apps/dyno/app/src-tauri/capabilities/default.json",

@@ -349,12 +349,6 @@ const DEFAULT_ADDS: &[AddRow] = &[
         &[],
     ),
     (
-        "hooks-parity",
-        &["tools/paddock-dev/src/places.rs", "docs/known-copies.toml"],
-        &["project:tools"],
-        &[],
-    ),
-    (
         "app-capabilities",
         &[
             "apps/*/src-tauri/Cargo.toml",

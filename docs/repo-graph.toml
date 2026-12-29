@@ -355,12 +355,6 @@ reach = "test"
 adds = true
 
 [[input]]
-name = "hooks-parity"
-files = ["tools/paddock-dev/src/places.rs", "docs/known-copies.toml"]
-reaches = ["project:tools"]
-adds = true
-
-[[input]]
 name = "app-capabilities"
 files = ["apps/*/src-tauri/Cargo.toml", "apps/*/app/src-tauri/Cargo.toml", "apps/*/src-tauri/capabilities/**", "apps/*/app/src-tauri/capabilities/**"]
 reaches = ["project:conformance"]

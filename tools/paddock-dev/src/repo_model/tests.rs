@@ -137,7 +137,6 @@ mod declared {
             ("cause-code-scan", "crates/paddock-proc/src/lib.rs", "ui"),
             ("c100-reads", "apps/x/AGENTS.md", "conformance"),
             ("conformance-parity", "conformance/src/checks/c1.mjs", "paddock-dev"),
-            ("hooks-parity", "tools/paddock-dev/src/places.rs", "tools"),
             (
                 "app-capabilities",
                 "apps/dyno/app/src-tauri/capabilities/default.json",
