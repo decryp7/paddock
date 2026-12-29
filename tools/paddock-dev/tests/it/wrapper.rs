@@ -2174,15 +2174,14 @@ fn a_compiler_that_was_never_finished_is_not_used() {
     let scratch = tempfile::tempdir().unwrap();
     let (_, log) = rustup_after_a_cut_off_install(&f);
     std::fs::create_dir_all(toolchain_folder(&f, "1.90.0-test-host").join("lib/rustlib")).unwrap();
-    let (code, out, err) = run_wrapper(
-        &f,
-        &scratch.path().join("home"),
-        &[("PADDOCK_DEV_DOWNLOAD", "0".into()), ("PADDOCK_TOOLCHAIN_FAILED", "1".into())],
-    );
+    // The cargo that runs the tests names a version of its own.
+    let pinned = [("PADDOCK_DEV_DOWNLOAD", "0".to_string()), ("RUSTUP_TOOLCHAIN", UNSET.into())];
+    let failed_before = [&pinned[..], &[("PADDOCK_TOOLCHAIN_FAILED", "1".into())]].concat();
+    let (code, out, err) = run_wrapper(&f, &scratch.path().join("home"), &failed_before);
     assert_eq!(code, 2, "{out}{err}");
     assert!(err.contains("or its install was never finished"), "{err}");
     assert!(!out.contains("built-by-shim"), "{out}");
-    let (code, out, err) = run_wrapper(&f, &scratch.path().join("home"), &[("PADDOCK_DEV_DOWNLOAD", "0".into())]);
+    let (code, out, err) = run_wrapper(&f, &scratch.path().join("home"), &pinned);
     assert_eq!((code, out.trim()), (0, "built-by-shim"), "{err}");
     assert!(
         std::fs::read_to_string(log)
