@@ -70,12 +70,7 @@ impl Rig {
     /// The project's `dev`.
     fn dev(&self, body: &str) {
         let file = self.at.join("dev");
-        std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        paddock_testkit::exe::write_program(&file, format!("#!/bin/sh\n{body}\n").as_bytes()).unwrap();
     }
 
     /// Claude Code lists the session as one that works in `folder`.

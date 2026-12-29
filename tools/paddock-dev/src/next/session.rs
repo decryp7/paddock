@@ -55,9 +55,9 @@ impl Own {
 
     /// What the list of the sessions says of it now.
     pub fn window(&self, env: &HashMap<String, String>) -> Window {
-        // clock: matter — somebody waits for the answer, and one that comes late is none: the watcher looks at its session every two seconds
         let call = ToolCall::new(&self.program)
             .args(["agents", "--json"])
+            // clock: matter — a late answer is none: the watcher looks at its session every two seconds
             .timeout(Duration::from_secs(10));
         let ran = call.pass(["CLAUDE_CONFIG_DIR"]).run(env, &mut std::io::sink());
         let list = match &ran {
@@ -72,6 +72,7 @@ impl Own {
 pub fn in_main(primary: &Path, folder: &Path) -> Fact<bool> {
     match Git::new(folder).text(&["rev-parse", "--show-toplevel"]) {
         Ok(top) => Fact::Is(canonical(Path::new(top.trim())) == canonical(primary)),
+        // conformance: dropped-error — whoever is refused reads this reason, and `git -C <folder> status` there says more
         Err(_) => Fact::NotKnown("git can't say in which checkout the session works"),
     }
 }
