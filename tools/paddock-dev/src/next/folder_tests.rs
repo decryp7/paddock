@@ -471,3 +471,24 @@ fn a_long_log_makes_room_and_an_entry_is_one_line() {
     assert_eq!((lines(&log), lines(&old)), (1, 2));
     assert!(std::fs::read_to_string(&old).unwrap().starts_with('x'));
 }
+
+#[test]
+fn the_last_line_is_one_that_says_something() {
+    let stopped =
+        "dev: building\n./dev: line 4: 70480 Terminated: 15          ( cd x; if true; then\n    sleep 3; sleep 20;\nfi; sleep 5 )\n";
+    let rows = [
+        ("", None),
+        ("\n)\n", None),
+        (stopped, Some("./dev: line 4: 70480 Terminated: 15          ( cd x; if true; then")),
+        // Cut in the middle.
+        ("dev: building\nerror: could not co", Some("error: could not co")),
+        ("all is wel", Some("all is wel")),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let folder = folder_in(&dir, WHOLE);
+    assert_eq!(folder.heard(), Ok(None));
+    for (text, line) in rows {
+        std::fs::write(folder.dir.join("hook.err"), text).unwrap();
+        assert_eq!(folder.heard(), Ok(line.map(str::to_string)), "{text}");
+    }
+}

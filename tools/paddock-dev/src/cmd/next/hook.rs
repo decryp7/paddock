@@ -4,7 +4,7 @@ use crate::ci_tool::ToolCall;
 use crate::cmd::roadmap::Here;
 use crate::cmd::{Flow, Io};
 use crate::git::Git;
-use crate::next::claude::{Claude, Happened, heard};
+use crate::next::claude::{Claude, Happened, Window, heard};
 use crate::next::folder::{Folder, runs_now};
 use crate::next::look::{Ask, Looked, UnderWay, end_with, tell};
 use crate::next::session::{Own, all_run, between, me};
@@ -78,19 +78,15 @@ fn session(env: &HashMap<String, String>) -> Result<Own, String> {
 fn answer(io: &mut Io<'_>) -> Result<(), String> {
     let ask: Ask = serde_json::from_str(&input()?).map_err(|e| format!("the watcher's question can't be read: {e}"))?;
     end_with(ask.watcher);
-    let env: HashMap<String, String> = crate::process_env::vars().collect();
-    let own = session(&env)?;
     let root = std::env::current_dir().map_err(|e| format!("the current folder can't be read: {e}"))?;
-    let end = TurnEnd {
-        at: ask.at,
-        helpers: ask.helpers.map_or(Fact::NotKnown("the watcher doesn't know the helpers"), Fact::Is),
-    };
+    // The reason lives as long as this program, which ends after one look.
+    let helpers = ask.helpers.map_or_else(|why| Fact::NotKnown(why.leak()), Fact::Is);
     let set = || {
         let (set, wrong) = settings(&Git::new(&root), ask.last, |_| ());
         let wrong = wrong.iter().map(|(key, why)| format!("{key} keeps its last value: {why}"));
         (set, wrong.collect::<Vec<_>>().join("; "))
     };
-    tell(io.out, minute, set, |silence| judged(&own, &env, end, silence))
+    tell(io.out, minute, set, |silence| judged(helpers, silence))
 }
 
 /// The words that wake the session; `None`: there is no reason to.
@@ -175,14 +171,9 @@ struct Real<'a> {
     under_way: RefCell<Option<UnderWay>>,
 }
 
-/// What stands still, as the watcher of the session `own` sees it.
-fn judged(own: &Own, env: &HashMap<String, String>, end: TurnEnd, silence: Silence) -> Result<Judged, String> {
+/// What stands still, while so many `helpers` work in the session.
+fn judged(helpers: Fact<usize>, silence: Silence) -> Result<Judged, String> {
     let here = Here::open().map_err(|e| e.text())?;
-    let session = Claude {
-        end: Fact::Is(end),
-        window: &own.window(env),
-    };
-    let helpers = helpers(&session, here.now.secs);
     let look = super::look(&here, (SERVER, crate::ci_server::REPO), silence, helpers);
     look.map(|l| l.judged).map_err(|e| e.text())
 }
@@ -211,10 +202,22 @@ impl World for Real<'_> {
     }
 
     fn begin(&self, last: Settings) {
+        // Only a turn that ended without helpers may have begun one since.
+        let window = match self.end.helpers {
+            Fact::Is(0) => self.own.window(&self.env),
+            _ => Window::of(Err("nobody asked for the list of the sessions"), 0),
+        };
+        let session = Claude {
+            end: Fact::Is(self.end.clone()),
+            window: &window,
+        };
         let ask = Ask {
             last,
-            at: self.end.at,
-            helpers: self.end.helpers.is().copied(),
+            helpers: match helpers(&session, now_secs()) {
+                Fact::Is(n) => Ok(n),
+                Fact::HasNone => Ok(0),
+                Fact::NotKnown(why) => Err(why.into()),
+            },
             watcher: (self.me.pid, self.me.started),
         };
         // It is this program again, so it gets all that this one got.

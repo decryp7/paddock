@@ -230,6 +230,14 @@ impl Folder {
         last_line(&self.dir.join(LOG), &by)
     }
 
+    /// The last line that the hook of any window here said in an error; `None`: there is none.
+    ///
+    /// # Errors
+    /// The file can't be read.
+    pub fn heard(&self) -> Result<Option<String>, String> {
+        last_line(&self.dir.join("hook.err"), "")
+    }
+
     /// Where the file `name` goes that can't be used. The next one takes its place, so there is never more than one of each.
     fn beside(&self, name: &str, why: Unread) -> PathBuf {
         let end = if why == Unread::Older { "old" } else { "damaged" };
@@ -335,7 +343,10 @@ fn runs(holder: Presence) -> Fact<bool> {
     }
 }
 
-/// The last line with `part` in the file at `path`, of which only the end is read; `None`: there is no such line.
+/// The last line with `part` in the file at `path` that begins a message; `None`: there is none. Only the end of the file is read.
+///
+/// A shell that is stopped repeats over several lines what it was running, and the last one may be a bracket. Every message
+/// here has a colon in its first line, and that text hardly ever. When no line has one, the last one with a letter counts.
 ///
 /// # Errors
 /// It can't be read.
@@ -353,7 +364,9 @@ pub fn last_line(path: &Path, part: &str) -> Result<Option<String>, String> {
         let mut bytes = Vec::new();
         file.take(END).read_to_end(&mut bytes)?;
         let text = String::from_utf8_lossy(&bytes);
-        Ok(text.lines().rfind(|l| !l.trim().is_empty() && l.contains(part)).map(str::to_string))
+        let lines = || text.lines().filter(|l| l.contains(part) && l.contains(char::is_alphabetic));
+        let begins = |l: &&str| !l.starts_with(char::is_whitespace) && l.contains(':');
+        Ok(lines().rfind(begins).or_else(|| lines().next_back()).map(str::to_string))
     };
     read().map_err(|e| format!("{} can't be read: {e}", path.display()))
 }

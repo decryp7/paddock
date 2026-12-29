@@ -185,7 +185,7 @@ fn lossy(text: &str) -> Option<String> {
             // conformance: dropped-error — what is no number for this reader does not come back either, and that is all it says
             if !again.is_ok_and(|again| again == number) {
                 return Some(format!(
-                    "the number that ends at line {line}, column {column} would not come back as it stands there"
+                    "the number that ends at line {line}, column {column} would not come back as it stands there. Write it in its plain form, such as 100000 for 1e5"
                 ));
             }
             number.clear();

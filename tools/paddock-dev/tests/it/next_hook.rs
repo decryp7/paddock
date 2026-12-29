@@ -280,9 +280,7 @@ fn a_session_is_watched_until_esc_and_woken_when_something_is_due() {
     );
     // Nothing of what the harness told stands anywhere.
     let kept = std::fs::read_dir(rig.side("state/next")).unwrap().map(|e| e.unwrap().path());
-    let kept = kept
-        .chain([rig.side("home/next-hook.err")])
-        .map(|p| std::fs::read(p).unwrap_or_default());
+    let kept = kept.map(|p| std::fs::read(p).unwrap_or_default());
     let all: Vec<u8> = kept.flatten().collect();
     assert!(!String::from_utf8_lossy(&all).contains(SECRET) && !after.contains(SECRET) && !woken.err.contains(SECRET));
 }
@@ -440,7 +438,7 @@ fn the_line_goes_to_the_project_first() {
 #[test]
 fn the_hooks_share_the_file_of_the_errors() {
     let rig = Rig::new();
-    let file = rig.side("home/next-hook.err");
+    let file = rig.side("state/next/hook.err");
     let said_so = || std::fs::read_to_string(&file).unwrap_or_default();
     rig.dev(concat!(
         "read -r who; echo \"$who begins\" >&2; ",
@@ -456,7 +454,7 @@ fn the_hooks_share_the_file_of_the_errors() {
     let nobody = rig.side("a file");
     std::fs::write(&nobody, "").unwrap();
     let to = |sh: &mut TestCommand| {
-        sh.env("PADDOCK_DEV_HOME", &nobody);
+        sh.env("PADDOCK_PREPUSH_STATE", &nobody);
     };
     assert_eq!(said(rig.hook_from("", to, "")).code, Some(1));
 }
@@ -466,7 +464,7 @@ fn the_hooks_share_the_file_of_the_errors() {
 fn the_page_hides_a_secret_in_the_last_lines() {
     let rig = Rig::new();
     rig.next(&["--here"]);
-    for file in ["state/next/log.txt", "home/next-hook.err"] {
+    for file in ["state/next/log.txt", "state/next/hook.err", "home/next-hook.err"] {
         let file = rig.side(file);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, format!("the server refused {SECRET}, sorry\n")).unwrap();
@@ -474,7 +472,7 @@ fn the_page_hides_a_secret_in_the_last_lines() {
     let mut dev = crate::dev_bin::command();
     let out = rig.in_session(dev.arg("next")).env("TIDE_TOKEN", SECRET).output().unwrap();
     let page = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(page.matches("last said: the server refused ").count(), 2, "{page}");
+    assert_eq!(page.matches("last said: the server refused ").count(), 3, "{page}");
     assert!(!page.contains(SECRET) && page.contains(", sorry"), "{page}");
 }
 
@@ -564,8 +562,7 @@ fn asked(last: Settings, watcher: u32) -> Ask {
     let watcher = paddock_proc::ProcessId::of(watcher).unwrap();
     Ask {
         last,
-        at: 0,
-        helpers: Some(0),
+        helpers: Ok(0),
         watcher: (watcher.pid(), watcher.started().as_micros()),
     }
 }
@@ -678,4 +675,22 @@ mod a_look_that_hangs {
         // How it ends is nobody's matter any more.
         said(look);
     }
+}
+
+/// Another window may have written since, and what it said is nothing about the one that watches.
+#[test]
+fn the_page_shows_what_the_running_watcher_said_last() {
+    let rig = Rig::new();
+    let hook = rig.hook(&input("Stop", ""));
+    rig.logged("begins to watch");
+    let log = rig.side("state/next/log.txt");
+    let mut text = std::fs::read_to_string(&log).unwrap();
+    text.push_str("2026-12-29T00:00:00Z [1] ends: a newer watcher took over\n");
+    std::fs::write(&log, text).unwrap();
+    let page = rig.next(&[]);
+    assert!(page.contains("begins to watch") && !page.contains("a newer watcher"), "{page}");
+    said(rig.hook(&input("Interrupt", r#", "source": "user""#))).is(0, "");
+    said(hook).is(0, "");
+    let page = rig.next(&[]);
+    assert!(!page.contains("begins to watch"), "{page}");
 }

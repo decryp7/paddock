@@ -1,14 +1,15 @@
 //! A look at everything, as a program of its own beside the watcher.
 //!
 //! The watcher starts this same program once more, asks it on its standard input, and reads the answer when it has ended. So one handle ends the
-//! look with every git it started, and a crash, a hang and half an answer are one case: there is no usable answer, because of this.
+//! look with every git it started, and a crash, a hang and half an answer are one case: there is no usable answer, because of this. Only a git
+//! that starts in the moment between the list of its programs and its end is missed. It ends by itself, unless its disk hangs.
 //!
 //! When the watcher is killed nobody holds that handle any more. The look then ends its own programs. The guardian of `paddock_proc` can't do
 //! that: each git has a process group of its own, and the guardian ends only the group of the look.
 
 use super::folder::runs_now;
 use super::watch::{PAUSE, Settings};
-use crate::ci_host::phase::Held;
+use crate::ci_host::phase::{EndedAll, Held};
 use crate::ci_tool::{Ran, ToolCall};
 use crate::overview::read::safe;
 use devkit_next::{Fact, Judged, Process, Silence};
@@ -29,10 +30,8 @@ pub const LONGEST: i64 = 5 * 60;
 pub struct Ask {
     /// The settings that held before: one that can't be used keeps its value.
     pub last: Settings,
-    /// When the turn ended.
-    pub at: i64,
-    /// How many helpers worked then, if that is known.
-    pub helpers: Option<usize>,
+    /// How many helpers work in the session, or why that is not known.
+    pub helpers: Result<usize, String>,
     /// The watcher: its pid and when it started, in µs.
     pub watcher: (u32, u64),
 }
@@ -173,11 +172,32 @@ impl UnderWay {
 
 impl Drop for UnderWay {
     fn drop(&mut self) {
-        let left = self.held.end_all(&mut |line| eprintln!("{line}")).left;
-        if !left.is_empty() {
-            eprintln!("a look was told to end, and {} of its programs still run", left.len());
+        let done = self.held.end_all(&mut |line| eprintln!("the end of a look: {line}"));
+        for why in not_ended(&done) {
+            eprintln!("the end of a look: {why}");
         }
     }
+}
+
+/// What may still run of a look that was told to end.
+fn not_ended(done: &EndedAll) -> Vec<String> {
+    let mut said = Vec::new();
+    if !done.left.is_empty() {
+        said.push(format!("{} of its programs still run", done.left.len()));
+    }
+    if done.unidentified > 0 {
+        // says-none: what was not ended, and why.
+        said.push(format!(
+            "{} of its programs have no start time that can be read and were not ended",
+            done.unidentified
+        ));
+    }
+    said.extend(
+        done.unread
+            .iter()
+            .map(|why| format!("whether it had more programs is not known: {why}")),
+    );
+    said
 }
 
 /// Ends this program and what it started when `watcher` is gone.
@@ -191,17 +211,27 @@ pub fn end_with(watcher: (u32, u64)) {
             std::thread::sleep(PAUSE);
         }
         let me = paddock_proc::ProcessId::of(std::process::id());
-        // The other thread goes on and may start the next one, about twenty in all.
-        // says-none: a list that can't be read names nobody to end, and nobody is there to hear of it.
-        let programs = || me.and_then(paddock_proc::descendants_of).filter(|all| !all.is_empty());
-        for all in std::iter::from_fn(programs).take(40) {
-            // per-item: each is ended with its own group, by its identity
-            for program in all {
+        end_below(
+            || me.and_then(paddock_proc::descendants_of),
+            |program| {
                 paddock_proc::kill_tree(program);
-            }
-        }
+            },
+        );
         std::process::exit(1);
     });
+}
+
+/// Ends all programs of the list until it is empty. The other thread goes on and may start the next one, about twenty in all.
+fn end_below<P>(programs: impl Fn() -> Option<Vec<P>>, end: impl Fn(P)) {
+    for _ in 0..40 {
+        match programs() {
+            Some(all) if all.is_empty() => return,
+            // per-item: each is ended with its own group, by its identity
+            Some(all) => all.into_iter().for_each(&end),
+            // The list may be readable in a moment, and nobody is there to hear of it.
+            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -103,11 +103,11 @@ impl Troubles {
             return;
         }
         let minute = world.minute();
-        let since = before.map_or_else(|| format!("{:02}:{:02}", minute / 60, minute % 60), |(_, since)| since.clone());
         if line.is_empty() {
             self.0.remove(kind);
         } else {
-            self.0.insert(kind, (line.into(), since));
+            // Another reason has a time of its own.
+            self.0.insert(kind, (line.into(), format!("{:02}:{:02}", minute / 60, minute % 60)));
         }
         let all = self.0.values().map(|(line, since)| format!("{line} (since {since})"));
         let all = all.collect::<Vec<_>>().join("; ");

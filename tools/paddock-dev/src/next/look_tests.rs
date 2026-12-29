@@ -108,8 +108,7 @@ fn a_look_without_a_whole_answer_says_why() {
 fn a_look_that_can_not_begin_is_an_answer() {
     let ask = Ask {
         last: Settings::default(),
-        at: 0,
-        helpers: None,
+        helpers: Ok(0),
         watcher: (1, 1),
     };
     let calls = [
@@ -137,4 +136,35 @@ fn a_look_that_broke_off_is_an_answer() {
     };
     let said = look.looked().unwrap().judged.unwrap_err();
     assert_eq!(said, "it broke off");
+}
+
+/// A list that can't be read once ends nothing early, and the next program is found too.
+#[test]
+fn what_is_below_a_look_ends_until_nothing_is_left() {
+    let lists = std::cell::RefCell::new(vec![Some(vec![]), Some(vec![3]), None, Some(vec![1, 2])]);
+    let ended = std::cell::RefCell::new(Vec::new());
+    end_below(|| lists.borrow_mut().pop().unwrap(), |id| ended.borrow_mut().push(id));
+    assert_eq!(ended.take(), [1, 2, 3]);
+    assert!(lists.take().is_empty());
+    // It has an end when the list never can be read.
+    let asked = std::cell::Cell::new(0);
+    let never = || {
+        asked.set(asked.get() + 1);
+        None::<Vec<u32>>
+    };
+    end_below(never, |_| ());
+    assert_eq!(asked.get(), 40);
+}
+
+#[test]
+fn a_look_says_what_may_still_run() {
+    let mut done = Held::default().end_all(&mut |_| ());
+    assert_eq!(not_ended(&done), [""; 0]);
+    done.unidentified = 1;
+    done.unread = vec!["it is locked".into()];
+    let said = not_ended(&done).join("; ");
+    assert!(
+        said.contains("1 of its programs have no start time") && said.contains("not known: it is locked"),
+        "{said}"
+    );
 }

@@ -7,8 +7,11 @@ use crate::worktree::git::canonical;
 use devkit_next::{Fact, Process};
 use paddock_proc::{Presence, ProcessId, identity, parent_of, snapshot};
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::Path;
-use std::time::Duration;
+use std::process::Stdio;
+use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
 
 /// Claude Code names its process, its program and the conversation to everything it starts.
 const PID: &str = "CLAUDE_PID";
@@ -21,15 +24,19 @@ const NUMBER: &str = "CLAUDE_CODE_SESSION_ID";
 ///
 /// The session may have gone to another folder, one that is gone since or another repository, and `./dev` belongs to the folder it runs in. So
 /// the line goes to the project first, and there to the top of the checkout: a session may have begun in a folder below it. When it can't, it
-/// ends with 1, which stops no turn, and the reason stands where `./dev next` finds it.
+/// ends with 1, which stops no turn, and says so in a file of this person, because there is no project to keep it in.
 ///
-/// All hooks of this person share the file of the errors, and a watcher writes there for hours. So the line empties it, and everybody writes at
-/// its end. It is emptied by `true` and not by `:`, with which some shells end with 2 when the file can't be opened.
+/// Every other error is kept with the project ([`super::folder::Folder::heard`]). All its windows share that file, and a watcher writes there
+/// for hours. So the line empties it, and everybody writes at its end. It is emptied by `true` and not by `:`, with which some shells end with 2
+/// when the file can't be opened.
 pub const LINE: &str = concat!(
-    "at=$(date +%s); s=$(cat /proc/$$/winpid 2>/dev/null || echo $$); d=\"${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}\"; mkdir -p \"$d\"; e=\"$d/next-hook.err\"; true >\"$e\"; ",
-    "p=\"$CLAUDE_PROJECT_DIR\"; ",
-    "{ [ -n \"$p\" ] && cd \"$p/\" 2>>\"$e\" && t=$(git rev-parse --show-toplevel 2>>\"$e\") && cd \"$t\" 2>>\"$e\"; } || ",
-    "{ echo \"no project is at CLAUDE_PROJECT_DIR, which is '$p'\" >>\"$e\"; exit 1; }; ",
+    "at=$(date +%s); s=$(cat /proc/$$/winpid 2>/dev/null || echo $$); p=\"$CLAUDE_PROJECT_DIR\"; ",
+    "{ [ -n \"$p\" ] && cd \"$p/\" && t=$(git rev-parse --show-toplevel) && cd \"$t\" && ",
+    "d=\"${PADDOCK_PREPUSH_STATE:-$(git rev-parse --path-format=absolute --git-common-dir)/paddock-pre-push}/next\"; } 2>/dev/null || ",
+    "{ h=\"${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}\"; mkdir -p \"$h\"; ",
+    // says-none: the shell line says that the project was not found.
+    "echo \"$(date '+%d %b %H:%M'): no project is at CLAUDE_PROJECT_DIR, which is '$p'\" >\"$h/next-hook.err\"; exit 1; }; ",
+    "mkdir -p \"$d\"; e=\"$d/hook.err\"; true >\"$e\"; ",
     "t=$(./dev next hook --at \"$at\" --shell \"$s\" 2>>\"$e\"); ",
     "case \"$?:$t\" in \"93:From the devkit: \"*) printf '%s\\n' \"$t\" >&2; exit 2;; 0:*) exit 0;; *) exit 1;; esac",
 );
@@ -65,16 +72,62 @@ impl Own {
 
     /// What the list of the sessions says of it now.
     pub fn window(&self, env: &HashMap<String, String>) -> Window {
-        let call = ToolCall::new(&self.program)
-            .args(["agents", "--json"])
-            // clock: matter — a late answer is none: the watcher looks at its session every two seconds
-            .timeout(Duration::from_secs(10));
-        let ran = call.pass(["CLAUDE_CONFIG_DIR"]).run(env, &mut std::io::sink());
-        let list = match &ran {
-            Ok(ran) if ran.success => ran.stdout.as_deref().map_err(|_| "the list of the sessions is too long"),
-            _ => Err("`claude agents --json` gave no list of the sessions"),
+        let call = ToolCall::new(&self.program).args(["agents", "--json"]).pass(["CLAUDE_CONFIG_DIR"]);
+        let began = Instant::now();
+        // clock: matter — a late answer is none: the watcher looks at its session every two seconds
+        let list = list(&mut call.command(env), || began.elapsed() > Duration::from_secs(10));
+        Window::of(list.as_deref().map_err(|why| *why), self.process.pid)
+    }
+}
+
+/// What the harness prints about its sessions, until `late` holds.
+///
+/// Then only the program itself is ended, never what it started. The harness has a service in the background that all sessions share, and nobody
+/// says whether this question can start it (<https://code.claude.com/docs/en/agent-view>, read on 29 December 2026; five questions started
+/// nothing on that day). For the same reason a look, which is ended with all below it, doesn't ask this.
+fn list(call: &mut std::process::Command, late: impl Fn() -> bool) -> Result<String, &'static str> {
+    // says-none: an error, and the reason goes with it.
+    const NONE: &str = "`claude agents --json` gave no list of the sessions";
+    const MOST: u64 = 1024 * 1024;
+    let none = |why: String| {
+        eprintln!("{NONE}: {why}");
+        NONE
+    };
+    let call = call.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = call.spawn().map_err(|e| none(e.to_string()))?;
+    let (tell, answer) = channel();
+    let out = child.stdout.take();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let read = out.map_or(Ok(0), |out| out.take(MOST + 1).read_to_string(&mut text));
+        if tell.send(read.map(|_| text)).is_err() {
+            // It came too late, and that is said already.
+        }
+    });
+    let (mut text, mut end) = (None, None);
+    let (text, end) = loop {
+        text = text.or_else(|| answer.try_recv().ok());
+        end = match end {
+            None => child.try_wait().map_err(|e| none(e.to_string()))?,
+            some => some,
         };
-        Window::of(list, self.process.pid)
+        match (text, end) {
+            (Some(text), Some(end)) => break (text, end),
+            (_, ended) if late() => {
+                if ended.is_none() {
+                    child.kill().and_then(|()| child.wait()).map_err(|e| none(e.to_string()))?;
+                }
+                return Err(none("it took too long and was ended. What it started may still run".into()));
+            }
+            (some, _) => text = some,
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let text = text.map_err(|e| none(e.to_string()))?;
+    match text.len() as u64 > MOST {
+        true => Err("the list of the sessions is too long"),
+        false if !end.success() => Err(none(end.to_string())),
+        false => Ok(text),
     }
 }
 
@@ -139,4 +192,25 @@ pub fn all_run(them: &[ProcessId]) -> Fact<bool> {
         }
     }
     unsure.map_or(Fact::Is(true), Fact::NotKnown)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// The harness may have begun something that all sessions share, so only the question itself is ended.
+    #[test]
+    fn a_late_list_ends_the_question_and_nothing_below_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let sh = ToolCall::new("sh").cwd(dir.path()).args([
+            "-c",
+            "sh -c 'touch there; for i in $(seq 300); do [ -f go ] && touch lived && exit; sleep 0.1; done' >/dev/null & sleep 40; touch slept",
+        ]);
+        let there = |name: &str| dir.path().join(name).try_exists().unwrap();
+        let ended = list(&mut sh.command(&crate::process_env::vars().collect()), || there("there"));
+        assert_eq!(ended, Err("`claude agents --json` gave no list of the sessions"));
+        std::fs::write(dir.path().join("go"), "").unwrap();
+        paddock_testkit::wait::wait_until("the program below it goes on", || there("lived"));
+        assert!(!there("slept"));
+    }
 }

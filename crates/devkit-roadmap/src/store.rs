@@ -559,6 +559,8 @@ impl Store {
     fn status(&self) -> Result<Status, Error> {
         let text = self
             .git(&[
+                // It writes no new index: one that is ended meanwhile would leave the lock of it.
+                "--no-optional-locks",
                 "status",
                 "--porcelain=v1",
                 "-z",

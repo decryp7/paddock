@@ -405,7 +405,7 @@ fn it_looks_again_right_before_it_wakes() {
 fn a_long_look_hides_nothing_and_an_old_one_is_not_used() {
     type Change = (&'static str, fn(&mut Made), i64, Vec<&'static str>);
     let check_in = || vec!["check-in, 30 minutes are over."];
-    let rows: [Change; 5] = [
+    let rows: [Change; 6] = [
         (
             "the window is closed",
             |w| (w.takes, w.session) = (|_| 50, |m| Fact::Is(m < 3)),
@@ -437,6 +437,8 @@ fn a_long_look_hides_nothing_and_an_old_one_is_not_used() {
         ),
         // Those that began at 5, 15 and 25: each is given up 5 minutes later.
         ("each hangs", |w| w.takes = |at| if at == 0 { 0 } else { 1_000 }, 30, check_in()),
+        // Its settings come before it hangs. The one that began at 30 is given up first.
+        ("each hangs from the first on", |w| w.takes = |_| 1_000, 35, check_in()),
     ];
     for (name, set, ran, expected) in rows {
         let dir = tempfile::tempdir().unwrap();
@@ -539,10 +541,29 @@ fn the_last_line_says_all_that_is_wrong_now() {
     let log = world.log.borrow();
     assert!(log.contains(&format!("{look}; {wake}")), "{log:?}");
     assert!(log.contains(&wake.to_string()), "{log:?}");
-    // Another reason, and nobody could be woken since the first one.
+    // Another reason has a time of its own.
     assert!(
-        log.contains(&"wakes nobody: claude gave no list (since 22:15)".to_string()),
+        log.contains(&"wakes nobody: claude gave no list (since 22:25)".to_string()),
         "{log:?}"
+    );
+}
+
+/// Nobody could be woken, and then there is no reason to wake anybody any more.
+#[test]
+fn a_trouble_that_is_over_is_said_to_be_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut world = made(&dir);
+    world.may = |_| Fact::Is(false);
+    world.session = |m| Fact::Is(m < 29);
+    world.settings = |m| Settings {
+        every: CheckIn::parse(if m < 18 { "15m" } else { "off" }).unwrap(),
+        ..Settings::default()
+    };
+    run(&world);
+    let wake = "wakes nobody: a question or a permission is open in the session (since 22:15)";
+    assert_eq!(
+        *world.log.borrow(),
+        ["begins to watch", wake, "all is well again", "ends: the session is gone"]
     );
 }
 
