@@ -1070,6 +1070,39 @@ mod tests {
         o.findings.iter().map(|f| format!("{} {}", f.id, f.message)).collect()
     }
 
+    /// The actions of the real tree that the register leaves out, because only a job uses them that reports on the run: the page's, and no other.
+    /// A check that is moved into that job would leave the register without a word, and one that other jobs use too must stay in it.
+    #[test]
+    fn tree_only_the_action_of_the_runs_page_is_left_out() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let sources = crate::gates::edge::load_sources(&root).expect("the checkout reads");
+        let name = |dir: &String| format!("action:{}", dir.rsplit('/').next().unwrap());
+        let mut left: BTreeSet<String> = sources.actions.keys().map(name).collect();
+        assert!(left.len() > 10 && left.contains("action:dev-tool-cache"), "{left:?}");
+        let out = evaluate(&Input {
+            tree: &MemTree::new(&[]),
+            sources: &sources,
+            conformance_list: Ok(LIST.into()),
+            conformance_commands: Ok(r#"["list","commands"]"#.into()),
+            dev_commands: BTreeSet::new(),
+            register_text: None,
+            base_register_text: Ok(REG_HEAD.into()),
+            history: Vec::new(),
+            release_tag: None,
+            planner: &AllMarks,
+            history_error: None,
+            warn: false,
+            shallow: false,
+            stage: paddock_approvals::Stage::Landing,
+            new_entry_findings: Default::default(),
+            probes: Vec::new(),
+        });
+        for row in &out.rows {
+            left.remove(&row.check.id);
+        }
+        assert_eq!(left, BTreeSet::from(["action:run-page".to_string()]));
+    }
+
     /// Every file turns every output on.
     struct AllMarks;
     impl gating::Planner for AllMarks {
