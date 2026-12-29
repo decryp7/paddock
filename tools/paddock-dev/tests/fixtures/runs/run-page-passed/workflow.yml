@@ -907,14 +907,6 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /*
-            !/ui/docs/screenshots/
-            !/icons/archive/
-            !/icons/screenshots/
-            !/icons/alternative/
-            !/docs/design/
-            !/apps/*/docs/screenshots/
-            !/apps/*/docs/images/
-            !/apps/*/docs/design/
       - uses: ./.gitea/actions/setup-rust
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
@@ -1047,14 +1039,6 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /*
-            !/ui/docs/screenshots/
-            !/icons/archive/
-            !/icons/screenshots/
-            !/icons/alternative/
-            !/docs/design/
-            !/apps/*/docs/screenshots/
-            !/apps/*/docs/images/
-            !/apps/*/docs/design/
         if: runner.os == 'Linux'
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1344,14 +1328,6 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /*
-            !/ui/docs/screenshots/
-            !/icons/archive/
-            !/icons/screenshots/
-            !/icons/alternative/
-            !/docs/design/
-            !/apps/*/docs/screenshots/
-            !/apps/*/docs/images/
-            !/apps/*/docs/design/
         if: runner.os == 'Linux'
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1717,14 +1693,6 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /*
-            !/ui/docs/screenshots/
-            !/icons/archive/
-            !/icons/screenshots/
-            !/icons/alternative/
-            !/docs/design/
-            !/apps/*/docs/screenshots/
-            !/apps/*/docs/images/
-            !/apps/*/docs/design/
 
       # Set up first and unconditionally, so a failed check never leaves the steps after it without their toolchain.
       - uses: ./.gitea/actions/build-jobs
