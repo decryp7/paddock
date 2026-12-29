@@ -8,8 +8,8 @@ use paddock_cli::{CliError, Report};
 #[allow(dead_code)]
 pub const ORDER: u32 = 390;
 
-/// What the member's own trial run says (the run `./dev merge sync-member` dispatched with `ci dispatch --trial`): `green` (exit 0),
-/// `red` (5), `running`, `no-run` or `not-measured` (6, never a pass). Read by `merge check`.
+/// What a branch's own trial run says (the run that `ci dispatch --trial` started): `green` (exit 0),
+/// `red` (5), `running`, `no-run` or `not-measured` (6, never a pass).
 #[derive(clap::Args)]
 pub(crate) struct Args {
     /// The workflow file whose runs are read.

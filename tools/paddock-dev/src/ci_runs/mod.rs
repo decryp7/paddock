@@ -22,8 +22,6 @@ pub mod dispatch_guards;
 pub mod dispatch_queue;
 pub mod fix_items;
 pub mod flakes;
-pub mod gate_config;
-pub mod gate_job;
 pub mod green;
 pub mod held_dispatch;
 pub mod infra;
@@ -32,11 +30,6 @@ pub mod landing;
 pub mod logfind;
 pub mod nightly_hold;
 pub mod record;
-pub mod remote_driver;
-pub mod remote_driver_real;
-pub mod remote_log;
-pub mod remote_rows;
-pub mod remote_split;
 #[cfg(test)]
 pub(crate) mod replay;
 pub mod report_only;
@@ -48,7 +41,6 @@ pub mod role;
 pub mod rule54;
 pub mod run_test;
 pub mod schedule_skip;
-pub mod slow_record;
 pub mod step;
 pub mod step_log;
 pub mod tested;
@@ -127,14 +119,14 @@ pub fn trial_report(t: &verdict::Trial, branch: &str) -> Report {
             "no-run",
             None,
             format!(
-                "trial of {branch}: not measured: {apps} has no ci.yml leg and no {workflow} trial of this head is listed (`./dev merge ready-check` dispatches it, or `./dev ci dispatch {workflow} --trial {branch} --onto origin/main --activate {} --max 2h`)",
+                "trial of {branch}: not measured: {apps} has no ci.yml leg and no {workflow} trial of this head is listed (start it: `./dev ci dispatch {workflow} --trial {branch} --onto origin/main --activate {} --max 2h`)",
                 apps.replace(", ", ",")
             ),
             Exit::NotMeasured,
         ),
     };
     let mut data = serde_json::json!({"state": state, "run": run, "branch": branch});
-    // The reason a trial was not measured travels in the JSON too: a caller that reads only the wire (`merge ready-check`) must not be left
+    // The reason a trial was not measured travels in the JSON too: a caller that reads only the wire must not be left
     // with a bare `not-measured` and no cause (train bk: the token was not set).
     if let Trial::NotMeasured(why) = t {
         data["why"] = serde_json::json!(why);

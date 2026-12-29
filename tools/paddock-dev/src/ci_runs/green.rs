@@ -352,7 +352,7 @@ impl Touched {
         self.reaches_package(&project, &workspace, binary.split("::").next().unwrap_or(binary))
     }
 
-    /// Where a FLAKY test of a push or member gate's `tests <workspace>` row stands (user decision 292, ER-12): the same package level
+    /// Where a FLAKY test of a push check's `tests <workspace>` row stands (user decision 292, ER-12): the same package level
     /// as CI's ([`Touched::reaches_package`], one definition, ER-22), the project taken from the workspace folder. `test` is
     /// `binary test` as the log reader names it; one that is not a nextest name has no package level and is touched.
     pub fn reaches_workspace_test(&self, workspace: &str, test: &str) -> Reach {

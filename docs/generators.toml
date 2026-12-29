@@ -26,7 +26,7 @@
 #   golden      `true` for an entry whose check is a golden test (a test that compares what code answers with a recorded file). The
 #               pre-push `goldens` row runs `gen check --only` for the entries a change reaches (every entry with a `check`, golden or
 #               not: their `paths`, and what `reads` derives; decision 228), so a change that leaves a golden, a lockfile or the notices
-#               stale fails the push and the member gate and not only a CI trial (ER-21). The `paths` of a golden
+#               stale fails the push and not only a CI trial (ER-21). The `paths` of a golden
 #               entry are its declared inputs: the code and data it reads and the test files themselves; a test (`tree_every_file_with_a_golden_test_...`
 #               in src/generators/tests.rs) fails when a file holding a golden test is marked by no golden entry. Default false.
 #   outputs     globs of the files it writes: what C116 matches generated files against. May be empty for a check only.
@@ -41,7 +41,7 @@
 #   requires    files that must exist for the check to be possible on this tree (a script that is on another branch, an installed
 #               tool folder). A missing one is NOT MEASURED ("not on this tree"), never a pass (ER-33).
 #   needs       ids of the prerequisites of docs/prerequisites.toml the check needs on a fresh worktree (node_modules, ui/dist, libduckdb,
-#               cargo-about): a NOT MEASURED result says `./dev worktree ready --needs <ids>`, and `merge sync-member` makes them before its
+#               cargo-about): a NOT MEASURED result says `./dev worktree ready --needs <ids>`, and the push check makes them before its
 #               rows. A check never installs, downloads or builds one itself (ER-45); `generators::load` refuses an id the register does not
 #               declare (a fresh worktree lacked them five times: docs/lessons.md; the single `setup` strings said `npm ci` and bypassed
 #               the shared cache).

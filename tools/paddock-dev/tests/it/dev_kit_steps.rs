@@ -14,7 +14,6 @@ const JOB_COMMANDS: &[&str] = &[
     "step",
     "run-test",
     "test-cache",
-    "gate-run",
     "setup-rust",
     "setup-windows-tests",
     "rule54",
@@ -56,7 +55,6 @@ const NOT_KIT: &[&str] = &[
     "trial-prune",
     "rerun-check",
     "nightly-ack",
-    "gate-yield",
     "installers-plan",
 ];
 

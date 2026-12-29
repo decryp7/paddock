@@ -5,7 +5,7 @@
 //! A *phase* is a top-level field whose value is an array of strings: the commands of that phase, one per line, run from the
 //! repository root; a `cd <folder>` line holds for the lines after it (the `run-commands.sh` rules). Every other field is the
 //! project's own data (`cargo`, `os`, `notices`, ...); the conformance project's `conformance` object holds the checks Paddock runs
-//! on itself, the one copy that CI's conformance step, the merge queue's train gates and `./dev check --pre-push` all read.
+//! on itself, the one copy that CI's conformance step and `./dev check --pre-push` both read.
 
 use paddock_env::{There, there};
 use serde_json::Value;

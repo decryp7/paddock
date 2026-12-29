@@ -1044,7 +1044,7 @@ pub fn git_text(root: &Path, args: &[&str]) -> Option<String> {
 /// The folder for this checkout's gate logs and override log, for the `purpose` named: `<git common dir>/paddock-pre-push`.
 ///
 /// `PADDOCK_PREPUSH_STATE` replaces it (a test's own folder, so it never waits for a build-folder lock a real gate of this checkout holds,
-/// ER-14, ER-51); the run, the test cache and the slow-row records all read it through here.
+/// ER-14, ER-51); the run and the test cache both read it through here.
 pub fn state_dir(purpose: crate::kept_names::For, root: &Path) -> PathBuf {
     known_state_dir(purpose, root).unwrap_or_else(|why| {
         let git = root.join(".git");

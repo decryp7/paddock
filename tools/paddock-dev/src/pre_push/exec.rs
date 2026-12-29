@@ -477,7 +477,7 @@ pub fn decide_with(gate: &Gate, exec: &dyn Exec, limits: Limits, subject: &Subje
             let hint = gate.next.clone();
             let full = done.log.as_ref().map_or(String::new(), |l| format!(" Full output: {l}."));
             // A failed step that ran nextest names its failed tests and first panic, read from its whole output by the one nextest
-            // reader (ER-42): the tail alone often ends in the summary, and the exit code says nothing (member gates, 2026-11-24).
+            // reader (ER-42): the tail alone often ends in the summary, and the exit code says nothing (2026-11-24).
             let (text, unread) = match done.log.as_ref().filter(|_| !done.success).map(std::fs::read) {
                 Some(Ok(b)) => (Some(String::from_utf8_lossy(&b).into_owned()), None),
                 Some(Err(e)) => (None, Some(e)),
@@ -583,14 +583,6 @@ fn flaky_graded(row: Row, grading: &super::flaky::Grading, text: &str, gate: &Ga
     }
 }
 
-/// What the not-measured file of a run says: `Some((reason, next step))` when a test recorded that it could not look or the file cannot
-/// be read (never a pass, ER-33), `None` for a clean read (an absent file is a run no test asked about). The one reading of the file,
-/// shared by the local row ([`not_measured_by_tests`]) and the remote gate job (`ci gate-run`, [`crate::ci_runs::gate_job`]): one verdict
-/// path (ER-22).
-pub(crate) fn unmeasured_by_file(file: &Path) -> Option<(String, String)> {
-    unmeasured_by(paddock_env::not_measured::read(file), file)
-}
-
 /// The variable that names the test browser (`paddock_chromium::discover::TEST_BROWSER_ENV`; this tool does not depend on the driver).
 const TEST_BROWSER_VAR: &str = "CHROMIUM_TEST_PATH";
 
@@ -608,6 +600,8 @@ fn ci_owned(r: &paddock_env::not_measured::Record, gate: &Gate, browser: bool) -
     !browser && r.group == BROWSER_GROUP && gate.flaky.as_ref().is_some_and(|f| f.workspace == BROWSER_WORKSPACE)
 }
 
+/// What the not-measured file of a run says: `Some((reason, next step))` when a test recorded that it could not look or the file cannot
+/// be read (never a pass, ER-33), `None` for a clean read (an absent file is a run no test asked about).
 fn unmeasured_by(read: std::io::Result<paddock_env::not_measured::Read>, file: &Path) -> Option<(String, String)> {
     match read {
         Ok(read) if read.is_clean() => None,
@@ -631,7 +625,7 @@ fn unmeasured_by(read: std::io::Result<paddock_env::not_measured::Read>, file: &
     }
 }
 
-/// `row` (a run nextest passed) read against the run's not-measured file ([`unmeasured_by_file`]): `not measured: <n> tests
+/// `row` (a run nextest passed) read against the run's not-measured file ([`unmeasured_by`]): `not measured: <n> tests
 /// (<names>)` when a test recorded itself or the file cannot be read, else `row`, with the tests that are CI's ([`ci_owned`]) named.
 fn not_measured_by_tests(mut row: Row, file: &Path, gate: &Gate, browser: bool) -> Row {
     let mut read = paddock_env::not_measured::read(file);
@@ -1919,7 +1913,7 @@ mod tests {
             assert!(row.tail.contains("C100 conformance C999 is run by no reachable"), "{}", row.tail);
         }
 
-        /// A row's child keeps the caller's account (`USER`, `LOGNAME`) as CI's runner gives it (ER-47): the member gate's `tests crates`
+        /// A row's child keeps the caller's account (`USER`, `LOGNAME`) as CI's runner gives it (ER-47): a `tests crates`
         /// row ran paddock-env's macOS ACL test without `USER`, so it wrote `user: allow ...` and failed (train 2026-11-26-g). A token
         /// stays out (the control).
         #[test]
@@ -2061,7 +2055,7 @@ mod tests {
             says(&ex, &tmp.display().to_string());
         }
 
-        /// The member gate's test rows take CI's job environment ([`crate::ci_run::job_env`], what `ci run` gives a contract line), not
+        /// The test rows take CI's job environment ([`crate::ci_run::job_env`], what `ci run` gives a contract line), not
         /// the hand-kept [`crate::child_env::PASS`] list, which twice differed from CI (`USER` missing, train 2026-11-26-g). A variable CI's job has and
         /// PASS never named reaches the row; a credential never does (`GITEA_TOKEN`, `PADDOCK_DEV_TOKEN`: the control).
         #[test]

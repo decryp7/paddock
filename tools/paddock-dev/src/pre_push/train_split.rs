@@ -61,8 +61,8 @@ pub enum Landing {
     NotHeld(String),
 }
 
-/// The CI verdict as a landing: a landing is judged by the complete green CI run on that exact commit alone (user decision 550); the
-/// local slow-row record is no longer read, because CI runs the host tests (`gate_rows::CI_HOMES`) and a row CI does not run stays in
+/// The CI verdict as a landing: a landing is judged by the complete green CI run on that exact commit alone (user decision 550):
+/// CI runs the host tests (`gate_rows::CI_HOMES`) and a row CI does not run stays in
 /// the fast set. Red refuses; anything unfinished or unread is "not held".
 pub fn landing(ci: &Ci) -> Landing {
     match ci {
@@ -172,8 +172,8 @@ mod tests {
         assert_eq!(ran, ["goldens", "gates-register"]);
     }
 
-    /// A landing is the CI verdict alone: green lands, red refuses, anything unfinished or unread is "not held" (ER-33). A local slow-row
-    /// record is not an input (positive control: `landing` takes none).
+    /// A landing is the CI verdict alone: green lands, red refuses, anything unfinished or unread is "not held" (ER-33). Nothing of this
+    /// machine is an input (positive control: `landing` takes none).
     #[test]
     fn landing_is_the_ci_verdict_alone() {
         assert_eq!(landing(&Ci::Green), Landing::Landable);

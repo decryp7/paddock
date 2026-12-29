@@ -476,6 +476,12 @@ fn a_head_that_differs_from_the_red_run_only_by_merges_of_main_is_let_go_by_the_
     let own = git(&["rev-parse", "HEAD"]);
     assert_eq!(round_not_needed(root, &red, &own), Ok(None));
     assert_eq!(only_main_merges(root, &red, &own), Ok(None));
+    // Positive control: a merge of another branch is no merge of main.
+    git(&["checkout", "-qb", "fix/other", "main"]);
+    git(&["commit", "-qm", "fix: other", "--allow-empty"]);
+    git(&["checkout", "-q", "--detach", &merged]);
+    git(&["merge", "-q", "--no-ff", "-m", "Merge fix/other", "fix/other"]);
+    assert_eq!(only_main_merges(root, &red, &git(&["rev-parse", "HEAD"])), Ok(None));
     // Positive control: the very commit of the red run (a second full run on an unchanged head) is no merge of main: the round is still due.
     assert_eq!(only_main_merges(root, &red, &red), Ok(None));
     assert_eq!(round_not_needed(root, &red, &red), Ok(None));

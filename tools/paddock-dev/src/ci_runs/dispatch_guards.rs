@@ -360,8 +360,35 @@ pub fn without_round(finding: Finding, revert: Result<Option<String>, String>, r
     ))
 }
 
+/// How many first-parent commits the walk looks at: a branch is a few commits plus its merges of main, and the walk ends at the first
+/// commit that is not a merge of main.
+const MAX_WALK: usize = 400;
+
+/// The head and the commits it differs from only by merges of `base`, newest first: the walk down the first-parent line from `head`,
+/// continuing past a commit while it is a merge whose second parent is already in `base`. The last one is the
+/// branch's own tip.
+fn chain(git: &crate::git::Git, head: &str, base: &str) -> Result<Vec<String>, String> {
+    let log = git
+        .text(&["rev-list", "--first-parent", "--parents", &format!("--max-count={MAX_WALK}"), head])
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for line in log.lines() {
+        let ids: Vec<&str> = line.split_whitespace().collect();
+        let Some(commit) = ids.first() else { continue };
+        out.push((*commit).to_string());
+        let [_, _, second, ..] = ids.as_slice() else { break };
+        if !git.is_ancestor(second, base)?.known()? {
+            break;
+        }
+    }
+    if out.is_empty() {
+        return Err(format!("git lists no commit for {head}"));
+    }
+    Ok(out)
+}
+
 /// Whether `to` differs from `from` only by merges of `origin/main`: the one answer of `./dev land` (it skips the failed-only round then)
-/// and of the failed-first guard (it lets the full run go then), read with [`rule54::member::chain`] (decision 932 of 2026-12-23: the
+/// and of the failed-first guard (it lets the full run go then), read with [`chain`] (decision 932 of 2026-12-23: the
 /// guard refused five landings on 22 December that the landing had decided to send at once). `Ok(Some(why))` when it holds, `Ok(None)`
 /// when the branch changed something of its own, `Err` when git cannot tell.
 pub fn only_main_merges(root: &std::path::Path, from: &str, to: &str) -> Result<Option<String>, String> {
@@ -370,7 +397,7 @@ pub fn only_main_merges(root: &std::path::Path, from: &str, to: &str) -> Result<
         return Ok(None);
     }
     let git = crate::git::Git::new(root);
-    let chain = super::rule54::member::chain(&git, to, &["refs/remotes/origin/main".to_string()])?;
+    let chain = chain(&git, to, "refs/remotes/origin/main")?;
     Ok(chain
         .iter()
         .any(|c| c == from)

@@ -1,5 +1,5 @@
-//! The record of a rule 54 run for `./dev ci landing-held` (user decision 271), in the repository's state folder
-//! ([`crate::pre_push::train_split`] keeps the slow-row record the same way), so a landing reads both beside the CI verdict:
+//! The record of a rule 54 run for `./dev ci landing-held` (user decision 271), in the repository's state folder,
+//! so a landing reads it beside the CI verdict:
 //!
 //! - `<state>/rule54/<tip sha>.json`: one record per tip, **merged per app**: each app's last finished verdict, run and whether
 //!   its gates were on. A later run of other apps (`--apps`) adds to it and never replaces what it holds (user decision 305).

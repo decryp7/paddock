@@ -1,4 +1,4 @@
-//! The `./dev` commands, one module each (user decision 417, docs/plans/dev-tool-registration.md). A command is a file here (or in a group's
+//! The `./dev` commands, one module each (user decision 417). A command is a file here (or in a group's
 //! folder) that holds its `Args` (a clap `Args` struct whose doc comment is the command's help) and `run`; a folder with a `mod.rs` is a
 //! group whose commands are its modules. `build.rs` writes the enum of each group and its `run` from the file names (`cmd_scan`), so
 //! adding a command adds a file and edits no list: `cli.rs` parses the line and calls [`Command::run`]. A hand-written `Subcommand`

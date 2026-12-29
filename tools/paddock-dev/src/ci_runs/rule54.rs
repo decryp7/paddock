@@ -19,12 +19,10 @@
 //!
 //! It never waits for the nightly (decision 926 of 2026-12-23), and it records its result for `./dev ci landing-held` ([`record`], one record per tip, merged per app): a
 //! landing needs rule 54 green or accepted when it applies. What a pass must show is declared by each app ([`proof`]); the workflows,
-//! the register and the active apps are read at the tip, never from the working checkout. A member branch (user decision 306)
-//! no longer runs this command: it runs one `ci.yml` trial with the apps it reaches switched on ([`member`]).
+//! the register and the active apps are read at the tip, never from the working checkout.
 //!
 //! This is a tool, not a check: it has no report-only phase (ER-41).
 
-pub mod member;
 pub mod proof;
 mod real;
 pub mod record;
@@ -340,7 +338,7 @@ impl Register {
         (kept, left.into_iter().map(|a| (a, p.why_not_built())).collect())
     }
 
-    /// `release` less the apps the phase leaves to the nightly: what a landing's rule 54, a landing and a member's gate ask of.
+    /// `release` less the apps the phase leaves to the nightly: what a landing and its rule 54 ask of.
     pub fn release_in_phase(&self, release: BTreeMap<String, Target>) -> BTreeMap<String, Target> {
         match &self.phase {
             None => release,
@@ -363,27 +361,6 @@ fn release_tag_app(git_ref: &str) -> Option<&str> {
 pub fn release_workflows_in_phase(src: &dyn Source) -> Result<BTreeMap<String, Target>, String> {
     let register = Register::read(src)?;
     Ok(register.release_in_phase(release_workflows(src)?))
-}
-
-/// The reason a member's own CI trial is not dispatched or required while the foundation phase is set (user decision 432: no per-member CI
-/// trials; the branch's own full run covers the members), `None` when no phase is set or the register of `rev`'s tree cannot be read (then
-/// the trial is asked as before: nothing is skipped by accident, ER-33). The same switch as [`Register::phase`].
-pub fn phase_trial_skip(root: &std::path::Path, rev: &str) -> Option<String> {
-    let git = crate::git::Git::new(root);
-    let register = Register::read(&AtRev {
-        git: &git,
-        rev: rev.to_string(),
-    });
-    let register = crate::log_text::or_warn(
-        register,
-        "whether a phase lets the branch's own CI trial go is not known, so it is asked for",
-    )?;
-    register.phase.map(|p| {
-        format!(
-            "phase {} (user decision 432, switch decided in decision {}): no per-member CI trials, the branch's own full run covers the members",
-            p.name, p.decision
-        )
-    })
 }
 
 // ---- which apps, in which order ----
@@ -1260,8 +1237,8 @@ pub fn landing_state(server: &str, repo: &str, root: &std::path::Path, tip: &str
 #[derive(Args)]
 pub struct Rule54Args {
     /// The branch that lands: a branch or ref whose tip is what is built (it must be on origin; the throwaway is made on top of it, and the record
-    /// is keyed by that tip). A member branch does not run this (user decision 306): it runs one `ci.yml` trial with the apps it
-    /// reaches switched on, `./dev merge sync-member`.
+    /// is keyed by that tip). A branch that is not landing yet runs one `ci.yml` trial instead, with the apps it
+    /// reaches switched on (user decision 306): `./dev ci dispatch ci.yml --trial <branch> --activate <apps>`.
     #[arg(long, value_name = "REF")]
     train: String,
     /// Only these apps (comma separated), instead of the apps the planner says the branch reaches.

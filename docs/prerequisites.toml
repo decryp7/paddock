@@ -2,7 +2,7 @@
 #
 # A fresh worktree lacks what only a hand-run step prepares on one machine, so a check reports NOT MEASURED on a tree that is fine
 # (five instances before this register: docs/lessons.md, "A fresh worktree lacks what the gates need"). Each prerequisite is declared
-# here once; `./dev worktree ready` makes what is missing. `worktree add` and `merge sync-member` call it and `./dev worktree ready` runs it by
+# here once; `./dev worktree ready` makes what is missing. `worktree add` and the push check call it and `./dev worktree ready` runs it by
 # hand. A check never prepares anything (ER-45): a generator's `needs` in docs/generators.toml names entries of this file, and a
 # NOT MEASURED line says `./dev worktree ready --needs <ids>`. Read through tools/paddock-dev/src/prerequisites/registry.rs, which
 # refuses an unknown key, a repeated id, a machine path (ER-62) and a `requires` that is not declared earlier.
@@ -20,7 +20,7 @@
 #             a cache that has its own entry in docs/kept-folders.toml; "machine-tool": a tool outside the repository, checked and its
 #             `setup` printed as the next step, never run (ER-14: nothing here touches the user's toolchains).
 #   when      "eager": every `worktree add` makes it (cheap); "on-demand": only a caller that names it (or a generator whose `needs`
-#             names it, for sync-member) makes it, because it downloads or builds.
+#             names it, for the push check) makes it, because it downloads or builds.
 #   cost      "fast" or "heavy".
 #   provides  repository-relative files it leaves.
 #   keys      repository-relative files (or folders: their committed tree id) whose content decides whether `provides` is still current;

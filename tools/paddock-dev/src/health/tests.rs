@@ -407,7 +407,7 @@ fn a_push_of_the_train_tools_is_never_sent_while_gitea_answers_502() {
             && e.contains("for the whole bound (1m"),
         "{e}"
     );
-    // Without a bound from the caller (the queue and member gate try again on their own turn) the push is not held at all.
+    // Without a bound from the caller the push is not held at all.
     g.push_hold = None;
     let e = g.run_git(Child::Authed, &["push", "--quiet", "origin", "HEAD:refs/heads/x"]);
     assert!(!matches!(&e, Err(m) if m.contains("push held")), "{e:?}");

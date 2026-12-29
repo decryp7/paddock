@@ -23,8 +23,6 @@ mod dispatch;
 mod dyno_linux_units;
 mod fix_items;
 mod flatten_host;
-mod gate_run;
-mod gate_yield;
 mod installers_plan;
 mod isolation;
 mod job_model;

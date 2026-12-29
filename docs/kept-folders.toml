@@ -18,7 +18,7 @@
 #
 # Audit of 2026-11-29 (agent shared-folders, class seen twice: a kept folder shared across worktrees with no per-worktree key and
 # no lock): the gen-check folder (poisoned by cargo's mtime check across trees, train ai) and, now, the trial clone (one clone for
-# every agent's trial, sync-member and trial-prune, fetched, merged and moved by all of them with no lock). Both are fixed here.
+# every agent's trial and trial-prune, fetched, merged and moved by all of them with no lock). Both are fixed here.
 
 [[entry]]
 id = "recurring-guard"
@@ -79,7 +79,7 @@ shared_by = "one worktree and one workspace of it (the folder an agent hands car
 key = "the worktree (kept_folders::worktree_key: its folder name and a hash of its resolved path) and the workspace name"
 lock = "cargo's own build lock for one build; one agent builds in its worktree; rows of a push check that share a folder take turns through the push's folder lock"
 owner = "./dev worktree build-dir, the push check of a worktree's clean HEAD or of its working tree (pre_push/build_folders.rs), or ./dev run for a folder named by hand that has no record yet (owner record kind build, link = the worktree)"
-cap = "none per folder; `./dev health check` warns at 70% disk naming the biggest kept folders and prunes the oldest build output at 85% (decision 805); ./dev disk check warns under 200 GiB free and refuses a heavy step under 50 GiB; the landing step drops a train's worktrees with their folders (user decision 235, 2026-12-03: 267 of 280 were never dropped, about 520 GiB went by hand)"
+cap = "none per folder; `./dev health check` warns at 70% disk naming the biggest kept folders and prunes the oldest build output at 85% (decision 805); ./dev disk check warns under 200 GiB free and refuses a heavy step under 50 GiB; the landing step drops a landed branch's worktree with its folders (user decision 235, 2026-12-03: 267 of 280 were never dropped, about 520 GiB went by hand)"
 eviction = "./dev worktree drop, clean and `clean --landed` remove it through the owner record (kept_folders::evict_for_worktree); ./dev disk clean removes it after 7 days without a write (safe_remove/leftover.rs)"
 per_worktree = true
 
@@ -108,7 +108,7 @@ per_worktree = false
 [[entry]]
 id = "worktree-ready"
 path = "<git dir of the worktree>/paddock-ready/ (ready.lock, and one <prerequisite id>.key stamp: the content key of that prerequisite's last good setup, and set-up.log: what the last setup that ran has printed)"
-shared_by = "one worktree: its `worktree add`, `merge sync-member` and `worktree ready` runs (ADR 0134, user decision 263)"
+shared_by = "one worktree: its `worktree add` and `worktree ready` runs and the push check (ADR 0134, user decision 263)"
 key = "the worktree: the folder is inside that worktree's own git dir (<common dir>/worktrees/<name>/), so no other worktree meets it"
 lock = "ready.lock, a kernel file lock (File::try_lock) held for a whole ready run and waited for through paddock_proc::waiting_lock, never while holding a cache's per-key lock (ER-43); a stamp is written only under it"
 owner = "./dev worktree ready (prerequisites/mod.rs)"
@@ -149,13 +149,13 @@ eviction = "removed when the run ends; sweep_stale removes those of runs that en
 
 [[entry]]
 id = "pre-push-state"
-path = "<git common dir>/paddock-pre-push/ (logs, records, reuse, slow-rows, slow-runs, rule54, build-locks, target-locks, test-cache, land, land-records.jsonl)"
+path = "<git common dir>/paddock-pre-push/ (logs, records, reuse, rule54, build-locks, target-locks, test-cache, land, land-records.jsonl)"
 shared_by = "every worktree of the repository, by design (one verdict per commit, one queue of build locks)"
 key = "commit and tree ids, step ids and a lock file per build folder: content or id, never a time"
 lock = "per-file locks and atomic writes; the build-lock files are the locks of pre-push-targets"
 owner = "./dev check --pre-push, ./dev ci test-cache"
-cap = "land-records.jsonl: one line of about 400 bytes per branch that ended in `./dev land`, at most 1 MiB (land::records::CAP_BYTES); 20 run logs per gate (prune_run_logs); a record store with an age and a count limit (reuse::evict); a record of the test cache goes after 30 days (test_cache::store::EVICT_AFTER); slow-rows and slow-runs: none (358 files, 1.4 MB, and 0.4 MB on the Mac on 28 December 2026); land: the newest 20 run folders of `./dev land` always, older ones for 14 days while all together take at most 4 GiB (land::real::RETENTION, decisions 618 and 834)"
-eviction = "prune_run_logs at the start and reuse::evict at the end of a push check; FsStore::evict whenever a record of the test cache is written; slow-rows: a run by hand with `--set slow` writes one small file per commit, and nothing clears them; slow-runs: nothing writes it since decision 550, and nothing clears it (roadmap 1556 deletes both); `land-records.jsonl` is cut to its newest whole lines (about half the cap) by the next `./dev land` record written past 1 MiB (land::records::append); `./dev land` claims its run folder and prunes the older ones with prune_run_logs_aged at each start (a live run's folder is kept)"
+cap = "land-records.jsonl: one line of about 400 bytes per branch that ended in `./dev land`, at most 1 MiB (land::records::CAP_BYTES); 20 run logs per gate (prune_run_logs); a record store with an age and a count limit (reuse::evict); a record of the test cache goes after 30 days (test_cache::store::EVICT_AFTER); land: the newest 20 run folders of `./dev land` always, older ones for 14 days while all together take at most 4 GiB (land::real::RETENTION, decisions 618 and 834)"
+eviction = "prune_run_logs at the start and reuse::evict at the end of a push check; FsStore::evict whenever a record of the test cache is written; `land-records.jsonl` is cut to its newest whole lines (about half the cap) by the next `./dev land` record written past 1 MiB (land::records::append); `./dev land` claims its run folder and prunes the older ones with prune_run_logs_aged at each start (a live run's folder is kept)"
 
 [[entry]]
 id = "land-fix-notes"
@@ -252,7 +252,7 @@ eviction = "the whole folder is cleared at the start of a job that finds it over
 [[entry]]
 id = "trial-clone"
 path = "<dev-targets>/trials/{merge,trusted,clone.lock}"
-shared_by = "every agent's `ci dispatch --trial`, `merge sync-member` and `ci trial-prune`, and the parked queue"
+shared_by = "every agent's `ci dispatch --trial` and `ci trial-prune`, and `ci rule54`"
 key = "none: one clone on purpose (a clone of the repository costs minutes); the lock is what keeps the sharers apart"
 lock = "one advisory file lock (clone.lock) taken by ToolClone::open and held for the whole use of the clone: the fetch, the merge, the merge check and the push; released before the dispatch waits for a runner (ER-43) and taken again to delete a trial ref; a waiter names the holder and gives up when the same one has held it for 60 minutes (paddock_proc::waiting_lock)"
 owner = "./dev ci (ci_runs/tool_clone.rs ToolClone)"
@@ -385,7 +385,7 @@ eviction = "each install deletes the copy before it, last of all; `run front rem
 [[entry]]
 id = "land-lock"
 path = "<git common dir>/paddock-pre-push/land.lock and land.lock.info (the state folder, `git::state_dir`); PADDOCK_PREPUSH_STATE in a test"
-shared_by = "every `./dev land` and every dispatch of a trial, a member or a stress run on this machine, by design (the dispatch must see the landing)"
+shared_by = "every `./dev land` and every dispatch of a trial or a stress run on this machine, by design (the dispatch must see the landing)"
 key = "one file per repository (the state folder is the git common dir's)"
 lock = "a kernel lock (paddock_proc::InstanceLock) held by `./dev land` for the whole landing and freed by the kernel on any exit; a dispatch probes it by taking it and letting it go at once, never waiting; the `.info` text names the branches and is read only to name the holder in a log line"
 owner = "./dev land (land_hold.rs: hold) and the dispatch guard (land_hold.rs: probe)"

@@ -191,7 +191,7 @@ pub fn prepare_with(g: &ToolClone, t: &Trial) -> Result<Outcome, String> {
     } else {
         crate::ci_runs::rule54::active_tree(g, &tree, activate)?
     };
-    // The trial's merge carries the same trailers as a real one (`merge member`), written by the one helper: the member, its commit,
+    // The trial's merge carries the same trailers as a landing's, written by the one helper: the member, its commit,
     // and for each re-landed revert a `Paddock-Reland` and the `Reverted:` lines that make the merge check accept the re-add.
     let mut relanded = Vec::new();
     let mut reverted = Vec::new();
@@ -305,7 +305,7 @@ pub struct Stale {
 }
 
 /// The trial refs of branches that are gone or whose trialed head is on main now (landed), and the `sync/<member>/<short sha>` refs
-/// `./dev merge sync-member` pushes (one per synced commit) with the `trial/sync/...` refs made from them: a sync ref goes once its tip is
+/// that the landing by trains pushed until December 2026, with the `trial/sync/...` refs made from them: a sync ref goes once its tip is
 /// on main or its member branch is gone from origin, and its trial ref goes with it. `dry` lists them without deleting.
 pub fn prune(g: &ToolClone, dry: bool) -> Result<Vec<Stale>, String> {
     git(
@@ -720,7 +720,7 @@ mod tests {
         );
     }
 
-    /// The refs `merge sync-member` pushes (`sync/<member>/<short sha>`) and the trials made from them go once their tip is on main or
+    /// The refs that the landing by trains left (`sync/<member>/<short sha>`) and the trials made from them go once their tip is on main or
     /// their member branch is gone; a live member's refs stay.
     #[test]
     fn prune_deletes_the_sync_refs_and_their_trial_refs_of_landed_and_gone_members_and_keeps_live_ones() {

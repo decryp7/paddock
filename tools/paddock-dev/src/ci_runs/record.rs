@@ -202,7 +202,6 @@ pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
             || crate::ci_runs::step::looks::reads(&plain(l))
             || of_placed_error(&lines[i.saturating_sub(2)..lines.len().min(i + 3)], i.min(2))
             || crate::ci_runs::infra::reads_checkout_lost(&plain(l))
-            || plain(l).contains(crate::ci_runs::gate_job::MARKER)
         {
             let mut l = rename(l, real_host, real_owner);
             for (re, with) in &rules {

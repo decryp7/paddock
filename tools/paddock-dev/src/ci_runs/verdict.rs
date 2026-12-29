@@ -726,8 +726,9 @@ pub fn apps_in_scope(d: &run_scope::Declared, needs: &[String]) -> Result<(), St
         Ok(())
     } else {
         Err(format!(
-            "its declared scope has no leg of {} (they were not switched on in this trial; run `./dev merge sync-member`, which makes the trial with them on)",
-            missing.join(", ")
+            "its declared scope has no leg of {} (they were not switched on in this trial; start one with them on: `./dev ci dispatch ci.yml --trial <branch> --onto origin/main --activate {} --max 2h`)",
+            missing.join(", "),
+            missing.join(",")
         ))
     }
 }
@@ -1312,7 +1313,7 @@ mod tests {
         assert_eq!(apps_in_scope(&d, &[]), Ok(()), "a plain trial needs no app");
         let e = apps_in_scope(&d, &need(&["dyno", "pitcrew", "pitwall"])).unwrap_err();
         assert!(
-            e.contains("no leg of pitcrew, pitwall") && !e.contains("of dyno") && e.contains("sync-member"),
+            e.contains("no leg of pitcrew, pitwall") && !e.contains("of dyno") && e.contains("--activate pitcrew,pitwall "),
             "{e}"
         );
         // `app dynox (` is not `app dyno (`.

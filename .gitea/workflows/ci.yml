@@ -83,7 +83,7 @@ permissions:
 # The conformance checks Paddock runs on itself are the `conformance` field of conformance/paddock.ci.json (ADR 0038 §1): one list,
 # run by the conformance job as `./dev ci run conformance paddock`, and read by `./dev check --pre-push`.
 env:
-  # The ref this run is on: ./dev reads the stage of the approval checks from it (a trial ref is the member gate, else landing).
+  # The ref this run is on: ./dev reads the stage of the approval checks from it (a trial ref is a trial, else landing).
   PADDOCK_APPROVAL_STAGE_FROM_REF: ${{ github.ref }}
   # The dispatch token of this run (its title carries it too): `./dev` reads the run's role from it, with the ref and the event
   # (tools/paddock-dev/src/ci_runs/role.rs, the one reader: a landing run declares itself in the token, `ci dispatch --landing`).
@@ -275,8 +275,7 @@ jobs:
           bash conformance/ci/dev-tool-cache.sh diagnose || true
 
       # ADR 0123 §7: the one check at the source of the job layout (the model builds, every job keeps the conventions, `render` is
-      # injective over the legs the planner emits). Every run, whatever the change (ER-41); the member gate runs it too (`job-model`
-      # row). It blocks (decision 932 of 2026-12-23): a finding exits 1, and 6 when it cannot build the model. No
+      # injective over the legs the planner emits). Every run, whatever the change (ER-41); It blocks (decision 932 of 2026-12-23): a finding exits 1, and 6 when it cannot build the model. No
       # `continue-on-error` (rule 113): neither must read as green.
       - name: Job model check
         env:

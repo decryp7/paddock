@@ -45,7 +45,7 @@ export function revertsTargets(message) {
 
 export const RELAND_ADVICE = 'Write it with `git revert <sha>` (then `git revert <that sha>` to reapply), or add the body line "This reverts commit <sha>." (7 to 64 hex digits) naming what it re-lands.';
 /** The body-line requirement as a sentence: an error when the commit lacks it, a note for a subject typed before committing. */
-export const RELAND_LINE_REQUIREMENT = `a re-land commit must name the commit it reverts with a body line "This reverts commit <sha>."; without it \`./dev merge check --write-reverted\` cannot tie its findings. ${RELAND_ADVICE}`;
+export const RELAND_LINE_REQUIREMENT = `a re-land commit must name the commit it reverts with a body line "This reverts commit <sha>."; without it \`./dev merge check\` cannot tie its findings. ${RELAND_ADVICE}`;
 /** The commit that introduces the re-land rule (a landed range judges only commits that descend from it: the train-14 re-lands before it stay as they are, with no waiver). */
 export const RELAND_RULE_COMMIT = '0d3bc4e01e3e21f012d6c1f1fe1bde5f6d73e10a';
 

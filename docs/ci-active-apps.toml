@@ -1,4 +1,4 @@
-# The apps that train and branch CI plan beside the foundation (ci.yml, the app workflows, debrief.yml). Read only through
+# The apps that branch CI plans beside the foundation (ci.yml, the app workflows, debrief.yml). Read only through
 # tools/paddock-dev/src/active_apps.rs; docs/ci-schedules.md, "Active apps", says what it does and how to change it.
 #
 # The foundation always runs: the shared crates, the ui packages, paddock-dev, conformance, icons and the workflow and gates

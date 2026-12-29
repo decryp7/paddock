@@ -1,4 +1,4 @@
-//! A dispatch whose run is held by its token (ER-51), the same path as `./dev ci dispatch`: the landing base, the guards, the wait for a
+//! A dispatch whose run is held by its token (ER-51), the same path as `./dev ci dispatch`: the guards, the wait for a
 //! runner, the send, and the search for the run that carries the token. `ci run-test`, `ci rule54` and the trials start their runs here.
 
 use crate::ci_runs::{dispatch, dispatch_guards};
@@ -54,7 +54,7 @@ pub enum Posted {
     },
 }
 
-/// The dispatch, the same path as `./dev ci dispatch`: the landing base, the dispatch guards ([`dispatch_guards::check`],
+/// The dispatch, the same path as `./dev ci dispatch` of a run that is no landing: the dispatch guards ([`dispatch_guards::check`],
 /// with no override), a `dispatch_id` token, the wait for a free runner, the send ([`post_held`]), and the run that carries the token
 /// ([`dispatch::find_run`]): the handle the caller holds. A service that stays down or a busy runner is a busy answer (nothing sent).
 pub fn dispatch_held(

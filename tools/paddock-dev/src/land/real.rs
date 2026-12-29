@@ -851,7 +851,7 @@ impl Ports for Real {
     }
 
     fn merge_main(&mut self, branch: &str, main: &str) -> Result<Merge, String> {
-        use crate::merge_check::tool_merge::{self, MergeMaker, Merged, MessageArg, Ran as GitRan};
+        use crate::merge_check::tool_merge::{self, MergeMaker, Merged, Ran as GitRan};
         let wt = self.wt()?.to_path_buf();
         // The one entry for a tool's merge (user decision 337): its message, the branch's own `Reverted:` answers read from the merge as
         // made, and the merge drivers of `.gitattributes`. The member trailer names origin/main, as the subject did for merges by hand.
@@ -879,7 +879,6 @@ impl Ports for Real {
             drivers,
             git: run,
             member_sha: main.to_string(),
-            how: MessageArg::Inline,
             quiet: true,
         };
         eprintln!(

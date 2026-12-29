@@ -425,7 +425,7 @@ pub trait Ports {
     /// decision 759), `None` when no round is due.
     fn failed_first(&mut self, branch: &str, head: &str) -> Result<Option<Due>, String>;
     /// Whether `to` differs from `from` only by merges of main (`from` is `to`, or on its first-parent line past merges of main only):
-    /// the walk rule 54's member records use ([`crate::ci_runs::rule54::member::chain`]).
+    /// the walk of [`crate::ci_runs::dispatch_guards::only_main_merges`].
     fn only_main_merges(&mut self, from: &str, to: &str) -> Result<bool, String>;
     /// Dispatches the failed-only round of `branch` (`since_run` = `since`): the run id.
     fn dispatch_round(&mut self, branch: &str, head: &str, since: u64) -> Result<u64, NoRun>;

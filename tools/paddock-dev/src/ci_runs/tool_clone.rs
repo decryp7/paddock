@@ -49,7 +49,7 @@ pub struct ToolClone {
     /// The look and clock of that hold; [`real_gitea_look`] outside the tests.
     pub gitea_look: GiteaLookFn,
     /// The lock on the clone, held from [`ToolClone::open`] until [`ToolClone::release_clone`] or the drop: the clone is one folder
-    /// every agent's trial and sync-member shares (`<dev-targets>/trials`), and two runs fetching and merging in it
+    /// every agent's trial shares (`<dev-targets>/trials`), and two runs fetching and merging in it
     /// at once corrupt each other (ER-51: one lock held for the whole use). `None` for a checkout that is not the clone.
     pub clone_hold: Option<CloneHold>,
 }

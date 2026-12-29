@@ -90,7 +90,7 @@ Commands:
   setup-rust           The compile cache (sccache: installed, configured, a fresh server) and the Tauri Linux libraries of a CI job: the port of the setup-rust action's shell steps. The action keeps the host-load line and the toolchain install in YAML (./dev needs rustc first). Messages and `::warning::` lines on standard output, one `::error::` line on failure
   s3-guard             The localhost proxy in front of CI's S3 compile cache that cuts a request the store does not answer (user decision 2026-11-20): `ci setup-rust` starts it, `ci sccache-stats` stops it
   rust-pin             The compiler a release job builds with is the exact version `rust-toolchain.toml` pins (`rustc --version` against its `channel`, read with the TOML parser): one `::error::` line naming both versions when they differ or the channel floats
-  job-model            ci.yml's job model (ADR 0123 §7): `check` builds it and fails on a job that breaks the conventions or a `render` that is not injective over the legs the planner emits. Report-only (warnings, exit 0) until its first green run is recorded; the plan job and the member gate run it
+  job-model            ci.yml's job model (ADR 0123 §7): `check` builds it and fails on a job that breaks the conventions or a `render` that is not injective over the legs the planner emits. The plan job of ci.yml runs it
   job-record           The job's own result record (user decision 172, 2026-11-29): `write` puts the record of the job that is ending in a file and names its artifact, which the `job-record` action uploads as the last step of every graded job; the verdict, landing and trial readers read it back when the server marks a job failed but its log is missing or shows every step passed
   test-results         The test results of the job that is ending (user decision 398): `write` turns the native reports of nextest, Playwright and vitest into the one versioned JSON Lines file `results.jsonl` the readers read; the `job-record` action runs it and uploads the file. `keep` keeps a nextest run's report before the next run of the profile writes over it
   dyno-linux-units     Dyno's release step 2c in CI (ported from the shell script of chore/dyno-linux-units-on-ci, which never landed): the benchmark-unit tests (`cargo test -p dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container; decision 293: the workflow's `--probe` skips the job) is not measured, exit 6, never a pass; failing tests are a warning and exit 0 (report-only), cargo that cannot run is exit 7
@@ -123,9 +123,9 @@ Commands:
   record-fixture       Record finished runs as test fixtures (run, jobs, failed-job logs), with people, e-mail addresses, avatars and runner names replaced by invented values on capture. Conformance C110 fails a fixture that holds a real one
   test-cost            The cost classes of paddock-dev's tests against what they took (ADR 0121): per class the longest test, and every unclassed test over a quarter of its stop, from a run's job logs or a saved nextest output. Report-only (exit 0) unless --fail-on-findings (5); 6 when no whole nextest run of paddock-dev was read
   cancel               Cancels one CI run by the id `./dev ci dispatch` printed, through that run's own cancel URL (never "the newest run", ER-51). A cancelled run reads as "cancelled: not measured". Exit 0 sent or already finished, 6 not measured
-  landing-held         May the commit land (ER-49)? Needs the complete green CI run on that exact commit, and rule 54 when it is due (user decision 550: no local slow-row record). Exit 0 landable, 5 refused, 6 not held (an unfinished, missing or unreadable run is never a pass)
+  landing-held         May the commit land (ER-49)? Needs the complete green CI run on that exact commit, and rule 54 when it is due (user decision 550: nothing of this machine counts). Exit 0 landable, 5 refused, 6 not held (an unfinished, missing or unreadable run is never a pass)
   verdict              Is there a full green run of a workflow on a commit? The one reader of the runs for that verdict (the tag workflow asks it). A run counts if it is a push to main or its plan job logged `plan mode: full=true`; the newest full run decides. Exit 0 full green (with `--landing` also green with fix items: FLAKY tests in untouched code), 5 red, only partial runs, or fix items without `--landing` (a tag needs a run without them), 6 not measured (never a pass)
-  trial-verdict        What the member's own trial run says (the run `./dev merge sync-member` dispatched with `ci dispatch --trial`): `green` (exit 0), `red` (5), `running`, `no-run` or `not-measured` (6, never a pass). Read by `merge check`
+  trial-verdict        What a branch's own trial run says (the run that `ci dispatch --trial` started): `green` (exit 0), `red` (5), `running`, `no-run` or `not-measured` (6, never a pass)
   fix-items            Records the fix items of a run that is green with fix items (FLAKY tests of crates and apps the change did not reach, ER-12) in docs/lessons.md, once whatever the number of calls: the call a landing makes on the landed commit, the queue's or an integrator's by hand. Exit 0 recorded or already recorded (or nothing to record on a plain green), 5 red or partial, 6 not measured. With `--nightly`: one fix item per red job of the newest scheduled nightly on main (or `--run`), with its first error. With `--weekly`: the same for this week's runs of the inactive apps (weekly-apps.yml and debrief.yml); exit 6 when one of them tested nothing
   cache-audit          The cache keys of the last runs that no job ever saved, read from the `cache-report:` lines of the job logs (ADR 0115). Report-only (exit 0) unless `--fail-on-never-saved` (5); no report line in the window exits 6, check broken
   test-cache           The test-result cache (ADR 0116): `run` the nextest of a Cargo workspace with each unchanged package's pass reused, `lookup` what would be reused, or `audit` the local store. Shadow mode (report-only) until docs/test-cache.toml records two green train runs
@@ -139,9 +139,7 @@ Commands:
   trial-prune          Delete the `trial/*` refs (`ci dispatch --trial`) of branches that are gone or landed on main (ADR 0098 WP-4)
   rerun-check          In a failed-only round's test step: every failed test the rerun filter names must select a test at this commit (a renamed or removed one fails with an `::error::` naming it, never a warning; ER-10, ER-33). Exit 5 with the names
   nightly-ack          Records the fix branch of a red job of the newest scheduled nightly on main (or `--run`), in the repository's state folder: a red nightly holds landings until each red job has one or a later nightly is green (user decision 359). The branch must be pushed. Exit 0 recorded, 5 refused (not a red job), 6 the nightly could not be read
-  gate-yield           Whether a run that goes before a remote gate job is unfinished (user decision 481a): a train's or a rule 54 throwaway's run, a landing on `main` or a scheduled run. Exit 0: go. Exit 5: yield (the run is named; the job ends its rows `not measured`). Exit 6: the runs cannot be read (not measured: the caller goes on, since one gate job at a time already leaves slots free)
   installers-plan      The apps whose installers a run on `--ref` builds, as one JSON list on standard output (user decisions 731 and 736): on an app's release tag that app, otherwise the apps in release preparation in docs/ci-rule54.toml (none: `[]`). Read from the checkout through the register's one reader. Exit 0, or 1 with the reason when the register cannot be read
-  gate-run             The body of `gate-rows.yml`: runs each row's `ci test-cache run` (the command the local `tests <ws>` row builds) one after another, asks every `--poll` seconds whether a train, landing or nightly run goes first and, when one does, stops the running row through its own handle and ends it and the rest `not measured`. Prints one verdict line per row ([`gate_job::verdict_line`]) for the driver to read from the job's log. Exit 0 only when every row passed
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -291,7 +289,7 @@ Options:
   -h, --help         Print help
 
 === ci job-model
-ci.yml's job model (ADR 0123 §7): `check` builds it and fails on a job that breaks the conventions or a `render` that is not injective over the legs the planner emits. Report-only (warnings, exit 0) until its first green run is recorded; the plan job and the member gate run it
+ci.yml's job model (ADR 0123 §7): `check` builds it and fails on a job that breaks the conventions or a `render` that is not injective over the legs the planner emits. The plan job of ci.yml runs it
 
 Usage: dev ci job-model [OPTIONS] <COMMAND>
 
@@ -910,7 +908,7 @@ Options:
   -h, --help             Print help
 
 === ci landing-held
-May the commit land (ER-49)? Needs the complete green CI run on that exact commit, and rule 54 when it is due (user decision 550: no local slow-row record). Exit 0 landable, 5 refused, 6 not held (an unfinished, missing or unreadable run is never a pass)
+May the commit land (ER-49)? Needs the complete green CI run on that exact commit, and rule 54 when it is due (user decision 550: nothing of this machine counts). Exit 0 landable, 5 refused, 6 not held (an unfinished, missing or unreadable run is never a pass)
 
 Usage: dev ci landing-held [OPTIONS] --sha <SHA>
 
@@ -939,7 +937,7 @@ Options:
   -h, --help                 Print help
 
 === ci trial-verdict
-What the member's own trial run says (the run `./dev merge sync-member` dispatched with `ci dispatch --trial`): `green` (exit 0), `red` (5), `running`, `no-run` or `not-measured` (6, never a pass). Read by `merge check`
+What a branch's own trial run says (the run that `ci dispatch --trial` started): `green` (exit 0), `red` (5), `running`, `no-run` or `not-measured` (6, never a pass)
 
 Usage: dev ci trial-verdict [OPTIONS] --branch <BRANCH> --member-sha <MEMBER_SHA>
 
@@ -1095,7 +1093,7 @@ Usage: dev ci rule54 [OPTIONS] --train <REF>
 
 Options:
       --json             Write exactly one JSON object to standard output (errors included)
-      --train <REF>      The branch that lands: a branch or ref whose tip is what is built (it must be on origin; the throwaway is made on top of it, and the record is keyed by that tip). A member branch does not run this (user decision 306): it runs one `ci.yml` trial with the apps it reaches switched on, `./dev merge sync-member`
+      --train <REF>      The branch that lands: a branch or ref whose tip is what is built (it must be on origin; the throwaway is made on top of it, and the record is keyed by that tip). A branch that is not landing yet runs one `ci.yml` trial instead, with the apps it reaches switched on (user decision 306): `./dev ci dispatch ci.yml --trial <branch> --activate <apps>`
       --apps <APPS>      Only these apps (comma separated), instead of the apps the planner says the branch reaches
       --all              Every app that has a release workflow
       --no-gates         Dispatch with `gates=false` (rule 54 (a3): only for an app whose tests a full `ci.yml` run of that exact commit runs: an active one, a phase app (the demos, decision 509) or one the counting run tested (decision 382); otherwise it is refused). Default: gates off for the demos, at once and beside the counting run, and for the apps that run has tested; on for the others, an active product too
@@ -1240,18 +1238,6 @@ Options:
       --server <SERVER>          The Gitea server [default: https://dev.decryptology.net]
   -h, --help                     Print help
 
-=== ci gate-yield
-Whether a run that goes before a remote gate job is unfinished (user decision 481a): a train's or a rule 54 throwaway's run, a landing on `main` or a scheduled run. Exit 0: go. Exit 5: yield (the run is named; the job ends its rows `not measured`). Exit 6: the runs cannot be read (not measured: the caller goes on, since one gate job at a time already leaves slots free)
-
-Usage: dev ci gate-yield [OPTIONS]
-
-Options:
-      --json             Write exactly one JSON object to standard output (errors included)
-      --run-id <RUN_ID>  This job's own run id (default: GITHUB_RUN_ID); never a reason to yield
-      --repo <REPO>      The repository (default: GITHUB_REPOSITORY, then decryp7/paddock)
-      --server <SERVER>  The Gitea server (default: GITHUB_SERVER_URL, then the family's)
-  -h, --help             Print help
-
 === ci installers-plan
 The apps whose installers a run on `--ref` builds, as one JSON list on standard output (user decisions 731 and 736): on an app's release tag that app, otherwise the apps in release preparation in docs/ci-rule54.toml (none: `[]`). Read from the checkout through the register's one reader. Exit 0, or 1 with the reason when the register cannot be read
 
@@ -1261,22 +1247,6 @@ Options:
       --json           Write exactly one JSON object to standard output (errors included)
       --ref <GIT_REF>  The run's ref (`$GITHUB_REF`: `refs/heads/main`, `refs/tags/pitwall-v1.1.0`)
   -h, --help           Print help
-
-=== ci gate-run
-The body of `gate-rows.yml`: runs each row's `ci test-cache run` (the command the local `tests <ws>` row builds) one after another, asks every `--poll` seconds whether a train, landing or nightly run goes first and, when one does, stops the running row through its own handle and ends it and the rest `not measured`. Prints one verdict line per row ([`gate_job::verdict_line`]) for the driver to read from the job's log. Exit 0 only when every row passed
-
-Usage: dev ci gate-run [OPTIONS] --rows <ROWS>
-
-Options:
-      --json                       Write exactly one JSON object to standard output (errors included)
-      --rows <ROWS>                The rows, a JSON list of `{id, workspace, filter}` ([`gate_job::parse_rows`])
-      --poll <POLL>                Seconds between asks whether a run goes first (default: `docs/gate-rows.toml`, `yield_poll_s`)
-      --yielded <WHY>              Report every row `not measured: yielded to <this>` without running anything (the workflow's yield step said a run goes first)
-      --dispatch-id <DISPATCH_ID>  The dispatch id of this run (default: GATE_DISPATCH_ID, set by the workflow from its `dispatch_id` input): every verdict line carries it, so the driver reads only the lines of the run it started ([`gate_job::parse_log`])
-      --run-id <RUN_ID>            This job's own run id (default: GITHUB_RUN_ID)
-      --repo <REPO>                The repository (default: GITHUB_REPOSITORY, then decryp7/paddock)
-      --server <SERVER>            The Gitea server (default: GITHUB_SERVER_URL, then the family's)
-  -h, --help                       Print help
 
 === port
 Porting a JavaScript check or script to Rust (user decisions 399 and 402): `claim` takes it on origin so one builder ports it
@@ -1894,9 +1864,6 @@ Options:
       --refs-from-stdin
           Read the refs being pushed from standard input (git's pre-push format: `<local ref> <local sha> <remote ref> <remote sha>` per line) and check exactly that commit in a throw-away worktree, not the working tree. The hook passes it
 
-      --member-gate
-          The member gate of `./dev merge check --gates`, run on the merge commit: the repository-wide audits (`member-audits`) and the whole-tree rows run whatever changed. A developer's push runs the source audits (no `graph_`, `tree_` class) unless the change is prose no audit reads
-
       --all-apps
           Run every app's rows, whatever `docs/ci-active-apps.toml` says: for a release, or for the person bringing an app back. Without it an inactive app's own build checks (format, Clippy, the Windows and Linux lints, Pitwall's scripts and deny) are not run and are shown as `inactive (docs/ci-active-apps.toml)`, never as passed; the foundation's rows and the generators (lockfiles, Dyno's wire fixtures) always run. It also turns off the known-commit shortcut
 
@@ -1904,25 +1871,15 @@ Options:
           Let these not-measured rows (their full ids, for example `clippy-windows apps/dyno`) pass the push; each use is logged. Also read from PADDOCK_ACCEPT_NOT_MEASURED (comma separated)
 
       --set <SET>
-          The rows this run takes. Without it a run by hand does what a developer's push does: the fast rows, and it names the host tests it left to CI. `all` is the full gate, with the host tests of everything the change reaches; `fast` is everything but the host tests, run before CI is dispatched; `slow` is the host tests (`tests <ws>`, member gate), run beside CI. A `slow` run records its result for the commit it checked, which `./dev ci landing-held` reads. Neither a fast nor a slow run leaves the pass record of a whole run. `land` is `./dev land`'s push check: the fast rows run and each slow row is listed as skipped for the landing CI run
+          The rows this run takes. Without it a run by hand does what a developer's push does: the fast rows, and it names the host tests it left to CI. `all` is the full gate, with the host tests of everything the change reaches; `slow` is the host tests alone (`tests <ws>`) and leaves no pass record. `land` is `./dev land`'s push check: the fast rows run and each slow row is listed as skipped for the landing CI run
 
           Possible values:
-          - all:  Every row (a developer's push, the member gate as before)
-          - fast: Everything but the slow rows (the rows `gate_rows.rs` marks `slow`) and the merge-check rows. Run first; CI is dispatched when it is green
-          - slow: The slow rows: the host tests (`tests <ws>`). Run beside CI after the dispatch
+          - all:  Every row: the full gate
+          - slow: The slow rows: the host tests (`tests <ws>`)
           - land: `./dev land`'s push check: the fast rows run, and each slow row is shown as skipped with the reason that the landing CI run runs the host tests once on the exact commit (ER-8, ER-33), never dropped from the table and never passed. Leaves a pass record of scope `land` (`known::Scope`): it stands for the same commit's developer push (the same rows) and gives a push to main the rows it passed, and counts as no full-set pass
-
-      --cancel-ci-run <CANCEL_CI_RUN>
-          With `--set slow`: when a slow row fails, cancel this CI run at once (`./dev ci cancel`; the id `./dev ci dispatch` printed)
 
       --no-reuse
           Run every row even when an earlier green run with the same key is on record ([`reuse`]; `PADDOCK_NO_REUSE=1` is the same switch)
-
-      --overlap-since <OVERLAP_SINCE>
-          Set by `./dev merge sync-member`: the commit the member forked from main. With `--base` the train, the `overlap-tests` row runs the tests of the packages that both the member's change (`--base`..HEAD) and main's (this commit..`--base`) reach ([`overlap`])
-
-      --slow-held-by <SLOW_HELD_BY>
-          Set by `./dev merge check --gates` (user decision 323): the member's head, whose finished GREEN slow-row record (a developer's push runs the host tests detached and records them) already holds the member's own `tests <ws>` and `text-audits <ws>` rows. This run reads that record itself and leaves out exactly the rows it says passed; with no such record every row runs
 
       --tree-tool <PATH>
           The checked tree's own tool binary (decision 766 a; `./dev land` passes the merged tree's): the self-check rows, which read the tree's own registers (`gates-register`, `goldens`), run with it; every row that touches shared state stays with this program
@@ -2824,12 +2781,7 @@ Merge checks
 Usage: dev merge [OPTIONS] <COMMAND>
 
 Commands:
-  check           Did a merge silently drop one side's work? Flags files that go backwards against the first parent, hunks a parent added that the result lacks (reason: `Hunks-dropped: <path>: <reason>` in the merge message) and tests a parent has that the result lacks (`Tests-removed: <name>: <reason>`). Given a merge commit that is checked out, it also runs the generator checks the merge makes due (docs/generators.toml; `--no-generators` skips them). Exit 5 on findings; a check that could not look is an error, never a pass
-  sync-member     Before merging the train into a member branch: list the commands that re-apply the member's own work the train reverted (`git revert <sha>`, git's "revert a faulty merge"; run them after `git merge <train>`), and warn about reverts of other branches' merges the member holds. Run it before the merge of the train: it changes nothing. Run it again after the merge and it also runs the fast static rows on the sync tip (`check --pre-push --only <the sync rows of gate_rows.rs> --base <train>`); a failing row is exit 5 (6 not measured) with the rows and the next step, unless `--no-static` says why not. Once they pass it dispatches the member's own CI trial: it pushes the sync tip as the new ref `sync/<member>/<short sha>` (integrator role only) and runs `ci dispatch ci.yml --trial sync/<member>/<short sha> --onto <train>` (the affected jobs of the member on the train), printing the run id, unless `--no-trial` says why not
-  ready-check     Finds queued train branches that went stale against main, before a train tries to join them (user decision 259): for each branch, in a scratch worktree of the base (`--base`, default origin/main; made and removed through the worktree tool), a test merge (`git merge --no-commit`) and, when it is clean, the fast static rows `sync-member` runs on the merged tree (fmt, conformance, gates-register, clippy, goldens, overlap-tests). One line per branch: `ok`, `conflict: <paths>`, `red: <row>: <first error>` or `not measured: <why>`; `--json` gives the same as one object. It pushes nothing and writes no ref (run `git fetch origin` first). Exit 5 when a branch conflicts or is red, 6 when one could not be measured
-  member          Merge a member into the train in this worktree (run it in the train's worktree): `git merge --no-ff` with the fixed subject `Merge <member> into <train>` and the trailers every reader reads first (`Paddock-Member`, `Paddock-Sync-Ref`, `Paddock-Sync-Sha`, the `Reverted:` lines `merge check --write-reverted` would write, and `Paddock-Reland` for each `--reland`). A conflict stops it with the merge in progress and the message prepared; it resolves nothing. After the merge it runs `merge check` on the new commit, then the join rows (conformance, decision 333) on it; a finding stops with the merge in place. Take a train merge by this command, never by hand (user decision 100, 2026-11-27)
-  reland          Bring back a branch the train pulled (user decision 407): finds the live revert of the train's merge of `<branch>` on `--base` (the reader `merge sync-member` uses), reverts it onto the base and merges the branch's old tip, so the branch holds the base, its work and its old tip and a plain push is a fast-forward. Run it in the branch's worktree with the branch checked out. A conflict is undone and named; nothing is pushed. "Nothing to re-land" when the base holds no live revert of the branch
-  intake-reverts  Blocks (decision 932 of 2026-12-23): refuse when a merge in a pushed range brings in the revert of a merge its own branch held (a branch merged two fixes, then merged main, which had reverted them: the merge took the work out). One `::error::` per lost merge, exit 5 (6 when a range cannot be read); `merge check --range` (the `merge-check` row of `check --pre-push`) runs it over the pushed ranges too
+  check           Did a merge silently drop one side's work? Flags files that go backwards against the first parent, hunks a parent added that the result lacks (reason: `Hunks-dropped: <path>: <reason>` in the merge message) and tests a parent has that the result lacks (`Tests-removed: <name>: <reason>`). It also refuses a merge that loses work because one of its sides had undone the merge that brought it (`Revert-accepted: <undo>: <reason>` when that is meant); a plain commit that was taken back is not seen. Given a merge commit that is checked out, it also runs the generator checks the merge makes due (docs/generators.toml; `--no-generators` skips them). Exit 5 on findings; a check that could not look is an error, never a pass
   lessons-driver  Git's merge driver of docs/lessons.md (`merge=lessons`, set by `./dev hooks install`): `./dev merge lessons-driver %O %A %B`. Git's union merge of two appended sections, then the blank line it drops before a `## ` heading put back. The result is written to the second file (ours)
   append-driver   Git's strict merge driver of CHANGELOG.md (`merge=append`, set by `./dev hooks install`): `./dev merge append-driver %O %A %B %P`. Keeps ours then theirs where both sides only added lines at one place; every other overlap stays a conflict. The result is written to the second file (ours); exit 1 when a conflict is left. A path with no rule in `append_driver::RULES` is refused
   lists-driver    Git's merge driver of the generated check lists (`merge=lists`, set by `./dev hooks install`): `./dev merge lists-driver %O %A %B %P`. Merges `conformance/tooling-files.json` and `paddock.ci.json` by value, takes ours for a conflict hunk inside a generated text list (`index.mjs`, the README's check tables) and leaves any other hunk a conflict; the result goes to the second file (ours), exit 1 when a conflict is left. A path with no rule in `lists_driver::RULES` is refused. `./dev check lists` writes what ours left stale
@@ -2839,103 +2791,21 @@ Options:
   -h, --help  Print help
 
 === merge check
-Did a merge silently drop one side's work? Flags files that go backwards against the first parent, hunks a parent added that the result lacks (reason: `Hunks-dropped: <path>: <reason>` in the merge message) and tests a parent has that the result lacks (`Tests-removed: <name>: <reason>`). Given a merge commit that is checked out, it also runs the generator checks the merge makes due (docs/generators.toml; `--no-generators` skips them). Exit 5 on findings; a check that could not look is an error, never a pass
+Did a merge silently drop one side's work? Flags files that go backwards against the first parent, hunks a parent added that the result lacks (reason: `Hunks-dropped: <path>: <reason>` in the merge message) and tests a parent has that the result lacks (`Tests-removed: <name>: <reason>`). It also refuses a merge that loses work because one of its sides had undone the merge that brought it (`Revert-accepted: <undo>: <reason>` when that is meant); a plain commit that was taken back is not seen. Given a merge commit that is checked out, it also runs the generator checks the merge makes due (docs/generators.toml; `--no-generators` skips them). Exit 5 on findings; a check that could not look is an error, never a pass
 
 Usage: dev merge check [OPTIONS] [COMMIT]...
 
 Arguments:
-  [COMMIT]...  The merge commit to check; several give the merge check of each (without generators and the member gate, which read one merge's checkout)
-
-Options:
-      --json                      Write exactly one JSON object to standard output (errors included)
-      --root <ROOT>               The repository root (default: the folder containing .git, found from the current folder)
-      --branch <BRANCH>           A branch about to be merged (before the merge exists); needs --target
-      --target <TARGET>           The branch it would be merged into
-      --range <BASE..TIP>         Also check every merge of `<base>..<tip>` that `origin/main` lacks (repeatable): what a push or a landing adds. Without a readable `origin/main` it is NOT MEASURED. Like several commits, it runs no generator checks and no member gate
-      --no-generators             Do not run the generator checks of docs/generators.toml (by default the commit form runs those the merge makes due; the checkout must be the merge result, else they are NOT MEASURED)
-      --heavy-generators          Also run the heavy generators the merge makes due (each builds a workspace: minutes per merge). By default they are named as deferred to the final `./dev gen check --base origin/main`, which runs the train's union of them once
-      --gates                     Also run the member gate on the merge commit: `check --pre-push --base <merge>^1`, the fast gates on the combined tree (ADR 0098). The checkout must be the merge result. Report-only until its first green run on a real train is recorded
-      --write-reverted <FILE>     A member that re-lands work the target reverted (`revert: reapply ...`, `Reapply "..."`) goes backwards by design: write the merge message with one `Reverted: <path>: <reason>` line for each backwards finding the re-land explains (its commit undoes the revert that changed the file) to this file, for `git commit --amend -F <file>` or `git merge -F <file>`. Any other finding stays a finding for a person to answer
-      --old-base-anyway <REASON>  Emergency override of the old-base block: merge a member that lacks the train's base anyway, for this reason (required, printed with the result). The default is an error that says to merge origin/main into the member and rerun its gate
-      --no-trial <REASON>         With `--gates`: do not read the member's own CI trial run (`merge sync-member` dispatches it); the reason is required and printed (like `--old-base-anyway`). A red trial otherwise blocks the member, a running one is not a pass
-      --no-rule54 <REASON>        Do not require the member's rule 54 trial (decision 306: a member whose plan reaches a release app through a shared crate or an inactive app's build inputs needs a green `ci.yml` trial made with those apps switched on, which `sync-member` dispatches); the reason is printed
-      --gates-base <REF>          With `--gates`: measure the member gate from this ref (`origin/main`) instead of the merge's first parent, so it plans the whole train's rows and leaves a pass for each: the push hook then reuses them on the same tree
-  -h, --help                      Print help
-
-=== merge sync-member
-Before merging the train into a member branch: list the commands that re-apply the member's own work the train reverted (`git revert <sha>`, git's "revert a faulty merge"; run them after `git merge <train>`), and warn about reverts of other branches' merges the member holds. Run it before the merge of the train: it changes nothing. Run it again after the merge and it also runs the fast static rows on the sync tip (`check --pre-push --only <the sync rows of gate_rows.rs> --base <train>`); a failing row is exit 5 (6 not measured) with the rows and the next step, unless `--no-static` says why not. Once they pass it dispatches the member's own CI trial: it pushes the sync tip as the new ref `sync/<member>/<short sha>` (integrator role only) and runs `ci dispatch ci.yml --trial sync/<member>/<short sha> --onto <train>` (the affected jobs of the member on the train), printing the run id, unless `--no-trial` says why not
-
-Usage: dev merge sync-member [OPTIONS] <TRAIN>
-
-Arguments:
-  <TRAIN>  The train to merge in (for example `origin/train/2026-11-17-14`)
-
-Options:
-      --json                  Write exactly one JSON object to standard output (errors included)
-      --root <ROOT>           The member's worktree (default: the folder containing .git, found from the current folder)
-      --member <MEMBER>       The member's branch name (default: the branch HEAD is on)
-      --no-static <REASON>    Do not run the static rows on the sync tip; the reason is printed (like `merge check --old-base-anyway`)
-      --no-trial <REASON>     Do not dispatch the member's own CI trial (the affected jobs of the member on the train, `ci dispatch --trial`); the reason is printed. After the static rows pass the trial is dispatched from the sync tip, pushed as `sync/<member>/<short sha>` (integrator role only); `merge check --gates` reads it
-      --no-rule54 <REASON>    Do not require the member's rule 54 trial (decision 306: a member whose plan reaches a release app through a shared crate or an inactive app's build inputs needs a green `ci.yml` trial made with those apps switched on, which `sync-member` dispatches); the reason is printed
-      --trial-max <DURATION>  The longest the trial's dispatch waits for a busy runner (default 30m) [default: 30m]
-      --reland <REVERT>       A revert on the train of the member's own earlier merge that the sync tip re-applies (repeatable); the ones in the member's history that `git revert <revert>` already re-applied are found without it. The trial's merge carries a `Reverted:` line for each file the revert took out, so the trial's merge check accepts the re-add
-  -h, --help                  Print help
-
-=== merge ready-check
-Finds queued train branches that went stale against main, before a train tries to join them (user decision 259): for each branch, in a scratch worktree of the base (`--base`, default origin/main; made and removed through the worktree tool), a test merge (`git merge --no-commit`) and, when it is clean, the fast static rows `sync-member` runs on the merged tree (fmt, conformance, gates-register, clippy, goldens, overlap-tests). One line per branch: `ok`, `conflict: <paths>`, `red: <row>: <first error>` or `not measured: <why>`; `--json` gives the same as one object. It pushes nothing and writes no ref (run `git fetch origin` first). Exit 5 when a branch conflicts or is red, 6 when one could not be measured
-
-Usage: dev merge ready-check [OPTIONS] [BRANCHES]...
-
-Arguments:
-  [BRANCHES]...  The queued branches (a local branch, else the remote's copy, as `merge member` finds it)
-
-Options:
-      --json                  Write exactly one JSON object to standard output (errors included)
-      --list <FILE>           A file with one branch per line (the first word of each; blank lines and `#` lines skipped): `members.txt` of an integration folder works as it is
-      --base <BASE>           What the branches are merged into [default: origin/main]
-      --max <DURATION>        The longest a lane is waited for when every one is held by another run (decision 386); the wait always ends [default: 1h]
-      --trial-max <DURATION>  The longest the dispatch of a branch's apps-on trial waits for a busy runner (decision 387) [default: 30m]
-      --root <ROOT>           The repository (default: the folder containing .git, found from the current folder)
-  -h, --help                  Print help
-
-=== merge member
-Merge a member into the train in this worktree (run it in the train's worktree): `git merge --no-ff` with the fixed subject `Merge <member> into <train>` and the trailers every reader reads first (`Paddock-Member`, `Paddock-Sync-Ref`, `Paddock-Sync-Sha`, the `Reverted:` lines `merge check --write-reverted` would write, and `Paddock-Reland` for each `--reland`). A conflict stops it with the merge in progress and the message prepared; it resolves nothing. After the merge it runs `merge check` on the new commit, then the join rows (conformance, decision 333) on it; a finding stops with the merge in place. Take a train merge by this command, never by hand (user decision 100, 2026-11-27)
-
-Usage: dev merge member [OPTIONS] <MEMBER>
-
-Arguments:
-  <MEMBER>  The member's branch, or its sync ref (`sync/<member>/<sha>`); the remote's `origin/` copy is used when there is no local one
-
-Options:
-      --json                      Write exactly one JSON object to standard output (errors included)
-      --root <ROOT>               The train's worktree (default: the folder containing .git, found from the current folder)
-      --reland <REVERT>           A revert on the train of the member's own earlier merge that the member re-applies (repeatable): named in a `Paddock-Reland` trailer, and its files get `Reverted:` lines so the merge check accepts the re-add
-      --old-base-anyway <REASON>  Emergency override of the old-base block, handed to the merge check (see `merge check --old-base-anyway`)
-  -h, --help                      Print help
-
-=== merge reland
-Bring back a branch the train pulled (user decision 407): finds the live revert of the train's merge of `<branch>` on `--base` (the reader `merge sync-member` uses), reverts it onto the base and merges the branch's old tip, so the branch holds the base, its work and its old tip and a plain push is a fast-forward. Run it in the branch's worktree with the branch checked out. A conflict is undone and named; nothing is pushed. "Nothing to re-land" when the base holds no live revert of the branch
-
-Usage: dev merge reland [OPTIONS] <BRANCH>
-
-Arguments:
-  <BRANCH>  The branch the train pulled; it must be checked out in the worktree
-
-Options:
-      --base <BASE>  The target that holds the revert (default: origin/main) [default: origin/main]
-      --json         Write exactly one JSON object to standard output (errors included)
-      --root <ROOT>  The branch's worktree (default: the folder containing .git, found from the current folder)
-  -h, --help         Print help
-
-=== merge intake-reverts
-Blocks (decision 932 of 2026-12-23): refuse when a merge in a pushed range brings in the revert of a merge its own branch held (a branch merged two fixes, then merged main, which had reverted them: the merge took the work out). One `::error::` per lost merge, exit 5 (6 when a range cannot be read); `merge check --range` (the `merge-check` row of `check --pre-push`) runs it over the pushed ranges too
-
-Usage: dev merge intake-reverts [OPTIONS] --range <BASE..TIP>
+  [COMMIT]...  The merge commit to check; several give the merge check of each (without generators, which read one merge's checkout)
 
 Options:
       --json               Write exactly one JSON object to standard output (errors included)
-      --range <BASE..TIP>  A range `<base>..<tip>` whose merges are read (repeatable)
-      --root <ROOT>        The worktree (default: the folder containing .git, found from the current folder)
+      --root <ROOT>        The repository root (default: the folder containing .git, found from the current folder)
+      --branch <BRANCH>    A branch about to be merged (before the merge exists); needs --target
+      --target <TARGET>    The branch it would be merged into
+      --range <BASE..TIP>  Also check every merge of `<base>..<tip>` that `origin/main` lacks (repeatable): what a push or a landing adds. Without a readable `origin/main` it is NOT MEASURED. Like several commits, it runs no generator checks
+      --no-generators      Do not run the generator checks of docs/generators.toml (by default the commit form runs those the merge makes due; the checkout must be the merge result, else they are NOT MEASURED)
+      --heavy-generators   Also run the heavy generators the merge makes due (each builds a workspace: minutes per merge). By default they are named as deferred to the final `./dev gen check --base origin/main`
   -h, --help               Print help
 
 === merge lessons-driver
@@ -2988,14 +2858,14 @@ Pushed branches (user decision 423)
 Usage: dev branches [OPTIONS] <COMMAND>
 
 Commands:
-  open  Every pushed branch that is neither in the base nor in an open train: head, last commit date, owner (the worktree's lock note) and whether the head has a green pre-push pass record (or, with `--trials`, a green trial). Reads the remote-tracking refs with one `git for-each-ref` (plus one per open train); never fetches (run `git fetch origin` first). `merge ready-check` prints the finished ones as candidates and the stale ones with a keep-or-drop line at the train's cut-off
+  open  Every pushed branch that the base lacks: head, last commit date, owner (the worktree's lock note) and whether the head has a green pre-push pass record (or, with `--trials`, a green trial). Reads the remote-tracking refs with one `git for-each-ref`; never fetches (run `git fetch origin` first)
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
   -h, --help  Print help
 
 === branches open
-Every pushed branch that is neither in the base nor in an open train: head, last commit date, owner (the worktree's lock note) and whether the head has a green pre-push pass record (or, with `--trials`, a green trial). Reads the remote-tracking refs with one `git for-each-ref` (plus one per open train); never fetches (run `git fetch origin` first). `merge ready-check` prints the finished ones as candidates and the stale ones with a keep-or-drop line at the train's cut-off
+Every pushed branch that the base lacks: head, last commit date, owner (the worktree's lock note) and whether the head has a green pre-push pass record (or, with `--trials`, a green trial). Reads the remote-tracking refs with one `git for-each-ref`; never fetches (run `git fetch origin` first)
 
 Usage: dev branches open [OPTIONS]
 

@@ -202,10 +202,6 @@ fn each_fault_is_seen_in_the_real_workflows() {
     assert!(kept.len() == 1 && kept[0].contains("on disk"), "{kept:?}");
     let both = "    permissions:\n      contents: read\n      actions: read\n";
     assert_eq!(
-        with("gate-rows.yml", both, ""),
-        ["gate-rows.yml rows: reads runs without `actions: read`"]
-    );
-    assert_eq!(
         with("debrief-fuzz.yml", both, ""),
         ["debrief-fuzz.yml gate: reads runs without `actions: read`"]
     );

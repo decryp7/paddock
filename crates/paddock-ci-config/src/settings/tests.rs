@@ -407,10 +407,8 @@ fn every_declared_row_has_a_named_constant_and_the_nine_names_the_tools_typed_ar
     for name in [
         "PADDOCK_APPROVAL_STAGE",
         "PADDOCK_APPROVAL_STAGE_FROM_REF",
-        "PADDOCK_DETACHED_SLOW_ENTRY",
         "PADDOCK_DEV_TOOL_STORE",
         "PADDOCK_JOB_NAME",
-        "PADDOCK_MERGE_CHECK_RULE54",
         "PADDOCK_RUN_ATTEMPT",
         "PADDOCK_SCCACHE_STATE",
         "PADDOCK_TEST_RUN",
