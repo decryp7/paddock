@@ -5686,6 +5686,9 @@ other job ran on Windows; each run started after the one before it had ended.
 | the same walk, 443,211 entries | 2.5 to 7.2 s |
 
 - **Chosen:** the new index, although the list of marks is quicker. It has no marks and no times of files, so the next kind of mark is seen too. Only a delete asks it; the list of worktrees doesn't.
+- **Later that day, one more step:** the bytes of each file against what git would write there again (`Git::told_not_to_look`). Git 2.98 no longer takes another size as a change, and no git does after
+  `git add`, so a line that a clean filter drops was not seen. `git hash-object --no-filters --stdin-paths` for 16,297 files takes 1.2 s (one run). Two of them differ from what is stored, both `*.cmd` with
+  CRLF, and only those git writes anew into a temporary folder.
 
 ### 2026-12-29: an install of the compiler that is ended in the middle (roadmap 1855)
 

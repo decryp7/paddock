@@ -258,6 +258,9 @@ pub(crate) fn hidden_work(top: &Path) -> Result<(), Refusal> {
     if let Some(first) = changed.first() {
         let next = if first.starts_with("??") {
             "Commit it, or delete it when nobody needs it, and run this again"
+        } else if first.starts_with(crate::git::OTHER_BYTES) {
+            "It holds something that git changes or drops when it stores the file (a filter, or the kind of line ends). Copy what you need of it \
+             to another place. Then write it as it is stored, with `git cat-file blob HEAD:<file> > <file>` and `git add <file>`, and run this again"
         } else {
             "Tell git to look again with `git update-index --no-assume-unchanged --no-skip-worktree <file>`. Then commit it, or put the old \
              content back with `git restore <file>`, and run this again"

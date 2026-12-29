@@ -473,6 +473,11 @@ impl<'a> Git<'a> {
 
     /// Runs git once: what it printed whatever its exit status, or why it could not run, did not finish or wrote too much.
     fn exec(&self, args: &[&str]) -> Result<paddock_proc::Output, GitError> {
+        self.exec_fed(args, None)
+    }
+
+    /// [`Git::exec`] with `input` as git's standard input.
+    fn exec_fed(&self, args: &[&str], input: Option<Vec<u8>>) -> Result<paddock_proc::Output, GitError> {
         self.starts.set(self.starts.get() + 1);
         let parent: Vec<String> = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()).collect();
         let cmd = self.command_for(args, &parent);
@@ -480,7 +485,12 @@ impl<'a> Git<'a> {
             args: args.join(" "),
             stderr: why,
         };
-        let out = run_bounded(cmd, Limits::hang_guarded().max_output(self.max_output)).map_err(|e| fail(format!("could not run: {e}")))?;
+        let limits = Limits::hang_guarded().max_output(self.max_output);
+        let ran = match input {
+            Some(input) => paddock_proc::run_bounded_with_input(cmd, input, limits),
+            None => run_bounded(cmd, limits),
+        };
+        let out = ran.map_err(|e| fail(format!("could not run: {e}")))?;
         if let Some(why) = out.unfinished() {
             return Err(fail(why.to_string()));
         }
@@ -565,7 +575,8 @@ impl<'a> Git<'a> {
 
     /// The second question of [`Git::work_a_delete_takes`]: the files whose content is not HEAD's, whatever git's index says of them.
     /// New files are among them, because the index can also hold a list of the folders in which nothing is new. Every entry counts, except one
-    /// that is proven harmless: a file that git misses, and nothing at all lies in its place.
+    /// that is proven harmless: a file that git misses, and nothing at all lies in its place. Behind them, each with [`OTHER_BYTES`] in front:
+    /// the files that git calls unchanged and would not write again as they are ([`Git::not_written_again`]).
     /// `settings` as for [`Git::uncommitted_told`].
     pub fn told_not_to_look(&self, settings: &[&str], within: &[&str]) -> Result<Vec<String>, GitError> {
         let folder = tempfile::tempdir().map_err(|e| GitError {
@@ -589,18 +600,127 @@ impl<'a> Git<'a> {
                 found.push(line);
             }
         }
+        let mut at_top = Git::owned(&top).without_optional_locks();
+        at_top.index = fresh.index.clone();
+        for name in fresh.not_written_again(&at_top, &folder.path().join("again"), settings, within)? {
+            if !found.iter().any(|line| line.get(3..) == Some(name.as_str())) {
+                found.push(format!("{OTHER_BYTES}{name}"));
+            }
+        }
         Ok(found)
+    }
+
+    /// The files of HEAD whose bytes on the disk git would not write there again, told from the top of the checkout.
+    ///
+    /// Git's own comparison is about what it would store: a clean filter and the setting for line ends come first, and what they drop is no
+    /// change to it. Since 2.98 not even another size is one, and with every git it is none after `git add`. So a line that a filter drops
+    /// stands only in the file. Here the bytes themselves are compared with the stored ones. Where they differ, git writes the file anew into
+    /// the empty folder `again`, for it may have changed the line ends itself. A file with a filter of its own counts without that: the filter
+    /// is somebody's program, and a question before a delete starts none that may fetch something.
+    ///
+    /// `self` has the index that is made new from HEAD; `at_top` too, and it stands at the top of the checkout.
+    fn not_written_again(&self, at_top: &Git, again: &Path, settings: &[&str], within: &[&str]) -> Result<Vec<String>, GitError> {
+        let ask = ["ls-files", "-s", "-z", "--full-name"];
+        let fail = |stderr: String| GitError {
+            args: ask.join(" "),
+            stderr,
+        };
+        let listed = self.without_a_word(&[settings, &ask, within].concat())?;
+        let mut stored = Vec::new();
+        for entry in listed.split_terminator('\0') {
+            let read = entry.split_once('\t').and_then(|(about, name)| {
+                let mut about = about.split(' ');
+                Some((about.next()?, about.next()?, name))
+            });
+            let Some((mode, id, name)) = read.filter(|(.., name)| !name.contains(char::REPLACEMENT_CHARACTER)) else {
+                return Err(fail(format!("printed {entry:?}, which can't be read as a file")));
+            };
+            // Git changes nothing in a link, and a submodule is a repository of its own.
+            if !mode.starts_with("100") {
+                continue;
+            }
+            let path = at_top.root.join(name);
+            match there(path.symlink_metadata()) {
+                There::Yes(meta) if meta.is_file() => stored.push((id, name)),
+                // Nothing is there, or something else is: the status told of it.
+                There::Yes(_) | There::No => {}
+                There::NotKnown(e) => return Err(fail(format!("{} cannot be looked at: {e}", path.display()))),
+            }
+        }
+        let on_disk = at_top.ids_of_bytes(stored.iter().map(|(_, name)| (*name).to_string()))?;
+        let differ: Vec<(&str, String)> = stored
+            .iter()
+            .zip(on_disk)
+            .filter(|((id, _), now)| id != now)
+            .map(|((_, name), now)| (*name, now))
+            .collect();
+        if differ.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ends = |names: &mut dyn Iterator<Item = &str>| names.map(|name| format!("{name}\0")).collect::<String>();
+        // The name, the word "filter" and its value, for each file.
+        let ask = [settings, &["check-attr", "-z", "--stdin", "filter"]].concat();
+        let told = at_top.fed(&ask, ends(&mut differ.iter().map(|(name, _)| *name)))?;
+        let told: Vec<&str> = told.split_terminator('\0').collect();
+        if told.len() != differ.len() * 3 {
+            return Err(fail(format!("{} words about the filters of {} files", told.len(), differ.len())));
+        }
+        let (plain, mut lost): (Vec<_>, Vec<_>) = differ
+            .into_iter()
+            .zip(told.chunks(3))
+            .partition(|(_, about)| matches!(about[2], "unspecified" | "unset"));
+        let folder = again.display().to_string().replace('\\', "/");
+        let prefix = format!("--prefix={folder}/");
+        let write = [settings, &["checkout-index", "-z", "--stdin", &prefix]].concat();
+        at_top.fed(&write, ends(&mut plain.iter().map(|((name, _), _)| *name)))?;
+        let anew = at_top.ids_of_bytes(plain.iter().map(|((name, _), _)| format!("{folder}/{name}")))?;
+        lost.extend(
+            plain
+                .into_iter()
+                .zip(anew)
+                .filter(|(((_, now), _), anew)| now != anew)
+                .map(|(file, _)| file),
+        );
+        Ok(lost.into_iter().map(|((name, _), _)| name.to_string()).collect())
+    }
+
+    /// The id that git gives to the bytes of each file, as they are on the disk, in the order of `names`.
+    fn ids_of_bytes(&self, names: impl Iterator<Item = String>) -> Result<Vec<String>, GitError> {
+        // One name a line. In quotation marks a name may hold a line end too.
+        let quoted: Vec<String> = names
+            .map(|name| format!("\"{}\"\n", name.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")))
+            .collect();
+        let args = ["hash-object", "--no-filters", "--stdin-paths"];
+        let ids: Vec<String> = self.fed(&args, quoted.concat())?.lines().map(str::to_string).collect();
+        if ids.len() != quoted.len() {
+            return Err(GitError {
+                args: args.join(" "),
+                stderr: format!("told of {} files and not of {}", ids.len(), quoted.len()),
+            });
+        }
+        Ok(ids)
+    }
+
+    /// [`Git::without_a_word`] with `input` as git's standard input.
+    fn fed(&self, args: &[&str], input: String) -> Result<String, GitError> {
+        let out = self.exec_fed(args, Some(input.into_bytes()))?;
+        self.wordless(args, &out)
     }
 
     /// The text of a question that a delete rests on: words on git's error output make it no answer, though git ended well.
     pub(crate) fn without_a_word(&self, args: &[&str]) -> Result<String, GitError> {
-        let out = self.output(args)?;
-        if out.ok && out.stderr.trim().is_empty() {
-            return Ok(out.stdout);
+        let out = self.exec(args)?;
+        self.wordless(args, &out)
+    }
+
+    fn wordless(&self, args: &[&str], out: &paddock_proc::Output) -> Result<String, GitError> {
+        let (stdout, stderr) = answer(out).map_err(|cut| self.cut(args, &cut))?;
+        if out.success() && stderr.trim().is_empty() {
+            return Ok(stdout);
         }
         Err(GitError {
             args: args.join(" "),
-            stderr: out.stderr,
+            stderr,
         })
     }
 
@@ -839,6 +959,10 @@ fn uncommitted_in(answer: &str) -> Result<Vec<String>, String> {
         )),
     }
 }
+
+/// In front of a file that git calls unchanged and would not write again as it is on the disk ([`Git::told_not_to_look`]), as the two letters
+/// of git's own status stand in front of the others.
+pub const OTHER_BYTES: &str = "~~ ";
 
 /// Whether this entry of a status is a file that is missing, with nothing in its place: a sparse checkout leaves files out. Git calls a file
 /// missing too where a folder has its name now, and names nothing of what is in that folder.
