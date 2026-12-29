@@ -1900,11 +1900,14 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
     for _ in 0..MAX_CI_LOOKS {
         match verdict(ports, ev, branch, head)? {
             CiState::Green { run } => {
-                if dispatched.is_none() && waited.is_empty() {
-                    ev.note(&format!(
-                        "reusing run {run}: it is the counting green run of {} (no new run)",
-                        short(head)
-                    ));
+                // The run that counts is named even when nothing had to wait for it: its page finds the landing by that.
+                if !waited.contains(&run) {
+                    let of = short(head);
+                    let said = match dispatched == Some(run) {
+                        true => format!("run {run}, which this landing started, is the counting green run of {of}"),
+                        false => format!("reusing run {run}: it is the counting green run of {of} (no new run)"),
+                    };
+                    ev.run(branch, run, &said);
                 }
                 return Ok(run);
             }
@@ -2132,7 +2135,7 @@ fn round_due(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -
 
 fn wait(ports: &mut dyn Ports, ev: &mut Events, branch: &str, run: u64) -> Result<(), Stop> {
     // The run id as a field of its own: `./dev runs open` finds the landing that waited on a run by it.
-    ev.run(branch, run);
+    ev.run(branch, run, &format!("waits on run {run}"));
     let next = format!(
         "run `./dev land {branch}` again: it finds run {run} and waits on it while it runs, or reuses it when it is green (never a second run); or read it with `./dev wait --ci-run {run} --max <duration>`"
     );

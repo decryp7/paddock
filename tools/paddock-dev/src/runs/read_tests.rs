@@ -253,6 +253,8 @@ fn a_report_asks_for_everything_once() {
         asked.sort();
         let twice: Vec<&String> = asked.windows(2).filter(|w| w[0] == w[1]).map(|w| &w[0]).collect();
         assert_eq!((logs, twice), (ran, Vec::<&String>::new()), "{asked:#?}");
+        let of_all_runs: Vec<&String> = asked.iter().filter(|u| u.contains("/actions/jobs?limit")).collect();
+        assert_eq!(of_all_runs, Vec::<&String>::new(), "{run}: its own jobs explain every wait");
         println!("{run}: {all} requests");
     }
 }
@@ -376,7 +378,14 @@ fn the_files_that_a_workflow_calls_are_read_too() {
     f.log(1, "2026-12-29T10:00:01.0000000Z a\n");
     f.log(3, "2026-12-29T10:03:01.0000000Z b\n");
     let r = ask(&mut f, 5);
-    let links: Vec<&str> = r.chain.as_ref().unwrap().links.iter().map(|l| job_name(&r, &l.job)).collect();
+    let links: Vec<&str> = r
+        .chain
+        .as_ref()
+        .map(|c| c.links.clone())
+        .unwrap_or_default()
+        .iter()
+        .map(|l| job_name(&r, &l.job))
+        .collect();
     assert_eq!(links, ["gate", "build"], "{:?}", r.jobs);
     assert_eq!(r.time.as_ref().unwrap().length, 9 * 60 * S);
     f.remove_json(&format!("{API}/raw/.gitea/workflows/part.yml?ref=ab12"));
@@ -384,4 +393,250 @@ fn the_files_that_a_workflow_calls_are_read_too() {
     let build = r.jobs.iter().find(|j| j.name.as_str() == "build").unwrap();
     let why = build.needs.as_ref().unwrap_err();
     assert!(why.as_str().contains("part.yml can't be read"), "{why}");
+}
+
+/// The one job of both runs without the step that keeps a record.
+#[test]
+fn a_job_that_keeps_no_record_is_a_fact_and_a_lost_record_is_named() {
+    let of = |r: &Report| {
+        let of = r.not_measured.as_ref().unwrap();
+        let without: Vec<&str> = of.unrecorded.iter().map(|j| job_name(r, j)).collect();
+        let gaps: Vec<String> = of.gaps.iter().map(|g| format!("{}: {}", g.what.as_str(), g.why.as_str())).collect();
+        (without.join(", "), (of.records.read, of.records.of), gaps)
+    };
+    let none = "dev-tool-prebuild (windows-latest)".to_string();
+    assert_eq!(of(&ask(&mut server(PASSED, |_| {}), PASSED)), (none.clone(), (18, 18), Vec::new()));
+    let mut f = server(PASSED, |_| {});
+    f.error(
+        &format!("{API}/actions/runs/{PASSED}/artifacts?limit=50&page=1"),
+        "the server is away",
+    );
+    let (without, share, gaps) = of(&ask(&mut f, PASSED));
+    assert_eq!((without, share, gaps.len()), (none, (0, 18), 18));
+    assert!(
+        gaps[0].starts_with("the record of plan (affected projects): ") && gaps[0].contains("the server is away"),
+        "{gaps:?}"
+    );
+}
+
+/// The recorded job list of `run`, without its logs and records. The files of its workflows hold only what they say of each job: its name,
+/// condition, needs, and what it calls.
+fn lists(run: u64, edit: impl Fn(&mut Value)) -> Fake {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/run-page/{run}.json"));
+    let mut all: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    edit(&mut all);
+    let mut f = Fake::default();
+    let jobs = all["jobs"].as_array().unwrap().clone();
+    let list = |jobs: Vec<Value>| json!({"total_count": jobs.len(), "jobs": jobs});
+    f.json(&format!("{API}/actions/runs/{run}"), all["run"].clone());
+    f.json(
+        &format!("{API}/actions/runs/{run}/jobs?limit=50&page=1"),
+        list(jobs.iter().take(50).cloned().collect()),
+    );
+    let near = all["near"].as_array().unwrap().iter().chain(&jobs).take(50).cloned();
+    f.json(&format!("{API}/actions/jobs?limit=50&page=1"), list(near.collect()));
+    for (path, text) in all["files"].as_object().unwrap() {
+        let sha = all["run"]["head_sha"].as_str().unwrap();
+        f.file(&format!("{API}/raw/{path}?ref={sha}"), text.as_str().unwrap());
+    }
+    f
+}
+
+fn listed(run: u64) -> Report {
+    ask(&mut lists(run, |_| {}), run)
+}
+
+/// The chain: each job with its cause, in words.
+fn chain(r: &Report) -> Vec<(&str, String)> {
+    let cause = |c: &Cause| match c {
+        Cause::First => "first".to_string(),
+        Cause::StartedAgain => "started again".into(),
+        Cause::NotKnown(why) => format!("not known: {}", why.as_str()),
+        Cause::Needed(j) => format!("needed {}", job_name(r, j)),
+        Cause::Place { waited, held_by } => {
+            let who = match held_by {
+                Ok(Holder::Job(j)) => job_name(r, j).to_string(),
+                Ok(Holder::OtherRun { run, job }) => format!("{} of run {run}", job.as_str()),
+                Err(why) => why.as_str().to_string(),
+            };
+            format!("{} s for a place: {who}", waited / S)
+        }
+    };
+    r.chain
+        .as_ref()
+        .unwrap()
+        .links
+        .iter()
+        .map(|l| (job_name(r, &l.job), cause(&l.cause)))
+        .collect()
+}
+
+/// The nightlies 13148 (red) and 12350 (green): one file is called five times, and each job of it has its own call and its own needs.
+#[test]
+fn a_job_of_a_file_that_is_called_often_has_its_own_call() {
+    let fuzz = |of: &str| format!("fuzz crates/paddock-{of}/fuzz (shard 1)");
+    let gate = "gate (main changed since the last green nightly?)".to_string();
+    for run in [13148, 12350] {
+        let r = listed(run);
+        let needs = |name: &str| -> Vec<String> {
+            let job = r.jobs.iter().find(|j| j.name.as_str() == name).unwrap();
+            job.needs.as_ref().unwrap().iter().map(|n| job_name(&r, n).to_string()).collect()
+        };
+        for (of, before) in [
+            ("ipc", None),
+            ("plugin-package", None),
+            ("view", Some("ipc")),
+            ("archive", Some("plugin-package")),
+            ("testplan", Some("view")),
+        ] {
+            assert_eq!(needs(&format!("fuzz (paddock-{of})")), [fuzz(of)], "{run}: what the call brought");
+            let waited: Vec<String> = [gate.clone()].into_iter().chain(before.map(fuzz)).collect();
+            assert_eq!(needs(&fuzz(of)), waited, "{run}");
+        }
+    }
+    // The last job of a green night needs them all, so its chain is known to the first.
+    let night = listed(12350);
+    let plan = "plan (affected projects)";
+    let last = "paddock-dev (windows-latest)";
+    let want = [
+        (gate.as_str(), "first".to_string()),
+        (plan, format!("needed {gate}")),
+        (last, format!("needed {plan}")),
+        ("mark the green nightly", format!("needed {last}")),
+    ];
+    assert_eq!(chain(&night), want);
+}
+
+/// The weekly run 12768 calls one file for four apps, and starts more jobs of it later: nothing tells whose they are.
+#[test]
+fn calls_that_nothing_tells_apart_are_not_known() {
+    let r = listed(12768);
+    let calls: Vec<&Job> = r.jobs.iter().filter(|j| j.calls).collect();
+    assert_eq!(calls.len(), 4);
+    assert!(
+        calls
+            .iter()
+            .all(|j| j.needs.as_ref().is_err_and(|w| w.as_str().contains("can't be told")))
+    );
+    let [(_, cause)] = chain(&r).try_into().unwrap();
+    assert!(cause.starts_with("not known: which of several calls brought"), "{cause}");
+    assert_eq!(
+        parts(&r),
+        named(&[("NotKnown", 446)]),
+        "the time before such a job is no wait for a machine"
+    );
+}
+
+/// Why jobs did not run: the plan speaks only of the jobs of its own file.
+#[test]
+fn a_job_that_did_not_run_has_the_reason_of_its_own_file() {
+    let why = |run, name: &str| {
+        let r = listed(run);
+        let job = r.jobs.iter().find(|j| j.name.as_str() == name).unwrap();
+        let Outcome::DidNotRun(Ok(why)) = &job.outcome else {
+            panic!("{:?}", job.outcome)
+        };
+        why.as_str().to_string()
+    };
+    let condition = "its condition in nightly.yml was not met";
+    for (run, job, expected) in [
+        (
+            13148,
+            "mark the green nightly",
+            "audit (advisories on main), which it needs, did not pass",
+        ),
+        (13148, "installers (Dyno, no publish)", condition),
+        (12350, "installers (Dyno, no publish)", condition),
+        (12350, "dialog window probe (windows-latest)", condition),
+        (12350, "dev-tool-prebuild (windows-latest)", "its condition in ci.yml was not met"),
+    ] {
+        assert_eq!(why(run, job), expected, "{run}: {job}");
+    }
+}
+
+/// Run 11269 is a second try, and in 13712 a job of run 13715 held the machine.
+#[test]
+fn a_chain_says_who_started_a_job_again_and_who_held_its_place() {
+    let last = "ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)";
+    let again = listed(11269);
+    assert_eq!(chain(&again), [(last, "started again".to_string())]);
+    assert_eq!(
+        parts(&again),
+        named(&[("EarlierTry", 1643), ("NotKnown", 177), ("WaitedForMachine", 4)])
+    );
+    // The jobs that it kept from the first try were listed again after they had begun.
+    let kept = again
+        .jobs
+        .iter()
+        .filter(|j| j.created.as_ref().is_err_and(|w| w.as_str() == "a later try listed it again"));
+    assert_eq!(kept.count(), 26);
+    // The same when it needs nobody: the jobs of the first try stand before it.
+    let alone = |all: &mut Value| {
+        let text = &mut all["files"][".gitea/workflows/ci.yml"];
+        let (before, ui) = text.as_str().unwrap().split_once("\n  ui:\n").unwrap();
+        *text = json!(format!("{before}\n  ui:\n{}", ui.replacen("    needs: [plan]\n", "", 1)));
+    };
+    let alone = ask(&mut lists(11269, alone), 11269);
+    assert_eq!(chain(&alone), [(last, "started again".to_string())]);
+
+    let plan = ("plan (affected projects)", "first".to_string());
+    let job = "crate (windows-latest)";
+    let place = |who: &str| (job, format!("76 s for a place: {who}"));
+    assert_eq!(
+        chain(&listed(13712)),
+        [plan.clone(), place("run-test (windows-latest) of run 13715")]
+    );
+    let mut f = lists(13712, |all| all["near"] = json!([]));
+    assert_eq!(
+        chain(&ask(&mut f, 13712)),
+        [plan.clone(), place("no job that was read left the machine then")]
+    );
+    f.error(&format!("{API}/actions/jobs?limit=50&page=1"), "the server is away");
+    let unread = ask(&mut f, 13712);
+    let (_, why) = &chain(&unread)[1];
+    assert!(
+        why.contains("the jobs around it can't be read") && why.contains("the server is away"),
+        "{why}"
+    );
+}
+
+/// The times of a log are those of its machine. When its clock is wrong, they would give wrong parts that still add up.
+#[test]
+fn a_machine_whose_clock_is_off_gives_no_times() {
+    let name = "log-94593.txt";
+    let log = std::fs::read_to_string(folder(PASSED).join(name)).unwrap();
+    let moved = |minutes: i64| {
+        let line = |l: &str| {
+            let (at, rest) = l.split_once(' ')?;
+            let at: jiff::Timestamp = at.parse().ok()?;
+            Some(format!("{} {rest}\n", at + jiff::SignedDuration::from_mins(minutes)))
+        };
+        let text: String = log.lines().map(|l| line(l).unwrap_or_else(|| format!("{l}\n"))).collect();
+        let mut f = server(PASSED, |_| {});
+        f.log(94593, &text);
+        ask(&mut f, PASSED)
+    };
+    let right = moved(0);
+    assert!(
+        !parts(&right).iter().any(|(kind, _)| kind == "NotKnown"),
+        "control: the clock is right"
+    );
+    let wrong = moved(-5);
+    assert_eq!(
+        parts(&wrong),
+        named(&[
+            ("NotKnown", 1165),
+            ("setup", 121),
+            ("Other", 30),
+            ("WaitedForMachine", 4),
+            ("records", 0)
+        ])
+    );
+    let job = wrong
+        .jobs
+        .iter()
+        .find(|j| j.name.as_str() == "paddock-dev (windows-latest)")
+        .unwrap();
+    let why = job.waits.as_ref().unwrap_err().as_str();
+    assert!(why.starts_with("the machine's clock is -29") && why.ends_with(" s off"), "{why}");
 }

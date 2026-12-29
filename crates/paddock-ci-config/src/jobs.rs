@@ -635,6 +635,10 @@ pub struct RunnerJob {
     pub step_uses: Vec<String>,
     /// Whether its failure never fails the run ([`Job::optional`]).
     pub optional: bool,
+    /// What it gives a reusable workflow (`with:`): the plain values, each as the file writes it.
+    pub with: BTreeMap<String, String>,
+    /// Whether it runs only under a condition (`if:`).
+    pub conditional: bool,
 }
 
 /// What starts a workflow (`on:`).
@@ -759,6 +763,14 @@ pub fn runner_jobs(workflow_text: &str) -> Result<Vec<RunnerJob>, Vec<Problem>> 
                     .iter()
                     .filter_map(|st| st.get_text("uses").map(str::to_string))
                     .collect(),
+                with: body
+                    .get("with")
+                    .map(Node::entries)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|(key, value)| Some((key.clone(), value.text()?.to_string())))
+                    .collect(),
+                conditional: body.get("if").is_some(),
             }
         })
         .collect())

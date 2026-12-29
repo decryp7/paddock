@@ -158,6 +158,7 @@ fn everything() -> Report {
         gaps: vec![gap()],
         logs: Share { read: 1, of: 2 },
         records: Share { read: 0, of: 2 },
+        unrecorded: vec![JobAt(1)],
     });
     all.repeat = Ok(Repeat {
         command: Ok("git switch".into()),

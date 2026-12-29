@@ -90,6 +90,25 @@ fn with(name: &'static str, look: &str, inner: impl Into<Html>) -> Html {
     Html::element(name, &[(Attribute::Class, look)], inner)
 }
 
+/// A name of a program's part, `some_test::of_it`, which breaks behind `::` and `_` when the line is too short for it.
+pub(super) fn breakable(name: &Shown) -> Html {
+    let mut out = Html::new();
+    let mut rest = name.as_str();
+    while let Some(end) = rest
+        .find("::")
+        .map(|at| at + 2)
+        .into_iter()
+        .chain(rest.find('_').map(|at| at + 1))
+        .min()
+    {
+        out.push(words(&rest[..end]));
+        out.push(Html::fixed("<wbr>"));
+        rest = &rest[end..];
+    }
+    out.push(words(rest));
+    Html::element("bdi", &[], out)
+}
+
 /// A paragraph.
 fn paragraph(inner: impl Into<Html>) -> Html {
     [Html::element("p", &[], inner), Html::fixed("\n")].into()

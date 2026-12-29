@@ -303,17 +303,16 @@ impl Events {
         );
     }
 
-    /// The CI run this landing waits on: an Information event of its own with the id as the `Run` field, so the run's timeline finds
+    /// The CI run that this landing waits on or counts, and which of them, in `msg`: an Information event of its own with the id as the `Run` field, so the run's timeline finds
     /// the landing's events by it (`./dev runs open`).
-    pub fn run(&mut self, branch: &str, run: u64) {
-        let msg = format!("waits on run {run}");
+    pub fn run(&mut self, branch: &str, run: u64, msg: &str) {
         let mut g = self.lock();
         (g.console)(&format!("land[{}] {msg}", self.id));
         g.write(
             &self.id,
             self.file.as_ref(),
             None,
-            &msg,
+            msg,
             &[("Event", json!("run")), ("Branch", json!(branch)), ("Run", json!(run))],
         );
     }

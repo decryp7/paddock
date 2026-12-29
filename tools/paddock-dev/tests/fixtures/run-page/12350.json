@@ -1,0 +1,1177 @@
+{
+ "run": {
+  "id": 12350,
+  "path": "nightly.yml@refs/heads/main",
+  "event": "schedule",
+  "head_branch": "main",
+  "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+  "run_attempt": 1,
+  "status": "completed",
+  "conclusion": "success",
+  "created_at": "2026-12-26T05:30:45+08:00",
+  "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350",
+  "display_title": "Merge origin/main (968358380) into fix/leftovers-that-stay",
+  "started_at": "2026-12-26T05:30:46+08:00",
+  "completed_at": "2026-12-26T06:00:14+08:00"
+ },
+ "jobs": [
+  {
+   "id": 89687,
+   "name": "gate (main changed since the last green nightly?)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89687",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:30:45Z",
+   "started_at": "2026-12-25T21:30:46Z",
+   "completed_at": "2026-12-25T21:31:25Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:30:49Z",
+     "completed_at": "2026-12-25T21:31:21Z"
+    }
+   ]
+  },
+  {
+   "id": 89688,
+   "name": "C100 (every check runs somewhere)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89688",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:30:45Z",
+   "started_at": "2026-12-25T21:31:31Z",
+   "completed_at": "2026-12-25T21:38:38Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:31:33Z",
+     "completed_at": "2026-12-25T21:35:34Z"
+    }
+   ]
+  },
+  {
+   "id": 89689,
+   "name": "endpoint register (C102) and the deep model checks",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89689",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:30:45Z",
+   "started_at": "2026-12-25T21:31:32Z",
+   "completed_at": "2026-12-25T21:36:54Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:31:33Z",
+     "completed_at": "2026-12-25T21:32:14Z"
+    }
+   ]
+  },
+  {
+   "id": 89690,
+   "name": "everything",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89690",
+   "labels": [],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 0,
+   "runner_name": null,
+   "created_at": "2026-12-25T21:30:45Z",
+   "started_at": "2026-12-25T21:31:32Z",
+   "completed_at": "2026-12-25T21:59:44Z",
+   "steps": []
+  },
+  {
+   "id": 89691,
+   "name": "dialog window probe (ubuntu-latest)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89691",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "skipped",
+   "runner_id": 0,
+   "runner_name": null,
+   "created_at": "2026-12-25T21:30:45Z",
+   "started_at": "1970-01-01T00:00:00Z",
+   "completed_at": "1970-01-01T00:00:00Z",
+   "steps": []
+  },
+  {
+   "id": 89692,
+   "name": "dialog window probe (windows-latest)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89692",
+   "labels": [
+    "windows-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "skipped",
+   "runner_id": 0,
+   "runner_name": null,
+   "created_at": "2026-12-25T21:30:45Z",
+   "started_at": "1970-01-01T00:00:00Z",
+   "completed_at": "1970-01-01T00:00:00Z",
+   "steps": []
+  },
+  {
+   "id": 89693,
+   "name": "paddock-setup Windows tests",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89693",
+   "labels": [],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 0,
+   "runner_name": null,
+   "created_at": "2026-12-25T21:30:45Z",
+   "started_at": "2026-12-25T21:31:33Z",
+   "completed_at": "2026-12-25T21:46:45Z",
+   "steps": []
+  },
+  {
+   "id": 89694,
+   "name": "installers gate (main or the toolchain image changed since the last nightly build?)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89694",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:30:45Z",
+   "started_at": "2026-12-25T21:31:32Z",
+   "completed_at": "2026-12-25T21:32:15Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:31:34Z",
+     "completed_at": "2026-12-25T21:32:14Z"
+    }
+   ]
+  },
+  {
+   "id": 89695,
+   "name": "installers (Dyno, no publish)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89695",
+   "labels": [],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "skipped",
+   "runner_id": 0,
+   "runner_name": null,
+   "created_at": "2026-12-25T21:30:45Z",
+   "started_at": "1970-01-01T00:00:00Z",
+   "completed_at": "1970-01-01T00:00:00Z",
+   "steps": []
+  },
+  {
+   "id": 89696,
+   "name": "installers (Spotter, no publish)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89696",
+   "labels": [],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "skipped",
+   "runner_id": 0,
+   "runner_name": null,
+   "created_at": "2026-12-25T21:30:45Z",
+   "started_at": "1970-01-01T00:00:00Z",
+   "completed_at": "1970-01-01T00:00:00Z",
+   "steps": []
+  },
+  {
+   "id": 89697,
+   "name": "installers (Pitcrew, no publish)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89697",
+   "labels": [],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "skipped",
+   "runner_id": 0,
+   "runner_name": null,
+   "created_at": "2026-12-25T21:30:45Z",
+   "started_at": "1970-01-01T00:00:00Z",
+   "completed_at": "1970-01-01T00:00:00Z",
+   "steps": []
+  },
+  {
+   "id": 89698,
+   "name": "installers (Pitwall, no publish)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89698",
+   "labels": [],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "skipped",
+   "runner_id": 0,
+   "runner_name": null,
+   "created_at": "2026-12-25T21:30:45Z",
+   "started_at": "1970-01-01T00:00:00Z",
+   "completed_at": "1970-01-01T00:00:00Z",
+   "steps": []
+  },
+  {
+   "id": 89699,
+   "name": "installers verdict (the nightly built the listed ones, or it fails)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89699",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:30:45Z",
+   "started_at": "2026-12-25T21:32:19Z",
+   "completed_at": "2026-12-25T21:33:15Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:32:21Z",
+     "completed_at": "2026-12-25T21:33:13Z"
+    }
+   ]
+  },
+  {
+   "id": 89700,
+   "name": "mark the nightly that built every listed installer",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89700",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "skipped",
+   "runner_id": 0,
+   "runner_name": null,
+   "created_at": "2026-12-25T21:30:45Z",
+   "started_at": "1970-01-01T00:00:00Z",
+   "completed_at": "1970-01-01T00:00:00Z",
+   "steps": []
+  },
+  {
+   "id": 89701,
+   "name": "fuzz (paddock-ipc)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89701",
+   "labels": [],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 0,
+   "runner_name": null,
+   "created_at": "2026-12-25T21:30:45Z",
+   "started_at": "2026-12-25T21:31:33Z",
+   "completed_at": "2026-12-25T21:42:10Z",
+   "steps": []
+  },
+  {
+   "id": 89702,
+   "name": "fuzz (paddock-plugin-package)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89702",
+   "labels": [],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 0,
+   "runner_name": null,
+   "created_at": "2026-12-25T21:30:45Z",
+   "started_at": "2026-12-25T21:31:33Z",
+   "completed_at": "2026-12-25T21:42:13Z",
+   "steps": []
+  },
+  {
+   "id": 89703,
+   "name": "fuzz (paddock-view)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89703",
+   "labels": [],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 0,
+   "runner_name": null,
+   "created_at": "2026-12-25T21:30:45Z",
+   "started_at": "2026-12-25T21:42:11Z",
+   "completed_at": "2026-12-25T21:51:38Z",
+   "steps": []
+  },
+  {
+   "id": 89704,
+   "name": "fuzz (paddock-archive)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89704",
+   "labels": [],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 0,
+   "runner_name": null,
+   "created_at": "2026-12-25T21:30:45Z",
+   "started_at": "2026-12-25T21:42:14Z",
+   "completed_at": "2026-12-25T21:51:21Z",
+   "steps": []
+  },
+  {
+   "id": 89705,
+   "name": "fuzz (paddock-testplan)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89705",
+   "labels": [],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 0,
+   "runner_name": null,
+   "created_at": "2026-12-25T21:30:45Z",
+   "started_at": "2026-12-25T21:51:43Z",
+   "completed_at": "2026-12-25T21:57:17Z",
+   "steps": []
+  },
+  {
+   "id": 89706,
+   "name": "generators (every registry check)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89706",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:30:45Z",
+   "started_at": "2026-12-25T21:31:32Z",
+   "completed_at": "2026-12-25T21:52:48Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:31:34Z",
+     "completed_at": "2026-12-25T21:35:30Z"
+    }
+   ]
+  },
+  {
+   "id": 89707,
+   "name": "audit (advisories on main)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89707",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:30:45Z",
+   "started_at": "2026-12-25T21:30:47Z",
+   "completed_at": "2026-12-25T21:31:38Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:30:49Z",
+     "completed_at": "2026-12-25T21:31:21Z"
+    }
+   ]
+  },
+  {
+   "id": 89708,
+   "name": "temp sweep (the host's temp folder, our leftovers)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89708",
+   "labels": [
+    "macos-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 34,
+   "runner_name": "runner-2",
+   "created_at": "2026-12-25T21:30:45Z",
+   "started_at": "2026-12-25T21:30:46Z",
+   "completed_at": "2026-12-25T21:31:26Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:30:48Z",
+     "completed_at": "2026-12-25T21:31:22Z"
+    }
+   ]
+  },
+  {
+   "id": 89709,
+   "name": "mark the green nightly",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89709",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:30:45Z",
+   "started_at": "2026-12-25T21:59:48Z",
+   "completed_at": "2026-12-25T22:00:14Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:59:48Z",
+     "completed_at": "2026-12-25T22:00:13Z"
+    }
+   ]
+  },
+  {
+   "id": 89710,
+   "name": "plan (affected projects)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89710",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:31:26Z",
+   "started_at": "2026-12-25T21:31:32Z",
+   "completed_at": "2026-12-25T21:32:31Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:31:34Z",
+     "completed_at": "2026-12-25T21:32:21Z"
+    }
+   ]
+  },
+  {
+   "id": 89711,
+   "name": "paddock-dev (macos-latest)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89711",
+   "labels": [
+    "macos-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 34,
+   "runner_name": "runner-2",
+   "created_at": "2026-12-25T21:31:26Z",
+   "started_at": "2026-12-25T21:32:39Z",
+   "completed_at": "2026-12-25T21:38:45Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 1,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:32:41Z",
+     "completed_at": "2026-12-25T21:32:46Z"
+    }
+   ]
+  },
+  {
+   "id": 89712,
+   "name": "test cache (shadow report)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89712",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:31:27Z",
+   "started_at": "2026-12-25T21:32:35Z",
+   "completed_at": "2026-12-25T21:33:29Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:32:38Z",
+     "completed_at": "2026-12-25T21:33:23Z"
+    }
+   ]
+  },
+  {
+   "id": 89713,
+   "name": "ui (tokens, contrast, kept specs, library build, icons)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89713",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:31:27Z",
+   "started_at": "2026-12-25T21:32:36Z",
+   "completed_at": "2026-12-25T21:35:29Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:32:38Z",
+     "completed_at": "2026-12-25T21:33:23Z"
+    }
+   ]
+  },
+  {
+   "id": 89714,
+   "name": "conformance (checks, release scripts)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89714",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:31:27Z",
+   "started_at": "2026-12-25T21:33:15Z",
+   "completed_at": "2026-12-25T21:38:29Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:33:18Z",
+     "completed_at": "2026-12-25T21:34:28Z"
+    }
+   ]
+  },
+  {
+   "id": 89715,
+   "name": "tools and shared scripts",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89715",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:31:27Z",
+   "started_at": "2026-12-25T21:33:30Z",
+   "completed_at": "2026-12-25T21:37:38Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:33:34Z",
+     "completed_at": "2026-12-25T21:35:02Z"
+    }
+   ]
+  },
+  {
+   "id": 89716,
+   "name": "crates (fmt, workspace hack, unused deps, coverage, deny)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89716",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:31:27Z",
+   "started_at": "2026-12-25T21:35:31Z",
+   "completed_at": "2026-12-25T21:46:50Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:35:33Z",
+     "completed_at": "2026-12-25T21:35:45Z"
+    }
+   ]
+  },
+  {
+   "id": 89717,
+   "name": "crate (macos-latest)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89717",
+   "labels": [
+    "macos-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 34,
+   "runner_name": "runner-2",
+   "created_at": "2026-12-25T21:31:27Z",
+   "started_at": "2026-12-25T21:32:39Z",
+   "completed_at": "2026-12-25T21:36:11Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 1,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:32:41Z",
+     "completed_at": "2026-12-25T21:32:47Z"
+    }
+   ]
+  },
+  {
+   "id": 89718,
+   "name": "app ${{ matrix.app }} (${{ matrix.os }}${{ matrix.e2e_leg != '' && format(', {0}', matrix.e2e_leg) || '' }})",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89718",
+   "labels": [
+    "${{ matrix.os }}"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "skipped",
+   "runner_id": 0,
+   "runner_name": null,
+   "created_at": "2026-12-25T21:31:27Z",
+   "started_at": "1970-01-01T00:00:00Z",
+   "completed_at": "1970-01-01T00:00:00Z",
+   "steps": []
+  },
+  {
+   "id": 89719,
+   "name": "gitleaks (secret scan)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89719",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:31:27Z",
+   "started_at": "2026-12-25T21:36:56Z",
+   "completed_at": "2026-12-25T21:41:12Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:36:59Z",
+     "completed_at": "2026-12-25T21:41:00Z"
+    }
+   ]
+  },
+  {
+   "id": 89720,
+   "name": "dev-tool-prebuild (windows-latest)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89720",
+   "labels": [
+    "windows-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "skipped",
+   "runner_id": 0,
+   "runner_name": null,
+   "created_at": "2026-12-25T21:31:27Z",
+   "started_at": "1970-01-01T00:00:00Z",
+   "completed_at": "1970-01-01T00:00:00Z",
+   "steps": []
+  },
+  {
+   "id": 89721,
+   "name": "quick checks (C99, audit)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89721",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:31:27Z",
+   "started_at": "2026-12-25T21:37:39Z",
+   "completed_at": "2026-12-25T21:38:47Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:37:41Z",
+     "completed_at": "2026-12-25T21:37:57Z"
+    }
+   ]
+  },
+  {
+   "id": 89722,
+   "name": "paddock-setup Windows tests (confined)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89722",
+   "labels": [
+    "windows-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 33,
+   "runner_name": "runner-3",
+   "created_at": "2026-12-25T21:31:27Z",
+   "started_at": "2026-12-25T21:31:33Z",
+   "completed_at": "2026-12-25T21:46:45Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:31:34Z",
+     "completed_at": "2026-12-25T21:31:55Z"
+    }
+   ]
+  },
+  {
+   "id": 89723,
+   "name": "fuzz crates/paddock-ipc/fuzz (shard 1)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89723",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:31:27Z",
+   "started_at": "2026-12-25T21:31:33Z",
+   "completed_at": "2026-12-25T21:42:10Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:31:36Z",
+     "completed_at": "2026-12-25T21:32:14Z"
+    }
+   ]
+  },
+  {
+   "id": 89724,
+   "name": "fuzz crates/paddock-plugin-package/fuzz (shard 1)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89724",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:31:27Z",
+   "started_at": "2026-12-25T21:31:33Z",
+   "completed_at": "2026-12-25T21:42:13Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:31:36Z",
+     "completed_at": "2026-12-25T21:32:19Z"
+    }
+   ]
+  },
+  {
+   "id": 89725,
+   "name": "paddock-dev (ubuntu-latest, 1/3)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89725",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:32:34Z",
+   "started_at": "2026-12-25T21:38:30Z",
+   "completed_at": "2026-12-25T21:45:32Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:38:32Z",
+     "completed_at": "2026-12-25T21:39:54Z"
+    }
+   ]
+  },
+  {
+   "id": 89726,
+   "name": "paddock-dev (ubuntu-latest, 2/3)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89726",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:32:34Z",
+   "started_at": "2026-12-25T21:38:40Z",
+   "completed_at": "2026-12-25T21:44:57Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:38:43Z",
+     "completed_at": "2026-12-25T21:40:00Z"
+    }
+   ]
+  },
+  {
+   "id": 89727,
+   "name": "paddock-dev (ubuntu-latest, 3/3)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89727",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:32:34Z",
+   "started_at": "2026-12-25T21:38:47Z",
+   "completed_at": "2026-12-25T21:44:57Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:38:49Z",
+     "completed_at": "2026-12-25T21:40:09Z"
+    }
+   ]
+  },
+  {
+   "id": 89728,
+   "name": "paddock-dev (windows-latest)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89728",
+   "labels": [
+    "windows-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 33,
+   "runner_name": "runner-3",
+   "created_at": "2026-12-25T21:32:34Z",
+   "started_at": "2026-12-25T21:32:38Z",
+   "completed_at": "2026-12-25T21:59:44Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 1,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:32:39Z",
+     "completed_at": "2026-12-25T21:33:07Z"
+    }
+   ]
+  },
+  {
+   "id": 89729,
+   "name": "crate (ubuntu-latest)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89729",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:32:34Z",
+   "started_at": "2026-12-25T21:41:13Z",
+   "completed_at": "2026-12-25T21:44:17Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:41:16Z",
+     "completed_at": "2026-12-25T21:41:31Z"
+    }
+   ]
+  },
+  {
+   "id": 89730,
+   "name": "crate (windows-latest)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89730",
+   "labels": [
+    "windows-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 33,
+   "runner_name": "runner-3",
+   "created_at": "2026-12-25T21:32:34Z",
+   "started_at": "2026-12-25T21:32:38Z",
+   "completed_at": "2026-12-25T21:52:50Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 1,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:32:39Z",
+     "completed_at": "2026-12-25T21:33:08Z"
+    }
+   ]
+  },
+  {
+   "id": 89731,
+   "name": "fuzz crates/paddock-view/fuzz (shard 1)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89731",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:42:10Z",
+   "started_at": "2026-12-25T21:42:11Z",
+   "completed_at": "2026-12-25T21:51:38Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:42:14Z",
+     "completed_at": "2026-12-25T21:43:35Z"
+    }
+   ]
+  },
+  {
+   "id": 89732,
+   "name": "fuzz crates/paddock-archive/fuzz (shard 1)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89732",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:42:14Z",
+   "started_at": "2026-12-25T21:42:14Z",
+   "completed_at": "2026-12-25T21:51:21Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:42:17Z",
+     "completed_at": "2026-12-25T21:43:36Z"
+    }
+   ]
+  },
+  {
+   "id": 89733,
+   "name": "fuzz crates/paddock-testplan/fuzz (shard 1)",
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/12350/jobs/89733",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_id": 12350,
+   "run_attempt": 1,
+   "head_sha": "1f02762c61a052615d654db104896c2b215434ac",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 31,
+   "runner_name": "runner-1",
+   "created_at": "2026-12-25T21:51:38Z",
+   "started_at": "2026-12-25T21:51:43Z",
+   "completed_at": "2026-12-25T21:57:17Z",
+   "steps": [
+    {
+     "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-25T21:51:44Z",
+     "completed_at": "2026-12-25T21:52:14Z"
+    }
+   ]
+  }
+ ],
+ "near": [],
+ "files": {
+  ".gitea/workflows/nightly.yml": "jobs:\n  gate:\n    name: gate (main changed since the last green nightly?)\n  c100:\n    name: C100 (every check runs somewhere)\n    needs: [gate]\n    if: ${{ needs.gate.outputs.run == 'true' }}\n  ipc-endpoints:\n    name: endpoint register (C102) and the deep model checks\n    needs: [gate]\n    if: ${{ needs.gate.outputs.run == 'true' }}\n  ci:\n    name: everything\n    needs: [gate]\n    if: ${{ needs.gate.outputs.run == 'true' }}\n    uses: ./.gitea/workflows/ci.yml\n    with:\n      os_full: true\n  dialog-window-probe:\n    name: dialog window probe (${{ matrix.os }})\n    needs: [gate]\n    if: ${{ needs.gate.outputs.run == 'true' && (github.event_name == 'workflow_dispatch' || vars.PADDOCK_REAL_WINDOW_PROBE == 'true') }}\n  setup-windows-tests:\n    name: paddock-setup Windows tests\n    needs: [gate]\n    if: ${{ needs.gate.outputs.run == 'true' }}\n    uses: ./.gitea/workflows/setup-windows-tests.yml\n  installers-gate:\n    name: installers gate (main or the toolchain image changed since the last nightly build?)\n    needs: [gate]\n  installers-dyno:\n    name: installers (Dyno, no publish)\n    needs: [installers-gate]\n    if: ${{ needs.installers-gate.outputs.run == 'true' && contains(fromJSON(needs.installers-gate.outputs.apps), 'dyno') }}\n    uses: ./.gitea/workflows/app-release.yml\n    with:\n      paddock-ref: ${{ github.sha }}\n      app-id: dyno\n      app-name: Dyno\n      app-dir: apps/dyno/app\n      cargo-dir: apps/dyno\n      tag-prefix: dyno-\n      latest-tag: dyno-latest\n      notes-extra: \"**Existing installs:** download this version once by hand. Dyno now updates from the Paddock releases, which a copy installed before this version does not look at.\"\n      prepare: npm run build -w ui\n      pre-sign: apps/dyno/app/src-tauri/scripts/sign-helper.mjs\n      cliff-config: apps/dyno/cliff.toml\n      first-release-changelog: apps/dyno/CHANGELOG.md\n      notes-from-changelog: true\n      cliff-paths: |\n        apps/dyno/**\n        crates/**\n        ui/**\n      sidecars: |\n        dyno-agent:--version\n        dyno:--version\n        dyno-bench:--version\n        dyno-bench-gpu:--version\n        dyno-helper:--version\n      bundle-check: apps/dyno/scripts/check-bundle.sh\n      windows-bundle-check: node apps/dyno/scripts/check-pe-subsystem.mjs --dir\n      windows-pre-bundle: node scripts/stage-paddock-setup.mjs --app dyno\n      windows-installer-check: node conformance/release/check-per-machine-installer.mjs --conf apps/dyno/app/src-tauri/tauri.conf.json --dir\n      setup-node: false\n      image: dev.decryptology.net/decryp7/paddock-ci:v3\n  installers-spotter:\n    name: installers (Spotter, no publish)\n    needs: [installers-gate]\n    if: ${{ needs.installers-gate.outputs.run == 'true' && contains(fromJSON(needs.installers-gate.outputs.apps), 'spotter') }}\n    uses: ./.gitea/workflows/app-release.yml\n    with:\n      paddock-ref: ${{ github.sha }}\n      app-id: spotter\n      app-name: Spotter\n      app-dir: apps/spotter/app\n      cargo-dir: apps/spotter\n      tag-prefix: spotter-\n      latest-tag: spotter-latest\n      notes-extra: \"**Existing installs:** download this version once by hand. Spotter now updates from the Paddock releases, which a copy installed before this version does not look at.\"\n      prepare: npm run build -w ui\n      cliff-config: apps/spotter/cliff.toml\n      cliff-paths: |\n        apps/spotter/**\n        crates/**\n        ui/**\n      setup-node: false\n      image: dev.decryptology.net/decryp7/paddock-ci:v3\n  installers-pitcrew:\n    name: installers (Pitcrew, no publish)\n    needs: [installers-gate]\n    if: ${{ needs.installers-gate.outputs.run == 'true' && contains(fromJSON(needs.installers-gate.outputs.apps), 'pitcrew') }}\n    uses: ./.gitea/workflows/app-release.yml\n    with:\n      paddock-ref: ${{ github.sha }}\n      app-id: pitcrew\n      app-name: Pitcrew\n      app-dir: apps/pitcrew/app\n      cargo-dir: apps/pitcrew\n      tag-prefix: pitcrew-\n      latest-tag: pitcrew-latest\n      notes-extra: \"**Existing installs:** download this version once by hand. Pitcrew now updates from the Paddock releases, which a copy installed before this version does not look at.\"\n      cliff-config: apps/pitcrew/cliff.toml\n      cliff-paths: |\n        apps/pitcrew/**\n        crates/**\n        ui/**\n      sidecars: pitcrew-service:--version\n      setup-node: false\n      image: dev.decryptology.net/decryp7/paddock-ci:v3\n  installers-pitwall:\n    name: installers (Pitwall, no publish)\n    needs: [installers-gate]\n    if: ${{ needs.installers-gate.outputs.run == 'true' && contains(fromJSON(needs.installers-gate.outputs.apps), 'pitwall') }}\n    uses: ./.gitea/workflows/app-release.yml\n    with:\n      paddock-ref: ${{ github.sha }}\n      app-id: pitwall\n      app-name: Pitwall\n      app-dir: apps/pitwall/app\n      cargo-dir: apps/pitwall\n      tag-prefix: pitwall-\n      latest-tag: pitwall-latest\n      notes-extra: \"**Existing installs:** download this version once by hand. Pitwall now updates from the Paddock releases, which a copy installed before this version does not look at.\"\n      prepare: npm run build -w ui\n      cliff-config: apps/pitwall/cliff.toml\n      cliff-paths: |\n        apps/pitwall/**\n        crates/paddock-service/**\n        crates/paddock-jobs/**\n        crates/paddock-proc/**\n        crates/paddock-setup/**\n        crates/paddock-updater/**\n        ui/**\n      sidecars: pitwall-server:--version\n      windows-pre-bundle: node scripts/stage-paddock-setup.mjs --app pitwall && node apps/pitwall/scripts/ci/stage-vc-redist.mjs\n      windows-installer-check: node conformance/release/check-per-machine-installer.mjs --conf apps/pitwall/app/src-tauri/tauri.conf.json --must-contain vc_redist.x64.exe --dir\n      setup-node: false\n      image: dev.decryptology.net/decryp7/paddock-ci:v3\n  installers-verdict:\n    name: installers verdict (the nightly built the listed ones, or it fails)\n    needs: [gate, installers-gate, installers-dyno, installers-spotter, installers-pitcrew, installers-pitwall]\n    if: ${{ always() }}\n  installers-mark:\n    name: mark the nightly that built every listed installer\n    needs: [gate, installers-gate, installers-dyno, installers-spotter, installers-pitcrew, installers-pitwall]\n    if: ${{ github.event_name == 'schedule' && !cancelled() && needs.installers-gate.result == 'success' && needs.installers-gate.outputs.run == 'true' && (needs.installers-dyno.result == 'success' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'dyno')) && (needs.installers-spotter.result == 'success' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'spotter')) && (needs.installers-pitcrew.result == 'success' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'pitcrew')) && (needs.installers-pitwall.result == 'success' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'pitwall')) }}\n  fuzz-ipc:\n    name: fuzz (paddock-ipc)\n    needs: [gate]\n    if: ${{ needs.gate.outputs.run == 'true' }}\n    uses: ./.gitea/workflows/app-fuzz.yml\n    with:\n      paddock-ref: ${{ github.sha }}\n      fuzz-dir: crates/paddock-ipc/fuzz\n      shards: '[{\"shard\":1,\"targets\":\"frame plugin_request\"}]'\n      seconds: \"120\"\n      timeout-minutes: 45\n  fuzz-plugin-package:\n    name: fuzz (paddock-plugin-package)\n    needs: [gate]\n    if: ${{ needs.gate.outputs.run == 'true' }}\n    uses: ./.gitea/workflows/app-fuzz.yml\n    with:\n      paddock-ref: ${{ github.sha }}\n      fuzz-dir: crates/paddock-plugin-package/fuzz\n      shards: '[{\"shard\":1,\"targets\":\"manifest package\"}]'\n      seconds: \"120\"\n      timeout-minutes: 45\n  fuzz-view:\n    name: fuzz (paddock-view)\n    needs: [gate, fuzz-ipc]\n    if: ${{ !cancelled() && needs.gate.outputs.run == 'true' }}\n    uses: ./.gitea/workflows/app-fuzz.yml\n    with:\n      paddock-ref: ${{ github.sha }}\n      fuzz-dir: crates/paddock-view/fuzz\n      shards: '[{\"shard\":1,\"targets\":\"decode\"}]'\n      seconds: \"120\"\n      timeout-minutes: 45\n  fuzz-archive:\n    name: fuzz (paddock-archive)\n    needs: [gate, fuzz-plugin-package]\n    if: ${{ !cancelled() && needs.gate.outputs.run == 'true' }}\n    uses: ./.gitea/workflows/app-fuzz.yml\n    with:\n      paddock-ref: ${{ github.sha }}\n      fuzz-dir: crates/paddock-archive/fuzz\n      shards: '[{\"shard\":1,\"targets\":\"archive\"}]'\n      seconds: \"120\"\n      timeout-minutes: 45\n  fuzz-testplan:\n    name: fuzz (paddock-testplan)\n    needs: [gate, fuzz-view]\n    if: ${{ !cancelled() && needs.gate.outputs.run == 'true' }}\n    uses: ./.gitea/workflows/app-fuzz.yml\n    with:\n      paddock-ref: ${{ github.sha }}\n      fuzz-dir: crates/paddock-testplan/fuzz\n      shards: '[{\"shard\":1,\"targets\":\"formats\"}]'\n      seconds: \"120\"\n      timeout-minutes: 45\n  generators:\n    name: generators (every registry check)\n    needs: [gate]\n    if: ${{ needs.gate.outputs.run == 'true' }}\n  audit:\n    name: audit (advisories on main)\n  temp-sweep:\n    name: temp sweep (the host's temp folder, our leftovers)\n  mark:\n    name: mark the green nightly\n    needs: [gate, ci, audit, generators, fuzz-ipc, fuzz-plugin-package, fuzz-view, fuzz-archive, fuzz-testplan, setup-windows-tests, ipc-endpoints]\n    if: ${{ github.event_name == 'schedule' && success() && needs.gate.outputs.run == 'true' }}\n",
+  ".gitea/workflows/app-fuzz.yml": "jobs:\n  fuzz:\n    name: fuzz ${{ inputs.fuzz-dir }} (shard ${{ matrix.shard }})\n",
+  ".gitea/workflows/app-release.yml": "jobs:\n  bundle:\n    name: bundle (${{ matrix.os }})\n  keychain:\n    name: C99 (no Keychain in a macOS build)\n    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || inputs.rehearsal == true\n  release:\n    name: release\n    if: startsWith(github.ref, format('refs/tags/{0}v', inputs.tag-prefix)) && inputs.rehearsal != true\n    needs: [bundle, keychain]\n  rehearse-release:\n    name: release (rehearsal, nothing published)\n    if: inputs.rehearsal == true\n    needs: [bundle]\n",
+  ".gitea/workflows/setup-windows-tests.yml": "jobs:\n  setup-windows-tests:\n    name: paddock-setup Windows tests (confined)\n",
+  ".gitea/workflows/ci.yml": "jobs:\n  plan:\n    name: plan (affected projects)\n  paddock-dev:\n    name: paddock-dev (${{ matrix.os }}${{ matrix.part_label }})\n    needs: [plan]\n    if: ${{ needs.plan.outputs.paddock_dev == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"paddock-dev\"]'), 'paddock-dev') }}\n  test-cache-shadow:\n    needs: [plan]\n    if: ${{ contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"test-cache-shadow\"]'), 'test-cache-shadow') }}\n    name: test cache (shadow report)\n  ui:\n    needs: [plan]\n    if: ${{ contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"ui\"]'), 'ui') }}\n    name: ui (tokens, contrast, kept specs, library build, icons)\n  conformance:\n    name: conformance (checks, release scripts)\n    needs: [plan]\n    if: ${{ needs.plan.outputs.conformance == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"conformance\"]'), 'conformance') }}\n  tools:\n    name: tools and shared scripts\n    needs: [plan]\n    if: ${{ needs.plan.outputs.tools == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"tools\"]'), 'tools') }}\n  crates:\n    name: crates (fmt, workspace hack, unused deps, coverage, deny)\n    needs: [plan]\n    if: ${{ needs.plan.outputs.crates == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"crates\"]'), 'crates') }}\n  crate:\n    name: crate (${{ matrix.os }}${{ matrix.part_label }})\n    needs: [plan]\n    if: ${{ needs.plan.outputs.crates == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"crate\"]'), 'crate') }}\n  app:\n    name: app ${{ matrix.app }} (${{ matrix.os }}${{ matrix.e2e_leg != '' && format(', {0}', matrix.e2e_leg) || '' }})\n    needs: [plan]\n    if: ${{ needs.plan.outputs.any_app == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"app\"]'), 'app') }}\n  gitleaks:\n    name: gitleaks (secret scan)\n    needs: [plan]\n    if: ${{ contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"gitleaks\"]'), 'gitleaks') }}\n  dev-tool-prebuild:\n    name: dev-tool-prebuild (windows-latest)\n    if: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') && inputs.release != true }}\n    continue-on-error: true\n  quick:\n    name: quick checks (C99, audit)\n    needs: [plan]\n    if: ${{ !cancelled() && contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"quick\"]'), 'quick') }}\n"
+ }
+}

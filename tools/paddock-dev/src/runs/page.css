@@ -62,10 +62,11 @@ pre { max-height: 22em; overflow: auto; margin: 8px 0; padding: 10px 12px; borde
 .times .lane { height: 12px; }
 .times .bar { position: static; display: block; }
 .r { text-align: right; }
+.r .mark { padding: 0 4px; font-size: 12px; white-space: nowrap; }
 
 .bar { --k: var(--bar); position: absolute; top: 4px; height: 12px; min-width: 3px; border-radius: 3px; background: var(--k); }
 .bar.p { --k: var(--path); } .bar.bad { --k: var(--fail); }
-.chart { --name: 20rem; --nums: 7.5rem; --pad: 16px; position: relative; padding-bottom: 4px; }
+.chart { --name: 20rem; --nums: 10rem; --pad: 16px; position: relative; padding-bottom: 4px; }
 .axis { position: sticky; top: 0; z-index: 3; height: 30px; border-bottom: 1px solid var(--line); border-radius: 10px 10px 0 0; background: var(--card); }
 .lay { position: absolute; inset: 0 calc(var(--pad) + var(--nums) + 12px) 0 calc(var(--pad) + var(--name) + 12px); }
 .lay i { position: absolute; top: 6px; transform: translateX(-50%); font-style: normal; font-size: 12px; color: var(--soft); }

@@ -56,6 +56,7 @@ pub fn report(jobs: Vec<Job>) -> Report {
             gaps: Vec::new(),
             logs: all,
             records: all,
+            unrecorded: Vec::new(),
         }),
         here: Here::NotAsked,
         repeat: Err(no()),

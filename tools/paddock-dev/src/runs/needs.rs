@@ -21,6 +21,8 @@ const AT_ONCE: Micros = 2_000_000;
 pub struct Declaration {
     /// Its id in the file.
     pub id: String,
+    /// Its name as the file writes it.
+    title: String,
     /// What its name on the server looks like.
     name: Regex,
     /// How much of the name is written out: the more, the surer the match.
@@ -31,20 +33,50 @@ pub struct Declaration {
     pub optional: bool,
     /// The file of this repository that it calls instead of having steps.
     calls: Option<String>,
+    /// What it gives that file.
+    with: BTreeMap<String, String>,
+    /// It runs only under a condition.
+    conditional: bool,
 }
 
 static EXPRESSION: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\$\{\{.*?\}\}").ok());
+static INPUT: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\$\{\{\s*inputs\.([\w-]+)\s*\}\}").ok());
+
+/// What a name with this `title` looks like on the server, and how much of it is written out.
+fn pattern(title: &str) -> Result<(Regex, usize), String> {
+    let expression = EXPRESSION.as_ref().ok_or("the pattern of an expression")?;
+    let words: Vec<String> = expression.split(title).map(regex::escape).collect();
+    let name = Regex::new(&format!("^{}$", words.join(".*"))).map_err(|e| e.to_string())?;
+    Ok((name, words.iter().map(String::len).sum()))
+}
+
+impl Declaration {
+    /// Whether the job is called `name` when a call gives its file these values. A value that is itself an expression says nothing.
+    fn fits(&self, name: &str, with: &BTreeMap<String, String>) -> bool {
+        let Some(input) = INPUT.as_ref().filter(|i| i.is_match(&self.title)) else {
+            return self.name.is_match(name);
+        };
+        let title = input.replace_all(&self.title, |found: &regex::Captures<'_>| {
+            let value = with.get(&found[1]).filter(|v| !v.contains("${{"));
+            value.cloned().unwrap_or_else(|| found[0].to_string())
+        });
+        // A pattern that can't be made rules nobody out
+        pattern(&title).map_or(true, |(p, _)| p.is_match(name))
+    }
+}
 
 /// The jobs of the workflow file with this text.
 pub fn declarations(workflow: &str) -> Result<Vec<Declaration>, String> {
     let jobs = runner_jobs(workflow).map_err(|p| p.first().map_or_else(String::new, |p| p.message.clone()))?;
-    let expression = EXPRESSION.as_ref().ok_or("the pattern of an expression")?;
     jobs.into_iter()
         .map(|j| {
-            let words: Vec<String> = expression.split(&j.name).map(regex::escape).collect();
+            let (name, known) = pattern(&j.name)?;
             Ok(Declaration {
-                name: Regex::new(&format!("^{}$", words.join(".*"))).map_err(|e| e.to_string())?,
-                known: words.iter().map(String::len).sum(),
+                name,
+                known,
+                title: j.name,
+                with: j.with,
+                conditional: j.conditional,
                 id: j.id,
                 needs: j.needs,
                 optional: j.optional,
@@ -90,6 +122,8 @@ pub struct Said {
     pub optional: Result<bool, String>,
     /// The jobs it waited for, by their places in the list; for a calling job the jobs that it called.
     pub needs: Result<Vec<usize>, String>,
+    /// The file that declares it, and whether that gives it a condition; `None` when that can't be told.
+    pub declared: Option<(String, bool)>,
 }
 
 /// What a job may be: a declaration, and the calling job that brought it; `None` for a job of the run's own file.
@@ -97,6 +131,7 @@ pub struct Said {
 struct MayBe<'a> {
     by: Option<usize>,
     is: &'a Declaration,
+    file: &'a str,
 }
 
 /// The files that declare a job by its name, each with what it says.
@@ -121,6 +156,7 @@ impl Files {
                 true => run.called_by(i),
                 false => run.waited_for(i),
             },
+            declared: run.declared(i),
         };
         (0..rows.len()).map(said).collect()
     }
@@ -162,13 +198,29 @@ fn callers<'a>(rows: &[Row<'_>], declared: &[InFiles<'a>]) -> BTreeMap<usize, BT
     called.collect()
 }
 
+/// Whether a calling job that ended at `caller` ended with a job that ended at `last`.
+fn ends_with(caller: Option<Micros>, last: Option<Micros>) -> bool {
+    let both = caller.zip(last);
+    both.is_some_and(|(c, last)| (0..=CALL_ENDS).contains(&(c - last)))
+}
+
 /// What each job may be. The jobs of one call are listed one after the other, and no name comes twice in it; the calling job ends when the
 /// last of them has.
-fn may_be<'a>(rows: &[Row<'_>], own: &str, declared: &[InFiles<'a>]) -> Vec<Result<Vec<MayBe<'a>>, String>> {
+fn may_be<'a>(rows: &[Row<'_>], own: &'a str, declared: &[InFiles<'a>]) -> Vec<Result<Vec<MayBe<'a>>, String>> {
     let callers = callers(rows, declared);
+    // What a calling job gives the file that it calls.
+    let nothing = BTreeMap::new();
+    let with = |c: usize| {
+        let of = declared[c].as_ref().map_or_else(|_| Vec::new(), |d| d.values().collect());
+        match of.as_slice() {
+            [one] => &one.with,
+            _ => &nothing,
+        }
+    };
     // Who may have brought a job of these files. A calling job is listed before the ones that it calls.
     let brought = |i: usize, files: &BTreeMap<&str, &Declaration>| -> BTreeSet<usize> {
-        let one_of = |(c, of): &(&usize, &BTreeSet<&str>)| rows[**c].id < rows[i].id && of.iter().any(|f| files.contains_key(f));
+        let fits = |c: usize, f: &str| files.get(f).is_some_and(|d| d.fits(rows[i].name, with(c)));
+        let one_of = |(c, of): &(&usize, &BTreeSet<&str>)| rows[**c].id < rows[i].id && of.iter().any(|f| fits(**c, f));
         callers.iter().filter(one_of).map(|(c, _)| *c).collect()
     };
     let mut by_id: Vec<usize> = (0..rows.len()).collect();
@@ -196,25 +248,37 @@ fn may_be<'a>(rows: &[Row<'_>], own: &str, declared: &[InFiles<'a>]) -> Vec<Resu
     let mut told: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     for (jobs, mut by) in groups {
         let last = jobs.iter().filter_map(|i| rows[*i].ended).max();
-        let ends_with_it = |c: &usize| {
-            let ends = rows[*c].ended.zip(last);
-            ends.is_some_and(|(c, last)| (0..=CALL_ENDS).contains(&(c - last)))
-        };
+        let ends_with_it = |c: &usize| ends_with(rows[*c].ended, last);
         if by.iter().any(ends_with_it) {
             by.retain(ends_with_it);
         }
         told.extend(jobs.iter().map(|i| (*i, by.clone())));
     }
+    // Every calling job ends with a job of its own. Where one is left without such a job, the calls were told apart wrongly, and then nobody
+    // whom it may have brought is told apart.
+    let all: Vec<(usize, BTreeSet<usize>)> = (0..rows.len())
+        .filter_map(|i| Some((i, declared[i].as_ref().ok().filter(|f| !f.contains_key(own))?)))
+        .map(|(i, files)| (i, brought(i, files)))
+        .collect();
+    let has_its_last = |c: &usize| {
+        let its = |(i, by): &&(usize, BTreeSet<usize>)| told.get(i).unwrap_or(by).contains(c);
+        let ends = |i: usize| rows[i].ended.is_none() || ends_with(rows[*c].ended, rows[i].ended);
+        rows[*c].ended.is_none() || all.iter().filter(its).any(|(i, _)| ends(*i))
+    };
+    let without: BTreeSet<usize> = callers.keys().copied().filter(|c| !has_its_last(c)).collect();
+    for (i, by) in all.into_iter().filter(|(_, by)| !by.is_disjoint(&without)) {
+        told.insert(i, by);
+    }
     (0..rows.len())
         .map(|i| {
             let files = declared[i].as_ref().map_err(Clone::clone)?;
             if let Some(is) = files.get(own) {
-                return Ok(vec![MayBe { by: None, is }]);
+                return Ok(vec![MayBe { by: None, is, file: own }]);
             }
             let by = told.get(&i).cloned().unwrap_or_else(|| brought(i, files));
             let of = |c: &usize| {
                 let mine = files.iter().filter(|(path, _)| callers[c].contains(*path));
-                mine.map(|(_, is)| MayBe { by: Some(*c), is }).collect::<Vec<_>>()
+                mine.map(|(file, is)| MayBe { by: Some(*c), is, file }).collect::<Vec<_>>()
             };
             let all: Vec<MayBe<'_>> = by.iter().flat_map(of).collect();
             match all.is_empty() {
@@ -246,6 +310,15 @@ impl InRun<'_> {
             Some(one) if all.len() == 1 => Ok(*one),
             _ => Err(self.one_of_several(i)),
         }
+    }
+
+    /// [`Said::declared`]: the calls that may have brought `i` can differ, as long as they name one file.
+    fn declared(&self, i: usize) -> Option<(String, bool)> {
+        // The other answers about the job give the reason
+        let all = self.may_be[i].as_ref().ok()?;
+        let one: BTreeSet<(&str, bool)> = all.iter().map(|m| (m.file, m.is.conditional)).collect();
+        let (file, conditional) = one.first().filter(|_| one.len() == 1)?;
+        Some(((*file).to_string(), *conditional))
     }
 
     /// The one thing that `i` is.

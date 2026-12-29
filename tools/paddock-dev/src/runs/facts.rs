@@ -16,6 +16,7 @@ use super::schedule;
 use super::step_begin;
 use super::worklog::{self, Kinds, Span};
 use crate::ci_runs::client::{JobTimes, ListedJob, RunInfo, WholeJob};
+use crate::ci_runs::job_record::RECORD_STEP;
 use crate::ci_runs::step::looks::{Blinds, blinds};
 use crate::job_outcome::JobOutcome;
 use crate::run_scope::Declared;
@@ -38,6 +39,8 @@ pub(super) struct Raw {
     pub jobs: Vec<WholeJob>,
     /// Its workflow file and the ones it calls.
     pub files: Files,
+    /// The workflow file whose jobs the plan chooses.
+    pub planned: String,
     /// Every job of the server around its time, for the ones that held a place.
     pub near: Result<Vec<ListedJob>, String>,
     /// What the logs said, by job: of its own jobs that ran, and of others that may have held one up.
@@ -73,6 +76,8 @@ pub(super) struct Digest {
     pub did: Vec<Did>,
     /// Its last line.
     pub last: Option<(Micros, String)>,
+    /// How far the machine's clock was from the server's, when that is too much for the times above to be used.
+    pub clock_off: Option<Micros>,
     /// Why it is not whole, when it shows that.
     pub cut: Option<String>,
     /// Its tests that could not look.
@@ -83,6 +88,9 @@ pub(super) struct Digest {
 
 static SUM: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^\s+Summary \[[^\]]*\]\s+(\d+)(?:/\d+)? tests? run: .*?(?:, (\d+) skipped)?$").ok());
+
+/// A job's log begins this soon after the server gave the job to its machine: 4 seconds were the most in 163 logs. More is a clock that is off.
+const CLOCK: Micros = 60_000_000;
 
 /// Reads the log of `job`.
 pub(super) fn digest(log: &str, job: &JobTimes, kinds: &Kinds) -> Digest {
@@ -105,6 +113,10 @@ pub(super) fn digest(log: &str, job: &JobTimes, kinds: &Kinds) -> Digest {
         waits: dev_waits::waits(&lines, end),
         did: dev_waits::did(&lines),
         last: lines.iter().rev().find(|(at, l)| *at > 0 && !l.trim().is_empty()).cloned(),
+        clock_off: job.started.and_then(|start| {
+            let first = lines.iter().map(|(at, _)| *at).find(|at| *at > 0)?;
+            Some(first - start).filter(|off| off.abs() > CLOCK)
+        }),
         cut: crate::ci_runs::logfind::read(log).broken,
         blinds: blinds(log),
         tests,
@@ -155,6 +167,22 @@ pub(super) fn report(raw: &Raw) -> Report {
         Err(why) => (Err(why.clone()), Err(why)),
     };
     report
+}
+
+/// Whether something of the report asks for the jobs of other runs: a job of the chain waited for a place on its machine, or a job for a work
+/// that no log of this run tells of.
+pub(super) fn asks_for_others(raw: &Raw) -> bool {
+    let f = Facts::of(raw);
+    let report = report(raw);
+    let place = |l: &Link| matches!(l.cause, Cause::Place { .. });
+    // A chain that nobody can work out has no place in it
+    let place = report.chain.is_ok_and(|c| c.links.iter().any(place));
+    let alone = |i: usize| {
+        // conformance: dropped-error — a log that can't be read tells of no wait, and the job itself has the reason
+        let waits = f.of_log(i).ok().flatten().map_or(&[][..], |d| &d.waits);
+        waits.iter().any(|w| dev_waits::may_be_told(w) && f.held_by(i, w).is_err())
+    };
+    place || (0..raw.jobs.len()).any(alone)
 }
 
 /// The raw facts with what each job waited for and how it ended.
@@ -264,6 +292,7 @@ impl<'a> Facts<'a> {
     /// Why the job was left out.
     fn why_not(&self, i: usize) -> Known<Shown> {
         let name = &self.raw.jobs[i].times.name;
+        let (file, conditional) = self.said[i].declared.clone().unwrap_or_default();
         // Why there is no plan stands with the run; without it only the needs can tell
         let plan = self
             .raw
@@ -271,7 +300,8 @@ impl<'a> Facts<'a> {
             .as_ref()
             .ok()
             .and_then(Option::as_ref)
-            .filter(|d| !d.expected.is_empty());
+            // It says nothing of the jobs of another file.
+            .filter(|d| !d.expected.is_empty() && file == self.raw.planned);
         if let Some(plan) = plan
             && !plan.expected.contains_key(name)
         {
@@ -281,14 +311,18 @@ impl<'a> Facts<'a> {
             Ok(needs) => needs,
             Err(why) => return Err(self.safe(why)),
         };
-        // A job is left out when one that it needs did not pass, unless its condition says otherwise.
-        let not_passed = needs
-            .iter()
-            .map(|k| &self.raw.jobs[*k])
-            .find(|k| k.timed.outcome != JobOutcome::Passed);
-        match not_passed {
+        // A job is left out when one that it needs did not pass, unless its condition says otherwise. One that ran explains more than one that
+        // was left out itself.
+        let needs = || needs.iter().map(|k| &self.raw.jobs[*k]);
+        let red = needs().find(|k| !matches!(k.timed.outcome, JobOutcome::Passed | JobOutcome::Skipped));
+        let left_out = needs().find(|k| k.timed.outcome == JobOutcome::Skipped).filter(|_| !conditional);
+        match red.or(left_out) {
             // says-none: the needed job was read, with its ending
             Some(k) => Ok([self.safe(&k.times.name), ", which it needs, did not pass".into()].into()),
+            None if conditional => {
+                let file = file.rsplit('/').next().unwrap_or_default();
+                Ok(self.safe(&format!("its condition in {file} was not met")))
+            }
             None => Err("everything that it needs passed, and the run kept no reason".into()),
         }
     }
@@ -317,7 +351,11 @@ impl<'a> Facts<'a> {
                 None if !not_begun => Err("the server names no machine".into()),
                 name => Ok(name.as_ref().map(machine)),
             },
-            created: times.created.ok_or_else(|| "the server gives no time".into()),
+            created: match times.created {
+                None => Err("the server gives no time".into()),
+                Some(at) if times.started.is_some_and(|began| began < at) => Err("a later try listed it again".into()),
+                Some(at) => Ok(at),
+            },
             // says-none: the server answered, and its answer lacks this
             started: time(times.started, not_begun, "the server gives no start"),
             ended: time(times.completed, not_begun, "the server gives no end"),
@@ -376,6 +414,9 @@ impl<'a> Facts<'a> {
 
     fn waits(&self, i: usize) -> Known<Vec<Wait>> {
         let Some(d) = self.of_log(i)? else { return Ok(Vec::new()) };
+        if let Some(off) = d.clock_off {
+            return Err(self.safe(&format!("the machine's clock is {} s off", off / 1_000_000)));
+        }
         let wait = |w: &Waited| Wait {
             from: w.from,
             to: if w.said {
@@ -579,7 +620,9 @@ impl<'a> Facts<'a> {
     /// Adds what the job at `i` did, its waits laid over its work.
     fn work(&self, i: usize, parts: &mut Parts) {
         // conformance: dropped-error — a log that can't be read is a part of its own
-        if let Ok(Some(d)) = self.of_log(i) {
+        if let Ok(Some(d)) = self.of_log(i)
+            && d.clock_off.is_none()
+        {
             let ends = d.steps.iter().skip(1).map(|(at, _)| *at).chain([d.over.unwrap_or(self.all[i].end)]);
             let steps: Vec<(Micros, Micros, &str)> = d
                 .steps
@@ -639,6 +682,7 @@ impl<'a> Facts<'a> {
             gaps: Vec::new(),
             logs: Share { read: 0, of: 0 },
             records: Share { read: 0, of: 0 },
+            unrecorded: Vec::new(),
         };
         for i in (0..self.raw.jobs.len()).filter(|i| ran(&self.raw.jobs[*i])) {
             out.logs.of += 1;
@@ -663,9 +707,29 @@ impl<'a> Facts<'a> {
                 });
             }
         }
-        out.records.of = out.logs.of;
+        let keeps = |j: &WholeJob| j.times.steps.iter().any(|s| s.name == RECORD_STEP);
+        let (keep, none): (Vec<usize>, Vec<usize>) = (0..self.raw.jobs.len())
+            .filter(|i| ran(&self.raw.jobs[*i]))
+            .partition(|i| keeps(&self.raw.jobs[*i]));
+        out.unrecorded = none.into_iter().map(JobAt).collect();
+        out.records.of = keep.len();
         match &self.raw.records {
-            Ok(read) => out.records.read = read.values().filter(|r| r.is_ok()).count(),
+            Ok(read) => {
+                for job in keep.iter().map(|i| &self.raw.jobs[*i].times) {
+                    let why = match read.get(&job.id) {
+                        Some(Ok(_)) => {
+                            out.records.read += 1;
+                            continue;
+                        }
+                        Some(Err(why)) => self.safe(why),
+                        None => "it was not asked for".into(),
+                    };
+                    out.gaps.push(Gap {
+                        what: ["the record of ".into(), self.safe(&job.name)].into(),
+                        why,
+                    });
+                }
+            }
             Err(why) => out.gaps.push(Gap {
                 what: "the records of the jobs".into(),
                 why: self.safe(why),

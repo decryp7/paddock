@@ -1,7 +1,7 @@
 // ci-runs-reader: reads one run for its page; the page says how it ended and gives no pass/fail verdict on a commit
 //! Everything that the report of a run needs from the server, read once and here alone: the sections of the page ask for nothing.
 
-use super::dev_waits::{On, held};
+use super::dev_waits::{held, may_be_told};
 use super::facts::{self, Digest, Raw, digest, in_order, micros, ran};
 use super::log::{Asked, Sent, machines_at_red, red_of};
 use super::model::Micros;
@@ -53,15 +53,9 @@ fn raw(c: &mut Client<'_>, place: Place<'_>, id: u64) -> Result<Raw, String> {
     };
     let files = files(c, &run.head_sha, own, &jobs, created);
     let last = jobs.iter().filter_map(|j| j.times.completed).max();
-    let near = match (created, last) {
-        (Some(from), Some(to)) => c.jobs_between(from - BEFORE, to.max(from)),
-        _ => Err("the server gives no times of the run".into()),
-    };
     let kinds = Kinds::new(&place.settings.phases);
     let sent = Sent::read(c, id, Ok(run.run_attempt.max(1)));
-    let (mut logs, full) = logs(c, &jobs, &kinds, &sent);
-    let holders = holders(&jobs, &logs, near.as_deref().unwrap_or_default());
-    read_holders(c, &holders, &mut logs, &kinds);
+    let (logs, full) = logs(c, &jobs, &kinds, &sent);
     let scope = scope_of_run(c, id).and_then(|line| line.and_then(|line| crate::run_scope::read(&line)).transpose());
     let timed = jobs.iter().map(|j| j.timed.clone()).collect();
     let mut asked = Asked::of(c, id, timed, full, &[], None, Some(sent));
@@ -71,7 +65,7 @@ fn raw(c: &mut Client<'_>, place: Place<'_>, id: u64) -> Result<Raw, String> {
     }
     let asked = asked.as_ref().map_err(Clone::clone);
     let red = asked.clone().map(red_of);
-    Ok(Raw {
+    let mut raw = Raw {
         url: format!("{}/{}/actions/runs/{id}", place.server.trim_end_matches('/'), place.repo),
         machines: asked
             .clone()
@@ -87,13 +81,26 @@ fn raw(c: &mut Client<'_>, place: Place<'_>, id: u64) -> Result<Raw, String> {
         run,
         jobs,
         files,
-        near,
+        planned: place.settings.workflow.clone(),
+        near: Ok(Vec::new()),
         logs,
         scope,
         message,
         secrets: place.secrets,
         now: place.now,
-    })
+    };
+    // The list of every run's jobs costs a third of all requests, so it is read only when a job of another run may explain something.
+    if facts::asks_for_others(&raw) {
+        raw.near = match (created, last) {
+            (Some(from), Some(to)) => c.jobs_between(from - BEFORE, to.max(from)),
+            _ => Err("the server gives no times of the run".into()),
+        };
+        // `facts` gives the reason why the list is missing
+        let near = raw.near.as_deref().unwrap_or_default();
+        let holders = holders(&raw.jobs, &raw.logs, near);
+        read_holders(c, &holders, &mut raw.logs, &kinds);
+    }
+    Ok(raw)
 }
 
 /// The run's workflow file at its commit, and the ones that its jobs call.
@@ -164,7 +171,7 @@ fn holders<'n>(jobs: &[WholeJob], logs: &Logs, near: &'n [ListedJob]) -> Vec<&'n
             digest
                 .waits
                 .iter()
-                .filter(|w| w.on != On::Room && !told(w))
+                .filter(|w| may_be_told(w) && !told(w))
                 .map(|w| (machine.as_str(), w.from)),
         );
     }

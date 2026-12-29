@@ -480,7 +480,7 @@ fn steps_for_the_log(dir: &Path, get: &dyn Fn(&str) -> Option<String>) -> String
 }
 
 /// The step of a job that writes its record, as the server lists it and as the runner heads its part of the log.
-const RECORD_STEP: &str = "Run ./.gitea/actions/job-record";
+pub const RECORD_STEP: &str = "Run ./.gitea/actions/job-record";
 /// What [`write_for`] says first; the artifact's name follows.
 const WRITTEN: &str = "job result record written: ";
 

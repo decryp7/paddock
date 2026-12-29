@@ -169,7 +169,7 @@ fn in_order(mut lines: Vec<(Micros, String)>) -> Vec<String> {
 pub fn landing(l: &Landing<'_>) -> Vec<String> {
     let mut out = l.lines(&landing_events::parse(l.events).spans);
     for (run, _, at) in landing_events::runs(l.events) {
-        out.push((at, format!("landing | waits for CI run {run}: ./dev runs log {run}")));
+        out.push((at, format!("landing | its CI run is {run}: ./dev runs log {run}")));
     }
     in_order(out)
 }

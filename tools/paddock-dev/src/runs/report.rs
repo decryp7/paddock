@@ -152,6 +152,11 @@ impl Report {
         }
     }
 
+    /// Whether a job of it still goes, or waits for a machine.
+    pub fn is_open(&self) -> bool {
+        self.jobs.iter().any(|j| j.outcome == Outcome::Open)
+    }
+
     /// When the last of its jobs ended. While one is open, or the end of one is missing, it is not known.
     pub fn ended(&self) -> Known<Micros> {
         let mut last = None;
@@ -558,8 +563,10 @@ pub struct NotMeasured {
     pub gaps: Vec<Gap>,
     /// How many of the jobs that ran have a log that was read.
     pub logs: Share,
-    /// How many of them have a record that was read.
+    /// How many of the jobs that keep a record have one that was read.
     pub records: Share,
+    /// The jobs that ran and keep none.
+    pub unrecorded: Vec<JobAt>,
 }
 
 impl NotMeasured {
@@ -778,6 +785,7 @@ mod tests {
                 gaps: Vec::new(),
                 logs,
                 records: logs,
+                unrecorded: Vec::new(),
             }),
             here: Here::NotAsked,
             repeat: Err(no()),

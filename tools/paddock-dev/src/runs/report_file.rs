@@ -285,7 +285,7 @@ object!(Moment {
     not_known = "jobsNotKnown",
     sentence = "sentence",
 });
-object!(NotMeasured { blind = "couldNotLook", left_out = "leftOut", gaps = "gaps", logs = "logs", records = "records" });
+object!(NotMeasured { blind = "couldNotLook", left_out = "leftOut", gaps = "gaps", logs = "logs", records = "records", unrecorded = "keepNoRecord" });
 object!(Blind { job = "job", tests = "tests", maybe_more = "maybeMore" });
 object!(LeftOut { job = "job", tests = "tests" });
 object!(Counted { ran = "ran", left_out = "leftOut" });

@@ -164,7 +164,7 @@ fn micros(t: &str) -> Option<Micros> {
     crate::rfc3339::parse_ms(t).map(|ms| (ms * 1000.0).round() as Micros)
 }
 
-/// The branch of the landing step that waited on run `run`, from the file's text: a `Run` event (`Events::run`) names it, and older
+/// The branch of the landing step that waited on run `run` or reused it, from the file's text: a `Run` event (`Events::run`) names it, and older
 /// files carry it in the wait step (`"What":"wait --ci-run <run>"`). `None` when the file says nothing about this run.
 pub fn branch_of_run(text: &str, run: u64) -> Option<String> {
     let (events, _) = events(text);
@@ -186,7 +186,7 @@ pub fn id(text: &str) -> Option<String> {
     events(text).0.first()?["SessionId"].as_str().map(str::to_string)
 }
 
-/// Every run the file's landing waited on: its id, the branch and when the landing named it, in the file's order.
+/// Every run the file's landing waited on or reused: its id, the branch and when the landing named it, in the file's order.
 pub fn runs(text: &str) -> Vec<(u64, String, Micros)> {
     let mut out: Vec<(u64, String, Micros)> = Vec::new();
     for v in events(text).0 {
@@ -206,7 +206,7 @@ fn waits_on(what: &str, run: u64) -> bool {
     words.by_ref().any(|w| w == "--ci-run") && words.next().and_then(|n| n.parse::<u64>().ok()) == Some(run)
 }
 
-/// Whether the file's text says it waited on run `run`.
+/// Whether the file's text says it waited on run `run` or reused it.
 pub fn names_run(text: &str, run: u64) -> bool {
     branch_of_run(text, run).is_some()
 }
@@ -217,7 +217,7 @@ pub fn did_more(damaged: usize) -> String {
     format!("whether the landing did more is not known: {lines} of its events cannot be read")
 }
 
-/// The steps of the file's landing that belong to run `run`: only those of the branch that waited on it (a file can hold several
+/// The steps of the file's landing that belong to run `run`: only those of the branch that it counted for (a file can hold several
 /// branches). What else the file says, its damaged lines too, is as in [`parse`].
 pub fn for_run(text: &str, run: u64) -> Steps {
     let mut steps = parse(text);
