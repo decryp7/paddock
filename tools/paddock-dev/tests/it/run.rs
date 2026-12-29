@@ -287,7 +287,8 @@ fn an_argument_that_is_no_text_is_refused() {
     assert!(err.contains("argument 4 is not valid text"), "{err}");
 }
 
-/// A push check of many rows names the variables that have no effect any more once, and where a person reads it.
+/// A push check of many rows names the variables that have no effect any more once, and where a person reads it. And each step finds the
+/// settings in the home folder that its environment names.
 #[cfg(unix)]
 #[test]
 fn old_variables_are_named_once_in_a_call() {
@@ -315,7 +316,15 @@ fn old_variables_are_named_once_in_a_call() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let out = paddock_testkit::TestCommand::new(std::env::current_exe().unwrap())
+    let mut own = paddock_testkit::TestCommand::new(std::env::current_exe().unwrap());
+    let settings = own.home().join(if cfg!(target_os = "macos") {
+        "Library/Application Support/devkit-run"
+    } else {
+        ".config/devkit-run"
+    });
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("config.toml"), "wait_max = often\n").unwrap();
+    let out = own
         .args(["--exact", "--nocapture", "run::old_variables_are_named_once_in_a_call"])
         .env(INNER, dir.path())
         .env("THROTTLE_STALL", "7200")
@@ -325,4 +334,5 @@ fn old_variables_are_named_once_in_a_call() {
     assert!(out.status.success(), "{said}");
     let warned = said.lines().filter(|l| l.starts_with("::warning::run: THROTTLE_STALL: no effect"));
     assert_eq!(warned.count(), 1, "{said}");
+    assert_eq!(said.matches("wait_max = \"often\" is no number").count(), 2, "{said}");
 }

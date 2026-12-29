@@ -150,7 +150,7 @@ fn a_step_is_ended_at_its_limit_when_it_is_still_or_never_starts() {
             state: Some(dir.path().join("state")),
             ..Around::default()
         },
-        &HashMap::new(),
+        &environment(dir.path(), &[]),
         &|| None,
     );
     assert_eq!((none.end.exit, none.by), (127, None), "{}", none.why);
@@ -202,7 +202,7 @@ fn a_low_step_runs_at_a_lower_priority() {
             row: None,
         };
         let stop = || (seen.load(Ordering::SeqCst) >= 0).then_some(143);
-        job(step, &around, &HashMap::new(), &stop);
+        job(step, &around, &environment(dir.path(), &[]), &stop);
         seen.load(Ordering::SeqCst)
     };
     // One that is lowered already (a niced test run) stays where it is.
