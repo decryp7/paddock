@@ -542,6 +542,20 @@ fn a_branch_is_asked_before_it_is_merged_too() {
     }
 }
 
+/// The merge that a trial makes is judged like every other: a refusal, or an answer that isn't known, stops the trial.
+#[test]
+fn the_check_of_a_tools_own_merge_refuses_lost_work_too() {
+    let d = repo();
+    let d = d.path();
+    git(d, &["update-ref", "refs/remotes/origin/main", "base"]);
+    let ask = |merge: &str| paddock_dev::merge_check::check_synthetic(d, merge);
+    let refused = ask("again").unwrap_err();
+    assert!(refused.contains(ERROR), "{refused}");
+    let not_known = ask("unread").unwrap_err();
+    assert!(not_known.contains("NOT MEASURED"), "{not_known}");
+    ask("made-anew").unwrap();
+}
+
 /// A range with no merge of its own says so out loud.
 #[test]
 fn a_range_without_a_merge_says_that_nothing_was_read() {
