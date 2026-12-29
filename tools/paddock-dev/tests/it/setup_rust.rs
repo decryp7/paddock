@@ -318,12 +318,10 @@ fn a_host_slot_gets_its_own_folder_port_and_share_of_the_budget() {
 /// A program that cannot be started at all: the job builds without the cache, as with a server that does not come up, and the log says why.
 #[test]
 fn an_sccache_that_cannot_be_started_is_named_with_the_reason() {
-    use std::os::unix::fs::PermissionsExt;
     let r = Runner::new(None);
     let file = r.bin.join("sccache");
     // The program that should run it is not there, so the system refuses to start it.
-    std::fs::write(&file, "#!/no/such/interpreter\n").unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    paddock_testkit::exe::write_program(&file, b"#!/no/such/interpreter\n").unwrap();
     let rs = r.rust(&LOCAL, &[]);
     assert_eq!(rs.code, 0, "{}", rs.out);
     assert!(

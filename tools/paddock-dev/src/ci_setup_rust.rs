@@ -1047,17 +1047,18 @@ impl Step<'_> {
         }
         // A server left on this port by an earlier job would keep that job's backend: start it fresh with this job's settings. With no
         // server there the call fails, which is as good; only one that could not run says nothing about a server.
-        const LEFT: &str = "whether an sccache server is left on this job's address is not known";
-        let stopped = self.run(&call("--stop-server"));
-        self.or_say(stopped, LEFT);
+        let stop = |step: &mut Self| {
+            let stopped = step.run(&call("--stop-server"));
+            step.or_say(stopped, "whether an sccache server is left on this job's address is not known");
+        };
+        stop(self);
         // Two tries: a slow storage check at the start (run 9274) is not a reason to build uncached.
         let mut cause = "start-failed-twice";
         let mut answers = false;
         for attempt in 0..2 {
             if attempt == 1 {
                 self.say("sccache: the server did not start; stopping it and starting it once more.");
-                let stopped = self.run(&call("--stop-server"));
-                self.or_say(stopped, LEFT);
+                stop(self);
             }
             let log = self
                 .temp_base()
@@ -1089,8 +1090,7 @@ impl Step<'_> {
         if !answers {
             // The cache must slow a build down, never fail it: RUSTC_WRAPPER and the port stay unset (plainly uncached, never half
             // wired) and the state says why, so the stats step reports "not measured" instead of asking some other server.
-            let stopped = self.run(&call("--stop-server"));
-            self.or_say(stopped, LEFT);
+            stop(self);
             if let Some(port) = guard_port {
                 crate::ci_s3_guard::stop(port);
             }
