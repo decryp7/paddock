@@ -25,6 +25,7 @@
 pub mod new;
 #[cfg(test)]
 mod tests;
+mod work;
 
 use crate::ci_runs::client::{Client, TimedJob};
 use crate::job_outcome::JobOutcome;
@@ -61,11 +62,15 @@ pub const POLL: Duration = Duration::from_secs(15);
 
 /// The most iterations one run takes: a bound on a typed number, not a speed limit (the job's own timeout is the backstop).
 pub const MAX_STRESS: u32 = 1000;
+/// The step of the workflow that makes the list and then runs the tests.
+pub const TESTS_STEP: &str = "Tests (stress)";
 /// How often `--new` repeats each new or changed test on Linux and on Windows when `--stress` is not given (decision 848).
 pub const NEW_STRESS_DEFAULT: u32 = 20;
 
-/// The longest filterset accepted: a bound on input that goes into a workflow input.
-pub const MAX_FILTER: usize = 2000;
+/// The longest filterset accepted. It reaches nextest in one command line, and Windows takes 32,767 characters for the whole of that.
+pub const MAX_FILTER: usize = 24_000;
+/// The longest filterset that a log line shows whole.
+const SHOWN_FILTER: usize = 200;
 
 /// The OS whose runner runs the test.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -129,7 +134,8 @@ pub struct RunTestArgs {
     #[arg(long, conflicts_with_all = ["workspace", "filter", "os"])]
     pub new: bool,
     /// With `--new`: on macOS too, each test once, whatever `--stress` says. That runner is the user's own Mac, so start it once, on the head
-    /// that the review has cleared.
+    /// that the review has cleared. Tests of code that deletes or ends things never run there. A second time it starts there only the tests that were red there or were changed since; what
+    /// ran there is read from the server, and when that can't be read, nothing starts there.
     // `requires` alone lets it through beside `--os`: clap drops a requirement that conflicts with what is given.
     #[arg(long, requires = "new", conflicts_with = "os")]
     pub mac: bool,
@@ -195,7 +201,13 @@ impl Request {
 
     /// What runs, for the log lines.
     fn what(&self) -> String {
-        format!("{} {}", self.workspace, self.filter)
+        let whole = self.filter.as_str();
+        let begin: String = whole.chars().take(SHOWN_FILTER).collect();
+        if begin.len() == whole.len() {
+            format!("{} {whole}", self.workspace)
+        } else {
+            format!("{} {begin}... ({} bytes)", self.workspace, whole.len())
+        }
     }
 }
 
@@ -676,7 +688,7 @@ pub struct RunReport {
     /// The run is not green only because some tests could not look: every test passed as often as asked, and nothing else in the job failed.
     pub only_blind: bool,
     /// The tests that the system built, from nextest's own list ([`LISTED`]), or why that is not known.
-    pub built: Result<Listing, String>,
+    pub built: Result<Listing, Unlisted>,
     /// What the proof step of a rehearsal printed, `None` when the job log does not hold it.
     pub release_path: Option<String>,
     /// Whose `./dev` the job started, as its log says; `None`: the log does not say it.
@@ -889,7 +901,7 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             ran: Err("the run has not finished".to_string()),
             not_measured: CouldNotLook::Unknown("the run has not finished".to_string()),
             only_blind: false,
-            built: Err("the run has not finished".to_string()),
+            built: Err(Unlisted::NotThere("the run has not finished".to_string())),
             release_path: None,
             tool: None,
             verdict: Verdict::NotMeasured(format!("run {run} has not finished ({})", info.status)),
@@ -919,7 +931,7 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             ran: Err("the run has no job that ran".to_string()),
             not_measured: CouldNotLook::Unknown("the run has no job that ran".to_string()),
             only_blind: false,
-            built: Err("the run has no job that ran".to_string()),
+            built: Err(Unlisted::NotThere("the run has no job that ran".to_string())),
             release_path: None,
             tool: None,
             verdict: Verdict::NotMeasured(format!("run {run} has no job that ran (conclusion {:?})", info.conclusion)),
@@ -934,7 +946,10 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
     let not_measured = files
         .as_ref()
         .map_or_else(|why| CouldNotLook::Unknown(why.clone()), |zip| not_measured_of(zip));
-    let built = files.as_ref().map_err(String::clone).and_then(|zip| built_of(zip));
+    let built = match &files {
+        Ok(zip) => built_of(zip),
+        Err(why) => Err(Unlisted::NotThere(why.clone())),
+    };
     let (counts, differences, gap) = match &results {
         Ok(r) => {
             let found = reconcile(&mut stress, r);
@@ -1073,15 +1088,32 @@ fn not_measured_of(zip: &[u8]) -> CouldNotLook {
     }
 }
 
-/// The tests that the system built, from the zip of [`ARTIFACT`].
-fn built_of(zip: &[u8]) -> Result<Listing, String> {
-    if !super::artifact::zip_names(zip)?.iter().any(|n| n == LISTED) {
-        return Err(format!(
-            "the run wrote no {LISTED}: its workflow is from before that list. Next: merge main into the branch and run it again"
-        ));
+/// Why there is no list of what a system built.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unlisted {
+    /// The run gave none.
+    NotThere(String),
+    /// Its file is there and is no whole list: the step that makes it ended, and the tests come after it.
+    Broken(String),
+}
+
+impl std::fmt::Display for Unlisted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Unlisted::NotThere(why) | Unlisted::Broken(why)) = self;
+        write!(f, "{why}")
     }
-    let text = super::artifact::unzip_one(zip, LISTED, super::results::MAX_FILE_BYTES)?;
-    Listing::parse(&String::from_utf8_lossy(&text))
+}
+
+/// The tests that the system built, from the zip of [`ARTIFACT`].
+fn built_of(zip: &[u8]) -> Result<Listing, Unlisted> {
+    let names = super::artifact::zip_names(zip).map_err(Unlisted::NotThere)?;
+    if !names.iter().any(|n| n == LISTED) {
+        return Err(Unlisted::NotThere(format!(
+            "the run wrote no {LISTED}: its workflow is from before that list. Next: merge main into the branch and run it again"
+        )));
+    }
+    let text = super::artifact::unzip_one(zip, LISTED, super::results::MAX_FILE_BYTES).map_err(Unlisted::NotThere)?;
+    Listing::parse(&String::from_utf8_lossy(&text)).map_err(Unlisted::Broken)
 }
 
 /// `<n> passed, <m> not measured (<names>)`: nextest counts a test that could not look as passed, so its passes are taken off here.

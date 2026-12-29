@@ -22,8 +22,10 @@ pub struct Case {
 pub enum Place {
     /// It was built.
     Built(Case),
-    /// Its program was asked and doesn't hold it, or there is no such program.
+    /// Its program was asked and doesn't hold it.
     NotBuilt,
+    /// There is no such program: not built there, or of another workspace.
+    NoProgram,
     /// nextest didn't ask its program.
     NotAsked,
 }
@@ -86,7 +88,7 @@ impl Listing {
         match self.0.get(binary) {
             Some(None) => Place::NotAsked,
             Some(Some(tests)) => tests.get(test).map_or(Place::NotBuilt, |c| Place::Built(*c)),
-            None => Place::NotBuilt,
+            None => Place::NoProgram,
         }
     }
 
@@ -133,7 +135,7 @@ mod tests {
             ("a", "t::y", built(false, false)),
             ("a", "t::z", built(true, false)),
             ("a", "t::gone", Place::NotBuilt),
-            ("b", "t::x", Place::NotBuilt),
+            ("b", "t::x", Place::NoProgram),
             ("a::it", "t::x", Place::NotAsked),
         ] {
             assert_eq!(l.place(binary, test), place, "{binary} {test}");

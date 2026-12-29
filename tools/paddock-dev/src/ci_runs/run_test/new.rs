@@ -1,49 +1,38 @@
-//! `ci run-test --new`: the Rust tests this branch adds, run on Linux and on Windows (each repeated 20 times unless `--stress N` says otherwise) from the pushed branch head, before the
-//! landing, because twice a new test was green on the Mac and red only in the landing run (a Windows path, root in the Linux
-//! container). Each run is the ordinary `ci run-test` of one workspace and one OS; the two systems run one after the other in this
-//! version, inside one `--max`.
+//! `ci run-test --new`: the Rust tests that this branch adds or changes, run from the pushed branch head before the landing, because twice a
+//! new test was green on the Mac and red only in the landing run (a Windows path, root in the Linux container). Each run is the ordinary
+//! `ci run-test` of one workspace and one system; the systems run side by side, inside one `--max`. What starts where is [`super::work`]'s to
+//! say: Linux and Windows, each test 20 times unless `--stress N` says otherwise; macOS only with `--mac`.
 //!
 //! A test is named by its workspace, test binary and path inside the binary (module path from the file path and the `mod` blocks, then
 //! the name), never by its bare name: `generated_typescript_is_current` exists 24 times in `crates`. It is new when its file at the head
 //! holds a path the same file at the base lacks and no other changed file of the same workspace and binary lost the bare name (a move).
-//! Limits: `#[path]` modules and a `mod` declared in a file of another folder are not seen (such a test shows as "did not run"); a changed
+//! Limits: `#[path]` modules and a `mod` declared in a file of another folder are not seen (nextest's list then says whether the system built it); a changed
 //! item macro call in test code (a file under `tests/`, a `#[cfg(test)]` module: `limit_cases!`, `model_test!`, `proptest!`, whatever its
 //! text holds) or elsewhere one that holds a test attribute makes tests that cannot be named, so the command ends "not measured: a changed
 //! macro call .. that may make tests", exit 6, even when everything else is green. Only item-level calls count, never one in a function body.
 //!
-//! This is a preview: the full CI run stays the gate. `--new` runs Linux and Windows; `--mac` adds macOS, each test once, because that runner is
-//! the user's own Mac. A test goes to the systems its `cfg` attributes do not rule out (`windows`, `unix`, `target_os`, `not`, `all`, `any`,
-//! `test`; any other predicate is undecided and rules nothing out). What a system really built comes from nextest's own list
-//! ([`crate::nextest_list`]), and what ran from the run's results file (JUnit), never from the log text. So the report says of each test and
-//! system ([`At`]): ran, could not look, not built there, ignored there, or built and without a result. Red anywhere exits 5. Not measured, exit
-//! 6: a test that ran on no system or has no result, a list or a run that can't be read. A test that could not look counts as measured only on
-//! macOS, whose tools are the user's own, and only when another system looked. Left out, and printed: every unchanged test of a changed file,
-//! a move and every script test. No test changed at all exits 0; changed test files with nothing new exit 6.
+//! This is a preview: the full CI run stays the gate. A test goes to the systems its `cfg` attributes do not rule out (`windows`, `unix`,
+//! `target_os`, `not`, `all`, `any`, `test`; any other predicate is undecided and rules nothing out). What a system really built comes from
+//! nextest's own list ([`crate::nextest_list`]), and what ran from the run's results file (JUnit), never from the log text. So the report says
+//! of each test and system ([`At`]): ran, could not look, not built there, ignored there, or built and without a result. Red anywhere exits 5.
+//! Not measured, exit 6: a test that ran on no system or has no result, a list or a run that can't be read. A test that could not look counts
+//! as measured only on macOS, whose tools are the user's own, and only when another system looked. Left out, and printed: every unchanged
+//! test of a changed file, a move and every script test. No test changed at all exits 0; changed test files with nothing new exit 6.
 
-use super::{CouldNotLook, Os, RunReport, RunTestArgs, StressLog, Verdict, filter};
+use super::work::{self, Before, Id, Past, Work};
+use super::{CouldNotLook, Os, RunReport, RunTestArgs, StressLog, Verdict};
+use crate::ci_runs::client::Client;
 use crate::git::Git;
 use crate::merge_check::testnames;
 use crate::nextest_list::{Listing, Place};
 use paddock_cli::{CliError, Exit, Report};
+use paddock_env::not_measured::Record;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-/// The most new tests one command runs.
-pub const MAX_NEW: usize = 60;
-
 /// The systems that a test can be for.
 const SYSTEMS: [Os; 3] = [Os::Linux, Os::Windows, Os::Macos];
-
-/// The systems the tests run on: macOS only when it is asked for.
-fn systems(mac: bool) -> &'static [Os] {
-    if mac { &SYSTEMS } else { &SYSTEMS[..2] }
-}
-
-/// How often a test runs on `os`: once on the user's own Mac, where the question is whether it holds there and not whether it races.
-fn stress_on(os: Os, asked: u32) -> u32 {
-    if os == Os::Macos { 1 } else { asked }
-}
 
 /// One test the branch adds.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -382,24 +371,27 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
     Ok(found)
 }
 
-/// The tests of workspace `ws` as one filterset: per binary one `test(/^(a|b)$/)` over the exact paths (an anchored alternation keeps
-/// it short).
-pub fn filter_for(tests: &[&NewTest], ws: &str) -> Result<String, String> {
-    let here: Vec<&&NewTest> = tests.iter().filter(|t| t.ws == ws).collect();
-    let binaries: BTreeSet<&str> = here.iter().map(|t| t.binary.as_str()).collect();
-    let clauses: Vec<String> = binaries
-        .iter()
-        .map(|b| {
-            let alt = here
-                .iter()
-                .filter(|t| t.binary == *b)
-                .map(|t| t.path.as_str())
-                .collect::<Vec<_>>()
-                .join("|");
-            format!("(binary_id(={b}) & test(/^({alt})$/))")
-        })
-        .collect();
-    filter(&clauses.join(" | ")).map_err(|e| format!("{ws}: {e}"))
+/// The filterset that names exactly `tests`, all of one workspace: each binary with the paths of its tests.
+pub fn filter_for(tests: &[NewTest]) -> String {
+    let binaries: BTreeSet<&str> = tests.iter().map(|t| t.binary.as_str()).collect();
+    let clause = |b: &&str| {
+        let here = tests.iter().filter(|t| t.binary == **b);
+        let paths: Vec<&str> = here.map(|t| t.path.as_str()).collect();
+        format!("(binary_id(={b}) & test(/^({})$/))", paths.join("|"))
+    };
+    binaries.iter().map(clause).collect::<Vec<_>>().join(" | ")
+}
+
+impl NewTest {
+    /// The test as nextest names it.
+    pub fn id(&self) -> Id {
+        (self.binary.clone(), self.path.clone())
+    }
+
+    /// Whether its `cfg` lets it be on `os`.
+    pub fn is_for(&self, os: Os) -> bool {
+        self.on.contains(&os.input())
+    }
 }
 
 /// What came of the runs of one system and workspace.
@@ -409,8 +401,44 @@ pub enum Outcome {
     NotMeasured(String),
     /// No new test is for this system (its `cfg` rules it out): no run was made.
     NotForSystem,
+    /// They delete or end things, so they never run on the user's own Mac.
+    KeptOff,
+    /// An earlier run answers for them, so they are not started again.
+    Before(Box<Before>),
     /// A run finished.
     Ran(Box<Seen>),
+}
+
+/// What a finished run did with its tests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Did {
+    /// The tests that the results file (JUnit) shows ran.
+    pub ran: BTreeSet<Id>,
+    /// What the system built, or why that is not known.
+    pub built: Result<Listing, String>,
+    /// The tests that could not look.
+    pub blind: Vec<Record>,
+    /// Whether the record of the tests that could not look was read whole. Without it, "ran" doesn't say "looked".
+    pub asked: bool,
+}
+
+impl Did {
+    /// Whether the test said that it could not look.
+    pub fn is_blind(&self, (binary, path): &Id) -> bool {
+        self.blind.iter().any(|r| super::is_of(r, binary, path))
+    }
+
+    fn at(&self, t: &NewTest) -> At {
+        if self.ran.contains(&t.id()) {
+            return if self.is_blind(&t.id()) { At::Blind } else { At::Ran };
+        }
+        match self.built.as_ref().map(|l| l.place(&t.binary, &t.path)) {
+            Err(_) | Ok(Place::NotAsked) => At::NotKnown,
+            Ok(Place::NotBuilt | Place::NoProgram) => At::NotBuilt,
+            Ok(Place::Built(case)) if case.ignored => At::Ignored,
+            Ok(Place::Built(_)) => At::NoResult,
+        }
+    }
 }
 
 /// What a finished run shows.
@@ -420,12 +448,8 @@ pub struct Seen {
     run: u64,
     /// Its verdict.
     verdict: Verdict,
-    /// The (binary, test) pairs the results file (JUnit) shows ran.
-    ran: BTreeSet<(String, String)>,
-    /// What the system built, or why that is not known.
-    built: Result<Listing, String>,
-    /// The tests that could not look.
-    blind: Vec<paddock_env::not_measured::Record>,
+    /// What it did with the tests.
+    did: Did,
     /// Nothing else keeps the run from being green ([`RunReport::only_blind`]).
     only_blind: bool,
     /// Whether the run tested the commit that was checked.
@@ -439,7 +463,7 @@ pub struct Seen {
 impl Seen {
     /// Whether the system built nothing that the filter takes: there was nothing to run, and nextest's refusal of an empty run is no failure.
     fn nothing_to_run(&self) -> bool {
-        self.ran.is_empty() && self.failures.is_empty() && self.built.as_ref().is_ok_and(|l| l.taken().next().is_none())
+        self.did.ran.is_empty() && self.failures.is_empty() && self.did.built.as_ref().is_ok_and(|l| l.taken().next().is_none())
     }
 }
 
@@ -465,6 +489,8 @@ enum At {
     Blind,
     /// No run was made, because the test's `cfg` rules the system out.
     NotFor,
+    /// No run was made, because it deletes or ends things and the system is the user's own Mac.
+    KeptOff,
     /// The system didn't build it.
     NotBuilt,
     /// It has `#[ignore]` there.
@@ -476,36 +502,57 @@ enum At {
 }
 
 impl Cell {
+    /// The cell of `tests`, which are of one workspace and at least one.
+    pub fn of(os: Os, tests: Vec<NewTest>, outcome: Outcome) -> Cell {
+        Cell {
+            os,
+            ws: tests.first().map(|t| t.ws.clone()).unwrap_or_default(),
+            named: tests,
+            outcome,
+        }
+    }
+
+    /// What its run did, when there is one.
+    fn did(&self) -> Option<&Did> {
+        match &self.outcome {
+            Outcome::NotForSystem | Outcome::KeptOff | Outcome::NotMeasured(_) => None,
+            Outcome::Before(b) => Some(&b.did),
+            Outcome::Ran(seen) => Some(&seen.did),
+        }
+    }
+
     fn at(&self, t: &NewTest) -> At {
-        let seen = match &self.outcome {
-            Outcome::NotForSystem => return At::NotFor,
-            Outcome::NotMeasured(_) => return At::NotKnown,
-            Outcome::Ran(seen) => seen,
-        };
-        if seen.ran.contains(&(t.binary.clone(), t.path.clone())) {
-            let blind = seen.blind.iter().any(|r| super::is_of(r, &t.binary, &t.path));
-            return if blind { At::Blind } else { At::Ran };
+        match (self.did(), &self.outcome) {
+            (Some(did), _) => did.at(t),
+            (None, Outcome::NotForSystem) => At::NotFor,
+            (None, Outcome::KeptOff) => At::KeptOff,
+            (None, _) => At::NotKnown,
         }
-        match seen.built.as_ref().map(|l| l.place(&t.binary, &t.path)) {
-            Err(_) | Ok(Place::NotAsked) => At::NotKnown,
-            Ok(Place::NotBuilt) => At::NotBuilt,
-            Ok(Place::Built(case)) if case.ignored => At::Ignored,
-            Ok(Place::Built(_)) => At::NoResult,
-        }
+    }
+
+    /// The tests that ran, whatever came of it.
+    fn ran(&self) -> impl Iterator<Item = &NewTest> {
+        self.named.iter().filter(|t| matches!(self.at(t), At::Ran | At::Blind))
+    }
+
+    /// Whether `t` ran here and looked.
+    fn looked(&self, t: &NewTest) -> bool {
+        self.did().is_some_and(|d| d.asked) && self.named.contains(t) && self.at(t) == At::Ran
     }
 
     /// The lines that name the tests that did not run here, by what became of them and by file.
     fn absent(&self) -> Vec<String> {
         let mut by: BTreeMap<(At, &str, bool), Vec<&str>> = BTreeMap::new();
         for t in &self.named {
-            let ruled_out = !t.on.contains(&self.os.input());
+            let ruled_out = !t.is_for(self.os);
             by.entry((self.at(t), t.file.as_str(), ruled_out)).or_default().push(&t.path);
         }
         let os = self.os.input();
         by.into_iter()
             .filter_map(|((at, file, ruled_out), tests)| {
                 let (what, why) = match at {
-                    At::Ran | At::Blind => return None,
+                    // The Mac's left-out tests have a line of their own ([`judge`]).
+                    At::Ran | At::Blind | At::KeptOff => return None,
                     At::NotFor => (format!("not for {os}"), "its cfg rules this system out, so nothing was started"),
                     At::NotBuilt if ruled_out => (format!("not built on {os}"), "its cfg rules this system out"),
                     At::NotBuilt => (
@@ -528,10 +575,10 @@ impl Cell {
 
 /// Whether what `cell` lacks may be passed over: it is the user's own Mac, whose tools CI doesn't set up, and each test that could not look
 /// there looked on another system.
-fn excused(cell: &Cell, seen: &Seen, cells: &[Cell]) -> bool {
-    let looked = |t: &NewTest| cells.iter().any(|o| o.ws == cell.ws && o.at(t) == At::Ran);
-    let of = |r: &paddock_env::not_measured::Record| cell.named.iter().find(|t| super::is_of(r, &t.binary, &t.path));
-    cell.os == Os::Macos && seen.only_blind && seen.blind.iter().all(|r| of(r).is_some_and(looked))
+fn excused(cell: &Cell, only_blind: bool, cells: &[Cell]) -> bool {
+    let looked = |t: &NewTest| cells.iter().any(|o| o.looked(t));
+    let mut blind = cell.named.iter().filter(|t| cell.at(t) == At::Blind);
+    cell.os == Os::Macos && only_blind && blind.all(looked)
 }
 
 /// The lines and the exit of the whole command: red (5) before not measured (6) before ok. The last line sums up where the tests ran.
@@ -545,10 +592,31 @@ pub fn judge(cells: &[Cell]) -> (Vec<String>, Exit) {
                 lines.push(format!("{at}: not measured: {why}"));
             }
             Outcome::NotForSystem => lines.push(format!("{at}: no new test is for this system")),
+            Outcome::KeptOff => {
+                let names: Vec<&str> = c.named.iter().map(|t| t.path.as_str()).collect();
+                lines.push(format!(
+                    "{at}: {} left out on the Mac: tests of code that deletes or ends things, which only Linux and Windows run: {}",
+                    names.len(),
+                    names.join(", ")
+                ));
+            }
+            Outcome::Before(b) => {
+                let names: Vec<&str> = c.ran().map(|t| t.path.as_str()).collect();
+                lines.push(format!(
+                    "{at}: {} ran there before (run {}, {}), not red and unchanged since, so not started again: {}",
+                    names.len(),
+                    b.run,
+                    crate::git::short(&b.head),
+                    names.join(", ")
+                ));
+                let blind = c.named.iter().filter(|t| c.at(t) == At::Blind);
+                lines.extend(blind.map(|t| format!("  {} {}: could not look there", t.binary, t.path)));
+                bad |= !excused(c, true, cells);
+            }
             Outcome::Ran(seen) => {
-                let ran = c.named.iter().filter(|t| matches!(c.at(t), At::Ran | At::Blind)).count();
+                let ran = c.ran().count();
                 let of = format!("(run {}): {ran} of {} ran", seen.run, c.named.len());
-                let accepted = excused(c, seen, cells);
+                let accepted = excused(c, seen.only_blind, cells);
                 lines.push(match &seen.verdict {
                     _ if seen.nothing_to_run() => format!(
                         "{at}: nothing to run (run {}): it built none of these tests, or ignores them",
@@ -564,24 +632,29 @@ pub fn judge(cells: &[Cell]) -> (Vec<String>, Exit) {
                 if !seen.same_head {
                     lines.push(format!("{at}: the run tested another commit than the one checked"));
                 }
-                if let Err(why) = &seen.built {
+                if let Err(why) = &seen.did.built {
                     lines.push(format!("{at}: not measured: which of these tests it built is not known: {why}"));
                 }
                 if !seen.nothing_to_run() {
                     lines.extend(seen.failures.iter().chain(&seen.notes).map(|f| format!("  {f}")));
                 }
                 red |= seen.verdict == Verdict::Red && !seen.nothing_to_run();
-                bad |= !(seen.verdict == Verdict::Green || seen.nothing_to_run() || accepted) || !seen.same_head || seen.built.is_err();
+                bad |= !(seen.verdict == Verdict::Green || seen.nothing_to_run() || accepted) || !seen.same_head || seen.did.built.is_err();
             }
         }
-        bad |= c.named.iter().any(|t| c.at(t) == At::NoResult);
+        // A test whose `cfg` rules the system out isn't missed there.
+        bad |= c.named.iter().any(|t| match c.at(t) {
+            At::NoResult => true,
+            At::NotKnown => t.is_for(c.os),
+            At::Ran | At::Blind | At::NotFor | At::KeptOff | At::NotBuilt | At::Ignored => false,
+        });
         lines.extend(c.absent());
     }
     // Each new test once, with the systems it ran on.
     let mut places: BTreeMap<Vec<&str>, Vec<&NewTest>> = BTreeMap::new();
     let tests: BTreeSet<&NewTest> = cells.iter().flat_map(|c| &c.named).collect();
     for t in &tests {
-        let on = cells.iter().filter(|c| c.ws == t.ws && matches!(c.at(t), At::Ran | At::Blind));
+        let on = cells.iter().filter(|c| c.ran().any(|ran| ran == *t));
         places.entry(on.map(|c| c.os.input()).collect()).or_default().push(t);
     }
     if let Some(nowhere) = places.get(&Vec::new()) {
@@ -614,25 +687,31 @@ fn outcome_of(report: &RunReport, head: &str) -> Outcome {
     let mut seen = Seen {
         run: report.run,
         verdict: report.verdict.clone(),
-        ran: BTreeSet::new(),
-        built: report.built.clone(),
-        blind: report.not_measured.tests().into_iter().cloned().collect(),
+        did: Did::of(report),
         only_blind: report.only_blind,
         same_head: report.head == head,
         failures: failures(&report.stress),
         notes: notes(report),
     };
-    match &report.ran {
-        Ok(names) => {
-            let pairs = names.iter().filter_map(|n| n.split_once(' '));
-            seen.ran = pairs.map(|(b, t)| (b.to_string(), t.to_string())).collect();
+    if let Err(why) = &report.ran {
+        if report.verdict == Verdict::Red {
+            // It is red either way, so the log's names do.
+            seen.did.ran = report.stress.tests.keys().cloned().collect();
+        } else if !seen.nothing_to_run() {
+            return Outcome::NotMeasured(format!("the results file of run {} could not be read: {why}", report.run));
         }
-        // It is red either way, so the log's names do.
-        Err(_) if report.verdict == Verdict::Red => seen.ran = report.stress.tests.keys().cloned().collect(),
-        Err(_) if seen.nothing_to_run() => {}
-        Err(why) => return Outcome::NotMeasured(format!("the results file of run {} could not be read: {why}", report.run)),
     }
     Outcome::Ran(Box::new(seen))
+}
+
+/// The whole answer: what is left out first, the sum and the Mac's line last.
+fn end(found: &Found, works: &[Work], cells: &[Cell], mac: Option<String>) -> (Vec<String>, Exit) {
+    let left = found.left_out.iter().map(|l| format!("left out: {l}"));
+    let unseen = found.unseen.iter().map(|l| format!("not measured: {l}"));
+    let why = works.iter().flat_map(|w| w.why.clone());
+    let (judged, exit) = judge(cells);
+    let lines = left.chain(unseen).chain(why).chain(judged).chain(mac).collect();
+    (lines, raise_for_unseen(exit, &found.unseen))
 }
 
 /// Each failure with its first error; one that the results file counts and the log does not list is named too, never silent.
@@ -684,8 +763,8 @@ pub fn command(a: &RunTestArgs) -> Result<Report, CliError> {
         .ok_or_else(|| CliError::usage("not inside a repository checkout.").with_hint("Pass --root <checkout>."))?;
     let git = Git::new(&root);
     let branch = super::branch(&a.git_ref).map_err(CliError::usage)?;
-    for os in systems(a.mac) {
-        super::refuse_proof_on_mac(*os, &branch).map_err(CliError::usage)?;
+    if a.mac {
+        super::refuse_proof_on_mac(Os::Macos, &branch).map_err(CliError::usage)?;
     }
     let head = git
         .text(&["rev-parse", "HEAD"])
@@ -708,90 +787,97 @@ pub fn command(a: &RunTestArgs) -> Result<Report, CliError> {
     let fork = fork_point(&git, &base, &head).map_err(|e| not_measured(e, "Fetch the base (`git fetch origin`) and run it again."))?;
     let found = added_tests(&git, &fork, &head)
         .map_err(|e| not_measured(e, "Fix the file it names, or run the tests by hand with `ci run-test --filter`."))?;
-    let left: Vec<String> = found
-        .left_out
-        .iter()
-        .map(|l| format!("left out: {l}"))
-        .chain(found.unseen.iter().map(|l| format!("not measured: {l}")))
-        .collect();
     if found.new.is_empty() {
+        let left = found.left_out.iter().map(|l| format!("left out: {l}"));
+        let unseen = found.unseen.iter().map(|l| format!("not measured: {l}"));
+        let left: Vec<String> = left.chain(unseen).collect();
         let text = format!("no new Rust test between {base} and the branch head\n{}", left.join("\n"));
         let exit = if left.is_empty() { Exit::Ok } else { Exit::NotMeasured };
         return Ok(Report::new(json!({"new": 0, "left_out": found.left_out}), text.trim_end()).with_exit(exit));
     }
-    if found.new.len() > MAX_NEW {
-        return Err(not_measured(
-            format!("{} new tests, more than the {MAX_NEW} one command runs", found.new.len()),
-            "Run the tests by hand with `ci run-test --filter`.",
-        ));
-    }
-    let all: Vec<&NewTest> = found.new.iter().collect();
-    let workspaces: BTreeSet<&str> = all.iter().map(|t| t.ws.as_str()).collect();
-    // Each system goes through its own list of runs, all inside the one deadline: a slow one never holds the others up (run-test.yml's group
-    // holds the OS).
-    let runs_on = &|os: Os| -> Vec<Cell> {
-        let cell = |ws: &&str| {
-            let named: Vec<NewTest> = all.iter().filter(|t| t.ws == *ws).map(|t| (*t).clone()).collect();
-            // The filter names the tests that are not for this system too, so that nextest's list says whether that is so.
-            let outcome = if !named.iter().any(|t| t.on.contains(&os.input())) {
-                Outcome::NotForSystem
-            } else {
-                match (filter_for(&all, ws), max.checked_sub(started.elapsed()).filter(|d| !d.is_zero())) {
-                    (Err(e), _) => Outcome::NotMeasured(e),
-                    (_, None) => Outcome::NotMeasured("--max passed before this run could start".to_string()),
-                    (Ok(f), Some(left)) => match super::run_one(&sub_args(a, os, ws, &f, stress_on(os, stress), left)) {
-                        Ok((_, _, report)) => outcome_of(&report, &head),
-                        Err(e) => Outcome::NotMeasured(e.text()),
-                    },
-                }
+    let past = {
+        let token = crate::ci_runs::token_from(crate::process_env::var("GITEA_TOKEN"))?;
+        let mut http = crate::wait::begin(max).http;
+        let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
+        past(&mut client, a.mac, &git, &branch, &head, &found.new, stress)
+    };
+    let works = work::works(&found.new, stress, a.mac, &past);
+    // Each system goes through its own list of runs, all inside the one deadline: a slow one never holds the others up, and one command takes
+    // one place of a system's runner.
+    let runs_on = &|work: &Work| -> Vec<Cell> {
+        let one = |run: &work::Run| {
+            let outcome = match max.checked_sub(started.elapsed()).filter(|d| !d.is_zero()) {
+                None => Outcome::NotMeasured("--max passed before this run could start".to_string()),
+                Some(left) => match super::run_one(&sub_args(a, work.os, run, left)) {
+                    Ok((_, _, report)) => outcome_of(&report, &head),
+                    Err(e) => Outcome::NotMeasured(e.text()),
+                },
             };
-            Cell {
-                os,
-                ws: ws.to_string(),
-                named,
-                outcome,
-            }
+            Cell::of(work.os, run.tests.clone(), outcome)
         };
-        workspaces.iter().map(cell).collect()
+        work.cells.iter().cloned().chain(work.runs.iter().map(one)).collect()
     };
     let cells: Vec<Cell> = std::thread::scope(|sc| {
-        let handles: Vec<_> = systems(a.mac).iter().map(|&os| (os, sc.spawn(move || runs_on(os)))).collect();
+        let handles: Vec<_> = works.iter().map(|w| (w.os, sc.spawn(move || runs_on(w)))).collect();
+        let lost = |os| work::unknown(os, &found.new, "the thread of this system's runs panicked");
         handles
             .into_iter()
-            .flat_map(|(os, h)| {
-                h.join().unwrap_or_else(|_| {
-                    let broken = |ws: &&str| Cell {
-                        os,
-                        ws: ws.to_string(),
-                        named: all.iter().filter(|t| t.ws == *ws).map(|t| (*t).clone()).collect(),
-                        outcome: Outcome::NotMeasured("the thread of this system's runs panicked".to_string()),
-                    };
-                    workspaces.iter().map(broken).collect()
-                })
-            })
+            .flat_map(|(os, h)| h.join().unwrap_or_else(|_| lost(os)))
             .collect()
     });
-    let (judged, exit) = judge(&cells);
-    let exit = raise_for_unseen(exit, &found.unseen);
-    // What is left out comes first, the summary stays at the end.
-    let mac = (!a.mac).then(|| {
-        format!(
-            "macOS: not run yet. When the review has cleared this head: ./dev ci run-test --new --mac{} --ref {branch} --max {}",
-            a.base.as_ref().map(|b| format!(" --base {b}")).unwrap_or_default(),
-            a.max
-        )
+    // A measurement branch never runs on the Mac, so there is nothing to say of it.
+    let mac = (!a.mac && crate::trailers::measurement_refusal(&branch).is_none()).then(|| {
+        let base = a.base.as_ref().map(|b| format!(" --base {b}")).unwrap_or_default();
+        let command = format!("./dev ci run-test --new --mac{base} --ref {branch} --max {}", a.max);
+        work::mac_line(&past.mac, &command)
     });
-    let lines: Vec<String> = left.into_iter().chain(judged).chain(mac).collect();
+    let (lines, exit) = end(&found, &works, &cells, mac);
     Ok(Report::new(json!({"results": lines}), lines.join("\n")).with_exit(exit))
 }
 
-/// The ordinary `run-test` of one workspace on one system that `--new` makes, repeating the tests `stress` times.
-pub(super) fn sub_args(a: &RunTestArgs, os: Os, ws: &str, f: &str, stress: u32, left: Duration) -> RunTestArgs {
+/// What the earlier runs of the branch did on each system. Linux and Windows are asked only with `--mac`, whose own work is the Mac's: what has
+/// a whole result on this commit isn't run again there. What can't be read of them is simply run.
+pub(super) fn past(client: &mut Client, mac: bool, git: &Git<'_>, branch: &str, head: &str, tests: &[NewTest], stress: u32) -> Past {
+    let mut runs = match work::runs_of(client, branch) {
+        Ok(runs) => runs,
+        Err(why) => {
+            return Past {
+                ci: BTreeMap::new(),
+                mac: Err(why),
+            };
+        }
+    };
+    runs.retain(|r| r.finished());
+    let mut ci = BTreeMap::new();
+    for os in [Os::Linux, Os::Windows].into_iter().filter(|_| mac) {
+        // per-item: the runs of this commit, two or three
+        let here = runs.iter().filter(|r| r.head_sha == head).map(|r| work::before(client, r, os));
+        let whole = here.filter_map(|b| b.map(|b| b.and_then(|b| b.stands_for(head, stress))).transpose());
+        let plan = work::plan(tests, whole, |_| Ok(BTreeSet::new()));
+        let not_known = format!("what ran on {} is not known, so all of it runs", os.input());
+        ci.extend(crate::log_text::or_warn(plan, &not_known).map(|p| (os.input(), p)));
+    }
+    // per-item: newest first, and only until each test is decided
+    let before = runs.iter().map(|r| work::before(client, r, Os::Macos));
+    let mac = work::plan_mac(tests, before.filter_map(Result::transpose), |then| {
+        if !git.has_commit(then)? {
+            return Err(format!(
+                "the commit {then} that ran there is not in this checkout (`git fetch origin {then}`)"
+            ));
+        }
+        let changed = added_tests(git, then, head)?;
+        Ok(changed.new.iter().map(NewTest::id).collect())
+    });
+    Past { ci, mac }
+}
+
+/// The ordinary `run-test` on `os` that makes `run`.
+pub(super) fn sub_args(a: &RunTestArgs, os: Os, run: &work::Run, left: Duration) -> RunTestArgs {
     RunTestArgs {
         os: Some(os),
-        workspace: Some(ws.to_string()),
-        filter: Some(f.to_string()),
-        stress: Some(stress),
+        workspace: run.tests.first().map(|t| t.ws.clone()),
+        filter: Some(run.filter.clone()),
+        stress: Some(run.stress),
         rehearsal: false,
         own_tool: a.own_tool,
         new: false,
@@ -806,7 +892,7 @@ pub(super) fn sub_args(a: &RunTestArgs, os: Os, ws: &str, f: &str, stress: u32, 
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::path::Path;
 
@@ -817,7 +903,7 @@ mod tests {
 
     /// `main`: a workspace `ws` of the packages `a` (a test `same_name`) and `b` (a test `old`). The branch `fix/x` adds `same_name` to
     /// `b` (the name exists in `a`: it is new), a test to `a`, and moves `old` to another file of `b`.
-    fn repo() -> tempfile::TempDir {
+    pub fn repo() -> tempfile::TempDir {
         let t = paddock_testkit::git_fixture::template("run-new-tests-6", include_str!("new.rs"), |build, _| {
             git_in(build, &["init", "-q", "-b", "main"]);
             paddock_testkit::git_fixture::lf_only(build);
@@ -1043,18 +1129,15 @@ mod tests {
     #[test]
     fn a_filter_names_the_binary_and_the_exact_path() {
         let t = |b: &str, p: &str| new_test(b, p, &BOTH);
-        let (u, s) = (t("a", "tests::x"), t("b", "tests::y"));
         assert_eq!(
-            filter_for(&[&u, &s], "ws").unwrap(),
+            filter_for(&[t("a", "tests::x"), t("b", "tests::y")]),
             "(binary_id(=a) & test(/^(tests::x)$/)) | (binary_id(=b) & test(/^(tests::y)$/))"
         );
-        let long: Vec<NewTest> = (0..80).map(|i| t("a", &format!("tests::{}_{i}", "x".repeat(40)))).collect();
-        assert!(filter_for(&long.iter().collect::<Vec<_>>(), "ws").is_err());
     }
 
-    const BOTH: [&str; 2] = ["linux", "windows"];
+    pub const BOTH: [&str; 2] = ["linux", "windows"];
 
-    fn new_test(binary: &str, path: &str, on: &[&'static str]) -> NewTest {
+    pub fn new_test(binary: &str, path: &str, on: &[&'static str]) -> NewTest {
         NewTest {
             ws: "ws".into(),
             binary: binary.into(),
@@ -1065,7 +1148,7 @@ mod tests {
     }
 
     /// nextest's list of the program `a`: `name`, or `name!` for a test with `#[ignore]`.
-    fn listing(built: &[&str]) -> Listing {
+    pub fn listing(built: &[&str]) -> Listing {
         let case = |t: &&str| {
             let (name, ignored) = t.strip_suffix('!').map_or((*t, false), |n| (n, true));
             let status = if ignored { "mismatch" } else { "matches" };
@@ -1075,14 +1158,28 @@ mod tests {
         Listing::of(&json!({"test-count": built.len(), "rust-suites": {"a": {"status": "listed", "testcases": cases}}})).unwrap()
     }
 
+    /// The record of a test of `a` that could not look.
+    pub fn blind_record(test: &str) -> Record {
+        Record {
+            test: test.into(),
+            package: "a".into(),
+            reason: "no browser".into(),
+            next: String::new(),
+            group: String::new(),
+        }
+    }
+
     /// A green run whose system built `built` and ran `ran`.
     fn seen(built: &[&str], ran: &[&str]) -> Seen {
         Seen {
             run: 7,
             verdict: Verdict::Green,
-            ran: ran.iter().map(|t| ("a".to_string(), t.to_string())).collect(),
-            built: Ok(listing(built)),
-            blind: Vec::new(),
+            did: Did {
+                ran: ran.iter().map(|t| ("a".to_string(), t.to_string())).collect(),
+                built: Ok(listing(built)),
+                blind: Vec::new(),
+                asked: true,
+            },
             only_blind: false,
             same_head: true,
             failures: Vec::new(),
@@ -1163,7 +1260,7 @@ mod tests {
     fn a_run_without_a_whole_list_is_not_measured() {
         let named = [new_test("a", "t::x", &BOTH), new_test("a", "t::y", &BOTH)];
         let mut cut = seen(&[], &["t::x"]);
-        cut.built = Err("the list of tests is no whole JSON".into());
+        cut.did.built = Err("the list of tests is no whole JSON".into());
         let (lines, exit) = judge(&[
             green(Os::Linux, &named, &["t::x", "t::y"], &["t::x", "t::y"]),
             cell(Os::Windows, &named, Outcome::Ran(Box::new(cut))),
@@ -1235,16 +1332,13 @@ mod tests {
             s.verdict = Verdict::NotMeasured("1 passed, not measured: 1 tests (a t::y)".into());
             s.only_blind = only_blind;
             s.notes = vec!["a t::y: could not look: no browser".into()];
-            s.blind = vec![paddock_env::not_measured::Record {
-                test: "t::y".into(),
-                package: "a".into(),
-                reason: "no browser".into(),
-                next: String::new(),
-                group: String::new(),
-            }];
+            s.did.blind = vec![blind_record("t::y")];
             cell(os, &named, Outcome::Ran(Box::new(s)))
         };
         let looked = |os: Os| green(os, &named, &["t::x", "t::y"], &["t::x", "t::y"]);
+        let mut unasked = seen(&["t::x", "t::y"], &["t::x", "t::y"]);
+        unasked.did.asked = false;
+        let unasked = cell(Os::Linux, &named, Outcome::Ran(Box::new(unasked)));
         for (what, cells, exit) in [
             ("the Mac could not", vec![looked(Os::Linux), blind(Os::Macos, true)], Exit::Ok),
             (
@@ -1255,6 +1349,11 @@ mod tests {
             (
                 "nobody looked",
                 vec![blind(Os::Linux, true), blind(Os::Macos, true)],
+                Exit::NotMeasured,
+            ),
+            (
+                "the other system's record was not read",
+                vec![unasked, blind(Os::Macos, true)],
                 Exit::NotMeasured,
             ),
             ("the Mac alone", vec![blind(Os::Macos, true)], Exit::NotMeasured),
@@ -1268,6 +1367,148 @@ mod tests {
             assert_eq!(got, exit, "{what}: {lines:#?}");
             has(&lines, "  a t::y: could not look: no browser");
         }
+    }
+
+    /// A second `--mac`: what ran there and is unchanged counts by its earlier run.
+    #[test]
+    fn an_earlier_run_on_the_mac_counts_and_its_blind_test_needs_another_system() {
+        let named = ["t::x", "t::y", "t::ignored"].map(|p| new_test("a", p, &["linux", "windows", "macos"]));
+        let mut did = seen(&["t::x", "t::y", "t::ignored!"], &["t::x", "t::y"]).did;
+        did.blind = vec![blind_record("t::y")];
+        let earlier = Before {
+            run: 7,
+            head: "0123456789abcdef".into(),
+            did,
+            red: BTreeSet::new(),
+            passed: BTreeMap::new(),
+        };
+        let mac = cell(Os::Macos, &named, Outcome::Before(Box::new(earlier)));
+        let all = ["t::x", "t::y", "t::ignored"];
+        let (lines, exit) = judge(&[mac.clone(), green(Os::Linux, &named, &all, &all)]);
+        assert_eq!(exit, Exit::Ok, "{lines:#?}");
+        has(
+            &lines,
+            "macos ws: 2 ran there before (run 7, 012345678), not red and unchanged since, so not started again: t::x, t::y",
+        );
+        has(&lines, "  a t::y: could not look there");
+        has(&lines, "ignored on macos: ws/a/src/t.rs: t::ignored (it has #[ignore] there)");
+        assert_eq!(judge(&[mac]).1, Exit::NotMeasured, "nobody looked");
+    }
+
+    /// A test that the Mac never runs is named with the number, and Linux's run is enough for it. Alone it ran nowhere.
+    #[test]
+    fn a_test_kept_off_the_mac_is_named_and_is_no_gap() {
+        let named = [new_test("a", "disk::x", &["linux", "windows", "macos"])];
+        let kept = cell(Os::Macos, &named, Outcome::KeptOff);
+        let (lines, exit) = judge(&[green(Os::Linux, &named, &["disk::x"], &["disk::x"]), kept.clone()]);
+        assert_eq!(exit, Exit::Ok, "{lines:#?}");
+        has(
+            &lines,
+            "macos ws: 1 left out on the Mac: tests of code that deletes or ends things, which only Linux and Windows run: disk::x",
+        );
+        assert_eq!(judge(&[kept]).1, Exit::NotMeasured);
+    }
+
+    /// nextest didn't ask the program of a test: nobody knows whether it is there, though it ran elsewhere. One whose `cfg` rules the
+    /// system out isn't missed.
+    #[test]
+    fn a_program_that_was_not_asked_is_not_measured() {
+        let list = json!({"test-count": 0, "rust-suites": {"a": {"status": "skipped", "testcases": {}}}});
+        for (on, want) in [(&BOTH[..], Exit::NotMeasured), (&["linux"][..], Exit::Ok)] {
+            let named = [new_test("a", "t::x", on)];
+            let mut other = seen(&[], &["t::else"]);
+            other.did.built = Listing::of(&list);
+            let windows = cell(Os::Windows, &named, Outcome::Ran(Box::new(other)));
+            let (lines, exit) = judge(&[green(Os::Linux, &named, &["t::x"], &["t::x"]), windows]);
+            assert_eq!(exit, want, "{on:?}: {lines:#?}");
+        }
+    }
+
+    /// What a run's report becomes. Each field of the report that decides is changed alone.
+    #[test]
+    fn a_report_becomes_an_outcome_field_by_field() {
+        use paddock_env::not_measured::Read;
+        let report = || RunReport {
+            run: 7,
+            job: None,
+            job_url: None,
+            job_error: None,
+            stress: StressLog::default(),
+            artifact: None,
+            asked: 1,
+            head: "c1".into(),
+            counts: super::super::Counts::Results,
+            differences: Vec::new(),
+            ran: Ok(["a t::x".to_string()].into_iter().collect()),
+            not_measured: CouldNotLook::Asked(Read::default()),
+            only_blind: false,
+            built: Ok(listing(&["t::x"])),
+            release_path: None,
+            tool: None,
+            verdict: Verdict::Green,
+        };
+        let of = |r: &RunReport| match outcome_of(r, "c1") {
+            Outcome::Ran(seen) => *seen,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(of(&report()), seen(&["t::x"], &["t::x"]), "a green run of this commit");
+        let mut r = report();
+        r.head = "c0".into();
+        assert!(!of(&r).same_head);
+        let mut r = report();
+        r.only_blind = true;
+        assert!(of(&r).only_blind);
+        let mut r = report();
+        r.built = Err(super::super::Unlisted::NotThere("no list".into()));
+        assert_eq!(of(&r).did.built, Err("no list".into()));
+        let read = |records: Vec<Record>, unreadable| CouldNotLook::Asked(Read { records, unreadable });
+        for (not_measured, asked, blind) in [
+            (CouldNotLook::NotAsked, false, 0),
+            (CouldNotLook::Unknown("gone".into()), false, 0),
+            (read(vec![blind_record("t::x")], 0), true, 1),
+            (read(Vec::new(), 1), false, 0),
+        ] {
+            let mut r = report();
+            r.not_measured = not_measured;
+            assert_eq!((of(&r).did.asked, of(&r).did.blind.len()), (asked, blind));
+        }
+        // No results file: a red run gives the log's names, an empty selection nothing, and any other is not measured.
+        let mut r = report();
+        r.ran = Err("no file".into());
+        let gone = "the results file of run 7 could not be read: no file";
+        assert_eq!(outcome_of(&r, "c1"), Outcome::NotMeasured(gone.into()));
+        r.built = Ok(listing(&["t::x!"]));
+        assert!(of(&r).nothing_to_run());
+        r.verdict = Verdict::Red;
+        let id = ("a".to_string(), "t::x".to_string());
+        r.stress.tests.insert(id.clone(), Default::default());
+        assert_eq!(of(&r).did.ran, [id].into());
+    }
+
+    /// The end of the command: a test that could not be named keeps it from "ok", and the Mac's line is the last.
+    #[test]
+    fn the_end_names_what_was_left_out_and_is_never_ok_with_an_unseen_test() {
+        let named = [new_test("a", "t::x", &BOTH)];
+        let cells = [green(Os::Linux, &named, &["t::x"], &["t::x"])];
+        let mut found = Found {
+            new: named.to_vec(),
+            left_out: vec!["f.rs: 3 unchanged".into()],
+            unseen: Vec::new(),
+        };
+        let works = [Work {
+            os: Os::Macos,
+            runs: Vec::new(),
+            cells: Vec::new(),
+            why: vec!["macos starts 1".into()],
+        }];
+        let (lines, exit) = end(&found, &works, &cells, Some("macOS: x".into()));
+        assert_eq!(exit, Exit::Ok);
+        assert_eq!(lines[..2], ["left out: f.rs: 3 unchanged", "macos starts 1"]);
+        assert_eq!(lines.last().map(String::as_str), Some("macOS: x"));
+        found.unseen = vec!["g.rs: a macro".into()];
+        let (lines, exit) = end(&found, &works, &cells, None);
+        assert_eq!(exit, Exit::NotMeasured);
+        has(&lines, "not measured: g.rs: a macro");
     }
 
     #[test]
@@ -1299,13 +1540,5 @@ mod tests {
                 "b t::listed: FAIL e",
             ]
         );
-    }
-
-    /// The Mac is the user's own: only when it is asked for, and then each test once.
-    #[test]
-    fn macos_runs_only_with_its_flag_and_each_test_once() {
-        assert_eq!(systems(false), [Os::Linux, Os::Windows]);
-        assert_eq!(systems(true), [Os::Linux, Os::Windows, Os::Macos]);
-        assert_eq!([Os::Linux, Os::Windows, Os::Macos].map(|os| stress_on(os, 20)), [20, 20, 1]);
     }
 }
