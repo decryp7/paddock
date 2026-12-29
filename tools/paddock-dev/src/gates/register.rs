@@ -254,9 +254,11 @@ pub fn parse(src: &str) -> (Register, Vec<String>) {
 
 /// [`parse`] for the register at the MERGE BASE only: a base that still has `review_by` dates (the change that removes them is being
 /// judged against it) is read with the dates ignored, so the base's entries can be compared. It is the one place a date is tolerated,
-/// and the base is never judged for its own content.
-pub fn parse_base(src: &str) -> (Register, Vec<String>) {
-    parse_with(src, true)
+/// and the base is never judged for its own content: an entry that doesn't fit is left out, so the branch's entry of that name counts as new
+/// and is refused, never let through. `Err`: the text is no TOML, so there is nothing to compare with.
+pub fn parse_base(src: &str) -> Result<Register, String> {
+    src.parse::<toml::Table>().map_err(|e| format!("it is not valid TOML: {e}"))?;
+    Ok(parse_with(src, true).0)
 }
 
 fn parse_with(src: &str, lenient: bool) -> (Register, Vec<String>) {
@@ -994,8 +996,7 @@ approved = "user"
     #[test]
     fn a_base_with_dates_is_read_for_comparison_and_the_branch_with_dates_is_refused() {
         let dated = report_only("C900", "", "2026-12-01").replace("approved", "review_by = 2027-01-01\napproved");
-        let (base, errs) = parse_base(&dated);
-        assert!(errs.is_empty(), "{errs:?}");
+        let base = parse_base(&dated).unwrap();
         let now = parse(&report_only("C900", "", "2026-12-01")).0;
         assert!(
             new_report_only_ids(&now, Some(&base)).is_empty(),

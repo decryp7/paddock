@@ -201,7 +201,8 @@ pub fn new_entry_findings(
     register_text: Option<&str>,
     base_text: Option<&str>,
 ) -> std::collections::BTreeMap<String, super::register::Count> {
-    let parse = |t: Option<&str>| t.map(|t| super::register::parse_base(t).0);
+    // conformance: dropped-error — `evaluate` reports a register that is no TOML, the branch's and the base's; without one no entry is new
+    let parse = |t: Option<&str>| t.and_then(|t| super::register::parse_base(t).ok());
     let (reg, base) = (parse(register_text), parse(base_text));
     let Some(reg) = reg else { return Default::default() };
     super::register::new_report_only_ids(&reg, base.as_ref())

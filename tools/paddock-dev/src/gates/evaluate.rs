@@ -305,7 +305,21 @@ pub fn evaluate(input: &Input) -> Outcome {
     let mut problems = register::ratchet_history(&input.history);
     // Nothing in the register expires (user decision 526): no date is judged here. An old entry that still has one is refused by
     // `register::parse`; the lists only shrink (ER-46, `check_ratchets` below and the approvals above).
-    let base_reg = input.base_register_text.as_deref().map(|t| register::parse_base(t).0);
+    let base_reg = match input.base_register_text.as_deref().map(register::parse_base).transpose() {
+        Ok(base) => base,
+        // Not taken for an empty register: then an approval that is used up would count again.
+        Err(why) => {
+            finding(
+                &mut out,
+                Some(REGISTER),
+                None,
+                "register",
+                format!("not measured: the register at the base revision can't be read, so nothing can be compared with it: {why}"),
+                "Pass --base <rev> with a revision whose docs/gates.toml can be read.",
+            );
+            None
+        }
+    };
     let records = own_growth_records(input.register_text.as_deref(), input.base_register_text.as_deref());
     problems.extend(register::growth(&reg, base_reg.as_ref(), &input.new_entry_findings, &records));
     if let Some(why) = &input.history_error {
@@ -328,8 +342,7 @@ pub fn evaluate(input: &Input) -> Outcome {
             "Check out with fetch-depth: 0 (git fetch --unshallow).",
         );
     }
-    let base = base_reg;
-    if !reg.ratchet.is_empty() && base.is_none() && !input.shallow {
+    if !reg.ratchet.is_empty() && input.base_register_text.is_none() && !input.shallow {
         finding(
             &mut out,
             Some(REGISTER),
@@ -1275,6 +1288,18 @@ mod tests {
         assert!(refused(&now, &base));
         assert!(!refused(&format!("{now}{record}"), &base));
         assert!(refused(&format!("{now}{record}"), &format!("{base}{record}")), "it is used up");
+        // A base that is no TOML is said, and nothing of it is guessed.
+        let o = run_approvals(&now, Some(&format!("{base}\n[[")), paddock_approvals::Stage::Landing);
+        let said: Vec<String> = messages(&o).into_iter().filter(|m| m.contains("base revision")).collect();
+        assert!(
+            said.len() == 1 && said[0].contains("not measured") && said[0].contains("not valid TOML"),
+            "{said:?}"
+        );
+        assert!(
+            !messages(&o).iter().any(|m| m.contains("was added to not_yet")),
+            "{:?}",
+            messages(&o)
+        );
     }
 
     /// User decision 526, positive controls: a report-only entry open since 2025 neither blocks (landing, tag) nor warns, an entry that
