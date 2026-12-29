@@ -391,8 +391,10 @@ fn what_is_not_the_sessions_own_turn_takes_no_place() {
     rig.git(&main, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
     std::fs::remove_file(rig.side("state/next/place.json")).unwrap();
     rig.listed(&tree, "idle");
+    // The page shows the last line, which says why nobody is watched. A window that isn't meant leaves it there.
+    let before = rig.log();
     rig.done(&input("Stop", "")).is(0, "");
-    assert!(rig.free());
+    assert!(rig.free() && rig.log() == before, "{}", rig.log());
     let no = rig.next(&["--here"]);
     assert!(no.contains("only a window in the main checkout can be watched"), "{no}");
     let quiet = rig.next(&[]);
@@ -723,10 +725,35 @@ fn the_page_shows_what_the_running_watcher_said_last() {
     let mut text = std::fs::read_to_string(&log).unwrap();
     text.push_str("2026-12-29T00:00:00Z [1] ends: a newer watcher took over\n");
     std::fs::write(&log, text).unwrap();
+    // Nor is a hook that found no project somewhere else.
+    std::fs::create_dir_all(rig.side("home")).unwrap();
+    std::fs::write(rig.side("home/next-hook.err"), "no project: elsewhere\n").unwrap();
     let page = rig.next(&[]);
+    assert!(!page.contains("elsewhere"), "{page}");
     assert!(page.contains("begins to watch") && !page.contains("a newer watcher"), "{page}");
     said(rig.hook(&input("Interrupt", r#", "source": "user""#))).is(0, "");
     said(hook).is(0, "");
     let page = rig.next(&[]);
     assert!(!page.contains("begins to watch"), "{page}");
+    // Now nobody is watched, but a hook ran here after that error. The next one is newer.
+    assert!(!page.contains("elsewhere"), "{page}");
+    std::fs::write(rig.side("home/next-hook.err"), "no project: elsewhere\n").unwrap();
+    let page = rig.next(&[]);
+    assert!(page.contains("last said: no project: elsewhere"), "{page}");
+}
+
+/// The settings may still hold a line from before. Its watcher could not hear the end of its shell.
+#[test]
+fn a_line_that_does_not_name_its_shell_is_refused_with_the_next_step() {
+    let rig = Rig::new();
+    let mut dev = crate::dev_bin::command();
+    rig.in_session(dev.args(["next", "hook", "--at", "1"]));
+    let end = said(rig.heard(&mut dev, &input("Stop", "")));
+    assert!(
+        end.code == Some(1) && end.err.contains("./dev next settings"),
+        "{:?} {}",
+        end.code,
+        end.err
+    );
+    assert!(rig.free());
 }

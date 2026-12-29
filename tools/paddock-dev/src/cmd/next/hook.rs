@@ -7,7 +7,7 @@ use crate::git::Git;
 use crate::next::claude::{Claude, Happened, Window, heard};
 use crate::next::folder::{Folder, runs_now};
 use crate::next::look::{Ask, Looked, UnderWay, end_with, tell};
-use crate::next::session::{Own, all_run, between, me};
+use crate::next::session::{Own, all_run, ask_again, between, me};
 use crate::next::watch::{PAUSE, Settings, World, claim, watch};
 use crate::worktree::git::Repo;
 use devkit_next::{Answer, Event, Fact, Judged, Process, Silence, TurnEnd, helpers};
@@ -128,7 +128,8 @@ fn hear(args: Args) -> Result<Option<String>, String> {
         log("the hook gave no time that can be read, so the order of the hooks is not known");
     }
     let real = Real {
-        before: between(own.process, shell, at.unwrap_or_else(now_secs)),
+        shell: (shell, at.unwrap_or_else(now_secs)),
+        before: between(own.process, shell, at.unwrap_or_else(now_secs)).into(),
         end: TurnEnd {
             at: at.unwrap_or_else(now_secs),
             helpers: helping.clone().unwrap_or(Fact::HasNone),
@@ -155,13 +156,18 @@ fn hear(args: Args) -> Result<Option<String>, String> {
         }
         return Ok(None);
     }
-    let chain = real.before.is().into_iter().flatten().map(ToString::to_string).collect::<Vec<_>>();
+    if !claim(&real, &ask) {
+        return Ok(None);
+    }
+    let before = real.before.borrow();
+    let chain = before.is().into_iter().flatten().map(ToString::to_string).collect::<Vec<_>>();
     log(&format!(
         "the hook's shell and what is above it, up to the session {}: {}",
         real.own.process.pid,
         chain.join(", ")
     ));
-    Ok(claim(&real, &ask).then(|| watch(&folder, me, &real)).flatten())
+    drop(before);
+    Ok(watch(&folder, me, &real))
 }
 
 /// This machine, for the watcher.
@@ -171,7 +177,9 @@ struct Real<'a> {
     env: HashMap<String, String>,
     repo: Repo,
     /// The programs that would tell the session, as [`between`] says.
-    before: Fact<Vec<ProcessId>>,
+    before: RefCell<Fact<Vec<ProcessId>>>,
+    /// The number of the hook's shell, and when it said it.
+    shell: (u32, i64),
     end: TurnEnd,
     log: &'a dyn Fn(&str),
     under_way: RefCell<Option<UnderWay>>,
@@ -204,7 +212,8 @@ impl World for Real<'_> {
     }
 
     fn hook(&self) -> Fact<bool> {
-        match &self.before {
+        let mut before = self.before.borrow_mut();
+        match ask_again(&mut before, || between(self.own.process, self.shell.0, self.shell.1)) {
             Fact::Is(them) => all_run(them),
             Fact::HasNone => Fact::Is(false),
             Fact::NotKnown(why) => Fact::NotKnown(why),

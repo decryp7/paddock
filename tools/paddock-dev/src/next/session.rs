@@ -193,6 +193,14 @@ pub fn between(of: Process, shell: u32, at: i64) -> Fact<Vec<ProcessId>> {
     Fact::Is(found)
 }
 
+/// `held`, asked once more while it is not known: what couldn't be read once may be readable by now.
+pub fn ask_again<T>(held: &mut Fact<T>, ask: impl FnOnce() -> Fact<T>) -> &Fact<T> {
+    if let Fact::NotKnown(_) = held {
+        *held = ask();
+    }
+    held
+}
+
 /// Whether all of `them` still run.
 pub fn all_run(them: &[ProcessId]) -> Fact<bool> {
     let mut unsure = None;
@@ -220,6 +228,14 @@ mod tests {
         let nobody = Process { pid: u32::MAX, started: 1 };
         assert_eq!(between(nobody, own, began), Fact::Is(vec![me]));
         assert_eq!(between(nobody, own, began - 10), Fact::HasNone);
+    }
+
+    #[test]
+    fn what_was_not_known_once_is_asked_again() {
+        let mut held = Fact::NotKnown("busy");
+        assert_eq!(*ask_again(&mut held, || Fact::NotKnown("busy still")), Fact::NotKnown("busy still"));
+        assert_eq!(*ask_again(&mut held, || Fact::Is(3)), Fact::Is(3));
+        assert_eq!(*ask_again(&mut held, || panic!("it is known")), Fact::Is(3));
     }
 
     /// The harness may have begun something that all sessions share, so only the question itself is ended.

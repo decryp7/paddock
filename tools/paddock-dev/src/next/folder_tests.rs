@@ -480,6 +480,7 @@ fn the_last_line_is_one_that_says_something() {
         ("", None),
         ("\n)\n", None),
         (stopped, Some("./dev: line 4: 70480 Terminated: 15          ( cd x; if true; then")),
+        ("dev: building\n    try 1: rustc\n", Some("dev: building")),
         // Cut in the middle.
         ("dev: building\nerror: could not co", Some("error: could not co")),
         ("all is wel", Some("all is wel")),

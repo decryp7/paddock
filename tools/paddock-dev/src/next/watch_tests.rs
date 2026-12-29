@@ -14,6 +14,8 @@ struct Made {
     session: fn(i64) -> Fact<bool>,
     hook: fn(i64) -> Fact<bool>,
     may: fn(i64) -> Fact<bool>,
+    /// Happens while the question whether it may be woken goes on.
+    asked: fn(&Made),
     /// Since when a run is red, in minutes.
     red: Option<i64>,
     settings: fn(i64) -> Settings,
@@ -105,6 +107,7 @@ impl World for Made {
         Some(saw)
     }
     fn may_wake(&self) -> Fact<bool> {
+        (self.asked)(self);
         (self.may)(self.ran())
     }
     fn rest(&self) {
@@ -153,6 +156,7 @@ fn made(dir: &tempfile::TempDir) -> Made {
         session: YES,
         hook: YES,
         may: YES,
+        asked: |_| (),
         red: None,
         settings: |_| Settings::default(),
         began: RefCell::default(),
@@ -376,7 +380,8 @@ fn what_holds_a_wake_up_back_only_delays_it() {
 #[test]
 fn it_looks_again_right_before_it_wakes() {
     type Row = (&'static str, fn(&Made), &'static str);
-    let rows: [Row; 5] = [
+    const ASKED: &str = "Esc while it is asked";
+    let rows: [Row; 6] = [
         ("session", |w| w.gone.set("session"), "the session is gone"),
         ("hook", |w| w.gone.set("hook"), "the harness ended the hook"),
         ("Esc", |w| change(&w.folder, Event::Paused(Pause::Stopped)), "the session is paused"),
@@ -386,11 +391,15 @@ fn it_looks_again_right_before_it_wakes() {
             "a newer watcher",
         ),
         ("damaged", |w| w.folder.damage_for_test(), "nobody knows which session"),
+        (ASKED, |w| change(&w.folder, Event::Paused(Pause::Stopped)), "the session is paused"),
     ];
     for (name, then, why) in rows {
         let dir = tempfile::tempdir().unwrap();
         let mut world = made(&dir);
-        world.during = (30, then);
+        match name {
+            ASKED => world.asked = then,
+            _ => world.during = (30, then),
+        }
         world.session = |m| Fact::Is(m < 31);
         let (at, reasons, _) = run(&world);
         assert_eq!((at, reasons.len()), (31, 0), "{name}");

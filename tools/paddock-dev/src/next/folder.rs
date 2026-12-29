@@ -238,6 +238,21 @@ impl Folder {
         last_line(&self.dir.join("hook.err"), "")
     }
 
+    /// Whether something was written to `other`, and no hook has begun here since.
+    ///
+    /// # Errors
+    /// The system doesn't say when one of the two was written.
+    pub fn nothing_heard_since(&self, other: &Path) -> Result<bool, String> {
+        let written = |path: &Path| match there(path.metadata()) {
+            There::Yes(file) => file.modified().map(Some),
+            There::No => Ok(None),
+            There::NotKnown(e) => Err(e),
+        };
+        let written = |path: &Path| written(path).map_err(|e| format!("when {} was written: {e}", path.display()));
+        let (heard, other) = (written(&self.dir.join("hook.err"))?, written(other)?);
+        Ok(other.is_some() && heard <= other)
+    }
+
     /// Where the file `name` goes that can't be used. The next one takes its place, so there is never more than one of each.
     fn beside(&self, name: &str, why: Unread) -> PathBuf {
         let end = if why == Unread::Older { "old" } else { "damaged" };

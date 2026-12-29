@@ -232,7 +232,15 @@ fn watched(
     let runs = held.and_then(|p| p.watcher).filter(|_| watcher == Fact::Is(true));
     // The hook's line writes there when it found no project, for all projects of this person. A watcher that runs has found its own.
     let lost = || crate::tool_cache::home(crate::kept_names::For::Reading("what the hook said last"), env);
-    let lost = || lost().and_then(|home| last_line(&home.join("next-hook.err"), ""));
+    let lost = || {
+        let lost = lost()?.join("next-hook.err");
+        // Nobody empties it. A hook that ran since then has emptied the file of its project.
+        if folder.nothing_heard_since(&lost)? {
+            last_line(&lost, "")
+        } else {
+            Ok(None)
+        }
+    };
     for line in [
         folder.last_line(runs),
         folder.heard(),
