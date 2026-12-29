@@ -96,12 +96,10 @@ fn only_ci_ymls_non_main_runs_are_given_the_ci_tier() {
         .and_then(|v| v.strip_suffix("}}"))
         .expect("an expression");
     let answer = |git_ref: &str| {
-        let lookup = |name: &str| {
-            if name == "github.ref" {
-                Val::Str(git_ref.to_string())
-            } else {
-                Val::Unknown
-            }
+        let lookup = |name: &str| match name {
+            "github.ref" => Val::Str(git_ref.to_string()),
+            "github.server_url" => Val::Str("https://git.invalid".into()),
+            _ => Val::Unknown,
         };
         match eval(inner, &lookup).0 {
             Val::Str(s) => s,
@@ -111,11 +109,7 @@ fn only_ci_ymls_non_main_runs_are_given_the_ci_tier() {
     assert_eq!(answer("refs/heads/main"), "", "main reads the main store only");
     assert_eq!(answer("refs/tags/v1.2.3"), "", "a tag reads the main store only");
     for r in ["refs/heads/feat/x", "refs/heads/trial/x"] {
-        assert_eq!(
-            answer(r),
-            "https://dev.decryptology.net/api/packages/paddock-build-ci/generic",
-            "{r}"
-        );
+        assert_eq!(answer(r), "https://git.invalid/api/packages/paddock-build-ci/generic", "{r}");
     }
     for (name, text) in others {
         assert!(

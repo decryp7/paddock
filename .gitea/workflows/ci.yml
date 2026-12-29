@@ -100,7 +100,7 @@ env:
   # The CI tier of ./dev's prebuilt download (ADR 0126, decision 3): the package of binaries that landing runs built,
   # asked after the main store misses. Set on every ref but main and tags (dev-tool.yml and a push to main never read it); a job with
   # PADDOCK_DEV_DOWNLOAD=0 (a release) never downloads at all. No other workflow names it.
-  PADDOCK_DEV_CI_PACKAGES: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') && 'https://dev.decryptology.net/api/packages/paddock-build-ci/generic' || '' }}
+  PADDOCK_DEV_CI_PACKAGES: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') && format('{0}/api/packages/paddock-build-ci/generic', github.server_url) || '' }}
 
 concurrency:
   # `inputs.app`: the weekly run calls this workflow once per app, under one caller's name; without the app those calls would cancel each other.
