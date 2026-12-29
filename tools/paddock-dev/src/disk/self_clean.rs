@@ -107,7 +107,8 @@ pub fn skip_reason(env: &dyn Fn(&str) -> Option<String>, test_run: bool) -> Opti
 /// Whether the running tool is main's, so that it may start something that takes other people's folders. `Err` is the sentence for the
 /// person: why not, and who does it.
 pub fn landed(root: &Path) -> Result<(), String> {
-    crate::hook::install::is_from(root, "origin/main").map_err(|why| {
+    let shown = crate::base_ref::origin_is_a_server(root).and_then(|()| crate::hook::install::is_from(root, "origin/main"));
+    shown.map_err(|why| {
         format!(
             "only main's tool starts it, and this is not shown to be main's: {} It starts with the next heavy step of a checkout that has \
              main's tool, for example `./dev land`",
@@ -640,6 +641,41 @@ mod tests {
             why.contains("only main's tool") && why.contains("origin/main") && why.contains("./dev land"),
             "{why}"
         );
+    }
+
+    /// In a clone of a folder `origin/main` is what somebody has in that folder, so it can name the sources of any tool.
+    #[test]
+    fn main_of_a_folder_is_not_main() {
+        let d = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| crate::git::Git::new(d.path()).text(args).unwrap();
+        git(&["init", "-q", "clone"]);
+        let clone = d.path().join("clone");
+        let origin = d.path().join("origin.git");
+        let folder = origin.to_str().unwrap();
+        let slashes = folder.replace('\\', "/");
+        let git = |args: &[&str]| crate::git::Git::new(&clone).text(args).unwrap();
+        git(&["remote", "add", "origin", folder]);
+        for url in [
+            folder,
+            "../origin.git",
+            &format!("file:///{}", slashes.trim_start_matches('/')),
+            &slashes,
+        ] {
+            git(&["remote", "set-url", "origin", url]);
+            let why = landed(&clone).unwrap_err();
+            assert!(
+                why.contains("origin is a folder on this machine") && why.contains("./dev land"),
+                "{url}: {why}"
+            );
+        }
+        // A short name for a folder is a folder.
+        git(&["config", "url.../.insteadOf", "https://git.example.invalid/"]);
+        git(&["remote", "set-url", "origin", "https://git.example.invalid/origin.git"]);
+        assert!(landed(&clone).unwrap_err().contains("origin is a folder on this machine"));
+        // With a server it is the older question that says no here.
+        git(&["remote", "set-url", "origin", "https://other.example.invalid/origin.git"]);
+        let why = landed(&clone).unwrap_err();
+        assert!(!why.contains("folder on this machine") && why.contains("origin/main"), "{why}");
     }
 
     #[test]
