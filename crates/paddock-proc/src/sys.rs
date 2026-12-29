@@ -1077,12 +1077,13 @@ pub fn start_time(pid: u32) -> Option<crate::StartTime> {
         .map(|p| crate::StartTime::from_micros(p.start_time().saturating_mul(1_000_000)))
 }
 
-/// The private working set of `pid` in bytes (the part of the working set that is not shared with other processes), or
-/// `None` when the process is gone, has ended, or cannot be opened. While anybody holds a handle to a process that has ended, Windows still
-/// opens it and answers with a few pages (32 KiB, CI run 13754), so its end is asked through the same handle.
+/// The private working set of `pid` in bytes (the part of the working set that is not shared with other processes). While anybody holds a handle
+/// to a process that has ended, Windows still opens it and answers with a few pages (32 KiB, CI run 13754), so its end is asked through the
+/// same handle. One that ended with the code 259 (`STILL_ACTIVE`) can't be told from one that runs, and keeps those pages.
 #[cfg(windows)]
-pub fn private_working_set(pid: u32) -> Option<u64> {
-    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+pub(crate) fn private_working_set(pid: u32) -> crate::usage::OwnMemory {
+    use crate::usage::OwnMemory;
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, STILL_ACTIVE};
     use windows_sys::Win32::System::ProcessStatus::{
         GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2,
     };
@@ -1094,7 +1095,11 @@ pub fn private_working_set(pid: u32) -> Option<u64> {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if h.is_null() {
-            return None;
+            return if crate::identity::ended_when_open_fails(GetLastError()) {
+                OwnMemory::Ended
+            } else {
+                OwnMemory::NotRead
+            };
         }
         let mut c: PROCESS_MEMORY_COUNTERS_EX2 = std::mem::zeroed();
         let cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
@@ -1103,7 +1108,11 @@ pub fn private_working_set(pid: u32) -> Option<u64> {
         let mut code = 0u32;
         let ended = GetExitCodeProcess(h, &raw mut code) != 0 && code != STILL_ACTIVE as u32;
         CloseHandle(h);
-        (ok != 0 && !ended).then_some(c.PrivateWorkingSetSize as u64)
+        match (ended, ok != 0) {
+            (true, _) => OwnMemory::Ended,
+            (false, true) => OwnMemory::Bytes(c.PrivateWorkingSetSize as u64),
+            (false, false) => OwnMemory::NotRead,
+        }
     }
 }
 
