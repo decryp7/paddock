@@ -1195,6 +1195,38 @@ fn the_shared_file_list_is_what_git_tracks_and_untracked_files_come_by_a_second_
     );
     let named = lister_run(Some(vec!["u/c.rs".into()]), d.path());
     assert_eq!(named, vec![pair("u/c.rs", "tracked")], "a --files run reads the file it names");
+
+    // The run says which new file it left out (roadmap 1892), never the ignored one, and nothing once git knows the file.
+    let left_out = |files: Option<Vec<String>>| {
+        let mut o = options(d.path());
+        o.only = None;
+        o.files = files;
+        let registry: Vec<Box<dyn Check>> = vec![Box::new(Lister)];
+        run_checks_in(&Tree::open(d.path()), &o, &registry).unwrap()
+    };
+    let r = left_out(None);
+    let line = r.left_out().unwrap();
+    assert!(
+        line.starts_with("::warning::1 new file(s) not checked, because git doesn't track them yet: u/c.rs. Next: `git add -N <file>`"),
+        "{line}"
+    );
+    assert!(r.text().ends_with(&line) && r.json()["newFiles"] == serde_json::json!(["u/c.rs"]));
+    assert_eq!(
+        left_out(Some(vec!["t/a.rs".into()])).left_out(),
+        None,
+        "a --files run was asked for no other file"
+    );
+    let conformance = || {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let argv = ["--root", d.path().to_str().unwrap(), "--app", "x", "--only", "C57"].map(String::from);
+        paddock_dev::check::conformance::run(&argv, &mut out, &mut err, &|_| None, false);
+        String::from_utf8(err).unwrap()
+    };
+    assert!(conformance().contains(&line), "{}", conformance());
+    git(d.path(), &["add", "-N", "u/c.rs"]);
+    assert_eq!(left_out(None).left_out(), None);
+    assert!(!conformance().contains("new file(s)"));
+    assert!(lister_run(None, d.path()).contains(&pair("u/c.rs", "tracked")));
 }
 
 /// Every check, as its id and rule number: the ones of this tool, and the ones that are still JavaScript.

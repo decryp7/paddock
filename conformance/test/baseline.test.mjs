@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { openTree } from '../src/util/fs.mjs';
+import { main } from '../src/cli.mjs';
+import { leftOut, openTree } from '../src/util/fs.mjs';
 import { baselineGrowth, enforceShrinkOnly, growthDigest, reconcile, unmeasuredFinding } from '../src/util/baseline.mjs';
 import { makeTempDir } from './helpers.mjs';
 
@@ -85,7 +86,7 @@ const put = (root, files) => {
   }
 };
 
-test('the tree lists what git tracks; an ignored and an untracked file come only by filesOnDisk (decision 196)', () => {
+test('the tree lists what git tracks; an ignored and an untracked file come only by filesOnDisk (decision 196)', async () => {
   const root = makeTempDir('open-tree-');
   try {
     put(root, { '.gitignore': '/ignored/\n', 't/a.txt': 'x', 'ignored/b.txt': 'x', 'u/c.txt': 'x' });
@@ -94,6 +95,17 @@ test('the tree lists what git tracks; an ignored and an untracked file come only
     const tree = openTree(root);
     assert.deepEqual(tree.files(), ['.gitignore', 't/a.txt']);
     assert.deepEqual(tree.filesOnDisk(), ['.gitignore', 'ignored/b.txt', 't/a.txt', 'u/c.txt']);
+    // A run says which new file it left out (roadmap 1892), never the ignored one, and nothing once git knows the file.
+    assert.match(leftOut(root), /^::warning::1 new file\(s\) not checked, .*: u\/c\.txt\. Next: `git add -N <file>`/);
+    const said = [];
+    await main(['--app', 'x', '--root', root], { log() {}, err: (l) => said.push(l), env: {}, registry: [] });
+    assert.deepEqual(said, [leftOut(root)]);
+    gitIn(root, 'add', '-N', 'u/c.txt');
+    assert.equal(leftOut(root), null);
+    assert.deepEqual(tree.files(), ['.gitignore', 't/a.txt'], 'the control: read before');
+    assert.deepEqual(openTree(root).files(), ['.gitignore', 't/a.txt', 'u/c.txt']);
+    writeFileSync(join(root, '.git', 'index'), 'broken');
+    assert.match(leftOut(root), /^::warning::not known which new files/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

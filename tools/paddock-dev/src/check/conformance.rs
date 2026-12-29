@@ -235,6 +235,10 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
     } else {
         let _ = writeln!(out, "{}", report::format_text(&result));
     }
+    // Beside the report, whose form both hosts share.
+    if let Some(line) = result.left_out() {
+        let _ = writeln!(err, "{line}");
+    }
     // `--strict C36`: the warnings of these checks fail the run too (a check that is a warning for apps may block in one repo).
     let strict: BTreeSet<String> = o
         .value("strict")

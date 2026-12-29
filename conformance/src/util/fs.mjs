@@ -83,6 +83,25 @@ export function trackedOf(root, onDisk) {
 }
 
 /**
+ * The line about new files that a run over `root` left out, because git neither tracks nor ignores them; `null` when there are none (the
+ * same words as the Rust host, `RunResult::left_out`). It never stops a run: what git can't list is said in the line.
+ */
+export function leftOut(root, named = 20) {
+  const onDisk = walk(root);
+  let files;
+  try {
+    if (trackedOf(root, onDisk) === onDisk) return null;
+    const others = new Set(gitIn(root, ['ls-files', '-z', '--others', '--exclude-standard']).split('\0'));
+    files = onDisk.filter((f) => others.has(f));
+  } catch (e) {
+    return `::warning::not known which new files this run left out: ${String(e.message).trim()}. Next: run \`git status\` there.`;
+  }
+  if (!files.length) return null;
+  const more = files.length > named ? ` and ${files.length - named} more` : '';
+  return `::warning::${files.length} new file(s) not checked, because git doesn't track them yet: ${files.slice(0, named).join(', ')}${more}. Next: \`git add -N <file>\` for each that you will commit, then run this again.`;
+}
+
+/**
  * The inspected tree: lists files once, reads them on demand. `files()` is what git tracks (a file a machine adds to its checkout and git
  * ignores is not judged, nightly 9555); a check whose input is such a file asks `filesOnDisk()` by that name.
  */

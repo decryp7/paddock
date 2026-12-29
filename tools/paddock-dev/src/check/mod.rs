@@ -550,6 +550,8 @@ pub struct RunResult {
     pub runs: Vec<RunEntry>,
     /// `--files` entries the tree does not have (a deleted file is fine; a typo is not), as given.
     pub unknown_files: Vec<String>,
+    /// New files that git doesn't track yet and doesn't ignore: no check that reads the tracked files read them.
+    pub new_files: Vec<String>,
 }
 
 /// A run record with the number of findings the check produced before and after waivers.
@@ -584,6 +586,7 @@ impl RunResult {
             "warnings": self.warnings(),
             "runs": self.runs.iter().map(|e| e.record.json(e.raw, e.kept)).collect::<Vec<_>>(),
             "unknownFiles": self.unknown_files,
+            "newFiles": self.new_files,
         })
     }
 
@@ -659,7 +662,25 @@ impl RunResult {
             self.warnings(),
             self.waived.len()
         ));
+        out.extend(self.left_out());
         out.join("\n")
+    }
+
+    /// The line about new files that the run left out, `None` when there are none.
+    pub fn left_out(&self) -> Option<String> {
+        const NAMED: usize = 20;
+        let n = self.new_files.len();
+        let more = if n > NAMED {
+            format!(" and {} more", n - NAMED)
+        } else {
+            String::new()
+        };
+        (n > 0).then(|| {
+            format!(
+                "::warning::{n} new file(s) not checked, because git doesn't track them yet: {}{more}. Next: `git add -N <file>` for each that you will commit, then run this again.",
+                self.new_files[..n.min(NAMED)].join(", ")
+            )
+        })
     }
 }
 
@@ -754,13 +775,21 @@ pub fn run_checks_in_at(
     .with_main_run(opts.main_run)
     .with_stage(stage);
     let mut findings: Vec<Finding> = Vec::new();
+    let mut new_files = Vec::new();
     let ctx = if tree.is_in_memory() || !baseline::is_work_tree(tree.root()) {
         ctx
     } else {
-        match baseline::git(tree.root(), &["ls-files", "-z"]) {
+        // One question for both lists: `-t` puts a letter and a blank before each path, `?` for a new file.
+        match baseline::git(tree.root(), &["ls-files", "-z", "-t", "--cached", "--others", "--exclude-standard"]) {
             Ok(out) => {
-                let mut tracked: HashSet<String> = out.split('\0').map(str::to_string).collect();
+                let (new, tracked): (Vec<_>, Vec<_>) = out.split('\0').filter_map(|l| l.split_once(' ')).partition(|(tag, _)| *tag == "?");
+                let mut tracked: HashSet<String> = tracked.into_iter().map(|(_, f)| f.to_string()).collect();
                 tracked.extend(scoped.iter().filter(|_| opts.files.is_some()).cloned());
+                // A run over named files has read those, and the others are none of its business.
+                if opts.files.is_none() {
+                    let new: HashSet<&str> = new.into_iter().map(|(_, f)| f).collect();
+                    new_files = scoped.iter().filter(|f| new.contains(f.as_str())).cloned().collect();
+                }
                 ctx.with_tracked(tracked)
             }
             // Not held (ER-33): no list, so no check reads the files of a tree it cannot tell from a machine's own.
@@ -896,6 +925,7 @@ pub fn run_checks_in_at(
         waived,
         runs,
         unknown_files,
+        new_files,
     })
 }
 

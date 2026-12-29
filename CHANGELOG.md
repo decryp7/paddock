@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### A conformance run names the new files that it left out (roadmap 1892)
+
+- `./dev conformance`, `./dev check run` and `paddock-conformance` read what git tracks. When there are new files that git doesn't track yet, one line at the end names them (20 at most) and says
+  `git add -N <file>`. Before, such a run said "0 errors", and the push refused the same files. `check run --json` lists them as `newFiles`. The result and the exit code don't change.
+
 ### The code of the old landing is gone (roadmap 1556)
 
 - `./dev queue`, `./dev pr`, the label file `.gitea/labels.toml` and `./dev ci triage --members` no longer exist. `./dev land` lands branches one after the other, and the roadmap says where
