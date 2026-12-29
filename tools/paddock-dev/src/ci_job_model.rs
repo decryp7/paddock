@@ -487,11 +487,13 @@ fn uploads(workflow: &str, out: &mut Vec<Finding>) {
     }
 }
 
-/// While `CI_JOBS` exists: the model's projects of every job equal it.
+/// While `CI_JOBS` exists: the model's projects of every job equal it. A job that only reports on the run belongs to no project, so it is in no
+/// row of that table.
 fn bridge(model: &JobModel, out: &mut Vec<Finding>) {
     let table: BTreeSet<&str> = CI_JOBS.iter().map(|(j, _)| *j).collect();
     let modelled: BTreeSet<&str> = model.jobs.iter().map(|j| j.id.as_str()).collect();
-    for j in modelled.difference(&table) {
+    let reports = |id: &str| model.job(id).is_some_and(|j| j.reports);
+    for j in modelled.difference(&table).filter(|j| !reports(j)) {
         out.push(finding(
             Part::Bridge,
             Some(j),
