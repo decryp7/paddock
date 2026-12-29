@@ -11,6 +11,7 @@ use super::Ctx;
 use super::base_register::BASE_FIX;
 use super::finding::{Finding, Severity as FindingSeverity};
 use super::undone::{self, Back, List};
+use crate::log_text::or_warn;
 use paddock_approvals::{Severity, Verdict, judge_growth, parse_gates, severity};
 use paddock_ci_config::settings::{PADDOCK_APPROVAL_STAGE, PADDOCK_APPROVAL_STAGE_FROM_REF};
 
@@ -60,10 +61,11 @@ pub fn approved_for_a_test(root: &std::path::Path, list: &str, fresh: &[String])
 
 /// The growth records of the register of this run's tree; a register that cannot be read approves nothing.
 fn records(ctx: &Ctx) -> Vec<paddock_approvals::GrowthRecord> {
-    ctx.read(REGISTER)
-        .and_then(|t| parse_gates(&t).ok())
-        .map(|g| g.growth)
-        .unwrap_or_default()
+    let Some(text) = ctx.read(REGISTER) else {
+        return Vec::new();
+    };
+    let gates = parse_gates(&text).map_err(|why| format!("{why:?}"));
+    or_warn(gates, &format!("{REGISTER} can't be used, so it approves nothing")).map_or(Vec::new(), |g| g.growth)
 }
 
 /// The bytes of `path` at the plain merge base of HEAD and the run's target ([`crate::base_ref::plain_merge_base`]): on main, HEAD itself.
@@ -299,4 +301,21 @@ pub fn stage_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<paddock_ap
         return Ok(paddock_approvals::Stage::from_ref(&r));
     }
     paddock_approvals::Stage::or_strictest(explicit.as_deref()).map_err(|e| format!("{STAGE_ENV}: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::check::config::Config;
+    use crate::check::tree::Tree;
+
+    /// Nothing is approved then, and whoever wrote a record learns why it does not count.
+    #[test]
+    fn a_register_of_another_form_approves_nothing_and_says_so() {
+        let tree = Tree::in_memory(&[(REGISTER, "[[register_growth]")]);
+        let config = Config::bare("t");
+        let ctx = Ctx::new(&tree, tree.files(), None, &config, None, String::new());
+        let (none, said) = crate::log_text::heard(|| records(&ctx));
+        assert!(none.is_empty() && said.contains("so it approves nothing"), "{said}");
+    }
 }

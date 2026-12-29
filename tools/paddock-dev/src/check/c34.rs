@@ -18,12 +18,14 @@ use std::sync::LazyLock;
 static SELF_TEST: LazyLock<Regex> = LazyLock::new(|| rx(r"--self-test|self_test\b|SELF_TEST\b"));
 static CONF_NAME: LazyLock<Regex> = LazyLock::new(|| rx(r"(?:^|/)tauri[^/]*\.conf\.json$"));
 
-/// The names (`binaries/x` is `x`) of the sidecars in a Tauri config text; none for text that is not JSON or names no `externalBin`.
-pub fn external_bins(text: &str) -> Vec<String> {
-    let Ok(conf) = serde_json::from_str::<Value>(text) else {
-        return Vec::new();
-    };
-    conf.get("bundle")
+/// The names (`binaries/x` is `x`) of the sidecars in a Tauri config text; none when it names no `externalBin`.
+///
+/// # Errors
+/// The text is no JSON, so no Tauri config (the JavaScript check took it for one without sidecars, a blind pass).
+pub fn external_bins(text: &str) -> Result<Vec<String>, serde_json::Error> {
+    let conf = serde_json::from_str::<Value>(text)?;
+    Ok(conf
+        .get("bundle")
         .and_then(|b| b.get("externalBin"))
         .and_then(Value::as_array)
         .map(|a| {
@@ -32,14 +34,7 @@ pub fn external_bins(text: &str) -> Vec<String> {
                 .map(|b| b.rsplit('/').next().unwrap_or(b).to_string())
                 .collect()
         })
-        .unwrap_or_default()
-}
-
-/// [`external_bins`] that says when the text is not a Tauri config at all: `Err` for text that is not JSON (the JavaScript check took it for
-/// a config with no sidecars, a blind pass).
-pub fn parse_external_bins(text: &str) -> Result<Vec<String>, String> {
-    serde_json::from_str::<Value>(text).map_err(|e| e.to_string())?;
-    Ok(external_bins(text))
+        .unwrap_or_default())
 }
 
 /// The folder (a relative POSIX path, empty for the root) of the crate that builds binary `name`: the first `Cargo.toml` with a
@@ -142,7 +137,7 @@ impl Check for C34 {
                 unread.push(format!("{conf} could not be read"));
                 continue;
             };
-            let names = match parse_external_bins(&text) {
+            let names = match external_bins(&text) {
                 Ok(n) => n,
                 Err(e) => {
                     unread.push(format!("{conf} is not JSON ({e})"));
@@ -231,9 +226,12 @@ mod tests {
             json!({"productName": "Demo", "bundle": {"externalBin": bins.iter().map(|b| format!("binaries/{b}")).collect::<Vec<_>>()}})
                 .to_string()
         };
-        assert_eq!(external_bins(&conf(&["a", "b"])), ["a", "b"]);
-        assert!(external_bins("{ nope").is_empty());
-        assert!(external_bins("{}").is_empty());
-        assert_eq!(external_bins(&json!({"bundle": {"externalBin": [1, "x/y"]}}).to_string()), ["y"]);
+        assert_eq!(external_bins(&conf(&["a", "b"])).unwrap(), ["a", "b"]);
+        assert!(external_bins("{ nope").is_err());
+        assert!(external_bins("{}").unwrap().is_empty());
+        assert_eq!(
+            external_bins(&json!({"bundle": {"externalBin": [1, "x/y"]}}).to_string()).unwrap(),
+            ["y"]
+        );
     }
 }

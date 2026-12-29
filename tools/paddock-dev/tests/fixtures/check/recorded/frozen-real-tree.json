@@ -312,7 +312,7 @@
    "file": "conformance/baselines/C53.json",
    "line": 1,
    "message": "the baseline's shrink-only rule is not enforced here: no merge base (Command failed: git rev-parse HEAD)",
-   "fix": "Fetch the target branch (`git fetch origin main`, full history), or set PADDOCK_BASE_REF to the ref to compare with."
+   "fix": "In a shallow clone run `git fetch --unshallow origin` (in a CI job: fetch-depth: 0). Else the reason names what failed; `git ls-remote origin main` shows whether the server answers. Or set PADDOCK_BASE_REF to the ref to compare with."
   },
   {
    "check": "C123",

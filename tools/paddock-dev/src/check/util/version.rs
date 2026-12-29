@@ -2,6 +2,7 @@
 
 use crate::check::Ctx;
 use crate::check::jsre::{WS, rx};
+use crate::log_text::or_warn;
 use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
@@ -18,8 +19,13 @@ pub fn is_semver(v: &str) -> bool {
     SEMVER.is_match(v)
 }
 
-fn json_version(text: &str) -> Option<String> {
-    let v = serde_json::from_str::<Value>(text).ok()?;
+/// The `version` of the JSON `text` of `file`; none after a warning when it is no JSON, and none without one for a file that isn't there.
+fn json_version(file: &str, text: &str) -> Option<String> {
+    if text.is_empty() {
+        return None;
+    }
+    let read = serde_json::from_str::<Value>(text);
+    let v = or_warn(read, &format!("the version in {file} is not known, it is no JSON"))?;
     let v = v.get("version")?.as_str()?;
     is_semver(v).then(|| v.to_string())
 }
@@ -54,14 +60,12 @@ pub fn version_sources(ctx: &Ctx) -> Vec<Source> {
             out.push(Source { file, version });
         }
     };
-    add(
-        format!("{tauri_dir}/tauri.conf.json"),
-        json_version(&read(&format!("{tauri_dir}/tauri.conf.json"))),
-    );
-    let pkg = json_version(&read(&format!("{app_dir}/package.json")));
-    if let Some(p) = pkg.filter(|p| p != "0.0.0") {
-        add(format!("{app_dir}/package.json"), Some(p));
-    }
+    let conf = format!("{tauri_dir}/tauri.conf.json");
+    let version = json_version(&conf, &read(&conf));
+    add(conf, version);
+    let pkg = format!("{app_dir}/package.json");
+    let version = json_version(&pkg, &read(&pkg));
+    add(pkg, version.filter(|p| p != "0.0.0"));
     let cargo = read(&format!("{tauri_dir}/Cargo.toml"));
     add(format!("{tauri_dir}/Cargo.toml"), toml_version(&cargo, "package"));
     if WORKSPACE_VERSION.is_match(&cargo) {
@@ -76,4 +80,24 @@ pub fn version_sources(ctx: &Ctx) -> Vec<Source> {
 /// The app version: `tauri.conf.json` first, then the other sources. `None` when none is readable.
 pub fn app_version(ctx: &Ctx) -> Option<String> {
     version_sources(ctx).into_iter().next().map(|s| s.version)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::check::config::Config;
+    use crate::check::tree::Tree;
+
+    /// The next file with a version counts then, so the one that was passed over is said.
+    #[test]
+    fn a_version_file_that_is_no_json_is_named() {
+        for (text, version, named) in [("{\"version\": \"1.2.3\"}", Some("1.2.3"), false), ("{ nope", None, true)] {
+            let tree = Tree::in_memory(&[("app/src-tauri/tauri.conf.json", text)]);
+            let config = Config::bare("t");
+            let ctx = Ctx::new(&tree, tree.files(), None, &config, None, String::new());
+            let (found, said) = crate::log_text::heard(|| app_version(&ctx));
+            assert_eq!(found.as_deref(), version);
+            assert_eq!(said.contains("tauri.conf.json is not known"), named, "{said}");
+        }
+    }
 }

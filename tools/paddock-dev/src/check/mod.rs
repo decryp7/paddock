@@ -294,11 +294,9 @@ impl<'a> Ctx<'a> {
                 if self.is_in_memory() || !baseline::is_work_tree(self.root()) {
                     return Rc::new(baseline::Renames::new());
                 }
-                Rc::new(
-                    baseline::merge_base(self.root(), &self.base_ref())
-                        .map(|b| baseline::renames(self.root(), &b))
-                        .unwrap_or_default(),
-                )
+                let base = baseline::merge_base(self.root(), &self.base_ref()).map_err(|(asked, why)| format!("{asked}: {}", why.trim()));
+                let base = crate::log_text::or_warn(base, baseline::NO_RENAMES);
+                Rc::new(base.map(|b| baseline::renames(self.root(), &b)).unwrap_or_default())
             })
             .clone()
     }
@@ -785,8 +783,8 @@ pub fn run_checks_in_at(
         opts.scope.clone(),
         opts.today.clone(),
     )
-    .with_ci(opts.ci.unwrap_or_else(|| baseline::is_ci(&|k| std::env::var(k).ok())))
-    .with_last_word(opts.ci.is_none() && baseline::has_the_last_word(&|k| std::env::var(k).ok()))
+    .with_ci(opts.ci.unwrap_or_else(|| baseline::is_ci(&crate::process_env::var)))
+    .with_last_word(opts.ci.is_none() && baseline::has_the_last_word(&crate::process_env::var))
     .with_main_run(opts.main_run)
     .with_stage(stage);
     let mut findings: Vec<Finding> = Vec::new();
@@ -1030,7 +1028,7 @@ pub fn command(args: Args) -> Result<Report, CliError> {
         ci: None,
         main_run: args.main_run,
     };
-    let stage = growth_approval::stage_from_env(&|k| std::env::var(k).ok()).map_err(CliError::usage)?;
+    let stage = growth_approval::stage_from_env(&crate::process_env::var).map_err(CliError::usage)?;
     let result = run_checks_at(&opts, &registry(), stage).map_err(|u| {
         let known: Vec<&str> = registry().iter().map(|c| c.id()).collect();
         CliError::usage(format!("unknown check: {}.", u.0.join(", "))).with_hint(format!(
@@ -1040,7 +1038,7 @@ pub fn command(args: Args) -> Result<Report, CliError> {
     })?;
     let json = result.json();
     if let Some(out) = &args.out {
-        std::fs::write(out, format!("{}\n", serde_json::to_string_pretty(&json).unwrap_or_default())).map_err(|e| {
+        std::fs::write(out, format!("{json:#}\n")).map_err(|e| {
             CliError::failure(format!("::error::cannot write {}: {e}.", out.display())).with_hint("Choose a folder you can write to.")
         })?;
     }

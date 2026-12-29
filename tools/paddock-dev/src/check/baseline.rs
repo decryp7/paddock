@@ -156,6 +156,10 @@ pub fn reconcile<T>(
 /// Files git's own rename detection pairs between two trees: old path to new path.
 pub type Renames = HashMap<String, String>;
 
+/// What a run goes on with when the renames are not known.
+pub(super) const NO_RENAMES: &str =
+    "conformance: which files were renamed is not known, so an entry of a list whose file moved counts as a new one";
+
 /// Gives an entry the path its file has now ([`growth_following`]).
 pub type Rekey<'a, T> = dyn Fn(T, &Renames) -> T + 'a;
 
@@ -169,13 +173,16 @@ pub(super) fn merge_base(root: &Path, base_ref: &str) -> Result<String, (String,
 /// The files renamed between `base` and the work tree (committed, staged or not yet committed), as `git diff -M` reports them, read with
 /// the one `git diff` parser ([`crate::git_diff`], ER-22, ER-42). A register keyed by path follows a rename: its entry counts for
 /// the new path, which is neither growth nor a reason to ask the user (ER-46). A rename that changed content is a rename too; whether the
-/// entry still fits is the register's own judgement of the moved text. Empty when git cannot say (a path git quotes, a failed run): the
-/// stricter reading.
+/// entry still fits is the register's own judgement of the moved text. Empty after a warning when git cannot say (a path git quotes, a failed
+/// run): the stricter reading.
 pub fn renames(root: &Path, base: &str) -> Renames {
     let mut args = vec!["diff", "--diff-filter=R"];
     args.extend(crate::git_diff::DIFF_FLAGS);
     args.push(base);
-    let Ok(text) = git(root, &args) else { return Renames::new() };
+    let said = git(root, &args).map_err(|(asked, why)| format!("{asked}: {}", why.trim()));
+    let Some(text) = or_warn(said, NO_RENAMES) else {
+        return Renames::new();
+    };
     crate::git_diff::parse(&text)
         .unwrap_or_default()
         .into_iter()
@@ -205,7 +212,7 @@ pub fn target_ref(explicit: Option<&str>) -> String {
     explicit
         .filter(|r| !r.is_empty())
         .map(str::to_string)
-        .or_else(|| std::env::var(PADDOCK_BASE_REF.name).ok().filter(|r| !r.is_empty()))
+        .or_else(|| crate::process_env::var(PADDOCK_BASE_REF.name).filter(|r| !r.is_empty()))
         .unwrap_or_else(|| "origin/main".into())
 }
 
@@ -223,9 +230,11 @@ pub fn has_the_last_word(get: &dyn Fn(&str) -> Option<String>) -> bool {
     get(super::growth_approval::STAGE_ENV).is_some_and(|s| paddock_approvals::Stage::parse(&s) == Some(paddock_approvals::Stage::Landing))
 }
 
-const FETCH_FIX: &str =
-    "Fetch the target branch (`git fetch origin main`, full history), or set PADDOCK_BASE_REF to the ref to compare with.";
-const NO_PASS: &str = "A gate that cannot see its target does not pass (ADR 0089). At a landing and at a push to main the base is always origin/main: once `git fetch origin main` works, start it again.";
+/// The next step where the target can't be seen.
+pub(super) fn fetch_fix() -> String {
+    format!("{} Or set PADDOCK_BASE_REF to the ref to compare with.", crate::base_ref::NOT_READ)
+}
+const NO_PASS: &str = "A gate that cannot see its target does not pass (ADR 0089). At a landing and at a push to main the base is always origin/main: once it can be read, start it again.";
 const UNREADABLE_FIX: &str = "The clone lacks the file version at the merge base (a blob:none checkout): run `./dev ci old-versions --base <the base>` after the checkout, or use a clone with full history.";
 const PARSE_FIX: &str = "The list at the base is in an older format (an entry without a `site`), so growth cannot be measured against it; nothing to fix here: it is measured once the new format is on the base branch.";
 
@@ -235,9 +244,12 @@ const PARSE_FIX: &str = "The list at the base is in an older format (an entry wi
 pub fn unmeasured_finding(must: bool, id: &str, rule: u32, file: &str, what: &str, why: &Unmeasured) -> Finding {
     if must && matches!(why, Unmeasured::NoBase(_) | Unmeasured::BaselineUnreadable(_)) {
         let (cause, fix) = if matches!(why, Unmeasured::NoBase(_)) {
-            ("the target ref is not usable", FETCH_FIX)
+            ("the target ref is not usable", fetch_fix())
         } else {
-            ("the baseline at the merge base cannot be read from this clone", UNREADABLE_FIX)
+            (
+                "the baseline at the merge base cannot be read from this clone",
+                UNREADABLE_FIX.to_string(),
+            )
         };
         return Finding::error(
             id,
@@ -255,9 +267,9 @@ pub fn unmeasured_finding(must: bool, id: &str, rule: u32, file: &str, what: &st
         .as_base_note();
     }
     let fix = if matches!(why, Unmeasured::BaselineUnparsed(_)) {
-        PARSE_FIX
+        PARSE_FIX.to_string()
     } else {
-        FETCH_FIX
+        fetch_fix()
     };
     Finding::warn(
         id,
@@ -502,7 +514,7 @@ mod tests {
         assert!(
             unmeasured_finding(false, "CX", 21, "f.json", "x", &tricky)
                 .fix
-                .contains("Fetch the target branch")
+                .contains("In a shallow clone run")
         );
     }
 
@@ -673,5 +685,20 @@ mod tests {
         crate::base_ref::fixture::git(&s.clone, &["remote", "set-url", "origin", gone.to_str().unwrap()]);
         let (msg, why) = merge_base(&s.clone, "origin/main").unwrap_err();
         assert!(format!("{msg} {why}").contains("cannot ask origin"), "{msg} {why}");
+    }
+
+    /// Without the renames an entry of a moved file counts as new: the stricter reading, and the reader of the finding is told why.
+    #[test]
+    fn renames_that_git_cannot_tell_are_said() {
+        let s = crate::base_ref::fixture::stale();
+        let (none, said) = crate::log_text::heard(|| renames(&s.clone, "nobody"));
+        assert!(
+            none.is_empty() && said.contains("counts as a new one") && said.contains("nobody"),
+            "{said}"
+        );
+        let (tree, config) = (super::super::tree::Tree::open(&s.clone), super::super::config::Config::bare("t"));
+        let ctx = super::super::Ctx::new(&tree, tree.files(), Some("nobody".into()), &config, None, String::new());
+        let (none, said) = crate::log_text::heard(|| ctx.renames());
+        assert!(none.is_empty() && said.contains("counts as a new one"), "{said}");
     }
 }
