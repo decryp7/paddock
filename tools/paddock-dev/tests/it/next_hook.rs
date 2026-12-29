@@ -431,8 +431,9 @@ fn a_look_asks_git_each_question_once() {
     let mut each: Vec<&str> = asked.lines().collect();
     each.sort_unstable();
     let twice: Vec<_> = each.windows(2).filter(|two| two[0] == two[1]).collect();
+    // These 13, measured on 29 December 2026: `--local` is a question of its own, because only git leaves out the files it includes.
     assert!(
-        twice.is_empty() && each.len() <= 12,
+        twice.is_empty() && each.len() <= 13,
         "{} questions, twice: {twice:#?}\n{asked}",
         each.len()
     );

@@ -24,7 +24,7 @@ const NUMBER: &str = "CLAUDE_CODE_SESSION_ID";
 ///
 /// The session may have gone to another folder, one that is gone since or another repository, and `./dev` belongs to the folder it runs in. So
 /// the line goes to the project first, and there to the top of the checkout: a session may have begun in a folder below it. When it can't, it
-/// ends with 1, which stops no turn, and says why in a file of this person, because there is no project to keep it in.
+/// ends with 1, which stops no turn (Claude Code says at the next prompt that a stop hook failed), and says why in a file of this person, because there is no project to keep it in.
 ///
 /// Every other error is kept with the project ([`super::folder::Folder::heard`]). All its windows share that file, and a watcher writes there
 /// for hours. So the line empties it, and everybody writes at its end. It is emptied by `true` and not by `:`, with which some shells end with 2
