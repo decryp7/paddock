@@ -665,8 +665,7 @@ install_beside() {
 beside_waits() {
   _in=
   [ -L "$_ib" ] || _in=$(ls -A "$_ib/toolchains/" 2>/dev/null) || _in=
-  case $_in in "$1"-*) ;; *) return 1 ;; esac
-  toolchain_state "$_ib/toolchains/$_in"
+  toolchain_state "$_ib/toolchains/${_in:-none}"
   [ "$_ts" = finished ] || return 1
   # rustup's own list has a line for each part, for example `clippy-preview-<host>` and `rust-std-<target>`.
   for _bw in $2; do grep -q "^$_bw\(-.*\)\{0,1\}\$" "$_ib/toolchains/$_in/lib/rustlib/components" 2>/dev/null || return 1; done
@@ -725,11 +724,11 @@ clear_beside() {
 
 # The last step of an install, as `move_pl <from> <to> <tries>`: one rename, so nobody ever sees a part of the toolchain. The system refuses it
 # where a folder with something in it, a file or a link is (4: the place is taken), and it is asked before for an empty folder: that is the
-# begin of another rustup's install. Such an install (a person's own cargo) that began before our move, and has made no folder yet, is seen by
-# nobody. It fails when it finds ours there, and then rustup removes the whole folder, because it was missing when that install began. So ours
-# can go again, and the next run of ./dev installs it anew. 5: the place lies on another disk, for example because `toolchains` is a link.
-# Windows refuses also while a program has a file open, a virus scanner
-# for example, and says the same words as for a missing right. So there it is tried again, a counted number of times, one second apart.
+# begin of another rustup's install. One thing is seen by nobody: such an install (a person's own cargo, without our lock) that has read the
+# list of parts and unpacked none yet. It fails when it finds ours there, and then rustup removes the whole folder, because it was missing when
+# that install began. So ours goes again, and the next run of ./dev installs it anew (measured: docs/benchmarks.md, "ended in the middle").
+# 5: the place lies on another disk, for example because `toolchains` is a link. Windows refuses also while a program has a file open, a virus
+# scanner for example, and says the same words as for a missing right. So there it is tried again, a counted number of times, one second apart.
 move_pl='
   my ($from, $to, $tries) = @ARGV;
   for (my $n = 1; ; $n++) {

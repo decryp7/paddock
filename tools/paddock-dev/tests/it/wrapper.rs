@@ -1001,7 +1001,9 @@ fn on_windows_the_toolchain_is_installed_under_the_machines_lock() {
             1,
             "{err}"
         );
-        assert_eq!(files(&f), LEFT, "{err}");
+        // A failed install leaves nothing in rustup's home but the lock's file.
+        let left = if want == 0 { &LEFT[..] } else { &LEFT[..1] };
+        assert_eq!(files(&f), left, "{err}");
     }
     for (how, want) in [(Rustup::Works, 0), (Rustup::Fails, 1)] {
         let f = Fixture::new();
@@ -1012,8 +1014,8 @@ fn on_windows_the_toolchain_is_installed_under_the_machines_lock() {
         assert_eq!(out.status.code(), Some(want), "{err}");
         assert_eq!(err.matches("::error::").count(), want as usize, "{err}");
         // An install by name makes the first toolchain the default one.
-        let default = if want == 0 { &["settings.toml"][..] } else { &[] };
-        assert_eq!(files(&f), [&LEFT[..1], default, &LEFT[1..]].concat(), "{err}");
+        let made = if want == 0 { &["settings.toml", LEFT[1]][..] } else { &[] };
+        assert_eq!(files(&f), [&LEFT[..1], made].concat(), "{err}");
     }
 }
 
