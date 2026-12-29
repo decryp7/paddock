@@ -776,6 +776,8 @@ enum Rustup {
     Fails,
     /// It is killed in the middle: a compiler that runs, without the last file.
     Killed,
+    /// It ends with 0, and the last file is not there.
+    Short,
     /// It works, and meanwhile somebody else's install of the same version, without our lock, comes this far in the real home.
     Beside(Theirs),
 }
@@ -832,6 +834,7 @@ fn rustup_without_toolchain(f: &Fixture, how: Rustup) -> (PathBuf, PathBuf) {
         Rustup::Works => String::new(),
         Rustup::Fails => "exit 1".into(),
         Rustup::Killed => "kill -9 $$".into(),
+        Rustup::Short => format!(": >'{}'; exit 0", marker.display()),
         Rustup::Beside(Theirs::Finished) => made("/lib/rustlib", true),
         Rustup::Beside(Theirs::Unfinished) => made("/lib/rustlib", false),
         Rustup::Beside(Theirs::Empty) => made("", false),
@@ -2186,7 +2189,11 @@ fn a_toolchain_comes_to_its_place_only_when_it_is_finished() {
     for args in BOTH_WAYS {
         let f = Fixture::new();
         let folder = toolchain_folder(&f, "1.90.0-test-host");
-        for (how, says) in [(Rustup::Killed, "(exit 137"), (Rustup::Fails, "(exit 1")] {
+        for (how, says) in [
+            (Rustup::Killed, "(exit 137"),
+            (Rustup::Fails, "(exit 1"),
+            (Rustup::Short, "was never finished"),
+        ] {
             let (shims, _) = rustup_without_toolchain(&f, how);
             let (code, err) = dev_says(&f, &shims, args);
             assert_ne!(code, Some(0), "{args:?}: {err}");

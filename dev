@@ -647,7 +647,9 @@ install_beside() {
   fi
   _in=$(ls -A "$_ib/toolchains/" 2>/dev/null) || _in=
   if ! may_use "$_ib/toolchains/${_in:-$1}"; then
+    _bad=$toolchain_why
     clear_beside || true
+    toolchain_why=$_bad
     return 3
   fi
   _bad=$(RUSTUP_HOME="$_ib" && export RUSTUP_HOME && toolchain_broken "$1" "$2")
