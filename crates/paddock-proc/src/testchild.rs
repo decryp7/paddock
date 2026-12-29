@@ -18,6 +18,8 @@ const STOP: &str = "PADDOCK_PROC_STOP";
 const UNTIL: &str = "PADDOCK_PROC_UNTIL";
 /// How many seconds a sleeper lives instead of [`LIFETIME`].
 pub const LIVES: &str = "PADDOCK_PROC_LIVES";
+/// Measurement 1908: how many ms a child does nothing at all before its first work, as one whose file the disk has not given yet.
+pub const HELD: &str = "PADDOCK_PROC_HELD_MS";
 /// When it is set, a sleeper prints a line ten times a second.
 pub const PRINTS: &str = "PADDOCK_PROC_PRINTS";
 /// Where a child writes its coverage: nowhere. Most tests end their child, and one that is ended while it writes at its own end leaves a cut
@@ -395,6 +397,9 @@ fn helper_main() {
     let Ok(mode) = std::env::var(MODE) else {
         return;
     };
+    if let Ok(ms) = std::env::var(HELD) {
+        std::thread::sleep(Duration::from_millis(ms.parse().unwrap()));
+    }
     match mode.as_str() {
         "sleep" => sleep_out(),
         "tree" | "leave" => {

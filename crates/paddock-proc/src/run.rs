@@ -614,6 +614,10 @@ struct Seams {
     look: fn(ProcessId) -> Option<crate::Progress>,
     /// See [`SILENT`].
     silent: Duration,
+    /// How far the clock of the run is, from its start and the bytes printed so far.
+    time: fn(Instant, u64) -> Duration,
+    /// Measurement only: takes the bytes away from the watch.
+    bytes: fn(u64) -> u64,
 }
 
 impl Default for Seams {
@@ -624,6 +628,8 @@ impl Default for Seams {
             root: ProcessId::of,
             look: crate::tree_progress,
             silent: SILENT,
+            time: |started, _| started.elapsed(),
+            bytes: |seen| seen,
         }
     }
 }
@@ -746,10 +752,12 @@ fn run_bounded_inner(
             }
             Err(RecvTimeoutError::Timeout) if killed_at.is_some() => break,
             Err(RecvTimeoutError::Timeout) => {
+                let printed = seen();
+                let now = (seams.time)(started, printed);
                 let why = match watch.as_mut() {
                     // clock: matter — a time that the caller gave
-                    Some(watch) if started.elapsed() < limits.timeout => {
-                        watch.look(started.elapsed(), status.is_some(), seen(), || {
+                    Some(watch) if now < limits.timeout => {
+                        watch.look(now, status.is_some(), (seams.bytes)(printed), || {
                             root.and_then(seams.look)
                         })
                     }
@@ -1208,6 +1216,108 @@ mod tests {
             "a writing program runs to the guard: {:?}",
             t.elapsed()
         );
+    }
+
+    /// Measurement 1908: the two tests of run 13712 as they are, with a program that is held up before its first work for `ms`.
+    fn m1908(ms: u64) -> (bool, bool, String) {
+        let held = |mut c: Command| {
+            c.env(crate::testchild::HELD, ms.to_string());
+            c
+        };
+        let t = Instant::now();
+        let writes = run_bounded(
+            held(child(Mode::Endless)),
+            Limits::new(Duration::from_secs(4))
+                .stall(Duration::from_secs(1))
+                .max_output(1 << 10),
+        )
+        .unwrap();
+        let ran = t.elapsed();
+        let dir = tempfile::tempdir().unwrap();
+        let mut leaves = crate::testchild::with_ready_file(Mode::Leave, &dir.path().join("ready"));
+        leaves.env(crate::testchild::LIVES, "50");
+        let left = run_bounded(
+            held(leaves),
+            Limits::new(Duration::MAX).stall(Duration::from_secs(1)),
+        )
+        .unwrap();
+        let said = format!(
+            "held {ms} ms: writer {:?} after {ran:?}; leaver {:?}",
+            writes.outcome, left.outcome
+        );
+        println!("m1908 {said}");
+        (ran >= Duration::from_secs(4), left.success(), said)
+    }
+
+    #[test]
+    fn m1908_control_without_a_hold() {
+        let (writer, leaver, said) = m1908(0);
+        assert!(writer && leaver, "{said}");
+    }
+
+    #[test]
+    fn m1908_a_program_held_up_for_3_s_as_the_tests_are_today() {
+        let (writer, leaver, said) = m1908(3000);
+        assert!(writer && leaver, "{said}");
+    }
+
+    /// The proposed form: bytes are the only sign of life, and the clock of the watch goes on only when the program has printed.
+    fn m1908_new_writer(ms: u64, count_bytes: bool) -> u64 {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+        static SEEN: AtomicU64 = AtomicU64::new(0);
+        static TIME: AtomicU64 = AtomicU64::new(0);
+        static COUNT: AtomicBool = AtomicBool::new(true);
+        SEEN.store(0, SeqCst);
+        TIME.store(0, SeqCst);
+        COUNT.store(count_bytes, SeqCst);
+        let seams = Seams {
+            look: |_| Some(crate::Progress::from(7)),
+            time: |_, seen| {
+                if SEEN.swap(seen, SeqCst) != seen {
+                    TIME.fetch_add(100, SeqCst);
+                }
+                Duration::from_millis(TIME.load(SeqCst))
+            },
+            bytes: |seen| if COUNT.load(SeqCst) { seen } else { 0 },
+            ..Seams::default()
+        };
+        let mut writes = child(Mode::Endless);
+        writes.env(crate::testchild::HELD, ms.to_string());
+        let limits = Limits::new(Duration::from_secs(4)).stall(Duration::from_secs(1));
+        let o =
+            run_bounded_inner(writes, limits.max_output(1 << 10), None, &|_| {}, seams).unwrap();
+        assert_eq!(o.outcome, Outcome::TimedOut);
+        TIME.load(SeqCst)
+    }
+
+    #[test]
+    fn m1908_the_new_forms_do_not_mind_the_hold() {
+        for ms in [0, 3000] {
+            let at = m1908_new_writer(ms, true);
+            println!("m1908 new writer, held {ms} ms: ended at {at} ms of its own clock");
+            assert!(at >= 4000, "{ms}: {at}");
+        }
+        let at = m1908_new_writer(0, false);
+        println!("m1908 new writer, its bytes not counted: ended at {at} ms");
+        assert!(
+            at < 4000,
+            "the control: without the bytes it is ended early, {at}"
+        );
+        for ms in [0, 3000] {
+            let dir = tempfile::tempdir().unwrap();
+            let ready = dir.path().join("ready");
+            let mut leaves = crate::testchild::with_ready_file(Mode::Leave, &ready);
+            leaves.env(crate::testchild::HELD, ms.to_string());
+            let o = run_bounded_noting(
+                leaves,
+                Limits::new(Duration::MAX).stall(Duration::from_secs(1)),
+                &|id| ready_gate(&ready, id, true),
+            )
+            .unwrap();
+            assert!(o.success(), "{ms}: {o:?}");
+            let why = o.stdout().text().unwrap_err().to_string();
+            assert!(why.contains("a program that it left behind"), "{why}");
+        }
     }
 
     /// Without a time limit: a helper that a program left behind holds the output, silent or printing again and again, and the tree of an

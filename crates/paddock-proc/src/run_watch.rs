@@ -306,6 +306,38 @@ mod tests {
         }
     }
 
+    /// Measurement 1908: with 1 s of silence, which stand-stills end a program that prints at the first look after it goes on.
+    /// `late`: nobody looks meanwhile, the whole machine stood still. Else the looks go on, and only the program got nothing.
+    #[test]
+    fn m1908_which_stand_still_ends_a_program() {
+        let ends = |stand_ms: u64, late: bool| {
+            let mut watch = RunWatch::new(Duration::from_secs(1), None, crate::run::SILENT);
+            let (mut now, mut bytes) = (0, 0);
+            while now < 120_000 {
+                now += if late && now == 250 { stand_ms } else { 250 };
+                bytes += u64::from(now > 250 + stand_ms) * 10;
+                let seen = Some(Progress {
+                    cpu_micros: 7,
+                    io_bytes: 7,
+                });
+                if let Some(why) = watch.look(Duration::from_millis(now), false, bytes, || seen) {
+                    return Some((now, why));
+                }
+            }
+            None
+        };
+        let all = [500, 900, 1000, 1250, 3000, 60_000]
+            .map(|ms| (ms, ends(ms, true).is_some(), ends(ms, false).is_some()));
+        println!(
+            "m1908 (stand-still ms, ended when nobody looked, ended when the looks went on): {all:?}"
+        );
+        assert!(
+            all.iter().all(|a| !a.1),
+            "one late look alone ends nothing: {all:?}"
+        );
+        assert!(all[4].2 && !all[0].2, "{all:?}");
+    }
+
     /// The time after its end begins at its end, however long it was quiet before.
     #[test]
     fn what_was_counted_while_it_ran_does_not_shorten_the_time_after_its_end() {
