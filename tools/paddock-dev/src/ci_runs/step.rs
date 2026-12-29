@@ -445,6 +445,11 @@ pub fn run(args: &StepArgs) -> i32 {
     // Without a record this process becomes the command, and nobody is left to read which tests could not look: only a step that needs the
     // answer waits for it.
     let unrecorded = |command, told: Option<Told>| {
+        // One that came while the record was tried: the command has not started, so it never does.
+        if let Some(signal) = told.as_ref().and_then(Told::next) {
+            Told::end_by(signal);
+            return paddock_run::exit::SIGNAL + signal;
+        }
         #[cfg(unix)]
         if !args.must_look {
             return bare(command, &program);

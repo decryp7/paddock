@@ -249,7 +249,7 @@ mod tests {
         }
     }
 
-    /// The other half of [`each_listener_hears_every_stop`]: a console of its own, where a stop is made as a person makes it.
+    /// The child half of `each_listener_hears_every_stop`: a console of its own, where a stop is made as a person makes it.
     #[test]
     fn stopped_child() {
         if std::env::var_os("PADDOCK_STOPPED_CHILD").is_none() {
@@ -275,7 +275,7 @@ mod tests {
         {
             drop(later);
             stop_this_process();
-            // The stop ends this process, with nobody left to hear it.
+            // conformance: hang-guard — the stop ends this process, with nobody left to hear it; HANG_GUARD when it does not
             std::thread::sleep(paddock_testkit::HANG_GUARD);
         }
     }
@@ -300,8 +300,7 @@ mod tests {
     #[test]
     fn each_listener_hears_every_stop() {
         // Started without a window, a program has a console of its own on Windows.
-        let out = paddock_testkit::TestCommand::new(std::env::current_exe().unwrap())
-            .args(["--exact", "stop_signals::tests::stopped_child", "--nocapture"])
+        let out = crate::test_sleeper::this_test_alone_as_a_command("stop_signals::tests::stopped_child")
             .env("PADDOCK_STOPPED_CHILD", "1")
             .output()
             .unwrap();
