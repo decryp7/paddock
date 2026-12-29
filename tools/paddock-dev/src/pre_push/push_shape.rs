@@ -20,7 +20,8 @@
 //!
 //! A push to main (user decision 550, branch `perf/land-on-ci-verdict`) is judged by the guard (`ci landing-held`: the complete green CI run
 //! on that exact commit, and rule 54 when due) and runs only the rows CI does not run for their reach and that are due (`text-audits`,
-//! `goldens`, `member-audits` when CI plans no paddock-dev, the tests of a workspace CI does not test; [`rows::runs_at_main_push`]), measured from main's old tip.
+//! `goldens`, `member-audits` when CI plans no paddock-dev, the tests of a workspace CI does not test; [`rows::runs_at_main_push`]), measured from main's old tip, and
+//! `conformance`, whose judgement of what ever stood on main CI leaves to the landing.
 //! The rest ran on the branch and the train, so a second run of them at the push cost 7.5 to 10 minutes for nothing (ER-49). A row that is
 //! due and not measured refuses the push (ER-33); a push that carries main and another ref is refused (`main_guard`).
 //!

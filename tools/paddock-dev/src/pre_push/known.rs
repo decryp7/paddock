@@ -212,7 +212,8 @@ pub struct Reusable {
 
 impl Reusable {
     /// The rows this push may skip, given the generators it finds due (`facts.goldens`): `goldens` stands only for the generators the
-    /// record's run checked, so a push that finds another due, cannot tell, or reads a record that names none runs it (ER-33).
+    /// record's run checked, so a push that finds another due, cannot tell, or reads a record that names none runs it (ER-33). `conformance`
+    /// stands only when the record's run was a landing's: elsewhere a missing approval, or a base that nobody could read, is a warning.
     pub fn rows_for(&self, due: &Result<Vec<String>, String>) -> Vec<String> {
         let goldens_hold = match (due, &self.generators) {
             (Ok(due), Some(ran)) => due.iter().all(|g| ran.contains(g)),
@@ -222,6 +223,7 @@ impl Reusable {
         self.rows
             .iter()
             .filter(|r| r.as_str() != "goldens" || goldens_hold)
+            .filter(|r| r.as_str() != "conformance" || self.stage == Some(Stage::Landing))
             .cloned()
             .collect()
     }

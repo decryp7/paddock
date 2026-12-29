@@ -62,7 +62,7 @@ pub struct RowKind {
     pub slow: bool,
     /// A push to `main` runs this row when it is due, because CI does not run it for the reach (decision 550): `text-audits` (CI plans nothing
     /// of an inactive app), `goldens` (CI runs only some generators) and `member-audits` (CI runs them only when it plans paddock-dev; the
-    /// push drops it then, `push_shape::skip_for_main`). A `tests` row with no [`CiHome`] counts too ([`runs_at_main_push`]).
+    /// push drops it then, `push_shape::skip_for_main`), and `conformance` (CI leaves a part of its judgement to the landing). A `tests` row with no [`CiHome`] counts too ([`runs_at_main_push`]).
     pub main_push: bool,
     /// A row besides the slow ones that a push to a scratch ref (`sync/*`, `trial/sync/*`) leaves to the train's member gate.
     pub scratch_skipped: bool,
@@ -140,6 +140,8 @@ pub const ROWS: &[RowKind] = &[
         sync: Sync::Required,
         join: true,
         static_first: true,
+        // CI runs it too, but whether an entry ever stood on main it leaves to the landing (`check::undone`).
+        main_push: true,
         ..fixed("conformance")
     },
     RowKind {
@@ -537,6 +539,7 @@ mod tests {
             "commit-lint",
             "port-claims",
             "merge-check",
+            "conformance",
         ] {
             assert!(runs_at_main_push(id), "{id}");
         }
@@ -545,7 +548,6 @@ mod tests {
             "tests tools/paddock-dev",
             "fmt crates",
             "clippy crates",
-            "conformance",
             "conformance-tests",
             "gates-register",
         ] {

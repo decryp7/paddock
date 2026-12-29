@@ -207,7 +207,7 @@ test('allow list growth: a list new at the merge base is an empty base, so its e
 
 // ---- the target ref: a member branch of a train is measured against the train, not main (ER-21; ADR 0098 amendment of 2026-11-16) ----
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { isCi, targetRef } from '../src/util/baseline.mjs';
+import { hasTheLastWord, isCi, targetRef } from '../src/util/baseline.mjs';
 
 /** main has the list `base`; `train` (off main) has `trainList`; `member` (off train) has `memberList`. */
 function trainRepo(base, trainList, memberList) {
@@ -289,11 +289,30 @@ test('allow list growth: a target ref that cannot be seen is a warning locally a
   assert.deepEqual(ci.map((f) => [f.severity, f.unwaivable, f.outcome]), [['error', true, 'not-measured']]);
   assert.match(ci[0].message, /^not measured: the allow list's shrink-only rule cannot be checked/);
   assert.match(ci[0].fix, /ADR 0089/);
+  // Nobody judges after the landing, so it must see its target too, also where nothing says that this is CI.
+  const names = ['CI', 'GITEA_ACTIONS', 'GITHUB_ACTIONS', 'PADDOCK_APPROVAL_STAGE'];
+  const saved = names.map((k) => [k, process.env[k]]);
+  try {
+    for (const k of names) delete process.env[k];
+    assert.equal((await said())[0].severity, 'warn');
+    process.env.PADDOCK_APPROVAL_STAGE = 'landing';
+    const landing = await said();
+    assert.deepEqual(landing.map((f) => [f.severity, f.unwaivable]), [['error', true]]);
+    assert.match(landing[0].fix, /once `git fetch origin main` works/);
+  } finally {
+    for (const [k, v] of saved) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
   // The older format at the base is not a missing target: a warning with its own fix even in CI.
   assert.equal(isCi({ CI: 'true' }), true);
   assert.equal(isCi({ CI: 'false' }), false);
   assert.equal(isCi({ GITEA_ACTIONS: 'true' }), true);
   assert.equal(isCi({}), false);
+  assert.equal(hasTheLastWord({ PADDOCK_APPROVAL_STAGE: 'landing' }), true);
+  assert.equal(hasTheLastWord({ PADDOCK_APPROVAL_STAGE: 'branch-push' }), false);
+  assert.equal(hasTheLastWord({}), false);
 });
 
 test('allow list growth: a base in the older format says so with its own fix', async () => {

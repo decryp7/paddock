@@ -4,6 +4,12 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The landing judges everything that CI leaves to it (roadmap 1855)
+
+- A push to main runs the row `conformance`, unless the push check of `./dev land` passed it on the same commit. Only this Mac knows whether an entry of a list that only shrinks ever stood on main.
+- At a landing and at a push to main a base that can't be read is an error with its next step, not a warning, and the base is always origin/main: `PADDOCK_BASE_REF`,
+  `PADDOCK_PLAN_SELECTION` and `CI` in the shell change nothing there.
+
 ### The developer tool: a clock that runs out is no answer (roadmap 1855)
 
 - `./dev sccache`: whether the compile server is there is asked for 5 s, not for 0.3 s. When that can't be told, no second server is started, and the build runs without the cache and says why.

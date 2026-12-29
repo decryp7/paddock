@@ -377,7 +377,7 @@ pub fn liveness_findings(ctx: &Ctx) -> LivenessRun {
     if (whole_run || baseline_in_scope) && !entries.is_empty() && !ctx.is_in_memory() {
         match growth(ctx.root(), &ctx.base_ref(), &entries) {
             Growth::Unmeasured(why) => out.push(baseline::unmeasured_finding(
-                ctx.in_ci(),
+                ctx.must_see_its_target(),
                 "C53",
                 53,
                 LIVENESS_BASELINE,

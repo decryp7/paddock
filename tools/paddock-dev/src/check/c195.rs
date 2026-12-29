@@ -97,7 +97,7 @@ impl Check for C195 {
         if !ctx.is_in_memory() && baseline::is_work_tree(ctx.root()) {
             let of = |t: &str| parse_allow(t).ok();
             match baseline::growth(ctx.root(), &ctx.base_ref(), ALLOW_FILE, &current, &of, &growth_key, None) {
-                Growth::Unmeasured(why) => findings.push(baseline::unmeasured_finding(ctx.in_ci(), "C195", RULE, ALLOW_FILE, "the exception list", &why)),
+                Growth::Unmeasured(why) => findings.push(baseline::unmeasured_finding(ctx.must_see_its_target(), "C195", RULE, ALLOW_FILE, "the exception list", &why)),
                 Growth::Added { added: 0, .. } => findings.extend(growth_approval::stale_finding(ctx, "C195", RULE)),
                 Growth::Added { base, added, fresh, .. } => match growth_approval::standing(ctx, "C195", &fresh, &Reverts::NeedTheUser) {
                     Standing::Approved => {}

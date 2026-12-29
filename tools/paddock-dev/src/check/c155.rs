@@ -255,7 +255,7 @@ impl C155 {
         let exact = |k: &String| k.clone();
         match baseline::growth(ctx.root(), &ctx.base_ref(), w.contract, &current, &entries_of, &exact, None) {
             Growth::Unmeasured(why) => out.push(baseline::unmeasured_finding(
-                ctx.in_ci(),
+                ctx.must_see_its_target(),
                 "C155",
                 RULE,
                 w.contract,
@@ -379,7 +379,7 @@ fn register_growth(ctx: &Ctx, register: &OsRemovals) -> Option<Finding> {
     };
     match baseline::growth(ctx.root(), &ctx.base_ref(), APPROVALS, &current, &entries_of, &exact, None) {
         Growth::Unmeasured(why) => Some(baseline::unmeasured_finding(
-            ctx.in_ci(),
+            ctx.must_see_its_target(),
             "C155",
             RULE,
             APPROVALS,

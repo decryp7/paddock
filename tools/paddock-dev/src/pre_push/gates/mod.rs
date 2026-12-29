@@ -203,7 +203,7 @@ pub struct Facts {
     pub tree_exe: Option<String>,
     /// The run is the member gate of `./dev merge check --gates` (`--member-gate`): the repository-wide audits run too.
     pub member_gate: bool,
-    /// The run is the push check of `./dev land` (`--set land`): what lacks the user's approval stops it.
+    /// The run is the push check of `./dev land` (`--set land`) or a push to main: what lacks the user's approval stops it.
     pub landing: bool,
     /// Where each workspace builds when the caller sets no `CARGO_TARGET_DIR`.
     pub builds: BuildsIn,

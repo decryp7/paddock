@@ -335,7 +335,14 @@ impl AllowList {
             None => k,
         };
         match baseline::growth_following(ctx.root(), &ctx.base_ref(), file, &current, &entries_of, &exact, None, Some(&rekey)) {
-            Growth::Unmeasured(why) => vec![baseline::unmeasured_finding(ctx.in_ci(), id, rule, file, "the allow list", &why)],
+            Growth::Unmeasured(why) => vec![baseline::unmeasured_finding(
+                ctx.must_see_its_target(),
+                id,
+                rule,
+                file,
+                "the allow list",
+                &why,
+            )],
             Growth::Added { added: 0, .. } => growth_approval::stale_finding(ctx, id, rule).into_iter().collect(),
             Growth::Added { base, added, fresh, .. } => {
                 let rows = |text: &str| parse(text, file).ok().map(|e| e.into_iter().map(Entry::into_row).collect());

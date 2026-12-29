@@ -35,8 +35,15 @@ const READS: &[&str] = &[
     "secrets",
     "unresolved-imports",
 ];
-/// What CI does not run for a push to main.
-const MAIN: &[&str] = &["commit-lint", "lockfile crates", "member-audits", "merge-check", "port-claims"];
+/// What CI does not run for a push to main, and what it leaves a part of to the landing (`conformance`).
+const MAIN: &[&str] = &[
+    "commit-lint",
+    "conformance",
+    "lockfile crates",
+    "member-audits",
+    "merge-check",
+    "port-claims",
+];
 
 fn full_without(left_out: &[&str]) -> Vec<&'static str> {
     FULL.iter().copied().filter(|r| !left_out.contains(r)).collect()

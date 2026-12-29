@@ -216,16 +216,23 @@ pub fn is_ci(get: &dyn Fn(&str) -> Option<String>) -> bool {
         .any(|k| get(k).is_some_and(|v| !v.is_empty() && !v.eq_ignore_ascii_case("false") && v != "0"))
 }
 
+/// Whether this run has the last word on what a landing brings: the landing's push check and a push to main say so themselves
+/// ([`super::growth_approval::STAGE_ENV`]); CI only names its ref. Nothing is left to a later check then, whatever other variables are set.
+pub fn has_the_last_word(get: &dyn Fn(&str) -> Option<String>) -> bool {
+    get(super::growth_approval::STAGE_ENV).is_some_and(|s| paddock_approvals::Stage::parse(&s) == Some(paddock_approvals::Stage::Landing))
+}
+
 const FETCH_FIX: &str =
     "Fetch the target branch (`git fetch origin main`, full history), or set PADDOCK_BASE_REF to the ref to compare with.";
+const NO_PASS: &str = "A gate that cannot see its target does not pass (ADR 0089). At a landing and at a push to main the base is always origin/main: once `git fetch origin main` works, start it again.";
 const UNREADABLE_FIX: &str = "The clone lacks the file version at the merge base (a blob:none checkout): run `./dev ci old-versions --base <the base>` after the checkout, or use a clone with full history.";
 const PARSE_FIX: &str = "The list at the base is in an older format (an entry without a `site`), so growth cannot be measured against it; nothing to fix here: it is measured once the new format is on the base branch.";
 
-/// The finding for a growth check that could not measure: a warning with the next step, except that in CI (`ci`) a target that cannot be
-/// resolved is a not-measured error no waiver covers (ADR 0089: not measured never passes; a blocking baseline must not turn into a
-/// warning because the target ref is missing). `what` names the list (`the baseline`). The fix follows the typed reason, never its text.
-pub fn unmeasured_finding(ci: bool, id: &str, rule: u32, file: &str, what: &str, why: &Unmeasured) -> Finding {
-    if ci && matches!(why, Unmeasured::NoBase(_) | Unmeasured::BaselineUnreadable(_)) {
+/// The finding for a growth check that could not measure: a warning with the next step, except that where the run must see its target
+/// (`must`: [`super::Ctx::must_see_its_target`]) one that cannot be resolved is a not-measured error no waiver covers (ADR 0089: not measured
+/// never passes; a blocking baseline must not turn into a warning because the target ref is missing). `what` names the list (`the baseline`). The fix follows the typed reason, never its text.
+pub fn unmeasured_finding(must: bool, id: &str, rule: u32, file: &str, what: &str, why: &Unmeasured) -> Finding {
+    if must && matches!(why, Unmeasured::NoBase(_) | Unmeasured::BaselineUnreadable(_)) {
         let (cause, fix) = if matches!(why, Unmeasured::NoBase(_)) {
             ("the target ref is not usable", FETCH_FIX)
         } else {
@@ -240,7 +247,7 @@ pub fn unmeasured_finding(ci: bool, id: &str, rule: u32, file: &str, what: &str,
                 "not measured: {what}'s shrink-only rule cannot be checked, {cause}: {}",
                 why.reason()
             ),
-            format!("{fix} A gate that cannot see its target does not pass (ADR 0089)."),
+            format!("{fix} {NO_PASS}"),
         )
         .unwaivable()
         .with_outcome(super::outcome::Outcome::NotMeasured)

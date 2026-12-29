@@ -1047,6 +1047,59 @@ fn the_landing_check_records_the_generators_goldens_checked_and_the_push_to_main
     );
 }
 
+/// CI leaves to the landing whether an entry ever stood on main, so a push to main runs `conformance`, unless a record of the landing's own
+/// strictness holds it. There and in the landing's push check the row is told that it has the last word and that the base is origin/main,
+/// whatever the caller's shell says.
+#[test]
+fn conformance_runs_at_a_push_to_main_as_the_last_word_unless_the_landing_check_passed_it() {
+    let (_d, r, _one, _two) = repo();
+    let both = clean_fixture(&r);
+    let (one, head) = both.split_once(' ').unwrap();
+    let mut vars = paddock_testkit::env_lock();
+    vars.set("PADDOCK_BASE_REF", "HEAD");
+    vars.set("PADDOCK_PLAN_SELECTION", "{}");
+    let mut landable = fake(None, Err("no run"));
+    landable.landing = Landing::Landable;
+    let run = |a: &PrePushArgs, stdin: &str| {
+        let gates = standin_dev();
+        let rep = command_in(a, &r, stdin, &landable, crate::local_sccache::Lazy::off(), Some(&gates)).unwrap();
+        let told = gates.told.lock().unwrap().iter().find(|(id, _)| id == "conformance").cloned();
+        (told.map(|(_, env)| env), rep)
+    };
+    let env = |of: &[(&str, &str)]| -> Vec<(String, String)> { of.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+    let last_word = env(&[("PADDOCK_APPROVAL_STAGE", "landing"), ("PADDOCK_BASE_REF", "origin/main")]);
+    let hook = || PrePushArgs {
+        root: Some(r.clone()),
+        ..args()
+    };
+    let (main, branch) = (
+        format!("refs/heads/x {head} refs/heads/main {one}\n"),
+        format!("refs/heads/x {head} refs/heads/x {}\n", "0".repeat(40)),
+    );
+    let ignored = "not used here: PADDOCK_BASE_REF, PADDOCK_PLAN_SELECTION.";
+
+    let (told, rep) = run(&hook(), &main);
+    assert_eq!(told, Some(last_word.clone()), "{}", rep.text);
+    assert!(rep.text.contains(ignored), "{}", rep.text);
+    // The control: a branch's push is no landing, and it keeps the base that it was given.
+    let (told, rep) = run(&hook(), &branch);
+    assert_eq!(told, Some(env(&[("PADDOCK_APPROVAL_STAGE", "branch-push")])), "{}", rep.text);
+    assert!(!rep.text.contains(ignored), "{}", rep.text);
+    let (told, rep) = run(&hook(), &main);
+    assert!(told.is_some(), "the branch's own record doesn't hold it: {}", rep.text);
+
+    let land = PrePushArgs {
+        refs_from_stdin: false,
+        set: Some(crate::pre_push::train_split::RowSet::Land),
+        ..hook()
+    };
+    let (told, rep) = run(&land, "");
+    assert_eq!((told, rep.exit), (Some(last_word), Exit::Ok), "{}", rep.text);
+    assert!(rep.text.contains(ignored), "{}", rep.text);
+    let (told, rep) = run(&hook(), &main);
+    assert_eq!(told, None, "the landing's record holds it: {}", rep.text);
+}
+
 /// A generator main finds due that the record did not check is run, one the record checked is skipped, and a due list that could not be
 /// told is run (ER-33).
 #[test]
@@ -1061,6 +1114,19 @@ fn goldens_stands_only_for_the_generators_the_record_checked() {
     assert!(!reuse.rows_for(&Ok(vec!["g1".into(), "g2".into()])).contains(&"goldens".to_string()));
     assert!(!reuse.rows_for(&Err("not told".into())).contains(&"goldens".to_string()));
     assert!(reuse.rows_for(&Err("not told".into())).contains(&"member-audits".to_string()));
+    // `conformance` stands only when that run judged as a landing does.
+    for (stage, stands) in [
+        (None, false),
+        (Some(paddock_approvals::Stage::BranchPush), false),
+        (Some(paddock_approvals::Stage::Landing), true),
+    ] {
+        let with = known::Reusable {
+            rows: vec!["conformance".into()],
+            stage,
+            ..reuse.clone()
+        };
+        assert_eq!(with.rows_for(&Ok(vec![])).len(), usize::from(stands), "{stage:?}");
+    }
     let none = known::Reusable { generators: None, ..reuse };
     assert!(
         !none.rows_for(&Ok(vec![])).contains(&"goldens".to_string()),

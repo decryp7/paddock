@@ -71,7 +71,9 @@ use crate::worktree::git::{Folder, Repo};
 use clap::Args;
 use exec::{Kind, RealExec, Row, RunOpts, run_all_detailed};
 use gates::{Change, Facts};
-use paddock_ci_config::settings::{PADDOCK_ACCEPT_NOT_MEASURED, PADDOCK_GATE_WATCHDOG, PADDOCK_PREPUSH_WORKTREES};
+use paddock_ci_config::settings::{
+    PADDOCK_ACCEPT_NOT_MEASURED, PADDOCK_BASE_REF, PADDOCK_GATE_WATCHDOG, PADDOCK_PLAN_SELECTION, PADDOCK_PREPUSH_WORKTREES,
+};
 use paddock_cli::{CliError, Exit, Report};
 use paddock_env::{There, there, winpath};
 use paddock_repo_graph::GitHistory;
@@ -583,7 +585,14 @@ fn command_in(
     };
     let root = root.to_path_buf();
     // The hook's GIT_DIR names the pushing worktree; the gates run in another (crate::git_env).
-    let env: HashMap<String, String> = crate::git_env::without(&paddock_env::vars().collect());
+    let mut env: HashMap<String, String> = crate::git_env::without(&paddock_env::vars().collect());
+    // Nobody judges after the landing: what the caller's shell says about the base, or about a part of the checks, doesn't count there.
+    let judges_the_landing = matches!(shape, push_shape::Shape::Main) || args.rows() == train_split::RowSet::Land;
+    let mut taken_away = Vec::new();
+    if judges_the_landing {
+        taken_away.extend([PADDOCK_BASE_REF, PADDOCK_PLAN_SELECTION].map(|v| v.name));
+        taken_away.retain(|v| env.remove(*v).is_some());
+    }
     let accept = accepted_ids(&args.accept_not_measured, &env);
     let stop = crate::stop_signals::stop_flag();
     let state = state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), &root);
@@ -638,6 +647,12 @@ fn command_in(
     }
     let (change, mut notes, extra) = discover(&root, &base, &args.files, &pushed)?;
     notes.insert(0, format!("base: {base} ({base_why})"));
+    if !taken_away.is_empty() {
+        notes.push(format!(
+            "set in the environment and not used here: {}. A landing is judged whole and against origin/main",
+            taken_away.join(", ")
+        ));
+    }
     // A person's run says when pushes do not run this gate at all (a missing, lefthook's or a foreign hook).
     if !args.refs_from_stdin
         && let Some(w) = crate::hook::install::pre_push_warning(&crate::input_hash::Real, &root)
@@ -764,7 +779,7 @@ fn command_in(
         node_env_problem(cfg!(windows) && work != root, &|p| crate::look::text(&work.join(p)))
     };
     facts.member_gate = args.member_gate;
-    facts.landing = args.rows() == train_split::RowSet::Land;
+    facts.landing = judges_the_landing;
     facts.tree_exe = args.tree_tool.as_ref().map(|p| p.display().to_string());
     if let Some(t) = &facts.tree_exe {
         notes.push(format!(
@@ -857,7 +872,7 @@ fn command_in(
                 ));
             }
             notes.push(
-                "push to main: only the rows CI does not run for their reach run here (text-audits, goldens, member-audits when CI plans no paddock-dev), measured from main's old tip (user decision 550); this run leaves no pass record".into(),
+                "push to main: only the rows CI does not run for their reach run here (text-audits, goldens, member-audits when CI plans no paddock-dev) and conformance, which judges what CI leaves to the landing, measured from main's old tip (user decision 550); this run leaves no pass record".into(),
             );
         } else if matches!(shape, push_shape::Shape::Developer) {
             (planned, _) = push_shape::skip_for_developer(planned);

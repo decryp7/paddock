@@ -1,6 +1,7 @@
 // Extracted from gates.rs (user decision 417): one file per gate row, so a row changes in one place.
 use super::super::skip::{SkipReason, Untouched};
 use super::{Facts, Gate, Planned, dev_run, gate, strs};
+use paddock_ci_config::settings::PADDOCK_BASE_REF;
 use serde_json::Value;
 
 /// Conformance's npm install is not usable: the row did not look (exit 6), which is not a finding in the change.
@@ -13,11 +14,16 @@ pub(super) fn conformance_not_ready(id: &str, facts: &Facts) -> Option<Planned> 
 }
 
 /// Where this run is for the approvals ([`paddock_approvals::Stage`]): a developer's push is a branch push, the member gate of
-/// `./dev merge check --gates` is the member gate, and `./dev land`'s push check is the landing. The rows that judge approvals (the Rust conformance checks and C100) read it from
+/// `./dev merge check --gates` is the member gate, and `./dev land`'s push check and a push to main are the landing. There the base is
+/// origin/main and nothing else, because nobody judges after it. The rows that judge approvals (the Rust conformance checks and C100) read it from
 /// the environment ([`crate::check::growth_approval::STAGE_ENV`]); a caller that sets nothing (CI) gets landing, the strictest.
 pub(super) fn approval_stage_env(facts: &Facts) -> Vec<(String, String)> {
     let stage = facts.approval_stage();
-    vec![(crate::check::growth_approval::STAGE_ENV.to_string(), stage.name().to_string())]
+    let mut env = vec![(crate::check::growth_approval::STAGE_ENV.to_string(), stage.name().to_string())];
+    if stage == paddock_approvals::Stage::Landing {
+        env.push((PADDOCK_BASE_REF.name.to_string(), "origin/main".to_string()));
+    }
+    env
 }
 
 /// The conformance row runs on every push, whatever changed and whatever the plan says (ER-41, user 2026-11-14): its checks read

@@ -1244,7 +1244,14 @@ fn judge_list(ctx: &Ctx, not_held: &[&str]) -> Vec<Finding> {
 
 /// The base could not be compared with.
 fn unmeasured(ctx: &Ctx, why: &Unmeasured) -> Finding {
-    unmeasured_finding(ctx.in_ci(), "C202", RULE, CONFIG, "the list of modules that are not held", why)
+    unmeasured_finding(
+        ctx.must_see_its_target(),
+        "C202",
+        RULE,
+        CONFIG,
+        "the list of modules that are not held",
+        why,
+    )
 }
 
 /// Where the module `name` that `rel` declares lies, without the end `.rs` or `/`.

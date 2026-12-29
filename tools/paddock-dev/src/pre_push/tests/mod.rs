@@ -217,6 +217,9 @@ fn plan_with_text_audit() -> serde_json::Value {
     p
 }
 
+/// A gate and what it was told in its environment.
+type Told = (String, Vec<(String, String)>);
+
 #[derive(Default)]
 struct Fake {
     no_tools: Vec<String>,
@@ -233,6 +236,8 @@ struct Fake {
     dev_program: Option<String>,
     /// The limits every gate was started with.
     limits: Mutex<Vec<(String, Limits)>>,
+    /// What each gate that ran was told in its environment.
+    told: Mutex<Vec<Told>>,
     /// Decision 356: the entry's readiness step answers through this executor when set: the ids it reports as not ready. Each call
     /// records how many rows had run before it.
     not_ready: Option<Vec<String>>,
@@ -275,6 +280,7 @@ impl Exec for Fake {
     }
     fn run(&self, g: &Gate, limits: Limits) -> Result<Done, String> {
         self.limits.lock().unwrap().push((g.id.clone(), limits));
+        self.told.lock().unwrap().push((g.id.clone(), g.env.clone()));
         self.ran.lock().unwrap().push(g.id.clone());
         assert!(!self.panics.contains(&g.id), "a runner bug");
         if self.unstartable.contains(&g.id) {

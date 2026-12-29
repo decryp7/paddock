@@ -218,8 +218,8 @@ fn parse_history(text: &str) -> Result<Vec<Commit>, String> {
 }
 
 /// The commits that were main's newest, as this clone's reflog of `target` has them.
-fn main_steps(git: &Git<'_>, target: &str, in_ci: bool) -> Result<Main, String> {
-    if in_ci {
+fn main_steps(git: &Git<'_>, target: &str, left_to_the_landing: bool) -> Result<Main, String> {
+    if left_to_the_landing {
         return Ok(Main::LeftToTheLanding);
     }
     let unread =
@@ -437,7 +437,7 @@ pub fn comes_back(ctx: &Ctx, list: &List<'_>, added: &[String]) -> Back {
         let target = ctx.base_ref();
         let base = crate::base_ref::compare_base(ctx.root(), &target).map_err(|e| format!("{}: {}", e.command, e.why.trim()))?;
         let head = git.known_commit("HEAD")?;
-        let main = main_steps(&git, &target, ctx.in_ci())?;
+        let main = main_steps(&git, &target, ctx.leaves_main_to_the_landing())?;
         let look = Look {
             git,
             list,

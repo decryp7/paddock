@@ -110,6 +110,7 @@ pub struct Ctx<'a> {
     scope: Option<String>,
     today: String,
     ci: bool,
+    last_word: bool,
     main_run: bool,
     stage: paddock_approvals::Stage,
     workflows: OnceCell<Rc<Vec<util::workflows::Workflow>>>,
@@ -138,6 +139,7 @@ impl<'a> Ctx<'a> {
             scope,
             today,
             ci: false,
+            last_word: false,
             main_run: false,
             stage: paddock_approvals::Stage::Landing,
             workflows: OnceCell::new(),
@@ -149,6 +151,12 @@ impl<'a> Ctx<'a> {
     /// Marks the run a CI run: a growth check whose target ref cannot be seen is then a not-measured error ([`baseline::unmeasured_finding`]).
     pub fn with_ci(mut self, ci: bool) -> Ctx<'a> {
         self.ci = ci;
+        self
+    }
+
+    /// Marks the run as the one that judges what lands ([`baseline::has_the_last_word`]).
+    pub fn with_last_word(mut self, last_word: bool) -> Ctx<'a> {
+        self.last_word = last_word;
         self
     }
 
@@ -175,9 +183,14 @@ impl<'a> Ctx<'a> {
         self.stage
     }
 
-    /// Whether this is a CI run.
-    pub fn in_ci(&self) -> bool {
-        self.ci
+    /// Whether a target that can't be seen fails the run: in CI and where nobody judges after it.
+    pub fn must_see_its_target(&self) -> bool {
+        self.ci || self.last_word
+    }
+
+    /// Whether what stood on main before is left to the landing: a CI machine's clone doesn't have it.
+    pub fn leaves_main_to_the_landing(&self) -> bool {
+        self.ci && !self.last_word
     }
 
     /// The files git tracks, which the run looks at: the checks read this list, so a file a machine adds to its checkout and git ignores
@@ -514,8 +527,9 @@ pub struct RunOptions {
     pub today: String,
     /// The ref baselines are compared with (tests pin it); `None` reads `PADDOCK_BASE_REF`, then `origin/main`.
     pub base_ref: Option<String>,
-    /// Whether this is a CI run (`None` reads `CI`, `GITEA_ACTIONS` and `GITHUB_ACTIONS`): a target that cannot be seen is then a
-    /// not-measured error, not a warning ([`baseline::unmeasured_finding`]). Tests pin it.
+    /// Whether this is a CI run (`None` reads the environment: `CI`, `GITEA_ACTIONS`, `GITHUB_ACTIONS`, and whether the run has the last word,
+    /// [`baseline::has_the_last_word`]): a target that cannot be seen is then a not-measured error, not a warning
+    /// ([`baseline::unmeasured_finding`]). Tests pin it.
     pub ci: Option<bool>,
     /// Whether this is the main role's run, as the caller read it with `ci_runs::role` ([`Ctx::main_run`]): a NEW- rule placeholder is
     /// then an error (C31). Tests pin it.
@@ -736,6 +750,7 @@ pub fn run_checks_in_at(
         opts.today.clone(),
     )
     .with_ci(opts.ci.unwrap_or_else(|| baseline::is_ci(&|k| std::env::var(k).ok())))
+    .with_last_word(opts.ci.is_none() && baseline::has_the_last_word(&|k| std::env::var(k).ok()))
     .with_main_run(opts.main_run)
     .with_stage(stage);
     let mut findings: Vec<Finding> = Vec::new();

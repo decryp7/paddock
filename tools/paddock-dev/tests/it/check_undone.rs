@@ -355,6 +355,48 @@ fn a_list_with_a_merge_driver_is_judged_with_it_in_a_clone_that_has_none_set() {
     assert!(!ok && said.contains("the allow list grew"), "{said}");
 }
 
+/// The landing has the last word: it judges what stood on main itself, also where the shell says that this is CI, and a base that can't be
+/// read stops it. CI only names its ref, and leaves the first to the landing.
+#[test]
+fn the_landing_leaves_nothing_to_a_later_check() {
+    let d = repo();
+    let run = |set: &[(&str, &str)]| {
+        let mut c = crate::dev_bin::command();
+        c.args(["conformance", "--app", "paddock", "--only", "C173", "--root", "."])
+            .current_dir(d.path());
+        for v in [
+            "CI",
+            "GITEA_ACTIONS",
+            "GITHUB_ACTIONS",
+            "PADDOCK_APPROVAL_STAGE",
+            "PADDOCK_APPROVAL_STAGE_FROM_REF",
+        ] {
+            c.env_remove(v);
+        }
+        c.env("PADDOCK_BASE_REF", "main").envs(set.iter().copied());
+        let out = c.output().unwrap();
+        (
+            out.status.success(),
+            format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
+        )
+    };
+    let (ci, landing) = (("CI", "true"), ("PADDOCK_APPROVAL_STAGE", "landing"));
+    revert(d.path(), &["brief"]);
+    let (ok, said) = run(&[ci, ("PADDOCK_APPROVAL_STAGE_FROM_REF", "refs/heads/undo")]);
+    assert!(ok && said.contains("the landing judges that"), "{said}");
+    let (ok, said) = run(&[ci, landing]);
+    assert!(!ok && said.contains("never stood on main"), "{said}");
+
+    let nobody = ("PADDOCK_BASE_REF", "nobody");
+    let (ok, said) = run(&[nobody, ("PADDOCK_APPROVAL_STAGE", "branch-push")]);
+    assert!(ok && said.contains("is not enforced here"), "{said}");
+    let (ok, said) = run(&[nobody, landing]);
+    assert!(
+        !ok && said.contains("not measured:") && said.contains("once `git fetch origin main` works"),
+        "{said}"
+    );
+}
+
 /// A side branch that added a script and took it out again left the list as it was. Git's short history leaves such a branch out.
 #[test]
 fn a_commit_of_a_side_branch_that_left_the_list_as_it_was_can_be_undone() {
