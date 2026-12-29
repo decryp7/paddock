@@ -24,14 +24,20 @@ const SECRET: &str = "seven-bells-and-a-gale";
 
 /// The shell of the hooks; on Windows the one of Git, with its programs.
 fn shell() -> TestCommand {
-    if !cfg!(windows) {
-        return TestCommand::new("sh");
+    if cfg!(windows) {
+        gits("usr/bin/sh.exe")
+    } else {
+        TestCommand::new("sh")
     }
+}
+
+/// A shell in the folder of Git for Windows.
+fn gits(shell: &str) -> TestCommand {
     let out = TestCommand::new("git").arg("--exec-path").output().unwrap();
     let exec = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-    let bin = exec.ancestors().nth(3).unwrap().join("usr").join("bin");
-    let mut sh = TestCommand::new(bin.join("sh.exe"));
-    sh.path_first(&bin);
+    let git = exec.ancestors().nth(3).unwrap();
+    let mut sh = TestCommand::new(git.join(shell));
+    sh.path_first(&git.join("usr").join("bin"));
     sh
 }
 
@@ -121,7 +127,10 @@ impl Rig {
 
     /// The same, when the session did `first` and has these variables.
     fn hook_from(&self, first: &str, env: impl Fn(&mut TestCommand), input: &str) -> TestChild {
-        let mut sh = self::shell();
+        self.hook_in(self::shell(), first, env, input)
+    }
+
+    fn hook_in(&self, mut sh: TestCommand, first: &str, env: impl Fn(&mut TestCommand), input: &str) -> TestChild {
         crate::dev_bin::harden(&mut sh).args(["-c", &format!("{first}{LINE}")]);
         env(self.in_session(&mut sh));
         self.heard(&mut sh, input)
@@ -306,6 +315,17 @@ fn a_watcher_ends_with_its_shell_and_with_its_session() {
     rig.logged("ends: the session is gone");
 }
 
+/// `bin\\bash.exe` of Git for Windows is a program that starts the real shell and waits for it. The harness may take that one.
+#[cfg(windows)]
+#[test]
+fn a_watcher_ends_with_the_starter_of_its_shell() {
+    let rig = Rig::new();
+    let mut starter = rig.hook_in(gits("bin/bash.exe"), "", |_| (), &input("Stop", ""));
+    rig.logged("begins to watch");
+    starter.kill().unwrap();
+    rig.logged("ends: the harness ended the hook");
+}
+
 /// `./dev` may build for minutes first, and the harness may end the hook meanwhile.
 #[test]
 fn a_watcher_whose_shell_is_gone_before_it_looks_does_not_begin() {
@@ -488,7 +508,8 @@ fn an_esc_and_a_failed_turn_are_noted_at_once() {
         .as_secs();
     let earlier = (now - 3_600).to_string();
     let mut dev = crate::dev_bin::command();
-    rig.in_session(dev.args(["next", "hook", "--at", &earlier]));
+    let shell = std::process::id().to_string();
+    rig.in_session(dev.args(["next", "hook", "--at", &earlier, "--shell", &shell]));
     let esc = input("Interrupt", r#", "source": "user""#);
     said(rig.heard(&mut dev, &esc)).is(0, "");
     // The watcher would see a pause only at its next look.

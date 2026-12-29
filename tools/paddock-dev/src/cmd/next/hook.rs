@@ -91,6 +91,10 @@ fn answer(io: &mut Io<'_>) -> Result<(), String> {
 
 /// The words that wake the session; `None`: there is no reason to.
 fn hear(args: Args) -> Result<Option<String>, String> {
+    // Without it the watcher would judge a shell of its own, and not hear when the real one is gone.
+    let shell = args.shell;
+    let shell =
+        shell.ok_or("the hook's line doesn't name its shell, so it is an older one. Next: get the new line with `./dev next settings`")?;
     let heard = heard(&input()?)?;
     let env: HashMap<String, String> = crate::process_env::vars().collect();
     let own = session(&env)?;
@@ -124,11 +128,7 @@ fn hear(args: Args) -> Result<Option<String>, String> {
         log("the hook gave no time that can be read, so the order of the hooks is not known");
     }
     let real = Real {
-        before: between(
-            own.process,
-            args.shell.unwrap_or_else(std::process::id),
-            at.unwrap_or_else(now_secs),
-        ),
+        before: between(own.process, shell, at.unwrap_or_else(now_secs)),
         end: TurnEnd {
             at: at.unwrap_or_else(now_secs),
             helpers: helping.clone().unwrap_or(Fact::HasNone),
@@ -155,6 +155,12 @@ fn hear(args: Args) -> Result<Option<String>, String> {
         }
         return Ok(None);
     }
+    let chain = real.before.is().into_iter().flatten().map(ToString::to_string).collect::<Vec<_>>();
+    log(&format!(
+        "the hook's shell and what is above it, up to the session {}: {}",
+        real.own.process.pid,
+        chain.join(", ")
+    ));
     Ok(claim(&real, &ask).then(|| watch(&folder, me, &real)).flatten())
 }
 
@@ -165,7 +171,7 @@ struct Real<'a> {
     env: HashMap<String, String>,
     repo: Repo,
     /// The programs that would tell the session, as [`between`] says.
-    before: Option<Vec<ProcessId>>,
+    before: Fact<Vec<ProcessId>>,
     end: TurnEnd,
     log: &'a dyn Fn(&str),
     under_way: RefCell<Option<UnderWay>>,
@@ -198,7 +204,11 @@ impl World for Real<'_> {
     }
 
     fn hook(&self) -> Fact<bool> {
-        self.before.as_deref().map_or(Fact::Is(false), all_run)
+        match &self.before {
+            Fact::Is(them) => all_run(them),
+            Fact::HasNone => Fact::Is(false),
+            Fact::NotKnown(why) => Fact::NotKnown(why),
+        }
     }
 
     fn begin(&self, last: Settings) {

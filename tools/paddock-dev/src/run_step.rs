@@ -178,7 +178,7 @@ mod tests {
     #[test]
     fn a_test_waits_for_room_only_when_it_asks() {
         let passed = paddock_run::room::PASSED_VAR;
-        let own = around_of(Path::new("/x"));
+        let own = around_of(Path::new("state"));
         assert_eq!(settings(&HashMap::new(), &own).get(passed).map(String::as_str), Some("1"));
         let asks = HashMap::from([(passed.to_string(), String::new())]);
         assert_eq!(settings(&asks, &own).get(passed).map(String::as_str), Some(""));
@@ -194,7 +194,7 @@ mod tests {
     /// Neither without a home in its environment nor with the person's own.
     #[test]
     fn a_step_of_a_test_never_finds_the_settings_of_a_person() {
-        let state = Path::new("/x");
+        let state = Path::new("state");
         for env in [HashMap::new(), crate::process_env::vars().collect()] {
             let given = settings(&env, &around_of(state));
             for name in ["HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME"] {

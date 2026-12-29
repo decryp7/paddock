@@ -159,26 +159,31 @@ fn process(id: ProcessId) -> Process {
 /// The hook's shell and the programs between it and the session `of`: when one of them is gone, nobody hears this one any more. `shell` is the
 /// number that the shell gave for itself at `at`: from below, the way up to it can't be followed on Windows, where Git's shell leaves gaps.
 ///
-/// `None`: the shell is gone already, for example because `./dev` built for minutes before.
-pub fn between(of: Process, shell: u32, at: i64) -> Option<Vec<ProcessId>> {
-    let first = ProcessId::of(shell)?;
-    // Somebody else has its number by now: he began after the shell wrote it down. The two clocks may differ by a moment.
-    if i64::try_from(first.started().as_micros() / 1_000_000).is_ok_and(|began| began > at + 2) {
-        return None;
+/// `HasNone`: the shell is gone already, for example because `./dev` built for minutes before, or somebody else has its number by now.
+pub fn between(of: Process, shell: u32, at: i64) -> Fact<Vec<ProcessId>> {
+    const UNREAD: &str = "the system doesn't say whether the hook's shell still runs";
+    // The shell began before it wrote its number down, so before the end of that second.
+    match ProcessId::recorded_presence(shell, at.saturating_mul(1_000).saturating_add(999)) {
+        Presence::Running => {}
+        Presence::Gone => return Fact::HasNone,
+        Presence::Unknown => return Fact::NotKnown(UNREAD),
     }
+    let Some(first) = ProcessId::of(shell) else {
+        return Fact::NotKnown(UNREAD);
+    };
     let table = snapshot();
     let mut found = vec![first];
     let mut from = shell;
     while let Some(parent) = parent_of(&table, from) {
         if parent == of.pid {
-            return Some(found);
+            return Fact::Is(found);
         }
         found.extend(identity(&table, parent));
         from = parent;
     }
     // The session is none of them, so nobody knows which ones matter but the first.
     found.truncate(1);
-    Some(found)
+    Fact::Is(found)
 }
 
 /// Whether all of `them` still run.
@@ -194,11 +199,24 @@ pub fn all_run(them: &[ProcessId]) -> Fact<bool> {
     unsure.map_or(Fact::Is(true), Fact::NotKnown)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A number is given out again. Whoever began after the shell wrote its own down is not the shell.
+    #[test]
+    fn a_number_that_somebody_else_has_by_now_is_not_the_shell() {
+        let own = std::process::id();
+        let me = ProcessId::of(own).unwrap();
+        let began = i64::try_from(me.started().as_micros() / 1_000_000).unwrap();
+        // The session is none of its parents.
+        let nobody = Process { pid: u32::MAX, started: 1 };
+        assert_eq!(between(nobody, own, began), Fact::Is(vec![me]));
+        assert_eq!(between(nobody, own, began - 10), Fact::HasNone);
+    }
+
     /// The harness may have begun something that all sessions share, so only the question itself is ended.
+    #[cfg(unix)]
     #[test]
     fn a_late_list_ends_the_question_and_nothing_below_it() {
         let dir = tempfile::tempdir().unwrap();
