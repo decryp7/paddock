@@ -14,11 +14,11 @@ use super::seen;
 use super::warnings;
 use crate::ci_runs::client::{ArtifactInfo, Client, JobTimes, ListedJob, TimedJob};
 use crate::ci_runs::infra::{Classifier, Fault};
-use crate::ci_runs::job_record::{ARTIFACT_PREFIX, MAX_ARTIFACT_BYTES, artifact_name, record_step_ran, slug, steps_in_log};
+use crate::ci_runs::job_record::{ARTIFACT_PREFIX, MAX_ARTIFACT_BYTES, record_step_ran, slug, steps_in_log};
 use crate::ci_runs::{
     logfind,
     step::looks::{Blinds, blinds},
-    step_log::{FirstError, StepSpan, exit_line, first_error, not_measured, step_lines},
+    step_log::{self, FirstError, StepSpan, exit_line, first_error, not_measured, script_group, step_lines},
 };
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
@@ -215,14 +215,14 @@ pub fn lines(c: &mut Client<'_>, run: u64, wanted: &[String], around: Result<Opt
 /// The programs of a job, or why there are none to show.
 type Programs = Result<JobPrograms, String>;
 
-/// What a run sent to the server, asked once: the first page of its artifacts, and which attempt it is at.
+/// What a run sent to the server, asked once: the list of its artifacts, and which attempt it is at.
 struct Sent {
     listed: Result<Vec<ArtifactInfo>, String>,
     attempt: Result<u64, String>,
 }
 
 fn sent(c: &mut Client<'_>, run: u64) -> Sent {
-    let listed = c.all_run_artifacts(run).map(Option::unwrap_or_default);
+    let listed = c.all_run_artifacts(run).and_then(|l| l.ok_or_else(|| "the server has none".into()));
     let attempt = c.run(run).map(|r| r.map_or(1, |r| r.run_attempt.max(1)));
     Sent {
         listed: listed.map_err(|e| format!("the list of what the run sent cannot be read: {e}")),
@@ -232,31 +232,21 @@ fn sent(c: &mut Client<'_>, run: u64) -> Sent {
 
 /// The program records of `jobs`, each from the newest attempt's artifact.
 fn records(c: &mut Client<'_>, run: u64, sent: &Sent, jobs: &[&TimedJob]) -> Vec<Programs> {
-    // A job that is not on the first page is asked for by name.
     let listed = match &sent.listed {
         Ok(listed) => listed,
         Err(why) => return jobs.iter().map(|_| Err(why.clone())).collect(),
     };
-    // per-item: only a job without an artifact in the list is asked for, and the server has no request for several
     let found = jobs
         .iter()
         .map(|j| {
             let prefix = format!("{ARTIFACT_PREFIX}-{}-a", slug(&j.name));
             let tried = |name: &str| name.strip_prefix(&prefix).and_then(|n| n.parse::<u64>().ok());
-            let newest = listed.iter().filter(|a| tried(&a.name).is_some()).max_by_key(|a| tried(&a.name));
-            match newest {
-                Some(a) => Ok(Some(a.clone())),
-                None => {
-                    let name = artifact_name(&j.name, sent.attempt.clone()?);
-                    Ok(c.run_artifacts(run, &name)?.unwrap_or_default().pop())
-                }
-            }
+            listed.iter().filter(|a| tried(&a.name).is_some()).max_by_key(|a| tried(&a.name))
         })
-        .collect::<Vec<Result<_, String>>>();
+        .collect::<Vec<Option<&ArtifactInfo>>>();
     // The server took none, from a cancelled job for one: then its steps are in its log.
     let without: BTreeMap<u64, &TimedJob> = std::iter::zip(jobs, &found)
-        // conformance: dropped-error — the job's own answer below is this error
-        .filter(|(j, a)| matches!(a, Ok(None)) && j.outcome != JobOutcome::Unfinished)
+        .filter(|(j, a)| a.is_none() && j.outcome != JobOutcome::Unfinished)
         .map(|(j, _)| (j.id, *j))
         .collect();
     let ids: Vec<u64> = without.keys().copied().collect();
@@ -283,7 +273,7 @@ fn records(c: &mut Client<'_>, run: u64, sent: &Sent, jobs: &[&TimedJob]) -> Vec
     // per-item: an artifact is one download, and the server has no request for several
     std::iter::zip(jobs, found)
         .map(|(j, found)| {
-            let Some(a) = found? else {
+            let Some(a) = found else {
                 let unfinished = || Err("it still runs: its record comes when it ends".into());
                 return in_log.remove(&j.id).unwrap_or_else(unfinished);
             };
@@ -311,6 +301,14 @@ pub fn programs_of(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(V
         .collect();
     let sent = sent(c, run);
     let found = records(c, run, &sent, &of);
+    // One that asks for the programs and gets none of any job has no answer.
+    if !found.is_empty() && found.iter().all(Result::is_err) {
+        let why = of
+            .iter()
+            .zip(&found)
+            .filter_map(|(j, p)| Some(format!("{}: {}", j.name, p.as_ref().err()?)));
+        return Err(Looked::at([(); 0], "job record", "job records").without(why).none("program"));
+    }
     let (mut text, mut rows) = (Vec::new(), Vec::new());
     for (j, p) in of.iter().zip(&found) {
         text.push(j.name.clone());
@@ -379,10 +377,15 @@ pub fn warnings_of(c: &mut Client<'_>, run: u64, wanted: &[String], helpers: &[S
     if !without.is_empty() {
         let sent = sent(c, run);
         for (j, p) in without.iter().zip(records(c, run, &sent, &without)) {
-            // conformance: dropped-error — the summary names a job that is not here as not measured
-            if let Ok(Measured::Value(ms)) = p.map(|p| p.compile_ms()) {
-                compiled.insert(j.name.clone(), ms);
+            let ms = match p.map(|p| p.compile_ms()) {
+                Ok(Measured::Value(ms)) => Ok(ms),
+                Ok(Measured::Not(why)) => Err(why.as_str().to_string()),
+                Err(why) => Err(why),
+            };
+            if let Err(why) = &ms {
+                unread.push(format!("{}: what it compiled: {why}", j.name));
             }
+            compiled.insert(j.name.clone(), ms);
         }
     }
     let text = warnings::text(&found, &places, &compiled, &looked);
@@ -731,13 +734,14 @@ pub(super) fn machines_at_red(asked: &Asked, red: &[RedJob]) -> Vec<(Vec<String>
     let micros = |ms: Option<f64>| ms.map(|ms| (ms * 1000.0) as Micros);
     let on: Vec<JobOn<'_>> = that_ran(&asked.jobs)
         .into_iter()
-        .filter_map(|j| {
-            Some(JobOn {
-                job: &j.name,
-                machine: j.runner.as_deref(),
-                ran: (micros(j.start), micros(j.end)),
-                record: asked.records.get(&j.id)?.as_ref().map_err(String::as_str),
-            })
+        .map(|j| JobOn {
+            job: &j.name,
+            machine: j.runner.as_deref(),
+            ran: (micros(j.start), micros(j.end)),
+            record: asked
+                .records
+                .get(&j.id)
+                .map_or(Err("its record was not read"), |r| r.as_ref().map_err(String::as_str)),
         })
         .collect();
     red.iter().map(|j| machines::at_red(&on, &j.name, &j.red_at)).collect()
@@ -880,14 +884,9 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
 fn script_of(log: &str, step: &StepSpan) -> Option<String> {
     let lines = step_lines(log, step)?;
     let left = exit_line(&lines)?;
-    let at = lines[..left].iter().rposition(|l| l.trim_start().starts_with("::group::Run "))?;
-    let first = lines[at].trim_start().strip_prefix("::group::Run ")?;
-    // The script ends where the runner names its shell; without that line, what follows is not known to be script.
-    let after = &lines[at + 1..];
-    let script = after
-        .iter()
-        .position(|l| l.starts_with("shell: "))
-        .map_or(&after[..0], |end| &after[..end]);
+    let group = script_group(&lines[..left])?;
+    let first = lines[group.at].trim_start().strip_prefix(step_log::SCRIPT)?;
+    let script = group.shell.map_or(&[][..], |shell| &lines[group.at + 1..shell]);
     std::iter::once(first)
         .chain(script.iter().map(String::as_str))
         .map(str::trim)

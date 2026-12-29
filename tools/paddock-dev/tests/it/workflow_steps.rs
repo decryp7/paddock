@@ -469,3 +469,46 @@ fn no_workflow_or_action_sets_the_clock_mark_of_a_test() {
     assert!(read > 20, "only {read} files of .gitea were read");
     assert!(seen.is_empty(), "these set the tests' clock mark: {seen:?}");
 }
+
+/// What is wrong with the jobs of `text` that bear the name of the job that makes a run's page. The readers of a run leave out the job of that name
+/// ([`paddock_dev::ci_runs::client::PAGE_JOB`]): a test job called so could fail and nobody would see it, and a page that fails must not make its
+/// run red.
+fn page_job_faults(file: &str, text: &str) -> Vec<String> {
+    use paddock_dev::ci_runs::client::PAGE_JOB;
+    let doc = parse(text);
+    let jobs = doc["jobs"].as_hash().into_iter().flatten();
+    jobs.filter_map(|(id, job)| {
+        let id = id.as_str().unwrap_or_default();
+        let name = job["name"].as_str().unwrap_or(id);
+        let page = name == PAGE_JOB && id == "run-page" && job["continue-on-error"].as_bool() == Some(true);
+        let named = name.contains(PAGE_JOB) || id == "run-page";
+        (named && !page).then(|| {
+            format!(
+                "{file}: job {id}: only the job `run-page` with `continue-on-error: true` is named {PAGE_JOB:?}, and it has no other name"
+            )
+        })
+    })
+    .collect()
+}
+
+#[test]
+fn only_the_job_that_makes_the_page_bears_its_name_and_it_makes_no_run_red() {
+    let of = |id: &str, name: &str, optional: &str| {
+        let text = format!("jobs:\n  {id}:\n    name: {name}\n{optional}    runs-on: ubuntu-latest\n    steps: []\n");
+        page_job_faults("a.yml", &text).len()
+    };
+    let optional = "    continue-on-error: true\n";
+    assert_eq!((of("run-page", "run page", optional), of("ui", "ui", "")), (0, 0));
+    for (id, name, optional) in [
+        ("run-page", "run page", ""),
+        ("run-page", "run page", "    continue-on-error: ${{ true }}\n"),
+        ("run-page", "the page", optional),
+        ("ui", "run page", optional),
+        ("ui", "run page (linux)", optional),
+        ("ui", "x / run page", optional),
+    ] {
+        assert_eq!(of(id, name, optional), 1, "{id}, {name}, {optional:?}");
+    }
+    let faults: Vec<String> = workflows().iter().flat_map(|(file, text)| page_job_faults(file, text)).collect();
+    assert!(faults.is_empty(), "{faults:#?}");
+}

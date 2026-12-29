@@ -1,7 +1,9 @@
 // ci-runs-reader: the tests serve an invented run through the one Gitea reader; no pass/fail verdict on a commit
 //! `runs log` on one invented run: a red job with a program record, a green one, a cancelled one and a skipped one.
 
-use super::log::{Follow, Landing, Stopped, errors, follow, landing, lines, programs_of, red_jobs, warnings_of};
+use super::log::{
+    Asked, Follow, Landing, Stopped, errors, follow, landing, lines, machines_at_red, programs_of, red_jobs, red_of, warnings_of,
+};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::job_record::{StepsArgs, WriteArgs, steps_for, write_for};
 use crate::ci_runs::testutil::{Fake, zip_of_all};
@@ -12,6 +14,7 @@ use paddock_run::programs::{
     Title, Unread, Used, Version, Work,
 };
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 
 const SERVER: &str = "https://gitea.invalid";
 const API: &str = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
@@ -82,12 +85,20 @@ fn red_run() -> Fake {
         &[("record.json", own.to_string().as_bytes()), (&file_name(), record(None).as_bytes())],
         true,
     );
-    f.json(
-        &format!("{API}/runs/{RUN}/artifacts"),
-        json!({"artifacts": [{"id": 90, "name": "job-record-crate-linux-a1", "expired": false}]}),
+    f.artifact(
+        &format!("{API}/runs/{RUN}"),
+        json!({"id": 90, "name": "job-record-crate-linux-a1", "expired": false}),
     );
     f.zip(&format!("{API}/artifacts/90/zip"), zip);
     f
+}
+
+/// The green job "docs" has a record on the list, so that whoever reads it can be seen.
+fn docs_sent_a_record(f: &mut Fake) {
+    f.artifact(
+        &format!("{API}/runs/{RUN}"),
+        json!({"id": 91, "name": "job-record-docs-a1", "expired": false}),
+    );
 }
 
 /// The server's list of failed jobs, of earlier runs: the run, the job's name and its log.
@@ -258,6 +269,17 @@ fn the_script_shown_is_the_one_that_failed_and_not_a_neighbours() {
     assert_eq!(shown(&mut f, &log).as_deref(), Some("cargo build --locked"));
     let log = log.replace("##[error]Process completed with exit code 101.", "the runner was stopped");
     assert_eq!(shown(&mut f, &log), None);
+}
+
+/// A command can print a group that begins as the runner's does. Only the runner's names its shell.
+#[test]
+fn the_script_shown_is_the_runners_and_not_a_group_that_the_command_printed() {
+    let mut f = red_run();
+    let own = "::group::Run cargo build --locked\n2026-12-23T10:00:55.1000000Z cargo build --locked\n2026-12-23T10:00:55.2000000Z shell: bash {0}\n\
+        2026-12-23T10:00:55.3000000Z ::endgroup::\n2026-12-23T10:00:56.0000000Z ::group::Run of the tests\n2026-12-23T10:00:57.0000000Z ::endgroup::";
+    f.log(1, &RED_LOG.replace("::group::Run cargo build --locked", own));
+    let (_, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
+    assert!(text.contains("its script begins with: cargo build --locked"), "{text}");
 }
 
 /// Many scripts begin with a comment or with `set`: the command is the first line that does something.
@@ -615,6 +637,7 @@ fn a_test_that_passed_at_its_second_try_is_named_with_what_it_said() {
     .map(|l| format!("2026-12-23T10:01:00.0000000Z {l}\n"))
     .concat();
     f.log(1, &log);
+    docs_sent_a_record(&mut f);
     let (value, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
     let want = "\
         \x20 flaky test: shop::it network::a_refused_connection\n\
@@ -622,7 +645,7 @@ fn a_test_that_passed_at_its_second_try_is_named_with_what_it_said() {
         \x20   127.0.0.1 did not answer in time. Check the server and port, then try again.\n\
         \x20 the machines from 10:00:54 to 10:01:00 UTC, while the test ran and failed:\n\
         \x20   a-runner (this job): not measured: there is no reading of it; a step of it without a reading for 1m11s\n\
-        \x20   not known of 1 jobs that ran then: docs: it sent no record, and its record step did not run\n\
+        \x20   not known of 1 jobs that ran then: docs: its record is gone from the server\n\
         \x20 OUT OF MEMORY: the system ended 1 programs of this job\n\
         \x20 Build: failed";
     assert!(text.contains(want), "{text}");
@@ -632,17 +655,43 @@ fn a_test_that_passed_at_its_second_try_is_named_with_what_it_said() {
         json!(["shop::it network::a_refused_connection"])
     );
     assert_eq!(value["failed"][0]["failedTests"], json!([]));
-    let asked = |f: &Fake| f.requested().iter().any(|url| url.contains("job-record-docs"));
-    assert!(asked(&f), "the control of the test below");
+    assert!(
+        f.requested().iter().any(|url| url.contains("/artifacts/91/")),
+        "the control of the test below"
+    );
+}
+
+/// Whoever asks for the machines and has not read the records before is told so.
+#[test]
+fn a_record_that_nobody_read_is_named_beside_the_machines() {
+    let mut f = red_run();
+    let log = [
+        "    Starting 1 test across 1 binary",
+        "        FAIL [   2.000s] (1/1) shop::it cart::pays",
+        "     Summary [   2.000s] 1 test run: 0 passed, 1 failed, 0 skipped",
+        "error: test run failed",
+        "##[error]Process completed with exit code 100.",
+    ]
+    .map(|l| format!("2026-12-23T10:01:00.0000000Z {l}\n"))
+    .concat();
+    f.log(1, &log);
+    let mut c = client(&mut f);
+    let jobs = c.all_jobs(RUN).unwrap().unwrap();
+    let mut asked = Asked::of(&mut c, RUN, jobs, BTreeMap::new(), &[], None).unwrap();
+    let at = |asked: &Asked| format!("{:?}", machines_at_red(asked, &red_of(asked).red));
+    assert!(at(&asked).contains("docs: its record was not read"), "{}", at(&asked));
+    asked.read_records(&mut c, &BTreeSet::from([2]));
+    assert!(at(&asked).contains("docs: it sent no record"), "{}", at(&asked));
 }
 
 /// Every record of the run is read for the machines, which takes seconds, so only when a test failed.
 #[test]
 fn without_a_failed_test_no_record_is_read_for_the_machines() {
     let mut f = red_run();
+    docs_sent_a_record(&mut f);
     errors(&mut client(&mut f), RUN, &[]).unwrap();
     assert!(
-        !f.requested().iter().any(|url| url.contains("job-record-docs")),
+        !f.requested().iter().any(|url| url.contains("/artifacts/91/")),
         "{:?}",
         f.requested()
     );
@@ -741,10 +790,9 @@ fn a_red_job_whose_log_names_no_cause_says_that_and_where_its_log_is() {
 fn what_cannot_be_read_of_a_red_job_is_not_measured_and_never_left_out() {
     let mut f = red_run();
     f.forget_log(1);
-    f.remove_json(&format!("{API}/runs/{RUN}/artifacts"));
     f.json(
-        &format!("{API}/runs/{RUN}/artifacts?name=job-record-crate-linux-a1"),
-        json!({"artifacts": []}),
+        &format!("{API}/runs/{RUN}/artifacts?limit=50&page=1"),
+        json!({"total_count": 0, "artifacts": []}),
     );
     let (_, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
     assert!(text.contains("not measured: the server has no log of it"), "{text}");
@@ -865,7 +913,7 @@ fn the_steps_of_a_cancelled_job_are_read_from_its_log() {
         ),
     ] {
         f.log(3, &stamped(&log));
-        let (_, text) = programs_of(&mut client(&mut f), RUN, &wanted(&["crate (windows)"])).unwrap();
+        let text = programs_of(&mut client(&mut f), RUN, &wanted(&["crate (windows)"])).unwrap_err();
         assert!(text.contains(&format!("it sent no record, and {why}")), "{why}: {text}");
     }
     // A step the server lists as skipped wrote nothing, whatever the log says.
@@ -879,7 +927,7 @@ fn the_steps_of_a_cancelled_job_are_read_from_its_log() {
         )]}),
     );
     f.log(3, &log);
-    let (_, text) = programs_of(&mut client(&mut f), RUN, &wanted(&["crate (windows)"])).unwrap();
+    let text = programs_of(&mut client(&mut f), RUN, &wanted(&["crate (windows)"])).unwrap_err();
     assert!(text.contains("its record step did not run"), "{text}");
 }
 
@@ -1261,7 +1309,7 @@ fn a_run_says_its_warnings_once_the_dead_helper_first_with_what_compiling_cost()
     f.log(2, &format!("{at} ::warning::the build runs without the compile cache.\n"));
     let (_, text) = warnings_of(&mut client(&mut f), RUN, &[], &helpers).unwrap();
     assert!(
-        text.contains("the compile steps of these jobs took 1m11s; not read: 1 (docs)"),
+        text.contains("the compile steps of these jobs took 1m11s; not read: 1 (docs: it sent no record, and its record step did not run)"),
         "{text}"
     );
     f.log(1, "fine\n");
@@ -1412,16 +1460,37 @@ fn a_list_of_failed_jobs_that_is_there_already_is_not_asked_for_again() {
 /// The logs with the reason are read by then, so a server that no longer answers takes only the programs from the view.
 #[test]
 fn a_list_of_what_the_run_sent_that_cannot_be_read_leaves_the_reasons_in_the_view() {
-    let list = format!("{API}/runs/{RUN}/artifacts");
     let mut f = red_run();
-    f.remove_json(&list);
-    f.error(&list, "HTTP 502");
+    f.error(&format!("{API}/runs/{RUN}/artifacts?limit=50&page=1"), "HTTP 502");
     let (_, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
     assert!(text.contains("cannot find value `x` in this scope"), "{text}");
     let not = "not measured: the list of what the run sent cannot be read: HTTP 502";
     assert!(text.contains(&format!("  its programs are {not}")), "{text}");
-    let (_, text) = programs_of(&mut client(&mut f), RUN, &[]).unwrap();
-    assert_eq!(text.matches(&format!("  {not}")).count(), 3, "each job that ran: {text}");
+    // Asked for nothing but the programs, there is no answer: a script reads the exit code.
+    let why = programs_of(&mut client(&mut f), RUN, &[]).unwrap_err();
+    assert!(
+        why.starts_with("not measured whether there is any program: no job record was read; not read: 3 (crate"),
+        "{why}"
+    );
+    assert_eq!(
+        why.matches("the list of what the run sent cannot be read: HTTP 502").count(),
+        3,
+        "{why}"
+    );
+    // What compiling cost without a helper has its reason too.
+    f.log(
+        1,
+        "2026-12-23T10:00:05.0000000Z ::warning::the build runs without the compile cache.\n",
+    );
+    let (value, text) = warnings_of(&mut client(&mut f), RUN, &[], &["without the compile cache".into()]).unwrap();
+    let why = "crate (linux): the list of what the run sent cannot be read: HTTP 502";
+    assert!(text.contains(why), "{text}");
+    assert!(
+        value["notMeasured"]
+            .to_string()
+            .contains("crate (linux): what it compiled: the list"),
+        "{value}"
+    );
 }
 
 /// The attempt is asked only for a job whose record is not on the list.
@@ -1432,7 +1501,7 @@ fn a_run_that_does_not_say_its_attempt_still_shows_the_records_on_the_list() {
     f.remove_json(&of_run);
     f.error(&of_run, "HTTP 502");
     let (_, text) = programs_of(&mut client(&mut f), RUN, &["linux".into(), "docs".into()]).unwrap();
-    let not = "  not measured: which attempt the run is at cannot be read: HTTP 502";
+    let not = "  not measured: it sent no record, and which attempt the run is at cannot be read: HTTP 502";
     assert_eq!(text.matches(not).count(), 1, "only the job without a record on the list: {text}");
     let (_, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
     assert!(

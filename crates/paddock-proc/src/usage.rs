@@ -480,7 +480,8 @@ fn proportional(_pid: u32) -> Option<u64> {
 /// [`ProcessSource::children`], which read one pid each; [`ProcessSource::table`] reads the whole machine's process list
 /// and belongs to one-off work (ending a tree, leak checks), never to a per-tick path (ADR 0024 rule 4).
 pub trait ProcessSource {
-    /// What `pid` really uses (see [`process_memory`]); `None` when there is no such process.
+    /// What `pid` really uses (see [`process_memory`]), never 0; `None` when there is no such process, when it has ended and only waits to be
+    /// collected, or when it cannot be read.
     fn memory(&self, pid: u32) -> Option<u64>;
     /// The raw listing of the pids that name `pid` as their parent. Only a hint: a parent pid is just a number, and on Windows it
     /// outlives its process, so the list can hold the orphans of an earlier holder of the pid (ADR 0033; CI runs 6603, 7448, 9168).
@@ -599,7 +600,11 @@ fn scan_table() -> Table {
 
 impl ProcessSource for OsSource {
     fn memory(&self, pid: u32) -> Option<u64> {
-        proportional(pid).or_else(|| resident(pid))
+        // A program that has ended is listed until it is collected, with a size of 0. That is no reading: whatever runs holds some.
+        let holds = |bytes: &u64| *bytes > 0;
+        proportional(pid)
+            .filter(holds)
+            .or_else(|| resident(pid).filter(holds))
     }
 
     fn listed_children(&self, pid: u32) -> Vec<u32> {
@@ -663,7 +668,8 @@ pub const MAX_TREE: usize = 4096;
 /// identity (ADR 0033): a root whose pid now names another process counts nothing; a child counts only if it started no
 /// earlier than its parent, and a parent's children count only if the parent still held its pid after they were listed.
 pub fn tree_memory_from(source: &impl ProcessSource, root: ProcessId) -> u64 {
-    tree_fold(source, root, |p, _| source.memory(p)).unwrap_or(0)
+    // One whose memory cannot be read adds nothing, and hides nobody below it: that it runs is asked by its identity.
+    tree_fold(source, root, |p, _| Some(source.memory(p).unwrap_or(0))).unwrap_or(0)
 }
 
 /// The CPU time (user + system) of `root` and everything below it, reading one pid at a time through `source` and never
@@ -779,7 +785,8 @@ fn tree_fold<T: Saturating>(
 }
 
 /// What `pid` really uses, in bytes: PSS on Linux, the physical footprint on macOS, the private working set on Windows (the
-/// resident size if that cannot be read). `None` when there is no such process (or it is a thread id). Reads that pid only.
+/// resident size if that cannot be read). `None` when there is no such process, when it has ended and only waits to be collected, and for a
+/// thread id. Reads that pid only.
 pub fn process_memory(pid: u32) -> Option<u64> {
     OsSource::default().memory(pid)
 }
@@ -1493,6 +1500,32 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
         assert!(tree_memory(std::process::id()) > 0);
         assert_eq!(process_memory(u32::MAX - 1), None);
         assert_eq!(tree_memory(u32::MAX - 1), 0);
+    }
+
+    /// Roadmap 1704: a step that ended before the first look was recorded with "most memory 0 bytes", which nobody had read.
+    #[test]
+    fn a_program_that_ended_and_waits_to_be_collected_has_no_memory_to_read() {
+        let mut child = crate::command(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let id = ProcessId::of(child.id()).unwrap();
+        let begun = std::time::Instant::now();
+        while !crate::sys::root_ended(id) {
+            assert!(
+                begun.elapsed() < std::time::Duration::from_secs(600),
+                "it never ended"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let read = (
+            process_memory(id.pid()),
+            proportional(id.pid()),
+            resident(id.pid()),
+        );
+        child.wait().unwrap();
+        assert_eq!(read.0, None, "real memory and resident size: {read:?}");
     }
 
     /// A process source that counts what a tick reads: the tree is `pid -> (children, memory)`.

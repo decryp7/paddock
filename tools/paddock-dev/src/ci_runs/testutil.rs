@@ -14,6 +14,7 @@ pub struct Fake {
     errors: HashMap<String, String>,
     bytes: HashMap<String, Vec<u8>>,
     posts: Vec<String>,
+    artifacts: HashMap<String, Vec<Value>>,
 }
 
 impl Fake {
@@ -60,27 +61,10 @@ impl Fake {
                     serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap(),
                 );
             } else if let Some(id) = n.strip_prefix("artifacts-").and_then(|r| r.strip_suffix(".json")) {
-                // The list of a run's artifacts, served whether the reader asks for all or by name.
+                // What the recording holds is the whole list of its server: the older ones have the first 30 of up to 57.
                 let body: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-                f.json(&format!("{api}/runs/{id}/artifacts"), body.clone());
-                // By name, as the server filters: the plan job's `plan-record` and each artifact the recording lists (a job's `job-record-...`).
-                let named = |name: &str| {
-                    let of: Vec<&Value> = body["artifacts"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|a| a["name"].as_str() == Some(name))
-                        .collect();
-                    serde_json::json!({"total_count": of.len(), "artifacts": of})
-                };
-                f.json(&format!("{api}/runs/{id}/artifacts?name=plan-record"), named("plan-record"));
-                for name in body["artifacts"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|a| a["name"].as_str())
-                {
-                    f.json(&format!("{api}/runs/{id}/artifacts?name={name}"), named(name));
+                for a in body["artifacts"].as_array().unwrap() {
+                    f.artifact(&format!("{api}/runs/{id}"), a.clone());
                 }
             } else if let Some(id) = n.strip_prefix("artifact-").and_then(|r| r.strip_suffix(".zip.hex")) {
                 let zip = crate::ci_runs::record::unhex(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -119,6 +103,34 @@ impl Fake {
                 serde_json::json!({"total_count": body["total_count"], "jobs": part}),
             );
         }
+    }
+
+    /// The run at `of` (`<api>/runs/<id>`) has sent `artifact` too.
+    pub fn artifact(&mut self, of: &str, artifact: Value) {
+        self.artifacts.entry(of.to_string()).or_default().push(artifact);
+    }
+
+    /// The server's answer to a question for the artifacts of a run, by name or for all, in pages. One that sent none has an empty list.
+    fn artifact_page(&self, url: &str) -> Option<Value> {
+        let (of, query) = url.split_once("/artifacts?")?;
+        let value = |key: &str| query.split('&').find_map(|p| p.strip_prefix(key)?.strip_prefix('='));
+        let (limit, page): (usize, usize) = (value("limit")?.parse().ok()?, value("page")?.parse().ok()?);
+        let all = self.artifacts.get(of).into_iter().flatten();
+        let named: Vec<&Value> = all.filter(|a| value("name").is_none_or(|n| a["name"] == n)).collect();
+        let part: Vec<&&Value> = named.iter().skip((page - 1) * limit).take(limit).collect();
+        Some(serde_json::json!({"total_count": named.len(), "artifacts": part}))
+    }
+
+    /// The run at `of` (`<api>/runs/<id>`), whose jobs are there on one page, has the job that makes its page too, and it ended with `conclusion`.
+    pub fn page_job(&mut self, of: &str, conclusion: &str) {
+        let page = self.json.get_mut(&format!("{of}/jobs?limit=50&page=1")).expect("the run has jobs");
+        let at = "2026-12-30T10:00:00Z";
+        page["jobs"].as_array_mut().unwrap().push(serde_json::json!({
+            "id": 999_999, "name": crate::ci_runs::client::PAGE_JOB, "status": "completed", "conclusion": conclusion, "runner_id": 1,
+            "runner_name": "linux", "started_at": at, "completed_at": at,
+            "steps": [{"name": "Page", "number": 1, "status": "completed", "conclusion": conclusion, "started_at": at, "completed_at": at}],
+        }));
+        page["total_count"] = page["jobs"].as_array().unwrap().len().into();
     }
 
     /// Answer `url` with `body`.
@@ -249,9 +261,9 @@ pub fn zip_of_all(entries: &[(&str, &[u8])], deflate: bool) -> Vec<u8> {
 pub fn serve_record(f: &mut Fake, api: &str, id: u64, record: &crate::ci_runs::job_record::JobRecord) {
     use crate::ci_runs::job_record::{RECORD_FILE, artifact_name};
     let name = artifact_name(&record.job, record.attempt);
-    f.json(
-        &format!("{api}/runs/{}/artifacts?name={name}", record.run),
-        serde_json::json!({"total_count": 1, "artifacts": [{"id": id, "name": name, "expired": false}]}),
+    f.artifact(
+        &format!("{api}/runs/{}", record.run),
+        serde_json::json!({"id": id, "name": name, "expired": false}),
     );
     f.zip(
         &format!("{api}/artifacts/{id}/zip"),
@@ -263,9 +275,9 @@ pub fn serve_record(f: &mut Fake, api: &str, id: u64, record: &crate::ci_runs::j
 pub fn serve_results(f: &mut Fake, api: &str, run: u64, job: &str, id: u64, text: &str) {
     use crate::ci_runs::results::{RESULTS_FILE, artifact_name};
     let name = artifact_name(job, 1);
-    f.json(
-        &format!("{api}/runs/{run}/artifacts?name={name}"),
-        serde_json::json!({"total_count": 1, "artifacts": [{"id": id, "name": name, "expired": false}]}),
+    f.artifact(
+        &format!("{api}/runs/{run}"),
+        serde_json::json!({"id": id, "name": name, "expired": false}),
     );
     f.zip(&format!("{api}/artifacts/{id}/zip"), zip_of(RESULTS_FILE, text.as_bytes(), true));
 }
@@ -285,6 +297,7 @@ impl Http for Fake {
             .get(url)
             .cloned()
             .or(none)
+            .or_else(|| self.artifact_page(url))
             .ok_or_else(|| format!("curl exited with 22: The requested URL returned error: 404 ({url})"))
     }
 

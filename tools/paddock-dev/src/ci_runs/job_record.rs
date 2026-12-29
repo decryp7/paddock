@@ -935,7 +935,7 @@ mod tests {
         // expired
         let mut f = server_with(&r);
         f.json(
-            &format!("{API}/runs/77/artifacts?name={name}"),
+            &format!("{API}/runs/77/artifacts?name={name}&limit=50&page=1"),
             json!({"total_count": 1, "artifacts": [{"id": 5, "name": name, "expired": true}]}),
         );
         assert!(matches!(fetch(&mut client(&mut f), 77, 1, JOB), Found::Missing(_)));
@@ -964,7 +964,10 @@ mod tests {
         assert!(matches!(fetch(&mut client(&mut f), 77, 1, JOB), Found::Unreadable(_)));
         f.zip(&format!("{API}/artifacts/5/zip"), zip_of("other.json", b"{}", false));
         assert!(matches!(fetch(&mut client(&mut f), 77, 1, JOB), Found::Unreadable(_)));
-        f.error(&format!("{API}/runs/77/artifacts?name={name}"), "curl exited with 22: error: 500");
+        f.error(
+            &format!("{API}/runs/77/artifacts?name={name}&limit=50&page=1"),
+            "curl exited with 22: error: 500",
+        );
         assert!(matches!(fetch(&mut client(&mut f), 77, 1, JOB), Found::Unreadable(_)));
     }
 

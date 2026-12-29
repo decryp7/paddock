@@ -366,13 +366,15 @@ pub struct WholeJob {
     pub times: JobTimes,
 }
 
-/// The job that makes the page of its own run. It judges nothing of the code, and it still runs while it reads: every list of jobs leaves it out,
-/// so no verdict, timing or view counts it. Only the recorder sees it ([`Client::raw_jobs`]).
+/// The job that makes the page of its own run. It judges nothing of the code, and it still runs while it reads: a run's list of jobs leaves it
+/// out, and so do the lists of failed and of green jobs, so that no verdict and no view counts it. Its time is real all the same: the server's end
+/// of a run is this job's end, and [`Client::jobs_between`] keeps it, for the slot it held. The recorder keeps what the server wrote
+/// ([`Client::raw_jobs`]). A test over the workflows holds the name to that one job, which can't make its run red.
 pub const PAGE_JOB: &str = "run page";
 
-/// Whether `job`, as the server wrote it, is one of the run's own and not [`PAGE_JOB`].
-fn is_of_the_run(job: &Value) -> bool {
-    job["name"].as_str() != Some(PAGE_JOB)
+/// Whether the job `name` is [`PAGE_JOB`], also one of a called workflow.
+pub fn is_page_job(name: &str) -> bool {
+    crate::run_scope::strip_caller(name) == PAGE_JOB
 }
 
 /// The most pages one bulk read asks for together.
@@ -580,7 +582,12 @@ impl<'a> Client<'a> {
 
     fn jobs_as<T>(&mut self, run: u64, attempt: Option<u64>, form: impl Fn(&Value) -> T) -> Result<Option<Vec<T>>, String> {
         let raw = self.raw_jobs(run, attempt)?;
-        Ok(raw.map(|jobs| jobs.iter().filter(|j| is_of_the_run(j)).map(form).collect()))
+        Ok(raw.map(|jobs| {
+            jobs.iter()
+                .filter(|j| !is_page_job(j["name"].as_str().unwrap_or("")))
+                .map(form)
+                .collect()
+        }))
     }
 
     /// The head commit of a branch (`GET .../branches/<branch>`); `Ok(None)` when the branch is gone (404) or names no commit.
@@ -607,7 +614,7 @@ impl<'a> Client<'a> {
         }))
     }
 
-    /// The first line of a commit's message; `Ok(None)` when the server has no such commit (404). An answer without a message is an error, never
+    /// The first line of a commit's message as the server has it: raw text, that goes onto a page only through [`crate::shown::safe`]. `Ok(None)` when the server has no such commit (404). An answer without a message is an error, never
     /// an empty title.
     pub fn commit_title(&mut self, sha: &str) -> Result<Option<String>, String> {
         let url = self.commit_url(sha);
@@ -682,19 +689,24 @@ impl<'a> Client<'a> {
 
     /// The failed ones of them. The server itself leaves the others out, so weeks cost a few pages.
     pub fn failed_jobs_between(&mut self, from: i64, to: i64) -> Result<Vec<ListedJob>, String> {
-        self.listed("status=failure&", from, to)
+        self.of_the_runs("status=failure&", from, to)
     }
 
     /// The green ones of them.
     pub fn green_jobs_between(&mut self, from: i64, to: i64) -> Result<Vec<ListedJob>, String> {
-        self.listed("status=success&", from, to)
+        self.of_the_runs("status=success&", from, to)
+    }
+
+    fn of_the_runs(&mut self, query: &str, from: i64, to: i64) -> Result<Vec<ListedJob>, String> {
+        let mut jobs = self.listed(query, from, to)?;
+        jobs.retain(|j| !is_page_job(&j.times.name));
+        Ok(jobs)
     }
 
     fn listed(&mut self, query: &str, from: i64, to: i64) -> Result<Vec<ListedJob>, String> {
         let raw = self.window(&format!("jobs?{query}"), "jobs", false, from, to)?;
         Ok(raw
             .iter()
-            .filter(|j| is_of_the_run(j))
             .map(|j| ListedJob {
                 run: j["run_id"].as_u64().unwrap_or(0),
                 attempt: j["run_attempt"].as_u64().unwrap_or(1),
@@ -869,36 +881,39 @@ impl<'a> Client<'a> {
         numbers.into_iter().map(page).collect()
     }
 
-    /// The artifacts of a run named `name`; `Ok(None)` when the server has no such run (404).
+    /// The artifacts of a run named `name`, all of them or an error; `Ok(None)` when the server has no such run (404).
     pub fn run_artifacts(&mut self, run: u64, name: &str) -> Result<Option<Vec<ArtifactInfo>>, String> {
         self.artifact_list(run, Some(name))
     }
 
-    /// Every artifact of a run (the server's first page); `Ok(None)` when the server has no such run (404).
+    /// Every artifact of a run; `Ok(None)` when the server has no such run (404).
     pub fn all_run_artifacts(&mut self, run: u64) -> Result<Option<Vec<ArtifactInfo>>, String> {
         self.artifact_list(run, None)
     }
 
     fn artifact_list(&mut self, run: u64, name: Option<&str>) -> Result<Option<Vec<ArtifactInfo>>, String> {
-        let url = match name {
-            Some(n) => format!("{}/runs/{run}/artifacts?name={}", self.api(), encode_path(n)),
-            None => format!("{}/runs/{run}/artifacts", self.api()),
+        let raw = self.whole(&self.artifacts_of(run, name))?;
+        let artifact = |x: &Value| ArtifactInfo {
+            id: x["id"].as_u64().unwrap_or(0),
+            name: x["name"].as_str().unwrap_or("").to_string(),
+            expired: x["expired"].as_bool().unwrap_or(false),
         };
-        let body = self.retry(|c| c.http.get_json(&url, &c.token))?;
-        Ok(body.map(|b| {
-            b["artifacts"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .map(|x| ArtifactInfo {
-                            id: x["id"].as_u64().unwrap_or(0),
-                            name: x["name"].as_str().unwrap_or("").to_string(),
-                            expired: x["expired"].as_bool().unwrap_or(false),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        }))
+        Ok(raw.map(|list| list.iter().map(artifact).collect()))
+    }
+
+    /// [`Client::all_run_artifacts`] as the server wrote them, for the recorder.
+    pub(super) fn raw_artifacts(&mut self, run: u64) -> Result<Option<Vec<Value>>, String> {
+        self.whole(&self.artifacts_of(run, None))
+    }
+
+    fn artifacts_of(&self, run: u64, name: Option<&str>) -> List<'static> {
+        let name = name.map_or_else(String::new, |n| format!("name={}&", encode_path(n)));
+        List {
+            url: format!("{}/runs/{run}/artifacts?{name}", self.api()),
+            key: "artifacts",
+            newest_first: false,
+            window: None,
+        }
     }
 
     /// The zip of an artifact, at most `max_bytes`; `Ok(None)` when the server has none (404, or an expired one).
@@ -1268,15 +1283,45 @@ mod tests {
     }
 
     #[test]
-    fn the_list_of_all_jobs_leaves_out_the_one_that_makes_a_page() {
+    fn the_job_that_makes_a_page_is_no_failed_or_green_job_but_its_time_counts() {
         let mut f = Fake::default();
         let job = |id: u64, name: &str| json!({"id": id, "name": name, "run_id": 7, "created_at": "2026-12-30T10:00:00Z"});
-        let page = json!({"total_count": 2, "jobs": [job(1, "plan"), job(2, PAGE_JOB)]});
-        f.json(&format!("{REPO}/actions/jobs?limit=50&page=1"), page);
+        let page = json!({"total_count": 2, "jobs": [job(1, "plan"), job(2, "nightly / run page")]});
+        for query in ["", "status=failure&", "status=success&"] {
+            f.json(&format!("{REPO}/actions/jobs?{query}limit=50&page=1"), page.clone());
+        }
         let day = 86_400_000_000;
         let from = micros(&json!({"a": "2026-12-30T00:00:00Z"}), "a").unwrap();
         let ids = |jobs: Vec<ListedJob>| jobs.iter().map(|j| j.times.id).collect::<Vec<_>>();
-        assert_eq!(at(&mut f).jobs_between(from, from + day).map(ids), Ok(vec![1]));
+        assert_eq!(at(&mut f).jobs_between(from, from + day).map(ids), Ok(vec![1, 2]));
+        assert_eq!(at(&mut f).failed_jobs_between(from, from + day).map(ids), Ok(vec![1]));
+        assert_eq!(at(&mut f).green_jobs_between(from, from + day).map(ids), Ok(vec![1]));
+    }
+
+    /// Without a limit the server gives 30, and the 31st of run 13480 was never seen.
+    #[test]
+    fn what_a_run_sent_is_read_to_its_end_or_not_at_all() {
+        let of = format!("{REPO}/actions/runs/7");
+        let mut f = Fake::default();
+        for id in 1..=57 {
+            f.artifact(
+                &of,
+                json!({"id": id, "name": if id == 57 { "last" } else { "one" }, "expired": false}),
+            );
+        }
+        let all = at(&mut f).all_run_artifacts(7).unwrap().unwrap();
+        assert_eq!((all.len(), all[56].name.as_str()), (57, "last"));
+        assert_eq!(at(&mut f).raw_artifacts(7).unwrap().unwrap().len(), 57);
+        let named = |f: &mut Fake, n: &str| at(f).run_artifacts(7, n).map(|l| l.unwrap().len());
+        assert_eq!((named(&mut f, "one"), named(&mut f, "none")), (Ok(56), Ok(0)));
+        for cut in [
+            json!({"total_count": 1}),
+            json!({"total_count": 2, "artifacts": [{"id": 57, "name": "last"}]}),
+            json!({}),
+        ] {
+            f.json(&format!("{of}/artifacts?name=last&limit=50&page=1"), cut);
+            assert!(named(&mut f, "last").unwrap_err().contains("never as a whole"));
+        }
     }
 
     #[test]

@@ -286,7 +286,7 @@ fn about_text(a: &About) -> Option<String> {
 }
 
 /// The records of one job.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobPrograms {
     /// Its steps, by their start.
     pub steps: Vec<StepView>,
@@ -300,6 +300,23 @@ pub struct JobPrograms {
     pub out_of_memory: Option<String>,
     /// Why that is not known. It is a gap of the job and of none of its steps: these are measured without it.
     memory_unread: Option<String>,
+    /// The tools of the job with their versions, or why nobody knows them. One that is there and named no version has its own reason.
+    pub tools: Result<BTreeMap<String, Result<String, String>>, String>,
+}
+
+impl Default for JobPrograms {
+    /// A job of which nothing was recorded.
+    fn default() -> JobPrograms {
+        JobPrograms {
+            steps: Vec::new(),
+            about: None,
+            unrecorded: Vec::new(),
+            at_end: Vec::new(),
+            out_of_memory: None,
+            memory_unread: None,
+            tools: Err(reused::NO_TOOLS.into()),
+        }
+    }
 }
 
 /// The records in the zip of a job's artifact; the other files in it are left alone.
@@ -318,10 +335,12 @@ pub fn of_zip(zip: &[u8]) -> Result<JobPrograms, String> {
             out.memory_unread = Some(format!(
                 "whether the system ended programs of it because its memory was full: {why}"
             ));
+            out.tools = Err(why);
             None
         }
     };
     if let Some(m) = metrics {
+        out.tools = reused::tools(&m);
         out.out_of_memory = reused::out_of_memory(&m);
         out.at_end = [
             reused::named(&m, "tools", "tools"),
@@ -410,9 +429,7 @@ pub fn view(run: &RunRecord) -> JobPrograms {
         steps,
         about,
         unrecorded,
-        at_end: Vec::new(),
-        out_of_memory: None,
-        memory_unread: None,
+        ..JobPrograms::default()
     }
 }
 
@@ -665,6 +682,7 @@ mod unrecorded_tests {
     fn a_step_without_a_record_is_said_to_be_not_measured() {
         let zip = crate::ci_runs::testutil::zip_of("ci-3-1-parts/unrecorded-7-9.txt", b"Test the parts: no thread\nmore", false);
         let job = of_zip(&zip).unwrap();
+        assert!(job.tools.is_err(), "{:?}", job.tools);
         assert_eq!(
             job.unrecorded,
             [Gap::Unrecorded("a step is not recorded: Test the parts: no thread more".into())]

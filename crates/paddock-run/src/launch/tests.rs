@@ -293,6 +293,40 @@ fn a_look_with_an_unread_program_is_no_whole_measurement() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The look that finds the step's command ended reads no memory of it. Nothing was missed by that, and what earlier looks saw stays; without
+/// one, nobody knows the most memory, and it is not 0.
+#[test]
+fn the_memory_of_a_step_that_ended_before_the_first_look_was_not_read() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| Some("bash".to_string());
+    let root = id(10, 100);
+    let runs = row(root, None, 10, Some(0), 5);
+    let ended = TreeRow {
+        memory: None,
+        ..runs
+    };
+    for (before, want) in [(false, None), (true, Some(MIB))] {
+        let mut tree = Tree::new(root, a_step(), Program::of("bash", listed), &listed, &name);
+        if before {
+            look(&mut tree, 1, &[runs], 0);
+        }
+        look(&mut tree, 2, &[ended], 0);
+        let peak = tree.peak();
+        let rest = Rest {
+            left: &[],
+            outcome: Outcome::Released,
+            still: &[],
+        };
+        let (step, _) = tree.finish(5_000_000, 0, None, &good(), &rest);
+        let got = (peak, step.used.peak_bytes, step.looks.not_measured);
+        assert_eq!(
+            got,
+            (want, want.ok_or(Unread::Failed), 0),
+            "a look before: {before}"
+        );
+    }
+}
+
 /// What the last look missed and nobody confirmed gone has its end written with the step's, as one that could not be read.
 #[test]
 fn a_program_still_unaccounted_for_at_the_end_of_the_step_is_said_to_be_not_read() {

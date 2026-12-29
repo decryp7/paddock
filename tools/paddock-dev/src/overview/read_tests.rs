@@ -229,7 +229,6 @@ impl World {
                 "steps": [{"name": "Test", "status": "completed", "conclusion": "failure", "started_at": made, "completed_at": at(noon() - HOUR + 60_000_000)}],
             });
             f.json(&format!("{API}/runs/{run}/jobs?limit=50&page=1"), json!({"total_count": 1, "jobs": [job]}));
-            f.json(&format!("{API}/runs/{run}/artifacts"), json!({"artifacts": []}));
             f.log(run * 10, log);
         });
     }
