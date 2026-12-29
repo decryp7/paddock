@@ -19,4 +19,8 @@ runs:
         NAME: ${{ inputs.name }}
         PROFILE: ${{ inputs.profile }}
         FRESH: ${{ inputs.fresh }}
-      run: bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" host kept-clone "$NAME" "$PROFILE" "$FRESH"
+      run: |
+        [ "${RUNNER_OS:-}" != Linux ] || exit 0
+        args=(--name "$NAME" --profile "$PROFILE")
+        if [ "$FRESH" = true ]; then args+=(--fresh); fi
+        bash "${{ github.action_path }}/../../../dev" ci kept-clone "${args[@]}"

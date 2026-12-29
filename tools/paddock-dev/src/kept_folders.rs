@@ -55,6 +55,7 @@ pub fn worktree_key(root: &Path) -> String {
 /// Makes `dir` (and its parents) and gives it the owner record of a build folder that serves `worktree`; an existing record is only
 /// touched (its last use moves), so the folder keeps its creation time and owner.
 pub fn record_owner(dir: &Path, owner: &str, worktree: &Path) -> Result<(), String> {
+    crate::gm::hit(228);
     record_as(dir, Kind::Build, owner, worktree)
 }
 
@@ -64,6 +65,7 @@ fn record_as(dir: &Path, kind: Kind, owner: &str, worktree: &Path) -> Result<(),
         record::touch(dir);
         return Ok(());
     }
+    crate::gm::hit(229);
     let mut r = Record::new(kind, owner);
     r.link = key(worktree);
     record::write(dir, &r)
@@ -72,6 +74,7 @@ fn record_as(dir: &Path, kind: Kind, owner: &str, worktree: &Path) -> Result<(),
 /// Makes the agent scratch folder `dir` of `worktree` with its owner record ([`SCRATCH_OWNER`], kind scratch); an existing one is
 /// only touched.
 pub fn record_scratch(dir: &Path, worktree: &Path) -> Result<(), String> {
+    crate::gm::hit(230);
     record_as(dir, Kind::Scratch, SCRATCH_OWNER, worktree)
 }
 
@@ -100,6 +103,7 @@ pub const SCRATCH_MAX_AGE: Duration = paddock_throttle::capture::MAX_AGE;
 /// Whether a folder of this owner is scratch by declaration: no git proof, judged by its own use and never by its worktree's git
 /// state (roadmap 1116).
 pub fn declared_scratch(owner: &str) -> bool {
+    crate::gm::hit(231);
     owner == TEST_TMP_OWNER || owner == SCRATCH_OWNER
 }
 
@@ -131,14 +135,28 @@ fn test_tmp_capped(worktree: &Path, env: &dyn Fn(&str) -> Option<String>, max_le
         return Ok(None);
     }
     let targets = crate::places::dev_targets(worktree, env).map_err(|e| format!("no dev-targets folder for the test temp folder: {e}"))?;
+    crate::gm::hit(232);
     let resolved = |p: &Path| paddock_env::winpath::real(p).unwrap_or_else(|_| p.to_path_buf());
+    crate::gm::hit(233);
     let container = targets.join(TEST_TMP_CONTAINER);
-    if container.is_dir() && resolved(worktree).starts_with(resolved(&container)) {
+    crate::gm::hit(234);
+    if crate::gm::c(
+        235,
+        crate::gm::c(236, container.is_dir()) && crate::gm::c(237, resolved(worktree).starts_with(resolved(&container))),
+    ) {
+        crate::gm::hit(238);
         return Ok(None);
     }
     let dir = test_tmp_folder(&targets, worktree);
-    within_cap(&dir, max_len)?;
-    record_owner(&dir, TEST_TMP_OWNER, worktree)?;
+    crate::gm::hit(239);
+    if crate::gm::on(240) {
+        within_cap(&dir, max_len)?;
+    }
+    crate::gm::hit(241);
+    if crate::gm::on(242) {
+        record_owner(&dir, TEST_TMP_OWNER, worktree)?;
+    }
+    crate::gm::hit(243);
     Ok(Some(dir))
 }
 
@@ -151,6 +169,7 @@ fn within_cap(dir: &Path, max_len: usize) -> Result<(), String> {
             dir.as_os_str().len()
         ));
     }
+    crate::gm::hit(244);
     Ok(())
 }
 
@@ -165,13 +184,18 @@ pub struct RunTmp {
 impl RunTmp {
     /// The folder the run gets as `TMPDIR`.
     pub fn path(&self) -> &Path {
+        crate::gm::hit(245);
         &self.dir
     }
 }
 
 impl Drop for RunTmp {
     fn drop(&mut self) {
-        if let Err(why) = remove_run(&self.dir, self.lock.take()) {
+        crate::gm::hit(246);
+        if let Err(why) = remove_run(&self.dir, self.lock.take())
+            && crate::gm::c(247, true)
+        {
+            crate::gm::hit(248);
             eprintln!(
                 "::warning::the run's temp folder {} was not removed: {why}. Next: the next run of this worktree tries again.",
                 self.dir.display()
@@ -182,42 +206,67 @@ impl Drop for RunTmp {
 
 /// The lock file of the run folder `dir`.
 fn lock_of(dir: &Path) -> PathBuf {
+    crate::gm::hit(249);
     dir.with_extension("lock")
 }
 
 /// Removes a run's folder and then its lock file; `lock` is released in between (Windows cannot delete a held file).
 fn remove_run(dir: &Path, lock: Option<InstanceLock>) -> Result<(), String> {
+    crate::gm::hit(250);
     let parent = dir.parent().ok_or("it has no parent")?;
     // No home here: `parent` is the worktree's folder we derived, and a test's own HOME lies inside a run's folder below it.
+    crate::gm::hit(251);
     let remove = |p: &Path| crate::safe_remove::remove_under(parent, p, None);
-    if remove(dir).is_err() {
+    crate::gm::hit(252);
+    if crate::gm::c(253, remove(dir).is_err()) {
         // What a test left that denies the removal would keep the whole run folder.
-        crate::safe_remove::unlock(dir);
-        remove(dir).map_err(|e| e.to_string())?;
+        crate::gm::hit(254);
+        if crate::gm::on(255) {
+            crate::safe_remove::unlock(dir);
+        }
+        crate::gm::hit(256);
+        if crate::gm::on(257) {
+            remove(dir).map_err(|e| e.to_string())?;
+        }
     }
+    crate::gm::hit(258);
     drop(lock);
+    crate::gm::hit(259);
     remove(&lock_of(dir)).map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// A run folder's name: `r` and six hex digits (short: it is part of every socket path in `TMPDIR`).
 fn is_run_name(name: &str) -> bool {
-    name.len() == 7 && name.starts_with('r') && name.bytes().skip(1).all(|b| b.is_ascii_hexdigit())
+    crate::gm::hit(260);
+    name.len() == 7 && name.starts_with('r') && name.bytes().skip(1).all(|b| crate::gm::c(261, b.is_ascii_hexdigit()))
 }
 
 /// Removes what runs that were killed left under `parent`: each run folder whose lock nobody holds.
 fn sweep_runs(parent: &Path) {
-    let Ok(rd) = std::fs::read_dir(parent) else { return };
+    crate::gm::hit(262);
+    let Ok(rd) = std::fs::read_dir(parent) else {
+        crate::gm::hit(263);
+        return;
+    };
+    crate::gm::hit(264);
     for lock_file in rd.flatten().map(|e| e.path()) {
+        crate::gm::hit(265);
         let dir = lock_file.with_extension("");
-        let is_run =
-            lock_file.extension().is_some_and(|x| x == "lock") && dir.file_name().and_then(|n| n.to_str()).is_some_and(is_run_name);
-        if !is_run {
+        crate::gm::hit(266);
+        let is_run = crate::gm::c(267, lock_file.extension().is_some_and(|x| crate::gm::c(269, x == "lock")))
+            && crate::gm::c(268, dir.file_name().and_then(|n| n.to_str()).is_some_and(is_run_name));
+        crate::gm::hit(270);
+        if crate::gm::c(271, !is_run) {
+            crate::gm::hit(272);
             continue;
         }
         // per-item: one claim per run folder of this worktree (the live ones and the killed ones, a handful)
+        crate::gm::hit(273);
         if let Ok(Claim::Acquired(lock)) = InstanceLock::claim(&lock_file)
             && let Err(why) = remove_run(&dir, Some(lock))
+            && crate::gm::c(274, true)
         {
+            crate::gm::hit(275);
             eprintln!(
                 "::warning::the temp folder {} of a run that ended was not removed: {why}.",
                 dir.display()
@@ -230,36 +279,70 @@ fn sweep_runs(parent: &Path) {
 /// the worktree's folder ([`test_tmp_capped`] says when there is none), removed when the value is dropped (roadmap 1116). It first
 /// removes what killed runs of the worktree left.
 pub fn run_tmp(worktree: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Option<RunTmp>, String> {
+    crate::gm::hit(276);
     run_tmp_capped(worktree, env, TEST_TMP_MAX_LEN)
 }
 
 /// [`run_tmp`] with the folder's length cap given (a test's own folders are longer than a real dev-targets folder).
 fn run_tmp_capped(worktree: &Path, env: &dyn Fn(&str) -> Option<String>, max_len: usize) -> Result<Option<RunTmp>, String> {
+    crate::gm::hit(277);
     let Some(parent) = test_tmp_capped(worktree, env, max_len)? else {
+        crate::gm::hit(278);
         return Ok(None);
     };
-    sweep_runs(&parent);
+    crate::gm::hit(279);
+    if crate::gm::on(280) {
+        sweep_runs(&parent);
+    }
     static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    crate::gm::hit(281);
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos())
         ^ std::process::id().rotate_left(12);
+    crate::gm::hit(282);
     for _ in 0..16 {
+        crate::gm::hit(283);
         let n = seed.wrapping_add(MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_mul(0x9e37_79b9));
+        crate::gm::hit(284);
         let dir = parent.join(format!("r{:06x}", n & 0x00ff_ffff));
-        within_cap(&dir, max_len)?;
+        crate::gm::hit(285);
+        if crate::gm::on(286) {
+            within_cap(&dir, max_len)?;
+        }
         // The lock is taken before the folder exists, so no sweep ever sees a live run's folder without its held lock.
+        crate::gm::hit(287);
         let lock = match InstanceLock::claim(&lock_of(&dir)).map_err(|e| e.to_string())? {
-            Claim::Acquired(l) => Some(l),
-            Claim::Held => continue,
-            Claim::Unsupported => None,
+            Claim::Acquired(l) => {
+                crate::gm::hit(288);
+                Some(l)
+            }
+            Claim::Held => {
+                crate::gm::hit(289);
+                continue;
+            }
+            Claim::Unsupported => {
+                crate::gm::hit(290);
+                None
+            }
         };
+        crate::gm::hit(291);
         match std::fs::create_dir(&dir) {
-            Ok(()) => return Ok(Some(RunTmp { dir, lock })),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("cannot make {}: {e}", dir.display())),
+            Ok(()) => {
+                crate::gm::hit(292);
+                return Ok(Some(RunTmp { dir, lock }));
+            }
+            Err(e) if crate::gm::c(293, e.kind() == std::io::ErrorKind::AlreadyExists) => {
+                crate::gm::hit(294);
+                continue;
+            }
+            Err(e) => {
+                crate::gm::hit(295);
+                return Err(format!("cannot make {}: {e}", dir.display()));
+            }
         }
     }
+    crate::gm::hit(296);
     Err(format!("no free run folder name under {}", parent.display()))
 }
 

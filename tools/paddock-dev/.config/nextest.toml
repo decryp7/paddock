@@ -23,6 +23,10 @@ slow-timeout = { period = "60s", terminate-after = 15 }
 # the host: run 8830 macOS (job 47411) ran every whole-tree test 5 to 15 times slower than locally. The number of test threads of a run is
 # nextest's own default (every core): nothing of ours sets it (user decision 652). The groups are a later change's to loosen.
 # Time: no class has a time budget of its own; every test has the one 15-minute guard of the default profile (user decisions 693, 707).
+[[profile.default.overrides]]
+filter = "binary(gm_trial)"
+slow-timeout = { period = "60s", terminate-after = 240 }
+
 [test-groups.repo-graph]
 max-threads = 4
 

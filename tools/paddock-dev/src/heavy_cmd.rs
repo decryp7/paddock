@@ -74,6 +74,7 @@ pub fn command(a: &ThrottleArgs) -> Result<Report, CliError> {
     cmd.args(args);
     // WP-1 (fseventsd churn): the run's `TMPDIR` is its worktree's folder on the dev volume; a failure to make it is said, never silent (ER-27).
     // The folder is this run's own and goes with it (roadmap 1116).
+    crate::gm::hit(226);
     let tmp = crate::kept_folders::run_tmp(&root, &|k| env.get(k).cloned()).unwrap_or_else(|why| {
         eprintln!("::warning::dev throttle: {why}. Next: the run keeps this shell's TMPDIR; set PADDOCK_DEV_TARGETS or `git config paddock.worktreeRoot`.");
         None
@@ -93,6 +94,7 @@ pub fn command(a: &ThrottleArgs) -> Result<Report, CliError> {
         .status()
         .map_err(|e| CliError::failure(format!("dev throttle: cannot start {program}: {e}")))?;
     // The hold and the run's temp folder end with the command (and before `exit`, which runs no destructors).
+    crate::gm::hit(227);
     drop(tmp);
     drop(built);
     if status.success() {

@@ -1,0 +1,2972 @@
+[
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "cap_gen_check",
+"id": 1,
+"kind": "line",
+"line": 109,
+"what": "let out = gen_check::enforce(&s.roots, cap.unwrap_or(gen_check::CAP_BYTES), !apply, processes);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_with",
+"id": 2,
+"kind": "line",
+"line": 166,
+"what": "let probes = Probes { processes: &crate::worktree::procs::process_folders, open: &crate::worktree::procs::open_paths, };"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_with",
+"id": 3,
+"kind": "line",
+"line": 170,
+"what": "run_probed(a, env, note, before_remove, &probes)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "phase",
+"id": 4,
+"kind": "line",
+"line": 175,
+"what": "note(&format!(\"disk clean: phase {name} took {:.1} s\", since.elapsed().as_secs_f64()));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "phase",
+"id": 5,
+"kind": "line",
+"line": 176,
+"what": "*since = Instant::now();"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "context_of",
+"id": 6,
+"kind": "line",
+"line": 180,
+"what": "Context { now: crate::worktree::note::now_secs(), live_secs: s.live_secs, process_folders: processes.as_ref().ok().cloned(), }"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 7,
+"kind": "line",
+"line": 199,
+"what": "let seen = (probes.processes)();"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 8,
+"kind": "line",
+"line": 200,
+"what": "let open_seen: OnceCell<super::idle::OpenPaths> = OnceCell::new();"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 9,
+"kind": "line",
+"line": 201,
+"what": "let opened = || open_seen.get_or_init(|| (probes.open)()).clone();"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 10,
+"kind": "line",
+"line": 202,
+"what": "if a.apply && seen.is_err() { return Err( CliError::refused(\"The processes' current folders cannot be read here, so whether a folder is in use is not known.\").w"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 11,
+"kind": "if",
+"line": 202,
+"what": "a.apply && seen.is_err()"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 12,
+"kind": "operand",
+"line": 202,
+"what": "a.apply"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 13,
+"kind": "operand",
+"line": 202,
+"what": "seen.is_err()"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 14,
+"kind": "line",
+"line": 222,
+"what": "let mut since = Instant::now();"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 15,
+"kind": "line",
+"line": 225,
+"what": "phase(\"release locks\", &mut since, note);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 16,
+"kind": "call",
+"line": 225,
+"what": "phase(\"release locks\", &mut since, note);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 17,
+"kind": "line",
+"line": 226,
+"what": "let (capped, capped_text) = cap_gen_check(&s, a.apply, a.gen_check_cap, &seen, note);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 18,
+"kind": "line",
+"line": 228,
+"what": "phase(\"gen-check cap\", &mut since, note);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 19,
+"kind": "call",
+"line": 228,
+"what": "phase(\"gen-check cap\", &mut since, note);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 20,
+"kind": "line",
+"line": 229,
+"what": "let found = discover(&s);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 21,
+"kind": "line",
+"line": 231,
+"what": "let mut gone: Vec<PathBuf> = Vec::new();"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 22,
+"kind": "line",
+"line": 232,
+"what": "for f in &found { // The clock is read for every folder; what may go is looked at again, afresh, right before its removal. let ctx = context_of(&s, &seen); let "
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 23,
+"kind": "line",
+"line": 234,
+"what": "let ctx = context_of(&s, &seen);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 24,
+"kind": "line",
+"line": 239,
+"what": "if super::orphan::judge(&f.path, &s.roots, now, &opened).is_err() { continue; }"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 25,
+"kind": "if",
+"line": 239,
+"what": "super::orphan::judge(&f.path, &s.roots, now, &opened).is_err()"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 26,
+"kind": "line",
+"line": 272,
+"what": "if let Some(why) = refusal(f, state) { // Orphans and non-reclaimable states are the bulk: only the reclaimable-but-refused ones are worth a line. if state.recl"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 27,
+"kind": "if-let",
+"line": 272,
+"what": "let Some(why) = refusal(f, state)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 28,
+"kind": "line",
+"line": 285,
+"what": "let fresh = (probes.processes)();"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 29,
+"kind": "line",
+"line": 286,
+"what": "let ctx = context_of(&s, &fresh);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 30,
+"kind": "line",
+"line": 294,
+"what": "safe_remove::remove_with(&f.path, &s.roots, fresh).map(|_| bytes)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 31,
+"kind": "line",
+"line": 303,
+"what": "safe_remove::check_with(&f.path, &s.roots, seen.clone()).map(|_| bytes)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 32,
+"kind": "line",
+"line": 305,
+"what": "if result.is_ok() { gone.push(f.path.clone()); }"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 33,
+"kind": "if",
+"line": 305,
+"what": "result.is_ok()"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 34,
+"kind": "line",
+"line": 306,
+"what": "gone.push(f.path.clone());"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 35,
+"kind": "call",
+"line": 306,
+"what": "gone.push(f.path.clone());"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 36,
+"kind": "line",
+"line": 335,
+"what": "phase(\"folders\", &mut since, note);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 37,
+"kind": "call",
+"line": 335,
+"what": "phase(\"folders\", &mut since, note);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 38,
+"kind": "line",
+"line": 336,
+"what": "let idle = idle_build_output(a.apply, &s, &found, &gone, &mut cached, &seen, &opened, probes, before_remove, note);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 39,
+"kind": "line",
+"line": 337,
+"what": "text.push_str(&idle.text);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 40,
+"kind": "call",
+"line": 337,
+"what": "text.push_str(&idle.text);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 41,
+"kind": "line",
+"line": 338,
+"what": "total += idle.bytes;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 42,
+"kind": "line",
+"line": 339,
+"what": "phase(\"idle build output\", &mut since, note);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 43,
+"kind": "call",
+"line": 339,
+"what": "phase(\"idle build output\", &mut since, note);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 44,
+"kind": "call",
+"line": 340,
+"what": "text.push_str(&format!( \"{} {} folder(s), {}\\n\", if a.apply { \"Removed\" } else { \"Would remove\" }, removed.len() + idle.removed.len(), gib(total) ));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 45,
+"kind": "line",
+"line": 406,
+"what": "phase(\"temp folder\", &mut since, note);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "run_probed",
+"id": 46,
+"kind": "call",
+"line": 406,
+"what": "phase(\"temp folder\", &mut since, note);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "keep",
+"id": 47,
+"kind": "line",
+"line": 425,
+"what": "let p = path.display().to_string();"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "keep",
+"id": 48,
+"kind": "line",
+"line": 426,
+"what": "self.text.push_str(&format!(\"keep {p} ({}, build output: {why})\\n\", gib(bytes)));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "keep",
+"id": 49,
+"kind": "call",
+"line": 426,
+"what": "self.text.push_str(&format!(\"keep {p} ({}, build output: {why})\\n\", gib(bytes)));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "keep",
+"id": 50,
+"kind": "line",
+"line": 427,
+"what": "self.kept.push(json!({\"path\": p, \"reason\": why, \"bytes\": bytes}));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "keep",
+"id": 51,
+"kind": "call",
+"line": 427,
+"what": "self.kept.push(json!({\"path\": p, \"reason\": why, \"bytes\": bytes}));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 52,
+"kind": "line",
+"line": 446,
+"what": "let mut out = IdleOut::default();"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 53,
+"kind": "line",
+"line": 447,
+"what": "let home = std::env::var_os(\"HOME\").map(PathBuf::from);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 54,
+"kind": "line",
+"line": 448,
+"what": "let now = crate::worktree::note::now_secs();"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 55,
+"kind": "line",
+"line": 449,
+"what": "let mut size = |p: &Path| { cached .remove(&p.display().to_string()) .map(|r| r.bytes) .unwrap_or_else(|| folder_size(p, s.folder_timeout).bytes) };"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 56,
+"kind": "line",
+"line": 450,
+"what": "cached .remove(&p.display().to_string()) .map(|r| r.bytes) .unwrap_or_else(|| folder_size(p, s.folder_timeout).bytes)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 57,
+"kind": "line",
+"line": 455,
+"what": "let staying = found.iter().filter(|f| !gone.contains(&f.path));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 58,
+"kind": "predicate",
+"line": 455,
+"what": "!gone.contains(&f.path)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 59,
+"kind": "line",
+"line": 457,
+"what": "for (worktree, outputs) in idle::candidates(staying, now) { let judged = idle::held(&worktree, seen, &opened()).and_then(|()| idle::regenerable(&worktree, &outp"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 60,
+"kind": "line",
+"line": 458,
+"what": "let judged = idle::held(&worktree, seen, &opened()).and_then(|()| idle::regenerable(&worktree, &outputs));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 61,
+"kind": "line",
+"line": 459,
+"what": "let (may, stay) = match judged { Ok(v) => v, Err(why) => { let bytes = outputs.iter().map(|o| size(o)).sum(); out.keep(&worktree, &why, bytes); continue; } };"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 62,
+"kind": "arm",
+"line": 460,
+"what": "Ok(v) => v"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 63,
+"kind": "arm",
+"line": 461,
+"what": "Err(why) => { let bytes = outputs.iter().map(|o| size(o)).sum(); out.keep(&worktree, &why, bytes); continue; }"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 64,
+"kind": "line",
+"line": 462,
+"what": "let bytes = outputs.iter().map(|o| size(o)).sum();"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 65,
+"kind": "line",
+"line": 463,
+"what": "out.keep(&worktree, &why, bytes);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 66,
+"kind": "call",
+"line": 463,
+"what": "out.keep(&worktree, &why, bytes);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 67,
+"kind": "line",
+"line": 464,
+"what": "continue;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 68,
+"kind": "line",
+"line": 467,
+"what": "for (path, why) in stay { let bytes = size(&path); out.keep(&path, &why, bytes); }"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 69,
+"kind": "line",
+"line": 468,
+"what": "let bytes = size(&path);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 70,
+"kind": "line",
+"line": 469,
+"what": "out.keep(&path, &why, bytes);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 71,
+"kind": "call",
+"line": 469,
+"what": "out.keep(&path, &why, bytes);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 72,
+"kind": "line",
+"line": 471,
+"what": "if may.is_empty() { continue; }"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 73,
+"kind": "if",
+"line": 471,
+"what": "may.is_empty()"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 74,
+"kind": "line",
+"line": 472,
+"what": "continue;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 75,
+"kind": "line",
+"line": 474,
+"what": "let sized: Vec<(PathBuf, u64)> = may .into_iter() .map(|p| { let bytes = size(&p); (p, bytes) }) .collect();"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 76,
+"kind": "line",
+"line": 477,
+"what": "let bytes = size(&p);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 77,
+"kind": "line",
+"line": 478,
+"what": "(p, bytes)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 78,
+"kind": "line",
+"line": 482,
+"what": "let held_now = apply.then(|| { before_remove(&worktree); idle::idle_outputs(&worktree, crate::worktree::note::now_secs()) .ok_or_else(|| \"it was written to whil"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 79,
+"kind": "line",
+"line": 483,
+"what": "before_remove(&worktree);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 80,
+"kind": "call",
+"line": 483,
+"what": "before_remove(&worktree);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 81,
+"kind": "line",
+"line": 484,
+"what": "idle::idle_outputs(&worktree, crate::worktree::note::now_secs()) .ok_or_else(|| \"it was written to while cleaning\".to_string()) .and_then(|_| if crate::gm::on(1"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 82,
+"kind": "if",
+"line": 486,
+"what": "crate::gm::on(11001)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 83,
+"kind": "line",
+"line": 486,
+"what": "idle::claim(&worktree, &(probes.processes)(), &(probes.open)())"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 84,
+"kind": "line",
+"line": 486,
+"what": "idle::claim(&worktree, &Ok(Vec::new()), &Ok(Vec::new()))"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 85,
+"kind": "line",
+"line": 489,
+"what": "let _lane = match held_now.transpose() { Ok(lane) => lane, Err(why) => { out.keep(&worktree, &why, sized.iter().map(|(_, b)| b).sum()); continue; } };"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 86,
+"kind": "arm",
+"line": 490,
+"what": "Ok(lane) => lane"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 87,
+"kind": "arm",
+"line": 491,
+"what": "Err(why) => { out.keep(&worktree, &why, sized.iter().map(|(_, b)| b).sum()); continue; }"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 88,
+"kind": "line",
+"line": 492,
+"what": "out.keep(&worktree, &why, sized.iter().map(|(_, b)| b).sum());"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 89,
+"kind": "call",
+"line": 492,
+"what": "out.keep(&worktree, &why, sized.iter().map(|(_, b)| b).sum());"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 90,
+"kind": "line",
+"line": 493,
+"what": "continue;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 91,
+"kind": "line",
+"line": 496,
+"what": "for (path, bytes) in sized { let p = path.display().to_string(); if apply { if let Err(e) = safe_remove::remove_under(&worktree, &path, home.as_deref()) { out.k"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 92,
+"kind": "line",
+"line": 497,
+"what": "let p = path.display().to_string();"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 93,
+"kind": "line",
+"line": 498,
+"what": "if apply { if let Err(e) = safe_remove::remove_under(&worktree, &path, home.as_deref()) { out.keep(&path, &e.to_string(), bytes); continue; } note(&format!( \"di"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 94,
+"kind": "if",
+"line": 498,
+"what": "apply"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 95,
+"kind": "line",
+"line": 499,
+"what": "if let Err(e) = safe_remove::remove_under(&worktree, &path, home.as_deref()) { out.keep(&path, &e.to_string(), bytes); continue; }"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 96,
+"kind": "if-let",
+"line": 499,
+"what": "let Err(e) = safe_remove::remove_under(&worktree, &path, home.as_deref())"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 97,
+"kind": "line",
+"line": 500,
+"what": "out.keep(&path, &e.to_string(), bytes);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 98,
+"kind": "call",
+"line": 500,
+"what": "out.keep(&path, &e.to_string(), bytes);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 99,
+"kind": "line",
+"line": 501,
+"what": "continue;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 100,
+"kind": "line",
+"line": 503,
+"what": "note(&format!( \"disk clean: removed {p} ({}, build output of an idle worktree)\", gib(bytes) ));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 101,
+"kind": "line",
+"line": 507,
+"what": "out.text .push_str(&format!(\"removed {p} ({}, build output, idle 7+ days)\\n\", gib(bytes)));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 102,
+"kind": "call",
+"line": 507,
+"what": "out.text .push_str(&format!(\"removed {p} ({}, build output, idle 7+ days)\\n\", gib(bytes)));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 103,
+"kind": "line",
+"line": 510,
+"what": "out.text .push_str(&format!(\"would remove {p} ({}, build output, idle 7+ days)\\n\", gib(bytes)));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 104,
+"kind": "call",
+"line": 510,
+"what": "out.text .push_str(&format!(\"would remove {p} ({}, build output, idle 7+ days)\\n\", gib(bytes)));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 105,
+"kind": "line",
+"line": 513,
+"what": "out.bytes += bytes;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 106,
+"kind": "line",
+"line": 514,
+"what": "out.removed.push(json!({\"path\": p, \"bytes\": bytes, \"dry_run\": !apply}));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 107,
+"kind": "call",
+"line": 514,
+"what": "out.removed.push(json!({\"path\": p, \"bytes\": bytes, \"dry_run\": !apply}));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"fn": "idle_build_output",
+"id": 108,
+"kind": "line",
+"line": 517,
+"what": "out"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 109,
+"kind": "line",
+"line": 31,
+"what": "let mut out = Vec::new();"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 110,
+"kind": "line",
+"line": 32,
+"what": "let mut stack = vec![(worktree.to_path_buf(), 0)];"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 111,
+"kind": "line",
+"line": 33,
+"what": "while let Some((dir, depth)) = stack.pop() { for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() { // The entry's own type: a link is not a folder "
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 112,
+"kind": "line",
+"line": 34,
+"what": "for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() { // The entry's own type: a link is not a folder here. if !e.file_type().is_ok_and(|t| t.is_di"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 113,
+"kind": "line",
+"line": 36,
+"what": "if !e.file_type().is_ok_and(|t| t.is_dir()) { continue; }"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 114,
+"kind": "if",
+"line": 36,
+"what": "!e.file_type().is_ok_and(|t| t.is_dir())"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 115,
+"kind": "predicate",
+"line": 36,
+"what": "t.is_dir()"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 116,
+"kind": "line",
+"line": 37,
+"what": "continue;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 117,
+"kind": "line",
+"line": 39,
+"what": "let (path, name) = (e.path(), e.file_name());"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 118,
+"kind": "line",
+"line": 40,
+"what": "let cargo = || [\"CACHEDIR.TAG\", \".rustc_info.json\"].iter().any(|m| path.join(m).is_file());"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 119,
+"kind": "predicate",
+"line": 40,
+"what": "path.join(m).is_file()"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 120,
+"kind": "line",
+"line": 41,
+"what": "if name == \"node_modules\" || (name == \"target\" && cargo()) { out.push(path); } else if name != \".git\" && depth < DEPTH && !path.join(\".git\").exists() { stack.pu"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 121,
+"kind": "if",
+"line": 41,
+"what": "name == \"node_modules\" || (name == \"target\" && cargo())"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 122,
+"kind": "operand",
+"line": 41,
+"what": "name == \"node_modules\""
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 123,
+"kind": "operand",
+"line": 41,
+"what": "name == \"target\""
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 124,
+"kind": "operand",
+"line": 41,
+"what": "cargo()"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 125,
+"kind": "line",
+"line": 42,
+"what": "out.push(path);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 126,
+"kind": "call",
+"line": 42,
+"what": "out.push(path);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 127,
+"kind": "if",
+"line": 43,
+"what": "name != \".git\" && depth < DEPTH && !path.join(\".git\").exists()"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 128,
+"kind": "operand",
+"line": 43,
+"what": "name != \".git\""
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 129,
+"kind": "operand",
+"line": 43,
+"what": "depth < DEPTH"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 130,
+"kind": "operand",
+"line": 43,
+"what": "!path.join(\".git\").exists()"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 131,
+"kind": "line",
+"line": 44,
+"what": "stack.push((path, depth + 1));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 132,
+"kind": "call",
+"line": 44,
+"what": "stack.push((path, depth + 1));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 133,
+"kind": "line",
+"line": 48,
+"what": "out.sort();"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 134,
+"kind": "call",
+"line": 48,
+"what": "out.sort();"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "build_outputs",
+"id": 135,
+"kind": "line",
+"line": 49,
+"what": "out"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "last_use",
+"id": 136,
+"kind": "line",
+"line": 55,
+"what": "let mtime = |p: &Path| { std::fs::symlink_metadata(p) .and_then(|m| m.modified()) .ok() .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) .map_or(0, |"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "last_use",
+"id": 137,
+"kind": "line",
+"line": 56,
+"what": "std::fs::symlink_metadata(p) .and_then(|m| m.modified()) .ok() .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) .map_or(0, |d| d.as_secs())"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "last_use",
+"id": 138,
+"kind": "line",
+"line": 62,
+"what": "let mut newest = rec.last_used.max(super::orphan::last_activity(worktree));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "last_use",
+"id": 139,
+"kind": "line",
+"line": 63,
+"what": "for o in outputs { newest = newest.max(super::orphan::last_activity(o)); }"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "last_use",
+"id": 140,
+"kind": "line",
+"line": 64,
+"what": "newest = newest.max(super::orphan::last_activity(o));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "last_use",
+"id": 141,
+"kind": "line",
+"line": 66,
+"what": "if let Ok(text) = std::fs::read_to_string(worktree.join(\".git\")) && let Some(git_dir) = text.trim().strip_prefix(\"gitdir:\") { let git_dir = worktree.join(git_di"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "last_use",
+"id": 142,
+"kind": "if-let",
+"line": 66,
+"what": "let Ok(text) = std::fs::read_to_string(worktree.join(\".git\")) && let Some(git_dir) = text.trim().strip_prefix(\"gitdir:\")"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "last_use",
+"id": 143,
+"kind": "line",
+"line": 69,
+"what": "let git_dir = worktree.join(git_dir.trim());"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "last_use",
+"id": 144,
+"kind": "line",
+"line": 70,
+"what": "newest = newest.max(mtime(&git_dir.join(\"HEAD\"))).max(mtime(&git_dir.join(\"logs/HEAD\")));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "last_use",
+"id": 145,
+"kind": "line",
+"line": 72,
+"what": "newest"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "held",
+"id": 146,
+"kind": "line",
+"line": 77,
+"what": "if let Some(why) = crate::worktree::expiry::held_reason(worktree, processes) { return Err(why); }"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "held",
+"id": 147,
+"kind": "if-let",
+"line": 77,
+"what": "let Some(why) = crate::worktree::expiry::held_reason(worktree, processes)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "held",
+"id": 148,
+"kind": "line",
+"line": 78,
+"what": "return Err(why);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "held",
+"id": 149,
+"kind": "line",
+"line": 80,
+"what": "let folders = processes.as_ref().map_err(|e| format!(\"the process list cannot be read ({e})\"))?;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "held",
+"id": 150,
+"kind": "line",
+"line": 81,
+"what": "let open = open .as_ref().or_else(|e| if crate::gm::on(11000) { Err(e) } else { Ok(Box::leak(Box::default())) }) .map_err(|e| format!(\"the processes' open files"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "held",
+"id": 151,
+"kind": "if",
+"line": 82,
+"what": "crate::gm::on(11000)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "held",
+"id": 152,
+"kind": "line",
+"line": 82,
+"what": "Err(e)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "held",
+"id": 153,
+"kind": "line",
+"line": 82,
+"what": "Ok(Box::leak(Box::default()))"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "held",
+"id": 154,
+"kind": "line",
+"line": 84,
+"what": "let real = paddock_env::winpath::real(worktree).unwrap_or_else(|_| worktree.to_path_buf());"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "held",
+"id": 155,
+"kind": "line",
+"line": 85,
+"what": "if folders.iter().chain(open).any(|p| p.starts_with(worktree) || p.starts_with(&real)) { return Err(\"a process has a folder or file inside\".to_string()); }"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "held",
+"id": 156,
+"kind": "if",
+"line": 85,
+"what": "folders.iter().chain(open).any(|p| p.starts_with(worktree) || p.starts_with(&real))"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "held",
+"id": 157,
+"kind": "predicate",
+"line": 85,
+"what": "p.starts_with(worktree) || p.starts_with(&real)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "held",
+"id": 158,
+"kind": "operand",
+"line": 85,
+"what": "p.starts_with(worktree)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "held",
+"id": 159,
+"kind": "operand",
+"line": 85,
+"what": "p.starts_with(&real)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "held",
+"id": 160,
+"kind": "line",
+"line": 86,
+"what": "return Err(\"a process has a folder or file inside\".to_string());"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "held",
+"id": 161,
+"kind": "line",
+"line": 88,
+"what": "Ok(())"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "claim",
+"id": 162,
+"kind": "line",
+"line": 94,
+"what": "held(worktree, processes, open)?;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "claim",
+"id": 163,
+"kind": "call",
+"line": 94,
+"what": "held(worktree, processes, open)?;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "claim",
+"id": 164,
+"kind": "line",
+"line": 95,
+"what": "match lanes::hold(worktree)? { Hold::Held => Err(\"a `merge ready-check` or `land` run holds this lane\".to_string()), hold => Ok(hold), }"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "claim",
+"id": 165,
+"kind": "arm",
+"line": 96,
+"what": "Hold::Held => Err(\"a `merge ready-check` or `land` run holds this lane\".to_string())"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "claim",
+"id": 166,
+"kind": "arm",
+"line": 97,
+"what": "hold => Ok(hold)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 167,
+"kind": "line",
+"line": 104,
+"what": "let names: Vec<String> = outputs .iter() .filter_map(|o| o.strip_prefix(worktree).ok()) .map(|p| p.to_string_lossy().replace('\\\\', \"/\")) .collect();"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 168,
+"kind": "line",
+"line": 109,
+"what": "if names.len() != outputs.len() { return Err(\"an output is not below the worktree\".to_string()); }"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 169,
+"kind": "if",
+"line": 109,
+"what": "names.len() != outputs.len()"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 170,
+"kind": "line",
+"line": 110,
+"what": "return Err(\"an output is not below the worktree\".to_string());"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 171,
+"kind": "line",
+"line": 112,
+"what": "let git = git_at(worktree);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 172,
+"kind": "line",
+"line": 113,
+"what": "let ask = |head: &[&str]| { let mut args: Vec<&str> = head.to_vec(); args.extend(names.iter().map(String::as_str)); git.output(&args).map_err(|e| format!(\"git c"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 173,
+"kind": "line",
+"line": 114,
+"what": "let mut args: Vec<&str> = head.to_vec();"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 174,
+"kind": "line",
+"line": 115,
+"what": "args.extend(names.iter().map(String::as_str));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 175,
+"kind": "call",
+"line": 115,
+"what": "args.extend(names.iter().map(String::as_str));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 176,
+"kind": "line",
+"line": 116,
+"what": "git.output(&args).map_err(|e| format!(\"git could not be asked about them ({e})\"))"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 177,
+"kind": "line",
+"line": 118,
+"what": "let tracked = ask(&[\"ls-files\", \"-z\", \"--\"])?;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 178,
+"kind": "line",
+"line": 119,
+"what": "if !tracked.ok { return Err(\"git could not say what it tracks in them\".to_string()); }"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 179,
+"kind": "if",
+"line": 119,
+"what": "!tracked.ok"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 180,
+"kind": "line",
+"line": 120,
+"what": "return Err(\"git could not say what it tracks in them\".to_string());"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 181,
+"kind": "line",
+"line": 122,
+"what": "let tracked: Vec<&str> = tracked.stdout.split('\\0').filter(|s| !s.is_empty()).collect();"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 182,
+"kind": "predicate",
+"line": 122,
+"what": "!s.is_empty()"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 183,
+"kind": "line",
+"line": 124,
+"what": "let ignored = ask(&[\"check-ignore\", \"--no-index\", \"--\"])?;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 184,
+"kind": "line",
+"line": 125,
+"what": "let ignored: Vec<&str> = ignored.stdout.lines().collect();"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 185,
+"kind": "line",
+"line": 126,
+"what": "let (mut may, mut stay) = (Vec::new(), Vec::new());"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 186,
+"kind": "line",
+"line": 127,
+"what": "for (path, name) in outputs.iter().zip(&names) { if tracked .iter() .any(|t| t.strip_prefix(name.as_str()).is_some_and(|r| r.starts_with('/'))) { stay.push((pat"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 187,
+"kind": "line",
+"line": 128,
+"what": "if tracked .iter() .any(|t| t.strip_prefix(name.as_str()).is_some_and(|r| r.starts_with('/'))) { stay.push((path.clone(), \"git tracks files in it\".to_string()))"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 188,
+"kind": "if",
+"line": 128,
+"what": "tracked .iter() .any(|t| t.strip_prefix(name.as_str()).is_some_and(|r| r.starts_with('/')))"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 189,
+"kind": "predicate",
+"line": 130,
+"what": "t.strip_prefix(name.as_str()).is_some_and(|r| r.starts_with('/'))"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 190,
+"kind": "predicate",
+"line": 130,
+"what": "r.starts_with('/')"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 191,
+"kind": "line",
+"line": 132,
+"what": "stay.push((path.clone(), \"git tracks files in it\".to_string()));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 192,
+"kind": "call",
+"line": 132,
+"what": "stay.push((path.clone(), \"git tracks files in it\".to_string()));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 193,
+"kind": "if",
+"line": 133,
+"what": "!ignored.contains(&name.as_str())"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 194,
+"kind": "line",
+"line": 134,
+"what": "stay.push((path.clone(), \"git does not ignore it\".to_string()));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 195,
+"kind": "call",
+"line": 134,
+"what": "stay.push((path.clone(), \"git does not ignore it\".to_string()));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 196,
+"kind": "line",
+"line": 136,
+"what": "may.push(path.clone());"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 197,
+"kind": "call",
+"line": 136,
+"what": "may.push(path.clone());"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "regenerable",
+"id": 198,
+"kind": "line",
+"line": 139,
+"what": "Ok((may, stay))"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "candidates",
+"id": 199,
+"kind": "line",
+"line": 145,
+"what": "found .into_iter() .filter(|f| f.record.as_ref().is_some_and(|r| r.kind == Kind::Worktree)) .filter_map(|f| idle_outputs(&f.path, now).map(|o| (f.path.clone(), "
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "candidates",
+"id": 200,
+"kind": "predicate",
+"line": 147,
+"what": "f.record.as_ref().is_some_and(|r| r.kind == Kind::Worktree)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "candidates",
+"id": 201,
+"kind": "predicate",
+"line": 147,
+"what": "r.kind == Kind::Worktree"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "idle_outputs",
+"id": 202,
+"kind": "line",
+"line": 155,
+"what": "let rec = record::read(worktree).ok().flatten()?;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "idle_outputs",
+"id": 203,
+"kind": "line",
+"line": 156,
+"what": "if !std::fs::symlink_metadata(worktree.join(\".git\")).is_ok_and(|m| m.is_file()) { return None; }"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "idle_outputs",
+"id": 204,
+"kind": "if",
+"line": 156,
+"what": "!std::fs::symlink_metadata(worktree.join(\".git\")).is_ok_and(|m| m.is_file())"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "idle_outputs",
+"id": 205,
+"kind": "predicate",
+"line": 156,
+"what": "m.is_file()"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "idle_outputs",
+"id": 206,
+"kind": "line",
+"line": 157,
+"what": "return None;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "idle_outputs",
+"id": 207,
+"kind": "line",
+"line": 159,
+"what": "let outputs = build_outputs(worktree);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"fn": "idle_outputs",
+"id": 208,
+"kind": "line",
+"line": 160,
+"what": "(!outputs.is_empty() && now.saturating_sub(last_use(worktree, &rec, &outputs)) >= IDLE_SECS).then_some(outputs)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/state.rs",
+"fn": "inspect",
+"id": 209,
+"kind": "line",
+"line": 196,
+"what": "let scratch = crate::kept_folders::declared_scratch(&rec.owner);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/state.rs",
+"fn": "inspect",
+"id": 210,
+"kind": "line",
+"line": 198,
+"what": "let touched = if scratch { super::orphan::last_activity(dir) } else { mtime(dir) };"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/state.rs",
+"fn": "inspect",
+"id": 211,
+"kind": "if",
+"line": 198,
+"what": "scratch"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/state.rs",
+"fn": "inspect",
+"id": 212,
+"kind": "line",
+"line": 198,
+"what": "super::orphan::last_activity(dir)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/state.rs",
+"fn": "inspect",
+"id": 213,
+"kind": "line",
+"line": 198,
+"what": "mtime(dir)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/state.rs",
+"fn": "inspect",
+"id": 214,
+"kind": "line",
+"line": 199,
+"what": "let last_used = rec.last_used.max(touched);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/state.rs",
+"fn": "inspect",
+"id": 215,
+"kind": "line",
+"line": 200,
+"what": "let window = if rec.owner == crate::kept_folders::SCRATCH_OWNER { crate::kept_folders::SCRATCH_MAX_AGE.as_secs() } else { ctx.live_secs };"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/state.rs",
+"fn": "inspect",
+"id": 216,
+"kind": "if",
+"line": 200,
+"what": "rec.owner == crate::kept_folders::SCRATCH_OWNER"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/state.rs",
+"fn": "inspect",
+"id": 217,
+"kind": "line",
+"line": 201,
+"what": "crate::kept_folders::SCRATCH_MAX_AGE.as_secs()"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/state.rs",
+"fn": "inspect",
+"id": 218,
+"kind": "line",
+"line": 203,
+"what": "ctx.live_secs"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/state.rs",
+"fn": "inspect",
+"id": 219,
+"kind": "line",
+"line": 205,
+"what": "let recent = ctx.now.saturating_sub(last_used) < window;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/state.rs",
+"fn": "inspect",
+"id": 220,
+"kind": "arm-guard",
+"line": 214,
+"what": "scratch"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/state.rs",
+"fn": "inspect",
+"id": 221,
+"kind": "arm",
+"line": 214,
+"what": "_ if scratch => None"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/state.rs",
+"fn": "inspect",
+"id": 222,
+"kind": "arm",
+"line": 229,
+"what": "None => { facts.no_git_work = rec.kind != Kind::Worktree; facts.live |= scratch && ctx .process_folders .as_ref() .is_some_and(|f| crate::worktree::procs::any_i"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/state.rs",
+"fn": "inspect",
+"id": 223,
+"kind": "line",
+"line": 230,
+"what": "facts.no_git_work = rec.kind != Kind::Worktree;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/state.rs",
+"fn": "inspect",
+"id": 224,
+"kind": "line",
+"line": 231,
+"what": "facts.live |= scratch && ctx .process_folders .as_ref() .is_some_and(|f| crate::worktree::procs::any_inside(f, dir));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/disk/state.rs",
+"fn": "inspect",
+"id": 225,
+"kind": "predicate",
+"line": 235,
+"what": "crate::worktree::procs::any_inside(f, dir)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/heavy_cmd.rs",
+"fn": "command",
+"id": 226,
+"kind": "line",
+"line": 77,
+"what": "let tmp = crate::kept_folders::run_tmp(&root, &|k| env.get(k).cloned()).unwrap_or_else(|why| { eprintln!(\"::warning::dev throttle: {why}. Next: the run keeps th"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/heavy_cmd.rs",
+"fn": "command",
+"id": 227,
+"kind": "line",
+"line": 96,
+"what": "drop(tmp);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "record_owner",
+"id": 228,
+"kind": "line",
+"line": 58,
+"what": "record_as(dir, Kind::Build, owner, worktree)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "record_as",
+"id": 229,
+"kind": "line",
+"line": 67,
+"what": "let mut r = Record::new(kind, owner);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "record_scratch",
+"id": 230,
+"kind": "line",
+"line": 75,
+"what": "record_as(dir, Kind::Scratch, SCRATCH_OWNER, worktree)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "declared_scratch",
+"id": 231,
+"kind": "line",
+"line": 103,
+"what": "owner == TEST_TMP_OWNER || owner == SCRATCH_OWNER"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "test_tmp_capped",
+"id": 232,
+"kind": "line",
+"line": 134,
+"what": "let resolved = |p: &Path| paddock_env::winpath::real(p).unwrap_or_else(|_| p.to_path_buf());"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "test_tmp_capped",
+"id": 233,
+"kind": "line",
+"line": 135,
+"what": "let container = targets.join(TEST_TMP_CONTAINER);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "test_tmp_capped",
+"id": 234,
+"kind": "line",
+"line": 136,
+"what": "if container.is_dir() && resolved(worktree).starts_with(resolved(&container)) { return Ok(None); }"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "test_tmp_capped",
+"id": 235,
+"kind": "if",
+"line": 136,
+"what": "container.is_dir() && resolved(worktree).starts_with(resolved(&container))"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "test_tmp_capped",
+"id": 236,
+"kind": "operand",
+"line": 136,
+"what": "container.is_dir()"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "test_tmp_capped",
+"id": 237,
+"kind": "operand",
+"line": 136,
+"what": "resolved(worktree).starts_with(resolved(&container))"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "test_tmp_capped",
+"id": 238,
+"kind": "line",
+"line": 137,
+"what": "return Ok(None);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "test_tmp_capped",
+"id": 239,
+"kind": "line",
+"line": 140,
+"what": "within_cap(&dir, max_len)?;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "test_tmp_capped",
+"id": 240,
+"kind": "call",
+"line": 140,
+"what": "within_cap(&dir, max_len)?;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "test_tmp_capped",
+"id": 241,
+"kind": "line",
+"line": 141,
+"what": "record_owner(&dir, TEST_TMP_OWNER, worktree)?;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "test_tmp_capped",
+"id": 242,
+"kind": "call",
+"line": 141,
+"what": "record_owner(&dir, TEST_TMP_OWNER, worktree)?;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "test_tmp_capped",
+"id": 243,
+"kind": "line",
+"line": 142,
+"what": "Ok(Some(dir))"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "within_cap",
+"id": 244,
+"kind": "line",
+"line": 154,
+"what": "Ok(())"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "path",
+"id": 245,
+"kind": "line",
+"line": 168,
+"what": "&self.dir"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "drop",
+"id": 246,
+"kind": "line",
+"line": 174,
+"what": "if let Err(why) = remove_run(&self.dir, self.lock.take()) { eprintln!( \"::warning::the run's temp folder {} was not removed: {why}. Next: the next run of this w"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "drop",
+"id": 247,
+"kind": "if-let",
+"line": 174,
+"what": "let Err(why) = remove_run(&self.dir, self.lock.take())"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "drop",
+"id": 248,
+"kind": "line",
+"line": 175,
+"what": "eprintln!( \"::warning::the run's temp folder {} was not removed: {why}. Next: the next run of this worktree tries again.\", self.dir.display() );"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "lock_of",
+"id": 249,
+"kind": "line",
+"line": 185,
+"what": "dir.with_extension(\"lock\")"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "remove_run",
+"id": 250,
+"kind": "line",
+"line": 190,
+"what": "let parent = dir.parent().ok_or(\"it has no parent\")?;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "remove_run",
+"id": 251,
+"kind": "line",
+"line": 192,
+"what": "let remove = |p: &Path| crate::safe_remove::remove_under(parent, p, None);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "remove_run",
+"id": 252,
+"kind": "line",
+"line": 193,
+"what": "if remove(dir).is_err() { // What a test left that denies the removal would keep the whole run folder. crate::safe_remove::unlock(dir); remove(dir).map_err(|e| "
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "remove_run",
+"id": 253,
+"kind": "if",
+"line": 193,
+"what": "remove(dir).is_err()"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "remove_run",
+"id": 254,
+"kind": "line",
+"line": 195,
+"what": "crate::safe_remove::unlock(dir);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "remove_run",
+"id": 255,
+"kind": "call",
+"line": 195,
+"what": "crate::safe_remove::unlock(dir);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "remove_run",
+"id": 256,
+"kind": "line",
+"line": 196,
+"what": "remove(dir).map_err(|e| e.to_string())?;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "remove_run",
+"id": 257,
+"kind": "call",
+"line": 196,
+"what": "remove(dir).map_err(|e| e.to_string())?;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "remove_run",
+"id": 258,
+"kind": "line",
+"line": 198,
+"what": "drop(lock);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "remove_run",
+"id": 259,
+"kind": "line",
+"line": 199,
+"what": "remove(&lock_of(dir)).map(|_| ()).map_err(|e| e.to_string())"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "is_run_name",
+"id": 260,
+"kind": "line",
+"line": 204,
+"what": "name.len() == 7 && name.starts_with('r') && name.bytes().skip(1).all(|b| b.is_ascii_hexdigit())"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "is_run_name",
+"id": 261,
+"kind": "predicate",
+"line": 204,
+"what": "b.is_ascii_hexdigit()"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "sweep_runs",
+"id": 262,
+"kind": "line",
+"line": 209,
+"what": "let Ok(rd) = std::fs::read_dir(parent) else { return };"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "sweep_runs",
+"id": 263,
+"kind": "line",
+"line": 209,
+"what": "return"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "sweep_runs",
+"id": 264,
+"kind": "line",
+"line": 210,
+"what": "for lock_file in rd.flatten().map(|e| e.path()) { let dir = lock_file.with_extension(\"\"); let is_run = lock_file.extension().is_some_and(|x| x == \"lock\") && dir"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "sweep_runs",
+"id": 265,
+"kind": "line",
+"line": 211,
+"what": "let dir = lock_file.with_extension(\"\");"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "sweep_runs",
+"id": 266,
+"kind": "line",
+"line": 212,
+"what": "let is_run = lock_file.extension().is_some_and(|x| x == \"lock\") && dir.file_name().and_then(|n| n.to_str()).is_some_and(is_run_name);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "sweep_runs",
+"id": 267,
+"kind": "operand",
+"line": 213,
+"what": "lock_file.extension().is_some_and(|x| x == \"lock\")"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "sweep_runs",
+"id": 268,
+"kind": "operand",
+"line": 213,
+"what": "dir.file_name().and_then(|n| n.to_str()).is_some_and(is_run_name)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "sweep_runs",
+"id": 269,
+"kind": "predicate",
+"line": 213,
+"what": "x == \"lock\""
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "sweep_runs",
+"id": 270,
+"kind": "line",
+"line": 214,
+"what": "if !is_run { continue; }"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "sweep_runs",
+"id": 271,
+"kind": "if",
+"line": 214,
+"what": "!is_run"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "sweep_runs",
+"id": 272,
+"kind": "line",
+"line": 215,
+"what": "continue;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "sweep_runs",
+"id": 273,
+"kind": "line",
+"line": 218,
+"what": "if let Ok(Claim::Acquired(lock)) = InstanceLock::claim(&lock_file) && let Err(why) = remove_run(&dir, Some(lock)) { eprintln!( \"::warning::the temp folder {} of"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "sweep_runs",
+"id": 274,
+"kind": "if-let",
+"line": 218,
+"what": "let Ok(Claim::Acquired(lock)) = InstanceLock::claim(&lock_file) && let Err(why) = remove_run(&dir, Some(lock))"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "sweep_runs",
+"id": 275,
+"kind": "line",
+"line": 221,
+"what": "eprintln!( \"::warning::the temp folder {} of a run that ended was not removed: {why}.\", dir.display() );"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "run_tmp",
+"id": 276,
+"kind": "line",
+"line": 233,
+"what": "run_tmp_capped(worktree, env, TEST_TMP_MAX_LEN)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "run_tmp_capped",
+"id": 277,
+"kind": "line",
+"line": 238,
+"what": "let Some(parent) = test_tmp_capped(worktree, env, max_len)? else { return Ok(None); };"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "run_tmp_capped",
+"id": 278,
+"kind": "line",
+"line": 239,
+"what": "return Ok(None);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "run_tmp_capped",
+"id": 279,
+"kind": "line",
+"line": 241,
+"what": "sweep_runs(&parent);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "run_tmp_capped",
+"id": 280,
+"kind": "call",
+"line": 241,
+"what": "sweep_runs(&parent);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "run_tmp_capped",
+"id": 281,
+"kind": "line",
+"line": 243,
+"what": "let seed = std::time::SystemTime::now() .duration_since(std::time::UNIX_EPOCH) .map_or(0, |d| d.subsec_nanos()) ^ std::process::id().rotate_left(12);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "run_tmp_capped",
+"id": 282,
+"kind": "line",
+"line": 247,
+"what": "for _ in 0..16 { let n = seed.wrapping_add(MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_mul(0x9e37_79b9)); let dir = parent.join(format!(\"r{"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "run_tmp_capped",
+"id": 283,
+"kind": "line",
+"line": 248,
+"what": "let n = seed.wrapping_add(MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_mul(0x9e37_79b9));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "run_tmp_capped",
+"id": 284,
+"kind": "line",
+"line": 249,
+"what": "let dir = parent.join(format!(\"r{:06x}\", n & 0x00ff_ffff));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "run_tmp_capped",
+"id": 285,
+"kind": "line",
+"line": 250,
+"what": "within_cap(&dir, max_len)?;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "run_tmp_capped",
+"id": 286,
+"kind": "call",
+"line": 250,
+"what": "within_cap(&dir, max_len)?;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "run_tmp_capped",
+"id": 287,
+"kind": "line",
+"line": 252,
+"what": "let lock = match InstanceLock::claim(&lock_of(&dir)).map_err(|e| e.to_string())? { Claim::Acquired(l) => Some(l), Claim::Held => continue, Claim::Unsupported =>"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "run_tmp_capped",
+"id": 288,
+"kind": "arm",
+"line": 253,
+"what": "Claim::Acquired(l) => Some(l)"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "run_tmp_capped",
+"id": 289,
+"kind": "arm",
+"line": 254,
+"what": "Claim::Held => continue"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "run_tmp_capped",
+"id": 290,
+"kind": "arm",
+"line": 255,
+"what": "Claim::Unsupported => None"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "run_tmp_capped",
+"id": 291,
+"kind": "line",
+"line": 257,
+"what": "match std::fs::create_dir(&dir) { Ok(()) => return Ok(Some(RunTmp { dir, lock })), Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue, Err(e) ="
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "run_tmp_capped",
+"id": 292,
+"kind": "arm",
+"line": 258,
+"what": "Ok(()) => return Ok(Some(RunTmp { dir, lock }))"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "run_tmp_capped",
+"id": 293,
+"kind": "arm-guard",
+"line": 259,
+"what": "e.kind() == std::io::ErrorKind::AlreadyExists"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "run_tmp_capped",
+"id": 294,
+"kind": "arm",
+"line": 259,
+"what": "Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "run_tmp_capped",
+"id": 295,
+"kind": "arm",
+"line": 260,
+"what": "Err(e) => return Err(format!(\"cannot make {}: {e}\", dir.display()))"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/kept_folders.rs",
+"fn": "run_tmp_capped",
+"id": 296,
+"kind": "line",
+"line": 263,
+"what": "Err(format!(\"no free run folder name under {}\", parent.display()))"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/pre_push/mod.rs",
+"fn": "kept_roots",
+"id": 297,
+"kind": "line",
+"line": 165,
+"what": "let mut roots = Settings::resolve_with(&CommonArgs::default(), env, &|| { crate::places::dev_targets(main, env).map_err(|e| e.message.clone()) }) .roots;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/pre_push/mod.rs",
+"fn": "kept_roots",
+"id": 298,
+"kind": "line",
+"line": 166,
+"what": "crate::places::dev_targets(main, env).map_err(|e| e.message.clone())"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/pre_push/mod.rs",
+"fn": "kept_roots",
+"id": 299,
+"kind": "line",
+"line": 169,
+"what": "roots.extend( env(paddock_ci_config::settings::PADDOCK_DEV_TARGET_DIR.name) .filter(|v| !v.is_empty()) .map(PathBuf::from), );"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/pre_push/mod.rs",
+"fn": "kept_roots",
+"id": 300,
+"kind": "call",
+"line": 169,
+"what": "roots.extend( env(paddock_ci_config::settings::PADDOCK_DEV_TARGET_DIR.name) .filter(|v| !v.is_empty()) .map(PathBuf::from), );"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/pre_push/mod.rs",
+"fn": "kept_roots",
+"id": 301,
+"kind": "predicate",
+"line": 171,
+"what": "!v.is_empty()"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/pre_push/mod.rs",
+"fn": "kept_roots",
+"id": 302,
+"kind": "line",
+"line": 174,
+"what": "roots.dedup();"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/pre_push/mod.rs",
+"fn": "kept_roots",
+"id": 303,
+"kind": "call",
+"line": 174,
+"what": "roots.dedup();"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/pre_push/mod.rs",
+"fn": "kept_roots",
+"id": 304,
+"kind": "line",
+"line": 175,
+"what": "roots"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/pre_push/mod.rs",
+"fn": "drop_kept_folders",
+"id": 305,
+"kind": "line",
+"line": 182,
+"what": "for root in roots { for (folder, why) in crate::kept_folders::evict_for_worktree(root, tree).kept { eprintln!( \"::warning::pre-push: {} of the throw-away worktr"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/pre_push/mod.rs",
+"fn": "drop_kept_folders",
+"id": 306,
+"kind": "line",
+"line": 183,
+"what": "for (folder, why) in crate::kept_folders::evict_for_worktree(root, tree).kept { eprintln!( \"::warning::pre-push: {} of the throw-away worktree was kept: {why}.\""
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/pre_push/mod.rs",
+"fn": "drop_kept_folders",
+"id": 307,
+"kind": "line",
+"line": 184,
+"what": "eprintln!( \"::warning::pre-push: {} of the throw-away worktree was kept: {why}.\", folder.display() );"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/pre_push/mod.rs",
+"fn": "sweep_stale",
+"id": 308,
+"kind": "line",
+"line": 230,
+"what": "let roots = kept_roots(main, env);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/pre_push/mod.rs",
+"fn": "sweep_stale",
+"id": 309,
+"kind": "line",
+"line": 253,
+"what": "drop_kept_folders(&roots, &wt);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/pre_push/mod.rs",
+"fn": "sweep_stale",
+"id": 310,
+"kind": "call",
+"line": 253,
+"what": "drop_kept_folders(&roots, &wt);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/pre_push/mod.rs",
+"fn": "new",
+"id": 311,
+"kind": "line",
+"line": 328,
+"what": "let path = winpath::real(&path).unwrap_or(path);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/pre_push/mod.rs",
+"fn": "drop",
+"id": 312,
+"kind": "line",
+"line": 350,
+"what": "drop_kept_folders(&self.roots, &self.path);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/pre_push/mod.rs",
+"fn": "drop",
+"id": 313,
+"kind": "call",
+"line": 350,
+"what": "drop_kept_folders(&self.roots, &self.path);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/pre_push/mod.rs",
+"fn": "command_in",
+"id": 314,
+"kind": "line",
+"line": 569,
+"what": "let lookup = |k: &str| env.get(k).cloned();"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/pre_push/mod.rs",
+"fn": "command_in",
+"id": 315,
+"kind": "line",
+"line": 570,
+"what": "let swept = sweep_stale(&root, &trees, &run_may_be_alive, &lookup);"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/pre_push/mod.rs",
+"fn": "command_in",
+"id": 316,
+"kind": "line",
+"line": 574,
+"what": "let c = Detached::new(&root, &trees, sha, &lookup)?;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/pre_push/mod.rs",
+"fn": "command_in",
+"id": 317,
+"kind": "line",
+"line": 596,
+"what": "let run_tmp = crate::kept_folders::run_tmp(&root, &|k| env.get(k).cloned()).unwrap_or_else(|why| { notes.push(format!(\"::warning::{why}: the rows keep the calle"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/pre_push/mod.rs",
+"fn": "command_in",
+"id": 318,
+"kind": "line",
+"line": 597,
+"what": "notes.push(format!(\"::warning::{why}: the rows keep the caller's TMPDIR\"));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/pre_push/mod.rs",
+"fn": "command_in",
+"id": 319,
+"kind": "call",
+"line": 597,
+"what": "notes.push(format!(\"::warning::{why}: the rows keep the caller's TMPDIR\"));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/pre_push/mod.rs",
+"fn": "command_in",
+"id": 320,
+"kind": "line",
+"line": 598,
+"what": "None"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/worktree/build_dir.rs",
+"fn": "scratch",
+"id": 321,
+"kind": "line",
+"line": 64,
+"what": "let cwd = std::env::current_dir().map_err(|e| CliError::failure(format!(\"Cannot read the current folder: {e}.\")))?;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/worktree/build_dir.rs",
+"fn": "scratch",
+"id": 322,
+"kind": "line",
+"line": 65,
+"what": "let worktree = worktree_of(repo, &cwd)?;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/worktree/build_dir.rs",
+"fn": "scratch",
+"id": 323,
+"kind": "line",
+"line": 66,
+"what": "let dir = dev_targets(repo, env)? .join(crate::kept_folders::SCRATCH_CONTAINER) .join(crate::kept_folders::worktree_key(&worktree));"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/worktree/build_dir.rs",
+"fn": "scratch",
+"id": 324,
+"kind": "line",
+"line": 69,
+"what": "crate::kept_folders::record_scratch(&dir, &worktree) .map_err(|e| CliError::failure(e).with_hint(\"Check the dev-targets folder is writable.\"))?;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/worktree/build_dir.rs",
+"fn": "scratch",
+"id": 325,
+"kind": "call",
+"line": 69,
+"what": "crate::kept_folders::record_scratch(&dir, &worktree) .map_err(|e| CliError::failure(e).with_hint(\"Check the dev-targets folder is writable.\"))?;"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/worktree/build_dir.rs",
+"fn": "scratch",
+"id": 326,
+"kind": "line",
+"line": 71,
+"what": "Ok(Report::new( json!({\"path\": dir.display().to_string(), \"worktree\": key(&worktree)}), dir.display().to_string(), ))"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/worktree/mod.rs",
+"fn": "command",
+"id": 327,
+"kind": "arm",
+"line": 252,
+"what": "WorktreeCommand::ScratchDir(a) => (&a.common, ())"
+},
+{
+"cfg": null,
+"file": "tools/paddock-dev/src/worktree/mod.rs",
+"fn": "command",
+"id": 328,
+"kind": "arm",
+"line": 326,
+"what": "WorktreeCommand::ScratchDir(_) => build_dir::scratch(&repo, &env)"
+},
+{
+"id": 11000,
+"kind": "hand",
+"file": "tools/paddock-dev/src/disk/idle.rs",
+"line": 82,
+"fn": null,
+"what": "KNOWN unreadable open files",
+"cfg": null
+},
+{
+"id": 11001,
+"kind": "hand",
+"file": "tools/paddock-dev/src/disk/clean.rs",
+"line": 486,
+"fn": null,
+"what": "KNOWN the last look asks no program (a part of idle::claim)",
+"cfg": null
+}
+]

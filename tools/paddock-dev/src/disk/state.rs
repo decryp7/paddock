@@ -193,15 +193,28 @@ pub fn inspect(dir: &Path, rec: Option<&Record>, ctx: &Context) -> Inspected {
             facts: Facts::default(),
         };
     };
+    crate::gm::hit(209);
     let scratch = crate::kept_folders::declared_scratch(&rec.owner);
     // Scratch is used when something is written in it, not only when its top folder changes.
-    let touched = if scratch { super::orphan::last_activity(dir) } else { mtime(dir) };
+    crate::gm::hit(210);
+    let touched = if crate::gm::c(211, scratch) {
+        crate::gm::hit(212);
+        super::orphan::last_activity(dir)
+    } else {
+        crate::gm::hit(213);
+        mtime(dir)
+    };
+    crate::gm::hit(214);
     let last_used = rec.last_used.max(touched);
-    let window = if rec.owner == crate::kept_folders::SCRATCH_OWNER {
+    crate::gm::hit(215);
+    let window = if crate::gm::c(216, rec.owner == crate::kept_folders::SCRATCH_OWNER) {
+        crate::gm::hit(217);
         crate::kept_folders::SCRATCH_MAX_AGE.as_secs()
     } else {
+        crate::gm::hit(218);
         ctx.live_secs
     };
+    crate::gm::hit(219);
     let recent = ctx.now.saturating_sub(last_used) < window;
     let mut facts = Facts {
         has_record: true,
@@ -211,7 +224,10 @@ pub fn inspect(dir: &Path, rec: Option<&Record>, ctx: &Context) -> Inspected {
     // A worktree is judged by its own git state; a build folder or scratch by the worktree it serves, when it names one.
     // Scratch by declaration is judged by its own use, never by the git state of the worktree it serves (roadmap 1116).
     let judged: Option<PathBuf> = match rec.kind {
-        _ if scratch => None,
+        _ if crate::gm::c(220, scratch) => {
+            crate::gm::hit(221);
+            None
+        }
         Kind::Worktree => Some(dir.to_path_buf()),
         _ if !rec.link.is_empty() && Path::new(&rec.link).is_dir() => Some(PathBuf::from(&rec.link)),
         _ => None,
@@ -227,12 +243,15 @@ pub fn inspect(dir: &Path, rec: Option<&Record>, ctx: &Context) -> Inspected {
             facts.merged = g.merged;
         }
         None => {
+            crate::gm::hit(222);
+            crate::gm::hit(223);
             facts.no_git_work = rec.kind != Kind::Worktree;
+            crate::gm::hit(224);
             facts.live |= scratch
                 && ctx
                     .process_folders
                     .as_ref()
-                    .is_some_and(|f| crate::worktree::procs::any_inside(f, dir));
+                    .is_some_and(|f| crate::gm::c(225, crate::worktree::procs::any_inside(f, dir)));
         }
     }
     Inspected {

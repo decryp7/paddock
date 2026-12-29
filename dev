@@ -9,7 +9,7 @@
 # PADDOCK_DEV_FRESH=1 (build from source in a fresh folder without a compiler wrapper, as release jobs do).
 # Download: PADDOCK_DEV_DOWNLOAD (1 on, 0 off, `local` off but the shared cache is read; any other value counts as 0; default on only when GITHUB_ACTIONS=true), PADDOCK_DEV_PACKAGES (the Gitea generic
 # package base, default https://dev.decryptology.net/api/packages/paddock-build-inputs/generic), PADDOCK_DEV_TOKEN (read token, else the job's
-# GITHUB_TOKEN; sent through curl's stdin config, never on a command line), PADDOCK_DEV_DOWNLOAD_TIMEOUT (seconds per file, default 60),
+# GITHUB_TOKEN; sent through curl's stdin config, never on a command line), PADDOCK_DEV_DOWNLOAD_SILENCE (seconds without one byte, default 300),
 # PADDOCK_DEV_CI_PACKAGES (the CI tier, ADR 0126: the same kind of package under another owner, written only by
 # train runs; asked after the main store misses, only when set, which ci.yml does on branches and trains and never on main or a tag).
 set -eu
@@ -22,10 +22,136 @@ unset PADDOCK_DEV_RESTARTED
 # folder the hook runs in, or name another repository. The repository is the one this folder is in, for the wrapper and the tool.
 unset GIT_DIR GIT_WORK_TREE
 
+# A measurement branch (measure/*, and its trial) may lack the very guards that it measures, for a delete or the end of a program. On a CI
+# machine nothing of its own tool is built or started: only the one that PADDOCK_DEV_EXACT_HASH names, main's. Every step comes through
+# here, the ones that always run too. A slot is taken through here as well, so without main's tool none was taken and none is given back.
+# This stops a mistake, not a person: a branch brings its own workflow and its own copy of this script, the same commit under another name
+# is not recognised, and the tests of a run are the branch's code. The same names as trailers::measurement_refusal.
+if [ "${GITHUB_ACTIONS:-}" = true ] && [ -z "${PADDOCK_DEV_EXACT_HASH:-}" ]; then
+  _mb=${GITHUB_REF:-}
+  for _p in refs/heads/ trial/ sync/; do _mb=${_mb#"$_p"}; done
+  case $_mb in
+    measure/*)
+      if [ "${1:-} ${2:-} ${3:-}" = 'ci isolation release' ] && [ -z "${PADDOCK_CI_SLOT:-}" ]; then
+        echo "dev: this job took no slot, so there is none to give back. Why it did nothing stands in its first error above." >&2
+        exit 0
+      fi
+      echo "::error::./dev: $GITHUB_REF is a measurement branch: its own tool may lack a guard and is not started on a CI machine. Next step: './dev ci run-test' on your machine, which runs the tests here with main's tool." >&2
+      # As after a failed setup step: what runs in spite of a failure tests nothing in this job.
+      [ -z "${GITHUB_ENV:-}" ] || echo "PADDOCK_JOB_ABORTED=1" >> "$GITHUB_ENV" || true
+      exit 3
+      ;;
+  esac
+fi
+
+# The command rules judge what an agent types, not what this tool starts for it (crates/paddock-run/src/front/judge.rs). `run` starts the
+# caller's own command: that one is judged.
+case ${1:-} in run | throttle | heavy) ;; *) export DEVKIT_RULES_JUDGED=1 ;; esac
+
+# `run front install` puts the installed fronts back, so a front that is damaged (an empty `cargo` runs as an empty script and "succeeds")
+# must not stand in the way of its own repair: the folders of fronts are left out of PATH.
+if [ "${1:-} ${2:-} ${3:-}" = 'run front install' ]; then
+  _path=$(printf '%s\n' "$PATH" | tr ':' '\n' | while IFS= read -r _d; do [ -f "$_d/devkit-front.json" ] || printf ':%s' "$_d"; done)
+  PATH=${_path#:}
+fi
+
 # A CI job pins its tool once (PADDOCK_DEV, job-isolation). The launcher of a step (`ci step`, `ci run`) is that one: finding it anew for each
 # command took 2.5 to 6 s on Windows (CI run 11805). Only the launcher: any other command still gets the tool of the sources as they are now.
 if [ "${GITHUB_ACTIONS:-}" = true ] && [ -n "${PADDOCK_DEV:-}" ] && [ -x "$PADDOCK_DEV" ]; then
   case "${1:-} ${2:-}" in 'ci step' | 'ci run') exec "$PADDOCK_DEV" "$@" ;; esac
+fi
+
+# The CI kit's own setup (670, part 11). The shared actions call `./dev ci <step>`; what each of those
+# calls needs is done here, once, in a CI job only (GITHUB_ACTIONS=true): the tool's folders in the CI home, no download without a read
+# token, no compiler wrapper in the tool's own build, and a failed setup step marks the job. A step before ./dev exists stays shell (the
+# toolchain step of setup-rust, which runs `./dev --install-toolchain` before anything else, job-tmpdir, dev-tool-cache.sh, this script,
+# ci-home.sh).
+kit_step=
+if [ "${GITHUB_ACTIONS:-}" = true ]; then
+  if [ "${1:-}" = ci ]; then
+    case "${2:-}" in
+      build-jobs | isolation | build-env | stable-workspace | node-caches | host-tools | sccache-stats | build-folder | prune-folder | prune-build-folder | host-cleanup | kept-clone | guardian-as-user) kit_step=$2 ;;
+    esac
+  elif [ "${1:-}" = health ] && [ "${2:-}" = check ]; then
+    # The build-folder action's health step (the shim ran it with the job's pinned tool, no hashing, no compiler wrapper). It runs on a tag too.
+    kit_step=health
+  fi
+fi
+
+# A setup step (the build-jobs step, an isolation acquire) that fails must not let the job go on: later steps that run after a failure
+# (`if: !cancelled()`, so one run reports every failed check) would test without the job's slot, temp folders or core share (run 8027: the
+# crate job on Windows ran its tests after ./dev could not be built). It runs again as a child; its failure, a failed build of the tool
+# included, is written to GITHUB_ENV as PADDOCK_JOB_ABORTED=1, which those steps test, and said once as an annotation.
+if [ -z "${PADDOCK_DEV_SETUP_CHILD:-}" ] && { [ "$kit_step" = build-jobs ] || { [ "$kit_step" = isolation ] && [ "${3:-}" = acquire ]; }; }; then
+  _rc=0
+  PADDOCK_DEV_SETUP_CHILD=1 sh "$0" "$@" || _rc=$?
+  [ "$_rc" -ne 0 ] || exit 0
+  echo "::error::A job setup step failed (exit $_rc: ./dev $*). The job's later steps are skipped, because they would run without the slot and temp folders that step sets up. Read the error above it, fix that, and rerun the job." >&2
+  if [ -n "${GITHUB_ENV:-}" ]; then echo "PADDOCK_JOB_ABORTED=1" >> "$GITHUB_ENV" || true; fi
+  exit "$_rc"
+fi
+unset PADDOCK_DEV_SETUP_CHILD
+
+# The tool the job pinned runs every kit step with no hashing and no look for a toolchain (each look took seconds on Windows). Not for
+# `isolation acquire`, which pins it. The job's compiler wrapper never reaches the tool or its build: at release the job's sccache server is
+# stopped and its temp folder removed before the tool runs again (runs 7773 to 7775).
+if [ -n "$kit_step" ]; then
+  unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC_WRAPPER CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER
+  if [ -n "${PADDOCK_DEV:-}" ] && [ -x "$PADDOCK_DEV" ] && ! { [ "$kit_step" = isolation ] && [ "${3:-}" = acquire ]; }; then exec "$PADDOCK_DEV" "$@"; fi
+fi
+
+# A host runner (macOS, Windows) keeps the tool in the CI home's shared `tools` folder, never in the runner's own home (a Windows job folder
+# must stay deletable while the slot's holder runs). The folder is found without the tool (conformance/ci/ci-home.sh) and handed to the
+# job's later steps through GITHUB_ENV (run 9054: a job built the same hash twice, 153 s and 137 s). Windows gets C:/ paths, which bash and
+# Rust both read. A person's machine, a Linux container and an explicit PADDOCK_DEV_HOME are left alone.
+if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${1:-}" != --install-toolchain ] && [ "${RUNNER_OS:-}" != Linux ] && [ -z "${PADDOCK_DEV_HOME:-}" ]; then
+  _ch=$(cd "$(dirname "$0")" && pwd)/conformance/ci/ci-home.sh
+  # No ci-home.sh (another repository that uses the actions, a sparse checkout): the tool stays where ./dev puts it.
+  if [ -f "$_ch" ]; then
+    if _ci=$(bash "$_ch"); then
+      PADDOCK_DEV_HOME=$_ci/tools/paddock-dev
+      PADDOCK_DEV_TARGET_DIR=$_ci/tools/paddock-dev-target
+      export PADDOCK_DEV_HOME PADDOCK_DEV_TARGET_DIR
+      if [ -n "${GITHUB_ENV:-}" ]; then
+        _h=$PADDOCK_DEV_HOME _t=$PADDOCK_DEV_TARGET_DIR
+        if command -v cygpath >/dev/null 2>&1; then _h=$(cygpath -m "$_h") _t=$(cygpath -m "$_t"); fi
+        printf 'PADDOCK_DEV_HOME=%s\nPADDOCK_DEV_TARGET_DIR=%s\n' "$_h" "$_t" >> "$GITHUB_ENV" || true
+      fi
+    else
+      echo "::error::./dev: the CI home could not be found (conformance/ci/ci-home.sh failed, its message is above), so the tool has no folder of the job's slot. Next step: mount the disk PADDOCK_CI_HOME names, then rerun the job." >&2
+      exit 2
+    fi
+  fi
+fi
+
+# Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3). Whether this
+# job has it is the JOB's answer, made once by conformance/ci/dev-tool-cache.sh no-download (the one lookup, which also hands a `yes` to the
+# later steps), so a step without the token does not decide again. It is a decision of this script only (`no_token`): the tool it starts
+# sees the PADDOCK_DEV_DOWNLOAD the workflow set, and a release run is told by that and nothing else.
+no_token=
+if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${1:-}" != --install-toolchain ] && [ "${PADDOCK_DEV_JOB_DOWNLOAD:-}" != yes ]; then
+  case "${PADDOCK_DEV_DOWNLOAD:-}" in
+    '' | 1)
+      _dtc=$(cd "$(dirname "$0")" && pwd)/conformance/ci/dev-tool-cache.sh
+      # 1 is "may download"; 0 and anything else (the script missing or broken) build from source: fail closed.
+      if [ -f "$_dtc" ]; then
+        _rc=0
+        bash "$_dtc" no-download || _rc=$?
+        if [ "$_rc" -eq 1 ]; then PADDOCK_DEV_JOB_DOWNLOAD=yes; export PADDOCK_DEV_JOB_DOWNLOAD; else no_token=1; fi
+      fi
+      ;;
+  esac
+fi
+
+# A job's pinned tool is made here by `isolation acquire`: the tool is found or built once (the folder above), pinned as PADDOCK_DEV for the
+# step and, through the tool, for the later steps and for release, which must not build it after the job's temp folder is gone.
+if [ "$kit_step" = isolation ] && [ "${3:-}" = acquire ] && [ "${RUNNER_OS:-}" != Linux ]; then
+  _bin=$(sh "$0" --print-binary) || _bin=
+  if [ -n "$_bin" ] && [ -x "$_bin" ]; then
+    PADDOCK_DEV=$_bin
+    export PADDOCK_DEV
+    exec "$_bin" "$@"
+  fi
 fi
 
 # run_bounded <seconds> <command...>: runs it in the background and ends it at the limit (ER-32: no wait without a maximum). The
@@ -47,6 +173,92 @@ run_bounded() {
   done
   wait "$_pid"
 }
+
+# told_each_minute <what> <command>...: runs the command to its own end, however long that takes, and says every minute that it still works. This
+# shell sleeps meanwhile: a loop that looks again and again uses the processor, and a hang detector above would take that for progress. The
+# one who says it closes descriptor 9 (the lock of an install), and goes with this shell when that is killed.
+told_each_minute() {
+  _tw=$1
+  shift
+  (
+    _s=
+    trap 'kill "$_s" 2>/dev/null; exit 0' TERM
+    _n=0
+    while :; do
+      sleep 60 >/dev/null 2>&1 &
+      _s=$!
+      wait "$_s" || exit 0
+      kill -0 "$$" 2>/dev/null || exit 0
+      _n=$((_n + 1))
+      echo "dev: still $_tw ($_n min so far)." >&2
+    done
+  ) 9>&- &
+  _tk=$!
+  _tc=0
+  "$@" || _tc=$?
+  kill "$_tk" 2>/dev/null || true
+  wait "$_tk" 2>/dev/null || true
+  return "$_tc"
+}
+
+# under_lock <file> <most seconds to wait, or nothing> <what the holder does> <command>...: runs the command while this run alone, on the whole machine,
+# holds the lock of <file>. Without a number it waits as long as the holder works, and says every minute who that is. The lock is the kernel's, through the perl that macOS, Git for Windows and the CI image all have (macOS has no
+# flock(1)): it goes with its perl, so a crash never leaves it held, and the command does not inherit it. "Another holds it" is an answer and
+# is waited out; every other error ends here with its text, and the command does not run.
+# Windows: Git's Unix layer keeps such a lock in a list of its own installation, and each CI job may use its own copy of Git (action
+# git-private), so two jobs held "the" lock at once and built one tool twice (run 12351; measured in run 12361). `fcntl(..., 0x99, 1)`
+# (F_LCK_MANDATORY of Cygwin's fcntl.h) makes it a lock of Windows itself; "held" is then EBUSY. It is asked for again every half second:
+# that Cygwin's waiting form of this lock works is not measured. tests/it/dev_lock.rs runs this text.
+# Who has the lock writes its process id, on Windows the one that Windows knows, into <file>.holder (nobody else can read a file that is
+# locked there), and takes it away again at the end. It is information for a person, never a reason to take a lock over or to end anything:
+# whether the lock is held is the kernel's answer alone. Only the messages about a long wait read it, and say "not known"
+# when it isn't there. A record that a killed run left goes when the next one gets the lock.
+# shellcheck disable=SC2016 # perl's variables, not the shell's
+under_lock_pl='
+  my ($file, $most, $what) = (shift, shift, shift);
+  my $next = "Next step: look at the rights of the file and its folder, then run ./dev again.";
+  open(my $fh, "+>>", $file) or die "::error::./dev cannot open the lock $file: $!. $next\n";
+  if ($^O eq "msys" || $^O eq "cygwin") {
+    fcntl($fh, 0x99, 1) or die "::error::./dev cannot make $file a lock for the whole machine: $!. Next step: update Git for Windows, then run ./dev again.\n";
+  }
+  my ($since, $told);
+  my $who = sub {
+    my $id = "";
+    if (open(my $r, "<", "$file.holder")) { $id = <$r> // ""; }
+    return $id =~ /^([0-9]+)\n/ ? "Process $1 holds it" : "Which process holds it is not known ($file.holder does not say it)";
+  };
+  my $end = $most eq "" ? "" : ", at most $most s";
+  until (flock($fh, LOCK_EX | LOCK_NB)) {
+    $!{EWOULDBLOCK} || $!{EAGAIN} || $!{EBUSY} or die "::error::./dev cannot take the lock $file: $!. $next\n";
+    print STDERR "dev: another run is $what on this host; waiting for it (lock $file$end).\n" unless defined $since;
+    $since = $told = time unless defined $since;
+    if ($most ne "" && time - $since >= $most) {
+      print STDERR "::error::./dev waited $most s for the lock $file. ", $who->(), ". Next step: see what that run is doing, or let it end, then run ./dev again.\n";
+      exit 75;
+    }
+    if (time - $told >= 60) {
+      $told = time;
+      print STDERR "dev: still waiting for the run that is $what, ", int(($told - $since) / 60), " min so far. ", $who->(), ".\n";
+    }
+    select(undef, undef, undef, 0.5);
+  }
+  print STDERR "dev: waited ", time - $since, " s for the other run.\n" if defined $since;
+  my $id = $$;
+  if ($^O eq "msys" || $^O eq "cygwin") {
+    $id = "";
+    if (open(my $w, "<", "/proc/$$/winpid")) { $id = <$w> // ""; chomp $id; }
+  }
+  # The lock is held also where this cannot be written.
+  unlink "$file.holder";
+  my $h;
+  (open($h, ">", "$file.holder") and print $h "$id\n" and close $h) or print STDERR "dev: cannot write $file.holder ($!): a run that waits cannot say who holds the lock.\n";
+  my $rc = system(@ARGV);
+  unlink "$file.holder";
+  exit($rc == -1 ? 127 : ($rc & 127) ? 128 + ($rc & 127) : $rc >> 8);
+'
+under_lock() { perl -MFcntl=:flock -MErrno -e "$under_lock_pl" "$@"; }
+
+on_windows() { case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) return 0 ;; *) return 1 ;; esac; }
 
 # proc_stamp <pid> [utc]: the start time of a process, empty when it is not running or may not be signalled ("-" when it runs and the
 # platform's ps cannot say when). `ps -o lstart` is local time, so the same process reads differently under another TZ (E11): with `utc`
@@ -97,23 +309,30 @@ proc_alive() {
 #   its pid is gone (proc_alive); or when it says `flock` and we hold the kernel lock (whatever its pid: the owner would hold it);
 #   or when it has line 4 and the live pid's UTC stamp differs (a reused pid). A `flock` record read by a run that does not hold the kernel
 #   lock is judged by pid and stamp only. An old record (no line 4) whose pid runs is never taken, since its stamp is local time of an
-#   unknown zone: a leftover of an older ./dev whose pid was reused blocks until that process ends or the bound (cost, accepted). The wait
-#   for a live owner is bounded by the install time limit; a lock is never judged by its age (rule 53).
+#   unknown zone: a leftover of an older ./dev whose pid was reused blocks until that process ends (cost, accepted; the line says what to do). The wait
+#   for a live owner has no end of its own, because an install may take as long as it takes; a line says every minute who it waits for. A lock is
+#   never judged by its age (rule 53).
 # An ./dev of an older commit ignores the kernel lock and judges by its stamp: against it the exclusion is narrowed (the record is read again
 # just before the removal and kept when its owner changed), not closed.
 # `release` removes the record only when line 1 is this process, then closes descriptor 9, as does every failed return, so nothing started
 # later inherits the kernel lock. `rustup` inherits it on purpose. Not measured here: whether Git for Windows' perl can lock an inherited
 # descriptor; where it cannot, the warning and the mkdir lock apply (the CI trial measures it).
+# On Windows none of this is used: the kernel lock counts only inside one copy of Git and CI jobs use copies of their own, and Git's `ps`
+# doesn't see a process of another copy, so the lock of a living owner was taken over (3 of 3, run 12774). There the whole install runs under
+# the lock that Windows keeps (toolchain_under_lock), and the run inside it has nothing to take here.
 toolchain_lock() {
-  _lk="${RUSTUP_HOME:-${HOME:-/nonexistent}/.rustup}/.paddock-install-$2.lock"
+  [ -z "${PADDOCK_DEV_TOOLCHAIN_LOCKED:-}" ] || return 0
+  rustup_place
+  _lk="$rplace/.paddock-install-$2.lock"
   if [ "$1" = release ]; then
     [ "$(sed -n 1p "$_lk/owner" 2>/dev/null || true)" != "$$" ] || rm -rf "${_lk:?}" || true
     exec 9>&-
     return 0
   fi
-  _w0=$(date +%s)
+  _w0=
   _fl=0
   _held=0
+  _mf=0
   _um=$(umask)
   umask 077
   # A failed redirection of the special builtin `exec` ends a non-interactive POSIX shell (dash), so a flock file this account cannot
@@ -122,6 +341,10 @@ toolchain_lock() {
   # The second open can still fail only if the file changes in between.
   if (exec 9>>"$_lk.flock") 2>/dev/null && exec 9>>"$_lk.flock"; then _fl=1; else echo "dev: cannot open $_lk.flock; the toolchain install lock is the mkdir lock alone, without the kernel lock." >&2; fi
   umask "$_um"
+  _nobody=0
+  _me="$$
+$(proc_stamp "$$")"
+  _my=$(proc_stamp "$$" utc)
   while :; do
     if [ "$_fl" = 1 ] && [ "$_held" = 0 ]; then
       _fr=0
@@ -138,10 +361,25 @@ toolchain_lock() {
     fi
     if [ "$_fl" = 0 ] || [ "$_held" = 1 ]; then
       mkdir "$_lk" 2>/dev/null && break
+      # No folder and none can be made: nobody holds the lock, and no wait would help. Once or twice it was only just released.
+      if [ -e "$_lk" ]; then _mf=0; else _mf=$((_mf + 1)); fi
+      if [ "$_mf" -ge 5 ]; then
+        echo "::error::./dev cannot make the lock folder $_lk, so it installs no toolchain. Next step: see whether this account may write to ${_lk%/*} and whether the disk has room, then run this again." >&2
+        exec 9>&-
+        return 1
+      fi
       _op=$(sed -n 1p "$_lk/owner" 2>/dev/null || true)
       _ok=$(sed -n 3p "$_lk/owner" 2>/dev/null || true)
       _ou=$(sed -n 4p "$_lk/owner" 2>/dev/null || true)
       _gone=0
+      # The holder writes its name right after it made the folder. One that names nobody was cut off between the two, and nobody can say
+      # whether an install goes on. So this ends with an error, and the folder stays.
+      if [ -z "$_op" ] && [ -e "$_lk" ]; then _nobody=$((_nobody + 1)); else _nobody=0; fi
+      if [ "$_nobody" -ge 60 ]; then
+        echo "::error::./dev installs no toolchain: the lock folder $_lk has named nobody at $_nobody looks in a row, so it was left by a run that was cut off. Next step: when no install runs on this machine, delete that folder, then run this again." >&2
+        exec 9>&-
+        return 1
+      fi
       if [ -n "$_op" ]; then
         _al=0
         proc_alive "$_op" || _al=$?
@@ -165,89 +403,513 @@ toolchain_lock() {
         continue
       fi
     fi
-    if [ $(($(date +%s) - _w0)) -ge "${PADDOCK_DEV_TOOLCHAIN_TIMEOUT:-900}" ]; then
-      echo "::error::./dev: another install of the toolchain $2 (pid ${_op:-unknown}) holds $_lk and did not finish within ${PADDOCK_DEV_TOOLCHAIN_TIMEOUT:-900} s. Wait for it, or if no install runs on this host, delete $_lk and run ./dev again." >&2
-      exec 9>&-
-      return 1
+    _now=$(date +%s)
+    if [ -z "$_w0" ] || [ $((_now - _wt)) -ge 60 ]; then
+      [ -n "$_w0" ] || _w0=$_now
+      _wt=$_now
+      _op=$(sed -n 1p "$_lk/owner" 2>/dev/null || true)
+      _by="another install of the toolchain $2 (process ${_op:-not known}) holds $_lk"
+      if [ "$_fl" = 1 ] && [ "$_held" = 0 ]; then
+        _by="$_by.flock. It is free when that process and what it started have ended"
+      else
+        _by="$_by. If no install runs on this machine, delete that folder"
+      fi
+      echo "dev: waiting, $(((_now - _w0) / 60)) min so far: $_by." >&2
     fi
     sleep 1
   done
   _kind="mkdir"
   if [ "$_held" = 1 ]; then _kind=flock; fi
-  printf '%s\n%s\n%s\n%s\n' "$$" "$(proc_stamp "$$")" "$_kind" "$(proc_stamp "$$" utc)" >"$_lk/owner"
-  return 0
+  _me="$_me
+$_kind
+$_my"
+  # Read again: a full disk can lose it without an error. A lock that names nobody would stop every later install.
+  { printf '%s\n' "$_me" >"$_lk/owner"; } 2>/dev/null || true
+  [ "$(cat "$_lk/owner" 2>/dev/null || true)" != "$_me" ] || return 0
+  rm -rf "${_lk:?}" || true
+  echo "::error::./dev cannot write its name into the lock folder $_lk, so it installs no toolchain and took the folder away again. Next step: see whether the disk has room and whether this account may write there, then run this again." >&2
+  exec 9>&-
+  return 1
 }
 
-# toolchain_broken <name> <components>: prints the first part of the toolchain that does not work, nothing when all do: rustc, cargo,
-# a one-line program with std (a toolchain whose std went missing still answers --version; run 8063), and `cargo clippy` and
-# `rustfmt` when asked for. Each check is bounded (ER-32).
+# toolchain_under_lock <pin> <arguments of ./dev>: Windows: this script again with these arguments, while no other run on the machine installs
+# this toolchain. Another run is gone when Windows gives the lock, and only then: there is no record to judge and none to be left over. The
+# lock goes with the perl that holds it. Where only that perl is ended and its rustup goes on, a second install could start beside it; a
+# job that is ended loses both. An older ./dev doesn't know this lock.
+toolchain_under_lock() {
+  rustup_place
+  _tl=$rplace/.paddock-install-$1.machine-lock
+  _tp=$1
+  shift
+  command -v perl >/dev/null 2>&1 || {
+    echo "::error::./dev installs no toolchain on Windows without perl, which holds the lock for it. Next step: start ./dev with the sh of Git for Windows, which has a perl." >&2
+    return 1
+  }
+  mkdir -p "${_tl%/*}" || return 1
+  under_lock "$_tl" "" "installing the toolchain $_tp" env PADDOCK_DEV_TOOLCHAIN_LOCKED=1 sh "$0" "$@"
+}
+
+# only_ask <command>...: a question to rustup or the compiler. rustup's stand-ins for rustc and cargo install a missing toolchain by
+# themselves, and without the install lock: then two installs of one pin can run at once (run 8060). The tool itself doesn't get the variable.
+only_ask() { RUSTUP_AUTO_INSTALL=0 "$@"; }
+
+# toolchain_broken <name> <components>: prints the first part of the toolchain that does not work and what it said, nothing when all do: rustc,
+# cargo, a one-line program with std (a toolchain whose std went missing still answers --version; run 8063), and `cargo clippy` and
+# `rustfmt` when asked for. No answer in 15 minutes is "not known": the machine may stand still, and nobody has to repair the compiler then.
 toolchain_broken() {
-  if ! run_bounded 60 env RUSTUP_TOOLCHAIN="$1" rustc --version >/dev/null 2>&1; then echo "rustc does not run"; return 0; fi
-  if ! run_bounded 60 env RUSTUP_TOOLCHAIN="$1" cargo --version >/dev/null 2>&1; then echo "cargo does not run"; return 0; fi
-  _tb=$(mktemp -d 2>/dev/null) || { echo "no temporary folder for the std check"; return 0; }
+  _tb=$(mktemp -d 2>/dev/null) || { echo "it is not known whether it works: no temporary folder for the check"; return 0; }
   printf 'fn main() { println!("{}", std::env::args().count()); }\n' >"$_tb/t.rs"
-  _tbok=0
   _tx=
-  case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) _tx=.exe ;; esac
-  run_bounded 120 env RUSTUP_TOOLCHAIN="$1" rustc --edition 2021 -o "$_tb/t$_tx" "$_tb/t.rs" >/dev/null 2>&1 || _tbok=1
+  on_windows && _tx=.exe
+  _tn=$1
+  part_broken "rustc does not run" rustc --version ||
+    part_broken "cargo does not run" cargo --version ||
+    part_broken "a std program does not compile" rustc --edition 2021 -o "$_tb/t$_tx" "$_tb/t.rs" ||
+    for _c in $2; do
+      case $_c in
+        clippy) part_broken "cargo clippy does not run" cargo clippy --version && break ;;
+        rustfmt) part_broken "rustfmt does not run" rustfmt --version && break ;;
+      esac
+    done
   rm -rf "${_tb:?}"
-  if [ "$_tbok" -ne 0 ]; then echo "a std program does not compile"; return 0; fi
-  for _c in $2; do
-    case $_c in
-      clippy) run_bounded 60 env RUSTUP_TOOLCHAIN="$1" cargo clippy --version >/dev/null 2>&1 || { echo "cargo clippy does not run"; return 0; } ;;
-      rustfmt) run_bounded 60 env RUSTUP_TOOLCHAIN="$1" rustfmt --version >/dev/null 2>&1 || { echo "rustfmt does not run"; return 0; } ;;
-    esac
-  done
   return 0
 }
 
-# toolchain_install_checked <name> <components> <install-function>: with the install lock held, installs the toolchain and checks it
-# (toolchain_broken). Never uninstalls: on a shared runner other jobs may be compiling with that toolchain (run 8063: a repair's
-# uninstall took std away from four running jobs), so a broken one is repaired by hand with no jobs running. Returns 0 when it works;
-# otherwise sets toolchain_why and returns the install's exit code (124: the time limit), or 3 when it installed but does not work.
+# part_broken <what to say> <command>...: for toolchain_broken. Succeeds, and says it with the program's own words, when the command failed.
+part_broken() {
+  _pw=$1
+  shift
+  _pc=0
+  run_bounded 900 env RUSTUP_AUTO_INSTALL=0 RUSTUP_TOOLCHAIN="$_tn" "$@" >"$_tb/said" 2>&1 || _pc=$?
+  [ "$_pc" -ne 0 ] || return 1
+  if [ "$_pc" -eq 124 ]; then
+    echo "it is not known whether it works: $1 gave no answer in 15 minutes"
+  else
+    # Its end too: a linker names the file it could not open last.
+    _pl=$(($(wc -c <"$_tb/said")))
+    if [ "$_pl" -gt 800 ]; then _pe=" [...] $(tail -c 400 "$_tb/said")"; else _pe=$(tail -c "+401" "$_tb/said"); fi
+    echo "$_pw (exit $_pc): $(printf '%s%s' "$(head -c 400 "$_tb/said")" "$_pe" | tr -d '\r' | tr '\n' ' ')"
+  fi
+}
+
+# rustup_home: where rustup itself keeps its toolchains, whatever RUSTUP_HOME says and wherever this account's home is. Ends with 1 when it
+# does not say it. With `/` between the names: Git's sh takes that on Windows too.
+rustup_home() {
+  _rq=$(only_ask rustup show home 2>/dev/null | tr -d '\r' | tr '\\' '/') || _rq=
+  if [ -z "$_rq" ]; then
+    echo "::error::./dev installs no toolchain: rustup does not say where it keeps them ('rustup show home' has no answer). Next step: run that by hand and repair what it says." >&2
+    return 1
+  fi
+  printf '%s\n' "$_rq"
+}
+
+# rustup_place: sets `rplace` to the folder where rustup keeps its toolchains, for a run that hasn't asked rustup. Each run of ./dev looks, so rustup
+# is asked only when no toolchain of the pinned version is where it keeps them by default: a wrong place would mean that a half-made one is used
+# without a word. Rustup's default is the profile on Windows, where Git's sh may have another HOME.
+rustup_place() {
+  if [ -n "${RUSTUP_HOME:-}" ]; then rplace=$RUSTUP_HOME; return 0; fi
+  [ -z "${_rplace:-}" ] || { rplace=$_rplace; return 0; }
+  rplace=${HOME:-/nonexistent}/.rustup
+  if [ -n "${USERPROFILE:-}" ] && on_windows; then rplace=$USERPROFILE/.rustup; fi
+  _rplace=$rplace
+  for _rl in "$rplace/toolchains/${pin:-}-"*; do
+    if [ -e "$_rl" ]; then return 0; fi
+  done
+  command -v rustup >/dev/null 2>&1 || return 0
+  _rl=$(rustup_home 2>/dev/null) || return 0
+  rplace=$_rl _rplace=$_rl
+}
+
+# pin_in <file>: sets `pin` to the toolchain that a rust-toolchain(.toml) names. Read by the shell itself, because each run of ./dev asks.
+pin_in() {
+  pin='' _first='' _cr=$(printf '\r')
+  while read -r _l || [ -n "$_l" ]; do
+    _l=${_l%"$_cr"}
+    [ -n "$_first" ] || _first=$_l
+    case $_l in
+      channel*=*\"*\"*)
+        _k=${_l%%=*}
+        case ${_k#channel} in *[![:blank:]]*) continue ;; esac
+        pin=${_l#*\"}
+        pin=${pin%%\"*}
+        return 0
+        ;;
+    esac
+  done <"$1"
+  pin=$_first
+}
+
+# there_in <folder> <name>: 0 when the folder's own list has the name, 1 when it certainly has not, 2 when the list cannot be read.
+there_in() {
+  _tl=$(ls -A "$1/" 2>/dev/null) || return 2
+  case "
+$_tl
+" in *"
+$2
+"*) return 0 ;; esac
+  return 1
+}
+
+# What rustup writes last. Without it no install of the toolchain was ever finished, though its compiler may run already, and every later
+# install fails (measured on 29 December 2026: after 4 of 16 killed installs on Linux, and after 4 of 14 on Windows).
+last_file=lib/rustlib/multirust-channel-manifest.toml
+
+# toolchain_state <folder of a toolchain>: sets `_ts` to `none`, `unfinished` (it certainly lacks that file), `finished` (a link to a
+# toolchain that a person has elsewhere too) or `not known`, because a folder on the way cannot be looked at.
+toolchain_state() {
+  _ts=finished
+  [ ! -L "$1" ] || return 0
+  _hh=${1%/toolchains/*}
+  _hw=none
+  for _hn in toolchains "${1##*/}" lib rustlib "${last_file##*/}"; do
+    _hc=0
+    there_in "$_hh" "$_hn" || _hc=$?
+    case $_hc in
+      1) _ts=$_hw ;;
+      2) _ts='not known' ;;
+    esac
+    [ "$_hc" -eq 0 ] || return 0
+    [ "$_hn" != "${1##*/}" ] || _hw=unfinished
+    _hh=$_hh/$_hn
+  done
+}
+
+# may_use <folder of a toolchain>: succeeds when its install was finished; else it sets toolchain_why. Nothing here removes a toolchain: a
+# person's own cargo or rustup installs without our lock, and may be at work in it right now.
+may_use() {
+  toolchain_state "$1"
+  case $_ts in
+    finished) return 0 ;;
+    unfinished) toolchain_why="an install in $1 was never finished ($last_file is missing), or somebody installs it right now" ;;
+    none) toolchain_why="there is no $1" ;;
+    *) toolchain_why="it is not known whether the install in $1 was finished, because a folder in it cannot be looked at" ;;
+  esac
+  return 1
+}
+
+# toolchain_install_checked <name> <components> <install-function> [<targets>]: with the install lock held and RUSTUP_HOME set, a toolchain that
+# works, and in `toolchain_used` what RUSTUP_TOOLCHAIN has to be for it: its name, or a path. Where rustup keeps a half-made one of the version
+# that this repository pins, that one is left alone and gone around: ours is made in a home of our own, `.paddock-own` in the same folder, and used by
+# its path. Replacing the half-made one can't be made safe: another rustup that is at work there goes on by path in the new folder and breaks it,
+# and nobody can see for certain that there is none (docs/benchmarks.md, "going around"). In our own home nobody else installs.
+# Returns 0; otherwise sets toolchain_why, with `toolchain_home` the home that it is about, and returns as install_here does.
 toolchain_install_checked() {
-  toolchain_why=
+  toolchain_half='' toolchain_used=$1 toolchain_home=$RUSTUP_HOME
+  _tr=0
+  install_here "$@" || _tr=$?
+  [ -n "$toolchain_half" ] && is_pinned "$1" || return "$_tr"
+  echo "dev: going around $toolchain_half: $toolchain_why. It is left as it is, and one of our own is used from $RUSTUP_HOME/.paddock-own." >&2
+  _th=$RUSTUP_HOME
+  RUSTUP_HOME=$_th/.paddock-own
+  toolchain_home=$RUSTUP_HOME
+  _tr=0
+  { own_home "$1" && install_here "$@"; } || _tr=$?
+  RUSTUP_HOME=$_th
+  toolchain_used=$toolchain_at
+  return "$_tr"
+}
+
+# is_pinned <name>: it is the version that the rust-toolchain.toml beside this script names. Only that one is gone around.
+is_pinned() {
+  # dirname, not the shell: dev.cmd names this script with backslashes.
+  _pf=$(dirname "$0")/rust-toolchain.toml
+  [ -f "$_pf" ] || return 1
+  # In a shell of its own: `pin` is the caller's, and may come from another file.
+  _pf=$(pin_in "$_pf" && printf '%s' "$pin")
+  case $_pf in [0-9]*) [ "$1" = "$_pf" ] ;; *) return 1 ;; esac
+}
+
+# own_home <name>: for toolchain_install_checked: our own home is there, with the person's settings (the host counts). A finished toolchain that this
+# or an earlier run made and could not put in its place comes along, so that it isn't downloaded again.
+own_home() {
+  mkdir -p "$RUSTUP_HOME/toolchains" || {
+    toolchain_why="$RUSTUP_HOME cannot be made"
+    return 3
+  }
+  if [ -e "$_th/settings.toml" ]; then
+    cp "$_th/settings.toml" "$RUSTUP_HOME/settings.toml" || {
+      toolchain_why="$_th/settings.toml cannot be copied"
+      return 3
+    }
+  fi
+  _oi=$(ls -A "$_th/.paddock-new-$1/toolchains/" 2>/dev/null) || _oi=
+  [ -n "$_oi" ] && [ ! -L "$_th/.paddock-new-$1" ] && [ ! -e "$RUSTUP_HOME/toolchains/$_oi" ] || return 0
+  toolchain_state "$_th/.paddock-new-$1/toolchains/$_oi"
+  [ "$_ts" = finished ] || return 0
+  _ib=$RUSTUP_HOME/.paddock-new-$1
+  clear_beside || return 3
+  # Where it can't be moved, one is downloaded.
+  mv "$_th/.paddock-new-$1" "$_ib" || true
+}
+
+# install_here <name> <components> <install-function> [<targets>]: for toolchain_install_checked: installs the toolchain in RUSTUP_HOME and
+# checks it (toolchain_broken). A new one is made in a home of its own beside, and goes to its place in one step when it is finished and works
+# (install_beside). So a run that is ended in the middle leaves nothing in the real home. One that is there and finished gets what it lacks
+# in place, because other jobs may be compiling with it, and is never removed for the same reason (run 8063: a repair's uninstall took std
+# away from four running jobs). Returns 0 when it works; otherwise sets toolchain_why and returns the install's exit code, or 3 when it
+# installed but does not work or when that is not known. `toolchain_at` is its folder, and `toolchain_half` too when there is a half-made one in it.
+install_here() {
+  toolchain_why='' toolchain_new='' toolchain_half=''
   _ti=0
-  "$3" || _ti=$?
+  # The name becomes part of a path that is removed: only a version or a channel, nothing that leads elsewhere.
+  case $1 in
+    '' | *[!A-Za-z0-9._-]* | .*)
+      toolchain_why="'$1' is no name of a toolchain"
+      return 3
+      ;;
+  esac
+  # rustup itself gives up a server that is silent this long, for each read. There is no other end: a slow install may take its time.
+  export RUSTUP_DOWNLOAD_TIMEOUT="${RUSTUP_DOWNLOAD_TIMEOUT:-180}"
+  # From the root folder: rustup would read the toolchain file of any other. Without an answer the new one is made beside, and the last step
+  # finds what is in its place.
+  _dh=$(cd / && only_ask rustup show 2>/dev/null | sed -n 's/^Default host: *//p' | head -n 1 | tr -d '\r') || _dh=
+  toolchain_at=$RUSTUP_HOME/toolchains/$1-$_dh
+  toolchain_state "$toolchain_at"
+  if [ "$_ts" = none ]; then
+    echo "dev: there is no $1 in $RUSTUP_HOME/toolchains, so it is installed." >&2
+    install_beside "$@" || _ti=$?
+    [ "$_ti" -eq 4 ] || return "$_ti"
+    _ti=0
+    echo "dev: somebody else installed $1 meanwhile; using that one." >&2
+  else
+    may_use "$toolchain_at" || { half_made; return 3; }
+    # In our own home nothing is asked of the network when all is there. In rustup's own place its answer decides, as before.
+    [ "$RUSTUP_HOME" = "${toolchain_home%/.paddock-own}" ] || ! has_all "$RUSTUP_HOME" "$1" "$2" "${4:-}" || return 0
+  fi
+  told_each_minute "installing the toolchain $1" "$3" || _ti=$?
   if [ "$_ti" -ne 0 ]; then
     toolchain_why="exit $_ti"
     return "$_ti"
   fi
   _bad=$(toolchain_broken "$1" "$2")
   [ -n "$_bad" ] || return 0
-  toolchain_why="$_bad after the install"
+  toolchain_why="after the install $_bad"
   return 3
 }
 
-# toolchain_repair_step <name> <components>: the manual repair, for the ::error:: lines.
+# half_made: after may_use said no to `toolchain_at`: remembers a folder whose install was certainly never finished.
+half_made() { [ "$_ts" != unfinished ] || toolchain_half=$toolchain_at; }
+
+# install_beside <name> <components> <install-function> [<targets>]: for install_here. Our own home lies in the real one, so on the
+# same disk, and belongs to the install lock of this name: only its holder uses or clears it. A finished toolchain that could not be moved
+# stays in it, and the next run only checks and moves it, without the network. The rest of a run that was ended is cleared by the next one.
+# Returns 4 when somebody else's finished one is there by now.
+install_beside() {
+  toolchain_new=beside
+  _ib=$RUSTUP_HOME/.paddock-new-$1
+  command -v perl >/dev/null 2>&1 || {
+    toolchain_why="perl is missing, which puts the finished toolchain in its place; install it"
+    return 3
+  }
+  if beside_waits "$1" "$2" "${4:-}"; then
+    echo "dev: a finished $1 of an earlier run waits in $_ib; it is only moved." >&2
+  else
+    clear_beside || return 3
+    make_beside "$@" || return $?
+  fi
+  mkdir -p "$RUSTUP_HOME/toolchains" || {
+    toolchain_why="$RUSTUP_HOME/toolchains cannot be made"
+    return 3
+  }
+  _it=$RUSTUP_HOME/toolchains/$_in
+  toolchain_at=$_it
+  _tries=1
+  on_windows && _tries=300
+  _ie=0
+  _iw=$(perl -e "$move_pl" "$_ib/toolchains/$_in" "$_it" "$_tries") || _ie=$?
+  case $_ie in
+    0) ;;
+    4)
+      # What stands there is theirs.
+      toolchain_new=
+      may_use "$_it" || { half_made; return 3; }
+      clear_beside || true
+      return 4
+      ;;
+    5)
+      clear_beside || true
+      toolchain_why="$RUSTUP_HOME/toolchains lies on another disk than $RUSTUP_HOME, so a finished toolchain cannot be put there in one step"
+      return 3
+      ;;
+    *)
+      toolchain_why="the finished toolchain could not be moved from $_ib/toolchains/$_in to $_it (${_iw:-perl ended with $_ie}): something uses a file in it, or this account has no right to. It stays there, and the next run only moves it"
+      return 3
+      ;;
+  esac
+  clear_beside || echo "dev: $_ib was not removed. The next install of $1 clears it." >&2
+  toolchain_new=yes
+  toolchain_why=
+}
+
+# beside_waits <name> <components> <targets>: for install_beside. Succeeds, with `_in` set, when our own home holds this toolchain, finished, with
+# all that is asked for now, and it works. A name that is a link is not ours.
+beside_waits() {
+  _in=
+  [ -L "$_ib" ] || _in=$(ls -A "$_ib/toolchains/" 2>/dev/null) || _in=
+  toolchain_state "$_ib/toolchains/${_in:-none}"
+  [ "$_ts" = finished ] && has_all "$_ib" "$1" "$2" "$3" "$_ib/toolchains/$_in"
+}
+
+# has_all <home> <name> <components> <targets> [<folder>]: the finished toolchain in that home has all that is asked for now, and it works.
+has_all() {
+  _hl=${5:-$toolchain_at}/lib/rustlib/components
+  # rustup's own list has a line for each part, for example `clippy-preview-<host>` and `rust-std-<target>`.
+  for _bw in $3; do grep -q "^$_bw\(-.*\)\{0,1\}\$" "$_hl" 2>/dev/null || return 1; done
+  for _bw in $4; do grep -q "^rust-std-$_bw\$" "$_hl" 2>/dev/null || return 1; done
+  [ -z "$(RUSTUP_HOME="$1" && export RUSTUP_HOME && toolchain_broken "$2" "$3")" ]
+}
+
+# make_beside <name> <components> <install-function>: for install_beside: a new one in our own home, finished and checked, with `_in` set.
+make_beside() {
+  mkdir -p "$_ib" || {
+    toolchain_why="$_ib cannot be made"
+    return 3
+  }
+  # The person's settings (host, profile) count here too. They are only read.
+  if [ -e "$RUSTUP_HOME/settings.toml" ]; then
+    cp "$RUSTUP_HOME/settings.toml" "$_ib/settings.toml" || {
+      toolchain_why="$RUSTUP_HOME/settings.toml cannot be copied"
+      return 3
+    }
+  fi
+  _ie=0
+  (
+    export RUSTUP_HOME="$_ib"
+    told_each_minute "installing the toolchain $1" "$3"
+  ) || _ie=$?
+  if [ "$_ie" -ne 0 ]; then
+    clear_beside || true
+    toolchain_why="exit $_ie"
+    return "$_ie"
+  fi
+  _in=$(ls -A "$_ib/toolchains/" 2>/dev/null) || _in=
+  if ! may_use "$_ib/toolchains/${_in:-$1}"; then
+    _bad=$toolchain_why
+    clear_beside || true
+    toolchain_why=$_bad
+    return 3
+  fi
+  _bad=$(RUSTUP_HOME="$_ib" && export RUSTUP_HOME && toolchain_broken "$1" "$2")
+  if [ -n "$_bad" ]; then
+    toolchain_why="after the install $_bad"
+    _bad=$toolchain_why
+    clear_beside || true
+    toolchain_why=$_bad
+    return 3
+  fi
+  toolchain_why=
+}
+
+# clear_beside: removes our own home, or the link with its name, never what a link leads to.
+clear_beside() {
+  rm -rf "${_ib:?}" 2>/dev/null || true
+  [ -e "$_ib" ] || [ -L "$_ib" ] || return 0
+  toolchain_why="$_ib, the rest of an install that was ended, cannot be removed"
+  return 1
+}
+
+# The last step of an install, as `move_pl <from> <to> <tries>`: one rename, so nobody ever sees a part of the toolchain. The system refuses it
+# where a folder with something in it, a file or a link is (4: the place is taken), and it is asked before for an empty folder: that is the
+# begin of another rustup's install. One thing is seen by nobody: such an install (a person's own cargo, without our lock) that has read the
+# list of parts and unpacked none yet. It fails when it finds ours there, and then rustup removes the whole folder, because it was missing when
+# that install began. So ours goes again, and the next run of ./dev installs it anew (measured: docs/benchmarks.md, "ended in the middle").
+# 5: the place lies on another disk, for example because `toolchains` is a link. Windows refuses also while a program has a file open, a virus
+# scanner for example, and says the same words as for a missing right. So there it is tried again, a counted number of times, one second apart.
+move_pl='
+  my ($from, $to, $tries) = @ARGV;
+  for (my $n = 1; ; $n++) {
+    exit 4 if -l $to || -e $to;
+    rename($from, $to) and exit 0;
+    exit 5 if $!{EXDEV};
+    my $why = "$!";
+    my $held = $!{EACCES} || $!{EBUSY} || $!{EPERM};
+    exit 4 if -l $to || -e $to;
+    if (!$held || $n >= $tries) { print $why; exit 3; }
+    print STDERR "dev: waiting to move $from to its place: $why. A program uses a file in it, or this account has no right to. Try $n of $tries.\n" if $n % 60 == 1;
+    sleep 1;
+  }
+'
+
+# toolchain_repair_step <name> <components>: the next step, for the ::error:: lines: the manual repair, unless it is not known what is wrong.
 toolchain_repair_step() {
-  _rs="rustup toolchain install $1 --profile minimal"
+  case $toolchain_why in
+    *"cannot be looked at"*)
+      printf 'give this account the right to read that folder, then run this again'
+      return 0
+      ;;
+    *"could not be moved"*)
+      printf 'end what uses that folder, or give this account the right to change it, then run this again'
+      return 0
+      ;;
+    *"lies on another disk"*)
+      printf "on the machine, with no jobs running, run 'rustup toolchain install %s' by hand, which writes straight into its place, then run this again" "$1"
+      return 0
+      ;;
+    *"cannot be removed"* | *"cannot be made"* | *"cannot be copied"* | *"perl is missing"*)
+      printf 'repair that, then run this again'
+      return 0
+      ;;
+    *"it is not known whether"*)
+      printf 'see whether the machine stands still (./dev health), then run this again; the toolchain itself needs no repair by what is known'
+      return 0
+      ;;
+  esac
+  if [ "$toolchain_new" = beside ]; then
+    printf 'see what it says (network, disk, a proxy), then run this again. Nothing in %s was changed' "${toolchain_home%/.paddock-own}"
+    return 0
+  fi
+  printf "on the machine, with no jobs running, run %s, then run this again" "$(repair_line "$@")"
+}
+
+# repair_line <name> <components>: the two commands with which a person repairs the toolchain, in the home that `toolchain_home` names.
+repair_line() {
+  _rh=
+  case ${toolchain_home:-} in */.paddock-own) _rh="RUSTUP_HOME=\"$toolchain_home\" " ;; esac
+  _rs="${_rh}rustup toolchain install $1 --profile minimal"
   for _c in $2; do _rs="$_rs --component $_c"; done
-  printf "on the machine, with no jobs running, run 'rustup toolchain uninstall %s' and then '%s'" "$1" "$_rs"
+  printf "'%srustup toolchain uninstall %s' and then '%s'" "$_rh" "$1" "$_rs"
+}
+
+# told_of_own <name> <components> <path of ours>: the one warning of a run that goes around rustup's half-made toolchain.
+told_of_own() {
+  _to=${3%/.paddock-own/*}
+  toolchain_home=$_to
+  echo "::warning::./dev uses a toolchain of its own, $3, because $_to/toolchains/${3##*/} was never finished, or somebody installs it right now. A cargo that is not started by ./dev, and your editor, don't work with that one: until it is repaired, start cargo as './dev run -- cargo ...'. To repair it, with no jobs running, run $(repair_line "$1" "$2"). ./dev then uses it again by itself." >&2
 }
 
 # --install-toolchain <toolchain> [<components>] [<targets>] (space-separated lists): the setup-rust action's install, before anything
 # else of the job (no repository or compiler needed). One install of a toolchain at a time per rustup home (toolchain_lock, shared with
-# ensure_toolchain below), checked by toolchain_install_checked and never uninstalled, bounded by PADDOCK_DEV_TOOLCHAIN_TIMEOUT (default 900 s).
+# ensure_toolchain below), checked by toolchain_install_checked. It has no time limit of its own: the job's is the last net.
+# On standard output stands one line: what RUSTUP_TOOLCHAIN has to be for it, the name or a path (toolchain_used).
 # On failure one ::error:: line with the cause and the next step (ER-27), exit 1.
 if [ "${1:-}" = "--install-toolchain" ]; then
   _name=${2:-}
   [ -n "$_name" ] || { echo "::error::usage: ./dev --install-toolchain <toolchain> [<components>] [<targets>]" >&2; exit 2; }
+  RUSTUP_HOME=$(rustup_home) || exit 1
+  export RUSTUP_HOME
+  if [ -z "${PADDOCK_DEV_TOOLCHAIN_LOCKED:-}" ] && on_windows; then
+    toolchain_under_lock "$_name" "$@" || exit $?
+    exit 0
+  fi
   _comps=${3:-}
   _args="--profile minimal"
   for _c in $_comps; do _args="$_args --component $_c"; done
   for _t in ${4:-}; do _args="$_args --target $_t"; done
   _args="$_args --no-self-update"
   # shellcheck disable=SC2086,SC2329 # the lists are words; called through toolchain_install_checked
-  _install_named() { run_bounded "${PADDOCK_DEV_TOOLCHAIN_TIMEOUT:-900}" rustup toolchain install "$_name" $_args >&2; }
-  mkdir -p "${RUSTUP_HOME:-${HOME:-/nonexistent}/.rustup}" 2>/dev/null || true
+  _install_named() { rustup toolchain install "$_name" $_args >&2; }
+  mkdir -p "$RUSTUP_HOME" 2>/dev/null || true
   toolchain_lock acquire "$_name" || exit 1
   _rc=0
-  toolchain_install_checked "$_name" "$_comps" _install_named || _rc=$?
+  toolchain_install_checked "$_name" "$_comps" _install_named "${4:-}" || _rc=$?
+  # An install by name makes the first toolchain of a home the default one. Ours was made in another home.
+  if [ "$_rc" -eq 0 ] && [ "$toolchain_used" = "$_name" ] && [ "${toolchain_new:-}" = yes ] && ! only_ask rustup default >/dev/null 2>&1; then
+    rustup default "$_name" >&2 || echo "dev: rustup did not make $_name the default toolchain." >&2
+  fi
   toolchain_lock release "$_name"
   # Once per job, which rustup and which compiler it got: drift (a rustup self-update, a moved channel) shows in the log (ER-26).
-  _rv=$(run_bounded 30 rustup --version 2>/dev/null | head -n 1) || true
-  _cv=$(run_bounded 30 env RUSTUP_TOOLCHAIN="$_name" rustc -V 2>/dev/null | head -n 1) || true
+  _rv=$(run_bounded 30 env RUSTUP_AUTO_INSTALL=0 rustup --version 2>/dev/null | head -n 1) || true
+  _cv=$(run_bounded 30 env RUSTUP_AUTO_INSTALL=0 RUSTUP_TOOLCHAIN="$toolchain_used" rustc -V 2>/dev/null | head -n 1) || true
   echo "dev: ${_rv:-rustup --version printed nothing}; toolchain $_name: ${_cv:-rustc -V printed nothing}" >&2
   if [ "$_rc" -ne 0 ]; then
     _why=$toolchain_why
@@ -255,9 +917,11 @@ if [ "${1:-}" = "--install-toolchain" ]; then
     if [ "$_rc" -eq 127 ] && [ "${RUNNER_OS:-}" = Windows ]; then
       _why="$_why: rustup was found but Windows ended it with an NTSTATUS crash code, which Git Bash reports as 127"
     fi
-    echo "::error::rustup could not install the $_name toolchain ($_why). CI never uninstalls a toolchain, since other jobs may be using it. Next step: $(toolchain_repair_step "$_name" "$_comps")." >&2
+    echo "::error::rustup could not install the $_name toolchain ($_why). No toolchain is removed by this, because somebody may be using it. Next step: $(toolchain_repair_step "$_name" "$_comps")." >&2
     exit 1
   fi
+  [ "$toolchain_used" = "$_name" ] || told_of_own "$_name" "$_comps" "$toolchain_used"
+  printf '%s\n' "$toolchain_used"
   exit 0
 fi
 
@@ -285,9 +949,10 @@ is_for_hash() { [ -x "$1" ] && "$1" self hash 2>/dev/null | grep -q "^embedded $
 home="${PADDOCK_DEV_HOME:-${HOME:-/nonexistent}/.paddock-dev}"
 # A run that never downloads (PADDOCK_DEV_DOWNLOAD=0: release and tag jobs) keeps its tools in its own folder, bin-source, which the
 # download path never writes: what it runs was built from source by a run that also did not download.
-# strict_run: a tag ref or a rehearsal is always a release run, whatever PADDOCK_DEV_DOWNLOAD says (the same rule as conformance/ci/kit.sh
-# release_reason); otherwise only '', 1 and local are not strict, and 0 and every unknown value are.
+# strict_run: a tag ref or a rehearsal is always a release run, whatever PADDOCK_DEV_DOWNLOAD says (the same rule as `release_run` in
+# crates/paddock-ci-config/src/settings/sccache.rs); otherwise only '', 1 and local are not strict, and 0 and every unknown value are.
 strict_run() {
+  [ -z "${no_token:-}" ] || return 0 # a job with no read token builds from source, as a release run does
   case "${GITHUB_REF:-}" in refs/tags/*) return 0 ;; esac
   [ "${PADDOCK_TAG_REHEARSAL:-}" = 1 ] && return 0
   case "${PADDOCK_DEV_DOWNLOAD:-}" in '' | 1 | local) return 1 ;; *) return 0 ;; esac
@@ -351,12 +1016,12 @@ if [ -z "$rustc_cmd" ] && [ -n "$configs" ]; then
 $configs
 EOF
 fi
-# toolchain_file: the rust-toolchain(.toml) rustup reads for the tool's folder, found the way rustup finds it (the closest one above).
+# toolchain_file: sets `tf` to the rust-toolchain(.toml) rustup reads for the tool's folder, found the way rustup finds it (the closest one above).
 toolchain_file() {
   d=$tool
   while :; do
     for f in rust-toolchain.toml rust-toolchain; do
-      if [ -f "$d/$f" ]; then printf '%s\n' "$d/$f"; return 0; fi
+      if [ -f "$d/$f" ]; then tf=$d/$f; return 0; fi
     done
     up "$d"
     [ "$parent" = "$d" ] && return 1
@@ -364,46 +1029,118 @@ toolchain_file() {
   done
 }
 
+# compiler_ready: the compiler of the tool's folder runs, and it is no unfinished install of the pinned one. Sets `vv` to what `rustc -vV` says.
+compiler_ready() {
+  use_own
+  vv=$(cd "$tool" && only_ask "${rustc_cmd:-rustc}" -vV 2>/dev/null | tr -d '\r') || vv=
+  [ -n "$vv" ] && ! unfinished_pin
+}
+
+# use_own: when the pinned toolchain was never finished in rustup's own place and ours is (toolchain_install_checked), everything that this run
+# starts uses ours, and `own` is its path. Rustup's own is used again as soon as it is finished. A toolchain that somebody else named stays.
+# Where a run that uses ours started this one, ours stays for the same version until rustup's own is finished; else it is as if nobody had named any.
+use_own() {
+  own=
+  [ -z "${rustc_cmd:-}" ] && toolchain_file || return 0
+  pin_in "$tf"
+  rustup_place
+  _uo=$rplace
+  case ${RUSTUP_TOOLCHAIN:-} in
+    *[/\\].paddock-own[/\\]toolchains[/\\]*)
+      _un=${RUSTUP_TOOLCHAIN##*[/\\]}
+      if [ "${_un#"$pin-"}" != "$_un" ] && [ -e "$RUSTUP_TOOLCHAIN/$last_file" ] && [ ! -e "$_uo/toolchains/$_un/$last_file" ]; then return 0; fi
+      unset RUSTUP_TOOLCHAIN
+      ;;
+  esac
+  for _ud in "$_uo/.paddock-own/toolchains/$pin-"*; do
+    _un=${_ud##*/}
+    case ${RUSTUP_TOOLCHAIN:-$pin} in "$pin" | "$_un") ;; *) continue ;; esac
+    if [ ! -e "$_ud/$last_file" ] || [ -e "$_uo/toolchains/$_un/$last_file" ]; then continue; fi
+    # Asked in full only now, because it starts programs: none there, and one that nobody can look at, are not gone around.
+    toolchain_state "$_uo/toolchains/$_un"
+    [ "$_ts" = unfinished ] || continue
+    own=$_ud
+    export RUSTUP_TOOLCHAIN="$_ud"
+    return 0
+  done
+}
+
+# own_told: the warning, when this run uses ours. The run under the lock of Windows leaves it to the one that started it.
+own_told() {
+  if [ -n "$own" ] && [ -z "${PADDOCK_DEV_TOOLCHAIN_LOCKED:-}" ]; then told_of_own "$pin" "$(components_in "$tf")" "$own"; fi
+}
+
+# components_in <file>: the components that a rust-toolchain.toml names.
+components_in() { sed -n 's/^[[:space:]]*components[[:space:]]*=[[:space:]]*\[\(.*\)\].*/\1/p' "$1" | head -n 1 | tr -d '",\r'; }
+
+# unfinished_pin: the compiler that said `vv` is the pinned one of rustup, and the last file of its install is not there. Another run may
+# be installing it right now, so nothing is compiled with it. Each run of ./dev asks, so no program is started. This is no proof: a
+# folder that cannot be looked at looks the same here, and the answer that counts is the one under the lock.
+unfinished_pin() {
+  [ -z "${rustc_cmd:-}" ] && toolchain_file && command -v rustup >/dev/null 2>&1 || return 1
+  pin_in "$tf"
+  _uh=${vv#*host: }
+  _uh=$pin-${_uh%%
+*}
+  case ${RUSTUP_TOOLCHAIN:-$pin} in "$pin" | "$_uh") ;; *) return 1 ;; esac
+  rustup_place
+  _uh=$rplace/toolchains/$_uh
+  [ -d "$_uh" ] && [ ! -L "$_uh" ] && [ ! -e "$_uh/$last_file" ]
+}
+
 # ensure_toolchain: the toolchain the repository pins (rust-toolchain.toml, with the profile and components it asks for) is installed.
 # rustup 1.28 no longer installs a pinned toolchain by itself, so a runner that has rustup but not yet that version has a `rustc` shim
 # that cannot run (run 8034: build-jobs ran ./dev before setup-rust, and the wrapper fell back to an old cached tool). Only when rustc
-# does not run, rustup exists, no compiler was named by RUSTC or a cargo config, a toolchain file exists and an earlier step of the job
-# did not already fail to install it (PADDOCK_TOOLCHAIN_FAILED). One install of a pin at a time per host (toolchain_lock), bounded by
-# PADDOCK_DEV_TOOLCHAIN_TIMEOUT (seconds, default 900), logged with its duration; a failure says the next step, a timeout uninstalls
-# its own cut-off install (rustc did not run before, so no job uses it), and a toolchain that installed but does not work is left in
-# place for a manual repair (toolchain_install_checked). Returns 0 when it works.
+# does not run or its install was never finished (unfinished_pin), rustup exists, no compiler was named by RUSTC or a cargo config, a
+# toolchain file exists and an earlier step of the job did not already fail to install it (PADDOCK_TOOLCHAIN_FAILED). One install of a pin
+# at a time per host (toolchain_lock), without a time limit of its own, logged with its duration; a failure says the next step, and a
+# toolchain that installed but does not work is left in place for a manual repair (toolchain_install_checked). Returns 0 when it works.
 ensure_toolchain() {
   [ -z "${rustc_cmd:-}" ] || return 1
   command -v rustup >/dev/null 2>&1 || return 1
-  tf=$(toolchain_file) || return 1
+  toolchain_file || return 1
   if [ "${PADDOCK_TOOLCHAIN_FAILED:-}" = 1 ]; then
     echo "dev: not installing the toolchain $tf pins again: an earlier step of this job failed to (PADDOCK_TOOLCHAIN_FAILED=1)." >&2
     return 1
   fi
-  pin=$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$tf" | head -n 1 | tr -d '\r')
-  [ -n "$pin" ] || pin=$(tr -d '\r' <"$tf" | head -n 1)
+  pin_in "$tf"
   _i0=$(date +%s)
-  mkdir -p "${RUSTUP_HOME:-${HOME:-/nonexistent}/.rustup}" 2>/dev/null || true
-  comps=$(sed -n 's/^[[:space:]]*components[[:space:]]*=[[:space:]]*\[\(.*\)\].*/\1/p' "$tf" | head -n 1 | tr -d '",\r')
+  # Only the install hears of the home that rustup named, not the tool that is built later.
+  (
+    RUSTUP_HOME=$(cd "$tool" && rustup_home) || exit 1
+    export RUSTUP_HOME
+    install_pin
+  )
+}
+
+# install_pin: for ensure_toolchain, with `pin`, `tf` and RUSTUP_HOME set.
+install_pin() {
+  if [ -z "${PADDOCK_DEV_TOOLCHAIN_LOCKED:-}" ] && on_windows; then
+    # The run under the lock looks again whether the compiler runs: the one before it may have installed it.
+    toolchain_under_lock "$pin" --ensure-toolchain || return 1
+    return 0
+  fi
+  mkdir -p "$RUSTUP_HOME" 2>/dev/null || true
+  comps=$(components_in "$tf")
   toolchain_lock acquire "$pin" || return 1
   # The holder before us may have installed it.
-  if (cd "$tool" && rustc -vV >/dev/null 2>&1) && [ -z "$(toolchain_broken "$pin" "$comps")" ]; then
+  if compiler_ready && [ -z "$(toolchain_broken "${own:-$pin}" "$comps")" ]; then
     toolchain_lock release "$pin"
     echo "dev: the toolchain $pin was installed by another run meanwhile." >&2
     return 0
   fi
-  echo "dev: rustc does not run here; installing the toolchain $tf pins ($pin) with rustup (at most ${PADDOCK_DEV_TOOLCHAIN_TIMEOUT:-900} s)." >&2
-  _install_pinned() { (cd "$tool" && run_bounded "${PADDOCK_DEV_TOOLCHAIN_TIMEOUT:-900}" rustup toolchain install >&2); }
+  echo "dev: no finished compiler is here; installing the toolchain $tf pins ($pin) with rustup." >&2
+  # The file is read, with its profile and components. Ours by its path would outrank it, also where the run that started this one named it,
+  # and nothing is installed by a path.
+  case ${RUSTUP_TOOLCHAIN:-} in *[/\\].paddock-own[/\\]*) unset RUSTUP_TOOLCHAIN ;; esac
+  _install_pinned() { (cd "$tool" && rustup toolchain install >&2); }
   _rc=0
   toolchain_install_checked "$pin" "$comps" _install_pinned || _rc=$?
-  if [ "$_rc" -eq 124 ]; then
-    # Only here, where rustc did not run before (no job can be compiling with this toolchain), is our own cut-off install removed.
-    echo "dev: the install ran out of time; removing the half-installed toolchain $pin." >&2
-    (cd "$tool" && run_bounded 120 rustup toolchain uninstall "$pin" >&2) || true
-  fi
   toolchain_lock release "$pin"
   if [ "$_rc" -ne 0 ]; then
-    echo "::error::./dev: 'rustup toolchain install' for $tf failed ($toolchain_why, $(($(date +%s) - _i0)) s; exit 124 means the time limit). ./dev never uninstalls a toolchain, since other jobs may be using it. Next step: $(toolchain_repair_step "$pin" "$comps"), by hand in tools/paddock-dev to see why (network, disk, a proxy), then run ./dev again." >&2
+    echo "::error::./dev: 'rustup toolchain install' for $tf failed ($toolchain_why, $(($(date +%s) - _i0)) s). No toolchain is removed by this, because somebody may be using it. Next step: $(toolchain_repair_step "$pin" "$comps")." >&2
+    # Remembered for the rest of the job: its later steps do not try again and stop at once with their own message.
+    if [ "${GITHUB_ACTIONS:-}" = true ] && [ -n "${GITHUB_ENV:-}" ]; then echo "PADDOCK_TOOLCHAIN_FAILED=1" >> "$GITHUB_ENV" || true; fi
     return 1
   fi
   echo "dev: installed the pinned toolchain in $(($(date +%s) - _i0)) s." >&2
@@ -411,21 +1148,26 @@ ensure_toolchain() {
 }
 
 if [ "${1:-}" = "--ensure-toolchain" ]; then
-  # For conformance/ci/kit.sh and setup steps: succeeds when the compiler runs (installed if need be).
+  # For the setup steps of a job: succeeds when the compiler runs (installed if need be).
   rustc_cmd=${RUSTC:-${CARGO_BUILD_RUSTC:-}}
-  (cd "$tool" && "${rustc_cmd:-rustc}" -vV >/dev/null 2>&1) && exit 0
-  ensure_toolchain && (cd "$tool" && "${rustc_cmd:-rustc}" -vV >/dev/null 2>&1) && exit 0
+  if compiler_ready || { ensure_toolchain && compiler_ready; }; then
+    own_told
+    exit 0
+  fi
+  # Under the lock the run that started this one says it.
+  [ -z "${PADDOCK_DEV_TOOLCHAIN_LOCKED:-}" ] || exit 2
   echo "::error::./dev --ensure-toolchain: no Rust compiler runs here. Install Rust with rustup (https://rustup.rs) or the toolchain rust-toolchain.toml pins, then run ./dev again." >&2
   exit 2
 fi
 
-if ! vv=$(cd "$tool" && "${rustc_cmd:-rustc}" -vV 2>/dev/null | tr -d '\r') || [ -z "$vv" ]; then
-  if ensure_toolchain; then vv=$(cd "$tool" && "${rustc_cmd:-rustc}" -vV 2>/dev/null | tr -d '\r' || true); fi
+if ! compiler_ready; then
+  # A compiler that runs and is not finished is not used either when the install fails.
+  ensure_toolchain && compiler_ready || vv=
 fi
 if [ -z "${vv:-}" ]; then
   # Without a compiler the hash cannot be computed, and no cached binary is run in its place: it may be older than this commit's
   # tool and lack the subcommand asked for (run 8034: it exited 2 on `ci build-jobs`). Fail closed (ER-33).
-  echo "::error::./dev: no Rust compiler runs here (${rustc_cmd:-rustc}), so the tool's hash cannot be computed and no cached paddock-dev is run in its place (it may lack this command). Install Rust with rustup (https://rustup.rs) or the toolchain rust-toolchain.toml pins (rustup toolchain install, in tools/paddock-dev), then run ./dev again; rustc was not found." >&2
+  echo "::error::./dev: no Rust compiler runs here, or its install was never finished (${rustc_cmd:-rustc}), so the tool's hash cannot be computed and no cached paddock-dev is run in its place (it may lack this command). Install Rust with rustup (https://rustup.rs) or the toolchain rust-toolchain.toml pins (rustup toolchain install, in tools/paddock-dev), then run ./dev again; rustc was not found." >&2
   exit 2
 fi
 # The `-vV` lines that name the compiler (commit-hash and release, in their order), its host and its commit, read by the shell itself
@@ -444,6 +1186,7 @@ while IFS= read -r _l; do
 done <<EOF
 $vv
 EOF
+own_told
 if [ -z "$_has_release" ]; then
   echo "dev: ${rustc_cmd:-rustc} -vV printed no release line, so it is not a Rust compiler this tool can identify." >&2
   exit 2
@@ -456,7 +1199,7 @@ while [ "${#ckey}" -gt 12 ]; do ckey=${ckey%?}; done
 
 # compiler_now: the `compiler` lines of the compiler as it is now (empty when it does not run), asked the way it was asked above.
 compiler_now() {
-  (cd "$tool" && "${rustc_cmd:-rustc}" -vV 2>/dev/null | tr -d '\r' | grep -E '^(commit-hash|release):') || true
+  (cd "$tool" && only_ask "${rustc_cmd:-rustc}" -vV 2>/dev/null | tr -d '\r' | grep -E '^(commit-hash|release):') || true
 }
 
 # only_build_folder <file>: the config sets nothing but the build folder or the compile wrapper (`target-dir` or `rustc-wrapper` in `[build]`, or a top-level
@@ -503,6 +1246,26 @@ hash=$({ git -C "$root" ls-tree HEAD -- $inputs; printf '%s\n%s\n' "$compiler" "
 # shellcheck disable=SC2086
 dirty=$(git -C "$root" status --porcelain --untracked-files=all -- $inputs)
 
+# PADDOCK_DEV_EXACT_HASH: this job runs the tool of that hash and no other, and it comes from main's store, which only main's CI writes.
+# It is kept in a folder of its own, bin-main, that nothing but this download fills: in `bin` lie the tools that branches built too, and a
+# tool says of itself what hash it has. `dev` compares it with the checksum that came with it when it looks the tool up, not at each start of
+# a tool that a job has pinned. That finds a damaged or a swapped file; it doesn't stop a job of the same user, which can write both files.
+# Nothing is built, and a tool that cannot be had ends the run. `ci run-test` names main's tool with it (run-test.yml), so a branch's change of the tool costs its run no build of a second one. Never in a release or a job
+# without a read token: they build their own (ADR 0022).
+exact=${PADDOCK_DEV_EXACT_HASH:-}
+if [ -n "$exact" ]; then
+  case $exact in *[!0-9a-f]*) _bad=1 ;; *) _bad= ;; esac
+  if [ -n "$_bad" ] || [ "${#exact}" -ne 40 ]; then
+    echo "::error::./dev: PADDOCK_DEV_EXACT_HASH is no hash of a tool (40 of 0-9 and a-f). Next step: pass the hash that './dev self hash' prints in a checkout of main, or unset it." >&2
+    exit 2
+  fi
+  if strict_run || [ "${PADDOCK_DEV_FRESH:-}" = 1 ]; then
+    echo "::error::./dev: PADDOCK_DEV_EXACT_HASH names a tool to fetch, but this run builds its own from source (a release, a rehearsal, PADDOCK_DEV_FRESH=1, or no read token). Next step: unset one of the two." >&2
+    exit 2
+  fi
+  hash=$exact dirty='' binroot=bin-main
+fi
+
 # The inputs of the hash that are not the tracked files, one line, so a miss (a binary published under another hash) can be
 # explained from the logs alone (ER-27): the compiler release, the names (never the values) of the hashed environment variables,
 # and the digests of the cargo config files. Built by the shell alone (it was eight programs and four forks per call, ER-20).
@@ -537,6 +1300,21 @@ if [ "${1:-}" = "--wrapper-hash" ]; then
 fi
 
 name="paddock-dev-$host$exe"
+
+# sum_of <file>: its SHA-256. Git for Windows' sha256sum writes a backslash before the digest when the path holds one: the digest is the hex
+# only (run 9497). Fails, and prints nothing, when the file cannot be read or no such program is here: two unknown sums are not equal.
+sum_of() {
+  if command -v sha256sum >/dev/null 2>&1; then _sum=$(sha256sum "$1"); else _sum=$(shasum -a 256 "$1"); fi || return 1
+  _sum=${_sum#\\}
+  _sum=${_sum%% *}
+  [ -n "$_sum" ] && printf '%s\n' "$_sum"
+}
+
+# is_mains <file>: it is the file that main's store gave: the checksum kept beside it is there, and it is this file's.
+is_mains() {
+  _kept=$(cat "$cache/.$name.sum" 2>/dev/null) && [ -n "$_kept" ] || return 1
+  _is=$(sum_of "$1") && [ "$_is" = "$_kept" ]
+}
 export PADDOCK_DEV_WRAPPER_HASH="$hash"
 
 # cargo puts a binary built for an explicit target under <target dir>/<triple>/, not release/.
@@ -556,21 +1334,26 @@ config_path() {
   if command -v cygpath > /dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi
 }
 
-# run_cargo_build <target dir> <hash> [extra cargo arguments]: the one cargo call of a self-build.
+# run_cargo_build <target dir> <hash> [extra cargo arguments]: the one cargo call of a self-build. One at a time in a build folder: cargo waits
+# for its own lock on the folder without a word under --quiet (run 12774: 895 s, and nobody could say how much of it was waiting).
 run_cargo_build() {
   _rt=$1 _rh=$2
   shift 2
   # The build folder as cargo configuration, never CARGO_TARGET_DIR: sccache hashes every CARGO_* variable (lessons.md; src/cargo_target.rs).
   # A caller's own CARGO_TARGET_DIR is dropped, because the variable would outrank the configuration.
-  (cd "$tool" && unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR && PADDOCK_DEV_HASH="$_rh" cargo build --release --locked --quiet "$@" --config "build.target-dir='$(config_path "$_rt")'")
+  (
+    cd "$tool" && unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR && mkdir -p "$_rt" || exit 1
+    set -- env RUSTUP_AUTO_INSTALL=0 PADDOCK_DEV_HASH="$_rh" cargo build --release --locked --quiet "$@" --config "build.target-dir='$(config_path "$_rt")'"
+    if command -v perl >/dev/null 2>&1; then under_lock "$_rt/.paddock-dev.lock" 3600 "building paddock-dev in $_rt" "$@"; else "$@"; fi
+  )
 }
 
 # selfbuild_cache: in a CI job on a runner with the kept volume, the cold self-build compiles through a local-disk sccache in a folder of
 # that volume (docs/benchmarks.md, 2026-11-27, "the tool's own build"): the dependencies come from it and only the tool's own crate
 # compiles. Sets `sb_dir` and `sb_lock` when the cache is to be used, empty otherwise. Not used when: this is not a CI job; RUSTC_WRAPPER
 # is set (an explicit wrapper wins: setup-rust's, a developer's shim); sccache is missing; the kept volume (PADDOCK_SCCACHE_MOUNT, default
-# /sccache) is not a writable folder; the run is a release, rule 54 or tag run (a tag build reads nothing kept, ADR 0085: the test of
-# conformance/ci/kit.sh release_reason, where PADDOCK_DEV_DOWNLOAD=0 also stands for a job with no read token); or
+# /sccache) is not a writable folder; the run is a release, rule 54 or tag run (a tag build reads nothing kept, ADR 0085: `strict_run` below,
+# the shell form of `release_run()` in crates/paddock-ci-config/src/settings/sccache.rs); or
 # PADDOCK_DEV_SELFBUILD_CACHE=off. None of these variables is in the hash (input_hash.rs), so the tool's key is the same either way.
 selfbuild_cache() {
   sb_dir=
@@ -624,7 +1407,9 @@ selfbuild_cached() {
     else
       RUSTC_WRAPPER=sccache CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=always run_cargo_build "$_ct" "$_ch" 9>&- || _rc=$?
     fi
-    _st=$(sccache --show-stats 2>/dev/null 9>&-) || _st=
+    # Without a server the client prints counters of 0. Only a server's answer names its mode (tools/paddock-dev/src/sccache_answer.rs).
+    _st=$(sccache --show-adv-stats 2>/dev/null 9>&-) || _st=
+    case "$_st" in *"Effective cache mode"*) ;; *) _st= ;; esac
     _h=$(printf '%s\n' "$_st" | awk '$1 == "Cache" && $2 == "hits" && NF == 3 { print $3; exit }')
     _x=$(printf '%s\n' "$_st" | awk '$1 == "Cache" && $2 == "misses" && NF == 3 { print $3; exit }')
     echo "dev: compile cache of the self-build ($sb_dir): ${_h:-unknown} hits, ${_x:-unknown} misses." >&2
@@ -704,19 +1489,19 @@ download_enabled() {
     *) return 1 ;; # local, 0 and every unknown value: no store is asked and no token is sent
   esac
 }
-# download_prebuilt <package base> <tier name> [more]: one tier. `more` says another tier is tried next (the notices say so).
+# download_prebuilt <package base> <tier name> [what comes next]: one tier. Without the third argument the caller builds.
 download_prebuilt() {
   _base=$1
   _tier=$2
-  _then="building it"
-  [ -z "${3:-}" ] || _then="trying the ci tier"
-  _tmo=${PADDOCK_DEV_DOWNLOAD_TIMEOUT:-60}
+  _then=${3:-building it}
+  # A server that says nothing is given up; bytes that come slowly are not (paddock_proc::STALL, 5 minutes).
+  _silent=${PADDOCK_DEV_DOWNLOAD_SILENCE:-300}
   command -v curl >/dev/null 2>&1 || {
-    echo "::notice::./dev cannot download the prebuilt paddock-dev: curl is not installed. Building it." >&2
+    echo "::notice::./dev cannot download the prebuilt paddock-dev: curl is not installed. Next: $_then." >&2
     return 1
   }
   if ! mkdir -p "$cache" || ! _dl=$(mktemp -d "$cache/.download.XXXXXX"); then
-    echo "::notice::./dev cannot write the cache folder $cache, so it cannot keep a download. Building it." >&2
+    echo "::notice::./dev cannot write the cache folder $cache, so it cannot keep a download. Next: $_then." >&2
     return 1
   fi
   # Whether a token exists, without its value ever reaching a trace (a subshell with tracing off).
@@ -725,7 +1510,7 @@ download_prebuilt() {
   for _f in "$name.sha256" "$name"; do
     # The token goes in through curl's config on stdin (so no process list shows it) and tracing is off while it is written.
     _code=$({ set +x; } 2>/dev/null; { printf 'header = "Authorization: token %s"\n' "${PADDOCK_DEV_TOKEN:-${GITHUB_TOKEN:-}}"; } |
-      curl -sS -K - --connect-timeout 10 --max-time "$_tmo" -o "$_dl/$_f" -w '%{http_code}' "$_base/paddock-dev/$hash/$_f" 2>"$_dl/curl.err") || _code=000
+      curl -sS -K - --connect-timeout 10 --speed-limit 1 --speed-time "$_silent" -D "$_dl/head" -o "$_dl/$_f" -w '%{http_code}' "$_base/paddock-dev/$hash/$_f" 2>"$_dl/curl.err") || _code=000
     case "$_code" in
       200) ;;
       404)
@@ -735,32 +1520,32 @@ download_prebuilt() {
         return 1
         ;;
       *)
-        echo "::warning::./dev could not download $_base/paddock-dev/$hash/$_f from the $_tier (HTTP $_code after $(($(date +%s) - _t0)) s, timeout ${_tmo} s, $_tokinfo): $(head -c 300 "$_dl/curl.err" 2>/dev/null | tr '\n' ' ') Next: $_then." >&2
+        echo "::warning::./dev could not download $_base/paddock-dev/$hash/$_f from the $_tier (HTTP $_code after $(($(date +%s) - _t0)) s, given up after ${_silent} s without a byte, $_tokinfo): $(head -c 300 "$_dl/curl.err" 2>/dev/null | tr '\n' ' ') Next: $_then." >&2
         rm -rf "$_dl"
         return 1
         ;;
     esac
   done
   _want=$(tr -d '\r' <"$_dl/$name.sha256" | awk '{print $1; exit}')
-  if command -v sha256sum >/dev/null 2>&1; then
-    # Git for Windows' sha256sum writes a backslash before the digest when the path holds one: the digest is the hex only (run 9497).
-    _got=$(sha256sum "$_dl/$name" | awk '{print $1}')
-    _got=${_got#\\}
-  else
-    _got=$(shasum -a 256 "$_dl/$name" | awk '{print $1}')
-  fi
+  # 64 characters of 0-9 and a-f, or it is no checksum: an error page is none, and its text doesn't go into the log.
+  case $_want in *[!0-9a-f]*) _want= ;; esac
+  [ "${#_want}" -eq 64 ] || _want=
+  _got=$(sum_of "$_dl/$name") || _got=
   if [ -z "$_want" ] || [ "$_want" != "$_got" ]; then
-    echo "::warning::./dev: the $name downloaded from the $_tier has checksum ${_got:-unknown}, the published one says ${_want:-nothing}: the checksum does not match, so it is not used. Next: $_then." >&2
+    # What came between the store and here can change a file: a web server once put a script into every tool that holds HTML (run 12794).
+    _said=$(tr -d '\r' <"$_dl/head" | awk -F': *' 'tolower($1) ~ /^(content-type|content-length|via|server)$/ { printf "%s%s", s, $0; s = ", " }' | tr -cd '[:print:]' | head -c 300)
+    echo "::warning::./dev: the $name downloaded from the $_tier has checksum ${_got:-unknown}, the published one says ${_want:-nothing readable}: the checksum does not match, so it is not used. $(wc -c <"$_dl/$name" | tr -d ' ') bytes arrived; the server said: ${_said:-nothing}. Next: $_then. If it happens again, compare the file with the one that the publishing run built." >&2
     rm -rf "$_dl"
     return 1
   fi
   chmod +x "$_dl/$name"
-  if ! "$_dl/$name" self hash 2>/dev/null | grep -q "^embedded $hash\$"; then
+  if ! "$_dl/$name" self hash | grep -q "^embedded $hash\$"; then
     echo "::warning::./dev: the $name downloaded from the $_tier is not for hash $hash (it reports another one, or none). Next: $_then." >&2
     rm -rf "$_dl"
     return 1
   fi
-  if ! mv -f "$_dl/$name" "$cache/$name"; then
+  # A name with a dot in front: the clean-up takes the first plain file of an entry for its tool.
+  if { [ -n "$exact" ] && ! printf '%s\n' "$_got" >"$cache/.$name.sum"; } || ! mv -f "$_dl/$name" "$cache/$name"; then
     echo "::warning::./dev could not move the $name downloaded from the $_tier into $cache. Next: $_then." >&2
     rm -rf "$_dl"
     return 1
@@ -771,14 +1556,18 @@ download_prebuilt() {
 }
 # The main store first (written only by main), then the CI tier when the run has one (PADDOCK_DEV_CI_PACKAGES: ci.yml sets it on every
 # ref but main and tags). One tier answering ends it: the other is never asked. A tier that is down, slow or wrong costs the caller
-# its bounded wait (connect timeout 10 s, PADDOCK_DEV_DOWNLOAD_TIMEOUT per file) and the build.
+# its wait (connect timeout 10 s, then as long as bytes come) and the build.
 download_any() {
   _main=${PADDOCK_DEV_PACKAGES:-https://dev.decryptology.net/api/packages/paddock-build-inputs/generic}
+  if [ -n "$exact" ]; then
+    download_prebuilt "$_main" "main store" "this run ends, because it may use no other tool"
+    return
+  fi
   if [ -z "${PADDOCK_DEV_CI_PACKAGES:-}" ]; then
     download_prebuilt "$_main" "main store"
     return
   fi
-  download_prebuilt "$_main" "main store" more || download_prebuilt "$PADDOCK_DEV_CI_PACKAGES" "ci tier"
+  download_prebuilt "$_main" "main store" "trying the ci tier" || download_prebuilt "$PADDOCK_DEV_CI_PACKAGES" "ci tier"
 }
 
 # restart_or_fail <build status> <the wrapper's arguments>: 75 starts the wrapper over once (the compiler changed under the build),
@@ -838,7 +1627,7 @@ if [ "${PADDOCK_DEV_FRESH:-}" = 1 ]; then
   refuse_build_target
   fresh=$(mktemp -d)
   trap 'rm -rf "$fresh"' EXIT
-  (unset RUSTC_WRAPPER CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR; cd "$tool" && PADDOCK_DEV_HASH="$hash" cargo build --release --locked --quiet --config "build.target-dir='$(config_path "$fresh")'")
+  (unset RUSTC_WRAPPER CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR; cd "$tool" && RUSTUP_AUTO_INSTALL=0 PADDOCK_DEV_HASH="$hash" cargo build --release --locked --quiet --config "build.target-dir='$(config_path "$fresh")'")
   built_check "$fresh"
   "$fresh/release/paddock-dev$exe" "$@"
   exit $?
@@ -862,38 +1651,36 @@ cache="$home/$binroot/$hash"
 # replaces it by an atomic rename, and a failed probe is no proof (a slow `--version` on a loaded machine), while another run may
 # have pinned this path (`--print-binary`) or be about to start it.
 stale=
-if [ -e "$cache/$name" ] && ! is_for_hash "$cache/$name"; then
+if [ -e "$cache/$name" ] && [ -n "$exact" ] && ! is_mains "$cache/$name"; then
+  echo "dev: the cached tool binary $cache/$name is not the file that main's store gave (its checksum differs or is not known); downloading it again." >&2
+  stale=1
+elif [ -e "$cache/$name" ] && ! is_for_hash "$cache/$name"; then
   echo "dev: the cached tool binary $cache/$name does not run or is not for hash $hash; rebuilding it." >&2
   stale=1
 fi
 # One build of a hash at a time on a host (user, 2026-11-26): two jobs that need the same new hash built it at once (on 48 h of runs, 38
-# such pairs, about 144 runner-min). The build runs under a kernel file lock (flock(2) through perl, which macOS, Git for Windows and
-# the CI image all have; macOS has no flock(1)) in `<home>/locks`: this run starts itself again under the lock with
-# PADDOCK_DEV_BUILD_ONLY=1, which builds (or finds the binary another run published while this one waited) and ends without running it;
-# the lock goes with that process, so a crashed build never leaves it held, and cargo and sccache never inherit it. The wait is at most
-# 60 min. Then this run starts over once (PADDOCK_DEV_AFTER_LOCK), which finds the published binary, also when the compiler changed
-# during the build and the build under the lock published another hash. Without perl the build runs as before, unlocked (cargo's own
+# such pairs, about 144 runner-min). The lock files are in `<home>/locks`. This run starts itself again under the lock with
+# PADDOCK_DEV_BUILD_ONLY=1, which builds (or finds the binary another run published while this one waited) and ends without running it.
+# The wait is at most 60 min. Then this run starts over once (PADDOCK_DEV_AFTER_LOCK), which finds the published binary, also when the
+# compiler changed during the build and the build under the lock published another hash. Without perl the build runs unlocked (cargo's own
 # folder lock still serialises one compiler's builds).
 if { [ -n "$stale" ] || [ ! -x "$cache/$name" ]; } && [ -z "${PADDOCK_DEV_BUILD_ONLY:-}" ] && [ -z "${PADDOCK_DEV_AFTER_LOCK:-}" ] \
-  && command -v perl >/dev/null 2>&1 && mkdir -p "$home/locks"; then
-  PADDOCK_DEV_BUILD_ONLY=1 perl -MFcntl=:flock -e '
-    my ($file, $hash) = (shift, shift);
-    open(my $fh, ">>", $file) or die "dev: cannot open the build lock $file: $!\n";
-    unless (flock($fh, LOCK_EX | LOCK_NB)) {
-      print STDERR "dev: another run is building paddock-dev $hash on this host; waiting for its build (lock $file, at most 60 min).\n";
-      local $SIG{ALRM} = sub { print STDERR "::error::./dev waited 60 min for the build lock $file. Next step: see which process holds it (lsof $file), then run ./dev again.\n"; exit 75 };
-      alarm 3600;
-      flock($fh, LOCK_EX) or die "dev: cannot lock $file: $!\n";
-      alarm 0;
-    }
-    my $rc = system(@ARGV);
-    exit($rc == -1 ? 127 : ($rc & 127) ? 128 + ($rc & 127) : $rc >> 8);
-  ' "$home/locks/build-$binroot-$hash.lock" "$hash" sh "$0" || exit $?
+  && command -v perl >/dev/null 2>&1; then
+  mkdir -p "$home/locks" || {
+    echo "::error::./dev cannot make the folder $home/locks for the lock on building paddock-dev, and it builds nothing without the lock. Next step: make $home writable or set PADDOCK_DEV_HOME to a folder you can write, then run ./dev again." >&2
+    exit 1
+  }
+  # `env`, not a variable before the function: whether that lasts beyond the call differs between shells.
+  under_lock "$home/locks/build-$binroot-$hash.lock" 3600 "building paddock-dev $hash" env PADDOCK_DEV_BUILD_ONLY=1 sh "$0" || exit $?
   PADDOCK_DEV_AFTER_LOCK=1 exec sh "$0" "$@"
 fi
 if [ -n "$stale" ] || [ ! -x "$cache/$name" ]; then
   fetched=
   if download_enabled && download_any; then fetched=1; fi
+  if [ -z "$fetched" ] && [ -n "$exact" ]; then
+    echo "::error::./dev: paddock-dev $exact for $host is neither in the tool cache $cache nor to be had from main's store (the lines above say why, or this run may not download), and PADDOCK_DEV_EXACT_HASH allows no other tool. Next step: when main has just moved, its CI is still publishing it: start this again in a few minutes." >&2
+    exit 1
+  fi
   if [ -z "$fetched" ]; then
     # One build folder per compiler (never one that spans two): cargo's own lock on it serialises builds of one compiler, a
     # change to an input rebuilds only the tool's own crate (warm), and a build of another compiler cannot meet its rlibs (run 8027:
@@ -922,7 +1709,7 @@ if [ -n "$stale" ] || [ ! -x "$cache/$name" ]; then
       tmp=$(mktemp "$cache/$name.XXXXXX")
       cp "$target/release/paddock-dev$exe" "$tmp"
       chmod +x "$tmp"
-      if "$tmp" self hash 2>/dev/null | grep -q "^embedded $hash\$"; then break; fi
+      if "$tmp" self hash | grep -q "^embedded $hash\$"; then break; fi
       rm -f "$tmp"
       if [ "$_try" -ge 3 ]; then
         echo "::error::./dev built a paddock-dev that is not for hash $hash three times in a row (another run builds in $target, or the build ignored PADDOCK_DEV_HASH). Run ./dev again; if it repeats, report it with this log." >&2
@@ -942,8 +1729,8 @@ if [ -n "$stale" ] || [ ! -x "$cache/$name" ]; then
     echo "dev: built paddock-dev $hash in $(($(date +%s) - _b0)) s (not downloaded)." >&2
   fi
   # Holds of runs that are gone first, so the prune below sees only holds of live runs. A tool without the command (an older cached
-  # binary) answers something else: the sweep is then not measured, and the summary says so (never "removed 0").
-  _swept=$("$cache/$name" self sweep-holds 2>/dev/null) || _swept=
+  # binary) answers something else: the sweep is then not measured, and the summary says so (never "removed 0"). Its warnings name the holds.
+  _swept=$("$cache/$name" self sweep-holds) || _swept=
   case $_swept in
     "swept "[0-9]*" "[0-9]*" "[0-9]*)
       _removed=${_swept#swept }; _foreign=${_removed##* }; _removed=${_removed% *}; _unverified=${_removed#* }; _removed=${_removed% *} ;;

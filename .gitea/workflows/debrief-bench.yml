@@ -23,8 +23,8 @@ permissions:
   contents: read
 
 env:
-  # The fallback switch of conformance/ci/kit.sh (WP-1): set the repository variable to shell and every kit step runs its script.
-  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
+  # Each step writes down what it and its programs used (`ci step`, `ci run`; docs/runs.toml), as in ci.yml. Never in a release.
+  DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
   CARGO_TERM_COLOR: always
 
 # A newer push to the same branch (or pull request) supersedes the run still going; tags have their own ref,
@@ -124,7 +124,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # build-jobs logs the host's load (`./dev ci build-jobs` through conformance/ci/kit.sh); no job or thread number is set.
+      # build-jobs logs the host's load (`./dev ci build-jobs`); no job or thread number is set.
       - uses: ./.gitea/actions/build-jobs
 
       # Restore and save separately, with the run id in the saved key: a fixed key can never be updated once it
@@ -173,6 +173,7 @@ jobs:
             exit 1
           fi
           unset DUCKDB_LIB_DIR DUCKDB_INCLUDE_DIR
+          # no launcher: it only sets the variables that the script above printed
           eval "$duckdb_env"
           : "${DUCKDB_LIB_DIR:?fetch-libduckdb.sh did not set DUCKDB_LIB_DIR}"
           echo "DUCKDB_LIB_DIR=$DUCKDB_LIB_DIR" >> "$GITHUB_ENV"
@@ -184,7 +185,7 @@ jobs:
           esac
 
       - name: Benchmarks (quick)
-        run: cargo bench -p debrief-core --bench engine -- --quick
+        run: ../../dev ci step --name "Benchmarks (quick)" --kind test -- cargo bench -p debrief-core --bench engine -- --quick
 
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         id: cache4
@@ -210,6 +211,14 @@ jobs:
           path: apps/debrief/target/criterion
           if-no-files-found: warn
 
+      # The programs of the steps above, for `./dev runs log --program`: the last step, always.
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: engine benchmarks
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
+
   # The store at 10M events (ADR 0014 budgets): import, indexing, reads and the worker's memory. Nightly and on
   # demand only (about 15 minutes); the corpus (3.7 GB of CLEF) is generated once into a cached folder.
   store-bench:
@@ -230,7 +239,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # build-jobs logs the host's load (`./dev ci build-jobs` through conformance/ci/kit.sh); no job or thread number is set.
+      # build-jobs logs the host's load (`./dev ci build-jobs`); no job or thread number is set.
       - uses: ./.gitea/actions/build-jobs
 
       # The store crates link the official prebuilt libduckdb (ADR 0014): fetched once per version, SHA-256 pinned,
@@ -259,6 +268,7 @@ jobs:
             exit 1
           fi
           unset DUCKDB_LIB_DIR DUCKDB_INCLUDE_DIR
+          # no launcher: it only sets the variables that the script above printed
           eval "$duckdb_env"
           : "${DUCKDB_LIB_DIR:?fetch-libduckdb.sh did not set DUCKDB_LIB_DIR}"
           echo "DUCKDB_LIB_DIR=$DUCKDB_LIB_DIR" >> "$GITHUB_ENV"
@@ -290,14 +300,22 @@ jobs:
         # 0.5 s / 300 MB budgets (DEBRIEF_BENCH_STRICT=1 enforces them once the known misses in ADR 0014 are fixed).
         run: |
           export DEBRIEF_BENCH_DIR="$HOME/.cache/debrief-bench-corpus" DEBRIEF_BENCH_STORE="${RUNNER_TEMP:-/tmp}/debrief-bench-store"
-          cargo nextest run --profile bench --release -p debrief-store-duck --test bench --no-capture
-          cargo nextest run --profile bench --release -p debrief-store-duck --test bench_reads --no-capture
+          ../../dev ci step --name "Import and index at 10M events" --kind test -- cargo nextest run --profile bench --release -p debrief-store-duck --test bench --no-capture
+          ../../dev ci step --name "Reads at 10M events" --kind test -- cargo nextest run --profile bench --release -p debrief-store-duck --test bench_reads --no-capture
 
       - name: The worker's memory budgets (20 copies of the samples)
         env:
           DEBRIEF_BENCH_COPIES: "20"
         run: |
-          cargo nextest run --profile bench --release -p debrief-store-worker --test it --no-capture worker::
+          ../../dev ci step --name "The worker's memory budgets" --kind test -- cargo nextest run --profile bench --release -p debrief-store-worker --test it --no-capture worker::
+
+      # The programs of the steps above, for `./dev runs log --program`: the last step, always.
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: store benchmarks (10M events)
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
 
   # Records a fully green scheduled run for this commit; `plan` skips the next scheduled run while main is unchanged.
   # Never runs when anything failed, so a red commit is retried every night.

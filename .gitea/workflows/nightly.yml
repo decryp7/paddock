@@ -28,9 +28,6 @@ concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
 
-env:
-  # The fallback switch of conformance/ci/kit.sh (WP-1): set the repository variable to shell and every kit step runs its script.
-  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
 
 jobs:
   gate:
@@ -80,6 +77,7 @@ jobs:
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     env:
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -112,6 +110,8 @@ jobs:
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     env:
+      # Each step writes down what it and its programs used (`ci step`, `ci run`; docs/runs.toml), as in ci.yml. Never in a release.
+      DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     steps:
@@ -128,23 +128,38 @@ jobs:
         run: ./dev check ipc-endpoints
       - name: Dyno link model, the full bound
         working-directory: apps/dyno
-        run: cargo nextest run --locked --profile ci -p dyno-app --lib --run-ignored only -E 'test(the_machine_keeps_every_invariant_in_every_interleaving_up_to_the_full_bound)' --no-tests=fail
+        run: ../../dev ci step --name "Dyno link model, the full bound" --kind test -- cargo nextest run --locked --profile ci -p dyno-app --lib --run-ignored only -E 'test(the_machine_keeps_every_invariant_in_every_interleaving_up_to_the_full_bound)' --no-tests=fail
       # paddock-service's crash model at MODEL_DEPTH=5: a PARTIAL check (every state reached is checked, the deeper ones are not expanded, no fixed point;
       # the run prints how many it left). Depth 6 and up reach the 400,000-state ceiling (docs/benchmarks.md, "deep model checks"). One step per
       # configuration, a release build, the limit from crates/.config/nextest.toml (11x the slowest measured time). The bugs it finds are listed in
-      # KNOWN_FAILING (tests/it/model.rs) with an owner and a removal date; a kind not listed fails the step.
+      # KNOWN_FAILING (tests/it/model.rs) with an owner and a removal date; a kind not listed fails the step. Each step first keeps the
+      # report of the run before it: nextest writes them all to one file.
       - name: paddock-service crash model, depth 5 (Mac/Slow)
         working-directory: crates
         env: { MODEL_DEEP: '1', MODEL_CONFIG: Mac/Slow, MODEL_DEPTH: '5' }
-        run: cargo nextest run --locked --release --profile ci -p paddock-service --test it -E 'test(the_crash_model_explores_the_configuration_named_in_the_environment)' --no-tests=fail
+        run: |
+          ../dev ci test-results keep --in ../apps/dyno/target --label dyno
+          ../dev ci step --name "paddock-service crash model, Mac Slow" --kind test -- cargo nextest run --locked --release --profile ci -p paddock-service --test it -E 'test(the_crash_model_explores_the_configuration_named_in_the_environment)' --no-tests=fail
       - name: paddock-service crash model, depth 5 (Mac/Late)
         working-directory: crates
         env: { MODEL_DEEP: '1', MODEL_CONFIG: Mac/Late, MODEL_DEPTH: '5' }
-        run: cargo nextest run --locked --release --profile ci -p paddock-service --test it -E 'test(the_crash_model_explores_the_configuration_named_in_the_environment)' --no-tests=fail
+        run: |
+          ../dev ci test-results keep --label mac-slow
+          ../dev ci step --name "paddock-service crash model, Mac Late" --kind test -- cargo nextest run --locked --release --profile ci -p paddock-service --test it -E 'test(the_crash_model_explores_the_configuration_named_in_the_environment)' --no-tests=fail
       - name: paddock-service crash model, depth 5 (Linux/Fast)
         working-directory: crates
         env: { MODEL_DEEP: '1', MODEL_CONFIG: Linux/Fast, MODEL_DEPTH: '5' }
-        run: cargo nextest run --locked --release --profile ci -p paddock-service --test it -E 'test(the_crash_model_explores_the_configuration_named_in_the_environment)' --no-tests=fail
+        run: |
+          ../dev ci test-results keep --label mac-late
+          ../dev ci step --name "paddock-service crash model, Linux Fast" --kind test -- cargo nextest run --locked --release --profile ci -p paddock-service --test it -E 'test(the_crash_model_explores_the_configuration_named_in_the_environment)' --no-tests=fail
+
+      # The programs of the steps above, for `./dev runs log --program`: the last step, always.
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: endpoint register (C102) and the deep model checks
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
 
   ci:
     name: everything
@@ -183,6 +198,8 @@ jobs:
       run:
         shell: bash
     env:
+      # Each step writes down what it and its programs used (`ci step`, `ci run`; docs/runs.toml), as in ci.yml. Never in a release.
+      DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
       CARGO_TERM_COLOR: always
       # Tag rule for ./dev's prebuilt download (ADR 0022 R0b; a run for a tag builds from source).
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
@@ -191,12 +208,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Git bash on PATH (Windows)
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: |
-          if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
-          echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+      # Git's bash from a private copy of the installed Git (.gitea/actions/git-private; nightly 11848), before the first bash step.
+      - uses: ./.gitea/actions/git-private
+        with:
+          scope: kept
 
       # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
@@ -226,28 +241,20 @@ jobs:
         env:
           ACTIONS_RUNTIME_TOKEN: ''
         run: |
-          npm ci
-          npm run build -w ui
-          npm run shell-demo:build -w ui
+          ./dev ci step --name "Install" --kind setup -- npm ci
+          ./dev ci step --name "Build the UI package" --kind compile -- npm run build -w ui
+          ./dev ci step --name "Build the shell demo" --kind compile -- npm run shell-demo:build -w ui
           test -f ui/dist/shell-demo/browser/index.html
 
-      - name: Probe (Linux, virtual display)
-        if: runner.os == 'Linux'
+      - name: Probe (Linux with a virtual display, Windows on its own)
         working-directory: crates
         env:
           ACTIONS_RUNTIME_TOKEN: ''
           PADDOCK_REAL_WINDOWS: "1"
           PADDOCK_PROBE_DIST: ${{ github.workspace }}/ui/dist/shell-demo/browser
-        run: xvfb-run -a cargo nextest run --profile ci -p paddock-dialogs --features probe --test show_probe --no-capture
-
-      - name: Probe (Windows)
-        if: runner.os == 'Windows'
-        working-directory: crates
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-          PADDOCK_REAL_WINDOWS: "1"
-          PADDOCK_PROBE_DIST: ${{ github.workspace }}/ui/dist/shell-demo/browser
-        run: cargo nextest run --profile ci -p paddock-dialogs --features probe --test show_probe --no-capture
+        run: |
+          wrap=(); if [ "$RUNNER_OS" = Linux ]; then wrap=(xvfb-run -a); fi
+          ../dev ci step --name "Probe" --kind test -- ${wrap[@]+"${wrap[@]}"} cargo nextest run --profile ci -p paddock-dialogs --features probe --test show_probe --no-capture
 
       - uses: ./.gitea/actions/sccache-stats
         if: always()
@@ -257,6 +264,14 @@ jobs:
         if: always()
         with:
           mode: release
+
+      # The programs of the steps above, for `./dev runs log --program`: the last step, always.
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: dialog window probe (${{ matrix.os }})
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
 
   # User decisions 301, 312 and 313: the Windows tests of the elevated updater's refusals (paddock-setup tests/vm), run on the Windows runner unelevated, with the test seams S1 and S2
   # (docs/plans/setup-vm-tests-unelevated.md; G1 to G9 are not measured and the job says so), in their own confined folders and values (setup-windows-tests.yml, `./dev ci
@@ -561,6 +576,7 @@ jobs:
     if: ${{ needs.gate.outputs.run == 'true' }}
     uses: ./.gitea/workflows/app-fuzz.yml
     secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
       PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
     with:
@@ -576,6 +592,7 @@ jobs:
     if: ${{ needs.gate.outputs.run == 'true' }}
     uses: ./.gitea/workflows/app-fuzz.yml
     secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
       PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
     with:
@@ -591,6 +608,7 @@ jobs:
     if: ${{ !cancelled() && needs.gate.outputs.run == 'true' }}
     uses: ./.gitea/workflows/app-fuzz.yml
     secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
       PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
     with:
@@ -606,6 +624,7 @@ jobs:
     if: ${{ !cancelled() && needs.gate.outputs.run == 'true' }}
     uses: ./.gitea/workflows/app-fuzz.yml
     secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
       PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
     with:
@@ -621,6 +640,7 @@ jobs:
     if: ${{ !cancelled() && needs.gate.outputs.run == 'true' }}
     uses: ./.gitea/workflows/app-fuzz.yml
     secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
       PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
     with:
@@ -647,6 +667,8 @@ jobs:
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     env:
+      # Each step writes down what it and its programs used (`ci step`, `ci run`; docs/runs.toml), as in ci.yml. Never in a release.
+      DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
       # Generator builds go outside the checkout and the home folder (tools/paddock-dev generators/run.rs).
       PADDOCK_DEV_TARGET_DIR: /var/tmp/paddock-gen-builds
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
@@ -667,7 +689,7 @@ jobs:
       - name: Install
         env:
           ACTIONS_RUNTIME_TOKEN: ''
-        run: npm ci
+        run: ./dev ci step --name "Install" --kind setup -- npm ci
       # The Debrief store crates link the official libduckdb: the image's when it has the pinned version, else the pinned download
       # (as debrief.yml does before it builds the workspace).
       - name: libduckdb
@@ -679,16 +701,24 @@ jobs:
       - name: Build the UI package
         env:
           ACTIONS_RUNTIME_TOKEN: ''
-        run: npm run build -w ui
+        run: ./dev ci step --name "Build the UI package" --kind compile -- npm run build -w ui
       # The notices checks never install their tool (a missing one is NOT MEASURED), so the job does, at the pinned version.
       - name: cargo-about
         env:
           ACTIONS_RUNTIME_TOKEN: ''
-        run: cargo install cargo-about --version 0.9.2 --locked --features cli
+        run: ./dev ci step --name "Install cargo-about" --kind setup -- cargo install cargo-about --version 0.9.2 --locked --features cli
       - name: ./dev gen check --all
         env:
           ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev gen check --all
+
+      # The programs of the steps above, for `./dev runs log --program`: the last step, always.
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: generators (every registry check)
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
 
   # Dependency audits on main (docs/ci-schedules.md "Dependency audits"): every workspace's `cargo deny` advisories and `npm audit`. It
   # does not wait for the gate: an advisory appears while main is unchanged (RUSTSEC-2026-0543, GHSA-fc5q-39xc-vjpf), so the night
@@ -704,6 +734,8 @@ jobs:
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       PADDOCK_AUDIT_ENFORCE: ${{ vars.PADDOCK_AUDIT_ENFORCE }}
+      # Where the audit fetches the list of known holes; not set: GitHub (docs/ci-schedules.md "Dependency audits").
+      PADDOCK_ADVISORY_DB_URL: ${{ vars.PADDOCK_ADVISORY_DB_URL }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

@@ -52,6 +52,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 // generated-mods:begin (`./dev check lists` writes these lines from the file names; never edited by hand, ER-40)
+pub mod gm;
 pub mod active_apps;
 pub mod append_driver;
 pub mod audit;

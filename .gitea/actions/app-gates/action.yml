@@ -136,11 +136,14 @@ runs:
         status=0
         # A failed step prints one error annotation with its command and, for nextest, the failing tests (ER-27): the
         # step's output is kept in a file and its FAIL/TIMEOUT/SIG* lines (colours removed) name them, the first ten.
+        # `step <kind> <name> <command>`: through the launcher, so the job's record names it.
+        dev="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev"
         step() {
+          local kind=$1 name=$2; shift 2
           echo "::group::$*"
           local log rc names; log=$(mktemp)
           # act runs `bash -e -o pipefail`: a bare failing pipeline would end the step here, so test it and read PIPESTATUS first.
-          if "$@" 2>&1 | tee "$log"; then rc=0; else rc=${PIPESTATUS[0]}; fi
+          if "$dev" ci step --name "$name" --kind "$kind" -- "$@" 2>&1 | tee "$log"; then rc=0; else rc=${PIPESTATUS[0]}; fi
           if [ "$rc" -ne 0 ]; then
             status=1
             names=$(sed $'s/\x1b\\[[0-9;]*m//g' "$log" | sed -nE 's/^ *(FAIL|TIMEOUT|SIGABRT|SIGSEGV|SIGKILL|LEAK-FAIL) +\[[^]]*\] +(\([^)]*\) +)?//p' | sort -u | sed -n '1,10p' | paste -sd ';' - | sed 's/;/; /g')
@@ -174,8 +177,7 @@ runs:
         if [ "${GRAPH_FILTER:-}" = true ] && [ -n "$FILTER" ]; then echo "::notice::nextest runs the graph's selection: $FILTER"; fi
         # True only when `nextest list` succeeded and listed no test: a list that failed (a build error) is not an empty selection,
         # the run after it fails visibly.
-        # probe-quiet: a failed `nextest list` is the else branch (not an empty selection) and the run after it fails visibly with the build error
-        empty_selection() { local listed; if listed=$(cargo nextest list "$@" --message-format oneline 2>/dev/null); then [ -z "$listed" ]; else return 1; fi; }
+        empty_selection() { local listed; if listed=$("$dev" ci step --name "Tests, whether a half is empty" --kind compile -- cargo nextest list "$@" --message-format oneline); then [ -z "$listed" ]; else return 1; fi; }
         # The gates besides nextest; a rerun of failed tests skips them (they passed in the earlier run).
         gates=true; if [ "$TESTS_ONLY" = true ]; then gates=false; fi
         # last-packages: tested apart after the rest on Linux; a host leg leaves them out altogether.
@@ -199,15 +201,15 @@ runs:
         # A rerun's failed tests, each checked against the listing of this workspace (both halves) before anything runs.
         if [ "$TESTS_ONLY" = true ]; then
           listed="$RUNNER_TEMP/rerun-listed.json"
-          if ! cargo nextest list --workspace ${hostexclude[@]+"${hostexclude[@]}"} ${config[@]+"${config[@]}"} -E "$FILTER" --message-format json > "$listed"; then
+          if ! "$dev" ci step --name "Tests, the list of a rerun" --kind compile -- cargo nextest list --workspace ${hostexclude[@]+"${hostexclude[@]}"} ${config[@]+"${config[@]}"} -E "$FILTER" --message-format json > "$listed"; then
             echo "::error::rerun-check: cargo nextest list failed, so the rerun's failed tests cannot be checked. Next: read the build error above"; exit 1
           fi
           "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci rerun-check --filter "$FILTER" --listed "$listed" || exit 1
         fi
         # Format, advisories and licences do not depend on the OS; clippy is skipped on Windows like the crates leg unless the app opts in (windowsClippy).
         if [ "$gates" = true ]; then
-          if [ "$RUNNER_OS" = Linux ]; then step cargo fmt --all --check; fi
-          if [ "$RUNNER_OS" != Windows ] || [ "$WINDOWS_CLIPPY" = true ]; then step cargo clippy "${scope[@]}" ${hostexclude[@]+"${hostexclude[@]}"} --all-targets -- -D warnings; fi
+          if [ "$RUNNER_OS" = Linux ]; then step check "Format" cargo fmt --all --check; fi
+          if [ "$RUNNER_OS" != Windows ] || [ "$WINDOWS_CLIPPY" = true ]; then step check "Clippy" cargo clippy "${scope[@]}" ${hostexclude[@]+"${hostexclude[@]}"} --all-targets -- -D warnings; fi
         fi
         wrap=()
         if [ "$DISPLAY_TESTS" = true ] && [ "$RUNNER_OS" = Linux ]; then wrap=(xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" dbus-run-session --); fi
@@ -216,7 +218,7 @@ runs:
           echo "::notice::nextest: no test of the workspace matches the member filter ($FILTER); this half is skipped, not passed"
         else
           ran_tests=true
-          step ${wrap[@]+"${wrap[@]}"} cargo nextest run "${sel[@]}" --profile ci ${notests[@]+"${notests[@]}"}
+          step test "Tests" ${wrap[@]+"${wrap[@]}"} cargo nextest run "${sel[@]}" --profile ci ${notests[@]+"${notests[@]}"}
         fi
         if [ "$RUNNER_OS" = Linux ] && [ ${#last[@]} -gt 0 ]; then
           sel=(${last[@]+"${last[@]}"} ${config[@]+"${config[@]}"} ${filter[@]+"${filter[@]}"})
@@ -224,14 +226,14 @@ runs:
             echo "::notice::nextest: no test of the last packages ($LAST_PACKAGES) matches the member filter ($FILTER); this half is skipped, not passed"
           else
             ran_tests=true
-            step ${wrap[@]+"${wrap[@]}"} cargo nextest run "${sel[@]}" --profile ci --no-tests=pass
+            step test "Tests of the last packages" ${wrap[@]+"${wrap[@]}"} cargo nextest run "${sel[@]}" --profile ci --no-tests=pass
           fi
         fi
         if [ "${GRAPH_FILTER:-}" = true ] && [ -n "$FILTER" ] && [ "$ran_tests" != true ] && [ "$RUNNER_OS" = Linux ]; then
           status=1; echo "::error::the graph's selection ($FILTER) selects no test of this workspace: the plan named a target that is not here. Next: check ./dev plan --ci's selection for this app"
         fi
         if [ "$gates" = true ]; then
-          if [ "$RUNNER_OS" = Linux ]; then step cargo deny --all-features --workspace check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}; fi
+          if [ "$RUNNER_OS" = Linux ]; then step check "Deny" cargo deny --all-features --workspace check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}; fi
         fi
         exit $status
 

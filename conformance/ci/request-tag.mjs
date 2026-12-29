@@ -23,9 +23,6 @@ export const TAG_RE = /^(?:([a-z0-9]+(?:-[a-z0-9]+)*)-)?v(\d+\.\d+\.\d+(?:-[0-9A
 export const SHA_RE = /^[0-9a-f]{40}$/;
 const SKIP_CI = /\[(?:skip ci|ci skip|no ci|skip actions|actions skip)\]/i;
 
-/** Tools published from their own tag (`throttle-vX.Y.Z`, throttle-release.yml): the tag's name and the file that says their version. */
-export const TOOL_VERSION_SOURCES = { throttle: 'tools/throttle/Cargo.toml' };
-
 /** `{ app, version }` of a tag (`app` is null for a `v*` tag of the shared packages), or throws. */
 export function parseTag(tag) {
   const m = TAG_RE.exec(tag);
@@ -40,15 +37,6 @@ export function checkNotSkipCi(message, sha) {
 
 /** Throws unless the app's single version source says the tag's version. `read(path)` returns the file's text or null. */
 export function checkVersion(app, tag, read) {
-  const tool = app && TOOL_VERSION_SOURCES[app];
-  if (tool) {
-    const text = read(tool);
-    if (text == null) throw new Error(`${tool} is missing at this commit, so the version of ${tag} cannot be read`);
-    const have = /^\[package\][^[]*?^version\s*=\s*"([^"]+)"/m.exec(text)?.[1];
-    const want = parseTag(tag).version;
-    if (have !== want) throw new Error(`the tag ${tag} says ${want}, ${tool} says ${have ?? 'nothing'}: bump the version first, then request the tag`);
-    return want;
-  }
   const conf = app && `apps/${app}/app/src-tauri/tauri.conf.json`;
   const cargo = app && `apps/${app}/src-tauri/Cargo.toml`;
   if (!app) {
@@ -206,7 +194,7 @@ export async function runChecks({ tag, sha, read, git, verdict, dryRun = false }
   await step('the release unpacks no artifact', () => {
     const bad = unpackingSteps(releaseWorkflow(parsed.app, read), read);
     if (!bad.length) return 'no action does; what a `run:` line unpacks is not read';
-    const missing = parsed.app && !(parsed.app in TOOL_VERSION_SOURCES) && !parsed.app.endsWith('-demo') ? 'the signing job of its own (decision 819 of 2026-12-20), which brings the repair for this app' : 'the repair of these downloads (fix/release-downloads)';
+    const missing = parsed.app && !parsed.app.endsWith('-demo') ? 'the signing job of its own (decision 819 of 2026-12-20), which brings the repair for this app' : 'the repair of these downloads (fix/release-downloads)';
     throw new Error(`the release unpacks files it did not make with an action, so one of them could replace a script that gets the release token: ${bad.join('; ')} (what a \`run:\` line unpacks is not read). Missing at this commit: ${missing}. Until it has landed this check is red for every tag of this app, in the tag rehearsal too, and that is expected. Next step: land it (each download through conformance/ci/receive-artifacts.mjs), then tag a commit that has it`);
   });
   await step('CI is green on exactly this commit', async () => {

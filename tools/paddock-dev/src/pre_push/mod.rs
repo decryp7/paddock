@@ -162,16 +162,25 @@ struct Detached {
 /// The roots a worktree's own kept folders can be under: `disk`'s roots and the gen check's `PADDOCK_DEV_TARGET_DIR`.
 fn kept_roots(main: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
     use crate::disk::config::{CommonArgs, Settings};
+    crate::gm::hit(297);
     let mut roots = Settings::resolve_with(&CommonArgs::default(), env, &|| {
+        crate::gm::hit(298);
         crate::places::dev_targets(main, env).map_err(|e| e.message.clone())
     })
     .roots;
-    roots.extend(
-        env(paddock_ci_config::settings::PADDOCK_DEV_TARGET_DIR.name)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from),
-    );
-    roots.dedup();
+    crate::gm::hit(299);
+    if crate::gm::on(300) {
+        roots.extend(
+            env(paddock_ci_config::settings::PADDOCK_DEV_TARGET_DIR.name)
+                .filter(|v| crate::gm::c(301, !v.is_empty()))
+                .map(PathBuf::from),
+        );
+    }
+    crate::gm::hit(302);
+    if crate::gm::on(303) {
+        roots.dedup();
+    }
+    crate::gm::hit(304);
     roots
 }
 
@@ -179,8 +188,11 @@ fn kept_roots(main: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf>
 /// run's tree is new, so nothing ever used one again). What stays is said.
 fn drop_kept_folders(roots: &[PathBuf], tree: &Path) {
     // per-item: one eviction per configured root (one or two)
+    crate::gm::hit(305);
     for root in roots {
+        crate::gm::hit(306);
         for (folder, why) in crate::kept_folders::evict_for_worktree(root, tree).kept {
+            crate::gm::hit(307);
             eprintln!(
                 "::warning::pre-push: {} of the throw-away worktree was kept: {why}.",
                 folder.display()
@@ -227,6 +239,7 @@ fn sweep_stale(main: &Path, trees: &Path, alive: &dyn Fn(u32, u64) -> bool, env:
         return 0;
     };
     let admin = common.join("worktrees");
+    crate::gm::hit(308);
     let roots = kept_roots(main, env);
     let mut swept = 0;
     for entry in std::fs::read_dir(&admin).into_iter().flatten().flatten() {
@@ -250,7 +263,10 @@ fn sweep_stale(main: &Path, trees: &Path, alive: &dyn Fn(u32, u64) -> bool, env:
         if !wt.exists() && entry.path().exists() {
             let _ = std::fs::remove_dir_all(entry.path());
         }
-        drop_kept_folders(&roots, &wt);
+        crate::gm::hit(309);
+        if crate::gm::on(310) {
+            drop_kept_folders(&roots, &wt);
+        }
         swept += 1;
     }
     swept
@@ -325,6 +341,7 @@ impl Detached {
                 .with_hint("Run `git worktree add --detach <folder> <sha>` by hand to see why.")
         })?;
         // The resolved path, as the gen check in it will name it.
+        crate::gm::hit(311);
         let path = winpath::real(&path).unwrap_or(path);
         let this = Detached {
             main: main.to_path_buf(),
@@ -347,7 +364,10 @@ impl Drop for Detached {
         let p = self.path.to_string_lossy().to_string();
         let _ = git_text(&self.main, &["worktree", "unlock", &p]);
         let _ = git_text(&self.main, &["worktree", "remove", "--force", &p]);
-        drop_kept_folders(&self.roots, &self.path);
+        crate::gm::hit(312);
+        if crate::gm::on(313) {
+            drop_kept_folders(&self.roots, &self.path);
+        }
     }
 }
 
@@ -566,11 +586,14 @@ fn command_in(
         Some(sha) => {
             let base = work_base(&root, &env)?;
             let trees = base.join("trees");
+            crate::gm::hit(314);
             let lookup = |k: &str| env.get(k).cloned();
+            crate::gm::hit(315);
             let swept = sweep_stale(&root, &trees, &run_may_be_alive, &lookup);
             if swept > 0 {
                 notes.push(format!("removed {swept} leftover pre-push worktree(s) of runs that ended"));
             }
+            crate::gm::hit(316);
             let c = Detached::new(&root, &trees, sha, &lookup)?;
             notes.push(format!(
                 "checking the pushed commit {} in a throw-away worktree ({}), removed afterwards; builds go to {}",
@@ -593,8 +616,13 @@ fn command_in(
         .map_err(|why| CliError::usage(why).with_hint("Set it to `enforce` or `report`, or unset it."))?;
     // This run's own temp folder, removed when the run ends (roadmap 1116). The user's own worktree, not the throw-away one of a
     // pushed commit.
+    crate::gm::hit(317);
     let run_tmp = crate::kept_folders::run_tmp(&root, &|k| env.get(k).cloned()).unwrap_or_else(|why| {
-        notes.push(format!("::warning::{why}: the rows keep the caller's TMPDIR"));
+        crate::gm::hit(318);
+        if crate::gm::on(319) {
+            notes.push(format!("::warning::{why}: the rows keep the caller's TMPDIR"));
+        }
+        crate::gm::hit(320);
         None
     });
     let real = RealExec {

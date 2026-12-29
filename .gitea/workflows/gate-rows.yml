@@ -43,8 +43,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # The fallback switch of conformance/ci/kit.sh (WP-1): set the repository variable to shell and every kit step runs its script.
-  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -75,12 +73,6 @@ jobs:
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
           sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
-      # The step CI's own paddock-dev job runs before its tests (the same action, ER-22): tests of tools/paddock-dev read `cargo metadata` of
-      # tools/throttle offline. Without it the first live run (10464) failed two tests the Mac passed (an environment difference, never a
-      # verdict on the change).
-      - uses: ./.gitea/actions/fetch-tool-deps
-        with:
-          root: ${{ github.workspace }}
       - name: The checkout is the commit asked for
         env:
           WANT: ${{ github.event.inputs.sha }}

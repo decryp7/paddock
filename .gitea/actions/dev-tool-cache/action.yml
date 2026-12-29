@@ -46,7 +46,7 @@ runs:
       shell: bash
       env:
         REPLACE: ${{ steps.verify.outputs.state == 'rejected' && '--replace' || '' }}
-      run: bash "${{ github.action_path }}/../../../dev" ci dev-tool-store publish --hash "${{ steps.key.outputs.hash }}" --from "${{ steps.key.outputs.path }}" $REPLACE
+      run: bash "${{ github.action_path }}/../../../dev" ci dev-tool-store publish --hash "${{ steps.key.outputs.hash }}" --from "${{ steps.key.outputs.path }}" --lock-wait-secs 300 $REPLACE
     - name: Save the verified tool
       id: save
       if: inputs.producer == 'true' && runner.os == 'Linux' && env.PADDOCK_DEV_TOOL_CACHE_DONE != '1' && steps.key.outputs.usable == 'true' && steps.verify.outputs.save == 'true' && env.PADDOCK_ACTIONS_CACHE_DOWN != '1'

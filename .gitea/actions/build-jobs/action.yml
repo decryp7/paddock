@@ -1,5 +1,5 @@
 name: build-jobs
-description: "On a host runner first the job's own temp folder (the job-tmpdir action: Git bash's /tmp on Windows is the runner user's shared folder, run 11070). Then the host's load at the start of the job, logged (`./dev ci build-jobs`, through conformance/ci/kit.sh). It sets no job, thread or worker number: every tool uses its own default and the runner's capacity is the only limit (user decisions 605 to 607, 652); a variable the caller set reaches every step as it is. The name stays for the workflows that call it. An early step of a job (after Git bash on Windows, before job-isolation, which builds paddock-dev); setup-rust runs it too."
+description: "On a host runner first the job's own temp folder (the job-tmpdir action: Git bash's /tmp on Windows is the runner user's shared folder, run 11070). Then the host's load at the start of the job, logged (`./dev ci build-jobs`). It sets no job, thread or worker number: every tool uses its own default and the runner's capacity is the only limit (user decisions 605 to 607, 652); a variable the caller set reaches every step as it is. The name stays for the workflows that call it. An early step of a job (after Git bash on Windows, before job-isolation, which builds paddock-dev); setup-rust runs it too."
 inputs:
   split:
     description: "Accepted and ignored: no share is computed (cargo mutants --jobs N takes its own number from the workflow)."
@@ -20,4 +20,4 @@ runs:
       shell: bash
       env:
         SPLIT: ${{ inputs.split }}
-      run: bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+      run: bash "${{ github.action_path }}/../../../dev" ci build-jobs "$SPLIT"

@@ -249,7 +249,10 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
         WorktreeCommand::List(a) => (&a.common, ()),
         WorktreeCommand::Clean(a) => (&a.common, ()),
         WorktreeCommand::BuildDir(a) => (&a.common, ()),
-        WorktreeCommand::ScratchDir(a) => (&a.common, ()),
+        WorktreeCommand::ScratchDir(a) => {
+            crate::gm::hit(327);
+            (&a.common, ())
+        }
         WorktreeCommand::Ready(a) => (&a.common, ()),
     };
     let repo = repo_of(common.repo.as_ref())?;
@@ -323,7 +326,10 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
             inventory::clean(&repo, &a.base, a.dry_run, landed.as_ref(), &caller)
         }
         WorktreeCommand::BuildDir(a) => build_dir::run(&repo, &a.workspace, &env),
-        WorktreeCommand::ScratchDir(_) => build_dir::scratch(&repo, &env),
+        WorktreeCommand::ScratchDir(_) => {
+            crate::gm::hit(328);
+            build_dir::scratch(&repo, &env)
+        }
         WorktreeCommand::Ready(a) => crate::prerequisites::command(&repo, &a.ready),
     }
 }

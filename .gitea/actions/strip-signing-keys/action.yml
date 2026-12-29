@@ -18,6 +18,7 @@ runs:
         set -euo pipefail
         P="${{ github.action_path }}/../../../conformance/release/strip-keys.mjs"
         # The stripped value differs from the secret, so the runner would not mask it: mask it here.
+        # no launcher: it only sets the two variables that the script prints
         eval "$(node "$P")"
         for n in TAURI_SIGNING_PRIVATE_KEY TAURI_UPDATER_PUBKEY; do
           v="${!n:-}"

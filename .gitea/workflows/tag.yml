@@ -23,7 +23,6 @@
 #     (the reader exits 5): the one allowed retry (ER-49) is a manual workflow_dispatch of the gate workflow on that commit;
 #   - for a `v*` tag, no crate has other files than the published ones under the same version (`./dev packages publish --versions`);
 #   - for an app tag, the tag gates the release workflows also run (`./dev gates ratchet`, `./dev check ipc-endpoints --tag`).
-# The ADR 0093 scheduled-CI gate (WP-5) is not built yet; it joins here when it is.
 # Not covered (TOCTOU): a run can change between the check and the push (a rerun going red); the tag's own release workflow runs
 # the gates again on the tag. A tag that already exists is refused by the server, never moved.
 #
