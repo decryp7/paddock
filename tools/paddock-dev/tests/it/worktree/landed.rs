@@ -72,8 +72,16 @@ fn a_landed_branch_drops_its_locked_worktrees_and_their_recorded_build_folders_a
     let (m1, m2) = (member(&fx, "m1"), member(&fx, "m2"));
     assert_eq!(fx.claim(&m1, "builder-1").code, 0);
     let whole = landed_branch(&fx, "whole", &["m1", "m2"]);
-    // A bystander: locked, not in main; and a worktree of a branch in main that this landing does not name.
+    // Bystanders that this landing doesn't name: one with work that isn't in main, one that somebody has just made (at main, no commit yet) and
+    // one without a branch. Of the last two only the names tell that they are not the landing's: all their work is in main.
     let other = member(&fx, "other");
+    let idle = fx.add("idle");
+    let copy = fx.path("copy");
+    let (note, at) = (["--lock", "--reason", "owner=reviewer:copy"], ["--detach", p(&copy), "origin/main"]);
+    fx.git(&fx.primary, &[&["worktree", "add", "-q"][..], &note, &at].concat());
+    let bystanders = [&other, &idle, &copy];
+    let locked = bystanders.map(|b| fx.lock_reason(b));
+    assert!(locked.iter().all(Option::is_some), "{locked:?}");
     let (b1, b2, bt) = (
         build_dir(&fx, &m1, "crates"),
         build_dir(&fx, &m2, "crates"),
@@ -94,11 +102,11 @@ fn a_landed_branch_drops_its_locked_worktrees_and_their_recorded_build_folders_a
     for gone in [&m1, &m2, &whole, &b1, &b2, &bt] {
         assert!(!gone.try_exists().unwrap(), "{gone:?} must be dropped");
     }
-    assert!(
-        other.try_exists().unwrap() && bother.try_exists().unwrap(),
-        "a worktree the landing does not name stays, and so does its build folder"
-    );
-    assert!(fx.lock_reason(&other).is_some(), "its lock too");
+    for b in bystanders {
+        assert!(b.try_exists().unwrap(), "{b:?}: a worktree the landing does not name stays");
+    }
+    assert!(bother.try_exists().unwrap(), "and so does its build folder");
+    assert_eq!(bystanders.map(|b| fx.lock_reason(b)), locked, "and each lock");
     assert_eq!(fx.owner_of(&m1), None, "the owner entry goes with it");
     for b in ["m1", "m2", "whole"] {
         assert!(

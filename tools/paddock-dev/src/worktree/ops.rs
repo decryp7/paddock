@@ -759,7 +759,9 @@ pub fn drop_own(
                 return Err(CliError::refused(format!(
                     "{k} has uncommitted changes or untracked files ({uncommitted}); nothing was removed."
                 ))
-                .with_hint("Commit and push them, or delete the files you do not need, then drop again."));
+                .with_hint(format!(
+                    "Commit and push them, or delete the files you do not need, then drop again. A merge that stopped half way and that nobody needs ends with `git -C '{k}' merge --abort`."
+                )));
             }
             if state.unpushed > 0 {
                 let held = match &covered {

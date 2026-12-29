@@ -901,6 +901,69 @@ fn a_range_is_not_measured_when_origin_main_cannot_be_read_and_several_merges_ea
     assert!(!out.contains("[whole-file]"), "nothing was checked: {out}");
 }
 
+/// A `measure/*` branch never lands (decision 939), and a merge of it must not carry it in under another name. Each form of the check is
+/// asked: the merge by its name, several merges, the range that a push and a landing read, and a branch before it is merged. No reason in
+/// the message excuses it.
+#[test]
+fn a_merge_of_a_measurement_branch_is_refused_in_every_form_and_a_named_branch_beside_it_is_not() {
+    for (subject, refused) in [
+        ("Merge branch 'measure/x' into feat/y", true),
+        ("Merge remote-tracking branch 'origin/measure/x' into feat/y", true),
+        ("Merge remote-tracking branch 'other/measure/x' into feat/y", true),
+        ("Merge branch 'feat/measure/x' into feat/y", false),
+        ("Merge remote-tracking branch 'origin/feat/x' into feat/y", false),
+    ] {
+        let r = Repo::new();
+        r.write("a.txt", "a\n");
+        let base = r.commit("initial");
+        r.git(&["update-ref", "refs/remotes/origin/main", &base]);
+        r.git(&["checkout", "-q", "-b", "measure/x"]);
+        r.write("b.txt", "b\n");
+        r.commit("test: a guard out");
+        r.git(&["checkout", "-q", "main"]);
+        r.write("c.txt", "c\n");
+        r.commit("feat: own work");
+        let message = format!("{subject}\n\nReverted: b.txt: it is meant\nHunks-dropped: b.txt: it is meant");
+        r.git(&["merge", "-q", "--no-ff", "-m", &message, "measure/x"]);
+        let merge = r.git(&["rev-parse", "HEAD"]).trim().to_string();
+        let range = format!("{base}..HEAD");
+        for args in [
+            vec!["HEAD", "--no-generators"],
+            vec![merge.as_str(), "HEAD", "--no-generators"],
+            vec!["--range", range.as_str()],
+        ] {
+            let (code, out) = r.check(&args);
+            assert_eq!(code, if refused { 5 } else { 0 }, "{subject} {args:?}: {out}");
+            assert_eq!(out.contains("[measurement-branch] measure/x"), refused, "{subject} {args:?}: {out}");
+        }
+        if refused {
+            let (_, out) = r.check(&["--range", &range]);
+            assert!(
+                out.contains("leave the merge of the measurement branch out") && !out.contains("merge again:"),
+                "the next step does not make the same merge again: {out}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_measurement_branch_is_refused_before_it_is_merged_too() {
+    let r = Repo::new();
+    r.write("a.txt", "a\n");
+    r.commit("initial");
+    for name in ["measure/x", "feat/x"] {
+        r.git(&["checkout", "-q", "-b", name, "main"]);
+        r.write("b.txt", "b\n");
+        r.commit("test: one more file");
+    }
+    r.git(&["checkout", "-q", "main"]);
+    let (code, out) = r.check(&["--branch", "measure/x", "--target", "main"]);
+    assert_eq!(code, 5, "{out}");
+    assert!(out.contains("make the merge again without the measurement branch"), "{out}");
+    let (code, out) = r.check(&["--branch", "feat/x", "--target", "main"]);
+    assert_eq!(code, 0, "{out}");
+}
+
 /// A repository where main adds `added` to `file` after the base, the branch edits another line of it, and the merge result is
 /// `result` (a text that keeps the branch's edit). `others` are files written in the base, so both parents have them.
 fn evil_file_merge(file: &str, base: &str, added_by_main: &str, branch: &str, result: &str, message: &str) -> Repo {

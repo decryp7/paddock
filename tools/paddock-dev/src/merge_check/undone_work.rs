@@ -2,11 +2,14 @@
 //! something that only goes along with it: not from a branch's name, not from another branch, not from a file that merely looks edited.
 //!
 //! Git is asked first: the undo is undone on top of the tree (what `git revert <undo>` would do), and when that changes nothing, all of
-//! the work is there. Git follows renamed files and tells equal lines apart by their place. A file that git would still change, or
-//! that conflicts there, may hold the work all the same, next to a later edit or under a name git can't connect. So its lines are
-//! counted: every line that the undo took out has to be there as often as before the undo, and a line that the undo put back must not be there
-//! more often. There is no share that is enough: one line may be the whole fix. A file without one line to count (a binary file, a
-//! mode) that git would still change lacks the work.
+//! the work is there. Git follows renamed files and tells equal lines apart by their place. A file that git would still change without a
+//! conflict lacks the work, also when the same line stands somewhere else in it. A file that conflicts there was edited at that very place,
+//! and may hold the work next to that edit. So its lines are counted: every line that the undo took out has to be there as often as before
+//! the undo, and a line that the undo put back must not be there more often. There is no share that is enough: one line may be the whole
+//! fix. A file that conflicts and has no line to count (a binary file) lacks the work.
+//!
+//! What the counting doesn't see, so only where somebody put work back by hand and git conflicts: a line of fewer than four letters or digits
+//! (`7,`) that is still missing, a line that is back with another indentation (outside its `if`), and lines that are back in another order.
 
 use super::readded::counts;
 use crate::git::Git;
@@ -17,7 +20,7 @@ use std::collections::{BTreeSet, HashMap};
 pub struct Lacks {
     /// The file, by the name it had when the work was there.
     pub path: String,
-    /// How many of the undone lines it lacks.
+    /// How many of the undone lines it lacks; 0 when all of them stand somewhere in it, but not where the work had them.
     pub lines: usize,
     /// How many lines the undo changed in it; 0 when it has none to count.
     pub of: usize,
@@ -28,7 +31,7 @@ pub fn lacks(git: &Git, undo: &str, tree: &str) -> Result<Vec<Lacks>, String> {
     let before = git.known_commit(&format!("{undo}^1"))?;
     let redone = git.undo_on(undo, tree, &before)?;
     let mut files: BTreeSet<String> = git.changed_paths(tree, &redone.tree)?.into_iter().collect();
-    files.extend(redone.conflicted);
+    files.extend(redone.conflicted.iter().cloned());
     if files.is_empty() {
         return Ok(Vec::new());
     }
@@ -42,7 +45,7 @@ pub fn lacks(git: &Git, undo: &str, tree: &str) -> Result<Vec<Lacks>, String> {
         // per-item: three files for each file of the undo that git would still change
         let (had, left, has) = (read(git, &before, old)?, read(git, undo, old)?, read(git, tree, new)?);
         let (lines, of) = lost_lines(&had, &left, &has);
-        if lines > 0 || of == 0 {
+        if lines > 0 || of == 0 || !redone.conflicted.contains(&file) {
             out.insert((old.to_string(), lines, of));
         }
     }

@@ -87,6 +87,8 @@ pub enum Kind {
     WholeFile,
     /// `crates/paddock-workspace-hack` is not what `cargo hakari generate` writes for the result.
     WorkspaceHack,
+    /// The branch that comes in is a measurement branch, which never lands.
+    Measurement,
 }
 
 impl Kind {
@@ -98,6 +100,7 @@ impl Kind {
             Kind::Readded => "readded",
             Kind::WholeFile => "whole-file",
             Kind::WorkspaceHack => "workspace-hack",
+            Kind::Measurement => "measurement-branch",
         }
     }
 }
@@ -288,7 +291,7 @@ fn run(git: &Git, merge: &Merge) -> Result<Vec<Finding>, String> {
         .filter(|p| !generated::by_name(p))
         .collect();
     let generated = generated::Generated::load(git, tree, &paths.into_iter().collect::<Vec<_>>())?;
-    let mut out = Vec::new();
+    let mut out: Vec<Finding> = measurement(merge).into_iter().collect();
     let blobs = merge.parents.iter().map(|p| git.blob_ids(p)).collect::<Result<Vec<_>, _>>()?;
     let result_blobs = git.blob_ids(tree)?;
     // Git's own merge of two parents: what a file is when nothing but the three-way merge decides it.
@@ -344,6 +347,22 @@ fn run(git: &Git, merge: &Merge) -> Result<Vec<Finding>, String> {
     Ok(out)
 }
 
+/// Whether the branch that comes in is a measurement branch: as it was named for the check, or as the merge's own message names it. Asked in
+/// [`run`], so for a merge given by name and for each merge of a range (a push, a landing) alike.
+fn measurement(merge: &Merge) -> Option<Finding> {
+    let branch = match merge.commit {
+        None => merge.member_name.clone(),
+        Some(_) => crate::trailers::merge_member(merge.message.lines().next().unwrap_or(""), &merge.trailers).branch,
+    };
+    crate::trailers::measurement_refusal(&branch).map(|why| Finding {
+        commit: None,
+        kind: Kind::Measurement,
+        subject: branch,
+        detail: why,
+        excerpts: Vec::new(),
+    })
+}
+
 /// The program that runs `hakari`: `cargo`, or `PADDOCK_MERGE_CHECK_CARGO` (tests point it at a stand-in).
 fn hakari_program() -> String {
     std::env::var(PADDOCK_MERGE_CHECK_CARGO.name).unwrap_or_else(|_| "cargo".into())
@@ -369,8 +388,8 @@ pub struct Request {
     /// Run the generator checks of `docs/generators.toml` that the merge makes due (the commit form only; the checkout must be
     /// the merge result). `--no-generators` turns it off.
     pub generators: bool,
-    /// Also run the heavy generators the merge made due (`--heavy-generators`); by default they are named as deferred to the final
-    /// `./dev gen check --base origin/main` ([`generator_step::run`]).
+    /// Also run the heavy generators the merge made due (`--heavy-generators`); by default they are named as deferred to
+    /// the push's row `goldens` ([`generator_step::run`]).
     pub heavy_generators: bool,
 }
 

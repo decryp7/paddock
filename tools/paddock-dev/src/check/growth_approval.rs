@@ -190,7 +190,7 @@ fn judged(check: &str, added: &[String], records: &[paddock_approvals::GrowthRec
 }
 
 /// The finding for a `[[register_growth]]` entry of `check` that approves additions the target branch already has (the check adds
-/// nothing now): a warning on a branch, an error at landing, which the integrator clears. `None` when there is no such entry.
+/// nothing now): a warning on a branch, an error at landing, which `./dev land` clears. `None` when there is no such entry.
 pub fn stale_finding(ctx: &Ctx, check: &str, rule: u32) -> Option<Finding> {
     // A record the merge base's register already carries is spent: its growth is in the base this tree inherits, so it is not stale for
     // the tree (on main, the base is HEAD itself). Only a record the branch adds, with no growth behind it, is (decision 811).
@@ -217,7 +217,7 @@ pub fn at_severity(mut finding: Finding, severity: Severity) -> Finding {
 }
 
 /// The variable through which a caller says where the run is ([`paddock_approvals::Stage`]): the push gate sets it
-/// for their rows; a caller that sets nothing (CI) gets the stage of its ref ([`STAGE_FROM_REF_ENV`]), else the strictest, landing.
+/// for its rows; a caller that sets nothing (CI) gets the stage of its ref ([`STAGE_FROM_REF_ENV`]), else the strictest, landing.
 pub const STAGE_ENV: &str = PADDOCK_APPROVAL_STAGE.name;
 
 /// The variable through which CI says the ref it runs on (ci.yml declares `${{ github.ref }}` once); the ref-to-stage mapping is

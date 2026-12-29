@@ -318,7 +318,7 @@ fn delete_branch(repo: &Repo, branch: &str, sha: &str) -> Result<(), String> {
         .map_err(|e| e.stderr.trim().to_string())
 }
 
-/// The landing step is the integrator's own: refuses a branch that is still outside the base, and a caller that is another agent than the
+/// Guards the step that drops what a landing left: refuses a branch that is still outside the base, and a caller that is another agent than the
 /// one that owns the branch's worktree (the coordinator, with no agent id, may always run it).
 fn authorize_landed(repo: &Repo, base: &str, l: &Landed, rows: &[Row], caller: &super::ops::Caller) -> Result<(), CliError> {
     let git = repo.git();
@@ -751,8 +751,6 @@ mod tests {
         super::super::ops::Caller { agent: None }
     }
 
-    /// Class fix (P1-2): the one removal takes the pool lock: a held landing slot is kept whatever its lock note says; an
-    /// idle one is kept by design; another worktree whose old git lock names no session expires (decision 380).
     /// No repository is there, so nothing could go even without the barrier.
     #[test]
     fn a_unit_test_deletes_no_branch_of_a_real_repository() {
@@ -1019,6 +1017,8 @@ mod tests {
         assert!(why.contains("whether other is a worktree is not known"), "{why}");
     }
 
+    /// Class fix (P1-2): the one removal takes the slot's lock: a held landing slot is kept whatever its lock note says; an idle one is
+    /// kept by design; another worktree whose old git lock names no session expires (decision 380).
     #[test]
     fn a_landing_slot_is_kept_held_or_idle_and_another_worktree_with_the_same_lock_expires() {
         let hold = |path: PathBuf| match paddock_proc::InstanceLock::claim(&path).unwrap() {

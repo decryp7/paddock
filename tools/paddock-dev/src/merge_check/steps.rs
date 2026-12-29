@@ -1,5 +1,5 @@
 // Extracted from mod.rs (user decision 417): one file per concern, so a change edits one place.
-use super::{Checked, CliError, Exit, Git, Merge, Outcome, Request, Steps, analyze, generator_step, merged_intake, not_measured, resolve};
+use super::{Checked, CliError, Exit, Git, Outcome, Request, Steps, analyze, generator_step, merged_intake, not_measured, resolve};
 
 pub(super) fn check(req: &Request) -> Result<Checked, CliError> {
     let root = crate::repo_root::repo_root(req.root.as_deref())?;
@@ -37,18 +37,7 @@ pub(super) fn check(req: &Request) -> Result<Checked, CliError> {
             let mut steps = Steps::default();
             steps.push("generators", step);
             steps.push("merged-revert-intake", merged_intake::step(&git, &merge));
-            if let Some(why) = crate::trailers::measurement_refusal(&member_branch(&merge)) {
-                return Err(CliError::new(Exit::Findings, format!("::error::merge check: {why}")));
-            }
             Ok((merge.label, found, steps, result))
         }
-    }
-}
-
-/// The branch that comes in: as it was named for the check, or as the merge's own message names it.
-fn member_branch(merge: &Merge) -> String {
-    match merge.commit {
-        None => merge.member_name.clone(),
-        Some(_) => crate::trailers::merge_member(merge.message.lines().next().unwrap_or(""), &merge.trailers).branch,
     }
 }

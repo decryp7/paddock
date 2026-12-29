@@ -892,3 +892,74 @@ fn only_the_line_ending_settings_of_the_machines_configuration_are_taken_over_an
     assert!(why[0].contains("notes.local"), "the file the global ignore hides is named: {why:?}");
     assert!(path.join("notes.local").try_exists().unwrap(), "and it is not deleted");
 }
+
+fn put(file: &Path, bytes: usize) {
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, vec![7u8; bytes]).unwrap();
+}
+
+/// A slot stays between landings, so every build folder it leaves is cut to the limit: the one in its checkout, the one that `worktree build-dir`
+/// recorded for it and the one of its generators, both of which lie outside. The incremental caches go first, and the folder of another
+/// worktree is left alone.
+#[test]
+fn every_build_folder_of_a_slot_over_its_limit_loses_its_incremental_caches_when_the_landing_ends() {
+    let f = fixture();
+    let dev_targets = f.root.parent().unwrap().to_path_buf();
+    let slot = f.make(1, &f.a);
+    put(&slot.join("crates/Cargo.toml"), 1);
+    let (key, other) = (crate::kept_folders::worktree_key(&slot), f.root.join("another"));
+    let gen_check = dev_targets.join(crate::kept_folders::GEN_CHECK_CONTAINER).join(&key);
+    let recorded = dev_targets.join("a-name-only-the-record-explains");
+    let not_ours = dev_targets.join("another-crates");
+    crate::kept_folders::record_owner(&gen_check, "dev:gen-check", &slot).unwrap();
+    crate::kept_folders::record_owner(&recorded, "dev:build-dir", &slot).unwrap();
+    crate::kept_folders::record_owner(&not_ours, "dev:build-dir", &other).unwrap();
+    let ours = [slot.join("crates/target"), gen_check.join("crates"), recorded];
+    for dir in ours.iter().chain([&not_ours]) {
+        put(&dir.join("debug/incremental/c-1/s.bin"), 64 * 1024);
+        put(&dir.join("debug/kept/c.rlib"), 64 * 1024);
+    }
+    let there = |dir: &Path, name: &str| dir.join("debug").join(name).try_exists().unwrap();
+    // Under the limit nothing goes.
+    cap_builds_of(&slot, u64::MAX, Some(&dev_targets));
+    for dir in &ours {
+        assert!(there(dir, "incremental/c-1/s.bin"), "{}", dir.display());
+    }
+    // 100 KiB: over it with the incremental caches (128 KiB), under it without them (64 KiB).
+    let said = cap_builds_of(&slot, 100 * 1024, Some(&dev_targets)).join("\n");
+    for dir in &ours {
+        assert!(!there(dir, "incremental"), "{} kept its incremental caches: {said}", dir.display());
+        assert!(there(dir, "kept/c.rlib"), "{} lost more than those: {said}", dir.display());
+    }
+    assert!(
+        there(&not_ours, "incremental/c-1/s.bin"),
+        "another worktree's folder was cut: {said}"
+    );
+}
+
+/// Build folders that can't be looked for (a name with a zero byte, for an administrator too) are not none: the log says that they were not cut.
+#[test]
+fn build_folders_that_cannot_be_looked_for_are_named() {
+    let said = cap_builds_of(Path::new("a\0b"), 0, None);
+    assert_eq!(said.len(), 3, "crates, tools and apps: {said:?}");
+    assert!(
+        said.iter()
+            .all(|l| l.starts_with("::warning::") && l.contains("is not cut to its cap")),
+        "{said:?}"
+    );
+    // Outside the checkout too.
+    let more = cap_builds_of(Path::new("a\0b"), 0, Some(Path::new("c\0d")));
+    assert!(more.len() > said.len(), "{more:?}");
+}
+
+/// A file beside the workspaces has no build folder, and nobody is told to give rights for it.
+#[test]
+fn a_file_beside_the_workspaces_is_no_folder_that_could_not_be_read() {
+    let slot = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(slot.path().join("tools/dev/target")).unwrap();
+    put(&slot.path().join("tools/dev/Cargo.toml"), 0);
+    put(&slot.path().join("tools/mac-runner-move.sh"), 0);
+    let found = build_folders(slot.path());
+    assert_eq!(found.folders, [slot.path().join("tools/dev/target")]);
+    assert!(found.unread.is_empty(), "{:?}", found.unread);
+}

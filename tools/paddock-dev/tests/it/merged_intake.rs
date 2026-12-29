@@ -182,8 +182,9 @@ fn build(b: &Path, _: &Path) {
         }
     };
     merge_by_hand(b, "w-main", "Merge main into line-added", and("more\n"));
-    // Both changed line 25: whoever solves that conflict keeps both, and line 3 is gone or put back.
-    for (name, third) in [("conflict-lost", "3"), ("conflict-kept", "WORK")] {
+    // Both changed line 25: whoever solves that conflict keeps both, and line 3 is gone, put back, or put back beside the
+    // line that it had replaced.
+    for (name, third) in [("conflict-lost", "3"), ("conflict-kept", "WORK"), ("conflict-both", "WORK\nline 3")] {
         start(b, name, "w-fix");
         numbered(b, &[(3, "WORK"), (25, "topic")], "feat: the branch's line 25");
         merge_by_hand(
@@ -218,6 +219,74 @@ fn build(b: &Path, _: &Path) {
             std::fs::write(d.join("moved.txt"), all).unwrap();
         });
     }
+    // The same, and whoever renames the file edits the next line too, so git conflicts there.
+    start(b, "renamed-edited", "w-fix");
+    commit(b, "topic.txt", "feat: topic");
+    let said = "Merge main into renamed-edited\n\nHunks-dropped: w.txt: it moved\nReverted: moved.txt: it moved";
+    merge_by_hand(b, "w-main", said, |d| {
+        std::fs::remove_file(d.join("w.txt")).unwrap();
+        let changed = |n: usize| match n {
+            3 => "WORK".to_string(),
+            4 => "near".to_string(),
+            25 => "main".to_string(),
+            n => n.to_string(),
+        };
+        let all: String = (1..=30).map(|n| format!("line {}\n", changed(n))).collect();
+        std::fs::write(d.join("moved.txt"), all).unwrap();
+    });
+    // The work is that a file goes. Main took that back, and goes on with the file.
+    start(b, "gone-base", "base");
+    numbered(b, &[], "feat: w");
+    start(b, "gone-fix", "gone-base");
+    git(b, &["rm", "-q", "w.txt"]);
+    git(b, &["commit", "-q", "-m", "feat: w goes"]);
+    start(b, "gone-main", "gone-base");
+    merge(b, "gone-fix", "Merge branch 'gone-fix'");
+    git(b, &["revert", "-m", "1", "--no-edit", "HEAD"]);
+    numbered(b, &[(9, "main")], "feat: main goes on with w");
+    start(b, "file-is-back", "gone-fix");
+    commit(b, "topic.txt", "feat: topic");
+    merge(b, "gone-main", "Merge main into file-is-back");
+    // The work is a line in one function. Main undid it, and puts the same line into another one.
+    let guarded = |d: &Path, a: &str, b: &str| {
+        let text = format!(
+            "fn a() {{\n{a}    let one = first();\n    use_it(one);\n}}\n\nfn b() {{\n    let two = second();\n{b}    use_it(two);\n}}\n"
+        );
+        std::fs::write(d.join("guard.rs"), text).unwrap();
+        git(d, &["add", "--all"]);
+    };
+    let check_rights = "    check_rights()?;\n";
+    start(b, "g-base", "base");
+    guarded(b, "", "");
+    git(b, &["commit", "-q", "-m", "feat: a and b"]);
+    start(b, "g-fix", "g-base");
+    guarded(b, check_rights, "");
+    git(b, &["commit", "-q", "-m", "feat: a checks"]);
+    start(b, "g-main", "g-base");
+    merge(b, "g-fix", "Merge branch 'g-fix'");
+    git(b, &["revert", "-m", "1", "--no-edit", "HEAD"]);
+    guarded(b, "", check_rights);
+    git(b, &["commit", "-q", "-m", "feat: b checks"]);
+    start(b, "other-place", "g-fix");
+    commit(b, "topic.txt", "feat: topic");
+    merge(b, "g-main", "Merge main into other-place");
+    // The work is a line and the right to start the file. Main undid it, and whoever takes main in puts only the line back.
+    start(b, "mode-base", "base");
+    commit(b, "tool.sh", "feat: a tool");
+    start(b, "mode-fix", "mode-base");
+    std::fs::write(b.join("tool.sh"), "tool.sh\nrun it\n").unwrap();
+    git(b, &["add", "--all"]);
+    git(b, &["update-index", "--chmod=+x", "tool.sh"]);
+    git(b, &["commit", "-q", "-m", "feat: the tool runs"]);
+    git(b, &["reset", "-q", "--hard"]);
+    start(b, "mode-main", "mode-base");
+    merge(b, "mode-fix", "Merge branch 'mode-fix'");
+    git(b, &["revert", "-m", "1", "--no-edit", "HEAD"]);
+    start(b, "mode-lost", "mode-fix");
+    commit(b, "topic.txt", "feat: topic");
+    merge_by_hand(b, "mode-main", "Merge main into mode-lost", |d| {
+        std::fs::write(d.join("tool.sh"), "tool.sh\nrun it\n").unwrap();
+    });
     // The work is that a line goes, and that a file goes.
     start(b, "w-less", "w-base");
     git(b, &["rm", "-q", "base.txt"]);
@@ -356,8 +425,18 @@ fn repo() -> tempfile::TempDir {
 
 /// The output of `merge check` with `args` on the checkout of `tip`, where `main` is what origin's main is, with its exit code.
 fn check(d: &Path, main: &str, tip: &str, args: &[&str]) -> (i32, String) {
+    stand(d, main, tip);
+    ask(d, args)
+}
+
+/// Checks `tip` out, and says that origin's main is `main`.
+fn stand(d: &Path, main: &str, tip: &str) {
     git(d, &["update-ref", "refs/remotes/origin/main", main]);
     git(d, &["checkout", "-q", "--detach", tip]);
+}
+
+/// [`check`] where the repository stands.
+fn ask(d: &Path, args: &[&str]) -> (i32, String) {
     let out = crate::dev_bin::command()
         .args(["merge", "check", "--no-generators", "--root"])
         .arg(d)
@@ -488,6 +567,46 @@ const SHAPES: &[Shape] = &[
         1,
         false,
         "both sides changed the file elsewhere, and git merged it",
+    ),
+    shape(
+        "conflict-both",
+        "w-main",
+        &["conflict-both"],
+        1,
+        true,
+        "the line was put back, and the one that it had replaced is there too",
+    ),
+    shape(
+        "renamed-edited",
+        "w-main",
+        &["renamed-edited"],
+        0,
+        true,
+        "the work stays under another name, next to an edited line",
+    ),
+    shape(
+        "file-is-back",
+        "gone-main",
+        &["file-is-back"],
+        1,
+        false,
+        "the work was that a file goes, and main goes on with the file",
+    ),
+    shape(
+        "other-place",
+        "g-main",
+        &["other-place"],
+        1,
+        false,
+        "main puts the same line at another place of the file",
+    ),
+    shape(
+        "mode-lost",
+        "mode-main",
+        &["mode-lost"],
+        1,
+        false,
+        "the line was put back, the right to start the file was not",
     ),
     shape(
         "line-added",
@@ -640,34 +759,62 @@ const SHAPES: &[Shape] = &[
 /// One merge, several and a range give the same answer for every shape, and red means that the work is gone.
 #[test]
 fn every_way_to_ask_gives_the_same_answer_for_every_shape() {
-    let d = repo();
-    let mut wrong = Vec::new();
-    for s in SHAPES {
-        let mut ask = |form: &str, args: &[&str], lost: usize| {
-            let (code, text) = check(d.path(), s.main, s.tip, args);
-            let said = text.matches(ERROR).count();
-            let want = if lost > 0 { 5 } else { 0 };
-            if (code, said) != (want, lost) {
-                wrong.push(format!(
-                    "{} ({}), {form}: exit {code}, {said} lost, not {lost}:\n{text}",
-                    s.tip, s.why
-                ));
-            }
-        };
-        ask("range", &["--range", &format!("{}..{}", s.main, s.tip)], s.lost);
-        let twice: Vec<&str> = s.merges.iter().copied().chain(["pre"]).collect();
-        ask("several", &twice, s.lost);
-        for m in s.merges {
-            let one = usize::from(s.lost > 0 && !(*m == "pre" && s.tip != "pre"));
-            ask("one", &[m], one);
-        }
-        let work_in = |f: &str| std::fs::read_to_string(d.path().join(f)).is_ok_and(|text| text.contains("WORK"));
-        let there = d.path().join("x.txt").try_exists().unwrap() || work_in("w.txt") || work_in("moved.txt");
-        if there != s.there {
-            wrong.push(format!("{} ({}): the work is there: {there}", s.tip, s.why));
-        }
-    }
+    // Each group has a copy of the repository, because a shape is checked out: every fourth shape, so that the slow ones are spread.
+    const GROUPS: usize = 4;
+    let wrong: Vec<String> = std::thread::scope(|scope| {
+        let groups: Vec<_> = (0..GROUPS)
+            .map(|g| {
+                scope.spawn(move || {
+                    let d = repo();
+                    let shapes = SHAPES.iter().skip(g).step_by(GROUPS);
+                    shapes.flat_map(|s| wrong_answers(d.path(), s)).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        groups.into_iter().flat_map(|g| g.join().unwrap()).collect()
+    });
     assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Asks for `s` in every way, and gives the answers that are not the ones it has to give.
+fn wrong_answers(d: &Path, s: &Shape) -> Vec<String> {
+    stand(d, s.main, s.tip);
+    let mut wrong = Vec::new();
+    let mut asked = |form: &str, args: &[&str], lost: usize| {
+        let (code, text) = ask(d, args);
+        let said = text.matches(ERROR).count();
+        let want = if lost > 0 { 5 } else { 0 };
+        if (code, said) != (want, lost) {
+            wrong.push(format!(
+                "{} ({}), {form}: exit {code}, {said} lost, not {lost}:\n{text}",
+                s.tip, s.why
+            ));
+        }
+    };
+    asked("range", &["--range", &format!("{}..{}", s.main, s.tip)], s.lost);
+    let twice: Vec<&str> = s.merges.iter().copied().chain(["pre"]).collect();
+    asked("several", &twice, s.lost);
+    for m in s.merges {
+        let one = usize::from(s.lost > 0 && !(*m == "pre" && s.tip != "pre"));
+        asked("one", &[m], one);
+    }
+    let work_in = |f: &str| std::fs::read_to_string(d.join(f)).is_ok_and(|text| text.contains("WORK"));
+    let there = d.join("x.txt").try_exists().unwrap() || work_in("w.txt") || work_in("moved.txt");
+    if there != s.there {
+        wrong.push(format!("{} ({}): the work is there: {there}", s.tip, s.why));
+    }
+    wrong
+}
+
+/// An undo that was meant before it landed is still meant when somebody asks for its merge afterwards: main has the undo then, but it also has
+/// what the undo was merged with.
+#[test]
+fn an_undo_that_landed_is_still_meant_when_its_merge_is_asked_again() {
+    let d = repo();
+    for main in ["l-next", "l-undo-takes-main"] {
+        let (code, text) = check(d.path(), main, "l-undo-takes-main", &["l-undo-takes-main"]);
+        assert_eq!(code, 0, "main is {main}: {text}");
+    }
 }
 
 /// The refusal names the merge, the undo and what it undid.
@@ -824,6 +971,12 @@ fn the_ways_out_work_for_a_merge_that_a_trial_made() {
         merge(d, "goes-on", "Merge goes-on into trial");
         let refused = paddock_dev::merge_check::check_synthetic(d, "trial").unwrap_err();
         let ways = ways(&refused);
+        // The way starts on the branch and takes main in, so that it stays the branch's own line.
+        let (branch, stands_on) = (git(d, &["rev-parse", "goes-on"]), &ways.make[0]);
+        assert!(
+            stands_on.last().is_some_and(|at| branch.starts_with(at)),
+            "{stands_on:?}, not {branch}"
+        );
         follow(d, if keep { &ways.make } else { &ways.accept });
         assert_eq!(d.join("x.txt").try_exists().unwrap(), keep, "{refused}");
         start(d, "trial-again", "main");

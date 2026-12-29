@@ -94,12 +94,17 @@ fn red_text(label: &str, found: &[Finding]) -> String {
         .map(|f| format!("[{}] {}: {}", f.kind.name(), f.subject, f.detail))
         .collect();
     let hack = found.iter().any(|f| f.kind == Kind::WorkspaceHack);
-    let other = found.iter().any(|f| f.kind != Kind::WorkspaceHack);
+    let measurement = found.iter().any(|f| f.kind == Kind::Measurement);
+    let other = found.iter().any(|f| !matches!(f.kind, Kind::WorkspaceHack | Kind::Measurement));
     let [new_branch, merge_again, merge_main, own_commits, compare] = REMAKE;
     let mut steps = vec![
         "a later reason line or a later restoring commit does not count (the check reads the merge commit's own message and tree, and a pushed merge cannot be amended here)".to_string(),
         format!("so: (1) make a new branch from the commit before the merge: `{new_branch}`"),
-        format!("(2) merge again: `{merge_again}`"),
+        if measurement {
+            "(2) leave the merge of the measurement branch out (no merge message excuses it); work of it that you want to keep goes on a branch of another name first".to_string()
+        } else {
+            format!("(2) merge again: `{merge_again}`")
+        },
     ];
     if other {
         steps.push(

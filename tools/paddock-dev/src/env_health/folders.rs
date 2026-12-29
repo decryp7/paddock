@@ -9,7 +9,7 @@
 //! **[`in_use`] is the one judgement** (ER-22), called by every removal here, right before it and while it holds the folder's cargo
 //! locks: a held cargo lock (a running build; an unreadable folder in the tree counts as held too), a record used within
 //! [`IN_USE_SECS`] (the later of the record's `last_used` and the folder's own time), a worktree the folder serves that
-//! `disk::state::inspect` calls live (locked, owned, a train, a process inside), a process inside the folder, and anything that cannot be
+//! `disk::state::inspect` calls live (locked, owned, an integrator's, a process inside), a process inside the folder, and anything that cannot be
 //! read (ER-33: unknown is busy). A removal is refused when it says busy. A whole folder goes the way the daily clean's do
 //! ([`crate::safe_remove::away`]), the incremental caches through [`crate::safe_remove::remove_under`] (only under the folder's root,
 //! never through a link), and `tests/it/safe_remove_lint.rs`
@@ -86,7 +86,7 @@ pub(super) fn judge(
             return Err(format!("{why}; or delete {} by hand", k.path.display()));
         }
         if seen.state == State::Live {
-            return Err("the worktree it serves is live (locked, owned, a train, used lately, or a process is inside it)".into());
+            return Err("the worktree it serves is live (locked, owned, an integrator's, used lately, or a process is inside it)".into());
         }
         // A worktree the record names that is there, but whose git state could not be read, is not known to be idle (ER-33): without this
         // a failing git would classify it as work with nothing to lose.
