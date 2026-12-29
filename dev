@@ -322,7 +322,8 @@ proc_alive() {
 # the lock that Windows keeps (toolchain_under_lock), and the run inside it has nothing to take here.
 toolchain_lock() {
   [ -z "${PADDOCK_DEV_TOOLCHAIN_LOCKED:-}" ] || return 0
-  _lk="${RUSTUP_HOME:-${HOME:-/nonexistent}/.rustup}/.paddock-install-$2.lock"
+  rustup_place
+  _lk="$rplace/.paddock-install-$2.lock"
   if [ "$1" = release ]; then
     [ "$(sed -n 1p "$_lk/owner" 2>/dev/null || true)" != "$$" ] || rm -rf "${_lk:?}" || true
     exec 9>&-
@@ -436,7 +437,8 @@ $_my"
 # lock goes with the perl that holds it. Where only that perl is ended and its rustup goes on, a second install could start beside it; a
 # job that is ended loses both. An older ./dev doesn't know this lock.
 toolchain_under_lock() {
-  _tl=${RUSTUP_HOME:-${HOME:-/nonexistent}/.rustup}/.paddock-install-$1.machine-lock
+  rustup_place
+  _tl=$rplace/.paddock-install-$1.machine-lock
   _tp=$1
   shift
   command -v perl >/dev/null 2>&1 || {
@@ -499,6 +501,23 @@ rustup_home() {
     return 1
   fi
   printf '%s\n' "$_rq"
+}
+
+# rustup_place: sets `rplace` to the folder where rustup keeps its toolchains, for a run that hasn't asked rustup. Each run of ./dev looks, so rustup
+# is asked only when no toolchain of the pinned version is where it keeps them by default: a wrong place would mean that a half-made one is used
+# without a word. Rustup's default is the profile on Windows, where Git's sh may have another HOME.
+rustup_place() {
+  if [ -n "${RUSTUP_HOME:-}" ]; then rplace=$RUSTUP_HOME; return 0; fi
+  [ -z "${_rplace:-}" ] || { rplace=$_rplace; return 0; }
+  rplace=${HOME:-/nonexistent}/.rustup
+  if [ -n "${USERPROFILE:-}" ] && on_windows; then rplace=$USERPROFILE/.rustup; fi
+  _rplace=$rplace
+  for _rl in "$rplace/toolchains/${pin:-}-"*; do
+    if [ -e "$_rl" ]; then return 0; fi
+  done
+  command -v rustup >/dev/null 2>&1 || return 0
+  _rl=$(rustup_home 2>/dev/null) || return 0
+  rplace=$_rl _rplace=$_rl
 }
 
 # pin_in <file>: sets `pin` to the toolchain that a rust-toolchain(.toml) names. Read by the shell itself, because each run of ./dev asks.
@@ -1024,7 +1043,8 @@ use_own() {
   own=
   [ -z "${rustc_cmd:-}" ] && toolchain_file || return 0
   pin_in "$tf"
-  _uo=${RUSTUP_HOME:-${HOME:-/nonexistent}/.rustup}
+  rustup_place
+  _uo=$rplace
   case ${RUSTUP_TOOLCHAIN:-} in
     *[/\\].paddock-own[/\\]toolchains[/\\]*)
       _un=${RUSTUP_TOOLCHAIN##*[/\\]}
@@ -1063,7 +1083,8 @@ unfinished_pin() {
   _uh=$pin-${_uh%%
 *}
   case ${RUSTUP_TOOLCHAIN:-$pin} in "$pin" | "$_uh") ;; *) return 1 ;; esac
-  _uh=${RUSTUP_HOME:-${HOME:-/nonexistent}/.rustup}/toolchains/$_uh
+  rustup_place
+  _uh=$rplace/toolchains/$_uh
   [ -d "$_uh" ] && [ ! -L "$_uh" ] && [ ! -e "$_uh/$last_file" ]
 }
 
