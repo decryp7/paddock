@@ -1,6 +1,7 @@
 //! The clone against a real git in temporary repositories (a bare origin and a clone of it). No server, no network (ER-14).
 
 use super::*;
+use paddock_testkit::path::abs;
 use std::collections::BTreeMap;
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -95,8 +96,9 @@ fn the_planner_child_runs_in_the_trusted_checkout_without_the_token() {
         .iter()
         .map(|s| s.to_string())
         .collect();
-    let c = planner_command(Path::new("/x/dev"), Path::new("/x/trusted"), "m", "h", &parent);
-    assert_eq!(c.get_current_dir(), Some(Path::new("/x/trusted")));
+    let trusted = abs(["x", "trusted"]);
+    let c = planner_command(&abs(["x", "dev"]), &trusted, "m", "h", &parent);
+    assert_eq!(c.get_current_dir(), Some(trusted.as_path()));
     assert_eq!(
         c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>(),
         ["plan", "m", "h"]
