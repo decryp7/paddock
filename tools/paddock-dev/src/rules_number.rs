@@ -1,5 +1,5 @@
 //! `./dev rules number`: gives every `NEW-<slug>` rule of docs/rules.md the next free number and rewrites what names it, in one step
-//! (user decision 332, 2026-12-08; ER-21: the land-train step "number each NEW- rule" was done by hand, and a hand edit that missed a
+//! (user decision 332, 2026-12-08; ER-21: the landing step "number each NEW- rule" was done by hand, and a hand edit that missed a
 //! citation or a check's rule field left the tree disagreeing with itself).
 //!
 //! A branch writes a new rule as `NEW-<slug>. **Title.**` and cites it as `rule NEW-<slug>`. A Rust check whose rule is still unnumbered

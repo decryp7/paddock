@@ -28,11 +28,10 @@ Rules for a crate here:
   "Tests with the optional features off" step.
 - **Doctests are off** (user, 2026-11-24): every library target in the repository, apps and tools included, has
   `[lib] doctest = false`, and a doc comment's example is a ```` ```text ```` block (or `ignore` where Rust highlighting is
-  needed), never runnable code. No `cargo test --doc` runs anywhere: not in the push or member gate, not in CI, not in the
+  needed), never runnable code. No `cargo test --doc` runs anywhere: not in the push check, not in CI, not in the
   nightly. Behaviour an example showed is tested by a unit test. This stays so after v1: turn doctests back on for one crate
   only when that crate is published for others to use, or when its docs become a real user guide. Two checks keep it so:
-  `doctests_off` in tools/paddock-dev's tests (every library target in `cargo metadata` has doctests off; a member audit, so
-  the member gate runs it whatever changed) and `contracts::doc_examples` (no runnable example in a tracked doc comment; in
+  `doctests_off` in tools/paddock-dev's tests (every library target in `cargo metadata` has doctests off; a member audit) and `contracts::doc_examples` (no runnable example in a tracked doc comment; in
   the conformance tests, so every push runs it).
 - Published to the Gitea cargo registry by the tag workflow only (`.gitea/workflows/publish.yml`, rule 9). One repo tag
   `vX.Y.Z` releases everything; each crate bumps its own `version` only when it changes, and a version the registry
@@ -143,7 +142,7 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 | `paddock-repo-graph` | the project graph: Cargo and npm projects and edges (Tauri `frontendDist`, tsconfig, angular.json, ESLint config references), file to project, the affected closure, lockfile differences and a `History` port; git and `cargo metadata` adapters behind features (ADR 0022 §6) | yes (`paddock-dev`; Pacenotes later); built |
 | `paddock-ci-config` | the CI job model: ci.yml's jobs, matrices, `needs` and the projects each job runs for, built once from the workflow text (`jobs::model`, `jobs::render`); the one CI YAML reader (`yaml`) and expression evaluator (`expr`); a pure core with no file or process I/O (ADR 0123) | yes (`paddock-dev`); built |
 | `paddock-slots` | numbered slots over OS file locks the kernel releases when the holder dies, a holder protocol and a typed API: no stale reclaim, so no reclaim race (ADR 0022, the CI kit's job isolation) | yes (`paddock-dev ci slot`); built |
-| `paddock-approvals` | approvals of exceptions as one pure core: a typed record of each approval kind (the gate register's `approved` fields, `[[register_growth]]`, docs/os-removals.toml), one verdict per thing that needs approval (approved, missing, mismatch, stale) and one stage policy (branch push, member gate, landing) | yes (`paddock-dev`: the gates register row, the growth checks, C155); built |
+| `paddock-approvals` | approvals of exceptions as one pure core: a typed record of each approval kind (the gate register's `approved` fields, `[[register_growth]]`, docs/os-removals.toml), one verdict per thing that needs approval (approved, missing, mismatch, stale) and one stage policy (branch push, trial, landing) | yes (`paddock-dev`: the gates register row, the growth checks, C155); built |
 | `paddock-run` | runs one command and says what became of it: run log, end record, hang detector, record of its programs, secrets masked in everything written; and the front of `cargo`, `npm`, `npx`, `node`, `playwright`, `ng`, by the name the program is called as. Knows nothing of the project around it; its smallest program is `run` | yes (`./dev run`, the push gate, `./dev ci step`); built |
 | `paddock-siblings` | hand-off between the family's apps: the apps and what each accepts (`docs/ecosystem.md`), a typed `Handoff` (open, import files, show an item), discovery of an installed sibling per OS, starting it detached with paths or a deep link, plain "not installed" and "needs update" answers, the receiving side's parsers (plan X45; from Pitcrew's `debrief_link.rs` and `handoff.rs`) | yes (Pitcrew, Dyno, Debrief, Spotter); built |
 | `paddock-names` | identifier search (rule 20): word segmentation, name normalisation (`Path` and `Text` styles), grouping of spellings, ranked and explained matching of parts, joins, separators, case, plurals, filler words, word order and typos, clarifying question on a true tie (plan X18; from Debrief `names/` and Dyno's counter search) | yes (Debrief, Dyno; Pitwall, Spotter, Pacenotes later); built |
@@ -2215,8 +2214,8 @@ and the merge-base diff (`tools/paddock-dev`) and hands in text and sets.
   `EntryRecord::verdict`, `judge_growth` (the additions' count and `growth_digest`) and `judge_os_removals` (per removal key). Stale means
   the exception it approves is already on the target branch, so the line goes. `Missing` carries the line the approver records; the crate
   never writes an approval.
-- Stage, `Stage::{BranchPush, MemberGate, Landing}` and `severity(stage, &verdict, added_by_branch)`: Missing on an entry the branch adds is
-  a warning at a push and an error at the member gate and landing (an entry main already carries without it: an error always); Stale is a
+- Stage, `Stage::{BranchPush, Trial, Landing}` and `severity(stage, &verdict, added_by_branch)`: Missing on an entry the branch adds is
+  a warning at a push and an error on a trial and at a landing (an entry main already carries without it: an error always); Stale is a
   warning on a branch and an error at landing; Mismatch is always an error. `judge_entries` applies it to a whole register against the
   target branch's. `Stage::or_strictest(None)` is landing.
 - The kinds that carry one word are judged by the same `Claim::verdict` (user decision 125: one crate judges every approval kind): an npm
@@ -2225,7 +2224,7 @@ and the merge-base diff (`tools/paddock-dev`) and hands in text and sets.
   and a `[[date_move]]` record have no reader: the first is only a comment in docs/known-copies.toml (the copies check was never built), the second is
   ADR 0075, which the user dropped on 2026-11-11.
 - Used by `paddock-dev` through `check::growth_approval` (a thin adapter), C100's register row (`gates check`) and C155. The stage reaches
-  them through `PADDOCK_APPROVAL_STAGE`, which `./dev check --pre-push` sets (`branch-push`, or `member-gate` with `--member-gate`); in CI,
-  ci.yml declares `PADDOCK_APPROVAL_STAGE_FROM_REF: ${{ github.ref }}` once and `Stage::from_ref` maps it (a `trial/*` or `train/*` branch is
-  the member gate, `main`, a tag and anything else landing); an explicit `PADDOCK_APPROVAL_STAGE` wins.
+  them through `PADDOCK_APPROVAL_STAGE`, which `./dev check --pre-push` sets (`branch-push`); in CI,
+  ci.yml declares `PADDOCK_APPROVAL_STAGE_FROM_REF: ${{ github.ref }}` once and `Stage::from_ref` maps it (a `trial/*` branch is
+  a trial, `main`, a tag and anything else a landing); an explicit `PADDOCK_APPROVAL_STAGE` wins.
   The JavaScript copy of the growth reader stays in `conformance/src/util/baseline.mjs`; a parity test holds both to the same digest and answers.

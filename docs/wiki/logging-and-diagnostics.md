@@ -24,4 +24,4 @@ apps onto them. Status as of origin/main `233c1339b`. Steward-log citations are 
 - Debrief has its own ADR 0036 (dump symbols by PDB identity), numbered per app; the family ADR 0036 above is a different document. Source: src: `git ls-tree origin/docs/adr-logging-root-cause apps/debrief/docs/adr`.
 
 ## See also
-[open-decisions](open-decisions.md), [test-isolation](test-isolation.md), [ADR index](../adr/README.md).
+[test-isolation](test-isolation.md), [ADR index](../adr/README.md).

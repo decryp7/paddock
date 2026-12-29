@@ -62,4 +62,4 @@ does not restate them. Steward-log citations are `merge-steward.md:<line>` in `/
   (2026-10-28, `merge-steward.md:10`), 6988 (`merge-steward.md:78`), 7010 (`merge-steward.md:88`); of those two only the plan job failed, and the runs lasted 11 and 13 minutes. Source: src: `merge-steward.md:10, 78, 88`; src: reviewer's check of the run durations, 2026-10-31.
 
 ## See also
-[releasing](releasing.md), [test-isolation](test-isolation.md), [open-decisions](open-decisions.md).
+[releasing](releasing.md), [test-isolation](test-isolation.md).

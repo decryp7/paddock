@@ -901,7 +901,7 @@ fn a_run_whose_job_list_is_not_whole_is_not_measured_by_any_reader() {
 }
 
 /// Decision 405: the trial of a branch that reaches only Debrief, whose CI is its own workflow, on the real runs of
-/// `trial-own-workflow-debrief` with no `ci.yml` trial of the head made (`merge ready-check` dispatches only `debrief.yml` for it).
+/// `trial-own-workflow-debrief` with no `ci.yml` trial of the head made (only `debrief.yml` was dispatched for it).
 /// `running` sets the debrief.yml run back to still running.
 fn debrief_only_trial(running: bool) -> verdict::Trial {
     let name = "trial-own-workflow-debrief";
@@ -941,7 +941,7 @@ fn a_trial_needing_only_an_app_with_its_own_workflow_is_its_workflow_s_run() {
 }
 
 /// While that debrief.yml run is going, the trial says which run covers Debrief and that it is not measured yet, never "no trial run"
-/// (decision 405); the wire state stays `running`, so `merge ready-check` says `waiting: trial 10258`.
+/// (decision 405); the wire state stays `running`, so a reader waits for run 10258.
 #[test]
 fn a_running_own_workflow_trial_names_the_run_that_covers_the_app() {
     let t = debrief_only_trial(true);

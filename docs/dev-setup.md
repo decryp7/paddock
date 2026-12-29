@@ -73,7 +73,7 @@ and links here.
 | --- | --- | --- |
 | `<dev-targets>` | worktrees (`wt/`), build folders, agent scratch (`scratch/<agent id>`), `sccache`, `paddock-dev-home`, the disk index `.paddock-disk.sqlite`, the run logs of `./dev run` (`runs/<name>/`) and its state (`run/`), the shared npm cache `cache/npm` | `PADDOCK_DEV_TARGETS`, else the parent of `paddock.worktreeRoot`, else of `PADDOCK_WORKTREE_ROOT` |
 | `<dev disk>` | the folder that holds `<dev-targets>` | the parent of `<dev-targets>` |
-| `<trial folder>` | the tool's own clone and askpass program for `trial/*` and `sync/*` refs (`ci dispatch --trial`, `ci trial-prune`, `merge sync-member`) | `--trial-dir`, else git config `paddock.trialDir`, else `PADDOCK_TRIAL_DIR`, else `<dev-targets>/trials` |
+| `<trial folder>` | the tool's own clone and askpass program for `trial/*` refs and rule 54's throwaway refs (`ci dispatch --trial`, `ci trial-prune`, `ci rule54`) | `--trial-dir`, else git config `paddock.trialDir`, else `PADDOCK_TRIAL_DIR`, else `<dev-targets>/trials` |
 | `<dev disk>/vm-data` | the Tart images `tart-from-home` of the service smoke | `PADDOCK_VM_DATA`, else derived |
 | `<dev disk>/ci/locks/test-machines` | a lock folder of the test machines, which are gone; the queue of the trials (`ci-dispatch-queue`) stands beside it | `PADDOCK_VM_LOCK_ROOT`, else derived |
 | the main checkout | `paddock`, with `engineering-playbook` next to it | the folder that holds the git common directory |
@@ -408,7 +408,7 @@ third (branches `ci/dev-ci-tier-writer` and `feat/dev-launcher-ci-tier`); until 
 `./dev` finds its tool in this order: the per-user cache (on a host runner the CI home's shared tools folder), the prebuilt download,
 then a build under the host build lock. The download tries the main store (`PADDOCK_DEV_PACKAGES`, default
 `paddock-build-inputs/generic`, written only by `main`) and then, when `PADDOCK_DEV_CI_PACKAGES` is set, the CI tier
-(`paddock-build-ci/generic`, written only by `train/*` runs). ci.yml sets `PADDOCK_DEV_CI_PACKAGES` on every ref but `main` and tags; a
+(`paddock-build-ci/generic`, written only by landing runs). ci.yml sets `PADDOCK_DEV_CI_PACKAGES` on every ref but `main` and tags; a
 job with `PADDOCK_DEV_DOWNLOAD=0` (a tag's jobs and the publish jobs) never downloads at all; a rule-54 run downloads like any branch run (decision 383). The read token is `BUILD_INPUTS_TOKEN` (its bot can read both
 organisations).
 
@@ -445,7 +445,7 @@ cleanup rules): type generic, keep the 25 most recent versions, remove versions 
   watched crate differ from `docs/shared-crate-features.toml`, or when a `Cargo.lock` would change. The watch list is that file's
   `watch` array; the pins are generated: `./dev locks guard --write` after `./dev locks sync`, and the diff of the file is reviewed
   with the change. The push gate runs it as the `locks-guard` row when a manifest, a lockfile, `hakari.toml` or the pins file changed,
-  and CI runs it in the `crates` job and in the train gates.
+  and CI runs it in the `crates` job.
 - **Unused dependencies (cargo-machete).** CI runs `cargo machete` on every crate. A false report (a dependency used only
   by a macro, or for its features) goes into `ignored` of `[workspace.metadata.cargo-machete]` in `crates/Cargo.toml`, or
   of the crate's own `[package.metadata.cargo-machete]`, with a comment saying why.

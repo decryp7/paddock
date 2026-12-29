@@ -15,6 +15,13 @@ Conventional Commits; one semver tag for the whole repo.
 - The artifact `plan-record` of a CI run holds the scope line of its plan and nothing else. The list of what a change reaches, which nothing has read since the weekly comparison went, is gone.
 - The seven Python guards in `.claude/hooks` and `./dev hook pre-tool-use` with its shim are gone. The rules in `.agent-commands.toml`, which `run` judges, have refused the same commands since
   29 December. The reminder about a recurring class at the end of a turn, git's pre-push hook and `./dev hooks install` stay.
+- `./dev merge member`, `sync-member`, `reland`, `ready-check` and `merge check --gates` are gone, and `check --pre-push --member-gate`, `--set fast` and `--cancel-ci-run`. A push runs the fast
+  rows, the landing's CI run the tests; `--set slow` runs the host tests here and stores nothing.
+- `./dev merge check` refuses a merge that loses work because one of its sides had undone it, in every form of the command. `Revert-accepted: <undo>: <reason>` in the merge's message says that it is meant.
+  It doesn't see a plain commit that was undone, only a merge; the help says so.
+- `./dev ci gate-run`, `ci gate-yield`, the workflow `gate-rows.yml` and `docs/gate-rows.toml` are gone: no row of a push runs on an idle runner any more, and nothing keeps a record of rows that ran later.
+- `./dev worktree clean --landed <branch>` drops the worktrees of a landed branch and of the side branches named with `--member`.
+- The skill `land-train`, `docs/train-checklist.md` and four old plans are gone; the wiki's page of open decisions too, because the roadmap holds them.
 
 ### A proof with a guard taken out doesn't run on the Mac (roadmap 1556)
 

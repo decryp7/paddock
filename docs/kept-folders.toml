@@ -33,7 +33,7 @@ eviction = "after each write the hook removes the state files and leftover `.rg-
 [[entry]]
 id = "worktrees"
 path = "<dev-targets>/wt/<name>"
-shared_by = "one agent (its own worktree); `merge ready-check` keeps up to four stable lanes `ready-check-lane-<k>` (each held under one lock for its whole use, reset between branches, reused by the next run; removed with `./dev worktree release` and `drop` when unwanted)"
+shared_by = "one agent (its own worktree)"
 key = "the folder name; git's worktree list and the owner map name the owner"
 lock = "git's worktree lock (the owner note) and the owner map's file lock, held while a worktree is added, claimed or dropped"
 owner = "./dev worktree (owner record kind worktree)"
@@ -87,11 +87,11 @@ per_worktree = true
 id = "land-slot-builds"
 path = "a landing slot's build folders: <dev-targets>/wt/land-<k> (the checkout), its gen-check workspace folders and its `worktree build-dir` folders (entries gen-check and worktree-build, found by their owner records), for the slots land-1 .. land-<paddock.landSlots> (default 2)"
 shared_by = "one slot: the branches `./dev land` lands in it, one after the other (docs/benchmarks.md, \"land slots\"); they REPLACE the per-branch `land-<slug>` worktrees and `gen-check/land-<slug>-...` folders, which land no longer makes"
-key = "the slot; never shared by the slots, for the reason of ready-check-lane-builds (cargo judges a path crate fresh by mtimes); the path stays in the compile cache's base list, so a build is warm"
+key = "the slot; never shared by the slots, because cargo judges a path crate fresh by mtimes, so a folder that another slot built could pass for this slot's tree; the path stays in the compile cache's base list, so a build is warm"
 lock = "the slot's lock (`<git common dir>/paddock/land/slot-<k>.lock`, paddock_proc::InstanceLock), held by the landing for the whole use, the switch, the merge, every row, the push and the cap; the kernel drops it with the process, so a killed landing frees it"
 owner = "./dev land (land/slot.rs); the record `slot-<k>.record` beside the lock says what a landing did there, and the owner record of each folder links it to the slot's worktree"
 cap = "20 GiB per build folder of a slot (each gen-check workspace folder and each `worktree build-dir` folder is cut to it on its own, not their sum; slot::BUILD_CAP_BYTES, applied by Slot::finish, or its drop, when a landing ends, green or red, and printed line by line; measured 2026-12-20: one landing's gen-check folder 22.6 GiB and 13.2 GiB, its build folder 2 to 3 GiB, its checkout 12.4 GiB; the disk is at 71%)"
-eviction = "the incremental caches go first when a landing ends above the cap (Slot::finish, scratch::cap_builds_of); `./dev disk clean` removes each after 7 days without a write, only under the slot's lock; `./dev worktree drop` removes a slot with its folders when a person wants it gone, and the next landing makes it again"
+eviction = "the incremental caches go first when a landing ends above the cap (Slot::finish, cap_builds_of); `./dev disk clean` removes each after 7 days without a write, only under the slot's lock; `./dev worktree drop` removes a slot with its folders when a person wants it gone, and the next landing makes it again"
 per_worktree = false
 
 [[entry]]

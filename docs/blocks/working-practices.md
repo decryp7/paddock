@@ -14,7 +14,7 @@
 - Spend CI only on what a change needs (rule 50): one run per branch head, none while review fixes are pending or for a
   branch already merged elsewhere, none for docs-only changes; branches run the affected plan, full gates once on main.
 - A change that touches an app's release path builds that app's installers before it lands on main (rule 54): the batch
-  dispatches `<app>-release.yml` with gates on and the bundle built, once per train or batch that touches the release path;
+  dispatches `<app>-release.yml` with gates on and the bundle built, once per landing that touches the release path;
   passing tests alone is not enough.
 - One implementation per mechanism: before you change a mechanism, look in `docs/known-copies.toml` and follow rule 55.
 - Slow means two questions (rule 13, merged with 14, 15 and 51): can more threads or workers run it (bounded by the kind of work), and can it be made

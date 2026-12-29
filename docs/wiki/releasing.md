@@ -37,4 +37,4 @@ citations are `merge-steward.md:<line>`.
 - The logging work for Dyno (D1 to D7, plan WP-6a) was decided to be part of 1.0; its completion is not recorded. See [logging-and-diagnostics](logging-and-diagnostics.md). Source: src: `merge-steward.md:708`.
 
 ## See also
-[ci-and-runners](ci-and-runners.md), [process-starts](process-starts.md), [open-decisions](open-decisions.md).
+[ci-and-runners](ci-and-runners.md), [process-starts](process-starts.md).

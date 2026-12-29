@@ -18,11 +18,13 @@
   removed ci.yml's `train-gates` job: the member gate runs its rows (gate register, conformance, lockfiles, workspace hack,
   generators with the publish dry run) on every merge.
 - Amendment 2026-12-16 (user decisions 431, 432, 435, 436, 438, 447): the foundation phase builds demo apps per train and the product apps nightly: [amendments/rule-54-foundation-phase-2026-12-16.md](amendments/rule-54-foundation-phase-2026-12-16.md).
+- Closed 2026-12-29 (roadmap 1556, as decision 917 said): the member gate, the merges of a train, the merge queue and the pull request ledger are deleted. `./dev merge check`, the trial with
+  its queue and the parts named under **What holds** stay. The text below names files that are only in git's history.
 - Date: 2026-11-13
 - Related: ER-8 (checks that fail only on combined code run at merge time), ER-9 / rule 50 (h), ER-10 (failed-only fix
   rounds), ER-21 / rule 40, ER-24 (machine load; one train's CI per runner class), ER-37 / rule 76, ER-41 (a new check starts
   report-only), rule 48 (benchmarks), rule 50 (a), rule 55; ADR 0038 (`./dev check --pre-push`), ADR 0089
-  (`./dev merge check`), [docs/plans/merge-queue.md](../plans/merge-queue.md) (slices 0 to 6).
+  (`./dev merge check`), `docs/plans/merge-queue.md` (slices 0 to 6; removed with roadmap 1556, in git's history).
 - Number: 0098 was free on every `origin` branch on 2026-11-13 (highest file on any branch: `0097`; read with `git ls-tree`
   over every `refs/remotes/origin/*`).
 - Measurements: [docs/benchmarks.md, "Trial merges and the train-gates job"](../benchmarks.md#trial-merges-and-the-train-gates-job-2026-11-13-adr-0098).
