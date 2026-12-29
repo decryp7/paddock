@@ -709,16 +709,18 @@ fn the_collect_step_goes_through_the_one_reader_after_the_input_check() {
     }
 }
 
-/// Two systems of one branch run side by side (`ci run-test --new` dispatches Linux and Windows for one ref): the concurrency group names the
-/// system input, so the Linux run does not wait behind the Windows run (runs 11261 behind 11260), and a queued run is never cancelled for
-/// another. The command finds its run by the `dispatch_id` token it sent, not by the ref, so one run per ref is not assumed (ER-51).
+/// Runs of one branch stand side by side (`ci run-test --new` starts several for one ref): the concurrency group names the system and the
+/// run's own token, so no run waits behind another (runs 11261 behind 11260) and a queued one is never dropped for a later one. A run from the
+/// web page has no token: it shares the group of its branch and system. The command finds its run by the `dispatch_id` token it sent, not by the ref, so one run per ref is not assumed (ER-51).
 #[test]
-fn the_concurrency_group_names_the_system_and_never_cancels_a_run() {
+fn the_concurrency_group_names_the_system_and_the_run_and_never_cancels_a_run() {
     let docs = YamlLoader::load_from_str(&workflow()).unwrap();
     let c = &docs[0]["concurrency"];
     let group = c["group"].as_str().expect("a concurrency group");
-    assert!(group.contains("github.ref"), "{group}");
-    assert!(group.contains("inputs.os"), "the system is in the group: {group}");
+    assert_eq!(
+        group,
+        "${{ github.workflow }}-${{ github.ref }}-${{ inputs.os }}-${{ inputs.dispatch_id }}"
+    );
     assert_eq!(c["cancel-in-progress"].as_bool(), Some(false));
 }
 

@@ -59,8 +59,9 @@ permissions:
 
 
 concurrency:
-  # The OS is in the group so two systems of one branch run side by side (`ci run-test --new`).
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.os }}
+  # A run of the command has a group of its own: of two runs that wait in one group Gitea drops the older, and `ci run-test --new` starts
+  # several for one branch. A run from the web page has no dispatch_id and shares the group of its branch and system.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.os }}-${{ inputs.dispatch_id }}
   cancel-in-progress: false
 
 env:
