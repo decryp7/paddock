@@ -247,7 +247,7 @@ fn watched(
         if runs.is_some() { Ok(None) } else { lost() },
     ] {
         match line {
-            Ok(line) => last.extend(line.map(|l| crate::overview::read::safe(&look.secrets, &l).to_string())),
+            Ok(line) => last.extend(line.map(|l| crate::shown::safe(&look.secrets, &l).to_string())),
             Err(why) => more.push(why),
         }
     }
@@ -296,7 +296,7 @@ fn execute(a: Args) -> Result<Report, CliError> {
     let (set, wrong) = settings(&repo.git(), Settings::default(), |why| lost.borrow_mut().push(why.to_string()));
     let mut found = look(&here, (&a.server, &a.repo), set.silence, UNSEEN)?;
     for why in lost.into_inner() {
-        let line = format!("{UNREAD}: {}", crate::overview::read::safe(&found.secrets, &why));
+        let line = format!("{UNREAD}: {}", crate::shown::safe(&found.secrets, &why));
         if !found.words.contains(&line) {
             found.words.push(line);
         }

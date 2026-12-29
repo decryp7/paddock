@@ -10,8 +10,8 @@
 //! **Text from outside** passes [`Place::safe`] before it is a fact, a reason included. There is no other way: a fact is a [`Safe`].
 
 use super::facts::{
-    self, Cause, Commands, Entry, EntryBranch, Errors, Facts, Flaky, Going, Job, JobsNow, Known, Landing, LandingCi, LandingEnd,
-    LandingNow, Landings, Mentions, Night, Part, RedJob, Run, RunState, Server, Today, Waiting,
+    self, Cause, Commands, Entry, EntryBranch, Errors, Facts, Flaky, Going, Job, JobsNow, Landing, LandingCi, LandingEnd, LandingNow,
+    Landings, Mentions, Night, Part, RedJob, Run, RunState, Server, Today, Waiting,
 };
 use super::open::{needs_complete, open_errors};
 use super::page::{DAYS, LANDINGS, bars, shown_runs};
@@ -29,6 +29,7 @@ use crate::roadmap::{self, Machine};
 use crate::runs::landing_events::{Standing, Steps};
 use crate::runs::model::Micros;
 use crate::runs::{landing_events, log, seen, watch};
+use crate::shown::{Known, safe};
 use crate::trailers;
 use crate::wait::{self, fmt_duration};
 use crate::worktree::REMOTE_MAIN;
@@ -52,8 +53,6 @@ use std::time::Duration;
 /// How many days of commits are searched for the number of a run.
 const COMMIT_DAYS: i64 = 14;
 const DAY: Micros = 86_400_000_000;
-/// The longest text from outside, in characters.
-const WIDE: usize = 240;
 /// How many runs are read at once: each asks for up to eight logs together.
 const READERS: usize = 4;
 
@@ -179,18 +178,6 @@ struct Written {
     notes: Vec<(String, String)>,
     commits: Vec<(String, String, String)>,
     unread: Vec<Safe>,
-}
-
-/// A text from outside as it may stand on the page: on one line, without colours and characters that nobody sees, masked, cut. The
-/// mask comes after what is taken out, for that can stand in the middle of a secret, and before the cut, which could leave half of one.
-pub fn safe(secrets: &Secrets, text: &str) -> Safe {
-    let seen = |c: char| match c {
-        '\n' | '\t' => Some(' '),
-        '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' => None,
-        c => (!c.is_control()).then_some(c),
-    };
-    let line: String = crate::log_text::plain(text).chars().filter_map(seen).collect();
-    secrets.text(line.trim()).cut(WIDE)
 }
 
 impl<'a> Place<'a> {

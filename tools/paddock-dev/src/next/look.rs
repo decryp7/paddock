@@ -11,7 +11,7 @@ use super::folder::runs_now;
 use super::watch::{PAUSE, Settings};
 use crate::ci_host::phase::{EndedAll, Held};
 use crate::ci_tool::{Ran, ToolCall};
-use crate::overview::read::safe;
+use crate::shown::safe;
 use devkit_next::{Fact, Judged, Process, Silence};
 use paddock_run::mask::Secrets;
 use serde::{Deserialize, Serialize};

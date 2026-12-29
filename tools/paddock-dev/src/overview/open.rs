@@ -3,8 +3,9 @@
 //!
 //! One question decides: did a later run for the same thing run the same job, and was it green? What is not known never settles anything.
 
-use super::facts::{Job, Known, Landing, LandingEnd, Landings, Part, Place, Run, RunState};
+use super::facts::{Job, Landing, LandingEnd, Landings, Part, Place, Run, RunState};
 use crate::runs::model::Micros;
+use crate::shown::Known;
 use paddock_run::safe::Safe;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;

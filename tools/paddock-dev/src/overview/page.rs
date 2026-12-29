@@ -7,11 +7,12 @@
 //! - A text from outside is a [`Safe`] and gets onto the page through [`said`] only, which sets it apart from the words around it.
 
 use super::facts::{
-    Cause, Commands, Entry, EntryBranch, Errors, Facts, Flaky, Going, Known, Landing, LandingEnd, LandingNow, Landings, Mentions, Night,
-    Part, Place, RedJob, Run, RunState, Server, Today, Waiting,
+    Cause, Commands, Entry, EntryBranch, Errors, Facts, Flaky, Going, Landing, LandingEnd, LandingNow, Landings, Mentions, Night, Part,
+    Place, RedJob, Run, RunState, Server, Today, Waiting,
 };
 use super::open::{About, Folded, MOST_READ, OpenRun, RedRuns, branch, open_errors};
 use crate::runs::model::Micros;
+use crate::shown::{Known, count, moment, number};
 use devkit_roadmap::{Attribute, Frame, Html, Script};
 use paddock_run::safe::Safe;
 use std::collections::BTreeMap;
@@ -957,11 +958,6 @@ fn unread_line(what: &[Safe]) -> Html {
     if what.is_empty() { Html::new() } else { soft(unread(what)) }
 }
 
-/// A moment as a program reads it.
-fn moment(at: Micros) -> String {
-    jiff::Timestamp::from_microsecond(at).map_or_else(|_| String::new(), |t| t.to_string())
-}
-
 /// `UTC+8` or `UTC-3:30`.
 fn zone(offset: i64) -> String {
     let sign = if offset < 0 { '-' } else { '+' };
@@ -979,23 +975,6 @@ fn length(took: Micros) -> String {
         t @ ..HOUR => format!("{}.{} min", t / MINUTE, t % MINUTE / (MINUTE / 10)),
         t => format!("{} h {:02} min", t / HOUR, t % HOUR / MINUTE),
     }
-}
-
-/// `n` with its thousands apart: `8,877`.
-fn number(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
-
-fn count(n: usize, one: &str, many: &str) -> String {
-    format!("{} {}", number(n), if n == 1 { one } else { many })
 }
 
 #[cfg(test)]

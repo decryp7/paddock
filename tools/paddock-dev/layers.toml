@@ -48,6 +48,7 @@ modules = [
     "repo_root",
     "rfc3339",
     "run_settings",
+    "shown",
     "stop_signals",
     "test_cost",
     "test_sleeper",

@@ -7,11 +7,9 @@
 //! - Every time is in microseconds since the Unix epoch, every length in microseconds.
 
 use crate::runs::model::Micros;
+use crate::shown::Known;
 use paddock_run::safe::Safe;
 use std::collections::BTreeMap;
-
-/// A value, or why it is not known.
-pub type Known<T> = Result<T, Safe>;
 
 /// Everything the page shows.
 #[derive(Debug, Clone, PartialEq)]

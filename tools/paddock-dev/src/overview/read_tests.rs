@@ -860,16 +860,10 @@ fn a_token_reaches_no_fact() {
 }
 
 #[test]
-fn a_text_is_one_line_masked_and_then_cut() {
+fn a_text_hides_the_token_and_what_a_variable_calls_secret() {
     let w = world();
     let place = w.place([("MY_PASSWORD".to_string(), "correct horse".to_string())]);
-    assert_eq!(place.safe("a\n\u{1b}[1mb\u{1b}[0m\u{7}\u{202e}c\td").as_str(), "a bc d");
-    assert_eq!(place.safe("with correct horse in it").as_str(), "with *** in it");
-    let long = format!("{} {TOKEN}", "x".repeat(WIDE - 11));
-    let cut = place.safe(&long);
-    assert!(cut.as_str().ends_with(" ***"), "{cut}");
-    let cut = place.safe(&"y".repeat(1000));
-    assert!(cut.as_str().ends_with("y…") && cut.as_str().chars().count() == WIDE, "{cut}");
+    assert_eq!(place.safe(&format!("{TOKEN} and correct horse")).as_str(), "*** and ***");
 }
 
 /// Every file with its content, and what git says: the read leaves the repository as it was.

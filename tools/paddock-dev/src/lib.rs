@@ -153,6 +153,7 @@ pub mod scaffold;
 pub mod sccache_answer;
 pub mod sccache_endpoint;
 pub mod setup;
+pub mod shown;
 pub mod slots;
 pub mod start_check;
 pub mod stop_signals;
