@@ -1,11 +1,11 @@
-//! What this machine sees of a repository, the landing's own judgement of a cleared commit included.
+//! What this machine sees of a repository. One answer is the landing's own ([`Merges`]): whoever makes a [`Machine`] hands it in, because this
+//! module stands below the landing (`layers.toml`).
 //!
 //! **Cost (rule 85).** One `for-each-ref` for all branches, one `git grep` for all files, one `git log` for a decision record; texts come
 //! from the shared object reader. Only the comparison by content costs one `git cherry` for a branch, and the roadmap asks it for the few
 //! it is about to warn of.
 
 use crate::git::Git;
-use crate::land::{self, Ports};
 use crate::land_hold::{self, Landing as Hold};
 use crate::worktree::REMOTE_MAIN;
 use crate::worktree::branches::{self, Listed};
@@ -14,21 +14,39 @@ use devkit_roadmap::{Branch, Line, Record, Seen, Sight, Text};
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
+/// Whether the branch is only at a pure merge of main into its cleared commit: `land::real::merges_cleared`.
+pub type Merges = fn(&Repo, Cleared<'_>) -> Seen<bool>;
+
+/// What [`Merges`] is asked.
+#[derive(Debug, Clone, Copy)]
+pub struct Cleared<'a> {
+    /// The branch.
+    pub branch: &'a str,
+    /// The commit that a review cleared.
+    pub cleared: &'a str,
+    /// The commit the branch is at now.
+    pub at: &'a str,
+    /// The commit of the main branch.
+    pub main: &'a str,
+}
+
 /// The eyes of the roadmap on this machine.
 pub struct Machine {
     /// The repository.
     pub repo: Repo,
     git: Git<'static>,
+    merges: Merges,
     main: OnceCell<Seen<String>>,
     lost: OnceCell<Seen<BTreeMap<String, (Listed, bool)>>>,
 }
 
 impl Machine {
     /// The eyes on `repo`; nothing is read yet.
-    pub fn new(repo: Repo) -> Machine {
+    pub fn new(repo: Repo, merges: Merges) -> Machine {
         Machine {
             git: repo.git(),
             repo,
+            merges,
             main: OnceCell::new(),
             lost: OnceCell::new(),
         }
@@ -115,18 +133,15 @@ impl Sight for Machine {
             return Ok(true);
         }
         let main = read(REMOTE_MAIN)?;
-        let logs = tempfile::tempdir().map_err(|e| format!("no place for the logs: {e}"))?;
-        let tool = crate::tool_cache::self_exe().map_err(|e| format!("this tool cannot name its own binary: {e}"))?;
-        land::real::Real::new(
-            self.repo.primary.clone(),
-            std::time::Duration::MAX,
-            logs.path().to_path_buf(),
-            (String::new(), String::new()),
-            tool,
-            None,
+        (self.merges)(
+            &self.repo,
+            Cleared {
+                branch,
+                cleared: head,
+                at: &at,
+                main: &main,
+            },
         )
-        .quietly()
-        .merges_cleared(&at, head, &main, branch)
     }
 
     fn branches(&self) -> Seen<Vec<Branch>> {

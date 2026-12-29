@@ -232,8 +232,8 @@ fn with_lines(mut report: Report, lines: &[String]) -> Report {
     report
 }
 
-/// Runs a `worktree` command.
-pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
+/// Runs a `worktree` command. `merges` is the landing's judgement of a cleared branch, which the roadmap asks for after a change.
+pub fn command(c: WorktreeCommand, merges: crate::roadmap::Merges) -> Result<Report, CliError> {
     let (common, ..) = match &c {
         WorktreeCommand::Add(a) => (&a.common, ()),
         WorktreeCommand::Claim(a) | WorktreeCommand::Reassign(a) | WorktreeCommand::Release(a) => (&a.common, ()),
@@ -283,7 +283,7 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
                 },
             );
             match (made, started) {
-                (Ok(report), Some(started)) => Ok(with_lines(report, &started.made(&crate::roadmap::Machine::new(repo)))),
+                (Ok(report), Some(started)) => Ok(with_lines(report, &started.made(&crate::roadmap::Machine::new(repo, merges)))),
                 (Err(e), Some(started)) => {
                     started.failed(&now);
                     Err(e)
@@ -311,7 +311,7 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
                 return Ok(report);
             };
             let now = crate::roadmap::now()?;
-            let sight = crate::roadmap::Machine::new(repo.clone());
+            let sight = crate::roadmap::Machine::new(repo.clone(), merges);
             Ok(with_lines(report, &crate::roadmap::after_drop(&repo, &held, &now, &sight)))
         }
         WorktreeCommand::List(a) => inventory::list(&repo, &a.base),

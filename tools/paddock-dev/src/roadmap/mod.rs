@@ -21,7 +21,7 @@ use paddock_env::{There, there};
 use std::path::{Path, PathBuf};
 
 mod machine;
-pub use machine::Machine;
+pub use machine::{Cleared, Machine, Merges};
 
 /// The git setting that names the folder.
 pub const SETTING: &str = "devkit.roadmap";
@@ -483,7 +483,10 @@ mod tests {
         );
         let open = devkit_roadmap::parse("roadmap.toml", &text).unwrap();
         let map = super::Roadmap::new(open.into_iter().map(|(_, e)| e).collect(), Vec::new());
-        let said = || super::after_write(&store, &map, &super::Machine::new(super::Repo::discover(d.path()).unwrap()));
+        let said = || {
+            let machine = super::Machine::new(super::Repo::discover(d.path()).unwrap(), |_, _| Ok(false));
+            super::after_write(&store, &map, &machine)
+        };
         let still = said();
         assert!(still.iter().all(|l| !l.contains("not measured")), "{still:?}");
         git(&["update-ref", "refs/remotes/origin/w1", &commit("one more")]);

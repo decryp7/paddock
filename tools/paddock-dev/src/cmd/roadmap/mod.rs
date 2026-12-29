@@ -258,7 +258,7 @@ impl Here {
     pub(crate) fn of(repo: Repo, store: Store) -> Result<Here, CliError> {
         Ok(Here {
             store,
-            sight: Machine::new(repo),
+            sight: Machine::new(repo, land::real::merges_cleared),
             now: own::now()?,
         })
     }
