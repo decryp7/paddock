@@ -442,20 +442,7 @@ pub fn run(args: &StepArgs) -> i32 {
         command
     };
     let after = |code| looks.as_ref().map_or(code, |looks| looks.after(code));
-    // Without a record this process becomes the command, and nobody is left to read which tests could not look: only a step that needs the
-    // answer waits for it.
-    let unrecorded = |command, told: Option<Told>| {
-        // One that came while the record was tried: the command has not started, so it never does.
-        if let Some(signal) = told.as_ref().and_then(Told::next) {
-            Told::end_by(signal);
-            return paddock_run::exit::SIGNAL + signal;
-        }
-        #[cfg(unix)]
-        if !args.must_look {
-            return bare(command, &program);
-        }
-        after(waited(command, &program, &told.unwrap_or_else(Told::listen)))
-    };
+    let unrecorded = |command, told| unrecorded(command, &program, told, args.must_look, &after);
     let Some(recorder) = Recorder::here(&get, crate::ci_run::find_root(&dir).as_deref(), title.as_str()) else {
         return unrecorded(command(&args.command), None);
     };
@@ -492,6 +479,22 @@ pub fn run(args: &StepArgs) -> i32 {
             code
         }
     }
+}
+
+/// Runs a command that has no record. This process becomes it, and nobody is left to read which tests could not look: only a step that needs
+/// the answer (`must_look`) waits for the command, and `after` turns its code into the step's.
+#[cfg_attr(not(unix), expect(unused_variables, reason = "only a Unix process can become its command"))]
+fn unrecorded(command: Command, program: &str, told: Option<Told>, must_look: bool, after: &dyn Fn(i32) -> i32) -> i32 {
+    // One that came while the record was tried: the command has not started, so it never does.
+    if let Some(signal) = told.as_ref().and_then(Told::next) {
+        Told::end_by(signal);
+        return paddock_run::exit::SIGNAL + signal;
+    }
+    #[cfg(unix)]
+    if !must_look {
+        return bare(command, program);
+    }
+    after(waited(command, program, &told.unwrap_or_else(Told::listen)))
 }
 
 /// The code a shell reports for how a step ended; a step that the judge ended is hung, whatever its command left behind.
@@ -573,6 +576,61 @@ mod tests {
     use super::super::role::Role;
     use super::*;
     use std::time::Duration;
+
+    /// The file that the command of [`unrecorded_child`] writes; set for that process alone.
+    #[cfg(unix)]
+    const RAN: &str = "PADDOCK_STEP_CHILD_RAN";
+    /// Set when it stops itself before the command starts.
+    #[cfg(unix)]
+    const STOPPED: &str = "PADDOCK_STEP_CHILD_STOPPED";
+    /// Set when its step has to look.
+    #[cfg(unix)]
+    const LOOKS: &str = "PADDOCK_STEP_CHILD_LOOKS";
+
+    /// The child half of `a_step_stopped_before_it_starts_never_starts`: a process of its own, so the stop it raises reaches nobody else.
+    #[cfg(unix)]
+    #[test]
+    fn unrecorded_child() {
+        let Ok(ran) = std::env::var(RAN) else {
+            return;
+        };
+        let told = Told::listen();
+        if std::env::var_os(STOPPED).is_some() {
+            // In this process alone, and it has come before this returns.
+            signal_hook::low_level::raise(signal_hook::consts::SIGTERM).unwrap();
+        }
+        let command = command_of(&["sh", "-c", "echo ran > \"$0\"", &ran].map(String::from));
+        let code = unrecorded(command, "sh", Some(told), std::env::var_os(LOOKS).is_some(), &|code| code);
+        std::process::exit(code);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_step_stopped_before_it_starts_never_starts() {
+        use std::os::unix::process::ExitStatusExt;
+        for (looks, stopped) in [(false, false), (false, true), (true, false), (true, true)] {
+            let folder = tempfile::tempdir().unwrap();
+            let ran = folder.path().join("ran");
+            let mut child = crate::test_sleeper::this_test_alone_as_a_command("ci_runs::step::tests::unrecorded_child");
+            child.env(RAN, &ran);
+            if looks {
+                child.env(LOOKS, "1");
+            }
+            if stopped {
+                child.env(STOPPED, "1");
+            }
+            let out = child.output().unwrap();
+            let when = format!("looks {looks}, stopped {stopped}: {out:?}");
+            let written = std::fs::read_to_string(&ran).map_err(|e| e.kind());
+            let wanted = if stopped {
+                Err(std::io::ErrorKind::NotFound)
+            } else {
+                Ok("ran\n".into())
+            };
+            assert_eq!(written, wanted, "{when}");
+            assert_eq!(out.status.signal(), stopped.then_some(signal_hook::consts::SIGTERM), "{when}");
+        }
+    }
 
     /// What its command left behind can look like a success; the step was hung.
     #[test]

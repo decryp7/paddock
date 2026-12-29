@@ -1329,12 +1329,15 @@ fn a_pass_record_that_cannot_be_read_is_no_pass_and_the_trail_says_why() {
     write(Scope::Land);
     assert!(shown(&two).unwrap_err().contains("left the host tests"));
     assert!(!known::has_record(&r, &state(&r), &two), "no full record");
-    let base = serde_json::from_str::<serde_json::Value>(&good).unwrap()["base_commit"].to_string();
+    let written = serde_json::from_str::<serde_json::Value>(&good).unwrap();
+    let base = written["base_commit"].to_string();
+    let tree = written["evidence"]["subject"]["tree"].as_str().expect("the tree it was made on");
     for (from, to, says) in [
         (r#""scope":"full""#, r#""scope":"odd""#, "scope"),
         (&format!(r#""base_commit":{base}"#), r#""base_commit":1"#, "measured from"),
         (r#""gates":["fmt"]"#, r#""gates":1"#, "rows"),
         (&format!(r#""sha":"{two}","tree""#), r#""sha":"0","tree""#, "another commit"),
+        (tree, &"0".repeat(40), "does not prove this commit: the tree of"),
     ] {
         assert!(good.contains(from), "{from} in {good}");
         std::fs::write(&file, good.replace(from, to)).unwrap();
