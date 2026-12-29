@@ -193,4 +193,9 @@ mod cli;
 #[cfg(all(test, unix))]
 mod test_sleeper;
 
+/// The number of a process that surely doesn't run. No system gives out so high a one. That of a process that has ended is no substitute:
+/// Windows gives it to somebody else a moment later (CI run 13247).
+#[cfg(test)]
+pub(crate) const NOBODY: u32 = i32::MAX.unsigned_abs();
+
 pub use cli::run;

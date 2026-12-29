@@ -358,10 +358,7 @@ fn a_watcher_whose_shell_is_gone_before_it_looks_does_not_begin() {
 #[test]
 fn an_overview_comes_also_when_the_session_is_gone() {
     let mut rig = Rig::new();
-    let mut ended = TestCommand::new("git").arg("--version").stdout(Stdio::null()).spawn().unwrap();
-    rig.pid = ended.id();
-    ended.wait().unwrap();
-    drop(ended);
+    rig.pid = crate::NOBODY;
     let page = rig.next(&[]);
     assert!(
         page.contains("WATCHER  watches nobody") && page.contains("This session is not watched: the process"),
