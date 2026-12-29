@@ -13,8 +13,28 @@ use std::process::Command;
 /// Names of the variables that select a repository, work tree, index or object store (one list, with the planner's reader).
 pub use paddock_repo_graph::GIT_REPO_VARS as REPO_VARS;
 
-/// A `git` child with no repository-selecting variable of ours: the one way paddock-dev starts git (a bare `command("git")` is
+/// Variables that change what git answers and that no setting on the command line can take back: another program that prints the difference
+/// (difftastic is set up this way), its options, another reading of the paths we name, and another commit's file attributes.
+pub const ANSWER_VARS: [&str; 7] = [
+    "GIT_EXTERNAL_DIFF",
+    "GIT_DIFF_OPTS",
+    "GIT_LITERAL_PATHSPECS",
+    "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
+    "GIT_ATTR_SOURCE",
+];
+
+/// What no git of ours is given: [`REPO_VARS`] and [`ANSWER_VARS`].
+pub fn never_given() -> impl Iterator<Item = &'static str> {
+    REPO_VARS.into_iter().chain(ANSWER_VARS)
+}
+
+/// A `git` child with no repository-selecting variable of ours: the one way paddock-dev starts git itself (a bare `command("git")` is
 /// refused by the source check below, ER-21: the class "a hook's `GIT_DIR` reaches a `git -C <other folder>`" had four instances).
+///
+/// Two others start git and are told none of this: the planner's reader (`paddock_repo_graph::GitHistory`), which asks for names only and
+/// without renames, and `run` (`crates/paddock-run`: `program.rs`, `rules/copy.rs`, `rules/status.rs`).
 pub fn git() -> Command {
     let mut cmd = paddock_proc::command("git");
     remove_from(&mut cmd);
@@ -28,11 +48,13 @@ pub fn program(program: &str) -> Command {
 }
 
 /// What a person or a repository can set in git that changes an answer this tool reads, each at the value git has without it. Every git
-/// of ours is told these first ([`git`], [`crate::ci_tool::ToolCall`]); what a caller asks for behind them wins.
+/// that paddock-dev starts itself is told these first ([`git`], [`crate::ci_tool::ToolCall`]); what a caller asks for behind them wins.
 ///
 /// Example: with `color.ui = always` the names that `git grep -l` prints carry colours, no file has such a name, and the planner's graph had
 /// no reader at all. Measured with git 2.98 over the forms in the test below; each of these changed at least one of them.
-pub const PLAIN: [&str; 17] = [
+///
+/// `diff.external` has no neutral value, so a `git diff` whose lines are read says `--no-ext-diff --no-textconv` ([`crate::git_diff::DIFF_FLAGS`]).
+pub const PLAIN: [&str; 19] = [
     // `grep -l`, `diff`, `branch`, `status --short` with `always`: escape codes in the names and lines. No file has such a name, so the
     // planner found no reader of anything. `color.ui` alone is not enough, because the narrower key wins.
     "color.ui=false",
@@ -44,6 +66,11 @@ pub const PLAIN: [&str; 17] = [
     "grep.column=false",
     // `grep` with `true`: a number in front of the text.
     "grep.lineNumber=false",
+    // `grep` with `fixed`: the pattern is taken for the text itself, and nothing is found. `basic` is git's own, and with it
+    // `grep.extendedRegexp` counts for nothing.
+    "grep.patternType=basic",
+    // `branch`, `tag` with `always`: many names in one line. It wins over `column.branch` and `column.tag`.
+    "column.ui=never",
     // `log --format=...` with `true`: "Good signature" and the key stand before each answer.
     "log.showSignature=false",
     // `log --name-only` with `false`: the first commit names no files, so nobody sees what it added.
@@ -97,7 +124,7 @@ pub fn config_env(taken: usize, settings: impl IntoIterator<Item = (String, Stri
 
 /// Removes them from one child's environment.
 pub fn remove_from(cmd: &mut Command) {
-    for v in REPO_VARS {
+    for v in never_given() {
         cmd.env_remove(v);
     }
 }
@@ -211,6 +238,7 @@ mod tests {
         std::fs::write(repo.join("sub/a.txt"), "token \u{fc}\n".repeat(9)).unwrap();
         make(&["add", "."]);
         make(&["commit", "-q", "-m", "one \u{fc}"]);
+        make(&["branch", "second"]);
         make(&["mv", "sub/a.txt", "b.txt"]);
         std::fs::write(repo.join("untracked"), "").unwrap();
         let log = ["log", "-1", "--format=%s"];
@@ -226,6 +254,8 @@ mod tests {
             ("color.status", "always", "", &["status", "--short"]),
             ("grep.column", "true", "", &["grep", "-n", "token"]),
             ("grep.lineNumber", "true", "", &["grep", "token"]),
+            ("grep.patternType", "fixed", "", &["grep", "-o", "-e", "tok.n", "-e", "k"]),
+            ("column.ui", "always", "", &["branch"]),
             ("log.showRoot", "false", "", &["log", "--name-only", "--format=%s"]),
             ("i18n.logOutputEncoding", "ISO-8859-1", "", &log),
             ("diff.renames", "false", "", &changed),
@@ -302,6 +332,19 @@ mod tests {
         assert_eq!(RealProcs.capture("git", &ask, d.path()).unwrap().trim(), "false");
         assert_eq!(RealProcs.run_env("git", &ask, d.path(), &[]).unwrap().code, 0);
         RealProcs.run("git", &ask, d.path()).unwrap();
+    }
+
+    /// Whatever variable changes the answer, no git of ours has it, however it is started.
+    #[test]
+    fn no_git_of_ours_is_given_a_variable_that_changes_the_answer() {
+        let call = crate::ci_tool::ToolCall::new("git").command(&HashMap::from([("GIT_EXTERNAL_DIFF".into(), "x".into())]));
+        for name in ["GIT_DIR", "GIT_EXTERNAL_DIFF", "GIT_ATTR_SOURCE", "GIT_ICASE_PATHSPECS"] {
+            for cmd in [&git(), &call] {
+                let set = cmd.get_envs().find(|(k, _)| *k == name).map(|(_, v)| v);
+                assert!(!matches!(set, Some(Some(_))), "{name}");
+            }
+            assert_eq!(git().get_envs().find(|(k, _)| *k == name).map(|(_, v)| v), Some(None), "{name}");
+        }
     }
 
     #[test]

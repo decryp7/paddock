@@ -357,8 +357,18 @@ impl Tool for Real {
     fn diff(&self, root: &Path, ws: &str, base: &str) -> Result<String, String> {
         // Committed `HEAD`, not the working tree: the tree the mutants run in is a checkout of `HEAD` ([`Tool::checkout`]).
         let mut cmd = crate::git_env::git();
-        cmd.args(["diff", "--relative", "--no-color", base, "HEAD", "--", "*.rs"])
-            .current_dir(root.join(ws));
+        cmd.args([
+            "diff",
+            "--relative",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            base,
+            "HEAD",
+            "--",
+            "*.rs",
+        ])
+        .current_dir(root.join(ws));
         let out = run_bounded(cmd, Limits::hang_guarded().max_output(1 << 26)).map_err(|e| format!("git diff could not run: {e}"))?;
         if !out.success() {
             return Err(format!("git diff {base} HEAD failed: {}", tail(&out.stderr().shown())));

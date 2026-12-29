@@ -39,7 +39,10 @@ pub fn working_tree(root: &Path) -> Subject {
     let state = || {
         let head = git.text(&["rev-parse", "HEAD"])?.trim().to_string();
         let mut h = Sha256::new();
-        for args in [&["diff", "HEAD"][..], &["ls-files", "--others", "--exclude-standard"][..]] {
+        for args in [
+            &["diff", "--no-ext-diff", "--no-textconv", "HEAD"][..],
+            &["ls-files", "--others", "--exclude-standard"][..],
+        ] {
             h.update(git.text(args)?);
         }
         Ok::<_, crate::git::GitError>((head, crate::input_hash::hex(&h.finalize())))
@@ -84,6 +87,12 @@ mod tests {
         };
         let clean = state();
         assert!(clean.0.len() == 40 && clean.1.len() == 64, "{clean:?}");
+        // A program of the repository's own settings that prints nothing in place of the difference changes no state.
+        std::fs::write(d.path().join("a"), "b").unwrap();
+        let changed = state();
+        git(&["config", "diff.external", "true"]);
+        assert_eq!(state(), changed);
+        assert_ne!(changed, clean);
         // The head can still be read, what differs from it cannot.
         std::fs::write(d.path().join(".git/index"), "junk").unwrap();
         assert_eq!(state(), ("unknown".to_string(), "unknown".to_string()));

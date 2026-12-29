@@ -141,7 +141,7 @@ impl ToolCall {
         let program: String = program.into();
         // Whatever a caller passes through, git never gets the variables that select a repository (crate::git_env).
         let unset = if program == "git" {
-            crate::git_env::REPO_VARS.iter().map(|v| v.to_string()).collect()
+            crate::git_env::never_given().map(str::to_string).collect()
         } else {
             Vec::new()
         };
