@@ -232,7 +232,7 @@ fn dash() -> PathBuf {
 #[test]
 fn two_takers_of_a_dead_toolchain_lock_do_not_both_get_it() {
     let rig = Rig::new();
-    let dead = crate::NOBODY;
+    let dead = paddock_testkit::process::NOBODY;
     rig.write_record(&[&dead.to_string(), "Mon 30 Nov 12:00:00 2026", "flock", "Mon 30 Nov 12:00:00 2026"]);
     let body = format!(
         r#"{}
@@ -273,7 +273,7 @@ _b=got
 #[test]
 fn a_record_that_changed_while_it_was_judged_is_not_removed() {
     let rig = Rig::new();
-    let dead = crate::NOBODY;
+    let dead = paddock_testkit::process::NOBODY;
     rig.write_record(&[&dead.to_string(), "Mon 30 Nov 12:00:00 2026", "mkdir", "Mon 30 Nov 12:00:00 2026"]);
     let stamp = rig.stamp_of_live(false, "UTC");
     let body = format!(
@@ -526,7 +526,7 @@ fn an_old_record_with_a_live_pid_is_kept_whatever_its_stamp() {
 #[test]
 fn an_old_record_with_a_dead_pid_is_taken() {
     let rig = Rig::new();
-    rig.write_record(&[&crate::NOBODY.to_string(), "Thu Jan  1 09:00:00 1970"]);
+    rig.write_record(&[&paddock_testkit::process::NOBODY.to_string(), "Thu Jan  1 09:00:00 1970"]);
     let o = rig.sh(&format!("toolchain_lock acquire {PIN}\necho \"rc=$? pid=$$\"\n"));
     let pid = o.out.split("pid=").nth(1).unwrap_or("").trim().to_string();
     assert!(o.out.contains("rc=0"), "{}", o.all());
