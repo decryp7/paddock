@@ -745,7 +745,8 @@ fn here() -> Option<PathBuf> {
 /// (`git worktree list --porcelain` run in `cwd`, so wherever they live on disk), never a sibling folder that is another repository.
 /// One server serves every worktree and reads its base folders only when it starts, so [`prepare`] compares this list with the one
 /// the server started with and restarts it when a worktree came or went. Sorted: the same set is the same stamp. A folder that is
-/// gone is left out, one that cannot be looked at is not. Outside every repository there are none, and none with a warning when git fails.
+/// gone is left out, one that cannot be looked at is not. Outside every repository there are none, and none with a warning when git fails:
+/// none is never "the server should have no base folders".
 pub(crate) fn worktree_roots(cwd: &Path) -> Vec<String> {
     if crate::git::repository_above(cwd).is_none() {
         return Vec::new();
@@ -1229,23 +1230,25 @@ fn wrapper_named_in(text: &str) -> Option<PathBuf> {
     Some(PathBuf::from(config.get("build")?.get("rustc-wrapper")?.as_str()?))
 }
 
+/// What a person reads when the machine file has no place: no worktree root is set, or `unknown` says why that can't be told.
+fn no_machine_config(unknown: Option<&str>) -> String {
+    match unknown {
+        None => "::notice::local-sccache: no worktree root is set (git config paddock.worktreeRoot), so a bare cargo in a fresh shell is not wrapped; run `eval \"$(./dev sccache env)\"` in the shell that builds".into(),
+        Some(why) => format!(
+            "::warning::local-sccache: {why}, so whether a bare cargo in a fresh shell is wrapped is not known. Next: put that right and run `./dev sccache env` again"
+        ),
+    }
+}
+
 /// Writes the machine file for a ready wrapper and says so (one line; a failure is a warning with its next step, never a stop).
 pub fn say_machine_config(env: &HashMap<String, String>, ready: &Ready) {
     let Some(shim) = ready.vars.iter().find(|(k, _)| k == "RUSTC_WRAPPER").map(|(_, v)| PathBuf::from(v)) else {
         return;
     };
-    let root = match machine_config_root(env) {
-        Ok(Some(root)) => root,
-        Ok(None) => {
-            eprintln!(
-                "::notice::local-sccache: no worktree root is set (git config paddock.worktreeRoot), so a bare cargo in a fresh shell is not wrapped; run `eval \"$(./dev sccache env)\"` in the shell that builds"
-            );
-            return;
-        }
+    let root = match machine_config_root(env).map_err(Some).and_then(|root| root.ok_or(None)) {
+        Ok(root) => root,
         Err(why) => {
-            eprintln!(
-                "::warning::local-sccache: {why}, so whether a bare cargo in a fresh shell is wrapped is not known. Next: put that right and run `./dev sccache env` again"
-            );
+            eprintln!("{}", no_machine_config(why.as_deref()));
             return;
         }
     };
@@ -1576,8 +1579,9 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
     };
     let log = error_log(&run);
     let mut roots = cwd.map(worktree_roots).unwrap_or_default();
-    if roots.is_empty() && !up {
-        // A compile that finds no server may stand in a crate's own folder, outside every repository: the new server gets the last one's.
+    if roots.is_empty() {
+        // Outside every repository (a compile may stand in a crate's own folder), and where git did not say them, this run has none to
+        // want: it goes by the last server's, for a new server and for the comparison with the one that runs.
         let last = look::text(&stamp_file(&run)).unwrap_or_default();
         roots = stamp_bases(&last).into_iter().map(String::from).collect();
     }
@@ -1734,8 +1738,19 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         // - a server started with other base folders or another key prefix (a worktree came or went, or the prefix changed).
         let plain_for_chain = matches!(&backend, Backend::Tiered { dir, .. }
             if location(&stats) == Some(format!("Local disk: \"{}\"", crate::ci_setup_rust::plain_of(dir))));
-        let recorded = look::text(&stamp_file(&run));
-        let recorded_prefix = recorded.as_deref().and_then(|r| r.lines().find_map(|l| l.strip_prefix("prefix=")));
+        // `None`: a record that is there and cannot be read is no older server that wrote none, so nothing is compared with it.
+        let recorded = or_warn(
+            match there(std::fs::read_to_string(stamp_file(&run))) {
+                There::Yes(text) => Ok(Some(text)),
+                There::No => Ok(None),
+                There::NotKnown(e) => Err(e),
+            },
+            "local-sccache: what the running server was started with is not known, so whether it fits this run is not either",
+        );
+        let recorded_prefix = recorded
+            .as_ref()
+            .and_then(Option::as_deref)
+            .and_then(|r| r.lines().find_map(|l| l.strip_prefix("prefix=")));
         let ours_by_stats = backend.matches_stats(&stats)
             || recorded_prefix.is_some_and(|p| with_prefix(&backend, p).matches_stats(&stats))
             || with_prefix(&backend, LEGACY_PREFIX).matches_stats(&stats);
@@ -1744,7 +1759,10 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
                 env,
                 "it runs the plain local disk (it was started while the shared store was down)",
             ));
-        } else if !started_here && must_restart(ours_by_stats, recorded.as_deref(), &stamp) {
+        } else if !started_here
+            && let Some(recorded) = &recorded
+            && must_restart(ours_by_stats, recorded.as_deref(), &stamp)
+        {
             (look.say)(&mismatch_notice(
                 env,
                 "it was started with other base folders or another key prefix (a worktree came or went, or the prefix changed)",
@@ -1977,7 +1995,7 @@ fn setup_of(
         },
         Err(why) => {
             say(&format!(
-                "::warning::local-sccache: {why}, so only the server is restarted; the starter and the configuration that every worktree uses stay as they are. Next: run it again in the main checkout"
+                "::warning::local-sccache: {why}, so only the server is restarted; the starter and the configuration that every worktree uses stay as they are. Next: put that right and run `./dev sccache restart` again in the main checkout"
             ));
             Setup::nothing()
         }
@@ -2177,11 +2195,7 @@ fn restart_with_setup(env: &HashMap<String, String>, max: Duration, look: &Look<
     if up {
         let port_n: u16 = port.parse().map_err(|_| format!("`{port}` is not a port"))?;
         let tools = tools_folder(env)?;
-        if !port_n_is_ours(look, port_n, &tools) {
-            return Err(format!(
-                "the server on port {port} is not ours (it does not run a sccache binary of this tool's home); it is not touched"
-            ));
-        }
+        our_server(look, port_n, &tools)?;
         if newer_setup(&run).map_err(|why| format!("{why}. Then run `./dev sccache restart` again; nothing was stopped"))? {
             return Err(format!(
                 "the server on port {port} was started by a newer tool; an older one never replaces it. Run `./dev sccache restart` from the newer checkout"
@@ -2202,9 +2216,7 @@ fn restart_with_setup(env: &HashMap<String, String>, max: Duration, look: &Look<
             basedirs: Vec::new(),
         };
         // Asked and stopped with the program the listener runs (its own release), never with this tool's pin.
-        let running = (look.program_of)(port_n)
-            .and_then(|c| program_path(&c, &tools))
-            .ok_or_else(|| format!("the server on port {port} is not ours any more; it is not touched"))?;
+        let running = our_server(look, port_n, &tools)?;
         let server = server.via(&running);
         (look.say)(&format!(
             "local-sccache: restart waits for the server on port {port} ({}, program {}) until no compile runs through it, at most {} s",
@@ -2252,9 +2264,7 @@ fn restart_with_setup(env: &HashMap<String, String>, max: Duration, look: &Look<
             std::thread::sleep(look.idle_window.max(Duration::from_millis(50)));
         }
         // The program is asked once more right before the stop: the port may have changed hands while this waited.
-        if !port_n_is_ours(look, port_n, &tools) {
-            return Err(format!("the server on port {port} is not ours any more; it is not touched"));
-        }
+        our_server(look, port_n, &tools)?;
         let before = (look.listener_id)(port_n);
         let stop = server.call("--stop-server").run(env, &mut std::io::sink());
         let note = match &stop {
@@ -2356,8 +2366,19 @@ fn version_notice(env: &HashMap<String, String>, running: &str) -> String {
     }
 }
 
-fn port_n_is_ours(look: &Look<'_>, port: u16, tools: &Path) -> bool {
-    (look.program_of)(port).is_some_and(|c| is_our_program(&c, tools))
+/// The program of the server on `port`, when it is ours: only that one may be stopped.
+///
+/// # Errors
+/// Another program listens there, or which one does is not known.
+fn our_server(look: &Look<'_>, port: u16, tools: &Path) -> Result<PathBuf, String> {
+    let command = (look.program_of)(port).ok_or_else(|| {
+        format!(
+            "which program listens on port {port} is not known, so it is not touched (the system does not name another user's). Next: look with `lsof -nP -iTCP:{port} -sTCP:LISTEN`, end that program yourself if it should not be there, then run `./dev sccache restart` again"
+        )
+    })?;
+    program_path(&command, tools).ok_or_else(|| {
+        format!("the server on port {port} is not ours (it does not run a sccache binary of this tool's home); it is not touched")
+    })
 }
 
 /// The one warning for a server that was already running (not started by this call) and is read-only: it is somebody else's, so it
@@ -4375,14 +4396,18 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_server_started_with_other_bases_is_left_running_by_a_gate_and_a_check_and_warned_about() {
-        let (_h, mut e, bin) = fake(0, None);
+        let (h, mut e, bin) = fake(0, None);
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         e.insert("SCCACHE_SERVER_PORT".into(), listener.local_addr().unwrap().port().to_string());
         let run = run_folder(&e).unwrap();
         std::fs::create_dir_all(&run).unwrap();
         std::fs::write(stamp_file(&run), "bases=/old\nprefix=\n").unwrap();
+        let main = h.path().join("main");
+        repo_with(&main);
         for install in [Install::OnDemand, Install::Never] {
-            let (out, said) = prepare_say(&e, install);
+            let said = std::cell::RefCell::new(Vec::new());
+            let out = prepare_in(&e, install, Some(&main), &|l| said.borrow_mut().push(l.to_string()));
+            let said = said.into_inner();
             assert!(matches!(out, Outcome::Ready(_)), "{out:?}");
             assert_eq!(calls(&bin), Vec::<String>::new(), "no stop, no start: the server stays as it is");
             assert!(
@@ -4942,7 +4967,11 @@ mod tests {
             assert_eq!((setup.exe, setup.root), want);
             let lines = lines.into_inner();
             assert_eq!(lines.len(), said, "{lines:?}");
-            assert!(lines.iter().all(|l| l.contains("no git") && l.contains("main checkout")));
+            assert!(
+                lines.iter().all(
+                    |l| l.contains("no git") && l.contains("put that right and run `./dev sccache restart` again in the main checkout")
+                )
+            );
         }
     }
 
@@ -4981,6 +5010,50 @@ mod tests {
         std::fs::write(dir.path().join(".git"), "gitdir: nowhere\n").unwrap();
         assert_eq!(worktree_roots(dir.path()), Vec::<String>::new());
         assert_eq!(launcher_for(dir.path()), None);
+    }
+
+    /// Nobody restarts a healthy server for something that could not be read: neither git's list of worktrees nor the record of its start.
+    #[cfg(unix)]
+    #[test]
+    fn a_server_is_not_called_unfit_for_what_could_not_be_read() {
+        let (h, mut e, bin) = fake(0, None);
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        e.insert("SCCACHE_SERVER_PORT".into(), listener.local_addr().unwrap().port().to_string());
+        let run = run_folder(&e).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        let broken = h.path().join("broken");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::write(broken.join(".git"), "gitdir: nowhere\n").unwrap();
+        let said = |from: &Path| {
+            let lines = std::cell::RefCell::new(Vec::new());
+            let out = prepare_in(&e, Install::Never, Some(from), &|l| lines.borrow_mut().push(l.to_string()));
+            assert!(matches!(out, Outcome::Ready(_)), "{out:?}");
+            lines.into_inner()
+        };
+        let advice = |lines: &[String]| lines.iter().any(|l| l.contains("sccache restart"));
+        std::fs::write(stamp_file(&run), "bases=/v/wt/a\nprefix=\n").unwrap();
+        let lines = said(&broken);
+        assert!(!advice(&lines), "{lines:?}");
+        // What was read and does not fit is still said, from there too.
+        std::fs::write(stamp_file(&run), "bases=/v/wt/a\nprefix=another\n").unwrap();
+        assert!(advice(&said(&broken)));
+        std::fs::remove_file(stamp_file(&run)).unwrap();
+        assert!(advice(&said(&broken)), "an older server wrote no record");
+        std::fs::create_dir(stamp_file(&run)).unwrap();
+        let lines = said(Path::new(env!("CARGO_MANIFEST_DIR")));
+        assert!(!advice(&lines), "{lines:?}");
+        assert_eq!(calls(&bin), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_worktree_root_that_is_not_known_is_not_called_unset() {
+        let (unset, unknown) = (no_machine_config(None), no_machine_config(Some("the repository is not known (x)")));
+        assert!(unset.contains("no worktree root is set") && unset.contains("eval"), "{unset}");
+        assert!(
+            unknown.contains("the repository is not known (x)") && unknown.contains("put that right"),
+            "{unknown}"
+        );
+        assert!(!unknown.contains("no worktree root is set"), "{unknown}");
     }
 
     /// A branch replaces the starter of its own wrapper, so that a repaired one arrives, and never the one that every worktree uses.
@@ -5386,6 +5459,12 @@ mod tests {
         let look = test_look(&other, &kids, &say);
         let err = restart_with(&r.env, paddock_testkit::wait::HANG_GUARD, &look).unwrap_err();
         assert!(err.contains("not ours"), "{err}");
+        let nobody = |_: u16| None;
+        let err = restart_with(&r.env, paddock_testkit::wait::HANG_GUARD, &test_look(&nobody, &kids, &say)).unwrap_err();
+        assert!(
+            err.contains("is not known") && err.contains("lsof -nP -iTCP:") && !err.contains("not ours"),
+            "{err}"
+        );
         let run = run_folder(&r.env).unwrap();
         std::fs::create_dir_all(&run).unwrap();
         std::fs::write(format_file(&run), format!("{}\n", STAMP_FORMAT + 1)).unwrap();
@@ -5431,7 +5510,7 @@ mod tests {
         let at: Vec<usize> = production.match_indices("call(\"--stop-server\")").map(|(i, _)| i).collect();
         assert_eq!(at.len(), 1, "exactly one stop in production code: {at:?}");
         let start = production.find("fn restart_with").unwrap();
-        let end = production.find("fn port_n_is_ours").unwrap();
+        let end = production.find("fn our_server").unwrap();
         assert!(at[0] > start && at[0] < end, "and it is `restart_with`'s");
         // The probe never stops a server either (it asks, and a person ends a stuck one).
         let probe_text = include_str!("local_sccache/probe.rs");
