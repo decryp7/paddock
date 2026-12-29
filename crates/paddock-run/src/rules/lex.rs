@@ -34,8 +34,9 @@ const MAX_LEX_NEST: usize = 64;
 /// Whether a character may stand in the name of a variable, beside `_`. ASCII digits are asked too; that none stands first is the caller's.
 type InName = fn(char) -> bool;
 
-/// What the shells take for a name: zsh letters and digits of every script (it asks the system, whose tables differ a little for numbers,
-/// so both answers are here), bash and a zsh without a UTF-8 locale only those of ASCII.
+/// What the shells take for a name: zsh letters and digits of every script, bash and a zsh without a UTF-8 locale only those of ASCII. zsh
+/// asks the system, whose tables lack some characters that Rust counts (letterlike numbers, combining vowel signs, new ones). The first two
+/// cover a name with one kind of these, not every mix of them.
 const NAMES: [InName; 3] = [
     |c| c.is_alphanumeric(),
     |c| c.is_alphabetic() || c.is_ascii_digit(),

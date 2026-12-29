@@ -1771,3 +1771,5 @@ no-force-push	new	sub	/x	Bash	bash -c $'\\u00fc=1; f="--force "; git push $f\\u0
 -	new	sub	/x	Bash	für=main; git push origin $für
 -	new	sub	/x	Bash	für=main; git push origin ${für}
 -	new	sub	/x	Bash	echo "$für: git push --force"
+unreadable-command	new	sub	/x	Bash	größe=1 timeout --frob 5 git status
+-	new	sub	/x	Bash	ü='f="--force "; git push $fü'; bash -c "$ü"	not seen: zsh reads the outer name and bash the inner one, and each reading takes the whole line for one shell
