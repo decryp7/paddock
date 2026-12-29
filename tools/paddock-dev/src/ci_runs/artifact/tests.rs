@@ -1,4 +1,3 @@
-// ci-runs-reader: tests of the plan record's artifact: scripted Actions API answers, no verdict of any run
 //! The tests of the plan record: what the plan job writes, what the reader finds, and ci.yml's side of it.
 
 use super::*;
