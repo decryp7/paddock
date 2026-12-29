@@ -242,41 +242,6 @@ pub fn measurement_refusal(name: &str) -> Option<String> {
     })
 }
 
-/// A measurement branch that holds a commit which no other branch holds.
-pub struct Proof {
-    /// Its ref.
-    pub name: String,
-    /// The commit it stands at.
-    pub tip: String,
-}
-
-/// The measurement branches that hold `commit`; none when another branch holds it too: a person can name the work of such a branch by a
-/// commit or by `HEAD`. `among` are the refs that are asked, as `git for-each-ref` takes them. What the tool pushed itself for such a commit
-/// (a throwaway) is no other branch.
-///
-/// # Errors
-/// Git can't say which branches hold it.
-pub fn only_measured(git: &crate::git::Git<'_>, commit: &str, among: &[&str]) -> Result<Vec<Proof>, String> {
-    let contains = format!("--contains={commit}");
-    let mut args = vec!["for-each-ref", "--format=%(objectname) %(refname)", contains.as_str()];
-    args.extend(among);
-    let held = git.text(&args)?;
-    let (proofs, others): (Vec<_>, Vec<_>) = held
-        .lines()
-        .filter_map(|l| l.split_once(' '))
-        .filter(|(_, name)| !name.starts_with("refs/remotes/origin/throwaway/"))
-        .partition(|(_, name)| measurement_refusal(name).is_some());
-    let proof = |(tip, name): (&str, &str)| Proof {
-        name: name.to_string(),
-        tip: tip.to_string(),
-    };
-    Ok(if others.is_empty() {
-        proofs.into_iter().map(proof).collect()
-    } else {
-        Vec::new()
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

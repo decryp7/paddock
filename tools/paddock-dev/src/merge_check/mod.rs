@@ -291,7 +291,7 @@ fn run(git: &Git, merge: &Merge) -> Result<Vec<Finding>, String> {
         .filter(|p| !generated::by_name(p))
         .collect();
     let generated = generated::Generated::load(git, tree, &paths.into_iter().collect::<Vec<_>>())?;
-    let mut out: Vec<Finding> = measurement(git, merge)?.into_iter().collect();
+    let mut out: Vec<Finding> = measurement(merge).into_iter().collect();
     let blobs = merge.parents.iter().map(|p| git.blob_ids(p)).collect::<Result<Vec<_>, _>>()?;
     let result_blobs = git.blob_ids(tree)?;
     // Git's own merge of two parents: what a file is when nothing but the three-way merge decides it.
@@ -347,35 +347,22 @@ fn run(git: &Git, merge: &Merge) -> Result<Vec<Finding>, String> {
     Ok(out)
 }
 
-/// Whether the branch that comes in is a measurement branch: as it was named for the check, as the merge's own message names it, or because one
-/// stands at the commit that comes in and no branch of another name, here or on a remote, holds it (a merge by its commit names none). Two
-/// things say nothing: a branch that holds the merge itself, and a proof that began at that commit, which is honest work whose own branch is
-/// gone. So a merge by an older commit of a measurement branch isn't seen. Asked in [`run`], so for a merge given by name and for each merge of a range (a push, a landing)
-/// alike.
-fn measurement(git: &Git, merge: &Merge) -> Result<Option<Finding>, String> {
-    let finding = |subject: String, detail| Finding {
-        commit: None,
-        kind: Kind::Measurement,
-        subject,
-        detail,
-        excerpts: Vec::new(),
-    };
-    let named = match merge.commit {
+/// Whether the branch that comes in is a measurement branch: as it was named for the check, or as the merge's own message names it. Asked in
+/// [`run`], so for a merge given by name and for each merge of a range (a push, a landing) alike. It reads names only: a merge by the commit
+/// (`git merge <sha>`) or as `heads/measure/x` isn't seen. Who holds the commit is no answer, because a proof that stands at the old head of
+/// an honest branch holds it too.
+fn measurement(merge: &Merge) -> Option<Finding> {
+    let branch = match merge.commit {
         None => merge.member_name.clone(),
         Some(_) => crate::trailers::merge_member(merge.message.lines().next().unwrap_or(""), &merge.trailers).branch,
     };
-    if let Some(why) = crate::trailers::measurement_refusal(&named) {
-        return Ok(Some(finding(named, why)));
-    }
-    let Some(incoming) = merge.parents.get(1) else {
-        return Ok(None);
-    };
-    let without = merge.commit.as_ref().map(|c| format!("--no-contains={c}"));
-    let among: Vec<&str> = without.as_deref().into_iter().chain(["refs/heads/", "refs/remotes/"]).collect();
-    // per-item: one question for each merge that is checked, beside the dozens of the detectors
-    let held = crate::trailers::only_measured(git, incoming, &among)?;
-    let at = held.into_iter().find(|p| p.tip == *incoming).map(|p| p.name);
-    Ok(at.and_then(|branch| crate::trailers::measurement_refusal(&branch).map(|why| finding(branch, why))))
+    crate::trailers::measurement_refusal(&branch).map(|why| Finding {
+        commit: None,
+        kind: Kind::Measurement,
+        subject: branch,
+        detail: why,
+        excerpts: Vec::new(),
+    })
 }
 
 /// The program that runs `hakari`: `cargo`, or `PADDOCK_MERGE_CHECK_CARGO` (tests point it at a stand-in).

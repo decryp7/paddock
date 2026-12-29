@@ -906,28 +906,12 @@ fn a_range_is_not_measured_when_origin_main_cannot_be_read_and_several_merges_ea
 /// the message excuses it.
 #[test]
 fn a_merge_of_a_measurement_branch_is_refused_in_every_form_and_a_named_branch_beside_it_is_not() {
-    // What the merge brings in stands on `measure/x`, and on the branch `beside` when one is named. A merge by its commit names no branch, so
-    // the branches that hold the commit are asked.
-    for (subject, beside, refused) in [
-        ("Merge commit '0123456789'", None, true),
-        ("Merge branch 'heads/measure/x' into feat/y", None, true),
-        ("Merge commit '0123456789'", Some("refs/heads/feat/x"), false),
-        ("Merge commit '0123456789'", Some("refs/remotes/origin/feat/x"), false),
-        // Honest work whose own branch is gone, and a proof that began at it.
-        ("Merge commit '0123456789'", Some("a later proof"), false),
-        ("Merge branch 'measure/x' into feat/y", Some("refs/heads/feat/x"), true),
-        ("Merge remote-tracking branch 'origin/measure/x' into feat/y", None, true),
-        ("Merge remote-tracking branch 'other/measure/x' into feat/y", None, true),
-        (
-            "Merge branch 'feat/measure/x' into feat/y",
-            Some("refs/heads/feat/measure/x"),
-            false,
-        ),
-        (
-            "Merge remote-tracking branch 'origin/feat/x' into feat/y",
-            Some("refs/remotes/origin/feat/x"),
-            false,
-        ),
+    for (subject, refused) in [
+        ("Merge branch 'measure/x' into feat/y", true),
+        ("Merge remote-tracking branch 'origin/measure/x' into feat/y", true),
+        ("Merge remote-tracking branch 'other/measure/x' into feat/y", true),
+        ("Merge branch 'feat/measure/x' into feat/y", false),
+        ("Merge remote-tracking branch 'origin/feat/x' into feat/y", false),
     ] {
         let r = Repo::new();
         r.write("a.txt", "a\n");
@@ -935,23 +919,13 @@ fn a_merge_of_a_measurement_branch_is_refused_in_every_form_and_a_named_branch_b
         r.git(&["update-ref", "refs/remotes/origin/main", &base]);
         r.git(&["checkout", "-q", "-b", "measure/x"]);
         r.write("b.txt", "b\n");
-        let proof = r.commit("test: a guard out");
-        if let Some(other) = beside {
-            if other.starts_with("refs/") {
-                r.git(&["update-ref", other, &proof]);
-            } else {
-                r.write("d.txt", "d\n");
-                r.commit("test: a guard out");
-            }
-        }
+        r.commit("test: a guard out");
         r.git(&["checkout", "-q", "main"]);
         r.write("c.txt", "c\n");
         r.commit("feat: own work");
         let message = format!("{subject}\n\nReverted: b.txt: it is meant\nHunks-dropped: b.txt: it is meant");
-        r.git(&["merge", "-q", "--no-ff", "-m", &message, &proof]);
+        r.git(&["merge", "-q", "--no-ff", "-m", &message, "measure/x"]);
         let merge = r.git(&["rev-parse", "HEAD"]).trim().to_string();
-        // A later proof holds the merge too, and says nothing about where the work came from.
-        r.git(&["update-ref", "refs/heads/measure/later", &merge]);
         let range = format!("{base}..HEAD");
         for args in [
             vec!["HEAD", "--no-generators"],
@@ -960,7 +934,7 @@ fn a_merge_of_a_measurement_branch_is_refused_in_every_form_and_a_named_branch_b
         ] {
             let (code, out) = r.check(&args);
             assert_eq!(code, if refused { 5 } else { 0 }, "{subject} {args:?}: {out}");
-            assert_eq!(out.contains("[measurement-branch] "), refused, "{subject} {args:?}: {out}");
+            assert_eq!(out.contains("[measurement-branch] measure/x"), refused, "{subject} {args:?}: {out}");
         }
         if refused {
             let (_, out) = r.check(&["--range", &range]);
