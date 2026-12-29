@@ -53,6 +53,10 @@ fn credential_problems(doc: &Yaml) -> Vec<String> {
     p
 }
 
+fn page_job() -> Yaml {
+    Yaml::String("run-page".into())
+}
+
 /// What is wrong with the wiring of `text`; empty when it is right.
 fn problems(text: &str) -> Vec<String> {
     let doc = &YamlLoader::load_from_str(text).unwrap()[0];
@@ -71,7 +75,11 @@ fn problems(text: &str) -> Vec<String> {
     if !doc["run-name"].as_str().is_some_and(|r| r.contains("inputs.dispatch_id")) {
         p.push("run-name does not show the dispatch_id (the tool finds its run by it)".into());
     }
-    let jobs = doc["jobs"].as_hash().cloned().unwrap_or_default();
+    let mut jobs = doc["jobs"].as_hash().cloned().unwrap_or_default();
+    // The job that makes the run's page calls a workflow of its own (workflow_steps.rs holds its form); the report leaves it out by its name.
+    if jobs.remove(&page_job()).is_none() {
+        p.push("no job makes the run's page".into());
+    }
     if jobs.len() != 1 {
         p.push(format!("{} jobs; the report reads exactly one", jobs.len()));
     }
@@ -804,9 +812,13 @@ fn rehearsal_problems(text: &str) -> Vec<String> {
         }),
         "the proof runs in every rehearsal",
     );
-    let mut all = Vec::new();
-    strings(doc, &mut all);
-    let others: Vec<String> = all.iter().flat_map(|s| other_secrets(s)).collect();
+    let (mut all, mut page) = (Vec::new(), Vec::new());
+    let mut rest = doc.as_hash().cloned().unwrap_or_default();
+    if let Some(Yaml::Hash(jobs)) = rest.get_mut(&Yaml::String("jobs".into())) {
+        strings(&jobs.remove(&page_job()).unwrap_or(Yaml::BadValue)["secrets"], &mut page);
+    }
+    strings(&Yaml::Hash(rest), &mut all);
+    let others: Vec<String> = all.iter().chain(&page).flat_map(|s| other_secrets(s)).collect();
     want(
         others.is_empty(),
         &format!("only the job's three secrets are named, not {others:?}"),

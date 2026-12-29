@@ -77,6 +77,22 @@ env:
   DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
 
 jobs:
+  # The page of this run: the last job, written first so that its line stands on top of the summary. See run-page.yml.
+  run-page:
+    name: run page
+    needs: [run-test]
+    if: always()
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.gitea/workflows/run-page.yml
+    with:
+      tool_hash: ${{ inputs.tool_hash }}
+      rehearsal: ${{ inputs.rehearsal == true }}
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
   run-test:
     name: run-test (${{ matrix.os }})
     strategy:

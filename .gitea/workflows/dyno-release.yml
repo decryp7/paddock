@@ -43,6 +43,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The page of this run: the last job, written first so that its line stands on top of the summary. See run-page.yml.
+  run-page:
+    name: run page
+    needs: [plan, gates, installers, setup-windows-tests, release, linux-units, verdict]
+    if: always()
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.gitea/workflows/run-page.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
   # Runs the rest only when the change reaches Dyno; a push to main whose commit carries a dyno-v* tag is covered by
   # the tag run.
   plan:

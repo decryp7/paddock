@@ -28,9 +28,10 @@ that was red, partial (a base or `since_run` dispatch), or green with a FLAKY te
 is a real full run that `tag.yml`'s reader can use (a landing that was red only with FLAKY tests needs it). Anything that cannot be
 read (the list, a job, a log, the token) runs the commit (fail open to running, never to skipping).
 
-**A run of ci.yml has a page (roadmap 1704).** Its last job, `run page`, makes `run-page.html` and the same for programs, and sends both
+**Every run has a page (roadmap 1704).** Its last job, `run page`, makes `run-page.html` and the same for programs, and sends both
 to the run: `<repository>/actions/runs/<run>/artifacts/run-page.html` opens without signing in. The page says how the run ended, why it failed,
-what decided its length and what ran when. The job also runs after a red or a cancelled run. Only a run on main
+what decided its length and what ran when. The job also runs after a red or a cancelled run. The workflows call it from
+`run-page.yml`. The server keeps the files for 90 days, Gitea's default. Only a run on main
 that takes over the results of the landing's run has none: nothing ran in it, and the landing's run has the page. The job never makes a run red, and no verdict counts it.
 A landing waits for it like for every other job, because the server gives a run no result before its last job has ended.
 `./dev ci run-page --run <run> --to <folder>` makes the page of any run by hand; `./dev runs open <run>` adds the steps of the landing.

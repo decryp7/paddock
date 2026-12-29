@@ -30,6 +30,41 @@ concurrency:
 
 
 jobs:
+  # The page of this run: the last job, written first so that its line stands on top of the summary. See run-page.yml.
+  run-page:
+    name: run page
+    needs:
+      - gate
+      - c100
+      - ipc-endpoints
+      - ci
+      - dialog-window-probe
+      - setup-windows-tests
+      - installers-gate
+      - installers-dyno
+      - installers-spotter
+      - installers-pitcrew
+      - installers-pitwall
+      - installers-verdict
+      - installers-mark
+      - fuzz-ipc
+      - fuzz-plugin-package
+      - fuzz-view
+      - fuzz-archive
+      - fuzz-testplan
+      - generators
+      - audit
+      - temp-sweep
+      - mark
+    if: always()
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.gitea/workflows/run-page.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
   gate:
     name: gate (main changed since the last green nightly?)
     permissions:

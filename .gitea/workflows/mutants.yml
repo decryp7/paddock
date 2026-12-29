@@ -62,6 +62,19 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # The page of this run: the last job, written first so that its line stands on top of the summary. See run-page.yml.
+  run-page:
+    name: run page
+    needs: [plan, shards, record]
+    if: always()
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.gitea/workflows/run-page.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
   plan:
     name: plan
     permissions:

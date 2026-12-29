@@ -16,8 +16,10 @@ pub const ORDER: u32 = 426;
 
 /// The page of a run and its file for programs.
 const PAGE: &str = "run-page.html";
-/// For so many days the two files are kept, or for as long as the server allows, whichever is less: as long as the run itself.
-const DAYS: u32 = 400;
+/// For so many days the two files are kept. It is Gitea's own default for what a run sends (`ARTIFACT_RETENTION_DAYS` under `[actions]` in
+/// app.ini, unset on our server), written here because the upload has to name a day. A larger number would change nothing: the server keeps
+/// no file longer than its setting.
+const DAYS: u32 = 90;
 /// All the reading together takes at most this long. The job that makes the page ends after 10 minutes, and by then the page has to be sent,
 /// with what was read and the names of the rest.
 const READING: Duration = Duration::from_secs(3 * 60);
