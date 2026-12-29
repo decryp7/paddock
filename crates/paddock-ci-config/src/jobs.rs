@@ -70,7 +70,8 @@ pub struct Job {
     /// one writer of the runner store and the Actions cache (`with: producer: "true"` on the dev-tool-cache step, or on a declared
     /// action that hands it on; user decision 109).
     pub tool_cache_producer: bool,
-    /// The projects it runs for: derived from the plan outputs its conditions read, plus the declared ones.
+    /// The projects it runs for: derived from the plan outputs its conditions read, plus the declared ones. Empty only for an optional job that
+    /// needs every other one: it reports on the run as a whole.
     pub projects: BTreeSet<String>,
     /// Whether the job is optional: `continue-on-error: true` on the job itself, so its failure never fails the run. An optional job
     /// need not wait for the plan job (it reads no plan output) and no scope line expects it, so a run in which it was skipped,
@@ -468,6 +469,13 @@ fn project_reads(
     }
 }
 
+/// Whether the job is one of the run itself and of no project: it needs every other job and is optional, so it can only report what they did.
+fn of_the_whole_run(id: &str, body: &Node, jobs: &Node) -> bool {
+    let needs = text_list(body.get("needs"));
+    let mut others = jobs.entries().iter().filter(|(other, _)| other != id);
+    optional(body) && !needs.is_empty() && others.all(|(other, _)| needs.contains(other))
+}
+
 /// Builds the model of a workflow text; every problem is reported together (ER-33: what it cannot tell is never a pass).
 pub fn model(workflow_text: &str, declared: &Declared) -> Result<JobModel, Vec<Problem>> {
     let doc = yaml::parse(workflow_text).map_err(|e| vec![problem(None, 0, e)])?;
@@ -492,7 +500,7 @@ pub fn model(workflow_text: &str, declared: &Declared) -> Result<JobModel, Vec<P
             }
         }
         projects.extend(declared.projects.get(id).into_iter().flatten().cloned());
-        if projects.is_empty() {
+        if projects.is_empty() && !of_the_whole_run(id, body, jobs_node) {
             problems.push(problem(
                 Some(id),
                 body.line,
