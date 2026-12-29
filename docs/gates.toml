@@ -51,7 +51,7 @@ approved = "coordinator"
 [[not_gated]]
 id = "C23"
 apps = ["debrief", "dyno", "pacenotes", "pitcrew", "pitwall", "shell-demo", "sighter", "spotter", "workbench-demo"]
-reason = "the commit-lint half runs in ci.yml's conformance job (Paddock's own line) and the push gate; the doc-blocks half runs in no app leg, so block drift in an app AGENTS.md is not caught"
+reason = "the commit-lint half runs in ci.yml's conformance job (Paddock's own line) and the push gate; the doc-blocks half is `app-doc-blocks` of docs/generators.toml, for all apps at once"
 owner = "ADR 0060 WP-6"
 since = 2026-11-08
 approved = "coordinator"
