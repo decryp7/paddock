@@ -2641,7 +2641,7 @@ fn a_toolchain_that_was_named_stays_and_ours_counts_for_its_own_version_only() {
     let f = Fixture::new();
     let scratch = tempfile::tempdir().unwrap();
     rustup_without_toolchain(&f, Rustup::Works);
-    half(&f, "1.90.0-test-host");
+    let theirs = half(&f, "1.90.0-test-host");
     let toolchains = f.cargo_home.path().join("rustup/.paddock-own/toolchains");
     // Two of ours, also one for another host, which is looked at first.
     for name in ["1.90.0-other-host", "1.90.0-test-host", "1.89.0-test-host"] {
@@ -2652,7 +2652,8 @@ fn a_toolchain_that_was_named_stays_and_ours_counts_for_its_own_version_only() {
     }
     let ours = |name: &str| toolchains.join(name).display().to_string();
     let uses = |named: &str| {
-        let home = scratch.path().join(named.replace('/', "_"));
+        let finished = theirs.join(LAST_FILE).try_exists().unwrap();
+        let home = scratch.path().join(format!("{finished}{}", named.replace('/', "_")));
         let env = [
             ("PADDOCK_DEV_DOWNLOAD", "0".to_string()),
             ("RUSTUP_TOOLCHAIN", if named.is_empty() { UNSET.into() } else { named.into() }),
@@ -2672,6 +2673,17 @@ fn a_toolchain_that_was_named_stays_and_ours_counts_for_its_own_version_only() {
         (&ours("1.90.0-gone"), ours("1.90.0-test-host")),
     ] {
         assert_eq!(uses(named), used, "RUSTUP_TOOLCHAIN={named}");
+    }
+    // A person repaired rustup's own: it is used again, also where the run that started this one, or the job, still names ours.
+    std::fs::create_dir_all(theirs.join("lib/rustlib")).unwrap();
+    std::fs::write(theirs.join(LAST_FILE), "").unwrap();
+    for (named, used) in [
+        ("", ""),
+        (&ours("1.90.0-test-host"), ""),
+        ("1.90.0", "1.90.0"),
+        ("nightly", "nightly"),
+    ] {
+        assert_eq!(uses(named), used, "repaired, RUSTUP_TOOLCHAIN={named}");
     }
 }
 

@@ -1018,19 +1018,19 @@ compiler_ready() {
 
 # use_own: when the pinned toolchain was never finished in rustup's own place and ours is (toolchain_install_checked), everything that this run
 # starts uses ours, and `own` is its path. Rustup's own is used again as soon as it is finished. A toolchain that somebody else named stays.
-# Where a run that uses ours started this one, ours stays for the same version; for another one it is as if nobody had named any.
+# Where a run that uses ours started this one, ours stays for the same version until rustup's own is finished; else it is as if nobody had named any.
 use_own() {
   own=
   [ -z "${rustc_cmd:-}" ] && toolchain_file || return 0
   pin_in "$tf"
+  _uo=${RUSTUP_HOME:-${HOME:-/nonexistent}/.rustup}
   case ${RUSTUP_TOOLCHAIN:-} in
     *[/\\].paddock-own[/\\]toolchains[/\\]*)
       _un=${RUSTUP_TOOLCHAIN##*[/\\]}
-      if [ "${_un#"$pin-"}" != "$_un" ] && [ -e "$RUSTUP_TOOLCHAIN/$last_file" ]; then return 0; fi
+      if [ "${_un#"$pin-"}" != "$_un" ] && [ -e "$RUSTUP_TOOLCHAIN/$last_file" ] && [ ! -e "$_uo/toolchains/$_un/$last_file" ]; then return 0; fi
       unset RUSTUP_TOOLCHAIN
       ;;
   esac
-  _uo=${RUSTUP_HOME:-${HOME:-/nonexistent}/.rustup}
   for _ud in "$_uo/.paddock-own/toolchains/$pin-"*; do
     _un=${_ud##*/}
     case ${RUSTUP_TOOLCHAIN:-$pin} in "$pin" | "$_un") ;; *) continue ;; esac
