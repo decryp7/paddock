@@ -110,6 +110,9 @@ fn build(b: &Path, _: &Path) {
     start(b, "never", "base");
     commit(b, "topic.txt", "feat: topic");
     merge(b, "main", "Merge main into never");
+    // The branch that lost the work goes on without it.
+    start(b, "went-on", "lost");
+    commit(b, "on.txt", "feat: on");
     // The same, and the old branch is merged once more with something new: git brings only the new part.
     git(b, &["checkout", "-q", "fix/x"]);
     commit(b, "x2.txt", "feat: x again");
@@ -847,6 +850,7 @@ fn work_that_is_back_elsewhere_does_not_count_for_a_range() {
         ("lost", &["--range", "main..lost"][..]),
         ("reland", &["--range", "main..lost"]),
         ("lost", &["--range", "main..lost", "--range", "main..reland"]),
+        ("lost", &["--range", "main..went-on", "--range", "main..reland"]),
     ] {
         let (code, text) = check(d.path(), "main", checkout, args);
         assert_eq!(code, 5, "{checkout} checked out, {args:?}: {text}");

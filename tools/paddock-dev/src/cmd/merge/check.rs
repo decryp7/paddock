@@ -8,7 +8,7 @@ pub const ORDER: u32 = 10;
 /// Did a merge silently drop one side's work? Flags files that go backwards against the first parent, hunks a parent added
 /// that the result lacks (reason: `Hunks-dropped: <path>: <reason>` in the merge message) and tests a parent has that the
 /// result lacks (`Tests-removed: <name>: <reason>`). It also refuses a merge that loses work because one of its sides had undone
-/// the merge that brought it (`Revert-accepted: <undo>: <reason>` when that is meant); a plain commit that was taken back is not seen. Given a merge commit that is checked out, it also runs the generator
+/// the merge that brought it (`Revert-accepted: <undo>: <reason>` in the merge message when that is meant, also where a side branch undid on purpose what your branch had merged); a plain commit that was taken back is not seen. Given a merge commit that is checked out, it also runs the generator
 /// checks the merge makes due (docs/generators.toml; `--no-generators` skips them). Exit 5 on findings; a check that could not
 /// look is an error, never a pass.
 #[derive(clap::Args)]
