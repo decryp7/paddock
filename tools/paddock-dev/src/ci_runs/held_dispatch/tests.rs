@@ -1,3 +1,4 @@
+// ci-runs-reader: the tests of the held dispatch play the list of runs in which it finds its own by the token
 //! The held dispatch over a scripted server: no real one is asked (ER-14).
 
 use super::*;
