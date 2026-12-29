@@ -3,8 +3,9 @@
 
 use crate::git::{Git, GitError};
 
-/// Branches that never land under their own name, so no list of unfinished work holds them: the ones that tools make (trains and their sync,
-/// trial and throwaway refs) and the ones of a measurement ([`crate::trailers::MEASURE_PREFIX`]).
+/// Branches that never land under their own name, so no list of unfinished work holds them: the ones that tools make (trial and
+/// throwaway refs) and the ones of a measurement ([`crate::trailers::MEASURE_PREFIX`]). Nothing makes `train/` and `sync/` any more, but
+/// clones still hold such branches from December 2026.
 pub const NEVER_LAND: [&str; 5] = ["train/", "sync/", "trial/", "throwaway/", "measure/"];
 /// The branches of the server, as this clone last saw them.
 pub const SERVER: &str = "refs/remotes/origin";

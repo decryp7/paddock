@@ -36,7 +36,11 @@ const TRAIN_CODE: &[(&str, usize, &str)] = &[
         "`ci run-test` refuses a train ref (audit 2b)",
     ),
     ("tools/paddock-dev/src/ci_runs/trial.rs", 1, "the trial's open train (audit 2b)"),
-    ("tools/paddock-dev/src/worktree/branches.rs", 1, "tool branch prefixes (audit 2b)"),
+    (
+        "tools/paddock-dev/src/worktree/branches.rs",
+        1,
+        "old `train/` branches still lie in clones; goes when they are deleted",
+    ),
     ("tools/paddock-dev/src/queue/ports.rs", 1, "the parked merge queue (audit item 1)"),
 ];
 
