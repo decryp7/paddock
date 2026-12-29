@@ -294,7 +294,7 @@ object!(LeftOut { job = "job", tests = "tests" });
 object!(Counted { ran = "ran", left_out = "leftOut" });
 object!(Gap { what = "what", why = "why" });
 object!(Share { read = "read", of = "of" });
-object!(Load { machines = "machines", jobs = "jobs", warnings = "warnings", in_code = "warningsInCode" });
+object!(Load { machines = "machines", jobs = "jobs", warnings = "warnings", in_code = "warningsInCode", in_code_by = "warningsInCodeBy" });
 object!(Curve {
     machine = "machine",
     from = "from",

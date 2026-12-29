@@ -386,7 +386,7 @@ pub fn warnings_of(c: &mut Client<'_>, run: u64, wanted: &[String], helpers: &[S
     let ids: Vec<u64> = names.keys().copied().collect();
     let (mut logs, mut unread) = (Vec::new(), Vec::new());
     c.each_log(&ids, |id, log| match log {
-        Ok(Some(log)) => logs.push((names[&id], log.lines().map(plain).collect())),
+        Ok(Some(log)) => logs.push((names[&id], super::warnings::lines(&log))),
         // says-none: the reason why a log is not read
         Ok(None) => unread.push(format!("{}: the server has no log of it", names[&id])),
         Err(e) => unread.push(format!("{}: {e}", names[&id])),

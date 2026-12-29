@@ -484,6 +484,8 @@ pub struct Load {
     pub warnings: Vec<Warned>,
     /// How many more warnings are about a place in the code.
     pub in_code: usize,
+    /// The jobs that gave them.
+    pub in_code_by: Vec<JobAt>,
 }
 
 /// How many processors of a machine were busy, in hundredths of one.

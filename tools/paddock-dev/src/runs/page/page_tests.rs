@@ -216,27 +216,30 @@ fn parts_that_do_not_add_up_are_said() {
     assert!(text.contains("The parts are 10 s longer than the whole"), "{text}");
 }
 
-/// Each section stands there with its reason when nobody could read it, and the head counts the marks.
+/// Each section stands there with its reason when nobody could read it. The head counts those about the ending, the time and the failures.
 #[test]
 fn a_section_that_could_not_be_read_says_so_in_its_place() {
     let mut r = green();
+    let counted = |r: &Report| {
+        let body = whole(r);
+        let (_, after) = body.split_once("<main>").unwrap();
+        after
+            .split_once(" of the answers")
+            .map(|(before, _)| before.rsplit_once('>').unwrap().1.to_string())
+    };
+    r.repeat = Err("no-repeat".into());
+    r.jobs[2].started = Err("no-start".into());
+    assert_eq!(counted(&r), None, "how to repeat it, and one job beside the way to the end");
     r.chain = Err("no-chain".into());
+    assert_eq!(counted(&r).as_deref(), Some("1"));
     r.time = Err("no-time".into());
     r.failures = Err("no-failures".into());
     r.not_measured = Err("no-list".into());
-    r.repeat = Err("no-repeat".into());
-    r.jobs[2].started = Err("no-start".into());
+    assert_eq!(counted(&r).as_deref(), Some("4"));
     let body = whole(&r);
     for why in ["no-chain", "no-time", "no-failures", "no-list", "no-repeat", "no-start"] {
         assert!(body.contains(&format!("{NOT_KNOWN}: <bdi>{why}</bdi>")), "{why}: {body}");
     }
-    let main = body.split_once("<main>").unwrap().1;
-    let marks = main.matches(NOT_KNOWN).count();
-    let missing = r.not_measured.is_err() && marks > 6;
-    assert!(
-        missing && body.contains(&format!("{marks} places on this page say that something is not known")),
-        "{marks}: {body}"
-    );
 
     r.run.created = Err("no-creation".into());
     let body = whole(&r);
@@ -596,6 +599,7 @@ fn the_page_shows_how_busy_the_machines_were_and_what_the_jobs_did() {
         jobs: Vec::new(),
         warnings: Vec::new(),
         in_code: 0,
+        in_code_by: Vec::new(),
     });
     assert_eq!(seen(&r), [false; 6], "control");
     r.load = Ok(Load {
@@ -630,6 +634,7 @@ fn the_page_shows_how_busy_the_machines_were_and_what_the_jobs_did() {
             helper: false,
         }],
         in_code: 0,
+        in_code_by: Vec::new(),
     });
     assert_eq!(seen(&r), [true; 6]);
     let page = whole(&r);

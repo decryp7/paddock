@@ -1,9 +1,9 @@
 //! How busy the machines were, what the programs of a job did, and what the jobs warned of.
 
-use super::super::report::{Curve, JobLoad, Load, Program, Report, Used, Warned, look};
+use super::super::report::{Curve, JobAt, JobLoad, Load, Program, Report, Used, Warned, look};
 use super::head::name_of;
 use super::{folded, list, not_known, paragraph, with, words};
-use crate::shown::{Shown, count, length, number, said};
+use crate::shown::{count, length, number, said};
 use devkit_roadmap::{Attribute, Html};
 
 /// A time without any movement that is shorter than this is not worth a line.
@@ -202,6 +202,21 @@ pub fn warnings(report: &Report) -> Html {
     [with("section", look::BOX_LIST, [head, inner]), Html::fixed("\n")].into()
 }
 
+/// These jobs by name, each with its log behind it.
+fn logs(report: &Report, jobs: &[JobAt]) -> Html {
+    let mut out = Html::new();
+    for (n, job) in jobs.iter().take(JOBS).filter_map(|j| report.jobs.get(j.0)).enumerate() {
+        out.push([
+            words(if n == 0 { "" } else { ", " }),
+            Html::link(job.url.as_str(), said(&name_of(job))),
+        ]);
+    }
+    if jobs.len() > JOBS {
+        out.push(words(format!(" and {} more", jobs.len() - JOBS)));
+    }
+    out
+}
+
 fn all_warnings(report: &Report, load: &Load) -> Html {
     let (helpers, others): (Vec<&Warned>, Vec<&Warned>) = load.warnings.iter().partition(|w| w.helper);
     let line = |w: &&Warned| -> Html {
@@ -210,19 +225,14 @@ fn all_warnings(report: &Report, load: &Load) -> Html {
         } else {
             String::new()
         };
-        let names: Vec<Shown> = w.jobs.iter().take(JOBS).filter_map(|j| report.jobs.get(j.0)).map(name_of).collect();
-        let mut jobs = Html::new();
-        for (n, name) in names.iter().enumerate() {
-            jobs.push([words(if n == 0 { "" } else { ", " }), said(name)]);
-        }
-        if w.jobs.len() > JOBS {
-            jobs.push(words(format!(" and {} more", w.jobs.len() - JOBS)));
-        }
+        let jobs = logs(report, &w.jobs);
         [said(&w.text), with("span", look::QUIET, [words(format!("{times} · ")), jobs])].into()
     };
     let mut out = Html::new();
     if !helpers.is_empty() {
-        out.push(paragraph(words("Something that makes the run fast did not work:")));
+        out.push(paragraph(words(
+            "A helper that makes runs faster did not work. That makes no test wrong, only the run slower. What it did stands in the job's log:",
+        )));
         out.push(list(helpers.iter().take(MOST).map(line)));
     }
     if !others.is_empty() {
@@ -238,10 +248,14 @@ fn all_warnings(report: &Report, load: &Load) -> Html {
         ))));
     }
     if load.in_code > 0 {
-        let more = count(load.in_code, "warning", "warnings");
-        out.push(paragraph(words(format!(
-            "The checks of the code gave {more} more, each about one place in it."
-        ))));
+        let places = count(load.in_code, "place", "places");
+        out.push(paragraph([
+            words(format!(
+                "Our checks of the source code also name {places} to improve. The list is in the log of "
+            )),
+            logs(report, &load.in_code_by),
+            words("."),
+        ]));
     }
     out
 }

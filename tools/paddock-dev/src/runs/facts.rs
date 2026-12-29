@@ -744,6 +744,7 @@ impl<'a> Facts<'a> {
         // conformance: dropped-error — "Not measured" counts the logs that could not be read, and each job has the reason
         let logs = (0..names.len()).filter_map(|i| Some((names[i].as_str(), self.of_log(i).ok()??.warned.clone())));
         let (found, places) = warnings::collect(logs, &self.raw.helpers);
+        let at = |of: &[String]| of.iter().filter_map(|n| names.iter().position(|m| m == n)).map(JobAt).collect();
         Load {
             machines: self.curves(&keep),
             jobs: jobs.collect(),
@@ -752,11 +753,12 @@ impl<'a> Facts<'a> {
                 .map(|w| Warned {
                     text: self.safe(&w.text),
                     times: w.times,
-                    jobs: w.jobs.iter().filter_map(|n| names.iter().position(|m| m == n)).map(JobAt).collect(),
+                    jobs: at(&w.jobs),
                     helper: w.helper,
                 })
                 .collect(),
             in_code: places.count,
+            in_code_by: at(&places.jobs),
         }
     }
 

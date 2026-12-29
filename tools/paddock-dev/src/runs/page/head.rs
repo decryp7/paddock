@@ -3,7 +3,7 @@
 use super::super::model::Micros;
 use super::super::report::{Asked, Here, Job, LandingEnd, Outcome, Report, RunOutcome, look};
 use super::timeline::{begin, used_again};
-use super::{Clock, NOT_KNOWN, icon, known, not_known, paragraph, with, words};
+use super::{Clock, icon, known, not_known, paragraph, with, words};
 use crate::ci_runs::role::Role;
 use crate::shown::{Known, Shown, count, length, number, safe, said};
 use devkit_roadmap::Html;
@@ -100,8 +100,8 @@ fn landed(report: &Report) -> Option<Micros> {
     }
 }
 
-/// The colour and the sentence, and what of the page is not known (`rest` is the page below).
-pub fn section(report: &Report, rest: &Html) -> Html {
+/// The colour and the sentence, and how many answers of the page are `missing`.
+pub fn section(report: &Report, missing: usize) -> Html {
     let outcome = report.outcome();
     let mut out = Html::element("h1", &[], said(&sentence(report)));
     match &outcome {
@@ -130,12 +130,11 @@ pub fn section(report: &Report, rest: &Html) -> Html {
         ])),
         Here::NotAsked | Here::NoLanding => {}
     }
-    let missing = rest.count(NOT_KNOWN);
     if missing > 0 {
-        let marks = count(missing, "place", "places");
+        let are = if missing == 1 { "is" } else { "are" };
         out.push(paragraph(words(format!(
-            "{marks} on this page {} that something is not known, and why.",
-            if missing == 1 { "says" } else { "say" }
+            "{} of the answers about the ending, the time and the failures {are} not known. The reason stands at each.",
+            number(missing)
         ))));
     }
     let big = with("span", &format!("big {}", outcome.look()), icon(outcome.look()));

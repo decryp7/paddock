@@ -65,6 +65,7 @@ fn load(did: Vec<Known<Used>>) -> Load {
         jobs: did.into_iter().enumerate().map(|(n, did)| JobLoad { job: JobAt(n), did }).collect(),
         warnings: Vec::new(),
         in_code: 0,
+        in_code_by: Vec::new(),
     }
 }
 
@@ -216,12 +217,14 @@ fn a_helper_that_did_not_work_stands_before_the_other_warnings() {
     assert_eq!(read(&warnings(&a_run(of.clone()))), "", "nothing to say");
     of.warnings = vec![warned("the cache <b> is gone", 7, 6, true), warned("old image", 1, 1, false)];
     of.in_code = 2;
+    of.in_code_by = vec![JobAt(2)];
     let run = a_run(of.clone());
     assert_eq!(
         read(&warnings(&run)),
-        "Warnings\nThey did not stop the run.\nSomething that makes the run fast did not work:\n\
+        "Warnings\nThey did not stop the run.\nA helper that makes runs faster did not work. That makes no test wrong, only the run slower. \
+         What it did stands in the job&#39;s log:\n\
          the cache &lt;b&gt; is gone (7 times) · a, b, c, d and 2 more\n1 different warning\nold image · a\n\
-         The checks of the code gave 2 warnings more, each about one place in it."
+         Our checks of the source code also name 2 places to improve. The list is in the log of c."
     );
     of.warnings = (0..MOST + 3).map(|_| warned("w", 1, 1, true)).collect();
     of.in_code = 0;
