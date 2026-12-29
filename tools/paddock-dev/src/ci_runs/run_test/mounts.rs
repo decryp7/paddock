@@ -1,8 +1,9 @@
 //! Where a file that `#[path = ".."]` brings in stands in the module tree. `runs/here_tests.rs` holds the tests `runs::here::tests::..`: its
 //! name says something else, and a filter made from it takes no test at all.
 //!
-//! Not followed: a path inside a `cfg_attr`, a module that a file brought in this way takes from beside itself, and a file that two places
-//! bring in. Such a file is named by where it lies; nextest's list then says that no system built its tests, which is never green.
+//! Not followed: a module that a file brought in this way takes from beside itself. It is named by where it lies, and so is a file that two
+//! places bring in; nextest's list then says that no system built its tests, which is never green. What may run on the user's Mac asks for
+//! all names of a file ([`Mounts::names`]).
 
 use super::new::by_path;
 use crate::git::Git;
@@ -25,7 +26,18 @@ struct Mount {
 impl Mounts {
     /// Those of the whole tree at `rev`. A file with such a line that doesn't parse is left out, and a warning names it.
     pub(super) fn read(git: &Git<'_>, rev: &str) -> Result<Mounts, String> {
-        let ask = ["grep", "-z", "-l", "--full-name", "-F", "-e", "#[path", rev, "--", ":(top)*.rs"];
+        let ask = [
+            "grep",
+            "-z",
+            "-l",
+            "--full-name",
+            "-E",
+            "-e",
+            "path *= *\"[^\"]*\\.rs\"",
+            rev,
+            "--",
+            ":(top)*.rs",
+        ];
         let listed = String::from_utf8(git.bytes_or_none(&ask)?).map_err(|_| "git grep printed a path that is not UTF-8".to_string())?;
         let mut all = Mounts::default();
         for file in listed.split_terminator('\0') {
@@ -86,32 +98,65 @@ impl Mounts {
             .map(|(m, modules)| (m.by.as_str(), modules))
     }
 
+    /// The files that bring `path` in, itself or as part of a folder.
+    pub(super) fn holders(&self, path: &str) -> Vec<&str> {
+        let folders = path.match_indices('/').rev().map(|(at, _)| format!("{}/mod.rs", &path[..at]));
+        let lines = std::iter::once(path.to_string()).chain(folders).find_map(|file| self.0.get(&file));
+        lines.into_iter().flatten().map(|m| m.by.as_str()).collect()
+    }
+
     /// Where the tests of `path` run: the workspace's folder, the test binary's id and the file's module path; `None` for a file that is no
     /// unit or integration test source.
-    pub(super) fn locate(&self, git: &Git<'_>, rev: &str, path: &str) -> Result<Option<(String, String, String)>, String> {
-        let (mut at, mut below, mut seen) = (path, Vec::new(), BTreeSet::from([path]));
-        while let Some((by, modules)) = self.above(at) {
-            if !seen.insert(by) {
-                return Err(format!("{path}: its `#[path]` lines lead back to {by}"));
-            }
-            below.splice(0..0, modules);
-            at = by;
+    pub(super) fn locate(&self, git: &Git<'_>, rev: &str, path: &str) -> Result<Option<Place>, String> {
+        self.place(git, rev, path, &mut BTreeSet::new())
+    }
+
+    fn place(&self, git: &Git<'_>, rev: &str, path: &str, seen: &mut BTreeSet<String>) -> Result<Option<Place>, String> {
+        if !seen.insert(path.to_string()) {
+            return Err(format!("{path}: its `#[path]` lines lead back to it"));
         }
-        let Some((ws, binary, module)) = by_path(git, rev, at)? else {
-            return if at == path { Ok(None) } else { by_path(git, rev, path) };
+        let by_line = match self.above(path) {
+            Some((by, modules)) => self.place(git, rev, by, seen)?.map(|at| below(at, &modules)),
+            None => None,
         };
-        let above = module.split("::").filter(|m| !m.is_empty());
-        let all: Vec<&str> = above.chain(below.iter().map(String::as_str)).collect();
-        Ok(Some((ws, binary, all.join("::"))))
+        Ok(by_line.or(by_path(git, rev, path)?))
+    }
+
+    /// Every place that the tests of `path` may have: where the file lies, and each line that brings it in.
+    pub(super) fn names(&self, git: &Git<'_>, rev: &str, path: &str) -> Result<BTreeSet<Place>, String> {
+        let mut all = BTreeSet::from_iter(by_path(git, rev, path)?);
+        all.extend(self.locate(git, rev, path)?);
+        for m in self.0.get(path).into_iter().flatten() {
+            all.extend(self.locate(git, rev, &m.by)?.map(|at| below(at, &m.modules)));
+        }
+        Ok(all)
     }
 }
 
+/// The workspace's folder, the test binary's id and the module path.
+pub(super) type Place = (String, String, String);
+
+fn below((ws, binary, module): Place, modules: &[String]) -> Place {
+    let above = module.split("::").filter(|m| !m.is_empty());
+    let all: Vec<&str> = above.chain(modules.iter().map(String::as_str)).collect();
+    (ws, binary, all.join("::"))
+}
+
+/// The value of a `path`, also of one that holds only on some systems (`cfg_attr`).
 fn path_of(a: &syn::Attribute) -> Option<String> {
-    let syn::Meta::NameValue(named) = &a.meta else { return None };
-    match &named.value {
-        syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) if named.path.is_ident("path") => Some(s.value()),
+    let of = |m: &syn::Meta| match m {
+        syn::Meta::NameValue(syn::MetaNameValue {
+            path,
+            value: syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }),
+            ..
+        }) if path.is_ident("path") => Some(s.value()),
         _ => None,
+    };
+    if !a.path().is_ident("cfg_attr") {
+        return of(&a.meta);
     }
+    let every = syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated;
+    a.parse_args_with(every).ok()?.iter().skip(1).find_map(of)
 }
 
 #[cfg(test)]
@@ -147,7 +192,7 @@ mod tests {
     fn a_path_counts_from_the_folder_of_the_file_and_of_the_modules_around_the_line() {
         let mut m = Mounts::default();
         let text = "#[path = \"x_tests.rs\"]\nmod tests;\n#[path = \"os/mod.rs\"]\nmod system;\nmod inner {\n    #[path = \"deep.rs\"]\n    mod a;\n}\n\
-                    #[path = \"../../../out.rs\"]\nmod out;\n";
+                    #[path = \"../../../out.rs\"]\nmod out;\n#[cfg_attr(unix, path = \"u.rs\")]\nmod sys;\n";
         m.add("a/src/x.rs", text).unwrap();
         m.add("b/src/lib.rs", text).unwrap();
         assert_eq!(above(&m, "a/src/x_tests.rs"), Some(("a/src/x.rs", "tests".into())));
@@ -156,8 +201,9 @@ mod tests {
         assert_eq!(above(&m, "a/src/os/far/mod.rs"), Some(("a/src/x.rs", "system::far".into())));
         assert_eq!(above(&m, "a/src/x/inner/deep.rs"), Some(("a/src/x.rs", "inner::a".into())));
         assert_eq!(above(&m, "b/src/inner/deep.rs"), Some(("b/src/lib.rs", "inner::a".into())));
+        assert_eq!(above(&m, "a/src/u.rs"), Some(("a/src/x.rs", "sys".into())));
         assert_eq!(above(&m, "a/src/x.rs"), None);
-        assert_eq!(m.0.len(), 6, "a path out of the repository names no file: {m:?}");
+        assert_eq!(m.0.len(), 8, "a path out of the repository names no file: {m:?}");
     }
 
     #[test]
@@ -168,6 +214,11 @@ mod tests {
         }
         assert_eq!(above(&m, "a/tests/common/mod.rs"), None);
         assert_eq!(above(&m, "a/tests/common/deep.rs"), None);
+        for file in ["mod.rs", "deep.rs"] {
+            let holders = m.holders(&format!("a/tests/common/{file}"));
+            assert_eq!(holders, ["a/tests/one.rs", "a/tests/two.rs"], "{file}");
+        }
+        assert!(m.holders("a/tests/one.rs").is_empty());
     }
 
     #[test]

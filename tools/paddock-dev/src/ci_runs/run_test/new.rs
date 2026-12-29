@@ -54,8 +54,8 @@ pub struct NewTest {
     /// `Some`: not one test but all that a macro call makes in the module that `path` names (`module::*`). Their names stand nowhere in the
     /// code, so these are the tests that it does name there, and any other in that module is one of the macro's.
     pub made_beside: Option<Vec<String>>,
-    /// It tests code that deletes or ends things ([`super::clean_up`]).
-    pub clean_up: bool,
+    /// Why it never runs on the user's own Mac ([`super::clean_up`]); `None`: it may.
+    pub off_mac: Option<&'static str>,
 }
 
 /// What makes a test "unchanged": its attributes (a doc comment aside), signature and block as tokens, so a reformatted or recommented
@@ -313,8 +313,8 @@ struct Changed {
     place: (String, String),
     before: Vec<Placed>,
     after: Vec<Placed>,
-    /// Of each of `after`: whether it tests code that deletes or ends things.
-    clean_up: Vec<bool>,
+    /// Of each of `after`: why it never runs on the user's own Mac.
+    off_mac: Vec<Option<&'static str>>,
 }
 
 /// The tests the branch adds between `base` and `head`, and what it leaves out.
@@ -349,8 +349,8 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
                 }
             }
             let acts = !after.is_empty() || !modules.is_empty();
-            let acts = acts && clean_up::by_code(&|p| git.text_at(head, p), &p);
-            let is_clean_up = |module: &str| acts || clean_up::by_name(&p, module);
+            let acts = acts && clean_up::by_code(&mounts, &|p| git.text_at(head, p), &p);
+            let off_mac = |module: &str| clean_up::why(&mounts, &p, module, || acts);
             for (module, (ws, binary, _)) in modules.into_iter().zip(place.iter().cycle()) {
                 let star = if module.is_empty() {
                     "*".to_string()
@@ -364,15 +364,15 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
                     file: p.clone(),
                     on: SYSTEMS.iter().map(|o| o.input()).collect(),
                     made_beside: Some(after.iter().map(|t| t.0.clone()).collect()),
-                    clean_up: is_clean_up(module),
+                    off_mac: off_mac(module),
                 });
             }
             match place {
                 _ if before.is_empty() && after.is_empty() => {}
                 Some((ws, binary, _)) => files.push(Changed {
-                    clean_up: after
+                    off_mac: after
                         .iter()
-                        .map(|t| is_clean_up(t.0.rsplit_once("::").map_or("", |(m, _)| m)))
+                        .map(|t| off_mac(t.0.rsplit_once("::").map_or("", |(m, _)| m)))
                         .collect(),
                     path: p.clone(),
                     place: (ws, binary),
@@ -405,7 +405,7 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
         .collect();
     for (i, f) in files.iter().enumerate() {
         let mut left = 0;
-        for ((path, on, body), clean_up) in f.after.iter().zip(&f.clean_up) {
+        for ((path, on, body), off_mac) in f.after.iter().zip(&f.off_mac) {
             let earlier = f.before.iter().find(|b| b.0 == *path);
             // Unchanged: the same fingerprint and no system added (a `cfg` that rules out fewer brings the test to a new system).
             if earlier.is_some_and(|b| b.2 == *body && on.iter().all(|os| b.1.contains(os))) {
@@ -427,7 +427,7 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
                     file: f.path.clone(),
                     on: on.clone(),
                     made_beside: None,
-                    clean_up: *clean_up,
+                    off_mac: *off_mac,
                 });
             }
         }
@@ -1282,7 +1282,7 @@ pub(super) mod tests {
             file: "ws/a/src/t.rs".into(),
             on: on.to_vec(),
             made_beside: None,
-            clean_up: false,
+            off_mac: None,
         }
     }
 

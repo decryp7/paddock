@@ -31,8 +31,8 @@ pub type Id = (String, String);
 fn kept_off_mac(t: &NewTest) -> Option<Outcome> {
     if !t.is_for(Os::Macos) {
         Some(Outcome::NotForSystem)
-    } else if t.clean_up {
-        Some(Outcome::KeptOff("tests of code that deletes or ends things"))
+    } else if let Some(why) = t.off_mac {
+        Some(Outcome::KeptOff(why))
     } else if t.made_beside.is_some() {
         // The user allows new and changed tests there.
         Some(Outcome::KeptOff("a macro makes them, so which of them are new isn't known"))
@@ -648,7 +648,7 @@ mod tests {
         let (win, mut other) = (new_test("a", "t::win", &["windows"]), new_test("b", "t::o", &ALL));
         other.ws = "other".into();
         let mut del = new_test("a", "disk::clean::x", &ALL);
-        del.clean_up = true;
+        del.off_mac = super::super::clean_up::why(&Default::default(), "a/src/disk.rs", "", || false);
         let tests = [x.clone(), y.clone(), win, other.clone(), del, made("m", &[])];
         let past = |mac: Result<Plan, String>| Past { ci: BTreeMap::new(), mac };
         let first = || plan_mac(&tests, std::iter::empty(), |_| unreachable!());
