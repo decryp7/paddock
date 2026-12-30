@@ -401,7 +401,6 @@ fn an_install_that_failed_is_told_once_and_is_tried_again_without_a_new_download
     assert!(!app.page.shows("updates-why"), "it is told once");
 }
 
-/// Nothing restarts the program for a version that nobody asked for.
 /// What the check finds takes the message away. Somebody who comes back after an hour must still see that the install failed.
 #[gpui::test]
 fn no_automatic_check_runs_before_the_failed_install_was_read(cx: &mut TestAppContext) {
@@ -438,6 +437,7 @@ fn news_takes_the_news_of_an_earlier_run_away(cx: &mut TestAppContext) {
     assert!(main.shows("Something else"));
 }
 
+/// Nothing restarts the program for a version that nobody asked for.
 #[gpui::test]
 fn trying_again_only_offers_a_newer_version_than_the_one_that_failed(cx: &mut TestAppContext) {
     let app = cancelled(cx);
