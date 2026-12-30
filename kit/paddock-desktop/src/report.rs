@@ -70,11 +70,11 @@ impl SavePicker for Place {
 /// Lets the program make reports of itself, with what `more` adds. The writing is one of its `jobs`.
 pub fn start(app: AppInfo, dirs: AppDirs, more: impl FnOnce(Setup) -> Setup, jobs: Arc<JobRegistry>, cx: &mut App) {
     let place = Place::default();
-    let mut setup = more(Setup::new(app.clone(), dirs)).picker(Arc::new(place.clone()));
+    let mut setup = more(Setup::new(app.clone(), dirs));
     if let Some(log) = Program::get(cx).and_then(|p| p.log.clone()) {
         setup = setup.log(log);
     }
-    let diag = Arc::new(Diagnostics::new(setup, None));
+    let diag = Arc::new(Diagnostics::new(setup, Some(Arc::new(place.clone()))));
     cx.set_global(Reports { app, diag, place, jobs });
 }
 
