@@ -1,3 +1,4 @@
+# Since the web window went (roadmap 1706) no check reads this file: it is kept as the list of what the GPUI version has to do again.
 # Pitwall's features register (ADR 0052 §1.4, check C85, report-only for now; `conformance/src/checks/C85-features-register.mjs` says what the keys mean).
 #
 # Amended 2026-11-12 (user, cut review): every `owed_until` is `pitwall-v1.2.0` (it was `pitwall-v1.1.0`); 1.1's test kit is one tauri-driver
