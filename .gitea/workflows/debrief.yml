@@ -74,7 +74,6 @@ jobs:
     name: run page
     needs: [plan, rust-lint, rust-test, rust-test-macos, plugin-sdk, licences, nightly-mark]
     if: ${{ always() && ((needs.plan.outputs.rerun_jobs || '["run-page"]') != '[]' || needs.plan.result != 'success') }}
-    continue-on-error: true
     permissions:
       contents: read
       actions: read

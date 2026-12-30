@@ -27,7 +27,6 @@ jobs:
     name: run page
     needs: [push_to_registry]
     if: always()
-    continue-on-error: true
     permissions:
       contents: read
       actions: read
