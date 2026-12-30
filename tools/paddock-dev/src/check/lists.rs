@@ -46,10 +46,19 @@ pub const REGENERATE: &str = "./dev check lists";
 const PADDOCK_DEV: &str = "tools/paddock-dev";
 
 /// The ids of the JavaScript check modules: the file names `C<n>-*.mjs` of [`JS_CHECKS`] (names only; `index.mjs` and other files are
-/// not modules). Sorted.
+/// not modules). Sorted. Without that folder there is none, but only where the contract names no check of it any more.
 pub fn js_module_ids(root: &Path) -> Result<BTreeSet<String>, String> {
     let dir = root.join(JS_CHECKS);
-    let modules = crate::look::listing(&dir).map_err(|e| format!("cannot read {JS_CHECKS}: {e}"))?;
+    let modules = match there(crate::look::listing(&dir)) {
+        There::Yes(modules) => modules,
+        There::No if asks_javascript(root)? => {
+            return Err(format!(
+                "{JS_CHECKS} is not there, although `conformance.only` of {CONTRACT} still names checks of it"
+            ));
+        }
+        There::No => return Ok(BTreeSet::new()),
+        There::NotKnown(e) => return Err(format!("cannot read {JS_CHECKS}: {e}")),
+    };
     let mut out = BTreeSet::new();
     for entry in modules {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -60,6 +69,13 @@ pub fn js_module_ids(root: &Path) -> Result<BTreeSet<String>, String> {
         }
     }
     Ok(out)
+}
+
+/// Whether the contract at `root` gives the JavaScript host a check to run; only an empty list says no.
+fn asks_javascript(root: &Path) -> Result<bool, String> {
+    let text = std::fs::read_to_string(root.join(CONTRACT)).map_err(|e| format!("cannot read {CONTRACT}: {e}"))?;
+    let json = crate::ci_run::contract::parse(CONTRACT, &text)?;
+    Ok(json["conformance"]["only"].as_array().is_none_or(|only| !only.is_empty()))
 }
 
 /// The numeric part of a check id (`C183` is 183), for id order.
