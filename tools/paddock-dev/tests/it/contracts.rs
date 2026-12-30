@@ -1052,7 +1052,7 @@ const NOT_SHIPPED: [(&str, &str); 14] = [
     ("debrief-example-transform", "an example for people who write a plugin"),
     (
         "cargo-debrief-plugin",
-        "the job for the plugin SDK installs it, which builds it alone",
+        "for people who write a plugin; the plugin SDK job installs it, which builds it alone, on Linux",
     ),
     ("xtask", "the tool of the people who build Debrief"),
 ];
@@ -1060,7 +1060,7 @@ const NOT_SHIPPED: [(&str, &str); 14] = [
 /// The packages that `lines` check alone. A command with several packages counts for none of them: cargo adds up the features of all, so
 /// one can hide what another lacks (roadmap 1706).
 fn checked_alone<'a>(lines: impl IntoIterator<Item = &'a str>) -> BTreeSet<&'a str> {
-    let one = Regex::new(r"(?:^|-- )cargo check --locked (?:--lib )?--bins -p ([\w-]+)$").unwrap();
+    let one = Regex::new(r"^(?:[^#].*-- )?cargo check --locked (?:--lib )?--bins -p ([\w-]+)$").unwrap();
     let found = lines.into_iter().filter_map(|l| one.captures(l.trim()));
     found.map(|c| c.get(1).unwrap().as_str()).collect()
 }
@@ -1080,11 +1080,13 @@ fn graph_every_program_of_an_app_has_a_check_of_its_own_on_every_system() {
     let (mut programs, mut missing) = (BTreeSet::new(), Vec::new());
     for (app, answer) in apps.iter().zip(answers) {
         let targets = paddock_repo_graph::parse_targets(&answer.unwrap(), &root.display().to_string()).unwrap();
-        let of_app: BTreeSet<String> = targets
+        let mut of_app: BTreeSet<String> = targets
             .into_iter()
             .filter(|t| t.kinds.iter().any(|k| k == "bin"))
             .map(|t| t.package)
             .collect();
+        // The app itself, which has only a library until its GPUI version.
+        of_app.insert(format!("{app}-app"));
         let contract = json(&format!("apps/{app}/paddock.ci.json"));
         // Debrief's checks are steps of its own workflow. It has no job on Windows yet.
         let lists = if *app == "debrief" {
@@ -1132,6 +1134,8 @@ fn a_check_of_several_packages_counts_for_none_of_them() {
         "cargo check --locked --lib --bins -p a -p b",
         "cargo check --locked --lib -p a",
         "cargo test -p a",
+        "# ../../dev ci step -- cargo check --locked --bins -p a",
+        "# cargo check --locked --bins -p a",
     ] {
         assert!(of(other).is_empty(), "{other}");
     }
