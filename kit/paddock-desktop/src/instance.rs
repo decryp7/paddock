@@ -125,10 +125,9 @@ fn serve(lock: HeldLock, card: &Path, sockets: &Path, build: &str) -> Result<Fir
         let gone = |_| RemoteError::new(codes::BUSY, "the program ends");
         tell.unbounded_send(asked).map_err(gone)
     });
-    let config = ServerConfig {
-        socket_dir: Some(sockets.to_owned()),
-        ..ServerConfig::new(card, build)
-    };
+    // Set afterwards: with paddock-ipc's test support the rest holds a private field, which `..` can't fill in from here.
+    let mut config = ServerConfig::new(card, build);
+    config.socket_dir = Some(sockets.to_owned());
     let held = Held {
         _server: LinkServer::start(config, Arc::new(take))?,
         _lock: lock,
