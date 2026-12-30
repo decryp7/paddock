@@ -762,7 +762,7 @@ fn open_store_project_in_job<R: Runtime>(
     };
     apply_window_profile(state, profile)?;
     state.set_profile_doc(doc.clone());
-    state.engine.replace(store, StoreKind::Project);
+    state.engine.replace(store, StoreKind::Project)?;
     state.set_loaded(true);
     let captures = crate::services::project::captures(&ui);
     crate::paths::grant_read_all(app, state.label(), &captures, crate::paths::GrantSource::Output);
@@ -835,6 +835,8 @@ pub(crate) fn open_project_file_in_job<R: Runtime>(
             // A crash of the reopening is a failure to reopen, not of the job: the files are imported again.
             match tauri::async_runtime::block_on(crate::sync::blocking("reopening the session", reopen)) {
                 Ok(_) => true,
+                // The window was closed meanwhile: nobody waits for its files either.
+                Err(e) if e.code == crate::ErrorCode::Cancelled => return Err(e),
                 Err(e) => {
                     log::warn!("the session's store could not be reopened ({e}); importing its files again");
                     false
@@ -1425,8 +1427,12 @@ mod tests {
         (app, session, file, dir, total)
     }
 
-    /// Opens the session file in a new window `label`.
+    /// Opens the session file in the window `label`.
     fn reopen(app: &tauri::App<MockRuntime>, label: &str, file: PathBuf) -> OpenedProject {
+        try_reopen(app, label, file).unwrap()
+    }
+
+    fn try_reopen(app: &tauri::App<MockRuntime>, label: &str, file: PathBuf) -> CmdResult<OpenedProject> {
         let w = crate::windows::CurrentWindow::of(app.handle(), label).unwrap();
         open_project_file_in_job(
             app.handle(),
@@ -1437,7 +1443,6 @@ mod tests {
             file,
             String::new(),
         )
-        .unwrap()
     }
 
     // The two cases were one test of three imports in a row, stopped at 92.5 s on the loaded CI Mac (run 8061: the import 29.6 s,
@@ -1450,6 +1455,24 @@ mod tests {
         let opened = reopen(&app, "w-2", file);
         assert_eq!(opened.summary.total, total);
         assert_eq!(opened.ui["zoom"], 1);
+    }
+
+    /// The job that rebuilds the names can outlive the window's store: it opens no other one.
+    #[test]
+    fn a_names_job_opens_no_store_after_the_window_closed_its_own() {
+        let (app, ..) = a_saved_session();
+        let w = crate::windows::CurrentWindow::of(app.handle(), "main").unwrap();
+        w.engine.shutdown(true);
+        crate::names::schedule_rebuild(app.handle(), "main");
+        let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+        for id in jobs.find_active(|j| j.kind == crate::jobs::JobKind::Names) {
+            assert_eq!(
+                jobs.wait_end(id).state,
+                crate::jobs::JobState::Cancelled,
+                "the window closed: no failure"
+            );
+        }
+        assert!(w.engine.opened().is_none(), "the names job opened a new store");
     }
 
     /// Its store gone, the session imports its files again.
@@ -1505,6 +1528,23 @@ mod tests {
         open(&app, "w-2", &other.to_string_lossy()).unwrap();
         assert_ne!(w.engine.opened().unwrap().store_dir(), store, "the other project is open");
         assert!(store.try_exists().unwrap(), "a session of the main instance names it");
+    }
+
+    /// Debrief quits while a session is still opening: its store is let go of, and nothing is imported in its place. The folder
+    /// stays, because the session names it.
+    #[test]
+    fn a_session_that_opens_while_debrief_quits_keeps_its_store() {
+        let (app, session, file, dir, _) = a_saved_session();
+        let windows = app.state::<Windows>();
+        windows.get_or_create("main").unwrap().shutdown(true);
+        let scope = crate::lifecycle::InstanceScope::Main;
+        let life = crate::lifecycle::Lifecycle::begin_with(Some(dir.0.join("data")), true, scope, 1, &|_| crate::lifecycle::Look::Gone);
+        assert!(app.manage(life), "the only Lifecycle of this app");
+        windows.get_or_create("w-2").unwrap().shutdown(true);
+        let ended = try_reopen(&app, "w-2", file).err().map(|e| e.code);
+        assert_eq!(ended, Some(crate::ErrorCode::Cancelled));
+        assert!(windows.get_or_create("w-2").unwrap().engine.opened().is_none());
+        assert!(PathBuf::from(session.store.unwrap()).try_exists().unwrap(), "the session names it");
     }
 
     /// In the main instance a reopened store goes with its window. (One that a window made itself: `engine::tests`.)

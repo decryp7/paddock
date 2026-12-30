@@ -205,6 +205,31 @@ struct Current {
     kind: StoreKind,
 }
 
+/// What a window has of a store. One value under one lock, so no store can come in between a check and the closing.
+#[derive(Default)]
+enum Slot {
+    /// None yet: the first use makes one.
+    #[default]
+    Unused,
+    Open(Current),
+    /// The window was closed, or Debrief quits: final. A job that comes late gets [`window_closed`], never a new store.
+    Closed,
+}
+
+impl Slot {
+    fn open(&self) -> Option<&Current> {
+        match self {
+            Slot::Open(c) => Some(c),
+            Slot::Unused | Slot::Closed => None,
+        }
+    }
+}
+
+/// The answer to whoever asks a closed window for its store: an end like a cancel, no failure.
+fn window_closed() -> CmdError {
+    CmdError::new(crate::ErrorCode::Cancelled, "this window was closed")
+}
+
 /// One window's store: opened (created) on first use in the window's scratch folder; replaced when a project
 /// opens. Holding the slot's lock never spans a store call: commands clone the store and call it outside.
 pub(crate) struct Engine {
@@ -212,7 +237,7 @@ pub(crate) struct Engine {
     /// Where scratch stores of this window are made (`<data>/stores`).
     root: PathBuf,
     label: String,
-    current: RwLock<Option<Current>>,
+    current: RwLock<Slot>,
     /// The profile a new store starts with (the window's).
     profile: Mutex<Profile>,
     /// The parser library every store of the window reads with (ADR 0026; the app's, shared by all windows).
@@ -263,14 +288,17 @@ impl Engine {
         self.tagged_store().map(|(_, store)| store)
     }
 
-    /// The window's store with its identity ([`StoreId`]): what a job tied to one store keeps to notice a replacement.
+    /// The window's store with its identity ([`StoreId`]): what a job tied to one store keeps to notice a replacement. An error
+    /// that is a cancel ([`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled)) once the window is closed.
     pub(crate) fn tagged_store(&self) -> CmdResult<(StoreId, SharedStore)> {
-        if let Some(c) = crate::sync::read(&self.current).as_ref() {
+        if let Some(c) = crate::sync::read(&self.current).open() {
             return Ok((c.id, c.store.clone()));
         }
         let mut slot = crate::sync::write(&self.current);
-        if let Some(c) = slot.as_ref() {
-            return Ok((c.id, c.store.clone()));
+        match &*slot {
+            Slot::Open(c) => return Ok((c.id, c.store.clone())),
+            Slot::Closed => return Err(window_closed()),
+            Slot::Unused => {}
         }
         let dir = self.scratch_dir();
         let profile = crate::sync::lock(&self.profile).clone();
@@ -278,7 +306,7 @@ impl Engine {
         self.hand_parsers(store.as_ref());
         self.new_ordering_episode();
         let id = StoreId::next();
-        *slot = Some(Current {
+        *slot = Slot::Open(Current {
             id,
             store: store.clone(),
             kind: OwnStore::made_here(&dir).map_or(StoreKind::Project, StoreKind::Scratch),
@@ -322,18 +350,18 @@ impl Engine {
 
     /// The store if one is open (no worker start): for cheap questions such as "is anything loaded".
     pub(crate) fn opened(&self) -> Option<SharedStore> {
-        crate::sync::read(&self.current).as_ref().map(|c| c.store.clone())
+        crate::sync::read(&self.current).open().map(|c| c.store.clone())
     }
 
     /// The identity of the open store, if one is open (no worker start, nothing created): for a key that must not open a store.
     pub(crate) fn opened_id(&self) -> Option<StoreId> {
-        crate::sync::read(&self.current).as_ref().map(|c| c.id)
+        crate::sync::read(&self.current).open().map(|c| c.id)
     }
 
     /// What the store's folder is (`None` before the first use).
     #[cfg(test)]
     pub(crate) fn kind(&self) -> Option<StoreKind> {
-        crate::sync::read(&self.current).as_ref().map(|c| c.kind.clone())
+        crate::sync::read(&self.current).open().map(|c| c.kind.clone())
     }
 
     /// A new folder's path. One that is there already is an earlier process's with the same number, and a session may name it.
@@ -354,22 +382,35 @@ impl Engine {
     }
 
     /// Makes `store` the window's store; the one before is closed (and its scratch folder deleted).
-    pub(crate) fn replace(&self, store: SharedStore, kind: StoreKind) {
+    /// An error like [`Engine::tagged_store`]'s when the window was closed meanwhile: the store is closed then, and its folder stays,
+    /// because a saved session may name it (a start removes it when none does).
+    pub(crate) fn replace(&self, store: SharedStore, kind: StoreKind) -> CmdResult<()> {
         self.hand_parsers(store.as_ref());
         self.new_ordering_episode();
         let dir = store.store_dir();
-        let previous = crate::sync::write(&self.current).replace(Current {
+        let next = Slot::Open(Current {
             id: StoreId::next(),
-            store,
+            store: store.clone(),
             kind,
         });
-        if let Some(mut p) = previous {
+        let previous = {
+            let mut slot = crate::sync::write(&self.current);
+            (!matches!(*slot, Slot::Closed)).then(|| std::mem::replace(&mut *slot, next))
+        };
+        let Some(previous) = previous else {
+            store.close();
+            return Err(window_closed());
+        };
+        // Else a store that is let go of below would still be held here.
+        drop(store);
+        if let Slot::Open(mut p) = previous {
             if p.store.store_dir() == dir {
                 // The same store opened again (a session of this run): its folder belongs to the new one.
                 p.kind = StoreKind::Project;
             }
             retire(p);
         }
+        Ok(())
     }
 
     /// Whether the store worker restarted since the last call (it reopened the store; an ordering it was running is
@@ -383,7 +424,7 @@ impl Engine {
     pub(crate) fn reopen(&self, dir: &Path, kind: StoreKind) -> CmdResult<SharedStore> {
         let profile = crate::sync::lock(&self.profile).clone();
         let store = self.host.open(dir, &profile).map_err(|e| unavailable(&e))?;
-        self.replace(store.clone(), kind);
+        self.replace(store.clone(), kind)?;
         Ok(store)
     }
 
@@ -415,7 +456,8 @@ impl Engine {
     /// Closes the store (the window closed). A scratch folder is deleted unless Debrief is quitting (then the
     /// session restores it).
     pub(crate) fn shutdown(&self, keep: bool) {
-        if let Some(c) = crate::sync::write(&self.current).take() {
+        let last = std::mem::replace(&mut *crate::sync::write(&self.current), Slot::Closed);
+        if let Slot::Open(c) = last {
             if keep {
                 c.store.close();
             } else {
@@ -671,7 +713,7 @@ mod tests {
         assert_eq!(first_id, again_id, "the same store keeps its identity");
         assert!(Arc::ptr_eq(&first, &again));
         let second = engine.host().create(&engine.unpack_root(), &engine.profile()).unwrap();
-        engine.replace(second.clone(), StoreKind::Project);
+        engine.replace(second.clone(), StoreKind::Project).unwrap();
         let (second_id, current) = engine.tagged_store().unwrap();
         assert_ne!(second_id, first_id, "another store, another identity");
         assert!(Arc::ptr_eq(&current, &second), "the window holds the store it was given");
@@ -697,6 +739,40 @@ mod tests {
         assert!(dir.try_exists().unwrap(), "the window has it open");
         engine.shutdown(false);
         assert!(!dir.try_exists().unwrap(), "it goes with the window");
+    }
+
+    /// A job that outlives its window asks for the store once more: a new one would stay open, with its folder.
+    #[test]
+    fn a_closed_window_opens_no_new_store() {
+        let t = crate::test_support::TempDir::new("engine-closed");
+        let root = t.0.join("stores");
+        for keep in [true, false] {
+            let engine = Engine::new(local::host(), root.clone(), "main", Profile::default_profile());
+            engine.shutdown(keep);
+            let refused = engine.store().err().map(|e| (e.code, e.message));
+            assert_eq!(
+                refused,
+                Some((ErrorCode::Cancelled, "this window was closed".into())),
+                "keep {keep}"
+            );
+            assert!(engine.opened().is_none(), "keep {keep}");
+        }
+        assert!(!root.try_exists().unwrap(), "no folder was made");
+    }
+
+    /// A project that finished opening after its window closed: nobody would close its store any more, and its folder is not this
+    /// window's to delete.
+    #[test]
+    fn a_closed_window_keeps_no_store_that_comes_late() {
+        let t = crate::test_support::TempDir::new("engine-late");
+        let engine = Engine::new(local::host(), t.0.join("stores"), "main", Profile::default_profile());
+        engine.shutdown(true);
+        let late = t.0.join("stores").join(format!("main-{}-0", std::process::id()));
+        let store = local::host().create(&late, &Profile::default_profile()).unwrap();
+        let refused = engine.replace(store, StoreKind::Scratch(OwnStore::made_here(&late).unwrap()));
+        assert_eq!(refused.unwrap_err().code, ErrorCode::Cancelled);
+        assert!(engine.opened().is_none(), "the store was let go of");
+        assert!(late.try_exists().unwrap(), "its folder stays: a session may name it");
     }
 
     /// The number of a process comes back: a store of an earlier process with the same number may still be needed.
@@ -793,7 +869,7 @@ mod tests {
         let other = local::host().create(&root.join("other"), &Profile::default_profile()).unwrap();
         // An ordering left to the user belongs to the store it was about: the next store starts a new episode.
         *crate::sync::lock(&engine.ordering) = crate::ordering::State::LeftToUser;
-        engine.replace(other, StoreKind::Project);
+        engine.replace(other, StoreKind::Project).unwrap();
         assert_eq!(*crate::sync::lock(&engine.ordering), crate::ordering::State::Ready);
         assert_eq!(engine.kind(), Some(StoreKind::Project));
         assert!(!first.exists(), "the scratch folder was removed");

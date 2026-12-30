@@ -397,9 +397,7 @@ impl Lifecycle {
     fn save_session(&self, label: &str, project: &ProjectFile) -> anyhow::Result<()> {
         let Some(sessions) = &self.sessions else { return Ok(()) };
         sessions.save(label, project)?;
-        if self.scope == InstanceScope::Main {
-            sessions.drop_taken_over(project);
-        }
+        sessions.drop_taken_over(project);
         Ok(())
     }
 

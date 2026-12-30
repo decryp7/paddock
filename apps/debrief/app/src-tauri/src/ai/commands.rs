@@ -51,8 +51,13 @@ impl StoreAccess for WindowStore {
         match self.0.engine.store() {
             Ok(store) => f(store.as_ref()),
             Err(e) => {
-                // The store cannot start: the assistant sees no events (and says so) instead of failing the turn.
-                log::warn!("the AI sees no events: {}", e.message);
+                // The window was closed, or the store cannot start: the assistant sees no events (and says so) instead of failing the turn.
+                let level = if e.code == crate::ErrorCode::Cancelled {
+                    log::Level::Info
+                } else {
+                    log::Level::Warn
+                };
+                log::log!(level, "the AI sees no events: {}", e.message);
                 let empty = debrief_core::Workspace::new(debrief_core::Profile::default_profile())
                     .map(debrief_core::workspace::WorkspaceStore::new);
                 if let Ok(empty) = empty {
