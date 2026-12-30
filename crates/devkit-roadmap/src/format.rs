@@ -135,7 +135,7 @@ pub(crate) fn unreadable(file: &str, text: &str, e: &toml::de::Error) -> Problem
 }
 
 /// The 1-based line byte `at` is on.
-fn line_of(text: &str, at: usize) -> usize {
+pub(crate) fn line_of(text: &str, at: usize) -> usize {
     1 + text
         .as_bytes()
         .iter()
@@ -145,7 +145,7 @@ fn line_of(text: &str, at: usize) -> usize {
 }
 
 /// The line of the first comment that is not [`HEAD`]. `text` is valid TOML, so only strings need care.
-fn foreign_comment(text: &str) -> Option<usize> {
+pub(crate) fn foreign_comment(text: &str) -> Option<usize> {
     let own = text
         .split_inclusive('\n')
         .next()

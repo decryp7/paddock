@@ -703,6 +703,16 @@ fn proof(landing: &Landing) -> String {
     format!("{} landed as {}{run}", landing.branch, landing.commit)
 }
 
+/// The branch and the commit of each landing in `evidence`, as [`proof`] writes them.
+pub(crate) fn landed_as(evidence: &str) -> impl Iterator<Item = (&str, &str)> {
+    evidence.split("; ").filter_map(|part| {
+        let (branch, rest) = part.trim().split_once(" landed as ")?;
+        let commit = rest.split(", ").next()?.trim();
+        let is_branch = !branch.is_empty() && !branch.contains(char::is_whitespace);
+        (is_branch && is_commit(commit)).then_some((branch, commit))
+    })
+}
+
 fn named(entries: &[&Entry]) -> String {
     let each: Vec<String> = entries
         .iter()

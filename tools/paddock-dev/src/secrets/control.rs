@@ -16,6 +16,23 @@ pub(super) fn planted() -> String {
     format!("token = \"{}\"\n", planted_value())
 }
 
+/// Texts with the value that a program could take for something else than text, by how they begin, by what stands further in or by name.
+/// In the order of their names.
+pub(super) fn like_other_files() -> Vec<(&'static str, String)> {
+    let value = planted();
+    let at = |place: usize, mark: &str| format!("{}\n{mark}\n{value}", "-".repeat(place - 1));
+    vec![
+        ("begins-a.txt", format!("SQLite keeps the page cache.\n{value}")),
+        ("begins-b.txt", format!("%PDF is how it begins.\n{value}")),
+        ("begins-c.txt", format!("MZ is how it begins.\n{value}")),
+        ("further-a.txt", at(128, "DICM")),
+        ("further-b.txt", at(257, "ustar")),
+        ("further-c.txt", at(32769, "CD001")),
+        ("name.gz.txt", value.clone()),
+        ("name.zip", value.clone()),
+    ]
+}
+
 /// The control's repository.
 struct Own<'a>(&'a Path);
 
@@ -90,7 +107,10 @@ pub fn control(root: &Path, env: &HashMap<String, String>) -> Result<String, Str
     std::fs::create_dir_all(own.0.join(ACTION).parent().unwrap_or(own.0)).map_err(|e| e.to_string())?;
     let value = planted();
     let value = value.as_str();
+    let others = like_other_files();
+    let others: Vec<(&str, &str)> = others.iter().map(|(name, text)| (*name, text.as_str())).collect();
     // The first commit, which has no parent, holds a value too.
+    own.commit(&others)?;
     own.commit(&[
         ("plain.txt", value),
         (ACTION, action.as_str()),
@@ -113,9 +133,11 @@ pub fn control(root: &Path, env: &HashMap<String, String>) -> Result<String, Str
     }
     // To the exit code, on the path of the command: a search that finds and a command that ends well would be a green job with a secret.
     let in_the_tree = found(&own.search(true, None, &env)?, false)?;
-    if in_the_tree != BTreeSet::from(["plain.txt".to_string()]) {
+    let of_others = || others.iter().map(|(name, _)| name.to_string());
+    let in_all: BTreeSet<String> = of_others().chain(["plain.txt".to_string()]).collect();
+    if in_the_tree != in_all {
         return Err(format!(
-            "the control's planted value is not found in the tree, but in {in_the_tree:?}"
+            "the control planted a value in the files {in_all:?}, and the search of the tree found the ones in {in_the_tree:?}"
         ));
     }
     // Settings of a user or a clone that change what git shows, and files that git or gitleaks takes for something else than text.
@@ -183,7 +205,8 @@ pub fn control(root: &Path, env: &HashMap<String, String>) -> Result<String, Str
     replace("HEAD:plain.txt", "HEAD:.gitattributes")?;
     replace(&three, "HEAD~1")?;
     let in_commits = found(&own.search(false, Some("HEAD"), &env)?, true)?;
-    if in_commits != planted.map(str::to_string).into() {
+    let planted: BTreeSet<String> = of_others().chain(planted.map(str::to_string)).collect();
+    if in_commits != planted {
         return Err(format!(
             "the control planted a value in the commits of {planted:?}, and the search found the ones in {in_commits:?}"
         ));

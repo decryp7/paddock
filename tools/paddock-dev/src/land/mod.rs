@@ -41,6 +41,7 @@
 //! start and an end event with one id and UTC times ([`events`], ER-27).
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+pub mod conflicts;
 pub mod events;
 pub mod preflight;
 pub mod real;
@@ -499,6 +500,8 @@ pub enum Ended {
         branch: String,
         /// The landed commit, main's new tip.
         sha: String,
+        /// Where main was before.
+        onto: String,
         /// The counting run.
         run: u64,
         /// Whether this landing merged main into the branch.
@@ -1180,6 +1183,7 @@ fn land_inner(
         return Ok(Ended::Landed {
             branch: branch.to_string(),
             sha: head,
+            onto: now,
             run,
             merged: merged_any,
             notes,

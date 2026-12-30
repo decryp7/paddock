@@ -74,6 +74,18 @@ impl RunInfo {
     }
 }
 
+/// A workflow of a repository's main branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Workflow {
+    /// Its file, without the folder.
+    pub file: String,
+    /// Whether it runs: somebody can switch it off.
+    pub active: bool,
+}
+
+/// The most runs on one page of the run list.
+pub const RUNS_A_PAGE: usize = 50;
+
 /// One page of the run list, newest first.
 pub struct RunsPage {
     /// The runs of the page.
@@ -604,6 +616,54 @@ impl<'a> Client<'a> {
         Ok(v.and_then(|v| v["commit"]["id"].as_str().filter(|s| !s.is_empty()).map(str::to_string)))
     }
 
+    /// The files of the workflows that the main branch has now. A list that is missing or not whole is an error: old runs of a workflow that
+    /// is gone stay in the list of runs, and only this one tells them apart.
+    pub fn workflows(&mut self) -> Result<Vec<Workflow>, String> {
+        let url = format!("{}/workflows", self.api());
+        let body = self.retry(|c| c.http.get_json(&url, &c.token))?;
+        let body = body.ok_or("the server shows no list of workflows here: a wrong repository name, or a token without access to it")?;
+        let listed = body["workflows"]
+            .as_array()
+            .ok_or("the server's list of workflows cannot be read")?;
+        let of = |w: &Value| {
+            Some(Workflow {
+                file: w["path"].as_str()?.rsplit('/').next()?.to_string(),
+                active: w["state"].as_str()? == "active",
+            })
+        };
+        let files: Vec<Workflow> = listed.iter().filter_map(of).collect();
+        match body["total_count"].as_u64() {
+            Some(all) if all == files.len() as u64 => Ok(files),
+            all => Err(format!(
+                "the server's list of workflows names {} of {}",
+                files.len(),
+                all.map_or("an unknown number".into(), |n| n.to_string())
+            )),
+        }
+    }
+
+    /// Whether the repository of the run `id` is private, in the server's own words. Every other answer is an error, one without the word
+    /// and one about another repository too: whoever asks is about to send something there.
+    pub fn run_is_private(&mut self, id: u64) -> Result<bool, String> {
+        let url = format!("{}/runs/{id}", self.api());
+        let run = self.retry(|c| c.http.get_json(&url, &c.token))?;
+        let run = run.ok_or_else(|| format!("the server shows no run {id} in {}", self.repo))?;
+        let of = &run["repository"];
+        match of["full_name"].as_str() {
+            Some(name) if name.eq_ignore_ascii_case(&self.repo) => {}
+            name => {
+                return Err(format!(
+                    "the server says run {id} is of {}, not of {}",
+                    name.unwrap_or("a repository it does not name"),
+                    self.repo
+                ));
+            }
+        }
+        of["private"]
+            .as_bool()
+            .ok_or_else(|| format!("the server does not say whether {} is private", self.repo))
+    }
+
     /// The parents of a commit (`GET .../git/commits/<sha>`), first parent first; `Ok(None)` when the server has no such commit (404).
     pub fn commit_parents(&mut self, sha: &str) -> Result<Option<Vec<String>>, String> {
         let url = self.commit_url(sha);
@@ -657,7 +717,7 @@ impl<'a> Client<'a> {
     /// is missing is an error, as in [`Client::runs_page`].
     pub fn runs_page_where(&mut self, page: u32, query: &str) -> Result<RunsPage, String> {
         let query = if query.is_empty() { String::new() } else { format!("{query}&") };
-        let url = format!("{}/runs?{query}limit=50&page={page}", self.api());
+        let url = format!("{}/runs?{query}limit={RUNS_A_PAGE}&page={page}", self.api());
         // The list of a repository is there, however short: a missing one is a wrong name or a token without access, not "no runs" (ER-33).
         let body = self.retry(|c| c.http.get_json(&url, &c.token))?;
         let body = body.ok_or("the server shows no list of runs here: a wrong repository name, or a token without access to it")?;
@@ -668,7 +728,7 @@ impl<'a> Client<'a> {
     /// missing one. A bulk read, so its request count is `pages.len()`, whatever the server's latency.
     pub fn runs_pages(&mut self, pages: &[u32]) -> Vec<Result<RunsPage, String>> {
         let api = self.api();
-        let urls: Vec<String> = pages.iter().map(|p| format!("{api}/runs?limit=50&page={p}")).collect();
+        let urls: Vec<String> = pages.iter().map(|p| format!("{api}/runs?limit={RUNS_A_PAGE}&page={p}")).collect();
         self.http
             .get_json_many(&urls, &self.token)
             .into_iter()

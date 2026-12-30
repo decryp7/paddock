@@ -90,3 +90,22 @@ open entry that names the file (or the entry) and has that day as `due` silences
 Edit the files with any editor. The next command checks the whole of them, commits the edit by itself and says which entries changed. If
 something is wrong it names file, line and next step and writes nothing; the views show the last committed version until it is corrected.
 A number never disappears: an entry nobody wants gets the state `dropped`.
+
+## What the board reads
+
+- **The commits.** A command commits its change as `chore(roadmap): <what>`. The board reads them to say how long the steps of
+  landed work took: `start <number or branch>`, `hand back <number>`, `cleared <number>`, `back <number>` and `put back <number>`. When one
+  is missing, the steps of that entry are "not known". `edit <number> to <state>` says that work was set aside: then its steps are "not known"
+  too. `edit <number>, state kept` says that it was not. `hand edit: <number> (<fields>)` with `state` among them makes them "not known" as well. Older commits say only `edit <number>`: such a commit in front of a start or of `done`
+  leaves the steps "not known". `the end of a landing` and `close what landed` close an entry that somebody works on. Whoever changes these
+  words changes `landing_times.rs` with them.
+- **The proof.** `<branch> landed as <commit>[, run <run>]` in `evidence` makes an entry one that landed. Other proofs may stand before and
+  behind it, with `; ` between them. Two landings make the steps "not known".
+- **Finished entries.** For 60 days after its end an entry is a card, then it is one line with a link to its file. When the page would be over
+  its limit the days become fewer, by halves, and the page says so. An open entry always stands there whole.
+
+## The merges of the landings
+
+`roadmap-landings.toml` stands beside the entries; it may be missing. A landing adds one `[[merge]]` with `branch`, `commit` (7 to 64 hex
+digits) and `conflicts`, the list of the files in which both sides had changed the same lines, or `not_known`, why nobody knows them. The
+oldest stands first, the newest 500 stay. A fault in this file stops no command: the board and the landing say it, with its line.

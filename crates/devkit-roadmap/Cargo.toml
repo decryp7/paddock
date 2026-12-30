@@ -26,6 +26,9 @@ toml = "0.9"
 paddock-testkit = { workspace = true }
 # A run that was ended without anybody knowing whether it had stopped.
 paddock-proc = { workspace = true, features = ["test-support"] }
+# The hash of the board's script, compared with the one in its code.
+sha2 = "0.10"
+base64 = "0.22"
 tempfile = "3"
 
 [package.metadata.paddock]

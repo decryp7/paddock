@@ -1044,6 +1044,25 @@ fn a_main_that_moved_while_the_branch_was_tested_is_merged_and_tested_again() {
     assert_eq!(f.calls.iter().filter(|c| c.starts_with("push-main")).count(), 1);
 }
 
+/// The commits that a landing brought begin where main was right before the push. Main may have moved to a commit that the head holds
+/// already (one branch lay under the other): then its commits are that landing's, not this one's.
+#[test]
+fn a_landing_says_where_main_was_right_before_it() {
+    let onto = |mains: &[&str]| {
+        let mut f = Fake {
+            mains: mains.iter().map(|m| m.to_string()).collect(),
+            ..Fake::default()
+        };
+        f.holds.push((HEAD.into(), MAIN2.into()));
+        match land(&mut f) {
+            Ended::Landed { onto, sha, .. } => (onto, sha),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(onto(&[MAIN]), (MAIN.into(), HEAD.into()));
+    assert_eq!(onto(&[MAIN, MAIN2]), (MAIN2.into(), HEAD.into()));
+}
+
 #[test]
 fn a_dispatched_run_the_reader_still_cannot_find_is_not_measured_and_never_dispatched_twice() {
     let mut f = Fake {

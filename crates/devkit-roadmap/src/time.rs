@@ -51,6 +51,34 @@ impl Now {
         })
     }
 
+    /// `at` for a person: a moment to the minute by the clock of this `now`, a day as it is.
+    pub(crate) fn shown(&self, at: &Datetime) -> String {
+        match moment(at) {
+            Some(secs) => self.minute(secs),
+            None => at.to_string(),
+        }
+    }
+
+    /// The moment `secs` to the minute, by the clock of this `now`.
+    pub(crate) fn minute(&self, secs: i64) -> String {
+        match jiff::Timestamp::from_second(secs.saturating_add(self.offset)) {
+            Ok(local) => local.strftime("%Y-%m-%d %H:%M").to_string(),
+            // conformance: dropped-error — a number that is no moment is shown as the number it is
+            Err(_) => format!("{secs} s since 1970"),
+        }
+    }
+
+    /// The zone of this `now`: `UTC`, `UTC+8`, `UTC-3:30`.
+    pub(crate) fn zone(&self) -> String {
+        let (hours, minutes) = (self.offset.abs() / 3_600, self.offset.abs() % 3_600 / 60);
+        let sign = if self.offset < 0 { '-' } else { '+' };
+        match (hours, minutes) {
+            (0, 0) => "UTC".into(),
+            (h, 0) => format!("UTC{sign}{h}"),
+            (h, m) => format!("UTC{sign}{h}:{m:02}"),
+        }
+    }
+
     /// The local day `secs` falls on, as a count of days.
     pub(crate) fn day_of(&self, secs: i64) -> i64 {
         (secs + self.offset).div_euclid(DAY)
@@ -86,5 +114,22 @@ pub fn length(secs: i64) -> String {
         ..3_600 => format!("{} min", secs.max(0) / 60),
         3_600..DAY => format!("{} h", secs / 3_600),
         _ => format!("{} d", secs / DAY),
+    }
+}
+
+/// A length of time with its smaller part too: `45 min`, `3 h 20 min`, `2 d 4 h`. Nothing at all can also be two commands at one moment.
+pub(crate) fn spent(secs: i64) -> String {
+    let secs = secs.max(0);
+    if secs < 60 {
+        let none = if secs == 0 { ", or none" } else { "" };
+        return format!("under a minute{none}");
+    }
+    let (days, hours, minutes) = (secs / DAY, secs % DAY / 3_600, secs % 3_600 / 60);
+    match (days, hours, minutes) {
+        (0, 0, m) => format!("{m} min"),
+        (0, h, 0) => format!("{h} h"),
+        (0, h, m) => format!("{h} h {m} min"),
+        (d, 0, _) => format!("{d} d"),
+        (d, h, _) => format!("{d} d {h} h"),
     }
 }
