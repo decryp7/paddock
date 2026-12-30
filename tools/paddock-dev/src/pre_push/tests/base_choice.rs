@@ -294,6 +294,9 @@ fn graph_a_push_already_on_the_remote_without_evidence_runs_the_checks_instead_o
         Some(&super::Fake::default()),
     );
     assert!(got.as_ref().map_or(true, |rep| !rep.text.contains("nothing to check")), "{got:?}");
+    // It lists and runs nothing, so it takes no place among the kept logs of the pushes (each push asks main's tool for one, roadmap 1910).
+    let logs = r.join(".git/paddock-pre-push/logs");
+    assert!(!logs.exists(), "a dry run made {}", logs.display());
 }
 
 /// A reservation holds a blob and is pushed without a gate. An object that git cannot name is no blob, so that push gets the whole gate.

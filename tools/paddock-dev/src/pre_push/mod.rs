@@ -696,9 +696,12 @@ fn command_in(
         logs: {
             // One log folder per push run: another run's logs (or an earlier one's) are never this run's (ADR 0102 amendment 2026-11-18).
             let all = state.join("logs");
-            exec::prune_run_logs(&all, KEEP_RUN_LOGS);
             let mine = all.join(exec::run_token());
-            exec::claim_run_logs(&mine);
+            // A dry run has no log: a folder of its own would push the log of a real push out of the ones that are kept.
+            if !args.dry_run {
+                exec::prune_run_logs(&all, KEEP_RUN_LOGS);
+                exec::claim_run_logs(&mine);
+            }
             mine
         },
         stop: Arc::clone(&stop),
