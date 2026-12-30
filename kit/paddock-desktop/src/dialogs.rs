@@ -3,7 +3,8 @@
 //! Enter answers with the main button, or the one that has the focus. Escape, the cancel button and the window's close button change nothing.
 //!
 //! GPUI's own `WindowKind::Dialog` is used on Linux only, where nothing else tells the desktop what the window is. GPUI hangs it on whichever
-//! window has the focus when it opens. So a question that a window asks while another one has the focus stands above that other one there.
+//! window has the focus when it opens. So a question that a window asks while another one has the focus stands above that other one there, and
+//! that one waits for the answer too.
 //! On macOS and Windows the dialog hangs on its real parent, by `keep_above`.
 
 use crate::frame::{Frame, window_options};

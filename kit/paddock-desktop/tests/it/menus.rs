@@ -62,6 +62,18 @@ fn a_command_runs_from_its_keys_and_from_the_menu(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_key_with_two_names_acts_under_both(cx: &mut TestAppContext) {
+    let (cx, main, ran) = program(cx);
+    let two = [
+        command("smaller", &ran).keys("Mod+Minus"),
+        command("back", &ran).keys("Option+ArrowLeft"),
+    ];
+    set(&cx, two).unwrap();
+    main.press("secondary-- alt-left");
+    assert_eq!(taken(&ran), ["smaller", "back"]);
+}
+
+#[gpui::test]
 fn a_command_that_is_off_or_changed_runs_no_longer(cx: &mut TestAppContext) {
     let (cx, main, ran) = program(cx);
     set(&cx, [command("open", &ran).keys("Mod+O")]).unwrap();
@@ -109,6 +121,11 @@ fn wrong_menus_are_refused_and_the_old_ones_stay(cx: &mut TestAppContext) {
     assert_eq!(keys("Mod+Nothing"), Err(Refused::Keys("new".into(), "Mod+Nothing".into())));
     let same = set(&cx, [command("b", &ran).keys("Mod+S"), command("a", &ran).keys("mod+s")]);
     assert_eq!(same, Err(Refused::SameKeys("a".into(), "b".into())));
+    // Mod is Ctrl on Windows and Linux, and Command on macOS.
+    for keys in ["Ctrl+S", "Cmd+S"] {
+        let same = set(&cx, [command("a", &ran).keys("Mod+S"), command("b", &ran).keys(keys)]);
+        assert_eq!(same, Err(Refused::SameKeys("a".into(), "b".into())), "{keys}");
+    }
     let twice = set(&cx, [command("a", &ran), command("a", &ran)]);
     assert!(matches!(twice, Err(Refused::Menus(_))), "{twice:?}");
     main.press("secondary-o");
@@ -149,4 +166,27 @@ fn the_menu_bar_has_the_items_of_macos(cx: &mut TestAppContext) {
         }
     ));
     assert_eq!(names(&bar[2]), ["Undo", "Redo", "-", "Cut", "Copy", "Paste", "Select All"]);
+}
+
+#[cfg(feature = "leak-detection")]
+#[gpui::test]
+fn no_menu_bar_is_left_after_20_windows(cx: &mut TestAppContext) {
+    let (cx, main, ran) = program(cx);
+    set(&cx, [command("open", &ran)]).unwrap();
+    gpui::test_support::leaks::assert_nothing_stays(&cx, 20, || {
+        let show = |window: &mut Window, cx: &mut gpui::App| {
+            let field = cx.new(|cx| InputState::new(window, cx));
+            cx.new(|_| Main(field))
+        };
+        cx.update(|cx| drop(windows::show("other", window_options(), cx, show)));
+        cx.run_until_parked();
+        let other = Page::new("other window", cx.read(|cx| windows::get("other", cx)).unwrap(), &cx);
+        other.click("File");
+        assert!(other.shows("open"));
+        other.vanish();
+    });
+    // The bar of the window that stays still has its menus.
+    main.click("File");
+    main.click("open");
+    assert_eq!(taken(&ran), ["open"]);
 }

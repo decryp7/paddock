@@ -20,7 +20,7 @@ pub struct Studio {
 }
 
 impl Studio {
-    /// Starts one, with the real fonts.
+    /// Starts one, with the real fonts. On Windows GPUI reads none without a window of the system.
     #[expect(
         clippy::disallowed_methods,
         reason = "only the fonts are taken from it: it opens no window and starts no program"

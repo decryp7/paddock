@@ -3,6 +3,7 @@
 //! The frame also lays the shield over a window that waits for a dialog, so no window can forget it.
 
 use crate::{dialogs, menus};
+use gpui::base::ElementExt;
 use gpui::button::{focus_ring, own_focus};
 use gpui::component::tooltip::Tooltip;
 use gpui::component::{Icon, IconName, TitleBar};
@@ -121,7 +122,7 @@ impl Frame {
 
     /// With the program's menu bar ([`crate::menus`]) in the title bar. On macOS it stands at the top of the screen already.
     pub fn with_menu(mut self) -> Self {
-        self.menu = true;
+        self.menu = !cfg!(target_os = "macos");
         self
     }
 
@@ -152,16 +153,17 @@ impl ParentElement for Frame {
 
 impl RenderOnce for Frame {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let menu = (self.menu && !cfg!(target_os = "macos")).then(|| menus::bar(window, cx)).flatten();
+        let right = if self.controls { CONTROLS } else { px(0.0) };
+        let menu = self.menu.then(|| menu(right, window, cx)).flatten();
         let shield = dialogs::shield(window, cx);
         let activities: Vec<_> = self.activities.into_iter().map(|a| a.render(window, cx)).collect();
         let t = Theme::get(cx);
         let c = &t.colors;
         // The room beside the title is shared out so that the title stands in the middle of the window. A long title first takes the free
-        // room on its left, then loses its end.
-        let right = if self.controls { CONTROLS } else { px(0.0) };
-        let start = div().flex_grow(1.0).flex_shrink(1.0).flex_basis(right).min_w(BEFORE_TITLE).h_full();
-        let start = start.children(menu.map(|menu| div().size_full().pl(BEFORE_TITLE).child(menu)));
+        // room on its left, then loses its end. The menu bar is needed more than the title and keeps its width.
+        let least = menu.as_ref().map_or(BEFORE_TITLE, |(width, _)| *width);
+        let start = div().flex_grow(1.0).flex_shrink(1.0).flex_basis(right).min_w(least).h_full();
+        let start = start.children(menu.map(|(_, menu)| menu));
         let end = div().flex_grow(1.0).flex_basis(px(0.0)).flex().justify_end().child(
             div()
                 .flex()
@@ -234,5 +236,76 @@ impl RenderOnce for Frame {
             .child(div().flex().flex_1().min_h(px(0.0)).children(activity_bar).child(content))
             .children(status_bar)
             .children(shield)
+    }
+}
+
+/// The menu bar, and the width that it takes from the title bar: all of it, or what the window has beside its buttons. Then it scrolls.
+fn menu(right: Pixels, window: &mut Window, cx: &mut App) -> Option<(Pixels, AnyElement)> {
+    let bar = menus::bar(window, cx)?;
+    // What the menus need is known only once they are drawn.
+    let needed = window.use_keyed_state("menu-width", cx, |_, _| px(0.0));
+    let (wanted, most) = (*needed.read(cx), (window.viewport_size().width - right).max(BEFORE_TITLE));
+    let place = div().flex_none().h_full().pl(BEFORE_TITLE).child(bar);
+    if wanted > most {
+        return Some((most, place.w(most).into_any_element()));
+    }
+    let place = place.on_prepaint(move |bounds, window, cx| {
+        if (bounds.size.width - *needed.read(cx)).abs() > px(0.5) {
+            let needed = needed.clone();
+            window.defer(cx, move |_, cx| {
+                needed.update(cx, |needed, cx| {
+                    *needed = bounds.size.width;
+                    cx.notify();
+                })
+            });
+        }
+    });
+    Some((wanted, div().flex().h_full().child(place).into_any_element()))
+}
+
+#[cfg(all(test, feature = "test-support"))]
+#[expect(clippy::expect_used, reason = "a test ends at its first fault")]
+mod tests {
+    use super::*;
+    use crate::menus::{Command, Entry, Menu};
+    use crate::windows;
+    use gpui::test_support::{Page, start};
+    use gpui::theme::{Accent, Look};
+    use gpui::{AppContext, Context, Render, TestAppContext};
+
+    struct Main;
+
+    impl Render for Main {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            // With its menu in the window on every system, so that macOS can test it too.
+            let mut frame = Frame::new("A title of some length");
+            frame.menu = true;
+            frame
+        }
+    }
+
+    #[gpui::test]
+    fn the_menu_bar_is_shown_whole_and_the_title_gives_way(cx: &mut TestAppContext) {
+        let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+        let names = ["File", "Edit", "Selection", "View", "Window", "Tools", "Help"];
+        let menu = |name: &str| Menu::new(name, name, [Entry::from(Command::new(format!("{name}.one"), "One", |_| {}))]);
+        cx.update(|cx| menus::set("Sample", names.map(menu).into(), cx))
+            .expect("the menus are right");
+        cx.update(|cx| drop(windows::show("main", window_options(), cx, |_, cx| cx.new(|_| Main))));
+        cx.run_until_parked();
+        let main = Page::new("main window", cx.read(|cx| windows::get("main", cx)).expect("it opened"), &cx);
+        for width in [1200.0, 700.0, 640.0] {
+            main.resize(width, 400.0);
+            let (help, title) = (main.bounds("Help").expect("drawn"), main.bounds("window-title").expect("drawn"));
+            assert!(
+                help.right() <= title.left() && title.right() <= px(width),
+                "{width}: {help:?} {title:?}"
+            );
+        }
+        main.click("Help");
+        assert!(main.shows("One"));
+        // Even when there is no room for all of it, it stays in the window.
+        main.resize(300.0, 400.0);
+        assert!(main.shows("File"));
     }
 }

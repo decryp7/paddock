@@ -8,13 +8,14 @@ use gpui::component::GlobalState;
 use gpui::component::input;
 use gpui::component::menu::AppMenuBar;
 use gpui::{
-    Action, AnyWindowHandle, App, Global, IntoElement, KeyBinding, MenuItem, NoAction, OsAction, SharedString, SystemMenuType, Window,
+    Action, AnyWindowHandle, App, Entity, Global, IntoElement, KeyBinding, MenuItem, NoAction, OsAction, OwnedMenu, SharedString,
+    SystemMenuType, WeakEntity, Window,
 };
 use paddock_menu::{
     AppMenu, Entry as Checked, Item, MenuError, NativeMenuEntry, NativeMenuModel, NativeNode, NativeTopMenu, Predefined, QUIT_COMMAND,
     accelerator, native_spec, parse,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 type Work = Rc<dyn Fn(&mut App)>;
@@ -107,9 +108,9 @@ impl Menu {
 pub enum Refused {
     /// `paddock-menu` refused them: an id twice, a label that is empty, too many.
     Menus(MenuError),
-    /// These keys of this command are none.
+    /// These keys of this command are none, or none that act on every keyboard.
     Keys(String, String),
-    /// Two commands have the same keys.
+    /// Two commands have the same keys, here or on another system: Mod is Command on macOS and Ctrl elsewhere.
     SameKeys(String, String),
 }
 
@@ -156,8 +157,8 @@ struct Menus {
     /// The keys that GPUI knows, each with its command.
     keys: HashMap<String, String>,
     model: AppMenu,
-    /// Counts the changes, so that a window knows when its bar is old.
-    changes: usize,
+    /// The bars in the windows. GPUI Kit's bar reads the menus only when it is told.
+    bars: Vec<WeakEntity<AppMenuBar>>,
 }
 
 impl Global for Menus {}
@@ -187,8 +188,7 @@ pub fn set(app_name: &str, menus: Vec<Menu>, cx: &mut App) -> Result<(), Refused
         cx.bind_keys(bindings);
     }
     let before = std::mem::take(cx.global_mut::<Menus>());
-    let changed = before.model != model;
-    if changed {
+    if before.model != model {
         let bar = native_spec(&model, app_name);
         cx.set_menus(bar.iter().map(native).filter_map(|item| match item {
             MenuItem::Submenu(menu) => Some(menu),
@@ -196,12 +196,15 @@ pub fn set(app_name: &str, menus: Vec<Menu>, cx: &mut App) -> Result<(), Refused
         }));
         let in_window = model.menus.iter().map(|m| menu(&m.label, m.items.iter().map(entry)).owned());
         GlobalState::global_mut(cx).set_app_menus(in_window.collect());
+        for bar in before.bars.iter().filter_map(WeakEntity::upgrade) {
+            bar.update(cx, |bar, cx| bar.reload(cx));
+        }
     }
     cx.set_global(Menus {
         commands,
         keys,
         model,
-        changes: before.changes + usize::from(changed),
+        bars: before.bars,
     });
     Ok(())
 }
@@ -230,32 +233,101 @@ fn wire(entries: Vec<Entry>, commands: &mut HashMap<String, Command>) -> Vec<Nat
     entries.into_iter().map(one).collect()
 }
 
-/// The keys of the commands, each with its command and each only once.
+/// The keys of the commands in GPUI's way of writing, each with its command and each only once.
 fn keys<'a>(commands: impl Iterator<Item = &'a Command>) -> Result<HashMap<String, String>, Refused> {
     let mut found = HashMap::new();
     let mut taken = HashMap::new();
     for command in commands {
         let (id, Some(keys)) = (&command.id, &command.keys) else { continue };
-        let written = accelerator(keys).ok_or_else(|| Refused::Keys(id.clone(), keys.clone()))?;
-        if let Some(other) = taken.insert(written, id.clone()) {
-            // In the same order each time.
-            let (one, other) = if other < *id { (other, id.clone()) } else { (id.clone(), other) };
-            return Err(Refused::SameKeys(one, other));
+        let keys = Keys::read(keys).ok_or_else(|| Refused::Keys(id.clone(), keys.clone()))?;
+        for on in ["cmd", "ctrl"] {
+            let other = taken.insert((on, keys.written(on)), id.clone()).filter(|other| other != id);
+            if let Some(other) = other {
+                // In the same order each time.
+                let (one, other) = if other < *id { (other, id.clone()) } else { (id.clone(), other) };
+                return Err(Refused::SameKeys(one, other));
+            }
         }
-        found.insert(keys.clone(), id.clone());
+        found.insert(keys.written("secondary"), id.clone());
     }
     Ok(found)
 }
 
-/// These keys of the command `id` in GPUI's way of writing.
+/// The keys of a command, as GPUI names them.
+struct Keys {
+    /// Command on macOS and Ctrl elsewhere.
+    main: bool,
+    held: BTreeSet<&'static str>,
+    key: String,
+}
+
+impl Keys {
+    /// Reads what `paddock-menu` takes. `None` for keys that are none, and for Shift with a digit or a sign: which sign that types depends on
+    /// the keyboard, and GPUI gives the program the sign.
+    fn read(text: &str) -> Option<Self> {
+        let written = accelerator(text)?;
+        let (held, key) = written.rsplit_once('+').unwrap_or(("", &written));
+        let mut main = false;
+        let mut names = BTreeSet::new();
+        for name in held.split('+').filter(|name| !name.is_empty()) {
+            names.insert(match name {
+                "CmdOrCtrl" => {
+                    main = true;
+                    continue;
+                }
+                "Ctrl" => "ctrl",
+                "Alt" => "alt",
+                "Shift" => "shift",
+                "Super" => "cmd",
+                _ => return None,
+            });
+        }
+        let key = gpui_key(key)?;
+        let sign = key.len() == 1 && !key.starts_with(|c: char| c.is_ascii_alphabetic());
+        (!sign || !names.contains("shift")).then_some(Self { main, held: names, key })
+    }
+
+    /// The text for GPUI, with this name for the main key.
+    fn written(&self, main: &'static str) -> String {
+        let mut held = self.held.clone();
+        held.extend(self.main.then_some(main));
+        held.into_iter().chain([self.key.as_str()]).collect::<Vec<_>>().join("-")
+    }
+}
+
+/// GPUI's name for a key of `paddock-menu`. GPUI takes any word for a key, so one that stands here wrongly would never act.
+fn gpui_key(name: &str) -> Option<String> {
+    let known = match name {
+        "Minus" => "-",
+        "Equal" => "=",
+        "Comma" => ",",
+        "Period" => ".",
+        "Slash" => "/",
+        "Semicolon" => ";",
+        "BracketLeft" => "[",
+        "BracketRight" => "]",
+        "Backslash" => "\\",
+        "Quote" => "'",
+        "Backquote" => "`",
+        "ArrowLeft" => "left",
+        "ArrowRight" => "right",
+        "ArrowUp" => "up",
+        "ArrowDown" => "down",
+        // These have the same name in both, but for the capitals.
+        "Enter" | "Tab" | "Escape" | "Space" | "Backspace" | "Delete" | "Insert" | "Home" | "End" | "PageUp" | "PageDown" => name,
+        _ => {
+            let digits = name.strip_prefix('F').is_some_and(|n| n.parse::<u8>().is_ok());
+            let one = name.len() == 1 && name.starts_with(|c: char| c.is_ascii_alphanumeric());
+            if digits || one { name } else { return None }
+        }
+    };
+    Some(known.to_ascii_lowercase())
+}
+
+/// These keys of the command `id`, for GPUI.
 fn binding(keys: &str, id: &str, action: Box<dyn Action>, cx: &App) -> Result<KeyBinding, Refused> {
-    let written = keys
-        .to_lowercase()
-        .replace("mod+", "secondary-")
-        .replace("plus", "=")
-        .replace('+', "-");
     // GPUI's error says no more than the keys.
-    KeyBinding::load(&written, action, None, false, None, cx).map_err(|_| Refused::Keys(id.into(), keys.into()))
+    KeyBinding::load(keys, action, None, false, None, cx).map_err(|_| Refused::Keys(id.into(), keys.into()))
 }
 
 /// Runs a command, unless the person has a question to answer first.
@@ -341,8 +413,82 @@ fn native(node: &NativeNode) -> MenuItem {
 
 /// The menu bar in a window. `None` before the program has set its menus.
 pub fn bar(window: &mut Window, cx: &mut App) -> Option<impl IntoElement + use<>> {
-    let changes = cx.try_global::<Menus>()?.changes;
-    // GPUI Kit's bar reads the menus once. A new one is made when they change.
-    let bar = window.use_keyed_state(("menu-bar", changes), cx, |_, cx| AppMenuBar::new(cx));
+    if !cx.has_global::<Menus>() {
+        return None;
+    }
+    let bar = window.use_keyed_state("menu-bar", cx, |_, cx| {
+        let bar = AppMenuBar::new(cx);
+        cx.on_release(|bar: &mut Entity<AppMenuBar>, cx| empty(bar, cx)).detach();
+        let bars = &mut cx.global_mut::<Menus>().bars;
+        bars.retain(|bar| bar.upgrade().is_some());
+        bars.push(bar.downgrade());
+        bar
+    });
     Some(bar.read(cx).clone())
+}
+
+/// Takes the menus out of a bar whose window is gone. GPUI Kit's bar and its menus hold each other, so they would stay in memory for good.
+fn empty(bar: &Entity<AppMenuBar>, cx: &mut App) {
+    let menus: Vec<OwnedMenu> = GlobalState::global(cx).app_menus().to_vec();
+    GlobalState::global_mut(cx).set_app_menus(Vec::new());
+    bar.update(cx, |bar, cx| bar.reload(cx));
+    GlobalState::global_mut(cx).set_app_menus(menus);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_key_of_a_menu_has_the_name_that_gpui_knows() {
+        let written = |text: &str| Keys::read(text).map(|k| k.written("secondary"));
+        // Each name that paddock-menu takes, with GPUI's own name beside it.
+        let names = [
+            ("- minus", "-"),
+            ("plus =", "="),
+            (", ", ","),
+            (".", "."),
+            ("/", "/"),
+            (";", ";"),
+            ("[", "["),
+            ("]", "]"),
+            ("\\", "\\"),
+            ("'", "'"),
+            ("`", "`"),
+            ("Enter Return", "enter"),
+            ("Tab", "tab"),
+            ("Escape Esc", "escape"),
+            ("Space", "space"),
+            ("Backspace", "backspace"),
+            ("Delete", "delete"),
+            ("Insert", "insert"),
+            ("Home", "home"),
+            ("End", "end"),
+            ("PageUp", "pageup"),
+            ("PageDown", "pagedown"),
+            ("Left ArrowLeft", "left"),
+            ("Right ArrowRight", "right"),
+            ("Up ArrowUp", "up"),
+            ("Down ArrowDown", "down"),
+            ("F1", "f1"),
+            ("F24", "f24"),
+            ("k K", "k"),
+            ("7", "7"),
+        ];
+        for (ours, theirs) in names {
+            for ours in ours.split_whitespace() {
+                assert_eq!(written(&format!("Mod+{ours}")), Some(format!("secondary-{theirs}")), "{ours}");
+            }
+        }
+        for (ours, theirs) in [("Alt Option", "alt"), ("Ctrl Control", "ctrl"), ("Meta Cmd Super", "cmd")] {
+            for ours in ours.split_whitespace() {
+                assert_eq!(written(&format!("{ours}+K")), Some(format!("{theirs}-k")), "{ours}");
+            }
+        }
+        assert_eq!(written("Shift+Mod+F5").as_deref(), Some("secondary-shift-f5"));
+        // Shift with these types another sign, and which one depends on the keyboard.
+        for none in ["Mod+Shift+7", "Shift+/", "Mod+Nothing", ""] {
+            assert_eq!(written(none), None, "{none}");
+        }
+    }
 }
