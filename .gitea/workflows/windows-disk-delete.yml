@@ -1,4 +1,4 @@
-# Deletes our grown build folders on the Windows runner (roadmap 1862, the user's yes of 28 December 2026). On a chore/ branch that never lands.
+# Deletes our grown build folders on the Windows runner (roadmap 1862; now the three that the user's yes of 31 December 2026 names, roadmap 1970). On a chore/ branch that never lands.
 # Which folders may go stands in tools/paddock-dev/src/ci_isolation/remove_named.rs. A dry run unless `mode` is `delete`.
 # The job takes no slot of its own: the command takes the lock of each folder's slot, and a busy slot is skipped. A slot whose holder died looks
 # free although its job still runs, so a delete also needs that no other CI run is unfinished.

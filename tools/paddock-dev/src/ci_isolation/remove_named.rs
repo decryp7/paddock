@@ -1,4 +1,4 @@
-//! `dev ci isolation remove-named <name>... [--apply] [--minutes <n>]`: deletes named kept build folders of a CI home (roadmap 1862). A dry
+//! `dev ci isolation remove-named <name>... [--apply] [--minutes <n>]`: deletes named kept build folders of a CI home (roadmap 1862, 1970). A dry
 //! run without `--apply`.
 //!
 //! - Only a name of [`LIST`] is taken; another one stops the run before anything is looked at. The slot is read from the name.
@@ -20,26 +20,13 @@ use paddock_slots::SlotId;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-/// The folders that the user's yes of 28 December 2026 names, and no other.
-const LIST: [&str; 14] = [
-    "target-paddock-crate-s1",
-    "target-paddock-crate-s2",
-    "target-paddock-crate-s3",
-    "target-run-test-s2",
-    "target-dyno-bundle-s2",
-    "target-dyno-bundle-s3",
-    "target-debrief-bundle-s1",
-    "target-debrief-tauri-smoke-s1",
-    "target-shell-demo-s1",
-    "target-shell-demo-s2",
-    "target-shell-demo-s3",
-    "target-workbench-demo-s1",
-    "target-workbench-demo-s2",
-    "target-workbench-demo-s3",
-];
+/// The folders that the user's yes of 31 December 2026 names (roadmap 1970), and no other. The yes of 28 December named 14; they are gone,
+/// so it is used up and none of its names stands here for its sake.
+const LIST: [&str; 3] = ["target-run-test-s1", "target-run-test-s2", "target-run-test-s3"];
 
-/// The moment of that yes, 28 December 2026 06:49 UTC, in seconds since 1970.
-const YES: u64 = 1_798_440_540;
+/// 30 December 2026 21:30 UTC, in seconds since 1970: a few minutes before that yes (about 21:37 UTC), so nothing made after it can count as
+/// covered.
+const YES: u64 = 1_798_666_200;
 
 const USAGE: &str = "usage: dev ci isolation remove-named <name>... [--apply] [--minutes <1 to 60>]";
 
@@ -312,9 +299,9 @@ mod tests {
     use std::io::Write;
     use std::rc::Rc;
 
-    const S1: &str = "target-paddock-crate-s1";
-    const S3: &str = "target-paddock-crate-s3";
-    const S3_AWAY: &str = "target-removing-paddock-crate-s3";
+    const S1: &str = "target-run-test-s1";
+    const S3: &str = "target-run-test-s3";
+    const S3_AWAY: &str = "target-removing-run-test-s3";
 
     /// A made-up CI home with these folders, each with a file two levels down, and `outside` beside it.
     struct Made {
@@ -396,11 +383,11 @@ mod tests {
 
     #[test]
     fn the_named_folder_goes_and_every_other_one_stays() {
-        let others = [S1, "target-paddock-crate-s4", "target-dyno-app-s3", "sccache-s3"];
+        let others = [S1, "target-run-test-s4", "target-dyno-app-s3", "sccache-s3"];
         let made = Made::with(&[&[S3], &others[..]].concat());
         let (code, out) = made.delete(&[S3]);
         assert_eq!(code, 0, "{out}");
-        assert!(out.starts_with("target-paddock-crate-s3 | gone |"), "{out}");
+        assert!(out.starts_with("target-run-test-s3 | gone |"), "{out}");
         assert!(!made.there(S3) && !made.there(S3_AWAY));
         assert!(others.iter().all(|o| made.whole(o)));
         assert!(made.delete(&[S3]).1.contains("| not there |"), "a second run has nothing to do");
@@ -481,18 +468,19 @@ mod tests {
             0
         );
         assert!(!made.there(S3));
-        assert_eq!(utc(yes), "2026-12-28T06:49:00Z");
+        assert_eq!(utc(yes), "2026-12-30T21:30:00Z");
     }
 
     #[test]
     fn a_name_that_is_not_on_the_list_stops_the_run_before_anything_goes() {
-        let names = [S3, "target-paddock-crate-s4", "target-dyno-app-s3"];
+        let names = [S3, "target-run-test-s4", "target-dyno-app-s3"];
         let made = Made::with(&names);
         for bad in [
             names[1],
             names[2],
-            "../ci/target-paddock-crate-s3",
-            "target-paddock-crate-s*",
+            "target-paddock-crate-s3",
+            "../ci/target-run-test-s3",
+            "target-run-test-s*",
             "",
             ".",
         ] {
@@ -536,7 +524,7 @@ mod tests {
             .expect("the slot is free");
         let (code, out) = made.delete(&[S3, S1]);
         assert_eq!(code, 5);
-        assert!(out.contains("target-paddock-crate-s3 | skipped: the slot is busy"), "{out}");
+        assert!(out.contains("target-run-test-s3 | skipped: the slot is busy"), "{out}");
         assert!(made.whole(S3) && !made.there(S1));
         drop(job);
         assert_eq!(made.delete(&[S3]).0, 0);
@@ -596,7 +584,7 @@ mod tests {
     /// On a system that finds a file whatever its case, the folder is found and left; on another one nothing has the name.
     #[test]
     fn a_folder_of_the_name_in_another_case_stays() {
-        let other = "target-Paddock-crate-s3";
+        let other = "target-Run-test-s3";
         let made = Made::with(&[other]);
         let found = made.there(S3);
         let (code, out) = made.delete(&[S3]);
@@ -622,7 +610,7 @@ mod tests {
         let made = Made::with(&[S3_AWAY, S1]);
         let (code, out) = made.delete(&[S1]);
         assert_eq!(code, 5);
-        assert!(out.contains("target-removing-paddock-crate-s3 | left by an earlier run"), "{out}");
+        assert!(out.contains("target-removing-run-test-s3 | left by an earlier run"), "{out}");
         assert!(!made.there(S1) && made.whole(S3_AWAY));
     }
 
@@ -701,7 +689,7 @@ mod tests {
         .unwrap();
         let told = told.borrow();
         assert_eq!((told.len(), told[0].as_str()), (2, ""));
-        assert!(told[1].starts_with("target-paddock-crate-s3 | gone |"), "{told:?}");
+        assert!(told[1].starts_with("target-run-test-s3 | gone |"), "{told:?}");
     }
 
     /// A program has a file of the folder open: for itself alone, and as most programs do.
