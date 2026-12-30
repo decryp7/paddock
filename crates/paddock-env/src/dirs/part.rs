@@ -24,10 +24,6 @@ impl Part<'_> {
     ///
     /// # Errors
     /// No folder of this account is known, and no private one can be made.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "only the base under which `private_fallback_dir` makes a private folder; it is never used itself"
-    )]
     pub fn current(&self) -> Result<AppDirs> {
         let exe = std::env::current_exe().map_err(io("find", Path::new("the running program")))?;
         self.resolve(
