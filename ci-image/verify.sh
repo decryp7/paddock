@@ -6,7 +6,7 @@
 #
 # Expected values come from the environment the Dockerfile sets: EXPECT_NODE_MAJOR, EXPECT_SCCACHE, EXPECT_CHROME,
 # EXPECT_RUST (the rustc version), EXPECT_PLAYWRIGHT, EXPECT_DUCKDB, EXPECT_SHELLCHECK, EXPECT_DRAWIO, EXPECT_NEXTEST, EXPECT_LLVM_COV,
-# EXPECT_DENY (an expectation is checked only where an image sets it). An expectation that is not set is not checked.
+# EXPECT_DENY, EXPECT_GPUI (an expectation is checked only where an image sets it). An expectation that is not set is not checked.
 set -uo pipefail
 
 manifest=/etc/paddock-ci-release
@@ -88,6 +88,20 @@ fi
 # draw.io desktop (amd64 only): it is an Electron app, so even `--version` needs a display (xvfb-run).
 if [ -n "${EXPECT_DRAWIO:-}" ]; then
   if dv=$(xvfb-run -a drawio --version --no-sandbox 2>&1 | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | tail -1) && [ "$dv" = "$EXPECT_DRAWIO" ]; then note "draw.io: $dv"; else bad "draw.io is '${dv:-missing}', the image pins ${EXPECT_DRAWIO}"; fi
+fi
+
+# What the programs made with GPUI link and load, and the software driver they draw with.
+if [ -n "${EXPECT_GPUI:-}" ]; then
+  for p in xkbcommon xkbcommon-x11 xcb; do
+    if v=$(pkg-config --modversion "$p" 2>/dev/null); then note "$p: $v"; else bad "$p (to link GPUI) is missing"; fi
+  done
+  libraries=$(ldconfig -p)
+  for l in libvulkan.so.1 libEGL.so.1 libGL.so.1 libwayland-client.so.0 libfontconfig.so.1; do
+    case "$libraries" in *"$l "*) note "$l: present" ;; *) bad "$l (GPUI loads it) is missing" ;; esac
+  done
+  if ls /usr/share/vulkan/icd.d/lvp_icd*.json >/dev/null 2>&1; then note "Mesa's software Vulkan driver: present"; else bad "Mesa's software Vulkan driver is missing"; fi
+  command -v dbus-daemon >/dev/null 2>&1 && note "dbus-daemon: present" || bad "dbus-daemon is missing"
+  command -v lsof >/dev/null 2>&1 && note "lsof: present" || bad "lsof is missing"
 fi
 
 duck=${DUCKDB_LIB_DIR:-}

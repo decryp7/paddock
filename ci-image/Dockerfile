@@ -145,6 +145,12 @@ RUN npx -y "playwright@${PLAYWRIGHT_VERSION}" install --with-deps chromium webki
 RUN apt-get update && apt-get install -y --no-install-recommends jq \
  && rm -rf /var/lib/apt/lists/*
 
+# What GPUI needs (roadmap 1928): libxkbcommon-x11-dev to link; Vulkan with Mesa's software driver, X, D-Bus, GL and EGL to draw without a
+# graphics card. lsof: tests that ask who has a file open (roadmap 1732).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      libxkbcommon-x11-dev libxkbcommon-dev libvulkan1 mesa-vulkan-drivers xvfb dbus libgl1 libegl1 lsof \
+ && rm -rf /var/lib/apt/lists/*
+
 # Where jobs find things. CHROMIUM_TEST_PATH is the variable @decryp7/paddock-e2e reads (rule 7: never an installed Chrome).
 ENV DUCKDB_LIB_DIR=/opt/libduckdb \
     DUCKDB_INCLUDE_DIR=/opt/libduckdb \
@@ -155,7 +161,7 @@ COPY verify.sh /usr/local/bin/paddock-ci-verify
 
 # The build fails here when the image is not what the jobs expect; on success the manifest is /etc/paddock-ci-release.
 # (Chrome is checked on amd64 only: Google publishes no Linux arm64 build.)
-RUN EXPECT_RUST="${RUST_VERSION}" EXPECT_NODE_MAJOR="${NODE_MAJOR}" EXPECT_SCCACHE="${SCCACHE_VERSION}" EXPECT_PLAYWRIGHT="${PLAYWRIGHT_VERSION}" \
+RUN EXPECT_GPUI=1 EXPECT_RUST="${RUST_VERSION}" EXPECT_NODE_MAJOR="${NODE_MAJOR}" EXPECT_SCCACHE="${SCCACHE_VERSION}" EXPECT_PLAYWRIGHT="${PLAYWRIGHT_VERSION}" \
     EXPECT_DUCKDB="${DUCKDB_VERSION}" EXPECT_SHELLCHECK="${SHELLCHECK_VERSION}" EXPECT_DRAWIO="$([ "${TARGETARCH:-amd64}" = amd64 ] && echo "${DRAWIO_VERSION}")" EXPECT_CHROME="$([ "${TARGETARCH:-amd64}" = amd64 ] && echo "${CHROME_VERSION}")" \
     paddock-ci-verify
 
