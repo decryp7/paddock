@@ -313,7 +313,7 @@ impl std::fmt::Debug for LocalLanding {
 /// What to dispatch.
 #[derive(Debug)]
 pub struct Request {
-    /// The workflow file name, `dyno-release.yml`.
+    /// The workflow file name, `debrief.yml`.
     pub workflow: String,
     /// The branch or tag to run it on.
     pub git_ref: String,
@@ -362,7 +362,7 @@ pub fn parse_request(
         })
         .collect::<Result<Vec<_>, _>>()?;
     if workflow.contains('/') || workflow.is_empty() {
-        return Err("the workflow is a file name in .gitea/workflows, like dyno-release.yml".into());
+        return Err("the workflow is a file name in .gitea/workflows, like debrief.yml".into());
     }
     Ok(Request {
         workflow: workflow.to_string(),

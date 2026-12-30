@@ -1117,7 +1117,7 @@ Usage: dev ci scope [OPTIONS] --workflow <WORKFLOW> --app <APP> --full <FULL>
 
 Options:
       --json                         Write exactly one JSON object to standard output (errors included)
-      --workflow <WORKFLOW>          The workflow file whose plan job declares the scope (`debrief.yml`, `dyno-release.yml`)
+      --workflow <WORKFLOW>          The workflow file whose plan job declares the scope (`debrief.yml`)
       --app <APP>                    The app the workflow gates
       --full <FULL>                  Whether the run has the workflow's full scope (`true` or `false`: a tag, a push to main, a dispatch with its full input)
       --run <RUN>                    Whether the plan ran its jobs at all (`true` or `false`; a schedule skipped for a landing or an unchanged main ran none) [default: true]
@@ -1234,7 +1234,7 @@ Dispatch a workflow at once: no wait for another run on a runner class (each run
 Usage: dev ci dispatch [OPTIONS] --max <DURATION> <WORKFLOW>
 
 Arguments:
-  <WORKFLOW>  The workflow file in `.gitea/workflows` (`dyno-release.yml`)
+  <WORKFLOW>  The workflow file in `.gitea/workflows` (`debrief.yml`)
 
 Options:
       --json                  Write exactly one JSON object to standard output (errors included)

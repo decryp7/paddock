@@ -14,7 +14,7 @@ pub const ORDER: u32 = 480;
 /// flight on the workflow's macOS or Windows runner.
 #[derive(clap::Args)]
 pub(crate) struct Args {
-    /// The workflow file in `.gitea/workflows` (`dyno-release.yml`).
+    /// The workflow file in `.gitea/workflows` (`debrief.yml`).
     workflow: String,
     /// The branch or tag to run it on.
     #[arg(long = "ref", value_name = "REF", required_unless_present = "trial", conflicts_with = "trial")]

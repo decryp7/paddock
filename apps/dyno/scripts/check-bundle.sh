@@ -6,9 +6,9 @@
 # macOS: checks that every Mach-O's LC_RPATH is @executable_path/@loader_path relative or a system folder, that the
 #   .app seal verifies (ad-hoc is fine; a linker-signed bundle is refused by SMAppService), and that the agent and the dyno command are bundled;
 #   the sidecars' code-signing identifiers (Dyno ADR 0026: they must start with net.decryptology.dyno.), then the agent measures once from the built .app (`dyno-agent once`, read-only: the real-app smoke). The hardened runtime,
-#   TeamIdentifier and sidecar-start checks (Paddock rule 23) are the shared macos-verify action's, run by app-release.yml.
+#   TeamIdentifier and sidecar-start checks (Paddock rule 23) are conformance/release/macos-verify-bundle.sh's.
 #   scripts/check-bundle.sh --launch-view <dyno-agent>   only the agent's launchd view, by hand in a login session (NOT MEASURED in CI, ER-60).
-# app-release.yml runs it through `bundle-check` (dyno-release.yml), from the repository root.
+# A release runs it from the repository root, after the bundle is built.
 # Windows is not checked here (no run paths); the Windows runner's tests and the installer smoke cover it.
 set -euo pipefail
 bundle="${1:?bundle directory}"

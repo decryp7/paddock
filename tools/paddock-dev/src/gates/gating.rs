@@ -543,7 +543,7 @@ fn token_paths_of(text: &str, cwd: &str) -> Vec<String> {
         .map(|t| t.trim_matches(|c| c == '"' || c == '\'' || c == ';'))
         .filter(|t| !t.starts_with('-') && (t.contains('/') || [".mjs", ".sh", ".ps1", ".js", ".cjs"].iter().any(|e| t.ends_with(e))))
         .filter_map(|t| shell::join(cwd, t))
-        // `.paddock/` is the same repository checked out a second time (app-release.yml).
+        // `.paddock/` is the same repository checked out a second time.
         .map(|p| p.strip_prefix(".paddock/").map_or(p.clone(), str::to_string))
         .collect()
 }

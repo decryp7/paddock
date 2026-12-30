@@ -908,7 +908,7 @@ impl Walker<'_> {
             Self::coe(&mut acc, job.coe.as_deref(), &scope);
             acc.reports |= job.reports;
             if let Some(uses) = &job.uses {
-                // `./.paddock/…` is the same repository checked out a second time (app-release.yml): the same file.
+                // `./.paddock/…` is the same repository checked out a second time: the same file.
                 let Some(callee) = uses.strip_prefix("./").map(|d| d.strip_prefix(".paddock/").unwrap_or(d)) else {
                     continue;
                 };
