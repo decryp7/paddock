@@ -33,7 +33,6 @@ jobs:
     name: run page
     needs: [plan, evtx, nightly-mark]
     if: always()
-    continue-on-error: true
     permissions:
       contents: read
       actions: read

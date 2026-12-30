@@ -458,8 +458,64 @@ fn no_workflow_or_action_sets_the_clock_mark_of_a_test() {
     assert!(seen.is_empty(), "these set the tests' clock mark: {seen:?}");
 }
 
+/// The keys that Gitea 29.0.0 takes on a job that calls another workflow: `callerJobKeys` and `sharedJobKeys` in
+/// `pkg/model/workflow_validate.go` of gitea.dev/actionslib v1.8.0. With any other key it starts no run of the whole file.
+const CALLING_JOB_KEYS: [&str; 10] = [
+    "secrets",
+    "uses",
+    "with",
+    "cache-mode",
+    "concurrency",
+    "if",
+    "name",
+    "needs",
+    "permissions",
+    "strategy",
+];
+
+/// The keys of the calling jobs of `text` that the server refuses, as `<job>: <key>`, and how many calling jobs there are.
+fn refused_keys(text: &str) -> (Vec<String>, usize) {
+    let doc = parse(text);
+    let (mut refused, mut calling) = (Vec::new(), 0);
+    for (id, job) in doc["jobs"].as_hash().into_iter().flatten() {
+        if job["uses"].is_badvalue() {
+            continue;
+        }
+        calling += 1;
+        let keys = job
+            .as_hash()
+            .into_iter()
+            .flatten()
+            .map(|(key, _)| key.as_str().unwrap_or("a key that is no text"));
+        let id = id.as_str().unwrap_or_default();
+        refused.extend(keys.filter(|key| !CALLING_JOB_KEYS.contains(key)).map(|key| format!("{id}: {key}")));
+    }
+    (refused, calling)
+}
+
+#[test]
+fn a_calling_job_has_only_the_keys_that_the_server_takes() {
+    let of = |more: &str| refused_keys(&format!("jobs:\n  a:\n    uses: ./.gitea/workflows/b.yml\n{more}"));
+    assert_eq!(of("    needs: [c]\n    if: always()\n"), (vec![], 1));
+    for key in ["continue-on-error", "timeout-minutes", "runs-on", "env", "steps"] {
+        assert_eq!(of(&format!("    {key}: x\n")), (vec![format!("a: {key}")], 1));
+    }
+    assert_eq!(refused_keys("jobs:\n  a:\n    runs-on: b\n    timeout-minutes: 5\n"), (vec![], 0));
+    let (mut faults, mut calling) = (Vec::new(), 0);
+    for (file, text) in workflows() {
+        let (refused, jobs) = refused_keys(&text);
+        faults.extend(refused.into_iter().map(|fault| format!("{file}: {fault}")));
+        calling += jobs;
+    }
+    assert!(calling > 20, "only {calling} calling jobs were read");
+    assert!(
+        faults.is_empty(),
+        "Gitea 29 starts no run of these files. Next: take the key off the job: {faults:#?}"
+    );
+}
+
 /// The workflow with the page's job, which the others call.
-const PAGE_WORKFLOW: &str = "./.gitea/workflows/run-page.yml";
+const PAGE_WORKFLOW: &str = paddock_ci_config::jobs::PAGE_WORKFLOW;
 
 /// What is wrong with the jobs of `text` that bear the name of the job that makes a run's page. The readers of a run leave out the job of that name
 /// ([`paddock_dev::ci_runs::client::PAGE_JOB`]): a test job called so could fail and nobody would see it, and a page that fails must not make its
@@ -471,11 +527,13 @@ fn page_job_faults(file: &str, text: &str) -> Vec<String> {
     jobs.filter_map(|(id, job)| {
         let id = id.as_str().unwrap_or_default();
         let name = job["name"].as_str().unwrap_or(id);
-        let page = name == PAGE_JOB && id == "run-page" && job["continue-on-error"].as_bool() == Some(true);
+        // The one that calls can't say itself that it may fail; the job that it calls says it.
+        let may_fail = job["uses"].as_str() == Some(PAGE_WORKFLOW) || job["continue-on-error"].as_bool() == Some(true);
+        let page = name == PAGE_JOB && id == "run-page" && may_fail;
         let named = name.contains(PAGE_JOB) || id == "run-page";
         (named && !page).then(|| {
             format!(
-                "{file}: job {id}: only the job `run-page` with `continue-on-error: true` is named {PAGE_JOB:?}, and it has no other name"
+                "{file}: job {id}: only the job `run-page` that calls {PAGE_WORKFLOW}, or has `continue-on-error: true` there, is named {PAGE_JOB:?}, and it has no other name"
             )
         })
     })
@@ -489,11 +547,16 @@ fn only_the_job_that_makes_the_page_bears_its_name_and_it_makes_no_run_red() {
         page_job_faults("a.yml", &text).len()
     };
     let optional = "    continue-on-error: true\n";
+    let calls = format!("    uses: {PAGE_WORKFLOW}\n");
     assert_eq!((of("run-page", "run page", optional), of("ui", "ui", "")), (0, 0));
+    assert_eq!(of("run-page", "run page", &calls), 0);
     for (id, name, optional) in [
         ("run-page", "run page", ""),
         ("run-page", "run page", "    continue-on-error: ${{ true }}\n"),
+        ("run-page", "run page", "    uses: ./.gitea/workflows/other.yml\n"),
         ("run-page", "the page", optional),
+        ("run-page", "the page", &calls),
+        ("ui", "run page", &calls),
         ("ui", "run page", optional),
         ("ui", "run page (linux)", optional),
         ("ui", "x / run page", optional),
@@ -620,7 +683,8 @@ fn the_called_page_job_runs_in_a_cancelled_run_makes_none_red_and_ends_in_time()
     let all = workflows();
     let (_, text) = all.iter().find(|(file, _)| file == "run-page.yml").unwrap();
     let doc = parse(text);
-    // Its callers hide a failure of whatever stands in this workflow, so nothing else may.
+    // Its callers can't say that they may fail, and our readers take every call of this workflow for one that may (`jobs::PAGE_WORKFLOW`): so
+    // each job in it has to say it itself, and there is no other one.
     let jobs: Vec<&str> = doc["jobs"].as_hash().unwrap().keys().filter_map(Yaml::as_str).collect();
     assert_eq!(jobs, ["run-page"]);
     let page = &doc["jobs"]["run-page"];
