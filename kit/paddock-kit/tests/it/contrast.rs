@@ -53,6 +53,51 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
+/// How different two colours look, by CIEDE2000 (Sharma, Wu and Dalal, 2005). It weighs hue as the eye does, which CIE 1976 doesn't.
+fn looks_apart(a: [f64; 3], b: [f64; 3]) -> f64 {
+    of_lab(lab(a), lab(b))
+}
+
+fn of_lab([l1, a1, b1]: [f64; 3], [l2, a2, b2]: [f64; 3]) -> f64 {
+    let pull = |c: f64| (c.powi(7) / (c.powi(7) + 25_f64.powi(7))).sqrt();
+    let g = 0.5 * (1.0 - pull(f64::midpoint(a1.hypot(b1), a2.hypot(b2))));
+    let (a1, a2) = (a1 * (1.0 + g), a2 * (1.0 + g));
+    let (c1, c2) = (a1.hypot(b1), a2.hypot(b2));
+    let hue = |a: f64, b: f64| {
+        if a == 0.0 && b == 0.0 {
+            0.0
+        } else {
+            b.atan2(a).to_degrees().rem_euclid(360.0)
+        }
+    };
+    let (h1, h2) = (hue(a1, b1), hue(a2, b2));
+    let grey = c1 * c2 == 0.0;
+    // The short way round, from -180 to 180.
+    let turn = if grey { 0.0 } else { (h2 - h1 + 540.0).rem_euclid(360.0) - 180.0 };
+    let between = if grey { h1 + h2 } else { (h1 + turn / 2.0).rem_euclid(360.0) };
+    let (dl, dc) = (l2 - l1, c2 - c1);
+    let dh = 2.0 * (c1 * c2).sqrt() * (turn / 2.0).to_radians().sin();
+    let (l, c) = (f64::midpoint(l1, l2), f64::midpoint(c1, c2));
+    let wave = |times: f64, off: f64| (times * between + off).to_radians().cos();
+    let t = 1.0 - 0.17 * wave(1.0, -30.0) + 0.24 * wave(2.0, 0.0) + 0.32 * wave(3.0, 6.0) - 0.2 * wave(4.0, -63.0);
+    let sl = 1.0 + 0.015 * (l - 50.0).powi(2) / (20.0 + (l - 50.0).powi(2)).sqrt();
+    let (sc, sh) = (1.0 + 0.045 * c, 1.0 + 0.015 * c * t);
+    let twist = (60.0 * (-((between - 275.0) / 25.0).powi(2)).exp()).to_radians().sin() * 2.0 * pull(c);
+    let (l, c, h) = (dl / sl, dc / sc, dh / sh);
+    (l * l + c * c + h * h - twist * c * h).sqrt()
+}
+
+const ACCENTS: [(&str, Accent); 8] = [
+    ("grey", Accent::GRAPHITE),
+    ("blue", Accent::BLUE),
+    ("orange", Accent::ORANGE),
+    ("violet", Accent::VIOLET),
+    ("magenta", Accent::MAGENTA),
+    ("teal", Accent::TEAL),
+    ("olive", Accent::OLIVE),
+    ("plum", Accent::PLUM),
+];
+
 type Sight = [[f64; 3]; 3];
 const NO_RED: Sight = [
     [0.152_286, 1.052_583, -0.204_868],
@@ -77,14 +122,18 @@ fn seen(color: Hsla, by: Sight) -> [f64; 3] {
 type Set = (Scheme, Contrast);
 
 fn all() -> impl Iterator<Item = (Set, Theme)> {
+    with(Accent::GRAPHITE)
+}
+
+fn with(accent: Accent) -> impl Iterator<Item = (Set, Theme)> {
     let sets = [Contrast::Standard, Contrast::More]
         .into_iter()
         .flat_map(|contrast| [Scheme::Dark, Scheme::Light].map(|scheme| (scheme, contrast)));
-    sets.map(|(scheme, contrast)| {
+    sets.map(move |(scheme, contrast)| {
         let look = Look {
             scheme,
             contrast,
-            ..Look::new(Accent::GRAPHITE)
+            ..Look::new(accent)
         };
         ((scheme, contrast), Theme::of(look))
     })
@@ -106,6 +155,16 @@ fn the_formulas_give_the_published_values() {
         "{:?}",
         lab(plain(red))
     );
+    // CIEDE2000: two of the pairs that Sharma, Wu and Dalal published, one across the hue 0.
+    for (a, b, want) in [
+        ([50.0, 2.6772, -79.7751], [50.0, 0.0, -82.7485], 2.0425),
+        ([22.7233, 20.0904, -46.694], [23.0331, 14.973, -42.5619], 2.0373),
+        ([50.0, 2.49, -0.001], [50.0, -2.49, 0.0011], 7.2195),
+        ([90.8027, -2.0831, 1.441], [91.1528, -1.6435, 0.0447], 1.4441),
+    ] {
+        assert!((of_lab(a, b) - want).abs() < 0.0001, "{a:?} {b:?}: {}", of_lab(a, b));
+    }
+    assert!(looks_apart(white, white).abs() < 0.0001 && (looks_apart(black, white) - 100.0).abs() < 0.01);
     // Grey stays grey for everybody.
     let grey: Hsla = rgb(0x80_8080).into();
     assert!(
@@ -297,6 +356,114 @@ fn the_series_of_a_chart_are_told_apart() {
                 let (good, bad) = (seen(t.colors.success, by), seen(t.colors.danger, by));
                 at_least(10.0, distance(good, bad), &format!("success and danger, {name}"), scheme);
             }
+        }
+    }
+}
+
+/// A program chooses one of these, and nothing in the kit may be lost with it.
+#[test]
+fn every_accent_can_be_read_and_seen() {
+    for (name, accent) in ACCENTS {
+        for (scheme, t) in with(accent) {
+            let (c, a) = (t.colors, t.accent);
+            let is = |limit, front: Hsla, back: Hsla, what: &str| {
+                at_least(limit, contrast(on(front, back), plain(back)), &format!("{name}, {what}"), scheme);
+            };
+            // The text's colour is also that of the ring round what has the keyboard.
+            for back in [c.bg, c.surface_1, c.surface_2, c.surface_3] {
+                is(4.5, a.text, back, "text");
+                is(3.0, a.control, back, "a switch that is on");
+            }
+            is(4.5, a.on_fill, a.fill, "text on the main button");
+            is(4.5, a.on_fill, a.fill_hover, "text on the main button under the pointer");
+            is(3.0, a.fill, c.surface_1, "the main button");
+            is(4.5, a.on_control, a.control, "the mark of a ticked box");
+            is(3.0, t.switch_knob(), a.control, "the knob of a switch that is on");
+            for back in [c.surface_1, c.surface_2, t.menu_fill()] {
+                let row = back.blend(a.tint);
+                is(4.5, c.text, row, "text of a chosen row");
+                is(4.5, c.text_muted, row, "quiet text of a chosen row");
+                is(3.0, a.text, row, "the line of a chosen row");
+            }
+        }
+    }
+}
+
+/// The hue of a colour in degrees.
+fn hue(color: Hsla) -> f32 {
+    color.h * 360.0
+}
+
+#[test]
+fn an_accent_is_not_taken_for_a_state_or_another_accent() {
+    let dark = |accent: Accent| Theme::of(Look::new(accent));
+    for (i, (name, accent)) in ACCENTS.into_iter().enumerate() {
+        let t = dark(accent);
+        let apart = (hue(t.accent.fill) - hue(t.colors.warning)).rem_euclid(360.0);
+        assert!(name == "grey" || apart.min(360.0 - apart) >= 20.0, "{name} looks like a warning");
+        for (other, second) in &ACCENTS[..i] {
+            let set = (Scheme::Dark, Contrast::Standard);
+            let far = distance(plain(t.accent.fill), plain(dark(*second).accent.fill));
+            at_least(15.0, far, &format!("{name} and {other}"), set);
+        }
+        // The last three were chosen by this; for the older ones a state is told by its picture and its word.
+        if !["grey", "olive", "plum"].contains(&name) {
+            continue;
+        }
+        for scheme in [Scheme::Dark, Scheme::Light] {
+            let of = |accent| {
+                Theme::of(Look {
+                    scheme,
+                    ..Look::new(accent)
+                })
+            };
+            let (t, set) = (of(accent), (scheme, Contrast::Standard));
+            let c = t.colors;
+            for (state, what) in [
+                (c.success, "success"),
+                (c.warning, "warning"),
+                (c.danger, "danger"),
+                (c.info, "info"),
+            ] {
+                at_least(
+                    15.0,
+                    looks_apart(plain(t.accent.text), plain(state)),
+                    &format!("{name} and {what}"),
+                    set,
+                );
+            }
+            for (other, second) in ACCENTS.into_iter().filter(|(other, _)| *other != name) {
+                let far = looks_apart(plain(t.accent.text), plain(of(second).accent.text));
+                at_least(12.0, far, &format!("{name} and {other} as text"), set);
+            }
+        }
+    }
+}
+
+#[test]
+fn surfaces_lines_and_ends_are_told_apart() {
+    for (scheme, t) in all() {
+        let c = t.colors;
+        for (a, b) in [(c.bg, c.surface_1), (c.surface_1, c.surface_2), (c.surface_1, c.surface_code)] {
+            assert_ne!(plain(a), plain(b), "{scheme:?}: two surfaces");
+        }
+        // The place a tile snaps to.
+        for back in [c.bg, c.bg.blend(t.accent.tint)] {
+            at_least(
+                3.0,
+                contrast(plain(t.accent.text), plain(back)),
+                "the edge of a tile's new place",
+                scheme,
+            );
+        }
+        let chart = c.chart();
+        for by in [NO_RED, NO_GREEN, NO_BLUE] {
+            at_least(
+                30.0,
+                distance(seen(chart[0], by), seen(chart[1], by)),
+                "the two ends of a scale",
+                scheme,
+            );
         }
     }
 }

@@ -55,7 +55,7 @@ pub struct Shade {
     pub on_fill: u32,
 }
 
-/// A program's accent colour. The kit knows no program, so each brings its own.
+/// A program's accent colour. The kit knows no program, so each chooses its own among those that `tests/it/contrast.rs` has measured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Accent {
     /// In the dark scheme.
@@ -78,6 +78,36 @@ impl Accent {
             on_fill: 0xffffff,
         },
     };
+    /// A calm blue.
+    pub const BLUE: Accent = Accent::vivid(0x5b_9bff, 0x1d_5fd1, 0x2f_6fe0);
+    /// A red-orange, far enough from the colour of a warning.
+    pub const ORANGE: Accent = Accent::vivid(0xff_7a45, 0xbf_3a0c, 0xd2_420f);
+    /// A violet.
+    pub const VIOLET: Accent = Accent::vivid(0xa5_8bfa, 0x6d_3fd6, 0x75_46e0);
+    /// A magenta.
+    pub const MAGENTA: Accent = Accent::vivid(0xf0_63a8, 0xb0_1e6e, 0xc2_287c);
+    /// A blue-green.
+    pub const TEAL: Accent = Accent::vivid(0x2c_c4b0, 0x0b_7a6e, 0x0e_8577);
+    /// An olive green.
+    pub const OLIVE: Accent = Accent::vivid(0x8d_a74e, 0x57_6d07, 0x65_7c1f);
+    /// A plum.
+    pub const PLUM: Accent = Accent::vivid(0xc4_88cf, 0x88_4f92, 0x97_5ea2);
+
+    /// One with the same fill in both schemes, under white text.
+    const fn vivid(dark: u32, light: u32, fill: u32) -> Self {
+        Accent {
+            dark: Shade {
+                text: dark,
+                fill,
+                on_fill: 0xffffff,
+            },
+            light: Shade {
+                text: light,
+                fill,
+                on_fill: 0xffffff,
+            },
+        }
+    }
 }
 
 /// What the user and the program choose.
@@ -237,14 +267,23 @@ pub struct AccentColors {
     pub on_fill: Hsla,
     /// The background of a selected item.
     pub tint: Hsla,
+    /// A switch that is on, a ticked box, the part of a bar that is done.
+    pub control: Hsla,
+    /// The mark on that.
+    pub on_control: Hsla,
 }
 
 impl AccentColors {
-    fn of(shade: Shade) -> Self {
+    fn of(shade: Shade, scheme: Scheme, ink: Hsla) -> Self {
         let text: Hsla = gpui::rgb(shade.text).into();
         let fill = gpui::rgb(shade.fill);
         // The design system mixes 12 % black into it.
         let part = |v: f32| v * 0.88;
+        // On a dark surface the fill of some accents is too dark for a mark as small as a switch.
+        let (control, on_control) = match scheme {
+            Scheme::Dark => (text, ink),
+            Scheme::Light => (fill.into(), gpui::rgb(shade.on_fill).into()),
+        };
         Self {
             text,
             fill: fill.into(),
@@ -257,6 +296,8 @@ impl AccentColors {
             .into(),
             on_fill: gpui::rgb(shade.on_fill).into(),
             tint: text.opacity(0.14),
+            control,
+            on_control,
         }
     }
 }
@@ -410,7 +451,7 @@ impl Theme {
                 Contrast::Standard => colors,
                 Contrast::More => colors.with_more_contrast(),
             },
-            accent: AccentColors::of(shade),
+            accent: AccentColors::of(shade, look.scheme, t.dark.bg),
             text: t.r#type,
             space: t.space,
             radius: t.radius,
@@ -479,7 +520,8 @@ fn paint(t: &Theme, c: &mut ThemeColor) {
     let (p, a) = (&t.colors, &t.accent);
     (c.background, c.foreground, c.border, c.ring) = (p.surface_1, p.text, p.hairline, a.text);
     (c.muted, c.muted_foreground, c.input, c.caret) = (p.surface_2, p.text_muted, p.border_control, p.text);
-    (c.primary, c.primary_hover, c.primary_active, c.primary_foreground) = (a.fill, a.fill_hover, a.fill_hover, a.on_fill);
+    // GPUI Kit's switches, boxes and bars take this one; its main button has the next.
+    (c.primary, c.primary_hover, c.primary_active, c.primary_foreground) = (a.control, a.control, a.control, a.on_control);
     (c.button_primary, c.button_primary_hover) = (a.fill, a.fill_hover);
     (c.button_primary_active, c.button_primary_foreground) = (a.fill_hover, a.on_fill);
     (c.button, c.button_hover, c.button_active, c.button_foreground) = (p.surface_2, p.surface_3, p.surface_3, p.text);
@@ -498,7 +540,7 @@ fn paint(t: &Theme, c: &mut ThemeColor) {
     (c.scrollbar_thumb, c.scrollbar_thumb_hover) = (p.text_subtle.opacity(0.45), p.text_subtle);
     (c.scrollbar, c.selection) = (gpui::transparent_black(), a.text.opacity(0.3));
     (c.switch, c.switch_thumb) = (t.switch_off(), t.switch_knob());
-    (c.slider_bar, c.slider_thumb, c.progress_bar, c.skeleton) = (a.fill, t.switch_knob(), a.fill, p.skeleton);
+    (c.slider_bar, c.slider_thumb, c.progress_bar, c.skeleton) = (a.control, t.switch_knob(), a.control, p.skeleton);
     (c.danger_hover, c.danger_active, c.link_hover, c.link_active) = (p.danger_fill, p.danger_fill, a.text, a.text);
     (c.info, c.info_hover, c.info_active, c.info_foreground) = (p.info, p.info, p.info, p.surface_1);
     (c.success, c.success_hover, c.success_active, c.success_foreground) = (p.success, p.success, p.success, p.surface_1);

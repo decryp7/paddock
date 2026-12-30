@@ -23,6 +23,20 @@ fn a_look_reaches_our_views_and_the_parts_of_gpui_kit(cx: &mut TestAppContext) {
     assert_eq!(seen(&cx), (color(0xf4f5f7), color(0xffffff)));
 }
 
+/// In dark the fill of this accent is too dark for a switch, though it is right under a button's text.
+#[gpui::test]
+fn a_switch_and_a_button_have_their_own_accent(cx: &mut TestAppContext) {
+    let cx = start(cx, Look::new(Accent::VIOLET), |_| {});
+    let of = |cx: &TestAppContext| cx.read(|cx| (KitTheme::global(cx).colors.primary, KitTheme::global(cx).colors.button_primary));
+    assert_eq!(of(&cx), (color(0xa58bfa), color(0x7546e0)));
+    let light = Look {
+        scheme: Scheme::Light,
+        ..Look::new(Accent::VIOLET)
+    };
+    cx.clone().update(|cx| apply(light, cx));
+    assert_eq!(of(&cx), (color(0x7546e0), color(0x7546e0)));
+}
+
 #[test]
 fn the_density_changes_rows_and_controls_and_nothing_else() {
     let of = |density| {
