@@ -407,6 +407,14 @@ mod tests {
     }
 
     #[test]
+    fn a_list_that_is_too_long_is_damaged() {
+        let line = format!("{}\n", "a".repeat(200));
+        let app = App::with(&["app.exe"], &line.repeat(MAX_BYTES as usize / 200));
+        let read = read(&app.0.path().join(LIST)).unwrap();
+        assert_eq!(read, Listed::Damaged("it is too long".into()));
+    }
+
+    #[test]
     fn the_programs_of_a_list() {
         let list = files("App.exe\nbin/agent.EXE\nreadme.txt\n");
         assert_eq!(list.programs(), ["App.exe", "agent.EXE"]);

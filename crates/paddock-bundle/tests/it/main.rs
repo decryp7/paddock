@@ -9,6 +9,7 @@ mod linked;
 #[cfg(target_os = "macos")]
 mod mac;
 mod manifest;
+mod start;
 mod support;
 mod template;
 mod tree;

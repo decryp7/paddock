@@ -119,7 +119,7 @@ mod tests {
     const USERS: &str = "S-1-5-32-545";
 
     /// A machine in memory: path -> node.
-    struct Machine(HashMap<String, Node>);
+    struct Machine(HashMap<String, Node>, Vec<String>);
 
     fn dir(owner: &str, aces: &[(&str, u32)]) -> Node {
         Node {
@@ -141,23 +141,32 @@ mod tests {
         fn canonical(&mut self, path: &str) -> io::Result<String> {
             Ok(path.to_string())
         }
-        fn walk(&mut self, _: &str, _: usize) -> io::Result<Vec<(String, Node)>> {
-            Ok(Vec::new())
+        fn walk(&mut self, path: &str, limit: usize) -> io::Result<Vec<(String, Node)>> {
+            self.1.push(format!("walk {path} {limit}"));
+            Ok(self.0.clone().into_iter().collect())
         }
-        fn create_dir(&mut self, _: &str) -> io::Result<()> {
-            unimplemented!()
+        fn create_dir(&mut self, path: &str) -> io::Result<()> {
+            self.1.push(format!("create {path}"));
+            Ok(())
         }
-        fn lock_dir(&mut self, _: &str) -> io::Result<()> {
-            unimplemented!()
+        fn lock_dir(&mut self, path: &str) -> io::Result<()> {
+            self.1.push(format!("lock {path}"));
+            Ok(())
         }
-        fn rename_aside(&mut self, _: &str) -> io::Result<String> {
-            unimplemented!()
+        fn rename_aside(&mut self, path: &str) -> io::Result<String> {
+            Ok(format!("{path}.old"))
         }
-        fn sweep_aside(&mut self, _: &str, _: &str, _: usize) -> io::Result<Vec<String>> {
-            unimplemented!()
+        fn sweep_aside(
+            &mut self,
+            parent: &str,
+            name: &str,
+            keep: usize,
+        ) -> io::Result<Vec<String>> {
+            Ok(vec![format!("{parent} {name} {keep}")])
         }
-        fn remove_tree(&mut self, _: &str) -> io::Result<()> {
-            unimplemented!()
+        fn remove_tree(&mut self, path: &str) -> io::Result<()> {
+            self.1.push(format!("remove {path}"));
+            Err(io::ErrorKind::PermissionDenied.into())
         }
     }
 
@@ -181,7 +190,37 @@ mod tests {
             .into_iter()
             .map(|(p, n)| (p.to_string(), n))
             .collect(),
+            Vec::new(),
         )
+    }
+
+    /// The seam changes only what is read: every change reaches the machine with its own path, and an error comes back.
+    #[test]
+    fn every_change_goes_to_the_machine_as_it_was_asked() {
+        let mapping = Mapping::account(USER).unwrap();
+        let mut seamed = SeamedTrust::new(scratch_machine(USER), "C:\\work\\root", mapping);
+        let path = "C:\\work\\root\\child";
+        seamed.create_dir(path).unwrap();
+        seamed.lock_dir(path).unwrap();
+        assert_eq!(seamed.rename_aside(path).unwrap(), format!("{path}.old"));
+        let swept = seamed.sweep_aside("C:\\work\\root", "child", 3).unwrap();
+        assert_eq!(swept, ["C:\\work\\root child 3"]);
+        assert!(seamed.remove_tree(path).is_err());
+        let walked: HashMap<_, _> = seamed.walk(path, 7).unwrap().into_iter().collect();
+        let asked = [
+            format!("create {path}"),
+            format!("lock {path}"),
+            format!("remove {path}"),
+            format!("walk {path} 7"),
+        ];
+        assert_eq!(seamed.inner.1, asked);
+        // What is read is shown with Administrators in the user's place.
+        let own = &walked["c:\\work\\root\\child"];
+        assert_eq!(*own, seamed.mapped(own.clone()));
+        let Security::Windows(shown) = &own.security else {
+            panic!("{own:?}")
+        };
+        assert_eq!(shown.owner, "S-1-5-32-544");
     }
 
     /// The control of the whole seam (ER-33): the same folder is refused by the unchanged rule on the real view of the machine and accepted through the seam.
