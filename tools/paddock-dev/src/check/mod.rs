@@ -96,7 +96,7 @@ use paddock_env::{There, there};
 use record::{Precondition, RunRecord, Scope};
 use serde_json::{Value, json};
 use std::cell::OnceCell;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use tree::Tree;
@@ -549,6 +549,8 @@ pub struct RunResult {
     pub app: String,
     /// The ids that ran.
     pub checks: Vec<String>,
+    /// The ids that the CI contract leaves out (`conformance.skip`), each with its reason. None when the run names its checks.
+    pub skipped: Vec<(String, String)>,
     /// Kept findings, including the waiver engine's.
     pub findings: Vec<Finding>,
     /// Findings a waiver covered.
@@ -596,6 +598,7 @@ impl RunResult {
             "runs": self.runs.iter().map(|e| e.record.json(e.raw, e.kept)).collect::<Vec<_>>(),
             "unknownFiles": self.unknown_files,
             "newFiles": self.new_files,
+            "skipped": self.skipped.iter().map(|(id, why)| json!({"check": id, "reason": why})).collect::<Vec<_>>(),
         })
     }
 
@@ -672,7 +675,21 @@ impl RunResult {
             self.waived.len()
         ));
         out.extend(self.left_out());
+        out.extend(self.not_run());
         out.join("\n")
+    }
+
+    /// A line per check that the CI contract leaves out.
+    pub fn not_run(&self) -> Vec<String> {
+        self.skipped
+            .iter()
+            .map(|(id, why)| {
+                format!(
+                    "not run: {id}, which `conformance.skip` in {} leaves out ({why}). `--only {id}` runs it.",
+                    lists::CONTRACT
+                )
+            })
+            .collect()
     }
 
     /// The line about new files that the run left out, `None` when there are none.
@@ -769,10 +786,27 @@ pub fn run_checks_in_at(
     if !unknown.is_empty() {
         return Err(UnknownCheck(unknown));
     }
-    let selected: Vec<&Box<dyn Check>> = registry
+    let mut findings: Vec<Finding> = Vec::new();
+    // A check that the run names runs, skipped here or not: the row and the action `keychain` run C99 so.
+    let skips = match &opts.only {
+        Some(_) => Ok(BTreeMap::new()),
+        None => tree.read(lists::CONTRACT).map_or(Ok(BTreeMap::new()), |t| lists::skips(&t)),
+    };
+    let skips = skips.unwrap_or_else(|why| {
+        findings.push(Finding::not_looked_at("FILES", 0, lists::CONTRACT, 1, &why));
+        BTreeMap::new()
+    });
+    let mut skipped = Vec::new();
+    let mut selected: Vec<&Box<dyn Check>> = Vec::new();
+    for check in registry
         .iter()
         .filter(|c| opts.only.is_none() || only.iter().any(|id| id == c.id()))
-        .collect();
+    {
+        match skips.get(check.id()) {
+            Some(why) => skipped.push((check.id().to_string(), why.clone())),
+            None => selected.push(check),
+        }
+    }
     let (scoped, scope, unknown_files) = match &opts.files {
         None => (tree.files(), Scope::Root, Vec::new()),
         Some(wanted) => {
@@ -795,7 +829,6 @@ pub fn run_checks_in_at(
     .with_last_word(opts.ci.is_none() && baseline::has_the_last_word(&crate::process_env::var))
     .with_main_run(opts.main_run)
     .with_stage(stage);
-    let mut findings: Vec<Finding> = Vec::new();
     let mut new_files = Vec::new();
     // One question for both lists: `-t` puts a letter and a blank before each path, `?` for a new file.
     let ask = ["ls-files", "-z", "-t", "--cached", "--others", "--exclude-standard"];
@@ -972,6 +1005,7 @@ pub fn run_checks_in_at(
     Ok(RunResult {
         app: opts.config.app().to_string(),
         checks: checks_run,
+        skipped,
         findings: kept,
         waived,
         runs,
@@ -1124,6 +1158,56 @@ mod tests {
             0,
             "the same run over a listable tree is clean"
         );
+    }
+
+    fn run_with_contract(contract: &str, only: Option<Vec<String>>) -> RunResult {
+        let tree = Tree::in_memory(&[("a.rs", "x"), (lists::CONTRACT, contract)]);
+        let opts = RunOptions {
+            root: PathBuf::new(),
+            config: Config::bare("t"),
+            scope: None,
+            only,
+            files: None,
+            today: "2026-12-30".into(),
+            base_ref: None,
+            ci: None,
+            main_run: false,
+        };
+        run_checks_in(&tree, &opts, &[Box::new(Reader)]).unwrap()
+    }
+
+    #[test]
+    fn a_check_that_the_contract_skips_runs_only_when_it_is_named() {
+        let id = Reader.id();
+        let contract = json!({"conformance": {"skip": {id: "its own job"}}}).to_string();
+        let r = run_with_contract(&contract, None);
+        assert_eq!(r.checks, Vec::<String>::new());
+        assert!(
+            r.text().contains(&format!("not run: {id}, ")) && r.text().contains("(its own job)"),
+            "{}",
+            r.text()
+        );
+        assert_eq!(r.json()["skipped"], json!([{"check": id, "reason": "its own job"}]));
+        assert_eq!(run_with_contract(&contract, Some(vec![id.into()])).checks, [id]);
+        assert_eq!(run_with_contract(r#"{"conformance": {}}"#, None).checks, [id]);
+    }
+
+    /// What it skips is not known then: nothing is left out, and the run is no pass.
+    #[test]
+    fn a_contract_that_cannot_be_read_skips_nothing_and_fails_the_run() {
+        for contract in [
+            "{",
+            r#"{"conformance": {"skip": ["C1"]}}"#,
+            r#"{"conformance": {"skip": {"C1": 1}}}"#,
+        ] {
+            let r = run_with_contract(contract, None);
+            assert_eq!(r.checks, [Reader.id()], "{contract}");
+            assert!(
+                r.findings.iter().any(|f| f.file == lists::CONTRACT && f.unwaivable),
+                "{contract}: {:?}",
+                r.findings
+            );
+        }
     }
 
     /// What one check could not read says nothing about a check that never asked for it, and the check that did is not passed. A file of

@@ -246,7 +246,7 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
     let shown = if o.flag("json") { pretty } else { report::format_text(&result) };
     let written = answer(out, err, shown, 0);
     // Beside the report, whose form both hosts share.
-    if let Some(line) = result.left_out() {
+    for line in result.left_out().into_iter().chain(result.not_run()) {
         say(err, line);
     }
     // `--strict C36`: the warnings of these checks fail the run too (a check that is a warning for apps may block in one repo).
