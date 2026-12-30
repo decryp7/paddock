@@ -5763,6 +5763,25 @@ other job ran on Windows; each run started after the one before it had ended.
 
 - **Result:** every reading may be handed over. A screen with 120 pictures a second has 8.3 ms for each, and 100,000 readings need about a third of it.
 
+## The table of the GPUI kit with 50 million rows (2026-12-30, roadmap 1928)
+
+- **Question:** what does one frame cost while somebody scrolls, and does a column out of view cost anything?
+- **Where and how:** as the chart above: the same machine and build, a window of 1,600 by 900 pixels in memory, the best of 300 frames each while other builds
+  ran, the middle one in brackets. Rows of 24 pixels, about 35 in view, from the middle of the 50 million; every column at least 90 pixels wide.
+- **What:** "one frame" is everything after a turn of the wheel, layout and painting included, without the graphics card's own work. "By one row" moves a
+  row on; "all rows new" moves by 3,000 pixels, so that no row stays.
+
+| Columns wanted | Columns made | One frame, by one row | One frame, all rows new |
+| --- | --- | --- | --- |
+| 4 | 4 | 0.43 ms (0.44) | 0.76 ms (0.80) |
+| 12 | 12 | 1.2 ms (1.2) | 2.5 ms (2.8) |
+| 40 | 15 | 1.5 ms (1.7) | 3.2 ms (3.6) |
+| 200 | 15 | 1.4 ms (1.7) | 3.3 ms (3.8) |
+
+- **Result:** a frame costs what the cells in view cost. The number of rows does not count, and a column that is out of view is not made: 200 columns cost what
+  40 do. A screen with 120 pictures a second has 8.3 ms for each.
+- **A limit:** the table does not scroll sideways. It leaves out the columns that find no room; the person sees them in a wider window or by hiding others.
+
 ### 2026-12-30: cargo metadata of all workspaces at once (roadmap 1919)
 
 - **Question:** what does reading the Cargo graph cost when the 23 workspaces are asked at the same time and not one after the other?
