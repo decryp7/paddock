@@ -129,3 +129,19 @@ fn what_opens_over_the_window_gives_the_keyboard_back(cx: &mut TestAppContext) {
     pages.press("escape");
     answers(&pages, "the sidebar over the page");
 }
+
+#[gpui::test]
+fn a_panel_that_closed_itself_takes_no_keyboard_later(cx: &mut TestAppContext) {
+    let main = started(cx);
+    main.resize(1200.0, 900.0);
+    cx.update(|cx| windows::to_front("main", cx));
+    main.click("health-place").click("stop-store").click("health-status");
+    assert!(main.shows("health-status-panel"), "the panel is open");
+    main.press("shift-tab shift-tab");
+    assert!(!main.shows("health-status-panel"), "it closed itself");
+    main.click("copy").click("job-cancel-1");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    assert!(!main.shows("job-cancel-1"), "the job ended");
+    main.press("enter");
+    assert!(!main.shows("health-status-panel"), "the keyboard went to the status bar");
+}

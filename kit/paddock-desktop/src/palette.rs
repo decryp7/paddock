@@ -6,7 +6,7 @@ use crate::{layout, menus};
 use gpui::base::FocusTrapElement;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::{Icon, IconName};
-use gpui::focus;
+use gpui::focus::{self, Held};
 use gpui::keys;
 use gpui::menu;
 use gpui::prelude::FluentBuilder;
@@ -15,7 +15,7 @@ use gpui::theme::Theme;
 use gpui::tip::tip;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, Global, HighlightStyle, InteractiveElement,
-    IntoElement, Keystroke, MouseButton, ParentElement, Pixels, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledText,
+    IntoElement, Keystroke, ParentElement, Pixels, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledText,
     Subscription, UnderlineStyle, WeakEntity, Window, WindowId, div, px,
 };
 use paddock_names::{Catalogue, Entry, How};
@@ -167,7 +167,7 @@ fn marks(asked: &str, label: &str) -> Vec<Range<usize>> {
 /// The palette of one window. It is there as long as the window, open or not.
 pub(crate) struct Palette {
     input: Entity<InputState>,
-    open: bool,
+    open: Option<Held>,
     pages: Option<WeakEntity<Sidebar>>,
     things: Vec<Thing>,
     found: Found,
@@ -199,7 +199,7 @@ impl Palette {
         });
         Self {
             input,
-            open: false,
+            open: None,
             pages: None,
             things: Vec::new(),
             found: Found::default(),
@@ -213,7 +213,6 @@ impl Palette {
 
     fn open(&mut self, pages: bool, window: &mut Window, cx: &mut Context<Self>) {
         let pages = pages && self.has_pages();
-        self.open = true;
         let (typed, says) = match (pages, self.has_pages()) {
             (true, _) => ("", t("palette-type-page")),
             (false, true) => (">", t("palette-type-page")),
@@ -223,13 +222,14 @@ impl Palette {
             input.set_placeholder(says, window, cx);
             input.set_value(typed, window, cx);
         });
-        focus::enter(&self.trap, &self.input.focus_handle(cx), window, cx);
+        let field = self.input.focus_handle(cx);
+        self.open = Some(focus::enter(self.open.take(), &self.trap, &field, window, cx));
         self.look(cx);
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.open) {
-            focus::leave(&self.trap, window, cx);
+        if let Some(open) = self.open.take() {
+            open.close(window, cx);
             self.things.clear();
             self.found = Found::default();
             cx.notify();
@@ -251,7 +251,7 @@ impl Palette {
 
     /// Finds again what was typed.
     fn look(&mut self, cx: &mut Context<Self>) {
-        if !self.open {
+        if self.open.is_none() {
             return;
         }
         let (commands, asked) = self.asked(cx);
@@ -289,7 +289,7 @@ impl Palette {
 
     /// The keys that walk through the list. The field gets the others.
     fn key(&mut self, pressed: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.open || pressed.modifiers.modified() {
+        if self.open.is_none() || pressed.modifiers.modified() {
             return false;
         }
         match pressed.key.as_str() {
@@ -477,7 +477,7 @@ impl Palette {
             .line_height(look.text.body.line)
             .occlude()
             // A press beside the field leaves the keyboard in it.
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
             // The keys of the other commands wait.
             .on_action(cx.listener(|_, run: &menus::Run, _, cx| {
                 if OWN.contains(&run.id.as_str()) {
@@ -511,7 +511,7 @@ pub(crate) fn draw(pages: Option<&Entity<Sidebar>>, window: &mut Window, cx: &mu
     let palette = window.use_keyed_state("palette", cx, Palette::new);
     palette.update(cx, |palette, cx| {
         palette.pages = pages.map(Entity::downgrade);
-        palette.open.then(|| palette.draw(window, cx))
+        palette.open.is_some().then(|| palette.draw(window, cx))
     })
 }
 

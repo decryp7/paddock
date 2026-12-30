@@ -274,7 +274,8 @@ pub enum Event {
 pub struct Menu {
     levels: Vec<Level>,
     focus: FocusHandle,
-    closed: bool,
+    /// None after it closed.
+    open: Option<focus::Held>,
     _heard: [Subscription; 3],
 }
 
@@ -298,14 +299,14 @@ pub fn open<V: 'static>(
     }
     if let Some((menu, _)) = held(view) {
         // The keyboard goes back to where it was before the first one.
-        let first = menu.read(cx).focus.clone();
-        focus::leave(&first, window, cx);
+        if let Some(first) = menu.clone().update(cx, |menu, _| menu.open.take()) {
+            first.close(window, cx);
+        }
     }
     let now = now.filter(|i| entries.get(*i).is_some_and(Entry::on));
     let room = window.viewport_size();
     let menu = cx.new(|cx| {
         let focus = cx.focus_handle();
-        focus::enter(&focus, &focus, window, cx);
         Menu {
             levels: vec![Level::new(entries, at, now, window, cx)],
             _heard: [
@@ -319,8 +320,8 @@ pub fn open<V: 'static>(
                     }
                 }),
             ],
+            open: Some(focus::enter(None, &focus, &focus, window, cx)),
             focus,
-            closed: false,
         }
     });
     let closed = cx.subscribe(&menu, move |view, _, event, cx| {
@@ -348,11 +349,10 @@ impl Focusable for Menu {
 
 impl Menu {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::replace(&mut self.closed, true) {
-            return;
+        if let Some(open) = self.open.take() {
+            open.close(window, cx);
+            cx.emit(Event::Closed);
         }
-        focus::leave(&self.focus, window, cx);
-        cx.emit(Event::Closed);
     }
 
     /// Chooses the entry `i` of the level. `keys`: with the keyboard, which goes on in a submenu.

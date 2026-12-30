@@ -223,7 +223,10 @@ impl Jobs {
             let key = Key { run: self.run, id: job.id };
             // A list also holds what ended before the program asked for the first time, and what it has forgotten itself.
             let is_news = live || self.known.contains_key(&key) || before.is_some_and(|before| job.id > before);
-            self.newest = self.newest.max(Some(job.id));
+            // News of a job say nothing of those before it, a list does. Until there is one, whatever comes after the first news is new.
+            if !live || self.newest.is_none() {
+                self.newest = self.newest.max(Some(job.id));
+            }
             let is_new = match self.known.get_mut(&key) {
                 Some(known) => known.hear(job, now),
                 None => self.known.insert(key, Known::new(job, now)).is_none(),
@@ -234,6 +237,10 @@ impl Jobs {
         }
         let ended: Vec<Key> = self.known.iter().filter(|(_, k)| !k.is_active()).map(|(key, _)| *key).collect();
         for key in ended.iter().rev().skip(ENDED) {
+            // It was told, also when the owner lists it once more.
+            if key.run == self.run {
+                self.newest = self.newest.max(Some(key.id));
+            }
             self.known.remove(key);
         }
         self.tick(cx);

@@ -490,11 +490,13 @@ fn escape_after_the_button_in_the_panel_is_gone(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_panel_closes_when_the_keyboard_leaves_it(cx: &mut TestAppContext) {
+fn escape_on_the_button_closes_the_panel(cx: &mut TestAppContext) {
     let app = Here::new(cx);
     let page = &app.seen.page;
-    page.click("jobs-status").press("tab tab tab tab escape");
-    assert!(!page.shows("jobs-status-panel"), "Tab left the open panel, Esc does nothing");
+    page.click("jobs-status").press("shift-tab");
+    assert!(page.shows("jobs-status-panel"), "the button is a part of it");
+    page.press("escape");
+    assert!(!page.shows("jobs-status-panel"));
 }
 
 #[gpui::test]
@@ -515,6 +517,10 @@ fn a_job_that_its_owner_no_longer_knows_has_an_end_that_is_not_known(cx: &mut Te
     seen.jobs(Jobs::ask);
     agent.lists(Ok(vec![]), &seen);
     assert!(page.shows("Copy recordings: it is not known how it ended"));
+    // Its time stands still.
+    let drawn = seen.drawn.get();
+    seen.after(Duration::from_secs(4));
+    assert_eq!(seen.drawn.get(), drawn);
     page.click("jobs-status");
     let why = "The part of the program that did this work answers, and doesn't know the job any more.";
     assert!(page.shows("Not known how it ended") && page.shows(why) && !page.shows("job-cancel-1"));
@@ -578,4 +584,101 @@ fn an_end_while_the_owner_was_away_is_told(cx: &mut TestAppContext) {
     let done = told("Copy music", |job| drop(job.run(|_| Ok(())))).pop().unwrap();
     agent.lists(Ok(vec![done]), &seen);
     assert!(seen.page.shows("Copy music: done"));
+}
+
+#[gpui::test]
+fn an_end_that_was_told_long_ago_is_not_told_again(cx: &mut TestAppContext) {
+    let agent = Agent::default();
+    let owner = agent.clone();
+    let mut seen = Seen::new(cx, move |cx| Jobs::new(owner, [], cx));
+    agent.lists(Ok(vec![]), &seen);
+    // More than the program keeps. The agent still lists the first.
+    let all = (1..=60).map(|id| JobSnapshot {
+        id: JobId(id),
+        ..told(&format!("Copy {id}"), |job| drop(job.run(|_| Ok(())))).pop().unwrap()
+    });
+    let all: Vec<_> = all.collect();
+    seen.jobs(|jobs, cx| jobs.hear(all.clone(), cx));
+    seen.jobs(Jobs::ask);
+    agent.lists(Ok(all), &seen);
+    assert!(seen.page.shows("Copy 60: done"));
+    for again in ["Copy 1: done", "Copy 1: done (×2)"] {
+        assert!(!seen.page.shows(again), "{again}");
+    }
+}
+
+/// What the program hears after an outage, in which job 1 ended, and job 2 began and ended.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Hears {
+    /// The list with both.
+    List,
+    /// The end of job 1.
+    First,
+    /// Job 2 at work, then its end.
+    Later,
+}
+
+#[gpui::test]
+fn every_end_is_told_once_in_whatever_order_it_is_heard_of(cx: &mut TestAppContext) {
+    use Hears::{First, Later, List};
+    let orders: [&[Hears]; 14] = [
+        &[List],
+        &[List, List],
+        &[First, List],
+        &[Later, List],
+        &[List, First],
+        &[List, Later],
+        &[First, Later],
+        &[Later, First],
+        &[First, Later, List],
+        &[First, List, Later],
+        &[Later, First, List],
+        &[Later, List, First],
+        &[List, First, Later],
+        &[List, Later, First],
+    ];
+    for order in orders {
+        // Whether the program knew job 1 before the outage, and whether it had a list by then.
+        for (knew, listed) in [(true, true), (false, true), (true, false)] {
+            let agent = Agent::default();
+            let owner = agent.clone();
+            let mut seen = Seen::new(cx, move |cx| Jobs::new(owner, [], cx));
+            let mut first = told("Copy recordings", |job| drop(job.run(|_| Ok(()))));
+            let first_ended = first.pop().unwrap();
+            let mut later = told("Copy reports", |job| drop(job.run(|_| Ok(()))));
+            later.iter_mut().for_each(|job| job.id = JobId(2));
+            let later_ended = later.last().unwrap().clone();
+            if listed {
+                agent.lists(Ok(if knew { first } else { vec![] }), &seen);
+            } else {
+                seen.jobs(|jobs, cx| jobs.hear(first, cx));
+            }
+            // The outage.
+            if listed {
+                seen.jobs(Jobs::ask);
+            }
+            agent.lists(Err("The agent does not answer."), &seen);
+            for hears in order.iter().chain([&List]) {
+                match hears {
+                    First => seen.jobs(|jobs, cx| jobs.hear([first_ended.clone()], cx)),
+                    Later => seen.jobs(|jobs, cx| jobs.hear(later.clone(), cx)),
+                    List => {
+                        // News after an outage ask themselves.
+                        if agent.lists.borrow().is_empty() {
+                            seen.jobs(Jobs::ask);
+                        }
+                        agent.lists(Ok(vec![first_ended.clone(), later_ended.clone()]), &seen);
+                    }
+                }
+            }
+            for title in ["Copy recordings: done", "Copy reports: done"] {
+                // One that is told twice has (×2) in its title.
+                assert!(
+                    seen.page.shows(title),
+                    "{title} after {order:?}, knew it: {knew}, had a list: {listed}"
+                );
+            }
+            seen.page.vanish();
+        }
+    }
 }

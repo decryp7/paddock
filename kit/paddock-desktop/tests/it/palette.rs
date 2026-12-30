@@ -304,3 +304,27 @@ fn the_palette_over_an_open_menu_gives_the_keyboard_back(cx: &mut TestAppContext
         assert_eq!(focused(&app), before);
     }
 }
+
+fn other_button(button: gpui::MouseButton, cx: &TestAppContext) {
+    let app = App::new(cx, false, None);
+    app.page.press("secondary-shift-p");
+    let at = app.page.bounds("palette-import").unwrap().center();
+    let mut cx = gpui::VisualTestContext::from_window(app.page.window(), &app.cx);
+    cx.simulate_mouse_down(at, button, gpui::Modifiers::default());
+    cx.simulate_mouse_up(at, button, gpui::Modifiers::default());
+    cx.run_until_parked();
+    app.page.type_text("dark");
+    assert!(!app.page.shows("palette-import"), "the field no longer hears");
+    app.page.press("escape");
+    assert!(!app.page.shows("palette"), "Esc is dead");
+}
+
+#[gpui::test]
+fn a_press_of_the_right_button(cx: &mut TestAppContext) {
+    other_button(gpui::MouseButton::Right, cx);
+}
+
+#[gpui::test]
+fn a_press_of_the_middle_button(cx: &mut TestAppContext) {
+    other_button(gpui::MouseButton::Middle, cx);
+}

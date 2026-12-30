@@ -3,7 +3,7 @@
 use gpui::base::Button as Plain;
 use gpui::base::ElementExt;
 use gpui::button::focus_ring;
-use gpui::focus;
+use gpui::focus::{self, Held};
 use gpui::prelude::FluentBuilder;
 use gpui::theme::{Contrast, Theme};
 use gpui::tip::tip;
@@ -27,7 +27,7 @@ pub(crate) fn is_narrow(window: &Window) -> bool {
 /// Whether the panel is open, and where the keyboard goes.
 pub(crate) struct Above {
     id: &'static str,
-    open: bool,
+    open: Option<Held>,
     button: FocusHandle,
     panel: FocusHandle,
     /// Closes the panel when the keyboard leaves it.
@@ -40,7 +40,7 @@ impl Above {
     pub fn new(id: &'static str, cx: &App) -> Self {
         Self {
             id,
-            open: false,
+            open: None,
             button: cx.focus_handle(),
             panel: cx.focus_handle(),
             left: None,
@@ -49,27 +49,25 @@ impl Above {
     }
 
     pub fn is_open(&self) -> bool {
-        self.open
+        self.open.is_some()
     }
 
-    /// Closes it because there is nothing to show any more.
+    /// Closes it.
     pub fn close(&mut self) {
-        self.open = false;
+        self.open = None;
         self.left = None;
     }
 
     fn turn<V: 'static>(&mut self, mine: fn(&mut V) -> &mut Self, window: &mut Window, cx: &mut Context<V>) {
-        if self.open {
+        if self.is_open() {
             self.close();
-            focus::leave(&self.panel, window, cx);
         } else {
-            self.open = true;
-            focus::enter(&self.panel, &self.panel, window, cx);
+            self.open = Some(focus::enter(None, &self.panel, &self.panel, window, cx));
             self.left = Some(cx.on_focus_out(&self.panel, window, move |view, _, window, cx| {
                 let above = mine(view);
                 // It is still in the panel when only the window went to the back, or when a button in it is gone. The button closes it itself.
                 let here = |focus: &FocusHandle| focus.contains_focused(window, cx);
-                if above.open && !here(&above.panel) && !here(&above.button) {
+                if above.is_open() && !here(&above.panel) && !here(&above.button) {
                     above.close();
                     cx.notify();
                 }
@@ -100,7 +98,7 @@ impl Above {
             .h(theme.layout.statusbar_height - px(4.0))
             .px(theme.space.s1)
             .rounded(theme.radius.control)
-            .when(self.open, |b| b.bg(c.pressed))
+            .when(self.is_open(), |b| b.bg(c.pressed))
             .hover(|s| s.bg(c.hover))
             .track_focus(&self.button)
             .on_click(cx.listener(move |view, _, window, cx| {
@@ -108,8 +106,8 @@ impl Above {
             }))
             .child(face)
             .children(ring)
-            .when(!self.open, |b| b.tooltip(tip(tip_text)));
-        let panel = inside.filter(|_| self.open).map(|inside| {
+            .when(!self.is_open(), |b| b.tooltip(tip(tip_text)));
+        let panel = inside.filter(|_| self.is_open()).map(|inside| {
             let button = self.at.clone();
             let most = window.viewport_size();
             let panel = div()
@@ -152,7 +150,7 @@ impl Above {
             .on_prepaint(move |bounds, _, _| at.set(bounds))
             .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
                 let above = mine(view);
-                if above.open && event.keystroke.key == "escape" {
+                if above.is_open() && event.keystroke.key == "escape" {
                     above.turn(mine, window, cx);
                     cx.stop_propagation();
                 }

@@ -7,7 +7,7 @@ use crate::layout;
 use gpui::base::FocusTrapElement;
 use gpui::button::{IconButton, focus_ring};
 use gpui::component::{Icon, IconName};
-use gpui::focus;
+use gpui::focus::{self, Held};
 use gpui::prelude::FluentBuilder;
 use gpui::text::t;
 use gpui::theme::Theme;
@@ -112,7 +112,7 @@ pub struct Sidebar {
     chosen: &'static str,
     folded: bool,
     /// It is open over the page.
-    over: bool,
+    over: Option<Held>,
     trap: FocusHandle,
     scroll: ScrollHandle,
 }
@@ -133,7 +133,7 @@ impl Sidebar {
             chosen: entries.first().map_or("", |(e, _)| e.id),
             entries,
             folded,
-            over: false,
+            over: None,
             trap: cx.focus_handle(),
             scroll: ScrollHandle::new(),
         }
@@ -176,8 +176,9 @@ impl Sidebar {
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.over) {
-            focus::leave(&self.trap, window, cx);
+        if let Some(over) = self.over.take() {
+            // Now, because the same entries may stand in the narrow bar and would keep the keyboard.
+            over.close(window, cx);
             cx.notify();
         }
     }
@@ -185,17 +186,16 @@ impl Sidebar {
     /// The button in the title bar.
     fn turn(&mut self, room: Stands, window: &mut Window, cx: &mut Context<Self>) {
         if room == Stands::Words {
-            self.over = false;
+            self.over = None;
             self.folded = !self.folded;
             layout::changed(cx);
             cx.notify();
-        } else if self.over {
+        } else if self.over.is_some() {
             self.close(window, cx);
         } else {
-            self.over = true;
             let chosen = self.entries.iter().find(|(e, _)| e.id == self.chosen);
             let first = chosen.map_or(&self.trap, |(_, focus)| focus);
-            focus::enter(&self.trap, first, window, cx);
+            self.over = Some(focus::enter(None, &self.trap, first, window, cx));
             cx.notify();
         }
     }
@@ -205,7 +205,7 @@ impl Sidebar {
         let at = self.entries.iter().position(|(_, focus)| focus.is_focused(window));
         let to = match (event.keystroke.key.as_str(), at) {
             _ if event.keystroke.modifiers.modified() => return,
-            ("escape", _) if self.over => {
+            ("escape", _) if self.over.is_some() => {
                 self.close(window, cx);
                 return cx.stop_propagation();
             }
@@ -366,9 +366,9 @@ pub(crate) fn draw(bar: &Entity<Sidebar>, window: &Window, cx: &mut App) -> Draw
         let stands = if room == Stands::Words && bar.folded { Stands::Icons } else { room };
         if room == Stands::Words {
             // It stands beside the page again.
-            bar.over = false;
+            bar.over = None;
         }
-        let what = match (room, bar.folded, bar.over) {
+        let what = match (room, bar.folded, bar.over.is_some()) {
             (Stands::Words, false, _) => t("sidebar-fold"),
             (Stands::Words, true, _) => t("sidebar-unfold"),
             (_, _, false) => t("sidebar-show"),
@@ -377,7 +377,7 @@ pub(crate) fn draw(bar: &Entity<Sidebar>, window: &Window, cx: &mut App) -> Draw
         let button = IconButton::new("sidebar", IconName::PanelLeft, what)
             .on_click(cx.listener(move |bar, _, window, cx| bar.turn(room, window, cx)))
             .into_any_element();
-        let over = bar.over.then(|| {
+        let over = bar.over.is_some().then(|| {
             let words = bar.list(true, window, cx);
             let words = words
                 .debug_selector(|| "sidebar-over".into())
