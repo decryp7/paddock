@@ -33,16 +33,28 @@ fn local_crates() -> Vec<String> {
         .collect()
 }
 
-fn manifests(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let p = entry.path();
-        let name = entry.file_name();
+/// The files below `dir` that `wanted` takes. A folder that cannot be read fails the test: "found nothing" would read as "clean".
+fn files(dir: &Path, wanted: &dyn Fn(&Path) -> bool, out: &mut Vec<PathBuf>) {
+    let unread = |e: std::io::Error| -> ! { panic!("not measured: {} cannot be read: {e}", dir.display()) };
+    for entry in std::fs::read_dir(dir).unwrap_or_else(|e| unread(e)) {
+        let p = entry.unwrap_or_else(|e| unread(e)).path();
+        let name = p.file_name().unwrap_or_default();
         if p.is_dir() && name != "target" && name != "node_modules" && name != ".git" {
-            manifests(&p, out);
-        } else if name == "Cargo.toml" {
+            files(&p, wanted, out);
+        } else if wanted(&p) {
             out.push(p);
         }
     }
+}
+
+fn manifests(dir: &Path, out: &mut Vec<PathBuf>) {
+    files(dir, &|p| p.file_name().is_some_and(|n| n == "Cargo.toml"), out);
+}
+
+#[test]
+#[should_panic(expected = "not measured")]
+fn a_folder_that_cannot_be_read_is_not_a_clean_one() {
+    rust_files(&root().join("apps/dyno/no-such-folder"), &mut Vec::new());
 }
 
 /// `(manifest, table header)` of every manifest line in the Dyno graph that names `keyring`: a dependency (also renamed or inherited
@@ -224,7 +236,11 @@ fn no_dyno_source_reads_the_keychain_through_the_security_tool() {
     let offenders: Vec<_> = files
         .iter()
         .filter(|f| f.file_name() != Some(&me))
-        .filter(|f| source_reads_keychain(&std::fs::read_to_string(f).unwrap_or_default()))
+        .filter(|f| {
+            source_reads_keychain(
+                &std::fs::read_to_string(f).unwrap_or_else(|e| panic!("not measured: {} cannot be read: {e}", f.display())),
+            )
+        })
         .collect();
     assert!(
         offenders.is_empty(),
@@ -233,15 +249,7 @@ fn no_dyno_source_reads_the_keychain_through_the_security_tool() {
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let p = entry.path();
-        let name = entry.file_name();
-        if p.is_dir() && name != "target" && name != "node_modules" {
-            rust_files(&p, out);
-        } else if p.extension().is_some_and(|e| e == "rs") {
-            out.push(p);
-        }
-    }
+    files(dir, &|p| p.extension().is_some_and(|e| e == "rs"), out);
 }
 
 #[test]
