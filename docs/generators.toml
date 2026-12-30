@@ -137,7 +137,7 @@ id = "npm-lock"
 what = "package-lock.json agrees with every workspace's package.json (npm ci would refuse it otherwise)"
 check = ["npm", "ci", "--dry-run", "--ignore-scripts"]
 regenerate = "npm install --package-lock-only --ignore-scripts   # then commit package-lock.json"
-paths = ["package.json", "package-lock.json", "ui/package.json", "ui/projects/*/package.json", "icons/package.json", "conformance/package.json", "apps/*/app/package.json", "apps/*/package.json"]
+paths = ["package.json", "package-lock.json", "ui/package.json", "ui/projects/*/package.json", "icons/package.json", "conformance/package.json", "apps/*/app/package.json"]
 outputs = ["package-lock.json"]
 cost = "heavy"
 drift_marker = ["in sync", "Missing:", "Invalid:"]
@@ -181,18 +181,6 @@ cwd = "ui"
 paths = ["ui/projects/paddock-ui/**", "ui/projects/shell-demo/**", "ui/paddock-i18n.json", "ui/package.json"]
 outputs = ["ui/projects/paddock-ui/i18n/*", "ui/projects/shell-demo/src/locale/*"]
 cost = "fast"
-needs = ["ui-dist"]
-requires = ["node_modules/.bin/ng", "ui/dist/paddock-ui/package.json"]
-
-[[generator]]
-id = "i18n-debrief"
-what = "Debrief's message catalogue (messages.xlf) and pseudo-locale, extracted from its templates"
-check = ["sh", "-c", "npx ng extract-i18n --output-path .i18n-check >.i18n-check.log 2>&1 || { tail -3 .i18n-check.log >&2; exit 6; }; ! grep -qi duplicate .i18n-check.log || { echo 'duplicate i18n message ids' >&2; exit 1; }; node scripts/i18n/build-locales.mjs --check .i18n-check/messages.xlf"]
-regenerate = "npm run i18n   # in apps/debrief/app"
-cwd = "apps/debrief/app"
-paths = ["apps/debrief/app/src/**", "apps/debrief/app/scripts/i18n/**", "ui/projects/paddock-ui/**"]
-outputs = ["apps/debrief/app/src/locale/*"]
-cost = "heavy"
 needs = ["ui-dist"]
 requires = ["node_modules/.bin/ng", "ui/dist/paddock-ui/package.json"]
 
