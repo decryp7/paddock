@@ -123,7 +123,7 @@ pub fn parse_address(text: &str, schemes: &[&str]) -> Option<Result<PathBuf, Not
     let (scheme, rest) = text.split_once(':')?;
     let path = if scheme.eq_ignore_ascii_case("file") && rest.starts_with('/') {
         file_path(text)
-    } else if is_scheme(scheme) && rest.starts_with("//") {
+    } else if is_scheme(scheme) && rest.starts_with('/') {
         let own = schemes.contains(&scheme.to_ascii_lowercase().as_str());
         Err(if own {
             WhyNot::NoLink
@@ -185,6 +185,13 @@ fn name_in(address: &str) -> Option<String> {
         let host = host.rsplit('@').next().unwrap_or_default();
         return (!host.is_empty()).then(|| host.to_owned());
     };
+    // In `smb:///me:pa@nas` the host is empty, and this is what should be one.
+    if last
+        .split_once(':')
+        .is_some_and(|(_, rest)| rest.contains('@'))
+    {
+        return None;
+    }
     // `Url` decodes it. Windows takes no path without a drive.
     let decoded = url::Url::parse(&format!("file:///C:/{last}")).map(|url| url.to_file_path());
     match decoded {
@@ -621,6 +628,9 @@ mod tests {
             ("smb://me:pa/ss@nas", "", Elsewhere),
             ("smb://me:pa?ss@nas/a.md", "", Elsewhere),
             ("smb:///", "", Elsewhere),
+            ("smb:///me:secret@nas", "", Elsewhere),
+            ("smb:/me:secret@nas", "", Elsewhere),
+            ("smb:/share/a.md", "a.md", Elsewhere),
             ("smb://nas/a@b.md", "a@b.md", Elsewhere),
             (&own("?b"), "a", more),
             (&own("#b"), "a", more),
