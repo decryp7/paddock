@@ -1,7 +1,7 @@
 # IMT to Debrief rename plan
 
 The product is renamed from IMT (Integrated Maintenance Tool) to **Debrief** in one mechanical sweep, done by
-`scripts/rename-to-debrief.mjs`. The user approved the full rename (file formats, plugin SDK, crates); nothing is
+`scripts/rename-to-debrief.mjs`, a script that is gone (roadmap 1706; last at commit `d4a3f7b985`). The user approved the full rename (file formats, plugin SDK, crates); nothing is
 kept for backward compatibility (pre-v1). This file is the mapping, the deny list and the manual steps. It is excluded
 from the rewrite (it names the old product on purpose), as is the script and `CHANGELOG.md`.
 

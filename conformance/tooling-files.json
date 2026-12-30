@@ -2,52 +2,12 @@
   "$comment": "C173 (ADR 0022 section 3.7 a and b). One entry per tracked non-Rust tooling file that may stay. Permanent entries say why they cannot be Rust; every other entry is the baseline of 2026-11-26 and may only shrink: delete the entry in the change that ports or deletes the file. Growth needs the user (ER-46).",
   "allow": [
     {
-      "path": "apps/debrief/scripts/build-plugins.sh",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/debrief/scripts/ci/check-icons.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/debrief/scripts/ci/check-icons.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/debrief/scripts/ci/check-quarantine.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/debrief/scripts/ci/check-quarantine.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/debrief/scripts/ci/check-smoke-dialogs.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/debrief/scripts/ci/check-smoke-dialogs.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
       "path": "apps/debrief/scripts/ci/check-temp-leaks.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
     },
     {
       "path": "apps/debrief/scripts/ci/check-temp-leaks.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/debrief/scripts/ci/check-workflows.py",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
     },
@@ -62,21 +22,6 @@
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
     },
     {
-      "path": "apps/debrief/scripts/ci/macos-smoke.sh",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/debrief/scripts/ci/macos-smoke.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/debrief/scripts/ci/macos-verify-bundle.sh",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
       "path": "apps/debrief/scripts/ci/scan-fixtures.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
@@ -87,62 +32,7 @@
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
     },
     {
-      "path": "apps/debrief/scripts/ci/startup-bench.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/debrief/scripts/ci/startup-bench.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/debrief/scripts/clean-build-dirs.ps1",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
       "path": "apps/debrief/scripts/export-diagrams.sh",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/debrief/scripts/macos/build-app.sh",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/debrief/scripts/macos/dev-signing.sh",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/debrief/scripts/perf/gen_large.py",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/debrief/scripts/perf/perf-import.sh",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/debrief/scripts/perf/perf-post.sh",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/debrief/scripts/perf/perfsum.py",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/debrief/scripts/perf/procsample.py",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/debrief/scripts/rename-to-debrief.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
     },
@@ -187,26 +77,6 @@
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
     },
     {
-      "path": "apps/pitwall/scripts/ci/check-icons.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/pitwall/scripts/ci/check-icons.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/pitwall/scripts/ci/controls.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/pitwall/scripts/ci/controls.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
       "path": "apps/pitwall/scripts/ci/notices-components.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
@@ -222,31 +92,6 @@
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
     },
     {
-      "path": "apps/pitwall/scripts/ci/stage-vc-redist.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/pitwall/scripts/ci/stage-vc-redist.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/pitwall/scripts/ci/tokens.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/pitwall/scripts/ci/tokens.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/pitwall/scripts/linux-bootstrap.sh",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
       "path": "apps/pitwall/scripts/linux-verify.sh",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
@@ -257,47 +102,7 @@
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
     },
     {
-      "path": "apps/pitwall/scripts/sidecar.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
       "path": "apps/sighter/scripts/export-diagrams.sh",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/spotter/scripts/ci/check-icons.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/spotter/scripts/ci/check-icons.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/spotter/scripts/install-test-browser.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/spotter/scripts/install-test-browser.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/spotter/scripts/pin-chromium.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/spotter/scripts/pin-chromium.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "apps/spotter/scripts/style-guard.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
     },
@@ -728,11 +533,6 @@
     },
     {
       "path": "conformance/src/util/mask-rust.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/src/util/png.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },

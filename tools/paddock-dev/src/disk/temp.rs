@@ -383,7 +383,7 @@ mod tests {
             "paddock-test-cmd-a1B2c3",
             "paddock-isolation-Xy12Ab",
             "paddock-sccache-123-456",
-            "icons-AbCdEf",
+            "full-checkout-AbCdEf",
         ] {
             assert!(d.claim(ours).is_some(), "{ours}");
             for rest in crate::safe_remove::rests(std::path::Path::new(ours)) {
@@ -392,17 +392,17 @@ mod tests {
             }
         }
         for foreign in [
-            "icons",
-            "icons-toolong1",
-            "icons-ab_cde",
+            "full-checkout",
+            "full-checkout-toolong1",
+            "full-checkout-ab_cde",
             ".tmpAbCdEf",
             "com.apple.xyz",
             "x9-fixture-",
             "paddock-",
-            "publish-ab",
-            "publish-ab.going",
-            "icons-AbCdEf.4.going",
-            "icons-AbCdEf.2",
+            "sparse-ab",
+            "sparse-ab.going",
+            "full-checkout-AbCdEf.4.going",
+            "full-checkout-AbCdEf.2",
         ] {
             assert!(d.claim(foreign).is_none(), "{foreign}");
         }

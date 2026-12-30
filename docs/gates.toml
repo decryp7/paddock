@@ -64,21 +64,6 @@ since = 2026-11-11
 approved = "coordinator"
 
 [[not_gated]]
-id = "apps/debrief/scripts/ci/check-smoke-dialogs.mjs"
-reason = "no reachable CI line runs this script"
-owner = "ADR 0060 WP-7"
-since = 2026-11-08
-approved = "coordinator"
-
-[[level]]
-id = "apps/debrief/scripts/ci/macos-smoke.test.mjs"
-level = "main"
-reason = "macOS only (PlistBuddy); debrief.yml runs it on its macOS job, which a branch run does not start"
-owner = "ADR 0060 WP-7 (kept at its level)"
-since = 2026-11-08
-approved = "coordinator"
-
-[[not_gated]]
 id = "apps/debrief/app:check:dialog-weight"
 reason = "defined, but no reachable CI line runs this npm script or its command in the package folder"
 owner = "ADR 0060 WP-7"

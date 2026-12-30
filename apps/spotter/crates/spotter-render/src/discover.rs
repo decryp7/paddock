@@ -133,7 +133,7 @@ pub const TEST_BROWSER_ENV: &str = "SPOTTER_TEST_BROWSER";
 /// Environment variable overriding the folder that holds the test browser (default: see [`test_browser_dir`]).
 pub const TEST_BROWSER_DIR_ENV: &str = "SPOTTER_TEST_BROWSER_DIR";
 
-/// Where the pinned Chrome for Testing build for tests is installed (`node scripts/install-test-browser.mjs`).
+/// Where the pinned Chrome for Testing build for tests is installed (the command is in `docs/development.md`).
 pub fn test_browser_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     if let Some(d) = env(TEST_BROWSER_DIR_ENV).filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(d));

@@ -787,29 +787,6 @@ adr = "0012"
 # =====================================================================================================================
 
 [[mechanism]]
-id = "icon-check-script"
-title = "Checking an app's icon set (sizes, formats, the family style)"
-canonical = "icons"
-paths = ["icons/check.mjs"]
-status = "planned"
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/scripts/ci/check-icons.mjs"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-  note = "Has drifted from the Pitwall and Spotter copies, which are identical."
-
-  [[mechanism.copy]]
-  paths = ["apps/pitwall/scripts/ci/check-icons.mjs"]
-  owner = "pitwall"
-  delete_by = "pitwall-v1.2.0"
-
-  [[mechanism.copy]]
-  paths = ["apps/spotter/scripts/ci/check-icons.mjs"]
-  owner = "spotter"
-  delete_by = "spotter-v1.1.0"
-
-[[mechanism]]
 id = "diagram-export-script"
 title = "Exporting an app's draw.io diagrams to SVG"
 canonical = "diagrams"
