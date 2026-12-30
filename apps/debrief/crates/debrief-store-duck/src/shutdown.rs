@@ -166,38 +166,34 @@ fn left_after(first: u64, budget: Duration) -> Vec<&'static str> {
     }
 }
 
-/// Test guard: when dropped, stops and waits for every store thread started since it was made. One that does not leave is
+/// Guard of this file's own tests: when dropped, stops and waits for every store thread started since it was made. One that does not leave is
 /// named on stderr again and again, and the test hangs until nextest stops it. Make it first in a test, so it is dropped
 /// last. It stops the threads of every store of the process that began after it, so use it where a test owns the
 /// process (nextest runs each test in its own); a `cargo test` binary that shares one process between parallel tests
 /// would stop its neighbours' stores.
+#[cfg(test)]
 #[must_use = "bind the guard to a name: dropping it at once stops nothing"]
-pub struct StoreThreadsGuard(u64, Patience);
+struct StoreThreadsGuard(u64, Patience);
 
+#[cfg(test)]
 impl StoreThreadsGuard {
     /// Marks now.
-    pub fn new() -> StoreThreadsGuard {
+    fn new() -> StoreThreadsGuard {
         StoreThreadsGuard(NEXT_THREAD.load(Ordering::SeqCst) as u64, Patience::UntilGone)
     }
 
-    /// A guard that gives up after `budget` and then panics (tests of the guard itself).
-    #[cfg(test)]
-    pub(crate) fn with_budget(budget: Duration) -> StoreThreadsGuard {
+    /// A guard that gives up after `budget` and then panics.
+    fn with_budget(budget: Duration) -> StoreThreadsGuard {
         StoreThreadsGuard(NEXT_THREAD.load(Ordering::SeqCst) as u64, Patience::AtMost(budget))
     }
 
     /// Stops and waits now; the names of those that stayed.
-    pub fn stop(&self) -> Vec<&'static str> {
+    fn stop(&self) -> Vec<&'static str> {
         stop_store_threads_since(self.0, self.1)
     }
 }
 
-impl Default for StoreThreadsGuard {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
+#[cfg(test)]
 impl Drop for StoreThreadsGuard {
     fn drop(&mut self) {
         let left = self.stop();
@@ -221,7 +217,7 @@ pub fn stop_store_threads_when_this_thread_ends() {
 
 /// One that gives up ends the process: a panic would not be seen while the thread ends.
 fn stop_at_thread_end(patience: Patience) {
-    /// The mark and how long to wait (not a [`StoreThreadsGuard`]: its own drop would panic inside this thread-local's drop).
+    /// The mark and how long to wait (not one whose own drop panics: that would be inside this thread-local's drop).
     struct AtThreadEnd(u64, Patience);
     impl Drop for AtThreadEnd {
         fn drop(&mut self) {
