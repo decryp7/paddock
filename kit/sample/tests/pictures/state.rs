@@ -19,7 +19,7 @@ impl Render for States {
         let of = |id, change: &dyn Fn(&mut Reading<&'static str>), cx: &Context<Self>| {
             let mut read = Reading::default();
             change(&mut read);
-            read.draw(id, |_, _, _| {}, value, cx)
+            read.draw(id, |_, _, _| {}, None, value, cx)
         };
         let card = |inside: gpui::AnyElement| {
             div()
@@ -54,6 +54,27 @@ impl Render for States {
                     r.came("42 reports", at);
                     r.troubled(away());
                 },
+                cx,
+            )),
+            card(of(
+                "old-long",
+                &|r| {
+                    r.came("42 reports", at);
+                    r.troubled(Trouble::Failed("Another program has the file open. ".repeat(20).into()));
+                },
+                cx,
+            )),
+            card(of(
+                "newer",
+                &|r| {
+                    r.came("42 reports", at);
+                    r.asks();
+                },
+                cx,
+            )),
+            card(of(
+                "never",
+                &|r| r.troubled(Trouble::Never("This computer has no battery.".into())),
                 cx,
             )),
             card(
@@ -93,7 +114,7 @@ pub fn the_states_look_as_stored() -> Result<(), NotMeasured> {
         ("-contrast", of(Scheme::Dark, Contrast::More)),
     ];
     for (end, look) in looks {
-        let picture = Studio::new(look, gpui::assets::Assets).shoot(1200.0, 740.0, |_, cx| cx.new(|_| States))?;
+        let picture = Studio::new(look, gpui::assets::Assets).shoot(1200.0, 980.0, |_, cx| cx.new(|_| States))?;
         is_as_stored(&format!("states{end}"), &picture)?;
     }
     Ok(())
