@@ -8,18 +8,9 @@
    "check": "C99",
    "severity": "error",
    "rule": 72,
-   "file": "ui/projects/mine/src/a.ts",
+   "file": "apps/mine/app/src/a.ts",
    "line": 1,
-   "message": "ui/projects/mine/src/a.ts uses security dump-keychain: a shipped process must not reach the macOS Keychain",
-   "fix": "Keep the secret in an owner-only file through paddock-secrets (FileSecrets or SecretFile) instead (ADR 0057, rule 72)."
-  },
-  {
-   "check": "C99",
-   "severity": "error",
-   "rule": 72,
-   "file": "ui/projects/paddock-ui/src/b.ts",
-   "line": 1,
-   "message": "ui/projects/paddock-ui/src/b.ts uses security dump-keychain: a shipped process must not reach the macOS Keychain",
+   "message": "apps/mine/app/src/a.ts uses security dump-keychain: a shipped process must not reach the macOS Keychain",
    "fix": "Keep the secret in an owner-only file through paddock-secrets (FileSecrets or SecretFile) instead (ADR 0057, rule 72)."
   },
   {
@@ -33,6 +24,6 @@
   }
  ],
  "waived": [],
- "errors": 2,
+ "errors": 1,
  "warnings": 1
 }
