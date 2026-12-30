@@ -9,7 +9,7 @@ use gpui::component::{Icon, IconName, TitleBar};
 use gpui::prelude::FluentBuilder;
 use gpui::theme::Theme;
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
+    AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
     StatefulInteractiveElement, Styled, Window, WindowOptions, base, div, px,
 };
 
@@ -17,6 +17,12 @@ use gpui::{
 pub fn window_options() -> WindowOptions {
     TitleBar::window_options()
 }
+
+/// What stays free before the title. On macOS the window's buttons stand there.
+const BEFORE_TITLE: Pixels = if cfg!(target_os = "macos") { px(80.0) } else { px(12.0) };
+/// The width of the window's buttons at the end of the bar: three of GPUI Kit's on Windows. On Linux the desktop decides which ones there
+/// are, so the title may stand beside the middle there.
+const CONTROLS: Pixels = if cfg!(windows) { px(3.0 * 34.0) } else { px(0.0) };
 
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -64,14 +70,15 @@ impl Activity {
             .flex_none()
             .w_full()
             .h(t.layout.activity_bar_width)
-            .text_color(if self.chosen { c.text } else { c.text_muted })
-            .hover(|s| s.bg(c.hover).text_color(c.text))
-            .active(|s| s.bg(c.pressed))
+            .text_color(if self.chosen { t.accent.text } else { c.text_muted })
+            .when(!self.chosen, |b| {
+                b.hover(|s| s.bg(c.hover).text_color(c.text)).active(|s| s.bg(c.pressed))
+            })
             .track_focus(&focus)
             // Not by its colour alone: the line at the edge too.
             .when(self.chosen, |b| {
                 let line = div().absolute().left_0().top(t.space.s2).bottom(t.space.s2).w(px(2.0));
-                b.child(line.rounded(t.radius.pill).bg(t.accent.text))
+                b.bg(t.accent.tint).child(line.rounded(t.radius.pill).bg(t.accent.text))
             })
             .child(Icon::new(self.icon).size(px(20.0)))
             .children(ring)
@@ -141,11 +148,22 @@ impl RenderOnce for Frame {
         let activities: Vec<_> = self.activities.into_iter().map(|a| a.render(window, cx)).collect();
         let t = Theme::get(cx);
         let c = &t.colors;
+        // The room beside the title is shared out so that the title stands in the middle of the window. A long title first takes the free
+        // room on its left, then loses its end.
+        let right = if self.controls { CONTROLS } else { px(0.0) };
+        let start = div().flex_grow(1.0).flex_shrink(1.0).flex_basis(right).min_w(BEFORE_TITLE);
+        let end = div().flex_grow(1.0).flex_basis(px(0.0)).flex().justify_end().child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(t.space.s1)
+                .px(t.space.s2)
+                .children(self.title_end),
+        );
         let title = div()
-            .flex_1()
             .min_w(px(0.0))
             .truncate()
-            .text_center()
             .text_size(t.text.body.size)
             .text_color(c.text_muted)
             .debug_selector(|| "window-title".into())
@@ -153,8 +171,18 @@ impl RenderOnce for Frame {
         let title_bar = TitleBar::new()
             .window_controls(self.controls)
             .h(t.layout.title_bar_height)
-            .child(title)
-            .child(div().flex().items_center().gap(t.space.s1).pr(t.space.s2).children(self.title_end));
+            .pl(px(0.0))
+            // GPUI Kit's bar never gets narrower than its content. This row asks for nothing and takes what is there.
+            .child(
+                div()
+                    .w(px(0.0))
+                    .flex_grow(1.0)
+                    .flex()
+                    .items_center()
+                    .child(start)
+                    .child(title)
+                    .child(end),
+            );
         let activity_bar = (!activities.is_empty()).then(|| {
             div()
                 .flex()

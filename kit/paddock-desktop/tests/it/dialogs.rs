@@ -1,4 +1,5 @@
 use futures::FutureExt;
+use gpui::button::{Button, Kind};
 use gpui::component::input::{Input, InputState};
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
@@ -19,7 +20,11 @@ impl Render for Main {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let clicks = self.0.clone();
         let content = div().size_full().debug_selector(|| "content".into());
-        Frame::new("Main").child(content.on_mouse_down(MouseButton::Left, move |_, _, _| clicks.set(clicks.get() + 1)))
+        let pressed = self.0.clone();
+        let act = Button::new("act", Kind::Main, "Save").on_click(move |_, _, _| pressed.set(pressed.get() + 1));
+        Frame::new("Main")
+            .title_end(act)
+            .child(content.on_mouse_down(MouseButton::Left, move |_, _, _| clicks.set(clicks.get() + 1)))
     }
 }
 
@@ -93,6 +98,61 @@ fn a_dialog_blocks_only_its_parent(cx: &mut TestAppContext) {
     program.dialog().unwrap().click("save");
     assert_eq!(program.of(answer), Some("save"));
     assert_eq!(clicks(), (2, 3));
+}
+
+#[gpui::test(iterations = 20)]
+fn a_window_that_waits_hears_no_key_and_gives_the_focus_back(cx: &mut TestAppContext) {
+    let program = Program::new(cx);
+    let main = &program.main;
+    // The focus stays on the button that was clicked.
+    main.click("act").press("enter");
+    assert_eq!(program.clicks.get(), 2);
+    let answer = program.save_or_discard();
+    let dialog = program.dialog().unwrap().window();
+    let active = || program.cx.update(|cx| cx.active_window());
+    let ways: [fn(&Page); 2] = [
+        |main| {
+            main.press("enter");
+        },
+        |main| {
+            main.click("content");
+        },
+    ];
+    for way in ways {
+        // The person goes to the main window all the same.
+        program
+            .cx
+            .update(|cx| main.window().update(cx, |_, w, _| w.activate_window()))
+            .unwrap();
+        way(main);
+        assert_eq!((program.clicks.get(), active()), (2, Some(dialog)));
+    }
+    program.dialog().unwrap().press("escape");
+    assert_eq!(program.of(answer), None);
+    main.press("enter");
+    assert_eq!(program.clicks.get(), 3);
+}
+
+#[gpui::test]
+fn long_buttons_stay_in_the_dialog(cx: &mut TestAppContext) {
+    let program = Program::new(cx);
+    let answer = program.start_asking(vec![
+        Choice::new("save", "Save all changed files"),
+        Choice::new("discard", "Discard all changes").destroys(),
+        Choice::new("compare", "Compare with the disk"),
+    ]);
+    program.cx.run_until_parked();
+    let dialog = program.dialog().unwrap();
+    let size = dialog.frame().size;
+    for button in ["cancel", "compare", "discard", "save"] {
+        let at = dialog.bounds(button).unwrap();
+        assert!(
+            at.left() >= px(0.0) && at.right() <= size.width && at.bottom() <= size.height,
+            "{button}: {at:?} in {size:?}"
+        );
+    }
+    dialog.press("escape");
+    assert_eq!(program.of(answer), None);
 }
 
 #[gpui::test(iterations = 20)]

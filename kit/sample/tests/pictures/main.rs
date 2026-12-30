@@ -61,9 +61,21 @@ fn is_as_stored(name: &str, now: &RgbaImage) -> Result<(), NotMeasured> {
 }
 
 fn the_main_window_and_its_dialogs_look_as_stored() -> Result<(), NotMeasured> {
-    let mut studio = Studio::new(Look::new(Accent::GRAPHITE), gpui::assets::Assets);
+    let dark = Look::new(Accent::GRAPHITE);
+    main_and_dialogs("", dark)?;
+    main_and_dialogs(
+        "-light",
+        Look {
+            scheme: Scheme::Light,
+            ..dark
+        },
+    )
+}
+
+fn main_and_dialogs(end: &str, look: Look) -> Result<(), NotMeasured> {
+    let mut studio = Studio::new(look, gpui::assets::Assets);
     let main = studio.open(1200.0, 720.0, |window, cx| cx.new(|cx| Main::new(window, cx)));
-    is_as_stored("main-window", &studio.picture(main)?)?;
+    is_as_stored(&format!("main-window{end}"), &studio.picture(main)?)?;
     let question = Question {
         title: "Close the workspace?".into(),
         message: "Two files have changes that are not saved. Discard them, and they are gone.".into(),
@@ -74,8 +86,8 @@ fn the_main_window_and_its_dialogs_look_as_stored() -> Result<(), NotMeasured> {
     };
     let answer = studio.update(|cx| ask(main, question, cx));
     let dialog = studio.update(|cx| blocking(main.window_id(), cx)).unwrap();
-    is_as_stored("dialog", &studio.picture(dialog)?)?;
-    is_as_stored("main-window-waits", &studio.picture(main)?)?;
+    is_as_stored(&format!("dialog{end}"), &studio.picture(dialog)?)?;
+    is_as_stored(&format!("main-window-waits{end}"), &studio.picture(main)?)?;
     // GPUI ends the test when a view is still held, and lets go of one only at the end of an update.
     studio.update(|cx| windows::close_window(dialog, cx));
     assert!(answer.is_ready(), "the dialog is still open");

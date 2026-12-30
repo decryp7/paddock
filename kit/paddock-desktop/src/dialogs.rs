@@ -1,7 +1,10 @@
 //! Dialogs are windows of their own. Each blocks only its parent, stands over it and is as high as its content.
 //!
 //! Enter answers with the main button, or the one that has the focus. Escape, the cancel button and the window's close button change nothing.
-//! GPUI's own `WindowKind::Dialog` is not used: on macOS it hangs on whichever window is the main one when it opens.
+//!
+//! GPUI's own `WindowKind::Dialog` is used on Linux only, where nothing else tells the desktop what the window is. GPUI hangs it on whichever
+//! window has the focus when it opens. So a question that a window asks while another one has the focus stands above that other one there.
+//! On macOS and Windows the dialog hangs on its real parent, by `keep_above`.
 
 use crate::frame::{Frame, window_options};
 use crate::screens;
@@ -15,7 +18,7 @@ use gpui::theme::Theme;
 use gpui::{
     AnyView, AnyWindowHandle, App, AppContext, AsyncApp, Context, Entity, FocusHandle, FontWeight, Global, InteractiveElement, IntoElement,
     KeyBinding, MouseButton, ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Task, Window, WindowId, WindowOptions, div, px, size,
+    Task, Window, WindowId, WindowKind, WindowOptions, div, px, size,
 };
 use paddock_dialogs::contract::{self, CAP_FRACTION, DIALOG_MIN};
 use paddock_dialogs::placement::{Monitor, Rect, TITLE_BAR, place};
@@ -201,6 +204,7 @@ async fn show<V: Render>(
 
 /// Makes the parent wait, and says where its dialog opens and how high it may be.
 fn reserve(parent: AnyWindowHandle, kind: contract::Kind, cx: &mut App) -> Result<(WindowOptions, Pixels), NotAsked> {
+    once(cx);
     let id = parent.window_id();
     let opening = cx.try_global::<Waiting>().is_some_and(|w| w.0.get(&id) == Some(&None));
     if opening || focus_blocking(id, cx) {
@@ -223,6 +227,11 @@ fn reserve(parent: AnyWindowHandle, kind: contract::Kind, cx: &mut App) -> Resul
         display_id: screen.map(|s| s.id),
         is_resizable: false,
         is_minimizable: false,
+        kind: if cfg!(target_os = "linux") {
+            WindowKind::Dialog
+        } else {
+            WindowKind::Normal
+        },
         ..window_options()
     };
     cx.default_global::<Waiting>().0.insert(id, None);
@@ -320,7 +329,6 @@ impl Dialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        bind_keys(cx);
         let choices: Vec<_> = choices.into_iter().map(|c| (c, cx.focus_handle())).collect();
         let cancel = cx.focus_handle();
         // A form has put the focus into its first field already.
@@ -392,7 +400,14 @@ impl Dialog {
                 .on_click(cx.listener(move |d, _, window, _| d.finish(Some(id), window)))
         });
         let choices: Vec<_> = choices.collect();
-        div().flex().flex_none().justify_end().gap(gap).child(cancel).children(choices)
+        div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .justify_end()
+            .gap(gap)
+            .child(cancel)
+            .children(choices)
     }
 }
 
@@ -446,8 +461,8 @@ impl Render for Dialog {
     }
 }
 
-/// Once for each program.
-fn bind_keys(cx: &mut App) {
+/// What every dialog of the program needs, once.
+fn once(cx: &mut App) {
     struct Bound;
     impl Global for Bound {}
     if !cx.has_global::<Bound>() {
@@ -456,6 +471,14 @@ fn bind_keys(cx: &mut App) {
             KeyBinding::new("enter", Confirm, Some(CONTEXT)),
             KeyBinding::new("escape", Cancel, Some(CONTEXT)),
         ]);
+        // A window that waits hears no key. The dialog doesn't always get the focus back: Wayland may refuse it. Every key of every window
+        // passes here before anything else hears it.
+        cx.intercept_keystrokes(|_, window, cx| {
+            if focus_blocking(window.window_handle().window_id(), cx) {
+                cx.stop_propagation();
+            }
+        })
+        .detach();
     }
 }
 
@@ -497,7 +520,7 @@ fn keep_above(parent: AnyWindowHandle, dialog: &Window, cx: &mut App) {
     }
 }
 
-/// On Linux the window manager decides.
+/// On Linux `WindowKind::Dialog` does it.
 #[cfg(not(any(target_os = "macos", windows)))]
 fn keep_above(_: AnyWindowHandle, _: &Window, _: &mut App) {}
 
