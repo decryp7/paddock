@@ -993,7 +993,10 @@ fn the_sign_of_a_landing_changes_only_with_its_tests() {
     assert_eq!(before(&second), vec![Ok(Before::Also(PASSED - 2)); 3]);
     assert_eq!(second.outcome(), RunOutcome::Passed);
     let asked: Vec<&String> = f.requested().iter().filter(|u| u.ends_with("run-page.json")).collect();
-    assert_eq!(asked, [&file(PASSED - 2)], "only landings before it, and no more than are needed");
+    // The sign asks for landings before it and stops at the first that tells; the comparison of the times asks for the others, for none twice.
+    assert_eq!(asked, [2, 1, 3].map(|n| file(PASSED - n)).iter().collect::<Vec<_>>());
+    let says = second.beside.as_ref().unwrap_err().as_str();
+    assert!(says.starts_with("only 1 earlier run did the same work"), "{says}");
 
     // The job of one of them did not run in the newest: the one before that is asked for it too.
     let mut without = first.clone();
@@ -1048,7 +1051,15 @@ fn the_sign_of_a_landing_changes_only_with_its_tests() {
         places: super::report::Places { looked: 0, blind: 1 },
         unread: false,
     };
-    let read = |f: &mut Fake, of: &[_]| super::before::read(&mut Client::new(f, SERVER, "example/paddock", "t"), &nightly, of).unwrap();
+    let read = |f: &mut Fake, of: &[_]| {
+        super::before::read(
+            &mut Client::new(f, SERVER, "example/paddock", "t"),
+            &nightly,
+            &mut super::earlier_pages::EarlierPages::of(&nightly),
+            of,
+        )
+        .unwrap()
+    };
     let seen = read(&mut f, &[test]);
     assert_eq!(seen.iter().map(|e| e.run).collect::<Vec<_>>(), [7, 6, 5, 4, 3]);
     let mut f = Fake::default();

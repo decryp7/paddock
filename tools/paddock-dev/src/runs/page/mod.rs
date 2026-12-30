@@ -14,6 +14,7 @@ pub(super) mod sample;
 pub mod summary;
 mod time;
 mod timeline;
+mod usual;
 
 pub use head::sentence;
 
@@ -46,7 +47,13 @@ const FRAME: Frame = Frame {
 
 /// The whole file. Each block is a file of its own; another one is another line here.
 pub fn page(report: &Report, clock: Clock) -> String {
-    let above: Html = [failure::section(report, clock), chain::section(report), time::section(report)].into();
+    let above: Html = [
+        failure::section(report, clock),
+        chain::section(report),
+        time::section(report),
+        usual::section(report),
+    ]
+    .into();
     let left = not_measured::section(report);
     // Only what is about the ending, the time and the failures; the rest says it in its own place.
     let not_known = above.count(NOT_KNOWN) + left.count(NOT_KNOWN);

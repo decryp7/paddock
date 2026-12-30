@@ -6,6 +6,7 @@
 //! - A field or a word is written here by hand and not taken from its Rust name, so that a new name in the code never changes the file.
 //! - A new section needs no new [`FORM`]; a changed one does.
 
+use super::compare::{Against, Comparison, Held, Pair};
 use super::report::{
     Asked, Before, Blind, BlindTest, BusyShare, CacheUse, Cause, Chain, Counted, Curve, Error, FailedTest, Failure, Gap, Here, Holder, Job,
     JobAt, JobLoad, Kind, LandingEnd, LastLine, LeftOut, Link, Load, Machine, MachineFault, Moment, NotMeasured, OtherWork, Outcome,
@@ -320,7 +321,12 @@ object!(Report {
     load = "load",
     here = "here",
     repeat = "repeat",
+    beside = "beside",
 });
+object!(Comparison { runs = "runs", run = "run", jobs = "jobs", not = "not" });
+object!(Pair { job = "job", tests = "tests", held = "held" });
+object!(Held { took = "took", waited = "waited" });
+object!(Against { here = "here", least = "least", middle = "middle", most = "most", of = "of" });
 choice!(Asked { Whole = "whole", Part = "part" } { FailedOf(u64) = "failedOf" });
 object!(Run {
     id = "id",

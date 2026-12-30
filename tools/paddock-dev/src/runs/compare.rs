@@ -7,6 +7,7 @@
 //! reason. The numbers here were chosen on 85 whole runs of ci.yml (13750 and the ones before it, 30 December 2026).
 //! What a job's time does not say: whether other jobs kept its machine busy, and how much it had to compile.
 
+use super::earlier_pages::EarlierPages;
 use super::model::Micros;
 use super::repeat;
 use super::report::{Asked, Counted, Job, Kind, Outcome, Report, Run};
@@ -20,7 +21,7 @@ use paddock_run::mask::Secrets;
 pub const BACK: usize = 5;
 /// So many of the same work are needed to know what is usual.
 pub const LEAST: usize = 3;
-/// They are looked for among so many green runs of the workflow, for smaller ones stand between them: 715 of 795 jobs found enough. Among 20
+/// They are looked for among so many whole green runs of the workflow, for ones of other work stand between them: 715 of 795 jobs found enough. Among 20
 /// runs it were 723.
 const AMONG: usize = 10;
 /// Of two numbers of tests the smaller is at least so many hundredths of the larger one, or the work was not the same. In one run and the next
@@ -61,6 +62,15 @@ pub struct Held {
     pub took: Against,
     /// How long it waited for a machine: a job before it began, a run on the way to its end.
     pub waited: Known<Against>,
+}
+
+impl Held {
+    /// Whether it took or waited clearly longer or shorter than usual.
+    pub fn is_odd(&self) -> bool {
+        // conformance: dropped-error — a wait that is not known is told where it stands
+        let waited = self.waited.as_ref().is_ok_and(|w| w.said() != Said::AsUsual);
+        waited || self.took.said() != Said::AsUsual
+    }
 }
 
 /// A time beside those of earlier runs.
@@ -127,26 +137,25 @@ impl Against {
     }
 }
 
-/// `own`, whose page is `report`, beside the earlier green runs of its workflow that have a page. An error is the reason why there is no fair
-/// comparison.
-pub fn earlier(c: &mut Client<'_>, own: &RunInfo, report: &Report, secrets: &Secrets) -> Known<Comparison> {
-    fit(report)?;
-    // Parts and rounds of failed jobs stand between the whole runs.
-    let green = c.green_before(own.workflow(), own.id, 5 * AMONG);
-    let green = green.map_err(|why| safe(secrets, &format!("the earlier runs can't be read: {why}")))?;
+/// The pages of the newest earlier runs that a run can stand beside, the newest first; an error is the reason why nobody can say what is usual.
+pub fn read(c: &mut Client<'_>, own: &RunInfo, pages: &mut EarlierPages<'_>) -> Result<Vec<Report>, String> {
+    // It stands beside none, and the reason is found in its report.
+    if own.workflow() == run_test::WORKFLOW || !repeat::ran_whole(own) {
+        return Ok(Vec::new());
+    }
+    let green = pages.green(c).map_err(|why| format!("the earlier runs can't be read: {why}"))?;
     let (mut all, mut unread) = (Vec::new(), None);
     // per-item: a run's page is a file of that run, and the server has no request for those of several
     for run in green.iter().filter(|r| repeat::ran_whole(r)).take(AMONG) {
-        let file = c.run_file(run.id, report_file::NAME, report_file::MOST as u64);
-        match file.and_then(|f| f.map(|f| report_file::read(&String::from_utf8_lossy(&f))).transpose()) {
+        match pages.text(c, run.id).and_then(|text| text.map(report_file::read).transpose()) {
             Ok(page) => all.extend(page),
             Err(why) => unread = Some(format!("the page of run {} can't be read: {why}", run.id)),
         }
     }
     // Only when the others are not enough it matters that one could not be read.
     match unread {
-        Some(why) if all.len() < LEAST => Err(safe(secrets, &why)),
-        _ => beside(report, &all),
+        Some(why) if all.len() < LEAST => Err(why),
+        _ => Ok(all),
     }
 }
 
@@ -166,8 +175,15 @@ fn fit(report: &Report) -> Result<(), Shown> {
     }
 }
 
-/// `own` beside `all`, the pages of earlier green runs, the newest first.
-pub(super) fn beside(own: &Report, all: &[Report]) -> Known<Comparison> {
+/// `own` beside what [`read`] found. An error is the reason why there is no fair comparison.
+pub fn of(own: &Report, usual: &Result<Vec<Report>, String>, secrets: &Secrets) -> Known<Comparison> {
+    fit(own)?;
+    let all = usual.as_ref().map_err(|why| safe(secrets, why))?;
+    beside(own, all)
+}
+
+/// `own` beside `all`, the newest first.
+fn beside(own: &Report, all: &[Report]) -> Known<Comparison> {
     fit(own)?;
     let all: Vec<&Report> = all.iter().filter(|r| fit(r).is_ok()).collect();
     if all.len() < LEAST {

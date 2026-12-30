@@ -6,6 +6,7 @@
 //! run did it. A test that could look everywhere is not in the file, so one that it does not name could look there, or it did not run there:
 //! nobody can tell which.
 
+use super::earlier_pages::EarlierPages;
 use super::report::{Before, Places};
 use super::report_file::{self, Ran, RanBlind, RanJob};
 use crate::ci_runs::client::{Client, RunInfo};
@@ -14,8 +15,6 @@ use crate::shown::{Shown, count};
 
 /// So many earlier runs are read at most; the newest one mostly tells.
 const BACK: usize = 5;
-/// They are looked for among so many green runs of the workflow, for trials and pushes stand between them.
-const AMONG: usize = 50;
 
 /// A test that could not look, in a job of the run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,7 +44,7 @@ pub struct Earlier {
 
 /// The runs before `own` that count for the same, the newest first, until each test of `of` has its answer: a scheduled run is looked at beside
 /// scheduled ones, every other beside landings.
-pub fn read(c: &mut Client<'_>, own: &RunInfo, of: &[Asked]) -> Result<Vec<Earlier>, String> {
+pub fn read(c: &mut Client<'_>, own: &RunInfo, pages: &mut EarlierPages<'_>, of: &[Asked]) -> Result<Vec<Earlier>, String> {
     let mut seen = Vec::new();
     if of.is_empty() {
         return Ok(seen);
@@ -53,14 +52,13 @@ pub fn read(c: &mut Client<'_>, own: &RunInfo, of: &[Asked]) -> Result<Vec<Earli
     // A nightly run is one of main, so its role does not say that it was scheduled.
     let scheduled = |r: &RunInfo| r.event == "schedule";
     let same = |r: &RunInfo| if scheduled(own) { scheduled(r) } else { of_run(r) == Role::Landing };
-    let runs = c.green_before(own.workflow(), own.id, AMONG)?;
+    let runs = pages.green(c)?;
     // per-item: most often the first one tells, and the server has no request for the files of several runs
     for run in runs.iter().filter(|r| same(r)).take(BACK) {
         if of.iter().all(|t| told(t, &seen).is_some()) {
             break;
         }
-        let file = c.run_file(run.id, report_file::NAME, report_file::MOST as u64);
-        let ran = file.and_then(|f| f.map(|f| report_file::ran(&String::from_utf8_lossy(&f))).transpose());
+        let ran = pages.text(c, run.id).and_then(|text| text.map(report_file::ran).transpose());
         seen.push(Earlier { run: run.id, ran });
     }
     Ok(seen)

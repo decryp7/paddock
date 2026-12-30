@@ -63,6 +63,7 @@ pub fn report(jobs: Vec<Job>) -> Report {
         }),
         here: Here::NotAsked,
         repeat: Err(no()),
+        beside: Err(no()),
     }
 }
 

@@ -2,6 +2,7 @@
 //! The [`Report`] of one run from what was read of it ([`Raw`]). Pure: it asks nothing and reads no clock.
 
 use super::before::{self, Earlier};
+use super::compare;
 use super::dev_waits::{self, Did, On, Waited};
 use super::load;
 use super::log::{Ending, RedRun, stamped};
@@ -60,6 +61,8 @@ pub(super) struct Raw {
     pub records: Result<BTreeMap<u64, Result<JobPrograms, String>>, String>,
     /// The runs before it that say whether its tests could look there.
     pub earlier: Result<Vec<Earlier>, String>,
+    /// The pages of earlier runs that its times can stand beside.
+    pub usual: Result<Vec<Report>, String>,
     /// Words of a warning about a helper that should work, in lower case.
     pub helpers: Vec<String>,
     /// What its plan chose; `None` when it kept none.
@@ -201,7 +204,9 @@ pub(super) fn report(raw: &Raw) -> Report {
         load: Ok(f.load()),
         here: Here::NotAsked,
         repeat: Ok(f.repeat()),
+        beside: Err("it is not worked out yet".into()),
     };
+    report.beside = compare::of(&report, &raw.usual, &raw.secrets);
     let ended = report.ended();
     (report.chain, report.time) = match ended.and_then(|ended| f.chain(&report.jobs, ended)) {
         Ok(chain) => {

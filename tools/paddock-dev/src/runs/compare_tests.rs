@@ -2,7 +2,8 @@
 //! The runs beside each other are invented, their pages are what [`report_file::write`] makes of them. The server's list holds the recorded run
 //! 13480 under other numbers.
 
-use super::compare::{Against, BACK, Comparison, LEAST, Said, beside, earlier};
+use super::compare::{Against, BACK, Comparison, LEAST, Said, of, read};
+use super::earlier_pages::EarlierPages;
 use super::page::sample;
 use super::read_tests::{PASSED, SERVER, server};
 use super::report::{Asked, Counted, Job, Kind, Outcome, Report, Time, TimePart};
@@ -15,6 +16,10 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 const S: i64 = 1_000_000;
+
+fn beside(own: &Report, all: &[Report]) -> Known<Comparison> {
+    of(own, &Ok(all.to_vec()), &Secrets::default())
+}
 
 /// A job that passed: it was made at 0, waited `waited` seconds and took `took`.
 fn job(name: &'static str, waited: i64, took: i64, tests: Option<u64>) -> Job {
@@ -275,7 +280,8 @@ fn asks(f: &mut Fake, runs: &[Value]) -> Known<Comparison> {
     let mut c = Client::new(f, SERVER, "example/paddock", "t");
     let mut own: RunInfo = c.run(PASSED).unwrap().unwrap();
     own.id = 20_000;
-    earlier(&mut c, &own, &run(own.id, vec![job("a", 5, 90, None)]), &Secrets::default())
+    let usual = read(&mut c, &own, &mut EarlierPages::of(&own));
+    of(&run(own.id, vec![job("a", 5, 90, None)]), &usual, &Secrets::default())
 }
 
 fn page(f: &mut Fake, id: u64, bytes: &[u8]) {
@@ -337,10 +343,14 @@ fn a_page_that_cannot_be_read_is_the_reason_only_when_the_others_are_not_enough(
 fn a_list_that_is_not_there_is_said_and_a_run_that_fits_nothing_asks_for_none() {
     let mut f = server(PASSED, |_| {});
     let mut c = Client::new(&mut f, SERVER, "example/paddock", "t");
-    let own = c.run(PASSED).unwrap().unwrap();
+    let mut own = c.run(PASSED).unwrap().unwrap();
+    let usual = read(&mut c, &own, &mut EarlierPages::of(&own));
     let mut report = run(own.id, vec![job("a", 5, 90, None)]);
-    let mut says = |r: &Report| why(earlier(&mut c, &own, r, &Secrets::default()));
+    let says = |r: &Report| why(of(r, &usual, &Secrets::default()));
     assert!(says(&report).starts_with("the earlier runs can't be read: the server has no workflow ci.yml"));
     report.run.asked = Asked::Part;
     assert_eq!(says(&report), "it was started for a part of the work");
+    // The fake server would answer with an error.
+    own.title = "ci.yml [dispatch 0123456789abcdef.since-13000]".into();
+    assert_eq!(read(&mut c, &own, &mut EarlierPages::of(&own)).map(|all| all.len()), Ok(0));
 }

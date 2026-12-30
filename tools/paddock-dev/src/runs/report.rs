@@ -10,6 +10,7 @@
 //!   their form.
 //! - [`look`] holds the names of the page's look, so that no block writes one by hand.
 
+use super::compare::Comparison;
 use super::model::Micros;
 use crate::ci_runs::role::Role;
 use crate::shown::{Known, Shown, count, number};
@@ -36,6 +37,8 @@ pub struct Report {
     pub here: Here,
     /// What it takes to do the run again.
     pub repeat: Known<Repeat>,
+    /// Its times beside those of earlier runs; an error is the reason why there is no fair comparison.
+    pub beside: Known<Comparison>,
 }
 
 /// How a run ended. Tests that could not look don't make it red, and it is no clean pass with them either; nor is it one with a job of which
@@ -991,6 +994,7 @@ mod tests {
             }),
             here: Here::NotAsked,
             repeat: Err(no()),
+            beside: Err("not asked for".into()),
         }
     }
 

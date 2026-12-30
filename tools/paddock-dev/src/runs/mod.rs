@@ -23,6 +23,7 @@ pub mod compare;
 #[cfg(test)]
 mod compare_tests;
 pub mod dev_waits;
+mod earlier_pages;
 mod facts;
 pub mod here;
 pub mod landing_events;

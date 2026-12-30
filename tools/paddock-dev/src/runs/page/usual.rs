@@ -1,0 +1,194 @@
+//! The run's times beside those of earlier runs.
+
+use super::super::compare::{Against, BACK, Comparison, Held, LEAST, Pair, Said};
+use super::super::report::{Report, look};
+use super::{folded, list, paragraph, with, words};
+use crate::shown::{Shown, count, length, said};
+use devkit_roadmap::Html;
+
+/// The section; nothing while the run goes on.
+pub fn section(report: &Report) -> Html {
+    if report.is_open() {
+        return Html::new();
+    }
+    let (quiet, inner) = match &report.beside {
+        Ok(c) => (runs(c), drawn(c)),
+        // It is no gap in what was read, so it has not the mark of one.
+        Err(why) => (String::new(), sentence("There is no fair comparison, because ", why)),
+    };
+    let quiet = with("span", look::QUIET, words(quiet));
+    let head = with(
+        "div",
+        look::SECTION_HEAD,
+        [Html::fixed("<h2>Longer or shorter than usual</h2>"), quiet],
+    );
+    [Html::element("section", &[], [head, inner]), Html::fixed("\n")].into()
+}
+
+fn sentence(begin: &str, why: &Shown) -> Html {
+    paragraph([words(begin), said(why), words(".")])
+}
+
+fn runs(c: &Comparison) -> String {
+    let (first, last) = (c.runs.last(), c.runs.first());
+    let span = first
+        .zip(last)
+        .map_or_else(String::new, |(first, last)| format!(", {first} to {last}"));
+    format!(
+        "Beside {}{span}. Each time stands beside {LEAST} to {BACK} of the same work.",
+        count(c.runs.len(), "earlier green run", "earlier green runs")
+    )
+}
+
+fn drawn(c: &Comparison) -> Html {
+    let mut out = match &c.run {
+        Ok(held) => paragraph([words("The whole run took "), held_to(held)]),
+        Err(why) => sentence("The whole run is compared with none, because ", why),
+    };
+    let line = |p: &Pair| -> Html {
+        // No job has more tests than this machine can count.
+        let ran = p.tests.map(|n| usize::try_from(n).unwrap_or(usize::MAX));
+        let tests = ran.map(|n| format!(" ({})", count(n, "test", "tests"))).unwrap_or_default();
+        [
+            Html::element("b", &[], said(&p.job)),
+            words(format!("{tests} took ")),
+            held_to(&p.held),
+        ]
+        .into()
+    };
+    let (odd, usual): (Vec<&Pair>, Vec<&Pair>) = c.jobs.iter().partition(|p| p.held.is_odd());
+    out.push(match odd.is_empty() {
+        true => paragraph(words("No job that can be compared was clearly longer or shorter than usual.")),
+        false => list(odd.into_iter().map(line)),
+    });
+    if !usual.is_empty() {
+        let head = format!("{} as long as usual", count(usual.len(), "job", "jobs"));
+        out.push(folded(head, list(usual.into_iter().map(line))));
+    }
+    if !c.not.is_empty() {
+        let head = format!("{} compared with none", count(c.not.len(), "job", "jobs"));
+        let why = |(job, why): &(Shown, Shown)| -> Html { [Html::element("b", &[], said(job)), words(": "), said(why)].into() };
+        out.push(folded(head, list(c.not.iter().map(why))));
+    }
+    out
+}
+
+/// `22.0 min, 10.0 min longer than usual: … It waited …`
+fn held_to(held: &Held) -> Html {
+    let text = format!("{}, {}.", length(held.took.here), against(&held.took));
+    match &held.waited {
+        // A wait of the usual length explains nothing.
+        Ok(w) if w.said() == Said::AsUsual => words(text),
+        Ok(w) => words(format!("{text} It waited {} for a machine, {}.", length(w.here), against(w))),
+        Err(why) => [
+            words(text),
+            words(" How long it waited for a machine is compared with none, because "),
+            said(why),
+            words("."),
+        ]
+        .into(),
+    }
+}
+
+fn against(a: &Against) -> String {
+    let range = format!("{} to {} in {} earlier runs", length(a.least), length(a.most), a.of);
+    match a.said() {
+        Said::AsUsual => format!("as usual: {range}"),
+        Said::Slower => format!("{} longer than usual: {range}", length(a.longer())),
+        Said::Faster => format!("{} shorter than usual: {range}", length(-a.longer())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::sample;
+    use super::*;
+
+    const M: i64 = 60_000_000;
+
+    fn against(here: i64) -> Against {
+        Against {
+            here: here * M,
+            least: 10 * M,
+            middle: 12 * M,
+            most: 14 * M,
+            of: 5,
+        }
+    }
+
+    fn held(took: i64, waited: i64) -> Held {
+        Held {
+            took: against(took),
+            waited: Ok(against(waited)),
+        }
+    }
+
+    fn pair(job: &'static str, tests: Option<u64>, held: Held) -> Pair {
+        Pair {
+            job: job.into(),
+            tests,
+            held,
+        }
+    }
+
+    fn shown(c: Result<Comparison, Shown>) -> String {
+        let mut r = sample::report(Vec::new());
+        r.beside = c;
+        sample::read(&section(&r))
+    }
+
+    #[test]
+    fn what_was_longer_or_shorter_stands_open_and_the_rest_folded() {
+        let c = Comparison {
+            runs: vec![13480, 13424, 13423],
+            run: Ok(held(22, 12)),
+            jobs: vec![
+                pair("windows <x>", Some(1942), held(20, 30)),
+                pair("plan", None, held(5, 12)),
+                pair("linux", Some(1), held(13, 12)),
+            ],
+            not: vec![("ui".into(), "it did not pass".into())],
+        };
+        let page = shown(Ok(c));
+        for line in [
+            "Beside 3 earlier green runs, 13423 to 13480. Each time stands beside 3 to 5 of the same work.",
+            "The whole run took 22.0 min, 10.0 min longer than usual: 10.0 min to 14.0 min in 5 earlier runs.",
+            "(1,942 tests) took 20.0 min, 8.0 min longer than usual: 10.0 min to 14.0 min in 5 earlier runs. \
+             It waited 30.0 min for a machine, 18.0 min longer than usual: 10.0 min to 14.0 min in 5 earlier runs.",
+            "plan took 5.0 min, 7.0 min shorter than usual: 10.0 min to 14.0 min in 5 earlier runs.",
+            "1 job as long as usual",
+            "linux (1 test) took 13.0 min, as usual: 10.0 min to 14.0 min in 5 earlier runs.",
+            "1 job compared with none",
+            "ui: it did not pass",
+        ] {
+            assert!(page.contains(line), "{line}\n{page}");
+        }
+    }
+
+    #[test]
+    fn a_run_without_a_fair_comparison_says_why_and_shows_no_gap() {
+        let page = shown(Err("it was started for a part of the work".into()));
+        let says = "There is no fair comparison, because it was started for a part of the work.";
+        assert!(page.contains(says) && !page.contains("not known"), "{page}");
+    }
+
+    #[test]
+    fn a_wait_that_is_not_known_is_said_and_makes_no_time_of_it() {
+        let mut one = held(12, 0);
+        one.waited = Err("its start is missing".into());
+        let c = Comparison {
+            runs: vec![3, 2, 1],
+            run: Err("not every job passed".into()),
+            jobs: vec![pair("a", None, one)],
+            not: Vec::new(),
+        };
+        let page = shown(Ok(c));
+        for line in [
+            "The whole run is compared with none, because not every job passed.",
+            "No job that can be compared was clearly longer or shorter than usual.",
+            "How long it waited for a machine is compared with none, because its start is missing.",
+        ] {
+            assert!(page.contains(line), "{line}\n{page}");
+        }
+    }
+}
