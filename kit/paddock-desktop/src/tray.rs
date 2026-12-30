@@ -69,7 +69,7 @@ pub struct Place {
 /// The icon in the system.
 ///
 /// It is made, changed and dropped on the main thread only. `tray-icon` counts its handles without atomics, and the last one dropped on another
-/// thread takes the icon out of the menu bar there, which ends a program on macOS (SIGTRAP; Dyno crashed so twice). So nobody has to think of
+/// thread takes the icon out of the menu bar there, which ends a program on macOS (SIGTRAP; one of our programs crashed so twice). So nobody has to think of
 /// it: [`start`] holds the icon in GPUI's `App`, which never leaves the main thread, [`Native::new`] asks for that `App`, and a handle can't be
 /// sent to another thread. What another thread knows, it sends as an [`Event`].
 pub trait Icon {
