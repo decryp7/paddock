@@ -10,7 +10,7 @@ use paddock_dev::roadmap::Machine;
 use paddock_dev::worktree::git::Repo;
 use paddock_env::clock::ManualClock;
 use paddock_testkit::git_fixture::{copy_tree, template};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -88,11 +88,16 @@ pub(crate) struct Said {
 
 /// The tool in `dir`, as a person types it.
 pub(crate) fn dev(dir: &Path, args: &[&str]) -> Said {
+    dev_with(dir, args, &[])
+}
+
+fn dev_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Said {
     let out = crate::dev_bin::command()
         .args(args)
         .current_dir(dir)
         .env("PADDOCK_PREPUSH_STATE", dir.parent().unwrap().join("state"))
         .env("DEVKIT_RUN_DIR", dir.parent().unwrap().join("run"))
+        .envs(env.iter().copied())
         .output()
         .unwrap();
     Said {
@@ -491,4 +496,38 @@ fn what_the_machine_cannot_read_of_the_server_is_not_among_its_facts() {
         m.unread()
     );
     assert_eq!(m.facts(), ["server last read 0 min ago"]);
+}
+
+/// The message about a file that cannot be read names what stands there. A job writes it into its log, which everybody reads whose repository
+/// is public: so no entry is read before the server was asked, and a value never stands in a message.
+#[test]
+fn the_board_of_a_job_says_no_word_of_an_entry_to_somebody_who_may_not_read_it() {
+    let (_dir, dir) = tide_tables();
+    let folder = dir.join("lamps");
+    std::fs::create_dir(&folder).unwrap();
+    let token = ["glpat", "-abcdefghijklmnopqrst"].concat();
+    let entry = format!("format = 1\n\n[[entry]]\nid = 1\ntitle = \"a lamp\"\nstate = \"{token}\"\n");
+    std::fs::write(folder.join("roadmap.toml"), entry).unwrap();
+    // A server of the test's own, which calls the repository of every run public.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut asked in listener.incoming().flatten() {
+            let mut read = [0; 4096];
+            let _ = asked.read(&mut read);
+            let body = r#"{"id": 9, "repository": {"full_name": "example/lamps", "private": false}}"#;
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close";
+            let _ = write!(asked, "{head}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        }
+    });
+    let board = |more: &[&str]| {
+        let args = ["ci", "board", "--roadmap", "lamps", "--repo", "example/lamps", "--server", &server];
+        dev_with(&dir, &[&args, more].concat(), &[("GITEA_TOKEN", "t"), ("GITHUB_RUN_ID", "9")])
+    };
+    let said = board(&["--to", "page.html"]);
+    assert!(said.code == 1 && said.out.contains("roadmap.toml"), "{} {}", said.code, said.out);
+    assert!(!said.out.contains(&token), "{}", said.out);
+    let said = board(&[]);
+    assert!(said.code == 4 && said.out.contains("is public"), "{} {}", said.code, said.out);
+    assert!(!said.out.contains("roadmap.toml"), "{}", said.out);
 }

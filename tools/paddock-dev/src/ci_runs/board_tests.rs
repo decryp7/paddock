@@ -53,7 +53,7 @@ fn lamps() -> (tempfile::TempDir, PathBuf) {
 }
 
 fn texts(at: &Path) -> Texts {
-    Texts::read(&Repo::discover(at).unwrap(), &own::store(at).unwrap()).unwrap()
+    Texts::read(&own::store(at).unwrap()).unwrap()
 }
 
 fn sight(at: &Path) -> CiSight {
@@ -264,6 +264,6 @@ fn a_part_of_the_commits_and_a_broken_file_are_said() {
     std::fs::remove_file(at.join(".git/shallow")).unwrap();
 
     std::fs::write(at.join(OPEN_FILE), "format = 1\n\n[[entry]]\nid = ").unwrap();
-    let no = Texts::read(&Repo::discover(&at).unwrap(), &own::store(&at).unwrap()).err().unwrap();
+    let no = Texts::read(&own::store(&at).unwrap()).err().unwrap();
     assert!(no.text().contains("no board: roadmap.toml"), "{}", no.text());
 }

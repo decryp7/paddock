@@ -1,7 +1,7 @@
 //! The board of the roadmap for a browser that is not on this machine: what is on it, the search for secrets before it, and the one way out.
 //!
 //! The entries are private. So the page is sent only to a run of a private repository, asked of the server just before ([`send`]), and it holds no
-//! text that was not searched ([`Texts::cleared`]). Each text goes through the mask as well: that one knows the values of this process.
+//! text of the roadmap that was not searched ([`Texts::cleared`]); the project's records are its own. Each text goes through the mask as well: that one knows the values of this process.
 
 use super::client::Client;
 use crate::ci_runs::main_state::address;
@@ -38,7 +38,7 @@ pub struct Texts {
 
 impl Texts {
     /// Reads the roadmap in `store` and writes nothing. `repo` is the project.
-    pub fn read(repo: &crate::worktree::git::Repo, store: &Store) -> Result<Texts, CliError> {
+    pub fn read(store: &Store) -> Result<Texts, CliError> {
         let seen = store.read().map_err(own::told)?;
         if let Some(broken) = seen.broken {
             // Then the entries are those of an older commit, which nobody would have searched.
@@ -54,7 +54,9 @@ impl Texts {
                 Err(e) => return Err(CliError::failure(format!("no board: {} cannot be read: {e}.", path.display()))),
             }
         }
-        let (others, unread) = own::notes(repo, store, &seen.settings);
+        // Without the folders of notes that a machine has for itself: this page leaves the machine.
+        let folders: Vec<std::path::PathBuf> = seen.settings.notes.iter().map(Into::into).collect();
+        let (others, unread) = store.notes(&folders);
         Ok(Texts {
             map: seen.roadmap,
             long_notes: store.long_notes(),
@@ -185,28 +187,39 @@ pub fn shelf(server: &str, repo: &str, folder: &Path) -> Seen<Shelf> {
     })
 }
 
+/// A run of a repository that the server called private. Only [`PrivateRun::asked`] makes one.
+pub struct PrivateRun(u64);
+
+impl PrivateRun {
+    /// Asks the server for the repository of `run`. No other answer than `private: true` will do.
+    pub fn asked(client: &mut Client<'_>, run: u64) -> Result<PrivateRun, CliError> {
+        match client.run_is_private(run) {
+            Ok(true) => Ok(PrivateRun(run)),
+            Ok(false) => Err(
+                CliError::refused("no board: this repository is public, and the entries are private. Nothing was sent.")
+                    .with_hint("Make the repository private."),
+            ),
+            Err(why) => Err(CliError::new(
+                Exit::NotMeasured,
+                format!("no board: whether this repository is private is not known: {why}. Nothing was sent."),
+            )
+            .with_hint("Start the job again when the server answers its token.")),
+        }
+    }
+
+    /// The number of the run.
+    pub fn id(&self) -> u64 {
+        self.0
+    }
+}
+
 /// The page, by the one way out of this machine: `out` gets it only when the server says now that the run `run`, to which it goes, is of a
 /// private repository. No other answer will do, and no option goes around the question.
 pub fn send(board: &Board, client: &mut Client<'_>, run: u64, out: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), CliError> {
     let page = board
         .to_send()
         .map_err(|no| CliError::refused(format!("no board: {}.", no.why)).with_hint(no.next))?;
-    match client.run_is_private(run) {
-        Ok(true) => {}
-        Ok(false) => {
-            return Err(
-                CliError::refused("no board: this repository is public, and the entries are private. Nothing was sent.")
-                    .with_hint("Make the repository private."),
-            );
-        }
-        Err(why) => {
-            return Err(CliError::new(
-                Exit::NotMeasured,
-                format!("no board: whether this repository is private is not known: {why}. Nothing was sent."),
-            )
-            .with_hint("Start the job again when the server answers its token."));
-        }
-    }
+    PrivateRun::asked(client, run)?;
     out(own::typed(page).as_bytes()).map_err(|why| CliError::failure(format!("no board: {why}.")).with_hint("Start the job again."))
 }
 

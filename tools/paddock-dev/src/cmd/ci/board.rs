@@ -1,6 +1,6 @@
 // ci-runs-reader: makes the board of the roadmap for a person, with no pass/fail on a commit
 use crate::ci_runs::artifact_upload::ThisRun;
-use crate::ci_runs::board::{PAGE, Texts, send, shelf};
+use crate::ci_runs::board::{PAGE, PrivateRun, Texts, send, shelf};
 use crate::ci_runs::main_state::{Judged, address, main_state};
 use crate::ci_runs::{SERVER, client::Client, token};
 use crate::cmd::{Flow, Io};
@@ -52,7 +52,16 @@ pub(crate) struct Args {
 }
 
 pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
-    Flow::Report(execute(&args))
+    // The reason can hold a value out of an entry, or what a server said, and the log of the job shows it.
+    let hidden = |why: CliError| {
+        let secrets = Secrets::of_process();
+        CliError {
+            message: secrets.hide(&why.message),
+            hint: secrets.hide(&why.hint),
+            ..why
+        }
+    };
+    Flow::Report(execute(&args).map_err(hidden))
 }
 
 /// Where the page goes.
@@ -60,7 +69,7 @@ enum Goes<'a> {
     /// Into a file on this machine.
     Into(&'a std::path::Path),
     /// To the run of this job.
-    To(u64),
+    To(PrivateRun),
 }
 
 fn execute(a: &Args) -> Result<Report, CliError> {
@@ -68,16 +77,19 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     let root = crate::ci_runs::root_here().ok_or_else(|| CliError::failure("no board: this is no checkout of the project."))?;
     let project = Repo::discover(&root).map_err(|e| CliError::failure(format!("no board: {e}")))?;
     let token = token()?;
-    // Asked first: what cannot be sent need not be made.
+    // Asked before an entry is read: the log of a public repository shows no word of one, not even in an error.
     let goes = match &a.to {
         Some(file) => Goes::Into(file),
-        None => Goes::To(own_run()?),
+        None => Goes::To(PrivateRun::asked(
+            &mut Client::new(&mut CurlUntil::after(ASKING), &a.server, &a.repo, &token),
+            own_run()?,
+        )?),
     };
-    let own_run = match goes {
+    let own_run = match &goes {
         Goes::Into(_) => None,
-        Goes::To(run) => Some(run),
+        Goes::To(run) => Some(run.id()),
     };
-    let texts = Texts::read(&project, &own::store(&a.roadmap)?)?.cleared(&root, &env)?;
+    let texts = Texts::read(&own::store(&a.roadmap)?)?.cleared(&root, &env)?;
 
     let mut http = CurlUntil::after(READING);
     let by_workflows = |repo: &String| {
@@ -120,6 +132,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             file.display().to_string()
         }
         Goes::To(run) => {
+            let run = run.id();
             let to = ThisRun::of(&env).map_err(|e| CliError::failure(format!("no board: {e}.")))?;
             let mut http = CurlUntil::after(ASKING);
             let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
