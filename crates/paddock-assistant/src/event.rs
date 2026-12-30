@@ -1,5 +1,5 @@
-//! What a running turn tells the windows: the `paddock://assistant` event (deltas, tool calls and results, approvals,
-//! done, error) and the sink that carries it.
+//! What a running turn tells the windows: the events (deltas, tool calls and results, approvals, done,
+//! error) and the sink that carries them.
 
 use crate::approval::Approval;
 use crate::conversation::ToolOutcome;

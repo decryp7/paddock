@@ -1,5 +1,5 @@
 //! "Pitwall is optional" as a standard state (ADR 0004): [`AiState`] says what an app can do with Pitwall right now, and
-//! [`NeedsAiView`] is what every app renders (the shared `<pd-needs-ai>` component) when a feature needs local AI: one
+//! [`NeedsAiView`] is what every app renders when a feature needs local AI: one
 //! plain sentence and the actions that fix it. No app shows an error or a dead button for a missing Pitwall.
 
 use crate::error::NextStep;
@@ -149,7 +149,7 @@ impl AiState {
     }
 }
 
-/// What the shared `<pd-needs-ai>` component shows for a feature that needs local AI.
+/// What an app shows for a feature that needs local AI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NeedsAiView {
@@ -178,8 +178,7 @@ impl NeedsAiView {
     }
 }
 
-/// Everything the shared `<pd-needs-ai>` component draws, in one value the app's `pitwall_state` command returns and its
-/// `paddock://pitwall` event carries.
+/// Everything an app draws about local AI, in one value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiSnapshot {

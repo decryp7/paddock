@@ -3,8 +3,7 @@
 //! name, and a dimmed snapshot of the panel).
 //!
 //! The ghost is one hidden window (`drag-ghost`), created on the first drag and reused: undecorated, always on top, not
-//! in the task bar, never focused, click-through and transparent where the platform allows. It loads a static page
-//! ([`page`]) that has no commands and no capabilities; the shell hands it what to show.
+//! in the task bar, never focused, click-through and transparent where the platform allows.
 //!
 //! A drag session belongs to the window that started it: it starts with a content and a size, is shown or hidden as
 //! the pointer leaves or re-enters the window, and at its end the ghost hides and the session answers where it was, so
@@ -17,19 +16,15 @@
 //! its in-window preview.
 
 pub mod geometry;
-pub mod page;
 pub mod request;
 
 pub use request::GhostContent;
 
 use geometry::{GhostSize, Placement, Screen, place};
-use paddock_env::known;
 use std::time::Duration;
 
 /// The ghost window's label (no capability pattern matches it, and no command accepts it).
 pub const GHOST_LABEL: &str = "drag-ghost";
-/// The page it shows, served by the app from its public folder ([`page`]).
-pub const GHOST_PAGE: &str = "drag-ghost.html";
 /// How often the ghost follows the cursor.
 pub const TICK: Duration = Duration::from_millis(16);
 /// After this many ticks with the primary button up and no end from the UI, the drag is over: hide.
@@ -41,9 +36,9 @@ pub const MAX_DRAG: Duration = Duration::from_secs(120);
 #[derive(Default)]
 pub struct State {
     session: Option<Session>,
-    /// What the page shows (kept to hand it over again when the page reloads).
+    /// What the ghost shows (kept to hand it over again when its window is made anew).
     content: Option<GhostContent>,
-    /// The page has loaded and can take content.
+    /// The window is ready and can take content.
     loaded: bool,
     next: u64,
 }
@@ -125,28 +120,28 @@ impl State {
         self.session.as_ref().map(|s| s.id)
     }
 
-    /// The content the page shows now.
+    /// The content the ghost shows now.
     pub fn content(&self) -> Option<&GhostContent> {
         self.content.as_ref()
     }
 
-    /// The page has loaded and can take content.
+    /// The window is ready and can take content.
     pub fn loaded(&self) -> bool {
         self.loaded
     }
 
-    /// The page loaded (or went away).
+    /// The window became ready (or went away).
     pub fn set_loaded(&mut self, loaded: bool) {
         self.loaded = loaded;
     }
 
-    /// The ghost window is gone: the page state and the session reset.
+    /// The ghost window is gone: its state and the session reset.
     pub fn reset(&mut self) {
         self.loaded = false;
         self.session = None;
     }
 
-    /// A new session for `host` (replacing any other); its id, and whether the page can take the content now.
+    /// A new session for `host` (replacing any other); its id, and whether the window can take the content now.
     pub fn begin(
         &mut self,
         host: &str,
@@ -270,17 +265,6 @@ pub fn positioning_supported(
             .is_some_and(|first| first.trim() == "x11")
     });
     forced_x11 || wayland_display.is_none_or(str::is_empty)
-}
-
-/// The script that hands the page its content: a JSON literal, never markup.
-pub fn content_script(content: &GhostContent) -> Option<String> {
-    let json = known(
-        "The preview of a dragged panel stays empty",
-        serde_json::to_string(content),
-    )?;
-    Some(format!(
-        "window.paddockGhost && window.paddockGhost({json});"
-    ))
 }
 
 #[cfg(test)]
@@ -547,23 +531,5 @@ mod tests {
             Some("wayland-0"),
             Some(" x11 ,wayland")
         ));
-    }
-
-    #[test]
-    fn the_page_gets_json_never_markup() {
-        let script = content_script(&GhostContent {
-            title: "</script><img src=x onerror=alert(1)>\"".into(),
-            icon: Some("M1 1".into()),
-            snapshot: None,
-            dark: true,
-        })
-        .unwrap();
-        assert!(script.starts_with("window.paddockGhost && window.paddockGhost({"));
-        let json = script
-            .trim_start_matches("window.paddockGhost && window.paddockGhost(")
-            .trim_end_matches(");");
-        let v: serde_json::Value = serde_json::from_str(json).unwrap();
-        assert_eq!(v["title"], "</script><img src=x onerror=alert(1)>\"");
-        assert_eq!(v["snapshot"], serde_json::Value::Null);
     }
 }

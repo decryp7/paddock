@@ -99,7 +99,7 @@ pub enum Request {
     Install,
 }
 
-/// Where updates go (the adapter emits them to every window).
+/// Where updates go (the app shows them in its windows).
 pub type Emit = Arc<dyn Fn(&ServiceUpdate) + Send + Sync>;
 
 /// The app's background service, shared by its commands, its health entry and the start-up checks.
@@ -188,7 +188,7 @@ impl ServiceControl {
     }
 
     /// The service now. While a repair holds the manager, the last look with the repair's live progress (bounded: the
-    /// OS is never asked while it works). Blocking (bounded helper calls): call it off the IPC thread.
+    /// OS is never asked while it works). Blocking (bounded helper calls): never on the main thread.
     pub fn status(&self) -> Option<ServiceStatus> {
         match self.manager.try_lock() {
             Ok(mut m) => {

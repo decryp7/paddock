@@ -1,7 +1,7 @@
 [package]
 name = "paddock-assistant"
 version = "0.1.0"
-description = "The assistant for the Paddock apps (plan W6): the LLM provider port, the prompted tool protocol (Hermes tool calls, think-block and tag filters), tools with budgets and an approval step for tools that write, the bounded cancellable tool loop on an injected clock, versioned bounded conversation persistence, the Pitwall adapter over paddock-pitwall, and the Tauri commands and the paddock://assistant event."
+description = "The assistant for the Paddock apps (plan W6): the LLM provider port, the prompted tool protocol (Hermes tool calls, think-block and tag filters), tools with budgets and an approval step for tools that write, the bounded cancellable tool loop on an injected clock, versioned bounded conversation persistence, and the Pitwall adapter over paddock-pitwall."
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

@@ -145,7 +145,7 @@ impl PickRequest {
     }
 }
 
-/// Shows a native dialog. Blocking: called on a worker thread, never on the IPC or main thread.
+/// Shows a native dialog. Blocking: called on a worker thread, never on the main thread.
 pub trait Picker: Send + Sync {
     /// The paths the user chose in a dialog owned by `window` (the window's label); empty when they closed it.
     fn pick(&self, window: &str, request: &PickRequest) -> Vec<PathBuf>;

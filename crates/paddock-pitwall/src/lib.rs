@@ -11,7 +11,7 @@
 //!   retries with back-off and `Retry-After` ([`retry`]) that never repeat a stream after its first delta.
 //! - [`Link`]: one app's connection: probe, the consented pairing flow on a background thread, chat with the model Pitwall
 //!   picked, and the record of how requests went so a vanished or revoking Pitwall is noticed at once.
-//! - [`AiState`] and [`NeedsAiView`]: what every app renders for a missing Pitwall (the shared `<pd-needs-ai>`).
+//! - [`AiState`] and [`NeedsAiView`]: what every app renders for a missing Pitwall.
 //! - [`engine`]: Automatic / Pitwall / Built-in, the pure [`engine::select`], the session switch and
 //!   [`engine::run_or_fallback`] (one engine per request, never a silent mix).
 //! - [`health`]: the optional service as a degraded `paddock-health` entry whose Repair does not depend on Pitwall.

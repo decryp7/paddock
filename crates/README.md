@@ -110,7 +110,7 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 | `paddock-proc` | child processes: no console window, timeouts, output caps, kill-tree, supervised children with a memory cap, process memory (PSS), login `PATH` (plan X6) | yes (all apps); built |
 | `paddock-window` | native window feel, tray, single instance | yes |
 | `paddock-widgets` | widget layouts (ADR 0035): a closed catalogue per app and surface, placements with limits, versioned lenient reading (`Stored`), edits as pure commands with 20-step undo and redo, grid surfaces (ADR 0044: rectangles, gravity, swap and push, key gestures, derived narrow arrangements, previews), the ready/empty/error state envelope | yes (Dyno first; Pitwall, Spotter later); built |
-| `paddock-panels` | pop-out panel windows, drag ghost, UI-state forwarding (X50 W3) | yes |
+| `paddock-panels` | pop-out panel windows, drag ghost (X50 W3) | yes |
 | `paddock-notify` | OS notifications | borderline (two to three) |
 | `paddock-chromium` | the one Chromium driver: discovery (tests only `CHROMIUM_TEST_PATH`), one command-line builder with the start page last, `Sandbox::decide`, supervised launch with a time limit on an injected clock and a memory cap, DevTools client, pages, readiness and challenge rules, AI cue, the pinned Chrome for Testing runtime, a fake browser for tests (plan X14) | yes (Debrief, Spotter; Sighter later); built |
 | `paddock-runtime` | pinned runtimes (Chromium, FFmpeg, llama.cpp): a TOML catalogue per runtime (per-platform URL, size, SHA-256), a versioned store that installs through `paddock-download` and `paddock-archive` as one job (download, unpack, self-test, install), keeps the previous release for rollback and quarantines a release that fails (plan X14) | yes (Debrief: Chromium, FFmpeg, llama.cpp; Spotter: Chromium; Pitwall: llama.cpp); built |
@@ -337,17 +337,14 @@ if !mode.allows(paddock_startup::Feature::Plugins) { /* do not load them */ }
 ## `paddock-panels` (plan X50 W3)
 
 Pop-out panel windows: a panel of a window's dock moved into an OS window of its own. Taken from Debrief's
-`panel_windows.rs`, `drag_ghost/` and the transport half of `app/src/app/popout`. Pure: it opens no window itself.
+`panel_windows.rs` and `drag_ghost/`. Pure: it opens no window itself.
 
-- `panel`: `Panel::parse` for `<view>` / `<view>#<key>` (view: namespaced id; key 1 to 1024 characters), `popout_url`.
+- `panel`: `Panel::parse` for `<view>` / `<view>#<key>` (view: namespaced id; key 1 to 1024 characters).
 - `place`: `place(wanted, remembered, host, monitors)` puts a pop-out on any display, clamped to that display's work area
   (requested place, else the view's remembered place, else beside the host); mixed scales and negative coordinates tested.
 - `registry`: `PopOuts` (labels `p-<host>-<n>`, at most 12 per host) and `Memory` (last place per view, a `paddock-env`
   versioned file).
-- `sync`: `recipients` (only the windows of the sender's host; dialogs get `display` scope only), `check_message`
-  (JSON object, 512 KiB) and `Limiter` (200/s, burst 100).
-- `ghost`: the drag ghost's state machine, geometry, request parsing and static page (`ghost::page::{HTML, CSS, JS}`: the
-  app serves them as `drag-ghost.html|css|js`).
+- `ghost`: the drag ghost's state machine, geometry and request parsing.
 
 ## `paddock-workbench` (plan X50 W2a, W7)
 
@@ -934,7 +931,6 @@ The Settings > Storage mechanism in one place. The app declares what it keeps; t
 ```rust
 use paddock_storage::{Category, Item, Kind, Storage, from_this_run};
 
-// shell: Builder::new(identity).files(..).storage(|_| Ok(Storage::new(Arc::new(categories)).within(&dirs)))
 let cache = Category::new("cache", "Cache", Kind::Cache).folder(dirs.cache()).entries(|_| None).note("Rebuilt when needed.");
 let logs = Category::new("logs", "Logs", Kind::Data).folder(dirs.logs())
     .entries(move |p| from_this_run(p, Some(started), "written")).note("Logs written in this session are kept.");
@@ -1473,7 +1469,7 @@ link.set_listener(Arc::new(|e| /* LinkEvent::Changed | Paired { use_for_app } */
 let view = link.probe();                                  // discovery, health, key, a model; never pairs by itself
 link.connect(true)?;                                      // the user chose "Use Pitwall": shows view.pairing.code, polls in the background
 let reply = link.chat_with(ChatRequest::new(ModelSel::Auto(Caps::chat(8192)), msgs), &mut |delta| show(delta))?;
-let state = Session::new(EngineChoice::Auto).state(&link);   // AiState -> NeedsAiView for <pd-needs-ai>
+let state = Session::new(EngineChoice::Auto).state(&link);   // AiState -> NeedsAiView
 ```
 
 - `discovery`: `Locator::system()` reads `discovery.json` (16 KiB, strict, `baseUrl` must be `http://127.0.0.1:<port>` with a port of 1024 or more, pid alive)

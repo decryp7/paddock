@@ -68,5 +68,3 @@ pub const CANCEL_CHECK_ITEMS: usize = 256;
 /// The documented cancel latency target for helpers in this crate; longer, non-interruptible steps declare themselves
 /// with [`JobContext::uncancellable`].
 pub const CANCEL_LATENCY_TARGET_MS: u64 = 250;
-/// The Tauri event name apps emit [`JobSnapshot`]s on (ADR 0012 naming: `paddock://<area>`).
-pub const EVENT_NAME: &str = "paddock://jobs";

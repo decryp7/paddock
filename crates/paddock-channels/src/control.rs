@@ -145,7 +145,7 @@ pub struct TestStarted {
     pub test_id: u64,
 }
 
-/// What the engine reports on `paddock://channels`.
+/// What the engine reports to whoever listens.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",

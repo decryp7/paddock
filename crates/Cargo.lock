@@ -3211,7 +3211,6 @@ dependencies = [
  "paddock-env",
  "paddock-window",
  "paddock-workspace-hack",
- "percent-encoding",
  "serde",
  "serde_json",
  "tempfile",

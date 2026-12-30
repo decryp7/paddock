@@ -1,13 +1,11 @@
-//! Panel ids: what the dock calls a panel and a pop-out window shows. The rules are the workbench core's
-//! (`workbench/src/registry.ts`): a panel is a view id (`pn.code`) or one instance of a view, `<view>#<key>`
-//! (`pn.code#src/main.rs`), where the key is 1 to [`MAX_KEY`] characters. The view id is a namespaced contribution id
-//! (`CONTRIBUTION_ID` of the shell): lower-case segments joined by dots, dashes inside a segment.
+//! Panel ids: what the dock calls a panel and a pop-out window shows. A panel is a view id (`pn.code`) or one instance of
+//! a view, `<view>#<key>` (`pn.code#src/main.rs`), where the key is 1 to [`MAX_KEY`] characters. The view id is a
+//! namespaced contribution id: lower-case segments joined by dots, dashes inside a segment.
 //!
-//! The webview is never trusted: every id reaching Rust goes through [`Panel::parse`] once, and the rest of the crate
-//! works with the typed value.
+//! Every id from outside, a saved layout for example, goes through [`Panel::parse`] once, and the rest of the crate works
+//! with the typed value.
 
 use paddock_window::close::clean_title;
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use std::fmt;
 
 /// The separator between a view id and an instance key.
@@ -117,21 +115,6 @@ impl fmt::Display for Panel {
     }
 }
 
-/// The characters kept as they are in a URL query value (everything else is percent-encoded).
-const QUERY: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'.')
-    .remove(b'_')
-    .remove(b'~');
-
-/// The URL a pop-out loads: the app's pop-out route with the panel (percent-encoded: a key may be a path), its host and
-/// its own label. The UI reads them back with `popoutRoute`.
-pub fn popout_url(route: &str, panel: &Panel, host: &str, label: &str) -> String {
-    let join = if route.contains('?') { '&' } else { '?' };
-    let enc = utf8_percent_encode(&panel.id(), QUERY).to_string();
-    format!("{route}{join}panel={enc}&host={host}&label={label}")
-}
-
 /// The title of a panel's own window: "<title> - <host title>", or the panel's title alone while the host has none.
 pub fn window_title(title: &str, host_title: &str) -> String {
     if host_title.is_empty() {
@@ -210,19 +193,5 @@ mod tests {
         assert_eq!(Panel::parse("code#key"), Err(PanelProblem::View));
         assert!(PanelProblem::View.to_string().contains("view id"));
         assert!(PanelProblem::Key.to_string().contains("1024"));
-    }
-
-    #[test]
-    fn the_url_carries_the_panel_encoded() {
-        let p = Panel::parse("pn.code#src/a b&c=d.rs").unwrap();
-        assert_eq!(
-            popout_url("index.html#/popout", &p, "main", "p-main-1"),
-            "index.html#/popout?panel=pn.code%23src%2Fa%20b%26c%3Dd.rs&host=main&label=p-main-1"
-        );
-        let plain = Panel::parse("pn.code").unwrap();
-        assert_eq!(
-            popout_url("popout.html?x=1", &plain, "w-2", "p-w-2-3"),
-            "popout.html?x=1&panel=pn.code&host=w-2&label=p-w-2-3"
-        );
     }
 }
