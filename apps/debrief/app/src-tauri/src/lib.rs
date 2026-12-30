@@ -654,13 +654,9 @@ fn setup(app: &mut tauri::App, launch: &instance::LaunchArgs, safe_mode: bool, s
     }
     app.manage(after_paint);
     after_first_paint::arm_fallback(app.handle());
-    // Scratch stores no window or session will use again (left by a crash) are removed in the background.
-    {
-        let (root, keep, config) = (shared.store_root.clone(), life.session_stores(), ctx.config.clone());
-        std::thread::spawn(move || {
-            storage::clean_stores_at_start(config, &root, keep);
-        });
-    }
+    // Scratch stores no window or session will use again (left by a crash) are removed in the background. Nobody waits for it: what
+    // it has not removed when Debrief quits, the next start removes.
+    storage::clean_stores_at_start(ctx.config.clone(), &shared.store_root, &life);
     step("plugins warm-up and sweep");
     app_context::install(app.handle(), ctx);
     let windows = windows::Windows::new(shared.factory());

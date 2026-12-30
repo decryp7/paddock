@@ -127,7 +127,7 @@ fn prepare_bundles(
     let sources = match sources {
         Ok(sources) => sources,
         Err(unread) => {
-            log::warn!("No old bundle folder was removed at this start: {unread}");
+            unread.log_kept_at_start("old bundle folder");
             return None;
         }
     };
@@ -149,10 +149,7 @@ pub(crate) fn init_bundles_root<R: Runtime>(app: &AppHandle<R>) {
     #[cfg(not(test))]
     if let Some(root) = resolve_bundles_root(crate::app_dirs::webview_data(app)) {
         let main_instance = app.try_state::<crate::instance::SingleInstance>().is_some_and(|s| s.0);
-        let sources = app
-            .try_state::<crate::lifecycle::Lifecycle>()
-            // Set up before this step.
-            .map_or_else(|| Ok(Vec::new()), |life| life.session_sources());
+        let sources = crate::lifecycle::needed_sources(app.try_state::<crate::lifecycle::Lifecycle>().as_deref());
         prepare_bundles(&root, sources, main_instance);
         let _ = BUNDLES_ROOT.set(root);
     }

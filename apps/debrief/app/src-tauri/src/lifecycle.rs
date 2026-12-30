@@ -370,10 +370,10 @@ impl Lifecycle {
         self.sessions.as_ref().and_then(|s| s.last_session(label))
     }
 
-    /// The store folders the autosaved sessions reopen. An error when one session cannot be read: what it needs is not known, so no
-    /// store may be removed as unused.
+    /// The store folders the autosaved sessions reopen. An error when one session cannot be read, and in a separate instance: what the
+    /// sessions need is not known then, so no store may be removed as unused.
     pub fn session_stores(&self) -> Result<Vec<PathBuf>, SessionUnread> {
-        self.sessions.as_ref().map_or_else(|| Ok(Vec::new()), SessionStore::stores)
+        self.known_sessions()?.map_or_else(|| Ok(Vec::new()), SessionStore::stores)
     }
 
     /// The opened files and folders the autosaved sessions (this run's and the recovered ones) name, or an error as in
@@ -381,7 +381,8 @@ impl Lifecycle {
     /// swept by (and not visible to) the main instance, and a project they open marks its own bundle folders as used.
     pub fn session_sources(&self) -> Result<Vec<PathBuf>, SessionUnread> {
         let mut sources: Vec<PathBuf> = self
-            .saved_sessions()?
+            .known_sessions()?
+            .map_or_else(|| Ok(Vec::new()), SessionStore::saved)?
             .into_iter()
             .flat_map(|(_, session)| session.sources)
             .map(PathBuf::from)
@@ -392,9 +393,14 @@ impl Lifecycle {
         Ok(sources)
     }
 
-    /// None without a data folder: no session is saved then.
-    fn saved_sessions(&self) -> Result<Vec<(PathBuf, ProjectFile)>, SessionUnread> {
-        self.sessions.as_ref().map_or_else(|| Ok(Vec::new()), SessionStore::saved)
+    /// The saved sessions, for whoever removes what none of them needs. A separate instance does not know them: all instances share
+    /// the stores and bundles, and it sees only its own sessions. None without a data folder: no session is saved then, and the stores
+    /// are this process's own.
+    fn known_sessions(&self) -> Result<Option<&SessionStore>, SessionUnread> {
+        match (&self.sessions, self.scope) {
+            (Some(_), InstanceScope::Separate) => Err(SessionUnread::OtherInstance),
+            (sessions, _) => Ok(sessions.as_ref()),
+        }
     }
 
     /// A window was closed by the user: it is not restored after a crash.
@@ -405,31 +411,75 @@ impl Lifecycle {
     }
 }
 
-/// A saved session, or the folder of them, that cannot be read: which stores and bundles it needs is not known.
+/// The stores that the saved sessions need ([`Lifecycle::session_stores`]), as whoever removes stores has to ask. Without a
+/// [`Lifecycle`] that is not known.
+pub fn needed_stores(life: Option<&Lifecycle>) -> Result<Vec<PathBuf>, SessionUnread> {
+    set_up(life)?.session_stores()
+}
+
+/// The files that the saved sessions need ([`Lifecycle::session_sources`]), as whoever removes unpacked bundles has to ask. Without a
+/// [`Lifecycle`] that is not known.
+pub fn needed_sources(life: Option<&Lifecycle>) -> Result<Vec<PathBuf>, SessionUnread> {
+    set_up(life)?.session_sources()
+}
+
+fn set_up(life: Option<&Lifecycle>) -> Result<&Lifecycle, SessionUnread> {
+    life.ok_or_else(|| {
+        // `setup` manages it before the first command: a mistake in our code.
+        log::error!("No Lifecycle is managed, so what the saved sessions need is not known and nothing they may need is removed");
+        SessionUnread::NotSetUp
+    })
+}
+
+/// Which stores and bundles the saved sessions need is not known.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionUnread {
-    /// Below Debrief's data folder, so it may stand in the log.
-    file: PathBuf,
-    why: String,
+pub enum SessionUnread {
+    /// A saved session, or the folder of them, cannot be read.
+    File {
+        /// Below Debrief's data folder, so it may stand in the log.
+        file: PathBuf,
+        why: String,
+    },
+    /// This is a separate instance: the sessions of the main one are not its own.
+    OtherInstance,
+    /// No [`Lifecycle`] can be found.
+    NotSetUp,
 }
 
 impl SessionUnread {
     fn new(data: &Path, file: &Path, why: String) -> SessionUnread {
         let file = file.strip_prefix(data).unwrap_or(file).to_path_buf();
-        SessionUnread { file, why }
+        SessionUnread::File { file, why }
+    }
+
+    /// Logs that a start removed none of `what`.
+    pub fn log_kept_at_start(&self, what: &str) {
+        match self {
+            // Nothing is wrong: the next start of the main instance does it.
+            SessionUnread::OtherInstance => log::info!("A separate instance removes no {what}: the main one does"),
+            SessionUnread::File { .. } | SessionUnread::NotSetUp => log::warn!("No {what} was removed at this start: {self}"),
+        }
     }
 }
 
 impl std::fmt::Display for SessionUnread {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Debrief cannot read the saved session {} in its data folder ({}), so what it still needs is not known. Make it readable, or \
-             clear “Session backups” in Settings, Storage if you do not need it, and try again. After a crash they can be cleared from \
-             the next start of Debrief on",
-            self.file.display(),
-            self.why
-        )
+        match self {
+            SessionUnread::File { file, why } => write!(
+                f,
+                "Debrief cannot read the saved session {} in its data folder ({why}), so what it still needs is not known. Make it readable, or \
+                 clear “Session backups” in Settings, Storage if you do not need it, and try again. After a crash they can be cleared from \
+                 the next start of Debrief on",
+                file.display(),
+            ),
+            SessionUnread::OtherInstance => f.write_str(
+                "this Debrief runs beside the main one (in safe mode, or as a separate instance) and does not know what the saved sessions \
+                 still need. To remove stores and opened bundles, clear them from the other window, or start Debrief the normal way",
+            ),
+            SessionUnread::NotSetUp => f.write_str(
+                "a part of Debrief did not start, so what the saved sessions still need is not known. Quit and restart Debrief and try again",
+            ),
+        }
     }
 }
 
@@ -1697,6 +1747,32 @@ mod tests {
             Lifecycle::begin_in(None, false, InstanceScope::Main).session_sources(),
             Ok(Vec::new())
         );
+    }
+
+    /// Who removes stores and bundles asks these two: the start of the bundles' clean-up is left out of test builds.
+    #[test]
+    fn without_a_lifecycle_what_the_sessions_need_is_not_known() {
+        assert_eq!(needed_stores(None), Err(SessionUnread::NotSetUp));
+        assert_eq!(needed_sources(None), Err(SessionUnread::NotSetUp));
+        let d = temp("session-needed");
+        let life = Lifecycle::begin(Some(d.clone()), false);
+        let sessions = life.sessions.as_ref().unwrap();
+        sessions.save(MAIN, &project_naming(&["/bundles/a/x.log"])).unwrap();
+        assert_eq!(needed_stores(Some(&life)), Ok(Vec::new()));
+        assert_eq!(needed_sources(Some(&life)), Ok(vec![PathBuf::from("/bundles/a/x.log")]));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// All instances share the stores and bundles, and a separate one sees only its own sessions. Without a data folder nothing is shared.
+    #[test]
+    fn a_separate_instance_does_not_know_what_the_sessions_need() {
+        let d = temp("session-separate");
+        let second = Lifecycle::begin_in(Some(d.clone()), true, InstanceScope::Separate);
+        assert_eq!(second.session_stores(), Err(SessionUnread::OtherInstance));
+        assert_eq!(second.session_sources(), Err(SessionUnread::OtherInstance));
+        let alone = Lifecycle::begin_in(None, true, InstanceScope::Separate);
+        assert_eq!(alone.session_stores(), Ok(Vec::new()));
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     /// A file in the place of the folder: reading it as one fails on every system, for an administrator too.

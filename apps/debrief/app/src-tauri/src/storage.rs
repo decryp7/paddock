@@ -22,7 +22,7 @@ pub(crate) mod walk;
 
 use crate::activity::{domain_event, OpId};
 use crate::jobs::{Controls, Done, JobKind, JobProgress, JobResult, JobSpec};
-use crate::lifecycle::SessionUnread;
+use crate::lifecycle::{needed_sources, needed_stores, Lifecycle, SessionUnread};
 use crate::{err, CmdResult};
 use model::{CategoryClearResult, CategoryId, StorageClearResult, StorageUsage};
 use plan::{Category, Folders};
@@ -52,11 +52,8 @@ fn folders<R: Runtime>(app: &AppHandle<R>) -> Folders {
         session_start: session_start(),
         main_instance: app.try_state::<crate::instance::SingleInstance>().is_some_and(|s| s.0),
         // Without the lifecycle (tests) assume the worst: keep the previous run's sessions.
-        previous_crash: app.try_state::<crate::lifecycle::Lifecycle>().is_none_or(|l| l.previous_crash),
-        // As in [`kept_stores`].
-        bundle_sources: app
-            .try_state::<crate::lifecycle::Lifecycle>()
-            .map_or_else(|| Ok(Vec::new()), |l| l.session_sources()),
+        previous_crash: app.try_state::<Lifecycle>().is_none_or(|l| l.previous_crash),
+        bundle_sources: needed_sources(app.try_state::<Lifecycle>().as_deref()),
     }
 }
 
@@ -261,9 +258,7 @@ fn open_stores<R: Runtime>(app: &AppHandle<R>) -> Vec<PathBuf> {
 
 /// Store folders autosaved sessions reopen.
 fn kept_stores<R: Runtime>(app: &AppHandle<R>) -> Result<Vec<PathBuf>, SessionUnread> {
-    app.try_state::<crate::lifecycle::Lifecycle>()
-        // Set up before the first window, so before any command: without it (a test) there is no session.
-        .map_or_else(|| Ok(Vec::new()), |l| l.session_stores())
+    needed_stores(app.try_state::<Lifecycle>().as_deref())
 }
 
 fn store_root_of<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
@@ -346,16 +341,26 @@ pub async fn storage_set_policy<R: Runtime>(app: AppHandle<R>, policy: stores::S
     Ok(policy)
 }
 
-/// At start-up: removes the store folders a crash left, then the orphaned ones the automatic clean-up may take. While a saved session
-/// cannot be read, none is removed: that session may need any of them.
-pub(crate) fn clean_stores_at_start(config: Option<PathBuf>, root: &std::path::Path, kept: Result<Vec<PathBuf>, SessionUnread>) {
-    match kept {
-        Ok(kept) => {
-            crate::engine::sweep_scratch(root, &kept);
-            auto_clean_stores(config, root, &kept);
+/// At start-up: removes the store folders a crash left, then the orphaned ones the automatic clean-up may take, on a thread of its own.
+/// Which stores the saved sessions need is asked first, here: when that is not known, any store may be one of them, so nothing is
+/// started and the answer is `None`.
+pub(crate) fn clean_stores_at_start(
+    config: Option<PathBuf>,
+    root: &std::path::Path,
+    life: &Lifecycle,
+) -> Option<std::thread::JoinHandle<()>> {
+    let kept = match life.session_stores() {
+        Ok(kept) => kept,
+        Err(unread) => {
+            unread.log_kept_at_start("left-over store");
+            return None;
         }
-        Err(unread) => log::warn!("No left-over store was removed at this start: {unread}"),
-    }
+    };
+    let root = root.to_path_buf();
+    Some(std::thread::spawn(move || {
+        crate::engine::sweep_scratch(&root, &kept);
+        auto_clean_stores(config, &root, &kept);
+    }))
 }
 
 /// At start-up, after the sweep: removes orphaned store folders unused for the policy's number of days.

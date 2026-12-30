@@ -12,6 +12,7 @@ panel reads it at build time); `git cliff` lists every commit if you need the fu
 
 ### Fixed
 
+- **Stores and bundles:** A second Debrief, in safe mode or started as a separate instance, no longer removes stores and opened bundles that the saved sessions of the main one still need, neither at its start nor in Settings ▸ Storage. Before, starting in safe mode after a crash could delete the store of the crashed session, with text you had pasted. It now says that it does not know what those sessions need: clear them from the other window, or start Debrief the normal way
 - **Research browser:** The temporary profile of a browser that could not be ended is no longer deleted while the browser may still use it. Debrief removes it at a later start
 - **Research browser:** The kept research profile of a browser that could not be ended stays in use until you restart Debrief: it can't be cleared, and the next research uses a temporary profile. Before, both could change the profile, with its cookies and sign-ins, while that browser still used it. Settings says so, and what to do: restart the computer, or end that browser yourself and then restart Debrief
 - **Scheduled runs:** Two runs of the same schedule can no longer both start, and a run's lock is no longer taken over from a run that is still going. Scratch folders of a Debrief whose process could not be checked are kept
