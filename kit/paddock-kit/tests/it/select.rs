@@ -5,7 +5,7 @@ use gpui::select::selectable;
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
 use gpui::{
-    App, AppContext, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, Styled, TestAppContext, Window,
+    AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, Styled, TestAppContext, Window,
     WindowOptions, div, px,
 };
 use std::cell::Cell;
@@ -18,6 +18,8 @@ const NEXT: &str = "Another program has the file open.";
 /// Something like a table with chosen rows: it has the keyboard and copies them itself.
 struct Texts {
     rows: FocusHandle,
+    /// Room above everything.
+    above: f32,
     copied: Rc<Cell<usize>>,
 }
 
@@ -32,6 +34,7 @@ impl Render for Texts {
             .child("Rows");
         div()
             .size_full()
+            .pt(px(self.above))
             .child(rows)
             .child(line().debug_selector(|| "plain".into()).child("Read just now"))
             // In one element and with one id, by mistake.
@@ -46,22 +49,27 @@ impl Render for Texts {
 }
 
 #[expect(clippy::disallowed_methods, reason = "a window in memory, below the crate that opens windows")]
-fn shown(cx: &TestAppContext) -> (Page, Rc<Cell<usize>>, TestAppContext) {
+fn shown_with_texts(cx: &TestAppContext) -> (Page, Entity<Texts>, TestAppContext) {
     let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
-    let of_the_rows = Rc::new(Cell::new(0));
-    let copied = of_the_rows.clone();
-    let open = |cx: &mut App| {
-        gpui::open_window(WindowOptions::default(), cx, move |_, cx| {
-            cx.new(|cx| Texts {
-                rows: cx.focus_handle(),
-                copied,
-            })
-        })
-        .detach();
-    };
-    cx.clone().update(open);
+    let texts = cx.clone().update(|cx| {
+        let texts = cx.new(|cx| Texts {
+            rows: cx.focus_handle(),
+            above: 0.0,
+            copied: Rc::default(),
+        });
+        let shown = texts.clone();
+        gpui::open_window(WindowOptions::default(), cx, move |_, _| shown).detach();
+        texts
+    });
     cx.run_until_parked();
-    (Page::new("texts", cx.windows()[0], &cx), of_the_rows, cx)
+    (Page::new("texts", cx.windows()[0], &cx), texts, cx)
+}
+
+/// With a count of how often the rows were copied.
+fn shown(cx: &TestAppContext) -> (Page, Rc<Cell<usize>>, TestAppContext) {
+    let (page, texts, cx) = shown_with_texts(cx);
+    let copied = texts.read_with(&cx, |texts, _| texts.copied.clone());
+    (page, copied, cx)
 }
 
 fn copied(cx: &TestAppContext) -> Option<String> {
@@ -136,6 +144,41 @@ fn a_drag_that_begins_beside_the_words_takes_the_keyboard_too(cx: &mut TestAppCo
     let all = copied(&cx).expect("the words are copied");
     assert!(all.contains(PATH) && all.contains(NEXT) && all.contains(TWICE), "{all}");
     assert_eq!(of_the_rows.get(), 1, "the rows were not meant");
+}
+
+/// A page that reads anew moves its text, and somebody may be typing by then.
+#[gpui::test]
+fn a_selection_that_only_stands_takes_no_keyboard(cx: &mut TestAppContext) {
+    let (page, texts, cx) = shown_with_texts(cx);
+    page.drag(PATH, 400.0, 0.0);
+    // As with the Tab key: no click, so the selection stays.
+    let rows = texts.read_with(&cx, |texts, _| texts.rows.clone());
+    let window = page.window();
+    window.update(&mut cx.clone(), |_, window, cx| rows.focus(window, cx)).unwrap();
+    let stays = |what: &str| {
+        page.shows(PATH);
+        assert!(
+            window.update(&mut cx.clone(), |_, window, _| rows.is_focused(window)).unwrap(),
+            "{what}"
+        );
+    };
+    stays("before");
+    window.update(&mut cx.clone(), |_, window, _| window.refresh()).unwrap();
+    stays("the window is drawn anew");
+    let place = page.bounds(PATH);
+    cx.clone().update(|cx| {
+        texts.update(cx, |texts, cx| {
+            texts.above = 60.0;
+            cx.notify();
+        });
+    });
+    stays("the page has other rows above");
+    assert_ne!(page.bounds(PATH), place, "the text moved");
+    page.resize(600.0, 400.0);
+    stays("the window has another size");
+    page.press("secondary-c");
+    let of_the_rows = texts.read_with(&cx, |texts, _| texts.copied.get());
+    assert_eq!((of_the_rows, copied(&cx)), (1, None));
 }
 
 /// The menu belongs to the text under the pointer.

@@ -39,15 +39,27 @@ impl Kept {
     fn new(text: SharedString, window: &mut Window, cx: &mut App) -> Self {
         let (focus, part) = (cx.focus_handle(), TextSelectionHandle::new(text, cx));
         let (takes, this, shown) = (focus.clone(), part.entity_id(), window.window_handle());
-        // Wherever the drag began. Of several texts the one that the pointer is in has the keyboard.
         let selected = move |event: &TextSelectionEvent, cx: &mut App| {
-            let TextSelectionEvent::SelectionChanged(Some(now)) = event else {
+            let TextSelectionEvent::SelectionChanged(now) = event else {
                 return;
             };
-            if now.cursor().entity_id() == Some(this) {
-                // A window that closes needs no keyboard.
-                let _ = shown.update(cx, |_, window, cx| takes.focus(window, cx));
-            }
+            let happened = match now {
+                None => Happened::Gone,
+                Some(now) if !now.is_selecting() => Happened::Stands,
+                Some(now) if now.cursor().entity_id() == Some(this) => Happened::DragsHere,
+                Some(_) => Happened::DragsElsewhere,
+            };
+            // A window that closes needs no keyboard.
+            let _ = shown.update(cx, |_, window, cx| {
+                let keyboard = match window.focused(cx) {
+                    None => Keyboard::Nowhere,
+                    Some(focus) if focus == takes => Keyboard::Here,
+                    Some(_) => Keyboard::Elsewhere,
+                };
+                if takes_keyboard(happened, keyboard) {
+                    takes.focus(window, cx);
+                }
+            });
         };
         Self {
             focus,
@@ -56,6 +68,34 @@ impl Kept {
             part,
         }
     }
+}
+
+/// What GPUI Kit tells one text about the selection. It tells it also when the window is only drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Happened {
+    /// Somebody drags, wherever it began, and the pointer is in this text.
+    DragsHere,
+    /// Somebody drags, and the pointer is in another text or beside all.
+    DragsElsewhere,
+    /// Nobody drags. The button went up, or the selected words were drawn, perhaps at another place.
+    Stands,
+    /// Nothing of this text is selected any more.
+    Gone,
+}
+
+/// Where the keyboard is now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Keyboard {
+    Here,
+    /// In a field or a list, for example.
+    Elsewhere,
+    Nowhere,
+}
+
+/// Whether a text takes the keyboard. Only the person's own act on the text does that, never something that is drawn. A press on the text is
+/// such an act too: there GPUI itself gives it the keyboard, as to everything that can have it.
+fn takes_keyboard(happened: Happened, keyboard: Keyboard) -> bool {
+    happened == Happened::DragsHere && keyboard != Keyboard::Here
 }
 
 impl RenderOnce for Selectable {
@@ -115,4 +155,32 @@ fn place(window: &Window, cx: &mut App) -> u64 {
         });
     }
     place
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_persons_own_act_takes_the_keyboard() {
+        use Happened::{DragsElsewhere, DragsHere, Gone, Stands};
+        use Keyboard::{Elsewhere, Here, Nowhere};
+        let table = [
+            (DragsHere, Elsewhere, true),
+            (DragsHere, Nowhere, true),
+            (DragsHere, Here, false),
+            (DragsElsewhere, Elsewhere, false),
+            (DragsElsewhere, Nowhere, false),
+            (DragsElsewhere, Here, false),
+            (Stands, Elsewhere, false),
+            (Stands, Nowhere, false),
+            (Stands, Here, false),
+            (Gone, Elsewhere, false),
+            (Gone, Nowhere, false),
+            (Gone, Here, false),
+        ];
+        for (happened, keyboard, takes) in table {
+            assert_eq!(takes_keyboard(happened, keyboard), takes, "{happened:?}, {keyboard:?}");
+        }
+    }
 }
