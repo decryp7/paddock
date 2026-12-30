@@ -276,18 +276,18 @@ test('C99 --scope: a release of one app is judged on that app and crates/ only, 
   assert.equal(parseArgs(['--app', 'x', '--scope', 'apps/y']).scope, 'apps/y');
 });
 
-test('C99 --scope reads the UI the app ships (ui/projects/<app>, paddock-ui) but not another app\'s, and skips the W003 of waivers outside the scope', async (t) => {
+test('C99 --scope reads the app\'s sources but not another app\'s, and skips the W003 of waivers outside the scope', async (t) => {
   const bad = "run('security dump-keychain');\n";
   const files = {
     'paddock.ci.json': CI, 'clippy.toml': '', 'Cargo.lock': '#', 'Cargo.toml': '[package]\nname = "x"\nversion = "0.1.0"\n', 'src/lib.rs': '',
     'apps/mine/Cargo.toml': '[package]\nname = "mine"\nversion = "0.1.0"\n', 'apps/mine/src/lib.rs': '', 'apps/other/Cargo.toml': '[package]\nname = "other"\nversion = "0.1.0"\n', 'apps/other/src/lib.rs': '',
-    'ui/projects/mine/src/a.ts': bad, 'ui/projects/paddock-ui/src/b.ts': bad, 'ui/projects/other/src/c.ts': bad,
+    'apps/mine/app/src/a.ts': bad, 'apps/other/app/src/c.ts': bad,
   };
   const root = makeApp(files);
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const run = (scope, extra = {}) => findingsOf('C99', root, { options: { scope, graph: 'off', ...extra } });
-  assert.deepEqual((await run('apps/mine')).map((f) => f.file).sort(), ['ui/projects/mine/src/a.ts', 'ui/projects/paddock-ui/src/b.ts']);
-  assert.equal((await run(undefined)).filter((f) => f.file.startsWith('ui/')).length, 3, 'repo-wide: all three');
+  assert.deepEqual((await run('apps/mine')).map((f) => f.file).sort(), ['apps/mine/app/src/a.ts']);
+  assert.equal((await run(undefined)).filter((f) => f.file.endsWith('.ts')).length, 2, 'repo-wide: both');
   // W003: a waiver outside the scope is not reported as unused; one inside the scope that waives nothing still is.
   const waived = makeApp({ ...files, 'paddock.waivers.toml': waiver('apps/other/Cargo.toml') + waiver('apps/mine/Cargo.toml') });
   t.after(() => rmSync(waived, { recursive: true, force: true }));

@@ -459,7 +459,7 @@ test('a failed toolchain install fails the step with a message that names the ca
 // implementation). A job without the read credential builds ./dev from source: the dev script decides that, not a step of the action.
 test('setup-rust runs ./dev ci setup-rust on every run and keeps no shell copy of the compile-cache steps', () => {
   const text = read(join(ACTIONS, 'setup-rust', 'action.yml'));
-  const dev = text.slice(text.indexOf('- name: Compile cache and Tauri libraries'));
+  const dev = text.slice(text.indexOf('- name: Compile cache'));
   assert.match(dev, /if \[ -n "\$\{PADDOCK_DEV:-\}" \]; then\n\s+"\$PADDOCK_DEV" ci setup-rust /, 'the tool job-isolation pinned, not a second fetch');
   assert.match(dev, /bash "\$\{\{ github\.action_path \}\}\/\.\.\/\.\.\/\.\.\/dev" ci setup-rust /);
   assert.doesNotMatch(text, /kit\.sh|dev-tool-cache\.sh" no-download|PADDOCK_DEV_DOWNLOAD=0/, 'no step decides the download rule: the dev script does');
@@ -467,7 +467,7 @@ test('setup-rust runs ./dev ci setup-rust on every run and keeps no shell copy o
     assert.doesNotMatch(text, new RegExp(`- name: ${gone}\\n`), `${gone}: the shell copy is gone`);
   }
   // The toolchain comes before the first ./dev of the action (./dev hashes and builds itself with it).
-  assert.ok(text.indexOf('- name: Rust toolchain') < text.indexOf('- name: Compile cache and Tauri libraries'));
+  assert.ok(text.indexOf('- name: Rust toolchain') < text.indexOf('- name: Compile cache'));
 });
 
 // Review of ci-in-rust step 1 (P1): ci.yml's wiki, throttle and crates jobs ran setup-rust's ./dev without the tag rule, so a rule 54

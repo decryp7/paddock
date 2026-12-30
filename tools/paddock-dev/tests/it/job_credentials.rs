@@ -98,7 +98,7 @@ impl Shared {
         }
         out.launcher = std::fs::read_to_string(root().join("dev")).unwrap();
         assert!(
-            out.actions.len() > 10 && out.scripts.len() > 5 && out.contracts.len() > 10,
+            out.actions.len() > 10 && out.scripts.len() > 5 && out.contracts.len() > 8,
             "the shared actions, scripts and contracts moved"
         );
         out
@@ -909,7 +909,7 @@ fn the_commands_that_start_package_code_are_known() {
         ("./dev packages publish", false, false),
         ("./dev gen check --all", true, true),
         ("./dev worktree ready --needs node-modules", true, true),
-        ("./dev deps ui", true, true),
+        ("./dev deps install", true, true),
         ("./dev plan origin/main", false, false),
         ("./dev audit npm", false, false),
         ("echo \"Next: run ./dev deps install\"", false, false),

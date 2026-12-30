@@ -302,7 +302,7 @@ test('owns, port and pattern scope to the job\'s own slot and folders', { skip: 
   assert.notEqual(a.later(['owns', h.ci]).status, 0);
   assert.notEqual(a.later(['owns', join(h.root, 'home')]).status, 0);
   assert.equal(a.later(['port', 'sccache']).stdout.trim(), '4227');
-  assert.equal(a.later(['port', 'webkit'], { PADDOCK_CI_SLOT: 's3' }).stdout.trim(), '4520');
+  assert.equal(a.later(['port', 'sccache'], { PADDOCK_CI_SLOT: 's3' }).stdout.trim(), '4229');
   assert.notEqual(a.later(['port', 'nope']).status, 0, 'only declared port blocks');
   assert.notEqual(a.later(['pattern', 'gitea-runner']).status, 0, 'a pattern that names no folder of the job is refused');
 });

@@ -7,7 +7,7 @@ the part of the app that is not its window (`app/src-tauri`: start, tray, notifi
 until the GPUI version there is no program to start, and `app/src` is deleted with the other web folders. It is part of the Paddock suite and is local only: no
 cloud, no telemetry. See README.md, `docs/adr/` and `docs/suite-lessons.md` (follow every lesson in it).
 
-<!-- paddock:block rules rev=4cc235e9 -->
+<!-- paddock:block rules rev=50fde7a6 -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -214,7 +214,8 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     fail when none opens; (b) an optional chain never performs a
     test's action (no `stack().at(-1)?.ref.close()`): a missing thing must fail the test; (c) a patch on a prototype is
     a `vi.spyOn`, put back by `restoreMocks` and by a global `afterEach(vi.restoreAllMocks)`, never an assignment,
-    `Object.defineProperty` or `Object.assign` on it. C71 checks (a); the check that faked
+    `Object.defineProperty` or `Object.assign` on it. Of (a), C71 finds real sleeps and fixed
+    waits in Rust tests; the check that faked
     timers are put back went with the web part (roadmap 1706), and the lint that was to check (b) and (c) with the web tests
     (decision 938), so review does. *Why:* a fixed wait and a leaked patch each made a spec
     fail now and then, only in the full run
@@ -488,10 +489,10 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     does. Enforced today, and nothing more:
     (a) `conformance/test/updater-key-tags.test.mjs`: a workflow step that names the key gates it with the release tag prefix (no step
     names it while no app builds installers, roadmap 1706).
-    (b) `./dev ci node-caches`: on a tag npm gets a new cache folder.
+    (b) `./dev ci node-caches`: on a tag npm gets a new cache folder, and a kept Angular cache is taken away.
     Not enforced while no app builds installers, because the scripts went with the web apps' releases: a private key on a run that is no
-    tag fails, a tag with the public key alone fails, the key reaches the signing command only, the bundler's tools are pinned, and every
-    `.sig` fits the build's one public key. The bundler and the release job of the GPUI apps have to bring each of them back (roadmap 1597).
+    tag fails, a tag with the public key alone fails, the key reaches the signing command only, the bundler's tools are pinned and a tag
+    reads no kept copy of them, every `.sig` fits the build's one public key, and `paddock-setup.exe` carries that same key. The bundler and the release job of the GPUI apps have to bring each of them back (roadmap 1597).
     Not yet enforced: the build folder, `CARGO_HOME`, the compile cache, the kept clone of a host runner and cargo build
     scripts that still run with the key inside `tauri build`; they follow with release mode (ADR 0085 WP-1 to WP-3).
     *Why:* on 2026-11-10 synthetic experiments showed that a branch run can poison what a later tag run reads (an sccache
@@ -884,7 +885,8 @@ the time limits of about 100 program calls and answers a class that came back ag
   Tokens and cookies never leave the credential store/profile and are never logged.
 - User regexes only through `user_regex::compile` (length and compiled-size caps). Parsers never panic and enforce
   limits. No `unwrap()`/`expect()` on user data or I/O outside tests. Library errors are typed.
-- External tools and child processes run with timeouts and no console window on Windows. Logs contain no fetched content or secrets.
+- Tauri capabilities stay least-privilege; CSP free of `unsafe-eval` and remote origins. External tools and child
+  processes run with timeouts and no console window on Windows. Logs contain no fetched content or secrets.
 - Persistent state (config, SQLite) is versioned, written atomically and tolerates missing/corrupt files by falling
   back to defaults. Every robustness behaviour has a test that triggers the failure.
 
@@ -926,7 +928,7 @@ All shipped code is Rust. `unsafe` is denied workspace-wide. No Python/C#/C++ in
 
 ## Contracts
 
-The types that a window gets are in `app/src-tauri/src/dto.rs`. Config and state are versioned (`SCHEMA`), with migration and a test.
+The types that a window gets are in `app/src-tauri/src/dto.rs`; change both sides in one commit. Config and state are versioned (`SCHEMA`), with migration and a test.
 
 ## Testing and quality gates
 
@@ -938,7 +940,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny --workspace check
-(cd ../.. && node --test conformance/test/*.test.mjs)   # the shared scripts: commit lint, latest.json, publish
+(cd ../.. && node --test conformance/test/*.test.mjs)   # the shared scripts and checks
 ```
 
 ## Dependencies and releases

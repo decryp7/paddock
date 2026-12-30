@@ -49,7 +49,7 @@ pub(super) fn audit_blind(change: &Change) -> bool {
 /// The audits of `tools/paddock-dev/tests/it`: tests that read the whole tree (the allow-list parity, the cargo-target lint, the
 /// parity corpus, the plan against the tree, the golden checks). A member's own touched-file tests never see a clash between two
 /// members' changes in them; on the merged tree they do (train 13: local-sccache's audits against golden-checked-when-made's code, the
-/// allow-list parity against C135, the parity corpus against test-env-builder; each first showed in the train-wide nextest run, ER-8).
+/// allow-list parity against C30, the parity corpus against test-env-builder; each first showed in the train-wide nextest run, ER-8).
 ///
 /// Runs in every push unless every changed file is prose no audit reads
 /// ([`AUDIT_BLIND`]): the audits scan the whole tree (the tool's sources, the shared crates, conformance, the registers, the

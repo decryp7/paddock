@@ -7,7 +7,7 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use paddock_testkit::{Actions, Case, Exec, StandIn};
+use paddock_testkit::{Actions, Case, StandIn};
 use sha2::Digest;
 use std::path::{Path, PathBuf};
 
@@ -59,13 +59,6 @@ impl Runner {
         if let Some(shim) = shim {
             write_shim(&bin.join("sccache"), &calls, shim);
         }
-        // apt-get and sudo always have shims first on PATH, so no test can reach the machine's own.
-        let log = |name: &str| Actions::new().appends_with(&calls.display().to_string(), &format!("{name} {{args}}\n"));
-        StandIn::new(&bin, "sudo")
-            .answers(log("sudo").execs(&Exec::call_arguments()))
-            .install()
-            .unwrap();
-        StandIn::new(&bin, "apt-get").answers(log("apt-get")).install().unwrap();
         Runner {
             root,
             bin,
@@ -93,7 +86,7 @@ impl Runner {
             ("PADDOCK_CI_SLOT", "s1".to_string()),
             ("GITHUB_ENV", self.root.join("github-env").display().to_string()),
             ("GITHUB_PATH", self.root.join("github-path").display().to_string()),
-            // A secret of the job that sccache, curl and apt-get have no use for: the Rust command never passes it on.
+            // A secret of the job that sccache and curl have no use for: the Rust command never passes it on.
             ("PADDOCK_DEV_TOKEN", "tok-secret".to_string()),
             // No test reaches the network: the Rust download goes here (the shell's install is only run where it never downloads).
             (
@@ -145,12 +138,7 @@ impl Runner {
         let r = crate::dev_bin::command()
             .args(["ci", "setup-rust"])
             .args(backend)
-            .args([
-                "--sccache-redis-db",
-                input.db,
-                "--tauri-linux-deps",
-                if input.tauri { "true" } else { "false" },
-            ])
+            .args(["--sccache-redis-db", input.db])
             .current_dir(repo())
             // In CI these tests run in a job that has a mark of its own.
             .env_remove("RUNNER_TRACKING_ID")
@@ -219,14 +207,12 @@ struct Input {
     backend: &'static str,
     endpoint: &'static str,
     db: &'static str,
-    tauri: bool,
 }
 
 const LOCAL: Input = Input {
     backend: "local",
     endpoint: "",
     db: "",
-    tauri: false,
 };
 
 thread_local! {
@@ -937,7 +923,6 @@ fn redis_is_used_when_asked_for_or_when_auto_has_an_endpoint() {
         backend: "auto",
         endpoint: "redis://h:6379",
         db: "",
-        tauri: false,
     };
     let rs = same(&r, &auto, &[]);
     assert!(
@@ -950,7 +935,6 @@ fn redis_is_used_when_asked_for_or_when_auto_has_an_endpoint() {
         backend: "redis",
         endpoint: "redis://:pw@h:6379",
         db: "7",
-        tauri: false,
     };
     let rs = same(&r, &redis, &[("RUNNER_OS", "Linux")]);
     assert!(rs.env.contains("SCCACHE_REDIS_DB=7\n"), "{}", rs.env);
@@ -1025,7 +1009,6 @@ fn a_server_without_the_store_stays_for_its_job_and_carries_the_runners_mark_alo
         backend: "redis",
         endpoint: "redis://192.0.2.10:6379",
         db: "",
-        tauri: false,
     };
     for input in [&LOCAL, &redis] {
         let rs = r.rust(input, &marks);
@@ -1062,7 +1045,6 @@ fn wrong_inputs_fail_the_step_with_the_shells_message() {
             backend: "disk",
             endpoint: "",
             db: "",
-            tauri: false,
         },
         &[],
     );
@@ -1079,7 +1061,6 @@ fn wrong_inputs_fail_the_step_with_the_shells_message() {
             backend: "redis",
             endpoint: "",
             db: "",
-            tauri: false,
         },
         &[],
     );
@@ -1202,23 +1183,6 @@ fn a_download_with_the_wrong_checksum_fails_the_step() {
 }
 
 #[test]
-fn the_tauri_libraries_are_installed_through_sudo_as_the_shell_did() {
-    let r = Runner::new(Some(Fail::Never));
-    let tauri = Input { tauri: true, ..LOCAL };
-    let rs = same(&r, &tauri, &[("RUNNER_OS", "Linux")]);
-    assert!(rs.calls.contains("sudo apt-get update\napt-get update\n"), "{}", rs.calls);
-    assert!(
-        rs.calls
-            .contains("apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf cmake\n"),
-        "{}",
-        rs.calls
-    );
-    // Not on another OS (the action's step condition, the command's own check).
-    let rs = r.rust(&tauri, &[]);
-    assert!(!rs.calls.contains("apt-get"), "{}", rs.calls);
-}
-
-#[test]
 fn a_token_of_the_job_never_reaches_sccache() {
     let r = Runner::new(Some(Fail::Never));
     let rs = same(&r, &LOCAL, &[]);
@@ -1311,7 +1275,6 @@ const S3_INPUT: Input = Input {
     backend: "s3",
     endpoint: "",
     db: "",
-    tauri: false,
 };
 
 const S3_ENV: [(&str, &str); 4] = [

@@ -211,7 +211,7 @@ fn c99_through_the_runner_findings_per_file_the_shared_crate_passes_and_an_empty
 }
 
 #[test]
-fn c99_scope_reads_the_ui_the_app_ships_and_a_scope_matching_nothing_is_not_measured() {
+fn c99_scope_reads_the_app_s_sources_and_a_scope_matching_nothing_is_not_measured() {
     let bad = "run('security dump-keychain');\n";
     let files = [
         ("paddock.ci.json", "{\"cargo\": \".\"}\n"),
@@ -226,9 +226,8 @@ fn c99_scope_reads_the_ui_the_app_ships_and_a_scope_matching_nothing_is_not_meas
             "[package]\nname = \"other\"\nversion = \"0.1.0\"\n\n[dependencies]\nkeyring = \"4\"\n",
         ),
         ("apps/other/src/lib.rs", ""),
-        ("ui/projects/mine/src/a.ts", bad),
-        ("ui/projects/paddock-ui/src/b.ts", bad),
-        ("ui/projects/other/src/c.ts", bad),
+        ("apps/mine/app/src/a.ts", bad),
+        ("apps/other/app/src/c.ts", bad),
     ];
     let d = tree_of(&files);
     let hold = |case: &str, root: &Path, scope: Option<&'static str>| hold_told(case, "C99", root, Told { scope, ..NO_GRAPH });

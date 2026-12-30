@@ -24,7 +24,7 @@
 //    Keychain feature on, and the sources of every other dependency are read for the Keychain symbols. A graph finding has
 //    its own path (`<dir>/Cargo.lock#<key>`) so a waiver names exactly that finding. A failed fetch, an unreadable graph or a
 //    missing Cargo.lock is "check broken" or "not measured": an error no waiver covers (ER-33).
-// `--scope apps/<app>` (the release path, ER-31): only that app's files, crates/ and the UI projects it ships (ui/projects/<app>, ui/projects/paddock-ui) are read, so another app's finding cannot
+// `--scope apps/<app>` (the release path, ER-31): only that app's files and crates/ are read, so another app's finding cannot
 //    block this app's release; a scope matching no file is an unwaivable broken check. CI's c99 job runs the whole repository.
 // 5. The Clippy entries (lint/clippy.toml, compared by C13) ban the Keychain API paths and types in the app's own code.
 //    A probed workspace without a clippy.toml is NOT MEASURED by Clippy on macOS, and this check says so (a warning at

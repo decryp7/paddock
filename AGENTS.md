@@ -333,7 +333,7 @@ package.json     the one npm workspace and package-lock.json (conformance)
   Retry).
 - Nothing remote: no web fonts, no CDN, no icon URLs. The CSP forbids `unsafe-eval` and inline style attributes: bind
   styles with Angular style bindings only. Never bind untrusted text with `[innerHTML]`.
-- A change of a public API is a CHANGELOG entry; no backward-compatibility shims before Paddock's v1.
+- No backward-compatibility shims before Paddock's v1.
 - Shared Rust crates have a pure core, and the window's side is an adapter outside it; typed errors, doc comments on public items,
   no `unwrap` on I/O or user data, bounded resources. Coverage: the goal is 99% of the lines per library, and no library below 90% (decided by the user, 28 December 2026, ADR 0050); not built yet: today one figure holds all of `crates/` to 90%, and security code has a report-only target of 99% (llvm-cov and `./dev coverage-gate` run in the nightly, a release's gates and a tag only, never on a branch or a push to main: user 2026-11-26, ADR 0116 D4), components 100%.
 - Anchor every ignore rule (`/crates/target/`, not `target/`); `node_modules` (no trailing slash, so it also matches a symlink) and `*.going/` (the rest of a stopped delete) are the unanchored rules; conformance C57 fails on any tracked symlink.
@@ -382,8 +382,8 @@ package.json     the one npm workspace and package-lock.json (conformance)
 - **A reader change adds or updates a replay shape (user decision 96, 2026-11-26).** A change to the CI verdict, reuse, green, fix-items or
   trial readers (`tools/paddock-dev/src/ci_runs/`, `run_scope`) records the real run that shows its shape with
   `./dev ci record-fixture <run>... --name <shape>` and adds or updates its row in `ci_runs/replay.rs`: [docs/testing/ci-replay.md](docs/testing/ci-replay.md).
-- Every change ships with tests; every bug fix starts with a failing test. Don't change a colour in
-  `docs/design-guide.md`: nothing measures its contrast until the GPUI kit is on main.
+- Every change ships with tests; every bug fix starts with a failing test. No test measures the
+  contrast of the colours in `docs/design-guide.md` until the GPUI kit is on main.
 - **No VM or container on this Mac (user, 2026-11-26; docs/rules.md rule 101).** `./dev check --pre-push`
   starts no Docker, OrbStack or Fusion: there is no `clippy-linux`, `tests-linux` or `--warm-linux`. Linux Clippy (`-D warnings`),
   the Linux tests and the orphan guardian's acting tests as uid 65534 are CI's Linux jobs on the Linux runner (ci.yml: the crates job's

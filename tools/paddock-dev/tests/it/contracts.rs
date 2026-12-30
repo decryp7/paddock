@@ -958,3 +958,64 @@ fn the_live_weekly_workflow_tests_every_ci_leg_app_and_is_not_a_night() {
         "the nightly names no app: the active set says which"
     );
 }
+
+/// The crates of the web shell and its generator of TypeScript. None of them comes back unseen, as somebody's dependency (roadmap 1706).
+/// Here and not in the `bans` of each `deny.toml`: that is one list per workspace, and CI runs none of them for an app that is not active.
+/// CI doesn't start this test either when only an app's `Cargo.lock` changes: the row `member-audits` of the push check runs it, and that row
+/// stands in the way of every path to main (a branch's push, and the push to main when CI planned no paddock-dev).
+const WEB_CRATES: [&str; 6] = ["tauri", "tauri-build", "wry", "tao", "webview2-com", "ts-rs"];
+
+/// The [`WEB_CRATES`] that a `Cargo.lock` names. A text that is no lock file is an error, never "none".
+fn web_crates(lock: &str) -> Result<Vec<&'static str>, String> {
+    let doc: toml::Table = lock.parse().map_err(|e| format!("not TOML: {e}"))?;
+    let packages = doc.get("package").and_then(|p| p.as_array()).ok_or("it lists no package")?;
+    let names: BTreeSet<&str> = packages
+        .iter()
+        .map(|p| p.get("name").and_then(|n| n.as_str()).ok_or("a package has no name"))
+        .collect::<Result<_, _>>()?;
+    Ok(WEB_CRATES.into_iter().filter(|c| names.contains(c)).collect())
+}
+
+#[test]
+fn no_lock_file_names_a_crate_of_the_web_shell() {
+    let locks: Vec<String> = tracked()
+        .into_iter()
+        .filter(|f| f.rsplit('/').next() == Some("Cargo.lock"))
+        // Test data: no program is built from it.
+        .filter(|f| !f.starts_with("tools/paddock-dev/tests/"))
+        .collect();
+    // The two that always exist, so that a list which lost its files is not read as clean.
+    for known in ["crates/Cargo.lock", "tools/paddock-dev/Cargo.lock"] {
+        assert!(locks.iter().any(|l| l == known), "git does not list {known}: {locks:?}");
+    }
+    let found: Vec<String> = locks
+        .iter()
+        .filter_map(|path| match web_crates(&read(path)) {
+            Ok(names) if names.is_empty() => None,
+            Ok(names) => Some(format!("{path}: {}", names.join(", "))),
+            Err(why) => Some(format!("{path}: not known, {why}")),
+        })
+        .collect();
+    assert!(
+        found.is_empty(),
+        "{} of {} lock files name a crate of the web shell, which is gone for good (roadmap 1706), or could not be read. \
+         `cargo tree -i <crate>` in the lock file's folder shows who brings it; take that dependency out.\n{}",
+        found.len(),
+        locks.len(),
+        found.join("\n")
+    );
+}
+
+#[test]
+fn a_lock_file_with_a_crate_of_the_web_shell_is_seen_and_a_broken_one_is_no_answer() {
+    let lock = |name: &str| format!("version = 4\n[[package]]\nname = \"serde\"\n[[package]]\nname = \"{name}\"\n");
+    for name in WEB_CRATES {
+        assert_eq!(web_crates(&lock(name)), Ok(vec![name]));
+    }
+    for other in ["tauri-winrt-notification", "tao-core-video"] {
+        assert_eq!(web_crates(&lock(other)), Ok(vec![]), "another crate, only named alike");
+    }
+    for broken in ["version = 4\n", "<<<<<<< ours\n", "[[package]]\nversion = \"1.0.0\"\n"] {
+        assert!(web_crates(broken).is_err(), "{broken}");
+    }
+}

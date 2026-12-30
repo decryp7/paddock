@@ -215,7 +215,8 @@ every open origin branch), which replaces every citation and sets the rule field
     fail when none opens; (b) an optional chain never performs a
     test's action (no `stack().at(-1)?.ref.close()`): a missing thing must fail the test; (c) a patch on a prototype is
     a `vi.spyOn`, put back by `restoreMocks` and by a global `afterEach(vi.restoreAllMocks)`, never an assignment,
-    `Object.defineProperty` or `Object.assign` on it. C71 checks (a); the check that faked
+    `Object.defineProperty` or `Object.assign` on it. Of (a), C71 finds real sleeps and fixed
+    waits in Rust tests; the check that faked
     timers are put back went with the web part (roadmap 1706), and the lint that was to check (b) and (c) with the web tests
     (decision 938), so review does. *Why:* a fixed wait and a leaked patch each made a spec
     fail now and then, only in the full run
@@ -489,10 +490,10 @@ every open origin branch), which replaces every citation and sets the rule field
     does. Enforced today, and nothing more:
     (a) `conformance/test/updater-key-tags.test.mjs`: a workflow step that names the key gates it with the release tag prefix (no step
     names it while no app builds installers, roadmap 1706).
-    (b) `./dev ci node-caches`: on a tag npm gets a new cache folder.
+    (b) `./dev ci node-caches`: on a tag npm gets a new cache folder, and a kept Angular cache is taken away.
     Not enforced while no app builds installers, because the scripts went with the web apps' releases: a private key on a run that is no
-    tag fails, a tag with the public key alone fails, the key reaches the signing command only, the bundler's tools are pinned, and every
-    `.sig` fits the build's one public key. The bundler and the release job of the GPUI apps have to bring each of them back (roadmap 1597).
+    tag fails, a tag with the public key alone fails, the key reaches the signing command only, the bundler's tools are pinned and a tag
+    reads no kept copy of them, every `.sig` fits the build's one public key, and `paddock-setup.exe` carries that same key. The bundler and the release job of the GPUI apps have to bring each of them back (roadmap 1597).
     Not yet enforced: the build folder, `CARGO_HOME`, the compile cache, the kept clone of a host runner and cargo build
     scripts that still run with the key inside `tauri build`; they follow with release mode (ADR 0085 WP-1 to WP-3).
     *Why:* on 2026-11-10 synthetic experiments showed that a branch run can poison what a later tag run reads (an sccache

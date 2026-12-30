@@ -6,7 +6,7 @@ the part of the app that is not its window (`app/src-tauri`). The web window is 
 to start, and `app/src` is deleted with the other web folders. See README.md for what it does and `docs/adr/` for why
 it is built this way.
 
-<!-- paddock:block rules rev=4cc235e9 -->
+<!-- paddock:block rules rev=50fde7a6 -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -213,7 +213,8 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     fail when none opens; (b) an optional chain never performs a
     test's action (no `stack().at(-1)?.ref.close()`): a missing thing must fail the test; (c) a patch on a prototype is
     a `vi.spyOn`, put back by `restoreMocks` and by a global `afterEach(vi.restoreAllMocks)`, never an assignment,
-    `Object.defineProperty` or `Object.assign` on it. C71 checks (a); the check that faked
+    `Object.defineProperty` or `Object.assign` on it. Of (a), C71 finds real sleeps and fixed
+    waits in Rust tests; the check that faked
     timers are put back went with the web part (roadmap 1706), and the lint that was to check (b) and (c) with the web tests
     (decision 938), so review does. *Why:* a fixed wait and a leaked patch each made a spec
     fail now and then, only in the full run
@@ -487,10 +488,10 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     does. Enforced today, and nothing more:
     (a) `conformance/test/updater-key-tags.test.mjs`: a workflow step that names the key gates it with the release tag prefix (no step
     names it while no app builds installers, roadmap 1706).
-    (b) `./dev ci node-caches`: on a tag npm gets a new cache folder.
+    (b) `./dev ci node-caches`: on a tag npm gets a new cache folder, and a kept Angular cache is taken away.
     Not enforced while no app builds installers, because the scripts went with the web apps' releases: a private key on a run that is no
-    tag fails, a tag with the public key alone fails, the key reaches the signing command only, the bundler's tools are pinned, and every
-    `.sig` fits the build's one public key. The bundler and the release job of the GPUI apps have to bring each of them back (roadmap 1597).
+    tag fails, a tag with the public key alone fails, the key reaches the signing command only, the bundler's tools are pinned and a tag
+    reads no kept copy of them, every `.sig` fits the build's one public key, and `paddock-setup.exe` carries that same key. The bundler and the release job of the GPUI apps have to bring each of them back (roadmap 1597).
     Not yet enforced: the build folder, `CARGO_HOME`, the compile cache, the kept clone of a host runner and cargo build
     scripts that still run with the key inside `tauri build`; they follow with release mode (ADR 0085 WP-1 to WP-3).
     *Why:* on 2026-11-10 synthetic experiments showed that a branch run can poison what a later tag run reads (an sccache
@@ -894,7 +895,7 @@ This is the user's explicit requirement and overrides every other consideration 
 
 Pitwall runs native engines on untrusted model files and answers requests from other programs:
 
-- Never trust a request, the window, or an engine: validate every field in Rust at the edge. The API binds
+- Never trust a request, the webview, or an engine: validate every field in Rust at the edge. The API binds
   127.0.0.1 only unless the user turns on LAN exposure (TLS, keys required; ADR 0007). `Host` and `Origin` headers are
   checked (DNS rebinding, cross-site requests).
 - Per-app API keys: stored hashed (SHA-256 of a 256-bit secret), shown once, compared in constant time; the admin key
@@ -905,6 +906,8 @@ Pitwall runs native engines on untrusted model files and answers requests from o
 - Engines run as child processes with an empty environment plus an allow-list, a random API key in the environment,
   `--offline`, no window, below-normal priority, tied to the server's lifetime, with timeouts, health checks and
   restart backoff.
+- Tauri capabilities stay least-privilege: only the plugins and permissions the UI uses, no `fs`/`shell` wildcards, no
+  remote content. Keep the CSP free of `unsafe-eval` and remote origins. Never bind model output with `[innerHTML]`.
 - Parsers never panic on any input and enforce limits (`MAX_EVENT_BYTES`, request body size, message/image/tool
   counts, GGUF header limits, archive entry and size caps, `MAX_SETTINGS_BYTES`).
 - No `unwrap()`/`expect()` on user data or I/O outside tests (clippy warns on both). Library errors are typed; the
@@ -993,7 +996,7 @@ Pitwall runs native engines on untrusted model files and answers requests from o
   cargo test --workspace
   cargo deny --workspace check
   node --test scripts/ci/*.test.mjs
-  node --test conformance/test/*.test.mjs   # (repo root) the shared scripts: commit lint, latest.json, publish
+  node --test conformance/test/*.test.mjs   # (repo root) the shared scripts and checks
   ```
 
 ## Dependencies and releases
