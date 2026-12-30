@@ -17,6 +17,7 @@ pub mod keys;
 pub mod menu;
 pub mod number;
 pub mod path;
+pub mod select;
 pub mod table;
 #[cfg(feature = "test-support")]
 pub mod test_support;
