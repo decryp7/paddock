@@ -70,7 +70,7 @@ fn a_linux_container_leaves_the_workspace_and_keeps_its_node_caches_in_the_jobs_
     assert_eq!((r.code, r.stdout.as_str()), (0, ""));
     let mut vars = linux.to_vec();
     vars.push(("RUNNER_TEMP", forward(&root.join("temp"))));
-    let r = dev(&root, &["node-caches", "--name", "e2e-1"], &vars);
+    let r = dev(&root, &["node-caches"], &vars);
     assert_eq!(r.code, 0, "{}", r.stdout);
     assert_eq!(r.stdout, format!("node-caches: npm {}/temp/node-caches/npm\n", forward(&root)));
     // $GITHUB_ENV holds the native form (backslashes on Windows, where the tools want them): the same folder, compared by the shared
