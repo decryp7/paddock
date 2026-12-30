@@ -431,7 +431,7 @@ pub fn apply(look: Look, cx: &mut App) {
         (c.danger, c.danger_foreground, c.link) = (p.danger_fill, p.on_danger, a.text);
         (c.button_danger, c.button_danger_foreground) = (p.danger_tint, p.danger);
         (c.button_danger_hover, c.button_danger_active) = (p.danger_tint.opacity(1.4), p.danger_tint.opacity(1.4));
-        (c.drag_border, c.drop_target, c.overlay) = (a.text, a.text.opacity(0.18), p.scrim);
+        (c.drag_border, c.drop_target, c.overlay) = (a.text.opacity(0.7), a.text.opacity(0.18), p.scrim);
         (c.scrollbar_thumb, c.scrollbar_thumb_hover) = (p.text_subtle.opacity(0.45), p.text_subtle);
         c.selection = a.text.opacity(0.3);
     });

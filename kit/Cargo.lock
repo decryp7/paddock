@@ -5535,6 +5535,7 @@ dependencies = [
  "paddock-kit",
  "paddock-log",
  "paddock-menu",
+ "paddock-panels",
  "paddock-settings",
  "paddock-startup",
  "paddock-testkit",
@@ -5688,6 +5689,21 @@ version = "0.2.0"
 dependencies = [
  "paddock-commands",
  "paddock-workspace-hack",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "paddock-panels"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "paddock-commands",
+ "paddock-dialogs",
+ "paddock-env",
+ "paddock-window",
+ "paddock-workspace-hack",
+ "percent-encoding",
  "serde",
  "serde_json",
 ]

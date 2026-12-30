@@ -110,6 +110,22 @@ fn the_page_with_the_tables_works(cx: &mut TestAppContext) {
     assert!(main.shows("more-0"));
 }
 
+#[gpui::test]
+fn the_panels_of_the_workbench_move(cx: &mut TestAppContext) {
+    let main = started(cx);
+    main.click("workbench").click("hidden-sample.hints");
+    assert!(main.shows("flyout"));
+    main.click("float-sample.hints");
+    assert!(main.shows("floating-sample.hints"));
+    main.click("pop-out-sample.hints");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 2);
+    main.click("reset-panels");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    assert!(main.shows("hidden-sample.hints"));
+}
+
 #[gpui::test(iterations = 20)]
 fn the_popover_brings_the_main_window_back(cx: &mut TestAppContext) {
     let (main, icon) = started_with(cx);

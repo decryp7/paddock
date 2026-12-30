@@ -8,10 +8,11 @@ use gpui::test_support::pictures::{NotMeasured, Studio, compare, difference, run
 use gpui::theme::{Accent, Density, Look, Scheme, Shade, Theme};
 use gpui::{AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div};
 use paddock_desktop::dialogs::{Choice, Question, ask, blocking};
+use paddock_desktop::dock::{self, Dock};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::tray::{self, Event, Memory, Place, Rect};
 use paddock_desktop::{settings, windows};
-use paddock_sample::{Main, Page, Tables};
+use paddock_sample::{Main, Page, Tables, Workbench, workbench};
 use serde_json::json;
 use std::cell::OnceCell;
 use std::path::Path;
@@ -28,6 +29,7 @@ fn main() {
             ),
             ("the_menu_bar_in_a_window_looks_as_stored", the_menu_bar_in_a_window_looks_as_stored),
             ("the_tables_look_as_stored", the_tables_look_as_stored),
+            ("the_workbench_looks_as_stored", the_workbench_looks_as_stored),
             ("the_popover_looks_as_stored", the_popover_looks_as_stored),
             ("the_settings_look_as_stored", the_settings_look_as_stored),
             ("about_and_the_news_look_as_stored", about_and_the_news_look_as_stored),
@@ -136,6 +138,53 @@ fn the_tables_look_as_stored() -> Result<(), NotMeasured> {
             events.update(cx, |t, cx| t.select(Some(25_000_005), cx));
         });
         is_as_stored(&format!("tables{end}"), &studio.picture(window)?)?;
+    }
+    Ok(())
+}
+
+/// As it starts, with a panel over the others and one at the side, and the window of one.
+fn the_workbench_looks_as_stored() -> Result<(), NotMeasured> {
+    let dark = Look::new(Accent::GRAPHITE);
+    let light = Look {
+        scheme: Scheme::Light,
+        ..dark
+    };
+    for (end, look) in [("", dark), ("-light", light)] {
+        let mut studio = Studio::new(look, gpui::assets::Assets);
+        studio.update(workbench::start);
+        let dock = Rc::new(OnceCell::new());
+        let made = dock.clone();
+        let window = studio.open(1000.0, 640.0, move |window, cx| {
+            let page = cx.new(|cx| Workbench::new(window, cx));
+            let _ = made.set(page.read(cx).dock().downgrade());
+            page
+        });
+        is_as_stored(&format!("workbench{end}"), &studio.picture(window)?)?;
+        let mut act = |f: &dyn Fn(&mut Dock, &mut Window, &mut Context<Dock>)| {
+            let dock = dock.get().unwrap();
+            studio.update(|cx| {
+                window
+                    .update(cx, |_, window, cx| dock.update(cx, |dock, cx| f(dock, window, cx)))
+                    .unwrap()
+                    .unwrap()
+            });
+            studio.update(|_| {});
+        };
+        act(&|dock, window, cx| dock.put("sample.log", dock::Place::Floating, window, cx));
+        act(&|dock, window, cx| dock.show("sample.hints", window, cx));
+        is_as_stored(&format!("workbench-moved{end}"), &studio.picture(window)?)?;
+        let out = studio.update(|cx| {
+            let dock = dock.get().unwrap().upgrade().unwrap();
+            window
+                .update(cx, |_, window, cx| {
+                    dock.update(cx, |dock, cx| dock.put("sample.files", dock::Place::PoppedOut, window, cx))
+                })
+                .unwrap();
+            dock
+        });
+        let own = studio.update(|cx| out.read(cx).window("sample.files", cx)).unwrap();
+        studio.update(|_| drop(out));
+        is_as_stored(&format!("panel-window{end}"), &studio.picture(own)?)?;
     }
     Ok(())
 }

@@ -3,10 +3,12 @@
 use crate::theme::Theme;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, ClickEvent, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, accesskit, div, px, transparent_black,
+    App, ClickEvent, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, accesskit, div, px, transparent_black,
 };
 use gpui_kit::base::Button as Plain;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Icon, IconName};
 
 /// What a button is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,5 +224,84 @@ impl RenderOnce for Button {
             .when_some(self.on_click, |b, f| b.on_click(f))
             .child(self.label)
             .children(ring)
+    }
+}
+
+/// A small button with an icon, such as one in a title. What it does stands in its tooltip.
+#[derive(IntoElement)]
+pub struct IconButton {
+    id: ElementId,
+    icon: IconName,
+    name: SharedString,
+    chosen: bool,
+    off: bool,
+    on_click: Option<OnClick>,
+}
+
+impl IconButton {
+    /// `name` says what a click does: "Close panel".
+    pub fn new(id: impl Into<ElementId>, icon: IconName, name: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            icon,
+            name: name.into(),
+            chosen: false,
+            off: false,
+            on_click: None,
+        }
+    }
+
+    /// Whether what it shows is shown now.
+    pub fn chosen(mut self, chosen: bool) -> Self {
+        self.chosen = chosen;
+        self
+    }
+
+    /// Whether it can't be clicked now.
+    pub fn off(mut self, off: bool) -> Self {
+        self.off = off;
+        self
+    }
+
+    /// What a click, Enter or the space bar does.
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Box::new(f));
+        self
+    }
+}
+
+impl RenderOnce for IconButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = own_focus(&self.id, window, cx);
+        let ring = focus_ring(&focus, px(0.0), window, cx);
+        let t = Theme::get(cx);
+        let (c, name) = (t.colors, self.name);
+        let state = match (self.off, self.chosen) {
+            (true, _) => State::Off,
+            (false, true) => State::Chosen,
+            (false, false) => State::On,
+        };
+        let face = Face::of(Kind::Quiet, state, t);
+        Plain::new(self.id)
+            .accessibility_label(name.clone())
+            .disabled(self.off)
+            .flex_none()
+            .size(px(24.0))
+            .rounded(t.radius.control)
+            .bg(face.fill)
+            .text_color(face.text)
+            .when(state == State::On, |b| {
+                b.hover(|s| s.bg(c.hover).text_color(c.text)).active(|s| s.bg(c.pressed))
+            })
+            .when(self.off, |b| b.cursor_not_allowed())
+            .track_focus(&focus)
+            .relative()
+            .when_some(self.on_click, |b, f| {
+                // A title around it would take the press for the start of a drag.
+                b.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(f)
+            })
+            .child(Icon::new(self.icon).size(px(16.0)))
+            .children(ring)
+            .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
     }
 }

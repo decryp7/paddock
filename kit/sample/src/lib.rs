@@ -12,10 +12,12 @@ pub mod settings;
 mod shell;
 mod tables;
 pub mod tray;
+pub mod workbench;
 
 pub use page::Page;
 pub use shell::Main;
 pub use tables::{EVENTS, Tables};
+pub use workbench::Workbench;
 
 use gpui::theme::Accent;
 use gpui::{App, AppContext, Result};
@@ -43,6 +45,7 @@ pub fn start(cx: &mut App, icon: impl FnOnce(Events) -> Rc<dyn Icon>) -> Result<
     settings::start(cx)?;
     about::start(cx)?;
     commands::start(cx)?;
+    workbench::start(cx);
     tray::start(cx, icon);
     if let Some(first) = Program::get(cx).map(|p| p.open.clone()) {
         opened::remember(&first, cx);

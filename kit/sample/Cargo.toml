@@ -16,10 +16,10 @@ log.workspace = true
 paddock-desktop.workspace = true
 paddock-kit.workspace = true
 paddock-proc.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 paddock-testkit.workspace = true
-serde_json.workspace = true
 
 [[test]]
 name = "it"
