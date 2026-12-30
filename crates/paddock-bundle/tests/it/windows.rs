@@ -131,6 +131,25 @@ fn a_finished_installer_says_what_it_is() {
     }
 }
 
+/// In place an uninstaller would leave half an app, and what Windows deletes at the next start may be a new install by then.
+#[test]
+fn our_template_never_starts_an_old_uninstaller_in_place() {
+    for text in [
+        include_str!("../../nsis/installer.nsi"),
+        paddock_setup::INSTALLER_INCLUDE,
+    ] {
+        let code: Vec<_> = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with(';'))
+            .collect();
+        assert!(code.len() > 100, "{} lines", code.len());
+        for never in ["_?=", "/REBOOTOK"] {
+            let there = code.iter().find(|line| line.contains(never));
+            assert_eq!(there, None);
+        }
+    }
+}
+
 #[test]
 fn a_package_of_another_version_is_red() {
     let old: &[_] = &[("ProductVersion", "1.2.2")];
