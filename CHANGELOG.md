@@ -23,6 +23,8 @@ Conventional Commits; one semver tag for the whole repo.
 - A package whose installed copy could not update itself is refused: no update key in the app or in `paddock-setup`, no address in the app, two different keys, another app's
   `paddock-setup`, or one built with the test seams. `updates = false` in `bundle.toml` is for a package to try; its file name says "(no updates)".
 - For Linux it makes a `.deb` and an AppImage and compares each finished one with `bundle.toml`: files, owners and rights, scripts, services, libraries and the C library that the programs need.
+- `./dev bundle make` builds an app and makes its packages for the system it runs on. `./dev bundle tools` fetches what that needs from our package store, by hash. The
+  workflow `installers.yml` does both for the kit's sample and installs it in a folder of the test on Windows.
 - `paddock-updater`: `packaging` is new. A small file in each package says how it was packaged, and the updater reads it there.
 
 ### A file that is given as an address opens (roadmap 1928)

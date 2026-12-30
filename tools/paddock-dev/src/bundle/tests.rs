@@ -29,7 +29,7 @@ impl Scene {
             "#!/bin/sh\necho \"$*\" >> '{at}/lines'\ncat >> '{at}/input'\n\
              while [ $# -gt 0 ]; do [ \"$1\" = -o ] && OUT=$2; case $1 in https:*) URL=$1 ;; esac; shift; done\n{script}\n"
         );
-        write_program(&dir.path().join("curl"), body).unwrap();
+        write_program(dir.path().join("curl"), body).unwrap();
         let env = [
             ("PATH", format!("{at}:/usr/bin:/bin")),
             ("GITHUB_ENV", format!("{at}/later-steps")),
@@ -87,7 +87,7 @@ fn what_the_store_has_is_named_to_the_later_steps_and_the_token_is_seen_nowhere(
     assert_eq!(scene.read("later-steps"), format!("PACKER={}\n", folder.join("b").display()));
     let lines = scene.read("lines");
     assert!(
-        lines.contains("https://store.test/p/1/a\n") && lines.contains("https://store.test/p/1/b\n"),
+        lines.contains("https://store.test/p/1/a ") && lines.contains("https://store.test/p/1/b "),
         "{lines}"
     );
     assert!(scene.read("input").contains(TOKEN), "the store asks for it");
@@ -169,7 +169,7 @@ fn a_system_gets_only_its_own_tools() {
 fn an_archive_is_unpacked_beside_the_other_files() {
     let scene = Scene::new(GIVES);
     let unzip = "#!/bin/sh\n[ -s \"$2\" ] && mkdir \"$4/packer-1\" && echo x > \"$4/packer-1/packer.exe\"\n";
-    write_program(&scene.dir.path().join("unzip"), unzip).unwrap();
+    write_program(scene.dir.path().join("unzip"), unzip).unwrap();
     let (got, said) = scene.fetch(&[tool("packer-1/packer.exe", &["p/1/p.zip"])], "linux");
     assert_eq!(got, Ok(Exit::Ok), "{said}");
     assert!(scene.read("later-steps").ends_with("packer-1/packer.exe\n"));
@@ -203,7 +203,7 @@ fn made(code: i32) -> (Result<i32, String>, String) {
          chmod +x {0}/build/bundler/debug/paddock-bundle\n",
         dir.display()
     );
-    write_program(&dir.join("cargo"), cargo).unwrap();
+    write_program(dir.join("cargo"), cargo).unwrap();
     let mut env = scene.env.clone();
     env.insert("PADDOCK_MAKENSIS".into(), "/m".into());
     let got = make_with(&folders, &env, &mut Vec::new());
@@ -211,7 +211,7 @@ fn made(code: i32) -> (Result<i32, String>, String) {
     (
         got,
         given
-            .replace(&shown(&std::fs::canonicalize(dir).unwrap()), "AT")
+            .replace(&paddock_env::winpath::real_for_tools(dir).unwrap(), "AT")
             .replace(&shown(dir), "AT"),
     )
 }

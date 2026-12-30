@@ -1872,4 +1872,8 @@ and the merge-base diff (`tools/paddock-dev`) and hands in text and sets.
   to others gives the two source archives beside it too (LGPL-2.1).
 - The updater learns from a small file in the package how the app was packaged: `paddock_updater::packaging`.
 - `paddock-codesign` uses no identity, so it opens no keychain. The job that signs with one comes later and runs nothing else.
-- Until the command for it is there: `cargo run -p paddock-bundle --example app -- <bundle.toml> <version> <built programs> <new folder>`.
+- `./dev bundle make kit/sample <new folder>` builds the app and makes the packages of the system it runs on: the app for macOS, the installer for Windows, or the `.deb`
+  and the AppImage for Linux. It ends with 0 when each is there and right, with 1 when one is wrong, and with 6 when a tool is missing.
+- `./dev bundle tools <new folder>` fetches the tools that no system brings from our package store, each known by its hash
+  ([packing-tools.toml](paddock-bundle/packing-tools.toml)). The workflow `installers.yml` does both, and runs the tests that need these tools.
+- The program `paddock-bundle` does the work, so nothing of the bundler is compiled into `./dev`.
