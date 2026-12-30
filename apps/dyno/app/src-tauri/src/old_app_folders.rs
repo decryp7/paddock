@@ -3,9 +3,11 @@
 //! Where the Dyno built with Tauri kept its files, for whoever reads something of it once (the history in `dyno.db`). Nothing here
 //! looks at a file or makes a folder.
 
-use crate::IDENTIFIER;
 use paddock_env::{tauri_folders, FolderNotKnown, Os, TauriFolders, Vars};
 use std::path::PathBuf;
+
+/// The id of the Dyno built with Tauri.
+const OLD_ID: &str = "net.decryptology.dyno";
 
 /// The old app's folders.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,16 +30,23 @@ pub fn old_app_folders(vars: &dyn Vars) -> OldAppFolders {
     old_app_folders_on(Os::current(), vars)
 }
 
-/// `os` chooses Tauri's folders only: the agent's own rule knows no other system than the one it runs on.
 fn old_app_folders_on(os: Os, vars: &dyn Vars) -> OldAppFolders {
-    let env = |key: &str| vars.get(key).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let variable = if cfg!(windows) { "LOCALAPPDATA" } else { "HOME" };
     OldAppFolders {
-        tauri: tauri_folders(IDENTIFIER, os, vars),
+        tauri: tauri_folders(OLD_ID, os, vars),
         plain: PlainFolders {
-            data: dyno_agent::paths::data_folder(&env).ok_or(FolderNotKnown { variable }),
+            data: agents_data(os, vars),
         },
     }
+}
+
+/// Where today's Dyno keeps its history. Written down here and not asked of the agent, whose own folder is another one by now.
+fn agents_data(os: Os, vars: &dyn Vars) -> Result<PathBuf, FolderNotKnown> {
+    if let Some(moved) = vars.get("DYNO_DATA_DIR").filter(|v| !v.is_empty()) {
+        return Ok(moved.into());
+    }
+    let name = if os == Os::Linux { "dyno" } else { "Dyno" };
+    // Tauri's place for local data is the one that the agent chose too, under a name of its own.
+    tauri_folders(name, os, vars).map(|folders| folders.local)
 }
 
 #[cfg(test)]
@@ -90,18 +99,28 @@ mod tests {
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(data.join("dyno.db"), "").unwrap();
         let found = old_app_folders(&vars).plain.data.unwrap();
-        assert!(dyno_agent::paths::Dirs::at(found).database().metadata().unwrap().is_file());
+        assert!(found.join("dyno.db").metadata().unwrap().is_file());
     }
 
     #[test]
-    fn the_variables_move_the_folder_with_the_plain_name() {
-        let vars = MapVars::new()
-            .with("HOME", "/home/u")
-            .with("LOCALAPPDATA", "/home/u")
-            .with("XDG_DATA_HOME", "/x");
-        let data = |vars: &MapVars| old_app_folders(vars).plain.data.unwrap();
-        assert_eq!(data(&vars) == *"/x/dyno", cfg!(all(unix, not(target_os = "macos"))));
-        assert_eq!(data(&vars.with("DYNO_DATA_DIR", "/moved")), *"/moved");
+    fn the_old_folder_is_looked_for_where_todays_dyno_keeps_it() {
+        let vars = || {
+            MapVars::new()
+                .with("HOME", "/home/u")
+                .with("APPDATA", r"C:\u\Roaming")
+                .with("LOCALAPPDATA", r"C:\u\Local")
+        };
+        let data = |os, vars: &MapVars| old_app_folders_on(os, vars).plain.data.unwrap();
+        for (os, folder) in [
+            (Os::MacOs, "/home/u/Library/Application Support/Dyno"),
+            (Os::Windows, r"C:\u\Local\Dyno"),
+            (Os::Linux, "/home/u/.local/share/dyno"),
+        ] {
+            assert_eq!(data(os, &vars()), PathBuf::from(folder), "{os:?}");
+            // The variable is today's Dyno's, on every system.
+            assert_eq!(data(os, &vars().with("DYNO_DATA_DIR", "/moved")), *"/moved");
+        }
+        assert_eq!(data(Os::Linux, &vars().with("XDG_DATA_HOME", "/x")), *"/x/dyno");
     }
 
     #[test]
