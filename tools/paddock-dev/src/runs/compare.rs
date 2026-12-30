@@ -182,9 +182,8 @@ pub fn of(own: &Report, usual: &Result<Vec<Report>, String>, secrets: &Secrets) 
     beside(own, all)
 }
 
-/// `own` beside `all`, the newest first.
+/// `own`, which fits, beside `all`, the newest first.
 fn beside(own: &Report, all: &[Report]) -> Known<Comparison> {
-    fit(own)?;
     let all: Vec<&Report> = all.iter().filter(|r| fit(r).is_ok()).collect();
     if all.len() < LEAST {
         return Err(too_few(all.len()));
