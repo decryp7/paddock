@@ -597,6 +597,30 @@ pub fn repair_delay(attempt: u32) -> std::time::Duration {
     std::time::Duration::from_secs(if attempt == 0 { 3 } else { 60 })
 }
 
+/// Repairs a stale registration after an update, on a thread of its own: launchd may refuse the registered service, because a rebuilt
+/// app has a new code identity. The runners then come back without the user's help. `data_dir` is the app's own data folder.
+#[cfg(target_os = "macos")]
+pub fn repair_in_background(data_dir: std::path::PathBuf) {
+    std::thread::spawn(move || repair_until_settled(std::thread::sleep, || repair_registration(&data_dir)));
+}
+
+/// Looks [`REPAIR_ATTEMPTS`] times whether the registration needs a repair, each time after its [`repair_delay`]. The service may only
+/// fail later (it restarts itself onto a new binary when idle), so "nothing to repair" and a failed repair are both looked at again; a
+/// repair that worked, or one that waits for the user, ends it.
+pub fn repair_until_settled(
+    mut wait: impl FnMut(std::time::Duration),
+    mut repair: impl FnMut() -> Option<crate::service_repair::RepairOutcome>,
+) {
+    use crate::service_repair::RepairOutcome;
+    for attempt in 0..REPAIR_ATTEMPTS {
+        wait(repair_delay(attempt));
+        match repair() {
+            Some(RepairOutcome::Recovered | RepairOutcome::NeedsApproval) => break,
+            Some(RepairOutcome::Failed(_)) | None => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod stale_tests {
     use super::*;
@@ -656,6 +680,23 @@ mod stale_tests {
     fn repair_exists_on_macos_only() {
         let e = request_repair(std::path::Path::new("/nowhere")).unwrap_err();
         assert_eq!(e.code, CommandErrorCode::NotImplemented);
+    }
+
+    #[test]
+    fn a_registration_is_looked_at_again_until_it_is_repaired_or_waits_for_the_user() {
+        use crate::service_repair::RepairOutcome;
+        let run = |answers: Vec<Option<RepairOutcome>>| {
+            let (mut waits, mut answers) = (vec![], answers.into_iter());
+            repair_until_settled(|d| waits.push(d.as_secs()), || answers.next().flatten());
+            waits
+        };
+        assert_eq!(run(vec![Some(RepairOutcome::Recovered)]), [3]);
+        assert_eq!(run(vec![None, Some(RepairOutcome::NeedsApproval)]), [3, 60]);
+        assert_eq!(
+            run(vec![Some(RepairOutcome::Failed("x".into())), None, Some(RepairOutcome::Recovered)]),
+            [3, 60, 60]
+        );
+        assert_eq!(run(vec![]), [3, 60, 60, 60, 60, 60, 60, 60], "and it ends");
     }
 
     #[test]

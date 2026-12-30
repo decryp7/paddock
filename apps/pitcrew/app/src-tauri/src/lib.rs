@@ -18,6 +18,8 @@ pub mod ops;
 pub mod service_client;
 pub mod service_install;
 pub mod service_repair;
+#[cfg(test)]
+mod test_data;
 pub mod tray;
 pub mod updater;
 
@@ -35,10 +37,9 @@ pub fn run() {
             Some(vec!["--hidden"]),
         ))
         .plugin(updater::plugin())
-        .manage(client.clone())
+        .manage(client)
         .manage(events::PendingNav::default())
-        .manage(events::Latest::default())
-        .manage(events::Actions::new(client))
+        .manage(Arc::<events::Latest>::default())
         .manage(updater::Pending::default())
         .invoke_handler(tauri::generate_handler![
             commands::platform_name,
@@ -102,24 +103,12 @@ pub fn run() {
             // After an update launchd may refuse the registered service (a rebuilt app has a new code identity on
             // macOS): register it again in the background, so the runners come back without the user's help.
             #[cfg(target_os = "macos")]
-            let repair_dir = {
+            {
                 use tauri::Manager;
-                app.path().app_data_dir().ok()
-            };
-            #[cfg(target_os = "macos")]
-            std::thread::spawn(move || {
-                let Some(dir) = repair_dir else { return };
-                // The service may only fail later (it restarts itself onto a new binary when idle), so keep checking
-                // while it does not answer, a bounded number of times per run of the app.
-                for attempt in 0..service_install::REPAIR_ATTEMPTS {
-                    std::thread::sleep(service_install::repair_delay(attempt));
-                    match service_install::repair_registration(&dir) {
-                        Some(service_repair::RepairOutcome::Recovered | service_repair::RepairOutcome::NeedsApproval) => break,
-                        // Failed: the next check tries again (bounded by REPAIR_ATTEMPTS); nothing to repair: keep watching.
-                        Some(service_repair::RepairOutcome::Failed(_)) | None => {}
-                    }
+                if let Ok(dir) = app.path().app_data_dir() {
+                    service_install::repair_in_background(dir);
                 }
-            });
+            }
             if let Err(e) = tray::create(app.handle()) {
                 // Linux without a status-notifier host or libayatana-appindicator: the window is then the only way
                 // in, so closing it must exit (see `tray::keeps_running`).
@@ -131,7 +120,13 @@ pub fn run() {
                     return Err(e.into());
                 }
             }
-            events::start(app.handle().clone());
+            {
+                use tauri::Manager;
+                let latest = app.state::<Arc<events::Latest>>().inner().clone();
+                if let Err(e) = events::start(latest, events::TauriShell(app.handle().clone())) {
+                    applog::write(&format!("the service's events can't be followed: {e}"));
+                }
+            }
             {
                 use tauri::Manager;
                 if let Some(w) = app.get_webview_window(tray::MAIN) {

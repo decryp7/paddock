@@ -88,6 +88,15 @@ pub enum Lookup<'a> {
     Missing,
 }
 
+/// What [`find`] found, told apart when it found nothing: an old Debrief needs an update, none needs installing.
+pub fn lookup<'a>(found: Option<&'a Path>, path: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> Lookup<'a> {
+    match found {
+        Some(p) => Lookup::Found(p),
+        None if legacy_only(path, env) => Lookup::NeedsUpdate,
+        None => Lookup::Missing,
+    }
+}
+
 /// What to tell the user when Debrief was not found.
 pub fn not_found_message(legacy: bool) -> String {
     if legacy {
@@ -305,6 +314,10 @@ mod tests {
         // The current program wins: nothing to update.
         std::fs::write(d.join(format!("{DEBRIEF_CLI}{}", std::env::consts::EXE_SUFFIX)), "x").unwrap();
         assert!(!legacy_only(Some(&path), &none));
+        assert_eq!(lookup(Some(Path::new("/d")), Some(&path), &none), Lookup::Found(Path::new("/d")));
+        assert_ne!(lookup(None, Some(&path), &none), Lookup::NeedsUpdate);
+        std::fs::remove_file(d.join(format!("{DEBRIEF_CLI}{}", std::env::consts::EXE_SUFFIX))).unwrap();
+        assert_eq!(lookup(None, Some(&path), &none), Lookup::NeedsUpdate);
         // The hand-off says so too, and still writes the extract.
         let log = d.join("runner.log");
         std::fs::write(&log, "time=\"2026-10-22T12:00:00+00:00\" msg=x\n").unwrap();
