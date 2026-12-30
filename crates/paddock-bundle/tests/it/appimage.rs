@@ -241,9 +241,12 @@ fn an_appimage_is_one_file_that_anybody_can_start_with_its_sources_beside_it() {
         image.metadata().unwrap().permissions().mode() & 0o111,
         0o111
     );
+    let own = app.new_folder();
+    std::fs::create_dir(&own).unwrap();
     let out = command(&image)
         .arg("--self-test")
         .env("APPIMAGE_EXTRACT_AND_RUN", "1")
+        .env("TMPDIR", &own)
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
@@ -288,4 +291,23 @@ fn a_program_that_fails_only_inside_the_appimage_is_found() {
         "{found:?}"
     );
     assert!(has(&found, Fault::Start, "Try App_1.2.0_amd64.AppImage"));
+}
+
+/// Every start of the same file unpacks it into a folder of the same name, and the first that ends deletes it.
+#[test]
+fn several_are_made_and_looked_at_at_the_same_time() {
+    let tools = tools!();
+    let apps: Vec<App> = (0..8).map(|_| App::new()).collect();
+    let together = std::sync::Barrier::new(apps.len());
+    std::thread::scope(|threads| {
+        for app in &apps {
+            threads.spawn(|| {
+                together.wait();
+                let image = made(app, &tools);
+                assert_eq!(faults(&image, app), []);
+                let beside = std::fs::read_dir(image.parent().unwrap()).unwrap();
+                assert_eq!(beside.count(), 3, "the AppImage and its two sources");
+            });
+        }
+    });
 }

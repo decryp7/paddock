@@ -176,9 +176,11 @@ fn the_built_program_answers_from_inside_its_appimage() {
     let found: Vec<String> = found.iter().map(ToString::to_string).collect();
     assert!(found.is_empty(), "{}", found.join("\n"));
 
+    std::fs::create_dir(place("own")).unwrap();
     let out = paddock_proc::command(&image)
         .arg(paddock_proc::self_test::FLAG)
         .env("APPIMAGE_EXTRACT_AND_RUN", "1")
+        .env("TMPDIR", place("own"))
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
