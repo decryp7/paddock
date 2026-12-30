@@ -89,7 +89,7 @@ const LINT: &str = "let_underscore_must_use";
 const BAN: &str = "disallowed_methods";
 
 /// Code that only tests run and whose `cfg` does not say so: a crate (`crates/<name>/`) or a file, each with the reason.
-pub const HELPERS: [(&str, &str); 6] = [
+pub const HELPERS: [(&str, &str); 5] = [
     ("crates/paddock-testkit/", "the test kit, a dev-dependency"),
     (
         "crates/paddock-testkit-start/",
@@ -99,10 +99,6 @@ pub const HELPERS: [(&str, &str); 6] = [
     (
         "crates/paddock-ipc/src/bin/test_child.rs",
         "the child program of the crate's own tests",
-    ),
-    (
-        "crates/paddock-dialogs/src/probe.rs",
-        "the window probe of the crate's own tests (feature `probe`)",
     ),
     ("crates/paddock-env/src/test_fixture.rs", "marks the repositories that tests make"),
 ];

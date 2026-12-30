@@ -27,9 +27,8 @@
 // `--scope apps/<app>` (the release path, ER-31): only that app's files, crates/ and the UI projects it ships (ui/projects/<app>, ui/projects/paddock-ui) are read, so another app's finding cannot
 //    block this app's release; a scope matching no file is an unwaivable broken check. CI's c99 job runs the whole repository.
 // 5. The Clippy entries (lint/clippy.toml, compared by C13) ban the Keychain API paths and types in the app's own code.
-//    Recorded deviation (ADR 0057 §3.5): the two demos (apps/shell-demo, apps/workbench-demo) have no clippy.toml and keep
-//    none, so Clippy on macOS is NOT MEASURED for them; this check says so (a warning at `Cargo.lock#clippy-not-measured`)
-//    for every probed workspace without one. Their manifests, graphs and sources are still covered by layers 1 to 4.
+//    A probed workspace without a clippy.toml is NOT MEASURED by Clippy on macOS, and this check says so (a warning at
+//    `Cargo.lock#clippy-not-measured`). Its manifests, graphs and sources are still covered by layers 1 to 4.
 //    A binary that ships in a dependency and is not reviewed (REVIEWED_BINARIES) is an error. The scan of the real
 //    security-framework source is a positive control on every probe whose graph has it, and the run fails closed: if no
 //    probed graph has security-framework the control never ran, which is an unwaivable broken check.

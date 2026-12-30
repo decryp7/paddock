@@ -1,4 +1,4 @@
-// Generated from the command table by paddock-commands. Do not edit: cd apps/shell-demo/src-tauri && PADDOCK_WRITE_TS=1 cargo test --test app.
+// The Rust app that this file was made from is gone (roadmap 1706). It stays as it is until the pages in ui/ go.
 
 /** Every command of the table: its kind, the window classes that may call it and its largest request in bytes. */
 export const APP_COMMANDS = {

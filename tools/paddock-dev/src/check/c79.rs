@@ -25,7 +25,7 @@ use std::sync::LazyLock;
 
 /// Mains that reach paddock-proc and do not call the guardian yet, each with why; adoption is per app, in its release window. The list
 /// only shrinks (ER-46): a main that calls the guardian leaves it in the same change, and growth needs the user.
-pub const ADOPTING: [(&str, &str); 44] = [
+pub const ADOPTING: [(&str, &str); 41] = [
     ("apps/debrief/app/src-tauri/src/main.rs", "Debrief app: adopts in 1.2"),
     ("apps/debrief/crates/cargo-debrief-plugin/src/main.rs", "Debrief: adopts in 1.2"),
     (
@@ -123,19 +123,7 @@ pub const ADOPTING: [(&str, &str); 44] = [
         "apps/pitwall/crates/pitwall-server/src/main.rs",
         "Pitwall (async main, needs a plain fn main first): adopts in 1.1",
     ),
-    (
-        "apps/shell-demo/src-tauri/agent/src/main.rs",
-        "shell demo: adopts with the next shared batch",
-    ),
-    (
-        "apps/shell-demo/src-tauri/src/main.rs",
-        "shell demo: adopts with the next shared batch",
-    ),
     ("apps/spotter/app/src-tauri/src/main.rs", "Spotter app: adopts in its next release"),
-    (
-        "apps/workbench-demo/src-tauri/src/main.rs",
-        "workbench demo: adopts with the next shared batch",
-    ),
     (
         "crates/cargo-paddock-plugin/src/main.rs",
         "shared tool: adopts with the next shared batch",

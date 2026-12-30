@@ -2080,7 +2080,6 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
     // Read for the Rust host too, so that a broken list of either stops the row.
     let ci = crate::ci_run::contract::conformance_rust_args_at(root).and_then(|_| crate::ci_run::contract::conformance_args_at(root));
     let mut windows = std::collections::BTreeSet::new();
-    let mut nextest_config = std::collections::BTreeMap::new();
     for ws in gates::workspaces(plan) {
         let Some(app) = ws.strip_prefix("apps/").and_then(|r| r.split('/').next()) else {
             continue;
@@ -2090,9 +2089,6 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
             windows.insert(ws);
             continue;
         };
-        if let Some(cfg) = contract.as_ref().and_then(|c| c["nextestConfig"].as_str()) {
-            nextest_config.insert(ws.clone(), cfg.to_string());
-        }
         if contract.is_some_and(|c| c["windowsClippy"] == true) {
             windows.insert(ws);
         }
@@ -2110,7 +2106,6 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         inactive: Ok(Default::default()),
         test_filters: Default::default(),
         flaky_reach: Err("the change's reach was not read".into()),
-        nextest_config,
         reached: Default::default(),
         goldens: Ok(Vec::new()),
         repo_inputs: crate::repo_inputs::load(root),

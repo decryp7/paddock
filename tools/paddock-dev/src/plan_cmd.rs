@@ -1263,7 +1263,7 @@ mod tests {
         }
     }
 
-    /// A failed-only round after a failed `app shell-demo (ubuntu-latest)` leg: the demos are inactive (`active = []` in
+    /// A failed-only round after a failed `app pitwall (ubuntu-latest)` leg: Pitwall is inactive (`active = []` in
     /// docs/ci-active-apps.toml), the rerun planner used to leave them out, planned no leg, ran nothing and could end green. The apps of the
     /// failed legs count as asked for, so their leg is planned (and the guard would end the plan if it were not: `app` named by `rerun_jobs`).
     #[test]
@@ -1280,10 +1280,10 @@ mod tests {
             head: "h".into(),
             reruns: vec![Rerun {
                 id: 9,
-                name: "app shell-demo (ubuntu-latest)".into(),
+                name: "app pitwall (ubuntu-latest)".into(),
                 key: Some("app".into()),
                 leg: Leg {
-                    app: Some("shell-demo".into()),
+                    app: Some("pitwall".into()),
                     os: Some("ubuntu-latest".into()),
                     ..Leg::default()
                 },
@@ -1300,7 +1300,7 @@ mod tests {
         let get = |k: &str| written.lines().find_map(|l| l.strip_prefix(&format!("{k}=")));
         let legs: Vec<Value> = serde_json::from_str(get("apps").unwrap_or("")).unwrap_or_default();
         assert!(
-            legs.iter().any(|l| l["app"] == "shell-demo" && l["os"] == "ubuntu-latest"),
+            legs.iter().any(|l| l["app"] == "pitwall" && l["os"] == "ubuntu-latest"),
             "the failed leg of an inactive app is planned again: {written}"
         );
         assert_eq!(get("any_app"), Some("true"), "{written}");

@@ -47,6 +47,14 @@ test('the crates are built from their packages where the coverage runs, with the
   assert.equal(tag.if, undefined);
 });
 
+test('a tag stops in its gates when a crate changed and kept its version, whatever else the step does', () => {
+  // `--publish` does not ask it again: without this line the crate is left out of the release and the run is green.
+  const step = stepBy(job(loadWorkflow('publish.yml'), 'gates'), 'List what the tag publishes');
+  assert.ok(step.run.split('\n').map((l) => l.trim()).includes('./dev packages publish --versions'), step.run);
+  assert.equal(step.if, undefined);
+  assert.equal(step['continue-on-error'], undefined);
+});
+
 test('the nightly calls ci.yml with os_full, so it runs the coverage step', () => {
   const nightly = loadWorkflow('nightly.yml');
   const call = job(nightly, 'ci');

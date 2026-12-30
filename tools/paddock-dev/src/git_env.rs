@@ -488,7 +488,6 @@ mod tests {
         assert_eq!(crate::input_hash::Real.run("git", &ask, d.path(), None).unwrap().trim(), "false");
         assert_eq!(RealProcs.capture("git", &ask, d.path()).unwrap().trim(), "false");
         assert_eq!(RealProcs.run_env("git", &ask, d.path(), &[]).unwrap().code, 0);
-        RealProcs.run("git", &ask, d.path()).unwrap();
     }
 
     /// Whatever variable changes the answer, no git of ours has it, however it is started.

@@ -25,7 +25,7 @@ import { defineSetup } from '@decryp7/paddock-ui/shell/setup';
 import { defineConfirmDialog } from '@decryp7/paddock-ui/shell/confirm';
 import type { DemoContext } from './demo-context';
 import type { DemoStatus } from './dialogs/demo-ipc';
-import { DIALOG_CONTRACTS } from './generated/dialog-contracts';
+import { DIALOG_CONTRACTS } from './dialog-contracts';
 
 // The registration file of the shell demo: static data and loaders only (plan §9). Its lints run in
 // shell/testing/src/reference-apps.spec.ts (contributions) and e2e/shell-demo.spec.ts (lazy imports).

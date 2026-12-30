@@ -1,9 +1,7 @@
 //! `./dev packages publish` and `jobs::crate_coverage` (ADR 0123 §6): every behaviour of `scripts/publish.mjs` has a test here, ported from
-//! `scripts/publish.test.mjs` or written new where the script had none, driven through the port traits (no cargo, npm or network).
+//! `scripts/publish.test.mjs` or written new where the script had none, driven through the port traits (no cargo or network).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use paddock_dev::packages::io::{Done, Procs, entry_points, list_crate, list_npm, npm_packages, publish_crate, publish_npm};
-#[cfg(unix)]
-use paddock_dev::packages::io::{RealProcs, pack_npm, unpack_npm};
+use paddock_dev::packages::io::{Done, Procs, list_crate, publish_crate};
 use paddock_dev::packages::net::{Net, NoReply, Reply, create_release, link_packages, registry_versions};
 use paddock_dev::packages::rules::*;
 use paddock_env::MapVars;
@@ -27,15 +25,6 @@ fn krate(name: &str, deps: &[&str]) -> CrateInfo {
     }
 }
 
-fn npm(name: &str, version: &str) -> NpmPackage {
-    NpmPackage {
-        name: name.into(),
-        version: version.into(),
-        scaffold: false,
-        dist: format!("/d/{name}"),
-    }
-}
-
 // ---- parse_args ----
 
 #[test]
@@ -44,158 +33,30 @@ fn dry_run_is_the_default_and_the_flags_set_their_fields() {
         parse_args(&[]).unwrap(),
         Options {
             publish: false,
-            skip_build: false,
             offline: false,
-            pack: false,
             versions: false,
         }
     );
     assert_eq!(
-        parse_args(&args(&["--skip-build", "--offline"])).unwrap(),
+        parse_args(&args(&["--offline"])).unwrap(),
         Options {
             publish: false,
-            skip_build: true,
             offline: true,
-            pack: false,
             versions: false,
         }
     );
 }
 
 #[test]
-fn an_unknown_flag_fails_and_publish_cannot_skip_the_build_or_the_registries() {
-    assert!(parse_args(&args(&["--dry-run"])).unwrap_err().contains("unknown option --dry-run"));
-    assert!(parse_args(&args(&["--publish", "--skip-build"])).unwrap_err().contains("dry run"));
+fn an_unknown_flag_fails_and_publish_cannot_skip_the_registry() {
+    // The flags of the npm half are gone with it: a caller that still gives one hears so.
+    for gone in ["--dry-run", "--skip-build", "--pack"] {
+        let said = parse_args(&args(&[gone])).unwrap_err();
+        assert!(said.contains(&format!("unknown option {gone}")), "{said}");
+    }
     assert!(parse_args(&args(&["--publish", "--offline"])).unwrap_err().contains("dry run"));
-    assert!(parse_args(&args(&["--publish", "--pack"])).unwrap_err().contains("dry run"));
-    assert!(parse_args(&args(&["--pack"])).unwrap().pack);
+    assert!(parse_args(&args(&["--versions", "--offline"])).is_err());
     assert!(parse_args(&args(&["--publish"])).unwrap().publish);
-}
-
-/// A folder `ui` with the source and the built package `paddock-ui`, whose built package.json is `built`, packed by the real npm; `None` when
-/// this machine has no npm. npm needs no network for it.
-#[cfg(unix)]
-fn packed_ui(built: &Value) -> Option<(tempfile::TempDir, NpmPackage)> {
-    let npm_there = paddock_testkit::TestCommand::new("npm").arg("--version").output();
-    if !npm_there.is_ok_and(|o| o.status.success()) {
-        paddock_testkit::not_measured::record(env!("CARGO_PKG_NAME"), "npm is not on this machine", "install Node");
-        return None;
-    }
-    let d = tempfile::tempdir().unwrap();
-    let dist = d.path().join("ui/dist/paddock-ui");
-    let source = d.path().join("ui/projects/paddock-ui");
-    for (dir, json) in [(&dist, built), (&source, &manifest())] {
-        std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(dir.join("package.json"), json.to_string()).unwrap();
-    }
-    let mut p = npm("@decryp7/paddock-ui", "0.2.0");
-    p.dist = dist.to_string_lossy().into_owned();
-    pack_npm(&mut RealProcs, d.path(), &p).unwrap();
-    // The publishing run starts without the built folder.
-    std::fs::rename(&dist, d.path().join("built")).unwrap();
-    Some((d, p))
-}
-
-#[cfg(unix)]
-fn manifest() -> Value {
-    json!({
-        "name": "@decryp7/paddock-ui",
-        "version": "0.2.0",
-        "scripts": {"prepack": "node -e \"require('fs').writeFileSync('ran','')\""},
-        "publishConfig": {"access": "public"}
-    })
-}
-
-// windows-twin: none: packages are packed and published by publish.yml on Linux only
-#[cfg(unix)]
-#[test]
-fn a_package_is_packed_into_one_file_and_unpacked_again_and_none_of_its_scripts_run() {
-    let Some((d, p)) = packed_ui(&manifest()) else { return };
-    let dist = Path::new(&p.dist);
-    std::fs::rename(d.path().join("built"), dist).unwrap();
-    // Again: a pack that is there is replaced.
-    pack_npm(&mut RealProcs, d.path(), &p).unwrap();
-    let there = unpack_npm(&mut RealProcs, d.path(), &p).unwrap_err();
-    assert!(there.contains("is there already"), "{there}");
-    std::fs::rename(dist, d.path().join("built")).unwrap();
-    let unpacked = p.packed().with_extension("unpacked");
-    std::fs::create_dir_all(unpacked.join("left over")).unwrap();
-    let interrupted = unpack_npm(&mut RealProcs, d.path(), &p).unwrap_err();
-    assert!(interrupted.contains("interrupted run"), "{interrupted}");
-    std::fs::rename(unpacked, d.path().join("old")).unwrap();
-    unpack_npm(&mut RealProcs, d.path(), &p).unwrap();
-    let files: Vec<_> = std::fs::read_dir(dist).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(files, ["package.json"], "only what was packed, and no mark of a script");
-}
-
-/// The packed file was made by a job that ran foreign code, and npm applies its `publishConfig` to the upload that carries the login.
-// windows-twin: none: packages are packed and published by publish.yml on Linux only
-#[cfg(unix)]
-#[test]
-fn a_packed_package_with_another_name_version_or_npm_setting_is_refused() {
-    for (key, value, said) in [
-        ("name", json!("@decryp7/other"), "holds @decryp7/other 0.2.0"),
-        ("version", json!("0.3.0"), "holds @decryp7/paddock-ui 0.3.0"),
-        (
-            "publishConfig",
-            json!({"access": "public", "proxy": "http://127.0.0.1:1", "strict-ssl": false}),
-            "other npm settings",
-        ),
-        ("__proto__", json!({"publishConfig": {}}), "other npm settings"),
-    ] {
-        let mut built = manifest();
-        built[key] = value;
-        let Some((d, p)) = packed_ui(&built) else { return };
-        let refused = unpack_npm(&mut RealProcs, d.path(), &p).unwrap_err();
-        assert!(refused.contains(said) && refused.contains("not published"), "{key}: {refused}");
-    }
-}
-
-// windows-twin: none: packages are packed and published by publish.yml on Linux only
-#[cfg(unix)]
-#[test]
-fn a_packed_file_that_is_missing_or_holds_a_link_or_a_second_folder_is_refused() {
-    let Some((d, p)) = packed_ui(&manifest()) else { return };
-    let repack = |names: &[&str]| {
-        let dir = d.path().join("made");
-        let out = paddock_testkit::TestCommand::new("tar")
-            .arg("-czf")
-            .arg(p.packed())
-            .args(names)
-            .current_dir(&dir)
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        unpack_npm(&mut RealProcs, d.path(), &p).unwrap_err()
-    };
-    std::fs::create_dir_all(d.path().join("made/package")).unwrap();
-    std::fs::create_dir_all(d.path().join("made/other")).unwrap();
-    std::fs::copy(d.path().join("built/package.json"), d.path().join("made/package/package.json")).unwrap();
-    let second = repack(&["package", "other"]);
-    assert!(second.contains("one folder `package`"), "{second}");
-    std::os::unix::fs::symlink("/", d.path().join("made/package/link")).unwrap();
-    let link = repack(&["package"]);
-    assert!(link.contains("plain files and folders"), "{link}");
-    std::fs::remove_file(p.packed()).unwrap();
-    let missing = unpack_npm(&mut RealProcs, d.path(), &p).unwrap_err();
-    assert!(missing.contains("paddock-ui.tgz is missing"), "{missing}");
-}
-
-/// publish.yml's publishing job receives one file for each package the repository publishes.
-#[test]
-fn tree_publish_yml_receives_every_packed_npm_package() {
-    let yml = std::fs::read_to_string(repo().join(".gitea/workflows/publish.yml")).unwrap();
-    let packages = npm_packages(&repo().join("ui/projects"), &repo().join("ui/dist")).unwrap();
-    assert_eq!(yml.matches("--entry ").count(), packages.len());
-    for p in &packages {
-        let file = p.packed();
-        let path = file.strip_prefix(repo()).unwrap().to_string_lossy().replace('\\', "/");
-        let name = file.file_name().unwrap().to_string_lossy();
-        assert!(
-            yml.contains(&format!("--entry {name}={path}")),
-            "publish.yml does not receive {name} at {path}"
-        );
-    }
 }
 
 // ---- index_path ----
@@ -300,79 +161,19 @@ fn dependencies_come_first_ties_by_name_and_a_cycle_fails() {
     );
 }
 
-// ---- entry points, exports, npm packages ----
+// ---- the version of the tag ----
 
 #[test]
-fn every_folder_with_an_ng_package_json_below_the_root_sorted_skipping_node_modules_and_dot_folders() {
-    let d = tempfile::tempdir().unwrap();
-    for sub in ["shell/startup", "shell", "workbench/dock", "src/lib", "node_modules/x", ".cache/y"] {
-        std::fs::create_dir_all(d.path().join(sub)).unwrap();
+fn the_version_of_a_tag_is_the_workspaces_own_line_and_a_missing_one_is_said() {
+    let of = |metadata: Value| shared_version(&json!({"metadata": metadata, "packages": [{"version": "9.9.9"}]}));
+    assert_eq!(of(json!({"paddock": {"version": "0.3.0"}})).unwrap(), "0.3.0");
+    for none in [Value::Null, json!({"paddock": {}}), json!({"paddock": {"version": 3}})] {
+        let said = of(none).unwrap_err();
+        assert!(
+            said.contains("crates/Cargo.toml") && said.contains("[workspace.metadata.paddock]"),
+            "{said}"
+        );
     }
-    for sub in ["", "shell", "shell/startup", "workbench/dock", "node_modules/x", ".cache/y"] {
-        std::fs::write(d.path().join(sub).join("ng-package.json"), "{}").unwrap();
-    }
-    assert_eq!(entry_points(d.path()).unwrap(), ["shell", "shell/startup", "workbench/dock"]);
-}
-
-#[test]
-fn missing_exports_are_named() {
-    assert_eq!(
-        missing_exports(&args(&["shell", "shell/jobs"]), &json!({"exports": {".": {}, "./shell": {}}})),
-        ["shell/jobs"]
-    );
-    assert_eq!(missing_exports(&args(&["shell"]), &json!({})), ["shell"]);
-}
-
-#[test]
-fn public_decryp7_packages_with_their_dist_folder_and_scaffold_marker() {
-    let d = tempfile::tempdir().unwrap();
-    let write = |folder: &str, pkg: Value| {
-        std::fs::create_dir_all(d.path().join(folder)).unwrap();
-        std::fs::write(d.path().join(folder).join("package.json"), pkg.to_string()).unwrap();
-    };
-    write("paddock-ui", json!({"name": "@decryp7/paddock-ui", "version": "0.2.0"}));
-    write(
-        "paddock-e2e",
-        json!({"name": "@decryp7/paddock-e2e", "version": "0.2.0", "paddock": {"scaffold": true}}),
-    );
-    write("demo", json!({"name": "@decryp7/demo", "version": "0.0.0", "private": true}));
-    write("other", json!({"name": "left-pad", "version": "1.0.0"}));
-    std::fs::create_dir_all(d.path().join("gallery")).unwrap();
-    let dist_root = d.path().join("dist");
-    let got = npm_packages(d.path(), &dist_root).unwrap();
-    let dist = |f: &str| dist_root.join(f).to_string_lossy().into_owned();
-    assert_eq!(
-        got,
-        vec![
-            NpmPackage {
-                name: "@decryp7/paddock-e2e".into(),
-                version: "0.2.0".into(),
-                scaffold: true,
-                dist: dist("paddock-e2e")
-            },
-            NpmPackage {
-                name: "@decryp7/paddock-ui".into(),
-                version: "0.2.0".into(),
-                scaffold: false,
-                dist: dist("paddock-ui")
-            },
-        ]
-    );
-}
-
-#[test]
-fn the_npm_packages_carry_paddock_uis_version_and_paddock_shell_the_same() {
-    assert!(lockstep_problems(&[npm("@decryp7/paddock-ui", "1.0.0"), npm("@decryp7/paddock-e2e", "1.0.0")]).is_empty());
-    assert!(lockstep_problems(&[npm("@decryp7/paddock-ui", "1.0.0"), npm("@decryp7/paddock-e2e", "0.9.0")])[0].contains("carry"));
-    assert!(lockstep_problems(&[])[0].contains("missing"));
-    let ui = [npm("@decryp7/paddock-ui", "0.2.0")];
-    let shell = |v: &str, name: &str| CrateInfo {
-        version: v.into(),
-        ..krate(name, &[])
-    };
-    assert!(shell_version_problems(&[shell("0.2.0", "paddock-shell")], &ui).is_empty());
-    assert!(shell_version_problems(&[shell("0.1.0", "paddock-shell")], &ui)[0].contains("bump both together"));
-    assert!(shell_version_problems(&[shell("0.1.0", "paddock-jobs")], &ui).is_empty());
 }
 
 // ---- tag_problems (rule 9) ----
@@ -418,25 +219,22 @@ fn decisions_with_registry_answers() {
         version: "0.2.0".into(),
         ..krate("health", &[])
     };
-    let crates = [krate("jobs", &[]), menu, off, health];
+    let crates = [krate("jobs", &[]), menu, off, health, krate("new", &[])];
     let published: Published = BTreeMap::from([
         ("jobs".to_string(), BTreeSet::from(["0.1.0".to_string()])),
         ("health".to_string(), BTreeSet::from(["0.1.0".to_string()])),
-        ("@decryp7/paddock-ui".to_string(), BTreeSet::new()),
+        ("new".to_string(), BTreeSet::new()),
     ]);
-    let rows = plan_rows(&crates, &[npm("@decryp7/paddock-ui", "0.2.0")], Some(&published));
-    let got: Vec<_> = rows
-        .iter()
-        .map(|r| (r.kind, r.name.as_str(), r.action, r.reason.as_str()))
-        .collect();
+    let rows = plan_rows(&crates, Some(&published));
+    let got: Vec<_> = rows.iter().map(|r| (r.name.as_str(), r.action, r.reason.as_str())).collect();
     assert_eq!(
         got,
         vec![
-            ("crate", "jobs", "skip", "already published"),
-            ("crate", "menu", "skip", "scaffold (held back until its work package lands)"),
-            ("crate", "off", "skip", "publish = false"),
-            ("crate", "health", "publish", "registry has 0.1.0"),
-            ("npm", "@decryp7/paddock-ui", "publish", "new"),
+            ("jobs", "skip", "already published"),
+            ("menu", "skip", "scaffold (held back until its work package lands)"),
+            ("off", "skip", "publish = false"),
+            ("health", "publish", "registry has 0.1.0"),
+            ("new", "publish", "new"),
         ]
     );
 }
@@ -446,9 +244,6 @@ fn decisions_with_registry_answers() {
 fn a_crate_changed_under_a_published_version_is_named_with_the_tag_that_published_it() {
     struct Git;
     impl Procs for Git {
-        fn run(&mut self, _: &str, _: &[&str], _: &std::path::Path) -> Result<(), String> {
-            unreachable!()
-        }
         fn run_env(&mut self, _: &str, _: &[&str], _: &std::path::Path, _: &[(&str, &str)]) -> Result<Done, String> {
             unreachable!()
         }
@@ -475,7 +270,6 @@ fn a_crate_changed_under_a_published_version_is_named_with_the_tag_that_publishe
         }
     }
     let row = |name: &str, version: &str, reason: &str| Row {
-        kind: "crate",
         name: name.into(),
         version: version.into(),
         action: "skip",
@@ -519,12 +313,9 @@ fn an_answer_of_git_that_is_not_as_asked_is_an_error() {
 
 #[test]
 fn offline_and_unreachable_registries_decide_publish_with_that_reason() {
+    assert_eq!(plan_rows(&[krate("jobs", &[])], None)[0].reason, "registry not asked (--offline)");
     assert_eq!(
-        plan_rows(&[krate("jobs", &[])], &[], None)[0].reason,
-        "registry not asked (--offline)"
-    );
-    assert_eq!(
-        plan_rows(&[krate("jobs", &[])], &[], Some(&Published::new()))[0].reason,
+        plan_rows(&[krate("jobs", &[])], Some(&Published::new()))[0].reason,
         "registry not reachable"
     );
 }
@@ -532,13 +323,12 @@ fn offline_and_unreachable_registries_decide_publish_with_that_reason() {
 #[test]
 fn the_table_is_aligned() {
     let text = format_table(&[Row {
-        kind: "crate",
         name: "a".into(),
         version: "1".into(),
         action: "publish",
         reason: "new".into(),
     }]);
-    assert_eq!(text, "kind   name  version  action   reason\ncrate  a     1        publish  new");
+    assert_eq!(text, "name  version  action   reason\na     1        publish  new");
 }
 
 // ---- index, token, mask ----
@@ -619,15 +409,13 @@ fn reply(status: u16, body: &str) -> Result<Reply, String> {
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            kind: "crate",
             name: "paddock-jobs".into(),
             version: "0.1.0".into(),
             action: "publish",
             reason: String::new(),
         },
         Row {
-            kind: "npm",
-            name: "@decryp7/paddock-ui".into(),
+            name: "paddock-shell".into(),
             version: "0.2.0".into(),
             action: "publish",
             reason: String::new(),
@@ -636,16 +424,11 @@ fn rows() -> Vec<Row> {
 }
 
 #[test]
-fn the_link_url_names_the_cargo_or_npm_type_and_percent_encodes_a_scoped_name() {
+fn the_link_url_names_the_crate_and_the_repository() {
     assert_eq!(
-        link_url("crate", "paddock-jobs", LINK_REPO).unwrap(),
+        link_url("paddock-jobs", LINK_REPO),
         "https://dev.decryptology.net/api/v1/packages/decryp7/cargo/paddock-jobs/-/link/paddock"
     );
-    assert_eq!(
-        link_url("npm", "@decryp7/paddock-ui", LINK_REPO).unwrap(),
-        "https://dev.decryptology.net/api/v1/packages/decryp7/npm/%40decryp7%2Fpaddock-ui/-/link/paddock"
-    );
-    assert!(link_url("pypi", "x", LINK_REPO).unwrap_err().contains("unknown package kind"));
 }
 
 #[test]
@@ -666,7 +449,7 @@ fn the_publish_credential_is_used_basic_auth_first_then_a_package_token_then_the
 #[test]
 fn created_and_already_linked_answers_are_fine_and_every_package_gets_one_post() {
     let mut net = FakeNet::new(|url| {
-        if url.contains("/cargo/") {
+        if url.contains("/paddock-jobs/") {
             reply(201, "")
         } else {
             reply(400, "{\"message\":\"package is already linked to a repository\"}")
@@ -705,7 +488,7 @@ fn created_and_already_linked_answers_are_fine_and_every_package_gets_one_post()
 #[test]
 fn a_failed_link_warns_and_never_fails_and_the_warning_never_shows_the_credential() {
     let mut net = FakeNet::new(|url| {
-        if url.contains("/cargo/") {
+        if url.contains("/paddock-jobs/") {
             reply(403, "denied for c2VjcmV0")
         } else {
             Err("connect ECONNREFUSED".into())
@@ -745,40 +528,33 @@ fn without_any_credential_each_link_is_a_warning_and_nothing_is_sent() {
 #[test]
 fn registry_reads_give_versions_404_is_new_and_an_unreachable_one_warns_or_fails_a_publish() {
     let crates = [krate("paddock-jobs", &[]), krate("paddock-new", &[]), krate("paddock-down", &[])];
-    let pk = [npm("@decryp7/paddock-ui", "0.2.0")];
     let answer = |url: &str| -> Result<Reply, String> {
         if url.ends_with("pa/dd/paddock-jobs") {
             reply(200, "{\"vers\":\"0.1.0\"}\n")
         } else if url.ends_with("pa/dd/paddock-new") {
             reply(404, "")
-        } else if url.ends_with("@decryp7%2fpaddock-ui") {
-            reply(200, "{\"versions\":{\"0.1.0\":{},\"0.2.0\":{}}}")
         } else {
             reply(503, "")
         }
     };
     let mut warns = Vec::new();
-    let got = registry_versions(&mut FakeNet::new(answer), &crates, &pk, false, &mut |l| warns.push(l.to_string())).unwrap();
+    let got = registry_versions(&mut FakeNet::new(answer), &crates, false, &mut |l| warns.push(l.to_string())).unwrap();
     assert_eq!(got["paddock-jobs"], BTreeSet::from(["0.1.0".to_string()]));
     assert!(got["paddock-new"].is_empty());
-    assert_eq!(got["@decryp7/paddock-ui"].len(), 2);
     assert!(!got.contains_key("paddock-down"));
     assert_eq!(
         warns,
         ["warning: cannot ask the registry about paddock-down (HTTP 503); assuming it is not published"]
     );
-    let e = registry_versions(&mut FakeNet::new(answer), &crates, &pk, true, &mut |_| {}).unwrap_err();
+    let e = registry_versions(&mut FakeNet::new(answer), &crates, true, &mut |_| {}).unwrap_err();
     assert_eq!(e, "cannot ask the registry about paddock-down: HTTP 503");
 }
 
-/// The check before a `v*` tag (`--versions`, tag.yml) and the one at the tag (`--pack`): one crate, published as 0.1.0 with v0.1.0.
+/// The check before a `v*` tag and at it (`--versions`, tag.yml and publish.yml): one crate, published as 0.1.0 with v0.1.0.
 #[test]
 fn the_version_check_of_a_tag_stops_on_a_changed_crate_and_when_the_registry_gives_no_answer() {
     struct OneCrate(&'static str);
     impl Procs for OneCrate {
-        fn run(&mut self, p: &str, _: &[&str], _: &Path) -> Result<(), String> {
-            Err(format!("{p} runs after the check"))
-        }
         fn run_env(&mut self, p: &str, _: &[&str], _: &Path, _: &[(&str, &str)]) -> Result<Done, String> {
             Err(format!("{p} runs after the check"))
         }
@@ -804,21 +580,86 @@ fn the_version_check_of_a_tag_stops_on_a_changed_crate_and_when_the_registry_giv
             })
         }
     }
-    let check = |flag: &str, tree: &'static str, status: u16| {
-        let opts = parse_args(&[flag.to_string()]).unwrap();
+    let check = |tree: &'static str, status: u16| {
+        let opts = parse_args(&args(&["--versions"])).unwrap();
         let mut net = FakeNet::new(move |_| reply(status, "{\"vers\":\"0.1.0\"}\n"));
         let root = tempfile::tempdir().unwrap();
         paddock_dev::packages::run(&opts, root.path(), &MapVars::new(), &mut OneCrate(tree), &mut net, &mut |_| {})
     };
-    for flag in ["--versions", "--pack"] {
-        let e = check(flag, "aaaa", 503).unwrap_err();
-        assert!(e.contains("cannot ask the registry about paddock-jobs: HTTP 503"), "{flag}: {e}");
-        let e = check(flag, "bbbb", 200).unwrap_err();
-        assert!(e.contains("paddock-jobs 0.1.0 (published with v0.1.0)"), "{flag}: {e}");
-        assert_eq!(e.contains("can't be used again"), flag == "--pack", "{e}");
+    let e = check("aaaa", 503).unwrap_err();
+    assert!(e.contains("cannot ask the registry about paddock-jobs: HTTP 503"), "{e}");
+    let e = check("bbbb", 200).unwrap_err();
+    assert!(e.contains("paddock-jobs 0.1.0 (published with v0.1.0)"), "{e}");
+    assert!(e.contains("If a tag started this run, it can't be used again"), "{e}");
+    assert_eq!(check("aaaa", 200), Ok(()));
+}
+
+/// Whole runs in a repository without `ui/`: `paddock-shell` stands behind `paddock-jobs`, which it needs; both were never published.
+#[test]
+fn a_release_of_the_crates_needs_no_ui_folder_and_only_the_tag_of_the_shared_version_starts_it() {
+    struct TwoCrates(Vec<String>);
+    impl Procs for TwoCrates {
+        fn capture(&mut self, program: &str, a: &[&str], _: &Path) -> Result<String, String> {
+            let krate = |name: &str, deps: Value| {
+                json!({"id": name, "name": name, "version": "0.1.0", "publish": ["decryp7"], "dependencies": deps,
+                    "manifest_path": format!("/r/crates/{name}/Cargo.toml")})
+            };
+            match (program, a[0]) {
+                ("cargo", "metadata") => Ok(json!({"workspace_members": ["paddock-jobs", "paddock-shell"],
+                    "packages": [krate("paddock-shell", json!([{"name": "paddock-jobs", "kind": null}])), krate("paddock-jobs", json!([]))],
+                    "metadata": {"paddock": {"version": "0.4.0"}}})
+                .to_string()),
+                ("cargo", "package") => Ok("Cargo.toml\n".into()),
+                _ => Err(format!("{program} {} is not expected", a.join(" "))),
+            }
+        }
+        fn run_env(&mut self, _: &str, a: &[&str], _: &Path, _: &[(&str, &str)]) -> Result<Done, String> {
+            self.0.push(a[3].to_string());
+            Ok(Done {
+                code: 0,
+                text: String::new(),
+            })
+        }
     }
-    assert_eq!(check("--versions", "aaaa", 200), Ok(()));
-    assert!(parse_args(&["--versions".to_string(), "--offline".to_string()]).is_err());
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join(".gitea/workflows")).unwrap();
+    std::fs::write(
+        root.path().join(".gitea/workflows/ci.yml"),
+        "on: [push]\njobs:\n  crates:\n    runs-on: ubuntu-latest\n    steps:\n      - working-directory: crates\n        run: |\n          cargo clippy --workspace --all-features\n          cargo nextest run --workspace --all-features\n",
+    )
+    .unwrap();
+    let run = |flags: &[&str], git_ref: &str| {
+        let vars = MapVars::new()
+            .with("CI", "true")
+            .with("GITHUB_REF", git_ref)
+            .with("PACKAGE_AUTH", "c2VjcmV0");
+        let mut net = FakeNet::new(|url| {
+            if url.contains("/cargo/pa/dd/") || url.contains("/releases/tags/") {
+                reply(404, "")
+            } else {
+                reply(201, "{}")
+            }
+        });
+        let (mut procs, mut out) = (TwoCrates(Vec::new()), Vec::new());
+        let opts = parse_args(&args(flags)).unwrap();
+        let ended = paddock_dev::packages::run(&opts, root.path(), &vars, &mut procs, &mut net, &mut |l| out.push(l.to_string()));
+        let sent = net.calls.iter().filter(|c| c.0 == "POST").count();
+        (ended, procs.0, sent, out.join("\n"))
+    };
+    let (ended, uploaded, sent, text) = run(&["--offline"], "refs/heads/main");
+    assert_eq!((ended, uploaded.len(), sent), (Ok(()), 0, 0), "a dry run uploads nothing");
+    assert!(text.contains("dry run: a tag v0.4.0 would publish 2 of 2"), "{text}");
+    for wrong in ["refs/tags/v0.3.0", "refs/heads/main"] {
+        let (ended, uploaded, sent, _) = run(&["--publish"], wrong);
+        let said = ended.unwrap_err();
+        assert!(said.contains("--publish needs the tag v0.4.0"), "{said}");
+        assert_eq!((uploaded.len(), sent), (0, 0), "{wrong}");
+    }
+    let (ended, uploaded, sent, text) = run(&["--publish"], "refs/tags/v0.4.0");
+    assert_eq!(ended, Ok(()), "{text}");
+    assert_eq!(uploaded, ["paddock-jobs", "paddock-shell"], "a crate goes up after what it needs");
+    assert_eq!(sent, 3, "a link for each crate, and the release");
+    assert!(text.contains("created release v0.4.0"), "{text}");
 }
 
 #[test]
@@ -845,7 +686,7 @@ fn an_existing_release_is_left_alone_and_a_new_one_lists_what_was_published() {
         body["body"]
             .as_str()
             .unwrap()
-            .contains("- crate `paddock-jobs` 0.1.0\n- npm `@decryp7/paddock-ui` 0.2.0")
+            .contains("- crate `paddock-jobs` 0.1.0\n- crate `paddock-shell` 0.2.0")
     );
     let mut denied = FakeNet::new(|url| {
         if url.contains("/releases/tags/") {
@@ -868,14 +709,9 @@ struct FakeProcs {
     seen: Vec<Call>,
     text: String,
     code: i32,
-    npmrc_seen: Option<(String, bool)>,
 }
 
 impl Procs for FakeProcs {
-    fn run(&mut self, p: &str, a: &[&str], _: &Path) -> Result<(), String> {
-        self.seen.push((p.into(), a.iter().map(|s| s.to_string()).collect(), vec![]));
-        Ok(())
-    }
     fn capture(&mut self, p: &str, a: &[&str], _: &Path) -> Result<String, String> {
         self.seen.push((p.into(), a.iter().map(|s| s.to_string()).collect(), vec![]));
         Ok(self.text.clone())
@@ -886,19 +722,6 @@ impl Procs for FakeProcs {
             a.iter().map(|s| s.to_string()).collect(),
             env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
         ));
-        if let Some(i) = a.iter().position(|x| *x == "--userconfig") {
-            let f = a[i + 1];
-            #[cfg(unix)]
-            let private = {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::metadata(f).unwrap().permissions().mode() & 0o077 == 0
-            };
-            #[cfg(not(unix))]
-            let private = true;
-            self.npmrc_seen = Some((std::fs::read_to_string(f).unwrap(), private));
-            self.text = format!("{}\n", std::fs::read_to_string(f).unwrap());
-            self.seen.last_mut().unwrap().1.push(f.to_string());
-        }
         Ok(Done {
             code: self.code,
             text: self.text.clone(),
@@ -961,47 +784,7 @@ fn a_crate_is_published_with_hakari_and_the_token_in_the_child_environment_only_
 }
 
 #[test]
-fn an_npm_package_is_published_with_a_private_throw_away_config_that_is_removed_and_masked() {
-    let vars = MapVars::new().with("PACKAGE_AUTH", "c2VjcmV0");
-    let ui = tempfile::tempdir().unwrap();
-    let mut procs = FakeProcs::default();
-    let mut out = Vec::new();
-    publish_npm(&mut procs, &npm("@decryp7/paddock-ui", "0.2.0"), &vars, ui.path(), &mut |l| {
-        out.push(l.to_string())
-    })
-    .unwrap();
-    let (rc, private) = procs.npmrc_seen.clone().unwrap();
-    assert!(private, "the config is readable by its owner only");
-    assert!(
-        rc.contains("@decryp7:registry=https://dev.decryptology.net/api/packages/decryp7/npm/\n") && rc.contains(":_auth=c2VjcmV0"),
-        "{rc}"
-    );
-    assert!(
-        procs.seen[0].1.iter().any(|a| a == "--ignore-scripts"),
-        "a package's own scripts never run beside the credential"
-    );
-    let file = procs.seen[0].1.last().unwrap();
-    assert!(!Path::new(file).try_exists().unwrap(), "the throw-away config file is removed");
-    assert!(ui.path().join("dist").try_exists().unwrap());
-    assert!(!out.join("\n").contains("c2VjcmV0"));
-    assert_eq!(out.last().unwrap(), "published @decryp7/paddock-ui@0.2.0");
-    let tokened = MapVars::new().with("PACKAGE_TOKEN", "tkn");
-    publish_npm(&mut procs, &npm("@decryp7/paddock-ui", "0.2.0"), &tokened, ui.path(), &mut |_| {}).unwrap();
-    assert!(procs.npmrc_seen.unwrap().0.contains(":_authToken=tkn"));
-    let none = publish_npm(&mut FakeProcs::default(), &npm("x", "1"), &MapVars::new(), ui.path(), &mut |_| {}).unwrap_err();
-    assert!(none.contains("PACKAGE_AUTH (basic) or PACKAGE_TOKEN is not set"));
-    let mut failing = FakeProcs {
-        code: 1,
-        ..FakeProcs::default()
-    };
-    assert_eq!(
-        publish_npm(&mut failing, &npm("x", "1"), &vars, ui.path(), &mut |_| {}).unwrap_err(),
-        "npm publish x failed (exit 1)"
-    );
-}
-
-#[test]
-fn listings_say_what_a_crate_and_an_npm_package_would_hold() {
+fn a_listing_says_what_a_crate_would_hold() {
     let mut procs = FakeProcs {
         text: "Cargo.toml\nsrc/lib.rs\n\n".into(),
         ..FakeProcs::default()
@@ -1034,24 +817,6 @@ fn listings_say_what_a_crate_and_an_npm_package_would_hold() {
             "decryp7"
         ]
     );
-    let d = tempfile::tempdir().unwrap();
-    let p = NpmPackage {
-        name: "@decryp7/paddock-ui".into(),
-        version: "0.2.0".into(),
-        scaffold: false,
-        dist: d.path().join("paddock-ui").to_string_lossy().into_owned(),
-    };
-    let e = list_npm(&mut procs, d.path(), &p, &mut |_| {}).unwrap_err();
-    assert_eq!(e, "@decryp7/paddock-ui is not built: paddock-ui is missing");
-    std::fs::create_dir_all(d.path().join("paddock-ui")).unwrap();
-    std::fs::write(d.path().join("paddock-ui/package.json"), "{}").unwrap();
-    procs.text = "[{\"entryCount\":1,\"size\":42,\"files\":[{\"path\":\"package.json\"}]}]".into();
-    let mut out = Vec::new();
-    list_npm(&mut procs, d.path(), &p, &mut |l| out.push(l.to_string())).unwrap();
-    assert_eq!(
-        out,
-        ["\nnpm @decryp7/paddock-ui 0.2.0 (1 files, 42 bytes packed)", "  package.json"]
-    );
 }
 
 // ---- the real repository ----
@@ -1061,39 +826,10 @@ fn repo() -> std::path::PathBuf {
 }
 
 #[test]
-fn tree_the_real_library_has_every_entry_point_the_plan_names() {
-    let entries = entry_points(&repo().join("ui/projects/paddock-ui")).unwrap();
-    for e in [
-        "shell",
-        "shell/startup",
-        "shell/notify",
-        "shell/dialogs",
-        "shell/jobs",
-        "shell/settings",
-        "shell/settings/window",
-        "shell/about",
-        "shell/menu",
-        "shell/pages",
-        "shell/i18n",
-        "shell/store",
-        "shell/testing",
-        "workbench",
-        "workbench/dock",
-        "workbench/testing",
-    ] {
-        assert!(entries.iter().any(|x| x == e), "missing entry point {e}");
-    }
-}
-
-#[test]
-fn tree_the_real_npm_packages_are_in_lockstep() {
-    let packages = npm_packages(&repo().join("ui/projects"), &repo().join("ui/dist")).unwrap();
-    assert!(lockstep_problems(&packages).is_empty(), "{:?}", lockstep_problems(&packages));
-}
-
-#[test]
 fn graph_the_real_workspace_has_a_publish_order_and_only_the_family_registry() {
-    let (_, list) = paddock_dev::packages::workspace(&mut paddock_dev::packages::io::RealProcs, &repo()).unwrap();
+    let (metadata, list) = paddock_dev::packages::workspace(&mut paddock_dev::packages::io::RealProcs, &repo()).unwrap();
+    let version = shared_version(&metadata).unwrap();
+    assert_eq!(version.split('.').count(), 3, "the version of the next v* tag: {version}");
     assert!(crate_problems(&list).is_empty());
     let order: Vec<&str> = list.iter().map(|c| c.name.as_str()).collect();
     let pos = |n: &str| order.iter().position(|x| *x == n).unwrap();

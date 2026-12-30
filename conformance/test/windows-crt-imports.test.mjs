@@ -202,7 +202,7 @@ test('the root cargo configuration links the C runtime statically for every Wind
 test('every app turns Tauri\'s partial static VC runtime off, so +crt-static alone decides', () => {
   const apps = readdirSync(join(REPO, 'apps'));
   const confs = apps.flatMap((a) => ['app/src-tauri', 'src-tauri'].map((d) => join('apps', a, d, 'tauri.conf.json'))).filter((p) => existsSync(join(REPO, p)));
-  assert.ok(confs.length >= 7, `found ${confs.length} apps`);
+  assert.ok(confs.length >= 5, `found ${confs.length} apps`);
   for (const p of confs) {
     const conf = JSON.parse(readFileSync(join(REPO, p), 'utf8'));
     assert.equal(conf.build?.windows?.staticVCRuntime, false, `${p}: build.windows.staticVCRuntime must be false (ADR 0032)`);

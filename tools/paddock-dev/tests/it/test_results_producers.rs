@@ -27,8 +27,7 @@ fn tracked(pattern_end: &str, under: &[&str]) -> Vec<PathBuf> {
 fn every_nextest_ci_profile_writes_junit() {
     let mut files = tracked(".config/nextest.toml", &["apps", "tools"]);
     files.push(repo().join("crates/.config/nextest.toml"));
-    files.push(repo().join("crates/.config/nextest-demos.toml"));
-    assert!(files.len() >= 8, "{files:?}");
+    assert!(files.len() >= 7, "{files:?}");
     for f in files {
         let doc: toml::Value = toml::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
         let path = doc

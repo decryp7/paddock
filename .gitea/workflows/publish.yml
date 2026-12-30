@@ -1,14 +1,12 @@
-# Publishes Paddock from a v* tag, and only from one (rule 9; ADR 0006, decision D3 of docs/plans/workbench.md): the
-# crates to the Gitea cargo registry `decryp7` in dependency order (versions the registry already has and crates still
-# marked as scaffolds are skipped), the npm packages (@decryp7/paddock-ui with all its entry points)
-# to the Gitea npm registry, then the Gitea release with notes. Nothing is ever published from a workstation;
-# `./dev packages publish` (or `cd ui && npm run release`) is the local dry run; `./dev gen check` runs it (`publish-dry-run`)
-# when a package's files changed. No CI job runs it on a push.
+# Publishes the shared crates from a v* tag, and only from one (rule 9; ADR 0006): to the Gitea cargo registry `decryp7` in dependency order
+# (versions the registry already has and crates still marked as scaffolds are skipped), then the Gitea release with notes. The version of the tag
+# stands in crates/Cargo.toml under [workspace.metadata.paddock]. Nothing is ever published from a workstation: `./dev packages publish` is the
+# local dry run; `./dev gen check` runs it (`publish-dry-run`) when a crate's manifest changed. No CI job runs it on a push.
 #
 # The gates run again here on the tagged commit before anything is uploaded (a workflow cannot wait for ci.yml).
-# Secrets: DOCKER_USERNAME / DOCKER_PASSWORD (basic auth for both registries), the job token for the release. Only the `publish` job has
-# them, and it installs no npm package and builds no package: install scripts, build scripts and the UI build are foreign code, so the `gates`
-# job runs them without a credential and hands the packed npm packages over as an artifact (tests/it/write_jobs.rs).
+# Secrets: DOCKER_USERNAME / DOCKER_PASSWORD (basic auth for the registry), the job token for the release. Only the `publish` job has
+# them, and it builds no package: build scripts are foreign code, so the `gates` job runs them without a credential
+# (tests/it/write_jobs.rs).
 
 name: publish
 
@@ -40,7 +38,7 @@ jobs:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
   gates:
-    name: gates (crates and ui)
+    name: gates (crates)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -53,22 +51,15 @@ jobs:
       RUSTUP_TOOLCHAIN: stable
       # A release job (v* tag): the steps of `./dev ci` never download a stored tool binary here.
       PADDOCK_DEV_DOWNLOAD: "0"
-      # A test that measures a list's growth against this base (ER-46; `npm run test:scripts` is one) fails as not measured when it cannot read
-      # the base (runs 8327, 8807: a one-commit checkout has no merge base). Conformance C167 checks it.
-      PADDOCK_BASE_REF: origin/main
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          # The history for PADDOCK_BASE_REF and its merge base.
+          # The v* tags: a crate is compared with the tag that published its version.
           fetch-depth: 0
 
       # build-jobs logs the host's load (`./dev ci build-jobs`); no job or thread number is set.
       - uses: ./.gitea/actions/build-jobs
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 24
 
       - name: Crates (fmt, clippy, test, deny)
         working-directory: crates
@@ -78,28 +69,13 @@ jobs:
           cargo nextest run --workspace --all-features --profile ci
           cargo deny check
 
-      - name: UI (install, tokens, specs, script tests)
-        working-directory: ui
+      # What the tag publishes. The first command stops when a crate changed and kept its version, or when the registry gives no answer.
+      - name: List what the tag publishes
         env:
           ACTIONS_RUNTIME_TOKEN: ''
         run: |
-          (cd .. && npm ci)  # the root npm workspace (ADR 0014 §1)
-          npm run test:tokens
-          npm test
-          npm run test:scripts
-
-      # What the tag publishes, made here because all of it runs foreign code: the UI build, and the build cargo makes from each packaged crate
-      # (`publish` uploads with --no-verify). This job has no secret and a token that only reads.
-      - name: Build the npm packages and list what the tag publishes
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: ./dev packages publish --pack
-
-      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
-        with:
-          name: npm-packages
-          path: ui/dist/packed/*.tgz
-          if-no-files-found: error
+          ./dev packages publish --versions
+          ./dev packages publish
 
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
@@ -115,7 +91,7 @@ jobs:
   # The one job with credentials. `./dev` is compiled in a step of its own that has none, and the last step starts the finished file. It is
   # the program that gets them, so its own dependencies are trusted with them whatever job compiles it.
   publish:
-    name: publish (cargo and npm registries, release)
+    name: publish (cargo registry, release)
     needs: [gates]
     runs-on: ubuntu-latest
     # The release, and no more: `contents: write` would let the token push code too. The packages go up with the registry login below, so the
@@ -144,23 +120,12 @@ jobs:
           binary=$(./dev --print-binary)
           echo "binary=$binary" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 24
-
-      # One packed file at a path written here. They come from a job that ran foreign code: `./dev` compares name, version and
-      # npm settings with the repository before npm sees them. A new public package in ui/projects adds its line.
-      - name: Receive the packed npm packages (no credential)
-        run: |
-          node conformance/ci/receive-artifacts.mjs --max-bytes 100000000 --artifact npm-packages \
-            --entry paddock-ui.tgz=ui/dist/packed/paddock-ui.tgz
-
       # `./dev packages publish` publishes each crate with `cargo hakari publish` (without the workspace-hack dependency).
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-hakari@0.9.39
 
-      - name: Publish the crates and npm packages, create the release
+      - name: Publish the crates, create the release
         env:
           # No artifact is read or written here.
           ACTIONS_RUNTIME_TOKEN: ''
@@ -169,7 +134,7 @@ jobs:
           DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
           GITEA_TOKEN: ${{ github.token }}
         run: |
-          # Basic-auth credential for both registries, built here, masked and never printed. Whitespace is stripped from
+          # Basic-auth credential for the registry, built here, masked and never printed. Whitespace is stripped from
           # the secrets first (a trailing newline in a pasted secret breaks the credential: lessons).
           DOCKER_USERNAME=$(printf '%s' "$DOCKER_USERNAME" | tr -d '[:space:]')
           DOCKER_PASSWORD=$(printf '%s' "$DOCKER_PASSWORD" | tr -d '[:space:]')

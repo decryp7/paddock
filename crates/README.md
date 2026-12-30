@@ -35,8 +35,8 @@ Rules for a crate here:
   the conformance tests, so every push runs it).
 - Published to the Gitea cargo registry by the tag workflow only (`.gitea/workflows/publish.yml`, rule 9). One repo tag
   `vX.Y.Z` releases everything; each crate bumps its own `version` only when it changes, and a version the registry
-  already has is skipped. `./dev packages publish` is the local dry run (lists every crate and npm package with what a
-  tag would publish).
+  already has is skipped. The tag's own version stands in `Cargo.toml` under `[workspace.metadata.paddock]`.
+  `./dev packages publish` is the local dry run (lists every crate with what a tag would publish).
 
 ## Consuming the crates
 
@@ -382,22 +382,6 @@ tauri::Builder::default()
 Wire types are generated into `ui/projects/paddock-ui/shell/generated/dialogs.ts` (`DialogKind`, `DialogRequest`, `DialogMeasureWire`, `DialogStart`, `DialogResult`, `DialogClosed`, `DialogError`, `DIALOG_EVENTS`,
 `DIALOG_BASE_COMMANDS`; `PADDOCK_WRITE_TS=1 cargo test -p paddock-dialogs --lib generated`).
 
-**The real-window probe** (ADR 0026 §6): `tests/show_probe.rs` (`harness = false`: a Tauri app owns the main thread) opens
-the real dialog frame (`sd.rename` of the built shell-demo, served from `PADDOCK_PROBE_DIST`, normally
-`ui/dist/shell-demo/browser`) in a real window created hidden, lets the page measure itself synchronously and send
-`dialog_ready`, and checks that the window was shown by that ready and not by the deadline (set to 300 s) and that after
-the show the page's viewport equals the measured content height, the page does not scroll and the footer is fully
-visible; the parent is a visible host window and the dialog is modal, and the probe asserts the dialog window was still
-hidden when its `dialog_ready` arrived. It reports from a synchronous read and a short timer, never animation frames
-(a sleeping display runs none). It exits 0 at once unless `PADDOCK_REAL_WINDOWS=1` (and says so when `PADDOCK_PROBE_DIST`
-is missing), so the ordinary run skips it. In `nightly.yml` the job `dialog-window-probe` is off by default (it opens real
-windows, ER-14, and the Mac host's displays sleep at night): it runs on a manual run or when the variable
-`PADDOCK_REAL_WINDOW_PROBE` is `true`, and gates nothing. Run it by hand from `crates` (`--features tauri`, not
-`--all-features`, which pulls in the mock runtime):
-`PADDOCK_REAL_WINDOWS=1 PADDOCK_PROBE_DIST=../ui/dist/shell-demo/browser cargo test -p paddock-dialogs --features tauri --test show_probe -- --nocapture`. Exit 0 passes, 1 fails
-(the reason is printed), 2 means no report within 90 s (the calls the page made are printed with it; none means the page's
-calls were refused: the probe supplies the `paddock-shell` plugin and an ACL for the `d-*` windows itself). Every call prints with
-its time. It opens a window on the desktop, so run it on purpose.
 ## `paddock-health` (plan S3)
 
 Service health and the cause-key notification centre (ADR 0010, ADR 0012 §3), ported from Debrief ADR 0055
@@ -822,13 +806,11 @@ The shell as one Tauri plugin (ADR 0012 §3, decision D2): `paddock_shell::Build
   tables, and with the app's `paddock-manifest.json` (`manifest::check`): menus and keys (`paddock_menu::manifest`), every
   command a dialog declares served and open to dialogs, contracts and manifest dialogs the same set, UI health services
   equal to the Rust services, every app settings section with a page and every generic-form page with a section.
-- `shell_version` answers `{ shell, app }`; the crate's version is `@decryp7/paddock-ui`'s (a test reads `package.json`,
-  `./dev packages publish` refuses a difference), and the UI logs a plain error when the plugin differs
+- `shell_version` answers `{ shell, app }`; the crate's version is `@decryp7/paddock-ui`'s (a test reads `package.json`), and the UI logs a plain error when the plugin differs
   (`checkShellVersion`).
 - Tests on Tauri's mock runtime: every command reaches its handler from a window of a class it is open to, each permission
   set opens exactly the table's classes, a dialog reaches only its contract, window notices reach every window, the update
-  preferences flow through the settings, and `tests/demo.rs` checks the shell demo's contracts and manifest. The demo's
-  real Rust side is the app `apps/shell-demo/src-tauri` (plan S18): its table writes the demo's `app-commands.ts`.
+  preferences flow through the settings.
 
 To add a crate: create `crates/<name>` (as one of the scaffolds), add it to `members` and `[workspace.dependencies]` in
 `Cargo.toml` (CI's workspace-wide steps pick it up; add it to the feature-off step of the `crate` job in
@@ -1739,10 +1721,6 @@ service.repair(&cancel)?;                       // the Repair button (never depe
   every minute. `paddock_shell::Builder::service(|app| Ok(ServicePart::new(Setup::new(manager).health("agent"))))`
   wires it and the `pd.login` "Start at login" section (only a change by the user acts). The UI is
   `@decryp7/paddock-ui/shell/service` (Settings > Background service).
-- **The shell demo's agent** (crate `apps/shell-demo/src-tauri/agent`, binary `shell-demo-agent`): a heartbeat-only
-  per-user agent, bundled as Tauri's `externalBin` (`agent/sidecar.mjs` builds it per target triple in
-  `beforeBuildCommand`; the bundle check starts it from the built app with `--self-test`, rule 23), with its generated
-  plist and NSIS hooks, so the page and the health entry have something real.
 - Not here: Task Scheduler entries (no app uses them).
 
 ## `paddock-setup` (family ADR 0053, plan S2 and S3)
