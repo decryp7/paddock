@@ -21,6 +21,7 @@ mod save;
 mod screens;
 mod settings;
 mod sidebar;
+mod state;
 mod tray;
 mod updates;
 mod windows;
