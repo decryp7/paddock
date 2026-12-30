@@ -84,6 +84,7 @@ fn everything() -> Report {
         kind,
         took: 4,
         longest_step: None,
+        longest_took: Ok(None),
     };
     all.time = Ok(Time {
         length: 24,

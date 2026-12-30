@@ -391,7 +391,7 @@ choice!(WaitedFor { Room = "room" } { Other(OtherWork) = "otherJob" });
 object!(Chain { links = "links", ran_on = "ranOn" });
 object!(Link { job = "job", cause = "cause" });
 object!(Time { length = "length", parts = "parts" });
-object!(TimePart { kind = "kind", took = "took", longest_step = "longestStep" });
+object!(TimePart { kind = "kind", took = "took", longest_step = "longestStep", longest_took = "longestStepTook" });
 object!(Failure {
     job = "job",
     step = "step",

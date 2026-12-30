@@ -473,8 +473,10 @@ pub struct TimePart {
     pub kind: Kind,
     /// How long, all together.
     pub took: Micros,
-    /// The longest step in it.
+    /// The step that took most of it.
     pub longest_step: Option<Shown>,
+    /// How much of it that step took.
+    pub longest_took: Known<Option<Micros>>,
 }
 
 /// What a time went into.
@@ -1188,6 +1190,7 @@ mod tests {
             kind: Kind::Other,
             took,
             longest_step: None,
+            longest_took: Ok(None),
         };
         let time = |parts| Time { length: 10, parts };
         assert_eq!(time(vec![part(7), part(3)]).left_over(), 0);

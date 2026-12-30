@@ -714,7 +714,12 @@ impl<'a> Facts<'a> {
         let mut parts: Vec<TimePart> = parts
             .parts
             .into_iter()
-            .map(|(work, (took, longest))| TimePart {
+            .map(|(work, (took, steps))| {
+                // Of two that took as long the first one counts.
+                let longest = steps.into_iter().rev().max_by_key(|(_, took)| *took);
+                (work, took, longest)
+            })
+            .map(|(work, took, longest)| TimePart {
                 kind: match work {
                     Work::WaitedForMachine => Kind::WaitedForMachine,
                     Work::WaitedForJob => Kind::WaitedForJob,
@@ -724,7 +729,8 @@ impl<'a> Facts<'a> {
                     Work::NotKnown => Kind::NotKnown,
                 },
                 took,
-                longest_step: longest.map(|(_, step)| self.safe(&step)),
+                longest_step: longest.as_ref().map(|((_, step), _)| self.safe(step)),
+                longest_took: Ok(longest.map(|(_, took)| took)),
             })
             .collect();
         parts.sort_by_key(|p| std::cmp::Reverse(p.took));
@@ -1111,8 +1117,8 @@ enum Work {
 struct Parts {
     /// Up to here every moment is in a part.
     at: Micros,
-    /// How long each took, and the step with the longest piece of it.
-    parts: BTreeMap<Work, (Micros, Option<(Micros, String)>)>,
+    /// How long each took, and how much of that each step did, by its beginning and name: a step can compile more than once.
+    parts: BTreeMap<Work, (Micros, BTreeMap<(Micros, String), Micros>)>,
 }
 
 impl Parts {
@@ -1123,12 +1129,12 @@ impl Parts {
             return;
         }
         self.at = to;
-        let (took, longest) = self.parts.entry(work).or_default();
+        let (took, by_step) = self.parts.entry(work).or_default();
         *took += to - from;
         for (s, e, name) in steps.unwrap_or_default() {
             let here = (*e).min(to) - (*s).max(from);
-            if here > longest.as_ref().map_or(0, |(most, _)| *most) {
-                *longest = Some((here, (*name).to_string()));
+            if here > 0 {
+                *by_step.entry((*s, (*name).to_string())).or_default() += here;
             }
         }
     }
@@ -1146,7 +1152,30 @@ fn short_key(word: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{last_line, stamped};
+    use super::{Parts, Work, last_line, stamped};
+
+    /// "Clippy" compiles twice, "Tests" once and longer than either: Clippy took more of it. The whole of the part is longer than any step.
+    #[test]
+    fn the_longest_step_of_a_part_is_the_one_with_most_of_it_in_all() {
+        let mut parts = Parts {
+            at: 0,
+            parts: Default::default(),
+        };
+        let steps = [(0, 100, "Clippy"), (100, 200, "Tests")];
+        let compiling = || Work::Known("compiling".into());
+        for (to, work) in [
+            (30, compiling()),
+            (50, Work::NotKnown),
+            (80, compiling()),
+            (100, Work::NotKnown),
+            (150, compiling()),
+        ] {
+            parts.until(to, work, Some(&steps));
+        }
+        let (took, by_step) = &parts.parts[&compiling()];
+        let of: Vec<(&str, i64)> = by_step.iter().map(|((_, name), took)| (name.as_str(), *took)).collect();
+        assert_eq!((*took, of), (110, vec![("Clippy", 60), ("Tests", 50)]));
+    }
 
     /// The end of the log of job 94864 (run 13705), whose machine went away, cut at other places too.
     #[test]

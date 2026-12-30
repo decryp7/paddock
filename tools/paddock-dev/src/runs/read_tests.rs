@@ -96,6 +96,11 @@ fn a_run_that_passed_says_where_its_time_went() {
     assert_eq!(chain.ran_on, 0);
     let time = r.time.as_ref().unwrap();
     assert_eq!(time.length, 1321 * S, "from 10:55:24 to 11:17:25");
+    for part in &time.parts {
+        let took = part.longest_took.clone().unwrap();
+        assert_eq!(took.is_some(), part.longest_step.is_some(), "{part:?}");
+        assert!(took.is_none_or(|t| t > 0 && t <= part.took), "{part:?}");
+    }
     assert_eq!(
         parts(&r),
         named(&[

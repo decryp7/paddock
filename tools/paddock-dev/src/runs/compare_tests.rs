@@ -309,6 +309,7 @@ fn the_wait_of_a_run_is_what_stands_in_its_time_and_a_run_started_again_has_no_l
             kind,
             took: took * S,
             longest_step: None,
+            longest_took: Ok(None),
         };
         r.time = Ok(Time {
             length: 0,
