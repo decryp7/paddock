@@ -5,7 +5,7 @@ Dyno watches your PC and, when you ask, manages its power and nothing else ([ADR
 (`crates/dyno-plugin-api`, `crates/dyno-plugin-host`), a Tauri 2 shell (`app/src-tauri`) and an Angular UI
 (`app/src`). See README.md for what it does and `docs/adr/` for why it is built this way.
 
-<!-- paddock:block rules rev=8b865e1f -->
+<!-- paddock:block rules rev=6168c4de -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -253,7 +253,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     (e) Branch runs use the affected plan (rule 3); the full gates run once on main or at release.
     (f) is free: the push check (ADR 0049 WP-1) was dropped on 2026-11-22 (user; amendment `0049-push-check-dropped-and-drift-2026-11-22.md`).
     (g) Before landing a branch (a merge into main), the integrator lints its commits locally:
-    `node conformance/bin/paddock-conformance.mjs commit-lint --range origin/main..<branch>`. A push to main lints only what main
+    `./dev conformance commit-lint --range origin/main..<branch>`. A push to main lints only what main
     itself gets (`--first-parent`), so this is where a branch's own subjects and trailers are checked; C23 is the backstop.
     (h) Local checks and CI overlap (ER-53). Before dispatch, run the fast static gates locally,
     in parallel, all at once (no number of rows is limited; the operating system shares the machine, user decision 652): `./dev check --pre-push` (the pre-push hook runs it): `cargo fmt --check`,
@@ -436,7 +436,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     or a registered copy. A reached delete-by tag is a warning, everything else an error. **What no check sees, the reviewer looks for:** a change
     that touches one copy and not the others (the check of ADR 0034 WP-1 for this was never built), a new copy without a marker or an
     entry (no mechanism declares a marker today, so that is every new copy), and a delete-by date that moved without the user's approval. The two copies of the `reland-rule` mechanism,
-    `merge_check::reland` and `conformance/src/commit-lint.mjs`, are tested against one case file.
+    `trailers.rs` of paddock-dev and `conformance/src/commit-lint.mjs`, are tested against one case file.
     *Why:* launchd's job report existed four times. The shared one already skipped nested blocks; Dyno's copy did not
     and replaced its healthy agent at every login (Dyno 1.0 blocker B4). The Windows network-sandbox fix of the browser
     driver sat in the one copy no app used, and the EBADF fix had to be made in two IPC endpoints.
@@ -972,12 +972,12 @@ Dyno reads untrusted data (process names, command lines, file names, plugin outp
   lock, or the check is made by the one thread that orders the work. A review asks it of every new read-then-act, and a new one has
   a seam test (`scan_with` style) that runs the other caller in between and fails without the fix.
 
-<!-- paddock:block working-in-parallel rev=1df6cba9 -->
+<!-- paddock:block working-in-parallel rev=be153a0e -->
 ## Working in parallel (agents)
 
 - Don't run `cargo fmt --all` / `cargo clippy --fix` across the workspace while others are editing; format your own
   files (`rustfmt <files>`). Use a private build folder, passed as `--config build.target-dir=...` (never `CARGO_TARGET_DIR`).
-- Before committing, check the subject: `node conformance/bin/paddock-conformance.mjs commit-lint --subject "<subject>"` (at
+- Before committing, check the subject: `./dev conformance commit-lint --subject "<subject>"` (at
   most 100 characters; detail goes in the body). A rejected commit commits nothing and leaves your staged files as they are:
   shorten the subject and commit again, never amend an earlier commit.
 - Commit only complete, owned work. Never commit a workspace `Cargo.toml` listing crates whose sources aren't
@@ -1023,7 +1023,7 @@ Dyno reads untrusted data (process names, command lines, file names, plugin outp
   licences). Commit `Cargo.lock` and `package-lock.json`; install with `npm ci` in CI.
 - Renovate updates dependencies and pins CI actions to commit digests. Gitea Actions needs the v3 artifact actions.
 - Use Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `ci:`, `chore:`) so changelogs can be
-  generated (`cliff.toml`); `paddock-conformance commit-lint` checks them (the push gate, and C23 in CI's conformance job). Never add Co-Authored-By or AI attribution
+  generated (`cliff.toml`); `./dev conformance commit-lint` checks them (the push gate, and C23 in CI's conformance job). Never add Co-Authored-By or AI attribution
   trailers. Releases are `dyno-v*` tags following semver (`docs/releasing.md`).
 - Record significant architecture decisions as ADRs in `docs/adr/` (numbered, with status, context, decision,
   consequences).
