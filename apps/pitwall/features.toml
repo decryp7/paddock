@@ -1,9 +1,6 @@
-# Since the web window went (roadmap 1706) no check reads this file: it is kept as the list of what the GPUI version has to do again.
-# Pitwall's features register (ADR 0052 §1.4, check C85, report-only for now; `conformance/src/checks/C85-features-register.mjs` says what the keys mean).
-#
-# Amended 2026-11-12 (user, cut review): every `owed_until` is `pitwall-v1.2.0` (it was `pitwall-v1.1.0`); 1.1's test kit is one tauri-driver
-# smoke (plan B9b). C85 is report-only and never blocks a tag (ADR 0052 amendment), so until 1.1.0 is tagged each owed entry is a warning
-# ("past the next release line"); after the tag, v1.2.0 is the next line.
+# Pitwall's features (ADR 0052 section 1.4), kept as the list of what the GPUI version has to do again. No check reads this file: C85, which did,
+# and the run on a test machine (`vm-smoke`) went with the web apps (roadmap 1706; both at commit d4a3f7b985). The first GPUI app decides
+# what comes in their place. Below stands what the keys meant to C85.
 #
 # One row per user-facing feature of 1.1, the chat included. Each row names the real-engine test that covers it (`tauri`, the
 # shared real-app kit of ADR 0037 WP-7), its visible-outcome and real-layout rows (C86 and C89 will enumerate those), and, for a

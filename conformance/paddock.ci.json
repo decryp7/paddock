@@ -6,8 +6,6 @@
     "skip": {
       "C13": "see docs/gates.toml [[not_gated]] C13",
       "C50": "see docs/gates.toml [[not_gated]] C50",
-      "C85": "see docs/gates.toml [[not_gated]] C85",
-      "C91": "see docs/gates.toml [[not_gated]] C91",
       "C99": "runs as a step of its own: the action keychain in ci.yml's job quick, on every release path, and the push check's row keychain (ADR 0057)"
     },
     "only": [

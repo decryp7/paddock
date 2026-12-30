@@ -37,8 +37,7 @@
 // Also (ER-12): a Playwright config (`playwright*.config.*`) whose `retries` can be above 0 sets `failOnFlakyTests` (not `false`), so a
 // retry never turns a red run green; a config with `retries: 0` or no `retries` is fine.
 // Not yet (ADR 0041 §4 amendment, "first slice"): Instant/SystemTime/Date.now, Deadline::after,
-// performance.now, page.clock.install without pauseAt, vi.waitFor under fake timers, the live-status spread, C30's elapsed asserts,
-// vm-smoke `observe()`, the ESLint rule.
+// performance.now, page.clock.install without pauseAt, vi.waitFor under fake timers, the live-status spread, C30's elapsed asserts.
 import { createHash } from 'node:crypto';
 import { baselineGrowth as sharedGrowth, reconcile, targetRef, unmeasuredFinding } from '../util/baseline.mjs';
 import { error, warn } from '../finding.mjs';

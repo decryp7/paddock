@@ -79,8 +79,8 @@ that quotes a result links to the block instead of carrying the only copy.
 
 A benchmark that gives a verdict on the shared Mac does not gate on the 1-minute load average (ER-24: it counts OrbStack and
 build threads, and run 8175 was red for starts that were not slowed), and it is never refused for a busy host (user, 2026-11-17).
-The one shared mechanism is `scripts/bench/busy-host.mjs` (tests: `busy-host.test.mjs`); Debrief's `scripts/ci/startup-bench.mjs`
-uses it, results in
+The rules below still hold. The program that applied them, `scripts/bench/busy-host.mjs`, and its one user, Debrief's
+`scripts/ci/startup-bench.mjs`, went with the web apps (roadmap 1706; both at commit `d4a3f7b985`). Results in
 [Debrief performance.md](../apps/debrief/docs/performance.md#start-up-benchmark-on-a-busy-host-2026-11-16-and-17-featbench-busy-host).
 
 - It is always taken, and the host CPU idle (`iostat`) and 1-minute load are recorded with every start.
@@ -93,11 +93,8 @@ uses it, results in
   2 to 5 times under loads that leave the app's start unmoved).
 - **Not measured** only when the app gave no timings (it did not start, or logged no "Startup timings" line): `::error::` and exit 6
   on every run (ER-33).
-- A new timing benchmark imports `verdict`, `annotations`, `readTreeCpuMs`, `readCpuIdle` and `hostSummary` from it and records its
-  thresholds the same way. Other load gates in the repo are admission gates (they decide whether to start work, they give no
-  verdict) and are not part of this: `scripts/vm-win.sh`, `scripts/vm-win/prepare.sh`, `scripts/vm-smoke/run.mjs` and
-  `tools/macos-vm-smoke.sh` (do not start a VM above a load), `tools/heavy` (the heavy-slot gate) and `./dev`'s queue reason
-  (`pre_push/exec.rs`).
+- A new timing benchmark follows the same rules and records its thresholds the same way. Other load gates in the repo are admission gates (they decide whether to start work, they give no
+  verdict) and are not part of this.
 
 ## Results of shared tooling
 

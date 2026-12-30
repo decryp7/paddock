@@ -372,16 +372,6 @@
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
-      "path": "conformance/src/checks/C85-features-register.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/src/checks/C91-per-machine.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
       "path": "conformance/src/checks/C98-read-retry-optouts.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
@@ -393,11 +383,6 @@
     },
     {
       "path": "conformance/src/checks/index.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/src/checks/lib/mini-toml.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
@@ -757,16 +742,6 @@
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
-      "path": "conformance/test/c85-features-register.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/test/c91-per-machine.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
       "path": "conformance/test/c98-read-retry-optouts.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
@@ -907,11 +882,6 @@
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
-      "path": "conformance/test/mini-toml.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
       "path": "conformance/test/notices.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
@@ -1047,16 +1017,6 @@
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
-      "path": "scripts/bench/busy-host.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "scripts/bench/busy-host.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
       "path": "scripts/ci-image.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
@@ -1077,21 +1037,6 @@
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
     },
     {
-      "path": "scripts/perf/link-time/cc-timed.sh",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "scripts/perf/link-time/classify.py",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "scripts/perf/link-time/disfn.sh",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
       "path": "scripts/run-latest.sh",
       "site": "tooling file",
       "reason": "permanent: runs before ./dev exists, like the hooks it launches (build decision 801)"
@@ -1102,49 +1047,9 @@
       "reason": "permanent: first-run setup that runs before ./dev can be built"
     },
     {
-      "path": "scripts/stage-paddock-setup.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "scripts/stage-paddock-setup.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
       "path": "scripts/test-helpers/scratch-project.cjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "scripts/vm-smoke/helper-readings.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "scripts/vm-smoke/manifest.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "scripts/vm-smoke/release-rows.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "scripts/vm-smoke/verdict.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "scripts/webkit-prefix.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "tools/bootstrap.sh",
-      "site": "tooling file",
-      "reason": "permanent: installs Rust, so it runs before ./dev exists"
     },
     {
       "path": "tools/mac-ci-signing.sh",
@@ -1162,11 +1067,6 @@
       "reason": "part of the page of a run: it runs in the browser, and the page allows it by its hash"
     },
     {
-      "path": "tools/test/bootstrap.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
       "path": "tools/test/helpers.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
@@ -1178,16 +1078,6 @@
     },
     {
       "path": "tools/test/mac-runner-move.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "tools/test/verify-installed.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "tools/verify-installed.sh",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
     },

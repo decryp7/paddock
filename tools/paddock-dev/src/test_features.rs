@@ -39,7 +39,7 @@ pub const TEST_FEATURES: &[&str] = &["testing", "test-support", "test-hooks", "t
 pub const EXTRA_SHIPPED: &[(&str, &str, &str)] = &[(
     "crates",
     "paddock-setup",
-    "paddock-setup.exe, embedded by the per-machine installers (scripts/stage-paddock-setup.mjs, ADR 0053)",
+    "paddock-setup.exe, embedded by the per-machine installers (ADR 0053)",
 )];
 
 /// The most one cargo call's output is read into.

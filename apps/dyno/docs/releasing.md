@@ -143,15 +143,15 @@ to keep its bytes:
 - **Its own version.** `paddock-setup` has the version of its crate (`crates/paddock-setup/Cargo.toml`), not the app's. `FileVersion` and the
   installer's `check-version` use it (read from the embedded file at compile time, include v5). Change the crate version only when the program's
   code or constants change; an app release alone leaves the hash as it was.
-- **Deterministic link and paths.** `build.rs` links with `/Brepro` and `/DEBUG:NONE`; `scripts/stage-paddock-setup.mjs` remaps the home folder,
+- **Deterministic link and paths.** `build.rs` links with `/Brepro` and `/DEBUG:NONE`; the bundle step (`scripts/stage-paddock-setup.mjs`, gone, last at commit `d4a3f7b985`) remaps the home folder,
   cargo home and checkout with `--remap-path-prefix` for this one build. The gate (`check-per-machine-installer.mjs`) fails a program without the
   full version resource (CompanyName, FileDescription, FileVersion, InternalName, LegalCopyright, OriginalFilename, ProductName), without the
   `asInvoker` manifest with `supportedOS`, with a different `FileVersion` than the crate's, or with a build path in it.
 - **What was measured (2026-11-08).** On a Mac with `cargo xwin` (rustc 1.99.1, cargo-xwin-xwin 0.23.1; the toolchain is the floating `stable` channel, so the hash changes
   whenever the toolchain does): the same commit built three times from clean target folders, with app versions 1.1.1, 1.2.0 and 1.3.0, gave the same
   sha256 (see the commit body of the change). One of the three was built from a second checkout path. **Not measured:** the Windows runner
-  (rust-lld via plain cargo), and equality between that build and the Mac's. Do it before the first release that relies on it: build twice with
-  `node scripts/stage-paddock-setup.mjs --app dyno` from two checkout folders and compare the printed `paddock-setup.exe sha256` lines; then fill
+  (rust-lld via plain cargo), and equality between that build and the Mac's. Do it before the first release that relies on it: build it twice
+  from two checkout folders and compare the SHA-256 of the two programs; then fill
   `released-hashes.json`.
 
 **After each tag** (once per release, from the tag's installer):

@@ -1529,14 +1529,6 @@ status = "built"
   note = "C71's own test-region function. Moves to `withoutTestItems`."
 
   [[mechanism.copy]]
-  paths = ["conformance/src/checks/C85-features-register.mjs"]
-  symbols = ["item:rustProduction"]
-  kind = "copy"
-  owner = "paddock"
-  delete_by = "v0.5.0"
-  note = "C85 `rustProduction`: its own test-item blanker. Moves to `withoutTestItems`."
-
-  [[mechanism.copy]]
   paths = ["tools/paddock-dev/src/check/c120.rs"]
   symbols = ["item:TEST_MODULE"]
   kind = "copy"

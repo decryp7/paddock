@@ -270,8 +270,8 @@ linker was 39 %). It agrees with the 2026-10-29 block below: keep Apple's linker
 
 - **Memory measure:** not measured
 - **Notes:** the failing test (`native_feel::tests::debug_windows_keep_reload_and_devtools_but_never_zoom`) asserts a
-  debug build and fails in any release profile. Analysis: [`scripts/perf/link-time/classify.py`](../../../scripts/perf/link-time/classify.py) and
-  [`disfn.sh`](../../../scripts/perf/link-time/disfn.sh); their outputs are machine-local in `/Volumes/d7sst7/dev-targets/target/link-time-tools/`.
+  debug build and fails in any release profile. Analysis: `scripts/perf/link-time/classify.py` and
+  `disfn.sh` (at commit `d4a3f7b985`); their outputs are machine-local in `/Volumes/d7sst7/dev-targets/target/link-time-tools/`.
 
 ### 2026-10-29, incremental rebuild and link time (docs/link-time)
 

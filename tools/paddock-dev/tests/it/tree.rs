@@ -1036,7 +1036,7 @@ fn graph_icons_conformance_scripts_ci_image_and_the_developer_tool_mark_what_the
     );
     assert_eq!(run(&["crates/paddock-cli/src/lib.rs"])["paddockDev"], true);
     assert_eq!(run(&[".cargo/config.toml"])["paddockDev"], true, "global inputs reach it");
-    assert_eq!(run(&["tools/bootstrap.sh"])["paddockDev"], false);
+    assert_eq!(run(&["tools/mac-runner-move.sh"])["paddockDev"], false);
 }
 
 #[test]
