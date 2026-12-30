@@ -12,7 +12,6 @@ use crate::args::{Options, UsageError};
 use crate::exit::Exit;
 use crate::{BAKED, selftest};
 use apply::{Built, Handed, Stopped};
-use paddock_proc::self_test;
 use paddock_service::privileged::files::FileKind;
 use paddock_service::privileged::trust::verify_chain;
 use paddock_service::privileged::trust_real::RealTrust;
@@ -33,9 +32,7 @@ pub fn of_root(path: &Path, kind: FileKind) -> Result<(), String> {
 /// What the program was asked to do.
 #[derive(Debug, PartialEq, Eq)]
 enum Asked {
-    /// Whether it starts, as the bundler asks every program of a package.
-    Starts,
-    /// What was built into it.
+    /// What was built into it, as the bundler asks it.
     SelfTest,
     Apply(Handed),
 }
@@ -44,7 +41,6 @@ fn parse(args: &[String], caller: u32) -> Result<Asked, UsageError> {
     let (name, rest) = args.split_first().ok_or(UsageError::NoCommand)?;
     let mut options = Options::collect(rest)?;
     let asked = match name.as_str() {
-        self_test::FLAG => Asked::Starts,
         "self-test" => Asked::SelfTest,
         "apply-update" => {
             let file = PathBuf::from(options.required("--file")?);
@@ -87,14 +83,6 @@ pub fn main(args: &[String]) -> i32 {
         .and_then(|caller| parse(args, caller).map_err(|why| why.to_string()));
     let handed = match asked {
         Ok(Asked::Apply(handed)) => handed,
-        Ok(Asked::Starts) => {
-            return self_test::run(
-                "paddock-setup",
-                crate::PROGRAM_VERSION,
-                &[],
-                &mut std::io::stdout(),
-            );
-        }
         Ok(Asked::SelfTest) => {
             for line in selftest::report(&BAKED, crate::STOP_ALL_PRESENT, crate::TEST_SEAMS_PRESENT)
             {
@@ -167,13 +155,12 @@ mod tests {
         };
         let line = "apply-update|--file|/tmp/a b.deb|--signature|c2ln|--version|1.2.0-rc.1|--size|5|--restart";
         assert_eq!(asked(line), Ok(Asked::Apply(handed)));
-        assert_eq!(asked("--self-test"), Ok(Asked::Starts));
         assert_eq!(asked("self-test"), Ok(Asked::SelfTest));
         for wrong in [
             "",
             "guard",
             "self-test|--dir|/",
-            "--self-test|--dir|/",
+            "--self-test",
             "apply-update|--file|a.deb|--signature|c2ln|--version|1.2.0|--restart",
             "apply-update|--file|/a.deb|--signature|/a.sig|--version|1|--restart",
             "apply-update|--file|/a.deb|--signature|c2ln|--version|1.2.0|--installed|1.0.0|--restart",
@@ -186,9 +173,7 @@ mod tests {
     #[test]
     fn each_command_ends_with_its_number() {
         let code = |line: &str| main(&line.split('|').map(String::from).collect::<Vec<_>>());
-        for test in ["--self-test", "self-test"] {
-            assert_eq!(code(test), Exit::Ok.code());
-        }
+        assert_eq!(code("self-test"), Exit::Ok.code());
         assert_eq!(code("guard"), Exit::Usage.code());
         // This build has no key, so nothing is looked at.
         let line = "apply-update|--file|/a.deb|--signature|c2ln|--version|1.2.0|--restart";

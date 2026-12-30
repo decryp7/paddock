@@ -10,18 +10,29 @@ fn source() -> Source {
     Source::open(&file, SPEC.version.parse().unwrap()).unwrap()
 }
 
+/// The really built programs have neither a key nor, in `paddock-setup`, the names of the app. Once `bundle.toml` doesn't say so, each of these
+/// `places` is a fault, and nothing else is.
+fn asked_for_a_key(found: &[paddock_bundle::check::Finding], places: &[&str]) {
+    assert!(found.iter().all(|f| f.fault == paddock_bundle::check::Fault::Updates), "{found:?}");
+    for place in places {
+        assert!(found.iter().any(|f| f.place.ends_with(place)), "{place}: {found:?}");
+    }
+}
+
 /// A program that didn't know `--self-test` would open its window on the screen of whoever runs the tests. The check looks for the word in
 /// the program first.
 #[cfg(target_os = "macos")]
 #[test]
 fn the_built_program_goes_into_an_app_without_a_fault() {
     use paddock_bundle::{check, macos, stage};
-    let (source, folder) = (source(), paddock_testkit::tempdir());
+    let (mut source, folder) = (source(), paddock_testkit::tempdir());
     let app = folder.path().join(macos::folder(&source));
     let programs = Path::new(env!("CARGO_BIN_EXE_paddock-sample")).parent().unwrap();
     stage::write(&macos::items(&source).unwrap(), programs, &app).unwrap();
     macos::seal(&app, &source).unwrap();
-    assert_eq!(check::app(&app, &source, check::Purpose::Release).unwrap(), []);
+    assert_eq!(check::app(&app, &source, check::Purpose::Try).unwrap(), []);
+    source.manifest.updates = true;
+    asked_for_a_key(&check::app(&app, &source, check::Purpose::Release).unwrap(), &["paddock-sample"]);
 }
 
 /// The built programs. `paddock-setup` is the real one, so that the check sees the libraries it needs. It has no app's names and no key in it.
@@ -42,11 +53,16 @@ fn built(folder: &Path) -> std::path::PathBuf {
 #[test]
 fn the_built_program_goes_into_a_folder_without_a_fault() {
     use paddock_bundle::{stage, windows};
-    let (source, folder) = (source(), paddock_testkit::tempdir());
+    let (mut source, folder) = (source(), paddock_testkit::tempdir());
     let programs = built(folder.path());
     let package = folder.path().join("package");
     stage::write(&windows::items(&source).unwrap(), &programs, &package).unwrap();
     assert_eq!(windows::start(&package, &source).unwrap(), []);
+    source.manifest.updates = true;
+    asked_for_a_key(
+        &windows::start(&package, &source).unwrap(),
+        &["paddock-sample.exe", "paddock-setup.exe"],
+    );
 }
 
 /// One `bundle.toml` serves every system. `paddock-setup` installs updates where that needs an administrator, and the bundler brings it
@@ -116,16 +132,23 @@ fn the_packages_for_linux_bring_or_name_every_library() {
     use paddock_bundle::check::Purpose;
     use paddock_bundle::{appimage, deb, stage};
 
-    let (source, folder) = (source(), paddock_testkit::tempdir());
+    let (mut source, folder) = (source(), paddock_testkit::tempdir());
     let programs = &built(folder.path());
     let place = |name: &str| folder.path().join(name);
 
     stage::write(&deb::items(&source).unwrap(), programs, &place("deb")).unwrap();
     let package = deb::pack(&place("deb"), &source, folder.path()).unwrap();
-    let mut found = deb::check(&package, &source, Purpose::Release, &place("unpacked")).unwrap();
+    let mut found = deb::check(&package, &source, Purpose::Try, &place("unpacked")).unwrap();
     stage::write(&appimage::items(&source).unwrap(), programs, &place("appimage")).unwrap();
     appimage::prepare(&place("appimage"), &source).unwrap();
     found.extend(appimage::folder(&place("appimage"), &source).unwrap());
     let found: Vec<String> = found.iter().map(ToString::to_string).collect();
     assert!(found.is_empty(), "{}", found.join("\n"));
+
+    source.manifest.updates = true;
+    let package = std::fs::copy(&package, place(&deb::file_name(&source)))
+        .map(|_| place(&deb::file_name(&source)))
+        .unwrap();
+    let found = deb::check(&package, &source, Purpose::Release, &place("again")).unwrap();
+    asked_for_a_key(&found, &["paddock-sample", "paddock-setup"]);
 }

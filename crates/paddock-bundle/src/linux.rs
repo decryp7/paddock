@@ -417,13 +417,14 @@ fn elsewhere(needs: &BTreeMap<String, Needs>, oldest: Glibc) -> Vec<Finding> {
 /// system can bring, and says which of them it may not count on, and why.
 pub(crate) fn programs(
     found: &mut Vec<Finding>,
-    linux: &Linux,
+    source: &Source,
     items: &[Item],
     folder: &Path,
     needs: &BTreeMap<String, Needs>,
     outside: impl Fn(&BTreeSet<String>) -> Result<BTreeMap<String, String>, BundleError>,
 ) -> Result<(), BundleError> {
-    found.extend(elsewhere(needs, linux.glibc));
+    let manifest = &source.manifest;
+    found.extend(elsewhere(needs, of(manifest)?.glibc));
     let programs: Vec<String> = items
         .iter()
         .filter(|item| matches!(item.content, Content::Program(_)))
@@ -449,7 +450,7 @@ pub(crate) fn programs(
     let programs: Vec<_> = programs
         .filter_map(|place| Some((there.get(&place)?.as_path(), place)))
         .collect();
-    start_all(found, &programs)
+    start_all(found, manifest, &programs)
 }
 
 /// The name of one of the app's own kinds of file for the system.
@@ -480,8 +481,14 @@ fn desktop_entry(manifest: &Manifest, linux: &Linux) -> String {
                 .map(|link| format!("x-scheme-handler/{link}")),
         )
         .collect();
-    // With `%U` the app gets links and files, without it nothing: one that opens neither isn't offered for a file.
-    let given = if types.is_empty() { "" } else { " %U" };
+    // `%F` gives files as paths, and `%U` addresses as well: some desktops then hand over a file on another computer as `smb://...`.
+    // An app without a kind of file or link gets nothing, so it isn't offered for a file.
+    let link = |kind: &String| kind.starts_with("x-scheme-handler/");
+    let given = match types.as_slice() {
+        [] => "",
+        some if some.iter().any(link) => " %U",
+        _ => " %F",
+    };
     let mut entry = format!(
         "[Desktop Entry]\nType=Application\nVersion=1.5\nName={}\nComment={}\nExec={}{given}\nIcon={}\nCategories={category}\nTerminal=false\n",
         escaped(&manifest.name),
@@ -584,6 +591,35 @@ conflicts = ["old-sample"]
         ] {
             assert!(types.contains(part), "{part} is not in\n{types}");
         }
+    }
+
+    /// A file on another computer comes as a path only with `%F`: with `%U` the desktop may hand over its address.
+    #[test]
+    fn an_app_gets_addresses_only_when_it_has_links_of_its_own() {
+        let links = "links = [\"paddock-sample\"]\n";
+        let mime = "mime_types = [\"text/plain\"]\n";
+        let files = &TEXT[TEXT.find("[[file_types]]").unwrap()..TEXT.find("[macos]").unwrap()];
+        for (without, given) in [
+            (&[][..], " %U"),
+            (&[files, mime], " %U"),
+            (&[links], " %F"),
+            (&[links, mime], " %F"),
+            (&[links, files], " %F"),
+            (&[links, files, mime], ""),
+        ] {
+            let text = without
+                .iter()
+                .fold(TEXT.to_string(), |text, part| text.replacen(part, "", 1));
+            let manifest = Manifest::parse(&text).unwrap();
+            let entry = desktop_entry(&manifest, manifest.linux.as_ref().unwrap());
+            let line = format!("\nExec=paddock-sample{given}\n");
+            assert!(entry.contains(&line), "{given:?} is not in\n{entry}");
+        }
+        // A link that is everybody's.
+        let text = TEXT.replace("text/plain", "x-scheme-handler/mailto");
+        let manifest = Manifest::parse(&text.replacen(links, "", 1)).unwrap();
+        let entry = desktop_entry(&manifest, manifest.linux.as_ref().unwrap());
+        assert!(entry.contains("Exec=paddock-sample %U\n"), "{entry}");
     }
 
     #[test]

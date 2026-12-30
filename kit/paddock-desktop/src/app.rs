@@ -4,14 +4,17 @@
 //! says whether the last run ended well (`paddock-startup`).
 
 use crate::crash;
+use crate::ending::{self, Stores};
 use crate::frame::{Frame, window_options};
 use crate::instance::{Asked, Claim, First, claim};
 use crate::login;
+use crate::not_opened;
 use crate::system::{self, System};
 use crate::tray;
+use crate::updates::Published;
 use crate::windows::{self, Showing};
 use futures::StreamExt;
-use futures::channel::mpsc::unbounded;
+use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::button::{Button, Kind};
 use gpui::select::selectable;
 use gpui::text::t;
@@ -21,15 +24,16 @@ use gpui::{
 };
 use paddock_env::{AppDirs, AppId};
 use paddock_log::{LogConfig, LogHandle, Logging};
-use paddock_startup::lifecycle::{InstanceScope, Lifecycle, Start};
-use paddock_window::launch::{LaunchArgs, existing, parse_args, parse_link, wants_single_instance};
+use paddock_setup::selftest;
+use paddock_startup::lifecycle::{InstanceScope, Lifecycle, PreviousRun, Start};
+use paddock_window::launch::{DeepLink, LaunchArgs, NotOpened, parse_address, parse_args, parse_link, real, wants_single_instance};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
 pub use paddock_startup::lifecycle;
 pub use paddock_startup::safe_mode::Mode;
-pub use paddock_window::launch::OpenRequest;
 
 /// How long a start waits for a program that is just starting or ending.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -50,13 +54,33 @@ pub struct Spec {
     pub accent: Accent,
     /// What its links begin with, without `://`.
     pub schemes: &'static [&'static str],
+    /// Where its updates come from. Without that it never updates itself, and only a package to try may be so.
+    pub updates: Option<Published>,
 }
 
-/// Files and links to open.
+/// What to open.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpenRequest {
+    /// Every path is there and complete.
+    pub paths: Vec<PathBuf>,
+    /// Links of the program's own.
+    pub links: Vec<DeepLink>,
+}
+
+impl OpenRequest {
+    /// Whether there is nothing to open.
+    pub fn is_empty(&self) -> bool {
+        self.paths.is_empty() && self.links.is_empty()
+    }
+}
+
+/// What a start asks for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Open {
-    /// What to open. Every path is there and complete.
+    /// The files and links.
     pub what: OpenRequest,
+    /// What can't be opened. The kit tells the person by itself.
+    pub not_opened: Vec<NotOpened>,
     /// In a window of its own.
     pub new_window: bool,
     /// Without a window, only with the icon: the start at login.
@@ -65,32 +89,48 @@ pub struct Open {
 
 impl Open {
     fn of(args: LaunchArgs) -> Self {
-        Self {
-            what: OpenRequest {
-                paths: existing(&args.paths),
-                links: args.links,
-            },
+        let mut open = Self {
+            not_opened: args.not_opened,
             new_window: args.new_window,
             hidden: args.hidden,
-        }
+            ..Self::default()
+        };
+        open.what.links = args.links;
+        open.look_for(&args.paths);
+        open
     }
 
-    /// What macOS gives a running program: links of its own, and files as `file:` links.
+    /// What macOS gives a running program: links of its own, and files as addresses.
     fn of_urls(urls: &[String], schemes: &[&str]) -> Self {
-        let file = |url: &String| url::Url::parse(url).ok().filter(|u| u.scheme() == "file")?.to_file_path().ok();
-        let paths: Vec<PathBuf> = urls.iter().filter_map(file).collect();
-        Self {
-            what: OpenRequest {
-                paths: existing(&paths),
-                links: urls.iter().filter_map(|u| parse_link(u, schemes)).collect(),
-            },
-            ..Self::default()
+        let mut open = Self::default();
+        let mut paths = Vec::new();
+        for url in urls {
+            match parse_link(url, schemes) {
+                Some(link) => open.what.links.push(link),
+                None => match parse_address(url, schemes) {
+                    Some(Ok(path)) => paths.push(path),
+                    Some(Err(not)) => open.not_opened.push(not),
+                    None => log::warn!("the system told of something that is no address"),
+                },
+            }
+        }
+        open.look_for(&paths);
+        open
+    }
+
+    fn look_for(&mut self, paths: &[PathBuf]) {
+        for path in real(paths) {
+            match path {
+                Ok(path) => self.what.paths.push(path),
+                Err(not) => self.not_opened.push(not),
+            }
         }
     }
 
     fn add(&mut self, later: Self) {
         self.what.paths.extend(later.what.paths);
         self.what.links.extend(later.what.links);
+        self.not_opened.extend(later.not_opened);
     }
 
     /// A second start at login asks for nothing: the program runs.
@@ -117,8 +157,9 @@ pub struct Program {
     pub dirs: AppDirs,
     /// What it was started with.
     pub open: Open,
-    /// How the last run ended, and the mark of this one.
-    pub life: Lifecycle,
+    /// How the last run ended, and the mark of this one. No app ends it: at the end of the program the mark goes only through
+    /// [`Program::is_done`], which waits no longer than the end may. [`Program::go_on_safely`] also ends it, at a start.
+    life: Arc<Lifecycle>,
     /// Its log. Only a program started with [`run`] has one.
     pub log: Option<LogHandle>,
     /// The file that a restart starts, when the system has to be told.
@@ -136,14 +177,26 @@ impl Program {
 
     /// Whether this run is in safe mode. Then it may stand beside a normal one.
     pub fn is_safe(cx: &App) -> bool {
-        Self::get(cx).is_some_and(|p| p.life.mode() == Mode::Safe)
+        Self::get(cx).is_some_and(|p| p.mode() == Mode::Safe)
     }
 
-    /// The run has come to its end: what follows is no crash.
-    pub(crate) fn is_done(cx: &mut App) {
-        if let Some(program) = Self::get(cx) {
-            program.life.end();
-        }
+    /// The mode of this run.
+    pub fn mode(&self) -> Mode {
+        self.life.mode()
+    }
+
+    /// How the last run ended, as far as it can be known.
+    pub fn previous_run(&self) -> PreviousRun {
+        self.life.previous_run()
+    }
+
+    /// The run has come to its end: once this is stored, what follows is no crash. When the disk doesn't answer, the mark stays, and the next
+    /// start can't know why. It asks nobody then: it does so only after a fault that is on record.
+    pub(crate) fn is_done(cx: &mut App) -> Vec<Stores> {
+        let life = Self::get(cx).map(|p| p.life.clone());
+        life.map(|life| Stores::by("running mark", move || life.end(), cx))
+            .into_iter()
+            .collect()
     }
 
     /// The folder for what the program remembers. None in safe mode, which begins as if nothing was remembered, and none in a test.
@@ -188,7 +241,7 @@ impl Program {
 
     /// Whether the last run stopped because of a fault that is on record, and nobody has said yet how to go on. The value says whether safe mode
     /// may help. A start at login asks nobody: the program goes on as usual.
-    pub(crate) fn asks_after_crash(&self) -> Option<bool> {
+    pub fn asks_after_crash(&self) -> Option<bool> {
         let unclean = self.life.report(true).unclean.filter(|_| !self.open.hidden)?;
         unclean.crash.map(|_| unclean.offers.safe_mode)
     }
@@ -203,7 +256,7 @@ impl Program {
     }
 
     pub(crate) fn go_on_as_usual(self) -> Self {
-        // The kit restores the windows by itself, and a program that keeps a session of its own reads it from `life`.
+        // The kit restores the windows by itself.
         drop(self.life.restore("main"));
         self
     }
@@ -242,17 +295,22 @@ impl Program {
             cx.set_restart_path(file);
         }
         let first = self.first.take();
+        let first_asked = self.open.not_opened.clone();
         cx.set_global(self);
         let (told, mut held) = first.map(|First { told, held }| (told, held)).unzip();
         cx.on_app_quit(move |cx| {
             // The mark goes first: whoever starts once the place is free would take it for a crash.
-            cx.global::<Self>().life.end();
-            drop(held.take());
+            let done = Self::is_done(cx);
+            // One that is late may take the mark of whoever starts next: the place stays held until the process is gone.
+            if ending::store_now(done, cx) {
+                drop(held.take());
+            }
             async {}
         })
         .detach();
         let started = start(cx);
         if let Ok(showing) = &started {
+            not_opened::tell(&first_asked, cx);
             crash::close_after(showing.clone(), cx);
         }
         let failure = started.as_ref().err().map(|e| SharedString::from(format!("{e:#}")));
@@ -263,7 +321,10 @@ impl Program {
                     cx.update(|cx| match &failure {
                         Some(why) => failed(&spec, why.clone(), cx),
                         None if asked.is_nothing() => {}
-                        None => open(asked, cx),
+                        None => {
+                            not_opened::tell(&asked.not_opened, cx);
+                            open(asked, cx);
+                        }
                     });
                 }
             })
@@ -322,6 +383,19 @@ pub async fn go_on(
     }
 }
 
+/// Says that the program starts and where its updates come from. The bundler reads this from the finished program. A key that can't be read
+/// fails it.
+fn self_test(spec: &Spec, out: &mut dyn std::io::Write) -> i32 {
+    let updates = selftest::of_app(spec.updates);
+    let said = updates.clone().map(drop);
+    let check = paddock_proc::self_test::Check::new("update key", move || said.clone());
+    let code = paddock_proc::self_test::run(spec.id, spec.version, &[check], out);
+    match updates.map(|lines| write!(out, "{lines}")) {
+        Ok(Ok(())) => code,
+        _ => 1,
+    }
+}
+
 /// Runs the program until it ends. `start` shows its first window, or none when [`Program::starts_hidden`]; [`Program::get`] knows what it
 /// was started with. `open` shows what a later start or the system asks for: with nothing in it, the main window.
 #[expect(clippy::disallowed_methods, reason = "this is the one place that starts a program")]
@@ -337,7 +411,7 @@ pub fn run(
         .nth(1)
         .is_some_and(|first| first == paddock_proc::self_test::FLAG)
     {
-        let code = paddock_proc::self_test::run(spec.id, spec.version, &[], &mut std::io::stdout());
+        let code = self_test(&spec, &mut std::io::stdout());
         return if code == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE };
     }
     let begun = match begin(&spec) {
@@ -355,7 +429,7 @@ pub fn run(
     }
     let app = gpui::application().with_assets(assets);
     app.on_reopen(tray::reopen);
-    let (tell, mut told) = unbounded();
+    let (tell, told) = unbounded();
     app.on_open_urls(move |urls| {
         // Nobody listens only when the program ends.
         let _ = tell.unbounded_send(urls);
@@ -378,27 +452,35 @@ pub fn run(
                 cx.update(windows::quit);
                 return;
             }
-            while let Some(urls) = told.next().await {
-                let asked = cx
-                    .background_executor()
-                    .spawn(async move { Open::of_urls(&urls, spec.schemes) })
-                    .await;
-                cx.update(|cx| open(asked, cx));
-            }
+            open_urls(told, spec, open, cx).await;
         })
         .detach();
     });
     ExitCode::SUCCESS
 }
 
-fn begin_life(spec: &Spec, dirs: &AppDirs, mode: Mode, alone: bool) -> Lifecycle {
-    Lifecycle::begin(Start {
+/// Opens what macOS tells a running program to open, as long as it tells something.
+pub async fn open_urls(mut told: UnboundedReceiver<Vec<String>>, spec: Spec, open: impl Fn(Open, &mut App), cx: &AsyncApp) {
+    while let Some(urls) = told.next().await {
+        let asked = cx
+            .background_executor()
+            .spawn(async move { Open::of_urls(&urls, spec.schemes) })
+            .await;
+        cx.update(|cx| {
+            not_opened::tell(&asked.not_opened, cx);
+            open(asked, cx);
+        });
+    }
+}
+
+fn begin_life(spec: &Spec, dirs: &AppDirs, mode: Mode, alone: bool) -> Arc<Lifecycle> {
+    Arc::new(Lifecycle::begin(Start {
         data_dir: dirs.data(),
         process: PROCESS,
         mode,
         scope: InstanceScope::of(alone),
         app_version: spec.version,
-    })
+    }))
 }
 
 /// From now on this process writes its log into these folders, and a fault that stops it leaves a record there. Only one log can run.
@@ -468,6 +550,75 @@ impl Render for Failed {
 #[expect(clippy::unwrap_used, reason = "a test ends at its first fault")]
 mod tests {
     use super::*;
+    use paddock_window::launch::WhyNot;
+
+    /// A public key. Nobody has the other half.
+    const KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA4MDcwNjA1MDQwMzAyMDEKUldRQkFnTUVCUVlIQ0FjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gK";
+
+    #[test]
+    fn the_self_test_says_where_updates_come_from_or_why_it_can_not() {
+        let says = |key| {
+            let updates = Published::new("net.example.test", key, "https://test.test/latest.json");
+            let spec = Spec {
+                id: "test",
+                name: "Test",
+                version: "1.0.0",
+                accent: Accent::GRAPHITE,
+                schemes: &[],
+                updates,
+            };
+            let mut out = Vec::new();
+            let code = self_test(&spec, &mut out);
+            (code, String::from_utf8(out).unwrap(), updates)
+        };
+        for key in [None, Some(KEY)] {
+            let (code, said, updates) = says(key);
+            assert_eq!(code, 0);
+            assert!(said.contains("ok executable\n"), "{said}");
+            assert!(said.ends_with(&selftest::of_app(updates).unwrap()), "{said}");
+        }
+        let (code, damaged, _) = says(Some("garbage"));
+        assert_eq!(code, 1);
+        assert!(
+            damaged.contains("FAIL update key: ") && !damaged.contains("key_fingerprint"),
+            "{damaged}"
+        );
+    }
+
+    /// The updater works with what the self-test says.
+    #[test]
+    fn the_updater_gets_everything_from_the_spec() {
+        let from = "https://test.test/latest.json";
+        let spec = |key| Spec {
+            id: "test",
+            name: "Test",
+            version: "1.0.0",
+            accent: Accent::GRAPHITE,
+            schemes: &[],
+            updates: Published::new("net.example.test", key, from),
+        };
+        let config = |key| crate::updates::config(&spec(key), "fetched".into());
+        let (facts, _) = config(Some(KEY)).unwrap().parts();
+        assert!(facts.key.is_some());
+        let address: Vec<_> = facts.channels.iter().map(|c| c.endpoint.as_str()).collect();
+        assert_eq!(address, [from]);
+        assert_eq!(
+            (facts.current_version.as_str(), facts.download_dir.to_str()),
+            ("1.0.0", Some("fetched"))
+        );
+        let (facts, _) = config(None).unwrap().parts();
+        assert!(facts.key.is_none() && facts.channels.is_empty());
+        assert!(config(Some("garbage")).is_err());
+
+        // paddock-setup signals under the id from bundle.toml, not under the program's short name.
+        let mut asked = String::new();
+        let installs = |_: &mut _, id: &str| {
+            asked = id.into();
+            paddock_updater::Installs::OnlyTells
+        };
+        crate::updates::config_by(&spec(Some(KEY)), "fetched".into(), installs).unwrap();
+        assert_eq!(asked, "net.example.test");
+    }
 
     /// Over ssh, for example. The next start at the screen must still ask how to go on after a fault.
     #[test]
@@ -479,6 +630,7 @@ mod tests {
             version: "1.0.0",
             accent: Accent::GRAPHITE,
             schemes: &[],
+            updates: None,
         };
         let app = AppId::new(spec.id, spec.name).unwrap();
         let vars = paddock_env::MapVars::new().with("TEST_HOME", home.path());
@@ -522,10 +674,12 @@ mod tests {
             "no link".into(),
         ];
         let open = Open::of_urls(&urls, &["sample"]);
-        assert_eq!(open.what.paths, existing(&[file]));
+        assert_eq!(open.what.paths, real(&[file]).flatten().collect::<Vec<_>>());
         assert_eq!(open.what.paths.len(), 1);
         let links: Vec<_> = open.what.links.iter().map(|l| (l.host.as_str(), l.path.as_str())).collect();
         assert_eq!(links, [("open", "/llama")]);
+        let not: Vec<_> = open.not_opened.iter().map(|n| (n.name.as_deref(), n.why)).collect();
+        assert_eq!(not, [(Some("example.com"), WhyNot::Elsewhere), (Some("gone.md"), WhyNot::Missing)]);
         assert!(!open.new_window && !open.hidden);
     }
 }

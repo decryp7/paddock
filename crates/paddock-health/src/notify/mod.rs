@@ -18,6 +18,7 @@ pub mod health;
 pub mod os;
 pub mod persist;
 pub mod window;
+mod words;
 mod writer;
 
 use crate::Clock;
@@ -31,6 +32,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use writer::Debounced;
+
+pub use words::Words;
 
 /// An OS notification clicked (the app focused) within this time opens its message.
 pub const OPEN_WITHIN_MS: i64 = 120_000;

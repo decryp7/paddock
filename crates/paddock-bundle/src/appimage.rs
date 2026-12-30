@@ -3,7 +3,7 @@
 //! It consists of a small program, the runtime, and the packed files of the app. The AppImage project's own tool puts both together. The
 //! tool, the runtime and the runtime's sources are pinned here by their hashes; nothing is taken from the net.
 
-use crate::check::{Fault, Finding, Purpose, failed_self_test, purpose_fits, tree};
+use crate::check::{Fault, Finding, Purpose, made_self_test, purpose_fits, tree};
 use crate::linux::{self, Linux, desktop_file, home, make_links, of, open_folders, take_links};
 use crate::stage::{BundleError, Content, Item, Source, set_rights, unread, unwritten};
 use paddock_proc::{Limits, Outcome, command, run_bounded, self_test};
@@ -200,7 +200,7 @@ exec "$app" "$@"
 
 /// The file's name, such as `Paddock Sample_1.2.0_amd64.AppImage`.
 pub fn file_name(source: &Source) -> String {
-    Packaging::AppImage.file_name(&source.manifest.name, &source.version)
+    Packaging::AppImage.file_name(&source.manifest.package_name(), &source.version)
 }
 
 /// What the runtime and the tool look for at the top, beside the file that starts: the entry and the icon. Each is a link: where it lies and
@@ -345,7 +345,10 @@ fn own_start(image: &Path, name: &str) -> Result<Option<Finding>, BundleError> {
     asked.arg(self_test::FLAG).env(UNPACKED, "1");
     let out = run_bounded(asked, Limits::hang_guarded())
         .map_err(|e| BundleError::Refused(format!("The AppImage could not be started: {e}")))?;
-    Ok(failed_self_test(&out).map(|what| Finding::new(Fault::Start, name, what)))
+    let made = made_self_test(&out, |line| line == "ok executable");
+    Ok(made
+        .err()
+        .map(|what| Finding::new(Fault::Start, name, what)))
 }
 
 /// Makes `folder`, which holds the [`items`], ready to be packed.
@@ -371,7 +374,7 @@ pub fn folder(folder: &Path, source: &Source) -> Result<Vec<Finding>, BundleErro
     found.extend(linux::icon_faults(&items));
     linux::programs(
         &mut found,
-        of(&source.manifest)?,
+        source,
         &items,
         folder,
         &linux::needs(folder)?,

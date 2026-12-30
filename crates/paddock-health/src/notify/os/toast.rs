@@ -3,6 +3,7 @@
 //! the toast never carries more than the message does, and the OS hands back only the message's id and which button, so
 //! what a click does is read from the centre's message again, never from the OS's payload.
 
+use crate::notify::Words;
 use crate::notify::centre::{MAX_KEY, Notice, NoticeAction, NoticeId, one_line};
 use std::collections::HashMap;
 
@@ -68,9 +69,9 @@ pub struct OsToast {
     /// The message's cause key.
     pub cause: String,
     /// The title (with a count when the message happened more than once).
-    pub title: String,
+    pub title: Words,
     /// The body.
-    pub body: String,
+    pub body: Words,
     /// Buttons, in the message's order.
     pub buttons: Vec<ToastButton>,
 }
@@ -130,11 +131,11 @@ pub fn toast_for(notice: &Notice, labels: &ActionLabels) -> OsToast {
     let title = if notice.count > 1 {
         format!(
             "{} ({})",
-            one_line(&notice.title, MAX_TOAST_TITLE.saturating_sub(8)),
+            one_line(notice.title.shown(), MAX_TOAST_TITLE.saturating_sub(8)),
             notice.count
         )
     } else {
-        one_line(&notice.title, MAX_TOAST_TITLE)
+        one_line(notice.title.shown(), MAX_TOAST_TITLE)
     };
     let buttons = [Slot::Primary, Slot::Secondary, Slot::Tertiary]
         .into_iter()
@@ -149,8 +150,8 @@ pub fn toast_for(notice: &Notice, labels: &ActionLabels) -> OsToast {
     OsToast {
         notice: notice.id,
         cause: notice.cause.clone(),
-        title,
-        body: one_line(&notice.body, MAX_TOAST_BODY),
+        title: title.into(),
+        body: one_line(notice.body.shown(), MAX_TOAST_BODY).into(),
         buttons,
     }
 }

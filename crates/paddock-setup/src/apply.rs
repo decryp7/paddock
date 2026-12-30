@@ -904,4 +904,105 @@ mod tests {
             "{log:?}"
         );
     }
+
+    /// The administrator's part of a package for Linux, with this update. Nothing is installed: the system's programs are played.
+    #[cfg(unix)]
+    fn on_linux(comment: &str, installed: &Version) -> Result<(), Refusal> {
+        use crate::linux::apply::{Built, Handed, Stopped, apply};
+        use paddock_updater::rules::Inside;
+        use paddock_updater::signing::SigningKey;
+        use std::os::unix::fs::MetadataExt;
+        use std::path::Path;
+
+        struct System(Version);
+        impl crate::linux::packages::Packages for System {
+            fn owner(&mut self, _: &Path) -> Result<String, String> {
+                Ok("dyno".into())
+            }
+            fn installed(&mut self, _: &str) -> Result<Version, String> {
+                Ok(self.0.clone())
+            }
+            fn inside(&mut self, _: &Path) -> Result<Inside, String> {
+                Ok(Inside {
+                    known_as: "dyno".into(),
+                    version: "1.2.0".into(),
+                })
+            }
+            fn install(&mut self, _: &Path) -> Result<(), Stopped> {
+                self.0 = req().version;
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("download");
+        std::fs::write(&file, "new").unwrap();
+        let key = SigningKey::generate().unwrap();
+        let handed = Handed {
+            caller: std::fs::metadata(&file).unwrap().uid(),
+            file,
+            signature: key.sign(b"new", comment),
+            version: req().version,
+            size: Some(3),
+        };
+        let built = Built {
+            product: req().product,
+            key: paddock_updater::UpdateKey::parse(&key.public_text()).unwrap(),
+        };
+        let mut system = System(installed.clone());
+        let program = Path::new("/usr/lib/Dyno/paddock-setup");
+        let done = apply(
+            &handed,
+            &built,
+            program,
+            dir.path(),
+            &|_| Ok(()),
+            &mut system,
+        );
+        assert_eq!(
+            system.0 == req().version,
+            done.is_ok() || *installed == req().version
+        );
+        done.map_err(|stopped| stopped.refusal)
+    }
+
+    /// One table for both administrator's parts. Version 1.2.0 of Dyno is announced; `{own}` is the ending of the system's own package,
+    /// `{other}` that of the other system.
+    #[test]
+    fn the_rules_are_the_same_on_windows_and_linux() {
+        use Refusal::{NotNewer, SignatureInvalid, WrongProduct};
+        for (file, signed, installed, answer) in [
+            ("Dyno_1.2.0{own}", "1.2.0", "1.1.0", Ok(())),
+            ("Dyno_1.2.0{own}", "1.2.0", "1.2.0", Err(NotNewer)),
+            ("Dyno_1.2.0{own}", "1.2.0", "2.0.0", Err(NotNewer)),
+            ("Dyno_1.2.0{own}", "1.2.0", "1.2.0-rc.1", Err(NotNewer)),
+            ("Dyno_1.2.0{other}", "1.2.0", "1.1.0", Err(WrongProduct)),
+            ("Dyno_1.1.5{own}", "1.2.0", "1.1.0", Err(WrongProduct)),
+            ("Dyno_Pro_1.2.0{own}", "1.2.0", "1.1.0", Err(WrongProduct)),
+            ("Spotter_1.2.0{own}", "1.2.0", "1.1.0", Err(WrongProduct)),
+            ("Dyno_1.2.0{own}", "1.3.0", "1.1.0", Err(SignatureInvalid)),
+            // The first reason counts.
+            ("Spotter_1.2.0{own}", "1.2.0", "2.0.0", Err(WrongProduct)),
+        ] {
+            let case = format!("{file}, signed as {signed}, over {installed}");
+            let installed = Version::parse(installed).unwrap();
+            let comment = |own: &str, other: &str| {
+                let file = file.replace("{own}", own).replace("{other}", other);
+                paddock_updater::signing::comment(&file, signed)
+            };
+            let (windows, linux) = ("_x64-setup.exe", "_amd64.deb");
+            let mut port = Fake {
+                installed: Some(installed.clone()),
+                comment: comment(windows, linux),
+                ..Fake::ok()
+            };
+            assert_eq!(go(&mut port).0, answer, "Windows: {case}");
+            #[cfg(unix)]
+            assert_eq!(
+                on_linux(&comment(linux, windows), &installed),
+                answer,
+                "Linux: {case}"
+            );
+        }
+    }
 }

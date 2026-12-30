@@ -17,13 +17,14 @@ use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::notices::{self, FakeClock, FakeToaster, List, Program};
 use paddock_desktop::system::{self, Seen};
 use paddock_desktop::tray::{self, Event, Memory, Place, Rect};
-use paddock_desktop::{crash, login, removal, report, settings, updates, windows};
+use paddock_desktop::{crash, layout, login, removal, report, settings, updates, windows};
 use paddock_sample::{Charts, Main, Page, Tables, Workbench, workbench};
 use serde_json::json;
 use std::cell::OnceCell;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 mod board;
 
@@ -48,6 +49,10 @@ fn main() {
             (
                 "the_question_after_a_crash_looks_as_stored",
                 the_question_after_a_crash_looks_as_stored,
+            ),
+            (
+                "the_question_when_the_disk_does_not_answer_looks_as_stored",
+                the_question_when_the_disk_does_not_answer_looks_as_stored,
             ),
             ("about_and_the_news_look_as_stored", about_and_the_news_look_as_stored),
             ("the_messages_look_as_stored", the_messages_look_as_stored),
@@ -350,6 +355,32 @@ fn the_question_after_a_crash_looks_as_stored() -> Result<(), NotMeasured> {
         let window = studio.update(|cx| windows::get(crash::NAME, cx)).unwrap();
         studio.picture(window)?;
         is_as_stored(&format!("after-crash{end}"), &studio.picture(window)?)?;
+    }
+    Ok(())
+}
+
+/// The program shall end, and what changed can't be stored.
+fn the_question_when_the_disk_does_not_answer_looks_as_stored() -> Result<(), NotMeasured> {
+    for (end, scheme) in [("", Scheme::Dark), ("-light", Scheme::Light)] {
+        let look = Look {
+            scheme,
+            ..Look::new(Accent::GRAPHITE)
+        };
+        let mut studio = Studio::new(look, gpui::assets::Assets);
+        studio.update(|cx| layout::start_with(None, cx));
+        let main = studio.open(1000.0, 640.0, |window, cx| cx.new(|cx| Page::new(window, cx)));
+        studio.update(|cx| {
+            windows::pretend_stuck("layout", cx);
+            windows::end(cx, |_| {});
+        });
+        let clock = studio.update(|cx| cx.background_executor().clone());
+        clock.advance_clock(Duration::from_secs(10));
+        clock.run_until_parked();
+        let question = studio.update(|cx| blocking(main.window_id(), cx)).expect("the end asks");
+        studio.picture(question)?;
+        is_as_stored(&format!("quit-unsaved{end}"), &studio.picture(question)?)?;
+        // The program stays.
+        studio.update(|cx| windows::close_window(question, cx));
     }
     Ok(())
 }

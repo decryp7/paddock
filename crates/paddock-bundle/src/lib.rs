@@ -26,6 +26,7 @@ pub mod linux;
 pub mod macos;
 pub mod manifest;
 pub mod stage;
+pub mod updates;
 pub mod windows;
 
 pub use hashes::Hashes;

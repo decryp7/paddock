@@ -10,9 +10,15 @@ use std::sync::Arc;
 pub fn start(cx: &mut App) -> Result<()> {
     let settings = settings::open(cx);
     let removal = removal::is_needed().then(|| removal::section(crate::NAME));
-    for section in [appearance(), measuring(), storage(), updates::section(&[]), login::section()]
-        .into_iter()
-        .chain(removal)
+    for section in [
+        appearance(),
+        measuring(),
+        storage(),
+        updates::section(&updates::channels(&crate::SPEC)),
+        login::section(),
+    ]
+    .into_iter()
+    .chain(removal)
     {
         settings.register(Arc::new(section))?;
     }
