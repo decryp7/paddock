@@ -5,7 +5,7 @@ use crate::linked;
 use crate::macos;
 use crate::manifest::Manifest;
 use crate::stage::{BundleError, Content, Item, Source, files, unread};
-use paddock_codesign::{Maker, SealError, look, verify};
+use paddock_codesign::{Maker, Seal, SealError, look, verify};
 use paddock_proc::{Limits, Outcome, Output, command, run_bounded, self_test};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -71,12 +71,61 @@ pub enum Purpose {
     Try,
 }
 
+/// What only a Mac knows about a program or an app.
+pub trait Mac {
+    /// Whether the seal of the app and of everything in it holds.
+    ///
+    /// # Errors
+    /// It doesn't, or that could not be asked.
+    fn verify(&self, app: &Path) -> Result<(), SealError>;
+    /// What a seal says.
+    ///
+    /// # Errors
+    /// There is none, or it could not be read.
+    fn look(&self, path: &Path) -> Result<Seal, SealError>;
+    /// What `otool -l` prints about a program.
+    ///
+    /// # Errors
+    /// It can't read the program.
+    fn otool(&self, path: &Path) -> Result<String, BundleError>;
+}
+
+/// Apple's own tools.
+struct Apple;
+
+impl Mac for Apple {
+    fn verify(&self, app: &Path) -> Result<(), SealError> {
+        verify(app)
+    }
+
+    fn look(&self, path: &Path) -> Result<Seal, SealError> {
+        look(path)
+    }
+
+    fn otool(&self, path: &Path) -> Result<String, BundleError> {
+        otool(path)
+    }
+}
+
 /// Compares the finished `app` with what `bundle.toml` says, on a Mac, and starts each program in it with `--self-test`.
 ///
 /// # Errors
 /// There is no such app, or something could not be looked at: a file can't be read, `codesign` or `otool` doesn't run or says what we
 /// don't know. Then it is not known whether the app is good.
 pub fn app(app: &Path, source: &Source, purpose: Purpose) -> Result<Vec<Finding>, BundleError> {
+    app_by(&Apple, app, source, purpose)
+}
+
+/// [`app`], with the answers of `mac`.
+///
+/// # Errors
+/// As [`app`].
+pub fn app_by(
+    mac: &impl Mac,
+    app: &Path,
+    source: &Source,
+    purpose: Purpose,
+) -> Result<Vec<Finding>, BundleError> {
     let items = macos::items(source)?;
     let there = files(app)?;
     let mut found: Vec<Finding> = purpose_fits(&source.manifest, purpose)
@@ -99,7 +148,7 @@ pub fn app(app: &Path, source: &Source, purpose: Purpose) -> Result<Vec<Finding>
                 .map(|what| Finding::new(Fault::Icon, macos::ICON, what)),
         );
     }
-    if let Err(why) = verify(app) {
+    if let Err(why) = mac.verify(app) {
         found.push(broken("the app", why)?);
     }
     found.extend(unread_programs(&items));
@@ -116,12 +165,12 @@ pub fn app(app: &Path, source: &Source, purpose: Purpose) -> Result<Vec<Finding>
         // The seal of the main program is that of the app.
         let sealed = if name == manifest.program { app } else { path };
         found.extend(seal_problems(
-            sealed,
+            mac.look(sealed),
             &place,
             &macos::identifier(source, name),
         )?);
         let folder = place.rsplit_once('/').map_or("", |(folder, _)| folder);
-        let printed = otool(path)?;
+        let printed = mac.otool(path)?;
         let linked = linked::read(&printed)
             .map_err(|why| BundleError::Refused(format!("{place}: {why}")))?;
         let wrong = linked::problems(&linked, folder, folder, &names, manifest.macos.least_system);
@@ -254,9 +303,13 @@ fn icon_problems(bytes: &[u8]) -> Vec<String> {
     }
 }
 
-/// What is wrong with the seal at `path`.
-fn seal_problems(path: &Path, place: &str, identifier: &str) -> Result<Vec<Finding>, BundleError> {
-    let seal = match look(path) {
+/// What is wrong with the seal of the program at `place`, whose name should be `identifier`.
+fn seal_problems(
+    seal: Result<Seal, SealError>,
+    place: &str,
+    identifier: &str,
+) -> Result<Vec<Finding>, BundleError> {
+    let seal = match seal {
         Ok(seal) => seal,
         Err(why) => return Ok(vec![broken(place, why)?]),
     };
