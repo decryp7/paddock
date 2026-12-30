@@ -131,6 +131,7 @@ Commands:
   test-cache           The test-result cache (ADR 0116): `run` the nextest of a Cargo workspace with each unchanged package's pass reused, `lookup` what would be reused, or `audit` the local store. Shadow mode (report-only) until docs/test-cache.toml records two green train runs
   role                 The role of the CI run this process is in (landing, trial, main, scheduled, rule54 or other): the one reader of a run's role (`ci_runs::role`), for the workflow steps that depend on it. It prints the role, and with `GITHUB_OUTPUT` set it writes `role=<name>`
   run-page             Makes the page of one CI run, and beside it the same as a file for programs
+  board                Makes the board of the roadmap in a CI job and sends it to the job's own run
   schedule-skip        Whether a scheduled run ends early because a landing's dispatch run is queued or running (skip=true|false to GITHUB_OUTPUT). Fails open: an unreadable API lets the run proceed, with a warning
   scope                The scope line of an app's own workflow (`plan scope: {json}`, ADR 0113): what the run did and what a push to main does, which `ci verdict` compares. ci.yml's plan prints its own (`dev plan --ci`)
   reuse                Whether a push to main ends early because a full green run of the workflow, with no FLAKY test, already tested this exact commit (`reuse=true|false` and `run=<id>` to GITHUB_OUTPUT; ER-49). Fails open: anything unreadable lets the run proceed
@@ -1069,6 +1070,42 @@ Options:
   -h, --help
           Print help (see a summary with '-h')
 
+=== ci board
+Makes the board of the roadmap in a CI job and sends it to the job's own run.
+
+It runs in a checkout of the project. It sends nothing when an entry holds what looks like a secret, or when the server does not say that the repository of the run is private. With `--to <file>` it writes the page there and sends nothing.
+
+Usage: dev ci board [OPTIONS] --roadmap <FOLDER> --repo <OWNER/NAME>
+
+Options:
+      --json
+          Write exactly one JSON object to standard output (errors included)
+
+      --roadmap <FOLDER>
+          The folder of the roadmap: a checkout of its repository, with all its commits
+
+      --repo <OWNER/NAME>
+          The repository of the roadmap
+
+      --project <OWNER/NAME>
+          The project whose work the entries are
+          
+          [default: decryp7/paddock]
+
+      --also <OWNER/NAME>
+          More repositories whose main branch stands on the first lines (comma separated)
+
+      --to <FILE>
+          Write the page into this file instead of sending it
+
+      --server <SERVER>
+          The Gitea server
+          
+          [default: https://dev.decryptology.net]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
 === ci schedule-skip
 Whether a scheduled run ends early because a landing's dispatch run is queued or running (skip=true|false to GITHUB_OUTPUT). Fails open: an unreadable API lets the run proceed, with a warning
 
@@ -1951,7 +1988,7 @@ Usage: dev check secrets [OPTIONS]
 Options:
       --json           Write exactly one JSON object to standard output (errors included)
       --range <RANGE>  The commits, as `<base>..<tip>`
-      --tree           Every file in the folder, too, ignored build output included: for a clean checkout, as CI's job has one
+      --tree           Every file of the commit that is checked out, too. What is not committed is not searched
       --control        First show, on a planted value, that the search can find one
       --root <ROOT>    The repository root (default: the folder containing .git, found from the current folder)
   -h, --help           Print help
