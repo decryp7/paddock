@@ -30,7 +30,7 @@ Commands:
   overview           Writes one page for a phone, in one HTML file: what ran, which errors are still open, what waits and how long the CI of the landings took
   worktree           Agent worktrees (ADR 0083): add, claim, reassign, release, drop, list and clean. The caller's agent id is self-declared until the guard hook (RT-7) passes the real one
   sccache            The local sccache for an agent's own cargo calls: `eval "$(./dev sccache env)"` installs the pinned release when needed, starts the one local server and prints the `export` lines (RUSTC_WRAPPER and the cache settings). Warns and prints nothing when sccache cannot be used (the build then runs without it)
-  deps               The shared cache of `node_modules` and `ui/dist`: `install` and `ui` give this worktree a copy-on-write clone of a result built once per content key under `<dev-targets>/cache/npm`, or build it once
+  deps               The shared cache of `node_modules`: `install` gives this worktree a copy-on-write clone of a result built once per content key under `<dev-targets>/cache/npm`, or builds it once
   rules              The rules file: `number` gives every `NEW-<slug>` rule the next free number and rewrites its citations and checks' rule fields
   debrief            Debrief's developer chores. `test-setup` gives the worktree what the host tests need (the pinned libduckdb, the store worker and the plugins in the worktree's own build folder, and a git-ignored cargo config with `DUCKDB_LIB_DIR` and `DEBRIEF_PLUGINS`)
   disk               Disk watch and clean-up: free-space check, usage report, scan, owner records, clean
@@ -2582,13 +2582,12 @@ Options:
   -h, --help            Print help
 
 === deps
-The shared cache of `node_modules` and `ui/dist`: `install` and `ui` give this worktree a copy-on-write clone of a result built once per content key under `<dev-targets>/cache/npm`, or build it once
+The shared cache of `node_modules`: `install` gives this worktree a copy-on-write clone of a result built once per content key under `<dev-targets>/cache/npm`, or builds it once
 
 Usage: dev deps [OPTIONS] <COMMAND>
 
 Commands:
   install  `node_modules` for this lockfile, Node and platform: a copy-on-write clone from the shared cache, or `npm ci` once (then stored)
-  ui       `ui/dist` and the generated css for these sources: `install` first, then a clone from the shared cache, or `npm run build -w ui` once (then stored)
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -2598,16 +2597,6 @@ Options:
 `node_modules` for this lockfile, Node and platform: a copy-on-write clone from the shared cache, or `npm ci` once (then stored)
 
 Usage: dev deps install [OPTIONS]
-
-Options:
-      --json         Write exactly one JSON object to standard output (errors included)
-      --root <ROOT>  The worktree root (default: the repository of the current folder)
-  -h, --help         Print help
-
-=== deps ui
-`ui/dist` and the generated css for these sources: `install` first, then a clone from the shared cache, or `npm run build -w ui` once (then stored)
-
-Usage: dev deps ui [OPTIONS]
 
 Options:
       --json         Write exactly one JSON object to standard output (errors included)

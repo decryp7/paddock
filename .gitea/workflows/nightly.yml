@@ -377,11 +377,6 @@ jobs:
         env:
           ACTIONS_RUNTIME_TOKEN: ''
         run: bash scripts/ci/libduckdb-env.sh
-      # i18n:check reads the built package.
-      - name: Build the UI package
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: ./dev ci step --name "Build the UI package" --kind compile -- npm run build -w ui
       # The notices checks never install their tool (a missing one is NOT MEASURED), so the job does, at the pinned version.
       - name: cargo-about
         env:

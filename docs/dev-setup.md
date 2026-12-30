@@ -36,7 +36,7 @@ scripts/setup-dev.sh --install  # macOS: installs the missing tools, then report
 | --- | --- | --- | --- | --- |
 | Rust stable + `rustfmt`, `clippy` | every app | [rustup](https://rustup.rs) | rustup | rustup |
 | `x86_64-pc-windows-msvc` target | type-check Windows code from a Mac or Linux | `rustup target add x86_64-pc-windows-msvc` | same | n/a |
-| Node.js (each app's `app/.nvmrc`) + npm | Angular UI, scripts | nvm | nvm | nvm-windows |
+| Node.js (each app's `app/.nvmrc`) + npm | the JavaScript conformance checks, scripts | nvm | nvm | nvm-windows |
 | Tauri 2 platform dependencies | desktop shell | Xcode Command Line Tools | `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf` | MSVC Build Tools, WebView2 |
 | `sccache` | one Rust build cache shared by every checkout and worktree | `brew install sccache` | `cargo install sccache --locked` | same |
 | `cargo-nextest` | faster, isolated Rust test runs; flaky-test report | `brew install cargo-nextest` | `cargo install cargo-nextest --locked` | same |
@@ -161,24 +161,20 @@ systemd clears `/tmp` daily after 10 days without use and skips what is locked (
 
 ## Shared npm cache (`./dev deps`)
 
-`npm ci` and the `ui/dist` build are done once per content key, not once per worktree. `./dev deps install` gives the worktree its
-`node_modules` (the root's and each workspace's) and `./dev deps ui` adds `ui/dist` and the generated css: each is a copy-on-write
+`npm ci` is done once per content key, not once per worktree. `./dev deps install` gives the worktree its
+`node_modules` (the root's and each workspace's): a copy-on-write
 clone (APFS `clonefile` through `cp -c`, a reflink where the file system has one, else a plain copy) of an entry in
-`<dev-targets>/cache/npm/`, or the one build that makes the entry. A clone is a real folder of its own, never a link into the cache,
-so Angular, Vitest and Playwright resolve ordinary paths and no worktree can change another's. `./dev worktree add` makes `node_modules`
+`<dev-targets>/cache/npm/`, or the one `npm ci` that makes the entry. A clone is a real folder of its own, never a link into the cache,
+so programs resolve ordinary paths and no worktree can change another's. `./dev worktree add` makes `node_modules`
 through `./dev deps install` (the `node-modules` prerequisite of docs/prerequisites.toml: a clone on a warm cache, the one `npm ci` that fills the
-cache on a cold one, waited for under the cache's own per-key lock); `ui/dist` is made on demand by `./dev worktree ready --needs ui-dist`
-(`./dev deps ui`). A generator's NOT MEASURED line names that command, never `npm ci`.
+cache on a cold one, waited for under the cache's own per-key lock). A generator's NOT MEASURED line names `./dev worktree ready --needs <ids>`,
+never `npm ci`.
 
-- **Keys.** `node_modules`: `package-lock.json`, the Node version and the platform. `ui/dist`: the build guard's own content hashes
-  (`sourceHash` in `ui/scripts/source-hash.ts`, read from Node), the `node_modules` key and the hash of `ui/angular.json`,
-  `ui/package.json`, `ui/tsconfig.json`, `ui/scripts/` and `tsconfig/`. A changed lockfile or source is a new key (a miss), never an
-  edit of an old entry.
+- **Keys.** `package-lock.json`, the Node version and the platform. A changed lockfile is a new key (a miss), never an edit of an old entry.
 - **Owner, lock, size, eviction (ER-51).** Owner: `./dev deps` (`owner.json` in the folder). One kernel file lock per key
   (`<name>.lock`), exclusive while an entry is built and stored, shared while one is only cloned out, so two builders of one key
   build once and an entry is never read half made. An entry is made in a staging folder and renamed into place; `entry.json` records
-  its folders and file count, and an entry that fails the check is removed and rebuilt. An entry of `ui/dist` holds no stamps: a tree
-  gets them after everything else, so a copy that was stopped half way is made again. Cap 10 GiB (`PADDOCK_DEPS_CACHE_MAX_GIB`);
+  its folders and file count, and an entry that fails the check is removed and rebuilt. Cap 10 GiB (`PADDOCK_DEPS_CACHE_MAX_GIB`);
   over it, the least recently used entry (folder modification time, set on every hit) goes first, never the one just used or one
   whose lock is held. Every deletion goes through `safe_remove`.
 - **Measurements:** [docs/benchmarks.md](benchmarks.md#2026-11-26-shared-npm-and-uidist-cache-featnpm-ui-cache).

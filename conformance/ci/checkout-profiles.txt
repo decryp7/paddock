@@ -26,8 +26,6 @@ bootstrap crates
 # owned by other branches list it in their sparse set (conformance/test/kept-clone.test.mjs holds the two equal): drop it with them.
 bootstrap docs/benchmarks
 
-exclude lean ui/docs/review review contact sheets (103 MiB), written by the shared UI's browser specs until decision 938
-exclude lean ui/docs/screenshots reviewed screenshots of the shared UI (16 MiB), kept pictures of the shared UI
 exclude lean icons/archive retired icon sets (11 MiB)
 exclude lean icons/screenshots icon review sheets (14 MiB)
 exclude lean icons/alternative placeholder icon sets (12 MiB)
@@ -38,13 +36,9 @@ exclude lean apps/*/docs/design each app's design sheets
 
 # Linux jobs that keep every picture folder (ci.yml). A job not named here and not sparse is one nobody has judged yet: plan and test cache
 # (they read file versions at commits), crate and app legs on the hosts are lean through kept-clone, not through this file.
-reads conformance ui/docs/screenshots C24 (JavaScript and the Rust host) hashes every image of `screenshotDirs` and reads REVIEWED.md beside them
 reads conformance apps/*/docs/screenshots C24 reads apps/dyno/docs/screenshots (paddock.conformance.json `screenshotDirs`)
 reads tools apps/*/docs/images the svg-drift check compares the committed SVG of apps/sighter/docs/diagrams (apps/sighter/docs/images/diagrams/svg) with a fresh export
-reads paddock-dev ui/docs/screenshots the live-tree test of C24 (tests/it/check_c24.rs `live_tree_sound`) hashes the real images of `screenshotDirs`
 reads paddock-dev apps/*/docs/screenshots the same test reads apps/dyno/docs/screenshots
-reads gitleaks ui/docs/review the secret scan reads every file of the tree, pictures included
-reads gitleaks ui/docs/screenshots the secret scan reads every file of the tree, pictures included
 reads gitleaks icons/archive the secret scan reads every file of the tree, pictures included
 reads gitleaks icons/screenshots the secret scan reads every file of the tree, pictures included
 reads gitleaks icons/alternative the secret scan reads every file of the tree, pictures included
@@ -65,7 +59,6 @@ mention docs/images/src/ the program version-links.mjs, run by hand
 mention tools/paddock-dev/src/svg_drift.rs the SVG drift check names docs/images as the committed export of the two family drawings; it runs in the tools job (Linux, full checkout)
 mention tools/paddock-dev/tests/it/svg_drift.rs fixture strings of the drift check's test (the paddock-dev job, Linux)
 mention tools/paddock-dev/tests/golden/svg-drift/cases.json fixture strings recorded from the drift check (the paddock-dev job, Linux)
-mention docs/gates.toml a glob in the register's docs.exclude list; the register is read as text, the review folder itself is not needed
 mention conformance/test/kept-clone.test.mjs fixture strings of this test
 mention tools/paddock-dev/src/trailers.rs doc comment and test strings: docs/images/ is an example trailer path, nothing reads the folder
 mention tools/paddock-dev/tests/it/merge_check.rs test strings: a fixture repository of its own with a docs/images file, not the real folder

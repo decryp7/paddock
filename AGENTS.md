@@ -1,8 +1,7 @@
 # Paddock: rules for coding agents and contributors
 
 The Paddock app family in one repository (ADR [0014](docs/adr/0014-monorepo-under-paddock.md)): the shared Rust crates
-(`crates/`), the shared UI packages `@decryp7/paddock-ui` (`ui/`), the conformance and
-TypeScript presets, the family docs (`docs/`) and the apps under `apps/<app>/`. See README.md.
+(`crates/`), the conformance checks, the family docs (`docs/`) and the apps under `apps/<app>/`. See README.md.
 
 Read this file and the nearest `apps/<app>/AGENTS.md` (an app's own part: its architecture, where its logic lives, its
 own checks). Where they disagree, the rules win, then this file, then the app's.
@@ -18,16 +17,15 @@ The design principles are PRINCIPLES.md of the engineering playbook.
 ```
 crates/          shared Rust crates, one Cargo workspace (crates/Cargo.toml); paddock-slots, paddock-repo-files and
                  paddock-repo-graph are the libraries under tools/paddock-dev
-ui/              @decryp7/paddock-ui, the gallery and the demo UIs (one Angular workspace)
 apps/<app>/      one app each (debrief, dyno, pacenotes, pitcrew, pitwall, sighter, spotter), its tree
                  unchanged below its folder, its own Cargo workspace and Cargo.lock, and paddock.ci.json (its CI contract)
-conformance/ tsconfig/ lint/ icons/ templates/            shared checks, presets, the icon pipeline, templates of repository files
+conformance/ lint/ icons/ templates/            shared checks, presets, the icon pipeline, templates of repository files
 docs/            family docs: rules, lessons, ADRs, plans, research; an app's docs stay in apps/<app>/docs
 tools/paddock-dev  the Rust developer and CI tool (ADR 0022: its own Cargo workspace and lockfile; run it with `./dev`, which
                  builds or fetches the binary its inputs name)
 scripts/         family scripts
 .gitea/          ci.yml (the plan job and the per-project jobs), nightly.yml, each app's <app>.yml, the shared actions
-package.json     the one npm workspace and package-lock.json (ui, conformance)
+package.json     the one npm workspace and package-lock.json (conformance)
 ```
 
 ## Working in the monorepo
@@ -70,12 +68,12 @@ package.json     the one npm workspace and package-lock.json (ui, conformance)
   rule is one entry there with rows in `tools/paddock-dev/tests/fixtures/command-rules/samples.tsv`; code only when words are not enough (`crates/paddock-run/src/rules`). A refusal names
   its way out: take that, never a way around it.
 - **A worktree is made ready from one register (user decision 263, 2026-12-04; ADR 0134).** [docs/prerequisites.toml](docs/prerequisites.toml)
-  declares what a fresh worktree lacks (`node_modules`, the sccache wrapper, `ui/dist`, libduckdb, the Debrief test binaries, cargo-about): what each
+  declares what a fresh worktree lacks (`node_modules`, the sccache wrapper, libduckdb, the Debrief test binaries, cargo-about): what each
   provides, how to tell it is there, its setup command and its lock and owner. `./dev worktree add` makes the eager ones (`node-modules`, `sccache-config`),
   the push check makes those and what the generators its change makes due `need` before its rows, and
   `./dev worktree ready [--needs <id>,...]` makes any of them by hand, once each under one lock of the worktree. A generator's `needs` names the
   ids; its NOT MEASURED line says `./dev worktree ready --needs <ids>`. **A check never prepares anything (ER-14):** no install, download or build runs
-  inside `gen check` or a push row. npm and `ui/dist` go through `./dev deps install` and `./dev deps ui`, never a bare `npm ci`; a machine tool
+  inside `gen check` or a push row. npm goes through `./dev deps install`, never a bare `npm ci`; a machine tool
   (cargo-about) is checked and named, never installed. A new prerequisite is one entry there, not a `setup` string in a check.
   **The entry prepares, before its rows (user decision 356):** `./dev check --pre-push` makes the eager prerequisites and
   the `needs` of the generators its change makes due ready through the one function `prerequisites::before_rows::prepare`. A prerequisite it
@@ -161,13 +159,12 @@ package.json     the one npm workspace and package-lock.json (ui, conformance)
   `setup-rust` reads it in CI). Upgrading Rust is one change: bump that file, rebuild the CI image, re-capture the
   Rust-tool rows (ADR 0090) and reformat with the new rustfmt. The pinned toolchain starts without extra targets: for the
   Windows lint (`cargo xwin`) run `rustup target add x86_64-pc-windows-msvc --toolchain <the channel in the file>` once.
-- **npm.** One workspace and one `package-lock.json` at the root: `./dev deps install` (a clone of the shared, content-keyed cache, or `npm ci` once; `./dev deps ui` does the same for `ui/dist`, [docs/dev-setup.md](docs/dev-setup.md#shared-npm-cache-dev-deps)) or `npm ci` there, never in a package folder; add a
-  dependency with `npm install <pkg> -w <workspace>`. Apps use `@decryp7/paddock-ui` from `ui/dist` (built with
-  `npm run build -w ui`). Name styles and assets in `angular.json` by package path, never `node_modules/...`.
+- **npm.** One workspace and one `package-lock.json` at the root: `./dev deps install` (a clone of the shared, content-keyed cache, or `npm ci` once, [docs/dev-setup.md](docs/dev-setup.md#shared-npm-cache-dev-deps)) or `npm ci` there, never in a package folder; add a
+  dependency with `npm install <pkg> -w <workspace>`. The one workspace left is `conformance`; npm goes with its last JavaScript check (roadmap 1705).
 - **Affected tests (rule 3).** `./dev plan origin/main --explain` lists the projects a change reaches (the
   Cargo and npm graphs, Tauri `frontendDist`, `tsconfig`/`angular.json`/ESLint config paths, declared doc inputs). Run
   those, plus the touched specs. CI runs the same plan; nightly.yml runs everything of the foundation and the active apps, and weekly-apps.yml every app once a week (user decision 892, 2026-12-22: `docs/ci-active-apps.toml`, docs/ci-schedules.md "Active apps").
-  Only `rust-toolchain` still marks everything (`all`); the root `package.json`, `package-lock.json`, `.npmrc`, `.nvmrc`, `.gitattributes` and `tsconfig/` reach the projects (and, for the two npm files and `ci-image/**`, the installers of every app that declares them: decision 784 (e)) through their
+  Only `rust-toolchain` still marks everything (`all`); the root `package.json`, `package-lock.json`, `.npmrc`, `.nvmrc` and `.gitattributes` reach the projects (and, for the two npm files and `ci-image/**`, the installers of every app that declares them: decision 784 (e)) through their
   `[[input]]` entries, as the plan's `installers` list shows; the `[[input]]` entries of `docs/repo-graph.toml` (read through `tools/paddock-dev/src/repo_inputs.rs`) say what every other former global reaches:
   `tools/paddock-dev/src/plan*.rs` mark paddock-dev (the planner's tests are its own; the recorded answers in
   `tools/paddock-dev/tests/golden` are its reference), `.cargo/` and `lint/` the Rust builds (`lint/` also conformance), a `ci.yml` change only
@@ -328,21 +325,19 @@ package.json     the one npm workspace and package-lock.json (ui, conformance)
 - **A new app** gets `apps/<app>/paddock.ci.json` (`workflow` for its own workflow, or its leg: Cargo workspace,
   prepare, checks, UI commands), a CODEOWNERS line and its workflow. `tools/paddock-dev/tests/it/contracts.rs` checks all three.
 
-## Shared code: `crates/` and `ui/`
+## Shared code: `crates/`
 
-- Tokens in `ui/projects/paddock-ui/scss/_tokens.scss` are the single source of truth; components use `var(--pd-...)`
-  only. The design guide documents them and the token test measures them; read `docs/design-guide.md` before touching
-  either.
-- Statuses, accents and densities are string-literal unions; status is never colour alone. Components never throw on odd
+- The shared web package `ui/` is gone (roadmap 1706; the last commit that holds it is in
+  [docs/plans/web-tests-removed.md](docs/plans/web-tests-removed.md)). Colours, sizes and spacing stand in `docs/design-guide.md` until the
+  GPUI kit is on main; then its `tokens.toml` is the one source.
+- Status is never colour alone. Components never throw on odd
   input (empty series, NaN, null): they render a defined state. Every state is designed (skeleton, empty, error with
   Retry).
-- Nothing remote: no web fonts, no CDN, no icon URLs. The CSP forbids `unsafe-eval` and inline style attributes: bind
-  styles with Angular style bindings only. Never bind untrusted text with `[innerHTML]`.
-- The public API is `ui/projects/paddock-ui/src/public-api.ts` and the CSS custom properties `--pd-*`, `data-theme`,
-  `data-accent`, `data-density`. Any change is a CHANGELOG entry; no backward-compatibility shims before Paddock's v1.
+- Nothing remote: no fonts, icons or styles from the network.
+- A change of a public API is a CHANGELOG entry; no backward-compatibility shims before Paddock's v1.
 - Shared Rust crates have a pure core, and the window's side is an adapter outside it; typed errors, doc comments on public items,
   no `unwrap` on I/O or user data, bounded resources. Coverage: the goal is 99% of the lines per library, and no library below 90% (decided by the user, 28 December 2026, ADR 0050); not built yet: today one figure holds all of `crates/` to 90%, and security code has a report-only target of 99% (llvm-cov and `./dev coverage-gate` run in the nightly, a release's gates and a tag only, never on a branch or a push to main: user 2026-11-26, ADR 0116 D4), components 100%.
-- Anchor every ignore rule (`/ui/dist/`, not `dist/`); `node_modules` (no trailing slash, so it also matches a symlink) and `*.going/` (the rest of a stopped delete) are the unanchored rules; conformance C57 fails on any tracked symlink.
+- Anchor every ignore rule (`/crates/target/`, not `target/`); `node_modules` (no trailing slash, so it also matches a symlink) and `*.going/` (the rest of a stopped delete) are the unanchored rules; conformance C57 fails on any tracked symlink.
 
 ## Testing and quality gates
 
@@ -440,7 +435,6 @@ package.json     the one npm workspace and package-lock.json (ui, conformance)
   ```sh
   npm ci
   ./dev plan origin/main
-  (cd ui && npm run build)
   (cd crates && cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features -- -D warnings)
   ```
 
@@ -470,7 +464,7 @@ Run these as well as the touched-file checks, on the merged tree when you hand b
 ## Dependencies and releases
 
 - Prefer permissive, well-maintained dependencies; commit `package-lock.json` and each workspace's `Cargo.lock`; CI uses
-  `npm ci`. Renovate (the root `renovate.json`) groups Angular and Tauri across workspaces and keeps one lock PR per
+  `npm ci`. Renovate (the root `renovate.json`) groups the ordinary updates of a week and keeps one lock PR per
   lockfile.
 - Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `ci:`, `chore:`). No Co-Authored-By or AI
   attribution.

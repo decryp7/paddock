@@ -382,7 +382,7 @@ pub trait Ports {
     /// Builds or fetches the merged tree's own tool at `head` (`./dev --print-binary`), once per head: what the push check's `goldens` row
     /// starts in the tree, so that no check builds it under its own limit. The detail names the tool.
     fn tree_tool_ready(&mut self, head: &str) -> Result<String, String>;
-    /// Makes the prerequisites (docs/prerequisites.toml: node_modules, ui/dist, ...) that the generators `head` makes due against `main`
+    /// Makes the prerequisites (docs/prerequisites.toml: node_modules, libduckdb, ...) that the generators `head` makes due against `main`
     /// `need`, through `worktree ready`, before any check. The detail names what was made.
     fn prerequisites_ready(&mut self, main: &str, head: &str) -> Result<String, String>;
     /// Numbers the `NEW-<slug>` rules of the merged tree at `head` with [`crate::rules_number::number_tree`] and commits the change on top

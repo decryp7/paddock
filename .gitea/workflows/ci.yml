@@ -812,8 +812,6 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /*
-            !/ui/docs/review/
-            !/ui/docs/screenshots/
             !/icons/archive/
             !/icons/screenshots/
             !/icons/alternative/
@@ -951,8 +949,6 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /*
-            !/ui/docs/review/
-            !/ui/docs/screenshots/
             !/icons/archive/
             !/icons/screenshots/
             !/icons/alternative/
@@ -1244,8 +1240,6 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /*
-            !/ui/docs/review/
-            !/ui/docs/screenshots/
             !/icons/archive/
             !/icons/screenshots/
             !/icons/alternative/
@@ -1617,8 +1611,6 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /*
-            !/ui/docs/review/
-            !/ui/docs/screenshots/
             !/icons/archive/
             !/icons/screenshots/
             !/icons/alternative/

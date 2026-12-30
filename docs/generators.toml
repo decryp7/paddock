@@ -40,7 +40,7 @@
 #               outputs as covered. Keep these few: each one is a known gap.
 #   requires    files that must exist for the check to be possible on this tree (a script that is on another branch, an installed
 #               tool folder). A missing one is NOT MEASURED ("not on this tree"), never a pass (ER-33).
-#   needs       ids of the prerequisites of docs/prerequisites.toml the check needs on a fresh worktree (node_modules, ui/dist, libduckdb,
+#   needs       ids of the prerequisites of docs/prerequisites.toml the check needs on a fresh worktree (node_modules, libduckdb,
 #               cargo-about): a NOT MEASURED result says `./dev worktree ready --needs <ids>`, and the push check makes them before its
 #               rows. A check never installs, downloads or builds one itself (ER-45); `generators::load` refuses an id the register does not
 #               declare (a fresh worktree lacked them five times: docs/lessons.md; the single `setup` strings said `npm ci` and bypassed
@@ -137,7 +137,7 @@ id = "npm-lock"
 what = "package-lock.json agrees with every workspace's package.json (npm ci would refuse it otherwise)"
 check = ["npm", "ci", "--dry-run", "--ignore-scripts"]
 regenerate = "npm install --package-lock-only --ignore-scripts   # then commit package-lock.json"
-paths = ["package.json", "package-lock.json", "ui/package.json", "ui/projects/*/package.json", "conformance/package.json"]
+paths = ["package.json", "package-lock.json", "conformance/package.json"]
 outputs = ["package-lock.json"]
 cost = "heavy"
 drift_marker = ["in sync", "Missing:", "Invalid:"]
@@ -170,20 +170,6 @@ paths = ["crates/Cargo.toml", "crates/*/Cargo.toml", "crates/Cargo.lock", "tools
 outputs = []
 cost = "heavy"
 
-# ---- message catalogues -------------------------------------------------------------------------------------------------
-
-[[generator]]
-id = "i18n-paddock-ui"
-what = "the shared UI's message catalogue and its pseudo-locale (messages.pd.xlf)"
-check = ["npm", "run", "i18n:check"]
-regenerate = "npm run i18n   # in ui/"
-cwd = "ui"
-paths = ["ui/projects/paddock-ui/**", "ui/projects/shell-demo/**", "ui/paddock-i18n.json", "ui/package.json"]
-outputs = ["ui/projects/paddock-ui/i18n/*", "ui/projects/shell-demo/src/locale/*"]
-cost = "fast"
-needs = ["ui-dist"]
-requires = ["node_modules/.bin/ng", "ui/dist/paddock-ui/package.json"]
-
 # ---- notices ---------------------------------------------------------------------------------------------------------------
 
 [[generator]]
@@ -206,7 +192,7 @@ reads = ["script:scripts/notices.sh"]
 paths = ["apps/dyno/Cargo.lock", "apps/dyno/paddock.ci.json", "apps/dyno/app/src-tauri/resources/THIRD_PARTY_NOTICES.md", "conformance/src/notices/**", "conformance/bin/paddock-notices.mjs"]
 outputs = ["apps/dyno/app/src-tauri/resources/THIRD_PARTY_NOTICES.md"]
 cost = "heavy"
-needs = ["node-modules", "cargo-about"]
+needs = ["cargo-about"]
 
 [[generator]]
 id = "notices-pitwall"
@@ -220,15 +206,6 @@ cost = "heavy"
 needs = ["cargo-about"]
 
 # ---- code generated from Rust (ts-rs, tables, specs) -------------------------------------------------------------------
-
-[[generator]]
-id = "ts-shared-crates"
-what = "the TypeScript that the shared crates wrote for ui/ (wire types, command names, dialog contracts, fixtures). Nothing writes it any more; the files and this entry go with the folder ui/ (roadmap 1706, step 8)"
-manual = "no source is left to compare with: the crates lost their Tauri part before the folder ui/ goes"
-regenerate = "nothing writes these files any more (roadmap 1706)"
-paths = ["ui/projects/paddock-ui/**/generated/**"]
-outputs = ["ui/projects/paddock-ui/**/generated/*.ts"]
-cost = "fast"
 
 [[generator]]
 id = "service-files"

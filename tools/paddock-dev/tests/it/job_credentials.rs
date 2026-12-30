@@ -221,7 +221,7 @@ fn program(word: &str) -> &str {
 /// and a project's commands when its contract has any. A project that is not written out may be any of them.
 fn dev_starts_npm(code: &str, contracts: &BTreeMap<String, String>, brought: bool) -> bool {
     let starts = |rest: &[&str]| match rest {
-        ["deps", "install" | "ui", ..] | ["gen", "check", ..] | ["worktree", "ready" | "add", ..] => true,
+        ["deps", "install", ..] | ["gen", "check", ..] | ["worktree", "ready" | "add", ..] => true,
         ["ci", "run", project, ..] => contracts.get(*project).is_none_or(|c| installs(&code_of(c), brought)),
         _ => false,
     };

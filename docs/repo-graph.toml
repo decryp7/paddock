@@ -38,10 +38,6 @@ id = "crates"
 folder = "crates"
 
 [[project]]
-id = "ui"
-folder = "ui"
-
-[[project]]
 id = "conformance"
 folder = "conformance"
 
@@ -102,7 +98,7 @@ reaches = ["all"]
 
 [[input]]
 name = "npm-root"
-files = ["/package.json", "/.npmrc", "/.nvmrc", "tsconfig/**"]
+files = ["/package.json", "/.npmrc", "/.nvmrc"]
 reaches = ["all"]
 
 [[input]]
@@ -141,14 +137,6 @@ reaches = ["project:paddock-dev", "project:conformance"]
 name = "gates-register"
 files = ["docs/gates.toml"]
 reaches = ["project:paddock-dev", "project:conformance"]
-
-[[input]]
-# The two ui configs a paddock-dev test reads as text (tests/it/test_results_producers.rs: every Angular config of the
-# tree adds the JSON results reporter, ui's included). The files keep their owner (ui); a change to them also plans paddock-dev's tests.
-name = "test-results-producer-configs"
-files = ["ui/angular.json"]
-reaches = ["project:paddock-dev"]
-adds = true
 
 [[input]]
 # The register of kept folders names each with a text that must stand there (ELSEWHERE in kept_folders/register_tests.rs).
@@ -228,12 +216,6 @@ name = "os-removals"
 files = ["docs/os-removals.toml"]
 reaches = ["project:paddock-dev"]
 
-# The register of test time limits (user decision 392): ui/vitest-preset.mts reads it.
-[[input]]
-name = "test-time-limits"
-files = ["docs/test-time-limits.json"]
-reaches = ["project:ui"]
-
 [[input]]
 name = "design-docs"
 files = ["docs/design-guide.md", "docs/benchmarks.md", "docs/benchmarks/**"]
@@ -246,7 +228,7 @@ reaches = ["project:tools"]
 
 [[input]]
 name = "changelogs"
-files = ["apps/*/CHANGELOG.md", "crates/*/CHANGELOG.md", "ui/projects/*/CHANGELOG.md"]
+files = ["apps/*/CHANGELOG.md", "crates/*/CHANGELOG.md"]
 reaches = ["owner"]
 
 [[input]]
@@ -269,12 +251,12 @@ reaches = ["project:paddock-dev"]
 [[input]]
 name = "scripts"
 files = ["scripts/**"]
-reaches = ["project:tools", "project:ui"]
+reaches = ["project:tools"]
 
 [[input]]
 name = "ci-image"
 files = ["ci-image/**"]
-reaches = ["project:ci-image", "project:ui", "project:tools"]
+reaches = ["project:ci-image", "project:tools"]
 
 [[input]]
 name = "workflow-templates"
@@ -400,13 +382,6 @@ name = "notices"
 files = ["scripts/notices.sh", "templates/repo/about.toml", "conformance/src/notices/**"]
 reaches = ["apps"]
 adds = true
-
-[[input]]
-name = "generated-bindings"
-files = ["ui/**/generated/*.ts", "ui/**/generated/*.json"]
-reaches = ["project:crates"]
-adds = true
-except = ["**/public-api.ts", "**/ng-package.json"]
 
 [[input]]
 name = "test-guards"

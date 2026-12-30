@@ -2,9 +2,8 @@
   "name": "paddock",
   "private": true,
   "license": "MIT OR Apache-2.0",
-  "description": "The Paddock monorepo's one npm workspace (ADR 0014 §1): the shared UI packages and the conformance checks, with one package-lock.json.",
+  "description": "The Paddock monorepo's npm workspace: the conformance checks that are still JavaScript, with one package-lock.json.",
   "workspaces": [
-    "ui",
     "conformance"
   ],
   "engines": {

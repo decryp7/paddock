@@ -436,7 +436,6 @@ fn a_planner_or_graph_input_brings_the_whole_tree_classes_back() {
         "docs/kept-folders.toml",
         ".gitea/workflows/ci.yml",
         "rust-toolchain.toml",
-        "tsconfig/base.json",
         "conformance/ci/some.sh",
         "crates/paddock-repo-graph/src/lib.rs",
         "crates/Cargo.toml",

@@ -72,7 +72,7 @@ the shell demo) found only near-black below about `#050609` (the shipped `#05050
 unchanged); every light or mid neutral lowered one of them, and Paddock's graphite `#2B3038` rules out a lighter near-black (`#0E1014`
 already gives 13.5 normal). Against the whole family plus Paddock and the shell demo the tile's own nearest distances are Paddock 19.3
 normal, 19.7 protan, 19.2 deutan, 19.2 tritan; against the shell demo 75.4 or more under all four. `ONLY=workbench-demo node tools/build.mjs` builds it. Side-by-side with the shell demo at 16, 32 and 1024 px:
-`ui/docs/review/x50-workbench/demo-icons-compare.png`.
+`ui/docs/review/x50-workbench/demo-icons-compare.png` (`git show d4a3f7b985:<path>`).
 
 ## Paddock redesign candidates (2026-10-25, awaiting the user's pick)
 

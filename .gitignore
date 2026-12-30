@@ -5,14 +5,6 @@ node_modules
 *.going/
 
 # Anchored on purpose: an unanchored rule can hide source folders.
-/ui/node_modules/
-/ui/dist/
-/ui/.angular/
-/ui/out-tsc/
-/ui/coverage/
-/ui/test-results/
-# Generated from scss/ by `npm run build:css`.
-/ui/projects/paddock-ui/css/
 /crates/target/
 # The paddock-dev tool's local build folder (./dev builds it there on a cache miss).
 /tools/paddock-dev/target/
@@ -20,7 +12,6 @@ node_modules
 /tools/paddock-dev/.cargo/ci.toml
 .DS_Store
 
-/eslint/node_modules
 
 # Coverage data (a test child that outlives its parent leaves one in its working folder).
 *.profraw

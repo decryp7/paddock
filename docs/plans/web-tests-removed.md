@@ -9,7 +9,7 @@ it at the last commit that holds it, `793879de58`: `git show 793879de58:<path>`.
 
 ## Where the pages and their programs are
 
-Roadmap 1706 also deleted the pages themselves, `icons/tools`, `spikes/`, the scripts that only the pages needed and the programs that drew the diagrams.
+Roadmap 1706 also deleted the pages themselves, the shared package `ui/` with its gallery, `tsconfig/`, `icons/tools`, `spikes/`, the scripts that only the pages needed and the programs that drew the diagrams.
 **The last commit that holds them is `d4a3f7b985`.** A few parts of the pages went earlier in the same work: tests, linting, the
 demos, release programs. The commit before all of it is `2844d08895`; take that one to see how an app looked and behaved.
 

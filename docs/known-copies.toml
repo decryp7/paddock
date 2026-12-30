@@ -597,10 +597,6 @@ status = "planned"
   note = "Debrief's own job queue holds the key (JobSpec::keyed, and keyed_while_queued for work that must run again after a trigger that arrives while it runs). Plan J1 puts the key in paddock-jobs, adopted by Debrief with M2a (jobs move to paddock-jobs); the canonical must keep both modes."
 
 # =====================================================================================================================
-# UI (@decryp7/paddock-ui)
-# =====================================================================================================================
-
-# =====================================================================================================================
 # Scripts
 # =====================================================================================================================
 

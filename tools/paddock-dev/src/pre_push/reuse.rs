@@ -30,7 +30,7 @@
 //! verdict again; anything else is a miss.
 //!
 //! **Soundness limits, said plainly**: an input counts only when git tracks it. A change to an ignored or untracked file
-//! (`node_modules`, `ui/dist`) is not seen; a tracked input with uncommitted changes (or any untracked file under it) makes the row
+//! (`node_modules`) is not seen; a tracked input with uncommitted changes (or any untracked file under it) makes the row
 //! run and not be stored. A row this module does not know is never reused. A probe that fails turns reuse off for that row (it
 //! runs, with the cause printed). Probes never change what they check (ER-45: `RUSTUP_AUTO_INSTALL=0`).
 //!
@@ -98,11 +98,10 @@ const CARGO_PER_WORKSPACE: &[&str] = &[
     ".clippy.toml",
 ];
 
-/// What the host tests read outside their Cargo inputs, found by reading the tests (2026-11-25): crates' and Dyno's tests
-/// compare against the shared UI package's generated files, tokens and format cases (`ui/projects/paddock-ui/...`), and Dyno's and
+/// What the host tests read outside their Cargo inputs, found by reading the tests (2026-11-25): Dyno's and
 /// Pitwall's tests read their release workflows (`.gitea/workflows/<app>-release.yml`). A tests row also keys on these, so another
 /// member's change there runs it again.
-pub const TEST_READS: &[&str] = &["ui/projects/paddock-ui", ".gitea"];
+pub const TEST_READS: &[&str] = &[".gitea"];
 
 /// Workspaces whose tests read the whole repository (the developer tool's contracts, goldens and workflow tests): their tests rows
 /// key on the whole tree, so they run again after any change.

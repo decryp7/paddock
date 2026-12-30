@@ -2741,10 +2741,10 @@ a7\trefs/heads/main
     }
 
     #[cfg(unix)]
-    const GENERATOR_G: &str = "version = 1\n\n[[generator]]\nid = \"g\"\nwhat = \"x\"\ncheck = [\"true\"]\nregenerate = \"none: x\"\npaths = [\"docs/g/**\"]\ncost = \"fast\"\nneeds = [\"ui-dist\"]\n";
+    const GENERATOR_G: &str = "version = 1\n\n[[generator]]\nid = \"g\"\nwhat = \"x\"\ncheck = [\"true\"]\nregenerate = \"none: x\"\npaths = [\"docs/g/**\"]\ncost = \"fast\"\nneeds = [\"libduckdb\"]\n";
 
     /// The paths of a long change are read in full and a rename counts under both names (the merge check's own lister): 1,300 files whose
-    /// marked one sorts first (a tail of 64 KiB of `git diff --name-only` cut it silently, so `ui-dist` was never asked for), and a file
+    /// marked one sorts first (a tail of 64 KiB of `git diff --name-only` cut it silently, so `libduckdb` was never asked for), and a file
     /// moved out of a marked folder, whose old path only a rename-aware diff hides.
     #[cfg(unix)]
     #[test]
@@ -2775,14 +2775,14 @@ a7\trefs/heads/main
         r.tool = dir.join("stand-in-tool");
         let said = r.prerequisites_ready(&base, &head).unwrap();
         assert!(
-            said.contains("--needs ui-dist"),
+            said.contains("--needs libduckdb"),
             "the marked file of a long list was not seen: {said}"
         );
         assert!(
             std::fs::read_to_string(&calls)
                 .unwrap()
                 .lines()
-                .any(|l| l.trim() == "worktree ready --needs ui-dist")
+                .any(|l| l.trim() == "worktree ready --needs libduckdb")
         );
         // The rename: the old path is in the marked folder, the new one is not.
         let d = repo();
@@ -2799,7 +2799,7 @@ a7\trefs/heads/main
         let mut r = ports_at(dir, logs.path());
         r.tool = dir.join("stand-in-tool");
         let said = r.prerequisites_ready(&base, &head).unwrap();
-        assert!(said.contains("--needs ui-dist"), "the old name of a rename was not seen: {said}");
+        assert!(said.contains("--needs libduckdb"), "the old name of a rename was not seen: {said}");
     }
 
     /// A register that cannot be read is no ready tree: the step ends not measured with the reason, never as "ready". Control: the same

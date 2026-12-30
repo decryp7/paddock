@@ -1162,30 +1162,21 @@ fn job_edit_is_narrowed(repo: &Edits, at: usize, rel: &str, job: Option<&str>, n
 
 #[test]
 fn graph_guard_edits_mark_conformance() {
-    // A new Rust test with an ignore and a TypeScript spec with an environment guard, and a comment-only edit of each (no mark).
-    let edits: [(&str, &str, bool); 4] = [
+    // A new Rust test with an ignore and a comment-only edit (no mark).
+    let edits: [(&str, &str, bool); 2] = [
         (
             "crates/paddock-cli/src/lib.rs",
             "\n#[test]\n#[ignore]\nfn skipped_by_the_guard_test() {}\n",
             true,
         ),
         ("crates/paddock-cli/src/lib.rs", "\n// a comment\n", false),
-        (
-            "ui/projects/paddock-ui/src/public-api.ts",
-            "\nit('guarded', () => { void process.env.X; });\n",
-            true,
-        ),
-        ("ui/projects/paddock-ui/src/public-api.ts", "\n// a comment\n", false),
     ];
-    let repo = Edits::new(
-        &["crates/paddock-cli/src/lib.rs", "ui/projects/paddock-ui/src/public-api.ts"],
-        |stored| {
-            edits
-                .iter()
-                .map(|(rel, add, _)| (rel.to_string(), format!("{}{add}", stored(rel))))
-                .collect()
-        },
-    );
+    let repo = Edits::new(&["crates/paddock-cli/src/lib.rs"], |stored| {
+        edits
+            .iter()
+            .map(|(rel, add, _)| (rel.to_string(), format!("{}{add}", stored(rel))))
+            .collect()
+    });
     for (at, (rel, add, marks)) in edits.into_iter().enumerate() {
         let got = repo.plan(at, rel, &format!("{add:?}"));
         let reasons = got["why"]["conformance"].as_array().cloned().unwrap_or_default();

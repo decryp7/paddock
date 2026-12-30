@@ -9,7 +9,7 @@ product-reference points come from established knowledge (marked "[k]" in Source
 > **paddock 0.1.0 changes to the proposal values** (measured by `ui/test/tokens` until roadmap 1706): the neutral-text, status,
 > chart-palette and Pitwall-fill values below are the validated ones; the original proposals failed WCAG or colour-vision checks.
 > A `border-control` token was added because the proposed input border (border-strong) is far below 3:1.
-> `paddock-ui` is the source of truth; if this table and `ui/projects/paddock-ui/scss/_tokens.scss` disagree, the SCSS wins.
+> This table is the source of truth since the web part went (roadmap 1706), until the GPUI kit is on main; then its `tokens.toml` is.
 
 ## 1. Principles
 

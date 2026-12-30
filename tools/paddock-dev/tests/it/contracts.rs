@@ -718,9 +718,7 @@ fn renovate_covers_every_workspace_and_one_npm_workspace_has_one_lock() {
         .iter()
         .filter_map(|p| p["groupName"].as_str())
         .collect();
-    for g in ["Angular", "Tauri"] {
-        assert!(groups.contains(&g), "group {g}");
-    }
+    assert_eq!(groups, ["weekly dependency updates", "rust patch updates"]);
     assert_eq!(r["lockFileMaintenance"]["enabled"], true);
     assert_eq!(r["lockFileMaintenance"]["additionalBranchPrefix"], "{{packageFileDir}}-");
     let extra: Vec<String> = tracked()
@@ -730,7 +728,7 @@ fn renovate_covers_every_workspace_and_one_npm_workspace_has_one_lock() {
     assert!(extra.is_empty(), "{extra:?}");
     let root = json("package.json");
     let ws: Vec<&str> = root["workspaces"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    assert!(ws.contains(&"ui"), "{ws:?}");
+    assert_eq!(ws, ["conformance"]);
     let names: Vec<String> = ws
         .iter()
         .filter(|w| !w.contains('*'))

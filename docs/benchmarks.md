@@ -367,7 +367,7 @@ used it until the web part went (roadmap 1706), results in
   under 2 s) in three local runs on the loaded Mac, and a busy runner ended one of them first (train bl). The limit is now 20 s from the
   register, ten times the slowest healthy phase seen; the test no longer asserts elapsed time (the one `::error::` line naming the
   phase proves the step ended by its limit).
-- **Register:** `docs/test-time-limits.json` lists the classes (`unit-spec`, `script-phase`, `stand-in-tool`) with value, what it applies to,
+- **Register** (deleted with `ui/`, roadmap 1706: no program read it any more)**:** `docs/test-time-limits.json` listed the classes (`unit-spec`, `script-phase`, `stand-in-tool`) with value, what it applies to,
   the measurement and where it is read; `ui/vitest-preset.mts` and the conformance test read it, and a spec fails when a class lacks its
   value or basis. The next limit adds a class there with its measurement here.
   *(2026-12-24: `script-phase` left the register with `stable-workspace.sh` and its hang test, the class's only user (670, part 11); the spec checks each class it finds, not a list of names.)*

@@ -261,15 +261,6 @@ regexes = [
 ]
 
 [[allowlists]]
-description = "the word key or token in a name (a keybinding, storage key or key id), not a secret"
-condition = "AND"
-targetRules = ["generic-api-key"]
-paths = ['''^ui/projects/paddock-ui/workbench/palette/src/recent\.ts$''']
-regexes = [
-  '''^paddock\.palette\.recent\.v1$''',
-]
-
-[[allowlists]]
 description = "an invented value in a redaction test: the code under test must hide it"
 condition = "AND"
 targetRules = ["generic-api-key"]

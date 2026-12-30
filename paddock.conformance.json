@@ -4,7 +4,6 @@
   "docBlocks": {},
   "limitSkip": ["paddock-limits"],
   "screenshotDirs": [
-    "ui/docs/screenshots",
     "apps/dyno/docs/screenshots"
   ],
   "capturedOutside": [

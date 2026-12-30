@@ -1,10 +1,5 @@
 # Waivers for Paddock's own conformance run (see .gitea/workflows/ci.yml, job "conformance"). Each one stays until its finding is fixed (W003 names a waiver that waives nothing; no dates, user decision 526).
 
-[[waiver]]
-check = "C15"
-path = "ui/projects/paddock-e2e/src/*"
-reason = "the unit tests of the installed-Chrome guard must name the installed Chrome (channel and paths) to prove it is refused"
-
 # Findings in the imported apps (ADR 0014). Paddock's self-check is strict for its own shared code; the apps' gaps are
 # each app's follow-up work.
 [[waiver]]

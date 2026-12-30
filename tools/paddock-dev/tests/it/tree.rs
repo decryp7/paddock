@@ -814,22 +814,8 @@ fn graph_a_crate_nothing_else_uses_marks_only_crates_and_an_app_crate_only_its_a
         );
     }
     let r = run(&["apps/pitwall/crates/pitwall-cli/src/main.rs"]);
-    assert_eq!(
-        (r["apps"].clone(), r["crates"].clone(), r["ui"].clone()),
-        (json!(["pitwall"]), json!(false), json!(false))
-    );
+    assert_eq!((r["apps"].clone(), r["crates"].clone()), (json!(["pitwall"]), json!(false)));
     assert_eq!(r["packages"]["apps/pitwall"], json!(["pitwall-cli"]));
-}
-
-#[test]
-fn graph_a_generated_ui_file_marks_every_crate_when_none_checks_it() {
-    assert_eq!(run(&["ui/projects/paddock-ui/shell/generated/dialogs.ts"])["ui"], true);
-    let unknown = run(&["ui/projects/paddock-ui/shell/generated/no-such-file.json"]);
-    assert_eq!(unknown["crates"], true);
-    assert_eq!(unknown["packages"]["crates"], serde_json::json!([]), "no list: the whole workspace");
-    // The graph treats every file of a `generated` folder as a crate test's output, the hand-written ones too (wider than the retired
-    // rule tables, which exempted `public-api.ts` and `ng-package.json`).
-    assert_eq!(run(&["ui/projects/paddock-ui/shell/src/public-api.ts"])["crates"], false);
 }
 
 #[test]
@@ -953,29 +939,24 @@ fn graph_debrief_pacenotes_and_sighter_keep_their_own_shape() {
     // An app's own workflow file marks its app and nothing else.
     let debrief = run(&[".gitea/workflows/debrief-bench.yml"]);
     assert_eq!(
-        (
-            debrief["apps"].clone(),
-            debrief["crates"].clone(),
-            debrief["ui"].clone(),
-            debrief["all"].clone()
-        ),
-        (json!(["debrief"]), json!(false), json!(false), json!(false))
+        (debrief["apps"].clone(), debrief["crates"].clone(), debrief["all"].clone()),
+        (json!(["debrief"]), json!(false), json!(false))
     );
 }
 
 #[test]
 fn graph_global_inputs_mark_everything_an_unknown_root_file_too_and_editor_metadata_nothing() {
-    for f in ["rust-toolchain.toml", "package.json", ".npmrc", "tsconfig/base.json"] {
+    for f in ["rust-toolchain.toml", "package.json", ".npmrc"] {
         let r = run(&[f]);
         // `all` is the unowned-file flag: a global input reaches every project without it.
-        for k in ["crates", "ui", "conformance", "tools"] {
+        for k in ["crates", "conformance", "tools"] {
             assert_eq!(r[k], true, "{f} {k}");
         }
         assert_eq!(names(&r["apps"]), apps(), "{f}");
     }
     assert_eq!(run(&["Makefile"])["all"], true);
     for files in [
-        vec![".gitignore", "ui/.gitignore", ".editorconfig"],
+        vec![".gitignore", "icons/.gitignore", ".editorconfig"],
         vec![".gitea/ISSUE_TEMPLATE/bug.yaml", ".gitea/ISSUE_TEMPLATE/config.yaml"],
     ] {
         let m = run(&files);
@@ -987,18 +968,13 @@ fn graph_global_inputs_mark_everything_an_unknown_root_file_too_and_editor_metad
 fn graph_icons_conformance_scripts_ci_image_and_the_developer_tool_mark_what_they_feed() {
     assert_eq!(run(&["icons/pitwall/pitwall-macos-1024.png"])["apps"], json!(["pitwall"]));
     // Apps without a CI workflow yet (pacenotes, sighter) are not planned: every app that has one is.
-    for f in ["conformance/src/checks/C13-rust-lints.mjs"] {
-        let got = names(&run(&[f])["apps"]);
-        assert!(got.len() >= 5 && got.iter().all(|a| apps().contains(a)), "{f}: {got:?}");
-    }
+    let got = names(&run(&["conformance/src/checks/C13-rust-lints.mjs"])["apps"]);
+    assert!(got.len() >= 5 && got.iter().all(|a| apps().contains(a)), "{got:?}");
     assert_eq!(run(&["conformance/test/core.test.mjs"])["apps"], json!([]));
     let s = run(&["scripts/test-kit.mjs"]);
-    assert_eq!(
-        (s["tools"].clone(), s["ui"].clone(), s["crates"].clone()),
-        (json!(true), json!(true), json!(false))
-    );
+    assert_eq!((s["tools"].clone(), s["crates"].clone()), (json!(true), json!(false)));
     let i = run(&["ci-image/Dockerfile"]);
-    assert_eq!((i["ciImage"].clone(), i["ui"].clone()), (json!(true), json!(true)));
+    assert_eq!((i["ciImage"].clone(), i["tools"].clone()), (json!(true), json!(true)));
     let own = run(&["tools/paddock-dev/src/lib.rs"]);
     assert_eq!(
         (
@@ -1024,7 +1000,7 @@ fn graph_icons_conformance_scripts_ci_image_and_the_developer_tool_mark_what_the
 }
 
 #[test]
-fn graph_scripts_mark_tools_and_ui_never_an_app_and_the_rust_inputs_only_the_rust_builds() {
+fn graph_scripts_mark_tools_never_an_app_and_the_rust_inputs_only_the_rust_builds() {
     for f in ["scripts/test-kit.mjs", "scripts/test-kit.test.mjs"] {
         let r = run(&[f]);
         assert_eq!(
@@ -1033,15 +1009,12 @@ fn graph_scripts_mark_tools_and_ui_never_an_app_and_the_rust_inputs_only_the_rus
                 r["apps"].clone(),
                 r["crates"].clone(),
                 r["tools"].clone(),
-                r["ui"].clone(),
                 r["paddockDev"].clone()
             ),
-            (json!(false), json!([]), json!(false), json!(true), json!(true), json!(false)),
+            (json!(false), json!([]), json!(false), json!(true), json!(false)),
             "{f}"
         );
     }
-    let t = run(&["rust-toolchain.toml"]);
-    assert!(t["ui"] == true && t["crates"] == true);
     let cargo_apps: Vec<String> = graph()
         .apps
         .iter()
@@ -1051,14 +1024,8 @@ fn graph_scripts_mark_tools_and_ui_never_an_app_and_the_rust_inputs_only_the_rus
     for f in [".cargo/config.toml", "lint/clippy.toml"] {
         let r = run(&[f]);
         assert_eq!(
-            (
-                r["all"].clone(),
-                r["ui"].clone(),
-                r["crates"].clone(),
-                r["paddockDev"].clone(),
-                json!(because(&r))
-            ),
-            (json!(false), json!(false), json!(true), json!(true), json!(false)),
+            (r["all"].clone(), r["crates"].clone(), r["paddockDev"].clone(), json!(because(&r))),
+            (json!(false), json!(true), json!(true), json!(false)),
             "{f}"
         );
         assert_eq!(names(&r["apps"]), cargo_apps, "{f}");
@@ -1116,12 +1083,12 @@ fn whole_tree_class_clauses() -> Vec<String> {
 }
 
 #[test]
-fn graph_a_landing_run_adds_the_whole_tree_class_to_the_real_plan_of_a_docs_line_a_scss_file_and_an_app_file() {
-    // (a) one line in docs/, (b) one .scss in ui/, (c) one app's text (shapes like run 11113's change): none reaches paddock-dev itself.
+fn graph_a_landing_run_adds_the_whole_tree_class_to_the_real_plan_of_a_docs_line_a_picture_and_an_app_file() {
+    // (a) one line in docs/, (b) one picture in icons/, (c) one app's text (shapes like run 11113's change): none reaches paddock-dev itself.
     // docs/rules.md does: a test reads the numbers of its rules.
     for f in [
         "docs/ci-schedules.md",
-        "ui/projects/paddock-ui/scss/_tokens.scss",
+        "icons/pitwall/pitwall-128.png",
         "apps/spotter/docs/development.md",
     ] {
         let mut r = run(&[f]);

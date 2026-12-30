@@ -9,6 +9,12 @@ Conventional Commits; one semver tag for the whole repo.
 - `paddock-updater`: `UpdaterConfig::new` takes the app's `Product`, and `signature::verify_file` refuses a validly signed package whose signed file name belongs to another app. The apps of the family
   share one update key, so release information that named another app's package by mistake would have replaced the app by that one. Until now only `paddock-setup` compared the product.
 
+### The shared web package is gone (roadmap 1706)
+
+- `ui/` (`@decryp7/paddock-ui`: tokens, components, styles, the gallery) and `tsconfig/` are deleted. `git show d4a3f7b985:ui/<path>` still shows a file. npm's workspace holds `conformance` alone.
+- `./dev deps ui` and the prerequisite `ui-dist` are gone with it; `./dev deps install` stays. Conformance checks C35, C43, C98, C135, C136, C138 and C154 read only pages and are gone.
+- Colours, sizes and spacing stand in `docs/design-guide.md` until the GPUI kit is on main; then its `tokens.toml` is the one source.
+
 ### The shared crates are released without npm (roadmap 1706)
 
 - A `v*` tag publishes the crates and nothing else. `@decryp7/paddock-ui` stays in the npm registry at 0.3.0 and gets no newer version. `publish.yml` needs no Node.

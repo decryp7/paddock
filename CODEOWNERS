@@ -18,9 +18,7 @@ apps/spotter/.* @decryp7
 
 # Shared code.
 crates/.* @decryp7
-ui/.* @decryp7
 conformance/.* @decryp7
-tsconfig/.* @decryp7
 lint/.* @decryp7
 icons/.* @decryp7
 templates/.* @decryp7

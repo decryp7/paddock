@@ -189,7 +189,6 @@ Pitwall is the AI hub, never a dependency. Every app's core works without it:
 
 ## What Paddock provides
 
-- **`@decryp7/paddock-ui`** on the Gitea npm registry: tokens, Angular components, ECharts theme ([`ui/`](../ui/README.md)).
 - **Design guide and tokens**: five accents and a colour-vision-safe categorical palette ([design guide](design-guide.md)).
 - **Diagram kit**: draw.io shape library, templates and canonical export ([`diagrams/`](../diagrams/README.md)).
 - **Icon set**: one icon per app, per platform, and the Paddock mark itself: pit garages on a slab striped in the seven app hues ([`icons/`](../icons/README.md)).
