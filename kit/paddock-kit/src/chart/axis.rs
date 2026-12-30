@@ -192,8 +192,6 @@ impl Axis {
 
     /// Moves the part that is seen by so many milliseconds.
     pub fn pan(&mut self, by: f64) {
-        // At an end the length stays.
-        let by = by.clamp(self.whole.0 - self.seen.0, self.whole.1 - self.seen.1);
         self.show(self.seen.0 + by, self.seen.1 + by);
     }
 
@@ -348,6 +346,19 @@ mod tests {
         assert!(!a.is_zoomed());
         a.zoom(f64::NAN, 0.5);
         assert!(!a.is_zoomed());
+    }
+
+    #[test]
+    fn only_the_chart_that_the_pointer_was_in_last_takes_the_cursor_away() {
+        let mut a = Axis::new(0, DAY);
+        let (first, second) = (EntityId::from(1), EntityId::from(2));
+        a.point_in(first, Some(5));
+        // The second tells before the first says that the pointer left.
+        a.point_in(second, Some(7));
+        a.leave(first);
+        assert_eq!(a.cursor(), Some(7));
+        a.leave(second);
+        assert_eq!(a.cursor(), None);
     }
 
     #[test]
