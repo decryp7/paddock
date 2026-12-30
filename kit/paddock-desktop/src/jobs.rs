@@ -160,7 +160,6 @@ impl Jobs {
             let answer = answer.await;
             // The program ends, or somebody dropped the jobs.
             let _ = jobs.update(cx, |jobs, cx| {
-                jobs.asking = None;
                 jobs.answer = match answer {
                     Ok(all) => {
                         jobs.take(all, false, cx);
@@ -185,7 +184,7 @@ impl Jobs {
     pub fn hear(&mut self, news: impl IntoIterator<Item = JobSnapshot>, cx: &mut Context<Self>) {
         self.take(news, true, cx);
         // Somebody is there again.
-        if matches!(self.answer, Answer::Missing(_)) && self.asking.is_none() {
+        if matches!(self.answer, Answer::Missing(_)) {
             self.ask(cx);
         }
     }
@@ -194,12 +193,11 @@ impl Jobs {
         let now = cx.background_executor().now();
         for job in news {
             let id = job.id;
-            let ran = self.known.get(&id).is_none_or(Known::is_active);
             let is_new = match self.known.get_mut(&id) {
                 Some(known) => known.hear(job, now),
                 None => self.known.insert(id, Known::new(job, now)).is_none(),
             };
-            if live && is_new && ran && !self.is_seen(id, cx) {
+            if live && is_new && !self.is_seen(id, cx) {
                 self.tell_end(id, cx);
             }
         }

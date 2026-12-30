@@ -30,7 +30,8 @@ impl Render for Main {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         self.drawn.set(self.drawn.get() + 1);
         let content = div().size_full().children(self.list.clone()).children(self.one.clone());
-        Frame::new("Test").status("Ready", self.status.clone()).child(content)
+        // On the left, where a panel that is wider than its button would leave the window.
+        Frame::new("Test").status(self.status.clone(), "Ready").child(content)
     }
 }
 
@@ -208,7 +209,9 @@ fn time_goes_on_only_while_a_job_runs(cx: &mut TestAppContext) {
     let mut app = Here::new(cx);
     app.seen = app.seen.with_list();
     let job = app.begin("Copy recordings");
+    let before = app.seen.drawn.get();
     app.seen.after(Duration::from_secs(3));
+    assert!(app.seen.drawn.get() >= before + 3, "the window draws it by itself");
     assert!(app.seen.page.shows("Starting, 3 s"));
     app.seen.after(Duration::from_secs(7));
     assert!(app.seen.page.shows("Still working. This step takes longer than usual."));
@@ -286,6 +289,11 @@ fn the_status_bar_opens_the_jobs_and_the_keyboard_comes_back(cx: &mut TestAppCon
     drop(job.run(|_| Ok(())));
     app.told();
     assert!(!page.shows("Copy recordings: done"));
+    // Not once it is closed.
+    page.press("escape");
+    drop(app.begin("Copy notes").run(|_| Ok(())));
+    app.told();
+    assert!(page.shows("Copy notes: done"));
 }
 
 #[gpui::test]
@@ -376,10 +384,11 @@ fn no_answer_is_not_an_empty_list(cx: &mut TestAppContext) {
 fn a_cancel_that_did_not_arrive_can_be_pressed_again(cx: &mut TestAppContext) {
     let agent = Agent::default();
     let owner = agent.clone();
-    let seen = Seen::new(cx, move |cx| Jobs::new(owner, [], cx)).with_list();
+    let mut seen = Seen::new(cx, move |cx| Jobs::new(owner, [], cx)).with_list();
     agent.lists(Ok(told("Copy recordings", |_| {})), &seen);
-    let page = &seen.page;
+    let page = seen.page.clone();
     page.click("job-cancel-1").click("job-cancel-1");
+    seen.jobs(|jobs, cx| jobs.cancel(JobId(1), cx));
     assert_eq!(agent.cancels.borrow().len(), 1, "once is enough");
     let tell = agent.cancels.borrow_mut().remove(0);
     tell.send(Err("The agent went away.".into())).unwrap();
@@ -426,4 +435,19 @@ fn only_the_newest_jobs_that_ended_are_kept(cx: &mut TestAppContext) {
     let count = (1..=60).filter(|id| seen.page.bounds(&format!("job-row-{id}")).is_some()).count();
     assert_eq!(count, 51);
     assert!(page.bounds("job-row-10").is_none() && page.bounds("job-row-11").is_some());
+    let top = |id: u32| page.bounds(&format!("job-row-{id}")).unwrap().top();
+    assert!(top(1) < top(60) && top(60) < top(59), "what ended last is above the others");
+}
+
+#[gpui::test]
+fn a_job_that_ended_before_the_list_came_is_no_news(cx: &mut TestAppContext) {
+    let agent = Agent::default();
+    let owner = agent.clone();
+    let mut seen = Seen::new(cx, move |cx| Jobs::new(owner, [], cx));
+    let news = told("Copy recordings", |job| drop(job.run(|_| Ok(()))));
+    agent.lists(Ok(vec![news.last().unwrap().clone()]), &seen);
+    assert!(!seen.page.shows("Copy recordings: done"));
+    // The same news once more, and late.
+    seen.jobs(|jobs, cx| jobs.hear(news, cx));
+    assert!(!seen.page.shows("Copy recordings: done"));
 }

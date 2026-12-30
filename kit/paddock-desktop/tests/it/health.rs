@@ -223,14 +223,17 @@ fn no_answer_is_not_good_health(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_repair_that_does_not_begin_says_why_beside_the_part(cx: &mut TestAppContext) {
-    let seen = Seen::new(cx);
+    let mut seen = Seen::new(cx);
     seen.answers(Ok(store(1, ServiceState::Down)));
-    let page = &seen.page;
+    let page = seen.page.clone();
     page.click("health-repair-store");
     let (service, tell) = seen.agent.repairs.borrow_mut().remove(0);
     assert_eq!(service, "store");
     tell.send(Err("The agent is busy.".into())).unwrap();
     seen.cx.run_until_parked();
+    assert!(page.shows("The repair did not begin: The agent is busy."));
+    // It stays while nothing about the part changes.
+    seen.hears(store(1, ServiceState::Down));
     assert!(page.shows("The repair did not begin: The agent is busy."));
     page.click("health-repair-store");
     assert!(!page.shows("The repair did not begin: The agent is busy."));
