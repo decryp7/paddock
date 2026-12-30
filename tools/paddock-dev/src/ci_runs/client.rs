@@ -9,7 +9,7 @@ use crate::job_outcome::JobOutcome;
 use crate::plan_since::{GiteaRuns, RunJob};
 use crate::wait::truncate;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 /// One run of the list (`GET .../actions/runs`).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -502,7 +502,10 @@ fn is_not_found(e: &str) -> bool {
     e.contains("error: 404") || e.contains("HTTP 404")
 }
 
-/// What one job reported to its commit (`GET .../commits/<commit>/status`).
+/// The most pages of reports to one commit: 1,000 reports. A job reports many times while it runs.
+const REPORT_PAGES: u64 = 20;
+
+/// The last thing that one job of one run reported to its commit (`GET .../commits/<commit>/statuses`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
     /// The job: `<workflow> / <job> (<event>)`.
@@ -511,10 +514,29 @@ pub struct Report {
     pub state: String,
     /// The state in the server's words. Only they tell a stopped job from a failed one.
     pub says: String,
-    /// The path of the job's page on the server.
-    pub job: String,
+    /// Its run.
+    pub run: u64,
+    /// The number of its job's page.
+    pub job: u64,
     /// When.
     pub at: String,
+}
+
+fn report_of(r: &Value) -> Result<Report, String> {
+    let text = |key: &str| r[key].as_str().ok_or("a report of a check cannot be read");
+    let name = text("context")?;
+    let page = text("target_url")?;
+    let numbers = page.split_once("/actions/runs/").and_then(|(_, p)| p.split_once("/jobs/"));
+    let numbers = numbers.and_then(|(run, job)| Some((run.parse().ok()?, job.parse().ok()?)));
+    let (run, job) = numbers.ok_or_else(|| format!("the report of {name} names no run of this server: {}", truncate(page, 200)))?;
+    Ok(Report {
+        name: name.to_string(),
+        state: text("status")?.to_string(),
+        says: text("description")?.to_string(),
+        run,
+        job,
+        at: text("updated_at")?.to_string(),
+    })
 }
 
 /// One artifact of a run (`GET .../runs/<id>/artifacts`).
@@ -657,33 +679,39 @@ impl<'a> Client<'a> {
         }
     }
 
-    /// What the jobs of `commit` reported to it, each with its last word: all that a token without a right to the runs may read of them.
+    /// What the jobs of `commit` reported to it, each job of each run with its last word, the newest run first. It is all that a token without a
+    /// right to the runs may read of them.
+    ///
+    /// The server's shorter answer, `.../status`, keeps one report for each name. A commit that was pushed as a branch and as main has two runs
+    /// with the same names, and there one hides the other.
     pub fn reports(&mut self, commit: &str) -> Result<Vec<Report>, String> {
-        let url = format!("{}/commits/{commit}/status?limit={PAGE}", self.of_repo());
-        let body = self.retry(|c| c.http.get_json(&url, &c.token))?;
-        let listed = body.as_ref().and_then(|b| b["statuses"].as_array());
-        // A commit that nobody reported to has `null` there.
-        let listed = match (listed, &body) {
-            (Some(listed), _) => listed.as_slice(),
-            (None, Some(b)) if b["total_count"] == 0 => &[],
-            _ => return Err("the server gave no list of what the checks reported".into()),
-        };
-        // The server gives no number of all reports.
-        if listed.len() as u64 >= PAGE {
-            return Err(format!("the newest commit has {PAGE} reports or more, and only that many are read"));
+        // The newest first, whatever the word says: so one that comes in between two pages is seen twice and moves none out of sight.
+        let list = format!("{}/commits/{commit}/statuses?sort=leastindex&limit={PAGE}&page=", self.of_repo());
+        let mut all = BTreeMap::new();
+        // per-item: the answer does not say how many there are, so an empty page is the end.
+        for page in 1.. {
+            if page > REPORT_PAGES {
+                return Err(format!(
+                    "the newest commit has more than {REPORT_PAGES} pages of reports, and only that many are read"
+                ));
+            }
+            let body = self.retry(|c| c.http.get_json(&format!("{list}{page}"), &c.token))?;
+            let listed = body.as_ref().and_then(Value::as_array);
+            let listed = listed.ok_or("the server gave no list of what the checks reported")?;
+            if listed.is_empty() {
+                break;
+            }
+            for r in listed {
+                all.insert(r["id"].as_u64().ok_or("a report of a check has no number")?, report_of(r)?);
+            }
         }
-        let of = |r: &Value| {
-            let text = |key: &str| r[key].as_str().map(str::to_string);
-            Some(Report {
-                name: text("context")?,
-                state: text("status")?,
-                says: text("description")?,
-                job: text("target_url")?,
-                at: text("updated_at")?,
-            })
-        };
-        let reports: Option<Vec<Report>> = listed.iter().map(of).collect();
-        reports.ok_or_else(|| "a report of a check cannot be read".into())
+        // The server numbers the reports to a commit from 1 on.
+        let last = all.last_key_value().map_or(0, |(number, _)| *number);
+        if last != all.len() as u64 {
+            return Err(format!("the server's list of reports holds {} of {last}", all.len()));
+        }
+        let of_job = all.into_values().map(|r| ((r.run, r.name.clone()), r));
+        Ok(of_job.collect::<BTreeMap<_, _>>().into_values().rev().collect())
     }
 
     /// The texts of the workflow files at `commit`, each with its name. It needs only the right to read the code.

@@ -485,16 +485,34 @@ fn only_the_server_s_own_word_makes_a_run_private() {
 }
 
 const WORKFLOWS: &str = "https://gitea.invalid/api/v1/repos/example/tides/contents/.gitea/workflows?ref=c0ffee";
-const REPORTS: &str = "https://gitea.invalid/api/v1/repos/example/tides/commits/c0ffee/status?limit=50";
+/// All reports to a commit, the newest first. The sort's name is the server's, and wrong.
+const REPORTS: &str = "https://gitea.invalid/api/v1/repos/example/tides/commits/c0ffee/statuses?sort=leastindex&limit=50&page=";
 /// What Gitea 28.5 said to a job of another private repository that asked for the workflows, on 30 December 2026.
 const REFUSED: &str = "curl exited with exit status: 22: curl: (22) The requested URL returned error: 403 {\"message\":\"user should have specific read permission or be a repo admin or a site admin\",\"url\":\"https://gitea.invalid/api/swagger\"}";
 
-/// One entry of the server's answer about a commit (its fields of 30 December 2026).
+/// One entry of the server's list of reports to a commit (its fields of 30 December 2026). `elsewhere` gives it its number.
 fn report(job: u64, name: &str, state: &str, says: &str) -> Value {
+    report_of(9, job, name, state, says)
+}
+
+fn report_of(run: u64, job: u64, name: &str, state: &str, says: &str) -> Value {
     json!({
-        "id": job, "status": state, "target_url": format!("/example/tides/actions/runs/9/jobs/{job}"), "description": says,
+        "status": state, "target_url": format!("/example/tides/actions/runs/{run}/jobs/{job}"), "description": says,
         "context": name, "creator": null, "created_at": "2026-03-02T09:00:00+08:00", "updated_at": "2026-03-02T09:10:00+08:00",
     })
+}
+
+/// The server's pages of `reports`, which are given in the order in which they came.
+fn put_reports(f: &mut Fake, reports: &[Value]) {
+    let mut all: Vec<Value> = reports.to_vec();
+    for (n, r) in all.iter_mut().enumerate() {
+        r["id"] = json!(n + 1);
+    }
+    all.reverse();
+    let pages: Vec<Value> = all.chunks(50).map(|page| page.into()).collect();
+    for (n, page) in pages.into_iter().chain([json!([])]).enumerate() {
+        f.json(&format!("{REPORTS}{}", n + 1), page);
+    }
 }
 
 /// A private repository as the job of another one sees it: its code, and what was reported to its commit.
@@ -503,10 +521,7 @@ fn elsewhere(reports: &[Value], files: &[(&str, &str)]) -> Fake {
     f.error(&format!("{API}/actions/workflows"), REFUSED);
     f.error(&format!("{API}/actions/runs?branch=main&limit=50&page=1"), REFUSED);
     f.json(&format!("{API}/branches/main"), json!({"name": "main", "commit": {"id": "c0ffee"}}));
-    f.json(
-        REPORTS,
-        json!({"state": "success", "total_count": reports.len(), "statuses": reports}),
-    );
+    put_reports(&mut f, reports);
     let names: Vec<Value> = files.iter().map(|(n, _)| json!({"name": n, "type": "file"})).collect();
     f.json(WORKFLOWS, names.into());
     for (name, text) in files {
@@ -532,13 +547,13 @@ fn a_repository_whose_runs_may_not_be_read_is_judged_by_what_its_jobs_reported()
             moon("failure", "Failing after 1s"),
             Red,
             2,
-            "check / the moon (push) of its newest commit",
+            "a run of this commit is red: check / the moon (push)",
         ),
         (
             moon("pending", "In progress"),
             Running,
             2,
-            "check / the moon (push) of its newest commit",
+            "a run of this commit still runs: check / the moon (push)",
         ),
     ] {
         let got = read(&[good.clone(), last]).unwrap();
@@ -551,17 +566,111 @@ fn a_repository_whose_runs_may_not_be_read_is_judged_by_what_its_jobs_reported()
 
     for (reports, why) in [
         // A job that waits is in no report, so the server's own sum says "success" here.
-        (vec![good.clone()], "has not reported: check / the moon (push)"),
+        (vec![good.clone()], "has not reported: check / the moon (push) of run 9"),
         (vec![], "has not reported: check / tides (push), check / the moon (push)"),
         (
             vec![good.clone(), moon("failure", "Canceled after 1s")],
-            "the moon (push) of its newest commit was stopped",
+            "check / the moon (push) of run 9 of its newest commit was stopped",
         ),
         (vec![good.clone(), moon("warning", "x")], "nobody here knows what that means"),
         (vec![good.clone(), json!({"context": "x"})], "a report of a check cannot be read"),
-        (vec![good; 50], "only that many are read"),
     ] {
         let said = read(&reports).unwrap_err();
+        assert!(said.contains(why), "{said}");
+    }
+}
+
+/// A commit that was pushed as a branch and as main has two runs whose jobs have the same names. Taken from the playbook's 408d5565b2.
+#[test]
+fn a_run_that_ended_later_hides_no_other_run_of_the_commit() {
+    const CHECK: &str = "check / tides (push)";
+    let files = [("check.yml", "name: check\non: push\njobs:\n  tides: {}\n")];
+    let read = |reports: &[Value]| main_state(&mut client(&mut elsewhere(reports, &files)), AT, Judged::ByReports);
+    let red = report_of(8, 1, CHECK, "failure", "Failing after 1s");
+    let good = report_of(9, 2, CHECK, "success", "Successful in 1s");
+    let going = report_of(8, 1, CHECK, "pending", "In progress");
+    for order in [[red.clone(), good.clone()], [good.clone(), red.clone()]] {
+        let got = read(&order).unwrap();
+        assert_eq!(got.state, MainState::Red);
+        assert_eq!(got.says, "a run of this commit is red: check / tides (push)");
+        assert_eq!(got.run.unwrap().address, format!("{AT}/actions/runs/8/jobs/1"));
+    }
+    assert_eq!(read(&[going, good.clone()]).unwrap().state, MainState::Running);
+    let stopped = report_of(8, 1, CHECK, "failure", "Canceled after 1s");
+    let said = read(&[stopped, good.clone()]).unwrap_err();
+    assert!(said.contains("of run 8 of its newest commit was stopped"), "{said}");
+
+    // The same run again, in a job of its own, replaces what it said before.
+    let again = report_of(8, 3, CHECK, "success", "Successful in 1s");
+    let got = read(&[red.clone(), good.clone(), again]).unwrap();
+    assert_eq!(
+        (got.state, got.says.as_str()),
+        (MainState::Green, "all 2 checks of its newest commit")
+    );
+
+    // The red one is on the second page.
+    let mut many = vec![red];
+    many.extend(vec![good; 61]);
+    assert_eq!(read(&many).unwrap().state, MainState::Red);
+}
+
+/// One run of a workflow has reported all its jobs, and another one of the same commit has not.
+#[test]
+fn a_run_that_has_not_reported_all_its_jobs_is_not_covered_by_another() {
+    let files = [("check.yml", "name: check\non: push\njobs:\n  tides: {}\n  moon: {}\n")];
+    let (tides, moon) = ("check / tides (push)", "check / moon (push)");
+    let good = |run, name| report_of(run, 1, name, "success", "Successful in 1s");
+    let read = |reports: &[Value]| main_state(&mut client(&mut elsewhere(reports, &files)), AT, Judged::ByReports);
+    let said = read(&[good(8, tides), good(9, tides), good(9, moon)]).unwrap_err();
+    assert!(said.ends_with("has not reported: check / moon (push) of run 8"), "{said}");
+    assert_eq!(
+        read(&[good(8, tides), good(9, tides), good(9, moon), good(8, moon)]).unwrap().state,
+        MainState::Green
+    );
+}
+
+#[test]
+fn a_list_of_reports_that_is_not_whole_is_not_known() {
+    let files = [("check.yml", "name: check\non: push\njobs:\n  tides: {}\n")];
+    let good = report(1, "check / tides (push)", "success", "Successful in 6s");
+    let with = |change: &dyn Fn(&mut Fake)| {
+        let mut f = elsewhere(&vec![good.clone(); 60], &files);
+        change(&mut f);
+        main_state(&mut client(&mut f), AT, Judged::ByReports)
+    };
+    assert_eq!(with(&|_| {}).unwrap().state, MainState::Green);
+    let page = |numbers: std::ops::RangeInclusive<u64>| -> Value {
+        let numbered = |n| {
+            let mut r = good.clone();
+            r["id"] = json!(n);
+            r
+        };
+        numbers.rev().map(numbered).collect::<Vec<_>>().into()
+    };
+    let second = format!("{REPORTS}2");
+    // One came in while the pages were read, and moved the others on.
+    assert_eq!(with(&|f| f.json(&second, page(1..=11))).unwrap().state, MainState::Green);
+    let no_run = || {
+        let mut r = good.clone();
+        r["id"] = json!(1);
+        r["target_url"] = json!("https://elsewhere.invalid/build/7");
+        json!([r])
+    };
+    for (why, change) in [
+        (
+            "holds 59 of 60",
+            Box::new(|f: &mut Fake| f.json(&second, page(1..=9))) as Box<dyn Fn(&mut Fake)>,
+        ),
+        ("the server gave no list", Box::new(|f| f.json(&second, json!({})))),
+        ("the server gave no list", Box::new(|f| f.remove_json(&second))),
+        ("error: 403", Box::new(|f| f.error(&second, REFUSED))),
+        ("names no run", Box::new(|f| f.json(&second, no_run()))),
+        (
+            "more than 20 pages",
+            Box::new(|f| (3..=21).for_each(|n| f.json(&format!("{REPORTS}{n}"), page(1..=1)))),
+        ),
+    ] {
+        let said = with(&*change).unwrap_err();
         assert!(said.contains(why), "{said}");
     }
 }

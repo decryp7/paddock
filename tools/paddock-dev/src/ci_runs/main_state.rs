@@ -15,6 +15,7 @@ use super::verdict::{self, Verdict};
 use crate::plan_since::workflow_file;
 use devkit_roadmap::{Main, MainState, Run, Seen};
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 /// The branch.
@@ -182,24 +183,25 @@ fn each_workflow(client: &mut Client<'_>, at: &str, own: Option<u64>) -> Seen<Ma
     Ok(shown(at, *state, run, says))
 }
 
-/// How the jobs of main's newest commit ended, by their own reports: one red one is red, else one that still runs is running. The server
-/// reports nothing for a job that only waits, so main is green when every job that a push starts has reported. Which of them a condition or a
-/// matrix leaves out or renames is not worked out here: then it is not known.
+/// How the jobs of main's newest commit ended, by their own reports: one red one is red, else one that still runs is running. A report doesn't
+/// say for which branch its run was, so every run of the commit counts, and the words speak of the commit. The commit is green when every job
+/// that a push starts has reported, in each run of its workflow. Which of them a condition or a matrix leaves out or renames is not worked out
+/// here: then it is not known.
 fn each_report(client: &mut Client<'_>, at: &str) -> Seen<Main> {
     let head = newest(client)?;
     let reports = client.reports(&head)?;
     let stopped = |r: &&Report| r.state == "failure" && r.says.starts_with("Canceled");
     let is = |state: &'static str| reports.iter().find(move |r| r.state == state && !stopped(r));
-    for (state, found) in [
-        (MainState::Red, is("failure").or_else(|| is("error"))),
-        (MainState::Running, is("pending")),
+    for (state, found, does) in [
+        (MainState::Red, is("failure").or_else(|| is("error")), "is red"),
+        (MainState::Running, is("pending"), "still runs"),
     ] {
         if let Some(r) = found {
-            return Ok(reported(at, state, r, format!("{} of its newest commit", r.name)));
+            return Ok(reported(at, state, r, format!("a run of this commit {does}: {}", r.name)));
         }
     }
     if let Some(r) = reports.iter().find(stopped) {
-        return Err(format!("{} of its newest commit was stopped", r.name));
+        return Err(format!("{} of run {} of its newest commit was stopped", r.name, r.run));
     }
     if let Some(r) = reports.iter().find(|r| !matches!(r.state.as_str(), "success" | "skipped")) {
         return Err(format!(
@@ -207,15 +209,19 @@ fn each_report(client: &mut Client<'_>, at: &str) -> Seen<Main> {
             r.name, r.state
         ));
     }
-    let mut started = Vec::new();
+    let mut missing = Vec::new();
     for (file, text) in client.workflow_texts(&head)? {
-        started.extend(started_by_a_push(&file, &text)?);
+        let started = started_by_a_push(&file, &text)?;
+        let runs: BTreeSet<u64> = reports.iter().filter(|r| started.contains(&r.name)).map(|r| r.run).collect();
+        if runs.is_empty() {
+            missing.extend(started);
+            continue;
+        }
+        for name in &started {
+            let without = runs.iter().filter(|run| !reports.iter().any(|r| r.run == **run && r.name == *name));
+            missing.extend(without.map(|run| format!("{name} of run {run}")));
+        }
     }
-    let missing: Vec<&str> = started
-        .iter()
-        .map(String::as_str)
-        .filter(|n| !reports.iter().any(|r| r.name == *n))
-        .collect();
     if !missing.is_empty() {
         return Err(format!(
             "no check of its newest commit failed, and one has not reported: {}",
@@ -257,15 +263,12 @@ fn started_by_a_push(file: &str, text: &str) -> Seen<Vec<String>> {
 }
 
 fn reported(at: &str, state: MainState, by: &Report, says: String) -> Main {
-    // Only a page of this repository becomes a link.
-    let page = by.job.split_once("/actions/runs/").map(|(_, page)| page);
-    let page = page.filter(|p| p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/'));
     Main {
         state,
         says,
-        run: page.map(|page| Run {
-            name: format!("run {}", page.split('/').next().unwrap_or(page)),
-            address: format!("{at}/actions/runs/{page}"),
+        run: Some(Run {
+            name: format!("run {}", by.run),
+            address: format!("{at}/actions/runs/{}/jobs/{}", by.run, by.job),
         }),
         at: ts(&by.at).map(|ms| (ms / 1000.0) as i64),
     }
