@@ -257,16 +257,6 @@
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
-      "path": "conformance/src/checks/C136-unit-live-feeds.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/src/checks/C138-owned-scroll.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
       "path": "conformance/src/checks/C143-spawn-joined-path.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
@@ -297,22 +287,12 @@
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
-      "path": "conformance/src/checks/C35-untimed-calls.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
       "path": "conformance/src/checks/C36-parser-hardening.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
       "path": "conformance/src/checks/C37-test-binaries.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/src/checks/C43-sticky-headers.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
@@ -328,11 +308,6 @@
     },
     {
       "path": "conformance/src/checks/C71-test-timing.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/src/checks/C98-read-retry-optouts.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
@@ -587,16 +562,6 @@
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
-      "path": "conformance/test/c136-unit-live-feeds.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/test/c138-owned-scroll.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
       "path": "conformance/test/c143-spawn-joined-path.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
@@ -632,22 +597,12 @@
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
-      "path": "conformance/test/c35-untimed-calls.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
       "path": "conformance/test/c36-parser-hardening.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
       "path": "conformance/test/c37-test-binaries.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/test/c43-sticky-headers.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
@@ -663,11 +618,6 @@
     },
     {
       "path": "conformance/test/c71-test-timing.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/test/c98-read-retry-optouts.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },

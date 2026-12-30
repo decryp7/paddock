@@ -21,7 +21,6 @@ fn defaults() -> Map<String, Value> {
         "tauriDir": "app/src-tauri",
         "workflowsDir": ".gitea/workflows",
         "sidecars": [],
-        "untimedCommands": {},
         "parserCrates": [],
         "parserSkip": [],
         "nonGates": [],

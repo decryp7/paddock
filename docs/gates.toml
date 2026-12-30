@@ -341,6 +341,36 @@ approved = "user"
 # nobody fixed, and C29, configured nowhere; the evidence is the conformance log of ci.yml run 8869 (cdd4c3d10).
 
 [[retired]]
+id = "C35"
+commit = "the commit that wrote this entry (roadmap 1706)"
+moved_to = "nothing: it read the call time limits of a page, and no window calls the engine through a page any more; rule 12 (a running job is never timed out) stays"
+
+[[retired]]
+id = "C43"
+commit = "the commit that wrote this entry (roadmap 1706)"
+moved_to = "nothing: it read style sheets for a table header that rows paint over. A GPUI table draws its header itself. One style sheet with a sticky row is left, the page of ./dev runs, and that row has its level"
+
+[[retired]]
+id = "C98"
+commit = "the commit that wrote this entry (roadmap 1706)"
+moved_to = "nothing: it read when a page's store may leave out the repeated read, and the stores went with ui/"
+
+[[retired]]
+id = "C136"
+commit = "the commit that wrote this entry (roadmap 1706)"
+moved_to = "nothing: it read the unit specs of the pages for a mock feed on real time, and no spec and no mock backend is left"
+
+[[retired]]
+id = "C138"
+commit = "the commit that wrote this entry (roadmap 1706)"
+moved_to = "the GPUI kit's lists and tables, which are the only ones to move their scroll position; the check read page code (ADR 0105)"
+
+[[retired]]
+id = "C154"
+commit = "the commit that wrote this entry (roadmap 1706)"
+moved_to = "nothing for page specs, none is left; C201 holds the same for Rust tests"
+
+[[retired]]
 id = "C07"
 commit = "3909849cf0"
 moved_to = "the release job of the GPUI apps, which has to compare the version in every file and to need every gate (roadmap 1597); until then conformance/ci/request-tag.mjs refuses a tag for an app without a bundle.toml"
