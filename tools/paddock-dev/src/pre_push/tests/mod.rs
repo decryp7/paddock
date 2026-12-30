@@ -47,7 +47,6 @@ fn facts() -> Facts {
         landing: false,
         is_mains_tool: false,
         builds: BuildsIn::Checkout,
-        pitwall_tests: Ok(vec!["scripts/ci/a.test.mjs".into()]),
         dev_exe: Ok("/x/dev".into()),
         tree_exe: None,
         target_dir: Some("/t/".into()),
@@ -138,7 +137,6 @@ fn a_crates_change_reaches_every_gate_of_ci_er_9() {
         "commit-lint",
         "fmt apps/dyno",
         "clippy-windows apps/dyno",
-        "pitwall-scripts",
         "pitwall-deny",
     ] {
         assert!(

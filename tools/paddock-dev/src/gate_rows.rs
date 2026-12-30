@@ -217,10 +217,6 @@ pub const ROWS: &[RowKind] = &[
         ..fixed("main-reads")
     },
     fixed("pitwall-deny"),
-    RowKind {
-        reads: Reads::Tree,
-        ..fixed("pitwall-scripts")
-    },
 ];
 
 /// The CI job and step that run the same tests as a slow row for the same reach: the one reason a row may leave the required local set
@@ -441,9 +437,7 @@ mod tests {
         for first in ["conformance", "gates-register", "member-audits"] {
             assert_eq!(reads_of(first), Reads::Base, "{first}");
         }
-        for first in ["conformance-tests", "pitwall-scripts"] {
-            assert_eq!(reads_of(first), Reads::Tree, "{first}");
-        }
+        assert_eq!(reads_of("conformance-tests"), Reads::Tree);
         for first in ["fmt", "tests", "commit-lint", "unknown"] {
             assert_eq!(reads_of(first), Reads::Nothing, "{first}");
         }

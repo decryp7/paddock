@@ -2096,20 +2096,6 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
             windows.insert(ws);
         }
     }
-    let scripts = "apps/pitwall/scripts/ci";
-    let tests = match there(crate::look::listing(&root.join(scripts))) {
-        There::Yes(entries) => {
-            let names = entries.iter().map(|e| e.file_name().to_string_lossy().to_string());
-            let mut tests: Vec<String> = names
-                .filter(|n| n.ends_with(".test.mjs"))
-                .map(|n| format!("scripts/ci/{n}"))
-                .collect();
-            tests.sort();
-            Ok(tests)
-        }
-        There::No => Ok(Vec::new()),
-        There::NotKnown(e) => Err(e.to_string()),
-    };
     Facts {
         conformance: Some(ci),
         conformance_env: None,
@@ -2117,7 +2103,6 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         landing: false,
         is_mains_tool: false,
         builds: BuildsIn::Checkout,
-        pitwall_tests: tests,
         dev_exe: ex.dev_program(),
         tree_exe: None,
         target_dir: env.get("CARGO_TARGET_DIR").cloned(),
