@@ -157,7 +157,7 @@ fn two_branches_that_each_retire_a_check_give_the_list_without_both() {
 fn what_the_driver_says_is_not_in_the_answer_of_merge_tree() {
     let scratch = tempfile::tempdir().unwrap();
     copy_tree(&template_for("lists"), scratch.path());
-    let command = format!("'{}' merge lists-driver %O %A %B %P", env!("CARGO_BIN_EXE_paddock-dev"));
+    let command = format!("{} merge lists-driver %O %A %B %P", crate::dev_bin::PATH);
     let out = git(
         scratch.path(),
         &[
