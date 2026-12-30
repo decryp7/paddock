@@ -255,10 +255,6 @@ jobs:
         with:
           only-fetch: true
 
-      # An installer job runs it between setup-rust and its build.
-      - uses: ./.gitea/actions/build-env
-        if: ${{ success() && inputs.rehearsal == true }}
-
       # The proof of a rehearsal (ER-33): a path that quietly was a branch's goes red here. It reads what the steps above left for the later
       # ones: which ./dev runs, whether the S3 store is in use, and on Linux whose folder the compile cache is.
       - name: The release path was taken

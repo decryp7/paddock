@@ -47,8 +47,6 @@ test('plan CLI: writes run=false to GITHUB_OUTPUT and a notice', () => {
   assert.match(node('plan.mjs', [], { EVENT: 'pull_request', SHA: 'abc' }).stdout, /run=true/);
 });
 
-// ---- build env: `dev ci build-env` is Rust only (670); its cases are tools/paddock-dev/src/ci_build_env.rs (unit) and tests/it/build_env.rs ----
-
 // ---- release notes ----------------------------------------------------------------------------------------------------
 test('release notes: the changelog, then the First launch block with the product name', () => {
   const notes = releaseNotes({ appName: 'Pitwall', changelog: '### Fixes\n\n- one\n\n\n' });

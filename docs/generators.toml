@@ -444,7 +444,6 @@ cwd = "tools/paddock-dev"
 golden = true
 paths = [
   "tools/paddock-dev/src/ci_build_jobs.rs",
-  "tools/paddock-dev/src/ci_build_env.rs",
   "tools/paddock-dev/src/ci_host/**",
   "tools/paddock-dev/tests/it/host_steps_golden.rs",
 ]

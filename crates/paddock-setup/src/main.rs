@@ -6,7 +6,7 @@
 //! by the app). Its output still reaches whoever redirected it (`nsExec`, a pipe, a file): redirected standard handles are
 //! inherited and kept. Run by hand from a terminal it attaches to that terminal's console (see `paddock_proc::console`); started
 //! by a program without redirection it prints nothing, and `setup.log` is the record. The bundler
-//! of the GPUI apps has to check the subsystem of the staged program (roadmap 1706).
+//! of the GPUI apps has to check the subsystem of the staged program (roadmap 1597).
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 #![cfg_attr(windows, windows_subsystem = "windows")]
 

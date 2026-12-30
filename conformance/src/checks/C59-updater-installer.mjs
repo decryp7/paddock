@@ -4,7 +4,7 @@
 // at the next start. A second app had the same wiring trap. The builder now refuses (at the app's start, with or without a
 // key) one that says neither `.installer(..)` (the `PluginInstaller` of feature `install`) nor `.no_install()`; this check
 // is the static half: it does not depend on the CI's key or on a start test running. In the production Rust of an app's
-// `src-tauri/` (as C56), a file that calls `UpdatesBuilder::new(` must also call `.installer(` or `.no_install(`.
+// `src-tauri/`, a file that calls `UpdatesBuilder::new(` must also call `.installer(` or `.no_install(`.
 // Not looked at: comments, strings, `tests/`, benches and every `#[cfg(test)]` item.
 // It matches WHOLE FILES, not builders. Known limits: a file with two builders passes when either one declares; a builder
 // made in one file and finished in another (a helper module, a function that takes an `UpdatesBuilder`) is judged in the file
