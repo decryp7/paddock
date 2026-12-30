@@ -272,6 +272,7 @@ mod tests {
     use super::*;
     use crate::front::fake::FakeFront;
     use crate::front::Push;
+    use crate::link::machine::Phase;
     use crate::testrig::{noted, FakeLogin, InProcess};
     use paddock_testkit::wait::wait_until;
 
@@ -417,10 +418,13 @@ mod tests {
     #[test]
     fn no_agent_is_started_beside_one_that_a_service_runs() {
         let rig = started_with(|_| (), |l| l.with_state(true, true));
-        let looks = |link: &AgentLink| link.transitions().current().looks;
-        wait_until("the link has looked a few times", || looks(&rig.started.link) > 5);
-        // conformance: ordered — the link's one thread starts an agent, if at all, before it looks again
-        assert!(!rig.agent.runs(), "{:?}", noted(&rig.login.log));
+        let phase = || rig.started.link.transitions().current().phase.clone();
+        wait_until("the link waits for the service, or has an agent of its own", || {
+            matches!(phase(), Phase::WaitingForService | Phase::Connected { .. })
+        });
+        let log = noted(&rig.login.log);
+        assert_eq!(phase(), Phase::WaitingForService, "{log:?}");
+        assert!(!log.iter().any(|l| l == "agent launched"), "{log:?}");
     }
 
     #[test]
