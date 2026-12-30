@@ -7,13 +7,14 @@ mod values;
 mod window;
 
 use crate::app::Program;
+use crate::system;
 use crate::windows::{self, Showing};
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use futures::future::Shared;
 use futures::{FutureExt, StreamExt};
 use gpui::text::t;
-use gpui::theme::{Density, Look, Scheme, Theme, apply};
-use gpui::{App, AppContext, Global, SharedString, Size, Task, Window, WindowAppearance, WindowBounds, px, size};
+use gpui::theme::{Contrast, Density, Look, Scheme, Theme, apply};
+use gpui::{App, AppContext, Global, SharedString, Size, Task, Window, WindowBounds, px, size};
 use paddock_settings::shell::APPEARANCE;
 use paddock_settings::{ChangeSink, SetResult, Settings, SettingsChanged, SettingsError, SettingsOverview, SettingsSection};
 use serde_json::{Value, json};
@@ -47,11 +48,13 @@ impl ChangeSink for Heard {
     }
 }
 
-/// The section "Appearance" of a program: light or dark, and how close things stand. The kit has one contrast and moves nothing, so it leaves
-/// the shell's other choices out.
+/// The section "Appearance" of a program: light or dark, the contrast, and how close things stand. The kit moves nothing, so it leaves the
+/// shell's choice about that out.
 pub fn appearance() -> SettingsSection {
     let mut section = store::shell::appearance();
-    section.fields.retain(|f| ["theme", "density"].contains(&f.key.as_str()));
+    section
+        .fields
+        .retain(|f| ["theme", "contrast", "density"].contains(&f.key.as_str()));
     section
 }
 
@@ -146,6 +149,13 @@ pub fn change_look(look: Look, cx: &mut App) {
     if look.scheme != now.scheme {
         values.insert("theme".into(), json!(look.scheme));
     }
+    if look.contrast != now.contrast {
+        let name = match look.contrast {
+            Contrast::Standard => "standard",
+            Contrast::More => "more",
+        };
+        values.insert("contrast".into(), json!(name));
+    }
     if look.density != now.density {
         values.insert("density".into(), json!(look.density));
     }
@@ -188,16 +198,18 @@ fn follow_appearance(cx: &mut App) {
     let Some(values) = get(cx).and_then(|s| s.values(APPEARANCE)) else {
         return;
     };
-    let system = match cx.window_appearance() {
-        WindowAppearance::Dark | WindowAppearance::VibrantDark => Scheme::Dark,
-        WindowAppearance::Light | WindowAppearance::VibrantLight => Scheme::Light,
-    };
+    let system = system::seen(cx);
     let now = Theme::get(cx).look;
     let look = Look {
         scheme: match values.text("theme") {
             Some("dark") => Scheme::Dark,
             Some("light") => Scheme::Light,
-            _ => system,
+            _ => system.scheme,
+        },
+        contrast: match values.text("contrast") {
+            Some("more") => Contrast::More,
+            Some("standard") => Contrast::Standard,
+            _ => system.contrast,
         },
         density: match values.text("density") {
             Some("comfortable") => Density::Comfortable,
@@ -211,7 +223,7 @@ fn follow_appearance(cx: &mut App) {
     }
 }
 
-/// For every window: the system may turn light or dark at any time.
+/// For every window: the system may turn light or dark, or ask for more contrast, at any time.
 pub(crate) fn follow_system(window: &Window) {
     window.observe_window_appearance(|_, cx| follow_appearance(cx)).detach();
 }

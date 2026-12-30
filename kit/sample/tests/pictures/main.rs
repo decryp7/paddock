@@ -5,7 +5,7 @@ extern crate paddock_kit as gpui;
 
 use gpui::test_support::image::RgbaImage;
 use gpui::test_support::pictures::{NotMeasured, Studio, compare, difference, run, storing};
-use gpui::theme::{Accent, Density, Look, Scheme, Shade, Theme};
+use gpui::theme::{Accent, Contrast, Density, Look, Scheme, Shade, Theme};
 use gpui::{AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div};
 use paddock_desktop::dialogs::{Choice, Question, ask, blocking};
 use paddock_desktop::dock::{self, Dock};
@@ -44,6 +44,10 @@ fn first_page(look: Look) -> Result<RgbaImage, NotMeasured> {
 
 fn the_first_page_looks_as_stored() -> Result<(), NotMeasured> {
     let look = Look::new(Accent::GRAPHITE);
+    let more = Look {
+        contrast: Contrast::More,
+        ..look
+    };
     let looks = [
         ("first-page-dark", look),
         (
@@ -58,6 +62,14 @@ fn the_first_page_looks_as_stored() -> Result<(), NotMeasured> {
             Look {
                 density: Density::Compact,
                 ..look
+            },
+        ),
+        ("first-page-contrast", more),
+        (
+            "first-page-contrast-light",
+            Look {
+                scheme: Scheme::Light,
+                ..more
             },
         ),
     ];
@@ -149,7 +161,11 @@ fn the_workbench_looks_as_stored() -> Result<(), NotMeasured> {
         scheme: Scheme::Light,
         ..dark
     };
-    for (end, look) in [("", dark), ("-light", light)] {
+    let more = Look {
+        contrast: Contrast::More,
+        ..dark
+    };
+    for (end, look) in [("", dark), ("-light", light), ("-contrast", more)] {
         let mut studio = Studio::new(look, gpui::assets::Assets);
         studio.update(workbench::start);
         let dock = Rc::new(OnceCell::new());

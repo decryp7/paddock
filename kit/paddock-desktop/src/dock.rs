@@ -16,8 +16,9 @@ use gpui::component::IconName;
 use gpui::component::dock::{
     DockArea, DockAreaState, DockEvent, DockLayout, DockPlacement, DockSkin, InsertTarget, PanelId, PanelStyle, panel_handle,
 };
+use gpui::prelude::FluentBuilder;
 use gpui::text::t;
-use gpui::theme::Theme;
+use gpui::theme::{Contrast, Theme};
 use gpui::{
     AnyWindowHandle, App, Context, DispatchPhase, Entity, EventEmitter, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, SharedString, Size, Styled,
@@ -721,7 +722,7 @@ impl Dock {
             .border_1()
             .border_color(theme.colors.border_strong)
             .bg(theme.colors.surface_1)
-            .shadow_lg()
+            .when(theme.look.contrast == Contrast::Standard, |d| d.shadow_lg())
             .capture_any_mouse_down(to_front)
             .child(
                 self.title(&out.panel, Place::Floating, cx)
@@ -763,7 +764,7 @@ impl Dock {
             .bg(theme.colors.surface_1)
             .border_l_1()
             .border_color(theme.colors.border_strong)
-            .shadow_lg()
+            .when(theme.look.contrast == Contrast::Standard, |d| d.shadow_lg())
             .on_mouse_down_out(cx.listener(move |dock, event: &MouseDownEvent, _, cx| {
                 let (at, area) = (event.position, dock.area.read(cx).bounds());
                 // A click on its icon hides it by itself.

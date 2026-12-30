@@ -5,6 +5,7 @@
 
 use crate::frame::{Frame, window_options};
 use crate::instance::{Asked, Claim, First, claim};
+use crate::system;
 use crate::tray;
 use crate::windows::{self, Showing};
 use futures::StreamExt;
@@ -212,6 +213,7 @@ pub fn run(
         let _ = tell.unbounded_send(urls);
     });
     app.run(move |cx| {
+        system::start(cx);
         let started = begun.and_then(|program| program.go_on(spec, start, open.clone(), cx));
         let showing = match started {
             Ok(showing) => showing,

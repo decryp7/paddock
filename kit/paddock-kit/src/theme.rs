@@ -33,6 +33,17 @@ pub enum Density {
     Compact,
 }
 
+/// How strong edges and quiet text are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Contrast {
+    /// The usual one.
+    #[default]
+    Standard,
+    /// For a person who asks the system for more.
+    More,
+}
+
 /// A program's accent colour in one scheme, each colour as `0xRRGGBB`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shade {
@@ -76,16 +87,19 @@ pub struct Look {
     pub scheme: Scheme,
     /// How close rows and controls stand.
     pub density: Density,
+    /// How strong edges and quiet text are.
+    pub contrast: Contrast,
     /// The program's accent colour.
     pub accent: Accent,
 }
 
 impl Look {
-    /// The look at the first start: dark, standard density.
+    /// The look at the first start: dark, standard density and contrast.
     pub fn new(accent: Accent) -> Self {
         Self {
             scheme: Scheme::default(),
             density: Density::default(),
+            contrast: Contrast::default(),
             accent,
         }
     }
@@ -195,6 +209,18 @@ impl Colors {
             self.chart_7,
             self.chart_8,
         ]
+    }
+
+    /// The same scheme with stronger edges, and with nothing that shines through (design guide, section 4).
+    fn with_more_contrast(self) -> Self {
+        Self {
+            hairline: self.border_strong,
+            border_strong: self.border_control,
+            surface_3: self.surface_1,
+            text_subtle: self.text_muted,
+            scrim: gpui::black().opacity(0.78),
+            ..self
+        }
     }
 }
 
@@ -380,7 +406,10 @@ impl Theme {
         };
         Theme {
             look,
-            colors,
+            colors: match look.contrast {
+                Contrast::Standard => colors,
+                Contrast::More => colors.with_more_contrast(),
+            },
             accent: AccentColors::of(shade),
             text: t.r#type,
             space: t.space,

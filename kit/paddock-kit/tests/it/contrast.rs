@@ -2,7 +2,7 @@
 //! are the design guide's (section 4), which are WCAG 2's; the formulas are WCAG 2, CIE 1976 and Machado, Oliveira and Fernandes (2009).
 
 use gpui::button::{Face, Kind, State};
-use gpui::theme::{Accent, Look, Scheme, Theme};
+use gpui::theme::{Accent, Contrast, Look, Scheme, Theme};
 use gpui::{Hsla, Rgba, rgb};
 
 fn linear(v: f32) -> f64 {
@@ -74,18 +74,24 @@ fn seen(color: Hsla, by: Sight) -> [f64; 3] {
     by.map(|row| dot(row, plain(color)).clamp(0.0, 1.0))
 }
 
-fn both() -> [(Scheme, Theme); 2] {
-    [Scheme::Dark, Scheme::Light].map(|scheme| {
+type Set = (Scheme, Contrast);
+
+fn all() -> impl Iterator<Item = (Set, Theme)> {
+    let sets = [Contrast::Standard, Contrast::More]
+        .into_iter()
+        .flat_map(|contrast| [Scheme::Dark, Scheme::Light].map(|scheme| (scheme, contrast)));
+    sets.map(|(scheme, contrast)| {
         let look = Look {
             scheme,
+            contrast,
             ..Look::new(Accent::GRAPHITE)
         };
-        (scheme, Theme::of(look))
+        ((scheme, contrast), Theme::of(look))
     })
 }
 
 #[track_caller]
-fn at_least(limit: f64, value: f64, what: &str, scheme: Scheme) {
+fn at_least(limit: f64, value: f64, what: &str, scheme: Set) {
     assert!(value >= limit, "{scheme:?}, {what}: {value:.2} is below {limit}");
 }
 
@@ -111,7 +117,7 @@ fn the_formulas_give_the_published_values() {
 
 #[test]
 fn text_can_be_read() {
-    for (scheme, t) in both() {
+    for (scheme, t) in all() {
         let c = t.colors;
         let is = |limit, front: Hsla, back: Hsla, what: &str| {
             // A tint lies on a card.
@@ -150,7 +156,7 @@ fn text_can_be_read() {
 
 #[test]
 fn marks_and_edges_are_seen() {
-    for (scheme, t) in both() {
+    for (scheme, t) in all() {
         let c = t.colors;
         let is = |limit, front: Hsla, back: Hsla, what: &str| at_least(limit, contrast(on(front, back), plain(back)), what, scheme);
         for back in [c.surface_1, c.surface_2] {
@@ -181,7 +187,7 @@ fn marks_and_edges_are_seen() {
 #[test]
 fn a_button_shows_what_it_is() {
     let kinds = [Kind::Main, Kind::Ordinary, Kind::Quiet, Kind::Danger, Kind::Destroy];
-    for (scheme, t) in both() {
+    for (scheme, t) in all() {
         let c = t.colors;
         for back in [c.bg, c.surface_1, c.surface_2] {
             // How strong a colour of the button is, seen on its fill, on this surface.
@@ -232,7 +238,7 @@ fn a_button_shows_what_it_is() {
 
 #[test]
 fn the_series_of_a_chart_are_told_apart() {
-    for (scheme, t) in both() {
+    for (scheme, t) in all() {
         let chart = t.colors.chart();
         let pairs = |upto: usize| (0..upto).flat_map(move |i| (i + 1..upto).map(move |j| (i, j)));
         for (i, j) in pairs(8) {

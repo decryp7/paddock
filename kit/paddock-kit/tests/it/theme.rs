@@ -1,6 +1,6 @@
 use gpui::component::theme::Theme as KitTheme;
 use gpui::test_support::start;
-use gpui::theme::{Accent, Density, Look, Scheme, Theme, apply};
+use gpui::theme::{Accent, Colors, Contrast, Density, Look, Scheme, Theme, apply};
 use gpui::{Hsla, TestAppContext, px, rgb};
 
 fn color(hex: u32) -> Hsla {
@@ -51,4 +51,28 @@ fn the_accent_follows_the_scheme() {
     };
     assert_eq!(of(Scheme::Dark), (color(0xa6a8ad), color(0xa6a8ad), color(0x16181c)));
     assert_eq!(of(Scheme::Light), (color(0x4f5764), color(0x4f5764), color(0xffffff)));
+}
+
+/// Edges get stronger and nothing shines through, as the design guide has it for a system that asks for more contrast.
+#[test]
+fn more_contrast_makes_edges_and_quiet_text_stronger() {
+    for scheme in [Scheme::Dark, Scheme::Light] {
+        let of = |contrast| {
+            Theme::of(Look {
+                scheme,
+                contrast,
+                ..Look::new(Accent::GRAPHITE)
+            })
+        };
+        let (usual, more) = (of(Contrast::Standard).colors, of(Contrast::More).colors);
+        let want = Colors {
+            hairline: usual.border_strong,
+            border_strong: usual.border_control,
+            surface_3: usual.surface_1,
+            text_subtle: usual.text_muted,
+            scrim: gpui::black().opacity(0.78),
+            ..usual
+        };
+        assert_eq!(more, want, "{scheme:?}");
+    }
 }

@@ -1,7 +1,8 @@
 use gpui::TestAppContext;
 use gpui::test_support::{Page, start};
-use gpui::theme::{Accent, Density, Look, Scheme, Theme};
+use gpui::theme::{Accent, Contrast, Density, Look, Scheme, Theme};
 use paddock_desktop::settings::store::{ApplyError, EnumOption, FieldKind, SectionOwner, SettingField, Settings, SettingsSection, section};
+use paddock_desktop::system::{self, Seen};
 use paddock_desktop::{dialogs, settings, windows};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -170,7 +171,7 @@ fn the_windows_follow_the_appearance(cx: &mut TestAppContext) {
     page.click("pd.appearance.theme").click("entry-dark");
     page.click("pd.appearance.density").click("entry-compact");
     assert_eq!(app.look(), (Scheme::Dark, Density::Compact));
-    assert!(!page.shows("pd.appearance.contrast"));
+    assert!(!page.shows("pd.appearance.motion"));
     page.click("reset-pd.appearance.theme");
     assert_eq!(app.look(), (Scheme::Light, Density::Compact));
 }
@@ -322,6 +323,29 @@ fn a_change_of_the_density_leaves_the_theme_to_the_system(cx: &mut TestAppContex
     });
     assert_eq!(app.look(), (Scheme::Light, Density::Compact));
     assert_eq!(app.settings.values("pd.appearance").unwrap().get("theme"), Some(&json!("system")));
+}
+
+/// A person who asks the system for more contrast has it in every program, and can still choose for this one.
+#[gpui::test]
+fn the_contrast_follows_the_system_unless_it_is_chosen(cx: &mut TestAppContext) {
+    let app = App::in_memory(cx);
+    let contrast = || app.cx.read(|cx| Theme::get(cx).look.contrast);
+    assert_eq!(contrast(), Contrast::Standard);
+    let more = Seen {
+        scheme: Scheme::Dark,
+        contrast: Contrast::More,
+    };
+    app.cx.update(|cx| system::pretend(more, cx));
+    app.cx
+        .update(|cx| drop(settings::change("pd.appearance", json!({ "density": "compact" }), cx)));
+    app.cx.run_until_parked();
+    assert_eq!((app.look().0, contrast()), (Scheme::Dark, Contrast::More));
+    for (chosen, want) in [("standard", Contrast::Standard), ("more", Contrast::More)] {
+        app.cx
+            .update(|cx| drop(settings::change("pd.appearance", json!({ "contrast": chosen }), cx)));
+        app.cx.run_until_parked();
+        assert_eq!(contrast(), want, "{chosen}");
+    }
 }
 
 /// Whoever observes may itself make a change.
