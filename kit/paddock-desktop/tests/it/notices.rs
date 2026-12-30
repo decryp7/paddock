@@ -155,6 +155,7 @@ fn a_cause_has_one_message_that_counts_and_goes_when_it_is_over(cx: &mut TestApp
         app.say(cause, NoticeSeverity::Error, cause);
     }
     app.cx.update(|cx| notices::resolve("b", cx));
+    assert!(app.main().shows("Copied"));
     app.wait(5100);
     assert!(!app.main().shows("Copied") && app.main().shows("a"));
 }
@@ -174,6 +175,16 @@ fn a_message_waits_while_the_pointer_or_the_focus_is_on_it(cx: &mut TestAppConte
     assert!(app.main().shows("Copied") && app.main().shows("focus-ring"));
     app.main().press("space");
     assert!(!app.main().shows("Copied"));
+    // The focus stays in a window that the person has left, and nobody reads there.
+    app.cx.update(|cx| show("second", cx));
+    app.cx.update(|cx| windows::to_front("main", cx));
+    app.say("paste", NoticeSeverity::Info, "Pasted");
+    app.main().press("shift-tab");
+    app.wait(20_000);
+    assert!(app.main().shows("Pasted"));
+    app.cx.update(|cx| windows::to_front("second", cx));
+    app.wait(5100);
+    assert!(!app.main().shows("Pasted"));
 }
 
 #[gpui::test(iterations = 20)]

@@ -11,7 +11,6 @@ pub use native::Native;
 pub use paddock_health::notify::centre::{NewNotice, Notice, NoticeAction, NoticeId, NoticeScope, NoticeSeverity};
 pub use paddock_health::notify::os::{FakeToaster, OsSettings, SharedOsSettings, Toaster};
 
-use crate::dialogs;
 use futures::StreamExt;
 use futures::channel::mpsc::unbounded;
 use gpui::base::Button as Plain;
@@ -107,8 +106,6 @@ impl Notices {
 
 /// What is known of a window, noted when it is drawn. GPUI tells nothing of a window that is just being changed, so it can't be asked.
 struct Look {
-    /// It shows messages; a dialog doesn't.
-    shows: bool,
     /// The person works with it.
     active: bool,
     /// It is on the screen, neither hidden nor minimised.
@@ -178,12 +175,12 @@ pub fn resolve(cause: &str, cx: &mut App) {
     }
 }
 
-/// Whether the person has a window before them that shows messages, or a dialog of one.
+/// Whether the person has a window of the program before them. A dialog counts: its window with the messages stands beside it.
 fn is_seen(cx: &App) -> bool {
     let Some(window) = cx.active_window() else { return false };
     // One that closed just now shows nothing.
     let known = cx.global::<Notices>().windows.get(&window.window_id());
-    cx.windows().contains(&window) && known.is_some_and(|w| w.visible && (w.shows || dialogs::asks(window, cx)))
+    cx.windows().contains(&window) && known.is_some_and(|w| w.visible)
 }
 
 /// Takes away what is over, draws the windows and waits for the next time that a message goes.
@@ -298,14 +295,14 @@ fn change(id: NoticeId, cx: &mut App, change: impl FnOnce(&mut Shown)) {
 }
 
 /// Notes whether a window can be seen. When that is new, the time of the messages runs or stops.
-fn look(shows: bool, window: &Window, cx: &mut App) {
+fn look(window: &Window, cx: &mut App) {
     let (here, active, visible) = (window.window_handle().window_id(), window.is_window_active(), window.is_visible());
     let known = &mut cx.global_mut::<Notices>().windows;
     match known.get_mut(&here) {
         Some(w) if (w.active, w.visible) == (active, visible) => return,
         Some(w) => (w.active, w.visible) = (active, visible),
         None => {
-            // A window that is hidden is not drawn, so it says so itself.
+            // A window that is hidden is not drawn, so it says so itself. (The windows of the tests are drawn all the same.)
             let watch = window.observe_window_visibility(move |visibility, _, cx| {
                 if let Some(w) = cx.global_mut::<Notices>().windows.get_mut(&here) {
                     w.visible = visibility.is_visible();
@@ -313,7 +310,6 @@ fn look(shows: bool, window: &Window, cx: &mut App) {
                 cx.defer(settle);
             });
             let look = Look {
-                shows,
                 active,
                 visible,
                 _watch: watch,
@@ -328,7 +324,7 @@ fn look(shows: bool, window: &Window, cx: &mut App) {
 /// its question only and `shows` none.
 pub(crate) fn area(shows: bool, status_bar: bool, window: &mut Window, cx: &mut App) -> Option<impl IntoElement + use<>> {
     cx.try_global::<Notices>()?;
-    look(shows, window, cx);
+    look(window, cx);
     if !shows {
         return None;
     }
