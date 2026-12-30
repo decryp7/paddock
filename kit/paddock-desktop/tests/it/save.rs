@@ -3,7 +3,7 @@ use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
 use gpui::{AppContext, Context, IntoElement, Render, Task, TestAppContext, Window};
 use paddock_desktop::frame::{Frame, window_options};
-use paddock_desktop::save::{ask_where, save};
+use paddock_desktop::save::{ask_folder, ask_where, save};
 use paddock_desktop::{dialogs, layout, windows};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -198,4 +198,18 @@ fn the_folder_of_the_last_time_is_offered_again(cx: &mut TestAppContext) {
     let app = App::new(cx, Some(file));
     app.cx.update(|cx| ask_where("week.md", cx).detach());
     assert_eq!(Some(app.choose(None)), std::env::home_dir());
+}
+
+#[gpui::test]
+fn a_folder_is_asked_for_and_none_is_an_answer(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    for chosen in [Some(PathBuf::from("photos")), None] {
+        let asked = app.cx.update(ask_folder);
+        app.cx.simulate_path_prompt_response(|options| {
+            assert!(options.directories && !options.files && !options.multiple);
+            chosen.clone().map(|folder| vec![folder])
+        });
+        app.cx.run_until_parked();
+        assert_eq!(asked.now_or_never().unwrap().unwrap(), chosen);
+    }
 }
