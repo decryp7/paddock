@@ -182,6 +182,12 @@ fn marks_and_edges_are_seen() {
             }
         }
         is(3.0, t.accent.fill, c.surface_1, "the main button");
+        for back in [c.bg, c.surface_1, c.surface_2, c.surface_3] {
+            is(3.0, t.switch_off(), back, "a switch that is off");
+        }
+        for (track, what) in [(t.switch_off(), "off"), (t.accent.fill, "on")] {
+            is(3.0, t.switch_knob(), track, &format!("the knob of a switch that is {what}"));
+        }
         is(3.0, c.chart_neutral_bar, c.surface_1, "a neutral bar");
         for back in [c.surface_1, c.surface_2, c.surface_3] {
             is(3.0, c.meter_neutral, back, "a neutral meter");

@@ -348,6 +348,24 @@ fn the_person_learns_that_nothing_is_stored(cx: &mut TestAppContext) {
     assert!(ended.get() && file.exists());
 }
 
+/// Another program is in front, and the main window waits for a dialog already.
+#[gpui::test]
+fn the_end_asks_over_an_open_dialog(cx: &mut TestAppContext) {
+    let folder = paddock_testkit::tempdir();
+    let (run, ..) = blocked(cx, folder.path());
+    run.wait(1000);
+    run.wait(31_000);
+    let said = run.dialog().unwrap();
+    let ended = run.end();
+    assert!(!ended.get());
+    let window = run.cx.read(|cx| dialogs::blocking(said.window().window_id(), cx)).unwrap();
+    Page::new("question at the end", window, &run.cx).click("quit");
+    run.cx.run_until_parked();
+    assert!(ended.get());
+    said.press("escape");
+    run.cx.run_until_parked();
+}
+
 #[gpui::test]
 fn the_person_may_quit_without_what_cant_be_stored(cx: &mut TestAppContext) {
     let folder = paddock_testkit::tempdir();

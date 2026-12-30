@@ -164,7 +164,13 @@ pub(crate) async fn may_end(cx: &mut AsyncApp) -> bool {
             Ok(Some("again")) => {}
             Ok(Some(_)) => return true,
             Ok(None) => return false,
-            Err(e) => {
+            // The window went just now, and another one may be there.
+            Err(NotAsked::NoParent) => {}
+            Err(NotAsked::Busy) => {
+                log::warn!("the program doesn't end: something isn't stored, and a dialog that opens just now is in the way of asking");
+                return false;
+            }
+            Err(e @ NotAsked::Window(_)) => {
                 log::error!("the program ends without storing the layout, and nobody could be asked: {e}");
                 return true;
             }
@@ -176,9 +182,12 @@ fn again() -> Choice {
     Choice::new("again", t("layout-again"))
 }
 
-/// Asks over the window that the person works with. `None`: there is no window.
+/// Asks over the window that the person works with, or over the dialog that it waits for. `None`: there is no window.
 fn ask(title: SharedString, text: SharedString, why: &str, choices: Vec<Choice>, cx: &mut App) -> Option<Asked> {
-    let window = cx.active_window().or_else(|| cx.windows().first().copied())?;
+    let mut window = cx.active_window().or_else(|| cx.windows().first().copied())?;
+    while let Some(dialog) = dialogs::blocking(window.window_id(), cx) {
+        window = dialog;
+    }
     let question = Question {
         title,
         message: text.replace("{why}", why).into(),
