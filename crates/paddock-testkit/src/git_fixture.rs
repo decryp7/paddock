@@ -186,6 +186,13 @@ fn keyed(
         return ready;
     }
     std::fs::create_dir_all(root).expect("cannot make the template folder");
+    // Measurement only (1255): one process builds, the others wait for it.
+    let lock =
+        std::fs::File::create(root.join(format!("{dir_name}.lock"))).expect("cannot make the lock");
+    lock.lock().expect("cannot take the lock");
+    if is_file(ready.join(READY)) {
+        return ready;
+    }
     let scratch = tempfile::Builder::new()
         .prefix(BUILDING)
         .tempdir_in(root)
