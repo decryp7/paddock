@@ -811,8 +811,13 @@ fn bounds_are_remembered_saved_and_restored() {
         );
         ws.persist_bounds().unwrap();
     }
-    let back = crate::bounds::parse(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(back.keys().collect::<Vec<_>>(), ["main"]);
+    let back: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let kept: Vec<_> = back["windows"].as_object().unwrap().keys().collect();
+    assert_eq!(
+        (back["version"].as_u64(), kept),
+        (Some(1), vec![&"main".to_string()])
+    );
     // A new run reads them and the main window opens there (mock windows see no monitors: as remembered).
     let app = app_with(windows(multi(), &calls()).bounds_file(&file).build());
     assert_eq!(state(&app).saved("main"), Some(saved));
@@ -841,6 +846,91 @@ fn bounds_are_remembered_saved_and_restored() {
     // Without a file, nothing is written.
     let app = app_with(windows(multi(), &calls()).build());
     assert!(state(&app).persist_bounds().is_ok());
+}
+
+/// The app with `file` as its bounds file, which then remembers a place and saves it: what the save says.
+fn saved_over(file: &std::path::Path) -> Result<(), String> {
+    let app = app_with(windows(multi(), &calls()).bounds_file(file).build());
+    assert_eq!(state(&app).saved("main"), None, "{}", file.display());
+    let place = SavedBounds {
+        x: 10.0,
+        y: 20.0,
+        width: 900.0,
+        height: 700.0,
+        scale: 1.0,
+        maximized: false,
+        fullscreen: false,
+    };
+    state(&app).remember("main", place);
+    state(&app).persist_bounds()
+}
+
+#[test]
+fn a_damaged_bounds_file_is_kept_beside_the_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("window-state.json");
+    std::fs::write(&file, "{ damaged").unwrap();
+    saved_over(&file).unwrap();
+    let texts: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+        .collect();
+    assert!(
+        texts.iter().any(|t| t == "{ damaged"),
+        "the damaged one is gone: {texts:?}"
+    );
+    assert!(
+        std::fs::read_to_string(&file).unwrap().contains("\"main\""),
+        "the new one is written"
+    );
+}
+
+#[test]
+fn a_bounds_file_that_is_newer_or_cannot_be_read_stays_as_it_is_and_the_save_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let newer = dir.path().join("newer.json");
+    let text = r#"{ "version": 9, "windows": { "main": { "somewhere": "else" } } }"#;
+    std::fs::write(&newer, text).unwrap();
+    let said = saved_over(&newer).unwrap_err();
+    assert!(said.contains("newer version"), "{said}");
+    assert_eq!(std::fs::read_to_string(&newer).unwrap(), text);
+    // Nobody can read a folder as a file, an administrator neither.
+    let folder = dir.path().join("folder.json");
+    std::fs::create_dir(&folder).unwrap();
+    let said = saved_over(&folder).unwrap_err();
+    assert!(said.contains("could not be read"), "{said}");
+    assert!(folder.metadata().unwrap().is_dir());
+}
+
+/// As the version before this one wrote it.
+#[test]
+fn a_bounds_file_as_it_is_written_today_reads_as_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("window-state.json");
+    let text = r#"{
+  "version": 1,
+  "windows": {
+    "main": { "x": -120.0, "y": 40.0, "width": 1280.0, "height": 800.0, "scale": 2.0, "maximized": true, "fullscreen": false },
+    "window": { "x": "damaged" }
+  }
+}"#;
+    std::fs::write(&file, text).unwrap();
+    let app = app_with(windows(multi(), &calls()).bounds_file(&file).build());
+    let main = SavedBounds {
+        x: -120.0,
+        y: 40.0,
+        width: 1280.0,
+        height: 800.0,
+        scale: 2.0,
+        maximized: true,
+        fullscreen: false,
+    };
+    assert_eq!(state(&app).saved("main"), Some(main));
+    assert_eq!(
+        state(&app).saved("window"),
+        None,
+        "the damaged entry alone is left out"
+    );
 }
 
 #[test]

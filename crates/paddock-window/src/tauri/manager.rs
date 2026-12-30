@@ -3,7 +3,7 @@
 //! Ported from Debrief's `window_manager.rs` and `windows.rs` without Debrief's workspaces.
 
 use super::{popover, tray};
-use crate::bounds::{self, Restored, SavedBounds};
+use crate::bounds::{self, Remembered, Restored, SavedBounds};
 use crate::close::{self, Background, CloseDecision, OnClose};
 use crate::exit::{EXIT_STALL_LIMIT, ExitState, TEARDOWN_STEP_LIMIT};
 use crate::feel::WebviewFeel;
@@ -16,7 +16,7 @@ use ::tauri::{
 use paddock_commands::Label;
 use paddock_commands::labels::{MAIN_LABEL, WINDOW_PREFIX, resolve};
 use paddock_dialogs::placement::{Monitor, Rect, screen_position};
-use paddock_env::{known, warned};
+use paddock_env::{VersionedFile, known, warned};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -269,13 +269,12 @@ impl<R: Runtime> WindowsBuilder<R> {
         self
     }
 
-    /// The state; reads the bounds file (missing, damaged or newer: no memory, logged).
+    /// The state; reads the bounds file (missing, damaged, newer or unreadable: no memory, logged; a damaged one is kept aside).
     pub fn build(self) -> Windows<R> {
-        let saved = self
+        let bounds_file = self
             .bounds_file
-            .as_deref()
-            .map(load_bounds)
-            .unwrap_or_default();
+            .map(|path| VersionedFile::new(path, bounds::BOUNDS_VERSION));
+        let saved = bounds_file.as_ref().map(load_bounds).unwrap_or_default();
         Windows {
             config: self.config,
             prefs: self.prefs,
@@ -291,23 +290,17 @@ impl<R: Runtime> WindowsBuilder<R> {
                 ..Inner::default()
             }),
             bounds: Mutex::new(saved),
-            bounds_file: self.bounds_file,
+            bounds_file,
         }
     }
 }
 
-fn load_bounds(path: &std::path::Path) -> BTreeMap<String, SavedBounds> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => bounds::parse(&text).unwrap_or_else(|problem| {
-            log::warn!(Problem = format!("{problem:?}").as_str(); "The window bounds file is not usable; windows open at their default place");
-            BTreeMap::new()
-        }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-        Err(e) => {
-            log::warn!(Error = e.to_string().as_str(); "Could not read the window bounds file");
-            BTreeMap::new()
-        }
+fn load_bounds(file: &VersionedFile<Remembered>) -> BTreeMap<String, SavedBounds> {
+    let loaded = file.load();
+    if let Some(problem) = &loaded.problem {
+        log::warn!(Problem = problem.to_string().as_str(); "The places of the windows are not restored as they were saved");
     }
+    loaded.value.windows()
 }
 
 #[derive(Default)]
@@ -334,7 +327,7 @@ pub struct Windows<R: Runtime> {
     pub(crate) exit: ExitState,
     inner: Mutex<Inner>,
     bounds: Mutex<BTreeMap<String, SavedBounds>>,
-    bounds_file: Option<PathBuf>,
+    bounds_file: Option<VersionedFile<Remembered>>,
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -492,13 +485,14 @@ impl<R: Runtime> Windows<R> {
         }
     }
 
-    /// Writes the remembered bounds to the bounds file (atomically: a temporary file, then a rename).
+    /// Writes the remembered bounds to the bounds file. A file that a newer version wrote or that could not be read stays as it is,
+    /// and the error says so.
     pub fn persist_bounds(&self) -> Result<(), String> {
-        let Some(path) = &self.bounds_file else {
+        let Some(file) = &self.bounds_file else {
             return Ok(());
         };
-        let text = bounds::to_text(&lock(&self.bounds));
-        paddock_env::write_atomic(path, text.as_bytes(), false)
+        let places = Remembered::of(&lock(&self.bounds));
+        file.save(&places)
             .map_err(|e| format!("could not save the window bounds: {e}"))
     }
 }
