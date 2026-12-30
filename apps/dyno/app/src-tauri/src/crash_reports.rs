@@ -57,8 +57,9 @@ pub fn describe(name: &str, modified: i64) -> Option<(String, String)> {
     if let Some(rest) = name.strip_prefix("AppCrash_") {
         let program = rest.split('_').next().unwrap_or("");
         let base = program.strip_suffix(".exe").unwrap_or(program);
-        // Windows cuts the program's name there, `.exe` with it.
+        // Windows cuts the program's name there, `.exe` with it. The label names a file on macOS only; cut, it would fit the whole family.
         return names::programs()
+            .filter(|p| *p != names::HELPER.label)
             .any(|p| base.eq_ignore_ascii_case(p) || names::is_cut(&names::file_name_on_windows(p), program, WER_NAME))
             .then(|| (format!("AppCrash_{program}"), stamp_of(modified)));
     }
@@ -313,6 +314,7 @@ mod tests {
             e("Paddock Dyno_2026-11-04-090000_Janes-MacBook-Pro.crash", 50),
             e("Paddock Dyno_2026-11-04-090000_Janes-MacBook-Pro.cpu_resource.diag", 60),
             e("paddock-dyno-helper-2026-11-03-010203.ips", 10),
+            e("net.decryptology.paddock.dyno.helper-2026-11-02-010203.ips", 5),
         ]);
         let shown: Vec<(&str, &str)> = list.iter().map(|r| (r.program.as_str(), r.stamp.as_str())).collect();
         assert_eq!(
@@ -322,6 +324,7 @@ mod tests {
                 ("paddock-dyno", "2026-11-05-101500"),
                 ("Paddock Dyno", "2026-11-04-090000"),
                 ("paddock-dyno-helper", "2026-11-03-010203"),
+                ("net.decryptology.paddock.dyno.helper", "2026-11-02-010203"),
             ]
         );
         let text = render("f", &list, 1_000_000);
@@ -377,7 +380,7 @@ mod tests {
             assert_eq!(describe(&folder, 0).unwrap().0, format!("AppCrash_{cut}"));
         }
         // `paddock-dyno-trial.exe`, and a name that was not cut.
-        for other in ["other.exe", "paddock-dyno-tri", "paddock-dyno-ag"] {
+        for other in ["other.exe", "net.decryptology", "paddock-dyno-tri", "paddock-dyno-ag"] {
             assert_eq!(describe(&format!("AppCrash_{other}_1_2"), 1), None, "{other}");
         }
     }

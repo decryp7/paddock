@@ -32,18 +32,15 @@ pub fn file_name_on_windows(program: &str) -> String {
 const LINUX_NAME: usize = 15;
 
 /// Whether `program` (a file's name, with or without `.exe`, or a process's name as Linux cuts it) is one of Dyno's own.
-/// The helper runs under its label on macOS.
 pub fn is_own_program(program: &str) -> bool {
     let program = program.to_ascii_lowercase();
     let program = program.strip_suffix(".exe").unwrap_or(&program);
-    programs()
-        .chain([HELPER.label])
-        .any(|own| own == program || is_cut(own, program, LINUX_NAME))
+    programs().any(|own| own == program || is_cut(own, program, LINUX_NAME))
 }
 
-/// Every program that Dyno runs.
+/// Every program that Dyno runs. On macOS the installed helper has its label as its file's name.
 pub fn programs() -> impl Iterator<Item = &'static str> {
-    [WINDOW, AGENT, COMMAND, HELPER.program].into_iter().chain(BENCHMARKS)
+    [WINDOW, AGENT, COMMAND, HELPER.program, HELPER.label].into_iter().chain(BENCHMARKS)
 }
 
 /// The agent's folder below each of the app's own.
