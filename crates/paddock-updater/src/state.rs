@@ -77,7 +77,10 @@ pub enum UpdatePhase {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Work {
     Check,
-    Download,
+    /// The download of this version.
+    Download {
+        version: String,
+    },
     /// The install of this version.
     Install {
         version: String,
@@ -169,7 +172,9 @@ impl UpdatePhase {
                 install_on_quit: false,
             },
             (P::Downloading { info, .. }, Event::Downloaded(Err(error))) => P::Failed {
-                work: Work::Download,
+                work: Work::Download {
+                    version: info.version.clone(),
+                },
                 error,
                 info: Some(info.clone()),
             },

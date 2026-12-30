@@ -14,6 +14,8 @@ use paddock_desktop::updates::{self, Channel, Installer, Installs, Product, Upda
 use paddock_desktop::windows::LastWork;
 use paddock_desktop::{about, app, settings, system, windows};
 use paddock_download::{Config, Downloader, Get, HttpConfig, HttpTransport, ProxyMode, Response, Transport, TransportError};
+use paddock_updater::packaging::Packaging;
+use paddock_updater::refusal::Refusal;
 use paddock_updater::{Package, UpdateError};
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, Write};
@@ -112,7 +114,11 @@ impl Installer for Notes {
             *seen = mark.exists();
         }
         if self.fails.load(Ordering::SeqCst) {
-            return Err(UpdateError::InstallFailed { detail: "no right".into() });
+            return Err(UpdateError::Refused {
+                refusal: Refusal::Declined,
+                way: Packaging::Deb,
+                detail: String::new(),
+            });
         }
         Ok(())
     }
@@ -140,6 +146,13 @@ struct App {
     page: Page,
     restarted: Rc<Cell<bool>>,
     folder: Folder,
+}
+
+/// Waits until this page shows it. The work is on threads of its own, and one window can be ahead of another.
+fn until(page: &Page, name: &str) {
+    while !page.shows(name) {
+        std::thread::park_timeout(Duration::from_millis(5));
+    }
 }
 
 impl App {
@@ -190,6 +203,15 @@ impl App {
             all.register(Arc::new(SettingsSection::new("work", "Work", SectionOwner::Shell).field(threads)))
                 .unwrap();
             settings::start(Arc::new(all), |_| {}, cx);
+            let program = notices::Program {
+                show: Box::new(|_| {}),
+                actions: vec![updates::action()],
+                settings: SharedOsSettings::default(),
+                list: None,
+                file: None,
+                clock: Arc::new(SystemClock),
+            };
+            notices::start(program, Arc::<FakeToaster>::default(), cx);
             let about = About::new("Demo", "1.0.0", records.clone());
             updates::start(config, how, downloader, records, about, cx).unwrap();
             drop(windows::show("main", paddock_desktop::frame::window_options(), cx, |_, cx| {
@@ -221,11 +243,18 @@ impl App {
         *self.shelf.release.lock().unwrap() = Some(release);
     }
 
-    /// Waits until the page shows this. The work is on threads of its own.
     fn until(&self, name: &str) {
-        while !self.page.shows(name) {
-            std::thread::park_timeout(Duration::from_millis(5));
-        }
+        until(&self.page, name);
+    }
+
+    /// The main window, in front of the settings. It has the messages.
+    fn main(&self) -> Page {
+        let main = self.cx.read(|cx| windows::get("main", cx)).unwrap();
+        let main = Page::new("main", main, &self.cx);
+        main.resize(900.0, 700.0);
+        self.cx.clone().update(|cx| windows::to_front("main", cx));
+        self.cx.run_until_parked();
+        main
     }
 
     fn ready(&self) {
@@ -332,8 +361,8 @@ fn it_is_installed_at_the_next_quit_when_the_person_wants_that(cx: &mut TestAppC
     }
 }
 
-#[gpui::test]
-fn why_it_could_not_be_installed_stands_there_at_the_next_start(cx: &mut TestAppContext) {
+/// The person cancelled the question for the password, and the old version started again.
+fn cancelled(cx: &TestAppContext) -> App {
     let app = App::new(cx, true);
     app.ready();
     app.installer.fails.store(true, Ordering::SeqCst);
@@ -341,9 +370,35 @@ fn why_it_could_not_be_installed_stands_there_at_the_next_start(cx: &mut TestApp
     assert_eq!(app.installed().len(), 1);
     app.cx.run_until_parked();
     app.cx.quit();
-    let app = App::in_folder(cx, true, app.folder);
+    App::in_folder(cx, true, app.folder)
+}
+
+#[gpui::test]
+fn an_install_that_failed_is_told_once_and_is_tried_again_without_a_new_download(cx: &mut TestAppContext) {
+    let app = cancelled(cx);
     app.until("updates-why");
-    assert!(app.page.shows("updates-check"));
+    assert!(app.page.shows("Version 9.9.9 could not be installed."));
+    assert!(!app.page.shows("The check for a new version failed."));
+    assert!(
+        app.page.shows(
+            "Not installed: No password was given, so nothing was changed. Click \"Try again\", and give an administrator's password."
+        )
+    );
+    app.release("9.9.9", "update.bin.sig");
+    // A package that has to be fetched would never come.
+    app.shelf.holds.store(true, Ordering::SeqCst);
+    app.page.click("updates-again");
+    assert_eq!(app.installed(), [("9.9.9".to_owned(), true)]);
+    app.cx.quit();
+    let app = App::in_folder(cx, true, app.folder);
+    assert!(!app.page.shows("updates-why"), "it is told once");
+}
+
+/// The main window has the message, because nobody has the settings open at a start.
+#[gpui::test]
+fn the_next_start_tells_of_the_failed_install_before_anybody_asks(cx: &mut TestAppContext) {
+    let app = cancelled(cx);
+    until(&app.main(), "Version 9.9.9 could not be installed.");
 }
 
 #[gpui::test]
@@ -567,28 +622,11 @@ fn a_restart_starts_the_new_version(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_download_that_fails_behind_another_window_is_told(cx: &mut TestAppContext) {
     let app = App::new(cx, true);
-    app.cx.clone().update(|cx| {
-        let program = notices::Program {
-            show: Box::new(|_| {}),
-            actions: vec![updates::action()],
-            settings: SharedOsSettings::default(),
-            list: None,
-            file: None,
-            clock: Arc::new(SystemClock),
-        };
-        notices::start(program, Arc::<FakeToaster>::default(), cx);
-    });
-    let main = Page::new("main", app.cx.read(|cx| windows::get("main", cx)).unwrap(), &app.cx);
-    main.resize(900.0, 700.0);
-    app.cx.clone().update(|cx| windows::to_front("main", cx));
-    app.cx.run_until_parked();
+    let main = app.main();
     app.release("9.9.9", "other-key.sig");
     app.page.click("updates-check");
     app.until("updates-download");
-    app.cx.run_until_parked();
-    assert!(main.shows("Version 9.9.9 is available."));
+    until(&main, "Version 9.9.9 is available.");
     app.page.click("updates-download");
-    app.until("updates-why");
-    app.cx.run_until_parked();
-    assert!(main.shows("Version 9.9.9 could not be downloaded or installed."));
+    until(&main, "Version 9.9.9 could not be downloaded.");
 }

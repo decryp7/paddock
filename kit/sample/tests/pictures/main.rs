@@ -312,6 +312,22 @@ fn the_pages_of_the_settings_look_as_stored() -> Result<(), NotMeasured> {
             studio.picture(window)?;
             is_as_stored(&format!("settings-{name}{end}"), &studio.picture(window)?)?;
         }
+        let install = updates::Failed::Install { version: "1.4.0".into() };
+        let declined = updates::Error::Refused {
+            refusal: updates::refusal::Refusal::Declined,
+            way: updates::packaging::Packaging::Deb,
+            detail: String::new(),
+        };
+        for (name, work, error) in [
+            ("install", install, declined),
+            ("check", updates::Failed::Check, updates::Error::Offline),
+        ] {
+            let failed = updates::Phase::Failed { work, error, info: None };
+            studio.update(|cx| updates::pretend(failed, cx));
+            let window = studio.update(|cx| windows::get("settings", cx)).unwrap();
+            studio.picture(window)?;
+            is_as_stored(&format!("settings-{name}-failed{end}"), &studio.picture(window)?)?;
+        }
         studio.update(|cx| windows::close("settings", cx));
     }
     Ok(())

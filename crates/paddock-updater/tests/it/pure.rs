@@ -752,7 +752,9 @@ fn steps_that_do_not_fit_are_refused_and_change_nothing() {
         install_on_quit: false,
     };
     let failed = |e: UpdateError| P::Failed {
-        work: Work::Download,
+        work: Work::Download {
+            version: info().version,
+        },
         error: e,
         info: Some(info()),
     };
@@ -801,7 +803,7 @@ fn steps_that_do_not_fit_are_refused_and_change_nothing() {
     assert!(matches!(
         downloading.next(Event::Downloaded(Err(UpdateError::Offline))),
         Ok(P::Failed {
-            work: Work::Download,
+            work: Work::Download { .. },
             info: Some(_),
             ..
         })
