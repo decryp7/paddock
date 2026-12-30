@@ -13,3 +13,9 @@ least_system = "13.0"
 
 [windows]
 icon = "icons/icon.ico"
+
+[linux]
+package = "paddock-sample"
+section = "devel"
+icons = ["icons/32x32.png", "icons/128x128.png", "icons/256x256.png"]
+depends = ["libc6", "libgcc-s1"]

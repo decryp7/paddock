@@ -48,3 +48,25 @@ fn bundle_toml_names_the_app_as_the_program_does() {
     assert_eq!(manifest.links, SPEC.schemes);
     paddock_bundle::macos::items(&source).unwrap();
 }
+
+/// A program that GPUI is in needs other libraries than the small ones that the bundler's own tests pack.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_packages_for_linux_bring_or_name_every_library() {
+    use paddock_bundle::check::Purpose;
+    use paddock_bundle::{appimage, deb, stage};
+
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("bundle.toml");
+    let source = Source::open(&file, SPEC.version.parse().unwrap()).unwrap();
+    let programs = Path::new(env!("CARGO_BIN_EXE_paddock-sample")).parent().unwrap();
+    let folder = paddock_testkit::tempdir();
+    let place = |name: &str| folder.path().join(name);
+
+    stage::write(&deb::items(&source).unwrap(), programs, &place("deb")).unwrap();
+    let package = deb::pack(&place("deb"), &source, folder.path()).unwrap();
+    let mut found = deb::check(&package, &source, Purpose::Release, &place("unpacked")).unwrap();
+    stage::write(&appimage::items(&source).unwrap(), programs, &place("appimage")).unwrap();
+    found.extend(appimage::folder(&place("appimage"), &source).unwrap());
+    let found: Vec<String> = found.iter().map(ToString::to_string).collect();
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}

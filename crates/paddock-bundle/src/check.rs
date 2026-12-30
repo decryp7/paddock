@@ -222,7 +222,7 @@ pub fn starts(program: &Path, place: &str) -> Result<Option<Finding>, BundleErro
 }
 
 /// What is wrong with a self-test. A program that ends well without a word has not made one.
-fn failed_self_test(out: &Output) -> Option<String> {
+pub(crate) fn failed_self_test(out: &Output) -> Option<String> {
     let said = [out.stdout().last_words(), out.stderr().last_words()].concat();
     let ended = &out.outcome;
     let text = match (ended, out.stdout().text()) {

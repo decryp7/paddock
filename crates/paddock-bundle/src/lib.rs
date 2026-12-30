@@ -6,18 +6,23 @@
 //! 4. [`check::app`] compares a finished app with `bundle.toml`: every file, the seal, the libraries, and whether each program starts.
 //!
 //! For Windows [`windows::folder`] compares the folder, and [`installer::make`] packs it.
+//! For Linux [`deb`] and [`appimage`] each have their own `items`, `pack` and `check`.
 //!
 //! [`Hashes`] go from one step to the next, because the steps run in different jobs: a file that was changed in between is found.
 //!
 //! No key is needed and none is read here.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+pub mod appimage;
 pub mod check;
+pub mod deb;
+pub mod elf;
 pub mod exe;
 mod hashes;
 pub mod icon;
 pub mod installer;
 pub mod linked;
+pub mod linux;
 pub mod macos;
 pub mod manifest;
 pub mod stage;

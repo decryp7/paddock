@@ -10,7 +10,8 @@ publish = ["decryp7"]
 [package.metadata.paddock]
 # Unfinished until the packages for all three systems are there (plan-gpui-kit, brief 2).
 scaffold = true
-# tests/it/exe.rs reads the libraries of Windows itself, tests/it/installer.rs starts the program that PADDOCK_MAKENSIS names.
+# tests/it/exe.rs reads the libraries of Windows itself, tests/it/installer.rs starts the program that PADDOCK_MAKENSIS names, and
+# tests/it/appimage.rs the one in the folder that PADDOCK_APPIMAGE_TOOLS names.
 test-reads = []
 
 [lib]

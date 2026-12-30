@@ -24,6 +24,11 @@ pub struct Picture {
 }
 
 impl Picture {
+    /// Its width and height in points.
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
     /// Reads a PNG file.
     ///
     /// # Errors
