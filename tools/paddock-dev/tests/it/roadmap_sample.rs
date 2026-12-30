@@ -131,6 +131,13 @@ fn a_library_without_a_server_goes_the_whole_way() {
     ok(&at, &["roadmap", "cleared", "1", "--head", &head, "--review", "review.md"]);
     ok(&at, &["roadmap", "start", "2", "--branch", "neap"]);
     ok(&at, &["roadmap", "done", "1", "--evidence", "printed"]);
+    // The board reads in the commit whether work was set aside.
+    let subject = || git(&at, &["log", "-1", "--format=%s"], "");
+    ok(&at, &["roadmap", "edit", "2", "--hours", "2"]);
+    assert_eq!(subject().trim(), "chore(roadmap): edit 2, state kept");
+    ok(&at, &["roadmap", "edit", "2", "--state", "parked"]);
+    assert_eq!(subject().trim(), "chore(roadmap): edit 2 to parked");
+    ok(&at, &["roadmap", "start", "2"]);
     let page = ok(&at, &["roadmap"]);
     for words in [
         "building 1 of 1, review 0 of 1, landing 0",
@@ -146,13 +153,22 @@ fn a_library_without_a_server_goes_the_whole_way() {
     assert!(said.contains("roadmap-board.html"), "{said}");
     ok(&at, &["roadmap", "--board"]);
     let html = std::fs::read_to_string(at.join(".git/roadmap-board.html")).unwrap();
-    assert!(html.contains("Neap tides are an hour late") && html.contains("done today"));
+    let finished = html.split_once("id=\"finished\"").unwrap().1;
+    let finished = finished.split_once("</section>").unwrap().0;
+    assert!(html.contains("Neap tides are an hour late") && !finished.contains("Neap tides are an hour late</span>"));
+    assert!(
+        finished.contains("Tables for 2027</span>") && finished.contains("<dd>printed</dd>"),
+        "{finished}"
+    );
     assert!(
         html.contains("`./dev roadmap ") && !html.contains("`roadmap"),
         "a command can be copied"
     );
     ok(&at, &["roadmap", "--board", "board.html", "--tag", "none"]);
-    assert!(!std::fs::read_to_string(at.join("board.html")).unwrap().contains("Neap tides"));
+    // The head still names what is in building, whatever its tag: the place is taken. No list has it.
+    let html = std::fs::read_to_string(at.join("board.html")).unwrap();
+    let lists = html.split_once("<main").unwrap().1.split_once("</main>").unwrap().0;
+    assert!(!lists.contains("Neap tides") && !lists.contains("Tables for 2027"), "{lists}");
     assert_eq!(dev(&at, &["roadmap", "--board", "tides.py"]).code, 4);
     assert!(std::fs::read_to_string(at.join("tides.py")).unwrap().contains("def high_water"));
     // Nobody has checked the branch out, and that is all there is to say.

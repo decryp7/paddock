@@ -114,8 +114,9 @@ impl Board {
     fn large(&self) -> Option<String> {
         (self.html.len() >= self.most / 4 * 3).then(|| {
             format!(
-                "It has {} KB and may have {} KB. The largest parts are {}. What helps: close open entries, or join several into one. \
-                 Over the limit the page is not sent.",
+                "It has {} KB and may have {} KB. The largest parts are {}. Over the limit, finished entries \
+                 become one line sooner; when that is not enough, the page is not sent. What helps: shorten long notes, and close open \
+                 entries, for a finished one shows its long note only as a link.",
                 self.html.len() / 1_000,
                 self.most / 1_000,
                 self.largest()
@@ -735,7 +736,10 @@ impl Page<'_> {
     /// How long the work that landed took, this week beside the one before, and each item with its steps.
     fn times(&mut self) -> List {
         let (changes, merges) = (&self.beside.changes, &self.beside.merges);
-        let (all, without) = landed(self.map, changes, merges, self.now);
+        let (mut all, mut without) = landed(self.map, changes, merges, self.now);
+        // Only what this board shows, when it is one of a tag.
+        all.retain(|l| self.shown.contains(&l.entry.id));
+        without.retain(|id| self.shown.contains(id));
         let mut gaps: BTreeMap<String, Vec<u32>> = BTreeMap::new();
         for id in without {
             let why = "when it landed (its `moved` is no moment, or missing)";
@@ -800,6 +804,8 @@ impl Page<'_> {
                 let within = all
                     .iter()
                     .filter(|l| days.contains(&(self.now.secs - l.at)));
+                // A first week that was written down in part counts from there.
+                let within = within.filter(|l| !told.as_ref().is_ok_and(|told| l.at < *told));
                 let within: Vec<&Landed<'_>> = within.collect();
                 let of = if within.is_empty() {
                     empty.clone()

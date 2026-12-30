@@ -8,6 +8,7 @@ use crate::changes::landed_as;
 use crate::entry::{Entry, State};
 use crate::roadmap::Roadmap;
 use crate::sight::Seen;
+use crate::store::MOST_IN_A_SUBJECT;
 use crate::time::{DAY, Now, seconds};
 
 /// One entry whose work landed.
@@ -102,7 +103,20 @@ fn conflicts(merges: &Seen<Vec<Merge>>, branch: &str, commit: &str) -> Seen<usiz
 }
 
 /// What the commits begin with that a command of the roadmap makes.
-const BY_COMMAND: &str = "chore(roadmap): ";
+pub(crate) const BY_COMMAND: &str = "chore(roadmap): ";
+
+/// What it says of a change that a person made in the files. Behind it stands `7 (note, state), 12 added`, cut at
+/// [`MOST_IN_A_SUBJECT`].
+pub(crate) const HAND_EDIT: &str = "hand edit: ";
+const STATE_KEPT: &str = ", state kept";
+
+/// What the commit of `edit` says: the state that it put the entry into, or that it kept the one it had.
+pub fn edit_says(id: u32, state: Option<State>) -> String {
+    match state {
+        Some(state) => format!("edit {id} to {}", state.word()),
+        None => format!("edit {id}{STATE_KEPT}"),
+    }
+}
 
 /// What it says when a landing closed an entry.
 const CLOSED_BY_LANDING: [&str; 2] = ["the end of a landing", "close what landed"];
@@ -129,17 +143,22 @@ enum Step {
     Aside,
     /// A change that doesn't say whether it did that: the commits of an older command.
     PerhapsAside,
+    /// A person changed its state in the file. From when to when it was in which, nobody wrote down.
+    ByHand,
 }
 
 /// The step of `entry` in the first line of a commit, when it is one. Its landing took `branch` out of it.
 fn step_of(subject: &str, (entry, branch): (&Entry, &str)) -> Option<Step> {
     let said = subject.strip_prefix(BY_COMMAND)?;
-    if let Some(of) = said.strip_prefix("edit ") {
-        let (of, step) = match of.split_once(" to ") {
-            Some((of, _)) => (of, Step::Aside),
-            None => (of, Step::PerhapsAside),
+    if let Some(edit) = said.strip_prefix(HAND_EDIT) {
+        return by_hand(edit, entry.id);
+    }
+    if let Some(edit) = said.strip_prefix(&format!("edit {}", entry.id)) {
+        return match edit {
+            STATE_KEPT => None,
+            "" => Some(Step::PerhapsAside),
+            _ => edit.starts_with(" to ").then_some(Step::Aside),
         };
-        return (of.trim() == entry.id.to_string()).then_some(step);
     }
     let (step, of) = [
         ("start ", Step::Start),
@@ -152,6 +171,26 @@ fn step_of(subject: &str, (entry, branch): (&Entry, &str)) -> Option<Step> {
     .find_map(|(word, step)| Some((step, said.strip_prefix(word)?.trim())))?;
     let own = of == entry.id.to_string() || of == branch || entry.branch.iter().any(|b| b == of);
     own.then_some(step)
+}
+
+/// What a change by hand did to the entry `id`, as [`HAND_EDIT`] says.
+fn by_hand(edit: &str, id: u32) -> Option<Step> {
+    let begin = format!("{id} (");
+    let own = edit
+        .split("), ")
+        .flat_map(|one| one.split(" added, "))
+        .find_map(|one| one.strip_prefix(&begin));
+    let state = |fields: &str| {
+        fields
+            .trim_end_matches(')')
+            .split(", ")
+            .any(|f| f == "state")
+    };
+    if own.is_some_and(state) {
+        return Some(Step::ByHand);
+    }
+    let whole = HAND_EDIT.len() + edit.chars().count() < MOST_IN_A_SUBJECT;
+    (!whole || edit.ends_with("not known")).then_some(Step::PerhapsAside)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,6 +225,7 @@ fn steps(of: (&Entry, &str), began: i64, ended: i64, changes: &[Change]) -> Seen
         unsure = step == Step::PerhapsAside || unsure && step == Step::PutBack;
         let to = match (phase, step) {
             (_, Step::PerhapsAside) => phase,
+            (_, Step::ByHand) => return Err("its state was changed by hand".into()),
             (_, Step::Aside) => return Err("it was set aside in between".into()),
             (Phase::Building | Phase::Repairs, Step::Start)
             | (Phase::Building, Step::PutBack)
@@ -288,7 +328,13 @@ mod tests {
 
     #[test]
     fn the_steps_of_an_item_add_up_from_its_commits() {
-        let item = || done(Some(2), Some(30));
+        // One branch is still there, and the landing was written down twice.
+        let twice = "work/7 landed as 98ecb7f4f8, run 412; work/7 landed as 98ecb7f4f8, run 412";
+        let item = || Entry {
+            branch: vec!["work/7c".into()],
+            evidence: Some(twice.into()),
+            ..done(Some(2), Some(30))
+        };
         for (name, changes, want) in [
             (
                 "one round",
@@ -354,6 +400,20 @@ mod tests {
                     (16, "cleared 7"),
                     (17, "edit 7"),
                     (30, "the end of a landing"),
+                ],
+                hours([8, 3, 3, 14], 2),
+            ),
+            (
+                "closed by a check, with another branch",
+                vec![
+                    (3, "edit 7"),
+                    (4, "edit 7, state kept"),
+                    (10, "hand back 7"),
+                    (12, "start work/7c"),
+                    (15, "hand back 7"),
+                    (16, "cleared 7"),
+                    (17, "edit 7"),
+                    (30, "close what landed"),
                 ],
                 hours([8, 3, 3, 14], 2),
             ),
@@ -457,6 +517,18 @@ mod tests {
                 "its commits don't say whether it was set aside in between",
             ),
             (
+                "by hand",
+                item(),
+                vec![
+                    (10, "hand back 7"),
+                    (11, "hand edit: 5 (note), 7 (moved, state), 9 added"),
+                    (12, "start 7"),
+                    (13, "hand back 7"),
+                    (14, "cleared 7"),
+                ],
+                "its state was changed by hand",
+            ),
+            (
                 "in two parts",
                 Entry {
                     evidence: Some(
@@ -551,6 +623,43 @@ mod tests {
         assert_eq!(of("work/8", "98ecb7f4f8", Ok(vec![])), other);
         assert_eq!(of("work/7", "98ecb7f5", Ok(vec![])), other);
         assert_eq!(of("work/7", "", Ok(vec![])), other);
+    }
+
+    /// `edit` and the hand edit say their words here, and here they are read again.
+    #[test]
+    fn a_commit_says_whether_work_was_set_aside() {
+        let entry = done(Some(2), Some(30));
+        let step = |said: &str| step_of(&format!("{BY_COMMAND}{said}"), (&entry, "work/7"));
+        for state in [State::Inbox, State::Next, State::Parked, State::Dropped] {
+            assert_eq!(step(&edit_says(7, Some(state))), Some(Step::Aside));
+            assert_eq!(step(&edit_says(70, Some(state))), None);
+        }
+        assert_eq!(step(&edit_says(7, None)), None);
+        let long = "1873 (note), 1547 (note), 1573 (note), 1276 (adr), 1228 (note), 1230";
+        let cut: String = format!("{HAND_EDIT}{long} (state)")
+            .chars()
+            .take(MOST_IN_A_SUBJECT)
+            .collect();
+        for (said, want) in [
+            ("edit 7", Some(Step::PerhapsAside)),
+            ("edit 70", None),
+            ("hand edit: 7 (state)", Some(Step::ByHand)),
+            ("hand edit: 5 (due), 7 (state, moved)", Some(Step::ByHand)),
+            ("hand edit: 5 added, 7 (state)", Some(Step::ByHand)),
+            ("hand edit: 7 (note)", None),
+            ("hand edit: 70 (state), 5 (state)", None),
+            (
+                "hand edit: no entry changed (order, settings or notes)",
+                None,
+            ),
+            (
+                "hand edit: the last commit was broken, so what changed is not known",
+                Some(Step::PerhapsAside),
+            ),
+            (&cut, Some(Step::PerhapsAside)),
+        ] {
+            assert_eq!(step(said), want, "{said}");
+        }
     }
 
     #[test]

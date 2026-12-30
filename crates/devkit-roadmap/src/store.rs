@@ -7,6 +7,7 @@
 use crate::cards::LongNotes;
 use crate::entry::Entry;
 use crate::format::{Problem, parse, render};
+use crate::landing_times::{BY_COMMAND, HAND_EDIT};
 use crate::roadmap::{Refusal, Roadmap};
 use crate::settings::Settings;
 use crate::sight::Text;
@@ -360,7 +361,7 @@ impl Store {
         let mut committed = false;
         if !status.own.is_empty() {
             let edit = self.hand_edit(&roadmap)?;
-            self.commit(&status.own, &format!("hand edit: {edit}"), true)?;
+            self.commit(&status.own, &format!("{HAND_EDIT}{edit}"), true)?;
             tell(&format!("a hand edit was committed first: {edit}"));
             status.own.clear();
             committed = true;
@@ -788,7 +789,7 @@ impl Store {
     /// clears a change that was staged and then taken back; git calls that folder changed and refuses to commit it.
     fn commit(&self, files: &[String], what: &str, even_empty: bool) -> Result<(), Error> {
         let what: String = what.chars().take(MOST_IN_A_SUBJECT).collect();
-        let message = format!("chore(roadmap): {what}");
+        let message = format!("{BY_COMMAND}{what}");
         let run = |first: &[&str], files: &[&str]| {
             let mut args = first.to_vec();
             args.push("--");
@@ -821,7 +822,7 @@ impl Store {
 }
 
 /// The most characters of a commit's text after its prefix.
-const MOST_IN_A_SUBJECT: usize = 80;
+pub(crate) const MOST_IN_A_SUBJECT: usize = 80;
 
 /// Whether the tool commits this file of the folder: the two files, the settings and the long notes of an entry.
 fn is_own(name: &str) -> bool {

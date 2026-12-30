@@ -629,8 +629,18 @@ fn a_tag_shows_only_its_entries_and_the_limits_stay_whole() {
     tagged.serves = vec![1];
     let mut all = busy().open().to_vec();
     all.push(tagged);
-    let html = page(&Roadmap::new(all, vec![]), &ann(), Some("docs"));
-    assert_eq!(ids(&html), [20]);
+    // Two that landed, one of them with the tag.
+    let landed = |id: u32| {
+        let mut e = with_branch(id, State::Done);
+        e.evidence = Some(format!("work/{id} landed as 98ecb7f4f8"));
+        e
+    };
+    let mut done = vec![landed(30), landed(31)];
+    done[1].tags = vec!["docs".into()];
+    let html = page(&Roadmap::new(all, done), &ann(), Some("docs"));
+    let times = part(&html, "times");
+    assert!(times.contains("31 entry 31") && !times.contains("30 entry 30"));
+    assert_eq!(ids(&html), [20, 31]);
     assert!(html.contains("only entries tagged docs") && part(&html, "review").contains("1 of 1"));
     // An entry without a card here is named, and is no link into nothing.
     assert_eq!(
@@ -1730,6 +1740,15 @@ fn the_times_of_what_landed_stand_on_the_page() {
             true
         )
     );
+    // What landed before the first of it is written down stands in the list, and not under "since".
+    assert_eq!(
+        head(1),
+        (
+            "<th>since 2026-03-02 10:00</th>".into(),
+            "<td>1</td>".into(),
+            true
+        )
+    );
     // And a roadmap in which nothing landed.
     let none = made(&map(vec![]), &ann(), None, &known());
     let list = part(none.only_for_this_machine(), "times");
@@ -1803,6 +1822,6 @@ fn a_page_near_its_limit_says_what_helps() {
         (limit - 4) / 1_000
     );
     assert!(line.starts_with(&size), "{line}");
-    assert!(line.ends_with("What helps: close open entries, or join several into one. Over the limit the page is not sent."), "{line}");
+    assert!(line.ends_with("Over the limit, finished entries become one line sooner; when that is not enough, the page is not sent. What helps: shorten long notes, and close open entries, for a finished one shows its long note only as a link."), "{line}");
     assert!(near.find(says) < near.find("<main"));
 }
