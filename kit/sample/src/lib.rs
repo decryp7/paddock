@@ -8,6 +8,7 @@ mod board;
 mod card;
 mod charts;
 pub mod commands;
+pub mod health;
 mod icons;
 pub mod notices;
 mod opened;

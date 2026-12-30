@@ -4,6 +4,7 @@
 extern crate paddock_kit as gpui;
 
 pub mod about;
+mod above;
 pub mod app;
 pub mod board;
 pub mod crash;
@@ -11,13 +12,16 @@ pub mod dialogs;
 pub mod dock;
 mod drag;
 pub mod frame;
+pub mod health;
 pub mod instance;
+pub mod jobs;
 pub mod layout;
 pub mod login;
 pub mod menus;
 pub mod notices;
 pub mod palette;
 pub mod removal;
+pub mod safe_mode;
 pub mod save;
 pub mod screens;
 pub mod settings;

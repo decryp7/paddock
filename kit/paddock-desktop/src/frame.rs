@@ -176,6 +176,7 @@ impl RenderOnce for Frame {
         };
         let menu = self.menu.then(|| menu(before, right, window, cx)).flatten();
         let shield = dialogs::shield(window, cx);
+        let base = gpui::focus::base(window, cx);
         // A dialog has room for its question only.
         let notices = notices::area(self.controls, self.status.is_some(), window, cx);
         let activities: Vec<_> = self.activities.into_iter().map(|a| a.render(window, cx)).collect();
@@ -262,7 +263,7 @@ impl RenderOnce for Frame {
                 .child(start)
                 .child(end)
         });
-        let content = div().flex_1().h_full().min_w(px(0.0)).children(self.children);
+        let content = div().flex_1().h_full().min_w(px(0.0)).child(base).children(self.children);
         div()
             .relative()
             .flex()

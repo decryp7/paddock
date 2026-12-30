@@ -140,13 +140,6 @@ struct Said {
     bad: bool,
 }
 
-/// Where the keyboard goes next.
-enum GoTo {
-    Widget(PlacementId),
-    /// No widget is left for it.
-    Board,
-}
-
 /// Widgets that the person arranges.
 pub struct Board<T: Tiles> {
     /// What the program brought.
@@ -177,7 +170,7 @@ pub struct Board<T: Tiles> {
     /// The widget that the keyboard is in.
     entered: Option<PlacementId>,
     reveal: Option<PlacementId>,
-    go_to: Option<GoTo>,
+    go_to: Option<PlacementId>,
     in_view: Vec<PlacementId>,
 }
 
@@ -404,7 +397,7 @@ impl<T: Tiles> Board<T> {
         self.said = said.map(|text| Said { text, bad: false });
         if let Some(id) = added {
             self.reveal = Some(id.clone());
-            self.go_to = Some(GoTo::Widget(id));
+            self.go_to = Some(id);
         }
     }
 
@@ -428,7 +421,8 @@ impl<T: Tiles> Board<T> {
         let behind = was.iter().skip_while(|p| &p.id != id).skip(1);
         let next = behind.chain(now.last()).map(|p| &p.id).find(|id| there(id)).cloned();
         self.reveal.clone_from(&next);
-        self.go_to = Some(next.map_or(GoTo::Board, GoTo::Widget));
+        // Without a next one the board itself gets the keyboard: `gpui::focus`.
+        self.go_to = next;
         self.entered = None;
     }
 
@@ -450,7 +444,7 @@ impl<T: Tiles> Board<T> {
         self.said = None;
         if self.editing {
             // The button that was pressed is gone.
-            self.go_to = self.placed(0).first().map(|(id, _)| GoTo::Widget(id.clone()));
+            self.go_to = self.placed(0).first().map(|(id, _)| id.clone());
         } else {
             self.edit_focus.focus(window, cx);
         }
@@ -684,19 +678,14 @@ impl<T: Tiles> Render for Board<T> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *Theme::get(cx);
         let (c, space, text) = (theme.colors, theme.space, theme.text);
-        if let Some(to) = self.go_to.take() {
-            let focus = match to {
-                GoTo::Board => self.focus.clone(),
-                // One that is new has no focus before it was drawn.
-                GoTo::Widget(id) => {
-                    let part = self.parts.entry(id).or_insert_with(|| Part {
-                        focus: cx.focus_handle().tab_stop(true),
-                        scroll: ScrollHandle::new(),
-                        spot: None,
-                    });
-                    part.focus.clone()
-                }
-            };
+        if let Some(id) = self.go_to.take() {
+            // One that is new has no focus before it was drawn.
+            let part = self.parts.entry(id).or_insert_with(|| Part {
+                focus: cx.focus_handle().tab_stop(true),
+                scroll: ScrollHandle::new(),
+                spot: None,
+            });
+            let focus = part.focus.clone();
             window.defer(cx, move |window, cx| focus.focus(window, cx));
         }
         let bar = self.bar(cx);

@@ -9,6 +9,8 @@ mod board;
 mod dialogs;
 mod dock;
 mod frame;
+mod health;
+mod jobs;
 mod layout;
 mod login;
 mod menus;

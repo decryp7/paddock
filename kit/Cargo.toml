@@ -17,6 +17,7 @@ paddock-kit = { path = "paddock-kit" }
 paddock-env = { path = "../crates/paddock-env" }
 paddock-testkit = { path = "../crates/paddock-testkit" }
 paddock-ipc = { path = "../crates/paddock-ipc" }
+paddock-jobs = { path = "../crates/paddock-jobs" }
 paddock-log = { path = "../crates/paddock-log" }
 paddock-startup = { path = "../crates/paddock-startup", features = ["os-probe"] }
 paddock-proc = { path = "../crates/paddock-proc" }
@@ -25,7 +26,6 @@ paddock-menu = { path = "../crates/paddock-menu" }
 paddock-dialogs = { path = "../crates/paddock-dialogs" }
 paddock-names = { path = "../crates/paddock-names" }
 paddock-panels = { path = "../crates/paddock-panels" }
-paddock-jobs = { path = "../crates/paddock-jobs" }
 paddock-download = { path = "../crates/paddock-download", default-features = false, features = ["http"] }
 paddock-service = { path = "../crates/paddock-service" }
 paddock-updater = { path = "../crates/paddock-updater" }

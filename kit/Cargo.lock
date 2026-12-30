@@ -5826,6 +5826,8 @@ dependencies = [
  "jiff 0.2.46",
  "log",
  "paddock-desktop",
+ "paddock-health",
+ "paddock-jobs",
  "paddock-kit",
  "paddock-proc",
  "paddock-testkit",

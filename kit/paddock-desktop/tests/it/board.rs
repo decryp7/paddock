@@ -1107,3 +1107,18 @@ fn the_last_one_removed_by_its_menu_and_undone_by_key(cx: &mut TestAppContext) {
     app.page.press("secondary-z");
     assert!(app.page.shows("board-widget-note"));
 }
+
+#[gpui::test]
+fn somebody_else_removed_it_while_its_menu_is_open(cx: &mut TestAppContext) {
+    let keeper = Away::default();
+    let app = keeper.show(cx);
+    app.later();
+    app.edit();
+    app.page.click("board-menu-load");
+    keeper.stored.borrow_mut().edit(Edit::Remove { id: id("load") }).unwrap();
+    app.with(Board::reload);
+    app.later();
+    app.page.press("escape");
+    app.page.press("escape");
+    assert!(!app.page.shows("board-done"), "Esc does nothing any more");
+}

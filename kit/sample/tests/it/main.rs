@@ -4,6 +4,8 @@
 
 extern crate paddock_kit as gpui;
 
+mod keyboard;
+
 use gpui::number::Region;
 use gpui::test_support::Page as Window;
 use gpui::theme::{Density, Scheme, Theme};
@@ -247,4 +249,15 @@ fn the_past_messages_have_a_place_also_when_the_window_was_closed(cx: &mut TestA
     cx.update(paddock_sample::notices::show_past);
     cx.run_until_parked();
     assert!(named("main", cx).shows("list-row-1"));
+}
+
+#[gpui::test]
+fn the_place_with_the_jobs_copies_and_stops(cx: &mut TestAppContext) {
+    let main = started(cx);
+    main.click("health-place").click("copy");
+    main.click("job-cancel-1");
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    assert!(main.shows("It stopped at: Finding files. The files that were copied stay."));
+    main.click("stop-store");
+    assert!(main.shows("health-repair-store") && main.shows("Log store: Stopped"));
 }

@@ -49,6 +49,12 @@ impl Page {
         cx
     }
 
+    /// Whether something that the window shows has the keyboard.
+    pub fn has_keyboard(&self) -> bool {
+        let focused = |w: &mut Window, cx: &mut gpui::App| w.focused(cx).is_some_and(|focus| focus.is_rendered(w));
+        self.drawn().update(focused)
+    }
+
     /// Where the element is, or `None` when the window doesn't show it.
     pub fn bounds(&self, name: &str) -> Option<Bounds<Pixels>> {
         let mut cx = self.drawn();

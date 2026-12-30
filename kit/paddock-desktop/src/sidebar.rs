@@ -7,6 +7,7 @@ use crate::layout;
 use gpui::base::FocusTrapElement;
 use gpui::button::{IconButton, focus_ring};
 use gpui::component::{Icon, IconName};
+use gpui::focus::{self, Held};
 use gpui::prelude::FluentBuilder;
 use gpui::text::t;
 use gpui::theme::Theme;
@@ -110,8 +111,8 @@ pub struct Sidebar {
     entries: Vec<(Entry, FocusHandle)>,
     chosen: &'static str,
     folded: bool,
-    /// While it is open over the page: what had the focus before.
-    over: Option<Option<FocusHandle>>,
+    /// It is open over the page.
+    over: Option<Held>,
     trap: FocusHandle,
     scroll: ScrollHandle,
 }
@@ -175,11 +176,9 @@ impl Sidebar {
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(before) = self.over.take() {
-            // One that is gone from the page takes no focus.
-            if let Some(before) = before {
-                before.focus(window, cx);
-            }
+        if let Some(over) = self.over.take() {
+            // Now, because the same entries may stand in the narrow bar and would keep the keyboard.
+            over.close(window, cx);
             cx.notify();
         }
     }
@@ -194,9 +193,9 @@ impl Sidebar {
         } else if self.over.is_some() {
             self.close(window, cx);
         } else {
-            self.over = Some(window.focused(cx));
             let chosen = self.entries.iter().find(|(e, _)| e.id == self.chosen);
-            chosen.map_or(&self.trap, |(_, focus)| focus).focus(window, cx);
+            let first = chosen.map_or(&self.trap, |(_, focus)| focus);
+            self.over = Some(focus::enter(None, &self.trap, first, window, cx));
             cx.notify();
         }
     }

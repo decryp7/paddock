@@ -6,6 +6,7 @@ use crate::{layout, menus};
 use gpui::base::FocusTrapElement;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::{Icon, IconName};
+use gpui::focus::{self, Held};
 use gpui::keys;
 use gpui::menu;
 use gpui::prelude::FluentBuilder;
@@ -188,8 +189,7 @@ fn marks(asked: &str, label: &str) -> Vec<Range<usize>> {
 /// The palette of one window. It is there as long as the window, open or not.
 pub(crate) struct Palette {
     input: Entity<InputState>,
-    /// While it is open: what had the keyboard before.
-    open: Option<Option<FocusHandle>>,
+    open: Option<Held>,
     pages: Option<WeakEntity<Sidebar>>,
     things: Vec<Thing>,
     found: Found,
@@ -242,9 +242,6 @@ impl Palette {
 
     fn open(&mut self, pages: bool, window: &mut Window, cx: &mut Context<Self>) {
         let pages = pages && self.has_pages();
-        if self.open.is_none() {
-            self.open = Some(window.focused(cx));
-        }
         let (typed, says) = match (pages, self.has_pages()) {
             (true, _) => ("", t("palette-type-page")),
             (false, true) => (">", t("palette-type-page")),
@@ -253,16 +250,15 @@ impl Palette {
         self.input.update(cx, |input, cx| {
             input.set_placeholder(says, window, cx);
             input.set_value(typed, window, cx);
-            input.focus(window, cx);
         });
+        let field = self.input.focus_handle(cx);
+        self.open = Some(focus::enter(self.open.take(), &self.trap, &field, window, cx));
         self.look(cx);
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(before) = self.open.take() {
-            if let Some(before) = before {
-                before.focus(window, cx);
-            }
+        if let Some(open) = self.open.take() {
+            open.close(window, cx);
             self.things.clear();
             self.found = Found::default();
             cx.notify();
@@ -511,6 +507,8 @@ impl Palette {
             .text_size(look.text.body.size)
             .line_height(look.text.body.line)
             .occlude()
+            // A press beside the field leaves the keyboard in it.
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
             // By its keys, or in the system's menu bar.
             .on_action(cx.listener(|palette, run: &menus::Run, window, cx| {
                 if !OWN.contains(&run.id.as_str()) {

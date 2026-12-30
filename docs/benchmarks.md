@@ -5752,34 +5752,41 @@ other job ran on Windows; each run started after the one before it had ended.
 ## A chart of the GPUI kit with 100,000 readings (2026-12-30, roadmap 1928)
 
 - **Question:** may an app hand a chart every reading it has, or must it thin them out first?
-- **Where:** Apple M4 Pro, release build, a chart of 1,600 pixels in a window in memory. The best of 50 times each, because other builds ran on the machine.
-- **What:** `Line::parts` chooses what to draw; "one frame" is everything after the cursor moved, layout and painting included, up to the list that the graphics card gets. The card's own work isn't in it.
+- **Where:** Apple M4 Pro, release build, a chart of 1,600 pixels in a window in memory. 1,000 times each, measured in the
+  processor time of the drawing thread, because other builds ran on the machine (load 65 to 97 on 14 cores). By the clock the medians were the same
+  within 0.1 ms; the slowest ones there only say how long the thread had to wait for a core.
+- **What:** `Line::parts` chooses what to draw; "one frame" is everything after the axis told of a change, layout and painting included, up to the list that the
+  graphics card gets. The card's own work isn't in it.
 
-| Readings | Choose what to draw | Points left | One frame |
-| --- | --- | --- | --- |
-| 1,000 | 0.014 ms | 1,000 | 0.3 ms |
-| 100,000 | 0.16 ms | 6,309 | 2.4 ms |
-| 1,000,000 | 1.4 ms | 6,389 | 3.7 ms |
+| Readings | Choose what to draw, median | Points left | One frame, median | Slowest 1 % of the frames |
+| --- | --- | --- | --- | --- |
+| 1,000 | 0.016 ms | 1,000 | 0.30 ms | from 0.40 ms |
+| 100,000 | 0.16 ms | 6,309 | 1.2 ms | from 1.4 ms |
+| 1,000,000 | 1.4 ms | 6,389 | 2.5 ms | from 3.5 ms |
 
-- **Result:** every reading may be handed over. A screen with 120 pictures a second has 8.3 ms for each, and 100,000 readings need about a third of it.
+- **Result:** every reading may be handed over. A screen with 120 pictures a second has 8.3 ms for each, and 100,000 readings need about a sixth of it.
+- **An earlier measurement the same day** had 2.4 ms and 3.7 ms for the last two, the best of 50 by the clock after the cursor moved. Whether the cursor
+  makes the difference was not measured.
 
 ## The table of the GPUI kit with 50 million rows (2026-12-30, roadmap 1928)
 
 - **Question:** what does one frame cost while somebody scrolls, and does a column out of view cost anything?
-- **Where and how:** as the chart above: the same machine and build, a window of 1,600 by 900 pixels in memory, the best of 300 frames each while other builds
-  ran, the middle one in brackets. Rows of 24 pixels, about 35 in view, from the middle of the 50 million; every column at least 90 pixels wide.
+- **Where and how:** as the chart above: the same machine and build, a window of 1,600 by 900 pixels in memory, 1,000 frames each, in
+  the thread's processor time; by the clock the medians were the same within 0.8 ms. Rows of 24 pixels, about 35 in view, from the middle of the 50 million;
+  every column at least 90 pixels wide.
 - **What:** "one frame" is everything after a turn of the wheel, layout and painting included, without the graphics card's own work. "By one row" moves a
   row on; "all rows new" moves by 3,000 pixels, so that no row stays.
 
-| Columns wanted | Columns made | One frame, by one row | One frame, all rows new |
-| --- | --- | --- | --- |
-| 4 | 4 | 0.43 ms (0.44) | 0.76 ms (0.80) |
-| 12 | 12 | 1.2 ms (1.2) | 2.5 ms (2.8) |
-| 40 | 15 | 1.5 ms (1.7) | 3.2 ms (3.6) |
-| 200 | 15 | 1.4 ms (1.7) | 3.3 ms (3.8) |
+| Columns wanted | Columns made | By one row, median | Slowest 1 % | All rows new, median | Slowest 1 % |
+| --- | --- | --- | --- | --- | --- |
+| 4 | 4 | 0.44 ms | from 0.63 ms | 0.83 ms | from 1.1 ms |
+| 12 | 12 | 1.2 ms | from 1.9 ms | 2.7 ms | from 4.7 ms |
+| 40 | 15 | 1.8 ms | from 4.7 ms | 3.9 ms | from 9.1 ms |
+| 200 | 15 | 1.7 ms | from 6.4 ms | 4.5 ms | from 10.9 ms |
 
 - **Result:** a frame costs what the cells in view cost. The number of rows does not count, and a column that is out of view is not made: 200 columns cost what
-  40 do. A screen with 120 pictures a second has 8.3 ms for each.
+  40 do. A screen with 120 pictures a second has 8.3 ms for each: the median is within it everywhere. On this loaded machine one frame in a hundred with
+  15 columns and all rows new was not. Why those are slower is not known; a machine without other work was not measured.
 - **A limit:** the table does not scroll sideways. It leaves out the columns that find no room; the person sees them in a wider window or by hiding others.
 
 ### 2026-12-30: cargo metadata of all workspaces at once (roadmap 1919)

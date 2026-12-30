@@ -3,6 +3,8 @@
 
 extern crate paddock_kit as gpui;
 
+mod health;
+
 use gpui::test_support::image::RgbaImage;
 use gpui::test_support::pictures::{NotMeasured, Studio, compare, difference, run, storing};
 use gpui::theme::{Accent, Contrast, Density, Look, Scheme, Shade, Theme};
@@ -50,6 +52,7 @@ fn main() {
             ("the_past_messages_look_as_stored", the_past_messages_look_as_stored),
             ("the_charts_look_as_stored", the_charts_look_as_stored),
             ("the_board_looks_as_stored", board::the_board_looks_as_stored),
+            ("health_and_jobs_look_as_stored", health::health_and_jobs_look_as_stored),
             ("a_planted_colour_turns_the_picture_red", a_planted_colour_turns_the_picture_red),
         ],
     );

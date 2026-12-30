@@ -282,15 +282,12 @@ fn the_keyboard_is_back_after_a_walk_through_the_bar(cx: &mut TestAppContext) {
     let menu = |name: &str, of: Command| Menu::new(name, name, [Entry::from(of)]);
     let menus = vec![menu("File", command("open", &ran)), menu("Help", command("about", &ran))];
     cx.update(|cx| menus::set("Sample", menus, cx)).unwrap();
-    let field = cx.update(|cx| {
-        main.window().update(cx, |_, window, cx| {
-            let handle = cx.focus_handle();
-            handle.focus(window, cx);
-            handle
-        })
-    });
-    let field = field.unwrap();
-    cx.run_until_parked();
+    // The text field, which is what Tab comes to last.
+    main.press("shift-tab");
+    let field = cx
+        .update(|cx| main.window().update(cx, |_, window, cx| window.focused(cx)))
+        .unwrap();
+    let field = field.expect("the field has the keyboard");
     main.click("File").press("right");
     assert!(main.shows("about"));
     main.press("escape");
