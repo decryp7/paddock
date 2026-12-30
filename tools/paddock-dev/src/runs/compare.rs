@@ -1,157 +1,317 @@
-// ci-runs-reader: it looks for an earlier run to compare times with; it gives no pass/fail verdict on a commit
-//! A run beside the newest earlier green one of the same workflow, so that a slow run is told from one that always takes that long.
+// ci-runs-reader: reads the pages of earlier green runs; it gives no pass/fail verdict on a commit
+//! A run beside the earlier green ones that did the same work, so that a slow run is told from one that always takes that long.
 //!
-//! Two runs can be compared as a whole only when the same jobs ran in them. When none of the runs that are looked at fits, the longest job is
-//! compared alone. The names are as the server has them: neither masked nor cut.
+//! Two times are compared only where the work was the same: the same job with about as many tests, in runs that were started for the whole
+//! work. The time of one job differs a lot from day to day on the same machine, so one earlier run tells nothing: it stands beside at least
+//! [`LEAST`] of them, and it is faster or slower only when it lies clearly outside of all. Everything else is "no fair comparison", with the
+//! reason. The numbers here were chosen on 85 whole runs of ci.yml (13750 and the ones before it, 30 December 2026).
+//! What a job's time does not say: whether other jobs kept its machine busy, and how much it had to compile.
 
-use super::facts::{micros, ran};
 use super::model::Micros;
-use crate::ci_runs::client::{Client, RunInfo, WholeJob};
+use super::repeat;
+use super::report::{Asked, Counted, Job, Kind, Outcome, Report, Run};
+use super::report_file;
+use crate::ci_runs::client::{Client, RunInfo};
 use crate::ci_runs::run_test;
-use crate::job_outcome::JobOutcome;
+use crate::shown::{Known, Shown, count, safe};
+use paddock_run::mask::Secrets;
 
-/// How many earlier green runs are looked at.
+/// At most so many earlier runs stand beside a run.
 pub const BACK: usize = 5;
+/// So many of the same work are needed to know what is usual.
+pub const LEAST: usize = 3;
+/// They are looked for among so many green runs of the workflow, for smaller ones stand between them: 715 of 795 jobs found enough. Among 20
+/// runs it were 723.
+const AMONG: usize = 10;
+/// Of two numbers of tests the smaller is at least so many hundredths of the larger one, or the work was not the same. In one run and the next
+/// it were 95 or more in 109 of 113 jobs, 90 and 85 once each, and 55, 35 and 0 where the plan had chosen other tests.
+const ABOUT: u64 = 90;
+/// A time that lies outside of all earlier ones is faster or slower only when it is also so many hundredths and so long away from the middle
+/// one. Where nothing changed, one time in three lies outside of five others: it were 285 of the 715 jobs, and 125 with this.
+const CLEARLY: (Micros, Micros) = (25, 30_000_000);
 
-/// What there is to compare a run with.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Compared {
-    /// A person chose what it ran, so another run of the workflow says nothing about it.
-    ByHand,
-    /// None of so many earlier green runs has the same jobs, or its longest one.
-    NoneFits(usize),
-    /// This one.
-    With(Comparison),
-}
-
-/// A run beside an earlier one. Of two numbers the first is always this run's.
+/// A run beside earlier ones.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Comparison {
-    /// The earlier run's id on the server.
-    pub run: u64,
-    /// When that was made; `None` when the server's time cannot be read.
-    pub made: Option<Micros>,
-    /// What of the two can be compared.
-    pub same: Same,
-    /// The jobs that passed in both, the largest difference first.
+    /// The earlier runs that it stands beside, the newest first; at most [`BACK`] of them count for each time.
+    pub runs: Vec<u64>,
+    /// The whole run, from the moment it was made to the end of its last job, and how much of that it waited for a machine.
+    pub run: Known<Held>,
+    /// Its jobs that passed, the largest difference from the usual time first.
     pub jobs: Vec<Pair>,
-    /// The jobs that both ran, and that have no two times to compare: one failed here, or the server gives no time of it.
-    pub without: Vec<String>,
+    /// The jobs that are compared with nothing, and why.
+    pub not: Vec<(Shown, Shown)>,
 }
 
-/// What of two runs can be compared.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Same {
-    /// The same jobs ran. Each run's time from the moment it was made to the end of its last job; `None` when a time is missing, or the run was
-    /// started again: then the time between its tries counts too.
-    Run(Option<Micros>, Option<Micros>),
-    /// Only the longest job of this run.
-    LongestJob,
-}
-
-/// A job in both runs.
+/// A job beside the same one of earlier runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pair {
     /// Its name.
-    pub job: String,
-    /// How long it ran, without its wait for a machine.
-    pub took: (Micros, Micros),
+    pub job: Shown,
+    /// How many tests it ran; the earlier ones ran about as many.
+    pub tests: Option<u64>,
+    /// Its times.
+    pub held: Held,
 }
 
-impl Pair {
-    /// How much longer it took here; less than nothing when it was faster.
-    pub fn longer(&self) -> Micros {
-        self.took.0 - self.took.1
-    }
+/// How long something took and waited.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    /// How long it took. For a job from its beginning on a machine, for a run with everything.
+    pub took: Against,
+    /// How long it waited for a machine: a job before it began, a run on the way to its end.
+    pub waited: Known<Against>,
 }
 
-/// What the run `own` with these jobs can be compared with.
-pub fn earlier(c: &mut Client<'_>, own: &RunInfo, jobs: &[WholeJob]) -> Result<Compared, String> {
-    if own.workflow().rsplit('/').next() == Some(run_test::WORKFLOW) {
-        return Ok(Compared::ByHand);
+/// A time beside those of earlier runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Against {
+    /// In this run.
+    pub here: Micros,
+    /// The shortest of the earlier ones.
+    pub least: Micros,
+    /// The middle one of them.
+    pub middle: Micros,
+    /// The longest.
+    pub most: Micros,
+    /// How many they are.
+    pub of: usize,
+}
+
+/// What a time is beside earlier ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Said {
+    /// It was clearly shorter than in every one of the earlier runs.
+    Faster,
+    /// It lies between them, or not far away.
+    AsUsual,
+    /// It was clearly longer than in every one.
+    Slower,
+}
+
+impl Against {
+    fn of(here: Micros, mut earlier: Vec<Micros>) -> Result<Against, Shown> {
+        earlier.sort_unstable();
+        if earlier.len() < LEAST {
+            return Err(too_few(earlier.len()));
+        }
+        let (n, half) = (earlier.len(), earlier.len() / 2);
+        let middle = if n % 2 == 1 {
+            earlier[half]
+        } else {
+            (earlier[half - 1] + earlier[half]) / 2
+        };
+        Ok(Against {
+            here,
+            least: earlier[0],
+            middle,
+            most: earlier[n - 1],
+            of: n,
+        })
     }
-    let mut seen = Vec::new();
-    // per-item: at most [`BACK`] runs, and most often the first one fits; the server has no request for the jobs of several runs
-    for run in c.green_before(own.workflow(), own.id, BACK)? {
-        let theirs = c.run_jobs(run.id)?;
-        let theirs = theirs.ok_or_else(|| format!("the server has no list of the jobs of run {}", run.id))?;
-        seen.push((run, theirs));
-        if let Some((run, theirs)) = seen.last()
-            && names(jobs) == names(theirs)
-        {
-            return Ok(Compared::With(whole((own, jobs), (run, theirs))));
+
+    /// What the difference says.
+    pub fn said(&self) -> Said {
+        let (hundredths, away) = CLEARLY;
+        let clear = self.longer().abs() >= away.max(self.middle * hundredths / 100);
+        match self.here {
+            here if clear && here < self.least => Said::Faster,
+            here if clear && here > self.most => Said::Slower,
+            _ => Said::AsUsual,
         }
     }
-    let alone = longest(jobs).and_then(|job| seen.iter().find_map(|(run, theirs)| one_job(job, run, theirs)));
-    Ok(alone.map_or(Compared::NoneFits(seen.len()), Compared::With))
+
+    /// How much longer it was than usual; less than nothing when it was shorter.
+    pub fn longer(&self) -> Micros {
+        self.here - self.middle
+    }
+}
+
+/// `own`, whose page is `report`, beside the earlier green runs of its workflow that have a page. An error is the reason why there is no fair
+/// comparison.
+pub fn earlier(c: &mut Client<'_>, own: &RunInfo, report: &Report, secrets: &Secrets) -> Known<Comparison> {
+    fit(report)?;
+    // Parts and rounds of failed jobs stand between the whole runs.
+    let green = c.green_before(own.workflow(), own.id, 5 * AMONG);
+    let green = green.map_err(|why| safe(secrets, &format!("the earlier runs can't be read: {why}")))?;
+    let (mut all, mut unread) = (Vec::new(), None);
+    // per-item: a run's page is a file of that run, and the server has no request for those of several
+    for run in green.iter().filter(|r| repeat::ran_whole(r)).take(AMONG) {
+        let file = c.run_file(run.id, report_file::NAME, report_file::MOST as u64);
+        match file.and_then(|f| f.map(|f| report_file::read(&String::from_utf8_lossy(&f))).transpose()) {
+            Ok(page) => all.extend(page),
+            Err(why) => unread = Some(format!("the page of run {} can't be read: {why}", run.id)),
+        }
+    }
+    // Only when the others are not enough it matters that one could not be read.
+    match unread {
+        Some(why) if all.len() < LEAST => Err(safe(secrets, &why)),
+        _ => beside(report, &all),
+    }
+}
+
+/// Whether the time of this run says something about another one of its workflow.
+fn fit(report: &Report) -> Result<(), Shown> {
+    let Run { workflow, asked, .. } = &report.run;
+    if workflow.as_str() == run_test::WORKFLOW {
+        return Err("a person chose which tests it ran".into());
+    }
+    if *asked != Asked::Whole {
+        return Err("it was started for a part of the work".into());
+    }
+    let stopped = |j: &&Job| matches!(j.outcome, Outcome::Cancelled | Outcome::Open);
+    match report.jobs.iter().find(stopped) {
+        Some(_) => Err("it was stopped, or it is not over".into()),
+        None => Ok(()),
+    }
+}
+
+/// `own` beside `all`, the pages of earlier green runs, the newest first.
+pub(super) fn beside(own: &Report, all: &[Report]) -> Known<Comparison> {
+    fit(own)?;
+    let all: Vec<&Report> = all.iter().filter(|r| fit(r).is_ok()).collect();
+    if all.len() < LEAST {
+        return Err(too_few(all.len()));
+    }
+    let (mut jobs, mut not) = (Vec::new(), Vec::new());
+    for job in own.jobs.iter().filter(|j| worked(j)) {
+        match one_job(own, job, &all) {
+            Ok(pair) => jobs.push(pair),
+            Err(why) => not.push((job.name.clone(), why)),
+        }
+    }
+    jobs.sort_by(|a: &Pair, b| (b.held.took.longer().abs(), &a.job).cmp(&(a.held.took.longer().abs(), &b.job)));
+    Ok(Comparison {
+        runs: all.iter().map(|r| r.run.id).collect(),
+        run: whole(own, &all),
+        jobs,
+        not,
+    })
+}
+
+fn too_few(n: usize) -> Shown {
+    // says-none: the earlier green runs were read
+    let same = match n {
+        0 => "no earlier run".into(),
+        n => format!("only {}", count(n, "earlier run", "earlier runs")),
+    };
+    ours(&format!("{same} did the same work, and {LEAST} are needed to say what is usual"))
+}
+
+/// Words of ours with numbers in them.
+fn ours(words: &str) -> Shown {
+    safe(&Secrets::default(), words)
+}
+
+/// Whether a machine worked on it.
+fn worked(j: &Job) -> bool {
+    !j.calls && !matches!(j.outcome, Outcome::DidNotRun(_))
 }
 
 /// The names of the jobs that a machine worked on, in one order. A name that two jobs have stands there twice.
-fn names(jobs: &[WholeJob]) -> Vec<&str> {
-    let mut names: Vec<&str> = jobs.iter().filter(|j| ran(j)).map(|j| j.times.name.as_str()).collect();
+fn names(r: &Report) -> Vec<&Shown> {
+    let mut names: Vec<&Shown> = r.jobs.iter().filter(|j| worked(j)).map(|j| &j.name).collect();
     names.sort_unstable();
     names
 }
 
-fn took(j: &WholeJob) -> Option<Micros> {
-    let passed = j.timed.outcome == JobOutcome::Passed;
-    j.times
-        .started
-        .zip(j.times.completed)
-        .filter(|_| passed)
-        .map(|(from, to)| to - from)
+fn same_jobs(a: &Report, b: &Report) -> bool {
+    names(a) == names(b)
 }
 
-fn longest(jobs: &[WholeJob]) -> Option<&WholeJob> {
-    let done = jobs.iter().filter(|j| ran(j));
-    done.filter_map(|j| Some((took(j)?, j))).max_by_key(|(t, _)| *t).map(|(_, j)| j)
+/// How long the job took and waited; an error when it did not pass or a time is missing.
+fn times(j: &Job) -> Result<(Micros, Known<Micros>), Shown> {
+    if j.outcome != Outcome::Passed {
+        return Err("it did not pass".into());
+    }
+    let (began, ended) = (j.started.clone()?, j.ended.clone()?);
+    let (began, ended) = began.zip(ended).ok_or("it has no times")?;
+    Ok((ended - began, j.created.clone().map(|made| began - made)))
 }
 
-fn length(run: &RunInfo, jobs: &[WholeJob]) -> Option<Micros> {
-    let done: Option<Vec<Micros>> = jobs.iter().filter(|j| ran(j)).map(|j| j.times.completed).collect();
-    let last = done?.into_iter().max()?;
-    micros(&run.created_at).filter(|_| run.run_attempt <= 1).map(|made| last - made)
+fn ran(j: &Job) -> Known<Option<u64>> {
+    j.tests.clone().map(|t| t.map(|Counted { ran, .. }| ran))
 }
 
-/// Both runs, of which the same jobs ran.
-fn whole((own, jobs): (&RunInfo, &[WholeJob]), (run, theirs): (&RunInfo, &[WholeJob])) -> Comparison {
-    // Jobs of one name stand in the order in which they began.
-    let in_order = |jobs: &'_ [WholeJob]| -> Vec<(String, Option<Micros>)> {
-        let mut all: Vec<&WholeJob> = jobs.iter().filter(|j| ran(j)).collect();
-        all.sort_by(|a, b| (&a.times.name, a.times.started, a.times.id).cmp(&(&b.times.name, b.times.started, b.times.id)));
-        all.into_iter().map(|j| (j.times.name.clone(), took(j))).collect()
-    };
-    let (mut pairs, mut without) = (Vec::new(), Vec::new());
-    for ((job, here), (_, there)) in in_order(jobs).into_iter().zip(in_order(theirs)) {
-        match here.zip(there) {
-            Some(took) => pairs.push(Pair { job, took }),
-            None => without.push(job),
+/// Whether two jobs of one name ran about as many tests.
+fn about(a: &Job, b: &Job) -> bool {
+    match (ran(a), ran(b)) {
+        (Ok(None), Ok(None)) => true,
+        (Ok(Some(a)), Ok(Some(b))) => a.min(b) * 100 >= a.max(b) * ABOUT,
+        _ => false,
+    }
+}
+
+/// The one job of this name that a machine worked on.
+fn only<'a>(r: &'a Report, name: &Shown) -> Option<&'a Job> {
+    let mut all = r.jobs.iter().filter(|j| worked(j) && j.name == *name);
+    all.next().filter(|_| all.next().is_none())
+}
+
+fn held(own: (Micros, Known<Micros>), earlier: Vec<(Micros, Known<Micros>)>) -> Known<Held> {
+    let (took, waited): (Vec<_>, Vec<_>) = earlier.into_iter().unzip();
+    Ok(Held {
+        took: Against::of(own.0, took)?,
+        waited: own.1.and_then(|here| Against::of(here, waited.into_iter().flatten().collect())),
+    })
+}
+
+fn one_job(own: &Report, job: &Job, all: &[&Report]) -> Known<Pair> {
+    let here = times(job)?;
+    let tests = ran(job)?;
+    if only(own, &job.name).is_none() {
+        return Err("two jobs of the run have this name".into());
+    }
+    let there: Vec<&Job> = all.iter().filter_map(|r| only(r, &job.name)).collect();
+    let same: Vec<_> = there
+        .iter()
+        .filter(|j| about(job, j))
+        .filter_map(|j| times(j).ok())
+        .take(BACK)
+        .collect();
+    if let Some(tests) = tests.filter(|_| same.len() < LEAST && there.len() >= LEAST) {
+        let theirs = there.iter().filter_map(|j| ran(j).ok().flatten());
+        let (least, most) = theirs.fold((u64::MAX, 0), |(l, m), n| (l.min(n), m.max(n)));
+        if most > 0 {
+            return Err(ours(&format!("it ran {tests} tests here, and {least} to {most} before")));
         }
     }
-    pairs.sort_by(|a, b| (b.longer().abs(), &a.job).cmp(&(a.longer().abs(), &b.job)));
-    Comparison {
-        run: run.id,
-        made: micros(&run.created_at),
-        same: Same::Run(length(own, jobs), length(run, theirs)),
-        jobs: pairs,
-        without,
-    }
+    Ok(Pair {
+        job: job.name.clone(),
+        tests,
+        held: held(here, same)?,
+    })
 }
 
-/// `job` beside the same one of an earlier run, when that has exactly one of the name and it passed.
-fn one_job(job: &WholeJob, run: &RunInfo, theirs: &[WholeJob]) -> Option<Comparison> {
-    let mut same = theirs.iter().filter(|j| ran(j) && j.times.name == job.times.name);
-    let (Some(other), None) = (same.next(), same.next()) else {
-        return None;
+/// The whole run, beside those of the same jobs with about as many tests. A run counts only when each of its jobs passed: another one ended
+/// early, or somebody started it again.
+fn whole(own: &Report, all: &[&Report]) -> Known<Held> {
+    let here = length(own)?;
+    let tests = |r: &Report| {
+        own.jobs
+            .iter()
+            .filter(|j| worked(j))
+            .all(|j| only(r, &j.name).is_some_and(|o| about(j, o)))
     };
-    Some(Comparison {
-        run: run.id,
-        made: micros(&run.created_at),
-        same: Same::LongestJob,
-        jobs: vec![Pair {
-            job: job.times.name.clone(),
-            took: took(job).zip(took(other))?,
-        }],
-        without: Vec::new(),
-    })
+    let same = all.iter().filter(|r| same_jobs(own, r) && tests(r));
+    held(here, same.filter_map(|r| length(r).ok()).take(BACK).collect())
+}
+
+fn length(r: &Report) -> Result<(Micros, Known<Micros>), Shown> {
+    if r.run.attempt > 1 {
+        return Err("it was started again, and the time between its tries counts too".into());
+    }
+    let mut last = 0;
+    for j in r.jobs.iter().filter(|j| worked(j)) {
+        if j.outcome != Outcome::Passed {
+            return Err("not every job passed".into());
+        }
+        last = last.max(j.ended.clone()?.ok_or("a job has no end")?);
+    }
+    let made = r.run.created.clone()?;
+    let waited = r.time.clone().map(|t| {
+        let waits = t.parts.iter().filter(|p| p.kind == Kind::WaitedForMachine);
+        waits.map(|p| p.took).sum()
+    });
+    Ok((last - made, waited))
 }

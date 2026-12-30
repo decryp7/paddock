@@ -1,171 +1,298 @@
-// ci-runs-reader: the tests serve recorded runs through the one Gitea reader; no pass/fail verdict on a commit
-//! The two runs are the recorded ones of the page. In 13367 other jobs ran than in 13480, and two of those that both ran failed there.
+// ci-runs-reader: the tests serve a recorded run and pages of our own writer; no pass/fail verdict on a commit
+//! The runs beside each other are invented, their pages are what [`report_file::write`] makes of them. The server's list holds the recorded run
+//! 13480 under other numbers.
 
-use super::compare::{BACK, Compared, Comparison, Same, earlier};
+use super::compare::{Against, BACK, Comparison, LEAST, Said, beside, earlier};
+use super::page::sample;
 use super::read_tests::{PASSED, SERVER, server};
-use crate::ci_runs::client::{Client, RunInfo, WholeJob};
+use super::report::{Asked, Counted, Job, Kind, Outcome, Report, Time, TimePart};
+use super::report_file;
+use crate::ci_runs::client::{Client, RunInfo};
 use crate::ci_runs::testutil::Fake;
+use crate::shown::Known;
+use paddock_run::mask::Secrets;
 use serde_json::{Value, json};
 use std::path::Path;
 
-const API: &str = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
-const FAILED: u64 = 13367;
 const S: i64 = 1_000_000;
 
-fn list(page: u32) -> String {
-    format!("{API}/workflows/ci.yml/runs?status=success&limit=50&page={page}")
+/// A job that passed: it was made at 0, waited `waited` seconds and took `took`.
+fn job(name: &'static str, waited: i64, took: i64, tests: Option<u64>) -> Job {
+    Job {
+        created: Ok(0),
+        started: Ok(Some(waited * S)),
+        ended: Ok(Some((waited + took) * S)),
+        tests: Ok(tests.map(counted)),
+        ..sample::job(name, Outcome::Passed)
+    }
 }
 
-/// What the server said of `run`: the run itself (`run`) or its `jobs`.
-fn recorded(what: &str, run: u64) -> Value {
-    let shape = if run == PASSED { "run-page-passed" } else { "run-page-failed" };
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs").join(shape);
-    serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{what}-{run}.json"))).unwrap()).unwrap()
+fn counted(ran: u64) -> Counted {
+    Counted { ran, left_out: 0 }
 }
 
-fn jobs_at(run: u64) -> String {
-    format!("{API}/runs/{run}/jobs?limit=50&page=1")
+fn run(id: u64, jobs: Vec<Job>) -> Report {
+    let mut r = sample::report(jobs);
+    (r.run.id, r.run.created) = (id, Ok(0));
+    r.run.workflow = "ci.yml".into();
+    r
 }
+
+/// Earlier runs of one job without tests that took so many seconds.
+fn took(all: &[i64]) -> Vec<Report> {
+    let one = |(n, took): (usize, &i64)| run(100 - n as u64, vec![job("a", 5, *took, None)]);
+    all.iter().enumerate().map(one).collect()
+}
+
+fn why<T: std::fmt::Debug>(it: Known<T>) -> String {
+    it.unwrap_err().as_str().to_string()
+}
+
+/// Why the job `name` is compared with nothing.
+fn not(c: &Comparison, name: &str) -> String {
+    let (_, why) = c
+        .not
+        .iter()
+        .find(|(job, _)| job.as_str() == name)
+        .unwrap_or_else(|| panic!("{c:?}"));
+    why.as_str().to_string()
+}
+
+#[test]
+fn a_time_is_shorter_or_longer_only_clearly_outside_of_all_the_earlier_ones() {
+    use Said::{AsUsual, Faster, Slower};
+    let of = |here: i64, earlier: &[i64]| {
+        let c = beside(&run(200, vec![job("a", 5, here, None)]), &took(earlier)).unwrap();
+        let a = c.jobs[0].held.took;
+        assert_eq!(c.run.unwrap().took.here, (here + 5) * S, "the run has the wait too");
+        (a.said(), a.longer() / S, a.of)
+    };
+    for (here, earlier, said) in [
+        // The middle one is 200: 25 % of it are 50 s.
+        (200, &[180, 200, 220][..], (AsUsual, 0, 3)),
+        (249, &[180, 200, 220], (AsUsual, 49, 3)),
+        (250, &[180, 200, 220], (Slower, 50, 3)),
+        (151, &[180, 200, 220], (AsUsual, -49, 3)),
+        (150, &[180, 200, 220], (Faster, -50, 3)),
+        // Far from the middle one, but one of the others took as long.
+        (300, &[180, 200, 300], (AsUsual, 100, 3)),
+        (100, &[100, 200, 220], (AsUsual, -100, 3)),
+        // Of a short job 25 % are nothing: 30 s at least.
+        (39, &[10, 10, 10], (AsUsual, 29, 3)),
+        (40, &[10, 10, 10], (Slower, 30, 3)),
+        // The middle of four lies between two.
+        (300, &[100, 120, 140, 160], (Slower, 170, 4)),
+    ] {
+        assert_eq!(of(here, earlier), said, "{here} beside {earlier:?}");
+    }
+    // The newest five count, not the sixth.
+    assert_eq!(of(300, &[200, 200, 200, 200, 200, 300]), (Slower, 100, BACK));
+}
+
+#[test]
+fn fewer_than_three_of_the_same_work_are_no_comparison() {
+    let own = run(200, vec![job("a", 5, 90, None)]);
+    let says = |n| why(beside(&own, &took(&[60; 5][..n])));
+    assert_eq!(says(0), "no earlier run did the same work, and 3 are needed to say what is usual");
+    assert_eq!(
+        says(1),
+        "only 1 earlier run did the same work, and 3 are needed to say what is usual"
+    );
+    assert_eq!(
+        says(LEAST - 1),
+        "only 2 earlier runs did the same work, and 3 are needed to say what is usual"
+    );
+    assert_eq!(beside(&own, &took(&[60; LEAST])).unwrap().runs, [100, 99, 98]);
+}
+
+#[test]
+fn a_run_for_a_part_of_the_work_or_a_stopped_one_is_compared_with_nothing_and_stands_beside_none() {
+    type Change = fn(&mut Report);
+    let odd: [(&str, Change); 4] = [
+        ("it was started for a part of the work", |r| {
+            r.run.asked = Asked::FailedOf(7);
+        }),
+        ("a person chose which tests it ran", |r| r.run.workflow = "run-test.yml".into()),
+        ("it was stopped, or it is not over", |r| r.jobs[0].outcome = Outcome::Cancelled),
+        ("it was stopped, or it is not over", |r| r.jobs[0].outcome = Outcome::Open),
+    ];
+    for (says, make) in odd {
+        let mut own = run(200, vec![job("a", 5, 90, None)]);
+        make(&mut own);
+        assert_eq!(why(beside(&own, &took(&[60; 5]))), says);
+        let mut all = took(&[60; LEAST]);
+        make(&mut all[0]);
+        let own = run(200, vec![job("a", 5, 90, None)]);
+        assert!(why(beside(&own, &all)).starts_with("only 2 earlier runs"), "{says}");
+    }
+}
+
+#[test]
+fn a_job_is_compared_only_with_about_as_many_tests_and_only_when_it_passed() {
+    let with = |own: Job, tests: [Option<u64>; 3]| {
+        let all: Vec<Report> = tests.into_iter().map(|t| run(1, vec![job("a", 5, 60, t)])).collect();
+        beside(&run(200, vec![own]), &all).unwrap()
+    };
+    let own = |tests| job("a", 5, 90, tests);
+    for (tests, earlier, fits) in [
+        (Some(1000), [Some(1000), Some(900), Some(1111)], true),
+        (Some(1000), [Some(1000), Some(899), Some(1000)], false),
+        (Some(1000), [Some(1000), Some(1112), Some(1000)], false),
+        // One counts no tests: it did something else, or its count was not found.
+        (Some(1000), [Some(1000), None, Some(1000)], false),
+        (None, [None, None, None], true),
+        (None, [None, Some(5), None], false),
+    ] {
+        let c = with(own(tests), earlier);
+        assert_eq!(
+            (c.jobs.len(), c.not.len()),
+            (usize::from(fits), usize::from(!fits)),
+            "{tests:?} {earlier:?}"
+        );
+        assert_eq!(c.jobs.first().map(|p| p.tests), fits.then_some(tests));
+        assert_eq!(c.run.is_ok(), fits, "the whole run is held to the same");
+    }
+    let c = with(own(Some(50)), [Some(1000), Some(899), None]);
+    assert_eq!(not(&c, "a"), "it ran 50 tests here, and 899 to 1000 before");
+
+    let mut failed = own(None);
+    failed.outcome = Outcome::Failed;
+    let c = with(failed, [None; 3]);
+    assert_eq!(
+        (not(&c, "a").as_str(), why(c.run)),
+        ("it did not pass", "not every job passed".into())
+    );
+
+    let mut unread = own(None);
+    unread.tests = Err("its log ends before the count".into());
+    assert_eq!(not(&with(unread, [None; 3]), "a"), "its log ends before the count");
+}
+
+#[test]
+fn a_run_of_other_jobs_has_no_length_to_compare_and_its_jobs_have() {
+    let two = |id, second| run(id, vec![job("a", 5, 60, None), job(second, 5, 70, None)]);
+    let all = [two(3, "b"), two(2, "b"), two(1, "c")];
+    let c = beside(&two(200, "b"), &all).unwrap();
+    let names: Vec<_> = c.jobs.iter().map(|p| p.job.as_str()).collect();
+    assert_eq!(names, ["a"]);
+    assert!(not(&c, "b").starts_with("only 2 earlier runs"));
+    assert!(why(c.run).starts_with("only 2 earlier runs"));
+
+    // A job that was left out, or that only calls others, makes no run a different one.
+    let mut own = two(200, "b");
+    own.jobs
+        .push(sample::job("app", Outcome::DidNotRun(Ok("the plan left it out".into()))));
+    let calls = Job {
+        calls: true,
+        ..sample::job("page", Outcome::Passed)
+    };
+    own.jobs.push(calls);
+    let c = beside(&own, &[two(3, "b"), two(2, "b"), two(1, "b")]).unwrap();
+    assert_eq!((c.jobs.len(), c.not.len()), (2, 0));
+    assert_eq!(c.run.unwrap().took.here, 75 * S);
+}
+
+#[test]
+fn two_jobs_of_one_name_are_told_and_never_mixed_up() {
+    let twins = |id| run(id, vec![job("a", 5, 60, None), job("a", 5, 600, None)]);
+    let one = |id| run(id, vec![job("a", 5, 60, None)]);
+    let c = beside(&twins(200), &[one(3), one(2), one(1)]).unwrap();
+    assert_eq!(not(&c, "a"), "two jobs of the run have this name");
+    let c = beside(&one(200), &[twins(3), one(2), one(1)]).unwrap();
+    assert!(not(&c, "a").starts_with("only 2 earlier runs"), "{c:?}");
+}
+
+#[test]
+fn the_largest_difference_comes_first_and_each_wait_is_held_too() {
+    let of = |id, a, b, waited| run(id, vec![job("a", 5, a, None), job("b", waited, b, None)]);
+    let all = [of(3, 60, 600, 10), of(2, 60, 600, 20), of(1, 60, 600, 30)];
+    let c = beside(&of(200, 90, 300, 400), &all).unwrap();
+    let said: Vec<_> = c.jobs.iter().map(|p| (p.job.as_str(), p.held.took.longer() / S)).collect();
+    assert_eq!(said, [("b", -300), ("a", 30)]);
+    let waited = c.jobs[0].held.waited.clone().unwrap();
+    let there = Against {
+        here: 400 * S,
+        least: 10 * S,
+        middle: 20 * S,
+        most: 30 * S,
+        of: 3,
+    };
+    assert_eq!((waited, waited.said()), (there, Said::Slower));
+}
+
+#[test]
+fn the_wait_of_a_run_is_what_stands_in_its_time_and_a_run_started_again_has_no_length() {
+    let of = |id, waited: i64| {
+        let mut r = run(id, vec![job("a", 5, 60, None)]);
+        let part = |kind, took: i64| TimePart {
+            kind,
+            took: took * S,
+            longest_step: None,
+        };
+        r.time = Ok(Time {
+            length: 0,
+            parts: vec![
+                part(Kind::WaitedForMachine, waited),
+                part(Kind::Other, 50),
+                part(Kind::WaitedForMachine, 1),
+            ],
+        });
+        r
+    };
+    let all = [of(3, 1), of(2, 2), of(1, 3)];
+    let waited = |c: &Comparison| c.run.clone().unwrap().waited.map(|w| (w.here / S, w.middle / S));
+    assert_eq!(waited(&beside(&of(200, 100), &all).unwrap()), Ok((101, 3)));
+    // Of the wait nothing is known; the length is compared all the same.
+    let c = beside(&run(200, vec![job("a", 5, 60, None)]), &all).unwrap();
+    assert_eq!(why(waited(&c)), "not asked for");
+
+    let mut again = of(200, 1);
+    again.run.attempt = 2;
+    let says = "it was started again, and the time between its tries counts too";
+    assert_eq!(why(beside(&again, &all).unwrap().run), says);
+    let mut all = all;
+    all[1].run.attempt = 2;
+    assert!(why(beside(&of(200, 1), &all).unwrap().run).starts_with("only 2 earlier runs"));
+}
+
+// ---- which runs are asked for ----
+
+const API: &str = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
 
 /// The recorded run 13480 under the number `id`, as the server's list has it.
 fn listed(id: u64) -> Value {
-    let mut run = recorded("run", PASSED);
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/runs/run-page-passed/run-{PASSED}.json"));
+    let mut run: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
     run["id"] = id.into();
     run
 }
 
-fn answer(f: &mut Fake, runs: &[Value]) {
-    f.json(&list(1), json!({"total_count": runs.len(), "workflow_runs": runs}));
-}
-
-/// A server that has the jobs of both runs.
-fn both() -> Fake {
-    let mut f = server(PASSED, |_| {});
-    f.json(&format!("{API}/runs/{FAILED}"), recorded("run", FAILED));
-    f.json(&jobs_at(FAILED), recorded("jobs", FAILED));
-    f
-}
-
-/// The recorded run `run`, as if it had been made after every other one.
-fn own(f: &mut Fake, run: u64) -> (RunInfo, Vec<WholeJob>) {
+fn asks(f: &mut Fake, runs: &[Value]) -> Known<Comparison> {
+    f.json(
+        &format!("{API}/workflows/ci.yml/runs?status=success&limit=50&page=1"),
+        json!({"total_count": runs.len(), "workflow_runs": runs}),
+    );
     let mut c = Client::new(f, SERVER, "example/paddock", "t");
-    let mut info = c.run(run).unwrap().unwrap();
-    info.id = 20_000;
-    (info, c.run_jobs(run).unwrap().unwrap())
+    let mut own: RunInfo = c.run(PASSED).unwrap().unwrap();
+    own.id = 20_000;
+    earlier(&mut c, &own, &run(own.id, vec![job("a", 5, 90, None)]), &Secrets::default())
 }
 
-fn compared(f: &mut Fake, (run, jobs): &(RunInfo, Vec<WholeJob>)) -> Result<Compared, String> {
-    earlier(&mut Client::new(f, SERVER, "example/paddock", "t"), run, jobs)
-}
-
-fn with(f: &mut Fake, own: &(RunInfo, Vec<WholeJob>)) -> Comparison {
-    match compared(f, own) {
-        Ok(Compared::With(c)) => c,
-        other => panic!("{other:?}"),
-    }
-}
-
-#[test]
-fn a_run_with_the_same_jobs_is_compared_job_by_job_the_largest_difference_first() {
-    let mut f = both();
-    let mut own = own(&mut f, PASSED);
-    for (name, by) in [("gitleaks (secret scan)", -40 * S), ("crate (windows-latest)", 90 * S)] {
-        let job = own.1.iter_mut().find(|j| j.times.name == name).unwrap();
-        job.times.completed = job.times.completed.map(|at| at + by);
-    }
-    let run = listed(PASSED);
-    answer(&mut f, &[run]);
-    let c = with(&mut f, &own);
-    assert_eq!(c.run, PASSED);
-    // From 10:55:20 to the end of paddock-dev on Windows, 11:17:25; both were made at the same moment here.
-    let Same::Run(Some(here), Some(there)) = c.same else {
-        panic!("{:?}", c.same);
-    };
-    assert_eq!(
-        (here, c.made),
-        (there, own.0.created_at.parse::<jiff::Timestamp>().ok().map(|t| t.as_microsecond()))
+fn page(f: &mut Fake, id: u64, bytes: &[u8]) {
+    let at = format!(
+        "https://gitea.invalid/example/paddock/actions/runs/{id}/artifacts/{}",
+        report_file::NAME
     );
-    assert!((21 * 60 * S..24 * 60 * S).contains(&here), "{here}");
-    let said: Vec<_> = c.jobs.iter().take(3).map(|p| (p.job.as_str(), p.longer() / S)).collect();
-    assert_eq!(said[..2], [("crate (windows-latest)", 90), ("gitleaks (secret scan)", -40)]);
-    assert_eq!(said[2].1, 0);
-    assert_eq!((c.jobs.len(), c.without.len()), (19, 0), "the job that was skipped is in neither");
-    assert_eq!(c.jobs[0].took.1, 459 * S);
+    f.zip(&at, bytes.to_vec());
+}
+
+fn paged(f: &mut Fake, id: u64) {
+    page(f, id, report_file::write(&run(id, vec![job("a", 5, 60, None)])).as_bytes());
 }
 
 #[test]
-fn the_longest_job_is_compared_alone_when_other_jobs_ran() {
-    let mut f = both();
-    let own = own(&mut f, FAILED);
-    let run = listed(PASSED);
-    answer(&mut f, &[run]);
-    let c = with(&mut f, &own);
-    assert_eq!((c.run, c.same), (PASSED, Same::LongestJob));
-    // paddock-dev on Windows took longer still, but it failed.
-    let said: Vec<_> = c.jobs.iter().map(|p| (p.job.as_str(), p.took)).collect();
-    assert_eq!(said, [("crate (windows-latest)", (1940 * S, 459 * S))]);
-}
-
-#[test]
-fn a_job_that_was_skipped_makes_no_run_a_different_one() {
-    let mut f = both();
-    let mut own = own(&mut f, PASSED);
-    let all = own.1.len();
-    own.1.retain(|j| !j.times.name.starts_with("app "));
-    assert_eq!(own.1.len(), all - 1);
-    answer(&mut f, &[listed(PASSED)]);
-    assert!(matches!(with(&mut f, &own).same, Same::Run(..)));
-}
-
-#[test]
-fn two_jobs_of_one_name_are_never_taken_for_the_longest_one() {
-    let mut f = both();
-    let own = own(&mut f, FAILED);
-    let mut jobs = recorded("jobs", PASSED);
-    let twin = jobs["jobs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|j| j["name"] == "crate (windows-latest)")
-        .unwrap()
-        .clone();
-    jobs["jobs"].as_array_mut().unwrap().push(twin);
-    jobs["jobs"].as_array_mut().unwrap().last_mut().unwrap()["id"] = 99_999.into();
-    jobs["total_count"] = jobs["jobs"].as_array().unwrap().len().into();
-    f.json(&jobs_at(PASSED), jobs);
-    answer(&mut f, &[listed(PASSED)]);
-    assert_eq!(compared(&mut f, &own), Ok(Compared::NoneFits(1)));
-}
-
-#[test]
-fn a_job_that_failed_here_is_named_and_its_time_is_not_compared() {
-    let mut f = both();
-    let own = own(&mut f, FAILED);
-    // An earlier run with the same jobs, all green.
-    let mut green = recorded("jobs", FAILED);
-    for j in green["jobs"].as_array_mut().unwrap() {
-        j["conclusion"] = "success".into();
-    }
-    f.json(&jobs_at(FAILED), green);
-    let run = listed(FAILED);
-    answer(&mut f, &[run]);
-    let c = with(&mut f, &own);
-    assert!(matches!(c.same, Same::Run(..)));
-    assert_eq!(
-        c.without,
-        [
-            "app dyno (windows-latest)",
-            "paddock-dev (macos-latest)",
-            "paddock-dev (windows-latest)"
-        ]
-    );
-    assert_eq!(c.jobs.len() + 3, own.1.len());
-}
-
-#[test]
-fn only_earlier_green_runs_of_this_workflow_are_looked_at_and_five_at_most() {
-    let mut f = both();
-    let own = own(&mut f, FAILED);
+fn only_whole_green_runs_of_this_workflow_with_a_page_are_read_and_ten_at_most() {
+    let mut f = server(PASSED, |_| {});
     let odd = |id: u64, key: &str, value: &str| {
         let mut run = listed(id);
         run[key] = value.into();
@@ -176,69 +303,44 @@ fn only_earlier_green_runs_of_this_workflow_are_looked_at_and_five_at_most() {
         odd(19_999, "conclusion", "failure"),
         odd(19_998, "status", "in_progress"),
         odd(19_997, "path", "debrief.yml@refs/heads/main"),
+        odd(19_996, "display_title", "ci.yml [dispatch 0123456789abcdef.since-13000]"),
     ];
-    let good = 14_000..14_000 + BACK as u64 + 1;
-    runs.extend(good.clone().rev().map(listed));
-    // None of them has a job of this run, but for the oldest, which is one too far back.
-    let mut others = recorded("jobs", PASSED);
-    for j in others["jobs"].as_array_mut().unwrap() {
-        j["name"] = format!("other {}", j["name"]).into();
+    for run in &runs {
+        paged(&mut f, run["id"].as_u64().unwrap());
     }
-    for id in good.clone() {
-        let jobs = if id == good.start {
-            recorded("jobs", PASSED)
-        } else {
-            others.clone()
-        };
-        f.json(&jobs_at(id), jobs);
+    // Of the ten that are looked at two have no page. The eleventh has one and isn't read.
+    runs.extend((0..11).map(|n| listed(14_000 - n)));
+    for id in (13_993..=14_000).chain([13_990]) {
+        paged(&mut f, id);
     }
-    answer(&mut f, &runs);
-    assert_eq!(compared(&mut f, &own), Ok(Compared::NoneFits(BACK)));
+    let c = asks(&mut f, &runs).unwrap();
+    assert_eq!(c.runs, (13_993..=14_000).rev().collect::<Vec<u64>>());
+    assert_eq!(c.jobs[0].held.took.of, BACK);
 }
 
 #[test]
-fn a_run_that_was_started_again_has_no_length() {
-    let mut f = both();
-    let own = own(&mut f, PASSED);
-    let mut run = listed(PASSED);
-    run["run_attempt"] = 2.into();
-    answer(&mut f, &[run]);
-    assert!(matches!(with(&mut f, &own).same, Same::Run(Some(_), None)));
-}
-
-#[test]
-fn a_run_whose_tests_were_chosen_by_hand_is_compared_with_none() {
-    // The server knows no list of its runs: asking for it would be an error.
-    let mut f = both();
-    let mut own = own(&mut f, PASSED);
-    own.0.path = "run-test.yml@refs/heads/x".into();
-    assert_eq!(compared(&mut f, &own), Ok(Compared::ByHand));
-}
-
-#[test]
-fn what_the_server_does_not_say_is_an_error_and_not_none() {
-    let mut f = both();
-    let own = own(&mut f, PASSED);
-    assert!(compared(&mut f, &own).unwrap_err().contains("no workflow ci.yml"));
-    let run = listed(14_000);
-    answer(&mut f, &[run]);
-    assert!(compared(&mut f, &own).unwrap_err().contains("jobs of run 14000"));
-}
-
-#[test]
-fn a_run_older_than_the_pages_that_are_read_is_said_and_the_end_of_the_list_is_none() {
-    let mut f = both();
-    let mut own = own(&mut f, PASSED);
-    own.0.id = 100;
-    let full: Vec<Value> = (0..50).map(|n| listed(15_000 + n)).collect();
-    for page in 1..=4 {
-        f.json(&list(page), json!({"total_count": 500, "workflow_runs": full}));
+fn a_page_that_cannot_be_read_is_the_reason_only_when_the_others_are_not_enough() {
+    let mut f = server(PASSED, |_| {});
+    for id in [14_000, 13_999] {
+        paged(&mut f, id);
     }
-    assert!(
-        compared(&mut f, &own)
-            .unwrap_err()
-            .contains("only the newest 200 green runs of ci.yml")
-    );
-    f.json(&list(3), json!({"total_count": 101, "workflow_runs": full[..1]}));
-    assert_eq!(compared(&mut f, &own), Ok(Compared::NoneFits(0)));
+    page(&mut f, 13_998, b"{\"form\":");
+    let runs = [14_000, 13_999, 13_998].map(listed);
+    let says = why(asks(&mut f, &runs));
+    assert!(says.starts_with("the page of run 13998 can't be read: "), "{says}");
+    paged(&mut f, 13_997);
+    let runs = [14_000, 13_999, 13_998, 13_997].map(listed);
+    assert_eq!(asks(&mut f, &runs).unwrap().runs, [14_000, 13_999, 13_997]);
+}
+
+#[test]
+fn a_list_that_is_not_there_is_said_and_a_run_that_fits_nothing_asks_for_none() {
+    let mut f = server(PASSED, |_| {});
+    let mut c = Client::new(&mut f, SERVER, "example/paddock", "t");
+    let own = c.run(PASSED).unwrap().unwrap();
+    let mut report = run(own.id, vec![job("a", 5, 90, None)]);
+    let mut says = |r: &Report| why(earlier(&mut c, &own, r, &Secrets::default()));
+    assert!(says(&report).starts_with("the earlier runs can't be read: the server has no workflow ci.yml"));
+    report.run.asked = Asked::Part;
+    assert_eq!(says(&report), "it was started for a part of the work");
 }
