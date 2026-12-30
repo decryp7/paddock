@@ -6,9 +6,9 @@
 use crate::app::Program;
 use crate::dialogs::{self, Choice, NotAsked, Question};
 use crate::windows::{self, Showing};
-use crate::{frame, screens};
+use crate::{frame, screens, settings};
 use futures::FutureExt;
-use futures::future::Shared;
+use futures::future::{Either, Shared, join, select};
 use gpui::text::t;
 use gpui::{App, AppContext, AsyncApp, Entity, Global, Render, SharedString, Task, Window, WindowBounds, WindowOptions, px, size};
 use paddock_dialogs::placement::{Rect, TITLE_BAR};
@@ -32,6 +32,9 @@ const SOON: Duration = Duration::from_millis(300);
 const LONGEST: Duration = Duration::from_secs(3);
 /// After this time a write that failed is tried again.
 const AGAIN: Duration = Duration::from_secs(30);
+
+/// So long the end waits for the disk before it asks the person: one that slept needs some seconds. The second is for the steps after they gave it up.
+const PATIENCE: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(1)];
 
 /// Reads a part as it is now. `None`: what it read is gone.
 type Source = Rc<dyn Fn(&App) -> Option<Value>>;
@@ -143,18 +146,32 @@ pub(crate) fn settled(cx: &mut App) -> Shared<Task<()>> {
     write(now, cx)
 }
 
+/// From now on nothing is stored before this has ended.
+#[cfg(feature = "test-support")]
+pub fn hold(until: Shared<Task<()>>, cx: &mut App) {
+    cx.default_global::<Layout>().last = Some(until);
+}
+
 /// Why something isn't stored, once [`settled`] has ended.
 fn unsaved(cx: &App) -> Option<String> {
     let unsaved = cx.try_global::<Layout>()?.unsaved.lock();
     unsaved.unwrap_or_else(PoisonError::into_inner).why.clone()
 }
 
-/// Stores every part before the program ends. When that fails the person decides; false: the program stays. `given_up`: the person wants to
+/// Stores every part and what changed in the settings before the program ends. When that fails or doesn't end, the person decides; false: the program stays. `given_up`: the person wants to
 /// end without, and isn't asked again.
 pub(crate) async fn may_end(given_up: &mut bool, cx: &mut AsyncApp) -> bool {
     loop {
-        cx.update(settled).await;
-        let Some(why) = cx.update(|cx| unsaved(cx)).filter(|_| !*given_up) else {
+        let all = cx.update(|cx| join(settings::settled(cx), settled(cx)));
+        let over = cx.background_executor().timer(PATIENCE[usize::from(*given_up)]);
+        let why = match select(all, over).await {
+            Either::Left(_) => cx.update(|cx| unsaved(cx)),
+            Either::Right(_) => {
+                log::error!("what changed isn't stored yet, and the disk doesn't answer");
+                Some(t("layout-late").to_string())
+            }
+        };
+        let Some(why) = why.filter(|_| !*given_up) else {
             return true;
         };
         let choices = vec![again(), Choice::new("quit", t("layout-quit")).destroys()];

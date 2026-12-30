@@ -297,7 +297,6 @@ fn go(event: Event, way: Way, cx: &mut App) -> Step {
 
 /// Stores what changed and waits for files. False: the person wants to stay.
 async fn stored(given_up: &mut bool, cx: &mut AsyncApp) -> bool {
-    cx.update(settings::settled).await;
     // A file that is saved notes its folder in the layout, so the layout is last. A new file may have begun by then.
     loop {
         if !save::may_end(cx).await || !layout::may_end(given_up, cx).await {

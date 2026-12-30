@@ -1,3 +1,4 @@
+use futures::FutureExt;
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Contrast, Density, Look, Scheme, Theme};
 use gpui::{App, AppContext, Context, IntoElement, OwnedMenuItem, Render, Task, TestAppContext, Window, div};
@@ -446,6 +447,71 @@ fn a_restart_starts_the_file_that_the_program_came_from(cx: &mut TestAppContext)
     cx.update(|cx| windows::end(cx, App::restart));
     cx.run_until_parked();
     assert_eq!(again.try_recv().unwrap().unwrap().0, Some(image));
+}
+
+/// What holds the end up: the program's last work, or a disk that doesn't answer. The mark goes first when the system ends the program, because
+/// the system may not wait.
+#[gpui::test]
+fn a_quit_that_hangs_leaves_no_running_marker(cx: &mut TestAppContext) {
+    let never = |cx: &App| cx.background_spawn(std::future::pending()).shared();
+    for hangs in ["last work", "settings", "layout"] {
+        for by_the_system in [false, true] {
+            let home = paddock_testkit::tempdir();
+            let program = begin(&[], home.path()).unwrap().unwrap();
+            let mark = program.dirs.data().join("running.json");
+            let (seen, there) = (Rc::new(Cell::new(None)), mark.clone());
+            let see = seen.clone();
+            let (cx, _) = run_with(cx, program, move |cx| {
+                layout::start_with(None, cx);
+                settings::start(Arc::new(settings::store::Settings::in_memory()), |_| {}, cx);
+                windows::before_end("last work", cx, move |cx| {
+                    see.set(Some(there.exists()));
+                    windows::LastWork {
+                        limit: Duration::from_secs(5),
+                        task: match hangs {
+                            "last work" => cx.background_spawn(std::future::pending()),
+                            _ => Task::ready(Ok(())),
+                        },
+                        must_end: false,
+                        if_stays: None,
+                    }
+                });
+                match hangs {
+                    "settings" => settings::hold(never(cx), cx),
+                    "layout" => layout::hold(never(cx), cx),
+                    _ => {}
+                }
+                show(cx);
+                Ok(None)
+            });
+            let main = page("main", &cx).unwrap();
+            assert!(mark.exists());
+            if !by_the_system {
+                let ended = Rc::<Cell<bool>>::default();
+                let tell = ended.clone();
+                cx.clone().update(|cx| windows::end(cx, move |_| tell.set(true)));
+                for _ in 0..4 {
+                    cx.executor().advance_clock(Duration::from_secs(10));
+                    cx.run_until_parked();
+                    if let Some(question) = cx.read(|cx| dialogs::blocking(main.window().window_id(), cx)) {
+                        assert_ne!(hangs, "last work");
+                        Page::new("question", question, &cx).click("quit");
+                        cx.run_until_parked();
+                    }
+                }
+                assert!(ended.get(), "{hangs}");
+            }
+            cx.quit();
+            assert_eq!(
+                seen.get(),
+                Some(!by_the_system),
+                "{hangs}: whether the mark is there while the program works"
+            );
+            assert!(!mark.exists(), "{hangs}");
+            let next = begin(&[], home.path()).unwrap().unwrap();
+            assert_eq!(next.life.previous_run(), PreviousRun::Clean, "{hangs}");
+        }
+    }
 }
 
 /// What the file holds may be the reason for the trouble.

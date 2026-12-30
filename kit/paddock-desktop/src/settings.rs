@@ -146,6 +146,12 @@ pub(crate) fn settled(cx: &mut App) -> Shared<Task<()>> {
     last.unwrap_or_else(|| Task::ready(()).shared())
 }
 
+/// From now on no change is stored before this has ended.
+#[cfg(feature = "test-support")]
+pub fn hold(until: Shared<Task<()>>, cx: &App) {
+    *cx.global::<Started>().last.borrow_mut() = until;
+}
+
 /// Stores in the section "Appearance" what this look has other than the windows now; they follow it. What stays the same isn't stored, so a
 /// theme that follows the system still does after a change of the density. The accent is the program's, and no setting. The contrast is changed
 /// in the settings window only.
