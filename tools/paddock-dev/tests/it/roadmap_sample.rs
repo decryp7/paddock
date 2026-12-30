@@ -146,13 +146,16 @@ fn a_library_without_a_server_goes_the_whole_way() {
     assert!(said.contains("roadmap-board.html"), "{said}");
     ok(&at, &["roadmap", "--board"]);
     let html = std::fs::read_to_string(at.join(".git/roadmap-board.html")).unwrap();
-    assert!(html.contains("Neap tides are an hour late") && html.contains("done today"));
+    let finished = html.split("id=\"finished\"").nth(1).expect("the list of what is finished");
+    assert!(html.contains("Neap tides are an hour late") && finished.contains("Tables for 2027"));
     assert!(
         html.contains("`./dev roadmap ") && !html.contains("`roadmap"),
         "a command can be copied"
     );
     ok(&at, &["roadmap", "--board", "board.html", "--tag", "none"]);
-    assert!(!std::fs::read_to_string(at.join("board.html")).unwrap().contains("Neap tides"));
+    // The first lines say what is going on whatever the tag; no card is there.
+    let tagged = std::fs::read_to_string(at.join("board.html")).unwrap();
+    assert!(html.contains("<li id=\"e2\">") && !tagged.contains("<li id=\"e2\">"));
     assert_eq!(dev(&at, &["roadmap", "--board", "tides.py"]).code, 4);
     assert!(std::fs::read_to_string(at.join("tides.py")).unwrap().contains("def high_water"));
     // Nobody has checked the branch out, and that is all there is to say.
@@ -462,4 +465,30 @@ fn many_branches_cost_no_more_git_starts() {
     assert_eq!(few.1, 2);
     assert!(few.0 <= 5, "{few:?}");
     assert_eq!(starts(200), few);
+}
+
+/// What could not be read is counted with the rest of it, each with its reason; among the facts nobody would look for it.
+#[test]
+fn what_the_machine_cannot_read_of_the_server_is_not_among_its_facts() {
+    let (_dir, m) = harbour();
+    let ci = "CI (this command does not ask the server for its runs)";
+    let never = "when the server was last read (no fetch of all branches is noted in this repository)";
+    assert_eq!(m.unread(), [ci, never]);
+    assert!(
+        matches!(m.facts().as_slice(), [main] if main.starts_with("main ")),
+        "{:?}",
+        m.facts()
+    );
+
+    let (_dir, m) = harbour();
+    let git = m.repo.primary.join(".git");
+    std::fs::write(git.join("FETCH_HEAD"), "0123\tnot-for-merge\tbranch 'main' of example\n").unwrap();
+    std::fs::create_dir_all(git.join("refs/remotes/origin")).unwrap();
+    std::fs::write(git.join("refs/remotes/origin/main"), "no commit\n").unwrap();
+    assert!(
+        matches!(m.unread().as_slice(), [_, main] if main.starts_with("the main branch (") && main.len() > 20),
+        "{:?}",
+        m.unread()
+    );
+    assert_eq!(m.facts(), ["server last read 0 min ago"]);
 }
