@@ -127,6 +127,8 @@ choice on Windows (a service) is the wrong one for Dyno.
 
 ## Amendment: the web window is gone (2026-12-30, roadmap 1706)
 
+It follows from decision 934 of 2026-12-23 (the move to GPUI). The part "For the GPUI version" is proposed.
+
 The services of this record are unchanged. What section 12
 says about the start of the app needs a new place:
 

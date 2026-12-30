@@ -40,6 +40,8 @@ pure and unit-tested (`native-feel.spec.ts`); a Playwright flow checks the behav
 
 ## Amendment: the web window is gone (2026-12-30, roadmap 1706)
 
+The part "Still an aim for the GPUI version" is proposed.
+
 Decision 934 of 2026-12-23 moves the apps to GPUI, and roadmap 1706 removes the web part first. This record is about making a web
 page behave like an application, so its object is gone.
 

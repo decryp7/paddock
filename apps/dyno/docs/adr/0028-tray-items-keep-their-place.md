@@ -110,6 +110,8 @@ copy is harmless. Separately, the autosave name is now set before the status ite
 
 ## Amendment: the web window is gone (2026-12-30, roadmap 1706)
 
+It follows from decision 934 of 2026-12-23 (the move to GPUI). The part "For the GPUI version" is proposed.
+
 - **Still holds, and is in code:** one icon per item with an identity that stays the same (`tray_identity.rs`), one picture per change,
   nothing drawn for an unchanged value, and icons left alone when the list of items didn't change (`tray.rs`).
 - **Gone with Tauri:** the tray crate's `TrayIcon` as Dyno used it. `tray.rs` works through the port `IconOps` now, and nothing implements

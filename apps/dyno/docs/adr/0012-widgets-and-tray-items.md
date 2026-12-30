@@ -37,8 +37,10 @@ the three OSes render tray items very differently.
 
 ## Amendment: the web window is gone (2026-12-30, roadmap 1706)
 
+It follows from decision 934 of 2026-12-23 (the move to GPUI). The part "For the GPUI version" is proposed.
+
 - **Still holds:** a layout is data in the settings, kept and checked in Rust (family ADR 0035); what an item shows is computed by pure
   functions, now also its picture (`tray_model.rs`, `tray_look.rs`, `tray_text.rs`) and its menu (`tray_menu.rs`).
 - **Changed:** point 5's limit of "Tauri's single tray" is history. Every item is an icon of its own on every system (ADR 0028).
-- **For the GPUI version:** it draws the icons (`shell::TrayPixels`, `tray::IconOps`), the popup over `popover/` and the edit mode with the
+- **For the GPUI version:** it draws the icons (`tray::IconOps`), the popup over `popover/` and the edit mode with the
   gallery. There is one popup for all items (ADR 0023).

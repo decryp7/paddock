@@ -18,7 +18,7 @@ code.
 | --- | --- | --- | --- |
 | Core | `crates/dyno-core` | library | Every decision, as pure functions over values (no I/O, no clock) |
 | Adapters | `crates/dyno-platform` | library | The core's ports per OS (Windows, macOS, Linux), plus fakes for tests |
-| IPC | `crates/dyno-ipc` | library | The one local IPC: length-prefixed postcard frames, token handshake |
+| IPC | `crates/paddock-ipc` (shared) | library | The one local IPC: length-prefixed postcard frames, token handshake |
 | Agent | `crates/dyno-agent` (`dyno-agent`) | user process, started at login | Sampling, SQLite history, alarms, request handlers |
 | Plugin API and host | `crates/dyno-plugin-api`, `dyno-plugin-host`, `plugins/` | out-of-process | Vendor sensors; guarded (ADR 0007) |
 | App | `app/src-tauri` (`dyno-app`) | library, until the GPUI version gives it a program | The start, the link to the agent, tray icons and menus as data, start at login, quit, commands, AI access (MCP) |
@@ -79,15 +79,15 @@ block with a `// SAFETY:` comment.
 ### App
 
 The app (`app/src-tauri`) knows no window. A window layer hands in its parts and implements three small ports: `Front` (is a window
-open, show this change), `Desk` (the system's dialogs, open an address, show the main window; both in `front.rs`) and `TrayPixels`
-(draw the tray, `shell.rs`). Two functions are the only way in:
+open, show this change), `Desk` (the system's dialogs, open an address, show the main window; both in `front.rs`) and `IconOps`
+(make and draw one tray icon, `tray.rs`; which icon changes when is decided there, by `TrayLine`). Two functions are the only way in:
 
 - `gate::start` checks the data folder first. For a folder that other accounts can write nothing else runs: no log is opened in it and
   nothing is read from it (ADR 0092 of the family). The app says why and ends with code 78.
 - `agent_start::start` then starts the shell, the link and the work beside them. A service that was stopped by "Quit and stop measuring"
   comes back and the start at login of a first run is registered **before** the link may start an agent of its own, so that never two run.
 
-The app owns the settings that belong to it (launch at login), "Quit" and "Quit and stop measuring" (`quit.rs`), and the **link** to the agent: it reads `agent.json`, starts an agent when none runs, keeps one `dyno-ipc` connection,
+The app owns the settings that belong to it (launch at login), "Quit" and "Quit and stop measuring" (`quit.rs`), and the **link** to the agent: it reads `agent.json`, starts an agent when none runs, keeps one `paddock-ipc` connection,
 forwards a window's requests with a 15 s timeout, fans pushes out to the windows, reconnects with backoff and
 replaces an agent of another build. It never starts a second agent while the one it started is running: it waits for a
 starting agent on its process (alive: still starting, however slow the disk; exited: the exit code says why), not on a
@@ -110,7 +110,7 @@ answers a closed list of requests over a local pipe or socket: the caller is ide
 has a standing table (owner, administrator, other) saying full, counts only or denied, and a per-account cap bounds the load.
 The app and the agent still run with the user's own rights; Dyno 1.0 has no way to run elevated.
 
-Plugins are out-of-process Rust programs speaking `dyno-ipc` that add sensors; the agent starts the host on
+Plugins are out-of-process Rust programs speaking `paddock-ipc` that add sensors; the agent starts the host on
 first use of the plugins page (`Request::Plugins`) and the host guards them (timeouts, memory cap, quarantine).
 
 ![dyno-core components](../diagrams/svg/c4-3-components-core.svg)

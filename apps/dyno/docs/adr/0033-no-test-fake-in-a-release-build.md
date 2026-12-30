@@ -781,6 +781,8 @@ tests of `windows/facts.rs` and of `windows::tests::the_windows_platform_wires_n
 
 ## Amendment: the web window is gone (2026-12-30, roadmap 1706)
 
+It follows from decision 934 of 2026-12-23 (the move to GPUI).
+
 The rule stays: no test fake in a release build. What changed is where the list of the shipped crates
 comes from (section 3.1).
 

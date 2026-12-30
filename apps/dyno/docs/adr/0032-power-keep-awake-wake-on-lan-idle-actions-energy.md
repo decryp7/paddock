@@ -365,6 +365,8 @@ beside it. This comes on top of ADR 0027 (43 to 65) and ADR 0031 (20 to 28) for 
 
 ## Amendment: the web window is gone (2026-12-30, roadmap 1706)
 
+It follows from decision 934 of 2026-12-23 (the move to GPUI). The part "For the GPUI version" is proposed.
+
 Power is the agent's, so nothing of it changes: keep awake, idle actions, wakes and
 Wake-on-LAN run as set up, also without the app.
 

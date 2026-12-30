@@ -61,6 +61,8 @@ risky. Measuring has to continue while the window is closed, and nothing in the 
 
 ## Amendment: the web window is gone (2026-12-30, roadmap 1706)
 
+The part "For the GPUI version" is proposed.
+
 Decision 934 of 2026-12-23 moves the apps to GPUI, and roadmap 1706 removes the web part first. Until Dyno's GPUI version exists, `dyno-app`
 is a library that nothing starts. Agent, core, helper, plugins and the protocol are unchanged.
 
@@ -69,6 +71,6 @@ is a library that nothing starts. Agent, core, helper, plugins and the protocol 
   is in `app/src-tauri`: `gate.rs` (the data folder first), `agent_start.rs`, `link/`, `shell.rs`, `tray*.rs`, `login.rs`, `quit.rs`,
   `commands.rs`, `mcp.rs`.
 - **Gone with Tauri:** the program, the Angular pages, the translation of their JSON and the mock backend. `dyno-app` knows a window only
-  through the ports `Front`, `Desk`, `TrayPixels` and `IconOps`.
+  through the ports `Front`, `Desk` and `IconOps`.
 - **For the GPUI version:** one process shows the window and links to the agent. There is no second language and no JSON between them; it
   calls `commands.rs` directly.

@@ -47,6 +47,8 @@ classes to the shared `.pd-btn`/`.pd-input`, and removing the token bridge.
 
 ## Amendment: the web window is gone (2026-12-30, roadmap 1706)
 
+It follows from decision 934 of 2026-12-23 (the move to GPUI). The part "For the GPUI version" is proposed.
+
 The Paddock app shell (`@decryp7/paddock-ui/shell`, the plugin
 `paddock-shell`) was a frame for web pages. Dyno no longer uses it.
 

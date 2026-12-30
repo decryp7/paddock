@@ -643,9 +643,12 @@ slices need no API change between them.
 
 ## Amendment: the web window is gone (2026-12-30, roadmap 1706)
 
+It follows from decision 934 of 2026-12-23 (the move to GPUI). What it says about the GPUI version is proposed.
+
 The helper, its service, its rights and its protected copy are
 unchanged. Two rows named parts of Tauri:
 
 - **Packaging:** `externalBin`, the installer hooks and the checks of the finished bundle went with Tauri's bundler. The bundler of the GPUI
   apps has to carry `dyno-helper` again, on macOS with the identifier and signature that the helper check asks for.
-- **Update from 1.x:** the GPUI version is an app of its own beside the old one (roadmap 1679), not an update of it.
+- **Update from 1.x:** no update leads to the GPUI version. It replaces the old app, which is uninstalled first (decision 1679 of
+  2026-12-23).

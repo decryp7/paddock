@@ -46,6 +46,8 @@ displays), and every colour pair must be readable.
 
 ## Amendment: the web window is gone (2026-12-30, roadmap 1706)
 
+It follows from decision 934 of 2026-12-23 (the move to GPUI). The part "For the GPUI version" is proposed.
+
 The styles, the tokens' TypeScript copy with its
 tests, ECharts and the Material theme are the web window's and go with it (the page folders in a later step of 1706).
 

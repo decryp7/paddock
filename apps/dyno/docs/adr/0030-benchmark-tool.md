@@ -433,6 +433,8 @@ line says "review".
 
 ## Amendment: the web window is gone (2026-12-30, roadmap 1706)
 
+It follows from decision 934 of 2026-12-23 (the move to GPUI). What it says about the GPUI version is proposed.
+
 Finding 1's rule stays: every program that the agent starts by name is shipped. Its source is
 another one, because there is no `tauri.conf.json` any more.
 

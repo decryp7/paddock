@@ -34,6 +34,8 @@ planned. Three separate interfaces would triple the attack surface and the versi
 
 ## Amendment: the web window is gone (2026-12-30, roadmap 1706)
 
+It follows from decision 934 of 2026-12-23 (the move to GPUI). What it says about the GPUI version is proposed.
+
 The command line and the protocol are unchanged and don't need the app.
 
 - **Changed since this record was written:** the transport is the family's `paddock-ipc`, not `dyno-ipc`.

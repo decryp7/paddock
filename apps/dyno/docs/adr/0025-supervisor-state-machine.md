@@ -404,6 +404,8 @@ tag, with Spotter's browser start or Pitwall's agent start as its second adopter
 
 ## Amendment: the web window is gone (2026-12-30, roadmap 1706)
 
+It follows from decision 934 of 2026-12-23 (the move to GPUI). The part "For the GPUI version" is proposed.
+
 The supervisor stays as it is: `link/machine.rs` decides,
 `link/driver.rs` is its one owner thread and `link/ports.rs` names what it asks of the system. `link/` never knew the window.
 
