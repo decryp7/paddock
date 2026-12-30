@@ -37,6 +37,8 @@ paddock-secrets = { path = "../../../../crates/paddock-secrets", features = ["ke
 winreg = "0.56"
 
 [dev-dependencies]
+# Tauri's mock runtime, only for `old_app_folders`: its test compares with the folders Tauri names. Goes with Tauri (roadmap 1706).
+tauri = { version = "2.12.4", features = ["test"] }
 tempfile.workspace = true
 
 [lints]

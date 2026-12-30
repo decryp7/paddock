@@ -15,7 +15,7 @@
 
 use super::model::{CategoryClearResult, CategoryId};
 use super::walk::{self, Budget};
-use crate::lifecycle::SessionUnread;
+use crate::lifecycle::{NeededStores, SessionUnread};
 use crate::paths::resolved;
 use paddock_env::{there, There};
 use serde::{Deserialize, Serialize};
@@ -105,7 +105,7 @@ pub struct Needs<'a> {
     /// Store folders windows have open.
     pub open: &'a [PathBuf],
     /// Store folders autosaved sessions reopen; an error when a session cannot be read, and then no folder may go.
-    pub kept: Result<&'a [PathBuf], &'a SessionUnread>,
+    pub kept: Result<&'a NeededStores, &'a SessionUnread>,
     /// Whether a Debrief process with this id is running.
     pub alive: &'a dyn Fn(u32) -> bool,
 }
@@ -114,18 +114,19 @@ pub struct Needs<'a> {
 fn state_of(needs: &Needs, dir: &Path) -> Result<StoreState, String> {
     let real = |p: &Path| resolved(p).map_err(|e| format!("whether something still needs it is not known ({})", walk::reason(&e)));
     let dir = real(dir)?;
-    let same = |list: &[PathBuf]| -> Result<bool, String> {
+    // An opened `.debriefz` is a store one folder deeper.
+    let holds_one_of = |list: &[PathBuf]| -> Result<bool, String> {
         for p in list {
-            if real(p)? == dir {
+            if real(p)?.starts_with(&dir) {
                 return Ok(true);
             }
         }
         Ok(false)
     };
-    if same(needs.open)? {
+    if holds_one_of(needs.open)? {
         return Ok(StoreState::Open);
     }
-    let by_session = needs.kept.map_err(ToString::to_string).and_then(same);
+    let by_session = needs.kept.map_err(ToString::to_string).and_then(|kept| holds_one_of(kept));
     if by_session == Ok(true) {
         return Ok(StoreState::Session);
     }
@@ -338,7 +339,7 @@ mod tests {
         false
     }
 
-    fn needs<'a>(root: &'a Path, open: &'a [PathBuf], kept: &'a [PathBuf], alive: &'a dyn Fn(u32) -> bool) -> Needs<'a> {
+    fn needs<'a>(root: &'a Path, open: &'a [PathBuf], kept: &'a NeededStores, alive: &'a dyn Fn(u32) -> bool) -> Needs<'a> {
         Needs {
             root,
             open,
@@ -361,7 +362,7 @@ mod tests {
         make(&d.0, "w-3-4", 300);
         make(&d.0, "w-777-1", 400);
         write(&d.0.join("stray.txt"), 5);
-        let (open_l, kept_l) = ([open], [kept]);
+        let (open_l, kept_l) = ([open], vec![kept].into());
         let alive = |pid: u32| pid == 777;
         let l = list(&needs(&d.0, &open_l, &kept_l, &alive), &mut Budget::standard()).unwrap();
         let by = |id: &str| l.folders.iter().find(|f| f.id == id).unwrap();
@@ -379,9 +380,13 @@ mod tests {
     fn a_missing_stores_folder_is_an_empty_list_and_nothing_to_clear() {
         let d = TempDir::new("stores-missing");
         let root = d.0.join("nope");
-        let l = list(&needs(&root, &[], &[], &no_one), &mut Budget::standard()).unwrap();
+        let l = list(&needs(&root, &[], &Vec::new().into(), &no_one), &mut Budget::standard()).unwrap();
         assert_eq!(l, StoreFolders::default());
-        let r = clear(&needs(&root, &[], &[], &no_one), &["w-1-1".into()], &AtomicBool::new(false));
+        let r = clear(
+            &needs(&root, &[], &Vec::new().into(), &no_one),
+            &["w-1-1".into()],
+            &AtomicBool::new(false),
+        );
         assert_eq!((r.removed.len(), r.skipped[0].reason.as_str()), (0, "already gone"));
     }
 
@@ -392,7 +397,7 @@ mod tests {
         let kept = make(&d.0, "w-2-1", 10);
         let gone = make(&d.0, "w-3-4", 50);
         make(&d.0, "w-777-1", 10);
-        let (open_l, kept_l) = ([open.clone()], [kept.clone()]);
+        let (open_l, kept_l) = ([open.clone()], vec![kept.clone()].into());
         let alive = |pid: u32| pid == 777;
         let ids: Vec<String> = ["main-1-1", "w-2-1", "w-3-4", "w-777-1", "../escape", "a/b", "", ".."]
             .map(String::from)
@@ -414,11 +419,15 @@ mod tests {
     fn a_store_opened_after_the_list_was_shown_is_not_removed() {
         let d = TempDir::new("stores-race");
         let dir = make(&d.0, "w-3-4", 10);
-        let shown = list(&needs(&d.0, &[], &[], &no_one), &mut Budget::standard()).unwrap();
+        let shown = list(&needs(&d.0, &[], &Vec::new().into(), &no_one), &mut Budget::standard()).unwrap();
         assert_eq!(shown.folders[0].state, StoreState::Orphaned);
         // A window opens it before the user confirms.
         let open = [dir.clone()];
-        let r = clear(&needs(&d.0, &open, &[], &no_one), &["w-3-4".into()], &AtomicBool::new(false));
+        let r = clear(
+            &needs(&d.0, &open, &Vec::new().into(), &no_one),
+            &["w-3-4".into()],
+            &AtomicBool::new(false),
+        );
         assert!(r.removed.is_empty() && dir.exists());
     }
 
@@ -432,13 +441,13 @@ mod tests {
         write(&root.join("file.txt"), 5);
         if walk::tests::link_dir(&target, &root.join("w-9-9")) {
             let r = clear(
-                &needs(&root, &[], &[], &no_one),
+                &needs(&root, &[], &Vec::new().into(), &no_one),
                 &["w-9-9".into(), "file.txt".into()],
                 &AtomicBool::new(false),
             );
             assert!(r.removed.is_empty());
             assert!(target.join("keep.txt").exists());
-            assert!(list(&needs(&root, &[], &[], &no_one), &mut Budget::standard())
+            assert!(list(&needs(&root, &[], &Vec::new().into(), &no_one), &mut Budget::standard())
                 .unwrap()
                 .folders
                 .is_empty());
@@ -456,7 +465,7 @@ mod tests {
             // A folder that cannot be modified: its entries cannot be deleted.
             std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
             let r = clear(
-                &needs(&d.0, &[], &[], &no_one),
+                &needs(&d.0, &[], &Vec::new().into(), &no_one),
                 &["w-3-1".into(), "w-3-2".into()],
                 &AtomicBool::new(false),
             );
@@ -474,11 +483,51 @@ mod tests {
         let _ = (locked, free);
     }
 
+    /// An opened `.debriefz` is unpacked one folder deeper, and that is the store its session and its window name.
+    #[test]
+    fn a_folder_that_holds_a_needed_store_stays() {
+        let d = TempDir::new("stores-unpacked");
+        let unpacked = make(&d.0, "w-3-1", 10).join("x.debrief");
+        std::fs::create_dir(&unpacked).unwrap();
+        let needed = vec![unpacked.clone()];
+        for (n, state) in [
+            (needs(&d.0, &needed, &Vec::new().into(), &no_one), StoreState::Open),
+            (needs(&d.0, &[], &needed.clone().into(), &no_one), StoreState::Session),
+        ] {
+            let r = clear(&n, &["w-3-1".into()], &AtomicBool::new(false));
+            assert!(r.removed.is_empty() && unpacked.try_exists().unwrap(), "{r:?}");
+            assert_eq!(list(&n, &mut Budget::standard()).unwrap().folders[0].state, state);
+        }
+    }
+
+    #[test]
+    fn a_needed_store_stays_whichever_name_a_window_or_a_session_has_for_it() {
+        let d = TempDir::new("stores-names");
+        let root = d.0.join("stores");
+        make(&root, "w-3-1", 10);
+        let names = crate::test_support::both_names(&d, &root);
+        for (root, name) in names.iter().flat_map(|a| names.iter().map(move |b| (a, b))) {
+            let needed = vec![name.join("w-3-1")];
+            for (n, state) in [
+                (needs(root, &needed, &Vec::new().into(), &no_one), StoreState::Open),
+                (needs(root, &[], &needed.clone().into(), &no_one), StoreState::Session),
+            ] {
+                let r = clear(&n, &["w-3-1".into()], &AtomicBool::new(false));
+                assert!(r.removed.is_empty() && needed[0].try_exists().unwrap(), "{root:?} {name:?}: {r:?}");
+                assert_eq!(list(&n, &mut Budget::standard()).unwrap().folders[0].state, state);
+            }
+        }
+    }
+
     #[test]
     fn cancelling_stops_before_the_next_folder() {
         let d = TempDir::new("stores-cancel");
         make(&d.0, "w-3-1", 10);
-        let r = clear(&needs(&d.0, &[], &[], &no_one), &["w-3-1".into()], &AtomicBool::new(true));
+        let r = clear(
+            &needs(&d.0, &[], &Vec::new().into(), &no_one),
+            &["w-3-1".into()],
+            &AtomicBool::new(true),
+        );
         assert!(r.cancelled && r.removed.is_empty());
         assert!(d.0.join("w-3-1").exists());
     }
@@ -488,7 +537,7 @@ mod tests {
         let d = TempDir::new("stores-auto");
         make(&d.0, "w-3-1", 10);
         let kept = make(&d.0, "w-4-1", 10);
-        let kept_l = [kept];
+        let kept_l = vec![kept].into();
         let day = 86_400_000i64;
         let now = last_used(&d.0.join("w-3-1")).unwrap();
         // Two days later, a 7-day policy keeps everything; a 1-day policy removes the orphan, never the session's.
@@ -512,7 +561,7 @@ mod tests {
         if std::fs::read_dir(&shut).is_ok() {
             paddock_testkit::not_measured!("this user (root) reads what nobody may read");
         }
-        let r = clear_unused_for(&needs(&d.0, &[], &[], &no_one), 1, i64::MAX, &AtomicBool::new(false));
+        let r = clear_unused_for(&needs(&d.0, &[], &Vec::new().into(), &no_one), 1, i64::MAX, &AtomicBool::new(false));
         assert!(
             r.removed.is_empty() && r.skipped[0].reason.contains("last used is not known"),
             "{r:?}"
@@ -524,8 +573,13 @@ mod tests {
         let d = TempDir::new("stores-no-folder");
         let root = d.0.join("stores");
         write(&root, 1);
-        assert!(list(&needs(&root, &[], &[], &no_one), &mut Budget::standard()).is_err());
-        let r = clear_unused_for(&needs(&root, &[], &[], &no_one), 1, i64::MAX, &AtomicBool::new(false));
+        assert!(list(&needs(&root, &[], &Vec::new().into(), &no_one), &mut Budget::standard()).is_err());
+        let r = clear_unused_for(
+            &needs(&root, &[], &Vec::new().into(), &no_one),
+            1,
+            i64::MAX,
+            &AtomicBool::new(false),
+        );
         assert!(r.skipped[0].reason.contains("could not be read"), "{r:?}");
     }
 
@@ -540,7 +594,11 @@ mod tests {
         if std::fs::read_dir(&shut).is_ok() {
             paddock_testkit::not_measured!("this user (root) reads what nobody may read");
         }
-        let r = clear(&needs(&d.0, &[], &[], &no_one), &["w-3-1".into()], &AtomicBool::new(false));
+        let r = clear(
+            &needs(&d.0, &[], &Vec::new().into(), &no_one),
+            &["w-3-1".into()],
+            &AtomicBool::new(false),
+        );
         assert!(r.removed.is_empty() && store.join("data.duckdb").try_exists().unwrap(), "{r:?}");
     }
 
@@ -552,8 +610,11 @@ mod tests {
         let store = make(&d.0, "w-3-1", 10);
         let looped = d.0.join("loop");
         std::os::unix::fs::symlink(&looped, &looped).unwrap();
-        let needed = [looped];
-        for n in [needs(&d.0, &needed, &[], &no_one), needs(&d.0, &[], &needed, &no_one)] {
+        let needed = vec![looped];
+        for n in [
+            needs(&d.0, &needed, &Vec::new().into(), &no_one),
+            needs(&d.0, &[], &needed.clone().into(), &no_one),
+        ] {
             let r = clear(&n, &["w-3-1".into()], &AtomicBool::new(false));
             assert!(r.removed.is_empty() && r.skipped[0].reason.contains("is not known"), "{r:?}");
         }

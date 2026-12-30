@@ -314,7 +314,7 @@ struct Waited<S: ?Sized> {
 /// never because a fixed time passed: a catalogue that keeps changing is waited for. A store that answers "not built"
 /// at once, without waiting, cannot signal: the wait gives up.
 fn wait_for_catalogue<S: SearchSource + ?Sized>(
-    current: impl Fn() -> Result<(StoreId, Arc<S>), String>,
+    current: impl Fn() -> Result<(StoreId, Arc<S>), WaitEnd>,
     mut gate: impl FnMut() -> Option<Stop>,
     slice: Duration,
     stall: Duration,
@@ -331,7 +331,7 @@ fn wait_for_catalogue<S: SearchSource + ?Sized>(
     };
     let (id, store) = match current() {
         Ok(c) => c,
-        Err(e) => return done(WaitEnd::Unavailable(e), None, 0, 0, now()),
+        Err(end) => return done(end, None, 0, 0, now()),
     };
     let held = || Some((id, store.clone()));
     let (mut after, mut moved_at, mut failed) = (None, now(), 0);
@@ -343,7 +343,7 @@ fn wait_for_catalogue<S: SearchSource + ?Sized>(
         }
         match current() {
             Ok((now_id, _)) if now_id != id => return done(WaitEnd::StoreChanged, held(), slices, failed, now()),
-            Err(e) => return done(WaitEnd::Unavailable(e), held(), slices, failed, now()),
+            Err(end) => return done(end, held(), slices, failed, now()),
             Ok(_) => {}
         }
         let asked = std::time::Instant::now();
@@ -453,7 +453,7 @@ impl RebuildReport {
 fn rebuild_job<S: SearchSource + Sync + ?Sized>(
     names: &WindowNames,
     ctx: &JobCtx,
-    current: impl Fn() -> Result<(StoreId, Arc<S>), String>,
+    current: impl Fn() -> Result<(StoreId, Arc<S>), WaitEnd>,
     mut gate: impl FnMut() -> Option<Stop>,
     slice: Duration,
     stall: Duration,
@@ -521,7 +521,15 @@ pub fn schedule_rebuild<R: Runtime>(app: &AppHandle<R>, label: &str) {
                 None
             }
         };
-        let current = || win.engine.tagged_store().map_err(|e| e.to_string());
+        let current = || {
+            win.engine.tagged_store().map_err(|e| {
+                if e.code == crate::ErrorCode::Cancelled {
+                    WaitEnd::WindowGone
+                } else {
+                    WaitEnd::Unavailable(e.to_string())
+                }
+            })
+        };
         let report = rebuild_job(&win.names, ctx, current, gate, WATCH_SLICE, WATCH_STALL);
         report.log(ctx.id.0);
         match report.outcome {
@@ -980,7 +988,7 @@ mod tests {
         fn new(id: u64, gate: Gate) -> Holder {
             Holder(Mutex::new((StoreId::for_test(id), Arc::new(gate))))
         }
-        fn current(&self) -> Result<(StoreId, Arc<Gate>), String> {
+        fn current(&self) -> Result<(StoreId, Arc<Gate>), WaitEnd> {
             Ok(self.0.lock().unwrap().clone())
         }
         fn replace(&self, id: u64, gate: Gate) {
@@ -1044,7 +1052,7 @@ mod tests {
         let waited = wait_for_catalogue(|| failing.current(), || None, FAR, FAR, no_clock);
         assert_eq!((waited.end, waited.failed), (WaitEnd::Built, 2));
         // The store cannot be reached.
-        let waited = wait_for_catalogue::<Gate>(|| Err("no store".into()), || None, FAR, FAR, no_clock);
+        let waited = wait_for_catalogue::<Gate>(|| Err(WaitEnd::Unavailable("no store".into())), || None, FAR, FAR, no_clock);
         assert_eq!(waited.end, WaitEnd::Unavailable("no store".into()));
     }
 
@@ -1190,7 +1198,7 @@ mod tests {
             (RebuildOutcome::Cancelled, WaitEnd::Cancelled)
         );
         report.log(8);
-        let report = rebuild_job::<Gate>(&win, &ctx, || Err("no store".into()), || None, FAR, FAR);
+        let report = rebuild_job::<Gate>(&win, &ctx, || Err(WaitEnd::Unavailable("no store".into())), || None, FAR, FAR);
         assert_eq!(report.outcome, RebuildOutcome::Failed("no store".into()));
         report.log(9);
         let mute = Holder::new(1, Gate::new(false));

@@ -129,7 +129,7 @@ pub async fn restart_elevated<R: tauri::Runtime>(
     reopen_session: bool,
 ) -> CmdResult<()> {
     let exe = std::env::current_exe().map_err(err)?;
-    let session = crate::lifecycle::session_to_reopen(&state, &lifecycle, reopen_session);
+    let session = crate::lifecycle::session_to_reopen(&state, &lifecycle, reopen_session)?;
     let args = crate::lifecycle::relaunch_args(false, session.as_deref());
     // The elevated process must become the running instance, not hand over to this one.
     crate::instance::release(&app);

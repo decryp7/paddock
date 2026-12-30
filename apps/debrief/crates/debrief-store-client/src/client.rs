@@ -429,7 +429,7 @@ impl StoreWorker {
         self.inner.sup.reset();
     }
 
-    /// Opens the store in `dir` (or creates it, replacing what is there).
+    /// Opens the store in `dir` (or creates it, replacing a store there that is not open).
     pub fn open_store(&self, dir: &Path, profile: Profile, create: bool, limits: Option<Limits>) -> StoreResult<RemoteStore> {
         self.check_available()?;
         let store = RemoteStore {
