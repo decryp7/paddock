@@ -2,11 +2,12 @@
 //! Whether the tests of a run that could not check what they are for could do it before: some never can on our machines, and only a change is
 //! news.
 //!
-//! What could not look in an earlier run stands in that run's own [`report_file`]. A file names the tests that could not look and never those
-//! that could, so a test that it does not name could look there, or it did not run there: nobody can tell which.
+//! What could not look in an earlier run stands in that run's own [`report_file`], each test with its reason and with the places in which that
+//! run did it. A test that could look everywhere is not in the file, so one that it does not name could look there, or it did not run there:
+//! nobody can tell which.
 
-use super::report::Before;
-use super::report_file::{self, Ran};
+use super::report::{Before, Places};
+use super::report_file::{self, Ran, RanBlind, RanJob};
 use crate::ci_runs::client::{Client, RunInfo};
 use crate::ci_runs::role::{Role, of_run};
 use crate::shown::{Shown, count};
@@ -25,6 +26,12 @@ pub struct Asked {
     pub job: Shown,
     /// What the job asks of its machine: two jobs that ask for the same run on the same system.
     pub labels: Vec<Shown>,
+    /// Why it could not.
+    pub why: Shown,
+    /// Where the run did it on this system.
+    pub places: Places,
+    /// A log of the run could not be read, so it may have looked in one more place.
+    pub unread: bool,
 }
 
 /// An earlier run.
@@ -65,40 +72,74 @@ pub fn of(test: &Asked, earlier: &Result<Vec<Earlier>, String>) -> Result<Before
     told(test, seen).unwrap_or_else(|| Err(nobody(seen)))
 }
 
-/// What the newest run says that says something; `None` when none does.
+/// What the newest run says that says something; `None` when none does. A run without a page and one without the job are passed over; a page
+/// that can't be read is not, for it may be the one that knows better.
 fn told(test: &Asked, seen: &[Earlier]) -> Option<Result<Before, String>> {
     seen.iter().find_map(|e| {
-        let ran = e.ran.as_ref().ok()?.as_ref()?;
-        let own = whole(test.job.as_str());
-        let (same, others): (Vec<_>, Vec<_>) = ran.jobs.iter().partition(|j| whole(j.name.as_str()) == own);
+        let run = e.run;
+        let ran = match &e.ran {
+            Ok(ran) => ran.as_ref()?,
+            Err(why) => return Some(Err(format!("the page of run {run} can't be read: {why}"))),
+        };
+        let own = |j: &&RanJob| whole(j.name.as_str()) == whole(test.job.as_str());
         // A test can move to another job. On another system it is another matter: there it may have looked.
-        let near = others.iter().filter(|j| !j.labels.is_empty() && j.labels == test.labels);
-        if same.iter().chain(near).any(|j| j.blind.contains(&test.test)) {
-            return Some(Ok(Before::Also(e.run)));
+        let near = ran
+            .jobs
+            .iter()
+            .filter(|j| one_system((&j.name, &j.labels), (&test.job, &test.labels)));
+        let named: Vec<&RanBlind> = near.flat_map(|j| &j.blind).filter(|t| t.test == test.test).collect();
+        let Some(looked) = named.iter().map(|t| t.places.looked).max() else {
+            ran.jobs.iter().find(own)?;
+            let unsure = !ran.every_log || ran.jobs.iter().filter(own).any(|j| j.maybe_more);
+            return Some(if unsure {
+                Err(format!("run {run} does not know of all its tests whether they could"))
+            } else {
+                Ok(Before::NotNamed(run))
+            });
+        };
+        // The place where it looked may be in the log that is missing.
+        if !ran.every_log {
+            return Some(Err(format!("run {run} could not read all its logs")));
         }
-        let (run, _) = (e.run, same.first()?);
-        Some(if ran.every_log && !same.iter().any(|j| j.maybe_more) {
-            Ok(Before::NotNamed(run))
+        let there = Places {
+            looked,
+            blind: named.len(),
+        };
+        Some(if there.looked > test.places.looked && test.unread {
+            Err(format!("it looked in more places in run {run}, and a log of this run is missing"))
+        } else if there.looked > test.places.looked || there.blind < test.places.blind {
+            Ok(Before::Better((run, there)))
+        } else if named.iter().any(|t| same_reason(&t.why, &test.why)) {
+            Ok(Before::Also(run))
         } else {
-            Err(format!("run {run} does not know of all its tests whether they could"))
+            Ok(Before::OtherReason((run, named[0].why.clone())))
         })
     })
 }
 
+/// Two reasons that differ only in their numbers are one.
+fn same_reason(a: &Shown, b: &Shown) -> bool {
+    let words = |t: &Shown| t.as_str().chars().filter(|c| !c.is_ascii_digit()).collect::<String>();
+    words(a) == words(b)
+}
+
+/// Whether two jobs, each by its name and what it asks of its machine, run on the same system.
+pub fn one_system(a: (&Shown, &[Shown]), b: (&Shown, &[Shown])) -> bool {
+    whole(a.0.as_str()) == whole(b.0.as_str()) || (!a.1.is_empty() && a.1 == b.1)
+}
+
 /// Why no run tells.
 fn nobody(seen: &[Earlier]) -> String {
-    let unread = seen.iter().find_map(|e| Some((e.run, e.ran.as_ref().err()?)));
-    let pages = seen.iter().map(|e| e.ran.iter().flatten().count()).sum();
-    match (unread, pages) {
+    // A page that can't be read has told its reason already
+    match seen.iter().map(|e| e.ran.iter().flatten().count()).sum() {
         // says-none: the server's list of green runs was read
         _ if seen.is_empty() => "no earlier run that it can be compared with has passed".into(),
-        (Some((run, why)), _) => format!("the page of run {run} can't be read: {why}"),
         // says-none: the server was asked for the file of each of them
-        (None, 0) => "no earlier run has a page yet".into(),
+        0 => "no earlier run has a page yet".into(),
         // says-none: the jobs of each of them were read
-        (None, 1) => "its job did not run in the last run with a page".into(),
+        1 => "its job did not run in the last run with a page".into(),
         // says-none: the same
-        (None, n) => format!("its job did not run in the last {} with a page", count(n, "run", "runs")),
+        n => format!("its job did not run in the last {} with a page", count(n, "run", "runs")),
     }
 }
 

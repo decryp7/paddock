@@ -1029,6 +1029,9 @@ fn the_sign_of_a_landing_changes_only_with_its_tests() {
         test: "t".into(),
         job: "setup".into(),
         labels: Vec::new(),
+        why: "w".into(),
+        places: super::report::Places { looked: 0, blind: 1 },
+        unread: false,
     };
     let read = |f: &mut Fake, of: &[_]| super::before::read(&mut Client::new(f, SERVER, "example/paddock", "t"), &nightly, of).unwrap();
     let seen = read(&mut f, &[test]);
@@ -1036,4 +1039,69 @@ fn the_sign_of_a_landing_changes_only_with_its_tests() {
     let mut f = Fake::default();
     assert_eq!(read(&mut f, &[]), [], "nothing to ask about");
     assert!(f.requested().is_empty(), "so nobody is asked");
+}
+
+/// The guard of a step's programs can't be tested as root, so another step does it as a user: in another job, as a landing has it, or in the same
+/// one, as a nightly has it. When it can't look there either, or that step is gone, it looks nowhere.
+#[test]
+fn a_test_that_looks_nowhere_any_more_is_news_although_one_place_never_could() {
+    use super::report::{Before, Places};
+    const LEAK: &str = "leak::a_killed_test_leaves_no_run_and_no_command_behind";
+    const AS_ROOT: u64 = 94595;
+    // What nextest writes, and with `blind` what the step writes behind it.
+    let run = |blind: bool| {
+        let own = "    Starting 1 test across 1 binary\n        PASS [   0.127s] (1/1) paddock-run::program ";
+        let sum = "     Summary [   0.128s] 1 test run: 1 passed, 0 skipped\n";
+        let said = match blind {
+            true => format!(
+                "could not look: paddock-run {LEAK}: no user. Next: make one\n\
+                 ::warning::not measured: 1 tests (paddock-run {LEAK}); such a test counts as passed here\n"
+            ),
+            false => String::new(),
+        };
+        format!("{own}{LEAK}\n{sum}{said}")
+    };
+    let page = |job: u64, as_user: Option<bool>, earlier: Option<&Report>| {
+        let mut f = server(PASSED, |_| {});
+        // The recording has no line of a test that passed, so the one as root gets its line back.
+        let more: Vec<(u64, String)> = [(AS_ROOT, run(false))].into_iter().chain(as_user.map(|b| (job, run(b)))).collect();
+        for id in [AS_ROOT, job] {
+            let log = std::fs::read_to_string(folder(PASSED).join(format!("log-{id}.txt"))).unwrap();
+            let at = log.split(' ').next().unwrap();
+            let own = more.iter().filter(|(of, _)| *of == id).flat_map(|(_, m)| m.lines());
+            let own: String = own.map(|l| format!("{at} {l}\n")).collect();
+            f.log(id, &format!("{own}{log}"));
+        }
+        let own: Value =
+            serde_json::from_str(&std::fs::read_to_string(folder(PASSED).join(format!("run-{PASSED}.json"))).unwrap()).unwrap();
+        let mut before = own.clone();
+        before["id"] = json!(PASSED - 1);
+        let green = format!("{API}/actions/workflows/ci.yml/runs?status=success&limit=50&page=1");
+        f.json(&green, json!({"total_count": 1, "workflow_runs": [before]}));
+        if let Some(earlier) = earlier {
+            let url = format!("{SERVER}/example/paddock/actions/runs/{}/artifacts/run-page.json", PASSED - 1);
+            f.zip(&url, super::report_file::write(earlier).into_bytes());
+        }
+        ask(&mut f, PASSED)
+    };
+    let leaks = |r: &Report| {
+        let all = r.not_measured.as_ref().unwrap().blind.iter().flat_map(|b| &b.tests);
+        let of = all.filter(|t| t.what.as_str().ends_with(LEAK));
+        of.map(|t| ((t.places.looked, t.places.blind), t.before.clone()))
+            .collect::<Vec<_>>()
+    };
+    let there = Places { looked: 1, blind: 1 };
+    let better = || Ok(Before::Better((PASSED - 1, there)));
+    for job in [94582, AS_ROOT] {
+        let last = page(job, Some(false), None);
+        let same = page(job, Some(false), Some(&last));
+        assert_eq!(leaks(&same), [((1, 1), Ok(Before::Also(PASSED - 1)))], "{job}");
+        assert_eq!(same.outcome(), RunOutcome::Passed);
+        let gone = page(job, None, Some(&last));
+        assert_eq!(leaks(&gone), [((0, 1), better())], "{job}");
+        assert!(matches!(gone.outcome(), RunOutcome::PassedBut { blind: 1, .. }));
+        let blind = page(job, Some(true), Some(&last));
+        assert_eq!(leaks(&blind), [((0, 2), better()), ((0, 2), better())], "{job}");
+        assert!(matches!(blind.outcome(), RunOutcome::PassedBut { blind: 2, .. }));
+    }
 }

@@ -1,6 +1,6 @@
 //! What nobody looked at, and what could not be read. It never gets shorter without a word: what does not fit is counted.
 
-use super::super::report::{Before, Blind, BlindTest, Gap, JobAt, NotMeasured, Report, Share, could_not_check, look};
+use super::super::report::{Before, Blind, BlindTest, Gap, JobAt, NotMeasured, Places, Report, Share, could_not_check, look};
 use super::{breakable, folded, known, list, not_known, paragraph, with, words};
 use crate::shown::{count, number, said};
 use devkit_roadmap::Html;
@@ -92,11 +92,26 @@ fn blind_job(name: Html, b: &Blind, lines: usize) -> Html {
 fn blind_test(t: &BlindTest) -> Html {
     let before = match &t.before {
         Ok(Before::Also(run)) => words(format!(" (It could not in run {run} either.)")),
+        Ok(Before::Better((run, there))) => {
+            let places = |p: &Places| format!("could look in {} and could not in {}", places(p.looked), number(p.blind));
+            words(format!(" (Here it {}. In run {run} it {}.)", places(&t.places), places(there)))
+        }
+        Ok(Before::OtherReason((run, why))) => [
+            words(format!(" (In run {run} it could not either, for another reason: ")),
+            said(why),
+            words(")"),
+        ]
+        .into(),
         Ok(Before::NotNamed(run)) => words(format!(" (Run {run} does not name it.)")),
         // Without the mark of a missing answer: the head counts those, and says this one itself
         Err(why) => [words(" (Whether it could before nobody knows: "), said(why), words(".)")].into(),
     };
     [breakable(&t.what), words(": "), said(&t.why), before].into()
+}
+
+/// Steps on the same system that did the test.
+fn places(n: usize) -> String {
+    count(n, "step", "steps")
 }
 
 fn gap(g: &Gap) -> Html {

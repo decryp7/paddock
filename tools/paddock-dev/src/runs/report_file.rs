@@ -9,7 +9,7 @@
 use super::report::{
     Asked, Before, Blind, BlindTest, BusyShare, CacheUse, Cause, Chain, Counted, Curve, Error, FailedTest, Failure, Gap, Here, Holder, Job,
     JobAt, JobLoad, Kind, LandingEnd, LastLine, LeftOut, Link, Load, Machine, MachineFault, Moment, NotMeasured, OtherWork, Outcome,
-    Program, Quiet, Repeat, Report, Round, Run, Share, Step, Tests, Time, TimePart, ToDo, Tools, Used, Wait, WaitedFor, Warned,
+    Places, Program, Quiet, Repeat, Report, Round, Run, Share, Step, Tests, Time, TimePart, ToDo, Tools, Used, Wait, WaitedFor, Warned,
 };
 use crate::ci_runs::role::Role;
 use crate::shown::{Known, Shown, log_text};
@@ -57,22 +57,40 @@ pub struct RanJob {
     /// What it asked of its machine; empty when that is not known.
     pub labels: Vec<Shown>,
     /// Its tests that could not look.
-    pub blind: Vec<Shown>,
+    pub blind: Vec<RanBlind>,
     /// There may be more of these.
     pub maybe_more: bool,
+}
+
+/// A test that could not look in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RanBlind {
+    /// Its package and name.
+    pub test: Shown,
+    /// Why.
+    pub why: Shown,
+    /// Where that run did it on this system.
+    pub places: Places,
 }
 
 /// [`Ran`] from the file `text`. Only the fields that it needs are read, so a file that was written before another part of the report changed
 /// says it too.
 pub fn ran(text: &str) -> Result<Ran, String> {
-    struct Blinds(JobAt, Vec<Shown>, bool);
+    struct Blinds(JobAt, Vec<RanBlind>, bool);
     impl Filed for Blinds {
         fn put(&self) -> Value {
             Value::Null
         }
         fn take(from: &Value) -> Result<Self, String> {
             let tests: Vec<Value> = field(from, "tests")?;
-            let tests = tests.iter().map(|t| field(t, "what")).collect::<Result<_, _>>()?;
+            let test = |t: &Value| {
+                Ok::<_, String>(RanBlind {
+                    test: field(t, "what")?,
+                    why: field(t, "why")?,
+                    places: field(t, "places")?,
+                })
+            };
+            let tests = tests.iter().map(test).collect::<Result<_, _>>()?;
             Ok(Blinds(
                 field(from, "job")?,
                 tests,
@@ -371,8 +389,14 @@ object!(Moment {
 });
 object!(NotMeasured { blind = "couldNotLook", left_out = "leftOut", gaps = "gaps", logs = "logs", records = "records", unrecorded = "keepNoRecord" });
 object!(Blind { job = "job", tests = "tests", maybe_more = "maybeMore" });
-object!(BlindTest { what = "what", why = "why", before = "before" });
-choice!(Before {} { Also(u64) = "alsoIn", NotNamed(u64) = "notNamedIn" });
+object!(BlindTest { what = "what", why = "why", places = "places", before = "before" });
+object!(Places { looked = "couldLook", blind = "couldNot" });
+choice!(Before {} {
+    Also(u64) = "alsoIn",
+    Better((u64, Places)) = "betterIn",
+    OtherReason((u64, Shown)) = "otherReasonIn",
+    NotNamed(u64) = "notNamedIn",
+});
 object!(LeftOut { job = "job", tests = "tests" });
 object!(Counted { ran = "ran", left_out = "leftOut" });
 object!(Gap { what = "what", why = "why" });
