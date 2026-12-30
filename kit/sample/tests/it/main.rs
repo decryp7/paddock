@@ -12,6 +12,8 @@ use gpui::test_support::Page as Window;
 use gpui::theme::{Density, Scheme, Theme};
 use gpui::{App, AppContext, IntoElement, ParentElement, RenderOnce, TestAppContext, WindowOptions, div};
 use paddock_desktop::app::{Open, OpenRequest};
+#[cfg(not(target_os = "macos"))]
+use paddock_desktop::instance::Asked;
 use paddock_desktop::notices::FakeToaster;
 use paddock_desktop::tray::{Event, Memory, Place, Rect};
 use paddock_desktop::{dialogs, layout, login, windows};
@@ -261,4 +263,52 @@ fn the_place_with_the_jobs_copies_and_stops(cx: &mut TestAppContext) {
     assert!(main.shows("It stopped at: Finding files. The files that were copied stay."));
     main.click("stop-store");
     assert!(main.shows("health-repair-store") && main.shows("Log store: Stopped"));
+}
+
+/// Whoever checks the finished package starts the program itself with this flag, also while a copy of it runs: here this test holds its place.
+/// Not on macOS: a program that didn't know the flag would open its window on the screen of whoever runs the tests. The check of a finished
+/// package runs there too.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn the_built_program_tests_itself_and_leaves_nothing() {
+    use paddock_env::{AppDirs, AppId, MapVars, Os};
+    let mut program = paddock_testkit::TestCommand::new(env!("CARGO_BIN_EXE_paddock-sample"));
+    let folder = program.private_dir().to_owned();
+    let home = folder.join("sample");
+    program.env("PADDOCK_SAMPLE_HOME", &home).arg(paddock_proc::self_test::FLAG);
+    // The name of a file as an old disk has it: Latin-1, and no text here.
+    #[cfg(unix)]
+    program.arg(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"caf\xe9.txt"));
+    let runs = |home: &std::path::Path| {
+        let id = AppId::new(paddock_sample::SPEC.id, paddock_sample::SPEC.name).unwrap();
+        let vars = MapVars::new().with("PADDOCK_SAMPLE_HOME", home);
+        let dirs = AppDirs::resolve(&id, Os::current(), &vars, None, true).unwrap();
+        paddock_desktop::app::Program::begin(&paddock_sample::SPEC, dirs, &Asked::default(), Duration::ZERO).unwrap()
+    };
+    let mut check = || {
+        let before = everything(&folder);
+        let done = program.output().unwrap();
+        let said = String::from_utf8(done.stdout).unwrap();
+        assert!(done.status.success() && said.contains("ok executable"), "{said}");
+        assert_eq!(everything(&folder), before);
+    };
+    check();
+    let running = runs(&home);
+    assert!(running.is_some());
+    check();
+}
+
+/// What the folder holds, at each depth.
+#[cfg(not(target_os = "macos"))]
+fn everything(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut all = Vec::new();
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            all.extend(everything(&entry.path()));
+        }
+        all.push(entry.path());
+    }
+    all.sort();
+    all
 }

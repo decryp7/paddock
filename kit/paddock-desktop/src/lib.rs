@@ -22,6 +22,7 @@ pub mod menus;
 pub mod notices;
 pub mod palette;
 pub mod removal;
+pub mod report;
 pub mod safe_mode;
 pub mod save;
 pub mod screens;

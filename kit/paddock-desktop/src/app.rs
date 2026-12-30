@@ -309,6 +309,15 @@ pub fn run(
     start: impl FnOnce(&mut App) -> Result<Option<Showing>> + 'static,
     open: impl Fn(Open, &mut App) + Clone + 'static,
 ) -> ExitCode {
+    // Before anything is read or made: whoever checks a finished package starts the program so, and no window opens.
+    // Only this one argument is read: a later one may be the name of a file, and that needn't be text.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|first| first == paddock_proc::self_test::FLAG)
+    {
+        let code = paddock_proc::self_test::run(spec.id, spec.version, &[], &mut std::io::stdout());
+        return if code == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    }
     let begun = match begin(&spec) {
         Ok(None) => return ExitCode::SUCCESS,
         Ok(Some(program)) => Ok(program),

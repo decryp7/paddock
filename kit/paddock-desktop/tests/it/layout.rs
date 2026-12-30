@@ -172,16 +172,23 @@ fn a_change_is_stored_soon(cx: &mut TestAppContext) {
     assert!(Run::new(cx, &file).is_hidden());
 }
 
+/// The person quits, or the system ends the program.
 #[gpui::test]
 fn the_end_of_the_program_stores_what_changed_just_now(cx: &mut TestAppContext) {
-    let (_folder, file) = file();
-    let run = Run::new(cx, &file);
-    run.hide();
-    run.page.resize(1000.0, 700.0);
-    run.quit();
-    let again = Run::new(cx, &file);
-    assert!(again.is_hidden());
-    assert_eq!(again.page.frame().size, gpui::size(px(1000.0), px(700.0)));
+    for quits in [true, false] {
+        let (_folder, file) = file();
+        let run = Run::new(cx, &file);
+        run.hide();
+        run.page.resize(1000.0, 700.0);
+        if quits {
+            run.quit()
+        } else {
+            run.cx.quit()
+        }
+        let again = Run::new(cx, &file);
+        assert!(again.is_hidden(), "quits: {quits}");
+        assert_eq!(again.page.frame().size, gpui::size(px(1000.0), px(700.0)));
+    }
 }
 
 #[gpui::test]

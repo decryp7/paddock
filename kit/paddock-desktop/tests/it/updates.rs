@@ -12,7 +12,7 @@ use paddock_desktop::notices::{self, FakeToaster, SharedOsSettings, SystemClock}
 use paddock_desktop::settings::store::{FieldKind, SectionOwner, SettingField, Settings, SettingsSection};
 use paddock_desktop::updates::{self, Channel, Installer, Installs, Product, UpdateKey, UpdaterConfig};
 use paddock_desktop::windows::LastWork;
-use paddock_desktop::{about, app, settings, system, windows};
+use paddock_desktop::{about, app, dialogs, save, settings, system, windows};
 use paddock_download::{Config, Downloader, Get, HttpConfig, HttpTransport, ProxyMode, Response, Transport, TransportError};
 use paddock_updater::packaging::Packaging;
 use paddock_updater::refusal::Refusal;
@@ -548,6 +548,39 @@ fn no_update_while_something_of_the_program_still_runs(cx: &mut TestAppContext) 
     }
 }
 
+/// The windows work while the installer does. A file from before is there whole before the installer begins; one from meanwhile is waited for
+/// afterwards, and the person hears why the program is still there.
+#[gpui::test(iterations = 5)]
+fn a_file_saved_before_or_during_the_install_is_waited_for(cx: &mut TestAppContext) {
+    let app = App::new(cx, true);
+    app.ready();
+    app.page.click("updates-on-quit");
+    let before = app.cx.clone().update(save::pretend);
+    let ended = app.restarted.clone();
+    app.cx.clone().update(|cx| windows::end(cx, move |_| ended.set(true)));
+    app.cx.run_until_parked();
+    let installed = || app.installer.installed.lock().unwrap().len();
+    assert_eq!(installed(), 0);
+    drop(before);
+    while installed() == 0 {
+        app.cx.executor().tick();
+    }
+    let meanwhile = app.cx.clone().update(save::pretend);
+    app.cx.run_until_parked();
+    app.cx.executor().advance_clock(Duration::from_secs(3));
+    app.cx.run_until_parked();
+    assert!(!app.restarted.get());
+    let asked = app
+        .cx
+        .read(|cx| cx.windows().into_iter().find_map(|w| dialogs::blocking(w.window_id(), cx)));
+    let question = Page::new("question", asked.expect("the person is asked"), &app.cx);
+    assert!(question.shows("quit"));
+    drop(meanwhile);
+    question.press("escape");
+    app.cx.run_until_parked();
+    assert!(app.restarted.get());
+}
+
 /// Quit and "Restart to update" in one moment: the program's own work runs once, and before the install.
 #[gpui::test]
 fn the_program_ends_its_own_work_before_the_install(cx: &mut TestAppContext) {
@@ -626,6 +659,7 @@ fn a_download_that_fails_behind_another_window_is_told(cx: &mut TestAppContext) 
     app.release("9.9.9", "other-key.sig");
     app.page.click("updates-check");
     app.until("updates-download");
+    // The page asks the updater itself, so it can be ahead of the messages.
     until(&main, "Version 9.9.9 is available.");
     app.page.click("updates-download");
     until(&main, "Version 9.9.9 could not be downloaded.");

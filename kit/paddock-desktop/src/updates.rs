@@ -135,7 +135,6 @@ pub fn start(
         now,
         _hears: None,
     });
-    ending::watch(cx);
     follow_settings(cx);
     settings::observe(cx, follow_settings).detach();
     settings::add_part(SECTION, t("updates-words"), cx, |_, cx| {
