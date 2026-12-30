@@ -1,6 +1,8 @@
 //! What the ways without an administrator have in common: the folder beside the app in which an update is made ready, the check of its
 //! signature and the steps. The folder is on the same disk, so the last step is only a change of names.
 
+use crate::packaging::Packaging;
+use crate::refusal::Refusal;
 use crate::signature::{self, Signed, UpdateKey};
 use crate::{Package, Product, UpdateError};
 use paddock_env::{There, there};
@@ -128,12 +130,20 @@ impl Ours {
     /// Checks that the package `copy`, which lies where nobody else puts files, is signed for this app and version.
     pub(super) fn check(
         &self,
+        way: Packaging,
         copy: &Path,
         signature: &str,
         announced: &semver::Version,
     ) -> Result<Signed, UpdateError> {
-        signature::verify_file(&self.key, copy, signature, &self.product, announced, None)
-            .map_err(|e| e.into_update_error())
+        signature::verify_file(&self.key, copy, signature, &self.product, announced, None).map_err(
+            |why| {
+                refused(
+                    way,
+                    (&why).into(),
+                    why.into_update_error().detail().unwrap_or_default(),
+                )
+            },
+        )
     }
 }
 
@@ -222,46 +232,52 @@ pub(super) fn into_the_log() -> impl FnMut(Step) {
     }
 }
 
-pub(super) fn failed<E: std::fmt::Display>(what: &str) -> impl Fn(E) -> UpdateError + '_ {
-    move |why| UpdateError::InstallFailed {
-        detail: format!("{what}: {why}"),
+/// An update of this kind of package that was refused, with what was seen.
+pub(super) fn refused(
+    way: Packaging,
+    refusal: Refusal,
+    detail: impl std::fmt::Display,
+) -> UpdateError {
+    UpdateError::Refused {
+        refusal,
+        way,
+        detail: detail.to_string(),
     }
 }
 
-/// Why the new version of `app` can't be made ready beside it, and what the user can do. `needs`: what has to have room there.
-pub(super) fn not_ready(app: &Path, needs: &[&Path], why: &io::Error) -> UpdateError {
+/// Why the new version of `app` can't be made ready beside it. `needs`: what has to have room there.
+pub(super) fn not_ready(
+    way: Packaging,
+    app: &Path,
+    needs: &[&Path],
+    why: &io::Error,
+) -> UpdateError {
     let folder = app.parent().unwrap_or(app).display();
-    let releases = "install the new version from the releases page";
-    match why.kind() {
-        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => {
-            let needs: Option<u64> = needs.iter().map(|at| bytes_in(at)).sum();
-            let needs = needs.map_or("how much is not known".into(), |bytes| {
-                format!("about {}", paddock_download::human_bytes(bytes))
-            });
-            UpdateError::DiskFull {
-                detail: format!(
-                    "no room on the disk of {folder} ({why}). The update needs {needs} there until it is installed"
-                ),
-            }
-        }
-        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => UpdateError::InstallFailed {
-            detail: format!(
-                "nothing can be written to {folder}: {why}. Move the app to a folder that you may change, for example Applications in your \
-                 home folder, or {releases}"
-            ),
-        },
-        _ => UpdateError::InstallFailed {
-            detail: format!(
-                "the update could not be made ready in {folder}: {why}. Try again, or {releases}"
-            ),
-        },
+    if matches!(
+        why.kind(),
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
+    ) {
+        return refused(way, Refusal::NotWritable, format!("{folder}: {why}"));
     }
+    let refusal = Refusal::from(why);
+    if refusal != Refusal::DiskFull {
+        return refused(way, refusal, format!("{folder}: {why}"));
+    }
+    let needs: Option<u64> = needs.iter().map(|at| bytes_in(at)).sum();
+    let needs = needs.map_or("how much it needs is not known".into(), |bytes| {
+        format!("it needs about {}", paddock_download::human_bytes(bytes))
+    });
+    refused(
+        way,
+        refusal,
+        format!("{folder} is on it, and {needs} until it is installed"),
+    )
 }
 
 /// The version of a [`Package`].
-pub(super) fn announced(package: &Package) -> Result<semver::Version, UpdateError> {
+pub(super) fn announced(way: Packaging, package: &Package) -> Result<semver::Version, UpdateError> {
     semver::Version::parse(package.version)
-        .map_err(failed("the version of the update can't be read"))
+        .map_err(|why| refused(way, Refusal::Broken, format!("its version: {why}")))
 }
 
 /// The name of a file or folder, for a name beside it.
@@ -290,7 +306,7 @@ mod tests {
     }
 
     #[test]
-    fn each_reason_has_its_own_way_out() {
+    fn a_full_disk_and_a_closed_folder_are_told_apart() {
         let dir = tempfile::tempdir().unwrap();
         let app = dir.path().join("Try.app");
         std::fs::create_dir(&app).unwrap();
@@ -298,27 +314,27 @@ mod tests {
         let download = dir.path().join("download");
         std::fs::write(&download, vec![0; 2 << 20]).unwrap();
         let folder = dir.path().display().to_string();
-        let says = |kind: ErrorKind, needs: &[&Path]| {
-            let why = not_ready(&app, needs, &kind.into());
-            assert!(why.to_string().contains(&folder), "{why}");
-            why
-        };
-        for full in [ErrorKind::StorageFull, ErrorKind::QuotaExceeded] {
-            let why = says(full, &[&app, &download]);
+        let says = |kind: ErrorKind, needs: &[&Path], refusal: Refusal| {
+            let why = not_ready(Packaging::App, &app, needs, &kind.into());
             assert!(
-                matches!(&why, UpdateError::DiskFull { detail } if detail.contains("about 5")),
+                matches!(&why, UpdateError::Refused { refusal: got, .. } if *got == refusal),
                 "{why}"
             );
-            assert!(!why.to_string().contains("Move the app"), "{why}");
+            let text = why.message();
+            assert!(text.contains(&folder), "{text}");
+            text
+        };
+        for full in [ErrorKind::StorageFull, ErrorKind::QuotaExceeded] {
+            let text = says(full, &[&app, &download], Refusal::DiskFull);
+            assert!(text.contains("needs about 5"), "{text}");
         }
         let gone = dir.path().join("gone");
-        let why = says(ErrorKind::StorageFull, &[&app, &gone]);
-        assert!(why.to_string().contains("not known"), "{why}");
+        let text = says(ErrorKind::StorageFull, &[&app, &gone], Refusal::DiskFull);
+        assert!(text.contains("not known"), "{text}");
         for closed in [ErrorKind::PermissionDenied, ErrorKind::ReadOnlyFilesystem] {
-            assert!(says(closed, &[]).to_string().contains("Move the app"));
+            says(closed, &[], Refusal::NotWritable);
         }
-        let other = says(ErrorKind::Other, &[]).to_string();
-        assert!(!other.contains("Move the app") && other.contains("releases page"));
+        says(ErrorKind::Other, &[], Refusal::Io);
     }
 
     #[test]

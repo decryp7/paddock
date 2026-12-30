@@ -3,7 +3,9 @@
 
 use crate::support::*;
 
+use paddock_updater::packaging::Packaging;
 use paddock_updater::record::FailedInstall;
+use paddock_updater::refusal::Refusal;
 use paddock_updater::*;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,10 +32,13 @@ impl SetupContract for Contract {
     fn check_download(&self, _path: &str) -> Result<(), String> {
         Ok(())
     }
-    fn sentence(&self, code: i32) -> Option<String> {
-        (code == 26).then(|| {
-            "The downloaded update did not pass the signature check. Download it again.".into()
-        })
+}
+
+fn refused(refusal: Refusal) -> UpdateError {
+    UpdateError::Refused {
+        refusal,
+        way: Packaging::Setup,
+        detail: String::new(),
     }
 }
 
@@ -115,6 +120,11 @@ fn ready(outcome: ElevatedOutcome) -> Rig {
     });
     let handoff =
         ElevatedHandoff::new(r"C:\Program Files\Dyno", elev.clone(), Arc::new(Contract)).unwrap();
+    let handoff = handoff.with_lock(Arc::new(Lock {
+        installing: AtomicBool::new(false),
+        ends_in_wait: true,
+        waited: Mutex::new(Vec::new()),
+    }));
     let updater = updater_that(
         Installs::With(Arc::new(handoff)),
         dir.path(),
@@ -220,7 +230,7 @@ fn a_declined_prompt_starts_the_old_version_and_shows_the_permission_text_at_the
     let again = updater(r.dir.path(), &r.records, &FakeServer::new(), "1.0.0");
     match again.status().phase {
         UpdatePhase::Failed { error, .. } => {
-            assert_eq!(error, UpdateError::Declined);
+            assert_eq!(error, refused(Refusal::Declined));
             assert_eq!(
                 error.message(),
                 "Not installed: Windows permission was declined."
@@ -245,7 +255,7 @@ fn a_refused_signature_is_shown_with_its_sentence_at_the_next_start() {
     };
     assert_eq!(
         error.message(),
-        "Not installed: The downloaded update did not pass the signature check. Download it again."
+        "Not installed: The downloaded update did not pass the signature check."
     );
 }
 
@@ -310,10 +320,10 @@ fn the_old_version_waits_while_the_installer_runs_then_shows_that_it_stopped() {
     assert!(info.is_none());
     let m = error.message();
     assert!(
-        m.starts_with("Not installed: The installer stopped before it finished."),
+        m.starts_with("Not installed: The installer stopped before it finished ("),
         "{m}"
     );
-    assert!(m.contains("setup.log"), "{m}");
+    assert!(m.contains("setup.log") && m.contains("Dyno"), "{m}");
     assert!(r.records.load().handoff.is_none(), "the record is cleared");
     assert!(old.begin_check().is_ok(), "Install again is possible");
 }
@@ -398,14 +408,17 @@ fn a_failure_that_names_no_readable_version_is_still_shown() {
         r.failed_install = Some(FailedInstall {
             version: "not-a-version".into(),
             detail: "x".into(),
-            kind: Some("declined".into()),
+            refused: Some((Refusal::Declined.code(), "setup\n".into())),
         })
     });
     let u = updater(dir.path(), &records, &FakeServer::new(), "1.0.0");
     assert!(matches!(
         u.status().phase,
         UpdatePhase::Failed {
-            error: UpdateError::Declined,
+            error: UpdateError::Refused {
+                refusal: Refusal::Declined,
+                ..
+            },
             ..
         }
     ));

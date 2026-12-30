@@ -5,7 +5,9 @@ use paddock_env::Os;
 use paddock_service::privileged::elevate::{ELEVATION_TIMEOUT, ElevationError, run_elevated};
 use paddock_service::privileged::files::FileKind;
 use paddock_service::{Elevator, RealSystem, RegisterError, System};
-use paddock_updater::{Installer, Package, UpdateError, apply_update_args};
+use paddock_updater::packaging::Packaging;
+use paddock_updater::refusal::Refusal;
+use paddock_updater::{Installer, Package, UpdateError, apply_update_args, human_bytes};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -46,27 +48,47 @@ fn hand_over(
     system: &mut dyn System,
     package: &Package<'_>,
 ) -> Result<(), UpdateError> {
-    let refused = |reason: String| UpdateError::NotInstalled { reason };
-    of_root(program).map_err(|why| refused(format!("The setup program is not safe: {why}.")))?;
+    let refused = |refusal, detail: String| UpdateError::Refused {
+        refusal,
+        way: Packaging::Deb,
+        detail,
+    };
+    of_root(program).map_err(|why| refused(Refusal::SetupUnsafe, why))?;
     let args = apply_update_args(package);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     // It writes to the log how it ended.
-    match run_elevated(Os::Linux, system, &mut OnlyWindows, program, &args, "") {
-        Ok(()) => Ok(()),
-        Err(ElevationError::Declined) => Err(refused(
-            "No password was given, so nothing was changed.".into(),
-        )),
-        Err(ElevationError::Failed {
-            code: Some(_),
+    let Err(why) = run_elevated(Os::Linux, system, &mut OnlyWindows, program, &args, "") else {
+        return Ok(());
+    };
+    Err(match why {
+        ElevationError::Declined => refused(Refusal::Declined, String::new()),
+        ElevationError::NotAuthorized(why) => refused(Refusal::NotAllowed, why),
+        ElevationError::Unavailable(why) => refused(Refusal::NoPrompt, why),
+        ElevationError::Invalid(why) => refused(Refusal::NotStarted, why),
+        ElevationError::Failed {
+            code: Some(code),
             reason,
-        }) => Err(refused(reason)),
+        } => match Refusal::of_setup(code) {
+            Some(refusal @ Refusal::DiskFull) => refused(refusal, needs(package)),
+            Some(refusal) => refused(refusal, String::new()),
+            None => refused(Refusal::NotKnown, reason),
+        },
         // Perhaps it still installs, or has. When the new version is there at the next start, this is not shown.
-        Err(
-            why @ (ElevationError::Failed { code: None, .. } | ElevationError::StillRunning(_)),
-        ) => Err(UpdateError::InstallFailed {
-            detail: format!("it is not known whether the update was installed: {why}"),
-        }),
-        Err(why) => Err(refused(why.to_string())),
+        ElevationError::Failed { code: None, reason } => refused(Refusal::NotKnown, reason),
+        ElevationError::StillRunning(why) => refused(Refusal::NotKnown, why),
+    })
+}
+
+/// Where the setup program needs room, and how much.
+fn needs(package: &Package<'_>) -> String {
+    let state = super::apply::STATE;
+    // The package is copied there, and what is in it is unpacked beside the old version.
+    match package.size {
+        Some(size) => format!(
+            "{state} is on it, and it needs about {} until the update is installed",
+            human_bytes(size.saturating_mul(4))
+        ),
+        None => format!("{state} is on it"),
     }
 }
 
@@ -114,20 +136,38 @@ mod tests {
         }
     }
 
+    /// What the user reads.
+    fn says(why: Result<(), UpdateError>) -> String {
+        let why = why.unwrap_err();
+        format!("{} {}", why.message(), why.next_step())
+    }
+
     #[test]
-    fn cancel_at_the_password_question_changes_nothing_and_a_refusal_says_why() {
+    fn cancel_at_the_password_question_changes_nothing_and_every_end_has_its_words() {
         assert_eq!(hand(Output::ok(""), Ok(())).0, Ok(()));
-        let cancel = hand(failed(126, "Request dismissed"), Ok(())).0;
-        let nothing = cancel.unwrap_err().to_string();
-        assert!(nothing.contains("nothing was changed"), "{nothing}");
-        let not_newer = hand(failed(27, "It is not newer.\n"), Ok(())).0;
-        let reason = "It is not newer.".to_string();
-        assert_eq!(not_newer, Err(UpdateError::NotInstalled { reason }));
-        let nobody = hand(failed(127, "Not authorized"), Ok(())).0.unwrap_err();
-        assert!(
-            nobody.to_string().contains("ask an administrator"),
-            "{nobody}"
-        );
+        for (code, words) in [
+            (126, "nothing was changed. Click Install again"),
+            (127, "Ask an administrator"),
+            (4, "failed before it began"),
+            (21, "Another update of this app is running. Wait"),
+            (23, "no file of yours"),
+            (27, "Quit the app and start it again"),
+            (34, "/var/lib is on it"),
+            (35, "Wait until the system's own updates are through"),
+            (101, "not known whether the update was installed"),
+        ] {
+            let said = says(hand(failed(code, "root saw something"), Ok(())).0);
+            assert!(said.contains(words), "{code}: {said}");
+        }
+    }
+
+    /// The setup program is not asked for words: what it saw could be somebody's secret.
+    #[test]
+    fn what_the_setup_program_prints_is_not_shown() {
+        for code in (20..=35).chain([4, 5]) {
+            let said = says(hand(failed(code, "root saw something"), Ok(())).0);
+            assert!(!said.contains("root saw"), "{code}: {said}");
+        }
     }
 
     #[test]
@@ -136,10 +176,10 @@ mod tests {
             code: None,
             ..Output::default()
         };
-        let why = hand(ended, Ok(())).0.unwrap_err();
+        let said = says(hand(ended, Ok(())).0);
         assert!(
-            matches!(&why, UpdateError::InstallFailed { detail } if detail.contains("not known")),
-            "{why}"
+            said.contains("it is not known whether the update was installed"),
+            "{said}"
         );
     }
 

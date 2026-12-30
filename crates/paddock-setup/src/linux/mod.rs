@@ -15,7 +15,9 @@ use apply::{Built, Handed, Stopped};
 use paddock_service::privileged::files::FileKind;
 use paddock_service::privileged::trust::verify_chain;
 use paddock_service::privileged::trust_real::RealTrust;
+use paddock_updater::packaging::Packaging;
 use paddock_updater::{Product, UpdateKey};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// Whether `path` and every folder above it belong to root, and nobody else may change them. A link on the way is refused.
@@ -34,7 +36,7 @@ enum Asked {
     Apply(Handed),
 }
 
-fn parse(args: &[String]) -> Result<Asked, UsageError> {
+fn parse(args: &[String], caller: u32) -> Result<Asked, UsageError> {
     let (name, rest) = args.split_first().ok_or(UsageError::NoCommand)?;
     let mut options = Options::collect(rest)?;
     let asked = match name.as_str() {
@@ -54,6 +56,7 @@ fn parse(args: &[String]) -> Result<Asked, UsageError> {
                 signature,
                 version,
                 size,
+                caller,
             })
         }
         other => return Err(UsageError::UnknownCommand(other.to_string())),
@@ -62,9 +65,23 @@ fn parse(args: &[String]) -> Result<Asked, UsageError> {
     Ok(asked)
 }
 
-/// Runs the command. What went wrong is one sentence on standard error, for the app to show; all of it is in `setup.log`.
+/// The user who asked: `pkexec` says it, and nobody can say it in its place. Without `pkexec` it is whoever started this program.
+fn caller(by_pkexec: Option<OsString>, own: u32) -> Result<u32, String> {
+    let Some(said) = by_pkexec else {
+        return Ok(own);
+    };
+    let number = said.to_str().and_then(|said| said.parse().ok());
+    number.ok_or_else(|| "it is not known who asked for the update".into())
+}
+
+/// Runs the command. The app gets only the exit code, and makes the words for the user of it: what this program saw may be nobody else's
+/// matter. What it was is in `setup.log`.
 pub fn main(args: &[String]) -> i32 {
-    let handed = match parse(args) {
+    // SAFETY: it only reads a number of this process, and never fails.
+    let own = unsafe { libc::getuid() };
+    let asked = caller(std::env::var_os("PKEXEC_UID"), own)
+        .and_then(|caller| parse(args, caller).map_err(|why| why.to_string()));
+    let handed = match asked {
         Ok(Asked::Apply(handed)) => handed,
         Ok(Asked::SelfTest) => {
             for line in selftest::report(&BAKED, crate::STOP_ALL_PRESENT, crate::TEST_SEAMS_PRESENT)
@@ -84,7 +101,8 @@ pub fn main(args: &[String]) -> i32 {
     match with_what_is_built_in(&handed) {
         Ok(()) => Exit::Ok.code(),
         Err(stopped) => {
-            eprintln!("{}", sentence(&stopped));
+            let says = stopped.refusal.says(Packaging::Deb);
+            eprintln!("{} {}", says.what, says.next);
             Exit::Refused(stopped.refusal).code()
         }
     }
@@ -118,37 +136,13 @@ fn with_what_is_built_in(handed: &Handed) -> Result<(), Stopped> {
     )
 }
 
-/// What the app shows. On Windows the refusals have sentences of their own, because the next step is another one there.
-fn sentence(stopped: &Stopped) -> String {
-    let why = stopped.why.trim_end_matches('.');
-    match stopped.refusal {
-        Refusal::NoKey
-        | Refusal::Busy
-        | Refusal::TooLarge
-        | Refusal::SignatureInvalid
-        | Refusal::NotNewer
-        | Refusal::WrongProduct => stopped.refusal.sentence().to_string(),
-        Refusal::SourceNotLocal => format!("The update can't be used ({why}). Download it again."),
-        Refusal::InstallerEnded | Refusal::StartFailed => {
-            format!("The system refused the update: {why}.")
-        }
-        Refusal::InstallDir
-        | Refusal::Io
-        | Refusal::Squatted
-        | Refusal::UpdatesFolder
-        | Refusal::LockUnknown => format!(
-            "Something is wrong on this computer: {why}. Try again, or install the new package by hand."
-        ),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn asked(line: &str) -> Result<Asked, UsageError> {
         let words: Vec<String> = line.split('|').map(String::from).collect();
-        parse(&words)
+        parse(&words, 7)
     }
 
     #[test]
@@ -158,6 +152,7 @@ mod tests {
             signature: "c2ln".into(),
             version: "1.2.0-rc.1".parse().unwrap(),
             size: Some(5),
+            caller: 7,
         };
         let line = "apply-update|--file|/tmp/a b.deb|--signature|c2ln|--version|1.2.0-rc.1|--size|5|--restart";
         assert_eq!(asked(line), Ok(Asked::Apply(handed)));
@@ -175,16 +170,11 @@ mod tests {
     }
 
     #[test]
-    fn every_refusal_is_one_line_with_a_full_stop_and_no_word_of_windows() {
-        for refusal in Refusal::ALL {
-            let said = sentence(&Stopped {
-                refusal,
-                why: "seen.".into(),
-            });
-            assert!(said.ends_with('.') && !said.ends_with(".."), "{said}");
-            for word in ["\n", "PC", "Windows", "setup.log", "Program Files"] {
-                assert!(!said.contains(word), "{said}");
-            }
+    fn pkexec_says_who_asked_and_nobody_is_guessed() {
+        assert_eq!(caller(Some("1000".into()), 0), Ok(1000));
+        assert_eq!(caller(None, 501), Ok(501));
+        for strange in ["", "-1", "root", "1000 "] {
+            assert!(caller(Some(strange.into()), 0).is_err(), "{strange:?}");
         }
     }
 

@@ -8,5 +8,6 @@ mod per_machine;
 #[cfg(unix)]
 mod place;
 mod pure;
+mod refusal;
 mod rules;
 mod updater;

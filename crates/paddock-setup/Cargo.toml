@@ -73,3 +73,5 @@ windows-sys = { version = "0.61", features = [
 paddock-updater = { workspace = true, features = ["test-support"] }
 tempfile = "3"
 paddock-testkit = { workspace = true }
+# Runs that never were (`Output::fake`).
+paddock-proc = { workspace = true, features = ["test-support"] }

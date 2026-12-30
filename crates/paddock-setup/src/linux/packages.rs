@@ -1,9 +1,13 @@
 //! The programs that know the installed packages: `dpkg-query`, `dpkg-deb` and `apt-get`. What they print is read once, here.
 
-use paddock_proc::{Limits, Outcome, clean_env, command, run_bounded};
+use super::apply::{Stopped, stopped};
+use crate::apply::Refusal;
+use paddock_proc::{Limits, Outcome, Output, clean_env, command, run_bounded};
 use paddock_updater::packaging::Packaging;
 use paddock_updater::rules::Inside;
 use semver::Version;
+use std::io;
+use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::time::Duration;
 
@@ -28,7 +32,7 @@ pub trait Packages {
     ///
     /// # Errors
     /// What the system said.
-    fn install(&mut self, copy: &Path) -> Result<(), String>;
+    fn install(&mut self, copy: &Path) -> Result<(), Stopped>;
 }
 
 /// The packages of Debian and Ubuntu.
@@ -53,6 +57,9 @@ const INSTALL: [&str; 10] = [
     "--option",
     "DPkg::Lock::Timeout=120",
 ];
+
+/// Whoever installs or removes packages holds this lock of dpkg.
+const LOCK: &str = "/var/lib/dpkg/lock-frontend";
 
 /// Ends an installation that hangs. Late, because it may leave the package half installed.
 const SILENT: Duration = Duration::from_secs(30 * 60);
@@ -80,10 +87,22 @@ impl Packages for Debian {
         inside_in(&said(asked, Limits::hang_guarded())?)
     }
 
-    fn install(&mut self, copy: &Path) -> Result<(), String> {
+    fn install(&mut self, copy: &Path) -> Result<(), Stopped> {
         let mut asked = command(APT_GET);
         asked.args(INSTALL).arg(copy);
-        said(asked, Limits::hang_guarded().stall(SILENT)).map(drop)
+        said(asked, Limits::hang_guarded().stall(SILENT)).map(drop).map_err(|why| {
+            let refusal = match is_locked(Path::new(LOCK)) {
+                Ok(true) => Refusal::PackagesBusy,
+                Ok(false) => Refusal::InstallerEnded,
+                // What apt-get says stays the reason.
+                Err(unknown) => {
+                    return stopped(Refusal::InstallerEnded, "the system")(format!(
+                        "{why} (whether something else is being installed is not known: {unknown})"
+                    ));
+                }
+            };
+            stopped(refusal, "the system")(why)
+        })
     }
 }
 
@@ -98,19 +117,49 @@ fn said(mut asked: std::process::Command, limits: Limits) -> Result<String, Stri
         .current_dir("/")
         .stdin(std::process::Stdio::null());
     let out = run_bounded(asked, limits).map_err(|why| format!("{name}: {why}"))?;
-    match out.outcome {
-        Outcome::Exited(status) if status.success() => {
-            out.stdout().text().map_err(|why| format!("{name}: {why}"))
-        }
+    answer(&out).map_err(|why| format!("{name} {why}"))
+}
+
+/// What a program printed that ended well, or how it ended and its last words.
+fn answer(out: &Output) -> Result<String, String> {
+    let ended = match (out.unfinished(), out.outcome) {
+        (Some(why), _) => why.to_string(),
+        (None, Outcome::Exited(status)) if !status.success() => format!("ended with {status}"),
         _ => {
-            let words = out.stderr().last_words();
-            let words: Vec<&str> = words
-                .lines()
-                .filter(|line| !line.trim().is_empty())
-                .collect();
-            Err(format!("{name}: {}", words.join(" ")))
+            let text = out.stdout().text();
+            return text.map_err(|why| format!("ended, but its answer is not whole: {why}"));
         }
+    };
+    let words = out.stderr().last_words();
+    let words: Vec<&str> = words
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let said = match words.is_empty() {
+        true => "nothing".into(),
+        false => words.join(" "),
+    };
+    Err(format!("{ended}, and said: {said}"))
+}
+
+/// Whether another program holds the lock of dpkg: it installs or removes something. The lock is of the kind that `fcntl` knows, and is asked,
+/// not taken.
+fn is_locked(lock: &Path) -> io::Result<bool> {
+    // SAFETY: a plain C structure of numbers, for which zero is a value.
+    let mut asked: libc::flock = unsafe { std::mem::zeroed() };
+    asked.l_type = libc::F_WRLCK as libc::c_short;
+    asked.l_whence = libc::SEEK_SET as libc::c_short;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock)?;
+    // SAFETY: the file is open and the structure lives until the call returns.
+    let done = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &raw mut asked) };
+    if done == -1 {
+        return Err(io::Error::last_os_error());
     }
+    Ok(asked.l_type != libc::F_UNLCK as libc::c_short)
 }
 
 /// Reads `paddock-sample: /usr/lib/Paddock Sample/paddock-setup`.
@@ -161,6 +210,48 @@ fn inside_in(printed: &str) -> Result<Inside, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_that_failed_or_was_ended_leaves_its_cause() {
+        let ask = |outcome, says| answer(&Output::fake(outcome, "out", says));
+        assert_eq!(ask(Outcome::fake_exit(0), ""), Ok("out".into()));
+        let failed = ask(Outcome::fake_exit(100), "\nE: no lock\n").unwrap_err();
+        assert!(
+            failed.contains("100") && failed.ends_with("said: E: no lock"),
+            "{failed}"
+        );
+        let ended = ask(Outcome::TimedOut, "").unwrap_err();
+        assert!(
+            ended.len() > 30 && ended.ends_with("said: nothing"),
+            "{ended}"
+        );
+    }
+
+    #[test]
+    fn a_lock_that_another_program_holds_is_seen_and_not_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("lock-frontend");
+        assert!(is_locked(&lock).is_err(), "there is none to look at");
+        std::fs::write(&lock, "").unwrap();
+        assert!(!is_locked(&lock).unwrap());
+        // `fcntl` never sees a lock of the same process, so another program has to hold it, as dpkg does.
+        let holds = "import fcntl,sys; f=open(sys.argv[1],'w'); fcntl.lockf(f,fcntl.LOCK_EX); print('held',flush=True); sys.stdin.read()";
+        let started = paddock_proc::command("python3")
+            .args(["-c", holds])
+            .arg(&lock)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn();
+        let Ok(mut other) = started else {
+            paddock_testkit::not_measured!("there is no python3 to hold the lock");
+        };
+        let mut said = [0; 4];
+        io::Read::read_exact(other.stdout.as_mut().unwrap(), &mut said).unwrap();
+        assert!(is_locked(&lock).unwrap());
+        drop(other.stdin.take());
+        assert!(other.wait().unwrap().success());
+        assert!(!is_locked(&lock).unwrap());
+    }
 
     #[test]
     fn the_owner_is_read_only_from_an_answer_about_this_program() {

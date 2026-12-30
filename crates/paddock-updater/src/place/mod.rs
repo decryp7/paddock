@@ -6,9 +6,8 @@
 //! after that; the order is tested, a real power cut was never tried.
 
 use crate::packaging::{Packaging, note_of};
-use crate::rules::Misfit;
 use crate::updater::{Installer, Installs, UpdaterConfig};
-use crate::{InstallScope, Target, UpdateError};
+use crate::{InstallScope, Target};
 use paddock_env::appimage::runs_from;
 use paddock_env::{There, there};
 use std::fs::File;
@@ -132,20 +131,6 @@ fn installer(
             Ok(Arc::new(installer))
         }
         kind => by_administrator(kind, program, config),
-    }
-}
-
-impl From<Misfit> for UpdateError {
-    fn from(misfit: Misfit) -> UpdateError {
-        let detail = misfit.to_string();
-        match misfit {
-            Misfit::OtherVersion { .. }
-            | Misfit::OtherProduct { .. }
-            | Misfit::OtherPackaging { .. } => UpdateError::SignatureInvalid { detail },
-            Misfit::SaysNothing | Misfit::OtherInside { .. } | Misfit::NotNewer { .. } => {
-                UpdateError::InstallFailed { detail }
-            }
-        }
     }
 }
 

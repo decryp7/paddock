@@ -6,7 +6,9 @@
 use crate::error::{DEFAULT_MAX_DOWNLOAD_BYTES, UpdateError};
 use crate::install::{InstallInfo, InstallScope, InstallerLock};
 use crate::manifest::{self, MAX_MANIFEST_BYTES, Manifest, Platform, Target};
+use crate::packaging::Packaging;
 use crate::record::{FailedInstall, Handoff, RecordStore};
+use crate::refusal::Refusal;
 use crate::rules::is_newer;
 use crate::signature::{self, Product, UpdateKey, VerifyError};
 use crate::state::{self, Event, UpdateInfo, UpdatePhase};
@@ -965,7 +967,9 @@ impl Updater {
             }
             // A per-machine hand-off is written first: if the app is gone before it can see the outcome, the next start knows
             // an installer may be running or may have stopped (ADR 0053 section 4.1 step 2).
-            let handoff = self.config.scope == InstallScope::PerMachine;
+            // Without a lock to look at, the next start couldn't tell which.
+            let handoff =
+                self.config.scope == InstallScope::PerMachine && self.installer_lock.is_some();
             if handoff {
                 let version = version.clone();
                 self.records.note(
@@ -1079,8 +1083,11 @@ impl Updater {
         if !gone {
             return false;
         }
-        let error = UpdateError::NotInstalled {
-            reason: crate::install::installer_stopped(self.config.install_dir.as_deref()),
+        let error = UpdateError::Refused {
+            refusal: Refusal::InstallerEnded,
+            way: Packaging::Setup,
+            detail: (self.config.install_dir.as_ref())
+                .map_or(String::new(), |dir| dir.display().to_string()),
         };
         self.records
             .note("the next start shows this again", |r| r.handoff = None);

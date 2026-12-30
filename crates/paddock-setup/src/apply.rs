@@ -27,7 +27,7 @@ use crate::localpath::LocalPath;
 use crate::log::Sink;
 use paddock_updater::Product;
 use paddock_updater::packaging::Packaging;
-use paddock_updater::rules::{App, Misfit, Update, decide};
+use paddock_updater::rules::{App, Update, decide};
 use paddock_updater::signature::Signed;
 use semver::Version;
 
@@ -38,134 +38,11 @@ pub const MAX_SIGNATURE_TEXT: usize = 1024;
 /// The installer's fixed arguments: passive, update, restart. Nothing from the caller reaches the installer.
 pub const INSTALLER_ARGS: [&str; 3] = ["/P", "/UPDATE", "/R"];
 
-/// Why `apply-update` refused. Each has an exit code and a sentence the app shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum Refusal {
-    /// The build has no update key.
-    #[error("no update key in this build")]
-    NoKey,
-    /// An installer of the app already runs (the mutex is held by an administrator's process).
-    #[error("another install is running")]
-    Busy,
-    /// `$INSTDIR` is not an allowed folder.
-    #[error("the install folder is not allowed")]
-    InstallDir,
-    /// The download is not a regular file on this PC's own disk.
-    #[error("the update is not a regular local file")]
-    SourceNotLocal,
-    /// Larger than announced or than 1 GiB.
-    #[error("the update is larger than announced")]
-    TooLarge,
-    /// A read, write or system call failed (the log says which).
-    #[error("a file operation failed")]
-    Io,
-    /// Wrong key, damaged file, legacy signature or the wrong signed version.
-    #[error("the signature check failed")]
-    SignatureInvalid,
-    /// The signed version is older than the installed one.
-    #[error("not newer than the installed version")]
-    NotNewer,
-    /// `CreateProcessW` failed.
-    #[error("the installer could not be started")]
-    StartFailed,
-    /// Validly signed, but for another product of the family.
-    #[error("the update is signed for another product")]
-    WrongProduct,
-    /// The lock could not be made safely (its private namespace or mutex failed).
-    #[error("the installer lock could not be made safely")]
-    Squatted,
-    /// The installer was started but ended before its `hold-installing` held the lock: it stopped early.
-    #[error("the installer stopped before it finished")]
-    InstallerEnded,
-    /// `updates\` or this run's folder in it could not be made safe.
-    #[error("the updates folder could not be made safe")]
-    UpdatesFolder,
-    /// The installer lock or the hand-over could not be looked at.
-    #[error("not known whether another install is running")]
-    LockUnknown,
-}
+pub use paddock_updater::refusal::Refusal;
 
-impl Refusal {
-    /// Every refusal.
-    pub const ALL: [Refusal; 14] = [
-        Refusal::NoKey,
-        Refusal::Busy,
-        Refusal::InstallDir,
-        Refusal::SourceNotLocal,
-        Refusal::TooLarge,
-        Refusal::Io,
-        Refusal::SignatureInvalid,
-        Refusal::NotNewer,
-        Refusal::StartFailed,
-        Refusal::WrongProduct,
-        Refusal::Squatted,
-        Refusal::InstallerEnded,
-        Refusal::UpdatesFolder,
-        Refusal::LockUnknown,
-    ];
-
-    /// The exit code (20 and up).
-    pub fn code(self) -> i32 {
-        match self {
-            Refusal::NoKey => 20,
-            Refusal::Busy => 21,
-            Refusal::InstallDir => 22,
-            Refusal::SourceNotLocal => 23,
-            Refusal::TooLarge => 24,
-            Refusal::Io => 25,
-            Refusal::SignatureInvalid => 26,
-            Refusal::NotNewer => 27,
-            Refusal::StartFailed => 28,
-            Refusal::WrongProduct => 29,
-            Refusal::Squatted => 30,
-            Refusal::InstallerEnded => 31,
-            Refusal::UpdatesFolder => 32,
-            Refusal::LockUnknown => 33,
-        }
-    }
-
-    /// The refusal for an exit code.
-    pub fn from_code(code: i32) -> Option<Refusal> {
-        Refusal::ALL.into_iter().find(|r| r.code() == code)
-    }
-
-    /// The sentence the app shows after "Not installed:".
-    pub fn sentence(self) -> &'static str {
-        match self {
-            Refusal::NoKey => "Updates are not available in this build.",
-            Refusal::Busy => "Another install of this app is already running.",
-            Refusal::InstallDir => {
-                "This copy is not installed in a protected Program Files folder."
-            }
-            Refusal::SourceNotLocal => "The update must be on this PC's own disk.",
-            Refusal::TooLarge => {
-                "The downloaded update is larger than announced. Download it again."
-            }
-            Refusal::Io => {
-                "The update could not be copied. The reason is in setup.log in the install folder's updates folder."
-            }
-            Refusal::SignatureInvalid => {
-                "The downloaded update did not pass the signature check. Download it again."
-            }
-            Refusal::NotNewer => "The update is not newer than the installed version.",
-            Refusal::StartFailed => {
-                "The installer could not be started. The reason is in setup.log in the install folder's updates folder."
-            }
-            Refusal::WrongProduct => "The downloaded update is for another app. Download it again.",
-            Refusal::Squatted => {
-                "The installer lock could not be made safely. An administrator can restart the PC and try again."
-            }
-            Refusal::UpdatesFolder => {
-                "The updates folder in the install folder could not be made safe. Restart the PC and try again. If that does not help, an administrator can delete that folder."
-            }
-            Refusal::LockUnknown => {
-                "It is not known whether another install of this app is running. Restart the PC and try again."
-            }
-            Refusal::InstallerEnded => {
-                "The installer stopped before it finished. The reason is in setup.log in the install folder's updates folder."
-            }
-        }
-    }
+/// What a refusal says in the log and to a person who started the program.
+pub(crate) fn sentence(refusal: Refusal) -> &'static str {
+    refusal.says(Packaging::Setup).what
 }
 
 /// What the glue found out about the opened download.
@@ -217,20 +94,6 @@ pub fn check_source(facts: &SourceFacts, limit: u64) -> Result<(), Refusal> {
         return Err(Refusal::TooLarge);
     }
     Ok(())
-}
-
-/// Our rules for an update are [`decide`]'s, the same on every system. Here they get the exit code that the app reads.
-impl From<Misfit> for Refusal {
-    fn from(misfit: Misfit) -> Refusal {
-        match misfit {
-            Misfit::OtherVersion { .. } => Refusal::SignatureInvalid,
-            Misfit::OtherProduct { .. }
-            | Misfit::OtherPackaging { .. }
-            | Misfit::OtherInside { .. }
-            | Misfit::SaysNothing => Refusal::WrongProduct,
-            Misfit::NotNewer { .. } => Refusal::NotNewer,
-        }
-    }
 }
 
 /// A name for one run's folder, unique without a clock comparison: process id and the time the run started.
@@ -384,7 +247,7 @@ pub fn run(
     log: &mut dyn Sink,
 ) -> Result<(), Refusal> {
     let refuse = |log: &mut dyn Sink, r: Refusal| {
-        log.line("apply-update", &format!("refused: {}", r.sentence()));
+        log.line("apply-update", &format!("refused: {}", sentence(r)));
         Err(r)
     };
     if !port.has_key() {
@@ -489,31 +352,6 @@ mod tests {
         }
     }
     const COMMENT: &str = "timestamp:1\tfile:Dyno_1.2.0_x64-setup.exe\tversion:1.2.0";
-
-    #[test]
-    fn refusal_codes_round_trip_and_have_sentences() {
-        let mut seen = BTreeSet::new();
-        for r in Refusal::ALL {
-            assert_eq!(Refusal::from_code(r.code()), Some(r));
-            assert!(r.code() >= 20 && seen.insert(r.code()));
-            assert!(r.sentence().ends_with('.'));
-        }
-        assert_eq!(Refusal::from_code(1), None);
-        assert_eq!(
-            Refusal::SignatureInvalid.sentence(),
-            "The downloaded update did not pass the signature check. Download it again."
-        );
-        assert_eq!(
-            Refusal::SourceNotLocal.sentence(),
-            "The update must be on this PC's own disk."
-        );
-        assert_eq!(
-            Refusal::NoKey.sentence(),
-            "Updates are not available in this build."
-        );
-        assert_eq!(Refusal::WrongProduct.code(), 29);
-        assert_eq!(Refusal::Squatted.code(), 30);
-    }
 
     #[test]
     fn volume_roots() {
@@ -1061,7 +899,7 @@ mod tests {
             log.iter().any(|l| l
                 == &format!(
                     "apply-update: refused: {}",
-                    Refusal::SignatureInvalid.sentence()
+                    sentence(Refusal::SignatureInvalid)
                 )),
             "{log:?}"
         );

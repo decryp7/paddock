@@ -234,7 +234,7 @@ mod appimage {
 
     #[test]
     fn what_is_not_ours_is_never_put_in_place() {
-        use UpdateErrorKind::{InstallFailed, SignatureInvalid};
+        use UpdateErrorKind::{NotInstalled, SignatureInvalid};
         let there = There::new();
         let place = |new: &Made| {
             there
@@ -262,7 +262,7 @@ mod appimage {
         for old in ["1.0.0", "0.9.0"] {
             let named = format!("Try App_{old}_amd64.AppImage");
             let new = there.made.sign(b"new", &named, old);
-            refused(place(&new), InstallFailed, "not newer");
+            refused(place(&new), NotInstalled, "not newer");
         }
         there.is("old");
     }
@@ -318,7 +318,7 @@ mod appimage {
         std::fs::rename(&theirs, &there.file).unwrap();
         let new = there.made.sign(b"new", NAME, "1.1.0");
         let outcome = installer.place(&new.package(), &RealDisk, &mut |_| {});
-        refused(outcome, UpdateErrorKind::InstallFailed, "was replaced");
+        refused(outcome, UpdateErrorKind::NotInstalled, "was replaced");
         there.is("own");
     }
 
@@ -336,8 +336,8 @@ mod appimage {
         };
         refused(
             outcome,
-            UpdateErrorKind::InstallFailed,
-            "Move the app to a folder",
+            UpdateErrorKind::NotInstalled,
+            "You may not change the folder",
         );
         there.is("old");
     }
@@ -517,8 +517,8 @@ mod macos {
         };
         refused(
             outcome,
-            UpdateErrorKind::InstallFailed,
-            "Move the app to a folder",
+            UpdateErrorKind::NotInstalled,
+            "You may not change the folder",
         );
         there.is("1.0.0");
     }
@@ -537,7 +537,7 @@ mod macos {
         let new = there.update(ID, "1.1.0", |app| {
             std::fs::write(app.join("Contents/Resources/text"), "changed").unwrap();
         });
-        refused(there.place(&new), UpdateErrorKind::InstallFailed, "seal");
+        refused(there.place(&new), UpdateErrorKind::NotInstalled, "seal");
         there.is("1.0.0");
     }
 
@@ -548,7 +548,7 @@ mod macos {
             let new = there.update(id, version, |_| {});
             refused(
                 there.place(&new),
-                UpdateErrorKind::InstallFailed,
+                UpdateErrorKind::SignatureInvalid,
                 "calls itself",
             );
         }
@@ -563,7 +563,7 @@ mod macos {
         app(&there.folder, ID, "1.2.0");
         refused(
             there.place(&new),
-            UpdateErrorKind::InstallFailed,
+            UpdateErrorKind::NotInstalled,
             "not newer",
         );
         there.is("1.2.0");
@@ -587,15 +587,11 @@ mod macos {
         let new = there.update(ID, "1.1.0", |app| {
             std::fs::write(app.with_file_name("more"), "").unwrap();
         });
-        refused(there.place(&new), UpdateErrorKind::InstallFailed, "one app");
+        refused(there.place(&new), UpdateErrorKind::NotInstalled, "one app");
         let new = there.update(ID, "1.1.0", |app| {
             std::os::unix::fs::symlink("/", app.join("Contents/out")).unwrap();
         });
-        refused(
-            there.place(&new),
-            UpdateErrorKind::InstallFailed,
-            "taken apart",
-        );
+        refused(there.place(&new), UpdateErrorKind::NotInstalled, "damaged");
         there.is("1.0.0");
     }
 
