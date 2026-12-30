@@ -4,7 +4,7 @@
 //! automatically" and "Release channel".
 
 use crate::about;
-use crate::app::Program;
+use crate::ending::{self, Way};
 use crate::menus::Command;
 use crate::notices;
 use crate::notices::{NewNotice, NoticeAction, NoticeScope, NoticeSeverity};
@@ -22,8 +22,8 @@ use gpui::prelude::FluentBuilder;
 use gpui::text::{heard, t};
 use gpui::theme::Theme;
 use gpui::{
-    AnyElement, App, AppContext, AsyncApp, Context, Entity, Global, InteractiveElement, IntoElement, ParentElement, Render, Result,
-    SharedString, Styled, Task, Window, div, px, relative,
+    AnyElement, App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement, ParentElement, Render, Result, SharedString,
+    Styled, Task, Window, div, px, relative,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -128,6 +128,7 @@ pub fn start(
         now,
         _hears: None,
     });
+    ending::watch(cx);
     follow_settings(cx);
     settings::observe(cx, follow_settings).detach();
     settings::add_part(SECTION, t("updates-words"), cx, |_, cx| {
@@ -206,10 +207,11 @@ fn say(cx: &mut App) {
     let now = cx.global::<Running>().now.clone();
     let phase = now.read(cx).status.phase.clone();
     let show = NoticeAction::new(SHOW);
+    let settings = windows::get("settings", cx);
+    let seen = settings.is_some() && cx.active_window() == settings;
     match phase {
         UpdatePhase::Available { info } => {
-            let settings = windows::get("settings", cx);
-            if settings.is_none() || cx.active_window() != settings {
+            if !seen {
                 let title = t("updates-available").replace("{version}", &info.version);
                 notices::post(
                     NewNotice::new(CAUSE, "updates", NoticeSeverity::Info, title, NoticeScope::App)
@@ -219,7 +221,7 @@ fn say(cx: &mut App) {
                 );
             }
         }
-        UpdatePhase::Failed { error, info: Some(info) } if windows::get("settings", cx).is_none() => {
+        UpdatePhase::Failed { error, info: Some(info) } if !seen => {
             let title = t("updates-failed").replace("{version}", &info.version);
             let notice = NewNotice::new(CAUSE, "updates", NoticeSeverity::Error, title, NoticeScope::App);
             notices::post(notice.body(error.message()).primary(show).once(), cx);
@@ -243,7 +245,10 @@ pub fn command() -> Command {
         drop(settings::show_at(SECTION, cx));
         let Some(running) = cx.try_global::<Running>() else { return };
         let phase = &running.now.read(cx).status.phase;
-        if matches!(phase, UpdatePhase::Idle | UpdatePhase::UpToDate) {
+        if matches!(
+            phase,
+            UpdatePhase::Idle | UpdatePhase::UpToDate | UpdatePhase::Failed { info: None, .. }
+        ) {
             act(cx, Updates::start_check);
         }
     })
@@ -256,33 +261,33 @@ fn act(cx: &mut App, work: impl FnOnce(&Updates) -> Result<UpdateStatus, UpdateE
     look_again(cx);
 }
 
-/// What follows when the program may end.
-pub(crate) enum Last {
-    Ends,
-    StartsAgain,
-    /// The update that the person wanted to start again for isn't ready any more. The page says so.
-    Stays,
+/// Whether the person wants an update that is ready to be installed at the next quit.
+pub(crate) fn waits(cx: &App) -> bool {
+    let running = cx.try_global::<Running>();
+    running.is_some_and(|r| matches!(r.updates.updater.status().phase, UpdatePhase::Ready { install_on_quit, .. } if install_on_quit))
 }
 
-/// The last step before the program ends: installs the update that waits for that. `now`: the person asked for it.
-pub(crate) async fn install(now: bool, cx: &mut AsyncApp) -> Last {
-    let Some(updates) = cx.update(|cx| cx.try_global::<Running>().map(|r| r.updates.clone())) else {
-        return Last::Ends;
+/// The new version starts after the install. False when nothing is ready any more, and the page says so.
+pub(crate) fn prepare(cx: &mut App) -> bool {
+    let Some(running) = cx.try_global::<Running>() else { return false };
+    let Err(e) = running.updates.updater.prepare_restart() else {
+        return true;
     };
-    if now && let Err(e) = updates.updater.prepare_restart() {
-        log::error!("the update can't be installed: {e}");
-        cx.update(|cx| act(cx, |_| Err(e)));
-        return Last::Stays;
-    }
-    // An installer may end the program itself, and that is no crash.
-    cx.update(Program::is_done);
-    let done = cx.background_executor().spawn(async move { updates.at_exit() }).await;
-    match done {
-        // On Windows the installer starts the new version.
-        ExitAction::Installed { relaunch: true } if cfg!(windows) => Last::Ends,
-        ExitAction::Installed { relaunch: true } | ExitAction::Failed { relaunch: true } => Last::StartsAgain,
-        ExitAction::Nothing | ExitAction::Installed { .. } | ExitAction::Failed { .. } => Last::Ends,
-    }
+    log::error!("the update can't be installed: {e}");
+    act(cx, |_| Err(e));
+    false
+}
+
+/// Tells the person that the program could not make way for the update.
+pub(crate) fn refuse(cx: &mut App) {
+    let detail = t("updates-in-use").to_string();
+    act(cx, |_| Err(UpdateError::Busy { detail }));
+}
+
+/// Installs the update that waits for the end. It may take long.
+pub(crate) fn installer(cx: &App) -> impl FnOnce() -> ExitAction + Send + use<> {
+    let updates = cx.try_global::<Running>().map(|r| r.updates.clone());
+    move || updates.map_or(ExitAction::Nothing, |u| u.at_exit())
 }
 
 /// What the person can do.
@@ -337,7 +342,7 @@ impl Page {
             Do::Check => act(cx, Updates::start_check),
             Do::Download => act(cx, Updates::start_download),
             Do::Cancel | Do::Discard => act(cx, Updates::cancel),
-            Do::Restart => windows::quit_and_update(cx),
+            Do::Restart => ending::end_as(Way::Update, cx, App::restart),
             Do::Releases => {
                 if let Some(page) = &page {
                     cx.open_url(page);

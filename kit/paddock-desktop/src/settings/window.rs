@@ -2,6 +2,7 @@
 
 use super::{AddedPart, Finish, Parts, Started, change, get, values, waiting};
 use crate::dialogs::{Choice as Answer, Question, ask};
+use crate::ending::{self, Way};
 use crate::frame::Frame;
 use crate::windows;
 use gpui::button::{Button, Kind};
@@ -132,7 +133,7 @@ impl View {
             }
         }
         view.section = view.places().first().map(|s| s.section.id.clone()).unwrap_or_default();
-        view.turn(cx);
+        view.turn(window, cx);
         let this = cx.weak_entity();
         windows::before_close(window, cx, move |window, cx| {
             // Without the view there is nothing to lose.
@@ -292,15 +293,17 @@ impl View {
             }
         }
         self.shown = new;
-        self.turn(cx);
+        self.turn(window, cx);
         cx.notify();
     }
 
     /// Goes to the section that somebody asked for.
-    fn turn(&mut self, cx: &gpui::App) {
+    fn turn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let asked = cx.try_global::<Started>().and_then(|s| s.turn_to.borrow_mut().take());
         if let Some(section) = asked.filter(|id| self.places().iter().any(|s| s.section.id == *id)) {
             self.section = section.into();
+            // What the search found would stand in its place.
+            self.search.update(cx, |s, cx| s.set_value("", window, cx));
         }
     }
 
@@ -740,7 +743,7 @@ impl View {
             let text = text.replace("{count}", &count).replace("{names}", &names(waiting));
             let restart = |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
                 let restart = cx.global::<Started>().restart.clone();
-                windows::end(cx, move |cx| restart(cx));
+                ending::end_as(Way::Restart, cx, move |cx| restart(cx));
             };
             let button = Button::new("restart", Kind::Ordinary, gpui::text::t("settings-restart")).on_click(restart);
             banners.push(banner("waiting", IconName::Info, c.info, text.into(), Some(button)));

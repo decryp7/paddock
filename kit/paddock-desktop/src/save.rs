@@ -8,7 +8,7 @@ use futures::future::{Either, Shared, select};
 use gpui::text::t;
 use gpui::{AnyWindowHandle, App, AsyncApp, Global, Result, Task};
 use serde_json::json;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -31,7 +31,11 @@ struct OnItsWay {
     done: Shared<oneshot::Receiver<()>>,
     /// It failed, and the person is told.
     failed: Rc<Cell<bool>>,
+    /// Ends when the file that is being written now is there, or can't be.
+    written: Writing,
 }
+
+type Writing = Rc<RefCell<Option<Shared<oneshot::Receiver<()>>>>>;
 
 /// Whether a file is on its way.
 pub(crate) fn is_running(cx: &mut App) -> bool {
@@ -43,6 +47,18 @@ fn next(cx: &mut App) -> Option<OnItsWay> {
     let running = &mut cx.default_global::<Running>().0;
     running.retain(|file| file.done.clone().now_or_never().is_none());
     running.first().cloned()
+}
+
+/// Ends when nothing is being written any more. It needs nobody's answer: a file whose place the person still chooses isn't waited for.
+pub(crate) fn written(cx: &mut App) -> impl Future<Output = ()> + use<> {
+    let all = &cx.default_global::<Running>().0;
+    let all: Vec<_> = all.iter().filter_map(|file| file.written.borrow().clone()).collect();
+    async move {
+        for file in all {
+            // Its sender goes with the work.
+            let _ = file.await;
+        }
+    }
 }
 
 /// Nobody waits for them any more.
@@ -138,6 +154,7 @@ async fn run(
     // While this is there, the program doesn't end.
     let mut on_its_way = None;
     let failed = Rc::<Cell<bool>>::default();
+    let written = Writing::default();
     loop {
         failed.set(false);
         let (why, elsewhere) = match cx.update(|cx| ask_where(name, cx)).await {
@@ -146,14 +163,19 @@ async fn run(
                 if on_its_way.is_none() {
                     let (done, ended) = oneshot::channel::<()>();
                     on_its_way = Some(done);
-                    let (done, failed) = (ended.shared(), failed.clone());
-                    cx.update(|cx| {
-                        cx.default_global::<Running>().0.push(OnItsWay { done, failed });
-                    });
+                    let file = OnItsWay {
+                        done: ended.shared(),
+                        failed: failed.clone(),
+                        written: written.clone(),
+                    };
+                    cx.update(|cx| cx.default_global::<Running>().0.push(file));
                 }
                 let (to, make) = (place.clone(), make.take());
                 let content: Option<Arc<Vec<u8>>> = made.clone();
-                let written = cx.background_executor().spawn(async move {
+                let (there, writing) = oneshot::channel::<()>();
+                *written.borrow_mut() = Some(writing.shared());
+                let writes = cx.background_executor().spawn(async move {
+                    let _there = there;
                     let content = match (content, make) {
                         (Some(content), _) => content,
                         (None, Some(make)) => Arc::new(make()?),
@@ -163,7 +185,7 @@ async fn run(
                     let done = paddock_env::write_atomic(&to, &content, false);
                     Ok((content, done))
                 });
-                match written.await {
+                match writes.await {
                     Ok((_, Ok(()))) => return Some(place),
                     Ok((content, Err(e))) => {
                         made = Some(content);
@@ -270,6 +292,7 @@ mod tests {
             let file = OnItsWay {
                 done: done.shared(),
                 failed: Rc::default(),
+                written: Rc::default(),
             };
             cx.update(|cx| cx.default_global::<Running>().0.push(file));
             let end = || {
@@ -311,6 +334,7 @@ mod tests {
                 let file = OnItsWay {
                     done: done.shared(),
                     failed: Rc::default(),
+                    written: Rc::default(),
                 };
                 cx.clone().update(|cx| cx.default_global::<Running>().0.push(file));
                 writing

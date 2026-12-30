@@ -11,6 +11,7 @@ pub mod crash;
 pub mod dialogs;
 pub mod dock;
 mod drag;
+mod ending;
 pub mod frame;
 pub mod health;
 pub mod instance;

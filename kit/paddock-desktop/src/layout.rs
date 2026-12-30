@@ -86,7 +86,7 @@ pub fn start_with(file: Option<PathBuf>, cx: &mut App) {
         file,
         ..Default::default()
     });
-    cx.on_app_quit(settled).detach();
+    crate::ending::watch(cx);
 }
 
 /// The part with this name.

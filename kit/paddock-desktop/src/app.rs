@@ -6,6 +6,7 @@
 use crate::crash;
 use crate::frame::{Frame, window_options};
 use crate::instance::{Asked, Claim, First, claim};
+use crate::login;
 use crate::system::{self, System};
 use crate::tray;
 use crate::windows::{self, Showing};
@@ -212,6 +213,9 @@ impl Program {
         cx: &mut App,
     ) -> Result<Option<Showing>> {
         system::start(system, cx);
+        if let Some(file) = login::starts_again() {
+            cx.set_restart_path(file);
+        }
         let first = self.first.take();
         cx.set_global(self);
         let (told, mut held) = first.map(|First { told, held }| (told, held)).unzip();

@@ -2,13 +2,13 @@
 //! are the reason for a trouble. The other way into it is the question after a fault ([`crate::crash`]).
 
 use crate::app::Program;
+use crate::ending::{self, Way};
 use crate::menus::Command;
-use crate::windows;
 use gpui::App;
 use gpui::text::t;
 use paddock_startup::SAFE_MODE_FLAG;
 
-/// Ends the program and starts it again in the other mode: in safe mode, or from there as usual. It asks the windows first, as [`windows::end`]
+/// Ends the program and starts it again in the other mode: in safe mode, or from there as usual. It asks the windows first, as [`windows::end`](crate::windows::end)
 /// does.
 pub fn change(cx: &mut App) {
     let arguments = if Program::is_safe(cx) {
@@ -16,7 +16,7 @@ pub fn change(cx: &mut App) {
     } else {
         vec![SAFE_MODE_FLAG.into()]
     };
-    windows::end(cx, move |cx| {
+    ending::end_as(Way::SafeMode, cx, move |cx| {
         cx.set_restart_arguments(arguments);
         cx.restart();
     });

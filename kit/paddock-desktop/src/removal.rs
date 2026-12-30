@@ -104,6 +104,7 @@ impl Removal {
             let left = cx
                 .background_spawn(async move { steps.iter().filter_map(left_behind).collect::<Vec<_>>() })
                 .await;
+            cx.update(crate::login::look_again);
             let told = removal.update(cx, |removal, cx| {
                 removal.now = Now::Done(left);
                 cx.notify();

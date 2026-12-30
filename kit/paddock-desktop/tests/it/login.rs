@@ -154,3 +154,19 @@ fn prepare_removal_leaves_no_entry(cx: &mut TestAppContext) {
     app.cx.run_until_parked();
     assert!(app.page.shows("removal-quit"));
 }
+
+/// The switch asked the system when the person came back from the question, and that was before the work.
+#[gpui::test]
+fn after_the_removal_the_switch_is_off(cx: &mut TestAppContext) {
+    let entry = Memory::default();
+    entry.now().state = Ok(State::On);
+    let app = App::login(cx, entry);
+    app.press(removal::SECTION);
+    app.press("removal-prepare");
+    app.dialog().unwrap().click("prepare");
+    app.cx.run_until_parked();
+    assert!(app.page.shows("removal-quit"));
+    app.press(login::SECTION);
+    app.press("login-switch");
+    assert_eq!(app.entry.now().state, Ok(State::On), "a press on a switch that is off");
+}

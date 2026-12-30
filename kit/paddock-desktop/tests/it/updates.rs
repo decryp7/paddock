@@ -2,23 +2,27 @@
 //! of the test, whatever it names.
 
 use crate::Page;
+use futures::FutureExt;
 use gpui::test_support::start;
 use gpui::theme::{Accent, Look};
 use gpui::{AppContext, Context, IntoElement, Render, TestAppContext, Window};
 use paddock_desktop::about::{About, RecordStore};
+use paddock_desktop::menus::{self, Entry, Menu};
+use paddock_desktop::notices::{self, FakeToaster, SharedOsSettings, SystemClock};
 use paddock_desktop::settings::store::Settings;
 use paddock_desktop::updates::{self, Channel, Installer, Installs, Product, UpdateKey, UpdaterConfig};
-use paddock_desktop::{about, settings, windows};
+use paddock_desktop::windows::LastWork;
+use paddock_desktop::{about, dialogs, settings, windows};
 use paddock_download::{Config, Downloader, Get, HttpConfig, HttpTransport, ProxyMode, Response, Transport, TransportError};
 use paddock_updater::{Package, UpdateError};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The package that `paddock-updater` signed for its own tests.
 fn fixture(name: &str) -> PathBuf {
@@ -199,9 +203,7 @@ impl App {
 
     /// Waits until the page shows this. The work is on threads of its own.
     fn until(&self, name: &str) {
-        let began = Instant::now();
         while !self.page.shows(name) {
-            assert!(began.elapsed() < Duration::from_secs(60), "the page never shows {name:?}");
             std::thread::park_timeout(Duration::from_millis(5));
         }
     }
@@ -216,11 +218,10 @@ impl App {
 
     /// Waits until the installer has been given the update.
     fn installed(&self) -> Vec<(String, bool)> {
-        let began = Instant::now();
         loop {
             self.cx.run_until_parked();
             let all = self.installer.installed.lock().unwrap().clone();
-            if !all.is_empty() || began.elapsed() > Duration::from_secs(60) {
+            if !all.is_empty() {
                 return all;
             }
             std::thread::park_timeout(Duration::from_millis(5));
@@ -277,12 +278,10 @@ fn it_is_installed_at_the_next_quit_when_the_person_wants_that(cx: &mut TestAppC
         }
         let ended = app.restarted.clone();
         app.cx.update(|cx| windows::end(cx, move |_| ended.set(true)));
-        let began = Instant::now();
-        while !app.restarted.get() && began.elapsed() < Duration::from_secs(60) {
+        while !app.restarted.get() {
             app.cx.run_until_parked();
             std::thread::park_timeout(Duration::from_millis(5));
         }
-        assert!(app.restarted.get());
         assert_eq!(app.installer.installed.lock().unwrap().len(), usize::from(wants));
         app.cx.quit();
     }
@@ -341,4 +340,186 @@ fn about_says_whether_the_program_updates_itself(cx: &mut TestAppContext) {
     app.cx.run_until_parked();
     let about = Page::new("about", app.cx.read(|cx| windows::get("about", cx)).unwrap(), &app.cx);
     assert!(about.shows("The program updates itself"));
+}
+
+fn with_menu(app: &App) {
+    let menus = vec![Menu::new("app", "Demo", [Entry::from(updates::command())])];
+    app.cx.clone().update(|cx| menus::set("Demo", menus, cx)).unwrap();
+}
+
+fn choose_check(app: &App) {
+    let menus = app.cx.read(|cx| cx.get_menus()).unwrap();
+    let action = menus.into_iter().flat_map(|m| m.items).find_map(|item| match item {
+        gpui::OwnedMenuItem::Action { name, action, .. } if name == "Check for updates..." => Some(action),
+        _ => None,
+    });
+    app.cx.clone().update(|cx| cx.dispatch_action(&*action.unwrap()));
+    app.cx.run_until_parked();
+}
+
+/// The Dock's "Quit", or the end of the session: nobody goes through `windows::quit`. macOS waits for that, the others don't.
+#[gpui::test]
+fn an_update_for_the_next_quit_is_installed_when_the_system_quits(cx: &mut TestAppContext) {
+    let app = App::new(cx, true);
+    app.ready();
+    app.page.click("updates-on-quit");
+    app.cx.quit();
+    let installed = app.installer.installed.lock().unwrap().len();
+    assert_eq!(installed, usize::from(cfg!(target_os = "macos")));
+}
+
+/// An agent of the program that doesn't end still uses the files that the update would replace.
+#[gpui::test]
+fn no_update_while_something_of_the_program_still_runs(cx: &mut TestAppContext) {
+    let refused = "Something that the program started didn't end, and the update would replace it. Wait for the current step to finish.";
+    for way in ["quit", "restart"] {
+        let app = App::new(cx, true);
+        app.ready();
+        app.page.click("updates-on-quit");
+        app.cx.clone().update(|cx| {
+            windows::before_end("the agent", cx, |cx| LastWork {
+                limit: Duration::from_secs(5),
+                task: cx.background_spawn(std::future::pending()),
+                if_not: None,
+            });
+        });
+        let ended = app.restarted.clone();
+        if way == "quit" {
+            app.cx.clone().update(|cx| windows::end(cx, move |_| ended.set(true)));
+        } else {
+            app.page.click("updates-restart");
+        }
+        app.cx.run_until_parked();
+        app.cx.executor().advance_clock(Duration::from_secs(5));
+        app.cx.run_until_parked();
+        assert!(app.installer.installed.lock().unwrap().is_empty(), "{way}");
+        assert_eq!(app.restarted.get(), way == "quit");
+        // "Restart to update" can't be done, so the program stays and says so.
+        assert!(app.page.shows("updates-restart"));
+        assert_eq!(app.page.shows(refused), way == "restart");
+        app.cx.quit();
+    }
+}
+
+/// Quit and "Restart to update" in one moment: the program's own work runs once, and before the install.
+#[gpui::test]
+fn the_program_ends_its_own_work_before_the_install(cx: &mut TestAppContext) {
+    let app = App::new(cx, true);
+    app.ready();
+    let seen = Rc::<RefCell<Vec<usize>>>::default();
+    let (tell, installer) = (seen.clone(), app.installer.clone());
+    app.cx.clone().update(|cx| {
+        windows::before_end("the agent", cx, move |cx| {
+            tell.borrow_mut().push(installer.installed.lock().unwrap().len());
+            LastWork {
+                limit: Duration::from_secs(5),
+                task: cx.background_spawn({
+                    let second = cx.background_executor().timer(Duration::from_secs(1));
+                    async move {
+                        second.await;
+                        Ok(())
+                    }
+                }),
+                if_not: None,
+            }
+        });
+    });
+    app.page.click("updates-restart");
+    app.cx.clone().update(windows::quit);
+    app.cx.executor().advance_clock(Duration::from_secs(1));
+    assert_eq!(app.installed(), [("9.9.9".to_owned(), true)]);
+    assert_eq!(*seen.borrow(), [0]);
+}
+
+#[gpui::test]
+fn the_menu_looks_again_after_a_check_that_failed(cx: &mut TestAppContext) {
+    let app = App::new(cx, true);
+    with_menu(&app);
+    app.page.click("updates-check");
+    app.until("updates-why");
+    app.release("1.0.0", "update.bin.sig");
+    choose_check(&app);
+    app.until("This is the newest version.");
+}
+
+#[gpui::test]
+fn the_menu_shows_the_page_while_the_person_searches(cx: &mut TestAppContext) {
+    let app = App::new(cx, true);
+    with_menu(&app);
+    app.page.click("search").type_text("zzz");
+    app.cx.run_until_parked();
+    assert!(!app.page.shows("updates-check"));
+    choose_check(&app);
+    app.until("updates-why");
+}
+
+#[gpui::test]
+fn a_download_that_fails_behind_another_window_is_told(cx: &mut TestAppContext) {
+    let app = App::new(cx, true);
+    app.cx.clone().update(|cx| {
+        let program = notices::Program {
+            show: Box::new(|_| {}),
+            actions: vec![updates::action()],
+            settings: SharedOsSettings::default(),
+            list: None,
+            file: None,
+            clock: Arc::new(SystemClock),
+        };
+        notices::start(program, Arc::<FakeToaster>::default(), cx);
+    });
+    let main = Page::new("main", app.cx.read(|cx| windows::get("main", cx)).unwrap(), &app.cx);
+    main.resize(900.0, 700.0);
+    app.cx.clone().update(|cx| windows::to_front("main", cx));
+    app.cx.run_until_parked();
+    app.release("9.9.9", "other-key.sig");
+    app.page.click("updates-check");
+    app.until("updates-download");
+    app.cx.run_until_parked();
+    assert!(main.shows("Version 9.9.9 is available."));
+    app.page.click("updates-download");
+    app.until("updates-why");
+    app.cx.run_until_parked();
+    assert!(main.shows("Version 9.9.9 could not be downloaded or installed."));
+}
+
+/// The windows work until the end is there. Here the person chooses the place in the last moment before the install.
+#[gpui::test]
+fn a_file_saved_during_the_install_is_waited_for(cx: &mut TestAppContext) {
+    let app = App::new(cx, true);
+    app.ready();
+    app.page.click("updates-on-quit");
+    let (tell, told) = futures::channel::oneshot::channel::<()>();
+    let make = move || {
+        drop(tell);
+        Err(anyhow::anyhow!("the disk is full"))
+    };
+    let _saved = app
+        .cx
+        .update(|cx| paddock_desktop::save::save(app.page.window(), "week.md", make, cx));
+    app.cx.run_until_parked();
+    let (person, ended, told) = (app.cx.clone(), app.restarted.clone(), told.shared());
+    app.cx.update(|cx| {
+        windows::before_end("the agent", cx, move |cx| {
+            let (person, told) = (person.clone(), told.clone());
+            LastWork {
+                limit: Duration::from_secs(5),
+                task: cx.spawn(async move |_| {
+                    person.simulate_new_path_selection(|folder| Some(folder.join("week.md")));
+                    // Its sender goes when the content is made.
+                    let _ = told.await;
+                    Ok(())
+                }),
+                if_not: None,
+            }
+        });
+        windows::end(cx, move |_| ended.set(true));
+    });
+    assert_eq!(app.installed().len(), 1);
+    app.cx.run_until_parked();
+    // It wasn't saved, and the person reads that.
+    assert!(!app.restarted.get());
+    let said = app.cx.read(|cx| dialogs::blocking(app.page.window().window_id(), cx));
+    Page::new("failure", said.expect("it is said"), &app.cx).press("escape");
+    app.cx.run_until_parked();
+    assert!(app.restarted.get());
 }

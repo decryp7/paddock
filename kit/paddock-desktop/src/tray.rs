@@ -182,6 +182,11 @@ pub fn is_shown(cx: &App) -> bool {
     cx.try_global::<Tray>().is_some_and(|t| t.icon.is_shown())
 }
 
+/// Whether the program has an icon, shown or not. Then the tray decides what the last window's end means.
+pub(crate) fn is_there(cx: &App) -> bool {
+    cx.has_global::<Tray>()
+}
+
 fn happened(event: &Event, cx: &mut App) {
     let program = cx.global::<Tray>().program.clone();
     match event {

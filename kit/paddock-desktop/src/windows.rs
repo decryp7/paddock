@@ -3,14 +3,15 @@
 //! [`open`] is for windows that may stand beside others of their kind, such as a dialog. [`show`] is for a window that there is once, such as
 //! the main window: it has a name, and showing it again brings it to the front.
 
-use crate::updates::Last;
+use crate::ending::Ending;
+pub use crate::ending::{IfNot, LastWork, before_end, end, quit};
 use futures::FutureExt;
 use futures::future::Shared;
 use gpui::text::t;
-use gpui::{AnyWindowHandle, App, Entity, Global, Render, SharedString, Task, Window, WindowId, WindowOptions};
+use gpui::{AnyWindowHandle, App, AsyncApp, Entity, Global, Render, SharedString, Task, Window, WindowId, WindowOptions};
 use std::any::TypeId;
 use std::collections::HashMap;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// A window that was opened.
@@ -65,13 +66,12 @@ struct Named {
 }
 
 #[derive(Default)]
-struct Windows {
+pub(crate) struct Windows {
     next: u64,
     named: HashMap<SharedString, Named>,
     /// What decides whether a window may close.
     asks: HashMap<WindowId, MayClose>,
-    /// Holds something while the program is ending.
-    ending: Weak<()>,
+    pub(crate) ending: Ending,
 }
 
 type MayClose = Rc<dyn Fn(&mut Window, &mut App) -> Option<Task<bool>>>;
@@ -229,61 +229,17 @@ pub(crate) fn finish_now(cx: &mut App) {
     }
 }
 
-/// Ends the program with `then`, once every window may close ([`before_close`]) every file that is being saved ([`crate::save`]) is
-/// there, and every change of a setting and of the layout is stored. An update that waits for the end is installed then. When one window
-/// stays, or the person doesn't want to lose what can't be stored, nothing happens. While one end is under way, another joins it: it does
-/// nothing of its own.
-pub fn end(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
-    end_after(false, cx, then);
-}
-
-/// Ends the program as [`quit`] does, installs the update that was fetched, and starts the new version.
-pub(crate) fn quit_and_update(cx: &mut App) {
-    end_after(true, cx, |cx| cx.quit());
-}
-
-fn end_after(update: bool, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
-    let ending = &mut cx.default_global::<Windows>().ending;
-    if ending.upgrade().is_some() {
-        return log::info!("the program is ending already");
+/// Asks every window whether it may close. False: one stays.
+pub(crate) async fn may_all_close(cx: &mut AsyncApp) -> bool {
+    for (window, may) in cx.update(asks) {
+        let asked = cx.update(|cx| ask_one(window, &may, cx));
+        if let Some(asked) = asked
+            && !asked.await
+        {
+            return false;
+        }
     }
-    let under_way = Rc::new(());
-    *ending = Rc::downgrade(&under_way);
-    let asks = asks(cx);
-    cx.spawn(async move |cx| {
-        for (window, may) in asks {
-            let asked = cx.update(|cx| ask_one(window, &may, cx));
-            if let Some(asked) = asked
-                && !asked.await
-            {
-                return;
-            }
-        }
-        cx.update(|cx| crate::settings::settled(cx)).await;
-        // A file that is saved notes its folder in the layout, so the layout is last. A new file may have begun by then.
-        loop {
-            if !crate::save::may_end(cx).await || !crate::layout::may_end(cx).await {
-                return;
-            }
-            if !cx.update(crate::save::is_running) {
-                break;
-            }
-        }
-        let last = crate::updates::install(update, cx).await;
-        drop(under_way);
-        cx.update(|cx| match last {
-            Last::Ends => then(cx),
-            Last::StartsAgain => cx.restart(),
-            Last::Stays => {}
-        });
-    })
-    .detach();
-}
-
-/// Ends the program as [`end`] does. Use it in the place of GPUI's `App::quit`, which asks no window. No lint can say so: GPUI's own macro for
-/// tests calls that one.
-pub fn quit(cx: &mut App) {
-    end(cx, |cx| cx.quit());
+    true
 }
 
 /// Closes a window, without asking it. It may be called from the window itself: it closes after the present step.

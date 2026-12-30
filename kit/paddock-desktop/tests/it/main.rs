@@ -8,6 +8,7 @@ mod app;
 mod board;
 mod dialogs;
 mod dock;
+mod ending;
 mod frame;
 mod health;
 mod jobs;

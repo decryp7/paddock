@@ -93,6 +93,15 @@ pub(crate) fn is_appimage() -> bool {
     std::env::current_exe().is_ok_and(|exe| program(exe.clone(), &|name| std::env::var_os(name)) != exe)
 }
 
+/// The file that starts this program again, when it isn't the one that runs.
+pub(crate) fn starts_again() -> Option<PathBuf> {
+    let exe = std::env::current_exe()
+        .inspect_err(|e| log::error!("a restart may fail: {e}"))
+        .ok()?;
+    let file = program(exe.clone(), &|name| std::env::var_os(name));
+    (file != exe).then_some(file)
+}
+
 /// The file that starts this program again. An `AppImage` runs from a folder that goes when it ends; the file itself is in `APPIMAGE`. A
 /// program that was started by an `AppImage` inherits the variable, so its own place decides.
 fn program(exe: PathBuf, env: &dyn Fn(&str) -> Option<OsString>) -> PathBuf {

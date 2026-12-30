@@ -6,7 +6,7 @@
 mod native;
 
 pub use native::Native;
-pub(crate) use native::is_appimage;
+pub(crate) use native::{is_appimage, starts_again};
 
 use crate::settings::store::{SectionOwner, SettingsSection};
 use crate::settings::{self, Part};
@@ -54,6 +54,13 @@ struct Known(Shared);
 
 impl Global for Known {}
 
+/// Something else than the switch has changed the entry.
+pub(crate) fn look_again(cx: &mut App) {
+    if cx.has_global::<Known>() {
+        cx.global_mut::<Known>();
+    }
+}
+
 /// Takes the entry away, for the removal of the program. `None`: the program has no such entry.
 pub(crate) fn take_away(cx: &App) -> Option<impl Fn() -> Result<(), String> + Send + Sync + 'static> {
     let item = cx.try_global::<Known>()?.0.clone();
@@ -74,12 +81,15 @@ pub fn start(name: impl Into<SharedString>, item: impl Item, cx: &mut App) {
                 }
             })
             .detach();
+            cx.observe_global::<Known>(|switch: &mut LoginSwitch, cx| switch.ask(None, cx))
+                .detach();
             let mut switch = LoginSwitch {
                 name,
                 item,
                 seen: None,
                 wrong: None,
                 busy: false,
+                again: false,
             };
             switch.ask(None, cx);
             switch
@@ -95,12 +105,15 @@ struct LoginSwitch {
     /// Why the last change was not made.
     wrong: Option<SharedString>,
     busy: bool,
+    /// It may be another one than the answer that is on its way.
+    again: bool,
 }
 
 impl LoginSwitch {
     /// Changes it if `to` says so, and reads how it is then.
     fn ask(&mut self, to: Option<bool>, cx: &mut Context<Self>) {
         if self.busy {
+            self.again |= to.is_none();
             return;
         }
         self.busy = true;
@@ -126,6 +139,9 @@ impl LoginSwitch {
                 switch.seen = Some(seen.map_err(Into::into));
                 switch.busy = false;
                 cx.notify();
+                if std::mem::take(&mut switch.again) {
+                    switch.ask(None, cx);
+                }
             });
             if told.is_err() {
                 log::debug!("the settings closed before the system answered");
