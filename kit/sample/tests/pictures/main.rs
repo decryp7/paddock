@@ -6,10 +6,11 @@ extern crate paddock_kit as gpui;
 use gpui::test_support::image::RgbaImage;
 use gpui::test_support::pictures::{NotMeasured, Studio, compare, difference, run, storing};
 use gpui::theme::{Accent, Contrast, Density, Look, Scheme, Shade, Theme};
-use gpui::{AppContext, Context, IntoElement, MouseButton, ParentElement, Render, Styled, Window, div};
+use gpui::{AppContext, Context, IntoElement, MouseButton, ParentElement, Render, Styled, Window, div, px, size};
 use paddock_desktop::dialogs::{Choice, Question, ask, blocking};
 use paddock_desktop::dock::{self, Dock};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
+use paddock_desktop::notices::FakeToaster;
 use paddock_desktop::tray::{self, Event, Memory, Place, Rect};
 use paddock_desktop::{settings, windows};
 use paddock_sample::{Main, Page, Tables, Workbench, workbench};
@@ -17,6 +18,7 @@ use serde_json::json;
 use std::cell::OnceCell;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 fn main() {
     run(
@@ -34,6 +36,7 @@ fn main() {
             ("the_popover_looks_as_stored", the_popover_looks_as_stored),
             ("the_settings_look_as_stored", the_settings_look_as_stored),
             ("about_and_the_news_look_as_stored", about_and_the_news_look_as_stored),
+            ("the_messages_look_as_stored", the_messages_look_as_stored),
             ("a_planted_colour_turns_the_picture_red", a_planted_colour_turns_the_picture_red),
         ],
     );
@@ -311,6 +314,43 @@ fn the_popover_looks_as_stored() -> Result<(), NotMeasured> {
         let popover = studio.update(|cx| windows::get("tray", cx)).unwrap();
         is_as_stored(name, &studio.picture(popover)?)?;
         studio.update(tray::close_popover);
+    }
+    Ok(())
+}
+
+/// Two messages and the count of the older ones: an error that is cut and whose button failed, and one shown in full.
+fn the_messages_look_as_stored() -> Result<(), NotMeasured> {
+    for (end, theme, contrast) in [
+        ("", "dark", "standard"),
+        ("-light", "light", "standard"),
+        ("-contrast", "dark", "more"),
+    ] {
+        let mut studio = Studio::new(Look::new(Accent::GRAPHITE), gpui::assets::Assets);
+        let icon = Rc::<Memory>::default();
+        studio.update(|cx| drop(paddock_sample::start(cx, icon.give(), |_| Arc::<FakeToaster>::default()).unwrap()));
+        studio.update(|cx| {
+            drop(settings::change(
+                "pd.appearance",
+                json!({ "theme": theme, "contrast": contrast }),
+                cx,
+            ))
+        });
+        let window = studio.update(|cx| windows::get("main", cx)).unwrap();
+        studio
+            .update(|cx| window.update(cx, |_, w, _| w.resize(size(px(1000.0), px(640.0)))))
+            .unwrap();
+        studio.update(|cx| ["copied", "update", "space", "save"].map(|name| paddock_sample::notices::post(name, cx)));
+        studio.picture(window)?;
+        // The place "Messages", then "Save again" and "Show all" of the last message.
+        studio.click(window, 28.0, 252.0);
+        studio.click(window, 705.0, 379.0);
+        is_as_stored(&format!("messages{end}"), &studio.picture(window)?)?;
+        studio.click(window, 705.0, 415.0);
+        studio
+            .update(|cx| window.update(cx, |_, w, _| w.resize(size(px(420.0), px(560.0)))))
+            .unwrap();
+        is_as_stored(&format!("messages-narrow{end}"), &studio.picture(window)?)?;
+        studio.update(|cx| windows::close("main", cx));
     }
     Ok(())
 }

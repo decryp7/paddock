@@ -18,6 +18,7 @@ enum Place {
     Tables,
     Workbench,
     Dialogs,
+    Notices,
 }
 
 /// The main window.
@@ -53,6 +54,7 @@ impl Main {
             Place::Tables => ("tables", IconName::LayoutDashboard, "Tables"),
             Place::Workbench => ("workbench", IconName::PanelLeft, "Workbench"),
             Place::Dialogs => ("dialogs", IconName::Inbox, "Dialogs"),
+            Place::Notices => ("notices", IconName::Bell, "Messages"),
         };
         let go = cx.listener(move |main, _, _, cx| {
             main.place = place;
@@ -127,12 +129,13 @@ impl Render for Main {
             Place::Tables => self.tables.clone().into_any_element(),
             Place::Workbench => self.workbench.clone().into_any_element(),
             Place::Dialogs => self.dialogs(cx).into_any_element(),
+            Place::Notices => crate::notices::place(cx).into_any_element(),
         };
         // A test finds it by its words.
         let said = self.said.clone();
         Frame::new(NAME)
             .with_menu()
-            .activities([Place::Parts, Place::Tables, Place::Workbench, Place::Dialogs].map(|p| self.place(p, cx)))
+            .activities([Place::Parts, Place::Tables, Place::Workbench, Place::Dialogs, Place::Notices].map(|p| self.place(p, cx)))
             .status(
                 div().debug_selector(move || said.to_string()).child(self.said.clone()),
                 format!("Region {}", Region::get(cx).name()),

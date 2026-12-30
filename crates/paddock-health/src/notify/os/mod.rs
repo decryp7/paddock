@@ -40,7 +40,7 @@ pub use toast::{
 };
 
 use crate::Clock;
-use crate::notify::centre::Notice;
+use crate::notify::centre::{Notice, NoticeId};
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -80,6 +80,9 @@ pub type ClickSink = Arc<dyn Fn(Click) + Send + Sync>;
 pub trait Toaster: Send + Sync {
     /// Shows the toast. Must not block on the user.
     fn show(&self, toast: &OsToast) -> Result<(), ToastError>;
+
+    /// The cause of this message is over: takes its toast away, where the system can. The default leaves it.
+    fn withdraw(&self, _notice: NoticeId, _cause: &str) {}
 
     /// Starts reporting clicks on this app's toasts to `sink` (once, at start-up, before the first toast). The default
     /// reports nothing: the click-through then falls back to "the app got the focus soon after a toast".

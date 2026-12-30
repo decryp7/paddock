@@ -3,7 +3,7 @@
 //! the toast never carries more than the message does, and the OS hands back only the message's id and which button, so
 //! what a click does is read from the centre's message again, never from the OS's payload.
 
-use crate::notify::centre::{MAX_KEY, Notice, NoticeAction, NoticeId};
+use crate::notify::centre::{MAX_KEY, Notice, NoticeAction, NoticeId, one_line};
 use std::collections::HashMap;
 
 /// The longest toast title, in characters (the OSes cut long ones; this keeps them readable).
@@ -125,33 +125,16 @@ impl ActionLabels {
     }
 }
 
-/// `s` as one line of at most `max` characters, with an ellipsis when cut.
-fn bounded(s: &str, max: usize) -> String {
-    let one: String = s
-        .chars()
-        .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| !c.is_control())
-        .collect();
-    let one = one.trim();
-    if one.chars().count() <= max {
-        return one.to_string();
-    }
-    let mut cut: String = one.chars().take(max.saturating_sub(1)).collect();
-    cut.truncate(cut.trim_end().len());
-    cut.push('\u{2026}');
-    cut
-}
-
 /// The toast for a message.
 pub fn toast_for(notice: &Notice, labels: &ActionLabels) -> OsToast {
     let title = if notice.count > 1 {
         format!(
             "{} ({})",
-            bounded(&notice.title, MAX_TOAST_TITLE.saturating_sub(8)),
+            one_line(&notice.title, MAX_TOAST_TITLE.saturating_sub(8)),
             notice.count
         )
     } else {
-        bounded(&notice.title, MAX_TOAST_TITLE)
+        one_line(&notice.title, MAX_TOAST_TITLE)
     };
     let buttons = [Slot::Primary, Slot::Secondary, Slot::Tertiary]
         .into_iter()
@@ -167,7 +150,7 @@ pub fn toast_for(notice: &Notice, labels: &ActionLabels) -> OsToast {
         notice: notice.id,
         cause: notice.cause.clone(),
         title,
-        body: bounded(&notice.body, MAX_TOAST_BODY),
+        body: one_line(&notice.body, MAX_TOAST_BODY),
         buttons,
     }
 }

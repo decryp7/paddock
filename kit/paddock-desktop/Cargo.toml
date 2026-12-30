@@ -14,7 +14,7 @@ doctest = false
 test-reads = []
 
 [features]
-test-support = ["paddock-kit/test-support"]
+test-support = ["paddock-health/test-support", "paddock-kit/test-support"]
 leak-detection = ["test-support", "paddock-kit/leak-detection"]
 
 [dependencies]
@@ -24,6 +24,7 @@ image.workspace = true
 log.workspace = true
 paddock-dialogs.workspace = true
 paddock-env.workspace = true
+paddock-health.workspace = true
 paddock-ipc.workspace = true
 paddock-kit.workspace = true
 paddock-log.workspace = true

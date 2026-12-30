@@ -310,7 +310,7 @@ lengths! {
     /// The sizes of a window's fixed parts.
     Layout {
         "sidebar-width" sidebar_width, "sidebar-collapsed" sidebar_collapsed, "toolbar-height" toolbar_height, "tree-indent" tree_indent,
-        "statusbar-height" statusbar_height, "page-footer-safe" page_footer_safe, "tray-width" tray_width, "tray-max-height" tray_max_height,
+        "statusbar-height" statusbar_height, "page-footer-safe" page_footer_safe, "notice-width" notice_width, "tray-width" tray_width, "tray-max-height" tray_max_height,
         "content-max" content_max, "form-max" form_max, "chart-lane" chart_lane, "hit-min" hit_min, "widget-row" widget_row,
         "widget-grip-clear" widget_grip_clear, "title-bar-height" title_bar_height, "activity-bar-width" activity_bar_width,
     }

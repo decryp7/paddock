@@ -28,6 +28,11 @@ fn kit_open_window(cx: &mut App) {
 }
 
 #[expect(clippy::disallowed_methods, reason = "shows that the ban holds")]
+fn show_system_notification(cx: &App, notification: gpui::SystemNotification) {
+    cx.show_system_notification(notification);
+}
+
+#[expect(clippy::disallowed_methods, reason = "shows that the ban holds")]
 fn application() {
     drop(gpui::application());
 }
@@ -44,3 +49,6 @@ fn current_platform() {
 
 #[expect(clippy::disallowed_types, reason = "shows that the ban holds")]
 fn kit_button(_: gpui::component::button::Button) {}
+
+#[expect(clippy::disallowed_types, reason = "shows that the ban holds")]
+fn kit_notification(_: gpui::component::notification::Notification) {}
