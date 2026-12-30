@@ -1,0 +1,429 @@
+//! Long work in a page, in the list and in the status bar.
+
+use futures::channel::oneshot;
+use gpui::test_support::{Page, start};
+use gpui::theme::{Accent, Look};
+use gpui::{
+    App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Task, TestAppContext, WeakEntity, Window,
+    div, px,
+};
+use paddock_desktop::frame::{Frame, window_options};
+use paddock_desktop::jobs::{self, JobId, JobRegistry, JobSnapshot, Jobs, Kind, List, One, Owner, Status};
+use paddock_desktop::notices::{self, FakeToaster, Program, SharedOsSettings, SystemClock};
+use paddock_desktop::windows;
+use paddock_jobs::{FakeClock, JobContext, JobError, JobState, Phase};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// A window with the status bar, and one job or all of them in its page.
+struct Main {
+    jobs: Entity<Jobs>,
+    status: Entity<Status>,
+    list: Option<Entity<List>>,
+    one: Option<Entity<One>>,
+    drawn: Rc<Cell<u32>>,
+}
+
+impl Render for Main {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.drawn.set(self.drawn.get() + 1);
+        let content = div().size_full().children(self.list.clone()).children(self.one.clone());
+        Frame::new("Test").status("Ready", self.status.clone()).child(content)
+    }
+}
+
+struct Seen {
+    cx: TestAppContext,
+    main: WeakEntity<Main>,
+    page: Rc<Page>,
+    drawn: Rc<Cell<u32>>,
+}
+
+impl Seen {
+    fn new(cx: &TestAppContext, jobs: impl FnOnce(&mut Context<Jobs>) -> Jobs + 'static) -> Self {
+        let made = Rc::new(Cell::new(None));
+        let (main, drawn) = (made.clone(), Rc::<Cell<u32>>::default());
+        let count = drawn.clone();
+        let cx = start(cx, Look::new(Accent::GRAPHITE), |cx| {
+            let program = Program {
+                show: Box::new(|_| {}),
+                actions: Vec::new(),
+                settings: SharedOsSettings::default(),
+                list: None,
+                file: None,
+                clock: Arc::new(SystemClock),
+            };
+            notices::start(program, Arc::<FakeToaster>::default(), cx);
+            drop(windows::show("main", window_options(), cx, move |_, cx| {
+                let main = cx.new(|cx| {
+                    let jobs = cx.new(jobs);
+                    Main {
+                        status: cx.new(|cx| Status::new(&jobs, cx)),
+                        jobs,
+                        list: None,
+                        one: None,
+                        drawn: count,
+                    }
+                });
+                made.set(Some(main.downgrade()));
+                main
+            }));
+        });
+        cx.run_until_parked();
+        let page = Page::new("main", cx.read(|cx| windows::get("main", cx)).unwrap(), &cx);
+        page.resize(900.0, 700.0);
+        cx.update(|cx| windows::to_front("main", cx));
+        cx.run_until_parked();
+        Self {
+            main: main.take().unwrap(),
+            cx,
+            page: Rc::new(page),
+            drawn,
+        }
+    }
+
+    fn change(&mut self, f: impl FnOnce(&mut Main, &mut Context<Main>)) {
+        self.main
+            .update(&mut self.cx, |main, cx| {
+                f(main, cx);
+                cx.notify();
+            })
+            .unwrap();
+        self.cx.run_until_parked();
+    }
+
+    fn with_list(mut self) -> Self {
+        self.change(|main, cx| main.list = Some(cx.new(|cx| List::new(&main.jobs, cx))));
+        self
+    }
+
+    fn jobs(&mut self, f: impl FnOnce(&mut Jobs, &mut Context<Jobs>)) {
+        self.change(|main, cx| main.jobs.update(cx, f));
+    }
+
+    fn after(&self, time: Duration) {
+        self.cx.executor().advance_clock(time);
+        self.cx.run_until_parked();
+    }
+}
+
+/// A program that runs its jobs itself.
+struct Here {
+    seen: Seen,
+    registry: Arc<JobRegistry>,
+    clock: Arc<FakeClock>,
+    again: Rc<Cell<u32>>,
+}
+
+impl Here {
+    fn new(cx: &TestAppContext) -> Self {
+        let (sink, news) = jobs::news();
+        let clock = Arc::new(FakeClock::at_wall_ms(1_798_444_800_000));
+        let registry = Arc::new(JobRegistry::with_clock(sink, clock.clone(), 100));
+        let again = Rc::<Cell<u32>>::default();
+        let (owner, count) = (registry.clone(), again.clone());
+        let seen = Seen::new(cx, move |cx| {
+            let copy = Kind::new("copy")
+                .left("The files that were copied stay.")
+                .again(move |_, _| count.set(count.get() + 1));
+            Jobs::new(owner, [copy], cx).hears(news, cx)
+        });
+        Self {
+            seen,
+            registry,
+            clock,
+            again,
+        }
+    }
+
+    fn begin(&self, title: &str) -> JobContext {
+        let job = self.registry.register("copy", title, Some("3 folders"));
+        job.reporter().start();
+        self.seen.cx.run_until_parked();
+        job
+    }
+
+    fn told(&self) {
+        self.clock.advance_ms(1_000);
+        self.seen.cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn a_job_shows_each_phase_and_stops_in_any(cx: &mut TestAppContext) {
+    let mut app = Here::new(cx);
+    app.seen = app.seen.with_list();
+    let page = app.seen.page.clone();
+    assert!(page.shows("jobs-empty"));
+    let job = app.begin("Copy recordings");
+    assert!(!page.shows("jobs-empty"));
+    assert!(page.shows("Starting, 0 s") && page.shows("job-cancel-1") && !page.shows("job-bar-1"));
+    job.phase(Phase::discovering("find", "Finding files"));
+    job.add(7);
+    app.told();
+    job.add(5);
+    app.told();
+    assert!(page.shows("Finding files, 12 so far, 1 s"), "the count and the time grow");
+    job.phase(Phase::items("copy", "Copying", 40));
+    job.set(10);
+    app.told();
+    job.set(20);
+    app.told();
+    assert!(page.shows("job-bar-1"));
+    // The registry takes it as it comes, the person sees no step back.
+    job.set(3);
+    app.told();
+    job.set(4);
+    app.told();
+    page.click("job-cancel-1");
+    assert!(job.check().is_err(), "the job was told");
+    assert!(page.shows("job-cancel-1"), "it is still at work");
+    drop(job.run(|job| job.check()));
+    app.told();
+    assert!(!page.shows("job-cancel-1"));
+    assert!(page.shows("It stopped at: Copying, 20 of 40. The files that were copied stay."));
+}
+
+#[gpui::test]
+fn a_job_that_failed_says_why_and_begins_again(cx: &mut TestAppContext) {
+    let mut app = Here::new(cx);
+    app.seen = app.seen.with_list();
+    let job = app.begin("Copy recordings");
+    let end: Result<(), _> = job.run(|job| {
+        job.phase(Phase::items("copy", "Copying", 40));
+        Err(JobError::Failed("The disk is full.".into()))
+    });
+    assert!(end.is_err());
+    app.told();
+    let page = &app.seen.page;
+    assert!(page.shows("The disk is full. It stopped at: Copying, 0 of 40."));
+    page.click("job-again-1");
+    assert_eq!(app.again.get(), 1);
+}
+
+#[gpui::test]
+fn time_goes_on_only_while_a_job_runs(cx: &mut TestAppContext) {
+    let mut app = Here::new(cx);
+    app.seen = app.seen.with_list();
+    let job = app.begin("Copy recordings");
+    app.seen.after(Duration::from_secs(3));
+    assert!(app.seen.page.shows("Starting, 3 s"));
+    app.seen.after(Duration::from_secs(7));
+    assert!(app.seen.page.shows("Still working. This step takes longer than usual."));
+    drop(job.run(|_| Ok(())));
+    app.told();
+    let before = app.seen.drawn.get();
+    app.seen.after(Duration::from_secs(5));
+    assert_eq!(app.seen.drawn.get(), before);
+}
+
+#[gpui::test]
+fn a_message_tells_an_end_that_nobody_saw(cx: &mut TestAppContext) {
+    let mut app = Here::new(cx);
+    let done = |app: &Here, title: &str| {
+        let job = app.begin(title);
+        let id = job.id();
+        (id, move || drop(job.run(|_| Ok(()))))
+    };
+    let (_, end) = done(&app, "Copy recordings");
+    end();
+    app.told();
+    let page = app.seen.page.clone();
+    assert!(page.shows("Copy recordings: done"));
+    // The page that began a job shows its end itself.
+    let (id, end) = done(&app, "Copy reports");
+    app.seen
+        .change(|main, cx| main.one = Some(cx.new(|cx| One::new(&main.jobs, id, cx))));
+    end();
+    app.told();
+    assert!(page.shows("job-row-2") && !page.shows("job-row-1") && !page.shows("Copy reports: done"));
+    // Another one is not on that page, and after the person left it neither is this.
+    let (_, end) = done(&app, "Copy notes");
+    end();
+    app.told();
+    assert!(page.shows("Copy notes: done"));
+    let (id, end) = done(&app, "Copy pictures");
+    app.seen
+        .change(|main, cx| main.one = Some(cx.new(|cx| One::new(&main.jobs, id, cx))));
+    app.seen.change(|main, _| main.one = None);
+    end();
+    app.told();
+    assert!(page.shows("Copy pictures: done"));
+    // Whoever cancels knows it.
+    let job = app.begin("Copy music");
+    JobRegistry::cancel(&app.registry, job.id());
+    drop(job.run(|job| job.check()));
+    app.told();
+    assert!(!page.shows("Copy music was stopped, its time was over") && !page.shows("Copy music: done"));
+}
+
+#[gpui::test]
+fn the_status_bar_opens_the_jobs_and_the_keyboard_comes_back(cx: &mut TestAppContext) {
+    let app = Here::new(cx);
+    let page = &app.seen.page;
+    let job = app.begin("Copy recordings");
+    job.phase(Phase::items("copy", "Copying", 4));
+    app.told();
+    assert!(!page.shows("jobs-status-panel"));
+    page.click("jobs-status");
+    assert!(page.shows("jobs-status-panel") && page.shows("job-row-1"));
+    let (panel, button) = (page.bounds("jobs-status-panel").unwrap(), page.bounds("jobs-status").unwrap());
+    assert!(panel.bottom() <= button.top() && panel.right() <= px(900.0));
+    page.press("escape");
+    assert!(!page.shows("jobs-status-panel"));
+    page.press("enter");
+    assert!(page.shows("jobs-status-panel"), "the keyboard is on the button again");
+    // The button closes it, and so does a click beside it.
+    page.click("jobs-status");
+    assert!(!page.shows("jobs-status-panel"));
+    page.click("jobs-status");
+    page.click("window-title");
+    assert!(!page.shows("jobs-status-panel"));
+    // Whoever has the panel open needs no message.
+    page.click("jobs-status");
+    drop(job.run(|_| Ok(())));
+    app.told();
+    assert!(!page.shows("Copy recordings: done"));
+}
+
+#[gpui::test]
+fn the_panel_stays_in_a_narrow_window(cx: &mut TestAppContext) {
+    let app = Here::new(cx);
+    let page = &app.seen.page;
+    page.resize(300.0, 400.0);
+    page.click("jobs-status");
+    let panel = page.bounds("jobs-status-panel").unwrap();
+    assert!(panel.left() >= px(0.0) && panel.right() <= px(300.0), "{panel:?}");
+}
+
+type Answer<T> = oneshot::Sender<Result<T, SharedString>>;
+
+/// Another program that runs the jobs and answers when the test says so.
+#[derive(Clone, Default)]
+struct Agent {
+    lists: Rc<RefCell<Vec<Answer<Vec<JobSnapshot>>>>>,
+    cancels: Rc<RefCell<Vec<Answer<()>>>>,
+}
+
+fn answer<T: Send + 'static>(to: &RefCell<Vec<Answer<T>>>, cx: &App) -> Task<Result<T, SharedString>> {
+    let (tell, told) = oneshot::channel();
+    to.borrow_mut().push(tell);
+    cx.background_spawn(async move { told.await.unwrap_or_else(|_| Err("The agent went away.".into())) })
+}
+
+impl Owner for Agent {
+    fn jobs(&self, cx: &mut App) -> Task<Result<Vec<JobSnapshot>, SharedString>> {
+        answer(&self.lists, cx)
+    }
+
+    fn cancel(&self, _: JobId, cx: &mut App) -> Task<Result<(), SharedString>> {
+        answer(&self.cancels, cx)
+    }
+}
+
+impl Agent {
+    fn lists(&self, answer: Result<Vec<JobSnapshot>, &str>, seen: &Seen) {
+        let tell = self.lists.borrow_mut().remove(0);
+        tell.send(answer.map_err(|why| why.to_owned().into())).unwrap();
+        seen.cx.run_until_parked();
+    }
+}
+
+/// Jobs as a registry tells them, the first news first.
+fn told(title: &str, run: impl FnOnce(&JobContext)) -> Vec<JobSnapshot> {
+    #[derive(Default)]
+    struct All(std::sync::Mutex<Vec<JobSnapshot>>);
+    impl jobs::EventSink for All {
+        fn emit(&self, job: &JobSnapshot) {
+            self.0.lock().unwrap().push(job.clone());
+        }
+    }
+    let all = Arc::new(All::default());
+    let job = JobRegistry::with_clock(all.clone(), Arc::new(FakeClock::at_wall_ms(0)), 0).register("copy", title, None);
+    job.reporter().start();
+    run(&job);
+    drop(job);
+    std::mem::take(&mut all.0.lock().unwrap())
+}
+
+#[gpui::test]
+fn no_answer_is_not_an_empty_list(cx: &mut TestAppContext) {
+    let agent = Agent::default();
+    let owner = agent.clone();
+    let mut seen = Seen::new(cx, move |cx| Jobs::new(owner, [], cx)).with_list();
+    let page = seen.page.clone();
+    assert!(page.shows("jobs-waiting") && !page.shows("jobs-empty"));
+    agent.lists(Err("The agent does not answer."), &seen);
+    assert!(page.shows("jobs-missing") && !page.shows("jobs-empty"));
+    assert!(page.shows("The jobs are not known") && !page.shows("No jobs"));
+    page.click("jobs-ask");
+    assert!(page.shows("jobs-waiting"));
+    agent.lists(Err("The agent does not answer."), &seen);
+    // News of a job says that somebody is there again: the list is asked for once.
+    let news = told("Copy recordings", |_| {});
+    seen.jobs(|jobs, cx| jobs.hear(news, cx));
+    assert!(page.shows("job-row-1"));
+    assert_eq!(agent.lists.borrow().len(), 1);
+    let mut other = told("Copy reports", |_| {}).pop().unwrap();
+    other.id = JobId(2);
+    agent.lists(Ok(vec![other]), &seen);
+    assert!(page.shows("job-row-1") && page.shows("job-row-2") && !page.shows("jobs-missing"));
+}
+
+#[gpui::test]
+fn a_cancel_that_did_not_arrive_can_be_pressed_again(cx: &mut TestAppContext) {
+    let agent = Agent::default();
+    let owner = agent.clone();
+    let seen = Seen::new(cx, move |cx| Jobs::new(owner, [], cx)).with_list();
+    agent.lists(Ok(told("Copy recordings", |_| {})), &seen);
+    let page = &seen.page;
+    page.click("job-cancel-1").click("job-cancel-1");
+    assert_eq!(agent.cancels.borrow().len(), 1, "once is enough");
+    let tell = agent.cancels.borrow_mut().remove(0);
+    tell.send(Err("The agent went away.".into())).unwrap();
+    seen.cx.run_until_parked();
+    assert!(page.shows("The job could not be told to stop: The agent went away."));
+    page.click("job-cancel-1");
+    assert_eq!(agent.cancels.borrow().len(), 1);
+}
+
+#[gpui::test]
+fn an_agent_that_began_anew_has_other_jobs(cx: &mut TestAppContext) {
+    let agent = Agent::default();
+    let owner = agent.clone();
+    let mut seen = Seen::new(cx, move |cx| Jobs::new(owner, [], cx)).with_list();
+    agent.lists(
+        Ok(told("Copy recordings", |job| job.phase(Phase::items("copy", "Copying", 4)))),
+        &seen,
+    );
+    // Its numbers begin at the start, so this is older news of the same job without that.
+    seen.jobs(Jobs::begin_anew);
+    assert!(!seen.page.shows("job-row-1"));
+    let news = told("Copy reports", |_| {}).remove(0);
+    assert!(matches!(news.state, JobState::Queued));
+    agent.lists(Ok(vec![news]), &seen);
+    assert!(seen.page.shows("Waiting for its turn"));
+}
+
+#[gpui::test]
+fn only_the_newest_jobs_that_ended_are_kept(cx: &mut TestAppContext) {
+    let agent = Agent::default();
+    let owner = agent.clone();
+    let seen = Seen::new(cx, move |cx| Jobs::new(owner, [], cx)).with_list();
+    let runs = told("Copy recordings", |_| {}).pop().unwrap();
+    let ended = told("Copy recordings", |job| drop(job.run(|_| Ok(())))).pop().unwrap();
+    let mut all = vec![runs];
+    all.extend((2..=60).map(|id| JobSnapshot {
+        id: JobId(id),
+        ..ended.clone()
+    }));
+    agent.lists(Ok(all), &seen);
+    let page = &seen.page;
+    assert!(page.shows("job-row-1"), "one that runs is never dropped");
+    // 2 to 60 ended: the newest 50 are 11 to 60.
+    let count = (1..=60).filter(|id| seen.page.bounds(&format!("job-row-{id}")).is_some()).count();
+    assert_eq!(count, 51);
+    assert!(page.bounds("job-row-10").is_none() && page.bounds("job-row-11").is_some());
+}

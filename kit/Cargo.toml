@@ -17,6 +17,7 @@ paddock-kit = { path = "paddock-kit" }
 paddock-env = { path = "../crates/paddock-env" }
 paddock-testkit = { path = "../crates/paddock-testkit" }
 paddock-ipc = { path = "../crates/paddock-ipc" }
+paddock-jobs = { path = "../crates/paddock-jobs" }
 paddock-log = { path = "../crates/paddock-log" }
 paddock-startup = { path = "../crates/paddock-startup", features = ["os-probe"] }
 paddock-proc = { path = "../crates/paddock-proc" }

@@ -8,6 +8,8 @@ mod app;
 mod dialogs;
 mod dock;
 mod frame;
+mod health;
+mod jobs;
 mod layout;
 mod menus;
 mod notices;

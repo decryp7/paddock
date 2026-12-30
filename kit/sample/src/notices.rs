@@ -1,10 +1,12 @@
 //! The place with the messages: one button for each kind of message.
 
 use crate::card::{card, column, row, text};
+use crate::health::Work;
 use crate::shell::ShowPast;
 use gpui::button::{Button, Kind};
 use gpui::theme::Theme;
 use gpui::{App, IntoElement, ParentElement, SharedString, Styled};
+use paddock_desktop::health;
 use paddock_desktop::notices::{
     self, Action, NewNotice, NoticeAction, NoticeScope, NoticeSeverity, Program, SharedOsSettings, SystemClock, Toaster,
 };
@@ -16,7 +18,9 @@ const REASON: &str = "The folder \"reports\" is on a disk that is not connected.
 
 /// Begins to show messages; `toaster` shows those of the system.
 pub(crate) fn start(toaster: Arc<dyn Toaster>, cx: &mut App) {
-    notices::start(program(), toaster, cx);
+    let mut program = program();
+    program.actions.extend(health::actions(&Work::get(cx).health));
+    notices::start(program, toaster, cx);
 }
 
 /// What the messages need from this program.

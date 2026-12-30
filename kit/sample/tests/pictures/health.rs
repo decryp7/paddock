@@ -1,0 +1,192 @@
+//! The parts of the program and the long work, in every state.
+
+use crate::{is_as_stored, looks};
+use gpui::test_support::pictures::{NotMeasured, Studio};
+use gpui::theme::{Contrast, Scheme};
+use gpui::{App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Task, Window, div, px, size};
+use jiff::tz::TimeZone;
+use paddock_desktop::frame::Frame;
+use paddock_desktop::health::{self, Cause, Health, RepairAction, ServiceHealth, ServiceState, Snapshot};
+use paddock_desktop::jobs::{self, JobId, JobSnapshot, Jobs};
+use paddock_desktop::notices::{self, FakeClock, FakeToaster};
+use paddock_jobs::{CancelReason, JobKind, JobState, Phase, PhaseProgress};
+use paddock_sample::health::{Parts, kind};
+use std::sync::Arc;
+
+type Answer<T> = Result<T, SharedString>;
+
+struct Fixed<T>(Answer<T>);
+
+impl health::Owner for Fixed<Snapshot> {
+    fn ask(&self, _: &mut App) -> Task<Answer<Snapshot>> {
+        Task::ready(self.0.clone())
+    }
+
+    fn repair(&self, _: &str, _: &mut App) -> Task<Answer<Snapshot>> {
+        Task::ready(Err("The agent is busy with an update.".into()))
+    }
+}
+
+impl jobs::Owner for Fixed<Vec<JobSnapshot>> {
+    fn jobs(&self, _: &mut App) -> Task<Answer<Vec<JobSnapshot>>> {
+        Task::ready(self.0.clone())
+    }
+
+    fn cancel(&self, _: JobId, _: &mut App) -> Task<Answer<()>> {
+        Task::ready(Ok(()))
+    }
+}
+
+fn parts() -> Snapshot {
+    let part = |service: &str, label: &str, state, cause: Option<Cause>, repair| ServiceHealth {
+        service: service.into(),
+        label: label.into(),
+        state,
+        cause,
+        repair,
+    };
+    let quit = Cause::new("The log store stopped unexpectedly.").hint("Your log files are not touched. Start it again.");
+    let full = Cause::new("The index has no memory left.").hint("A search takes longer until it has more.");
+    let broken = Cause::new("The converter failed three times and was switched off.").hint("Allow it again after an update.");
+    Snapshot {
+        revision: 1,
+        services: vec![
+            part("agent", "the agent", ServiceState::Ok, None, None),
+            part(
+                "store",
+                "the log store",
+                ServiceState::Down,
+                Some(quit.detail("exit code 9, signal none, after 4 h 12 min")),
+                Some(RepairAction::Restart),
+            ),
+            part(
+                "index",
+                "the index",
+                ServiceState::Degraded,
+                Some(full.settings("memory")),
+                Some(RepairAction::OpenSettings),
+            ),
+            part(
+                "convert",
+                "the converter",
+                ServiceState::Quarantined,
+                Some(broken),
+                Some(RepairAction::LiftQuarantine),
+            ),
+            part(
+                "helper",
+                "the helper",
+                ServiceState::Repairing,
+                Some(Cause::new("The helper is too old.")),
+                Some(RepairAction::Install),
+            ),
+            part("tray", "the tray", ServiceState::Starting, None, None),
+        ],
+    }
+}
+
+fn work() -> Vec<JobSnapshot> {
+    let at = |phase, done| JobState::Running {
+        phase: Some(PhaseProgress { phase, done }),
+    };
+    let copying = |done| at(Phase::items("copy", "Copying", 40), done);
+    let job = |id, title: &str, state| JobSnapshot {
+        id: JobId(id),
+        kind: JobKind::new("copy"),
+        title: title.into(),
+        subject: None,
+        state,
+        seq: 1,
+        elapsed_ms: 72_000,
+        eta_ms: None,
+        cancellable: true,
+        not_cancellable_reason: None,
+    };
+    let user = JobState::Cancelled {
+        reason: CancelReason::User,
+    };
+    let full = JobState::Failed {
+        message: "The disk \"Archive\" is full. Make room and try again.".into(),
+        limit: None,
+    };
+    vec![
+        JobSnapshot {
+            subject: Some("From Studio to Archive".into()),
+            eta_ms: Some(110_000),
+            ..job(1, "Copy recordings", copying(16))
+        },
+        job(2, "Read logs", at(Phase::discovering("find", "Finding files"), 1240)),
+        JobSnapshot {
+            cancellable: false,
+            not_cancellable_reason: Some("The index is being written".into()),
+            ..job(3, "Build the index", at(Phase::items("index", "Writing the index", 5), 4))
+        },
+        job(4, "Export report", JobState::Queued),
+        job(5, "Copy music", JobState::Done),
+        job(6, "Copy pictures", full),
+        job(7, "Copy notes", user),
+    ]
+}
+
+/// The place in a frame with both parts of the status bar.
+struct Place {
+    parts: Entity<Parts>,
+    faults: Entity<health::Status>,
+    jobs: Entity<jobs::Status>,
+}
+
+impl Render for Place {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let status = div().flex().gap(px(8.0)).child(self.faults.clone()).child(self.jobs.clone());
+        Frame::new("Test").status("Ready", status).child(self.parts.clone())
+    }
+}
+
+fn place(health: Answer<Snapshot>, work: Answer<Vec<JobSnapshot>>, cx: &mut App) -> Entity<Place> {
+    let clock = Arc::new(FakeClock::at_wall_ms(1_798_444_800_000));
+    let program = health::Program {
+        settings: Some(std::rc::Rc::new(|_, _| {})),
+        clock: clock.clone(),
+        ..health::Program::default()
+    };
+    let list = notices::Program {
+        clock,
+        ..paddock_sample::notices::program()
+    };
+    notices::start(list, Arc::<FakeToaster>::default(), cx);
+    let health = cx.new(|cx| Health::new(Fixed(health), program, cx));
+    let jobs = cx.new(|cx| Jobs::new(Fixed(work), [kind()], cx));
+    let list = cx.new(|cx| health::List::new(&health, cx).in_zone(TimeZone::UTC));
+    cx.new(|cx| Place {
+        parts: cx.new(|cx| Parts::new(list, &jobs, cx)),
+        faults: cx.new(|cx| health::Status::new(&health, cx)),
+        jobs: cx.new(|cx| jobs::Status::new(&jobs, cx)),
+    })
+}
+
+pub fn health_and_jobs_look_as_stored() -> Result<(), NotMeasured> {
+    for (end, look) in looks() {
+        let mut studio = Studio::new(look, gpui::assets::Assets);
+        let window = studio.open(1100.0, 820.0, |_, cx| place(Ok(parts()), Ok(work()), cx));
+        is_as_stored(&format!("health{end}"), &studio.picture(window)?)?;
+        if look.contrast == Contrast::More {
+            continue;
+        }
+        // The jobs in the status bar, open.
+        studio.click(window, 1000.0, 806.0);
+        is_as_stored(&format!("health-jobs{end}"), &studio.picture(window)?)?;
+        if look.scheme == Scheme::Dark {
+            studio
+                .update(|cx| window.update(cx, |_, w, _| w.resize(size(px(420.0), px(820.0)))))
+                .unwrap();
+            is_as_stored("health-narrow", &studio.picture(window)?)?;
+        }
+        studio.update(|cx| paddock_desktop::windows::close_window(window, cx));
+        let window = studio.open(900.0, 420.0, |_, cx| {
+            let why = SharedString::from("The agent does not answer.");
+            place(Err(why.clone()), Err(why), cx)
+        });
+        is_as_stored(&format!("health-missing{end}"), &studio.picture(window)?)?;
+    }
+    Ok(())
+}

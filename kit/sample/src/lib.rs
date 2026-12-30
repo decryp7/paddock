@@ -7,6 +7,7 @@ pub mod about;
 mod card;
 mod charts;
 mod commands;
+pub mod health;
 mod icons;
 pub mod notices;
 mod opened;

@@ -1,6 +1,7 @@
 //! The main window: its frame, its places and the dialogs that it asks with.
 
 use crate::card::{card, column, row, text};
+use crate::health::{Parts, Work};
 use crate::icons::Icons;
 use crate::opened::Opened;
 use crate::{Charts, NAME, Page, Tables, Workbench};
@@ -14,6 +15,7 @@ use paddock_desktop::dialogs::{Choice, Question, ask, form};
 use paddock_desktop::frame::{Activity, Frame};
 use paddock_desktop::notices::List;
 use paddock_desktop::save::save;
+use paddock_desktop::{health, jobs};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -24,6 +26,7 @@ enum Place {
     Notices,
     Past,
     Charts,
+    Health,
     Icons,
 }
 
@@ -41,6 +44,10 @@ pub struct Main {
     icons: Entity<Icons>,
     /// The past messages, while the person looks at them.
     past: Option<Entity<List>>,
+    /// The parts of the program and its work, while the person looks at them.
+    parts: Option<Entity<Parts>>,
+    faults: Entity<health::Status>,
+    jobs: Entity<jobs::Status>,
     place: Place,
     /// What the last dialog came to.
     said: SharedString,
@@ -55,6 +62,7 @@ impl Main {
         })
         .detach();
         cx.observe_global::<ShowPast>(Self::show_past).detach();
+        let work = Work::get(cx);
         Self {
             page: cx.new(|cx| Page::new(window, cx)),
             tables: cx.new(Tables::new),
@@ -62,6 +70,9 @@ impl Main {
             charts: cx.new(Charts::new),
             icons: cx.new(|_| Icons::default()),
             past: None,
+            parts: None,
+            faults: cx.new(|cx| health::Status::new(&work.health, cx)),
+            jobs: cx.new(|cx| jobs::Status::new(&work.jobs, cx)),
             place: Place::Parts,
             said: Opened::text(cx),
         }
@@ -77,6 +88,7 @@ impl Main {
     fn go(&mut self, place: Place, cx: &mut Context<Self>) {
         self.place = place;
         self.past = (place == Place::Past).then(|| cx.new(List::new));
+        self.parts = (place == Place::Health).then(|| cx.new(Parts::of_this));
         cx.notify();
     }
 
@@ -89,6 +101,7 @@ impl Main {
             Place::Notices => ("notices", IconName::Bell, "Messages"),
             Place::Past => ("past", IconName::BookOpen, "Past messages"),
             Place::Charts => ("charts", IconName::ChartPie, "Charts"),
+            Place::Health => ("health-place", IconName::Heart, "Health and jobs"),
             Place::Icons => ("icons", IconName::PanelBottom, "Icons"),
         };
         let go = cx.listener(move |main, _, _, cx| main.go(place, cx));
@@ -180,6 +193,7 @@ impl Render for Main {
                 .children(self.past.clone())
                 .into_any_element(),
             Place::Charts => self.charts.clone().into_any_element(),
+            Place::Health => div().size_full().children(self.parts.clone()).into_any_element(),
             Place::Icons => self.icons.clone().into_any_element(),
         };
         // A test finds it by its words.
@@ -195,13 +209,17 @@ impl Render for Main {
                     Place::Notices,
                     Place::Past,
                     Place::Charts,
+                    Place::Health,
                     Place::Icons,
                 ]
                 .map(|p| self.place(p, cx)),
             )
             .status(
                 div().debug_selector(move || said.to_string()).child(self.said.clone()),
-                format!("Region {}", Region::get(cx).name()),
+                row(Theme::get(cx).space.s2)
+                    .child(self.faults.clone())
+                    .child(self.jobs.clone())
+                    .child(format!("Region {}", Region::get(cx).name())),
             )
             .child(content)
     }
