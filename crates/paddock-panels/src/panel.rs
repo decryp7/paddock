@@ -6,6 +6,7 @@
 //! The webview is never trusted: every id reaching Rust goes through [`Panel::parse`] once, and the rest of the crate
 //! works with the typed value.
 
+use paddock_window::close::clean_title;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use std::fmt;
 
@@ -131,9 +132,24 @@ pub fn popout_url(route: &str, panel: &Panel, host: &str, label: &str) -> String
     format!("{route}{join}panel={enc}&host={host}&label={label}")
 }
 
+/// The title of a panel's own window: "<title> - <host title>", or the panel's title alone while the host has none.
+pub fn window_title(title: &str, host_title: &str) -> String {
+    if host_title.is_empty() {
+        title.to_string()
+    } else {
+        clean_title(&format!("{title} - {host_title}"), title)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_title_names_the_host() {
+        assert_eq!(window_title("Log", ""), "Log");
+        assert_eq!(window_title("Log", "Incident 7"), "Log - Incident 7");
+    }
 
     #[test]
     fn a_view_is_a_namespaced_id() {
