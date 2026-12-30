@@ -25,10 +25,10 @@
 //! `updates_cancel`), and every change is an [`UpdateStatus`] on [`STATUS_EVENT`].
 
 mod native;
+#[cfg(all(windows, feature = "install"))]
+pub use crate::{ShellElevator, is_administrator};
 #[cfg(feature = "install")]
 pub use native::PluginInstaller;
-#[cfg(all(windows, feature = "install"))]
-pub use native::{ShellElevator, is_administrator};
 
 #[cfg(doc)]
 use crate::UpdatePhase;

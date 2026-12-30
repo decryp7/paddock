@@ -19,7 +19,7 @@ test-support = []
 tauri = ["dep:tauri", "paddock-commands/tauri", "paddock-jobs/tauri", "paddock-download/tauri", "paddock-download/http"]
 # The installer over `tauri-plugin-updater` (`paddock_updater::tauri::PluginInstaller`): the plugin verifies the signature
 # again and installs the platform's package. The app registers the plugin.
-install = ["tauri", "dep:tauri-plugin-updater", "dep:windows-sys"]
+install = ["tauri", "dep:tauri-plugin-updater"]
 
 [dependencies]
 # The one constructor of a program's Command (no console window; counted for budget tests, paddock_env::starts).
@@ -44,10 +44,10 @@ log = { version = "0.4", features = ["kv", "std"] }
 tauri-plugin-updater = { version = "2.14", optional = true, default-features = false, features = ["rustls-tls"] }
 paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
 
-# The per-machine hand-off's native glue (`tauri::native`, feature `install`): ShellExecuteExW with the verb `runas`, and the
+# The per-machine hand-off's native glue (`native`): ShellExecuteExW with the verb `runas`, and the
 # administrator check (ADR 0053 section 4.1).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", optional = true, features = [
+windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_Threading",

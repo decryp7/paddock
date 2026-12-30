@@ -4,7 +4,7 @@
 //!
 //! The core is pure: the elevated start, the check of the downloaded file's path, the sentences of `paddock-setup`'s exit codes
 //! and the installer lock are ports ([`Elevator`], [`SetupContract`], [`InstallerLock`]). The adapter's Windows implementation
-//! of the first is `tauri::native::ShellElevator`; the app supplies the other two from `paddock-setup`, which depends on this
+//! of the first is `crate::ShellElevator`; the app supplies the other two from `paddock-setup`, which depends on this
 //! crate (for the signature check) and so cannot be used here.
 
 use crate::error::UpdateError;

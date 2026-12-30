@@ -40,6 +40,8 @@ pub mod about;
 pub mod error;
 pub mod install;
 pub mod manifest;
+#[cfg(windows)]
+mod native;
 pub mod notes;
 pub mod record;
 pub mod signature;
@@ -54,6 +56,8 @@ pub use install::{
     InstallScope, InstallerLock, SetupContract,
 };
 pub use manifest::{Manifest, Platform, Target};
+#[cfg(windows)]
+pub use native::{ShellElevator, is_administrator};
 pub use notes::{NotesGroup, ReleaseNotes, WhatsNew, WhatsNewDecision};
 pub use record::{Handoff, Record, RecordStore};
 pub use signature::UpdateKey;
