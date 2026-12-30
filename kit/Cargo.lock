@@ -5419,6 +5419,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "paddock-dialogs",
  "paddock-kit",
+ "paddock-menu",
  "raw-window-handle",
  "windows-sys 0.61.2",
 ]
@@ -5494,11 +5495,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "paddock-menu"
+version = "0.2.0"
+dependencies = [
+ "paddock-commands",
+ "paddock-workspace-hack",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "paddock-sample"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "jiff 0.2.46",
+ "log",
  "paddock-desktop",
  "paddock-kit",
  "paddock-testkit",

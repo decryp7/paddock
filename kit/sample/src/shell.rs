@@ -115,6 +115,7 @@ impl Render for Main {
         // A test finds it by its words.
         let said = self.said.clone();
         Frame::new(NAME)
+            .with_menu()
             .activities([Place::Parts, Place::Dialogs].map(|p| self.place(p, cx)))
             .status(
                 div().debug_selector(move || said.to_string()).child(self.said.clone()),

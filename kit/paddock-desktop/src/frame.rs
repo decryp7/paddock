@@ -2,7 +2,7 @@
 //!
 //! The frame also lays the shield over a window that waits for a dialog, so no window can forget it.
 
-use crate::dialogs;
+use crate::{dialogs, menus};
 use gpui::button::{focus_ring, own_focus};
 use gpui::component::tooltip::Tooltip;
 use gpui::component::{Icon, IconName, TitleBar};
@@ -92,6 +92,7 @@ impl Activity {
 pub struct Frame {
     title: SharedString,
     controls: bool,
+    menu: bool,
     title_end: Vec<AnyElement>,
     activities: Vec<Activity>,
     status: Option<(AnyElement, AnyElement)>,
@@ -104,6 +105,7 @@ impl Frame {
         Self {
             title: title.into(),
             controls: true,
+            menu: false,
             title_end: Vec::new(),
             activities: Vec::new(),
             status: None,
@@ -114,6 +116,12 @@ impl Frame {
     /// Without the buttons that minimise, enlarge and close, on Windows and Linux: a dialog has buttons that answer.
     pub(crate) fn without_controls(mut self) -> Self {
         self.controls = false;
+        self
+    }
+
+    /// With the program's menu bar ([`crate::menus`]) in the title bar. On macOS it stands at the top of the screen already.
+    pub fn with_menu(mut self) -> Self {
+        self.menu = true;
         self
     }
 
@@ -144,6 +152,7 @@ impl ParentElement for Frame {
 
 impl RenderOnce for Frame {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let menu = (self.menu && !cfg!(target_os = "macos")).then(|| menus::bar(window, cx)).flatten();
         let shield = dialogs::shield(window, cx);
         let activities: Vec<_> = self.activities.into_iter().map(|a| a.render(window, cx)).collect();
         let t = Theme::get(cx);
@@ -151,7 +160,8 @@ impl RenderOnce for Frame {
         // The room beside the title is shared out so that the title stands in the middle of the window. A long title first takes the free
         // room on its left, then loses its end.
         let right = if self.controls { CONTROLS } else { px(0.0) };
-        let start = div().flex_grow(1.0).flex_shrink(1.0).flex_basis(right).min_w(BEFORE_TITLE);
+        let start = div().flex_grow(1.0).flex_shrink(1.0).flex_basis(right).min_w(BEFORE_TITLE).h_full();
+        let start = start.children(menu.map(|menu| div().size_full().pl(BEFORE_TITLE).child(menu)));
         let end = div().flex_grow(1.0).flex_basis(px(0.0)).flex().justify_end().child(
             div()
                 .flex()

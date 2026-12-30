@@ -1,6 +1,6 @@
 [package]
 name = "paddock-desktop"
-description = "What a desktop program made with paddock-kit needs around its content: windows, their frame, dialogs and the displays they are on."
+description = "What a desktop program made with paddock-kit needs around its content: windows, their frame, menus, dialogs and the displays they are on."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -19,6 +19,7 @@ futures.workspace = true
 log.workspace = true
 paddock-dialogs.workspace = true
 paddock-kit.workspace = true
+paddock-menu.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true

@@ -253,6 +253,12 @@ fn most_height(top: f64, monitor: Option<Monitor>) -> Pixels {
     px(most as f32)
 }
 
+/// Whether this is a dialog, or a window that waits for one. The person has a question to answer then.
+pub(crate) fn asks(window: AnyWindowHandle, cx: &App) -> bool {
+    let is_dialog = |w: &Waiting| w.0.values().any(|dialog| *dialog == Some(window));
+    blocking(window.window_id(), cx).is_some() || cx.try_global::<Waiting>().is_some_and(is_dialog)
+}
+
 /// Brings the dialog that `window` waits for to the front. False when it waits for none.
 fn focus_blocking(window: WindowId, cx: &mut App) -> bool {
     let Some(dialog) = blocking(window, cx) else { return false };

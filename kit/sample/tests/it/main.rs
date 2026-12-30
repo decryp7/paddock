@@ -38,6 +38,19 @@ fn the_sample_changes_its_look(cx: &mut TestAppContext) {
 }
 
 #[gpui::test(iterations = 20)]
+fn the_keys_change_the_look_and_close_the_window(cx: &mut TestAppContext) {
+    let main = started(cx);
+    let scheme = || cx.read(|cx| Theme::get(cx).look.scheme);
+    cx.update(|cx| main.window().update(cx, |_, w, _| w.activate_window())).unwrap();
+    main.press("secondary-shift-d");
+    assert_eq!(scheme(), Scheme::Light);
+    main.press("secondary-shift-d");
+    assert_eq!(scheme(), Scheme::Dark);
+    main.press("secondary-w");
+    assert_eq!(cx.windows().len(), 0);
+}
+
+#[gpui::test(iterations = 20)]
 fn the_sample_asks_and_says_what_came_of_it(cx: &mut TestAppContext) {
     let main = started(cx);
     let dialog = |button: &str| {

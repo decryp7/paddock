@@ -1,0 +1,152 @@
+use gpui::component::input::{Input, InputState};
+use gpui::test_support::{Page, start};
+use gpui::theme::{Accent, Look};
+use gpui::{
+    AppContext, Context, Entity, IntoElement, OwnedMenu, OwnedMenuItem, ParentElement, Render, Styled, TestAppContext, Window, div,
+};
+use paddock_desktop::dialogs::{self, Choice, Question};
+use paddock_desktop::frame::{Frame, window_options};
+use paddock_desktop::menus::{self, Command, Entry, Menu, Refused};
+use paddock_desktop::windows;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+struct Main(Entity<InputState>);
+
+impl Render for Main {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bar = div().h_8().w_full().children(menus::bar(window, cx));
+        Frame::new("Main").child(bar).child(Input::new(&self.0))
+    }
+}
+
+/// What ran, in order.
+type Ran = Rc<RefCell<Vec<&'static str>>>;
+
+fn command(id: &'static str, ran: &Ran) -> Command {
+    let ran = ran.clone();
+    Command::new(id, id, move |_| ran.borrow_mut().push(id))
+}
+
+fn program(cx: &TestAppContext) -> (TestAppContext, Page, Ran) {
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+    let show = |window: &mut Window, cx: &mut gpui::App| {
+        let field = cx.new(|cx| InputState::new(window, cx));
+        cx.new(|_| Main(field))
+    };
+    cx.update(|cx| drop(windows::show("main", window_options(), cx, show)));
+    cx.run_until_parked();
+    let main = Page::new("main window", cx.read(|cx| windows::get("main", cx)).unwrap(), &cx);
+    cx.update(|cx| main.window().update(cx, |_, w, _| w.activate_window())).unwrap();
+    (cx, main, Ran::default())
+}
+
+fn set(cx: &TestAppContext, commands: impl IntoIterator<Item = Command>) -> Result<(), Refused> {
+    let file = Menu::new("file", "File", commands.into_iter().map(Entry::from));
+    cx.update(|cx| menus::set("Sample", vec![file], cx))
+}
+
+fn taken(ran: &Ran) -> Vec<&'static str> {
+    ran.borrow_mut().drain(..).collect()
+}
+
+#[gpui::test(iterations = 20)]
+fn a_command_runs_from_its_keys_and_from_the_menu(cx: &mut TestAppContext) {
+    let (cx, main, ran) = program(cx);
+    set(&cx, [command("open", &ran).keys("Mod+Shift+O"), command("close", &ran)]).unwrap();
+    main.press("secondary-shift-o");
+    assert_eq!(taken(&ran), ["open"]);
+    main.click("File");
+    main.click("close");
+    assert_eq!(taken(&ran), ["close"]);
+}
+
+#[gpui::test]
+fn a_command_that_is_off_or_changed_runs_no_longer(cx: &mut TestAppContext) {
+    let (cx, main, ran) = program(cx);
+    set(&cx, [command("open", &ran).keys("Mod+O")]).unwrap();
+    main.press("secondary-o");
+    assert_eq!(taken(&ran), ["open"]);
+    set(&cx, [command("open", &ran).keys("Mod+O").off(true)]).unwrap();
+    main.press("secondary-o");
+    assert_eq!(taken(&ran), [""; 0]);
+    // Its keys go to another one, and back.
+    set(&cx, [command("open", &ran).keys("Mod+P"), command("other", &ran).keys("Mod+O")]).unwrap();
+    main.press("secondary-o secondary-p");
+    assert_eq!(taken(&ran), ["other", "open"]);
+    set(&cx, [command("open", &ran).keys("Mod+P")]).unwrap();
+    main.press("secondary-o secondary-p");
+    assert_eq!(taken(&ran), ["open"]);
+}
+
+#[gpui::test]
+fn no_command_runs_while_a_question_is_open(cx: &mut TestAppContext) {
+    let (cx, main, ran) = program(cx);
+    set(&cx, [command("open", &ran).keys("Mod+O")]).unwrap();
+    let question = Question {
+        title: "Close?".into(),
+        message: "It is not saved.".into(),
+        choices: vec![Choice::new("save", "Save file")],
+    };
+    let answer = cx.update(|cx| dialogs::ask(main.window(), question, cx));
+    cx.run_until_parked();
+    let dialog = cx.read(|cx| dialogs::blocking(main.window().window_id(), cx)).unwrap();
+    let dialog = Page::new("dialog", dialog, &cx);
+    cx.update(|cx| dialog.window().update(cx, |_, w, _| w.activate_window())).unwrap();
+    dialog.press("secondary-o");
+    assert_eq!(taken(&ran), [""; 0]);
+    dialog.press("escape");
+    drop(answer);
+    main.press("secondary-o");
+    assert_eq!(taken(&ran), ["open"]);
+}
+
+#[gpui::test]
+fn wrong_menus_are_refused_and_the_old_ones_stay(cx: &mut TestAppContext) {
+    let (cx, main, ran) = program(cx);
+    set(&cx, [command("open", &ran).keys("Mod+O")]).unwrap();
+    let keys = |keys: &str| set(&cx, [command("new", &ran).keys(keys)]);
+    assert_eq!(keys("Mod+Nothing"), Err(Refused::Keys("new".into(), "Mod+Nothing".into())));
+    let same = set(&cx, [command("b", &ran).keys("Mod+S"), command("a", &ran).keys("mod+s")]);
+    assert_eq!(same, Err(Refused::SameKeys("a".into(), "b".into())));
+    let twice = set(&cx, [command("a", &ran), command("a", &ran)]);
+    assert!(matches!(twice, Err(Refused::Menus(_))), "{twice:?}");
+    main.press("secondary-o");
+    assert_eq!(taken(&ran), ["open"]);
+}
+
+fn names(menu: &OwnedMenu) -> Vec<&str> {
+    let name = |item: &OwnedMenuItem| match item {
+        OwnedMenuItem::Separator => "-",
+        OwnedMenuItem::Submenu(menu) => menu.name.as_str().to_owned().leak(),
+        OwnedMenuItem::SystemMenu(menu) => menu.name.as_str().to_owned().leak(),
+        OwnedMenuItem::Action { name, .. } => name.clone().leak(),
+    };
+    menu.items.iter().map(name).collect()
+}
+
+#[gpui::test]
+fn the_menu_bar_has_the_items_of_macos(cx: &mut TestAppContext) {
+    let (cx, _, ran) = program(cx);
+    let app = [Command::quit("Quit Sample", |_| {}), command("about", &ran)].map(Entry::from);
+    let file = [Entry::from(command("open", &ran).checked(true)), Entry::Separator];
+    let menus = vec![Menu::new("app", "Sample", app), Menu::new("file", "File", file)];
+    cx.update(|cx| menus::set("Sample", menus, cx)).unwrap();
+    let bar = cx.read(|cx| cx.get_menus()).unwrap();
+    assert_eq!(
+        bar.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+        ["Sample", "File", "Edit", "Window"]
+    );
+    let own = ["about", "-", "Services", "-", "Hide", "Hide Others", "Show All", "-", "Quit Sample"];
+    assert_eq!(names(&bar[0]), own);
+    assert_eq!(names(&bar[1]), ["open", "-"]);
+    assert!(matches!(
+        &bar[1].items[0],
+        OwnedMenuItem::Action {
+            checked: true,
+            disabled: false,
+            ..
+        }
+    ));
+    assert_eq!(names(&bar[2]), ["Undo", "Redo", "-", "Cut", "Copy", "Paste", "Select All"]);
+}

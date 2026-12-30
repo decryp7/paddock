@@ -5,5 +5,6 @@ extern crate paddock_kit as gpui;
 
 mod dialogs;
 mod frame;
+mod menus;
 mod screens;
 mod windows;

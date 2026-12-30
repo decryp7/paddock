@@ -4,7 +4,8 @@
 
 use crate::theme::Look;
 use gpui::{
-    AnyWindowHandle, App, AssetSource, Bounds, Entity, HeadlessAppContext, Render, Window, WindowBounds, WindowOptions, point, px, size,
+    AnyWindowHandle, App, AssetSource, Bounds, Entity, HeadlessAppContext, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
+    PlatformInput, Render, Window, WindowBounds, WindowOptions, point, px, size,
 };
 use gpui_kit::test::TestWindowExt;
 use image::RgbaImage;
@@ -71,6 +72,33 @@ impl Studio {
             .expect("a window in memory opens at once")
             .expect("the window opens");
         window
+    }
+
+    /// Clicks a place in a window that was drawn.
+    #[expect(clippy::expect_used, reason = "a test ends at its first fault")]
+    pub fn click(&mut self, window: AnyWindowHandle, x: f32, y: f32) {
+        let (position, button, modifiers) = (point(px(x), px(y)), MouseButton::Left, Modifiers::default());
+        let down = MouseDownEvent {
+            position,
+            button,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        };
+        let up = MouseUpEvent {
+            position,
+            button,
+            modifiers,
+            click_count: 1,
+        };
+        for event in [PlatformInput::MouseDown(down), PlatformInput::MouseUp(up)] {
+            self.cx
+                .update_window(window, |_, w, cx| {
+                    w.dispatch_event(event, cx);
+                })
+                .expect("the window is open");
+            self.cx.run_until_parked();
+        }
     }
 
     /// Draws an open window, two pixels for each unit of length.

@@ -128,10 +128,12 @@ impl Page {
         self
     }
 
-    /// Presses keys and lets them go, one after the other: `"cmd-a backspace"`.
+    /// Presses keys and lets them go, one after the other: `"cmd-a backspace"`. `secondary` is Command on macOS and
+    /// Ctrl elsewhere, as in GPUI's key bindings.
     pub fn press(&self, keys: &str) -> &Self {
+        let secondary = if cfg!(target_os = "macos") { "cmd-" } else { "ctrl-" };
         // GPUI wants keys that live as long as the program, as with the names in `bounds`.
-        for key in String::from(keys).leak().split_whitespace() {
+        for key in keys.replace("secondary-", secondary).leak().split_whitespace() {
             self.drawn().simulate_keystrokes(key);
             // A key may close its window, and then nobody hears it go up.
             if self.cx.windows().contains(&self.window) {

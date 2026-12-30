@@ -3,11 +3,12 @@
 
 extern crate paddock_kit as gpui;
 
-use gpui::AppContext;
 use gpui::test_support::image::RgbaImage;
 use gpui::test_support::pictures::{NotMeasured, Studio, compare, difference, run, storing};
-use gpui::theme::{Accent, Density, Look, Scheme, Shade};
+use gpui::theme::{Accent, Density, Look, Scheme, Shade, Theme};
+use gpui::{AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div};
 use paddock_desktop::dialogs::{Choice, Question, ask, blocking};
+use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::windows;
 use paddock_sample::{Main, Page};
 use std::path::Path;
@@ -21,6 +22,7 @@ fn main() {
                 "the_main_window_and_its_dialogs_look_as_stored",
                 the_main_window_and_its_dialogs_look_as_stored,
             ),
+            ("the_menu_bar_in_a_window_looks_as_stored", the_menu_bar_in_a_window_looks_as_stored),
             ("a_planted_colour_turns_the_picture_red", a_planted_colour_turns_the_picture_red),
         ],
     );
@@ -70,6 +72,38 @@ fn the_main_window_and_its_dialogs_look_as_stored() -> Result<(), NotMeasured> {
             ..dark
         },
     )
+}
+
+/// The menu bar as Windows and Linux have it in the title bar.
+struct Bar;
+
+impl Render for Bar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *Theme::get(cx);
+        let bar = div().h(t.layout.title_bar_height).w_full().bg(t.colors.surface_1);
+        div().size_full().bg(t.colors.bg).child(bar.children(menus::bar(window, cx)))
+    }
+}
+
+fn the_menu_bar_in_a_window_looks_as_stored() -> Result<(), NotMeasured> {
+    let mut studio = Studio::new(Look::new(Accent::GRAPHITE), gpui::assets::Assets);
+    let command = |label: &str| Command::new(label.replace(' ', "-"), label, |_| {});
+    let view = [
+        command("Dark theme").keys("Mod+Shift+D").checked(true).into(),
+        command("Show hidden files").checked(false).into(),
+        Entry::Separator,
+        command("Reload").keys("F5").off(true).into(),
+        Entry::Submenu("Density".into(), vec![command("Compact").into()]),
+    ];
+    let menus = vec![
+        Menu::new("view", "View", view),
+        Menu::new("help", "Help", [command("About").into()]),
+    ];
+    studio.update(|cx| menus::set("Sample", menus, cx)).unwrap();
+    let window = studio.open(480.0, 260.0, |_, cx| cx.new(|_| Bar));
+    studio.picture(window)?;
+    studio.click(window, 20.0, 18.0);
+    is_as_stored("menu", &studio.picture(window)?)
 }
 
 fn main_and_dialogs(end: &str, look: Look) -> Result<(), NotMeasured> {

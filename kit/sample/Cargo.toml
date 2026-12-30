@@ -13,6 +13,7 @@ leak-detection = ["test-support", "paddock-desktop/leak-detection", "paddock-kit
 [dependencies]
 anyhow.workspace = true
 jiff.workspace = true
+log.workspace = true
 paddock-desktop.workspace = true
 paddock-kit.workspace = true
 
