@@ -20,7 +20,7 @@
 
 use crate::app::App;
 use crate::windows::Windows;
-use crate::{err, lifecycle, AppState, CmdResult};
+use crate::{err, AppState, CmdResult};
 use debrief_core::plugin::PluginStatus;
 use debrief_core::settings::{sanitize, validate, Configurable, FieldError, PluginSettings, SectionOwner, SettingsSection, ValidValues};
 use serde::{Deserialize, Serialize};
@@ -222,7 +222,7 @@ pub struct SettingsConfig {
     pub plugins: PluginSource,
 }
 
-/// The settings registry and store. Managed as Tauri state.
+/// The settings registry and store. One per app.
 pub struct SettingsService {
     dir: Option<PathBuf>,
     safe_mode: bool,
@@ -557,13 +557,9 @@ fn check_section_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-// ---- Tauri wiring ----
+// ---- in the app ----
 
-/// Creates the service from the running app and applies the stored settings.
-/// Call from `setup` (after `AppState` and `Lifecycle` are managed); commands
-/// also create it on first use.
-///
-/// The service exists when this returns (sections register with it next); the stored values are applied on a
+/// Applies the stored settings. The stored values are applied on a
 /// background thread, because applying a plugin's section starts that plugin's process, which must not hold up the
 /// first window (Paddock rule 10).
 pub fn init(app: &App) {
@@ -576,18 +572,13 @@ pub fn init(app: &App) {
 
 /// [`init`] with the stored values applied by `run` (tests run it by hand).
 fn init_with(app: &App, run: impl FnOnce(Box<dyn FnOnce() + Send>)) {
-    if app.try_state::<SettingsService>().is_some() || !app.manage(build(app)) {
-        return;
-    }
     let handle = app.clone();
     run(Box::new(move || handle.state::<SettingsService>().start()));
 }
 
 /// Live tail debounce chosen in the settings (default before they are loaded).
-#[allow(dead_code)] // used by `set_live` once integrated
 pub fn live_tail_debounce(app: &App) -> Duration {
-    app.try_state::<SettingsService>()
-        .map_or(DEFAULT_LIVE_TAIL_DEBOUNCE, |s| s.live_tail_debounce())
+    app.state::<SettingsService>().live_tail_debounce()
 }
 
 /// Adds an app module's settings section (window & tray, the AI assistant, ...)
@@ -597,20 +588,14 @@ pub fn register(app: &App, configurable: Arc<dyn Configurable>, group: SectionGr
 }
 
 fn service(app: &App) -> &SettingsService {
-    if app.try_state::<SettingsService>().is_none() {
-        let service = build(app);
-        if app.manage(service) {
-            app.state::<SettingsService>().start();
-        }
-    }
-    app.state::<SettingsService>()
+    app.state()
 }
 
-fn build(app: &App) -> SettingsService {
-    let dir = app.try_state::<AppState>().and_then(|s| s.config_dir.clone());
-    let safe_mode = app.try_state::<lifecycle::Lifecycle>().is_some_and(|l| l.safe_mode);
+/// The service, before the app itself.
+pub(crate) fn build(state: &AppState, windows: Arc<Windows>, safe_mode: bool) -> SettingsService {
+    let dir = state.config_dir.clone();
     // Every window has the same plugins (one factory); any window can tell.
-    let installed = app.try_state::<Windows>().and_then(|w| w.any()).map_or_else(Vec::new, |state| {
+    let installed = windows.any().map_or_else(Vec::new, |state| {
         state
             .host
             .registry
@@ -619,19 +604,15 @@ fn build(app: &App) -> SettingsService {
             .map(|p| (p.id, p.name, p.version))
             .collect()
     });
-    let handle = app.clone();
+    let own = state.clone();
     let set_enabled: SetEnabled = Box::new(move |id, enabled| {
-        let state = handle
-            .try_state::<AppState>()
-            .ok_or_else(|| anyhow::anyhow!("the app is not ready"))?;
-        crate::plugin_config::set_plugin_enabled(&state, id.to_string(), enabled, None)
+        crate::plugin_config::set_plugin_enabled(&own, id.to_string(), enabled, None)
             .map(|_| ())
             .map_err(|e| anyhow::anyhow!(e))
     });
-    let handle = app.clone();
     let last_known: Mutex<Vec<PluginSettings>> = Mutex::new(Vec::new());
     let plugins: PluginSource = Box::new(move || {
-        let Some(state) = handle.try_state::<Windows>().and_then(|w| w.any()) else {
+        let Some(state) = windows.any() else {
             return Vec::new();
         };
         let mut last = crate::sync::lock(&last_known);
@@ -640,7 +621,7 @@ fn build(app: &App) -> SettingsService {
         last.clone()
     });
     let debounce = Arc::new(AtomicU64::new(DEFAULT_LIVE_TAIL_DEBOUNCE.as_millis() as u64));
-    let performance = app.try_state::<AppState>().map(|s| s.performance.clone());
+    let performance = Some(state.performance.clone());
     let config = SettingsConfig {
         builtins: builtins(dir.clone(), installed, set_enabled, debounce.clone(), performance),
         dir,
@@ -760,6 +741,7 @@ pub async fn import_settings(app: App, grants: crate::paths::WindowGrants, path:
 pub(crate) mod tests {
     use super::*;
     use crate::diagnostics;
+    use crate::lifecycle;
     use crate::test_support::Now as _;
     use debrief_core::guard::QUARANTINE_AFTER;
     use debrief_core::settings::{FieldKind, SettingField};
@@ -1229,7 +1211,6 @@ pub(crate) mod tests {
         let app = crate::test_support::test_app(Some(t.0.join("profiles")));
         let mut deferred = None;
         init_with(app.handle(), |start| deferred = Some(start));
-        assert!(app.try_state::<SettingsService>().is_some(), "sections can register at once");
         assert_eq!(
             live_tail_debounce(app.handle()),
             DEFAULT_LIVE_TAIL_DEBOUNCE,
@@ -1237,9 +1218,6 @@ pub(crate) mod tests {
         );
         (deferred.expect("the apply was handed to the runner"))();
         assert_eq!(live_tail_debounce(app.handle()), Duration::from_millis(1500));
-        let mut again = false;
-        init_with(app.handle(), |_| again = true);
-        assert!(!again, "applied once");
     }
 
     #[test]
@@ -1445,8 +1423,8 @@ pub(crate) mod tests {
         let _serial = serial();
         let _log = crate::activity::test_capture();
         let t = Temp::new("commands");
-        let app = crate::test_support::test_app(Some(t.0.join("profiles")));
-        app.manage(lifecycle::Lifecycle::begin(Some(t.0.join("data")), false));
+        let life = lifecycle::Lifecycle::begin(Some(t.0.join("data")), false);
+        let app = crate::test_support::test_app_with(Some(t.0.join("profiles")), |p| p.lifecycle = life);
         let h = app.handle().clone();
         assert_eq!(live_tail_debounce(&h), DEFAULT_LIVE_TAIL_DEBOUNCE);
         init(&h);
@@ -1533,29 +1511,5 @@ pub(crate) mod tests {
         )
         .now();
         assert!(failing.is_err());
-    }
-
-    #[test]
-    fn the_service_is_created_lazily_without_app_state() {
-        let _serial = serial();
-        let app = crate::test_support::mock_app(tauri::test::mock_builder());
-        let h = app.handle().clone();
-        let o = settings_sections(h.clone()).now().unwrap();
-        assert!(o.sections.iter().any(|s| s.section.id == DIAGNOSTICS_SECTION));
-        // Without a workspace there are no plugins: no plugin sections and nothing to switch.
-        assert!(!o
-            .sections
-            .iter()
-            .any(|s| s.group == SectionGroup::Plugins && s.section.id != PLUGINS_SECTION));
-        assert!(view(&o, PLUGINS_SECTION).section.fields.is_empty());
-        let r = set_settings(
-            h.clone(),
-            crate::activity::OpId::default(),
-            PLUGINS_SECTION.into(),
-            json!({ "net.decryptology.web": false }),
-        )
-        .now()
-        .unwrap();
-        assert!(!r.restart_required);
     }
 }

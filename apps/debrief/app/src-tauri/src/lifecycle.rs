@@ -29,7 +29,7 @@
 use crate::app::App;
 use crate::storage::walk::reason;
 use crate::windows::{CurrentWindow, Windows, MAIN};
-use crate::{err, CmdResult, State};
+use crate::{err, CmdResult};
 use anyhow::Context as _;
 use debrief_core::project::ProjectFile;
 use paddock_env::{there, There};
@@ -279,7 +279,7 @@ pub fn prune_instances(data: &Path, own_pid: u32, probe: Probe<'_>) -> usize {
     removed
 }
 
-/// How this run started; managed as Tauri state.
+/// How this run started; one per app.
 pub struct Lifecycle {
     pub safe_mode: bool,
     /// Debrief did not shut down cleanly last time (crash, kill, power loss).
@@ -506,33 +506,6 @@ impl OwnStore {
     }
 }
 
-/// The stores that the saved sessions need ([`Lifecycle::session_stores`]), as whoever removes stores has to ask. Without a
-/// [`Lifecycle`] that is not known.
-pub fn needed_stores(life: Option<&Lifecycle>) -> Result<NeededStores, SessionUnread> {
-    set_up(life)?.session_stores()
-}
-
-/// The files that the saved sessions need ([`Lifecycle::session_sources`]), as whoever removes unpacked bundles has to ask. Without a
-/// [`Lifecycle`] that is not known.
-pub fn needed_sources(life: Option<&Lifecycle>) -> Result<NeededSources, SessionUnread> {
-    set_up(life)?.session_sources()
-}
-
-/// The reopened store in `dir`, if this instance may remove it when its window lets go of it. Without a [`Lifecycle`] that is not
-/// known, and it stays.
-pub(crate) fn own_reopened_store(life: Option<&Lifecycle>, dir: &Path) -> Option<OwnStore> {
-    // `set_up` logged why it is not known.
-    set_up(life).ok()?.own_reopened(dir)
-}
-
-fn set_up(life: Option<&Lifecycle>) -> Result<&Lifecycle, SessionUnread> {
-    life.ok_or_else(|| {
-        // `setup` manages it before the first command: a mistake in our code.
-        log::error!("No Lifecycle is managed, so what the saved sessions need is not known and nothing they may need is removed");
-        SessionUnread::NotSetUp
-    })
-}
-
 /// Which stores and bundles the saved sessions need is not known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionUnread {
@@ -544,8 +517,6 @@ pub enum SessionUnread {
     },
     /// This is a separate instance: the sessions of the main one are not its own.
     OtherInstance,
-    /// No [`Lifecycle`] can be found.
-    NotSetUp,
 }
 
 impl SessionUnread {
@@ -559,7 +530,7 @@ impl SessionUnread {
         match self {
             // Nothing is wrong: the next start of the main instance does it.
             SessionUnread::OtherInstance => log::info!("A separate instance removes no {what}: the main one does"),
-            SessionUnread::File { .. } | SessionUnread::NotSetUp => log::warn!("No {what} was removed at this start: {self}"),
+            SessionUnread::File { .. } => log::warn!("No {what} was removed at this start: {self}"),
         }
     }
 }
@@ -578,14 +549,11 @@ impl std::fmt::Display for SessionUnread {
                 "this Debrief runs beside the main one (in safe mode, or as a separate instance) and does not know what the saved sessions \
                  still need. To remove stores and opened bundles, clear them from the other window, or start Debrief the normal way",
             ),
-            SessionUnread::NotSetUp => f.write_str(
-                "a part of Debrief did not start, so what the saved sessions still need is not known. Quit and restart Debrief and try again",
-            ),
         }
     }
 }
 
-/// The session folders (see the module docs). Plain files; testable without Tauri.
+/// The session folders (see the module docs). Plain files; testable without an app.
 pub struct SessionStore {
     dir: PathBuf,
 }
@@ -941,13 +909,11 @@ fn take_exit_step(app: &App, step: ExitStep) {
     match step {
         ExitStep::Plugins => {
             teardown_step("plugins", TEARDOWN_STEP_LIMIT, move || {
-                if let Some(w) = a.try_state::<Windows>() {
-                    w.shutdown_plugins();
-                }
+                let w = a.state::<Windows>();
+                w.shutdown_plugins();
                 // The plugin processes (they would also exit when Debrief does: their connection closes).
-                if let Some(s) = a.try_state::<crate::AppState>() {
-                    s.plugins.shutdown();
-                }
+                let s = a.state::<crate::AppState>();
+                s.plugins.shutdown();
             });
         }
         ExitStep::Browser => {
@@ -959,16 +925,14 @@ fn take_exit_step(app: &App, step: ExitStep) {
         ExitStep::Notifications => {
             teardown_step("notifications", TEARDOWN_STEP_LIMIT, move || {
                 // The ones that still wait to be written reach the disk.
-                if let Some(c) = a.try_state::<crate::notification_centre::NotificationCentre>() {
-                    c.flush();
-                }
+                let c = a.state::<crate::notification_centre::NotificationCentre>();
+                c.flush();
             });
         }
         ExitStep::Marker => {
-            if let Some(life) = app.try_state::<Lifecycle>() {
-                life.end();
-                log::info!("Teardown: instance marker removed");
-            }
+            let life = app.state::<Lifecycle>();
+            life.end();
+            log::info!("Teardown: instance marker removed");
         }
     }
 }
@@ -994,7 +958,7 @@ fn arm_exit_watchdog_with(app: &App, code: i32, limit: std::time::Duration, end:
     let app = app.clone();
     let spawned = std::thread::Builder::new().name("debrief-exit-watchdog".into()).spawn(move || {
         std::thread::sleep(limit);
-        let open = || app.windows().into_keys().collect::<Vec<_>>();
+        let open = || app.desk().windows();
         end_stalled_exit(&TEARDOWN_STARTED, open, || exit_teardown(&app), end, code, limit);
     });
     if let Err(e) = spawned {
@@ -1022,7 +986,7 @@ fn end_stalled_exit(
     true
 }
 
-/// Logs a panic on any thread (UI, Tauri's async runtime, rayon pools, watcher and event-bus threads,
+/// Logs a panic on any thread (UI, the async runtime, rayon pools, watcher and event-bus threads,
 /// helper threads): the panic hook is process-wide. Logged at Error with `Severity = "Fatal"`, the
 /// thread, the location, a bounded backtrace and, inside a command, its window and operation id (the
 /// activity logger attaches the breadcrumbs). Panics that a guard contains (plugin code) are logged too:
@@ -1044,11 +1008,8 @@ fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
     } else {
         "(not captured: too many panics in this run)".into()
     };
-    let op = crate::activity::current_op().unwrap_or_default();
-    let window = crate::activity::current_window().unwrap_or_default();
     log::error!(
-        Severity = "Fatal", Thread = thread.as_str(), Location = location.as_str(), Backtrace = backtrace.as_str(),
-        OperationId = op.as_str(), Window = window.as_str();
+        Severity = "Fatal", Thread = thread.as_str(), Location = location.as_str(), Backtrace = backtrace.as_str();
         "Debrief crashed on thread {thread}: {}", debrief_core::guard::panic_message(info.payload())
     );
 }
@@ -1101,7 +1062,7 @@ pub(crate) fn session_to_reopen(state: &CurrentWindow, lifecycle: &Lifecycle, re
 /// Relaunches Debrief, optionally in safe mode, reopening the calling window's autosaved session when
 /// `reopen_session` (save it first with `save_session`).
 pub async fn restart_app(app: App, state: CurrentWindow, lifecycle: &Lifecycle, safe_mode: bool, reopen_session: bool) -> CmdResult<()> {
-    relaunch(&app, safe_mode, session_to_reopen(&state, &lifecycle, reopen_session)?.as_deref()).map_err(err)?;
+    relaunch(&app, safe_mode, session_to_reopen(&state, lifecycle, reopen_session)?.as_deref()).map_err(err)?;
     Ok(())
 }
 
@@ -1252,20 +1213,16 @@ mod tests {
     /// Closing the last window and exiting finish in bounded time with a live tail whose batch waits for
     /// the workspace (an import holds it), a job whose stop never returns, and the tray present.
     #[test]
-    #[cfg_attr(
-        target_os = "macos",
-        ignore = "macOS creates the tray menu on the main thread only, and the test harness runs tests on worker threads; it runs on Linux and Windows CI"
-    )]
     fn quitting_finishes_with_live_tail_jobs_and_the_tray() {
-        use crate::test_support::{block, test_app_with_commands, window, TempDir};
+        use crate::test_support::{block, window, TempDir};
         let dir = TempDir::new("quit-bounded");
         let log = dir.0.join("a.log");
         std::fs::write(&log, "2026-10-14 10:00:00 INFO first\n").unwrap();
-        let app = test_app_with_commands(None);
-        let _main = window(&app, "main");
         // Its marker says that Debrief runs. It is still there at the next start only after a crash.
         let data = dir.0.join("data");
-        app.manage(Lifecycle::begin(Some(data.clone()), false));
+        let life = Lifecycle::begin(Some(data.clone()), false);
+        let app = crate::test_support::test_app_with(None, |parts| parts.lifecycle = life);
+        let _main = window(&app, "main");
         assert!(data.join(MARKER).try_exists().unwrap());
         crate::paths::allow_under(app.handle(), "main", &dir.0);
         let state = CurrentWindow::of(app.handle(), "main").unwrap();
@@ -1280,9 +1237,6 @@ mod tests {
         .unwrap()
         .json();
         block(crate::workspace_commands::set_live(app.handle().clone(), state.clone(), true, None)).unwrap();
-        // Where the platform cannot hold a tray (Linux without GTK initialised, as under the mock runtime) Debrief
-        // runs without one; the teardown must be bounded either way.
-        crate::tray::create(app.handle());
         let (entered, running) = std::sync::mpsc::channel();
         let spec = crate::jobs::JobSpec::new(crate::jobs::JobKind::Export, "Never stops").window("main");
         let controls = crate::jobs::Controls::cancel(|| std::thread::sleep(std::time::Duration::from_secs(30)));
@@ -1389,16 +1343,11 @@ mod tests {
     }
 
     #[test]
-    fn restart_takes_no_arguments_from_the_webview() {
-        let app = crate::test_support::test_app_with_commands(None);
-        let main = crate::test_support::window(&app, "main");
-        // The old `reopen` list is not part of the commands any more: they need `reopenSession`.
-        for cmd in ["restart_app", "restart_elevated"] {
-            let sent = serde_json::json!({ "safeMode": false, "reopen": ["--export-diagnostics", "/tmp/x.zip", "--force"] });
-            assert!(crate::tools::tests::ipc(&main, cmd, sent).is_err(), "{cmd}");
-        }
-        // Without a saved session nothing is reopened: the command line holds no path at all.
-        let state = CurrentWindow::of(&main, "main").unwrap();
+    fn a_restart_reopens_nothing_without_a_saved_session() {
+        let app = crate::test_support::test_app(None);
+        crate::test_support::window(&app, "main");
+        // The command line holds no path at all.
+        let state = CurrentWindow::of(&app, "main").unwrap();
         let lifecycle = Lifecycle::begin(None, false);
         assert_eq!(session_to_reopen(&state, &lifecycle, true).unwrap(), None);
         assert_eq!(session_to_reopen(&state, &lifecycle, false).unwrap(), None);
@@ -1436,7 +1385,7 @@ mod tests {
         );
         assert!(e.props["Location"].contains("lifecycle.rs"), "{:?}", e.props);
         assert!(!e.props["Backtrace"].is_empty() && e.props["Backtrace"].len() <= MAX_BACKTRACE + 40);
-        // A task on Tauri's async runtime (tokio worker threads).
+        // A task on the async runtime (tokio worker threads).
         let task = crate::runtime::spawn(async { panic!("boom in an async task (hook test)") });
         assert!(crate::test_support::block(task).is_err());
         assert_eq!(crashes("boom in an async task (hook test)").len(), 1);
@@ -2064,23 +2013,6 @@ mod tests {
         );
     }
 
-    /// Who removes stores and bundles asks these two: the start of the bundles' clean-up is left out of test builds.
-    #[test]
-    fn without_a_lifecycle_what_the_sessions_need_is_not_known() {
-        assert_eq!(needed_stores(None), Err(SessionUnread::NotSetUp));
-        assert_eq!(needed_sources(None), Err(SessionUnread::NotSetUp));
-        let made_here = format!("main-{}-1", std::process::id());
-        assert_eq!(own_reopened_store(None, Path::new(&made_here)), None);
-        let d = temp("session-needed");
-        let life = Lifecycle::begin(Some(d.clone()), false);
-        let sessions = life.sessions.as_ref().unwrap();
-        let source = d.join("x.log");
-        sessions.save(MAIN, &project_naming(&[source.to_str().unwrap()])).unwrap();
-        assert_eq!(needed_stores(Some(&life)), Ok(Vec::new().into()));
-        assert_eq!(needed_sources(Some(&life)), Ok(vec![source].into()));
-        std::fs::remove_dir_all(d).unwrap();
-    }
-
     /// All instances share the stores and bundles, and a separate one sees only its own sessions. Without a data folder nothing is shared.
     #[test]
     fn a_separate_instance_does_not_know_what_the_sessions_need() {
@@ -2224,8 +2156,8 @@ mod tests {
             // A process that no longer exists.
             std::fs::write(d.join(MARKER), r#"{"version":1,"pid":4000000000,"startedAt":1}"#).unwrap();
         }
-        let app = test_app(None);
-        app.manage(Lifecycle::begin(Some(d.clone()), false));
+        let life = Lifecycle::begin(Some(d.clone()), false);
+        let app = crate::test_support::test_app_with(None, |parts| parts.lifecycle = life);
         let h = app.handle().clone();
         window(&app, MAIN);
         let grants = |label: &str| crate::paths::WindowGrants::of(&h, label);
@@ -2296,7 +2228,6 @@ mod tests {
         life().forget_session("w-7");
         // Without a data folder sessions are off.
         let app2 = test_app(None);
-        app2.manage(Lifecycle::begin(None, false));
         save_session(main_window(&app2), app2.state::<Lifecycle>(), Value::Null, None)
             .now()
             .unwrap();

@@ -137,12 +137,9 @@ pub fn plan(paths: Vec<String>, force_new_window: bool, setting: OpenFilesIn, ta
 
 /// Opens files that came from outside (second launch, the OS, the tray) per the setting.
 pub fn open_files(app: &App, paths: Vec<String>, force_new_window: bool) {
-    let setting = app.try_state::<SharedPrefs>().map(|p| p.get().open_files_in).unwrap_or_default();
+    let setting = app.state::<SharedPrefs>().get().open_files_in;
     let target = target(app).map(|label| Target {
-        pristine: app
-            .try_state::<Windows>()
-            .and_then(|w| w.get(&label))
-            .is_some_and(|s| s.is_pristine()),
+        pristine: app.state::<Windows>().get(&label).is_some_and(|s| s.is_pristine()),
         label,
     });
     let plan = plan(paths, force_new_window, setting, target);
@@ -178,12 +175,11 @@ pub fn on_second_instance(app: &App, argv: Vec<String>, cwd: String) {
 /// Whether this process holds the single-instance lock (managed state).
 pub struct SingleInstance(pub bool);
 
-/// Releases the single-instance lock before Debrief relaunches itself, so the new
+/// Gives the place of the running instance up before Debrief relaunches itself, so the new
 /// process becomes the running instance instead of handing over to this one.
 pub fn release(app: &App) {
-    if app.try_state::<SingleInstance>().is_some_and(|s| s.0) {
-        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-        tauri_plugin_single_instance::destroy(app);
+    if app.state::<SingleInstance>().0 {
+        app.desk().give_up_place();
     }
 }
 
@@ -282,9 +278,12 @@ mod tests {
         assert_eq!(crate::windows::CurrentWindow::of(&h, "w-2").unwrap().take_pending().len(), 1);
         // No paths: the window is just shown.
         on_second_instance(&h, args(&["debrief-app"]), String::new());
-        assert_eq!(app.webview_windows().len(), 2);
-        // Releasing without holding the lock does nothing.
-        app.manage(SingleInstance(false));
-        release(&h);
+        assert_eq!(crate::window_manager::list(&h).len(), 2);
+        // Only who holds the place gives it up.
+        for (held, given_up) in [(false, 0), (true, 1)] {
+            let app = crate::test_support::test_app_with(None, |parts| parts.context.single_instance = held);
+            release(&app);
+            assert_eq!(app.screen().gave_up_place(), given_up);
+        }
     }
 }

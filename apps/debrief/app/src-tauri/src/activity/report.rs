@@ -596,8 +596,10 @@ pub fn write(inputs: &ReportInputs, description: &str, dest: &Path) -> anyhow::R
 
 fn inputs(app: &App, include_screenshots: bool) -> ReportInputs {
     let plugins = app
-        .try_state::<crate::windows::Windows>()
-        .and_then(|w| w.all().into_iter().next())
+        .state::<crate::windows::Windows>()
+        .all()
+        .into_iter()
+        .next()
         .map(|w| {
             w.host
                 .registry
@@ -614,7 +616,7 @@ fn inputs(app: &App, include_screenshots: bool) -> ReportInputs {
                 .collect()
         })
         .unwrap_or_default();
-    let life = app.try_state::<crate::lifecycle::Lifecycle>();
+    let life = app.state::<crate::lifecycle::Lifecycle>();
     ReportInputs {
         log_dir: crate::app_dirs::log(app).ok(),
         config_dir: crate::snapshots::config_dir(app),
@@ -622,9 +624,9 @@ fn inputs(app: &App, include_screenshots: bool) -> ReportInputs {
         snapshots: crate::snapshots::store(app).ok(),
         plugins,
         breadcrumbs: super::breadcrumbs(None, REPORT_BREADCRUMBS),
-        safe_mode: life.as_ref().is_some_and(|l| l.safe_mode),
+        safe_mode: life.safe_mode,
         live_children: debrief_ipc::child_log::statuses(),
-        previous_crash: life.as_ref().map(|l| l.previous_crash),
+        previous_crash: Some(life.previous_crash),
         created_at: Timestamp::now(),
         system_override: None,
         include_screenshots,
@@ -1465,7 +1467,7 @@ pub(crate) mod tests {
     fn snapshots_saved_through_the_command_carry_the_windows_breadcrumbs() {
         let _g = crate::activity::test_capture();
         log::info!(target: super::super::SOURCE_CONTEXT, SourceContext = super::super::SOURCE_CONTEXT, Operation = "export.csv", Trigger = "menu", Window = "w-snap-crumbs", Title = "Export CSV"; "User export.csv via menu");
-        let app = crate::test_support::mock_app(tauri::test::mock_builder());
+        let app = crate::test_support::test_app(None);
         let png = base64::Engine::encode(
             &base64::engine::general_purpose::STANDARD,
             [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1],

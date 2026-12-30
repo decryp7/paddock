@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 pub const FLAG: &str = "--export-diagnostics";
 /// Replace an existing file.
 pub const FORCE: &str = "--force";
-/// The app's identifier (`tauri.conf.json`), which names its folders.
+/// The app's identifier, which names its folders.
 pub const IDENTIFIER: &str = "net.decryptology.debrief";
 
 /// Where the report goes.
@@ -103,7 +103,7 @@ pub struct Folders {
 }
 
 /// The folders the app uses, found without starting it: under the override root when there is one, else
-/// where Tauri puts them for [`IDENTIFIER`] (data and config in the roaming/app data folders; logs in
+/// in the system's places for [`IDENTIFIER`] (data and config in the roaming/app data folders; logs in
 /// `~/Library/Logs` on macOS, else the local data folder's `logs`).
 pub fn folders(root: Option<&Path>) -> Option<Folders> {
     if let Some(root) = root {

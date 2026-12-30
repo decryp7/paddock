@@ -440,9 +440,6 @@ pub struct OpenedReports {
 }
 
 fn reports(app: &App) -> &OpenedReports {
-    if app.try_state::<OpenedReports>().is_none() {
-        app.manage(OpenedReports::default());
-    }
     app.state::<OpenedReports>()
 }
 

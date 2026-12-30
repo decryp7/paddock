@@ -8,7 +8,7 @@ use crate::jobs::{JobKind, JobSpec};
 use crate::paths::WindowGrants;
 use crate::services::profile::ProfileFiles;
 use crate::windows::CurrentWindow;
-use crate::{err, AppState, CmdResult, State};
+use crate::{err, AppState, CmdResult};
 use debrief_core::{Profile, DEFAULT_PROFILE_TOML};
 use serde::Serialize;
 use serde_json::Value;
@@ -87,7 +87,7 @@ pub async fn save_profile(app: App, app_state: &AppState, state: CurrentWindow, 
     let name = profile.name.clone();
     domain_event("profile.saved", op.as_deref(), &[("Profile", &name)]);
     let spec = JobSpec::new(JobKind::Import, format!("Apply the profile {name}"));
-    let (files, win) = (files(&app_state), state.arc().clone());
+    let (files, win) = (files(app_state), state.arc().clone());
     let applied = profile.clone();
     crate::engine::import::start(
         &app,
@@ -111,12 +111,12 @@ pub async fn save_profile(app: App, app_state: &AppState, state: CurrentWindow, 
 
 /// Previous profile versions, newest first: `[{ file, name, savedAt, savedAtMs }]`.
 pub async fn profile_history(app_state: &AppState) -> CmdResult<Vec<Value>> {
-    Ok(files(&app_state).history())
+    Ok(files(app_state).history())
 }
 
 /// One previous version's text (not applied until saved again).
 pub async fn profile_version(app_state: &AppState, file: String) -> CmdResult<ProfileDoc> {
-    files(&app_state).version(&file)
+    files(app_state).version(&file)
 }
 
 /// Reads a profile file chosen by the user (not applied until saved).

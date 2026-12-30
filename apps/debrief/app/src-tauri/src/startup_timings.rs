@@ -281,14 +281,13 @@ impl StartupTimings {
 
 /// Records Rust mark `mark` now, when the app manages the timings.
 pub fn mark(app: &App, mark: Mark) {
-    if let Some(t) = app.try_state::<StartupTimings>() {
-        t.mark(mark);
-    }
+    let t = app.state::<StartupTimings>();
+    t.mark(mark);
 }
 
 /// The main window's page reached `mark` at `atEpochMs` (wall clock). Marks of other windows and repeats are ignored.
-pub async fn startup_mark(webview: tauri::Webview<R>, timings: &StartupTimings, mark: PageMark, at_epoch_ms: f64) -> crate::CmdResult<()> {
-    if webview.label() == crate::windows::MAIN {
+pub async fn startup_mark(window: &str, timings: &StartupTimings, mark: PageMark, at_epoch_ms: f64) -> crate::CmdResult<()> {
+    if window == crate::windows::MAIN {
         timings.page_mark(mark, at_epoch_ms);
     }
     Ok(())
@@ -384,12 +383,8 @@ mod tests {
     #[test]
     fn only_the_main_windows_page_marks_count() {
         let app = crate::test_support::test_app(None);
-        app.manage(StartupTimings::default());
-        let other = crate::test_support::window(&app, "w2");
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64() * 1000.0;
-        startup_mark(other.as_ref().clone(), app.state(), PageMark::FirstPaint, now)
-            .now()
-            .unwrap();
+        startup_mark("w2", app.state(), PageMark::FirstPaint, now).now().unwrap();
         assert_eq!(
             startup_timings(app.state())
                 .now()
@@ -400,8 +395,7 @@ mod tests {
                 .count(),
             0
         );
-        let main = crate::test_support::window(&app, crate::windows::MAIN);
-        startup_mark(main.as_ref().clone(), app.state(), PageMark::FirstPaint, now)
+        startup_mark(crate::windows::MAIN, app.state(), PageMark::FirstPaint, now)
             .now()
             .unwrap();
         let r = startup_timings(app.state()).now().unwrap();
