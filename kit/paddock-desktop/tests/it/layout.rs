@@ -192,10 +192,7 @@ fn a_window_opens_where_it_was_and_always_in_reach(cx: &mut TestAppContext) {
     };
     let at = |x: f32, y: f32, w: f32, h: f32| gpui::Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h)));
     let saved = |x: f64| json!({ "x": x, "y": 120.0, "width": 800.0, "height": 500.0 });
-    assert_eq!(
-        open_at(saved(300.0), true),
-        WindowBounds::Windowed(at(300.0, 120.0, 800.0, 500.0))
-    );
+    assert_eq!(open_at(saved(300.0), true), WindowBounds::Windowed(at(300.0, 120.0, 800.0, 500.0)));
     // The display is 1920 wide.
     assert_eq!(
         open_at(saved(5000.0), true),
