@@ -926,7 +926,9 @@ fn take_exit_step(app: &App, step: ExitStep) {
             teardown_step("notifications", TEARDOWN_STEP_LIMIT, move || {
                 // The ones that still wait to be written reach the disk.
                 let c = a.state::<crate::notification_centre::NotificationCentre>();
-                c.flush();
+                if !c.flush() {
+                    log::warn!("Teardown: the newest notifications may be missing at the next start: the disk was too slow");
+                }
             });
         }
         ExitStep::Marker => {
@@ -1239,7 +1241,11 @@ mod tests {
         block(crate::workspace_commands::set_live(app.handle().clone(), state.clone(), true, None)).unwrap();
         let (entered, running) = std::sync::mpsc::channel();
         let spec = crate::jobs::JobSpec::new(crate::jobs::JobKind::Export, "Never stops").window("main");
-        let controls = crate::jobs::Controls::cancel(|| std::thread::sleep(std::time::Duration::from_secs(30)));
+        let (stop, told) = std::sync::mpsc::channel();
+        let controls = crate::jobs::Controls::cancel(move || {
+            let _ = stop.send(());
+            std::thread::sleep(std::time::Duration::from_secs(30));
+        });
         crate::jobs::spawn(
             app.handle(),
             spec,
@@ -1265,6 +1271,7 @@ mod tests {
             "quitting took {took:?}"
         );
         assert!(!data.join(MARKER).try_exists().unwrap(), "the next start would report a crash");
+        paddock_testkit::recv("the job to be told to stop", &told);
     }
 
     #[test]

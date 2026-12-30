@@ -1672,7 +1672,11 @@ mod tests {
         assert!(matches!(n.primary, Some(NoticeAction::FixTimestamps { format: None, .. })));
         assert!(!n.body.contains("format"));
         // Posted twice (a reload), it is one message.
-        let centre = crate::notification_centre::NotificationCentre::new(None, std::sync::Arc::new(crate::jobs::SystemClock));
+        let centre = crate::notification_centre::NotificationCentre::new(
+            None,
+            std::sync::Arc::new(crate::jobs::SystemClock),
+            std::time::Duration::ZERO,
+        );
         centre.post(Some("main"), timestamp_notice(&source).unwrap());
         centre.post(Some("main"), timestamp_notice(&source).unwrap());
         let snap = centre.snapshot("main");

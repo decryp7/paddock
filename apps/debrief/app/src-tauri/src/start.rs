@@ -22,6 +22,8 @@ pub struct Parts {
     pub timings: StartupTimings,
     pub ai: Arc<crate::ai::core::AiCore>,
     pub updates: Option<crate::updater::Source>,
+    /// How long changed messages wait before they are written.
+    pub save_delay: std::time::Duration,
 }
 
 /// The app with every service, not yet joined ([`join`]).
@@ -36,6 +38,7 @@ pub fn app(parts: Parts, page: Box<dyn Page>, desk: Box<dyn Desk>) -> App {
             timings,
             ai,
             updates,
+            save_delay,
         } = parts;
         let windows = Arc::new(windows);
         let settings = crate::settings::build(&state, windows.clone(), lifecycle.safe_mode);
@@ -49,6 +52,7 @@ pub fn app(parts: Parts, page: Box<dyn Page>, desk: Box<dyn Desk>) -> App {
             centre: crate::notification_centre::NotificationCentre::new(
                 context.data.as_ref().map(|d| d.join(crate::notification_centre::FILE_NAME)),
                 clock,
+                save_delay,
             ),
             health: crate::health::commands::made(late.clone()),
             settings,
@@ -196,6 +200,7 @@ pub fn start(
             timings,
             ai,
             updates,
+            save_delay: crate::notification_centre::SAVE_DELAY,
         },
         page,
         desk,

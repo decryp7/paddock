@@ -269,8 +269,10 @@ impl<T: Send + 'static> Debounced<T> {
         }
     }
 
-    /// Writes what is pending now and waits for it (at most `limit`): before exit, and in tests.
-    pub fn flush(&self, limit: Duration) {
+    /// Writes what is pending now and waits for it (at most `limit`): before exit, and in tests. `false`: the writer was not
+    /// done by then and goes on, or there is none.
+    #[must_use]
+    pub fn flush(&self, limit: Duration) -> bool {
         let (ack, done) = mpsc::channel();
         let sent = self
             .tx
@@ -278,9 +280,7 @@ impl<T: Send + 'static> Debounced<T> {
             .unwrap_or_else(|p| p.into_inner())
             .as_ref()
             .is_some_and(|tx| tx.send(Msg::Flush(ack)).is_ok());
-        if sent {
-            let _ = done.recv_timeout(limit);
-        }
+        sent && done.recv_timeout(limit).is_ok()
     }
 }
 
@@ -361,7 +361,7 @@ mod tests {
         for n in 1..=5 {
             debounced.schedule(n);
         }
-        debounced.flush(Duration::from_secs(10));
+        assert!(debounced.flush(Duration::from_secs(10)));
         assert_eq!(*written.lock().unwrap(), [5], "one write with the newest snapshot");
         debounced.schedule(6);
         paddock_testkit::wait_until("the delayed write", || written.lock().unwrap().len() >= 2);

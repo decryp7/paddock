@@ -672,6 +672,7 @@ pub(crate) mod test_support {
             clock: clock.clone(),
             timings: Default::default(),
             updates: None,
+            save_delay: notification_centre::SAVE_DELAY,
             ai: std::sync::Arc::new(ai::core::AiCore::new(None, safe_mode, ai::core::AiDeps { pitwall: None })),
         };
         change(&mut parts);

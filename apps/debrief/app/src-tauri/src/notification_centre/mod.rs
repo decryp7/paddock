@@ -35,7 +35,7 @@ pub const OPEN_EVENT: &str = "debrief://notifications-open";
 const OPEN_WITHIN_MS: i64 = 120_000;
 pub(crate) const FILE_NAME: &str = "notifications.json";
 /// How long changes to the app list wait before they are written (bursts are written once).
-const SAVE_DELAY: Duration = Duration::from_millis(250);
+pub(crate) const SAVE_DELAY: Duration = Duration::from_millis(250);
 
 /// A window's messages: its project's and the app's, newest first.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -62,7 +62,7 @@ struct PendingOpen {
     at: i64,
 }
 
-/// Managed state: the app's messages and each window's project messages.
+/// The app's messages and each window's project messages.
 pub struct NotificationCentre {
     app: Mutex<Centre>,
     projects: Mutex<HashMap<String, Centre>>,
@@ -77,7 +77,7 @@ use crate::sync::lock;
 
 impl NotificationCentre {
     /// Loads the app's messages from `file` (missing or damaged: none).
-    pub fn new(file: Option<PathBuf>, clock: Arc<dyn Clock>) -> NotificationCentre {
+    pub fn new(file: Option<PathBuf>, clock: Arc<dyn Clock>, save_delay: Duration) -> NotificationCentre {
         let store = file.as_deref().map(persist::AppFile::new);
         let saved = store.as_ref().map(persist::AppFile::load).unwrap_or_default();
         let app = Centre::with(APP_CAP, saved);
@@ -86,7 +86,7 @@ impl NotificationCentre {
             app: Mutex::new(app),
             projects: Mutex::new(HashMap::new()),
             writer: store.map(|store| {
-                crate::config_store::Debounced::new(SAVE_DELAY, move |notices: Vec<Notice>| {
+                crate::config_store::Debounced::new(save_delay, move |notices: Vec<Notice>| {
                     if let Err(e) = store.save(&notices) {
                         log::warn!("The notifications could not be saved: {e}");
                     }
@@ -108,11 +108,10 @@ impl NotificationCentre {
         }
     }
 
-    /// Writes what is pending now (Debrief is closing; tests).
-    pub fn flush(&self) {
-        if let Some(w) = &self.writer {
-            w.flush(Duration::from_secs(2));
-        }
+    /// Writes what is pending now (Debrief is closing; tests). `false`: a slow disk was not done after two seconds, and it goes on.
+    #[must_use]
+    pub fn flush(&self) -> bool {
+        self.writer.as_ref().is_none_or(|w| w.flush(Duration::from_secs(2)))
     }
 
     /// Posts a message: app-scoped ones to the app list, project-scoped ones to `window`'s (without a
@@ -414,7 +413,7 @@ mod tests {
         let tmp = TempDir::new("centre-scopes");
         let file = tmp.0.join("notifications.json");
         let clock = Arc::new(ManualClock::default());
-        let c = NotificationCentre::new(Some(file.clone()), clock.clone());
+        let c = NotificationCentre::new(Some(file.clone()), clock.clone(), SAVE_DELAY);
         c.post(Some("main"), alert(1));
         clock.advance(10);
         c.post(Some("main"), alert(1));
@@ -446,28 +445,28 @@ mod tests {
         assert_eq!(main.notices.iter().find(|n| n.source == NoticeSource::LiveAlert).unwrap().count, 2);
         assert_eq!(c.snapshot("w-2").notices.len(), 3);
         // App messages are in the data file; project ones are not.
-        c.flush();
+        settled(&c);
         let saved = persist::AppFile::new(&file).load();
         assert_eq!(saved.len(), 2);
         assert!(saved.iter().all(|n| n.scope == NoticeScope::App));
         assert!(c.mark_read("main", update.notice.id), "app messages are reachable from any window");
         assert_eq!(c.snapshot("w-2").unread, 2);
         assert_eq!(c.mark_all_read("main"), 2);
-        c.flush();
+        settled(&c);
         assert!(persist::AppFile::new(&file).load().iter().all(|n| n.read));
         assert!(c.dismiss("w-2", update.notice.id));
         assert!(!c.dismiss("w-2", update.notice.id));
         assert!(!c.mark_read("main", NoticeId(999)));
-        c.flush();
+        settled(&c);
         // A restart reads the app file back, with fresh ids after the saved ones.
-        let again = NotificationCentre::new(Some(file), clock);
+        let again = NotificationCentre::new(Some(file), clock, SAVE_DELAY);
         assert_eq!(again.snapshot("main").notices.len(), 1);
         assert!(again.post(None, alert(3)).notice.id.0 > update.notice.id.0);
     }
 
     #[test]
     fn project_records_round_trip_and_damage_gives_an_empty_list() {
-        let c = NotificationCentre::new(None, Arc::new(ManualClock::default()));
+        let c = NotificationCentre::new(None, Arc::new(ManualClock::default()), SAVE_DELAY);
         c.post(Some("main"), alert(1));
         let record = serde_json::to_value(c.record("main")).unwrap();
         assert_eq!(record["version"], 1);
@@ -484,7 +483,7 @@ mod tests {
     #[test]
     fn a_clicked_os_notification_opens_its_message_once_and_only_soon_after() {
         let clock = Arc::new(ManualClock::default());
-        let c = NotificationCentre::new(None, clock.clone());
+        let c = NotificationCentre::new(None, clock.clone(), SAVE_DELAY);
         c.note_shown(NoticeId(4), Some("main"));
         assert_eq!(c.take_pending(), Some((NoticeId(4), Some("main".to_string()))));
         assert_eq!(c.take_pending(), None, "once");
@@ -572,9 +571,14 @@ mod tests {
             .all(|n| n.scope == NoticeScope::App && n.source == NoticeSource::Session));
     }
 
+    /// Returns when the messages are on the disk, however slow it is.
+    fn settled(c: &NotificationCentre) {
+        paddock_testkit::wait_until("the messages to be written", || c.flush());
+    }
+
     /// A centre on `file`, which then gets a message and saves it.
     fn saved_over(file: &std::path::Path) {
-        let c = NotificationCentre::new(Some(file.to_path_buf()), Arc::new(ManualClock::default()));
+        let c = NotificationCentre::new(Some(file.to_path_buf()), Arc::new(ManualClock::default()), SAVE_DELAY);
         assert!(c.snapshot("main").notices.is_empty(), "{} can't be used", file.display());
         let crash = "Debrief did not close properly";
         c.post(
@@ -587,7 +591,7 @@ mod tests {
                 NoticeScope::App,
             ),
         );
-        c.flush();
+        settled(&c);
     }
 
     #[test]
@@ -636,7 +640,7 @@ mod tests {
         let file = dir.0.join("notifications.json");
         let text = r#"{"version":1,"notices":[{"id":7,"source":"update","severity":"info","title":"Debrief 1.2 is available","body":"","at":5,"firstAt":5,"count":1,"read":true,"primary":{"type":"installUpdate"},"secondary":null,"tertiary":null,"link":{"window":null,"jobId":null,"recordId":null,"pluginId":null,"path":null},"cause":"update:1.2","scope":"app"},{"id":8}]}"#;
         std::fs::write(&file, text).unwrap();
-        let c = NotificationCentre::new(Some(file), Arc::new(ManualClock::default()));
+        let c = NotificationCentre::new(Some(file), Arc::new(ManualClock::default()), SAVE_DELAY);
         let list = c.snapshot("main").notices;
         assert_eq!(list.len(), 1, "the damaged one alone is left out");
         let n = &list[0];
