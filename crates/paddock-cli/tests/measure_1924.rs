@@ -89,6 +89,21 @@ fn go(name: &str, r: &Run) -> Out {
             }
             Some("compiler-message") => {
                 let m = &m["message"];
+                if m["code"]["code"] == "clippy::disallowed_methods"
+                    && r.manifest.to_string_lossy().contains("planted")
+                {
+                    println!(
+                        "NOTE {} {} {:?}",
+                        m["level"],
+                        m["spans"][0]["line_start"],
+                        m["children"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|c| c["message"].to_string())
+                            .collect::<Vec<_>>()
+                    );
+                }
                 let place = m["spans"]
                     .as_array()
                     .and_then(|s| s.iter().find(|s| s["is_primary"] == true))
@@ -277,6 +292,16 @@ fn real(ws: &str, all: &'static [&'static str], edit: &str) {
     one("changed");
     ord("changed");
     two("changed", "t2");
+    std::fs::write(&file, [&before[..], b"\n// measured again\n"].concat()).unwrap();
+    let begin = Instant::now();
+    std::thread::scope(|s| {
+        s.spawn(|| ord("changed, both at once"));
+        s.spawn(|| two("changed, both at once", "t2"));
+    });
+    println!(
+        "RUN {ws} changed, both at once, together: {:.1} s",
+        begin.elapsed().as_secs_f64()
+    );
     std::fs::write(&file, before).unwrap();
 
     let b = run(
