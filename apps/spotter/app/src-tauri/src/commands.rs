@@ -324,6 +324,106 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn checking_all_checks_every_watch() {
+        let (dir, share) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(share.path().join("app-1.2.0.zip"), b"payload").unwrap();
+        let state = state_in(dir.path());
+        for _ in 0..2 {
+            work::save_watch(&state, draft_of(&state, share.path()), Secrets::new())
+                .await
+                .unwrap();
+        }
+        let (ended, mut end) = tokio::sync::mpsc::unbounded_channel();
+        let emit: Emit = Arc::new(move |e: JobEventDto| {
+            if e.state != JobState::Running {
+                let _ = ended.send(e.state);
+            }
+        });
+        work::check_now(&state, emit, None, "all").await.unwrap();
+        assert_eq!(end.recv().await, Some(JobState::Finished));
+        let watches = state.engine.list_watches();
+        assert_eq!(watches.len(), 2);
+        assert!(watches.iter().all(|w| w.latest.is_some()), "every watch knows its latest release");
+    }
+
+    /// A download that the user stopped is not a failure, and the history does not call it one.
+    #[tokio::test]
+    async fn a_cancelled_download_is_not_in_the_history() {
+        let (dir, share) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(share.path().join("app-1.2.0.zip"), b"payload").unwrap();
+        let state = state_in(dir.path());
+        let id = work::save_watch(&state, draft_of(&state, share.path()), Secrets::new())
+            .await
+            .unwrap()
+            .id;
+        work::check_now(&state, recorder().0, Some(id.clone()), "c1").await.unwrap();
+        let version = state.engine.get_watch(&id).unwrap().summary.latest.unwrap().version;
+        let wanted = work::Wanted {
+            id,
+            version,
+            ..Default::default()
+        };
+        let (jobs, seen) = (state.jobs.clone(), Arc::new(Mutex::new(Vec::new())));
+        let states = seen.clone();
+        // Stopped at its first report, so the download is always still running.
+        let emit: Emit = Arc::new(move |e: JobEventDto| {
+            states.lock().unwrap().push(e.state);
+            jobs.cancel("d1");
+        });
+        let e = work::download_release(&state, emit, &wanted, "d1").await.unwrap_err();
+        assert_eq!(e.code, CommandErrorCode::Cancelled, "{e:?}");
+        assert_eq!(seen.lock().unwrap().last(), Some(&JobState::Cancelled));
+        let events = state.engine.events(20, None).unwrap();
+        assert!(!events.iter().any(|e| e.kind == "action-failed"), "{events:?}");
+    }
+
+    /// Each operation bounds what it is given; without the call the text would reach the engine.
+    #[tokio::test]
+    async fn the_operations_refuse_what_is_too_long() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_in(dir.path());
+        let long = "a".repeat(MAX_TEXT + 1);
+        let secrets: Secrets = [("token".to_string(), "v".repeat(crate::credentials::MAX_SECRET_LEN + 1))]
+            .into_iter()
+            .collect();
+        let draft = || draft_of(&state, dir.path());
+        let refused = "Too many or too long secret values.";
+        let e = work::test_source(&state, recorder().0, draft(), &secrets, "t1").await.unwrap_err();
+        assert_eq!(e.message, refused);
+        assert_eq!(work::save_watch(&state, draft(), secrets).await.unwrap_err().message, refused);
+        let mut named = draft();
+        named.name = long.clone();
+        let e = work::save_watch(&state, named, Secrets::new()).await.unwrap_err();
+        assert_eq!(e.message, "The watch name is not valid.");
+        assert!(state.engine.list_watches().is_empty(), "nothing was saved");
+        let e = work::check_now(&state, recorder().0, Some(long.clone()), "c1").await.unwrap_err();
+        assert_eq!(e.message, "The watch id is not valid.");
+        let wanted = |f: fn(&mut work::Wanted, String)| {
+            let mut w = work::Wanted::default();
+            f(&mut w, long.clone());
+            work::chosen_release(&state, &w).unwrap_err().message
+        };
+        assert_eq!(wanted(|w, t| w.id = t), "The watch id is not valid.");
+        assert_eq!(wanted(|w, t| w.version = t), "The version is not valid.");
+        assert_eq!(wanted(|w, t| w.product = Some(t)), "The product is not valid.");
+        assert_eq!(wanted(|w, t| w.artifact = Some(t)), "The artifact is not valid.");
+    }
+
+    /// The data folder is a file here, so the install ends before it asks the network for anything.
+    #[tokio::test]
+    async fn a_failed_install_of_the_browser_ends_its_job_as_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a-file");
+        std::fs::write(&file, b"").unwrap();
+        let mut state = state_in(dir.path());
+        Arc::get_mut(&mut state).unwrap().data_dir = file;
+        let (emit, seen) = recorder();
+        let e = work::install_renderer(&state, emit, "i1").await.unwrap_err();
+        assert!(e.message.contains("install folder could not be created"), "{e:?}");
+        assert_eq!(seen.lock().unwrap().last().unwrap().state, JobState::Failed);
+    }
+
+    #[tokio::test]
     async fn blocking_work_returns_its_result_or_its_error() {
         let dir = tempfile::tempdir().unwrap();
         let state = state_in(dir.path());

@@ -37,6 +37,8 @@ paddock-secrets = { path = "../../../../crates/paddock-secrets", features = ["ke
 winreg = "0.56"
 
 [dev-dependencies]
+# One way to wait for a condition.
+paddock-testkit = { path = "../../../../crates/paddock-testkit" }
 tempfile.workspace = true
 
 [lints]
