@@ -148,6 +148,17 @@ fn a_save_that_wrote_nothing_is_never_reported_and_the_next_one_can_begin() {
 }
 
 #[test]
+fn a_save_that_is_dropped_before_it_ran_ends_its_job_and_frees_the_place() {
+    let rig = rig(
+        picking(|_, _| panic!("nobody is asked")),
+        Counting::default(),
+    );
+    drop(rig.start().unwrap());
+    assert!(matches!(rig.job(), JobState::Cancelled { .. }));
+    assert_eq!((rig.reported(), rig.state.is_saving()), (0, false));
+}
+
+#[test]
 fn a_cancel_right_after_the_start_finds_the_job_and_nothing_is_written() {
     let out = tempfile::tempdir().unwrap();
     let dest = out.path().join("report.zip");

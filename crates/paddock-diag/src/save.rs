@@ -306,7 +306,7 @@ impl Diagnostics {
             job
         };
         Ok(PendingSave {
-            job,
+            job: Some(job),
             picker,
             window: window.to_string(),
             suggested: suggested_name(&self.app, paddock_log::now_utc(&*self.clock)),
@@ -336,10 +336,12 @@ impl Drop for SavePlace {
     }
 }
 
-/// A save that was begun: nobody asked yet where to save.
+/// A save that was begun: nobody asked yet where to save. Dropped before it ran, it ends its job as cancelled and frees the place for the
+/// next save.
 #[must_use = "nothing is saved until it runs"]
 pub struct PendingSave {
-    job: JobContext,
+    /// Taken by [`PendingSave::run`].
+    job: Option<JobContext>,
     picker: Arc<dyn SavePicker>,
     window: String,
     suggested: String,
@@ -350,9 +352,12 @@ pub struct PendingSave {
 impl PendingSave {
     /// Asks where to save and writes the report. Blocking (it waits for the user): never on the thread that draws. The sections hear
     /// "reported" only after the file is written, and the next save can begin when this returns.
-    pub fn run(self) -> SaveOutcome {
+    pub fn run(mut self) -> SaveOutcome {
+        let Some(job) = self.job.take() else {
+            return SaveOutcome::Cancelled;
+        };
         let outcome = run_save(
-            self.job,
+            job,
             self.picker.as_ref(),
             &self.window,
             &self.suggested,
@@ -362,6 +367,17 @@ impl PendingSave {
             self.place.0.mark_reported();
         }
         outcome
+    }
+}
+
+impl Drop for PendingSave {
+    fn drop(&mut self) {
+        if let Some(job) = self.job.take() {
+            let given_up = JobError::Cancelled(paddock_jobs::CancelReason::User);
+            if let Err(e) = job.run(|_| Err::<(), _>(given_up)) {
+                log::info!("The save of a problem report ended before it began: {e}");
+            }
+        }
     }
 }
 

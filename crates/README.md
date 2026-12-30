@@ -838,6 +838,10 @@ Updates, About and What's New. With the `tauri` feature (and `install` for the i
 
 The release address is `plugins.updater.endpoints[0]` (the `stable` channel) unless the builder names channels.
 
+**Without Tauri** (the GPUI apps): `Updater::new(config, Installs::With(installer) | Installs::OnlyTells, downloader, records, emit)`, then
+`Updates::new` around it. `Updates` starts and cancels the jobs (`start_check`, `start_download`, `cancel`); `updates::background` does the
+work at the start and the automatic checks on a thread of its own, and `Updates::at_exit` stops it and installs what is ready.
+
 **Per-machine Windows install (ADR 0053).** `Installer::install(&Package, relaunch)`; the app declares
 `UpdatesBuilder::install_scope(InstallScope::PerMachine, Some(install_dir), Some(is_administrator))`, sets the installer to
 `ElevatedHandoff::new(install_dir, Arc::new(ShellElevator), contract)?` (an `Err` means no hand-off: nothing is elevated from a

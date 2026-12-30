@@ -168,6 +168,7 @@ fn plain(installs: Installs) -> Rig {
     rig(installs, |_, u| u, |_| {})
 }
 
+/// The reply that starts a job is the state it started, even when the job finishes before the reply is built.
 #[test]
 fn a_check_and_a_download_reply_with_the_state_they_started_when_the_job_already_finished() {
     let r = plain(Installs::With(FakeInstaller::new(true)));
@@ -189,7 +190,11 @@ fn a_check_and_a_download_reply_with_the_state_they_started_when_the_job_already
 fn the_exit_installs_a_verified_update_once_and_says_whether_the_app_starts_again() {
     let installer = FakeInstaller::new(true);
     let r = plain(Installs::With(installer.clone()));
+    let thread = background(r.updates.clone(), Duration::from_millis(5)).unwrap();
     assert_eq!(r.updates.at_exit(), ExitAction::Nothing);
+    paddock_testkit::wait_until("the background thread ends at the exit", || {
+        thread.is_finished()
+    });
     r.ready();
     assert_eq!(
         r.updates.at_exit(),
@@ -206,9 +211,13 @@ fn the_exit_installs_a_verified_update_once_and_says_whether_the_app_starts_agai
     let failing = plain(Installs::With(FakeInstaller::new(false)));
     failing.ready();
     failing.updates.updater.install_on_quit(true).unwrap();
-    assert_eq!(
-        failing.updates.at_exit(),
-        ExitAction::Failed { relaunch: false }
+    let (action, lines) = crate::kept_log::lines_of(|| failing.updates.at_exit());
+    assert_eq!(action, ExitAction::Failed { relaunch: false });
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == "Installing the update failed; it is shown at the next start"),
+        "{lines:?}"
     );
 }
 
@@ -375,17 +384,16 @@ fn a_per_machine_start_keeps_waiting_off_the_thread_until_the_installer_is_gone(
     assert!(matches!(status.phase, UpdatePhase::InstallerRunning { .. }));
     let handle = background(updates.clone(), Duration::from_millis(5)).unwrap();
     // More than one wait slice passes while the installer runs: the thread does not give up after one bound.
-    paddock_testkit::wait_until("three wait slices", || {
-        lock.waits.load(Ordering::SeqCst) >= 3
-    });
-    assert!(matches!(
-        updates.updater.status().phase,
-        UpdatePhase::InstallerRunning { .. }
-    ));
-    assert_eq!(
-        r.server.0.load(Ordering::SeqCst),
-        0,
-        "no check while it runs"
+    paddock_testkit::wait_until(
+        "three wait slices without a check, and the installer still runs",
+        || {
+            lock.waits.load(Ordering::SeqCst) >= 3
+                && r.server.0.load(Ordering::SeqCst) == 0
+                && matches!(
+                    updates.updater.status().phase,
+                    UpdatePhase::InstallerRunning { .. }
+                )
+        },
     );
     updates
         .updater

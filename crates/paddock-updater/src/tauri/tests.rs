@@ -367,7 +367,6 @@ fn check_download_and_install_on_quit_run_as_jobs_and_report_by_events() {
     assert_eq!(installer.0.lock().unwrap().as_slice(), [false]);
 }
 
-/// The reply of a command that starts a job is the state it started, even when the job finishes before the reply is built.
 #[test]
 fn cancel_preferences_and_restart_go_through_the_commands() {
     let app = app(None);

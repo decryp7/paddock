@@ -24,6 +24,10 @@
 //! - [`About`]: the running version, build facts, legal documents served on request, and What's New for the running
 //!   version only ([`notes`]: never another release's notes).
 //!
+//! An app without Tauri says the same with [`Installs`] in [`Updater::new`] (it has to: the type has no "undeclared"), and
+//! [`updates::Updates`] runs the jobs for it: `start_check`, `start_download`, `cancel`, `updates::background` for the work at the
+//! start, and `at_exit` as the last thing before the app ends.
+//!
 //! The core is pure Rust with no Tauri dependency; the adapter is `paddock_updater::tauri` behind the `tauri` feature, the installer
 //! over `tauri-plugin-updater` behind `install`.
 //!
@@ -39,6 +43,8 @@
 pub mod about;
 pub mod error;
 pub mod install;
+#[cfg(test)]
+mod kept_log;
 pub mod manifest;
 #[cfg(windows)]
 mod native;
