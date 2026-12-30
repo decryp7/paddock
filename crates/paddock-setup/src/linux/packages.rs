@@ -90,20 +90,25 @@ impl Packages for Debian {
     fn install(&mut self, copy: &Path) -> Result<(), Stopped> {
         let mut asked = command(APT_GET);
         asked.args(INSTALL).arg(copy);
-        said(asked, Limits::hang_guarded().stall(SILENT)).map(drop).map_err(|why| {
-            let refusal = match is_locked(Path::new(LOCK)) {
-                Ok(true) => Refusal::PackagesBusy,
-                Ok(false) => Refusal::InstallerEnded,
-                // What apt-get says stays the reason.
-                Err(unknown) => {
-                    return stopped(Refusal::InstallerEnded, "the system")(format!(
-                        "{why} (whether something else is being installed is not known: {unknown})"
-                    ));
-                }
-            };
-            stopped(refusal, "the system")(why)
-        })
+        said(asked, Limits::hang_guarded().stall(SILENT))
+            .map(drop)
+            .map_err(|why| not_installed(why, is_locked(Path::new(LOCK))))
     }
+}
+
+/// Why `apt-get` failed, for the user: it gives the same exit code when it had to wait too long for another installation (`locked`).
+fn not_installed(why: String, locked: io::Result<bool>) -> Stopped {
+    let refusal = match locked {
+        Ok(true) => Refusal::PackagesBusy,
+        Ok(false) => Refusal::InstallerEnded,
+        // What apt-get says stays the reason.
+        Err(unknown) => {
+            return stopped(Refusal::InstallerEnded, "the system")(format!(
+                "{why} (whether something else is being installed is not known: {unknown})"
+            ));
+        }
+    };
+    stopped(refusal, "the system")(why)
 }
 
 /// Runs `asked` with nothing of the caller around it, and gives what it printed.
@@ -226,6 +231,54 @@ mod tests {
             ended.len() > 30 && ended.ends_with("said: nothing"),
             "{ended}"
         );
+    }
+
+    #[test]
+    fn a_failed_install_beside_another_one_says_to_wait() {
+        let why = |locked| {
+            let stopped = not_installed("apt-get ended with 100".into(), locked);
+            assert!(stopped.why.contains("ended with 100"), "{}", stopped.why);
+            (stopped.refusal, stopped.why.contains("no such lock"))
+        };
+        assert_eq!(why(Ok(true)), (Refusal::PackagesBusy, false));
+        assert_eq!(why(Ok(false)), (Refusal::InstallerEnded, false));
+        let unknown = Err(io::Error::other("no such lock"));
+        assert_eq!(why(unknown), (Refusal::InstallerEnded, true));
+    }
+
+    /// The real programs, asked only what changes nothing. The package is made here and never installed.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_programs_of_the_system_answer_as_we_read_them() {
+        for program in [DPKG_QUERY, DPKG_DEB] {
+            if !Path::new(program).try_exists().unwrap() {
+                paddock_testkit::not_measured!("this system has no {program}");
+            }
+        }
+        let system = &mut Debian;
+        assert_eq!(system.owner(Path::new(DPKG_QUERY)), Ok("dpkg".into()));
+        let nobody = system.owner(Path::new("/nobody/has/this")).unwrap_err();
+        assert!(nobody.contains("ended with"), "{nobody}");
+        // Its version isn't one of ours, but it is read as that of a whole installation.
+        let other = system.installed("dpkg").unwrap_err();
+        assert!(other.contains("\"installed 1."), "{other}");
+        assert!(system.installed("no-such-package-of-ours").is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("tree");
+        std::fs::create_dir_all(tree.join("DEBIAN")).unwrap();
+        let about = "Package: a-b\nVersion: 1.3.0~rc.1\nArchitecture: all\nMaintainer: Try <try@example.invalid>\nDescription: Try\n";
+        std::fs::write(tree.join("DEBIAN/control"), about).unwrap();
+        let file = dir.path().join("a b.deb");
+        let mut build = command(DPKG_DEB);
+        build
+            .args(["--root-owner-group", "--build"])
+            .arg(&tree)
+            .arg(&file);
+        said(build, Limits::hang_guarded()).unwrap();
+        let inside = system.inside(&file).unwrap();
+        assert_eq!((&*inside.known_as, &*inside.version), ("a-b", "1.3.0~rc.1"));
+        assert!(system.inside(Path::new("/nobody/has/this")).is_err());
     }
 
     #[test]

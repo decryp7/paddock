@@ -168,6 +168,17 @@ mod tests {
         }
     }
 
+    /// The app gets only the number.
+    #[test]
+    fn each_command_ends_with_its_number() {
+        let code = |line: &str| main(&line.split('|').map(String::from).collect::<Vec<_>>());
+        assert_eq!(code("--self-test"), Exit::Ok.code());
+        assert_eq!(code("guard"), Exit::Usage.code());
+        // This build has no key, so nothing is looked at.
+        let line = "apply-update|--file|/a.deb|--signature|c2ln|--version|1.2.0|--restart";
+        assert_eq!(code(line), Exit::Refused(Refusal::NoKey).code());
+    }
+
     #[test]
     fn pkexec_says_who_asked_and_nobody_is_guessed() {
         assert_eq!(caller(Some("1000".into()), 0), Ok(1000));
