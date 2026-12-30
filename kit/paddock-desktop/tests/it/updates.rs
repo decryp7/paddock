@@ -402,6 +402,42 @@ fn an_install_that_failed_is_told_once_and_is_tried_again_without_a_new_download
 }
 
 /// Nothing restarts the program for a version that nobody asked for.
+/// What the check finds takes the message away. Somebody who comes back after an hour must still see that the install failed.
+#[gpui::test]
+fn no_automatic_check_runs_before_the_failed_install_was_read(cx: &mut TestAppContext) {
+    let app = cancelled(cx);
+    let main = app.main();
+    assert!(main.shows("Version 9.9.9 could not be installed."));
+    assert!(app.cx.read(updates::waits_for_reader));
+    main.click("notice-dismiss-1");
+    app.cx.run_until_parked();
+    assert!(!main.shows("Version 9.9.9 could not be installed."));
+    assert!(
+        !app.cx.read(updates::waits_for_reader),
+        "a program that stays open for weeks goes on checking"
+    );
+}
+
+/// The list of the messages is kept in a file.
+#[gpui::test]
+fn news_takes_the_news_of_an_earlier_run_away(cx: &mut TestAppContext) {
+    use notices::{NewNotice, NoticeScope, NoticeSeverity};
+    let app = App::new(cx, true);
+    let main = app.main();
+    let old = |cause: &str, title: &str| NewNotice::new(cause, "updates", NoticeSeverity::Error, title, NoticeScope::App);
+    app.cx.clone().update(|cx| {
+        notices::post(old("pd.update.install.2.0.0.refused", "Version 2.0.0 could not be installed."), cx);
+        notices::post(old("pd.updates-of-another-kind", "Something else"), cx);
+    });
+    app.cx.run_until_parked();
+    assert!(main.shows("Version 2.0.0 could not be installed."));
+    app.release("9.9.9", "update.bin.sig");
+    app.page.click("updates-check");
+    until(&main, "Version 9.9.9 is available.");
+    assert!(!main.shows("Version 2.0.0 could not be installed."));
+    assert!(main.shows("Something else"));
+}
+
 #[gpui::test]
 fn trying_again_only_offers_a_newer_version_than_the_one_that_failed(cx: &mut TestAppContext) {
     let app = cancelled(cx);

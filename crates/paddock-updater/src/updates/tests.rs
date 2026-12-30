@@ -319,6 +319,46 @@ fn the_start_up_thread_registers_the_services_and_checks_by_itself_also_when_tha
 }
 
 #[test]
+fn the_automatic_check_waits_until_the_failed_install_was_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let error = UpdateError::InstallFailed {
+        detail: "the disk is full".into(),
+    };
+    let ((), kept) = RecordStore::new(Some(dir.path()))
+        .update(|r| r.failed_install = Some(crate::record::FailedInstall::of("9.9.9", &error)));
+    kept.unwrap();
+    let mut r = rig_in(
+        dir,
+        Installs::With(FakeInstaller::new(true)),
+        |_, u| u,
+        |c| c.auto_check_delay_secs = 0,
+    );
+    // It is read when the thread has asked for the third time.
+    let (asked, server) = (Arc::new(AtomicUsize::new(0)), r.server.clone());
+    let count = asked.clone();
+    let updates = Arc::into_inner(r.updates).unwrap().with_unread(move || {
+        assert_eq!(server.0.load(Ordering::SeqCst), 0, "nothing is fetched");
+        count.fetch_add(1, Ordering::SeqCst) < 2
+    });
+    r.updates = Arc::new(updates);
+    let prefs = Preferences {
+        auto_check: true,
+        channel: "stable".into(),
+    };
+    r.updates.updater.set_preferences(prefs).unwrap();
+    let thread = background(r.updates.clone(), Duration::from_millis(5)).unwrap();
+    r.wait("the automatic check", |p| {
+        matches!(p, UpdatePhase::Available { .. })
+    });
+    r.updates.stop();
+    thread.thread().unpark();
+    thread.join().unwrap();
+    assert_eq!(asked.load(Ordering::SeqCst), 3);
+    assert!(!r.updates.waits_for_reader(), "only for a failed install");
+    assert_eq!(asked.load(Ordering::SeqCst), 3);
+}
+
+#[test]
 fn the_wait_log_fires_once_per_bound_and_never_spins() {
     let slice = Duration::from_secs(5);
     // Slices add up; at the bound the counter restarts and the log line is due once.

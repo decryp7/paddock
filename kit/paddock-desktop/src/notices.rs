@@ -106,7 +106,7 @@ impl Program {
 }
 
 struct Notices {
-    centre: NotificationCentre,
+    centre: Arc<NotificationCentre>,
     os: Rc<OsNotifier>,
     program: Rc<Program>,
     showing: Showing,
@@ -155,7 +155,7 @@ pub fn start(program: Program, toaster: Arc<dyn Toaster>, cx: &mut App) {
         }
     });
     cx.set_global(Notices {
-        centre: NotificationCentre::new(program.file.clone(), program.clock.clone()),
+        centre: Arc::new(NotificationCentre::new(program.file.clone(), program.clock.clone())),
         os: Rc::new(os),
         program: Rc::new(program),
         showing: Showing::default(),
@@ -207,6 +207,29 @@ pub fn resolve(cause: &str, cx: &mut App) {
         notices.os.toaster().withdraw(notice.id, cause);
         settle(cx);
     }
+}
+
+/// All messages of this kind are over, except the one with the cause `keep`. The list can have some of an earlier run.
+pub(crate) fn resolve_kind(kind: &str, keep: Option<&str>, cx: &mut App) {
+    let Some(notices) = cx.try_global::<Notices>() else { return };
+    let all = notices.centre.snapshot("").notices;
+    for notice in all.iter().filter(|n| is_of(n, kind) && Some(n.cause.as_str()) != keep) {
+        resolve(&notice.cause, cx);
+    }
+}
+
+/// Says, on any thread, whether a message of this kind waits for its reader.
+pub(crate) fn unread(kind: String, cx: &App) -> impl Fn() -> bool + Send + Sync + 'static {
+    let centre = cx.try_global::<Notices>().map(|n| n.centre.clone());
+    move || {
+        let all = centre.as_ref().map(|c| c.snapshot("").notices).unwrap_or_default();
+        all.iter().any(|n| !n.read && is_of(n, &kind))
+    }
+}
+
+/// A cause is `kind.more`.
+fn is_of(notice: &Notice, kind: &str) -> bool {
+    notice.cause.strip_prefix(kind).is_some_and(|rest| rest.starts_with('.'))
 }
 
 /// Whether the person has a window of the program before them. A dialog counts: its window with the messages stands beside it.

@@ -44,7 +44,7 @@ pub use paddock_updater::{UpdateError as Error, Work as Failed, packaging, refus
 
 /// The section of the settings that [`start`] fills.
 pub const SECTION: &str = shell::UPDATES;
-/// The messages about an update have this cause: there is one at a time.
+/// The causes of the messages about an update begin with this. There is one message at a time.
 const CAUSE: &str = "pd.update";
 const SHOW: &str = "pd.update.show";
 
@@ -78,8 +78,6 @@ struct Now {
     refused: Option<UpdateError>,
     /// The person tries the install of this version again: the check and the package are its first steps, and then it begins by itself.
     installs_again: Option<String>,
-    /// The cause of the last news, which a message may still show.
-    told: Option<String>,
 }
 
 impl Now {
@@ -124,14 +122,14 @@ pub fn start(
     });
     let updater = Updater::new(config, installs, downloader, records, emit);
     let about = about::complete(about)?.updates_available(updater.available());
-    let updates = Arc::new(Updates::new(updater, about, jobs));
+    let unread = notices::unread(format!("{CAUSE}.install"), cx);
+    let updates = Arc::new(Updates::new(updater, about, jobs).with_unread(unread));
     about::share(updates.about.clone(), cx);
     let now = cx.new(|_| Now {
         status: updates.updater.status(),
         job: None,
         refused: None,
         installs_again: None,
-        told: None,
     });
     cx.set_global(Running {
         updates: updates.clone(),
@@ -202,6 +200,12 @@ pub fn pretend_news(phase: UpdatePhase, cx: &mut App) {
     say(cx);
 }
 
+/// Whether the automatic check waits until the person has read that an install failed.
+#[cfg(feature = "test-support")]
+pub fn waits_for_reader(cx: &App) -> bool {
+    cx.global::<Running>().updates.waits_for_reader()
+}
+
 /// Gives the updater the choices of the settings. While a download runs it refuses another channel, and is asked again afterwards.
 fn follow_settings(cx: &mut App) {
     let Some(values) = settings::get(cx).and_then(|s| s.values(SECTION)) else {
@@ -239,11 +243,8 @@ fn say(cx: &mut App) {
         _ => None,
     };
     let cause = news.as_ref().map(|(cause, ..)| format!("{CAUSE}.{cause}"));
-    // What was told before is over. This hears of the state as it is now, and can have missed what was between.
-    let told = now.update(cx, |now, _| std::mem::replace(&mut now.told, cause.clone()));
-    if let Some(told) = told.filter(|told| Some(told) != cause.as_ref()) {
-        notices::resolve(&told, cx);
-    }
+    // What was told before is over, also in an earlier run. This hears of the state as it is now, and can have missed what was between.
+    notices::resolve_kind(CAUSE, cause.as_deref(), cx);
     let (Some((_, severity, body)), Some(cause)) = (news, cause) else {
         return;
     };
@@ -654,7 +655,6 @@ mod tests {
             job: None,
             refused: None,
             installs_again: None,
-            told: None,
         };
         let runs = || JobState::Running { phase: None };
         now.hear(job(1, 1, runs()));
