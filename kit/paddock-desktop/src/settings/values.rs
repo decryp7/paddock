@@ -235,6 +235,9 @@ mod tests {
         };
         for (kind, value, text) in [
             (FieldKind::Bool, json!(false), "Off"),
+            (FieldKind::Bool, json!(true), "On"),
+            (SIZE, json!(10 << 20), "10 MB"),
+            (int(None), json!(7), "7"),
             (HOURS, json!(5_400_000), "90 min"),
             (choice.clone(), json!("a"), "First"),
             (choice, json!("gone"), "gone"),
@@ -249,6 +252,7 @@ mod tests {
         assert_eq!(limits(HOURS), "1 h to 24 h");
         assert_eq!(limits(int(Some("lines"))), "1 to 10 lines");
         assert_eq!(limits(LIST), "at most 3, one per line");
+        assert_eq!(limits(SIZE), "1 MB to 1 GB");
         assert_eq!(limits(FieldKind::Bool), "");
     }
 

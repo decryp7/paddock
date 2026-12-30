@@ -61,7 +61,7 @@ fn asked(args: &[&str], folder: &Path) -> Asked {
 
 /// What the start with these arguments comes to. The folders are below `home`.
 pub(crate) fn begin(args: &[&str], home: &Path) -> gpui::Result<Option<Program>> {
-    Program::begin(&SPEC, dirs(home).1, &asked(args, home), Duration::ZERO)
+    Program::begin(&SPEC, dirs(home).1, &asked(args, home), Duration::ZERO, || None)
 }
 
 pub(crate) fn dirs(home: &Path) -> (AppId, AppDirs) {

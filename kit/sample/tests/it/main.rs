@@ -283,7 +283,7 @@ fn the_built_program_tests_itself_and_leaves_nothing() {
         let id = AppId::new(paddock_sample::SPEC.id, paddock_sample::SPEC.name).unwrap();
         let vars = MapVars::new().with("PADDOCK_SAMPLE_HOME", home);
         let dirs = AppDirs::resolve(&id, Os::current(), &vars, None, true).unwrap();
-        paddock_desktop::app::Program::begin(&paddock_sample::SPEC, dirs, &Asked::default(), Duration::ZERO).unwrap()
+        paddock_desktop::app::Program::begin(&paddock_sample::SPEC, dirs, &Asked::default(), Duration::ZERO, || None).unwrap()
     };
     let mut check = || {
         let before = everything(&folder);
@@ -317,10 +317,18 @@ fn everything(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
 #[cfg(target_os = "linux")]
 #[test]
 fn no_seat_is_said_in_words() {
+    use paddock_env::{AppDirs, AppId, MapVars, Os};
     let start = |name: &str, value: &str, folder: &std::path::Path| {
         let mut program = paddock_testkit::TestCommand::new(env!("CARGO_BIN_EXE_paddock-sample"));
         let home = program.private_dir().join("sample");
         program.env("PADDOCK_SAMPLE_HOME", &home).env("XDG_RUNTIME_DIR", folder);
+        // An earlier run stopped because of a fault. The next start at the screen has to ask how to go on.
+        let id = AppId::new(paddock_sample::SPEC.id, paddock_sample::SPEC.name).unwrap();
+        let vars = MapVars::new().with("PADDOCK_SAMPLE_HOME", &home);
+        let dirs = AppDirs::resolve(&id, Os::current(), &vars, None, true).unwrap();
+        dirs.ensure().unwrap();
+        let record = dirs.data().join("crash-app.json");
+        std::fs::write(&record, "{}").unwrap();
         program.env_remove("WAYLAND_DISPLAY").env_remove("DISPLAY").env(name, value);
         let done = program.output().unwrap();
         let said = String::from_utf8(done.stderr).unwrap();
@@ -328,6 +336,7 @@ fn no_seat_is_said_in_words() {
         assert!(!said.contains("panicked"), "{said}");
         let left = everything(&home);
         assert!(!left.iter().any(|f| f.ends_with("running.json")), "{left:?}");
+        assert!(record.exists(), "{left:?}");
         said
     };
     let folder = paddock_testkit::tempdir();

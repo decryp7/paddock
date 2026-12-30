@@ -254,6 +254,14 @@ fn a_message_tells_an_end_that_nobody_saw(cx: &mut TestAppContext) {
     end();
     app.told();
     assert!(page.shows("Copy pictures: done"));
+    // Its time was over, and nobody did that.
+    let limit = Duration::from_secs(60);
+    let job = app.registry.register_with_deadline("copy", "Copy films", None, limit);
+    job.reporter().start();
+    app.clock.advance_ms(60_000);
+    drop(job.run(|job| job.check()));
+    app.told();
+    assert!(page.shows("Copy films was stopped, its time was over"));
     // Whoever cancels knows it.
     let job = app.begin("Copy music");
     JobRegistry::cancel(&app.registry, job.id());

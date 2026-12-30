@@ -485,6 +485,49 @@ fn a_panel_goes_back_beside_its_neighbour_with_the_sizes(cx: &mut TestAppContext
     }
 }
 
+/// A split one above the other, in the middle and in each area beside it.
+#[gpui::test]
+fn a_panel_goes_back_above_or_below_its_neighbour(cx: &mut TestAppContext) {
+    let first = bench(cx);
+    for (area, there) in [
+        ("center", COUNTER),
+        ("left_dock", "sample.files"),
+        ("right_dock", "sample.hints"),
+        ("bottom_dock", "sample.log"),
+    ] {
+        first.put("sample.hints", Place::Docked);
+        let mut saved = first.save();
+        let part = &mut saved["dock"][area];
+        let part = if area == "center" { part } else { &mut part["panel"] };
+        let group = if area == "center" {
+            part["children"][0].take()
+        } else {
+            part.take()
+        };
+        let two: Value = serde_json::from_str(&group.to_string().replace(there, TWO)).unwrap();
+        let sizes = if area == "bottom_dock" { [100.0, 60.0] } else { [300.0, 200.0] };
+        *part = json!({
+            "panel_name": "StackPanel",
+            "children": [group, two],
+            "info": { "stack": { "sizes": sizes, "axis": 1 } }
+        });
+        let b = open(&first.cx, Some(saved));
+        let both = || [there, TWO].map(|id| b.page.bounds(&format!("panel-{id}")).unwrap());
+        assert!(both()[0].bottom() < both()[1].top(), "{area}");
+        for id in [TWO, there] {
+            let before = both();
+            for to in [Place::Hidden, Place::PoppedOut] {
+                b.put(id, to).put(id, Place::Docked);
+                for (now, was) in both().iter().zip(&before) {
+                    let off = (now.top() - was.top()).abs().max((now.size.height - was.size.height).abs());
+                    assert!(off < px(3.0), "{area} {id} {to:?}: {now:?} {was:?}");
+                }
+            }
+        }
+        b.close();
+    }
+}
+
 /// Its own width, wherever it was. One that was as wide as the window, or that shared its height with others, gets the usual one.
 #[gpui::test]
 fn a_hidden_panel_shows_with_its_own_width(cx: &mut TestAppContext) {

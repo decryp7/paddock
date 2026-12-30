@@ -256,6 +256,33 @@ fn the_keys_do_what_the_pointer_does(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_left_key_begins_at_the_newest_reading(cx: &mut TestAppContext) {
+    let s = shown(cx, |c| c);
+    s.set(0, Data::Lines(vec![Line::new("a", every_minute())]));
+    s.page.click("chart-plot");
+    s.page.press("escape");
+    s.page.press("left");
+    assert_eq!(s.cursor(), Some(599 * MINUTE));
+    assert!(s.page.shows("a: 599 °C"));
+}
+
+/// Within minutes the seconds count, and nobody asks for the day.
+#[gpui::test]
+fn a_short_time_is_said_with_its_seconds(cx: &mut TestAppContext) {
+    let s = shown(cx, |c| c);
+    s.set(0, Data::Lines(vec![Line::new("a", vec![Reading::new(65_000, 7.0)])]));
+    s.cx.update(|cx| {
+        s.axis.update(cx, |axis, cx| {
+            axis.set_whole(0, 5 * MINUTE);
+            cx.notify();
+        })
+    });
+    s.page.click("chart-plot");
+    s.page.press("home");
+    assert!(s.told().contains("00:01:05; a: 7 °C"), "{}", s.told());
+}
+
+#[gpui::test]
 fn the_values_stay_at_the_cursor_when_the_window_gets_another_size(cx: &mut TestAppContext) {
     let s = shown(cx, |c| c);
     s.set(0, Data::Lines(vec![Line::new("a", every_minute())]));

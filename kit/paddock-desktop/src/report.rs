@@ -13,8 +13,10 @@ use gpui::button::{Button, Kind};
 use gpui::component::input::{InputEvent, TextareaState};
 use gpui::component::scroll::ScrollableElement;
 use gpui::field::{Field, lines};
+use gpui::font::MONO;
 use gpui::number::{Region, Thousand};
 use gpui::path::path;
+use gpui::select::selectable;
 use gpui::text::t;
 use gpui::theme::{TextSize, Theme};
 use gpui::{
@@ -389,13 +391,13 @@ impl View {
             (Some(Saving::Writes), _) => words(t("report-writes")),
             (None, None) => return None,
             (None, Some(SaveOutcome::Saved(saved))) => column(t("report-saved"))
-                .child(path("saved-place", saved.path.clone()))
+                .child(div().font_family(MONO).child(selectable("saved-place", saved.path.clone())))
                 .child(div().text_color(c.text_muted).child(t("report-attach"))),
             (None, Some(SaveOutcome::Dismissed)) => words(t("report-dismissed")).text_color(c.text_muted),
             (None, Some(SaveOutcome::Cancelled)) => words(t("report-stopped")).text_color(c.text_muted),
             (None, Some(SaveOutcome::Failed { message })) => column(t("report-failed"))
                 .text_color(c.danger)
-                .child(words(message.clone()).text_color(c.text)),
+                .child(div().text_color(c.text).child(selectable("save-why", message.clone()))),
         })
     }
 

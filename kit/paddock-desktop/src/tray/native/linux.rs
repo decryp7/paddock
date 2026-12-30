@@ -339,6 +339,83 @@ mod tests {
     use super::*;
     use futures::{StreamExt, channel::mpsc::unbounded, executor::block_on};
 
+    type Heard = futures::channel::mpsc::UnboundedReceiver<Event>;
+
+    fn icon(item: Option<&str>, menu: Vec<TrayEntry>) -> (Shown, Heard) {
+        let (events, heard) = unbounded();
+        let teller = Teller {
+            id: "test".into(),
+            item: item.map(str::to_owned),
+            events,
+            seen: Arc::new(AtomicBool::new(true)),
+        };
+        let look = Look {
+            tooltip: "Test".into(),
+            menu,
+            pictures: vec![],
+        };
+        (Shown { teller, look }, heard)
+    }
+
+    #[test]
+    fn the_panels_menu_has_every_entry_and_tells_which_was_chosen() {
+        let entries = vec![
+            TrayEntry::Item {
+                id: "open".into(),
+                text: "Open my_file".into(),
+                enabled: false,
+            },
+            TrayEntry::Separator,
+            TrayEntry::Submenu {
+                text: "More".into(),
+                items: vec![TrayEntry::Check {
+                    id: "cpu".into(),
+                    text: "CPU".into(),
+                    enabled: true,
+                    checked: true,
+                }],
+            },
+        ];
+        let (mut shown, mut heard) = icon(None, entries);
+        let menu = ksni::Tray::menu(&shown);
+        let [MenuItem::Standard(open), MenuItem::Separator, MenuItem::SubMenu(more)] = menu.as_slice() else {
+            panic!("other entries");
+        };
+        // One `_` would mark a key.
+        assert_eq!((open.label.as_str(), open.enabled), ("Open my__file", false));
+        assert_eq!(more.label, "More");
+        let [MenuItem::Checkmark(cpu)] = more.submenu.as_slice() else {
+            panic!("other entries");
+        };
+        assert_eq!((cpu.label.as_str(), cpu.enabled, cpu.checked), ("CPU", true, true));
+        (open.activate)(&mut shown);
+        (cpu.activate)(&mut shown);
+        assert_eq!(heard.try_recv().ok(), Some(Event::Menu("open".into())));
+        assert_eq!(heard.try_recv().ok(), Some(Event::Menu("cpu".into())));
+    }
+
+    #[test]
+    fn a_click_says_which_icon_it_was() {
+        for (item, event) in [(None, Event::Click), (Some("cpu"), Event::ClickOn("cpu".into()))] {
+            let (mut shown, mut heard) = icon(item, vec![]);
+            ksni::Tray::activate(&mut shown, 0, 0);
+            assert_eq!(heard.try_recv().ok(), Some(event));
+        }
+    }
+
+    /// Without a panel nobody sees the icon, and a program without a window has to know that.
+    #[test]
+    fn a_panel_that_goes_is_told_and_may_come_back() {
+        let (shown, mut heard) = icon(None, vec![]);
+        let stays = ksni::Tray::watcher_offline(&shown, ksni::OfflineReason::No);
+        assert!(stays, "the icon waits for the panel");
+        assert_eq!(heard.try_recv().ok(), Some(Event::Gone));
+        assert!(!shown.teller.seen.load(Ordering::Relaxed));
+        ksni::Tray::watcher_online(&shown);
+        assert!(shown.teller.seen.load(Ordering::Relaxed));
+        assert!(heard.try_recv().is_err());
+    }
+
     /// Without a desktop there is no panel. The program hears of it each time, because a later try may meet one.
     #[cfg(unix)]
     #[test]

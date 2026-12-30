@@ -262,6 +262,8 @@ mod tests {
             let r = Region::new(name).unwrap();
             [r.date(at.date()), r.time(at.time()), r.date_time(at)]
         };
+        let seconds = |name: &str| Region::new(name).unwrap().time_with_seconds(at.time());
+        assert_eq!(["de-DE", "en-US"].map(seconds), ["15:04:05", "3:04:05\u{202f}PM"]);
         assert_eq!(of("en-GB"), ["30 Dec 2026", "15:04", "30 Dec 2026, 15:04"]);
         assert_eq!(of("de-DE"), ["30.12.2026", "15:04", "30.12.2026, 15:04"]);
         assert_eq!(of("en-US"), ["Dec 30, 2026", "3:04\u{202f}PM", "Dec 30, 2026, 3:04\u{202f}PM"]);
