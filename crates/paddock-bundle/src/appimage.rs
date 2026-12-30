@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// appimagetool 1.9.1.
 const TOOL: Pinned = Pinned {
@@ -254,15 +255,17 @@ pub fn pack(
         let to = output.join(from.file_name().unwrap_or_default());
         std::fs::copy(from, &to).map_err(unwritten(&to))?;
     }
-    let mut asked = command(&tools.tool);
+    let own = output.join(".unpacked");
+    let mut asked = unpacked(&tools.tool, &own)?;
     // Without the runtime's own file it would fetch one from the net. A `VERSION` of the building machine would go into the entry.
     asked
         .args(["--no-appstream", "--runtime-file"])
         .args([&tools.runtime, folder, &image])
         .env("ARCH", "x86_64")
-        .env(UNPACKED, "1")
         .env_remove("VERSION");
     run(asked, "appimagetool could not make the AppImage")?;
+    // It is empty again: the runtime deletes what it unpacked.
+    std::fs::remove_dir(&own).map_err(unwritten(&own))?;
     Ok(image)
 }
 
@@ -325,7 +328,8 @@ pub fn check(
     found.extend(folder(&into.join("squashfs-root"), source)?);
     // Only now is it known that the program knows a self-test and opens no window.
     if found.is_empty() {
-        found.extend(own_start(image, &name)?);
+        let asked = unpacked(image, &into.join("started"))?;
+        found.extend(own_start(asked, &name)?);
     }
     Ok(found)
 }
@@ -339,10 +343,19 @@ fn is_runtime(mut start: Vec<u8>, digest: Range<usize>, runtime: &Pinned) -> boo
     runtime.is(&start)
 }
 
-/// Starts the finished `image` for its self-test.
-fn own_start(image: &Path, name: &str) -> Result<Option<Finding>, BundleError> {
+/// A start of `image` that needs no FUSE. It is unpacked into `own`, a new folder: the runtime names the folder in it after what the
+/// `image` holds and deletes it at the end, so two starts in one place would take each other's files away.
+fn unpacked(image: &Path, own: &Path) -> Result<Command, BundleError> {
+    std::fs::create_dir(own).map_err(unwritten(own))?;
+    let own = std::path::absolute(own).map_err(unread(own))?;
     let mut asked = command(image);
-    asked.arg(self_test::FLAG).env(UNPACKED, "1");
+    asked.env(UNPACKED, "1").env("TMPDIR", own);
+    Ok(asked)
+}
+
+/// Makes the self-test of the program that `asked` starts.
+fn own_start(mut asked: Command, name: &str) -> Result<Option<Finding>, BundleError> {
+    asked.arg(self_test::FLAG);
     let out = run_bounded(asked, Limits::hang_guarded())
         .map_err(|e| BundleError::Refused(format!("The AppImage could not be started: {e}")))?;
     let made = made_self_test(&out, |line| line == "ok executable");
@@ -394,12 +407,12 @@ pub fn folder(folder: &Path, source: &Source) -> Result<Vec<Finding>, BundleErro
     // The runtime starts this one. The programs were started without it.
     let start = folder.join(START);
     if found.is_empty() {
-        found.extend(own_start(&start, START)?);
+        found.extend(own_start(command(&start), START)?);
     }
     Ok(found)
 }
 
-fn run(asked: std::process::Command, what: &str) -> Result<(), BundleError> {
+fn run(asked: Command, what: &str) -> Result<(), BundleError> {
     let refused = |why: String| BundleError::Refused(format!("{what}: {why}"));
     let out = run_bounded(asked, Limits::hang_guarded()).map_err(|e| refused(e.to_string()))?;
     match out.outcome {
