@@ -2,7 +2,11 @@
 
 The family icon set: app icons for Debrief, Pitcrew, Spotter, Pitwall, Dyno, Sighter and Pacenotes (all seven approved), and the
 Paddock mark itself (the umbrella, see below).
-Open `preview.html` to review them, or see the renders in `screenshots/`.
+See the renders in `screenshots/`.
+
+**The programs that made them are gone (roadmap 1706, 30 December 2026).** The finished files here and in the apps stay. No icon can be made or
+changed until the tools exist in Rust. Every `tools/…` and `preview.html` that this file and [STYLE.md](STYLE.md) name is at the last commit that
+holds them, `d4a3f7b985`: `git show d4a3f7b985:icons/tools/<file>`. "How the icons were made" below says how to run them.
 
 **Since 2026-10-27 the family is isometric:** each app and Paddock is a rendered motorsport object (Debrief an engineer's laptop,
 Pitwall a team radio, Sighter a camera on a tripod, Pitcrew an impact wrench, Spotter binoculars, Pacenotes a tablet with a stylus,
@@ -136,36 +140,40 @@ at 16 and in the tray. The rendering rules are in `STYLE.md`.
 
 ## Seam scan
 
-`node tools/build.mjs` fails when a master has a hard seam in the tile (`tools/scan.mjs`).
+`tools/build.mjs` fails when a master has a hard seam in the tile (`tools/scan.mjs`).
 For every icon and both masters it renders the tile background alone (`masterSvg(app, { bare: true })`: no glyph, no livery sweep) at
 1024 px and walks each pixel column. A pixel is tile body when it and the pixels 8 px left, right, above and below are fully opaque (this
 drops the rounded edge, its rim strokes and the drop shadow); no channel may change by more than 3 levels between adjacent body pixels.
 The macOS tile's drop-shadow filter must interpolate in sRGB (`color-interpolation-filters="sRGB"`): in the default linearRGB the dark
 ramps are quantised into 6 to 13 level bands. Results with that attribute: all ten icons, both masters, 0 steps.
 
-## Build
+## How the icons were made
+
+Every SVG came from code, and every PNG, `.ico` and `.icns` from the SVGs. In a scratch copy, never in the working checkout:
 
 ```sh
-npm ci                       # at the repo root: one npm workspace (ADR 0014 §1)
+git clone --no-checkout <this repository> icons-try && git -C icons-try checkout d4a3f7b985
+cd icons-try && npm ci                # Node 24; the packages stand in package-lock.json
 cd icons
-npm run all                  # everything: SVG, PNG, tray, Tauri sets, .ico, preview, screenshots
-ONLY=pacenotes node tools/build.mjs   # one app (or ONLY=paddock for the umbrella mark)
-node tools/install.mjs                # copy the built sets into the apps and the docs (--check only compares)
-node tools/umbrella-sheet.mjs <dir>   # review renders: the umbrella beside the apps, small frames, tray
+node tools/build.mjs                  # SVG, PNG, tray, Tauri sets and .ico of all ten; ONLY=pacenotes builds one
+node tools/install.mjs                # copies the built sets into the apps and the docs; --check only compares
+node tools/preview.mjs && node tools/shoot.mjs   # preview.html and its pictures; the second needs a Chromium
 ```
 
-Edit the art modules above (the family) or `tools/design.mjs` (tiles, the demo apps' flat glyphs); every SVG is generated. Output is
-deterministic except `tauri/icon.icns`, which embeds build-specific bytes; every SVG carries explicit id prefixes, so a file does not
-depend on what was built before it.
+- **Packages:** `@resvg/resvg-js` 2.6.2 turns SVG into PNG, `@tauri-apps/cli` 2.12.3 (`tauri icon`) makes the `tauri/` sets, `playwright-core`
+  1.64.1 takes the pictures.
+- **Tried on 30 December 2026** on macOS with Node 24.22.0: a full build gave the same files again, except the ten `tauri/icon.icns`, which
+  differ from build to build. `--check` compares these too, so it is red right after a build until `install.mjs` has copied. The preview and its
+  pictures were not tried.
+- **Where to change something:** the art modules in the table above (the family) or `tools/design.mjs` (tiles, the demo apps' flat glyphs). Every
+  SVG has ids with its own prefix, so a file does not depend on what was built before it.
 
 ## How apps consume the icons
 
 Each `<app>/tauri/` folder is a drop-in replacement for the app's `src-tauri/icons`. Tray icons are in `<app>/tray/`; the apps
-embed the 18 pt @2x template and the 32 px light and dark PNGs. `node tools/install.mjs` copies both into each app in its own layout
+embed the 18 pt @2x template and the 32 px light and dark PNGs. `tools/install.mjs` copied both into each app in its own layout
 (Pitwall maps its tray states Idle, Busy, Paused, Unavailable to serving, busy, idle, error) and the in-app copies (favicons, brand
-logos). The ecosystem image and the app posters inline the 60 frame (`<app>/<app>-60.svg`, copied to `docs/images/src/icons/`;
-`node tools/install.mjs --check` fails when a copy is stale); then run `node docs/images/src/ecosystem.mjs --png` and
-`PADDOCK_APPS=$PWD/../apps node docs/images/src/app-poster.mjs all --png`.
+logos). The ecosystem image and the app posters inline the 60 frame (`<app>/<app>-60.svg`).
 
 ## Chosen direction: Enamel
 
@@ -234,8 +242,7 @@ Each app has a tile in its own saturated hue, one bold glyph, a faint diagonal "
 paddock/web/                                    favicon (svg, ico), apple-touch-icon, 512 and avatar PNGs (umbrella only)
 archive/2026-10-flat/                           the flat set and its Carbon concept, for reference
 alternative/                                    design studies (the Paddock candidates)
-preview.html, screenshots/                      review sheet and renders
-tools/                                          generators (design.mjs is the source of truth)
+screenshots/                                    renders of the review sheet
 ```
 
 - **Tray names:** `<app>-tray` when the app has no states (Debrief), otherwise `<app>-tray-<status>`. The statuses are Pitcrew ok/busy/warning/error, Spotter normal/new, Pitwall idle/serving/busy/warning/error and Dyno normal/high.

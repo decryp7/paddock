@@ -7,6 +7,20 @@ for GPUI, not an ADR text: `git show fec45d056d:<path>`.
 **Since roadmap 1706 (30 December 2026) the kept specs of `ui/` and of Debrief are gone too.** Where a table below says "stays" for one of them, read
 it at the last commit that holds it, `793879de58`: `git show 793879de58:<path>`. What they checked and where it comes back is in the notes of roadmap 1597.
 
+## Where the pages and their programs are
+
+Roadmap 1706 also deleted the pages themselves, `icons/tools`, `spikes/`, the scripts that only the pages needed and the programs that drew the diagrams.
+**The last commit that holds them is `d4a3f7b985`.** A few parts of the pages went earlier in the same work: tests, linting, the
+demos, release programs. The commit before all of it is `2844d08895`; take that one to see how an app looked and behaved.
+
+```sh
+git show d4a3f7b985:<path>                                   # read one file
+git ls-tree -r --name-only d4a3f7b985 apps/dyno/app/src      # what was in a folder
+git checkout d4a3f7b985 -- apps/dyno/app/src icons/tools     # bring folders back, into a scratch copy
+```
+
+The last command was tried once in a scratch clone (328 files). How the icons were made: [icons/README.md](../../icons/README.md).
+
 ## Bring one app's tests back
 
 ```sh
