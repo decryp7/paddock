@@ -637,9 +637,13 @@ fn a_tag_shows_only_its_entries_and_the_limits_stay_whole() {
     };
     let mut done = vec![landed(30), landed(31)];
     done[1].tags = vec!["docs".into()];
+    // When this one landed is not known, and a board without it doesn't tell.
+    done.push(landed(32));
+    done[2].moved = None;
     let html = page(&Roadmap::new(all, done), &ann(), Some("docs"));
     let times = part(&html, "times");
     assert!(times.contains("31 entry 31") && !times.contains("30 entry 30"));
+    assert!(!html.contains("is no moment") && !times.contains("32"));
     assert_eq!(ids(&html), [20, 31]);
     assert!(html.contains("only entries tagged docs") && part(&html, "review").contains("1 of 1"));
     // An entry without a card here is named, and is no link into nothing.
