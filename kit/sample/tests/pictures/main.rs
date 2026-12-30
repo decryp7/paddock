@@ -14,7 +14,7 @@ use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::notices::{self, FakeClock, FakeToaster, List, Program};
 use paddock_desktop::system::{self, Seen};
 use paddock_desktop::tray::{self, Event, Memory, Place, Rect};
-use paddock_desktop::{crash, settings, windows};
+use paddock_desktop::{crash, login, removal, settings, windows};
 use paddock_sample::{Charts, Main, Page, Tables, Workbench, workbench};
 use serde_json::json;
 use std::cell::OnceCell;
@@ -256,6 +256,10 @@ fn the_settings_look_as_stored() -> Result<(), NotMeasured> {
     ] {
         let mut studio = Studio::new(Look::new(Accent::GRAPHITE), gpui::assets::Assets);
         studio.update(paddock_sample::settings::start).unwrap();
+        let entry = login::Memory::default();
+        entry.now().made = login::State::Waits;
+        studio.update(|cx| login::start(paddock_sample::NAME, entry, cx));
+        studio.update(|cx| removal::start(paddock_sample::NAME, Vec::new(), cx));
         studio.update(|cx| {
             drop(settings::change(
                 "pd.appearance",
@@ -400,7 +404,9 @@ fn the_messages_look_as_stored() -> Result<(), NotMeasured> {
     ] {
         let mut studio = Studio::new(Look::new(Accent::GRAPHITE), gpui::assets::Assets);
         let icon = Rc::<Memory>::default();
-        studio.update(|cx| drop(paddock_sample::start(cx, icon.give(), |_| Arc::<FakeToaster>::default()).unwrap()));
+        studio.update(|cx| {
+            drop(paddock_sample::start(cx, icon.give(), |_| Arc::<FakeToaster>::default(), login::Memory::default()).unwrap())
+        });
         studio.update(|cx| {
             drop(settings::change(
                 "pd.appearance",

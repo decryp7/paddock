@@ -1,0 +1,160 @@
+//! "Prepare removal", as a part of the settings.
+//!
+//! macOS and an `AppImage` have no uninstaller: whoever throws the program away leaves its entries with the system behind. Here the program takes
+//! them away itself. The person's data stays.
+
+use crate::dialogs::{self, Question, ask};
+use crate::login;
+use crate::settings::store::{SectionOwner, SettingsSection};
+use crate::settings::{self, Part};
+use crate::windows;
+use gpui::button::{Button, Kind};
+use gpui::prelude::FluentBuilder;
+use gpui::text::{heard, t};
+use gpui::theme::Theme;
+use gpui::{App, AppContext, Context, IntoElement, ParentElement, Render, SharedString, Styled, Window, div};
+use std::sync::Arc;
+
+/// The section of the settings that [`start`] fills.
+pub const SECTION: &str = "pd.removal";
+
+type Work = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+
+/// Something of the program's that would stay behind with the system.
+#[derive(Clone)]
+pub struct Step {
+    what: SharedString,
+    work: Work,
+}
+
+impl Step {
+    /// `what` names it for the person: "The helper". `work` takes it away, or says why it can't. It may run twice, and runs off the windows'
+    /// thread.
+    pub fn new(what: impl Into<SharedString>, work: impl Fn() -> Result<(), String> + Send + Sync + 'static) -> Self {
+        Self {
+            what: what.into(),
+            work: Arc::new(work),
+        }
+    }
+}
+
+/// Whether this copy of the program is one that no uninstaller removes.
+pub fn is_needed() -> bool {
+    cfg!(target_os = "macos") || login::is_appimage()
+}
+
+/// The section for the program's settings. It holds no value.
+pub fn section(name: &str) -> SettingsSection {
+    let title = t("removal-title").replace("{name}", name);
+    SettingsSection::new(SECTION, title, SectionOwner::Shell).describe(t("removal-about"))
+}
+
+/// Puts the button into the [`section`], which the settings must have. It switches start at login off, if [`login::start`] was called, and does
+/// the program's own `steps`. Each is tried, also after another one failed.
+pub fn start(name: impl Into<SharedString>, steps: Vec<Step>, cx: &mut App) {
+    let name = name.into();
+    settings::add_part(SECTION, t("removal-words"), cx, move |_, cx| {
+        let login = login::take_away(cx).map(|work| Step::new(t("login-title"), work));
+        let steps = login.into_iter().chain(steps.iter().cloned()).collect();
+        let name = name.clone();
+        cx.new(|_| Removal {
+            name,
+            steps,
+            now: Now::Nothing,
+        })
+    });
+}
+
+enum Now {
+    Nothing,
+    Works,
+    /// What could not be taken away, each with the reason.
+    Done(Vec<SharedString>),
+}
+
+struct Removal {
+    name: SharedString,
+    steps: Vec<Step>,
+    now: Now,
+}
+
+impl Removal {
+    fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let question = Question {
+            title: t("removal-ask").replace("{name}", &self.name).into(),
+            message: t("removal-what"),
+            choices: vec![dialogs::Choice::new("prepare", t("removal-prepare"))],
+        };
+        let asked = ask(window.window_handle(), question, cx);
+        let steps = self.steps.clone();
+        cx.spawn(async move |removal, cx| {
+            match asked.await {
+                Ok(Some(_)) => {}
+                Ok(None) => return,
+                Err(e) => return log::warn!("removal: {e}"),
+            }
+            let told = removal.update(cx, |removal, cx| {
+                removal.now = Now::Works;
+                cx.notify();
+            });
+            if told.is_err() {
+                return;
+            }
+            // From here on it goes on without the window.
+            let left = cx
+                .background_spawn(async move { steps.iter().filter_map(left_behind).collect::<Vec<_>>() })
+                .await;
+            let told = removal.update(cx, |removal, cx| {
+                removal.now = Now::Done(left);
+                cx.notify();
+            });
+            if told.is_err() {
+                log::info!("removal: the settings closed before it was done");
+            }
+        })
+        .detach();
+    }
+}
+
+fn left_behind(step: &Step) -> Option<SharedString> {
+    match (step.work)() {
+        Ok(()) => {
+            log::info!("removal: {} is taken away", step.what);
+            None
+        }
+        Err(why) => {
+            log::error!("removal: {}: {why}", step.what);
+            Some(format!("{}: {why}", step.what).into())
+        }
+    }
+}
+
+impl Part for Removal {}
+
+impl Render for Removal {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = *Theme::get(cx);
+        let works = matches!(self.now, Now::Works);
+        let says = |text: &str| div().child(t_name(text, &self.name));
+        let prepare = |label: SharedString| {
+            Button::new("removal-prepare", Kind::Ordinary, label)
+                .off(works)
+                .on_click(cx.listener(|removal, _, window, cx| removal.prepare(window, cx)))
+        };
+        div().flex().flex_col().items_start().gap(look.space.s3).map(|d| match &self.now {
+            Now::Nothing => d.child(prepare(t("removal-button"))),
+            Now::Works => d.child(prepare(t("removal-works"))),
+            Now::Done(left) if left.is_empty() => d
+                .child(says(&t("removal-done")))
+                .child(Button::new("removal-quit", Kind::Main, t("removal-quit")).on_click(|_, _, cx| windows::quit(cx))),
+            Now::Done(left) => d
+                .child(says(&t("removal-left")).text_color(look.colors.danger))
+                .child(heard("removal-still", left.join("\n")))
+                .child(prepare(t("removal-again"))),
+        })
+    }
+}
+
+fn t_name(text: &str, name: &str) -> SharedString {
+    text.replace("{name}", name).into()
+}

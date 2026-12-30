@@ -23,7 +23,10 @@ pub fn t(id: &str) -> SharedString {
 /// Text that a screen reader hears as well. Plain text has no place in what GPUI tells it, only text with a name of its own in the window.
 pub fn heard(id: &'static str, text: impl Into<SharedString>) -> Stateful<Div> {
     let text = text.into();
-    div().id(id).role(Role::Label).aria_label(text.clone()).child(text)
+    let seen = text.clone();
+    // A test finds it by its words.
+    let named = div().id(id).debug_selector(move || seen.to_string());
+    named.role(Role::Label).aria_label(text.clone()).child(text)
 }
 
 #[cfg(test)]

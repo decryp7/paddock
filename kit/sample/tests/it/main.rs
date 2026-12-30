@@ -11,7 +11,7 @@ use gpui::{App, AppContext, IntoElement, ParentElement, RenderOnce, TestAppConte
 use paddock_desktop::app::{Open, OpenRequest};
 use paddock_desktop::notices::FakeToaster;
 use paddock_desktop::tray::{Event, Memory, Place, Rect};
-use paddock_desktop::{dialogs, layout, windows};
+use paddock_desktop::{dialogs, layout, login, windows};
 use paddock_sample::workbench::Workbench;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -33,7 +33,7 @@ fn started(cx: &mut TestAppContext) -> Window {
 
 fn started_with(cx: &mut TestAppContext) -> (Window, Rc<Memory>) {
     let icon = Rc::<Memory>::default();
-    cx.update(|cx| drop(paddock_sample::start(cx, icon.give(), |_| Arc::<FakeToaster>::default()).unwrap()));
+    cx.update(|cx| drop(paddock_sample::start(cx, icon.give(), |_| Arc::<FakeToaster>::default(), login::Memory::default()).unwrap()));
     (named("main", cx), icon)
 }
 

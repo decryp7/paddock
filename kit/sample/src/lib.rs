@@ -33,6 +33,7 @@ use paddock_desktop::layout::{self, Sizes};
 use paddock_desktop::notices::Toaster;
 use paddock_desktop::tray::{Events, Icon};
 use paddock_desktop::windows::Showing;
+use paddock_desktop::{login, removal};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -48,14 +49,18 @@ pub const SPEC: Spec = Spec {
     schemes: &["paddock-sample"],
 };
 
-/// Shows the icon that `icon` gives, the notifications of the system with `toaster`, and the main window unless the program starts without one.
+/// Shows the icon that `icon` gives, the notifications of the system with `toaster`, whether it starts at login with
+/// `entry`, and the main window unless the program starts without one.
 pub fn start(
     cx: &mut App,
     icon: impl FnOnce(Events, &App) -> Rc<dyn Icon>,
     toaster: impl FnOnce(&mut App) -> Arc<dyn Toaster>,
+    entry: impl login::Item,
 ) -> Result<Option<Showing>> {
     gpui::init(gpui::theme::Look::new(SPEC.accent), cx)?;
     settings::start(cx)?;
+    login::start(NAME, entry, cx);
+    removal::start(NAME, Vec::new(), cx);
     about::start(cx)?;
     commands::start(cx)?;
     layout::start(cx);

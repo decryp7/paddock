@@ -10,6 +10,7 @@ mod dialogs;
 mod dock;
 mod frame;
 mod layout;
+mod login;
 mod menus;
 mod notices;
 mod palette;
