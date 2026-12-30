@@ -1352,7 +1352,7 @@ async fn open_log(grants: paddock_files::tauri::WindowGrants, app: tauri::AppHan
 
 - **Grants** (`PathGrants`, `GrantedPath`): filled only on the Rust side by the native dialogs (`Files::pick`), drag and drop
   (the shell's window hook grants a drop to the window and sends `paddock://files-dropped`), the command line
-  (`tauri::grant_command_line`), a window's project file and files the app produced (`GrantSource`). Per window, at most
+  (`WindowGrants::grant_command_line`), a window's project file and files the app produced (`GrantSource`). Per window, at most
   `MAX_GRANTS`, expiring after `GRANT_TTL` (a project does not), compared canonically so `..` and links cannot reach another
   file; a read grant on a folder covers what is inside it. The message of a refusal says what to do (choose it again).
 - **Validators** (`path`): `parse` (absolute, bounded, no NUL), `canonical`, `output_file`, `child`, `confined` (a removal stays in
