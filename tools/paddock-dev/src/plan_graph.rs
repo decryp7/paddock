@@ -608,7 +608,7 @@ pub fn partial_projects(plan: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
 
 /// The outputs of an app with its own workflow (`debrief.yml`) for an affected selection: the jobs that run (`rerun_jobs`: its Rust
 /// lint always, P2-1; its Rust tests with the graph's filterset, and its macOS tests when a reached target holds OS-specific code,
-/// P2-3; the frontend and e2e jobs whole when a spec of theirs changed, lint included) and the Rust filtersets. `None`: the app runs
+/// P2-3) and the Rust filtersets. `None`: the app runs
 /// in full (not narrowed, or a selection this mapping cannot carry: a smoke set or phases).
 ///
 /// # Errors
@@ -633,18 +633,8 @@ pub fn app_workflow_outputs(plan: &Value, app: &str, graph: &RepoGraph, dir: &st
         }
     }
     let files = &d["narrow"]["files"];
-    let has = |runner: &str| files[runner].as_array().is_some_and(|a| !a.is_empty());
-    if has("vitest") {
-        jobs.push("frontend");
-    }
-    if has("playwright") {
-        jobs.push("e2e");
-    }
-    // A runner this workflow has no job for (a node test): the app runs in full, never less (§5).
-    if files
-        .as_object()
-        .is_some_and(|f| f.keys().any(|r| r != "vitest" && r != "playwright"))
-    {
+    // Test files of another runner (vitest, a node test): this workflow has no job for them, so the app runs in full, never less (§5).
+    if files.as_object().is_some_and(|f| !f.is_empty()) {
         return Ok(None);
     }
     out.push(("rerun_jobs".to_string(), json!(jobs).to_string()));

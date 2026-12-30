@@ -209,14 +209,6 @@ pub(super) fn unpacking_downloads(text: &str) -> usize {
     YamlLoader::load_from_str(text).unwrap().iter().map(count).sum()
 }
 
-/// The places not converted yet, each with the branch that does it; the list goes with the last of them. This test sees a new step that has no
-/// entry and an entry that has no step. It does not see both added
-/// together: until fix/release-downloads compares both lists with the merge base, that is the review's to refuse.
-const UNPACKING: [(&str, usize, &str); 2] = [
-    ("app-release.yml", 2, "with the signing job of its own (decision 819 of 2026-12-20)"),
-    ("debrief.yml", 1, "with the signing job of its own (decision 819 of 2026-12-20)"),
-];
-
 #[test]
 fn artifacts_are_received_by_name_and_never_unpacked_where_they_like() {
     let files = ci_files::yaml_below(&root().join(".gitea")).unwrap();
@@ -228,11 +220,7 @@ fn artifacts_are_received_by_name_and_never_unpacked_where_they_like() {
         .map(|(f, t)| (f.trim_start_matches("workflows/").to_string(), unpacking_downloads(t)))
         .filter(|(_, n)| *n > 0)
         .collect();
-    let listed: Vec<(String, usize)> = UNPACKING.iter().map(|(f, n, _)| (f.to_string(), *n)).collect();
-    assert_eq!(
-        found, listed,
-        "use conformance/ci/receive-artifacts.mjs; a converted place leaves the list"
-    );
+    assert_eq!(found, [], "use conformance/ci/receive-artifacts.mjs");
 }
 
 #[test]
@@ -593,9 +581,9 @@ fn every_workflow_that_starts_by_itself_makes_a_page() {
         assert_eq!(page_job_gaps(&text), Vec::<String>::new(), "{file}");
         with += 1;
     }
-    assert!(with > 15, "only {with} workflows were read");
+    assert!(with > 12, "only {with} workflows were read");
     without.sort();
-    assert_eq!(without, ["app-fuzz.yml", "app-release.yml", "run-page.yml"]);
+    assert_eq!(without, ["app-fuzz.yml", "run-page.yml"]);
 }
 
 #[test]

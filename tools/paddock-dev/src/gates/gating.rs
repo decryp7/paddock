@@ -258,7 +258,7 @@ pub struct Gating {
 
 /// The plan job outputs the planner models (`gates::edge::outputs_of`). An output outside this list (an app workflow's `run`) is
 /// not verified.
-const KNOWN_OUTPUTS: &[&str] = &["crates", "ui", "conformance", "tools", "icons", "paddock_dev", "c99", "any_app"];
+const KNOWN_OUTPUTS: &[&str] = &["crates", "conformance", "tools", "paddock_dev", "c99", "any_app"];
 
 /// Levels at which a pull request or a push is planned from a diff; tags and the nightly run everything.
 const PLANNED_LEVELS: &[Level] = &[Level::Branch, Level::Main];
@@ -543,7 +543,7 @@ fn token_paths_of(text: &str, cwd: &str) -> Vec<String> {
         .map(|t| t.trim_matches(|c| c == '"' || c == '\'' || c == ';'))
         .filter(|t| !t.starts_with('-') && (t.contains('/') || [".mjs", ".sh", ".ps1", ".js", ".cjs"].iter().any(|e| t.ends_with(e))))
         .filter_map(|t| shell::join(cwd, t))
-        // `.paddock/` is the same repository checked out a second time (app-release.yml).
+        // `.paddock/` is the same repository checked out a second time.
         .map(|p| p.strip_prefix(".paddock/").map_or(p.clone(), str::to_string))
         .collect()
 }

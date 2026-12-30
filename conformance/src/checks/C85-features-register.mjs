@@ -12,7 +12,7 @@
 //     said so on the row. `owed_until` is a tag `<app>-vX.Y.Z` that does not exist yet and is no later than the app's next release
 //     line (its latest tag's minor plus one, patch 0), or a real date (YYYY-MM-DD) at most 60 days after the commit that wrote the
 //     entry (`git blame`; today where git cannot say): the bounds of §1.1. A tag that exists, a tag past the next line, a date
-//     that is not a date, and an expired or reached entry are findings; in a release run (`--version`, pitwall-release.yml) they
+//     that is not a date, and an expired or reached entry are findings; in a release run (`--version`) they
 //     are still warnings: C85 is report-only and never blocks a tag (ADR 0052 amendment, user 2026-11-12). A row never names a test it does not have.
 //   * `na = ["outcome", "layout"]` with `na_why`: a kind of test that does not apply to the feature (the HTTP APIs have no UI).
 //   * `privileged:<kind>` wires, next to `agent-helper:`; `settings:<id>` surfaces (the ADR's example says `setting:`; amended).

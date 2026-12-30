@@ -2,7 +2,7 @@
 use paddock_ci_config::jobs::{Declared, model};
 use paddock_ci_config::{expr, yaml};
 
-const SEED: &str = "jobs:\n  j:\n    if: ${{ needs.plan.outputs.ui == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"j\"]'), 'j') }}\n    strategy:\n      matrix:\n        os: [a, b]\n    steps:\n      - run: ./dev x\n";
+const SEED: &str = "jobs:\n  j:\n    if: ${{ needs.plan.outputs.tools == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"j\"]'), 'j') }}\n    strategy:\n      matrix:\n        os: [a, b]\n    steps:\n      - run: ./dev x\n";
 
 #[test]
 fn the_yaml_reader_never_panics() {

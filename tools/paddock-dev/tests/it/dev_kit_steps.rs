@@ -28,7 +28,6 @@ const NOT_KIT: &[&str] = &[
     "job-model",
     "job-record",
     "test-results",
-    "dyno-linux-units",
     "deny-flags",
     "nextest-args",
     "old-versions",

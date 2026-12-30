@@ -459,7 +459,7 @@ fn identity_probe(ctx: &mut Ctx) {
                 ctx.add(
                     Probe::Identity,
                     format!("`{}` {} is gone ({err}).", e.kind, e.path),
-                    "Something removed it during the job: verify must run before prune-build-folder and host-cleanup.",
+                    "Something removed it during the job: verify must run before host-cleanup.",
                 );
                 continue;
             }

@@ -214,7 +214,7 @@ pub const PROBES: &[Probe] = &[
     Probe {
         name: "dyno-bench-unit-wait",
         kind: Kind::RealMachine,
-        reads: "LINUX ONLY: the systemd benchmark-unit check (ADR 0030 D5), a unit run waits for go and leaves nothing; needs a systemd user manager and fails without one (the linux-units job of dyno-release.yml runs it where there is one)",
+        reads: "LINUX ONLY: the systemd benchmark-unit check (ADR 0030 D5), a unit run waits for go and leaves nothing; needs a systemd user manager and fails without one (no CI container has one)",
         workspace: "apps/dyno",
         file: "apps/dyno/crates/dyno-agent/tests/bench_units.rs",
         test: "a_unit_run_waits_for_go_runs_at_nice_0_without_a_memory_limit_and_leaves_nothing",

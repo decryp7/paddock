@@ -93,7 +93,6 @@ Commands:
   job-model            ci.yml's job model (ADR 0123 §7): `check` builds it and fails on a job that breaks the conventions or a `render` that is not injective over the legs the planner emits. The plan job of ci.yml runs it
   job-record           The job's own result record (user decision 172, 2026-11-29): `write` puts the record of the job that is ending in a file and names its artifact, which the `job-record` action uploads as the last step of every graded job; the verdict, landing and trial readers read it back when the server marks a job failed but its log is missing or shows every step passed
   test-results         The test results of the job that is ending (user decision 398): `write` turns the native reports of nextest, Playwright and vitest into the one versioned JSON Lines file `results.jsonl` the readers read; the `job-record` action runs it and uploads the file. `keep` keeps a nextest run's report before the next run of the profile writes over it
-  dyno-linux-units     Dyno's release step 2c in CI (ported from the shell script of chore/dyno-linux-units-on-ci, which never landed): the benchmark-unit tests (`cargo test -p dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container; decision 293: the workflow's `--probe` skips the job) is not measured, exit 6, never a pass; failing tests are a warning and exit 0 (report-only), cargo that cannot run is exit 7
   setup-windows-tests  The machine side of paddock-setup's Windows tests (user decisions 301 and 308): `prepare` checks that this is an elevated Windows job of Gitea Actions (otherwise not measured, exit 6), sweeps what an earlier run left, builds and signs the inputs and writes the variables to `$GITHUB_ENV`; `clean` removes everything the tests make (the `PaddockSetupTest-*` folders under Program Files, the Run values and the Uninstall key of those names)
   nextest-exit         What a report-only `cargo nextest run` step ended with, as an exit code (rule 113, user decision 288): the step runs nextest, keeps its exit code and hands it here; a failed test is a warning and exit 0, no test run is exit 6, and any other code (the build or the set-up broke) is exit 7, so the step needs no `continue-on-error`
   build-jobs           The host's load at the start of the job, logged. It sets no job, thread or worker number: every tool uses its own default and the runner's capacity is the only limit
@@ -411,17 +410,6 @@ Options:
       --expect-report                The tests step ran, so a report must exist: finding none is a `::warning::` (the artifact lacks its counts), not a notice
       --not-measured <NOT_MEASURED>  The file (`$PADDOCK_NOT_MEASURED_FILE` of the tests step) in which a test that could not look says so: a record in it, or a file that is gone or unreadable, ends with exit 6 (not measured), so the job is not green
   -h, --help                         Print help
-
-=== ci dyno-linux-units
-Dyno's release step 2c in CI (ported from the shell script of chore/dyno-linux-units-on-ci, which never landed): the benchmark-unit tests (`cargo test -p dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container; decision 293: the workflow's `--probe` skips the job) is not measured, exit 6, never a pass; failing tests are a warning and exit 0 (report-only), cargo that cannot run is exit 7
-
-Usage: dev ci dyno-linux-units [OPTIONS]
-
-Options:
-      --json         Write exactly one JSON object to standard output (errors included)
-      --root <ROOT>  The repository root (default: the folder containing .git, found from the current folder)
-      --probe        Only say whether a user manager exists: `manager=true|false` to `$GITHUB_OUTPUT`, exit 0. The workflow's `linux-units` job reads it in its `if:` (user decision 293), so the job is skipped where there is none. When it is not known, the job is let run: it asks again and is red (`not measured`) if it still can't tell, where a skipped job would look like a machine without a manager
-  -h, --help         Print help
 
 === ci setup-windows-tests
 The machine side of paddock-setup's Windows tests (user decisions 301 and 308): `prepare` checks that this is an elevated Windows job of Gitea Actions (otherwise not measured, exit 6), sweeps what an earlier run left, builds and signs the inputs and writes the variables to `$GITHUB_ENV`; `clean` removes everything the tests make (the `PaddockSetupTest-*` folders under Program Files, the Run values and the Uninstall key of those names)
@@ -1129,7 +1117,7 @@ Usage: dev ci scope [OPTIONS] --workflow <WORKFLOW> --app <APP> --full <FULL>
 
 Options:
       --json                         Write exactly one JSON object to standard output (errors included)
-      --workflow <WORKFLOW>          The workflow file whose plan job declares the scope (`debrief.yml`, `dyno-release.yml`)
+      --workflow <WORKFLOW>          The workflow file whose plan job declares the scope (`debrief.yml`)
       --app <APP>                    The app the workflow gates
       --full <FULL>                  Whether the run has the workflow's full scope (`true` or `false`: a tag, a push to main, a dispatch with its full input)
       --run <RUN>                    Whether the plan ran its jobs at all (`true` or `false`; a schedule skipped for a landing or an unchanged main ran none) [default: true]
@@ -1246,7 +1234,7 @@ Dispatch a workflow at once: no wait for another run on a runner class (each run
 Usage: dev ci dispatch [OPTIONS] --max <DURATION> <WORKFLOW>
 
 Arguments:
-  <WORKFLOW>  The workflow file in `.gitea/workflows` (`dyno-release.yml`)
+  <WORKFLOW>  The workflow file in `.gitea/workflows` (`debrief.yml`)
 
 Options:
       --json                  Write exactly one JSON object to standard output (errors included)

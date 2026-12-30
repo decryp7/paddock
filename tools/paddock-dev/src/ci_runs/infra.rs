@@ -28,7 +28,7 @@
 //!   `./dev audit` ends with when it found nothing and looked at nothing for that reason alone.
 //!
 //! - **A follow-on of an infra fault** ([`follows`], user decision 305, run 9859): a job that fails only to report that another job of the
-//!   run failed. A release workflow's last job (`installers verdict`, the `release-verdict` action) ends its run with
+//!   run failed. A web app's release run ended (`installers verdict`, the `release-verdict` action, both gone with roadmap 1706) with
 //!   `::error::installers: build FAILED (<app>); see the bundle jobs` when the installers job failed, and a caller job (`installers`)
 //!   fails with its child. When the run's other failed job is an infra fault (an upload that timed out), these follow it: they carry
 //!   the same fault, so the one rerun of its failed jobs applies, and reruns the follow-on with the bundle. A follow-on beside a
@@ -52,8 +52,8 @@ pub const CLEANUP_LINE: &str = "Cleaning up container for job";
 /// What an upload timeout is called in a report.
 pub const UPLOAD_TIMEOUT_WHAT: &str = "the artifact upload timed out (CreateArtifact: Request timeout)";
 
-/// What `release-verdict` prints when the installers job of its run failed ([`conformance/ci/release-verdict.mjs`], the one producer): the
-/// part that is the same for every app.
+/// What the last job of an app's release run said when its installers job had failed: the part that is the same for every app. The web apps'
+/// release workflows are gone (roadmap 1706); the runs they left on the server are still read.
 pub const VERDICT_FAILED_LINE: &str = "installers: build FAILED (";
 
 /// The step of a release workflow's last job (the `release-verdict` action: `Run ./.gitea/actions/release-verdict`).

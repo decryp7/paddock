@@ -176,11 +176,9 @@ test('a release whose job unpacks other jobs\' artifacts beside its token is ref
 
 test('the unpacking check follows the workflow an app names and the ones it calls, and refuses what it cannot read', () => {
   const real = (p) => { try { return readFileSync(join(PADDOCK, p), 'utf8'); } catch { return null; } };
-  // Debrief's release is its own debrief.yml; the others call app-release.yml. Each app is refused until its repair lands: an entry then leaves here.
-  for (const [app, file] of [['debrief', 'debrief.yml, job release'], ...['dyno', 'pitcrew', 'pitwall', 'spotter'].map((a) => [a, `${a}-release.yml > app-release.yml, job release`])]) {
-    const found = unpackingSteps(releaseWorkflow(app, real), real);
-    assert.ok(found.some((f) => f.startsWith(`${file}: `)), `${app}: ${found}`);
-  }
+  // No app has a release job until its GPUI version (roadmap 1706): Debrief's workflow unpacks nothing, the others have none.
+  assert.deepEqual(unpackingSteps(releaseWorkflow('debrief', real), real), [], 'debrief.yml');
+  for (const app of ['dyno', 'pitcrew', 'pitwall', 'spotter']) assert.throws(() => unpackingSteps(releaseWorkflow(app, real), real), /is missing/, app);
   assert.deepEqual(unpackingSteps(releaseWorkflow(null, real), real), [], 'publish.yml unpacks no file that another job made');
 
   const uses = (u) => `jobs:\n  a:\n    steps:\n      - uses: ${u}\n`;
