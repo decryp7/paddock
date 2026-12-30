@@ -34,7 +34,6 @@ jobs:
     name: run page
     needs: [gate, fuzz]
     if: always()
-    continue-on-error: true
     permissions:
       contents: read
       actions: read
