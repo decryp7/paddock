@@ -44,8 +44,22 @@ static BORROWED: AtomicUsize = AtomicUsize::new(0);
 /// Weak: a closed connection's handle goes with it, and is pruned at the next registration.
 static INTERRUPTS: std::sync::Mutex<Vec<std::sync::Weak<duckdb::InterruptHandle>>> = std::sync::Mutex::new(Vec::new());
 
+/// When a test's guard first names the store threads it still waits for; each next time comes after twice as long.
+#[cfg(not(test))]
+const FIRST_NAMED: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const FIRST_NAMED: Duration = Duration::from_millis(20);
+
 /// How long a test's guard waits for store threads to leave.
-const STOP_BUDGET: Duration = Duration::from_secs(10);
+#[derive(Clone, Copy)]
+enum Patience {
+    /// Until they left, naming them on stderr meanwhile. A busy machine makes a thread slow, not hung (ER-12): only nextest's own
+    /// guard, which every test has, ends a test that hangs here.
+    UntilGone,
+    /// Gives up after this long (tests of the guards themselves).
+    #[cfg_attr(not(test), allow(dead_code))]
+    AtMost(Duration),
+}
 
 /// One background thread of a store (the catalogue builder, the full-text indexer), registered while it runs.
 struct Registered {
@@ -91,10 +105,43 @@ pub fn live_store_threads() -> Vec<&'static str> {
 /// Asks every running store thread to stop and interrupts the statements they run, then waits at most `budget` for them
 /// to leave. Returns the names of those still running (empty: all stopped). Does not mark the process as exiting.
 pub fn stop_store_threads(budget: Duration) -> Vec<&'static str> {
-    stop_store_threads_since(0, budget)
+    ask_to_stop(0);
+    left_after(0, budget)
 }
 
-fn stop_store_threads_since(first: u64, budget: Duration) -> Vec<&'static str> {
+/// Asks the store threads from `first` on to stop and waits as `patience` says; the names of those that stayed.
+fn stop_store_threads_since(first: u64, patience: Patience) -> Vec<&'static str> {
+    ask_to_stop(first);
+    match patience {
+        Patience::AtMost(budget) => left_after(first, budget),
+        Patience::UntilGone => {
+            let started = Instant::now();
+            let mut next = FIRST_NAMED;
+            loop {
+                let left = left_after(first, next.saturating_sub(started.elapsed()));
+                if left.is_empty() {
+                    return left;
+                }
+                // Doubled each time, so a hang fills no log: 7 lines in nextest's 15 minutes.
+                next *= 2;
+                eprintln!(
+                    "still waiting after {:.1?} for the store threads {left:?} to end. nextest stops a test that hangs; without nextest \
+                     nothing does, end it yourself",
+                    started.elapsed()
+                );
+                #[cfg(test)]
+                NAMED.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+/// Tests: how often [`Patience::UntilGone`] named the threads.
+#[cfg(test)]
+static NAMED: AtomicUsize = AtomicUsize::new(0);
+
+/// Asks the store threads from `first` on to stop, and interrupts the statements of all of them; does not wait.
+fn ask_to_stop(first: u64) {
     // Clone the stops out: they take the stores' own locks, never ours.
     let stops: Vec<_> = crate::lock(&THREADS)
         .iter()
@@ -105,6 +152,10 @@ fn stop_store_threads_since(first: u64, budget: Duration) -> Vec<&'static str> {
         stop();
     }
     interrupt_all();
+}
+
+/// Waits at most `budget` for the store threads from `first` on to leave; the names of those still running.
+fn left_after(first: u64, budget: Duration) -> Vec<&'static str> {
     let started = Instant::now();
     loop {
         let left: Vec<&'static str> = crate::lock(&THREADS).iter().filter(|t| t.id >= first).map(|t| t.name).collect();
@@ -115,24 +166,24 @@ fn stop_store_threads_since(first: u64, budget: Duration) -> Vec<&'static str> {
     }
 }
 
-/// Test guard: when dropped, stops and waits for every store thread started since it was made, and fails the test (a
-/// panic, unless the test already panics) if one does not leave within a few seconds. Make it first in a test, so it is
-/// dropped last. It stops the threads of every store of the process that began after it, so use it where a test owns the
+/// Test guard: when dropped, stops and waits for every store thread started since it was made. One that does not leave is
+/// named on stderr again and again, and the test hangs until nextest stops it. Make it first in a test, so it is dropped
+/// last. It stops the threads of every store of the process that began after it, so use it where a test owns the
 /// process (nextest runs each test in its own); a `cargo test` binary that shares one process between parallel tests
 /// would stop its neighbours' stores.
 #[must_use = "bind the guard to a name: dropping it at once stops nothing"]
-pub struct StoreThreadsGuard(u64, Duration);
+pub struct StoreThreadsGuard(u64, Patience);
 
 impl StoreThreadsGuard {
     /// Marks now.
     pub fn new() -> StoreThreadsGuard {
-        StoreThreadsGuard(NEXT_THREAD.load(Ordering::SeqCst) as u64, STOP_BUDGET)
+        StoreThreadsGuard(NEXT_THREAD.load(Ordering::SeqCst) as u64, Patience::UntilGone)
     }
 
-    /// A guard that waits `budget` for the threads (tests of the guard itself).
+    /// A guard that gives up after `budget` and then panics (tests of the guard itself).
     #[cfg(test)]
     pub(crate) fn with_budget(budget: Duration) -> StoreThreadsGuard {
-        StoreThreadsGuard(NEXT_THREAD.load(Ordering::SeqCst) as u64, budget)
+        StoreThreadsGuard(NEXT_THREAD.load(Ordering::SeqCst) as u64, Patience::AtMost(budget))
     }
 
     /// Stops and waits now; the names of those that stayed.
@@ -161,17 +212,17 @@ impl Drop for StoreThreadsGuard {
 /// the same thread does nothing. It acts only under nextest (the `NEXTEST` variable is set): there the process is the
 /// test's own, so every store thread in it is this test's. A `cargo test` process shares its threads between tests
 /// running side by side, and stopping "the threads since" would stop a neighbour's; there the exit drain is what ends
-/// them. A store thread that does not leave within ten seconds is named on stderr and the process aborts, as a crash at
-/// exit would have done, only visibly and with the thread's name.
+/// them. A store thread that does not leave is named on stderr again and again until nextest stops the test.
 pub fn stop_store_threads_when_this_thread_ends() {
     if std::env::var_os("NEXTEST").is_some() {
-        stop_at_thread_end(STOP_BUDGET);
+        stop_at_thread_end(Patience::UntilGone);
     }
 }
 
-fn stop_at_thread_end(budget: Duration) {
-    /// The mark and the budget (not a [`StoreThreadsGuard`]: its own drop would panic inside this thread-local's drop).
-    struct AtThreadEnd(u64, Duration);
+/// One that gives up ends the process: a panic would not be seen while the thread ends.
+fn stop_at_thread_end(patience: Patience) {
+    /// The mark and how long to wait (not a [`StoreThreadsGuard`]: its own drop would panic inside this thread-local's drop).
+    struct AtThreadEnd(u64, Patience);
     impl Drop for AtThreadEnd {
         fn drop(&mut self) {
             let left = stop_store_threads_since(self.0, self.1);
@@ -187,7 +238,7 @@ fn stop_at_thread_end(budget: Duration) {
     let _ = END.try_with(|e| {
         let mut e = e.borrow_mut();
         if e.is_none() {
-            *e = Some(AtThreadEnd(NEXT_THREAD.load(Ordering::SeqCst) as u64, budget));
+            *e = Some(AtThreadEnd(NEXT_THREAD.load(Ordering::SeqCst) as u64, patience));
         }
     });
 }
@@ -547,7 +598,7 @@ mod tests {
 
         let stubborn = super::register_thread("debrief-stubborn", std::sync::Arc::new(|| {}));
         assert_eq!(
-            super::stop_store_threads_since(guard.0, std::time::Duration::from_millis(20)),
+            super::stop_store_threads_since(guard.0, super::Patience::AtMost(std::time::Duration::from_millis(20))),
             ["debrief-stubborn"]
         );
         drop(stubborn);
@@ -576,7 +627,7 @@ mod tests {
     fn the_thread_end_hook_aborts_naming_a_thread_that_does_not_leave() {
         if std::env::var_os("DEBRIEF_THREAD_END_CHILD").is_some() {
             std::thread::spawn(|| {
-                super::stop_at_thread_end(std::time::Duration::from_millis(20));
+                super::stop_at_thread_end(super::Patience::AtMost(std::time::Duration::from_millis(20)));
                 let _stubborn = super::register_thread("debrief-stubborn-end", std::sync::Arc::new(|| {}));
                 // The test thread ends here: the hook finds the thread still listed.
                 std::mem::forget(_stubborn);
@@ -600,6 +651,78 @@ mod tests {
         assert!(
             stderr.contains("store threads outlived their test") && stderr.contains("debrief-stubborn-end"),
             "{stderr}"
+        );
+    }
+
+    const SLOW_CHILD: &str = "DEBRIEF_SLOW_THREAD_CHILD";
+    const NEVER_CHILD: &str = "DEBRIEF_NEVER_ENDING_THREAD_CHILD";
+
+    fn child(test: &str, role: &str) -> std::process::Output {
+        debrief_core::process::quiet_command(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--test-threads=1", "--nocapture"])
+            .env(role, "1")
+            .env("NEXTEST", "1")
+            .output()
+            .unwrap()
+    }
+
+    /// A store thread that works on for longer than the hook wants to wait in silence is waited for and named, and the test passes
+    /// (runs 14076 and 14097: a busy machine, and a commit of the indexer's that took more than the 10 seconds it had).
+    #[test]
+    fn the_thread_end_hook_waits_for_a_slow_thread_and_names_it_meanwhile() {
+        if std::env::var_os(SLOW_CHILD).is_some() {
+            std::thread::spawn(|| {
+                super::stop_store_threads_when_this_thread_ends();
+                let slow = super::register_thread("debrief-slow-end", std::sync::Arc::new(|| {}));
+                std::thread::spawn(move || {
+                    paddock_testkit::wait_until("the hook to name the thread three times", || {
+                        super::NAMED.load(std::sync::atomic::Ordering::SeqCst) >= 3
+                    });
+                    drop(slow);
+                });
+            })
+            .join()
+            .unwrap();
+            assert_eq!(super::live_store_threads(), Vec::<&str>::new(), "the hook did not wait to the end");
+            return;
+        }
+        let out = child(
+            "shutdown::tests::the_thread_end_hook_waits_for_a_slow_thread_and_names_it_meanwhile",
+            SLOW_CHILD,
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{:?}\n{stderr}", out.status);
+        let named = stderr
+            .lines()
+            .filter(|l| l.contains("still waiting after") && l.contains("debrief-slow-end"))
+            .count();
+        assert!(named >= 3, "{named} times\n{stderr}");
+    }
+
+    /// Debrief itself never waits without an end: at exit, a store thread that never leaves is given [`super::DRAIN`], then the
+    /// process ends all the same.
+    #[test]
+    fn the_exit_of_debrief_gives_up_on_a_thread_that_never_ends() {
+        if std::env::var_os(NEVER_CHILD).is_some() {
+            super::install();
+            std::mem::forget(super::register_thread("debrief-never-ends", std::sync::Arc::new(|| {})));
+            return;
+        }
+        let started = std::time::Instant::now();
+        let out = child(
+            "shutdown::tests::the_exit_of_debrief_gives_up_on_a_thread_that_never_ends",
+            NEVER_CHILD,
+        );
+        let took = started.elapsed();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{:?}\n{stderr}", out.status);
+        assert!(
+            took >= std::time::Duration::from_secs(5),
+            "the exit waited only {took:?} for the thread"
+        );
+        assert!(
+            !stderr.contains("still waiting after"),
+            "the tests' wait is not Debrief's:\n{stderr}"
         );
     }
 }
