@@ -13,8 +13,8 @@ use gpui::button::{Button, Kind};
 use gpui::text::t;
 use gpui::theme::Theme;
 use gpui::{
-    App, AppContext, AsyncApp, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Render, Result, SharedString, Size, Styled,
-    Window, WindowBounds, div, px, size,
+    App, AppContext, AsyncApp, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels, Render, Result, SharedString,
+    Size, Styled, Window, WindowBounds, div, px, size,
 };
 
 /// The name of its window.
@@ -29,7 +29,7 @@ enum Answer {
 
 /// Gives the program as the person wants it after a fault, and at once when there was none. `None`: the person closed the question, so the
 /// program ends, and the next start asks again.
-pub async fn settle(program: Program, spec: &Spec, system: System, cx: &mut AsyncApp) -> Result<Option<Program>> {
+pub(crate) async fn settle(program: Program, spec: &Spec, system: System, cx: &mut AsyncApp) -> Result<Option<Program>> {
     let Some(safe_mode) = program.asks_after_crash() else {
         return Ok(Some(program));
     };
@@ -38,7 +38,7 @@ pub async fn settle(program: Program, spec: &Spec, system: System, cx: &mut Asyn
     Ok(match answered.await.ok() {
         None => None,
         Some(Answer::Usual) => Some(program.go_on_as_usual()),
-        Some(Answer::Safe) => Some(program.go_on_safely(spec)),
+        Some(Answer::Safe) => Some(program.go_on_safely(spec, cx).await),
     })
 }
 
@@ -53,9 +53,13 @@ fn ask(spec: &Spec, safe_mode: bool, system: System, cx: &mut App) -> Result<one
     let name = spec.name;
     let showing = windows::show(NAME, options, cx, move |window, cx| {
         window.set_window_title(name);
+        // Enter goes on as usual.
+        let main = cx.focus_handle();
+        main.focus(window, cx);
         cx.new(|_| Question {
             name,
             safe_mode,
+            main,
             answer: Some(answer),
         })
     });
@@ -88,6 +92,7 @@ pub(crate) fn close_after(showing: Option<Showing>, cx: &mut App) {
 struct Question {
     name: &'static str,
     safe_mode: bool,
+    main: FocusHandle,
     answer: Option<oneshot::Sender<Answer>>,
 }
 
@@ -128,13 +133,12 @@ impl Render for Question {
                 )
                 .child(text(theme.text.body).text_color(theme.colors.text_muted).child(message))
                 .child(div().flex_grow(1.0))
-                .child(div().flex().justify_end().gap(theme.space.s2).children(safe).child(self.button(
-                    "usual",
-                    Kind::Main,
-                    t("crash-usual"),
-                    Answer::Usual,
-                    cx,
-                ))),
+                .child(
+                    div().flex().justify_end().gap(theme.space.s2).children(safe).child(
+                        self.button("usual", Kind::Main, t("crash-usual"), Answer::Usual, cx)
+                            .track_focus(&self.main),
+                    ),
+                ),
         )
     }
 }

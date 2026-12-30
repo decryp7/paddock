@@ -3,8 +3,7 @@ use gpui::theme::{Accent, Contrast, Density, Look, Scheme, Theme};
 use gpui::{App, AppContext, Context, IntoElement, Render, TestAppContext, Window, div};
 use paddock_desktop::app::Mode;
 use paddock_desktop::app::lifecycle::{self, InstanceScope, Lifecycle, PreviousRun, Start};
-use paddock_desktop::app::{self, Open, Program, Spec};
-use paddock_desktop::crash::settle;
+use paddock_desktop::app::{self, Open, Program, Spec, Started};
 use paddock_desktop::dialogs;
 use paddock_desktop::frame::{Frame, window_options};
 use paddock_desktop::instance::{Asked, InstanceError};
@@ -81,7 +80,7 @@ fn run(cx: &TestAppContext, program: Program) -> (TestAppContext, Heard) {
 fn run_with(
     cx: &TestAppContext,
     program: Program,
-    begin: impl FnOnce(&mut App) -> gpui::Result<Option<Showing>>,
+    begin: impl FnOnce(&mut App) -> gpui::Result<Option<Showing>> + 'static,
 ) -> (TestAppContext, Heard) {
     // The second start is told from another thread.
     cx.executor().allow_parking();
@@ -89,20 +88,14 @@ fn run_with(
     let hear = heard.clone();
     let cx = start(cx, Look::new(SPEC.accent), |cx| {
         let system = system::pretended(DARK, cx);
-        let started = program.go_on(
-            SPEC,
-            system,
-            begin,
-            move |open, cx| {
-                hear.borrow_mut().push(open);
-                show(cx);
-            },
-            cx,
-        );
-        if let Err(e) = started {
-            app::failed(&SPEC, e.to_string().into(), cx);
-        }
+        let open = move |open, cx: &mut App| {
+            hear.borrow_mut().push(open);
+            show(cx);
+        };
+        cx.spawn(async move |cx| drop(app::go_on(Ok(program), SPEC, system, begin, open, cx).await))
+            .detach();
     });
+    cx.run_until_parked();
     (cx, heard)
 }
 
@@ -156,11 +149,13 @@ fn crash(home: &Path) {
 }
 
 /// Starts as [`app::run`] does, and says when the program ended before it began.
-fn start_after_a_crash(cx: &TestAppContext, program: Program) -> (TestAppContext, Rc<Cell<bool>>) {
+fn start_after_a_crash(cx: &TestAppContext, program: Program) -> (TestAppContext, Rc<Cell<bool>>, Heard) {
     let cx = cx.new_app();
     cx.executor().allow_parking();
     let ended = Rc::<Cell<bool>>::default();
     let tell = ended.clone();
+    let heard = Heard::default();
+    let hear = heard.clone();
     let main = |cx: &mut App| {
         gpui::init(Look::new(SPEC.accent), cx)?;
         let view = |_: &mut Window, cx: &mut App| cx.new(|_| Titled);
@@ -168,14 +163,15 @@ fn start_after_a_crash(cx: &TestAppContext, program: Program) -> (TestAppContext
     };
     cx.update(|cx| {
         let system = system::pretended(LIGHT, cx);
-        cx.spawn(async move |cx| match settle(program, &SPEC, system, cx).await.unwrap() {
-            Some(program) => drop(cx.update(|cx| program.go_on(SPEC, system, main, |_, _| {}, cx)).unwrap()),
-            None => tell.set(true),
+        let open = move |open, _: &mut App| hear.borrow_mut().push(open);
+        cx.spawn(async move |cx| {
+            let started = app::go_on(Ok(program), SPEC, system, main, open, cx).await;
+            tell.set(matches!(started, Started::Ended));
         })
         .detach();
     });
     cx.run_until_parked();
-    (cx, ended)
+    (cx, ended, heard)
 }
 
 struct Titled;
@@ -197,13 +193,15 @@ fn after_a_crash_the_person_chooses_how_to_go_on(cx: &mut TestAppContext) {
     for (click, mode) in [("usual", Mode::Normal), ("safe", Mode::Safe)] {
         let home = paddock_testkit::tempdir();
         crash(home.path());
-        let (cx, _) = start_after_a_crash(cx, begin(&[], home.path()).unwrap().unwrap());
+        let (cx, ..) = start_after_a_crash(cx, begin(&[], home.path()).unwrap().unwrap());
         assert!(page("main", &cx).is_none(), "nothing else opens before the answer");
         let shown = cx.read(|cx| *Theme::get(cx));
         assert_eq!((shown.look.scheme, shown.look.contrast), (LIGHT.scheme, LIGHT.contrast));
         page("after-crash", &cx).unwrap().click(click);
         let main = page("main", &cx).unwrap();
         assert!(page("after-crash", &cx).is_none());
+        let record = cx.read(|cx| Program::get(cx).unwrap().dirs.data().join("crash-app.json"));
+        assert!(!record.exists(), "the answer settles the fault, not the end of the program");
         assert_eq!(cx.read(|cx| Program::get(cx).unwrap().life.mode()), mode);
         assert_eq!(main.shows("Kit test (safe mode)"), mode == Mode::Safe);
         // One in safe mode leaves the place to a normal start.
@@ -225,11 +223,40 @@ fn whoever_closes_the_question_after_a_crash_is_asked_again(cx: &mut TestAppCont
     let home = paddock_testkit::tempdir();
     crash(home.path());
     for _ in 0..2 {
-        let (cx, ended) = start_after_a_crash(cx, begin(&[], home.path()).unwrap().unwrap());
+        let (cx, ended, _) = start_after_a_crash(cx, begin(&[], home.path()).unwrap().unwrap());
         page("after-crash", &cx).unwrap().vanish();
         cx.run_until_parked();
         assert!(ended.get() && page("main", &cx).is_none());
     }
+}
+
+#[gpui::test]
+fn what_a_later_start_hands_over_while_the_question_stands_is_opened(cx: &mut TestAppContext) {
+    for click in ["usual", "safe"] {
+        let home = paddock_testkit::tempdir();
+        std::fs::write(home.path().join("notes.md"), "").unwrap();
+        crash(home.path());
+        let (cx, _, heard) = start_after_a_crash(cx, begin(&[], home.path()).unwrap().unwrap());
+        assert!(begin(&["notes.md", "kit-test://show/7"], home.path()).unwrap().is_none());
+        page("after-crash", &cx).unwrap().click(click);
+        cx.run_until_parked();
+        // With the first window, or just after it.
+        let first = cx.read(|cx| Program::get(cx).unwrap().open.what.clone());
+        let later = heard.borrow().iter().map(|o| o.what.clone()).collect::<Vec<_>>();
+        let all: Vec<_> = std::iter::once(first).chain(later).collect();
+        assert_eq!(all.iter().map(|w| w.paths.len()).sum::<usize>(), 1, "{click}");
+        assert_eq!(all.iter().map(|w| w.links.len()).sum::<usize>(), 1, "{click}");
+    }
+}
+
+#[gpui::test]
+fn enter_goes_on_as_usual_after_a_crash(cx: &mut TestAppContext) {
+    let home = paddock_testkit::tempdir();
+    crash(home.path());
+    let (cx, ..) = start_after_a_crash(cx, begin(&[], home.path()).unwrap().unwrap());
+    page("after-crash", &cx).unwrap().press("enter");
+    assert!(page("main", &cx).is_some());
+    assert_eq!(cx.read(|cx| Program::get(cx).unwrap().life.mode()), Mode::Normal);
 }
 
 struct Faulty;
@@ -318,7 +345,7 @@ fn without_a_fault_on_record_and_at_login_nobody_is_asked(cx: &mut TestAppContex
         }
         let program = begin(args, home.path()).unwrap().unwrap();
         assert_eq!(program.life.previous_run(), PreviousRun::Crashed);
-        let (cx, _) = start_after_a_crash(cx, program);
+        let (cx, ..) = start_after_a_crash(cx, program);
         assert!(page("after-crash", &cx).is_none() && page("main", &cx).is_some(), "{args:?}");
     }
 }
@@ -337,7 +364,7 @@ fn safe_mode_is_not_offered_after_a_crash_in_it(cx: &mut TestAppContext) {
         app_version: "1.2.3",
     };
     drop(Lifecycle::begin_with(run, 1, &|_| lifecycle::Look::Gone));
-    let (cx, _) = start_after_a_crash(cx, begin(&[], home.path()).unwrap().unwrap());
+    let (cx, ..) = start_after_a_crash(cx, begin(&[], home.path()).unwrap().unwrap());
     let question = page("after-crash", &cx).unwrap();
     assert!(question.shows("usual") && !question.shows("safe"));
 }

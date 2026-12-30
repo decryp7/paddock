@@ -15,8 +15,8 @@ use gpui::button::{Button, Kind};
 use gpui::text::t;
 use gpui::theme::{Accent, Look, Theme};
 use gpui::{
-    App, AppContext, AssetSource, Context, Global, InteractiveElement, IntoElement, ParentElement, Render, Result, SharedString, Styled,
-    Window, div,
+    App, AppContext, AssetSource, AsyncApp, Context, Global, InteractiveElement, IntoElement, ParentElement, Render, Result, SharedString,
+    Styled, Window, div,
 };
 use paddock_env::{AppDirs, AppId};
 use paddock_log::{LogConfig, LogHandle, Logging};
@@ -85,6 +85,11 @@ impl Open {
             },
             ..Self::default()
         }
+    }
+
+    fn add(&mut self, later: Self) {
+        self.what.paths.extend(later.what.paths);
+        self.what.links.extend(later.what.links);
     }
 
     /// A second start at login asks for nothing: the program runs.
@@ -157,11 +162,17 @@ impl Program {
     }
 
     /// As with `--safe-mode`: with folders of its own for what this run leaves, and beside a normal start.
-    pub(crate) fn go_on_safely(mut self, spec: &Spec) -> Self {
+    pub(crate) async fn go_on_safely(mut self, spec: &Spec, cx: &AsyncApp) -> Self {
         self.life.chose_safe_mode();
         self.life.end();
         self.life = begin_life(spec, &self.dirs, Mode::Safe, false);
-        self.first = None;
+        if let Some(First { mut told, held }) = self.first.take() {
+            // A later start gets a program of its own from here on. What it handed over until now is opened by this one.
+            drop(held);
+            while let Ok(asked) = told.try_recv() {
+                self.open.add(asked_for(asked, spec, cx).await);
+            }
+        }
         self
     }
 
@@ -170,9 +181,8 @@ impl Program {
         Self::get(cx).is_some_and(|p| p.open.hidden) && tray::is_shown(cx)
     }
 
-    /// Makes this the running program, which looks as `system` says ([`system::real`]): `start` shows its first window, and `open` hears what
-    /// later starts were asked for. When `start` fails, its error comes back, and a later start shows the reason again.
-    pub fn go_on(
+    /// Makes this the running program. When `start` fails, its error comes back, and a later start shows the reason again.
+    fn go_on(
         mut self,
         spec: Spec,
         system: System,
@@ -199,11 +209,7 @@ impl Program {
         if let Some(mut told) = told {
             cx.spawn(async move |cx| {
                 while let Some(asked) = told.next().await {
-                    let args = parse_args(asked.args, asked.folder.as_ref().map(Path::new), spec.schemes);
-                    // A folder on a server that is away answers late.
-                    let asked = cx.background_executor().spawn(async move { Open::of(args) }).await;
-                    // Counts only: what the person opens stays out of the log.
-                    log::info!("a second start: {} files, {} links", asked.what.paths.len(), asked.what.links.len());
+                    let asked = asked_for(asked, &spec, cx).await;
                     cx.update(|cx| match &failure {
                         Some(why) => failed(&spec, why.clone(), cx),
                         None if asked.is_nothing() => {}
@@ -214,6 +220,55 @@ impl Program {
             .detach();
         }
         started
+    }
+}
+
+/// What a later start was asked for.
+async fn asked_for(asked: Asked, spec: &Spec, cx: &AsyncApp) -> Open {
+    let args = parse_args(asked.args, asked.folder.as_ref().map(Path::new), spec.schemes);
+    // A folder on a server that is away answers late.
+    let asked = cx.background_executor().spawn(async move { Open::of(args) }).await;
+    // Counts only: what the person opens stays out of the log.
+    log::info!("a second start: {} files, {} links", asked.what.paths.len(), asked.what.links.len());
+    asked
+}
+
+/// What a start has come to.
+pub enum Started {
+    /// The program runs, and this is its first window.
+    Running(Option<Showing>),
+    /// A window says why it doesn't run.
+    Failed,
+    /// The person closed the question after a fault: the program ends.
+    Ended,
+}
+
+/// Goes on with a program that has begun: after a fault the person says first how. It looks as `system` says ([`system::real`]). `start`
+/// shows its first window, and `open` hears what later starts were asked for.
+pub async fn go_on(
+    begun: Result<Program>,
+    spec: Spec,
+    system: System,
+    start: impl FnOnce(&mut App) -> Result<Option<Showing>>,
+    open: impl Fn(Open, &mut App) + 'static,
+    cx: &mut AsyncApp,
+) -> Started {
+    let settled = match begun {
+        Ok(program) => crash::settle(program, &spec, system, cx).await,
+        Err(e) => Err(e),
+    };
+    let started = match settled {
+        Ok(Some(program)) => cx.update(|cx| program.go_on(spec, system, start, open, cx)),
+        Ok(None) => return Started::Ended,
+        Err(e) => Err(e),
+    };
+    match started {
+        Ok(showing) => Started::Running(showing),
+        Err(e) => {
+            log::error!("{} did not start: {e:#}", spec.name);
+            cx.update(|cx| failed(&spec, format!("{e:#}").into(), cx));
+            Started::Failed
+        }
     }
 }
 
@@ -241,25 +296,10 @@ pub fn run(
     app.run(move |cx| {
         let system = system::real();
         cx.spawn(async move |cx| {
-            let begun = match begun {
-                Ok(program) => crash::settle(program, &spec, system, cx).await,
-                Err(e) => Err(e),
-            };
-            let started = match begun {
-                Ok(Some(program)) => cx.update(|cx| program.go_on(spec, system, start, open.clone(), cx)),
-                Ok(None) => {
-                    cx.update(windows::quit);
-                    return;
-                }
-                Err(e) => Err(e),
-            };
-            let showing = match started {
-                Ok(showing) => showing,
-                Err(e) => {
-                    log::error!("{} did not start: {e:#}", spec.name);
-                    cx.update(|cx| failed(&spec, format!("{e:#}").into(), cx));
-                    return;
-                }
+            let showing = match go_on(begun, spec, system, start, open.clone(), cx).await {
+                Started::Running(showing) => showing,
+                Started::Failed => return,
+                Started::Ended => return cx.update(windows::quit),
             };
             if let Some(showing) = showing
                 && let Err(e) = showing.await
