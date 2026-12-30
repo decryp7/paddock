@@ -41,13 +41,6 @@ since = 2026-11-08
 approved = "coordinator"
 
 [[not_gated]]
-id = "C50"
-reason = "fails on the current tree: apps/dyno/app/src-tauri/Cargo.toml opens its own main window (ADR 0029); fix Dyno, then add C50 to the conformance line; user approved 2026-11-23; Dyno shell-start fix (ADR 0029) queued after ADR 0117 lands"
-owner = "Dyno shell start (ADR 0029)"
-since = 2026-11-08
-approved = "coordinator"
-
-[[not_gated]]
 id = "C91"
 apps = ["debrief", "dyno", "pitcrew", "pitwall", "spotter"]
 reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
@@ -388,9 +381,24 @@ commit = "3909849cf0"
 moved_to = "nothing: no app carries a copy of the publishing scripts any more; the check of what was published comes with the release job of the GPUI apps (roadmap 1597)"
 
 [[retired]]
+id = "C48"
+commit = "the commit that wrote this entry (roadmap 1706)"
+moved_to = "nothing: it read the permissions of an app's web dialogs, and a GPUI dialog needs none"
+
+[[retired]]
+id = "C50"
+commit = "the commit that wrote this entry (roadmap 1706)"
+moved_to = "the GPUI kit: kit/clippy.toml refuses every way to open a window but paddock_desktop::windows, and paddock_desktop::app::run is the only start and begins the log; that each app tests its own start comes with roadmap 1928"
+
+[[retired]]
 id = "C56"
 commit = "037885511d"
 moved_to = "the bundler of the GPUI apps, which sets the commit and the date of a build itself and checks that a built app shows them (roadmap 1597)"
+
+[[retired]]
+id = "C59"
+commit = "the commit that wrote this entry (roadmap 1706)"
+moved_to = "the type: Updater::new of paddock-updater takes an Installs, so an app that does not say how it installs updates does not compile"
 
 [[retired]]
 id = "C137"

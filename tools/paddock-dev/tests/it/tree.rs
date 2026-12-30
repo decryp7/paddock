@@ -901,7 +901,6 @@ fn graph_a_ui_change_marks_the_tauri_shells_that_embed_a_ui_build_both_halves() 
 fn graph_an_apps_cargo_toml_and_readme_run_conformance() {
     let r = run(&["apps/pitwall/app/src-tauri/Cargo.toml"]);
     assert_eq!(r["conformance"], true);
-    // Other apps' gates run C48 on it too in the graph's plan (wider than the rule tables' single app).
     assert!(list(&r["apps"]).contains(&"pitwall"));
     assert_eq!(
         run(&["apps/pitwall/app/src-tauri/src/lib.rs"])["conformance"],
