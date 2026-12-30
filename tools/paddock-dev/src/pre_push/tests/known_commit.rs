@@ -694,7 +694,7 @@ fn standin_dev() -> super::Fake {
     }
 }
 
-/// The gates of this run were measured afresh, none read from the record: commit-lint passed in process and gates-register
+/// The gates of this run were measured afresh, none read from the record: commit-lint and gates-register
 /// went to the executor (started as the stand-in) and passed.
 fn assert_measured_afresh<E: std::fmt::Debug>(got: &Result<paddock_cli::Report, E>, gates: &super::Fake) {
     let rep = got.as_ref().unwrap_or_else(|e| panic!("no report: {e:?}"));

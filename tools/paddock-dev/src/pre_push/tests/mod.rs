@@ -189,10 +189,7 @@ fn a_crates_change_reaches_every_gate_of_ci_er_9() {
         (by("conformance").program.as_str(), by("conformance").args.join(" ")),
         ("/x/dev", "ci run conformance paddock".to_string())
     );
-    assert_eq!(
-        by("commit-lint").args.join(" "),
-        "conformance/bin/paddock-conformance.mjs commit-lint --range abc..HEAD"
-    );
+    assert_eq!(by("commit-lint").args.join(" "), "conformance commit-lint --range abc..HEAD");
 }
 
 /// The registry of the real tree (`docs/generators.toml`): the golden row's inputs are declared there once, so a test of the row reads

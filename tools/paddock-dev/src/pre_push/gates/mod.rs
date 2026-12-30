@@ -455,7 +455,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     out.extend(active_apps_row(facts));
     out.push(conformance(facts));
     out.push(conformance_tests(plan, facts));
-    out.extend(commit_lint(change));
+    out.extend(commit_lint(change, facts));
     out.extend(secrets(change, facts));
     out.push(keychain(plan, facts));
     out.extend(port_claims(change, facts));

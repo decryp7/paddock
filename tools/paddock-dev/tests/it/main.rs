@@ -73,6 +73,7 @@ mod cli;
 mod cmd_registry;
 mod command_rules;
 mod commit_lint;
+mod commit_msg_hook;
 mod conformance_js_cases;
 mod contracts;
 mod coverage_gate;
