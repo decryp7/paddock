@@ -30,6 +30,15 @@ const YES: u64 = 1_798_666_200;
 
 const USAGE: &str = "usage: dev ci isolation remove-named <name>... [--apply] [--minutes <1 to 60>]";
 
+const APPLY: &str = "--apply";
+const MINUTES: &str = "--minutes";
+
+/// Whether this command has `option`, for the test of the commands that our texts name.
+#[cfg(test)]
+pub fn knows_option(option: &str) -> bool {
+    [APPLY, MINUTES].contains(&option)
+}
+
 mod held {
     use paddock_slots::{FsLocks, SlotError, SlotId, with_idle};
     use std::path::Path;
@@ -221,8 +230,8 @@ fn parse(args: &[String]) -> R<Asked> {
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--apply" => apply = true,
-            "--minutes" => {
+            APPLY => apply = true,
+            MINUTES => {
                 let given = args.next().and_then(|n| n.parse().ok()).filter(|n| (1..=60).contains(n));
                 minutes = given.ok_or_else(|| usage("--minutes wants 1 to 60".into()))?;
             }

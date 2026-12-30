@@ -36,6 +36,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The page of this run: the last job, written first so that its line stands on top of the summary. See run-page.yml.
+  run-page:
+    name: run page
+    needs: [remove]
+    if: always()
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.gitea/workflows/run-page.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
   remove:
     name: remove build folders (windows-latest)
     runs-on: windows-latest

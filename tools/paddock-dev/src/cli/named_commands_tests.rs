@@ -216,6 +216,7 @@ fn own_parser(path: &str, words: &[&str], option: &str) -> Option<bool> {
             let first: Vec<&str> = words.iter().copied().take_while(|w| !w.starts_with("--")).collect();
             Some(paddock_run::knows_option(&first, option))
         }
+        "ci isolation" if words.first() == Some(&"remove-named") => Some(crate::ci_isolation::remove_named::knows_option(option)),
         _ => None,
     }
 }
