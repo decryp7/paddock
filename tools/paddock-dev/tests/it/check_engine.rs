@@ -468,15 +468,17 @@ fn the_registry_is_one_list_in_id_order_and_names_every_check_module() {
 fn the_contracts_rust_list_is_the_registry_less_what_the_javascript_host_still_lists() {
     let js = js_list();
     let js_ids: Vec<&str> = js.iter().filter_map(|j| j["id"].as_str()).collect();
+    let contract = std::fs::read_to_string(repo().join(check::lists::CONTRACT)).unwrap();
+    let skipped = check::lists::skips(&contract).unwrap();
     let rust_only: Vec<String> = check::registry()
         .iter()
         .map(|c| c.id().to_string())
-        .filter(|id| !js_ids.contains(&id.as_str()))
+        .filter(|id| !js_ids.contains(&id.as_str()) && !skipped.contains_key(id))
         .collect();
     let listed = contract_rust_ids();
     assert!(
         rust_only == listed,
-        "`conformance.rust` of conformance/paddock.ci.json must be the checks only the Rust host has, in id order; set it to\n{}",
+        "`conformance.rust` of conformance/paddock.ci.json must be the checks only the Rust host has and `skip` doesn't name, in id order; set it to\n{}",
         serde_json::to_string(&rust_only).unwrap()
     );
     for entry in check::conformance::list_checks(&check::registry()).as_array().unwrap() {

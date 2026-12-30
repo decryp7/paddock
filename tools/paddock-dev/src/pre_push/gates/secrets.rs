@@ -38,20 +38,14 @@ pub(super) fn keychain(plan: &Value, facts: &Facts) -> Planned {
             reason: SkipReason::Untouched(Untouched::Keychain),
         };
     }
-    super::conformance::conformance_not_ready(id, facts).unwrap_or_else(|| {
-        let line = [
-            "conformance/bin/paddock-conformance.mjs",
-            "--app",
-            "paddock",
-            "--root",
-            ".",
-            "--only",
-            "C99",
-        ];
-        let next = "fix the finding of C99 it printed (ADR 0057, section 3)";
-        Planned::Run(Gate {
+    let line = ["conformance", "--app", "paddock", "--root", ".", "--only", "C99"];
+    let next = "fix the finding of C99 it printed (ADR 0057, section 3)";
+    super::dev_run(
+        facts,
+        Gate {
+            // Its cargo calls compile nothing.
             env: vec![("RUSTC_WRAPPER".into(), String::new())],
-            ..gate(id.into(), "", "node", &line, 0, next.into())
-        })
-    })
+            ..gate(id.into(), "", "", &line, 0, next.into())
+        },
+    )
 }

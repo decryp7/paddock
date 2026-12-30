@@ -1,0 +1,31 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C99"
+ ],
+ "findings": [
+  {
+   "check": "C99",
+   "severity": "error",
+   "rule": 72,
+   "file": "Cargo.toml",
+   "line": 1,
+   "message": "not measured: there are Cargo manifests but the source scan read no .rs file, so it cannot see a Keychain call",
+   "fix": "Run the check from the folder that holds the sources (the app or the repository root).",
+   "unwaivable": true,
+   "outcome": "not-measured"
+  },
+  {
+   "check": "C99",
+   "severity": "warn",
+   "rule": 72,
+   "file": ".",
+   "line": 1,
+   "message": "not measured: the macOS dependency graph layers were skipped (--no-graph); only the manifest and source scans ran",
+   "fix": "Run without --no-graph where the cargo registry is reachable; CI never skips them."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 1
+}

@@ -288,6 +288,25 @@ fn a_retired_check_leaves_no_entry_in_the_tooling_list_skip_or_strict() {
     );
 }
 
+/// An id in `conformance.skip` stays skipped when its check moves to this host: the entry stays with its reason, and the id is in neither
+/// list of what runs.
+#[test]
+fn a_skipped_check_that_only_this_host_has_stays_skipped() {
+    let js = std::collections::BTreeSet::from(["C07".to_string()]);
+    let text = r#"{"conformance": {"skip": {"C07": "a", "C99": "its own job", "C998": "gone"}, "rust": [], "strict": ["C99", "C39"]}}"#;
+    let out: serde_json::Value = serde_json::from_str(&lists::contract_text(text, &["C39", "C99"], &js).unwrap()).unwrap();
+    assert_eq!(
+        out["conformance"],
+        serde_json::json!({"skip": {"C07": "a", "C99": "its own job"}, "rust": ["C39"], "strict": ["C39"]})
+    );
+    // A `skip` in another form is refused: read as "nothing is skipped", it would put every skipped check into `rust`.
+    for odd in [r#"["C99"]"#, r#""C99""#, r#"{"C99": true}"#] {
+        let text = format!(r#"{{"conformance": {{"skip": {odd}}}}}"#);
+        let why = lists::contract_text(&text, &["C99"], &js).unwrap_err();
+        assert!(why.contains("conformance/paddock.ci.json: `conformance.skip`"), "{odd}: {why}");
+    }
+}
+
 /// Positive control (ER-33): a hand edit of a derived list is flagged by `--check` (`./dev gen check`), names the file and the command,
 /// and changes nothing; writing restores it.
 #[test]

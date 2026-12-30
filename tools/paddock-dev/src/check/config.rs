@@ -40,6 +40,7 @@ fn defaults() -> Map<String, Value> {
 pub struct Config {
     app: String,
     values: Map<String, Value>,
+    graph: bool,
 }
 
 impl Config {
@@ -50,6 +51,7 @@ impl Config {
         Config {
             app: app.to_string(),
             values,
+            graph: true,
         }
     }
 
@@ -78,7 +80,17 @@ impl Config {
             .filter(|a| !a.is_empty())
             .ok_or_else(|| format!("the app name is needed: --app <name> or \"app\" in {FILE}"))?
             .to_string();
-        Ok(Config { app, values })
+        Ok(Config { app, values, graph: true })
+    }
+
+    /// The run leaves out the dependency graph (`--no-graph`, C99). Only the command line says so, never the file.
+    pub fn without_graph(self) -> Config {
+        Config { graph: false, ..self }
+    }
+
+    /// Whether the run reads the dependency graph.
+    pub fn graph(&self) -> bool {
+        self.graph
     }
 
     /// The app name.

@@ -141,7 +141,7 @@ fn c24_a_manifest_that_is_not_json_is_one_error_in_the_parsers_own_words() {
             &reviewed(&[row("dark/a.png", A, "Ada", "2026-10-25")]),
         ),
     ]);
-    let r = rust_answer("C24", d.path(), "fixture");
+    let r = rust_answer("C24", d.path(), "fixture", Default::default());
     let f = r["findings"].as_array().unwrap();
     // As in the JavaScript check, the unreadable manifest stays empty, so the image also has no entry.
     assert_eq!(f.len(), 2, "{f:?}");
@@ -295,7 +295,10 @@ fn c24_a_text_image_is_hashed_in_its_lf_form_whatever_the_checkout_wrote() {
     let review = reviewed(&[row("a.svg", lf, "Ada", "2026-10-25")]);
     let findings = |image: &str| {
         let d = tree_of(&[("docs/images/a.svg", image), ("docs/images/REVIEWED.md", &review)]);
-        rust_answer("C24", d.path(), "fixture")["findings"].as_array().unwrap().len()
+        rust_answer("C24", d.path(), "fixture", Default::default())["findings"]
+            .as_array()
+            .unwrap()
+            .len()
     };
     assert_eq!(
         findings(&lf.replace('\n', "\r\n")),
