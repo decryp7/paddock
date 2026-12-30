@@ -4,7 +4,7 @@ use gpui::{AppContext, Context, IntoElement, Render, TestAppContext, Window};
 use paddock_desktop::frame::{Frame, window_options};
 use paddock_desktop::jobs::{self, JobRegistry};
 use paddock_desktop::report::{self, AppInfo, Content, Section, SectionContext, SectionFile, SectionOutput};
-use paddock_desktop::{dialogs, windows};
+use paddock_desktop::{dialogs, layout, windows};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -222,6 +222,9 @@ fn the_system_does_not_wait_for_a_choice(cx: &mut TestAppContext) {
     app.page.click("save-report");
     app.cx.run_until_parked();
     assert!(app.cx.did_prompt_for_new_path());
+    // The layout has the program see its end. Without parking, a wait moves the clock of the test.
+    app.cx.update(|cx| layout::start_with(None, cx));
+    app.cx.executor().forbid_parking();
     let before = app.cx.executor().now();
     app.cx.quit();
     assert_eq!(app.cx.executor().now(), before);

@@ -489,7 +489,7 @@ fn what_is_typed_while_a_value_is_stored_stays(cx: &mut TestAppContext) {
 fn a_change_just_before_the_end_is_stored(cx: &mut TestAppContext) {
     let app = App::in_memory(cx);
     // So many that the last one is there only when somebody waits for it.
-    for threads in (8..=9).cycle().take(100) {
+    for threads in std::iter::repeat_n(8, 99).chain([9]) {
         app.cx
             .update(|cx| drop(settings::change("scan", json!({ "threads": threads }), cx)));
     }
