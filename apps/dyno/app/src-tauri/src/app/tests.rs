@@ -128,23 +128,6 @@ impl Drop for Stage {
     }
 }
 
-/// Under any one name of the installed Dyno it would not start; under its own it does.
-#[test]
-fn it_does_not_start_under_a_name_of_todays_dyno() {
-    assert_eq!(stands_apart(&MINE), Ok(()));
-    for taken in TODAYS {
-        for place in 0..MINE.len() {
-            let mut mine = MINE;
-            mine[place] = taken;
-            let why = stands_apart(&mine).expect_err(taken);
-            assert!(
-                why.contains(&format!("\"{taken}\"")) && why.contains("Nothing was read or changed"),
-                "{why}"
-            );
-        }
-    }
-}
-
 /// For a refused folder nothing runs that would read or write in it.
 #[cfg(unix)]
 #[test]

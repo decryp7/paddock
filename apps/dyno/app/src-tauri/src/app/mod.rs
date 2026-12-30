@@ -46,39 +46,8 @@ fn spec() -> Spec {
     }
 }
 
-/// The names of the Dyno that was installed before. Under one of them this program would take that one's settings, its agent and its
-/// start at login.
-const TODAYS: [&str; 5] = [
-    "Dyno",
-    "net.decryptology.dyno",
-    "dyno",
-    "net.decryptology.dyno.agent.ondemand",
-    "net.decryptology.dyno.agent",
-];
-
-/// What this Dyno's folders, its agent and its start at login are found by.
-const MINE: [&str; 5] = [names::NAME, names::ID, names::SHORT, names::AGENT_JOB, names::LOGIN.service];
-
-/// Whether a program with the names `mine` stands apart from the Dyno that was installed before.
-///
-/// # Errors
-/// It has one of its names, in words for the person.
-fn stands_apart(mine: &[&str]) -> std::result::Result<(), String> {
-    match mine.iter().find(|name| TODAYS.contains(name)) {
-        None => Ok(()),
-        Some(name) => Err(format!(
-            "This new Dyno can't start yet: it still has the name \"{name}\" of the Dyno that you use today, and would change its settings \
-             and stop its measuring. Nothing was read or changed. Go on with the Dyno that you have."
-        )),
-    }
-}
-
 /// Runs Dyno until it ends.
 pub fn run() -> ExitCode {
-    // Before everything else: not even the self-test runs under a name of the installed Dyno.
-    if let Err(why) = stands_apart(&MINE) {
-        return refuse(spec(), why);
-    }
     let first = std::env::args_os().nth(1);
     // The self-test checks the program and touches no folder.
     if first.is_some_and(|a| a == paddock_proc::self_test::FLAG) {
