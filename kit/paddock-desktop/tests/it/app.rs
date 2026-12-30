@@ -1,6 +1,6 @@
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Contrast, Density, Look, Scheme, Theme};
-use gpui::{App, AppContext, Context, IntoElement, Render, TestAppContext, Window, div};
+use gpui::{App, AppContext, Context, IntoElement, OwnedMenuItem, Render, Task, TestAppContext, Window, div};
 use paddock_desktop::app::Mode;
 use paddock_desktop::app::lifecycle::{self, InstanceScope, Lifecycle, PreviousRun, Start};
 use paddock_desktop::app::{self, Open, Program, Spec, Started};
@@ -8,10 +8,11 @@ use paddock_desktop::dialogs;
 use paddock_desktop::frame::{Frame, window_options};
 use paddock_desktop::instance::{Asked, InstanceError};
 use paddock_desktop::layout::{self, Sizes};
-use paddock_desktop::settings;
+use paddock_desktop::menus::{self, Entry, Menu};
 use paddock_desktop::system::{self, Seen};
 use paddock_desktop::tray::{self, Memory, QUIT_ID, TrayView, item};
 use paddock_desktop::windows::{self, Showing};
+use paddock_desktop::{safe_mode, settings};
 use paddock_env::{AppDirs, AppId, MapVars, Os};
 use serde_json::json;
 use std::cell::{Cell, RefCell};
@@ -381,6 +382,53 @@ fn safe_mode_is_not_offered_after_a_crash_in_it(cx: &mut TestAppContext) {
 }
 
 /// What the file holds may be the reason for the trouble.
+#[gpui::test]
+fn a_running_program_starts_again_in_safe_mode_and_back(cx: &mut TestAppContext) {
+    let home = paddock_testkit::tempdir();
+    let mut given: Vec<String> = Vec::new();
+    for (mode, label) in [
+        (Mode::Normal, "Restart in safe mode"),
+        (Mode::Safe, "Restart as usual"),
+        (Mode::Normal, "Restart in safe mode"),
+    ] {
+        let args: Vec<&str> = given.iter().map(String::as_str).collect();
+        let (cx, _) = run(cx, begin(&args, home.path()).unwrap().unwrap());
+        assert_eq!(cx.read(|cx| Program::get(cx).unwrap().life.mode()), mode);
+        cx.update(|cx| {
+            show(cx);
+            let again = safe_mode::command(cx).keys("Mod+R");
+            menus::set("Kit test", vec![Menu::new("app", "App", [Entry::from(again)])], cx).unwrap();
+            let menus = cx.get_menus().unwrap();
+            assert!(
+                menus[0]
+                    .items
+                    .iter()
+                    .any(|i| matches!(i, OwnedMenuItem::Action { name, .. } if name == label))
+            );
+        });
+        let main = page("main", &cx).unwrap();
+        cx.update(|cx| windows::to_front("main", cx));
+        // A window that is not ready stays, and so does the program.
+        let stays = Rc::new(Cell::new(true));
+        let may = stays.clone();
+        cx.update(|cx| {
+            let ask = move |_: &mut Window, _: &mut App| Some(Task::ready(!may.get()));
+            main.window().update(cx, |_, w, cx| windows::before_close(w, cx, ask)).unwrap();
+        });
+        let mut again = cx.expect_restart();
+        main.press("secondary-r");
+        cx.run_until_parked();
+        assert_eq!(again.try_recv(), Ok(None));
+        stays.set(false);
+        main.press("secondary-r");
+        cx.run_until_parked();
+        let (program, args) = again.try_recv().unwrap().unwrap();
+        assert_eq!(program, None, "the same program");
+        given = args.into_iter().map(|a| a.into_string().unwrap()).collect();
+        cx.quit();
+    }
+}
+
 #[gpui::test]
 fn a_program_in_safe_mode_leaves_the_layout_and_the_settings_alone(cx: &mut TestAppContext) {
     for (args, keeps) in [(&[][..], true), (&["--safe-mode"][..], false)] {
