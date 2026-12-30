@@ -19,19 +19,19 @@ use debrief_notes::{Anchor, Note};
 use serde::Serialize;
 use tauri::ipc::Channel;
 
-pub(crate) async fn store_overview(state: CurrentWindow) -> CmdResult<StoreOverview> {
+pub async fn store_overview(state: CurrentWindow) -> CmdResult<StoreOverview> {
     with_store(&state, |s| s.store_overview()).await
 }
 
-pub(crate) async fn store_segments(state: CurrentWindow, request: SegmentsRequest) -> CmdResult<SegmentsPage> {
+pub async fn store_segments(state: CurrentWindow, request: SegmentsRequest) -> CmdResult<SegmentsPage> {
     with_store(&state, move |s| s.store_segments(&request)).await
 }
 
-pub(crate) async fn store_fields(state: CurrentWindow) -> CmdResult<StoreFields> {
+pub async fn store_fields(state: CurrentWindow) -> CmdResult<StoreFields> {
     with_store(&state, |s| s.store_fields()).await
 }
 
-pub(crate) async fn store_index(state: CurrentWindow) -> CmdResult<StoreIndex> {
+pub async fn store_index(state: CurrentWindow) -> CmdResult<StoreIndex> {
     with_store(&state, |s| s.store_index()).await
 }
 
@@ -51,7 +51,7 @@ fn running_jobs(app: &App, window: &str) -> Vec<RunningJob> {
 }
 
 /// The store's memory against its budgets, with the worker process and the window's running jobs.
-pub(crate) async fn store_memory(app: App, state: CurrentWindow) -> CmdResult<StoreMemory> {
+pub async fn store_memory(app: App, state: CurrentWindow) -> CmdResult<StoreMemory> {
     let mut m = with_store(&state, |s| s.store_memory()).await?;
     m.running_jobs = running_jobs(&app, state.label());
     // The budgets the user chose in Settings ▸ Performance (ADR 0031), not the defaults the store knows.
@@ -65,7 +65,7 @@ pub(crate) async fn store_memory(app: App, state: CurrentWindow) -> CmdResult<St
 
 /// Runs a maintenance action as a job of the window (the UI asks to confirm first) and returns its id at once;
 /// the job's message says what it did. Refused (busy) while an import runs.
-pub(crate) async fn store_maintenance(app: App, state: CurrentWindow, action: MaintenanceAction) -> CmdResult<u64> {
+pub async fn store_maintenance(app: App, state: CurrentWindow, action: MaintenanceAction) -> CmdResult<u64> {
     start_maintenance(&app, &state, action)
 }
 
@@ -273,16 +273,16 @@ fn follow_indexing(store: &dyn debrief_core::ports::Store, ctx: &crate::jobs::Jo
     }
 }
 
-pub(crate) async fn sql_schema(state: CurrentWindow) -> CmdResult<SqlSchema> {
+pub async fn sql_schema(state: CurrentWindow) -> CmdResult<SqlSchema> {
     with_store(&state, |s| s.sql_schema()).await
 }
 
-pub(crate) async fn sql_page(state: CurrentWindow, request: SqlPageRequest) -> CmdResult<SqlPage> {
+pub async fn sql_page(state: CurrentWindow, request: SqlPageRequest) -> CmdResult<SqlPage> {
     with_store(&state, move |s| s.sql_page(&request)).await
 }
 
 /// The event ids of a kept result: *Open in Events* filters the grid to them (`@id in (...)`).
-pub(crate) async fn sql_ids(state: CurrentWindow, request: SqlIdsRequest) -> CmdResult<SqlIds> {
+pub async fn sql_ids(state: CurrentWindow, request: SqlIdsRequest) -> CmdResult<SqlIds> {
     with_store(&state, move |s| s.sql_ids(&request)).await
 }
 
@@ -293,7 +293,7 @@ fn window_notes(state: &CurrentWindow) -> Vec<SqlNote> {
 
 /// Writes all rows of a console query as CSV to a file the user chose: an export job (Cancel stops it, the job's
 /// message says how many rows were written and whether the limits cut it). Returns the job's id at once.
-pub(crate) async fn sql_export(app: App, state: CurrentWindow, sql: String, path: String, overwrite: bool) -> CmdResult<u64> {
+pub async fn sql_export(app: App, state: CurrentWindow, sql: String, path: String, overwrite: bool) -> CmdResult<u64> {
     if sql.len() > MAX_SQL_LEN {
         return Err(CmdError::from(format!("The SQL text is longer than {} KB.", MAX_SQL_LEN >> 10)));
     }
@@ -402,7 +402,7 @@ fn sql_note(n: &Note) -> SqlNote {
 
 /// Runs a console query as an analysis job (Cancel in the Jobs pane, or `jobs_cancel` with the id sent first on
 /// `on_event`, interrupts it in the store). The window's notes go with it (`debrief.notes`).
-pub(crate) async fn sql_run(
+pub async fn sql_run(
     app: App,
     state: CurrentWindow,
     sql: String,
@@ -515,7 +515,7 @@ mod tests {
     #[test]
     fn an_ordering_job_cancelled_during_live_follow_is_not_restarted_by_the_next_refresh() {
         let app = opened();
-        let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+        let jobs = app.state::<crate::jobs::Jobs>().clone();
         let active = || jobs.find_active(|j| j.title == MaintenanceAction::OrderEvents.title());
         jobs.hold_starts(true);
         order_events_if_needed(app.handle(), &main_window(&app), &Incomplete);
@@ -536,7 +536,7 @@ mod tests {
         use crate::jobs::model::Job;
         use crate::jobs::{JobId, JobState};
         let app = opened();
-        let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+        let jobs = app.state::<crate::jobs::Jobs>().clone();
         let active = || jobs.find_active(|j| j.title == MaintenanceAction::OrderEvents.title());
         let message = || {
             app.state::<crate::notification_centre::NotificationCentre>()
@@ -581,7 +581,7 @@ mod tests {
     #[test]
     fn the_store_pane_never_starts_a_second_ordering_job() {
         let app = opened();
-        let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+        let jobs = app.state::<crate::jobs::Jobs>().clone();
         let active = || jobs.find_active(|j| j.title == MaintenanceAction::OrderEvents.title());
         jobs.hold_starts(true);
         order_events_if_needed(app.handle(), &main_window(&app), &Incomplete);
@@ -603,7 +603,7 @@ mod tests {
     #[test]
     fn an_incomplete_order_starts_exactly_one_ordering_job() {
         let app = opened();
-        let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+        let jobs = app.state::<crate::jobs::Jobs>().clone();
         let ordering = || jobs.find_active(|j| j.title == MaintenanceAction::OrderEvents.title()).len();
         // The open was complete: no ordering job.
         assert_eq!(ordering(), 0);
@@ -732,7 +732,7 @@ mod tests {
         };
         let st = || main_window(&app);
         crate::paths::allow_under(app.handle(), "main", &dir.0);
-        let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+        let jobs = app.state::<crate::jobs::Jobs>().clone();
         let out = dir.0.join("rows.csv").to_string_lossy().into_owned();
         let ask = |sql: &str, overwrite: bool| block(sql_export(app.handle().clone(), st(), sql.into(), out.clone(), overwrite));
         jobs.hold_starts(true);

@@ -250,7 +250,7 @@ mod tests {
         let app = opened();
         // Cancelling the announced job stops the run's control.
         let control = QueryControl::new();
-        let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+        let jobs = app.state::<crate::jobs::Jobs>().clone();
         let (channel, _) = recorder(move |e| {
             if e["kind"] == "started" {
                 let _ = jobs.cancel(crate::jobs::JobId(e["jobId"].as_u64().unwrap()));

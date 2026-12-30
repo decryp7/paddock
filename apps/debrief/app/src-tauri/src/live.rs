@@ -42,7 +42,7 @@ const POLL_RANGE: std::ops::RangeInclusive<u64> = 100..=600_000;
 /// Options of `set_live` (all optional; camelCase on the wire).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub(crate) struct LiveOptions {
+pub struct LiveOptions {
     /// auto (events, polling for network paths and after errors) | events | polling.
     pub watch: WatchPreference,
     pub poll_interval_ms: Option<u64>,
@@ -68,7 +68,7 @@ impl LiveOptions {
 /// Reply of `live_state`: whether the window's live tail runs, and its options.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct LiveState {
+pub struct LiveState {
     pub enabled: bool,
     pub options: LiveOptions,
 }
@@ -528,7 +528,7 @@ fn flush_loop(app: &App, state: &Weak<WindowState>, label: &str, first: StopToke
 
 /// Per-file live tail state (offset, size, lines/s, rotation...) and totals,
 /// with how each file is watched.
-pub(crate) async fn tail_status(state: CurrentWindow) -> CmdResult<TailStatus> {
+pub async fn tail_status(state: CurrentWindow) -> CmdResult<TailStatus> {
     let win = state.arc().clone();
     crate::engine::with_store(&state, move |s| {
         let running = win.live.lock();
@@ -541,13 +541,13 @@ pub(crate) async fn tail_status(state: CurrentWindow) -> CmdResult<TailStatus> {
 /// Whether the calling window's live tail runs, and the options in effect
 /// (as last given to `set_live`, with defaults filled in and values clamped).
 /// The UI restores its live controls from it (e.g. after a webview reload).
-pub(crate) async fn live_state(state: CurrentWindow) -> LiveState {
+pub async fn live_state(state: CurrentWindow) -> LiveState {
     state.live.state()
 }
 
 /// Mutes the calling window's live alerts of one kind or rule until
 /// `untilMs` (wall clock, at most a day ahead); they are not raised meanwhile.
-pub(crate) async fn mute_alerts(state: CurrentWindow, target: AlertTarget, until_ms: i64) -> CmdResult<()> {
+pub async fn mute_alerts(state: CurrentWindow, target: AlertTarget, until_ms: i64) -> CmdResult<()> {
     state
         .live
         .session()
@@ -556,14 +556,14 @@ pub(crate) async fn mute_alerts(state: CurrentWindow, target: AlertTarget, until
 }
 
 /// Lifts a mute set with `mute_alerts`.
-pub(crate) async fn unmute_alerts(state: CurrentWindow, target: AlertTarget) -> CmdResult<()> {
+pub async fn unmute_alerts(state: CurrentWindow, target: AlertTarget) -> CmdResult<()> {
     state.live.session().unmute(&target);
     Ok(())
 }
 
 /// Opens files and folders for live tail. With `startAtEnd` only the lines written from now on are read (files that
 /// cannot be followed from the middle, such as archives and JSON documents, are read in full).
-pub(crate) async fn open_paths_live(app: App, state: CurrentWindow, paths: Vec<String>, start_at_end: Option<bool>) -> CmdResult<u64> {
+pub async fn open_paths_live(app: App, state: CurrentWindow, paths: Vec<String>, start_at_end: Option<bool>) -> CmdResult<u64> {
     let paths: Vec<String> = crate::workspace_commands::open_request(&app, state.label(), paths)?
         .into_iter()
         .map(|p| p.to_string_lossy().into_owned())

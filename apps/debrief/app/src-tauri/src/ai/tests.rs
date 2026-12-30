@@ -612,7 +612,7 @@ fn ended(app: &App, id: u64) -> Option<crate::jobs::queue::JobInfo> {
 }
 
 fn jobs_of(app: &App) -> crate::jobs::Jobs {
-    app.state::<crate::jobs::Jobs>().inner().clone()
+    app.state::<crate::jobs::Jobs>().clone()
 }
 
 fn active_ai(app: &App) -> Vec<crate::jobs::JobId> {
@@ -923,9 +923,9 @@ fn the_model_drafts_the_search_text_and_the_leak_guard_still_checks_it() {
     );
 }
 
-mod knowledge;
-mod pitwall;
-mod vision;
+pub mod knowledge;
+pub mod pitwall;
+pub mod vision;
 
 #[test]
 fn finding_values_builds_the_names_and_never_asks_the_model() {
@@ -949,7 +949,7 @@ fn finding_values_builds_the_names_and_never_asks_the_model() {
 
 /// A rebuild that is running: a job under the window's rebuild key that ends when the returned sender is dropped.
 fn hold_rebuild(app: &App, label: &str) -> std::sync::mpsc::Sender<()> {
-    let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+    let jobs = app.state::<crate::jobs::Jobs>().clone();
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     jobs.submit_work(crate::names::rebuild_spec(label), crate::jobs::Controls::default(), move |_| {
         let _ = rx.recv();
@@ -980,7 +980,7 @@ fn a_search_answers_from_the_last_table_at_once_and_queues_at_most_one_rebuild()
         ipc(&main, "find_values", json!({"request": {"text": "gateway"}})).unwrap();
         win.names.names().is_built()
     });
-    let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+    let jobs = app.state::<crate::jobs::Jobs>().clone();
     wait_until("the rebuild job to end", || {
         jobs.find_active(|j| j.kind == crate::jobs::JobKind::Names).is_empty()
     });
@@ -1007,7 +1007,7 @@ fn queue_if_stale_queues_a_rebuild_only_for_a_table_that_is_out_of_date_and_says
     let app = f.app(f.core());
     let main = window(&app, "main");
     let win = app.state::<crate::windows::Windows>().get("main").unwrap();
-    let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+    let jobs = app.state::<crate::jobs::Jobs>().clone();
     // A rebuild is running (its job key is held): the table does not exist, so it is stale and one more is queued.
     let held = hold_rebuild(&app, "main");
     open_samples(&main);

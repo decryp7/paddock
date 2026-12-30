@@ -59,7 +59,7 @@ pub(crate) fn summary_now(state: &CurrentWindow) -> CmdResult<WorkspaceSummary> 
     ))
 }
 
-pub(crate) async fn workspace_summary(state: CurrentWindow) -> CmdResult<WorkspaceSummary> {
+pub async fn workspace_summary(state: CurrentWindow) -> CmdResult<WorkspaceSummary> {
     summary_of(&state).await
 }
 
@@ -222,7 +222,7 @@ pub(crate) fn open_request(app: &App, window: &str, paths: Vec<String>) -> CmdRe
 
 /// Opens the paths the user chose as an import job and returns its id at once; the job's value is the
 /// [`WorkspaceSummary`] (`jobs_wait`, or the Jobs events).
-pub(crate) async fn open_paths(app: App, state: CurrentWindow, paths: Vec<String>) -> CmdResult<u64> {
+pub async fn open_paths(app: App, state: CurrentWindow, paths: Vec<String>) -> CmdResult<u64> {
     let paths: Vec<String> = open_request(&app, state.label(), paths)?
         .into_iter()
         .map(|p| p.to_string_lossy().into_owned())
@@ -344,14 +344,14 @@ pub(crate) fn log_unrecognized(files: &[debrief_core::api::UnrecognizedFile]) {
 }
 
 /// Limits what the next imports of the window read to a time range (epoch ms; both open: everything), ADR 0047.
-pub(crate) async fn set_import_window(state: CurrentWindow, from: Option<i64>, to: Option<i64>) -> CmdResult<()> {
+pub async fn set_import_window(state: CurrentWindow, from: Option<i64>, to: Option<i64>) -> CmdResult<()> {
     let window = debrief_core::ingest::ImportWindow::new(from, to)
         .map_err(CmdError::invalid)?
         .unwrap_or_default();
     with_store(&state, move |s| s.set_import_window(&window)).await
 }
 
-pub(crate) async fn remove_source(state: CurrentWindow, source_id: u32) -> CmdResult<WorkspaceSummary> {
+pub async fn remove_source(state: CurrentWindow, source_id: u32) -> CmdResult<WorkspaceSummary> {
     let win = state.arc().clone();
     with_store(&state, move |s| {
         s.remove_source(SourceId(source_id))?;
@@ -362,7 +362,7 @@ pub(crate) async fn remove_source(state: CurrentWindow, source_id: u32) -> CmdRe
     summary_of(&state).await
 }
 
-pub(crate) async fn clear_workspace(state: CurrentWindow) -> CmdResult<WorkspaceSummary> {
+pub async fn clear_workspace(state: CurrentWindow) -> CmdResult<WorkspaceSummary> {
     state.set_project(None);
     if state.engine.opened().is_some() {
         with_store(&state, |s| s.clear()).await?;
@@ -373,7 +373,7 @@ pub(crate) async fn clear_workspace(state: CurrentWindow) -> CmdResult<Workspace
 }
 
 /// Reads the opened files again as an import job; returns its id at once (the job's value is the [`WorkspaceSummary`]).
-pub(crate) async fn reload_workspace(app: App, state: CurrentWindow) -> CmdResult<u64> {
+pub async fn reload_workspace(app: App, state: CurrentWindow) -> CmdResult<u64> {
     // A reload asked while one runs queues one more (the files may have changed since it began); asked while one waits, it joins.
     let spec = crate::jobs::key::keyed_while_queued(
         JobSpec::new(JobKind::Import, "Reload the files").window(state.label()),
@@ -387,7 +387,7 @@ pub(crate) async fn reload_workspace(app: App, state: CurrentWindow) -> CmdResul
     })
 }
 
-pub(crate) async fn query_page(state: CurrentWindow, request: PageQuery) -> CmdResult<PageReply> {
+pub async fn query_page(state: CurrentWindow, request: PageQuery) -> CmdResult<PageReply> {
     let view = state.host.redacted_view();
     with_store(&state, move |s| {
         let mut page = s.page(&request)?;
@@ -399,11 +399,11 @@ pub(crate) async fn query_page(state: CurrentWindow, request: PageQuery) -> CmdR
     .await
 }
 
-pub(crate) async fn query_timeline(state: CurrentWindow, request: TimelineRequest) -> CmdResult<Timeline> {
+pub async fn query_timeline(state: CurrentWindow, request: TimelineRequest) -> CmdResult<Timeline> {
     with_store(&state, move |s| s.timeline(&request)).await
 }
 
-pub(crate) async fn query_facet(state: CurrentWindow, request: FacetRequest) -> CmdResult<Facet> {
+pub async fn query_facet(state: CurrentWindow, request: FacetRequest) -> CmdResult<Facet> {
     let view = state.host.redacted_view();
     with_store(&state, move |s| {
         let mut facet = s.facet(&request)?;
@@ -415,16 +415,16 @@ pub(crate) async fn query_facet(state: CurrentWindow, request: FacetRequest) -> 
     .await
 }
 
-pub(crate) async fn query_chart(state: CurrentWindow, request: ChartRequest) -> CmdResult<ChartData> {
+pub async fn query_chart(state: CurrentWindow, request: ChartRequest) -> CmdResult<ChartData> {
     with_store(&state, move |s| s.chart(&request)).await
 }
 
-pub(crate) async fn preview_extractor(state: CurrentWindow, request: ExtractPreviewRequest) -> CmdResult<ExtractPreview> {
+pub async fn preview_extractor(state: CurrentWindow, request: ExtractPreviewRequest) -> CmdResult<ExtractPreview> {
     with_store(&state, move |s| s.preview_extractor(&request)).await
 }
 
 /// Progress of the running import (the import job's, which the Jobs pane also shows).
-pub(crate) async fn import_progress(state: CurrentWindow) -> debrief_core::workspace::ProgressSnapshot {
+pub async fn import_progress(state: CurrentWindow) -> debrief_core::workspace::ProgressSnapshot {
     state.engine.progress()
 }
 
@@ -440,7 +440,7 @@ pub(crate) async fn overview(
 
 /// The Home dashboard's summary: counts, the history by level with its markers and anomalies, exception groups.
 /// An analysis job (Jobs pane, progress and Cancel), because its anomaly and exception analyses scan the events.
-pub(crate) async fn home_summary(
+pub async fn home_summary(
     app: App,
     state: CurrentWindow,
     request: debrief_core::home::HomeRequest,
@@ -454,7 +454,7 @@ pub(crate) async fn home_summary(
 
 /// Ranges and points found by plugin annotators (reboots, service uptime, ...) overlapping the request, by
 /// start time: what they found when they last ran over the store (after each import, see `engine::annotate`).
-pub(crate) async fn annotations(state: CurrentWindow, request: AnnotationsRequest) -> CmdResult<Vec<AnnotationDto>> {
+pub async fn annotations(state: CurrentWindow, request: AnnotationsRequest) -> CmdResult<Vec<AnnotationDto>> {
     Ok(state.host.registry.annotations(&request))
 }
 
@@ -469,7 +469,7 @@ pub(crate) async fn query_runs(
 
 /// The Runs editor's preview of a candidate rule over the loaded data: field errors, warnings, counts, the
 /// first runs and anomalies, and what saving writes (the store pairs it like the Runs table).
-pub(crate) async fn preview_spans(
+pub async fn preview_spans(
     state: CurrentWindow,
     request: debrief_core::spans::SpanPreviewRequest,
 ) -> CmdResult<debrief_core::spans::SpanPreview> {
@@ -478,7 +478,7 @@ pub(crate) async fn preview_spans(
 
 /// Import problems of the window's sources (ADR 0014 §5): unreadable timestamps, lines too long, files no
 /// importer reads... counted per source and kind, with sample lines and a checked fix where there is one.
-pub(crate) async fn import_problems(state: CurrentWindow) -> CmdResult<Vec<debrief_core::ports::DiagnosticRow>> {
+pub async fn import_problems(state: CurrentWindow) -> CmdResult<Vec<debrief_core::ports::DiagnosticRow>> {
     if state.engine.opened().is_none() {
         return Ok(Vec::new());
     }
@@ -495,7 +495,7 @@ pub(crate) async fn evaluate_fix(
 }
 
 /// How far the full-text index is (search covers indexed events only).
-pub(crate) async fn index_status(state: CurrentWindow) -> CmdResult<debrief_core::ports::IndexStatus> {
+pub async fn index_status(state: CurrentWindow) -> CmdResult<debrief_core::ports::IndexStatus> {
     if state.engine.opened().is_none() {
         return Ok(debrief_core::ports::IndexStatus {
             indexed: 0,
@@ -507,12 +507,12 @@ pub(crate) async fn index_status(state: CurrentWindow) -> CmdResult<debrief_core
 }
 
 /// Delivery counters of the plugins' event subscribers (plugin health).
-pub(crate) async fn plugin_events(state: CurrentWindow) -> Vec<SubscriberMetrics> {
+pub async fn plugin_events(state: CurrentWindow) -> Vec<SubscriberMetrics> {
     state.event_metrics()
 }
 
 /// Writes the events matching the query to a file chosen by the user (an export job; Cancel stops it).
-pub(crate) async fn export_events(app: App, state: CurrentWindow, op: OpId, mut request: ExportRequest) -> CmdResult<u64> {
+pub async fn export_events(app: App, state: CurrentWindow, op: OpId, mut request: ExportRequest) -> CmdResult<u64> {
     let target = crate::paths::WindowGrants::of(&app, state.label())
         .write(&request.path, &[])?
         .path()
@@ -551,7 +551,7 @@ fn exported_line(result: &debrief_core::api::ExportResult, redacted: bool) -> St
     }
 }
 
-pub(crate) async fn source_context(state: CurrentWindow, request: ContextRequest) -> CmdResult<SourceContext> {
+pub async fn source_context(state: CurrentWindow, request: ContextRequest) -> CmdResult<SourceContext> {
     let view = state.host.redacted_view();
     with_store(&state, move |s| {
         let mut context = s.source_context(&request)?;
@@ -585,7 +585,7 @@ pub(crate) async fn session_of(state: &CurrentWindow, name: String, ui: Value) -
 /// file job (it can take a while for a large store): the command returns the job's id at once and the job's
 /// value (`jobs_wait`) is the saved project's path and name.
 #[allow(clippy::too_many_arguments)] // the command's arguments are its wire contract
-pub(crate) async fn save_project(
+pub async fn save_project(
     app: App,
     state: CurrentWindow,
     grants: crate::paths::WindowGrants,
@@ -863,7 +863,7 @@ fn source_exists(p: &str) -> bool {
 /// and after a watcher error); appended lines are read by the store and
 /// `debrief://workspace-changed` is emitted to this window (at most about four per
 /// second). Returns how many folders are watched.
-pub(crate) async fn set_live(app: App, state: CurrentWindow, enabled: bool, options: Option<live::LiveOptions>) -> CmdResult<usize> {
+pub async fn set_live(app: App, state: CurrentWindow, enabled: bool, options: Option<live::LiveOptions>) -> CmdResult<usize> {
     let window = state.arc().clone();
     crate::runtime::spawn_blocking(move || live::set(&app, &window, enabled, options.unwrap_or_default()))
         .await
@@ -874,7 +874,7 @@ pub(crate) async fn set_live(app: App, state: CurrentWindow, enabled: bool, opti
 /// opened from the OS, a restored session). Projects and workspace files should be opened
 /// with `open_project`, others with `open_paths`. Only Rust queues them, so they are granted to the
 /// window as they are handed over.
-pub(crate) async fn take_pending_open(state: CurrentWindow, grants: crate::paths::WindowGrants) -> CmdResult<Vec<String>> {
+pub async fn take_pending_open(state: CurrentWindow, grants: crate::paths::WindowGrants) -> CmdResult<Vec<String>> {
     let pending = state.take_pending();
     for p in &pending {
         let _ = grants.grant(
@@ -1419,7 +1419,7 @@ mod tests {
         let w = crate::windows::CurrentWindow::of(app.handle(), "main").unwrap();
         w.engine.shutdown(true);
         crate::names::schedule_rebuild(app.handle(), "main");
-        let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+        let jobs = app.state::<crate::jobs::Jobs>().clone();
         for id in jobs.find_active(|j| j.kind == crate::jobs::JobKind::Names) {
             assert_eq!(
                 jobs.wait_end(id).state,
@@ -1990,7 +1990,7 @@ mod tests {
         let app = opened(Some(dir.0.clone()), &[samples().join("log4net")]);
         with_notices(&app);
         crate::paths::allow_under(app.handle(), "main", &dir.0);
-        let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+        let jobs = app.state::<crate::jobs::Jobs>().clone();
         let out = dir.0.join("events.clef");
         let ask = |format: &str, overwrite: bool| {
             let req: ExportRequest =
@@ -2027,7 +2027,7 @@ mod tests {
         let dir = TempDir::new("import-order");
         let app = opened(Some(dir.0.clone()), &[samples().join("log4net")]);
         with_notices(&app);
-        let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+        let jobs = app.state::<crate::jobs::Jobs>().clone();
         let (a, b) = (
             samples().join("csv").to_string_lossy().into_owned(),
             samples().join("log4net").to_string_lossy().into_owned(),
@@ -2054,7 +2054,7 @@ mod tests {
         let app = opened(Some(dir.0.clone()), &[samples().join("log4net")]);
         with_notices(&app);
         crate::paths::allow_under(app.handle(), "main", &dir.0);
-        let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+        let jobs = app.state::<crate::jobs::Jobs>().clone();
         let key_of = |id: u64| jobs.get(crate::jobs::JobId(id)).and_then(|j| j.key).expect("the job has no key");
         jobs.hold_starts(true);
         // A reload asked while one waits joins it.
@@ -2102,7 +2102,7 @@ mod tests {
         let dir = TempDir::new("save-twice");
         let app = opened(Some(dir.0.clone()), &[samples().join("log4net")]);
         crate::paths::allow_under(app.handle(), "main", &dir.0);
-        let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+        let jobs = app.state::<crate::jobs::Jobs>().clone();
         let file = dir.0.join("p.debriefz").to_string_lossy().into_owned();
         let save = |ui: Value| {
             block(save_project(
@@ -2136,7 +2136,7 @@ mod tests {
         let app = opened(Some(dir.0.clone()), &[samples().join("log4net")]);
         with_notices(&app);
         crate::paths::allow_under(app.handle(), "main", &dir.0);
-        let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+        let jobs = app.state::<crate::jobs::Jobs>().clone();
         let out = dir.0.join("events.clef");
         let target = crate::paths::WindowGrants::of(app.handle(), "main")
             .write(&out.to_string_lossy(), &[])

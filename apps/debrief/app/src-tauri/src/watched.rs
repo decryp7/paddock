@@ -31,7 +31,7 @@ const POLL: Duration = Duration::from_secs(5);
 /// A watched folder as the UI sees it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct WatchedFolderInfo {
+pub struct WatchedFolderInfo {
     pub path: String,
     pub enabled: bool,
     /// Files imported since the folder was added.
@@ -351,12 +351,12 @@ fn announce_known_issues(app: &App, win: &CurrentWindow, dir: &Path, state: &mut
 }
 
 /// The calling window's watched folders.
-pub(crate) async fn watched_folders(state: CurrentWindow) -> CmdResult<Vec<WatchedFolderInfo>> {
+pub async fn watched_folders(state: CurrentWindow) -> CmdResult<Vec<WatchedFolderInfo>> {
     Ok(state.watched.infos())
 }
 
 /// Starts watching a folder the user chose.
-pub(crate) async fn add_watched_folder(app: App, state: CurrentWindow, path: String) -> CmdResult<Vec<WatchedFolderInfo>> {
+pub async fn add_watched_folder(app: App, state: CurrentWindow, path: String) -> CmdResult<Vec<WatchedFolderInfo>> {
     let granted = crate::workspace_commands::open_request(&app, state.label(), vec![path])?;
     let Some(dir) = granted.into_iter().next() else {
         return Err(CmdError::invalid("no folder given"));
@@ -370,7 +370,7 @@ pub(crate) async fn add_watched_folder(app: App, state: CurrentWindow, path: Str
 }
 
 /// Stops watching a folder (what it imported stays).
-pub(crate) async fn remove_watched_folder(app: App, state: CurrentWindow, path: String) -> CmdResult<Vec<WatchedFolderInfo>> {
+pub async fn remove_watched_folder(app: App, state: CurrentWindow, path: String) -> CmdResult<Vec<WatchedFolderInfo>> {
     state.watched.remove(Path::new(&path));
     sync_poller(&app, &state);
     Ok(state.watched.infos())

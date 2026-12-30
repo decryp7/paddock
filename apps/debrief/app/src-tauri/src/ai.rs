@@ -9,19 +9,19 @@
 //! window of the chat).
 
 use crate::app::App;
-mod chats;
-pub(crate) mod commands;
-mod core;
-pub(crate) mod error;
-pub(crate) mod folder_setup;
-pub(crate) mod knowledge;
-pub(crate) mod parser_job;
-pub(crate) mod pitwall;
-pub(crate) mod requests;
-mod settings_section;
+pub mod chats;
+pub mod commands;
+pub mod core;
+pub mod error;
+pub mod folder_setup;
+pub mod knowledge;
+pub mod parser_job;
+pub mod pitwall;
+pub mod requests;
+pub mod settings_section;
 #[cfg(test)]
 mod tests;
-pub(crate) mod vision;
+pub mod vision;
 
 #[cfg(test)]
 pub use self::core::EngineStateDto;

@@ -30,7 +30,7 @@ fn store_text(dir: &Path, name: Option<&str>, text: &str) -> CmdResult<PathBuf> 
 
 /// Adds pasted (or dropped) text as a source named `name` (any name; made safe and unique) and opens it. The text
 /// may be at most `debrief_core::paste::MAX_PASTE_BYTES`.
-pub(crate) async fn paste_log(app: App, state: CurrentWindow, op: OpId, text: String, name: Option<String>) -> CmdResult<u64> {
+pub async fn paste_log(app: App, state: CurrentWindow, op: OpId, text: String, name: Option<String>) -> CmdResult<u64> {
     // What the engine refuses is refused here, before anything is queued.
     prepare(name.as_deref(), &text, &HashSet::new()).map_err(|e| CmdError::invalid(e.to_string()).field("text"))?;
     // Starting the store, writing the text and opening it are the import job's: the command returns its id at once.

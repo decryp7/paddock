@@ -13,21 +13,21 @@
 //! Events: `debrief://browser` (to the window). Wire contract: `app/src/app/browser/browser.types.ts`.
 
 use crate::app::App;
-mod approvals;
-pub(crate) mod commands;
-pub(crate) mod driving;
-mod hub;
-pub(crate) mod lifecycle;
+pub mod approvals;
+pub mod commands;
+pub mod driving;
+pub mod hub;
+pub mod lifecycle;
 #[cfg(test)]
 mod live;
-mod placement;
-pub(crate) mod profile;
-mod profile_sweep;
-pub(crate) mod renderer;
-pub(crate) mod research;
-pub(crate) mod runtime;
-pub(crate) mod sessions;
-mod settings_section;
+pub mod placement;
+pub mod profile;
+pub mod profile_sweep;
+pub mod renderer;
+pub mod research;
+pub mod runtime;
+pub mod sessions;
+pub mod settings_section;
 #[cfg(test)]
 mod tests;
 mod turn;

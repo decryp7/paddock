@@ -18,13 +18,13 @@
 //! Query text and paths are reduced to fingerprints in the default [`Detail::Normal`] mode; secrets are
 //! always redacted.
 
-mod breadcrumbs;
-mod config;
-mod ipc;
-mod logger;
+pub mod breadcrumbs;
+pub mod config;
+pub mod ipc;
+pub mod logger;
 pub mod privacy;
 pub mod report;
-mod steps;
+pub mod steps;
 
 pub use breadcrumbs::{Breadcrumb, BREADCRUMBS_PER_ERROR};
 pub use config::{build_commit, config, session_id, set_config, ActivitySettings, Detail};

@@ -44,7 +44,7 @@ pub(crate) async fn analysis<T: Send + 'static>(
 /// The answer of `run_query`: the result, or the error to underline in the editor.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct QueryReply {
+pub struct QueryReply {
     #[serde(skip_serializing_if = "Option::is_none")]
     result: Option<QlResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -133,7 +133,7 @@ pub async fn correlate(app: App, state: CurrentWindow, request: CorrelateRequest
 /// The trace list, or one trace's waterfall when `traceId` is set, with the coverage.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct TracesReply {
+pub struct TracesReply {
     traces: Vec<TraceSummary>,
     waterfall: Vec<WaterfallRow>,
     coverage: Coverage,

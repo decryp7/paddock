@@ -8,7 +8,7 @@ pub async fn pointer_button_down() -> Option<bool> {
 }
 
 /// What the host acts on: the platform's answer, or in tests the test's own (see [`hold_primary_button_for_test`]).
-pub(crate) fn primary_button_down() -> Option<bool> {
+pub fn primary_button_down() -> Option<bool> {
     #[cfg(test)]
     return TEST_BUTTON.with(std::cell::Cell::get);
     #[cfg(not(test))]

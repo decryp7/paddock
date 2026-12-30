@@ -201,7 +201,7 @@ fn parse_report(value: Value) -> CmdResult<Report> {
 /// Switches the window's redacted view on or off; returns the new summary. While it is on, every reply that shows
 /// event text (pages, facets, source context, query tables, dashboard tiles) is redacted with the profile's rules
 /// (in the engine, [`debrief_core::redact::view`]); a profile without rules refuses it with what to add.
-pub(crate) async fn set_redacted_view(state: CurrentWindow, op: OpId, enabled: bool) -> CmdResult<debrief_core::api::WorkspaceSummary> {
+pub async fn set_redacted_view(state: CurrentWindow, op: OpId, enabled: bool) -> CmdResult<debrief_core::api::WorkspaceSummary> {
     state.host.set_redacted_view(enabled).map_err(|e| {
         CmdError::invalid(e.to_string()).hint("Edit the profile: add detectors or [[redact.rule]] entries to its [redact] section.")
     })?;
@@ -215,7 +215,7 @@ pub(crate) async fn set_redacted_view(state: CurrentWindow, op: OpId, enabled: b
 }
 
 /// A sample redacted with the active profile's `[redact]` rules, or an unsaved profile's.
-pub(crate) async fn preview_redaction(state: CurrentWindow, request: RedactionPreviewRequest) -> CmdResult<RedactionPreview> {
+pub async fn preview_redaction(state: CurrentWindow, request: RedactionPreviewRequest) -> CmdResult<RedactionPreview> {
     let cfg = match &request.toml {
         None => state.host.compiled().profile.redact.clone(),
         Some(t) => match debrief_core::Profile::from_toml(t) {
@@ -235,12 +235,12 @@ pub(crate) async fn preview_redaction(state: CurrentWindow, request: RedactionPr
 
 /// What redaction would change in the events of a query (shown before exporting): hits per rule over at most
 /// 200,000 of them, with a few before/after samples (in the store, with the profile's rules).
-pub(crate) async fn redaction_summary(state: CurrentWindow, request: RedactionSummaryRequest) -> CmdResult<RedactionSummary> {
+pub async fn redaction_summary(state: CurrentWindow, request: RedactionSummaryRequest) -> CmdResult<RedactionSummary> {
     crate::engine::with_store(&state, move |s| s.redaction_summary(&request)).await
 }
 
 /// One dashboard tile evaluated over the window's query (in the store; annotation tiles from the plugins).
-pub(crate) async fn dashboard_tile(state: CurrentWindow, request: TileRequest) -> CmdResult<TileData> {
+pub async fn dashboard_tile(state: CurrentWindow, request: TileRequest) -> CmdResult<TileData> {
     let registry = state.host.registry.clone();
     let view = state.host.redacted_view();
     crate::engine::with_store(&state, move |s| {
@@ -255,7 +255,7 @@ pub(crate) async fn dashboard_tile(state: CurrentWindow, request: TileRequest) -
 
 #[derive(Debug, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ReportExportRequest {
+pub struct ReportExportRequest {
     pub report: Value,
     /// `html` or `pdf`.
     pub format: String,
@@ -288,7 +288,7 @@ fn written(op: Option<&str>, kind: &str, target: &Path, extra: &[(&str, &str)]) 
 }
 
 /// Writes a report as self-contained HTML or PDF, redacted when asked.
-pub(crate) async fn export_report(app: App, state: CurrentWindow, op: OpId, request: ReportExportRequest) -> CmdResult<u64> {
+pub async fn export_report(app: App, state: CurrentWindow, op: OpId, request: ReportExportRequest) -> CmdResult<u64> {
     let renderer = renderer(&request.format)?;
     let target = WindowGrants::of(&app, state.label())
         .write(&request.path, &[renderer.extension()])?
@@ -338,7 +338,7 @@ fn report_line(redaction: &[debrief_core::redact::RuleHits], redacted: bool) -> 
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct VisualRequest {
+pub struct VisualRequest {
     pub path: String,
     /// `png` (a `data:image/png;base64,` URL) or `svg` (markup).
     pub kind: String,
@@ -349,7 +349,7 @@ pub(crate) struct VisualRequest {
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct VisualSaved {
+pub struct VisualSaved {
     pub path: String,
     pub bytes: usize,
 }
@@ -390,7 +390,7 @@ fn visual_bytes(kind: &str, data: &str) -> anyhow::Result<Vec<u8>> {
 }
 
 /// Saves a chart or timeline image (PNG or sanitised SVG) where the user chose.
-pub(crate) async fn save_visual(grants: WindowGrants, op: OpId, request: VisualRequest) -> CmdResult<VisualSaved> {
+pub async fn save_visual(grants: WindowGrants, op: OpId, request: VisualRequest) -> CmdResult<VisualSaved> {
     crate::runtime::spawn_blocking(move || {
         let target = grants.write(&request.path, &[request.kind.as_str()])?.path().to_path_buf();
         check_overwrite(Path::new(&request.path), request.overwrite)?;
@@ -420,13 +420,13 @@ fn bundles_replaced() -> CmdError {
 }
 
 /// What a bundle with `options` would contain (sizes before compression).
-pub(crate) async fn estimate_bundle(state: CurrentWindow, options: BundleOptions) -> CmdResult<BundleEstimate> {
+pub async fn estimate_bundle(state: CurrentWindow, options: BundleOptions) -> CmdResult<BundleEstimate> {
     let _ = (state, options);
     Err(bundles_replaced())
 }
 
 /// Writes a shareable `.debriefz` bundle of the window's workspace (replaced by projects).
-pub(crate) async fn create_bundle(
+pub async fn create_bundle(
     app: App,
     state: CurrentWindow,
     op: OpId,
@@ -442,7 +442,7 @@ pub(crate) async fn create_bundle(
 /// limits, no path may leave it), checks it against its manifest and opens
 /// its project read-only. A bundle without a project (rare) opens its files.
 /// One import job does it all and the command returns its id at once; the job's value is the `OpenedProject`.
-pub(crate) async fn open_bundle(app: App, state: CurrentWindow, grants: WindowGrants, op: OpId, path: String) -> CmdResult<u64> {
+pub async fn open_bundle(app: App, state: CurrentWindow, grants: WindowGrants, op: OpId, path: String) -> CmdResult<u64> {
     let source = grants.read_file(&path, &["debriefz"])?.path().to_path_buf();
     // Unpacking is part of the import: the job unpacks, then opens what the bundle holds.
     let spec = crate::jobs::JobSpec::new(crate::jobs::JobKind::Import, "Open the bundle")

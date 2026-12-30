@@ -15,7 +15,7 @@ fn clock(app: &App) -> Arc<ManualClock> {
 }
 
 fn jobs(app: &App) -> Jobs {
-    app.state::<Jobs>().inner().clone()
+    app.state::<Jobs>().clone()
 }
 
 type Release = mpsc::Sender<Result<Option<JobResult>, String>>;
@@ -573,7 +573,7 @@ fn mirroring_never_notifies_under_its_lock() {
 #[test]
 fn job_events_are_versioned_deltas() {
     let app = test_app_with_commands(None);
-    let jobs = app.state::<Jobs>().inner().clone();
+    let jobs = app.state::<Jobs>().clone();
     let empty = jobs.snapshot(Some("main"));
     let first = delta(None, &empty, 1).expect("the first event is always sent");
     assert_eq!((first.version, first.order.len(), first.changed.len()), (1, 0, 0));

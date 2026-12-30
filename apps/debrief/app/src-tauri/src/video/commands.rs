@@ -572,7 +572,7 @@ pub async fn video_explain(app: App, win: CurrentWindow, request: ExplainRangeRe
 }
 
 /// The path of the video a window may play, for the `media:` scheme; `None` when it is not in the window's project.
-pub(crate) fn playable(win: &WindowState, key: &str) -> Option<(std::path::PathBuf, String)> {
+pub fn playable(win: &WindowState, key: &str) -> Option<(std::path::PathBuf, String)> {
     if !is_key(key) {
         return None;
     }

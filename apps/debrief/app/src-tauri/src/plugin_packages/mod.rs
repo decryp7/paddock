@@ -7,9 +7,9 @@
 //! Wire contract: `app/src/app/core/generated/plugins.ts` (re-exported by `api.types.ts`).
 
 use crate::app::App;
-mod commands;
+pub mod commands;
 pub mod dto;
-mod trust_section;
+pub mod trust_section;
 
 pub use commands::*;
 pub use trust_section::TrustSection;

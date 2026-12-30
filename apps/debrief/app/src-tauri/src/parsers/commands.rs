@@ -112,12 +112,12 @@ fn apply_everywhere(app: &App, app_state: &AppState) {
 }
 
 /// The library and the sources of the window each parser read.
-pub(crate) async fn parsers_list(app_state: &AppState, state: CurrentWindow) -> CmdResult<ParserLibraryDto> {
+pub async fn parsers_list(app_state: &AppState, state: CurrentWindow) -> CmdResult<ParserLibraryDto> {
     list(&app_state, &state).await
 }
 
 /// One parser's text (as stored: comments kept).
-pub(crate) async fn parser_get(app_state: &AppState, id: String) -> CmdResult<ParserDocDto> {
+pub async fn parser_get(app_state: &AppState, id: String) -> CmdResult<ParserDocDto> {
     app_state.parsers.with(|lib| {
         lib.get(&id)
             .map(|p| ParserDocDto {
@@ -130,7 +130,7 @@ pub(crate) async fn parser_get(app_state: &AppState, id: String) -> CmdResult<Pa
 }
 
 /// Checks a parser text (syntax, schema, limits, regexes) with the line and column of the first error.
-pub(crate) async fn parser_validate(toml: String) -> CmdResult<ParserValidationDto> {
+pub async fn parser_validate(toml: String) -> CmdResult<ParserValidationDto> {
     crate::sync::blocking("checking the parser", move || Ok(validate(&toml))).await
 }
 
@@ -155,7 +155,7 @@ pub(crate) fn validate(toml: &str) -> ParserValidationDto {
 
 /// Saves a user parser (a built-in's id makes an override); `previous_id` is the parser it was edited from.
 /// An existing user parser with the same id is replaced only when it is `previous_id` or with `overwrite`.
-pub(crate) async fn parser_save(
+pub async fn parser_save(
     app: App,
     app_state: &AppState,
     state: CurrentWindow,
@@ -172,7 +172,7 @@ pub(crate) async fn parser_save(
 }
 
 /// Saves a copy of a parser under a new id; returns it.
-pub(crate) async fn parser_duplicate(app: App, app_state: &AppState, id: String) -> CmdResult<ParserDocDto> {
+pub async fn parser_duplicate(app: App, app_state: &AppState, id: String) -> CmdResult<ParserDocDto> {
     let doc = app_state.parsers.with(|lib| -> CmdResult<ParserDocDto> {
         let new_id = lib.duplicate(&id)?;
         let p = lib.get(&new_id).ok_or_else(|| CmdError::not_found(new_id.clone()))?;
@@ -187,7 +187,7 @@ pub(crate) async fn parser_duplicate(app: App, app_state: &AppState, id: String)
 }
 
 /// Removes a user parser or an override (the built-in comes back).
-pub(crate) async fn parser_remove(app: App, app_state: &AppState, state: CurrentWindow, id: String) -> CmdResult<ParserLibraryDto> {
+pub async fn parser_remove(app: App, app_state: &AppState, state: CurrentWindow, id: String) -> CmdResult<ParserLibraryDto> {
     app_state.parsers.with(|lib| lib.remove(&id))?;
     domain_event("parser.removed", None, &[("Parser", &id)]);
     apply_everywhere(&app, &app_state);
@@ -195,7 +195,7 @@ pub(crate) async fn parser_remove(app: App, app_state: &AppState, state: Current
 }
 
 /// Enables or disables a parser for automatic matching ("Parse with…" may still choose it).
-pub(crate) async fn parser_set_enabled(
+pub async fn parser_set_enabled(
     app: App,
     app_state: &AppState,
     state: CurrentWindow,
@@ -209,7 +209,7 @@ pub(crate) async fn parser_set_enabled(
 
 /// Reads a parser file the user chose and says what importing it would do (nothing is saved: the UI saves
 /// the returned text with `parser_save`, `overwrite` after the user confirmed an update).
-pub(crate) async fn parser_import_check(app_state: &AppState, grants: WindowGrants, path: String) -> CmdResult<ParserImportCheckDto> {
+pub async fn parser_import_check(app_state: &AppState, grants: WindowGrants, path: String) -> CmdResult<ParserImportCheckDto> {
     let file = grants.read_file(&path, &["toml"])?;
     let len = std::fs::metadata(file.path())
         .map_err(|e| CmdError::new(ErrorCode::Io, e.to_string()))?
@@ -246,7 +246,7 @@ pub(crate) async fn parser_import_check(app_state: &AppState, grants: WindowGran
 
 /// Writes a parser file (as stored, self-contained) to a path the user chose; an existing file only with
 /// `overwrite`.
-pub(crate) async fn parser_export(
+pub async fn parser_export(
     app_state: &AppState,
     grants: WindowGrants,
     op: OpId,
@@ -272,7 +272,7 @@ pub(crate) async fn parser_export(
 
 /// Composes a parser for the format wizard (not saved): a new one from a regex or an output template, or a
 /// copy of the library's parser `base` with a timestamp format, regex or template added first.
-pub(crate) async fn parser_draft(app_state: &AppState, request: ParserDraftRequest) -> CmdResult<ParserDocDto> {
+pub async fn parser_draft(app_state: &AppState, request: ParserDraftRequest) -> CmdResult<ParserDocDto> {
     let base = match request.base.as_deref() {
         Some(id) => Some(
             app_state
@@ -300,7 +300,7 @@ pub(crate) async fn parser_draft(app_state: &AppState, request: ParserDraftReque
 }
 
 /// Reads again the window's sources whose parser changed and retries the files no parser read: an import job.
-pub(crate) async fn parsers_reread(app: App, state: CurrentWindow) -> CmdResult<u64> {
+pub async fn parsers_reread(app: App, state: CurrentWindow) -> CmdResult<u64> {
     let spec = JobSpec::new(JobKind::Import, "Read the files again with the changed parsers");
     let win = state.arc().clone();
     crate::engine::import::start(&app, &state, spec, Box::new(|store| store.reread_parsers()), move |_| {
@@ -310,7 +310,7 @@ pub(crate) async fn parsers_reread(app: App, state: CurrentWindow) -> CmdResult<
 }
 
 /// "Parse with…": reads one source with the library's parser `parser_id` (`None`: the automatic choice).
-pub(crate) async fn parser_assign(
+pub async fn parser_assign(
     app: App,
     app_state: &AppState,
     state: CurrentWindow,

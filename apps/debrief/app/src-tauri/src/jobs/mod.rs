@@ -16,7 +16,7 @@
 //!
 //! Event: `debrief://jobs` (the window's [`JobsSnapshot`]). Wire contract: `app/src/app/jobs/jobs.types.ts`.
 
-pub(crate) mod key;
+pub mod key;
 use crate::app::App;
 pub mod model;
 pub mod persist;

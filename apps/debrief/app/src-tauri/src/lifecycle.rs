@@ -40,7 +40,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Command-line flag that starts Debrief with built-in importers only and the default profile.
 pub const SAFE_MODE_FLAG: &str = "--safe-mode";
-const MARKER: &str = "running.marker";
+pub const MARKER: &str = "running.marker";
 /// File name of an autosaved session (the UI recognises sessions by it).
 const SESSION_FILE: &str = "last-session.debriefproj";
 const SESSIONS_DIR: &str = "sessions";
@@ -440,7 +440,7 @@ impl Lifecycle {
     /// The store in `dir`, reopened from a session, if it goes with its window. A separate instance gets sessions of the main one
     /// ("Restart in Safe Mode"), which still name their store, so there none does; the process id in its name proves nothing, because ids
     /// come back. A start of the main instance removes it, once no session names it.
-    fn own_reopened(&self, dir: &Path) -> Option<OwnStore> {
+    pub fn own_reopened(&self, dir: &Path) -> Option<OwnStore> {
         (self.scope == InstanceScope::Main).then(|| OwnStore(dir.to_path_buf()))
     }
 

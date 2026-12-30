@@ -33,7 +33,7 @@ pub const NOTIFICATIONS_EVENT: &str = "debrief://notifications";
 pub const OPEN_EVENT: &str = "debrief://notifications-open";
 /// An OS notification clicked (Debrief focused) within this time opens its message.
 const OPEN_WITHIN_MS: i64 = 120_000;
-const FILE_NAME: &str = "notifications.json";
+pub(crate) const FILE_NAME: &str = "notifications.json";
 /// How long changes to the app list wait before they are written (bursts are written once).
 const SAVE_DELAY: Duration = Duration::from_millis(250);
 

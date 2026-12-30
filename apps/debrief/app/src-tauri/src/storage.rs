@@ -16,10 +16,10 @@
 //! `app/src/app/settings/storage/storage.types.ts`.
 
 use crate::app::App;
-mod model;
-mod plan;
-mod stores;
-pub(crate) mod walk;
+pub mod model;
+pub mod plan;
+pub mod stores;
+pub mod walk;
 
 use crate::activity::{domain_event, OpId};
 use crate::jobs::{Controls, Done, JobKind, JobProgress, JobResult, JobSpec};
@@ -95,7 +95,7 @@ fn clear_all(categories: &[Category], ids: &[CategoryId], cancel: &AtomicBool, p
 
 /// The single clear slot (one clear at a time), managed on first use.
 #[derive(Default)]
-struct StorageJobs {
+pub struct StorageJobs {
     running: Mutex<bool>,
 }
 

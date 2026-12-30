@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 /// How long a page may take from starting to load until it reports ready.
 pub const READY_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often the ticker looks at the windows.
-const TICK: Duration = Duration::from_millis(500);
+pub const TICK: Duration = Duration::from_millis(500);
 /// A gap between two ticks longer than this means Debrief itself was paused (suspended, stopped by a CPU limiter):
 /// the waiting windows' clocks restart instead of all timing out at once on resume.
 const PAUSE_GAP: Duration = Duration::from_secs(3);

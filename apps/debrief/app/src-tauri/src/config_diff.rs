@@ -97,7 +97,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Sen
 }
 
 /// Supported formats and the default ignore patterns.
-pub(crate) async fn config_diff_formats(state: CurrentWindow) -> CmdResult<DiffFormats> {
+pub async fn config_diff_formats(state: CurrentWindow) -> CmdResult<DiffFormats> {
     let parsers = parsers(&state).await?;
     Ok(DiffFormats {
         formats: parsers.formats(),
@@ -106,7 +106,7 @@ pub(crate) async fn config_diff_formats(state: CurrentWindow) -> CmdResult<DiffF
 }
 
 /// One page of the tree diff of two files.
-pub(crate) async fn diff_configs(
+pub async fn diff_configs(
     state: CurrentWindow,
     grants: WindowGrants,
     left_path: String,
@@ -134,7 +134,7 @@ pub(crate) async fn diff_configs(
 }
 
 /// Compares the configuration files of two folders (two snapshots of one machine).
-pub(crate) async fn diff_snapshots(
+pub async fn diff_snapshots(
     state: CurrentWindow,
     grants: WindowGrants,
     left_dir: String,
@@ -154,14 +154,14 @@ pub(crate) async fn diff_snapshots(
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct DiffExported {
+pub struct DiffExported {
     path: String,
     rows: usize,
 }
 
 /// Writes the diff (filtered by the view's kinds and search) as CSV or HTML.
 #[allow(clippy::too_many_arguments)] // the command's arguments are its wire contract
-pub(crate) async fn export_config_diff(
+pub async fn export_config_diff(
     state: CurrentWindow,
     grants: WindowGrants,
     op: crate::activity::OpId,

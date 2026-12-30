@@ -337,7 +337,7 @@ mod tests {
             let app = crate::test_support::test_app(None);
             let r = rig(Mode::Obey, 1);
             crate::browser::watch_health(app.handle(), &r.renderers);
-            let health = app.state::<Arc<Health>>().inner().clone();
+            let health = app.state::<Arc<Health>>().clone();
             let browser = || health.snapshot().services.into_iter().find(|s| s.service == "browser").unwrap();
             assert_eq!(browser().state, ServiceState::Ok, "nothing started: fine");
             research_step(&r);
@@ -434,7 +434,7 @@ mod tests {
             let app = crate::test_support::test_app(None);
             let r = rig(Mode::Obey, 1);
             crate::browser::watch_health(app.handle(), &r.renderers);
-            let health = app.state::<Arc<Health>>().inner().clone();
+            let health = app.state::<Arc<Health>>().clone();
             let seen = records(&r);
             // One research: its reader and driver share a run's lease, as `research::run_research` does.
             let lease = Lease::run();

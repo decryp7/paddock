@@ -2,9 +2,9 @@
 //! project ones ([`ProjectKnowledge`], saved in the project's UI state under `knowledge`, like the chats). The
 //! assistant of every AI feature reads both (`AiCore::assistant`). Knowledge text never goes to Debrief's log.
 
-pub(crate) mod commands;
+pub mod commands;
 use crate::app::App;
-mod global;
+pub mod global;
 
 pub use global::GlobalKnowledge;
 

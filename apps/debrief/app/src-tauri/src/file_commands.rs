@@ -12,7 +12,7 @@ use std::path::Path;
 /// What opened the file (the UI says so when "Open at line" fell back to the default program).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum OpenedWith {
+pub enum OpenedWith {
     Editor,
     DefaultApp,
     FileManager,
@@ -21,7 +21,7 @@ pub(crate) enum OpenedWith {
 /// `open_source_file` reply.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct FileOpened {
+pub struct FileOpened {
     pub with: OpenedWith,
     /// The file that was opened or shown.
     pub path: String,
@@ -74,7 +74,7 @@ fn open(action: FileAction, target: &FileTarget) -> Result<FileOpened, String> {
 
 /// Opens one of the calling window's sources with the default program, in an editor at a line, or in
 /// the file manager. Refuses ids that are not (or no longer) open in this window and archive members.
-pub(crate) async fn open_source_file(state: CurrentWindow, request: OpenFileRequest) -> CmdResult<FileOpened> {
+pub async fn open_source_file(state: CurrentWindow, request: OpenFileRequest) -> CmdResult<FileOpened> {
     let sources = crate::workspace_commands::summary_of(&state).await?.sources;
     let target = resolve(&sources, &request).map_err(|e| e.to_string())?;
     crate::error::lift(

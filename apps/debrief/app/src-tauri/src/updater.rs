@@ -22,12 +22,12 @@
 //! `app/src/app/updates/updates.types.ts`.
 
 use crate::app::App;
-mod client;
-mod error;
-mod manifest;
-mod record;
-mod section;
-mod state;
+pub mod client;
+pub mod error;
+pub mod manifest;
+pub mod record;
+pub mod section;
+pub mod state;
 #[cfg(test)]
 mod tests;
 
@@ -51,7 +51,7 @@ pub const STATUS_EVENT: &str = "debrief://updates";
 /// Where users download installers by hand (the next step of most errors).
 pub const RELEASES_PAGE: &str = "https://dev.decryptology.net/decryp7/paddock/releases?q=debrief-v";
 /// The update public key given to this build (CI secret `TAURI_UPDATER_PUBKEY`). Cargo rebuilds when it changes.
-const BUILD_PUBKEY: Option<&str> = option_env!("TAURI_UPDATER_PUBKEY");
+pub const BUILD_PUBKEY: Option<&str> = option_env!("TAURI_UPDATER_PUBKEY");
 /// Progress is sent to the UI at most this often.
 const PROGRESS_EVERY: Duration = Duration::from_millis(150);
 

@@ -11,11 +11,11 @@
 //! Commands: `problem_report_preview`, `save_problem_report`, `open_activity_log`, and [`open`]'s.
 
 use crate::app::App;
-mod children;
+pub mod children;
 pub mod cli;
 pub mod manifest;
 pub mod open;
-mod recovery;
+pub mod recovery;
 pub mod redaction;
 #[cfg(test)]
 pub(crate) mod sample;

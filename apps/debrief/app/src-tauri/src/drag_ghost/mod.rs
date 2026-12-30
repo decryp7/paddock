@@ -18,8 +18,8 @@
 //! place its windows, so there `drag_ghost_start` answers `false` and the UI keeps its in-window preview.
 
 use crate::app::App;
-mod geometry;
-mod request;
+pub mod geometry;
+pub mod request;
 
 pub use request::GhostRequest;
 
@@ -37,11 +37,11 @@ pub const GHOST_LABEL: &str = "drag-ghost";
 /// The page it shows (`app/public/drag-ghost.html`).
 const GHOST_PAGE: &str = "drag-ghost.html";
 /// How often the ghost follows the cursor.
-const TICK: Duration = Duration::from_millis(16);
+pub const TICK: Duration = Duration::from_millis(16);
 /// After this many ticks with the primary button up and no end from the UI, the drag is over: hide.
-const RELEASED_TICKS: u32 = 15;
+pub const RELEASED_TICKS: u32 = 15;
 /// No drag lasts longer: the ghost hides and the session ends.
-const MAX_DRAG: Duration = Duration::from_secs(120);
+pub const MAX_DRAG: Duration = Duration::from_secs(120);
 
 /// The drag session and the ghost's content. Managed as Tauri state.
 #[derive(Default)]
@@ -50,7 +50,7 @@ pub struct DragGhosts {
 }
 
 #[derive(Default)]
-struct State {
+pub struct State {
     session: Option<Session>,
     /// What the page shows (kept to hand it over again when the page reloads).
     content: Option<GhostContent>,
@@ -60,7 +60,7 @@ struct State {
 }
 
 #[derive(Debug, Clone)]
-struct Session {
+pub struct Session {
     id: u64,
     host: String,
     size: GhostSize,
@@ -74,7 +74,7 @@ struct Session {
 
 /// What the tracker does on one tick.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Tick {
+pub enum Tick {
     /// Nothing to do this time.
     Idle,
     /// Move the ghost here.
@@ -87,7 +87,7 @@ enum Tick {
 
 /// What `drag_ghost_show` does.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Visibility {
+pub enum Visibility {
     Show(Placement),
     Hide,
     /// Not this window's session, or nowhere to show it.
@@ -96,7 +96,7 @@ enum Visibility {
 
 impl State {
     /// A new session for `host` (replacing any other); its id, and whether the page can take the content now.
-    fn begin(&mut self, host: &str, content: GhostContent, size: GhostSize, screens: Vec<Screen>) -> (u64, bool) {
+    pub fn begin(&mut self, host: &str, content: GhostContent, size: GhostSize, screens: Vec<Screen>) -> (u64, bool) {
         self.next += 1;
         self.session = Some(Session {
             id: self.next,
@@ -115,7 +115,7 @@ impl State {
         self.session.as_mut().filter(|s| s.host == host)
     }
 
-    fn set_visible(&mut self, host: &str, visible: bool, cursor: Option<(f64, f64)>) -> Visibility {
+    pub fn set_visible(&mut self, host: &str, visible: bool, cursor: Option<(f64, f64)>) -> Visibility {
         let Some(s) = self.session_of(host) else {
             return Visibility::Ignore;
         };
@@ -135,7 +135,7 @@ impl State {
     }
 
     /// Ends `host`'s session: where the ghost was if it was showing (or was hidden by a lost release).
-    fn finish(&mut self, host: &str) -> Option<Placement> {
+    pub fn finish(&mut self, host: &str) -> Option<Placement> {
         let s = self.session.take_if(|s| s.host == host)?;
         if s.visible || s.released {
             s.last
@@ -145,7 +145,7 @@ impl State {
     }
 
     /// One step of the tracker of session `id`.
-    fn tick(&mut self, id: u64, cursor: Option<(f64, f64)>, released: bool, expired: bool) -> Tick {
+    pub fn tick(&mut self, id: u64, cursor: Option<(f64, f64)>, released: bool, expired: bool) -> Tick {
         let Some(s) = self.session.as_mut().filter(|s| s.id == id) else {
             return Tick::Stop;
         };
@@ -187,7 +187,7 @@ pub fn positioning_supported(os: &str, wayland_display: Option<&str>, gdk_backen
     forced_x11 || wayland_display.is_none_or(str::is_empty)
 }
 
-fn positioning_supported_here() -> bool {
+pub fn positioning_supported_here() -> bool {
     let wayland = std::env::var("WAYLAND_DISPLAY").ok();
     let gdk = std::env::var("GDK_BACKEND").ok();
     positioning_supported(std::env::consts::OS, wayland.as_deref(), gdk.as_deref())

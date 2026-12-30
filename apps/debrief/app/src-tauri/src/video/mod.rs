@@ -6,9 +6,9 @@
 //!
 //! Long work (installing the runtime, analysing a video, asking the model) runs as jobs in the Jobs queue.
 
-pub(crate) mod commands;
-pub(crate) mod runtime_commands;
-pub(crate) mod source;
+pub mod commands;
+pub mod runtime_commands;
+pub mod source;
 
 use crate::app::App;
 use crate::error::{CmdError, ErrorCode};
@@ -33,7 +33,7 @@ pub(crate) const MEDIA_BASE: &str = if cfg!(windows) {
 };
 
 /// App-wide video state: the FFmpeg runtimes on disk and the lock that serialises changes to a video record.
-pub(crate) struct VideoState {
+pub struct VideoState {
     pub(crate) ffmpeg: FfmpegStore,
     pub(crate) catalog: FfmpegCatalog,
     /// Scratch folders of passes and self-tests (emptied at start).

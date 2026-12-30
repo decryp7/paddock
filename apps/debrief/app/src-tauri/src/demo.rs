@@ -22,7 +22,7 @@ pub(crate) fn demo_paths_in(resources: Option<&Path>) -> Vec<String> {
 
 /// The demo's sample folders to open (granted to the calling window: Debrief's own files); empty when they
 /// are not installed with this build.
-pub(crate) async fn demo_paths(app: App, grants: crate::paths::WindowGrants) -> Vec<String> {
+pub async fn demo_paths(app: App, grants: crate::paths::WindowGrants) -> Vec<String> {
     let paths = demo_paths_in(app.path().resource_dir().ok().as_deref());
     paths
         .into_iter()

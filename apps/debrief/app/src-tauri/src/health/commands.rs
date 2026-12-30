@@ -82,7 +82,7 @@ pub fn init(app: &App) {
     spawn_probe(app.clone(), health);
 }
 
-fn wire_repairs(app: &App, health: &Arc<Health>) {
+pub(crate) fn wire_repairs(app: &App, health: &Arc<Health>) {
     let h = app.clone();
     health.set_repair(STORE, Arc::new(move || repair_store(&h)));
     let h = app.clone();

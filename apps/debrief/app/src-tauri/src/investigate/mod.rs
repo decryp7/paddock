@@ -2,9 +2,9 @@
 //! and investigation playbooks. Commands are thin: the engine (`debrief_core::{known_issues, incident, playbook}`) computes,
 //! the model (when there is one) only suggests and narrates, and every suggestion is verified by the engine.
 
-pub(crate) mod incident;
-pub(crate) mod issues;
-pub(crate) mod playbooks;
+pub mod incident;
+pub mod issues;
+pub mod playbooks;
 use crate::app::App;
 #[cfg(test)]
 mod tests;

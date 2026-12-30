@@ -58,7 +58,7 @@ impl ShellTasks {
 #[derive(Default)]
 /// Each entry keeps the task's kind hint: one task per hint runs at a time (a second diagnostics collection is
 /// stopped), while tasks of different tools (a collection and a .NET capture) may run together.
-struct CollectionJobs(std::sync::Mutex<std::collections::HashMap<String, CollectionJob>>);
+pub struct CollectionJobs(std::sync::Mutex<std::collections::HashMap<String, CollectionJob>>);
 
 /// A collection job: its id, the sender that ends it, and the task's kind hint.
 type CollectionJob = (crate::jobs::JobId, std::sync::mpsc::Sender<()>, String);
@@ -583,7 +583,7 @@ pub(crate) mod tests {
             kind: "collect".into(),
             stoppable: true,
         };
-        let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+        let jobs = app.state::<crate::jobs::Jobs>().clone();
         let collections = || jobs.find_active(|j| j.kind == crate::jobs::JobKind::Collection);
         sink.started("diag", &task("collect-1"));
         crate::jobs::wait_until("the collection job", || collections().len() == 1);
