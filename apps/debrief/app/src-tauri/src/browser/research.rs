@@ -530,7 +530,7 @@ pub async fn ai_research_draft<R: Runtime>(app: AppHandle<R>, win: CurrentWindow
         bounded("the question", q, MAX_QUESTION_CHARS)?;
     }
     let w = win.arc().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::runtime::spawn_blocking(move || {
         let (question, drafted) = draft_search(&app, &w, args.question.as_deref(), args.record_id)?;
         let access = crate::ai::commands::WindowStore(w.clone());
         let checked =
@@ -558,7 +558,7 @@ pub async fn ai_research<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, args
     }
     let w = win.arc().clone();
     let a = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::runtime::spawn_blocking(move || {
         let req = match prepare(&a, &w, &args)? {
             Ok(r) => r,
             Err(confirm) => return Ok(confirm),

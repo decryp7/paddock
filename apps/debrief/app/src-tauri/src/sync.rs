@@ -46,7 +46,7 @@ pub(crate) async fn blocking_on<T: Send + 'static, E: From<CmdError> + Send + 's
     let queued = waits.watch(format!("{what}: queued on the blocking pool"));
     let id = queued.id();
     let what_run = what.to_string();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::runtime::spawn_blocking(move || {
         drop(queued);
         let _running = waits.activity(format!("{what_run}: running (request #{id})"));
         f()

@@ -363,6 +363,31 @@ fn the_video_can_be_copied_into_the_project_and_the_copy_dropped() {
 }
 
 #[test]
+fn a_videos_folder_goes_only_after_its_source() {
+    let (_dir, app, r, _file) = app_with_video("video-remove-order");
+    let folder = folder_of(&main_window(&app)).unwrap();
+    let dir = folder.dir(&r.key).unwrap();
+    // The source stays: so does the folder.
+    assert!(remove_with_source(&folder, &r.key, |_| Err(crate::CmdError::failed("the store is busy"))).is_err());
+    assert!(dir.is_dir());
+    // The record can't be read: no source is named, and the folder goes.
+    let record = dir.join("video.json");
+    let good = std::fs::read(&record).unwrap();
+    std::fs::write(&record, "{ not json").unwrap();
+    remove_with_source(&folder, &r.key, |_| panic!("names no source")).unwrap();
+    assert!(!dir.exists());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&record, good).unwrap();
+    let mut there = false;
+    remove_with_source(&folder, &r.key, |forgotten| {
+        there = forgotten.key == r.key && dir.is_dir();
+        Ok(())
+    })
+    .unwrap();
+    assert!(there && !dir.exists(), "first the source, then the folder");
+}
+
+#[test]
 fn removing_a_video_removes_its_source_frames_and_copy_but_not_the_original() {
     let (_dir, app, r, file) = app_with_video("video-remove");
     let win = main_window(&app);

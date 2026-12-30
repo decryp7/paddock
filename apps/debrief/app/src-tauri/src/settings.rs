@@ -1553,8 +1553,7 @@ pub(crate) mod tests {
     #[test]
     fn the_service_is_created_lazily_without_app_state() {
         let _serial = serial();
-        use tauri::test::{mock_builder, mock_context, noop_assets};
-        let app = mock_builder().build(mock_context(noop_assets())).unwrap();
+        let app = crate::test_support::mock_app(tauri::test::mock_builder());
         let h = app.handle().clone();
         let o = settings_sections(h.clone()).now().unwrap();
         assert!(o.sections.iter().any(|s| s.section.id == DIAGNOSTICS_SECTION));

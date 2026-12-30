@@ -155,7 +155,7 @@ pub fn review(installed: &Installed, path: &std::path::Path) -> CmdResult<Packag
 
 /// Runs blocking work (package reading, hashing, starting the program once) off the command runtime's threads.
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> CmdResult<T> + Send + 'static) -> CmdResult<T> {
-    tauri::async_runtime::spawn_blocking(f)
+    crate::runtime::spawn_blocking(f)
         .await
         .map_err(|e| CmdError::new(crate::ErrorCode::Internal, format!("the work stopped: {e}")))?
 }
@@ -164,7 +164,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> CmdResult<T> + Send + '
 /// (it runs their importers in processes of its own).
 fn update_store_worker(state: &AppState) {
     let (stores, plugins) = (state.stores.clone(), state.installed.for_store_worker());
-    tauri::async_runtime::spawn_blocking(move || stores.set_third_party(plugins));
+    crate::runtime::spawn_blocking(move || stores.set_third_party(plugins));
 }
 
 /// Every installed third-party plugin and its state in this run.
@@ -210,15 +210,23 @@ pub async fn plugin_package_install(
     ))
 }
 
+/// Ends the plugin's process and only then takes the plugin out: it must not go on running from files that are removed.
+pub(super) fn remove_stopped(stop: impl FnOnce(), remove: impl FnOnce() -> CmdResult<bool>) -> CmdResult<bool> {
+    stop();
+    remove()
+}
+
 /// Removes an installed plugin (its process stops; its files go at the next start). Returns whether it was
 /// installed.
 #[tauri::command]
 pub async fn plugin_package_remove(state: State<'_, AppState>, op: crate::activity::OpId, id: String) -> CmdResult<bool> {
     check_id(&id)?;
-    if let Some((_, Ok(p))) = state.installed.loaded.get(&id) {
-        p.shutdown();
-    }
-    let removed = dir(&state.installed)?.remove(&id).map_err(cmd_error)?;
+    let stop = || {
+        if let Some((_, Ok(p))) = state.installed.loaded.get(&id) {
+            p.shutdown();
+        }
+    };
+    let removed = remove_stopped(stop, || dir(&state.installed)?.remove(&id).map_err(cmd_error))?;
     if removed {
         update_store_worker(&state);
         log::info!(Plugin = id.as_str(); "Plugin removed");

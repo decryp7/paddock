@@ -902,38 +902,74 @@ pub fn teardown_step(step: &str, limit: std::time::Duration, f: impl FnOnce() + 
     end
 }
 
-/// Debrief exits (`RunEvent::Exit`): plugins stop, jobs are interrupted, the instance marker goes. Every step
-/// is bounded ([`teardown_step`]), so a stuck plugin or job cannot keep the process alive.
+/// One step of an exit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExitStep {
+    Plugins,
+    Browser,
+    Jobs,
+    Notifications,
+    /// The mark that Debrief runs goes: the next start then reports no crash.
+    Marker,
+}
+
+/// What an exit does, in this order. The notifications come after the jobs, whose end posts messages, and the marker goes last: an
+/// exit that does not get that far counts as a crash, and the next start offers to restore the session.
+const EXIT_STEPS: [ExitStep; 5] = [
+    ExitStep::Plugins,
+    ExitStep::Browser,
+    ExitStep::Jobs,
+    ExitStep::Notifications,
+    ExitStep::Marker,
+];
+
+/// Debrief exits (`RunEvent::Exit`): takes the [`EXIT_STEPS`]. Every step that waits for something is bounded ([`teardown_step`]), so a
+/// stuck plugin or job cannot keep the process alive.
 pub fn exit_teardown<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     // Once only: the exit watchdog and the normal exit path may both get here.
     if TEARDOWN_STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
+    for step in EXIT_STEPS {
+        take_exit_step(app, step);
+    }
+}
+
+fn take_exit_step<R: tauri::Runtime>(app: &tauri::AppHandle<R>, step: ExitStep) {
     use tauri::Manager;
     let a = app.clone();
-    teardown_step("plugins", TEARDOWN_STEP_LIMIT, move || {
-        if let Some(w) = a.try_state::<Windows>() {
-            w.shutdown_plugins();
+    match step {
+        ExitStep::Plugins => {
+            teardown_step("plugins", TEARDOWN_STEP_LIMIT, move || {
+                if let Some(w) = a.try_state::<Windows>() {
+                    w.shutdown_plugins();
+                }
+                // The plugin processes (they would also exit when Debrief does: their connection closes).
+                if let Some(s) = a.try_state::<crate::AppState>() {
+                    s.plugins.shutdown();
+                }
+            });
         }
-        // The plugin processes (they would also exit when Debrief does: their connection closes).
-        if let Some(s) = a.try_state::<crate::AppState>() {
-            s.plugins.shutdown();
+        ExitStep::Browser => {
+            teardown_step("browser", TEARDOWN_STEP_LIMIT, move || crate::browser::shutdown(&a));
         }
-    });
-    let a = app.clone();
-    teardown_step("browser", TEARDOWN_STEP_LIMIT, move || crate::browser::shutdown(&a));
-    let a = app.clone();
-    teardown_step("jobs", TEARDOWN_STEP_LIMIT, move || crate::jobs::shutdown(&a));
-    // After the jobs (their end posts messages): the debounced notifications reach the disk.
-    let a = app.clone();
-    teardown_step("notifications", TEARDOWN_STEP_LIMIT, move || {
-        if let Some(c) = a.try_state::<crate::notification_centre::NotificationCentre>() {
-            c.flush();
+        ExitStep::Jobs => {
+            teardown_step("jobs", TEARDOWN_STEP_LIMIT, move || crate::jobs::shutdown(&a));
         }
-    });
-    if let Some(life) = app.try_state::<Lifecycle>() {
-        life.end();
-        log::info!("Teardown: instance marker removed");
+        ExitStep::Notifications => {
+            teardown_step("notifications", TEARDOWN_STEP_LIMIT, move || {
+                // The ones that still wait to be written reach the disk.
+                if let Some(c) = a.try_state::<crate::notification_centre::NotificationCentre>() {
+                    c.flush();
+                }
+            });
+        }
+        ExitStep::Marker => {
+            if let Some(life) = app.try_state::<Lifecycle>() {
+                life.end();
+                log::info!("Teardown: instance marker removed");
+            }
+        }
     }
 }
 
@@ -1089,11 +1125,20 @@ pub(crate) fn relaunch<R: tauri::Runtime>(app: &tauri::AppHandle<R>, safe_mode: 
     let exe = std::env::current_exe()?;
     let args = relaunch_args(safe_mode, session);
     let mut cmd = debrief_core::process::quiet_command(exe);
-    // The new process must become the running instance, not hand over to this one.
-    crate::instance::release(app);
-    cmd.args(&args).spawn()?;
-    log::info!(SafeMode = safe_mode, Reopen = args.len() > usize::from(safe_mode); "Restarting");
-    crate::window_manager::quit(app);
+    let start = || {
+        cmd.args(&args).spawn()?;
+        log::info!(SafeMode = safe_mode, Reopen = args.len() > usize::from(safe_mode); "Restarting");
+        Ok(())
+    };
+    replace_process(|| crate::instance::release(app), start, || crate::window_manager::quit(app))
+}
+
+/// The order of a restart. This process first gives up its place: the new one must become the running instance, not hand over to
+/// this one. It quits only when the new one has started, so that a failed start leaves the user with this one.
+fn replace_process(release: impl FnOnce(), start: impl FnOnce() -> anyhow::Result<()>, quit: impl FnOnce()) -> anyhow::Result<()> {
+    release();
+    start()?;
+    quit();
     Ok(())
 }
 
@@ -1104,13 +1149,16 @@ pub async fn save_session(state: CurrentWindow, lifecycle: State<'_, Lifecycle>,
         return Ok(());
     }
     let mut project = crate::workspace_commands::session_of(&state, "Last session".into(), ui).await?;
-    // Autosave never fails over a report: one that does not parse is left out.
-    project.reports = reports
-        .unwrap_or_default()
+    project.reports = readable_reports(reports.unwrap_or_default());
+    crate::error::lift(lifecycle.save_session(state.label(), &project).map_err(err))
+}
+
+/// The reports an autosave keeps. It never fails over a report: one that does not parse is left out.
+fn readable_reports(reports: Vec<Value>) -> Vec<debrief_core::report::Report> {
+    reports
         .into_iter()
         .filter_map(|r| debrief_core::report::Report::parse(r).ok())
-        .collect();
-    crate::error::lift(lifecycle.save_session(state.label(), &project).map_err(err))
+        .collect()
 }
 
 /// Path of the calling window's autosaved session (open it with `open_project`, which it is granted to),
@@ -1148,10 +1196,7 @@ pub async fn restore_windows<R: tauri::Runtime>(
         return Ok(0);
     }
     let mut opened = 0;
-    for (label, path) in store.recovered() {
-        if label == MAIN || label == state.label() {
-            continue;
-        }
+    for path in other_windows(store.recovered(), state.label()) {
         match crate::window_manager::open_new(&app, vec![path.to_string_lossy().into_owned()]) {
             Ok(_) => opened += 1,
             Err(e) => log::warn!("could not restore a window: {e:#}"),
@@ -1159,6 +1204,15 @@ pub async fn restore_windows<R: tauri::Runtime>(
     }
     log::info!(Windows = opened as u64; "Windows restored after a crash");
     Ok(opened)
+}
+
+/// The sessions to reopen in windows of their own: not the main window's, which it offers itself, nor that of the window that asks.
+fn other_windows(recovered: Vec<(String, PathBuf)>, asking: &str) -> Vec<PathBuf> {
+    recovered
+        .into_iter()
+        .filter(|(label, _)| label != MAIN && label != asking)
+        .map(|(_, path)| path)
+        .collect()
 }
 
 #[cfg(test)]
@@ -1235,6 +1289,10 @@ mod tests {
         std::fs::write(&log, "2026-10-14 10:00:00 INFO first\n").unwrap();
         let app = test_app_with_commands(None);
         let _main = window(&app, "main");
+        // Its marker says that Debrief runs. It is still there at the next start only after a crash.
+        let data = dir.0.join("data");
+        app.manage(Lifecycle::begin(Some(data.clone()), false));
+        assert!(data.join(MARKER).try_exists().unwrap());
         crate::paths::allow_under(app.handle(), "main", &dir.0);
         let state = CurrentWindow::of(app.handle(), "main").unwrap();
         crate::test_support::finished(
@@ -1278,6 +1336,51 @@ mod tests {
             took < TEARDOWN_STEP_LIMIT * 2 + std::time::Duration::from_secs(5),
             "quitting took {took:?}"
         );
+        assert!(!data.join(MARKER).try_exists().unwrap(), "the next start would report a crash");
+    }
+
+    #[test]
+    fn an_exit_stops_the_work_before_it_saves_and_ends_with_the_marker() {
+        use ExitStep::*;
+        assert_eq!(EXIT_STEPS, [Plugins, Browser, Jobs, Notifications, Marker]);
+    }
+
+    #[test]
+    fn a_restart_quits_only_when_the_new_process_has_started() {
+        for (starts, expected) in [(true, vec!["release", "start", "quit"]), (false, vec!["release", "start"])] {
+            let taken = std::cell::RefCell::new(Vec::new());
+            let start = || {
+                taken.borrow_mut().push("start");
+                starts.then_some(()).ok_or_else(|| anyhow::anyhow!("no such program"))
+            };
+            let end = replace_process(|| taken.borrow_mut().push("release"), start, || taken.borrow_mut().push("quit"));
+            assert_eq!((end.is_ok(), taken.into_inner()), (starts, expected));
+        }
+    }
+
+    #[test]
+    fn a_restore_opens_the_other_windows_only() {
+        let saved = |labels: &[&str]| labels.iter().map(|l| (l.to_string(), PathBuf::from(l))).collect::<Vec<_>>();
+        for (recovered, asking, expected) in [
+            (vec!["main", "w-2", "w-3"], "main", vec!["w-2", "w-3"]),
+            (vec!["main", "w-2", "w-3"], "w-2", vec!["w-3"]),
+            (vec!["main"], "w-2", vec![]),
+            (vec![], "main", vec![]),
+        ] {
+            let expected: Vec<PathBuf> = expected.into_iter().map(PathBuf::from).collect();
+            assert_eq!(
+                other_windows(saved(&recovered), asking),
+                expected,
+                "{recovered:?}, asked by {asking}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_autosave_leaves_out_a_report_that_cannot_be_read() {
+        let kept = readable_reports(vec![Value::Null, serde_json::json!({ "id": "r" }), serde_json::json!("text")]);
+        assert_eq!(kept.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["r"]);
+        assert!(readable_reports(Vec::new()).is_empty());
     }
 
     #[test]
@@ -1360,11 +1463,11 @@ mod tests {
         assert!(e.props["Location"].contains("lifecycle.rs"), "{:?}", e.props);
         assert!(!e.props["Backtrace"].is_empty() && e.props["Backtrace"].len() <= MAX_BACKTRACE + 40);
         // A task on Tauri's async runtime (tokio worker threads).
-        let task = tauri::async_runtime::spawn(async { panic!("boom in an async task (hook test)") });
+        let task = crate::runtime::spawn(async { panic!("boom in an async task (hook test)") });
         assert!(crate::test_support::block(task).is_err());
         assert_eq!(crashes("boom in an async task (hook test)").len(), 1);
         // A blocking-pool task (where commands do their work).
-        let blocking = tauri::async_runtime::spawn_blocking(|| panic!("boom in a blocking task (hook test)"));
+        let blocking = crate::runtime::spawn_blocking(|| panic!("boom in a blocking task (hook test)"));
         assert!(crate::test_support::block(blocking).is_err());
         assert_eq!(crashes("boom in a blocking task (hook test)").len(), 1);
         // A thread without a name is identified by its id.
@@ -2177,11 +2280,11 @@ mod tests {
 
         // Restoring reopens the other window with its session queued, once.
         assert_eq!(
-            tauri::async_runtime::block_on(restore_windows(h.clone(), main_window(&app), life())).unwrap(),
+            crate::runtime::block_on(restore_windows(h.clone(), main_window(&app), life())).unwrap(),
             1
         );
         assert_eq!(
-            tauri::async_runtime::block_on(restore_windows(h.clone(), main_window(&app), life())).unwrap(),
+            crate::runtime::block_on(restore_windows(h.clone(), main_window(&app), life())).unwrap(),
             0
         );
         let restored = crate::windows::CurrentWindow::of(&h, "w-2").unwrap().take_pending();
@@ -2225,7 +2328,7 @@ mod tests {
             .now()
             .unwrap();
         assert_eq!(
-            tauri::async_runtime::block_on(restore_windows(
+            crate::runtime::block_on(restore_windows(
                 app2.handle().clone(),
                 main_window(&app2),
                 app2.state::<Lifecycle>()

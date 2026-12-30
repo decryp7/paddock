@@ -12,6 +12,7 @@ panel reads it at build time); `git cliff` lists every commit if you need the fu
 
 ### Fixed
 
+- **Notifications:** A damaged list of messages is now kept beside the new one, and a list that a newer Debrief wrote is no longer overwritten
 - **Stores and bundles:** A second Debrief, in safe mode or started as a separate instance, no longer removes stores and opened bundles that the saved sessions of the main one still need, neither at its start nor in Settings ▸ Storage. Before, starting in safe mode after a crash could delete the store of the crashed session, with text you had pasted. It now says that it does not know what those sessions need: clear them from the other window, or start Debrief the normal way
 - **Safe mode:** When you close the window or open another project in safe mode, the store of the session you came with stays. Before, Debrief deleted it, with text you had pasted, although the normal Debrief still offered that session. "Restart" and "Restart as administrator" from safe mode now bring the files of that window along; if that is not possible, Debrief does not restart and tells you why
 - **Projects:** After a restart, Debrief no longer deletes an opened project (`.debriefz`) that a saved session still names, with the text you had pasted into it, and "Clear" keeps it too

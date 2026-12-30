@@ -1251,7 +1251,7 @@ mod tests {
         publish_snapshot_taken(app.handle(), "snap-42");
         assert_eq!(paddock_testkit::recv("the snapshot event", &rx), "snap-42");
         // Without window state (e.g. very early at startup) nothing happens.
-        publish_snapshot_taken(tauri::test::mock_app().handle(), "x");
+        publish_snapshot_taken(crate::test_support::mock_app(tauri::test::mock_builder()).handle(), "x");
     }
 
     #[test]

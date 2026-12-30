@@ -300,7 +300,7 @@ pub fn handle<R: Runtime>(app: &AppHandle<R>, action: TrayAction) {
         TrayAction::Stop(id) => {
             let handle = app.clone();
             // Stopping may block briefly (joins a worker, runs logman): off the UI thread.
-            tauri::async_runtime::spawn_blocking(move || {
+            crate::runtime::spawn_blocking(move || {
                 if let Some(tasks) = handle.try_state::<BackgroundTasks>() {
                     if let Err(e) = tasks.stop(&id) {
                         log::warn!("could not stop background work: {e:#}");

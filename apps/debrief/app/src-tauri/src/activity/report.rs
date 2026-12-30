@@ -641,7 +641,7 @@ pub async fn problem_report_preview<R: tauri::Runtime>(
 ) -> CmdResult<ProblemReportPreview> {
     let inputs = inputs(&app, include_screenshots.unwrap_or(false));
     crate::error::lift(
-        tauri::async_runtime::spawn_blocking(move || preview(&inputs, description.as_deref().unwrap_or("")))
+        crate::runtime::spawn_blocking(move || preview(&inputs, description.as_deref().unwrap_or("")))
             .await
             .map_err(err),
     )
@@ -1426,7 +1426,7 @@ pub(crate) mod tests {
         let app = crate::test_support::test_app(None);
         let handle = app.handle().clone();
         log::info!(target: super::super::SOURCE_CONTEXT, SourceContext = super::super::SOURCE_CONTEXT, Operation = "report.test", Trigger = "menu", Window = "main"; "User report.test via menu");
-        let p = tauri::async_runtime::block_on(problem_report_preview(handle.clone(), Some("d".into()), None)).unwrap();
+        let p = crate::runtime::block_on(problem_report_preview(handle.clone(), Some("d".into()), None)).unwrap();
         assert!(p.steps.iter().any(|s| s.contains("report.test")), "{:?}", p.steps);
         assert!(!p.system_info["plugins"].as_array().unwrap().is_empty());
         let out_scratch = tempfile::tempdir().unwrap();
@@ -1461,14 +1461,14 @@ pub(crate) mod tests {
         crate::test_support::job_done(&app, again);
         let _ = std::fs::remove_file(out);
         // A mock app has no real window to open; the project it would open is checked below.
-        let _ = tauri::async_runtime::block_on(open_activity_log(handle));
+        let _ = crate::runtime::block_on(open_activity_log(handle));
     }
 
     #[test]
     fn snapshots_saved_through_the_command_carry_the_windows_breadcrumbs() {
         let _g = crate::activity::test_capture();
         log::info!(target: super::super::SOURCE_CONTEXT, SourceContext = super::super::SOURCE_CONTEXT, Operation = "export.csv", Trigger = "menu", Window = "w-snap-crumbs", Title = "Export CSV"; "User export.csv via menu");
-        let app = tauri::test::mock_app();
+        let app = crate::test_support::mock_app(tauri::test::mock_builder());
         let png = base64::Engine::encode(
             &base64::engine::general_purpose::STANDARD,
             [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1],

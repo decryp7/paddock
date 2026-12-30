@@ -41,8 +41,8 @@ fn folders(d: &Path, start: Option<SystemTime>) -> Folders {
         log: Some(d.join("logs")),
         active_log: Some(d.join("logs").join("debrief.2026-10-18.log")),
         session_start: start,
-        main_instance: true,
-        previous_crash: false,
+        main_instance: Some(true),
+        previous_crash: Some(false),
         bundle_sources: Ok(Vec::new().into()),
     }
 }
@@ -93,8 +93,8 @@ fn unresolved_folders_are_listed_but_not_clearable() {
         log: None,
         active_log: None,
         session_start: None,
-        main_instance: true,
-        previous_crash: false,
+        main_instance: Some(true),
+        previous_crash: Some(false),
         bundle_sources: Ok(Vec::new().into()),
     };
     let cats = categories(&f);
@@ -158,13 +158,13 @@ fn session_backups_older_than_this_run_are_cleared_and_this_runs_are_kept() {
 
     // A crashed previous run keeps what it left for the restore offer.
     let mut f = folders(&d.0, Some(t.start));
-    f.previous_crash = true;
+    f.previous_crash = Some(true);
     let r = clear_one(&f, CategoryId::Sessions);
     assert_eq!(r.freed_bytes, 20);
     assert!(data.join("recovered").join("main").join(SESSION_FILE).is_file());
     assert!(r.skipped.iter().any(|s| s.reason.contains("crash")));
 
-    f.previous_crash = false;
+    f.previous_crash = Some(false);
     let r = clear_one(&f, CategoryId::Sessions);
     assert_eq!(r.freed_bytes, 30);
     assert!(
@@ -190,9 +190,43 @@ fn sessions_are_kept_when_the_run_start_is_unknown_or_another_instance_owns_them
     let r = clear_one(&f, CategoryId::Sessions);
     assert_eq!((r.freed_bytes, r.skipped_count), (0, 1));
     let mut f = folders(&d.0, Some(t.start));
-    f.main_instance = false;
+    f.main_instance = Some(false);
     assert!(clear_one(&f, CategoryId::Sessions).error.is_some());
     assert!(data.join("sessions").join("w-2").join(SESSION_FILE).is_file());
+}
+
+/// Sessions go only when it is known that they are this instance's and that nobody waits for them after a crash.
+#[test]
+fn what_is_not_known_keeps_the_sessions() {
+    // main instance, previous crash, what is left of a saved and of a recovered session
+    let table = [
+        (Some(true), Some(false), false, false),
+        (Some(true), Some(true), false, true),
+        (Some(true), None, false, true),
+        (Some(false), Some(false), true, true),
+        (Some(false), Some(true), true, true),
+        (Some(false), None, true, true),
+        (None, Some(false), true, true),
+        (None, Some(true), true, true),
+        (None, None, true, true),
+    ];
+    for (main_instance, previous_crash, saved_left, recovered_left) in table {
+        let d = TempDir::new("storage-plan-not-known");
+        let t = clock();
+        let saved = d.0.join("data").join("sessions").join("w-2").join(SESSION_FILE);
+        let recovered = d.0.join("data").join("recovered").join("main").join(SESSION_FILE);
+        file_at(&saved, 10, t.old);
+        file_at(&recovered, 10, t.old);
+        let mut f = folders(&d.0, Some(t.start));
+        (f.main_instance, f.previous_crash) = (main_instance, previous_crash);
+        clear_one(&f, CategoryId::Sessions);
+        let left = (saved.is_file(), recovered.is_file());
+        assert_eq!(
+            left,
+            (saved_left, recovered_left),
+            "main {main_instance:?}, crash {previous_crash:?}"
+        );
+    }
 }
 
 #[test]

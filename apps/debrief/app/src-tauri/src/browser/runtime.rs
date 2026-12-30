@@ -275,7 +275,7 @@ pub fn repair_install<R: Runtime>(app: &AppHandle<R>) -> Result<(), crate::healt
             health.ignore_download_job(id.0);
         }
     };
-    tauri::async_runtime::block_on(crate::jobs::run_announced(
+    crate::runtime::block_on(crate::jobs::run_announced(
         app,
         spec,
         Default::default(),
@@ -290,19 +290,22 @@ pub fn repair_install<R: Runtime>(app: &AppHandle<R>) -> Result<(), crate::healt
     })
 }
 
+/// Ends the running browsers with `stop` and only then removes the folder they run from. A folder that is not there is no error.
+fn remove_installed(root: Option<&Path>, stop: impl FnOnce()) -> std::io::Result<()> {
+    stop();
+    let Some(root) = root else { return Ok(()) };
+    std::fs::remove_dir_all(root).or_else(|e| if root.exists() { Err(e) } else { Ok(()) })
+}
+
 /// Removes the downloaded Chromium (the machine's own browsers are never touched).
 #[tauri::command]
 pub async fn browser_runtime_remove<R: Runtime>(app: AppHandle<R>, _win: CurrentWindow) -> CmdResult<RuntimeStatus> {
-    if let Some(r) = super::renderers(&app) {
-        r.kill_all();
-    }
-    if let Some(root) = root(&app) {
-        crate::error::lift(
-            std::fs::remove_dir_all(&root)
-                .or_else(|e| if root.exists() { Err(e) } else { Ok(()) })
-                .map_err(crate::err),
-        )?;
-    }
+    let stop = || {
+        if let Some(r) = super::renderers(&app) {
+            r.kill_all();
+        }
+    };
+    crate::error::lift(remove_installed(root(&app).as_deref(), stop).map_err(crate::err))?;
     if let Some(h) = app.try_state::<super::BrowserState>() {
         refresh_sources(&app, &h.0);
     }
@@ -312,6 +315,25 @@ pub async fn browser_runtime_remove<R: Runtime>(app: AppHandle<R>, _win: Current
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_browsers_are_stopped_before_their_folder_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("chromium");
+        std::fs::create_dir_all(root.join(PINNED_VERSION)).unwrap();
+        let mut there_at_stop = None;
+        remove_installed(Some(&root), || there_at_stop = Some(root.is_dir())).unwrap();
+        assert_eq!((there_at_stop, root.try_exists().unwrap()), (Some(true), false));
+        // Nothing installed, or no data folder: the browsers are stopped all the same.
+        for folder in [Some(root.as_path()), None] {
+            let mut stopped = false;
+            remove_installed(folder, || stopped = true).unwrap();
+            assert!(stopped, "{folder:?}");
+        }
+        // A folder that stays is an error: a file in its place can't be removed as one.
+        std::fs::write(&root, "x").unwrap();
+        assert!(remove_installed(Some(&root), || {}).is_err() && root.is_file());
+    }
 
     #[test]
     fn every_supported_platform_has_a_pinned_checksum_and_an_https_address() {

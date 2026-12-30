@@ -189,7 +189,14 @@ impl PluginsDir {
 
     /// The record of `id`, if it is installed. A damaged record is an error that says to reinstall.
     pub fn record(&self, id: &str) -> Result<Option<InstallRecord>, PackageError> {
-        let loaded = self.file(id)?.load();
+        Self::record_in(&self.file(id)?, id)
+    }
+
+    fn record_in(
+        file: &VersionedFile<RecordFile>,
+        id: &str,
+    ) -> Result<Option<InstallRecord>, PackageError> {
+        let loaded = file.load();
         if let Some(problem) = loaded.problem {
             return Err(PackageError::Io(format!(
                 "the record of {id} is not usable ({problem}); reinstall it"
@@ -204,10 +211,15 @@ impl PluginsDir {
         }
     }
 
-    fn save(&self, record: &InstallRecord) -> Result<(), PackageError> {
+    /// Writes the record with the `file` it was read with: that one knows whether the record there now was of any use.
+    fn save(
+        &self,
+        file: &VersionedFile<RecordFile>,
+        record: &InstallRecord,
+    ) -> Result<(), PackageError> {
         let dir = self.plugin_dir(&record.id)?;
         std::fs::create_dir_all(&dir).map_err(io)?;
-        self.file(&record.id)?.save(&RecordFile {
+        file.save(&RecordFile {
             record: Some(record.clone()),
         })?;
         Ok(())
@@ -310,13 +322,21 @@ impl PluginsDir {
         trust: &TrustPolicy,
         host: &HostInfo,
     ) -> Result<Inspection, PackageError> {
-        Ok(self.inspection_of(Package::open(path)?, trust, host))
+        let pkg = Package::open(path)?;
+        let file = self.file(pkg.manifest.id.as_str())?;
+        Ok(self.inspection_of(&file, pkg, trust, host))
     }
 
-    fn inspection_of(&self, pkg: Package, trust: &TrustPolicy, host: &HostInfo) -> Inspection {
+    fn inspection_of(
+        &self,
+        file: &VersionedFile<RecordFile>,
+        pkg: Package,
+        trust: &TrustPolicy,
+        host: &HostInfo,
+    ) -> Inspection {
         let m = &pkg.manifest;
         // Installing again is the way out of a damaged record; what it held is asked anew.
-        let installed = self.record(m.id.as_str()).unwrap_or_else(|why| {
+        let installed = Self::record_in(file, m.id.as_str()).unwrap_or_else(|why| {
             log::warn!("Plugin {} is judged as a new one: {why}", m.id);
             None
         });
@@ -370,7 +390,8 @@ impl PluginsDir {
         grants: Grants,
     ) -> Result<Installed, PackageError> {
         let pkg = Package::open(path)?;
-        let inspection = self.inspection_of(pkg.clone(), trust, host);
+        let file = self.file(pkg.manifest.id.as_str())?;
+        let inspection = self.inspection_of(&file, pkg.clone(), trust, host);
         if inspection.digest != digest {
             return Err(PackageError::Tampered(
                 "the package changed after you reviewed it; review it again".into(),
@@ -430,7 +451,7 @@ impl PluginsDir {
             enabled: inspection.installed.as_ref().is_none_or(|p| p.enabled),
             installed_at_ms: self.clock.wall_ms(),
         };
-        self.save(&record)?;
+        self.save(&file, &record)?;
         self.cleanup(m.id.as_str());
         self.installed_of(record, pkg.manifest)
     }
@@ -451,20 +472,20 @@ impl PluginsDir {
 
     /// Switches a plugin on or off.
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), PackageError> {
-        let mut record = self
-            .record(id)?
+        let file = self.file(id)?;
+        let mut record = Self::record_in(&file, id)?
             .ok_or_else(|| PackageError::MissingFile(format!("plugin {id} is not installed")))?;
         record.enabled = enabled;
-        self.save(&record)
+        self.save(&file, &record)
     }
 
     /// Replaces what the user granted (only what the manifest asks for stays in force when it is used).
     pub fn set_grants(&self, id: &str, grants: Grants) -> Result<(), PackageError> {
-        let mut record = self
-            .record(id)?
+        let file = self.file(id)?;
+        let mut record = Self::record_in(&file, id)?
             .ok_or_else(|| PackageError::MissingFile(format!("plugin {id} is not installed")))?;
         record.grants = grants;
-        self.save(&record)
+        self.save(&file, &record)
     }
 
     /// Removes a plugin and its folders. Its data folder goes too unless `keep_data`.

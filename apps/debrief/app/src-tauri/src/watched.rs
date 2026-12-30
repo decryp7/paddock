@@ -310,7 +310,7 @@ fn import_batch<R: Runtime>(
     let before = crate::engine_errors::HealthSnapshot::new(&win.host.registry.plugins(), &[]);
     let paths = files.to_vec();
     let spec = JobSpec::new(JobKind::Import, batch_title(dir, files)).window(win.label());
-    let report = tauri::async_runtime::block_on(crate::engine::import::run(
+    let report = crate::runtime::block_on(crate::engine::import::run(
         app,
         win,
         spec,
@@ -338,7 +338,7 @@ fn announce_known_issues<R: Runtime>(app: &AppHandle<R>, win: &CurrentWindow, di
     if texts.is_empty() {
         return;
     }
-    let report = tauri::async_runtime::block_on(with_store(win, move |s| {
+    let report = crate::runtime::block_on(with_store(win, move |s| {
         let files: Vec<KnowledgeText<'_>> = texts.iter().map(|(name, text)| KnowledgeText { name, text }).collect();
         match_known_issues(s, &files)
     }));

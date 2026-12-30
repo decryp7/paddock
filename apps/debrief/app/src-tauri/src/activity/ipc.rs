@@ -305,7 +305,7 @@ mod tests {
         use crate::activity::{captured, domain_event, test_capture, Captured};
         use std::sync::{Arc, Mutex as StdMutex};
         use tauri::ipc::{CallbackFn, InvokeBody};
-        use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets, MockRuntime, INVOKE_KEY};
+        use tauri::test::{get_ipc_response, mock_builder, MockRuntime, INVOKE_KEY};
         use tauri::webview::InvokeRequest;
 
         fn request(cmd: &str, op: Option<&str>) -> InvokeRequest {
@@ -326,28 +326,25 @@ mod tests {
 
         /// An app whose handler records the operation id it sees, resolves known commands and rejects `fail`.
         fn app(seen: Arc<StdMutex<Vec<Option<String>>>>) -> (tauri::App<MockRuntime>, tauri::WebviewWindow<MockRuntime>) {
-            let app = mock_builder()
-                .invoke_handler(logged(move |invoke: Invoke<MockRuntime>| {
-                    seen.lock().unwrap().push(current_op());
-                    match invoke.message.command() {
-                        "unknown_thing" => false,
-                        "fail" => {
-                            invoke.resolver.reject("boom");
-                            true
-                        }
-                        "save_profile" => {
-                            domain_event("profile.saved", None, &[("Profile", "default"), ("ApiKey", "sk-1")]);
-                            invoke.resolver.resolve(());
-                            true
-                        }
-                        _ => {
-                            invoke.resolver.resolve(());
-                            true
-                        }
+            let app = crate::test_support::mock_app(mock_builder().invoke_handler(logged(move |invoke: Invoke<MockRuntime>| {
+                seen.lock().unwrap().push(current_op());
+                match invoke.message.command() {
+                    "unknown_thing" => false,
+                    "fail" => {
+                        invoke.resolver.reject("boom");
+                        true
                     }
-                }))
-                .build(mock_context(noop_assets()))
-                .unwrap();
+                    "save_profile" => {
+                        domain_event("profile.saved", None, &[("Profile", "default"), ("ApiKey", "sk-1")]);
+                        invoke.resolver.resolve(());
+                        true
+                    }
+                    _ => {
+                        invoke.resolver.resolve(());
+                        true
+                    }
+                }
+            })));
             let w = tauri::WebviewWindowBuilder::new(&app, "w-ipc", tauri::WebviewUrl::default())
                 .build()
                 .unwrap();

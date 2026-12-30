@@ -77,6 +77,7 @@ mod profiling;
 mod query_cancel;
 mod recent;
 mod redacted_copy;
+mod runtime;
 mod search_everything;
 mod services;
 mod settings;
@@ -564,6 +565,8 @@ pub fn run() {
     let identifier = dev_overrides::instance_identifier(&context.config().identifier, dev_overrides::current().data_dir.as_deref());
     context.config_mut().identifier = identifier;
 
+    // Before anything of Tauri runs: it would make a second runtime.
+    runtime::hand_to_tauri();
     let mut builder = tauri::Builder::default();
     // Must be the first plugin: a second launch hands over and exits before anything else runs.
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
@@ -725,7 +728,7 @@ fn setup(app: &mut tauri::App, launch: &instance::LaunchArgs, safe_mode: bool, s
     step("tray");
     menu::install(app.handle());
     step("menu");
-    let in_tray = start_minimized && tray::available(app.handle());
+    let in_tray = starts_hidden(start_minimized, tray::available(app.handle()));
     if let Some(main) = app.get_window(windows::MAIN) {
         if !in_tray {
             main.show()?;
@@ -746,6 +749,11 @@ fn setup(app: &mut tauri::App, launch: &instance::LaunchArgs, safe_mode: bool, s
     step("notices");
     startup_timings::mark(app, startup_timings::Mark::SetupDone);
     Ok(())
+}
+
+/// Whether the first window stays hidden. Without a tray icon it is shown, because there would be no way back to it.
+fn starts_hidden(start_minimized: bool, tray_available: bool) -> bool {
+    start_minimized && tray_available
 }
 
 /// A recovered crash and safe mode are app messages in the notification centre (the lifecycle banner
@@ -814,6 +822,25 @@ fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
             ..
         } => instance::open_files(app, Vec::new(), false),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    #[test]
+    fn a_hidden_start_without_a_tray_shows_the_window() {
+        for (start_minimized, tray, hidden) in [
+            (true, true, true),
+            (true, false, false),
+            (false, true, false),
+            (false, false, false),
+        ] {
+            assert_eq!(
+                super::starts_hidden(start_minimized, tray),
+                hidden,
+                "minimized {start_minimized}, tray {tray}"
+            );
+        }
     }
 }
 
@@ -1132,7 +1159,7 @@ pub(crate) mod test_support {
     }
 
     pub fn block<F: std::future::Future>(f: F) -> F::Output {
-        tauri::async_runtime::block_on(f)
+        crate::runtime::block_on(f)
     }
 
     /// `.now()`: runs a command's future to its end (commands are async; tests call them directly).
@@ -1420,32 +1447,37 @@ pub(crate) mod test_support {
         );
     }
 
+    /// Every mock app of the tests is made here: it gets Debrief's folders below a new one of its own. An app that is made without
+    /// this has none ([`app_dirs::resolve`] answers with an error).
+    pub fn mock_app(builder: tauri::Builder<MockRuntime>) -> tauri::App<MockRuntime> {
+        let app = builder.build(mock_context(noop_assets())).unwrap();
+        app.manage(app_dirs::TestRoot(process_scratch_dir("test-app")));
+        app
+    }
+
     /// An app like the real one (managed state, window events), without windows.
     pub fn test_app(profile_dir: Option<PathBuf>) -> tauri::App<MockRuntime> {
-        let app = mock_builder()
-            .on_window_event(window_manager::on_window_event)
-            .build(mock_context(noop_assets()))
-            .unwrap();
+        let app = mock_app(mock_builder().on_window_event(window_manager::on_window_event));
         manage(app, profile_dir)
     }
 
     /// Like [`test_app`], with the real command handler (for IPC routing tests).
     pub fn test_app_with_commands(profile_dir: Option<PathBuf>) -> tauri::App<MockRuntime> {
-        let app = mock_builder()
-            .on_window_event(window_manager::on_window_event)
-            .invoke_handler(commands::guard(activity::logged(handler!())))
-            .build(mock_context(noop_assets()))
-            .unwrap();
+        let app = mock_app(
+            mock_builder()
+                .on_window_event(window_manager::on_window_event)
+                .invoke_handler(commands::guard(activity::logged(handler!()))),
+        );
         manage(app, profile_dir)
     }
 
     /// Like [`test_app_with_commands`], in safe mode (no plugins).
     pub fn test_app_safe_mode() -> tauri::App<MockRuntime> {
-        let app = mock_builder()
-            .on_window_event(window_manager::on_window_event)
-            .invoke_handler(commands::guard(activity::logged(handler!())))
-            .build(mock_context(noop_assets()))
-            .unwrap();
+        let app = mock_app(
+            mock_builder()
+                .on_window_event(window_manager::on_window_event)
+                .invoke_handler(commands::guard(activity::logged(handler!()))),
+        );
         manage_in(app, None, true)
     }
 

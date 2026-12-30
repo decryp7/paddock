@@ -166,7 +166,7 @@ async fn read<T: Send + 'static>(
 ) -> ProfResult<T> {
     let store = win.profiling.store.clone();
     crate::error::lift_dto(
-        tauri::async_runtime::spawn_blocking(move || f(crate::sync::read(&store).as_ref()).map_err(ProfilingErrorDto::from))
+        crate::runtime::spawn_blocking(move || f(crate::sync::read(&store).as_ref()).map_err(ProfilingErrorDto::from))
             .await
             .map_err(join_error)?,
     )
@@ -180,7 +180,7 @@ async fn read_view<T: Send + 'static>(
 ) -> ProfResult<T> {
     let store = win.profiling.store.clone();
     crate::error::lift_dto(
-        tauri::async_runtime::spawn_blocking(move || debrief_profile::read_reloading(&store, view).map_err(ProfilingErrorDto::from))
+        crate::runtime::spawn_blocking(move || debrief_profile::read_reloading(&store, view).map_err(ProfilingErrorDto::from))
             .await
             .map_err(join_error)?,
     )
@@ -192,7 +192,7 @@ async fn write<T: Send + 'static>(
 ) -> ProfResult<T> {
     let store = win.profiling.store.clone();
     crate::error::lift_dto(
-        tauri::async_runtime::spawn_blocking(move || f(crate::sync::write(&store).as_mut()).map_err(ProfilingErrorDto::from))
+        crate::runtime::spawn_blocking(move || f(crate::sync::write(&store).as_mut()).map_err(ProfilingErrorDto::from))
             .await
             .map_err(join_error)?,
     )
@@ -290,7 +290,7 @@ pub async fn profiling_sniff(state: CurrentWindow, grants: WindowGrants, paths: 
         )));
     }
     // Read the heads first, without holding the store.
-    let heads = tauri::async_runtime::spawn_blocking(move || {
+    let heads = crate::runtime::spawn_blocking(move || {
         paths
             .into_iter()
             .map(|p| (grants.read_file(&p, &[]).ok().and_then(|_| read_head(&p)), p))
@@ -323,7 +323,7 @@ pub async fn profiling_open<R: tauri::Runtime>(
     let listed = crate::recent::recents(&app).has_capture(&path);
     let recorded = path.clone();
     let store = state.profiling.store.clone();
-    let summary = tauri::async_runtime::spawn_blocking(move || {
+    let summary = crate::runtime::spawn_blocking(move || {
         canonical_file(&path)?;
         grants
             .read_or_listed(&path, &[], |_| listed)
