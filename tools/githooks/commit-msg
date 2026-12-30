@@ -4,11 +4,17 @@
 # The installed tool looks first (`./dev hooks install` left it in git's common folder, built from main), so that code of
 # tools/paddock-dev that doesn't compile yet can be committed. When it gives no answer, ./dev of this checkout looks. An answer is 0 (fine) or
 # 1 (problems). A commit goes through only when one of the two has read the message and ended with 0; everything else refuses it.
+# A 0 counts only from a tool that says 1 to a subject that is wrong: a damaged one, such as an empty file, ends with 0 for everything.
 refuse() {
     echo "::error::commit-msg: the message was not checked, so nothing was committed; your staged files are unchanged. $1 Next step: $2" >&2
     exit 1
 }
 install="run ./dev hooks install in a checkout of origin/main, then commit again. The installed tool then checks the message, and the code here needn't compile."
+can_refuse() {
+    denied=0
+    "$1" conformance commit-lint --subject "no type" >/dev/null 2>&1 || denied=$?
+    [ "$denied" = 1 ]
+}
 file=$1
 [ -r "$file" ] || refuse "The message file '$file' could not be read." "commit again; report it if it happens twice."
 case $file in
@@ -26,12 +32,14 @@ installed=$common/paddock/hooks/paddock-dev
 if [ -x "$installed" ]; then
     code=0
     said=$("$installed" conformance commit-lint --file "$file" 2>&1) || code=$?
+    [ "$code" != 0 ] || can_refuse "$installed" || code=damaged
     case $code in
         0 | 1)
             [ -z "$said" ] || printf '%s\n' "$said" >&2
             exit "$code"
             ;;
         2) why="the installed tool is too old for this check" ;;
+        damaged) why="the installed tool is damaged (it finds nothing wrong with a wrong subject)" ;;
         *) why="the installed tool gave no answer (it ended with $code)" ;;
     esac
 else
@@ -41,6 +49,7 @@ echo "commit-msg: $why, so ./dev of this checkout does it. \`./dev hooks install
 [ -x ./dev ] || refuse "$(pwd)/dev is missing or can't be started." "$install"
 # ./dev also ends with 1 when it can't be built. A subject that is fine shows first that it can look.
 ./dev conformance commit-lint --subject "fix: a subject that is fine" >&2 || refuse "./dev of this checkout can't do it; the reason stands above." "$install"
+can_refuse ./dev || refuse "./dev of this checkout is damaged: it finds nothing wrong with a wrong subject." "$install"
 code=0
 ./dev conformance commit-lint --file "$file" >&2 || code=$?
 case $code in

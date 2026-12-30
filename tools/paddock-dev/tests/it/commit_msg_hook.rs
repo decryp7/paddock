@@ -92,8 +92,13 @@ fn the_installed_tool_looks_and_dev_is_not_started() {
 /// Each way in which the installed tool gives no answer: `./dev` looks, says so in one line, and a bad message is refused all the same.
 #[test]
 fn without_an_answer_of_the_installed_tool_dev_of_the_checkout_looks() {
-    let cases: [(Option<Actions>, &str); 4] = [
+    let cases: [(Option<Actions>, &str); 5] = [
         (None, "no tool is installed in "),
+        // It says yes to everything, as an empty file does that sh starts.
+        (
+            Some(Actions::new()),
+            "the installed tool is damaged (it finds nothing wrong with a wrong subject)",
+        ),
         (
             Some(Actions::new().stderr("old words").exit(2)),
             "the installed tool is too old for this check",
@@ -123,13 +128,33 @@ fn without_an_answer_of_the_installed_tool_dev_of_the_checkout_looks() {
     }
 }
 
+/// The two damaged tools as they are met: an executable file without a byte.
+#[test]
+fn an_empty_file_in_the_place_of_a_tool_lets_nothing_through() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = Checkout::new(None, None);
+    std::fs::create_dir_all(c.root().join(".git/paddock/hooks")).unwrap();
+    for file in [".git/paddock/hooks/paddock-dev", "dev"] {
+        let path = c.root().join(file);
+        std::fs::write(&path, "").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let (through, said) = c.hook(BAD);
+    assert!(!through, "{said}");
+    assert!(
+        said.contains("the installed tool is damaged") && said.contains("./dev of this checkout is damaged"),
+        "{said}"
+    );
+}
+
 /// Nobody could look, so nothing is committed, whatever the message is.
 #[test]
 fn a_message_that_nobody_checked_is_refused_with_the_way_out() {
     let d = tempfile::tempdir().unwrap();
     let only_the_first = Actions::new().exit(2);
-    let cases: [(Option<Actions>, &str); 4] = [
+    let cases: [(Option<Actions>, &str); 5] = [
         (None, "dev is missing or can't be started"),
+        (Some(Actions::new()), "./dev of this checkout is damaged"),
         (
             Some(Actions::new().stderr("::error::./dev could not build paddock-dev").exit(1)),
             "the reason stands above",
