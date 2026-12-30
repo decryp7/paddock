@@ -5913,6 +5913,7 @@ dependencies = [
  "paddock-jobs",
  "paddock-kit",
  "paddock-proc",
+ "paddock-setup",
  "paddock-testkit",
  "paddock-widgets",
  "serde",
