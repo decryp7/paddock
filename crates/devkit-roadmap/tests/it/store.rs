@@ -935,5 +935,6 @@ fn a_landing_writes_its_merges_down() {
         landed.said
     );
     assert_eq!(place.text(MERGES_FILE), broken);
+    assert!(place.is_clean(), "a change by hand is committed as it is");
     assert_eq!(store.read().unwrap().roadmap.open().len(), 2);
 }
