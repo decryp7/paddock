@@ -99,8 +99,12 @@ describe('the workflow and ci.yml', () => {
 
   test('VERSION is a number', () => assert.match(version, /^[1-9]\d*$/));
 
-  test('ci.yml runs every Linux job in the image named by VERSION and in no other', () => {
-    const refs = [...ci.matchAll(/dev\.decryptology\.net\/decryp7\/[\w-]+:[\w.-]+/g)].map((m) => m[0]);
+  // The kit needs GPUI's libraries. Version 4 has them and was built from the branch ci/image-kit; the next VERSION brings one image for all again.
+  test('ci.yml runs every Linux job in the image named by VERSION, the job of the kit in version 4, and in no other', () => {
+    const found = (text) => [...text.matchAll(/dev\.decryptology\.net\/decryp7\/[\w-]+:[\w.-]+/g)].map((m) => m[0]);
+    const kit = ci.match(/^ {2}kit:\n(?: {4,}.*\n| {2}#.*\n|\n)*/m)?.[0] ?? '';
+    assert.deepEqual(found(kit), ['dev.decryptology.net/decryp7/paddock-ci:v4']);
+    const refs = found(ci.replace(kit, ''));
     assert.ok(refs.length >= 6, `${refs.length} image references`);
     for (const r of refs) assert.equal(r, image);
   });

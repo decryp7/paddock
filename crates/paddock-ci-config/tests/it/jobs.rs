@@ -1,6 +1,7 @@
 use paddock_ci_config::jobs::{
-    APPS_PROJECT, Declared, JobModel, Leg, Legs, MatrixValues, PROJECT_OUTPUTS, Problem, model,
-    named_jobs, render, render_name, runner_jobs, tool_cache_actions, triggers,
+    APPS_PROJECT, Declared, JobModel, Leg, Legs, MatrixValues, PROJECT_OUTPUTS, Problem,
+    WORKSPACE_JOBS, model, named_jobs, render, render_name, runner_jobs, tool_cache_actions,
+    triggers,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -99,15 +100,38 @@ fn leg(pairs: &[(&str, &str)]) -> Leg {
 }
 
 #[test]
-fn the_project_output_table_is_the_planners_five() {
+fn the_project_output_table_is_the_planners_six() {
     let names: Vec<&str> = PROJECT_OUTPUTS.iter().map(|(n, _, _)| *n).collect();
     assert_eq!(
         names,
-        ["crates", "conformance", "c99", "tools", "paddock_dev"]
+        [
+            "crates",
+            "kit",
+            "conformance",
+            "c99",
+            "tools",
+            "paddock_dev"
+        ]
     );
     assert_eq!(
-        PROJECT_OUTPUTS[4],
+        PROJECT_OUTPUTS[5],
         ("paddock_dev", "paddock-dev", "paddockDev")
+    );
+}
+
+#[test]
+fn every_workspace_with_a_job_is_a_project_of_the_plan() {
+    let known: Vec<_> = WORKSPACE_JOBS
+        .iter()
+        .map(|w| (w.job, w.switch(), w.key()))
+        .collect();
+    assert_eq!(
+        known,
+        [
+            ("crate", "crates", "crates"),
+            ("kit", "kit", "kit"),
+            ("paddock-dev", "paddock_dev", "paddockDev")
+        ]
     );
 }
 

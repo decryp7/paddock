@@ -3,7 +3,7 @@
 //! that moment finds an empty one or one that may not run, and on Linux a start beside another process that still holds the file open for
 //! writing fails with "Text file busy".
 //!
-//! Read: every `.rs` file below `crates/` and `tools/`, parsed with `syn`. Only test code: a file below a `tests` folder or named `tests.rs` or
+//! Read: every `.rs` file below `crates/`, `kit/` and `tools/`, parsed with `syn`. Only test code: a file below a `tests` folder or named `tests.rs` or
 //! `*_tests.rs`, and an item marked `#[test]` or `#[cfg(test)]`. A finding is a function that does both to one path, written the same way:
 //!
 //! 1. it writes the file there (`fs::write`, `fs::copy`, `File::create`, `File::create_new`), and
@@ -231,7 +231,7 @@ impl Check for C203 {
     fn run(&self, ctx: &Ctx) -> CheckOutput {
         let mut findings = Vec::new();
         let mut probes = 0;
-        let ours = |f: &&String| (f.starts_with("crates/") || f.starts_with("tools/")) && f.ends_with(".rs");
+        let ours = |f: &&String| ["crates/", "kit/", "tools/"].iter().any(|folder| f.starts_with(folder)) && f.ends_with(".rs");
         for f in ctx.files().iter().filter(ours) {
             let Some(text) = ctx.read(f) else {
                 findings.push(Finding::not_looked_at("C203", RULE, f, 1, "it can't be read"));
@@ -255,7 +255,7 @@ impl Check for C203 {
             completed: true,
             precondition: Precondition {
                 met: probes > 0 || ctx.is_in_memory(),
-                detail: format!("{probes} Rust files of crates/ and tools/ read"),
+                detail: format!("{probes} Rust files of crates/, kit/ and tools/ read"),
             },
         }
     }

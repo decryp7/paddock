@@ -6,6 +6,7 @@ use super::checks::{Check, Kind, Needs, Scope};
 use super::ci::{CiModel, Level, Reach, Status};
 use super::shell;
 use super::tree::{Tree, glob_regex};
+use paddock_ci_config::jobs::PROJECT_OUTPUTS;
 use regex::Regex;
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -258,7 +259,9 @@ pub struct Gating {
 
 /// The plan job outputs the planner models (`gates::edge::outputs_of`). An output outside this list (an app workflow's `run`) is
 /// not verified.
-const KNOWN_OUTPUTS: &[&str] = &["crates", "conformance", "tools", "paddock_dev", "c99", "any_app"];
+fn known_outputs() -> impl Iterator<Item = &'static str> {
+    PROJECT_OUTPUTS.iter().map(|(name, _, _)| *name).chain(["any_app"])
+}
 
 /// Levels at which a pull request or a push is planned from a diff; tags and the nightly run everything.
 const PLANNED_LEVELS: &[Level] = &[Level::Branch, Level::Main];
@@ -276,7 +279,7 @@ impl Gating {
     fn add_p(&mut self, levels: &BTreeMap<Level, Status>, planned: &BTreeSet<String>) {
         let covered = planned
             .iter()
-            .all(|x| !KNOWN_OUTPUTS.contains(&x.as_str()) || self.satisfied.as_ref().is_none_or(|s| s.contains(x)));
+            .all(|x| !known_outputs().any(|k| k == x) || self.satisfied.as_ref().is_none_or(|s| s.contains(x)));
         if covered {
             return self.add(levels);
         }
@@ -885,7 +888,7 @@ mod tests {
     struct AllMarks;
     impl Planner for AllMarks {
         fn marks(&self, _: &str) -> Option<BTreeSet<String>> {
-            Some(KNOWN_OUTPUTS.iter().map(|s| s.to_string()).collect())
+            Some(known_outputs().map(String::from).collect())
         }
     }
 

@@ -108,13 +108,13 @@ fn the_lean_jobs_of_ci_yml_leave_out_exactly_what_the_profile_says_and_read_none
     let profile_text = std::fs::read_to_string(root.join("conformance/ci/checkout-profiles.txt")).unwrap();
     let workflow = std::fs::read_to_string(root.join(".gitea/workflows/ci.yml")).unwrap();
     assert_eq!(problems(&profile_text, &workflow), Vec::<String>::new());
-    // The scan sees the jobs it is about (ER-33): the four lean ones.
+    // The scan sees the jobs it is about (ER-33): the five lean ones.
     let lean: Vec<String> = jobs(&workflow)
         .into_iter()
         .filter(|(_, t)| !sparse_lists(t).is_empty())
         .map(|(i, _)| i)
         .collect();
-    for want in ["quick", "crates", "crate", "app"] {
+    for want in ["quick", "crates", "crate", "kit", "app"] {
         assert!(lean.iter().any(|j| j == want), "{want} is not a lean job any more: {lean:?}");
     }
 }

@@ -339,9 +339,17 @@ impl Touched {
         };
         let found = lookup(&self.expected, job, None);
         let leg_app = found.as_ref().and_then(|f| f.leg).and_then(|l| l.get("app")).cloned();
+        // The coverage of the shared crates runs in a job of its own.
+        let place = |job: &str| {
+            jobs::WORKSPACE_JOBS
+                .iter()
+                .find(|w| w.job == if job == "crates" { "crate" } else { job })
+        };
         let (project, workspace) = match (found.as_ref().map(|f| f.job.as_str()), leg_app) {
-            (Some("crate" | "crates"), _) => ("crates".to_string(), "crates".to_string()),
-            (Some("paddock-dev"), _) => ("paddock-dev".to_string(), "tools/paddock-dev".to_string()),
+            (Some(job), _) if place(job).is_some() => {
+                let w = place(job).map(|w| (w.project.to_string(), w.dir.to_string()));
+                w.unwrap_or_default()
+            }
             (Some("app"), Some(app)) => match self.app_cargo.get(&app) {
                 Some(dir) => (format!("app:{app}"), dir.clone()),
                 None if self.members.is_empty() => {
@@ -416,8 +424,8 @@ impl Touched {
             }
             // The plan asked here is main's, the run's jobs are the branch's: a project that this plan has no flag for (a workspace that the
             // branch brings) is not known to be untouched, so it counts as reached.
-            let known = crate::plan_graph::PROJECT_KEYS.iter().find(|(_, id)| id == p);
-            known.is_none_or(|(key, _)| self.flags.contains(*key))
+            let known = crate::plan_graph::project_keys().find(|(_, id)| id == p);
+            known.is_none_or(|(key, _)| self.flags.contains(key))
         })
     }
 }

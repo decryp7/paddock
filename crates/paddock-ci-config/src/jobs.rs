@@ -13,13 +13,69 @@ pub type Leg = BTreeMap<String, String>;
 
 /// The ci.yml job outputs that say whether a project runs: (output name, project id, plan key). The one table: the planner writes
 /// them, and [`model`] reads a job's `if:` through it to know which project the job runs for.
-pub const PROJECT_OUTPUTS: [(&str, &str, &str); 5] = [
+pub const PROJECT_OUTPUTS: [(&str, &str, &str); 6] = [
     ("crates", "crates", "crates"),
+    ("kit", "kit", "kit"),
     ("conformance", "conformance", "conformance"),
     ("c99", "c99", "c99"),
     ("tools", "tools", "tools"),
     ("paddock_dev", "paddock-dev", "paddockDev"),
 ];
+
+/// A Cargo workspace that is no app and has a job of its own in ci.yml, with one leg per system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkspaceJob {
+    /// The job's id in ci.yml, and its name before the bracket.
+    pub job: &'static str,
+    /// The project ([`PROJECT_OUTPUTS`]).
+    pub project: &'static str,
+    /// The plan output that holds the legs.
+    pub legs: &'static str,
+    /// The workspace's folder. Its contract lies in it.
+    pub dir: &'static str,
+}
+
+/// The one list of these jobs: the planner, a rerun and the readers of a run all go through it.
+pub const WORKSPACE_JOBS: [WorkspaceJob; 3] = [
+    WorkspaceJob {
+        job: "crate",
+        project: "crates",
+        legs: "crate_legs",
+        dir: "crates",
+    },
+    WorkspaceJob {
+        job: "kit",
+        project: "kit",
+        legs: "kit_legs",
+        dir: "kit",
+    },
+    WorkspaceJob {
+        job: "paddock-dev",
+        project: "paddock-dev",
+        legs: "paddock_dev_legs",
+        dir: "tools/paddock-dev",
+    },
+];
+
+impl WorkspaceJob {
+    /// The plan key of the project.
+    pub fn key(&self) -> &'static str {
+        self.of_project().2
+    }
+
+    /// The plan output that switches the job on.
+    pub fn switch(&self) -> &'static str {
+        self.of_project().0
+    }
+
+    fn of_project(&self) -> (&'static str, &'static str, &'static str) {
+        let row = PROJECT_OUTPUTS
+            .iter()
+            .find(|(_, project, _)| *project == self.project);
+        // A test holds that every project of the list is in the table.
+        *row.unwrap_or(&("", "", ""))
+    }
+}
 
 /// The project a job that runs for the apps carries (every app leg).
 pub const APPS_PROJECT: &str = "apps";

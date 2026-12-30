@@ -15,10 +15,7 @@
 //! It has a build folder of its own (`dropped-errors` in the folder of the crates or of the tool, where the clean-up of that folder reaches it), because
 //! another `clippy.toml` makes Clippy read every crate again.
 
-use super::{
-    BY_TYPE, File, Finding, Form, Held, Kind, Perhaps, Site, TOOL, crate_of, held, judge_site, of_the_tool, part_of, read, read_crates,
-    root,
-};
+use super::{BY_TYPE, File, Finding, Form, Held, Kind, Perhaps, Site, TOOL, crate_of, held, judge_site, part_of, read, read_crates, root};
 use crate::check::Ctx;
 use crate::check::config::Config;
 use crate::check::inline_waiver::CommentView;
@@ -65,6 +62,8 @@ const CONTROL_LINES: [usize; 4] = [2, 3, 4, 6];
 pub enum Area {
     /// The shared crates, `crates/`.
     Crates,
+    /// The GPUI kit, `kit/`.
+    Kit,
     /// The developer tool.
     Tool,
 }
@@ -74,6 +73,7 @@ impl Area {
     fn folder(self) -> &'static str {
         match self {
             Area::Crates => "crates",
+            Area::Kit => "kit",
             Area::Tool => TOOL,
         }
     }
@@ -81,12 +81,13 @@ impl Area {
     fn text(self) -> &'static str {
         match self {
             Area::Crates => "the shared crates",
+            Area::Kit => "the kit",
             Area::Tool => "the developer tool",
         }
     }
 
     fn holds(self, rel: &str) -> bool {
-        of_the_tool(rel) == (self == Area::Tool)
+        rel.strip_prefix(self.folder()).is_some_and(|below| below.starts_with('/'))
     }
 }
 
@@ -416,6 +417,7 @@ pub fn command(area: Area, root: Option<PathBuf>, target: Option<PathBuf>, windo
     let not_measured = |why: String| {
         CliError::new(Exit::NotMeasured, format!("C202 by type: not measured. {why}")).with_hint(match area {
             Area::Crates => "Repair the cause named above and run `./dev check dropped-errors` again: nobody has looked yet.",
+            Area::Kit => "Repair the cause named above and run `./dev check dropped-errors --kit` again: nobody has looked yet.",
             Area::Tool => "Repair the cause named above and run `./dev check dropped-errors --tool` again: nobody has looked yet.",
         })
     };

@@ -1140,3 +1140,63 @@ fn a_check_of_several_packages_counts_for_none_of_them() {
         assert!(of(other).is_empty(), "{other}");
     }
 }
+
+/// The places that must know a Cargo workspace that is no app: what each of them lacks for the folder `dir`.
+fn places_without(dir: &str) -> Vec<&'static str> {
+    use paddock_ci_config::jobs::WORKSPACE_JOBS;
+    let Some(w) = WORKSPACE_JOBS.iter().find(|w| w.dir == dir) else {
+        return vec!["WORKSPACE_JOBS (crates/paddock-ci-config/src/jobs.rs)"];
+    };
+    let graph = read("docs/repo-graph.toml");
+    let projects = graph.parse::<toml::Table>().unwrap();
+    let declared = projects["project"].as_array().unwrap().iter().any(|p| {
+        let is = |key: &str, want: &str| p.get(key).and_then(toml::Value::as_str) == Some(want);
+        is("id", w.project) && is("folder", w.dir)
+    });
+    let home = paddock_dev::gate_rows::CI_HOMES
+        .iter()
+        .any(|h| h.kind == "tests" && h.workspace == dir && h.job == w.job);
+    let planned = paddock_dev::plan_gitea::CI_JOBS
+        .iter()
+        .any(|(job, projects)| *job == w.job && projects.contains(&w.project));
+    let rerun = paddock_dev::plan_since::TEST_STEPS
+        .iter()
+        .any(|(workflow, job, ..)| *workflow == "ci.yml" && *job == w.job);
+    let contract = tracked().contains(&format!("{dir}/paddock.ci.json"));
+    let windows = dir == "crates" || paddock_dev::pre_push::gates::WINDOWS_LINTED_TOOLS.contains(&dir);
+    [
+        (declared, "[[project]] of docs/repo-graph.toml"),
+        (contract, "its contract, paddock.ci.json"),
+        (home, "CI_HOMES (gate_rows.rs)"),
+        (planned, "CI_JOBS (plan_gitea.rs)"),
+        (rerun, "TEST_STEPS (plan_since.rs)"),
+        (windows, "WINDOWS_LINTED_TOOLS (pre_push/gates/clippy.rs)"),
+    ]
+    .into_iter()
+    .filter(|(known, _)| !known)
+    .map(|(_, place)| place)
+    .collect()
+}
+
+/// Each tracked lock file is a workspace that a job of ci.yml tests, unless it is an app's or stands in a folder that says why not. The other
+/// lists (legs, filters, outputs, the owner of a folder) are made from these.
+#[test]
+fn every_workspace_is_known_everywhere() {
+    // Samples and trials: no program of ours is built there.
+    let aside = |dir: &str| {
+        let word = |w: &str| ["fuzz", "vendor", "spikes", "tests", "docs", "templates"].contains(&w);
+        dir.starts_with("apps/") || dir.split('/').any(word)
+    };
+    let dirs: Vec<String> = tracked()
+        .iter()
+        .filter_map(|f| f.strip_suffix("/Cargo.lock").map(String::from))
+        .filter(|dir| !aside(dir))
+        .collect();
+    for want in ["crates", "kit", "tools/paddock-dev"] {
+        assert!(dirs.iter().any(|d| d == want), "control: {want} is not among {dirs:?}");
+    }
+    for dir in &dirs {
+        assert_eq!(places_without(dir), Vec::<&str>::new(), "{dir}");
+    }
+    assert_eq!(places_without("tools/new").len(), 1, "control: a workspace that nobody knows");
+}

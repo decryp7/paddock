@@ -90,14 +90,12 @@ fn finding(part: Part, job: Option<&str>, message: impl Into<String>) -> Finding
     }
 }
 
-/// A set of planned legs: a name for the report and the three matrices ci.yml reads from the plan job.
+/// A set of planned legs: a name for the report and the matrices ci.yml reads from the plan job.
 pub struct Shape {
     /// What the planner is doing in this shape.
     pub name: &'static str,
-    /// `crate_legs`.
-    pub crate_legs: Vec<Value>,
-    /// `paddock_dev_legs`.
-    pub paddock_dev_legs: Vec<Value>,
+    /// The legs of each workspace's job ([`jobs::WORKSPACE_JOBS`]).
+    pub workspace_legs: Vec<Value>,
     /// `apps`.
     pub apps: Vec<Value>,
 }
@@ -129,20 +127,17 @@ pub fn shapes() -> Vec<Shape> {
     let mut out = vec![
         Shape {
             name: "whole Linux legs and the other two OS",
-            crate_legs: whole(),
-            paddock_dev_legs: whole(),
+            workspace_legs: whole(),
             apps: apps_full(),
         },
         Shape {
             name: "Linux split into partitions",
-            crate_legs: partitioned(),
-            paddock_dev_legs: partitioned(),
+            workspace_legs: partitioned(),
             apps: apps_full(),
         },
         Shape {
             name: "no planned leg",
-            crate_legs: Vec::new(),
-            paddock_dev_legs: Vec::new(),
+            workspace_legs: Vec::new(),
             apps: Vec::new(),
         },
     ];
@@ -154,8 +149,7 @@ pub fn shapes() -> Vec<Shape> {
                 "windows-latest" => "the Windows leg alone",
                 _ => "the macOS leg alone",
             },
-            crate_legs: one(),
-            paddock_dev_legs: one(),
+            workspace_legs: one(),
             apps: vec![app_leg("x", os)],
         });
     }
@@ -248,8 +242,7 @@ fn result_record(job: &jobs::Job, out: &mut Vec<Finding>) {
 fn names(model: &JobModel, out: &mut Vec<Finding>) {
     for shape in shapes() {
         let planned = PlannedLegs {
-            crate_legs: &shape.crate_legs,
-            paddock_dev_legs: &shape.paddock_dev_legs,
+            workspaces: jobs::WORKSPACE_JOBS.iter().map(|w| (w.job, &*shape.workspace_legs)).collect(),
             apps: &shape.apps,
         };
         if let Err(e) = expected_of(model, &all_outputs(), &planned) {
