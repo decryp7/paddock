@@ -71,13 +71,13 @@ The wiring, protocols and diagram: [integration architecture](docs/ecosystem.md#
 ## Repository layout
 
 ```
-apps/<app>/       one folder per app (Recce gets its folder when work starts), plus the shell and workbench demos
+apps/<app>/       one folder per app (Recce gets its folder when work starts)
 crates/           shared Rust crates (Gitea cargo registry)
 ui/               @decryp7/paddock-ui and @decryp7/paddock-e2e
 icons/            the isometric icon family, per app and platform
 conformance/      the shared conformance checks every app runs
 diagrams/         the diagram kit (style spec, draw.io library)
-scripts/          repo tooling: release plan, new-app generator
+scripts/          repo tooling
 docs/             rules, lessons, ADRs, design guide, ecosystem, images
 .gitea/workflows/ CI and the per-app release workflows
 ```
@@ -92,8 +92,6 @@ docs/             rules, lessons, ADRs, design guide, ecosystem, images
 | Icon set | [`icons/`](icons/README.md) | the family app icons per platform and the tooling that builds them | copy the app's folder |
 | Release practices | [`docs/lessons.md`](docs/lessons.md), [`CHANGELOG.md`](CHANGELOG.md) | tag workflow, signed updates, `latest.json`, the release script | follow the lessons |
 | Rust crates | [`crates/`](crates/README.md) | shared Rust code. Planned: `paddock-mcp` (MCP servers across the family, ADR 0007), the plugin platform (host, IPC and API, extracted from Debrief's ADR 0017 model), `paddock-pitwall` (the Pitwall client) and `paddock-testplan` (the `.sighterplan` format) | Gitea cargo registry `decryp7` |
-| Paddock Shell Demo | [`apps/shell-demo/`](apps/shell-demo/README.md) | the shell demo as an installable app on the `paddock-shell` plugin, to check the shared UI on every OS; the starter of new apps (`node scripts/new-app.mjs <id> "<Name>"`) | installers from a `shell-demo-v*` tag |
-| Paddock Workbench Demo | [`apps/workbench-demo/`](apps/workbench-demo/README.md) | the workbench demo (dock, pop-out panels, assistant on Pitwall) as an installable app on the `paddock-shell` and `paddock-workbench` plugins; the starter of new IDE-style apps | installers from a `workbench-demo-v*` tag |
 | Rules | [`docs/rules.md`](docs/rules.md) | the binding rules for every app and agent | follow them; each app's AGENTS.md carries them |
 | Lessons | [`docs/lessons.md`](docs/lessons.md) | what building Debrief and Pitcrew taught | read before starting an app |
 
@@ -155,13 +153,10 @@ Releases are made only by CI, never from a local machine.
 
 The shared packages use one semver tag for the whole repo (`vMAJOR.MINOR.PATCH`). Pushing a `v*` tag runs
 `.gitea/workflows/publish.yml`, which runs the gates again, publishes the changed crates to the Gitea cargo registry and
-the npm package `@decryp7/paddock-ui` with its entry points to the Gitea npm registry, and
-creates the release notes. Steps: update the version in `ui/projects/paddock-ui/package.json`, bump each changed crate's `version`, update `CHANGELOG.md`,
-commit, tag, push the tag. `./dev packages publish` (or `cd ui && npm run release`) is the local dry run: it lists every
-crate, npm package and entry point with what the tag would publish, and uploads nothing. No CI job runs it on a push:
-`./dev gen check` does (`publish-dry-run`), when a package's files changed.
-
-The demos have no release workflow since 23 December 2026 (the move to GPUI): their source stays, and nothing builds or tags them.
+creates the release notes. No npm package is published any more. Steps: raise the tag's version in `crates/Cargo.toml`
+(`[workspace.metadata.paddock]`), bump each changed crate's `version`, update `CHANGELOG.md`, commit, then request the tag
+with the `tag` workflow. `./dev packages publish` is the local dry run: it lists every crate with what the tag would
+publish, and uploads nothing. No CI job runs it on a push: `./dev gen check` does (`publish-dry-run`), when a crate's manifest changed.
 
 ## Licence
 

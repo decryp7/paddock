@@ -117,7 +117,6 @@ default-filter = '''
     | test(/^locks::every_tracked_lockfile_/)
     | test(/^locks_guard::the_real_tree_/)
     | test(/^old_versions::every_job_of_ci_yml_/)
-    | test(/^plan_graph_ci::the_real_tree_/)
     | test(/^plan_loops::(a_test_plans|the_audit)_/)
     | test(/^check::(tree_)?live_/)
     | test(/^check_c[0-9]+::(tree_)?(live_|this_working_tree_)/)

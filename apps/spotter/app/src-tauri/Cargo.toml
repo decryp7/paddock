@@ -1,6 +1,6 @@
 [package]
 name = "spotter-app"
-description = "Spotter — watches for new releases anywhere and tells you the moment one appears: tray app and window"
+description = "Spotter — watches for new releases anywhere and tells you the moment one appears: the app without its window"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,13 +12,6 @@ publish = false
 [lib]
 doctest = false # doctests are off (crates/README.md, "Doctests")
 name = "spotter_app_lib"
-# rlib only: the desktop binary links the rlib. Tauri's template also builds a staticlib (iOS) and a cdylib (Android) on
-# every build, which cost 25-38% of an incremental debug rebuild (docs/research/2026-10-29-link-time.md). Add them back
-# only for a mobile target.
-crate-type = ["rlib"]
-
-[build-dependencies]
-tauri-build = { version = "2.7.3", features = [] }
 
 [dependencies]
 # The one constructor of a program's Command (no console window on Windows; counted for budget tests).
@@ -33,18 +26,6 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["process"] }
-# "macos-private-api": the transparent windows with vibrancy on macOS (tauri.macos.conf.json `macOSPrivateApi`); a
-# no-op elsewhere. It must sit here, not under a target table: tauri-build checks only this list against the config.
-tauri = { version = "2.12.4", features = ["tray-icon", "image-png", "macos-private-api"] }
-tauri-plugin-autostart = "2"
-tauri-plugin-dialog = "2"
-tauri-plugin-notification = "2"
-tauri-plugin-opener = "2"
-tauri-plugin-single-instance = "2"
-# >= 2.12 fixes GHSA-j38x-g3m3-95fr (downgrade through the unsigned manifest version); see docs/releasing.md.
-# No "zip": Spotter publishes v2 updater artifacts (the installers themselves). "rustls-tls" with the platform verifier
-# trusts the OS certificate store, so update checks work behind TLS-inspecting proxies.
-tauri-plugin-updater = { version = "2.14", default-features = false, features = ["rustls-tls", "system-proxy"] }
 # Tokens, passwords and site cookies live in the OS credential store: Windows Credential Manager, macOS Keychain
 # (Secret Service on Linux).
 # Through paddock-secrets' Vault port (ADR 0077 WP-4): its keyring adapter is the one door to the store, and tests use its
@@ -54,12 +35,8 @@ paddock-secrets = { path = "../../../../crates/paddock-secrets", features = ["ke
 [target.'cfg(windows)'.dependencies]
 # The taskbar's light/dark setting, to pick the tray icon variant.
 winreg = "0.56"
-webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
 
 [dev-dependencies]
-# Tauri's mock runtime, only for `old_app_folders`: its test compares with the folders Tauri names. Goes with Tauri (roadmap 1706).
-tauri = { version = "2.12.4", features = ["test"] }
 tempfile.workspace = true
 
 [lints]
@@ -68,7 +45,6 @@ workspace = true
 [package.metadata.paddock]
 # What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
 # repository root; `[]` says the blind reads touch no repository file.
-# `build.rs` reads this folder's own `windows-app-manifest.xml`.
 # Root rules (ADR 0116 §6), read site by site: also paths taken from the environment (`HOME`, `XDG_*`, `OUT_DIR`, `CARGO_*`, tool
 # and runtime folders, folders a test passes). None is a repository file outside the globs.
 test-reads = []

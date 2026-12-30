@@ -190,8 +190,8 @@ Sequential ramp (one hue, 6 steps, for heatmaps): from surface-2 to accent-500 i
 increases; light: dark increases). Count ramp (`--pd-count-1` to `-5`, fewest to most): five steps an app draws as
 area fills where neighbouring areas are often neighbouring steps (Dyno's connections map, 2026-11-04). Use the sequential
 ramp for a continuous value read along a legend gradient (a heatmap); use the count ramp when a few named bands must be told
-apart area by area. An accent defines it only with measured values (`count-dark`/`count-light` in `$accents`; Dyno has
-one). One hue family; lightness carries the order: L* >= 10 per step, lighter with the count in dark and darker in light,
+apart area by area. An accent defines it only with measured values; Dyno has
+one: dark #9C378A, #B05E9B, #D87AB4, #F4A8CE, #FFDAE0; light #DF59C8, #B747A0, #97356A, #6A2241, #3D0F1C. One hue family; lightness carries the order: L* >= 10 per step, lighter with the count in dark and darker in light,
 the darkest step at L* >= 12. In normal vision and under protanopia, deuteranopia and tritanopia, neighbours are CIEDE2000 >= 10
 and 1.3:1 in luminance apart (the last pair 1.4:1), and every step is CIEDE2000 >= 7 from the warning colour. Step 1 is
 3:1 on the page in normal vision only (under the simulations it is 2.6 to 3.5). Markers drawn on the fills use the text
@@ -209,12 +209,47 @@ itself: `ringOrder` picks the slot order), and slot 6 is >= 20 from every other 
 more** coloured series must also be keyed without colour (direct labels, or hover isolation with the name in the tooltip), and
 series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and slot 6 under tritanopia is 11.7 (both blues; rare, and outside the slot 6 rule, which is protan/deutan). `ui/test/tokens/tokens.spec.ts` and `ring.spec.ts` enforce it.
 
+### Values that stood only in `_tokens.scss`
+Taken from `ui/projects/paddock-ui/scss/_tokens.scss` at 819e46a765 before the web part goes (roadmap 1706). One value stands for both schemes.
+The names are the tokens' without `--pd-`. The stacking order of the web page (`z-*`) isn't taken over.
+
+| Token | Dark | Light |
+|---|---|---|
+| shadow-1 | `0 1px 2px` black 0.4 | `0 1px 2px` rgb(15 20 30) 0.06 and `0 1px 1px` 0.04 |
+| shadow-2 (popover, menu) | `0 8px 24px` black 0.45 and a top inner line `0 1px 0` white 0.04 | `0 8px 24px` rgb(15 20 30) 0.14 and `0 1px 2px` 0.06 |
+| shadow-3 (dialog, lifted widget) | `0 16px 48px` black 0.55 and a top inner line `0 1px 0` white 0.04 | `0 16px 48px` rgb(15 20 30) 0.2 and `0 1px 2px` 0.06 |
+| scrim | black 0.55 | rgb(15 20 30) 0.32 |
+| surface-code (block and inline) | #22262C | #ECEFF3 |
+| hover / pressed | white 0.05 / 0.09 | rgb(15 20 30) 0.05 / 0.09 |
+| on-accent, on-danger | #FFFFFF | #FFFFFF |
+| danger-fill | #C42B2B | #C42B2B |
+| accent-fill-hover | the accent fill, 88 % mixed with black | the same |
+| accent-control / on-accent-control | the dark accent / #0E0F12 | the accent fill / #FFFFFF |
+| accent-tint / accent-ring | the accent at 14 % / 35 % | the same |
+| snap-guide (widget grid) | the accent at 70 % | the same |
+| row-action-rest (a row's "..." button) | text-subtle, 75 % mixed into surface-1 | the same |
+| skeleton / shine | #1B1E23 / #262A31 | #E8EBEF / #F6F7F9 |
+| chart-neutral-bar | #5E6775 | #868F9D |
+| chart-grid | white 0.08 | rgb(15 20 30) 0.1 |
+| diverging: negative / middle / positive | chart 1 / #22262C / chart 2 | chart 1 / #F0F2F5 / chart 2 |
+| sequential ramp, 6 steps | surface-2 mixed in OKLCH with 0, 20, 40, 60, 80 and 100 % of the accent | the same |
+
+**High contrast** (macOS Increase Contrast, Windows contrast themes), both schemes: hairline = border-strong, border-strong = border-control,
+surface-3 = surface-1, text-subtle = text-muted, scrim black 0.78, shadow-1 none, shadow-2 and shadow-3 a 1 px outline in border-control.
+
+| Density | Row | Card padding | Card gap | Control | Field | Button |
+|---|---|---|---|---|---|---|
+| Standard | 32 | 16 | 16 | 28 | 44 | 32 |
+| Comfortable | 36 | 20 | 16 | 32 | 48 | 32 |
+| Compact | 24 | 12 | 12 | 24 | 40 | 28 |
+
+More sizes in px: tree-indent 20, hit-min (smallest target) 24, focus-width 2, checkbox-box 18, chart-lane 14, widget-row 24, widget-grip-clear 16.
+Durations: micro 100 ms, normal 180 ms, large 260 ms. Reduced motion: every duration is the micro one, and nothing moves or scales.
+
 ## 5. Elevation and materials (per OS)
 
 - **Layers (4)**: window bg, surface-1 card (no shadow in dark; hairline), surface-3 popover/menu (shadow-2), dialog
-  (shadow-3 + scrim). Shadows dark: `0 1px 2px rgba(0,0,0,.4)`, `0 8px 24px rgba(0,0,0,.45)`; light: `0 1px 2px
-  rgba(15,20,30,.06), 0 1px 1px rgba(15,20,30,.04)` and `0 8px 24px rgba(15,20,30,.14)`; top inner highlight
-  `inset 0 1px 0 rgba(255,255,255,.04)` on dark surface-3.
+  (shadow-3 + scrim). The shadows are in the table at the end of section 4.
 - **macOS**: vibrancy/NSVisualEffect `sidebar` material behind the sidebar and `popover`/`menu` for tray popups,
   inset traffic lights, `.hudWindow` not used. Content area is opaque. Sidebar items 28 px, selection
   = rounded 6 px tint. Menu-bar extras: a popover 360 px wide max 520 tall, with arrow anchoring; template (monochrome)

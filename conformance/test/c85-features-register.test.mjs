@@ -248,7 +248,7 @@ test('an expired or reached owed entry is a warning in a release run too: C85 is
   assert.deepEqual(other.map((f) => f.severity), ['warn']);
 });
 
-test('the CLI reads the tags and the commit date from git: an owed entry is a warning (exit 0) in a branch run and with --version too', async () => {
+test('the CLI reads the tags and the commit date from git: an owed entry is a warning (exit 0)', async () => {
   const git = (root, ...a) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' } });
   const root = build({}, owedRow('demo-v1.0.3'));
   git(root, 'init', '-q');
@@ -258,21 +258,18 @@ test('the CLI reads the tags and the commit date from git: an owed entry is a wa
   const r = (...more) => main(['--app', 'demo', '--root', root, '--only', 'C85', '--paddock', root, ...more], quiet);
   assert.equal(await r(), 0, 'report-only: the finding is a warning');
   assert.equal(await r('--strict', 'C85'), 1);
-  assert.equal(await r('--version', 'demo-v1.0.3'), 0, 'a release run: the owed finding is reported, the tag is not blocked');
-  // an entry owed for the next line is fine in both, and a date more than 60 days after its commit is not (the commit is today)
+  // an entry owed for the next line is fine, and a date more than 60 days after its commit is not (the commit is today)
   writeFileSync(join(root, 'features.toml'), owedRow('demo-v1.1.0'));
-  assert.equal(await r('--version', 'demo-v1.0.3'), 0);
+  assert.equal(await r(), 0);
   writeFileSync(join(root, 'features.toml'), owedRow('2099-01-01'));
   git(root, 'commit', '-q', '-am', 'far date');
-  assert.equal(await r('--version', 'demo-v1.0.3'), 0);
+  assert.equal(await r(), 0);
 });
 
 test('C85 reads the app\'s tags and the entry\'s commit date through its options (pure inputs), and writes the owed summary', async () => {
   const f = await findingsOf('C85', build({}, owedRow('demo-v1.0.3')), { options: { now, paddock: '/nonexistent', tags: TAGS, since: () => null } });
   assert.match(msgs(f)[0], /is not past the latest tag/);
   assert.equal(f[0].severity, 'warn');
-  const rel = await findingsOf('C85', build({}, owedRow('demo-v1.0.3')), { options: { now, paddock: '/nonexistent', tags: TAGS, version: 'demo-v1.1.0' } });
-  assert.equal(rel[0].severity, 'warn');
 });
 
 test('the job summary line says how many tests are owed and the nearest expiry', async () => {
@@ -384,9 +381,9 @@ test('na = ["tauri"] never hides the real-engine test: a warning in a branch run
   assert.ok(run(false).some((f) => /has no tests\.tauri: neither a test nor/.test(f.message)), 'na does not stand in for tauri');
 });
 
-test('a release run of C85 on a source it cannot read fails (the workflow lets that exit code through)', async () => {
+test('a run of C85 on a source it cannot read fails', async () => {
   const root = build({}, owedRow('demo-v1.0.3'));
   const r = (...more) => main(['--app', 'demo', '--root', root, '--only', 'C85', '--paddock', root, ...more], quiet);
   rmSync(join(root, 'app/src/app/shell/nav.ts'));
-  assert.notEqual(await r('--version', 'demo-v1.1.0'), 0, 'a source it cannot read is not a pass');
+  assert.notEqual(await r(), 0, 'a source it cannot read is not a pass');
 });

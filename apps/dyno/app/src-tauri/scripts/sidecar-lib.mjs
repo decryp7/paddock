@@ -51,7 +51,7 @@ export function buildSidecars(ctx, { keep = [] } = {}) {
   }
 }
 
-/** A release is a tag run (defined once, in conformance/src/util/is-tag-run.mjs; check-bundle.sh asks the same module). */
+/** A release is a tag run (defined once, in conformance/src/util/is-tag-run.mjs). */
 export const isRelease = isTagRun;
 
 export const sha256 = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');

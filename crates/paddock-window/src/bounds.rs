@@ -7,8 +7,8 @@
 //! is gone, or on one whose resolution changed, opens fully visible. A new window cascades from the one it was opened
 //! from, on that window's monitor.
 //!
-//! The file is versioned (`{ "version": 1, "windows": { "main": {...} } }`); a missing, damaged, newer or
-//! unreadable file means no memory. A damaged one is kept beside the new one, and a newer or unreadable one is never written over.
+//! The file is versioned (`{ "version": 1, "windows": { "main": {...} } }`); a missing, newer or
+//! unreadable file means no memory. A damaged one is kept aside and the last good copy is used, if there is one; a newer or unreadable one is never written over.
 //! `main` is remembered as `main`, every other top-level window (`w-<n>`) as `window` (labels are per
 //! run); pop-outs and dialogs keep their own (`paddock-dialogs`, `paddock-panels`).
 

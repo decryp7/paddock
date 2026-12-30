@@ -1,17 +1,16 @@
 // C114: every Cargo workspace bounds every test in nextest with the one hang guard (ER-21: the class "an unbounded wait on a condition
 // that never comes" hung runs three times, ADR 0071), the same for all tests (user decisions 693 and 707; ER-12: a time limit is a hang
 // detector, never a speed limit). A workspace is a folder with a tracked Cargo.lock beside a Cargo.toml that has a `[workspace]` table,
-// except fuzz, vendored, spike, research and test-fixture folders. Its nextest config is `<folder>/.config/nextest.toml`, or the file a
-// `paddock.ci.json` names in `nextestConfig` (the demos share one). `[profile.default]` must set exactly
+// except fuzz, vendored, spike, research and test-fixture folders. Its nextest config is `<folder>/.config/nextest.toml`;
+// every other tracked `.config/nextest*.toml` is judged too. `[profile.default]` must set exactly
 // `slow-timeout = { period = "60s", terminate-after = 15 }`: a SLOW note at 60 s that fails nothing and a stop at 15 minutes. No other
 // profile and no override sets a slow-timeout of its own (every profile inherits the default's); only the `bench` profile (ignored
 // benchmarks, `--profile bench`) has its own, with a `terminate-after`. Workspaces are found among tracked and untracked files
 // (`git ls-files -co --exclude-standard`); outside a git checkout the check reports "not measured" (ER-33), which fails.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join, posix } from 'node:path';
+import { join, posix } from 'node:path';
 import { error } from '../finding.mjs';
-import { parseContract } from '../util/fs.mjs';
 
 /** When nextest reports a test as SLOW (a note that fails nothing), in seconds. */
 export const SLOW_SECONDS = 60;
@@ -96,13 +95,6 @@ export default {
       return [error('C114', 5, '.', 1, 'not measured: this folder is not a git checkout, so its Cargo workspaces and nextest configs cannot be listed (ER-33: a check that did not look does not pass)', 'Run the check in a git checkout (clone the repository; an export or a tarball has no file list).')];
     }
     const files = new Set(tracked);
-    const named = []; // [config path, the paddock.ci.json that names it]
-    for (const f of tracked.filter((p) => /(?:^|\/)paddock\.ci\.json$/.test(p))) {
-      try {
-        const cfg = parseContract(f, readFileSync(join(ctx.root, f), 'utf8')).nextestConfig;
-        if (typeof cfg === 'string') named.push([posix.normalize(cfg), f]);
-      } catch { /* a broken paddock.ci.json is another check's finding */ }
-    }
     const workspaces = tracked
       .filter((p) => /(?:^|\/)Cargo\.lock$/.test(p) && !EXCLUDED.test(p))
       .map((p) => posix.dirname(p))
@@ -115,13 +107,11 @@ export default {
     const next = 'Set `slow-timeout = { period = "60s", terminate-after = 15 }` in `[profile.default]` (a SLOW note at 60 s, a stop at 15 minutes: the one hang guard, user decisions 693 and 707); no test and no other profile has a number of its own.';
     for (const ws of workspaces) {
       const own = posix.join(ws, '.config/nextest.toml');
-      const shared = named.find(([c, ci]) => files.has(c) && ws.startsWith(`${dirname(ci)}/`))?.[0];
-      const config = files.has(own) ? own : shared;
-      if (!config) {
-        findings.push(error('C114', 5, ws, 1, `Cargo workspace ${ws} has no nextest config (${own}), so its tests have no time bound`, `Create ${own} (copy tools/paddock-dev/.config/nextest.toml) or name a shared config in this app's paddock.ci.json \`nextestConfig\`. ${next}`));
+      if (!files.has(own)) {
+        findings.push(error('C114', 5, ws, 1, `Cargo workspace ${ws} has no nextest config (${own}), so its tests have no time bound`, `Create ${own} (copy tools/paddock-dev/.config/nextest.toml). ${next}`));
         continue;
       }
-      configs.set(config, [...(configs.get(config) ?? []), ws]);
+      configs.set(own, [...(configs.get(own) ?? []), ws]);
     }
     for (const config of new Set([...configs.keys(), ...tracked.filter((p) => /(?:^|\/)\.config\/nextest[^/]*\.toml$/.test(p))])) {
       if (!existsSync(join(ctx.root, config))) {

@@ -79,6 +79,11 @@ members = [
 # cargo-hakari's crate: depended on for its features, never named in code.
 ignored = ["paddock-workspace-hack"]
 
+# The version of the next `v*` tag, which publishes the crates below that changed. Each crate keeps a version of its own.
+# `./dev packages publish` and conformance/ci/request-tag.mjs refuse a tag that says another one.
+[workspace.metadata.paddock]
+version = "0.3.0"
+
 [workspace.package]
 edition = "2024"
 license = "MIT OR Apache-2.0"

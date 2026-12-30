@@ -150,7 +150,7 @@ fn a_new_check_declaration_reaches_conformance_rust_and_the_readme_table() {
         .map(|v| v.as_str().unwrap())
         .collect();
     assert_eq!(rust.last(), Some(&"C999"), "{rust:?}");
-    assert!(!rust.contains(&"C07"), "C07 has a JavaScript module: {rust:?}");
+    assert!(!rust.contains(&"C13"), "C13 has a JavaScript module: {rust:?}");
     assert!(rust.contains(&"C39"), "C39 has no JavaScript module: {rust:?}");
     let row = out[1]
         .1
@@ -280,7 +280,7 @@ fn a_retired_check_leaves_no_entry_in_the_tooling_list_skip_or_strict() {
     );
     let contract: serde_json::Value = serde_json::from_str(&out[CONTRACT]).unwrap();
     let skip = contract["conformance"]["skip"].as_object().unwrap();
-    assert!(!skip.contains_key("C998") && skip.contains_key("C07"), "{skip:?}");
+    assert!(!skip.contains_key("C998") && skip.contains_key("C13"), "{skip:?}");
     assert_eq!(
         contract["conformance"]["strict"],
         serde_json::json!(["C39"]),
@@ -292,12 +292,12 @@ fn a_retired_check_leaves_no_entry_in_the_tooling_list_skip_or_strict() {
 /// list of what runs.
 #[test]
 fn a_skipped_check_that_only_this_host_has_stays_skipped() {
-    let js = std::collections::BTreeSet::from(["C07".to_string()]);
-    let text = r#"{"conformance": {"skip": {"C07": "a", "C99": "its own job", "C998": "gone"}, "rust": [], "strict": ["C99", "C39"]}}"#;
+    let js = std::collections::BTreeSet::from(["C13".to_string()]);
+    let text = r#"{"conformance": {"skip": {"C13": "a", "C99": "its own job", "C998": "gone"}, "rust": [], "strict": ["C99", "C39"]}}"#;
     let out: serde_json::Value = serde_json::from_str(&lists::contract_text(text, &["C39", "C99"], &js).unwrap()).unwrap();
     assert_eq!(
         out["conformance"],
-        serde_json::json!({"skip": {"C07": "a", "C99": "its own job"}, "rust": ["C39"], "strict": ["C39"]})
+        serde_json::json!({"skip": {"C13": "a", "C99": "its own job"}, "rust": ["C39"], "strict": ["C39"]})
     );
     // A `skip` in another form is refused: read as "nothing is skipped", it would put every skipped check into `rust`.
     for odd in [r#"["C99"]"#, r#""C99""#, r#"{"C99": true}"#] {

@@ -4,6 +4,31 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### An update must be a package of its own app
+
+- `paddock-updater`: `UpdaterConfig::new` takes the app's `Product`, and `signature::verify_file` refuses a validly signed package whose signed file name belongs to another app. The apps of the family
+  share one update key, so release information that named another app's package by mistake would have replaced the app by that one. Until now only `paddock-setup` compared the product.
+- With `UpdatesBuilder` the product is the name given to `UpdatesBuilder::new`: it must be the `productName` of the app's packages.
+
+### The shared crates are released without npm (roadmap 1706)
+
+- A `v*` tag publishes the crates and nothing else. `@decryp7/paddock-ui` stays in the npm registry at 0.3.0 and gets no newer version. `publish.yml` needs no Node.
+- The version of the next `v*` tag stands in `crates/Cargo.toml`, as `version` under `[workspace.metadata.paddock]`, no longer in `ui/projects/paddock-ui/package.json`. The tag request
+  and `./dev packages publish` read it there; without the line both refuse and say where it belongs.
+- `./dev packages publish` has the flags `--publish`, `--offline` and `--versions`. `--pack` and `--skip-build` are gone, and the table has no column `kind`. The publisher no longer asks that `paddock-shell` carries the tag's version.
+- `conformance/ci/check-tag.mjs` is gone: only the tag request used it, and compares the versions itself now.
+
+### Spotter's window is gone (roadmap 1706)
+
+- The program of the web version is deleted: `main.rs`, the Tauri commands, tray, popup, updater plugin and configuration. `spotter-app` is a library with what the window didn't decide by itself:
+  `lifecycle::start`, the tray's icon, texts, menu and clicks, the notifications' buttons, the operations with their jobs, and the guard in front of opening a location. The GPUI version starts from it.
+- `Cargo.lock` of Spotter loses 234 packages.
+
+### The two demo apps are gone (roadmap 1706)
+
+- `apps/shell-demo`, `apps/workbench-demo` and `scripts/new-app.mjs`, which made a new app from them, are deleted. A new app starts from the GPUI kit. The pages of the demos in `ui/projects` stay until the web part goes.
+- `paddock-dialogs` loses the window probe (feature `probe`, module `probe`, test `show_probe`) and `expect`, which only the probe used. The nightly job that ran it opened a demo's window.
+
 ### The web apps' release workflows are gone (roadmap 1706)
 
 - No app builds installers or releases until its GPUI version. The release workflows of Dyno, Pitcrew, Pitwall and Spotter, the shared `app-release.yml`, the installer, smoke and release jobs of

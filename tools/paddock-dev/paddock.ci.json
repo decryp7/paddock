@@ -6,14 +6,6 @@
   "hostTests": {
     "add": [
       {
-        "name": "build_env::",
-        "reason": "host-runner production code of the CI kit: it runs on every runner, and no OS signal in the module says so (docs/research/2026-11-22-os-scoped-tests.md section 1)"
-      },
-      {
-        "name": "ci_build_env::",
-        "reason": "host-runner production code of the CI kit: it runs on every runner, and no OS signal in the module says so (docs/research/2026-11-22-os-scoped-tests.md section 1)"
-      },
-      {
         "name": "ci_runs::dispatch_guards::",
         "reason": "holds OS behaviour itself (it spawns a process), so its tests stay on every host although its area is skipped (decision 114)"
       },

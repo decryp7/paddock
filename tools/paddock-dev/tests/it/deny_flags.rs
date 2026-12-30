@@ -295,7 +295,8 @@ fn the_audit_sees_all_that_the_plain_steps_leave_to_it() {
             None => {}
         }
     }
-    assert!(folders.len() >= 8, "{folders:?}");
+    // The tool, the crates and five apps: the two demos are gone (roadmap 1706).
+    assert!(folders.len() >= 7, "{folders:?}");
     let files: Vec<String> = folders
         .iter()
         .flat_map(|f| ["Cargo.lock", "Cargo.toml", "deny.toml"].map(|n| format!("{f}/{n}")))

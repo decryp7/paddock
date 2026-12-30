@@ -21,6 +21,7 @@ pub mod native;
 #[cfg(feature = "dialog")]
 pub use native::NativeAsker;
 
+use crate::lifecycle::restart_app;
 use crate::{
     Action, BootErrorKind, Checkpoints, Choice, Config, ConfigError, Lifecycle, PING_EVENT, Pong,
     Prompt, Question, ReadyReply, Recovery, RestorePlan, StartReport, Watchdog, clean_error,
@@ -540,17 +541,10 @@ impl<R: Runtime> Startup<R> {
         Ok(())
     }
 
-    /// How this run started and what the restore notice offers (a normal start without a lifecycle). The notice is the
-    /// `main` window's: another window hears about safe mode only.
+    /// How this run started and what the restore notice offers window `label` (a normal start without a lifecycle).
     pub fn recovery_status(&self, label: &str) -> StartReport {
         match &self.lifecycle {
-            Some(life) => {
-                let mut report = life.report(self.safe_mode.is_some());
-                if label != "main" {
-                    report.unclean = None;
-                }
-                report
-            }
+            Some(life) => life.report_for(label, self.safe_mode.is_some()),
             None => StartReport {
                 safe_mode: false,
                 unclean: None,
@@ -589,15 +583,11 @@ impl<R: Runtime> Startup<R> {
                 message: "the app has no Safe Mode restart (StartupBuilder::safe_mode)".into(),
             });
         };
-        restart(app, label).map_err(|message| {
-            log::error!(Window = label; "Could not restart in Safe Mode: {message}");
-            StartupError {
+        life.restart_in_safe_mode(label, || restart(app, label))
+            .map_err(|message| StartupError {
                 code: StartupErrorCode::SafeModeFailed,
                 message,
-            }
-        })?;
-        life.chose_safe_mode();
-        Ok(())
+            })
     }
 
     /// The calling window asked to restart the whole app: every checkpoint so far is written to the session first, then
@@ -609,12 +599,7 @@ impl<R: Runtime> Startup<R> {
                 message: "the app has no relaunch (StartupBuilder::relaunch)".into(),
             });
         };
-        if let Some(life) = &self.lifecycle {
-            life.flush();
-        }
-        log::info!(Window = label; "Restarting the app on request");
-        restart(app).map_err(|message| {
-            log::error!(Window = label; "Could not restart the app: {message}");
+        restart_app(self.lifecycle.as_ref(), label, || restart(app)).map_err(|message| {
             StartupError {
                 code: StartupErrorCode::RelaunchFailed,
                 message,

@@ -3,7 +3,7 @@
 
 use paddock_download::{Config, Downloader, Get, Headers, Response, Transport, TransportError};
 use paddock_jobs::{CancelToken, EventSink, JobContext, JobRegistry, JobSnapshot};
-use paddock_updater::UpdateKey;
+use paddock_updater::{Product, UpdateKey};
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -20,7 +20,12 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// The test key (`tauri signer generate`, no password; the private key is not kept).
+/// The app of the fixtures.
+pub fn product() -> Product {
+    Product::new("Demo").unwrap()
+}
+
+/// The test key (made and used once with `paddock-setup/examples/sign_update/signing.rs`; the private key is not kept).
 pub fn key_text() -> String {
     std::fs::read_to_string(fixture("key.pub")).unwrap()
 }
@@ -34,8 +39,8 @@ pub fn package() -> Vec<u8> {
     std::fs::read(fixture("update.bin")).unwrap()
 }
 
-/// `update.bin.sig`: signed for 9.9.9 with the test key. Others: `other-version.sig` (9.9.8), `no-version.sig`,
-/// `other-key.sig` (another key, 9.9.9).
+/// `update.bin.sig`: signed for `Demo_9.9.9_amd64.deb` with the test key. Others: `other-product.sig` (`Other_9.9.9_amd64.deb`),
+/// `other-version.sig` (9.9.8), `no-version.sig`, `other-key.sig` (another key, 9.9.9).
 pub fn signature(name: &str) -> String {
     std::fs::read_to_string(fixture(name))
         .unwrap()

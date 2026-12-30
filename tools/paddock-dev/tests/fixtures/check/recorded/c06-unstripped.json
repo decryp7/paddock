@@ -11,7 +11,7 @@
    "file": ".gitea/workflows/build.yml",
    "line": 6,
    "message": "step \"Build installers\" passes TAURI_SIGNING_PRIVATE_KEY to the build without stripping whitespace",
-   "fix": "Run `eval \"$(node conformance/release/strip-keys.mjs)\"` (or tr -d ' \\t\\r\\n') before the bundler."
+   "fix": "Take the white space out of it (tr -d ' \\t\\r\\n') on the line that sets it, before the bundler runs."
   },
   {
    "check": "C06",
@@ -20,7 +20,7 @@
    "file": ".gitea/workflows/build.yml",
    "line": 6,
    "message": "step \"Build installers\" passes TAURI_UPDATER_PUBKEY to the build without stripping whitespace",
-   "fix": "Run `eval \"$(node conformance/release/strip-keys.mjs)\"` (or tr -d ' \\t\\r\\n') before the bundler."
+   "fix": "Take the white space out of it (tr -d ' \\t\\r\\n') on the line that sets it, before the bundler runs."
   }
  ],
  "waived": [],

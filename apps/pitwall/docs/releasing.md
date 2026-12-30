@@ -1,7 +1,7 @@
 # Releasing Pitwall (and signed updates)
 
-> Releases nothing until its GPUI version (roadmap 1706). The workflows and actions named below that built and published the installers are gone; this page
-> tells how it was done.
+> Releases nothing until its GPUI version (roadmap 1706). The workflows, actions and scripts named below that built, checked and published the installers are
+> gone; the bundler of the GPUI apps brings the checks back (roadmap 1597). This page tells how it was done.
 
 A `pitwall-v*` tag on `main` runs `.gitea/workflows/pitwall-release.yml` (repo root): Pitwall's legs of `ci.yml` gate the tag
 (Rust on Linux, Windows and macOS, the frontend with the Chromium and WebKit e2e), then the shared `app-release.yml` builds
@@ -16,7 +16,7 @@ git tag pitwall-v1.1.0 && git push origin pitwall-v1.1.0
 ```
 
 The version in the tag must match `app/src-tauri/tauri.conf.json`, `app/package.json` and the workspace `Cargo.toml`
-(`check-tag.mjs` fails the run before the bundles are built). Updaters read the `latest.json` of the `pitwall-latest`
+(the tag request refuses another version). Updaters read the `latest.json` of the `pitwall-latest`
 release; pre-releases are not offered.
 
 **Release notes and changelog.** The notes of a release are the git-cliff changelog (`apps/pitwall/cliff.toml`, tags

@@ -539,7 +539,6 @@ npm test                 # the kept specs (Vitest via ng test)
 npm run build            # ng-packagr build to dist/paddock-ui (every entry point)
 npm run shell-demo       # the shell's reference app on http://localhost:4301
 npm run test:scripts     # node tests of ../scripts (publish plan, CI coverage of every crate)
-npm run release          # dry run: builds and lists every crate, npm package and entry point (CI publishes on a v* tag)
 ```
 
 ### What the token test checks

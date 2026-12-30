@@ -321,7 +321,7 @@ impl Register {
     /// The apps whose installers a run on `git_ref` builds (user decisions 731 and 736): on an app's release tag
     /// (`refs/tags/<app>-v<version>`) that app, whatever the list says; on any other ref only the apps in release preparation, so an
     /// empty list builds none (a release-path edit neither). The one reader of `release_preparation` (ER-22): `./dev ci
-    /// installers-plan` prints it for the nightly and debrief.yml.
+    /// installers-plan` prints it for the workflow that builds installers (none until the GPUI apps', roadmap 1706).
     pub fn installers_planned(&self, git_ref: &str) -> BTreeSet<String> {
         if let Some(app) = release_tag_app(git_ref) {
             return [app.to_string()].into();

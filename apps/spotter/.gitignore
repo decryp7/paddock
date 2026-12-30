@@ -14,9 +14,6 @@ app/test-results/
 .npm
 .eslintcache
 
-# Tauri generated schemas
-app/src-tauri/gen/schemas/
-
 # Logs, keys and local runtime data
 *.log
 logs/

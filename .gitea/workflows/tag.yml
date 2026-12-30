@@ -115,7 +115,7 @@ jobs:
             --api "${{ github.server_url }}/api/v1" --repo "${{ github.repository }}"
 
       # The gates read the tagged commit as data: an extracted archive (no hooks, no checkout), looked at by the ./dev built from main.
-      # For a `v*` tag that is the version check of `./dev packages publish --pack`, which publish.yml runs when the tag is already there: a crate
+      # For a `v*` tag that is `./dev packages publish --versions`. publish.yml asks the same again when the tag is already there: a crate
       # changed under a published version would be left out of the release, and the tag could not be used again.
       - name: Tag gates
         shell: bash

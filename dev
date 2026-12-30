@@ -70,7 +70,7 @@ kit_step=
 if [ "${GITHUB_ACTIONS:-}" = true ]; then
   if [ "${1:-}" = ci ]; then
     case "${2:-}" in
-      build-jobs | isolation | build-env | stable-workspace | node-caches | host-tools | sccache-stats | build-folder | prune-folder | prune-build-folder | host-cleanup | kept-clone | guardian-as-user) kit_step=$2 ;;
+      build-jobs | isolation | stable-workspace | node-caches | host-tools | sccache-stats | build-folder | prune-folder | host-cleanup | kept-clone | guardian-as-user) kit_step=$2 ;;
     esac
   elif [ "${1:-}" = health ] && [ "${2:-}" = check ]; then
     # The build-folder action's health step (the shim ran it with the job's pinned tool, no hashing, no compiler wrapper). It runs on a tag too.

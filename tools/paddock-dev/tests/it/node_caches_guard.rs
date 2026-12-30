@@ -275,11 +275,10 @@ fn kept_folder_steps_a_tag_can_run(text: &str) -> (Vec<(String, String)>, usize,
 #[test]
 fn no_step_of_a_workflow_a_tag_can_run_names_a_kept_node_cache_folder_unguarded() {
     let mut bad = Vec::new();
-    let (mut files, mut steps_seen, mut tag_files) = (0, 0, 0);
+    let (mut files, mut tag_files) = (0, 0);
     for (file, text) in workflows() {
-        let (open, seen, tags) = kept_folder_steps_a_tag_can_run(&text);
+        let (open, _, tags) = kept_folder_steps_a_tag_can_run(&text);
         files += 1;
-        steps_seen += seen;
         tag_files += usize::from(tags);
         for (job, step) in open {
             bad.push(format!("{file}: job {job}, step `{step}`"));
@@ -289,14 +288,12 @@ fn no_step_of_a_workflow_a_tag_can_run_names_a_kept_node_cache_folder_unguarded(
         bad.is_empty(),
         "a tag reads a kept node cache folder a branch run fills (rule 78); add `!startsWith(github.ref, 'refs/tags/')`: {bad:#?}"
     );
-    // Read-count control: a renamed folder or a moved workflow must not turn the scan into a pass over nothing.
+    // Read-count control: a renamed folder or a moved workflow must not turn the scan into a pass over nothing. The two numbers stand just
+    // under what the tree holds: 16 workflows, 5 of them reachable by a tag, since the web apps' release workflows are gone (roadmap 1706).
+    // No step of a workflow names a folder itself any more, the action node-caches does; that the scan sees such a step is the next test.
     assert!(
-        files >= 20 && tag_files >= 8,
+        files >= 15 && tag_files >= 4,
         "the scan read {files} workflows, {tag_files} reachable by a tag: it is broken"
-    );
-    assert!(
-        steps_seen >= 4,
-        "the scan saw only {steps_seen} steps naming a kept node cache folder: it is broken"
     );
 }
 

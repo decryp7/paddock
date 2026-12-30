@@ -27,7 +27,7 @@
 //! - `locks sync`: the command that regenerates every lockfile and the workspace hack ([`locks`]).
 //! - `locks guard [--write]`: a dependency added to a shared crate changes neither the workspace hack, the features of a watched crate
 //!   nor a lockfile without that change in the same commit ([`locks_guard`], report-only).
-//! - `ci stable-workspace|node-caches|host-tools|sccache-stats|build-folder|prune-build-folder|prune-folder|prune-agent-builds|
+//! - `ci stable-workspace|node-caches|host-tools|sccache-stats|build-folder|prune-folder|prune-agent-builds|
 //!   host-cleanup`: the host-runner steps of the kit, which the actions of the same names run ([`ci_host`], docs/plans/ci-in-rust.md WP-4). Every deletion goes through its guarded remove.
 //! - `ci release-isolation setup|record|verify`: a tag build reads nothing kept ([`release_isolation`], ADR 0085).
 //! - `disk check|report|scan|clean|adopt|record`: free-space check, usage tracking (owner records and a SQLite index) and clean-up
@@ -56,7 +56,6 @@ pub mod cargo_target;
 pub mod check;
 pub mod check_ids;
 pub mod child_env;
-pub mod ci_build_env;
 pub mod ci_build_jobs;
 pub mod ci_cargo_downloads;
 pub mod ci_dev_tool_store;

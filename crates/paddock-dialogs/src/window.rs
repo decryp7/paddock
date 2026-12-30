@@ -553,8 +553,8 @@ pub fn show_mechanism(os: &str) -> ShowMechanism {
     ShowMechanism::ReadyThenShow
 }
 
-/// The background of a dialog window before its page paints, RGB: the dialog shell's own surface, `--pd-surface-2` of
-/// `_tokens.scss` for `theme` (a test compares these values with the file), so the window never flashes another colour.
+/// The background of a dialog window before its content is drawn, RGB: `surface-2` of the design guide's table for `theme`, so the
+/// window never flashes another colour.
 pub const fn window_surface(theme: Theme) -> (u8, u8, u8) {
     match theme {
         Theme::Dark => (0x1b, 0x1e, 0x23),
@@ -614,28 +614,6 @@ mod tests {
 
     fn size(width: f64, height: f64) -> Size {
         Size { width, height }
-    }
-
-    /// The `--pd-surface-2` of the `@mixin dark` or `@mixin light` block of `_tokens.scss`, as RGB.
-    fn token_surface(mixin: &str) -> (u8, u8, u8) {
-        let scss = include_str!("../../../ui/projects/paddock-ui/scss/_tokens.scss");
-        let block = scss
-            .split(&format!("@mixin {mixin} {{"))
-            .nth(1)
-            .expect("the mixin exists");
-        let line = block
-            .lines()
-            .find(|l| l.trim_start().starts_with("--pd-surface-2:"))
-            .expect("the block sets --pd-surface-2");
-        let hex = line.split('#').nth(1).unwrap().trim_end_matches(';').trim();
-        let n = u32::from_str_radix(hex, 16).unwrap();
-        ((n >> 16) as u8, (n >> 8) as u8, n as u8)
-    }
-
-    #[test]
-    fn the_window_surfaces_are_the_tokens_surface_2_of_each_theme() {
-        assert_eq!(window_surface(Theme::Dark), token_surface("dark"));
-        assert_eq!(window_surface(Theme::Light), token_surface("light"));
     }
 
     #[test]

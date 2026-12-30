@@ -70,7 +70,7 @@ export default {
         .filter((x) => x.startsWith(dir) && x.endsWith('.json') && !x.slice(dir.length).includes('/'))
         .map((file) => ({ file, text: ctx.read(file) ?? '' }));
       for (const problem of capabilityProblems(texts, { workbench: dependsOn(cargo, 'paddock-workbench') })) {
-        out.push(error('C48', 40, f, 1, `the dialog capability of an app on the shared shell: ${problem}`, 'Add `capabilities/dialog.json` for `d-*` with `core:event:default` and `paddock-shell:dialog` (and `paddock-workbench:dialog` in a workbench app), as apps/shell-demo/src-tauri/capabilities/dialog.json does.'));
+        out.push(error('C48', 40, f, 1, `the dialog capability of an app on the shared shell: ${problem}`, 'Add `capabilities/dialog.json` for `d-*` with `core:event:default` and `paddock-shell:dialog` (and `paddock-workbench:dialog` in a workbench app), as apps/pitwall/app/src-tauri/capabilities/dialog.json does.'));
       }
     }
     return out;

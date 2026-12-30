@@ -152,7 +152,7 @@ test('the hook on a tag without the signing step fails with an ::error:: naming 
   const t = tree();
   const hook = run(t, 'sidecar.mjs', [], TAG);
   assert.equal(hook.status, 1);
-  assert.match(out(hook), /::error::the macOS dyno-helper has no signature on a tag run: the signing step \(sign-helper\.mjs, run by tauri-bundle\.sh as --pre-sign\)/);
+  assert.match(out(hook), /::error::the macOS dyno-helper has no signature on a tag run: the signing step \(sign-helper\.mjs\) did not/);
   // A stale signature of another file does not count: the hash must be that of the helper's bytes.
   const { key } = standInKey();
   assert.equal(run(t, 'sign-helper.mjs', ['build'], TAG).status, 0);
@@ -178,15 +178,7 @@ test('the hook never signs: with the key in its environment it still does not ca
   assert.equal(readFileSync(join(t.binaries, 'dyno-helper.minisig'), 'utf8'), '', 'signing belongs to sign-helper.mjs');
 });
 
-test('wiring: tauri-bundle.sh gives the key to the sign part only', () => {
-  const sh = readFileSync(join(REPO, 'conformance', 'ci', 'tauri-bundle.sh'), 'utf8').split('\n').filter((l) => !l.trim().startsWith('#'));
-  const at = (re) => sh.findIndex((l) => re.test(l));
-  assert.ok(at(/^\s*node "\$pre_sign" build$/) > at(/updater_key_take$/) && at(/^\s*node "\$pre_sign" build$/) > at(/npm ci/), 'the build part runs after npm ci and takes no key');
-  assert.equal(at(/^\s*updater_key_exec node "\$pre_sign" sign$/), at(/^\s*node "\$pre_sign" build$/) + 1, 'the sign part runs through updater_key_exec');
-  assert.ok(at(/updater_key_exec node "\$pre_sign" sign/) > at(/updater_key_throwaway "\$app_dir"/) && at(/updater_key_exec node "\$pre_sign" sign/) < at(/before-build\.mjs/), 'with the key the bundle gets, before the hook');
-});
-
-test('macOS only: the bundle\'s ad-hoc re-sign leaves the signed helper\'s bytes unchanged, so check-bundle.sh\'s hash holds', { skip: process.platform !== 'darwin' && 'needs macOS codesign and cc (not measured elsewhere)' }, () => {
+test('macOS only: the bundle\'s ad-hoc re-sign leaves the signed helper\'s bytes unchanged, so its hash holds', { skip: process.platform !== 'darwin' && 'needs macOS codesign and cc (not measured elsewhere)' }, () => {
   const dir = makeTempDir('dyno-helper-macho-');
   writeFileSync(join(dir, 'Info.plist'), '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>net.decryptology.dyno.helper</string><key>CFBundleName</key><string>dyno-helper</string><key>CFBundleVersion</key><string>1</string></dict></plist>');
   writeFileSync(join(dir, 'm.c'), 'int main(void){return 0;}');
@@ -202,6 +194,6 @@ test('macOS only: the bundle\'s ad-hoc re-sign leaves the signed helper\'s bytes
   const re = spawnSync('codesign', ['--force', '-s', '-', bundled], { encoding: 'utf8' });
   assert.equal(re.status, 0, re.stderr);
   assert.match(re.stderr, /replacing existing signature/);
-  assert.equal(sha(bundled), signedHash, 'the re-sign changed the helper\'s bytes: check-bundle.sh would fail the release');
+  assert.equal(sha(bundled), signedHash, 'the re-sign changed the helper\'s bytes: the signature would no longer fit');
   assert.match(spawnSync('codesign', ['-dv', bundled], { encoding: 'utf8' }).stderr, /Identifier=net\.decryptology\.dyno\.helper/);
 });

@@ -21,15 +21,15 @@ last = ["pitcrew"]
 # product tag needs a full rule 54 on its exact commit. The same switch limits a landing's ci.yml run to the active apps and these
 # (user decision 508, 2026-12-17; read by `./dev plan --ci`). Remove these four keys to ask every reached app again.
 phase = "foundation"
-# No app since 23 December 2026: the demos have no CI any more (the move to GPUI).
+# No app: the demos were the last ones, and they are gone (the move to GPUI).
 phase_apps = []
 phase_decision = 431
 phase_decided = "2026-12-16"
 
-# The apps in release preparation (user decisions 731 and 736, 2026-12-18): the nightly (nightly.yml, and debrief.yml's scheduled and
-# main runs) builds installers only for these apps. A release-path edit builds none either; a release tag `<app>-vX.Y.Z` always builds and
-# checks its app's installers. No app has a release workflow until its GPUI version (roadmap 1706), so nothing is built today. Empty: no app prepares a release, so no installer is built outside a tag. An app joins
-# the list before its tag, when the user names it. Read only through `Register::installers_planned` (`./dev ci installers-plan`, ER-22).
+# The apps in release preparation (user decisions 731 and 736, 2026-12-18): the apps whose installers a run outside a release tag builds.
+# Nothing builds installers today: the web apps' release workflows are gone and the GPUI apps bring new ones (roadmap 1706). Until a workflow
+# asks `./dev ci installers-plan`, the list has to stay empty; a test of tools/paddock-dev holds it to that. After that an app joins the list
+# before its tag, when the user names it. Read only through `Register::installers_planned`.
 release_preparation = []
 
 [[accepted]]

@@ -41,14 +41,9 @@ test('C114 fails a workspace with no nextest config, or an unbounded or over-lon
   assert.equal(long.length, 1);
 });
 
-test('C114 passes bounded workspaces, a demo that names a shared config, and ignores fuzz, vendor and non-workspace folders', async () => {
+test('C114 passes bounded workspaces, and ignores fuzz, vendor and non-workspace folders', async () => {
   const root = tracked({
     'crates/Cargo.toml': WS, 'crates/Cargo.lock': '', 'crates/.config/nextest.toml': BOUNDED,
-    'crates/.config/nextest-demos.toml': BOUNDED,
-    'apps/demo/paddock.ci.json': '{"nextestConfig": "crates/.config/nextest-demos.toml"}',
-    'apps/demo/src-tauri/Cargo.toml': WS, 'apps/demo/src-tauri/Cargo.lock': '',
-    'apps/demo2/paddock.ci.json': '{"nextestConfig": "crates/.config/nextest-demos.toml"}', // two apps name one config
-    'apps/demo2/src-tauri/Cargo.toml': WS, 'apps/demo2/src-tauri/Cargo.lock': '',
     'apps/x/fuzz/Cargo.toml': WS, 'apps/x/fuzz/Cargo.lock': '',
     'apps/x/vendor/t/Cargo.toml': WS, 'apps/x/vendor/t/Cargo.lock': '',
     'b/Cargo.toml': '[package]\nname = "b"\n', 'b/Cargo.lock': '',
@@ -56,13 +51,11 @@ test('C114 passes bounded workspaces, a demo that names a shared config, and ign
   assert.deepEqual(await findingsOf('C114', root), []);
 });
 
-test('C114 fails a demo whose shared config is unbounded', async () => {
+test('C114 fails an unbounded config that no workspace has as its own', async () => {
   const root = tracked({
-    'crates/.config/nextest-demos.toml': '[profile.default]\ntest-threads = -1\n',
-    'apps/demo/paddock.ci.json': '{"nextestConfig": "crates/.config/nextest-demos.toml"}',
-    'apps/demo/src-tauri/Cargo.toml': WS, 'apps/demo/src-tauri/Cargo.lock': '',
+    'crates/.config/nextest-other.toml': '[profile.default]\ntest-threads = -1\n',
   });
-  assert.deepEqual((await findingsOf('C114', root)).map((f) => f.file), ['crates/.config/nextest-demos.toml']);
+  assert.deepEqual((await findingsOf('C114', root)).map((f) => f.file), ['crates/.config/nextest-other.toml']);
 });
 
 test('C114 outside a git checkout is "not measured", an error with the next step (ER-33)', async () => {

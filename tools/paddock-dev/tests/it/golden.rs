@@ -1243,6 +1243,17 @@ fn output_line<'a>(out: &'a str, name: &str) -> Option<&'a str> {
     out.lines().find_map(|l| l.strip_prefix(&format!("{name}=")[..]))
 }
 
+/// No job tests the web's shared folders since roadmap 1706, so a run that reaches them says so where a person sees it: as a notice of
+/// the run, not only in the log.
+#[test]
+fn a_run_that_reaches_the_webs_folders_says_in_a_notice_that_nothing_tests_them() {
+    let (_keep, root) = fixture_with_origin();
+    let nightly = [("GITHUB_EVENT_NAME", "schedule"), ("GITHUB_REF", "refs/heads/main")];
+    let (_, _, stdout, _) = plan_ci_in(&root, &nightly);
+    let notice = "::notice::ui and icons: NOT MEASURED, no job tests it since roadmap 1706";
+    assert!(stdout.lines().any(|l| l == notice), "{stdout}");
+}
+
 /// The whole-tree test class (rule 132, `plan_whole_tree`) is the landing run's alone. A change to one app's
 /// file reaches no paddock-dev file: as a landing (a landing base, no member base) the plan switches paddock-dev on with three Linux legs,
 /// the class filter and no lint steps; as a trial (a member base) and as a dispatch with no base at all (everything, whole legs) it adds

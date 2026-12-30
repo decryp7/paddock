@@ -394,7 +394,6 @@ pub const LEG_KEYS: &[&str] = &[
     "os",
     "dir",
     "cargo",
-    "nextest_config",
     "prepare",
     "checks",
     "rust_checks",
@@ -483,7 +482,6 @@ fn app_legs(app: &str, contract: &Json, webkit: bool) -> Result<Vec<BTreeMap<Str
             ("os", os.clone()),
             ("dir", dir.clone()),
             ("cargo", cargo.clone()),
-            ("nextest_config", s("nextestConfig")),
             ("prepare", if linux { join_lines(contract, "prepare") } else { String::new() }),
             ("checks", if linux { join_lines(contract, "checks") } else { String::new() }),
             (
@@ -1555,7 +1553,7 @@ jobs:
 
     #[test]
     fn a_reusable_workflow_input_binds_a_check_good_and_bad() {
-        // dyno-release.yml passes `bundle-check: apps/dyno/scripts/check-bundle.sh` to app-release.yml, which runs it.
+        // As dyno-release.yml passed `bundle-check: apps/dyno/scripts/check-bundle.sh` to app-release.yml, which ran it (gone, roadmap 1706).
         let good = "on:\n  push:\n    tags: [\"dyno-v*\"]\njobs:\n  installers:\n    uses: ./.gitea/workflows/app-release.yml\n    with:\n      bundle-check: apps/dyno/scripts/check-bundle.sh\n";
         let m = build(&sources(&[
             (".gitea/workflows/dyno-release.yml", good),

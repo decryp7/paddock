@@ -1,4 +1,4 @@
-//! Where an app's version is written, and how to read it from each place. The port of `util/version.mjs`.
+//! Where an app's version is written, and how to read it from each place.
 
 use crate::check::Ctx;
 use crate::check::jsre::{WS, rx};

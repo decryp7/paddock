@@ -1,7 +1,8 @@
 # Dialog size edges: real-window runs (ADR 0043 WP-2)
 
 Records of runs of the Windows and Linux edges (`crates/paddock-dialogs/src/edge/`) against real windows. Each run says
-what was run, where, and what it showed; a section is added per run, never rewritten.
+what was run, where, and what it showed; a section is added per run, never rewritten. The program that made these runs
+(`show_probe`) and the demo it opened are gone since 30 December 2026 (roadmap 1706): these are records.
 
 ## Linux, X11 (Xvfb) with and without a window manager
 

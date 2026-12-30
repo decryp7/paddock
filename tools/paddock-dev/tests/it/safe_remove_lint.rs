@@ -244,7 +244,7 @@ const KEPT_FOLDER_REMOVERS: &[(&str, &str)] = &[
     ),
     (
         "tools/paddock-dev/src/ci_host/prune.rs",
-        "the explicit `ci prune-folder` and `prune-build-folder --max-gb` commands and the uploaded installers' removal; FOLLOW-UP: route the cap through `in_use`",
+        "the explicit `ci prune-folder` command; FOLLOW-UP: route the cap through `in_use`",
     ),
 ];
 

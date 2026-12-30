@@ -98,9 +98,8 @@ async fn http_errors_and_failed_self_tests_install_nothing() {
 #[tokio::test]
 #[ignore = "needs a downloaded Chrome for Testing archive"]
 async fn the_real_pinned_archive_extracts_and_runs() {
-    let Ok(zip) = std::env::var("SPOTTER_TEST_CHROMIUM_ZIP") else {
-        return;
-    };
+    let zip = std::env::var("SPOTTER_TEST_CHROMIUM_ZIP")
+        .expect("SPOTTER_TEST_CHROMIUM_ZIP names the archive to test; without it nothing is looked at");
     let zip = Path::new(&zip);
     let manifest = spotter_render::manifest::Manifest::embedded();
     let pinned = manifest.pinned(&spotter_render::manifest::platform_key()).unwrap();

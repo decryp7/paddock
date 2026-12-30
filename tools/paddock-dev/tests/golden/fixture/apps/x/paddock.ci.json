@@ -1,7 +1,6 @@
 {
   "cargo": "app/src-tauri",
   "os": ["ubuntu-latest", "macos-latest"],
-  "nextestConfig": "crates/.config/nextest-x.toml",
   "prepare": ["npm run x:prepare"],
   "checks": ["node scripts/x-check.mjs", "node scripts/x-version.mjs"],
   "rustChecks": ["cargo deny check"],

@@ -24,33 +24,9 @@ SCCACHE_REDIS_DB = "5"
 [measurements]
 files = ["docs/benchmarks.md", "apps/*/docs/performance.md"]
 
-[[level]]
-id = "C07"
-level = "release"
-reason = "release consistency: one version, the release job needs every gate: the release workflow of each app runs it on the tagged commit (a step of its plan job, or of the gates job of a demo) before any gate or installer starts; a branch has no tag to read, so it is not a branch check (audit 2026-12-16, user decision 446)"
-owner = "ADR 0060 WP-6"
-since = 2026-12-16
-approved = "user"
-
-[[level]]
-id = "C08"
-level = "release"
-reason = "the shared release scripts, no drifted copy, and the release files: the release workflow of each app runs it on the tagged commit (a step of its plan job, or of the gates job of a demo) before any gate or installer starts; a branch has no tag to read, so it is not a branch check (audit 2026-12-16, user decision 446)"
-owner = "ADR 0060 WP-6"
-since = 2026-12-16
-approved = "user"
-
-[[not_gated]]
-id = "C13"
-apps = ["shell-demo", "workbench-demo"]
-reason = "the demos lack the workspace lint tables, their opt-ins and a clippy.toml (unwrap and expect would fail clippy)"
-owner = "ADR 0060 WP-6"
-since = 2026-11-08
-approved = "coordinator"
-
 [[not_gated]]
 id = "C23"
-apps = ["debrief", "dyno", "pacenotes", "pitcrew", "pitwall", "shell-demo", "sighter", "spotter", "workbench-demo"]
+apps = ["debrief", "dyno", "pacenotes", "pitcrew", "pitwall", "sighter", "spotter"]
 reason = "the commit-lint half runs in ci.yml's conformance job (Paddock's own line) and the push gate; the doc-blocks half is `app-doc-blocks` of docs/generators.toml, for all apps at once"
 owner = "ADR 0060 WP-6"
 since = 2026-11-08
@@ -58,7 +34,7 @@ approved = "coordinator"
 
 [[not_gated]]
 id = "C34"
-apps = ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
+apps = ["debrief", "dyno", "pitcrew", "pitwall", "spotter"]
 reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
 owner = "ADR 0060 WP-6"
 since = 2026-11-08
@@ -73,7 +49,7 @@ approved = "coordinator"
 
 [[not_gated]]
 id = "C91"
-apps = ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
+apps = ["debrief", "dyno", "pitcrew", "pitwall", "spotter"]
 reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
 owner = "ADR 0060 WP-6"
 since = 2026-11-08
@@ -81,7 +57,7 @@ approved = "coordinator"
 
 [[not_gated]]
 id = "C85"
-apps = ["debrief", "dyno", "pacenotes", "pitcrew", "pitwall", "shell-demo", "sighter", "spotter", "workbench-demo"]
+apps = ["debrief", "dyno", "pacenotes", "pitcrew", "pitwall", "sighter", "spotter"]
 reason = "report-only first (ADR 0052 WP-A4, enforced before Pitcrew 1.1): no workflow line runs it for the apps yet. Pitwall's paddock.ci.json conformance line runs it for the one register that exists (apps/pitwall/features.toml); Dyno's and Spotter's registers are not written yet. Release-time report (ADR 0052 amendment 2026-11-12, user: report-only, never blocks a tag): the plan job of Pitwall's release workflow, gone until the next release path (roadmap 1706), ran C85 with --version on a pitwall-v* tag and reports the owed findings (an owed_until tag that exists or is past, an expired date, one past the next release line) as warnings; the step does not fail the plan. NOT measured by C85: panes, tray popovers and widget kinds (their surfaces are checked for spelling only; no reader enumerates them), so a pane with no feature is not seen until ADR 0052 WP-A1's wire.toml names them (the summary line says so too). Gap (owner: ADR 0052 WP-A4): a date-form `owed_until` can be renewed by editing the date, since the `Wiring-date: <entry> <old> -> <new> approved:` trailer of ADR 0052 §1.1 is not built; C85 counts the 60 days from the commit that last wrote the line, so a rewrite restarts the clock"
 owner = "ADR 0052 WP-A4"
 since = 2026-11-11
@@ -97,38 +73,7 @@ approved = "coordinator"
 [[level]]
 id = "apps/debrief/scripts/ci/macos-smoke.test.mjs"
 level = "main"
-reason = "macOS only (PlistBuddy) and run with the Debrief bundle on main, nightly and release; a branch run has no macOS bundle"
-owner = "ADR 0060 WP-7 (kept at its level)"
-since = 2026-11-08
-approved = "coordinator"
-
-[[level]]
-id = "apps/dyno/scripts/check-bundle.sh"
-level = "release"
-reason = "reads the built Tauri bundle (.deb, .app): only the installer jobs build one, in the release workflows, the nightly and the rule-54 dispatches (docs/ci-rule54.toml)"
-owner = "ADR 0060 WP-7 (kept at its level)"
-since = 2026-11-08
-approved = "coordinator"
-
-[[level]]
-id = "apps/dyno/scripts/check-pe-subsystem.mjs"
-level = "release"
-reason = "reads the built Windows binaries of the release: only the installer jobs build them"
-owner = "ADR 0060 WP-7 (kept at its level)"
-since = 2026-11-08
-approved = "coordinator"
-
-[[not_gated]]
-id = "conformance/ci/check-tag.mjs"
-reason = "no workflow runs it since the app-release.yml step that reran it was deleted (user decision 299, 2026-12-07); it stays as the module conformance/ci/request-tag.mjs imports for tag.yml and tag-rehearsal.yml, which the model does not follow"
-owner = "ADR 0060 WP-7"
-since = 2026-11-08
-approved = "coordinator"
-
-[[level]]
-id = "conformance/release/check-per-machine-installer.mjs"
-level = "release"
-reason = "reads the built NSIS installer: only the installer jobs build one"
+reason = "macOS only (PlistBuddy); debrief.yml runs it on its macOS job, which a branch run does not start"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
 approved = "coordinator"
@@ -448,6 +393,21 @@ approved = "user"
 # nobody fixed, and C29, configured nowhere; the evidence is the conformance log of ci.yml run 8869 (cdd4c3d10).
 
 [[retired]]
+id = "C07"
+commit = "3909849cf0"
+moved_to = "the release job of the GPUI apps, which has to compare the version in every file and to need every gate (roadmap 1597); until then conformance/ci/request-tag.mjs refuses a tag for an app without a bundle.toml"
+
+[[retired]]
+id = "C08"
+commit = "3909849cf0"
+moved_to = "nothing: no app carries a copy of the publishing scripts any more; the check of what was published comes with the release job of the GPUI apps (roadmap 1597)"
+
+[[retired]]
+id = "C56"
+commit = "3909849cf0"
+moved_to = "the bundler of the GPUI apps, which sets the commit and the date of a build itself and checks that a built app shows them (roadmap 1597)"
+
+[[retired]]
 id = "C137"
 commit = "this branch (chore/remove-browser-tests, decision 938 of 2026-12-23)"
 moved_to = "nothing: no e2e spec or e2e kit is left to import"
@@ -500,12 +460,12 @@ moved_to = "nothing: warnings only and no CI line ran it; ADR 0019's limit list 
 [[retired]]
 id = "C03"
 commit = "8f044def2"
-moved_to = "the icons step of ci.yml's ui job (icons/tools, iso-family.test.mjs) checks that the artwork fills the canvas; the app icon hashes stay a review rule"
+moved_to = "icons/tools/iso-family.test.mjs checks that the artwork fills the canvas; run it by hand (`npm test -w icons`), because no CI job runs it since ci.yml's ui job is gone (roadmap 1706); the app icon hashes stay a review rule"
 
 [[retired]]
 id = "C04"
 commit = "8f044def2"
-moved_to = "conformance/release/macos-verify-bundle.sh verifies the .app, the DMG and the sidecars; nothing builds a bundle until the next release path (roadmap 1706)"
+moved_to = "the bundler of the GPUI apps, which has to check the seal of the .app and the DMG and start the programs inside (roadmap 1597); nothing builds a bundle until then"
 
 [[retired]]
 id = "C78"
@@ -592,20 +552,4 @@ id = "C174"
 reason = "Report-only until 2027-01-06 (decision 932 of 2026-12-23; the end date is the marker at `mode` in tools/paddock-dev/src/check/c174.rs, which the nightly files as a fix item when it passes): 62 findings in 30 files, each fixture moves to git_fixture::template or the check is deleted. A fn in test code (a tests folder, tests.rs, testutil*.rs or a cfg(test) item) with six or more git starts (Command::new(\"git\") or a git, run_git, git_ok, git_in, git_out call) that does not use paddock_testkit::git_fixture is a per-test repository builder (rule 102). No baseline file (ER-46); a baseline needs the user's approval. Positive control in the check and tests/it/check_c174.rs"
 owner = "ER-21 class: a fixture builds its git repository once per test (trial::world 17 gits, green::train_g_shape 14: 710 s of train n's Windows job; user decision 74; perf/slow-git-tests-fixture)"
 since = 2026-11-26
-approved = "user"
-
-[[not_gated]]
-id = "C07"
-apps = ["shell-demo", "workbench-demo"]
-reason = "the demos left CI with the move to GPUI (23 December 2026): no release workflow, nothing of them is tagged"
-owner = "ADR 0060 WP-6"
-since = 2026-12-23
-approved = "user"
-
-[[not_gated]]
-id = "C08"
-apps = ["shell-demo", "workbench-demo"]
-reason = "the demos left CI with the move to GPUI (23 December 2026): no release workflow, nothing of them is tagged"
-owner = "ADR 0060 WP-6"
-since = 2026-12-23
 approved = "user"

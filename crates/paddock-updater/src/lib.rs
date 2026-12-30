@@ -10,7 +10,8 @@
 //!   phases (rule 10, 11); nothing has a UI timeout (rule 12). Every change is an [`UpdateStatus`] on [`STATUS_EVENT`].
 //! - Downloads go through `paddock-download` (segmented, resumable, size-pinned when the release says, free disk space
 //!   checked first), then [`signature::verify_file`] checks the minisign signature against the key built into the app
-//!   and requires it to be made for the announced version. A refused signature deletes the file; nothing unsigned is
+//!   and requires it to be made for the announced version of this app ([`Product`]: the family's apps share the key).
+//!   A refused signature deletes the file; nothing unsigned is
 //!   installed. A build without a key is [`UpdatePhase::Unavailable`] ("Updates are not available in this build").
 //! - Installing happens when the app exits ([`Updater::install_at_exit`]) through an [`Installer`] (the adapter's is
 //!   `tauri-plugin-updater`, which verifies again), after [`ServiceHooks::before_install`]; at the first start of a new
@@ -23,6 +24,10 @@
 //!   [`Updater::install_on_quit`] refuse at the request.
 //! - [`About`]: the running version, build facts, legal documents served on request, and What's New for the running
 //!   version only ([`notes`]: never another release's notes).
+//!
+//! An app without Tauri says the same with [`Installs`] in [`Updater::new`] (it has to: the type has no "undeclared"), and
+//! [`updates::Updates`] runs the jobs for it: `start_check`, `start_download`, `cancel`, `updates::background` for the work at the
+//! start, and `at_exit` as the last thing before the app ends.
 //!
 //! The core is pure Rust with no Tauri dependency; the adapter is `paddock_updater::tauri` behind the `tauri` feature, the installer
 //! over `tauri-plugin-updater` behind `install`.
@@ -39,12 +44,17 @@
 pub mod about;
 pub mod error;
 pub mod install;
+#[cfg(test)]
+mod kept_log;
 pub mod manifest;
+#[cfg(windows)]
+mod native;
 pub mod notes;
 pub mod record;
 pub mod signature;
 pub mod state;
 pub mod updater;
+pub mod updates;
 
 pub use about::{About, AboutError, AboutInfo, LegalDocInfo};
 pub mod limits;
@@ -54,15 +64,19 @@ pub use install::{
     InstallScope, InstallerLock, SetupContract,
 };
 pub use manifest::{Manifest, Platform, Target};
+#[cfg(windows)]
+pub use native::{ShellElevator, is_administrator};
 pub use notes::{NotesGroup, ReleaseNotes, WhatsNew, WhatsNewDecision};
 pub use record::{Handoff, Record, RecordStore};
-pub use signature::UpdateKey;
+pub use signature::{Product, UpdateKey};
 pub use state::{Event, UpdateInfo, UpdatePhase};
 pub use updater::{
     CHECK_PHASE, CancelOutcome, Channel, ChannelInfo, ExitAction, INSTALLER_WAIT_BOUND,
-    INSTALLER_WAIT_SLICE, Installer, Package, PreferenceStore, Preferences, SIGNATURE_PHASE,
-    STATUS_EVENT, ServiceHooks, ServicesOutcome, Ticket, UpdateStatus, Updater, UpdaterConfig,
+    INSTALLER_WAIT_SLICE, Installer, Installs, Package, PreferenceStore, Preferences,
+    SIGNATURE_PHASE, STATUS_EVENT, ServiceHooks, ServicesOutcome, Ticket, UpdateStatus, Updater,
+    UpdaterConfig,
 };
+pub use updates::Updates;
 
 paddock_commands::command_table! {
     /// The updater's and About's commands (`paddock_updater::tauri::handler` serves them). Queries may come from any

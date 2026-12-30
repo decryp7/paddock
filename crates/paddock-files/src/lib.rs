@@ -26,7 +26,7 @@
 //! - [`open`]: reveal in the file manager, open with the default program, web addresses; command lines are pure functions per
 //!   OS, nothing that runs on open is opened, only http, https and mailto addresses are.
 //! - [`Files`] joins them, and `tauri` (feature) is the adapter the shell plugin installs: the commands below, the
-//!   [`WindowGrants`](tauri::WindowGrants) command argument for the app's own commands, and the drag-and-drop grants.
+//!   [`WindowGrants`] command argument for the app's own commands, and the drag-and-drop grants.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 // `CommandError` is the family's wire envelope (X28); it is returned only on the refusal path, never in a loop.
 #![allow(clippy::result_large_err)]
@@ -37,6 +37,7 @@ pub mod open;
 pub mod path;
 mod pick;
 pub mod recent;
+mod window;
 
 pub use files::{AppFolder, Editor, Files};
 pub use grants::{Access, GRANT_TTL, GrantSource, GrantedPath, MAX_GRANTS, PathGrants};
@@ -46,6 +47,7 @@ pub use pick::{
     Picker,
 };
 pub use recent::{ListSpec, RecentEntry, RecentList, RecentLists, Recents};
+pub use window::WindowGrants;
 
 /// The event every window gets when a recent list changed (a `RecentLists`).
 pub const RECENT_EVENT: &str = "paddock://files-recent";

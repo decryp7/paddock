@@ -133,28 +133,6 @@ cost = "fast"
 drift_marker = ["needs to be updated", "duplicate key", "cannot update the lock file"]
 
 [[generator]]
-id = "cargo-lock-shell-demo"
-what = "apps/shell-demo/src-tauri/Cargo.lock resolves with --locked (a manifest change, a duplicate key or a shared crate's new dependency leaves it stale)"
-check = ["sh", "-c", "cargo metadata --locked --format-version 1 >/dev/null"]
-regenerate = "cargo metadata --format-version 1 >/dev/null   # without --locked cargo rewrites Cargo.lock; commit it"
-cwd = "apps/shell-demo/src-tauri"
-paths = ["apps/shell-demo/src-tauri/Cargo.toml", "apps/shell-demo/src-tauri/**/Cargo.toml", "apps/shell-demo/src-tauri/Cargo.lock", "crates/**/Cargo.toml", "crates/Cargo.lock"]
-outputs = ["apps/shell-demo/src-tauri/Cargo.lock"]
-cost = "fast"
-drift_marker = ["needs to be updated", "duplicate key", "cannot update the lock file"]
-
-[[generator]]
-id = "cargo-lock-workbench-demo"
-what = "apps/workbench-demo/src-tauri/Cargo.lock resolves with --locked (a manifest change, a duplicate key or a shared crate's new dependency leaves it stale)"
-check = ["sh", "-c", "cargo metadata --locked --format-version 1 >/dev/null"]
-regenerate = "cargo metadata --format-version 1 >/dev/null   # without --locked cargo rewrites Cargo.lock; commit it"
-cwd = "apps/workbench-demo/src-tauri"
-paths = ["apps/workbench-demo/src-tauri/Cargo.toml", "apps/workbench-demo/src-tauri/**/Cargo.toml", "apps/workbench-demo/src-tauri/Cargo.lock", "crates/**/Cargo.toml", "crates/Cargo.lock"]
-outputs = ["apps/workbench-demo/src-tauri/Cargo.lock"]
-cost = "fast"
-drift_marker = ["needs to be updated", "duplicate key", "cannot update the lock file"]
-
-[[generator]]
 id = "npm-lock"
 what = "package-lock.json agrees with every workspace's package.json (npm ci would refuse it otherwise)"
 check = ["npm", "ci", "--dry-run", "--ignore-scripts"]
@@ -185,14 +163,12 @@ cost = "fast"
 
 [[generator]]
 id = "publish-dry-run"
-what = "the shared packages publish: versions, manifests and ui/dist agree (`./dev packages publish` without --publish)"
-check = ["./dev", "packages", "publish", "--skip-build", "--offline"]
-regenerate = "none: fix what it names (a version, a manifest), then `npm run build -w ui` if ui/dist is old"
-paths = ["crates/*/Cargo.toml", "crates/Cargo.lock", "ui/projects/paddock-ui/**", "ui/package.json", "tools/paddock-dev/src/packages/**", "crates/paddock-ci-config/**"]
+what = "the shared crates publish: the version of the next v* tag, the manifests and what each package holds (`./dev packages publish` without --publish)"
+check = ["./dev", "packages", "publish", "--offline"]
+regenerate = "none: fix what it names (a version, a manifest)"
+paths = ["crates/Cargo.toml", "crates/*/Cargo.toml", "crates/Cargo.lock", "tools/paddock-dev/src/packages/**", "crates/paddock-ci-config/**"]
 outputs = []
 cost = "heavy"
-needs = ["ui-dist"]
-requires = ["ui/dist/paddock-ui/package.json"]
 
 # ---- message catalogues -------------------------------------------------------------------------------------------------
 
@@ -319,30 +295,6 @@ cost = "heavy"
 drift_marker = ["test result: FAILED"]
 
 [[generator]]
-id = "ts-shell-demo"
-what = "The shell demo's command names and dialog contracts for the UI, generated from its tables"
-check = ["cargo", "test", "--test", "app"]
-build = ["cargo", "test", "--no-run", "--test", "app"]
-regenerate = "PADDOCK_WRITE_TS=1 cargo nextest run --test app   # in apps/shell-demo/src-tauri"
-cwd = "apps/shell-demo/src-tauri"
-paths = ["apps/shell-demo/src-tauri/**", "crates/paddock-commands/**", "crates/paddock-dialogs/**", "crates/paddock-shell/**"]
-outputs = ["ui/projects/shell-demo/src/app/generated/*.ts"]
-cost = "heavy"
-drift_marker = ["test result: FAILED"]
-
-[[generator]]
-id = "ts-workbench-demo"
-what = "The workbench demo's dialog contracts for the UI, generated from its table"
-check = ["cargo", "test", "--test", "app"]
-build = ["cargo", "test", "--no-run", "--test", "app"]
-regenerate = "PADDOCK_WRITE_TS=1 cargo nextest run --test app   # in apps/workbench-demo/src-tauri"
-cwd = "apps/workbench-demo/src-tauri"
-paths = ["apps/workbench-demo/src-tauri/**", "crates/paddock-commands/**", "crates/paddock-dialogs/**", "crates/paddock-shell/**"]
-outputs = ["ui/projects/workbench-demo/src/app/generated/*.ts"]
-cost = "heavy"
-drift_marker = ["test result: FAILED"]
-
-[[generator]]
 id = "ts-shared-crates"
 what = "the shared crates' TypeScript (ts-rs types, command names, dialog contracts, fixtures), command_names.rs and window-classes.toml, each written by its crate's `generated` test"
 check = ["cargo", "test", "--workspace", "--all-features", "--lib", "generated"]
@@ -367,7 +319,7 @@ cost = "heavy"
 id = "service-files"
 what = "the per-app service and installer files that paddock-service writes from an app's ServiceSpec (a systemd unit, a launchd plist, an installer hook)"
 manual = "each app's own tests write its files (they run in that app's workspace)"
-regenerate = "PADDOCK_WRITE_TS=1 cargo nextest run   # in the Cargo workspace that holds the file (apps/<app>, apps/<app>/app/src-tauri, apps/shell-demo/src-tauri): its tests rewrite every generated file they compare; use this, not a command an older file header names"
+regenerate = "PADDOCK_WRITE_TS=1 cargo nextest run   # in the Cargo workspace that holds the file (apps/<app>, apps/<app>/app/src-tauri): its tests rewrite every generated file they compare; use this, not a command an older file header names"
 paths = ["apps/**/src-tauri/linux/*.service", "apps/**/src-tauri/macos/*.plist", "apps/**/src-tauri/windows/installer-hooks.nsh", "crates/paddock-service/**"]
 outputs = ["apps/**/src-tauri/linux/*.service", "apps/**/src-tauri/macos/*.plist", "apps/**/src-tauri/windows/installer-hooks.nsh"]
 cost = "heavy"
@@ -408,7 +360,7 @@ requires = ["node_modules/.package-lock.json"]   # the modules are imported to c
 
 [[generator]]
 id = "app-doc-blocks"
-what = "the shared blocks between the `paddock:block` markers of each app's AGENTS.md, docs/releasing.md and docs/suite-lessons.md, with the mark of what they were copied from: from docs/rules.md and docs/blocks; a change to a rule leaves seven copies stale, and one edited by hand has the old mark. An app without shared blocks is named in docs/blocks/blocks.json, `appsWithoutBlocks`"
+what = "the shared blocks between the `paddock:block` markers of each app's AGENTS.md, docs/releasing.md and docs/suite-lessons.md, with the mark of what they were copied from: from docs/rules.md and docs/blocks; a change to a rule leaves seven copies stale, and one edited by hand has the old mark. An app without shared blocks would be named in docs/blocks/blocks.json, `appsWithoutBlocks`"
 check = ["./dev", "conformance", "sync", "--blocks-only"]
 regenerate = "./dev conformance sync --blocks-only --write   # never by hand"
 paths = ["docs/rules.md", "docs/blocks/*", "apps/*/AGENTS.md", "apps/*/docs/releasing.md", "apps/*/docs/suite-lessons.md", "apps/*/paddock.conformance.json", "tools/paddock-dev/src/check/sync/*", "tools/paddock-dev/src/check/jsre.rs", "docs/generators.toml"]
@@ -479,7 +431,6 @@ cwd = "tools/paddock-dev"
 golden = true
 paths = [
   "tools/paddock-dev/src/ci_build_jobs.rs",
-  "tools/paddock-dev/src/ci_build_env.rs",
   "tools/paddock-dev/src/ci_host/**",
   "tools/paddock-dev/tests/it/host_steps_golden.rs",
 ]

@@ -12,9 +12,6 @@
   "exports": {
     ".": "./src/index.mjs",
     "./commit-lint": "./src/commit-lint.mjs",
-    "./release/publish": "./release/publish.mjs",
-    "./release/latest-json": "./release/latest-json.mjs",
-    "./release/strip-keys": "./release/strip-keys.mjs",
     "./notices": "./src/notices/generate.mjs",
     "./sidecar": "./src/sidecar/sidecar.mjs"
   },

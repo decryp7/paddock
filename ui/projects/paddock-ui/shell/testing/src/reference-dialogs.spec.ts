@@ -1,7 +1,7 @@
 import { DEMO_DIALOGS } from '../../../../shell-demo/src/app/demo.contributions';
 import { DIALOG_BASE_COMMANDS, dialogBaseProviders } from '../../../../shell-demo/src/app/dialog-base';
-import { APP_COMMANDS } from '../../../../shell-demo/src/app/generated/app-commands';
-import { DIALOG_BASE } from '../../../../shell-demo/src/app/generated/dialog-contracts';
+import { APP_COMMANDS } from '../../../../shell-demo/src/app/app-commands';
+import { DIALOG_BASE } from '../../../../shell-demo/src/app/dialog-contracts';
 import { assertDialogBoots, dialogTableProblems } from './dialog-harness';
 import { dialogCommandsSeenJson, SHELL_COMMANDS, type DialogDef } from '@decryp7/paddock-ui/shell';
 import { CHANNELS_COMMANDS } from '@decryp7/paddock-ui/shell/channels';

@@ -570,3 +570,27 @@ fn an_apps_menu_action_without_a_window_runs_instead_of_reopening() {
     menu_without_window_with(plain.handle(), "pd.app.quit", None, &actions, |_| ());
     assert_eq!(*ran.lock().unwrap(), 1, "Quit is not the app's action");
 }
+
+/// What `problems` puts together, beyond what `manifest::check` finds alone: the dialog tables of the app beside the shell's, and the ids of
+/// the app's own services and sections.
+#[test]
+fn problems_holds_the_apps_parts_against_the_shell_and_the_manifest() {
+    assert_eq!(shell().problems(None), Vec::<String>::new());
+    let twice = shell()
+        .dialogs(&[&paddock_channels::DIALOGS])
+        .problems(None);
+    assert!(twice[0].contains("do not fit together"), "{twice:?}");
+    let manifest = r#"{"version":1,"commands":[],"keybindings":[],"menus":[],"pages":[],"statusItems":[],"notificationKinds":{},
+        "messages":{},"dialogs":{},"healthServices":["demo.index"],"settingsPages":[],"settingsForms":[]}"#;
+    let p = shell()
+        .health(vec![ServiceSpec::new("demo.engine", "the engine")])
+        .section(std::sync::Arc::new(paddock_settings::SettingsSection::new(
+            "demo.general",
+            "General",
+            paddock_settings::SectionOwner::App,
+        )))
+        .problems(Some(manifest));
+    for id in ["demo.index", "demo.engine", "demo.general"] {
+        assert!(p.iter().any(|x| x.contains(id)), "{id}: {p:?}");
+    }
+}

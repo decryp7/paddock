@@ -66,9 +66,6 @@ pub struct TestCacheArgs {
     /// (`run`, `lookup`, `record`, `forget`): a pass counts only under the same filter. `run` ANDs it with the packages left to run.
     #[arg(long)]
     filter: Option<String>,
-    /// `run`: the nextest configuration file, relative to the workspace (an app's own).
-    #[arg(long)]
-    nextest_config: Option<String>,
     /// The cargo build folder (default: the workspace's own `target`).
     #[arg(long)]
     build_dir: Option<String>,
@@ -662,11 +659,8 @@ fn nextest(
         if reused_any { "--no-tests=warn" } else { "--no-tests=fail" },
         "--workspace",
     ]);
-    if let Some(c) = &a.nextest_config {
-        cmd.args(["--config-file", c]);
-    }
     // The workspace's build flags from its contract (`nextestArgs`: every feature in `crates`), the ones CI's leg and run-test build with (ER-62).
-    let flags = crate::ci_run::contract::nextest_args(root, &a.workspace, false).map_err(|why| {
+    let flags = crate::ci_run::contract::nextest_args(root, &a.workspace).map_err(|why| {
         fail(format!(
             "::error::ci test-cache: the build flags of {} cannot be read: {why}. Next step: fix its paddock.ci.json `nextestArgs`.",
             a.workspace
