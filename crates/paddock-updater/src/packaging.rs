@@ -77,7 +77,6 @@ impl Packaging {
         if of_system && written.contains(['-', '+']) {
             return None;
         }
-        // conformance: dropped-error — the text is no version of ours, which is what `None` says
         semver::Version::parse(&written.replace('~', "-")).ok()
     }
 

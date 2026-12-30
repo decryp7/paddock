@@ -46,7 +46,10 @@ fn stand_in(log: &Path) -> std::io::Result<i32> {
         .open(log)?;
     // In one piece: another program may write at the same time.
     file.write_all(format!("{}\n", args.join(" ")).as_bytes())?;
-    let chosen = |what: &str| std::env::var(format!("PADDOCK_STUB_{what}")).ok();
+    let chosen = |what: &str| {
+        let text = std::env::var_os(format!("PADDOCK_STUB_{what}"));
+        text.map(|text| text.to_string_lossy().into_owned())
+    };
     let name = command.to_uppercase().replace('-', "_");
     if let Some(says) = chosen(&format!("SAY_{name}")) {
         println!("{says}");
