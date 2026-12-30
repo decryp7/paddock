@@ -255,3 +255,20 @@ fn the_keyboard_reaches_a_row_that_is_out_of_sight(cx: &mut TestAppContext) {
     assert!(app.page.shows("focus-ring"));
     assert!(bottom() <= list.bottom() + gpui::px(1.0), "{:?} {list:?}", bottom());
 }
+
+#[gpui::test]
+fn after_a_removal_the_keyboard_stands_on_the_next_message_never_on_remove_all(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    app.come();
+    for cause in ["a", "b", "c", "d"] {
+        app.post(message(cause).quiet());
+    }
+    // "Remove all" is the first, then the messages.
+    app.page.press("tab").press("tab").press("tab").press("enter");
+    assert_eq!(app.listed(), [4, 2, 1]);
+    app.page.press("enter");
+    assert_eq!(app.listed(), [4, 1]);
+    // The last one has nothing below it.
+    app.page.press("enter").press("enter");
+    assert!(app.listed().is_empty());
+}

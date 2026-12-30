@@ -61,7 +61,14 @@ impl List {
         )
     }
 
-    fn row(&self, place: usize, notice: &Notice, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn row(
+        &self,
+        place: usize,
+        notice: &Notice,
+        next: Option<NoticeId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let theme = *Theme::get(cx);
         let (c, space, text) = (theme.colors, theme.space, theme.text);
         let id = notice.id;
@@ -83,7 +90,12 @@ impl List {
             buttons.push(Button::new(name(slot.id()), Kind::Quiet, label).track_focus(&focus).on_click(act));
         }
         let remove = focus(name("remove"), window, cx);
-        let remove = cross(name("remove"), t("notice-list-remove"), &remove, window, cx).on_click(move |_, _, cx| {
+        // Without this the next Tab would lead to "Remove all".
+        let next = next.map(|id| own_focus(&SharedString::from(format!("list-remove-{}", id.0)).into(), window, cx));
+        let remove = cross(name("remove"), t("notice-list-remove"), &remove, window, cx).on_click(move |_, window, cx| {
+            if let Some(next) = &next {
+                next.focus(window, cx);
+            }
             cx.global::<Notices>().centre.dismiss("", id);
             settle(cx);
         });
@@ -170,7 +182,10 @@ impl Render for List {
         let rows: Vec<_> = all
             .iter()
             .enumerate()
-            .map(|(place, n)| self.row(place, n, window, cx).into_any_element())
+            .map(|(place, n)| {
+                let next = all.get(place + 1).or_else(|| all.get(place.checked_sub(1)?)).map(|n| n.id);
+                self.row(place, n, next, window, cx).into_any_element()
+            })
             .collect();
         let newest = all.iter().map(|n| n.id).max();
         let clear = newest.map(|newest| {
