@@ -106,7 +106,7 @@ mod tests {
 
     #[test]
     fn windows_are_built_with_the_feel_applied() {
-        let app = tauri::test::mock_app();
+        let app = crate::test_support::mock_app(tauri::test::mock_builder());
         let built = build(tauri::WebviewWindowBuilder::new(&app, "feel", tauri::WebviewUrl::default()));
         assert!(built.is_ok());
         // Release settings on a (mock) window are a no-op off Windows and never fail the build.

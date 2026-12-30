@@ -522,9 +522,7 @@ fn analyses_and_queries_are_analysis_jobs() {
 
 #[test]
 fn without_the_service_work_runs_directly_and_errors_convert() {
-    let app = tauri::test::mock_builder()
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .unwrap();
+    let app = crate::test_support::mock_app(tauri::test::mock_builder());
     let v: Result<u8, String> =
         tauri::async_runtime::block_on(run(app.handle(), JobSpec::new(JobKind::Export, "x"), Controls::default(), |_| {
             Ok(Done::new(4))

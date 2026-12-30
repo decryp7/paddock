@@ -1468,7 +1468,7 @@ pub(crate) mod tests {
     fn snapshots_saved_through_the_command_carry_the_windows_breadcrumbs() {
         let _g = crate::activity::test_capture();
         log::info!(target: super::super::SOURCE_CONTEXT, SourceContext = super::super::SOURCE_CONTEXT, Operation = "export.csv", Trigger = "menu", Window = "w-snap-crumbs", Title = "Export CSV"; "User export.csv via menu");
-        let app = tauri::test::mock_app();
+        let app = crate::test_support::mock_app(tauri::test::mock_builder());
         let png = base64::Engine::encode(
             &base64::engine::general_purpose::STANDARD,
             [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1],

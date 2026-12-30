@@ -580,9 +580,7 @@ mod tests {
         on_focus(app.handle(), "main");
         assert!(lock(&opened).is_some());
         // Without the centre, producers are not affected.
-        let bare = tauri::test::mock_builder()
-            .build(tauri::test::mock_context(tauri::test::noop_assets()))
-            .unwrap();
+        let bare = crate::test_support::mock_app(tauri::test::mock_builder());
         assert!(post(bare.handle(), Some("main"), failed(), None).is_none());
         on_focus(bare.handle(), "main");
         forget_window(bare.handle(), "main");

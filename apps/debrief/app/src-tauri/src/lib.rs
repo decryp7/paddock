@@ -1401,32 +1401,37 @@ pub(crate) mod test_support {
         );
     }
 
+    /// Every mock app of the tests is made here: it gets Debrief's folders below a new one of its own. An app that is made without
+    /// this has none ([`app_dirs::resolve`] answers with an error).
+    pub fn mock_app(builder: tauri::Builder<MockRuntime>) -> tauri::App<MockRuntime> {
+        let app = builder.build(mock_context(noop_assets())).unwrap();
+        app.manage(app_dirs::TestRoot(process_scratch_dir("test-app")));
+        app
+    }
+
     /// An app like the real one (managed state, window events), without windows.
     pub fn test_app(profile_dir: Option<PathBuf>) -> tauri::App<MockRuntime> {
-        let app = mock_builder()
-            .on_window_event(window_manager::on_window_event)
-            .build(mock_context(noop_assets()))
-            .unwrap();
+        let app = mock_app(mock_builder().on_window_event(window_manager::on_window_event));
         manage(app, profile_dir)
     }
 
     /// Like [`test_app`], with the real command handler (for IPC routing tests).
     pub fn test_app_with_commands(profile_dir: Option<PathBuf>) -> tauri::App<MockRuntime> {
-        let app = mock_builder()
-            .on_window_event(window_manager::on_window_event)
-            .invoke_handler(commands::guard(activity::logged(handler!())))
-            .build(mock_context(noop_assets()))
-            .unwrap();
+        let app = mock_app(
+            mock_builder()
+                .on_window_event(window_manager::on_window_event)
+                .invoke_handler(commands::guard(activity::logged(handler!()))),
+        );
         manage(app, profile_dir)
     }
 
     /// Like [`test_app_with_commands`], in safe mode (no plugins).
     pub fn test_app_safe_mode() -> tauri::App<MockRuntime> {
-        let app = mock_builder()
-            .on_window_event(window_manager::on_window_event)
-            .invoke_handler(commands::guard(activity::logged(handler!())))
-            .build(mock_context(noop_assets()))
-            .unwrap();
+        let app = mock_app(
+            mock_builder()
+                .on_window_event(window_manager::on_window_event)
+                .invoke_handler(commands::guard(activity::logged(handler!()))),
+        );
         manage_in(app, None, true)
     }
 
