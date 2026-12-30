@@ -59,7 +59,7 @@ repository (`decryp7/paddock`, Settings > Actions > Secrets), and `dyno-release.
 | --- | --- | --- |
 | `PADDOCK_TAURI_SIGNING_PRIVATE_KEY` | `TAURI_SIGNING_PRIVATE_KEY` | the family private key |
 | `PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | its password |
-| `PADDOCK_TAURI_UPDATER_PUBKEY` | `TAURI_UPDATER_PUBKEY` | the matching public key |
+| `PADDOCK_TAURI_UPDATER_PUBKEY` | `PADDOCK_UPDATE_PUBKEY` | the matching public key |
 | `RELEASE_TOKEN` | `RELEASE_TOKEN` | a Gitea access token with `write:repository`, used to publish the release. It is a **user-level secret of `decryp7`** (Settings > Actions > Secrets of the user), not a repository secret, so it does not appear in the paddock repository's secret list (`GET /api/v1/repos/decryp7/paddock/actions/secrets`) |
 | `APPLE_SIGNING_IDENTITY` | `APPLE_SIGNING_IDENTITY` | only once there is a Developer ID; empty means ad-hoc |
 
@@ -182,18 +182,18 @@ against a minisign signature made with the family update key (security review of
   triple>`; the signature's trusted comment carries that name, and the helper accepts only its own version and architecture. The
   signature is bundled as `Contents/Resources/dyno-helper.minisig`; the hash it covers goes to `binaries/dyno-helper.sha256`.
 - `scripts/check-bundle.sh` fails the build when the helper in the .app is not the file that was signed, and fails a tag build (or
-  a build with `TAURI_UPDATER_PUBKEY` set) whose helper is unsigned. Pull-request and dev builds only warn.
+  a build with `PADDOCK_UPDATE_PUBKEY` set) whose helper is unsigned. Pull-request and dev builds only warn.
 
 Testing without the family key: make a throwaway pair and build with it.
 
 ```sh
 cargo tauri signer generate -w /tmp/throwaway.key -p ""           # prints the public key; keep both out of the repository
 export TAURI_SIGNING_PRIVATE_KEY="$(cat /tmp/throwaway.key)" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
-export TAURI_UPDATER_PUBKEY="$(cat /tmp/throwaway.key.pub)"        # compiled into the helper by the same build
+export PADDOCK_UPDATE_PUBKEY="$(cat /tmp/throwaway.key.pub)"        # compiled into the helper by the same build
 node apps/dyno/app/src-tauri/scripts/sidecar.mjs && (cd apps/dyno/app && npx tauri build -- --profile dist)
 ```
 
-The key must be the same for the signature and for the build that compiles `TAURI_UPDATER_PUBKEY` in, or the install says the
+The key must be the same for the signature and for the build that compiles `PADDOCK_UPDATE_PUBKEY` in, or the install says the
 helper does not match its signature. Unit tests use the fixtures in `crates/dyno-helper-service/tests/fixtures/` (a throwaway key).
 
 <!-- paddock:block releasing rev=b41eea16 -->

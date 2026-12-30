@@ -67,7 +67,7 @@ pub const RELEASES_PAGE: &str = "https://dev.decryptology.net/decryp7/paddock/re
 /// The feed the updater reads.
 pub const UPDATE_FEED: &str = "https://dev.decryptology.net/decryp7/paddock/releases/download/dyno-latest/latest.json";
 /// The key that an update must be signed with. A build without it can't update itself, and says so.
-pub const UPDATE_KEY: Option<&str> = option_env!("TAURI_UPDATER_PUBKEY");
+pub const UPDATE_KEY: Option<&str> = option_env!("PADDOCK_UPDATE_PUBKEY");
 /// What changed in each version.
 pub const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 
