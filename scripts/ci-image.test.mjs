@@ -103,7 +103,7 @@ describe('the workflow and ci.yml', () => {
   test('ci.yml runs every Linux job in the image named by VERSION, the job of the kit in version 4, and in no other', () => {
     const found = (text) => [...text.matchAll(/dev\.decryptology\.net\/decryp7\/[\w-]+:[\w.-]+/g)].map((m) => m[0]);
     const kit = ci.match(/^ {2}kit:\n(?: {4,}.*\n| {2}#.*\n|\n)*/m)?.[0] ?? '';
-    assert.deepEqual(found(kit), ['dev.decryptology.net/decryp7/paddock-ci:v4']);
+    assert.deepEqual(found(kit), [image.replace(/\d+$/, '4')]);
     const refs = found(ci.replace(kit, ''));
     assert.ok(refs.length >= 6, `${refs.length} image references`);
     for (const r of refs) assert.equal(r, image);
