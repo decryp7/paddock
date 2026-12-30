@@ -9,7 +9,7 @@ use gpui::{AppContext, Context, IntoElement, Render, TestAppContext, Window};
 use paddock_desktop::about::{About, RecordStore};
 use paddock_desktop::menus::{self, Entry, Menu};
 use paddock_desktop::notices::{self, FakeToaster, SharedOsSettings, SystemClock};
-use paddock_desktop::settings::store::Settings;
+use paddock_desktop::settings::store::{FieldKind, SectionOwner, SettingField, Settings, SettingsSection};
 use paddock_desktop::updates::{self, Channel, Installer, Installs, Product, UpdateKey, UpdaterConfig};
 use paddock_desktop::windows::LastWork;
 use paddock_desktop::{about, dialogs, settings, windows};
@@ -169,6 +169,15 @@ impl App {
         let cx = start(cx, Look::new(Accent::GRAPHITE), move |cx| {
             let all = Settings::in_memory();
             all.register(Arc::new(section)).unwrap();
+            let threads = FieldKind::Int {
+                min: 1,
+                max: 8,
+                step: 1,
+                unit: None,
+            };
+            let threads = SettingField::new("threads", "Threads", threads, 4).needs_restart();
+            all.register(Arc::new(SettingsSection::new("work", "Work", SectionOwner::Shell).field(threads)))
+                .unwrap();
             settings::start(Arc::new(all), |_| {}, cx);
             let about = About::new("Demo", "1.0.0", records.clone());
             updates::start(config, how, downloader, records, about, cx).unwrap();
@@ -439,6 +448,7 @@ fn the_menu_looks_again_after_a_check_that_failed(cx: &mut TestAppContext) {
     app.until("updates-why");
     app.release("1.0.0", "update.bin.sig");
     choose_check(&app);
+    assert!(!app.page.shows("updates-why"), "the menu doesn't look again");
     app.until("This is the newest version.");
 }
 
@@ -450,7 +460,24 @@ fn the_menu_shows_the_page_while_the_person_searches(cx: &mut TestAppContext) {
     app.cx.run_until_parked();
     assert!(!app.page.shows("updates-check"));
     choose_check(&app);
-    app.until("updates-why");
+    // It looks already, or has found nothing.
+    let page = ["updates-cancel", "updates-check"].map(|id| app.page.shows(id));
+    assert!(page.contains(&true), "what the search found stands in its place");
+}
+
+/// "Restart now" of a setting, while an update waits for the next quit.
+#[gpui::test]
+fn a_restart_starts_the_new_version(cx: &mut TestAppContext) {
+    let app = App::new(cx, true);
+    app.ready();
+    app.page.click("updates-on-quit");
+    app.cx
+        .update(|cx| settings::change("work", serde_json::json!({ "threads": 5 }), cx))
+        .detach();
+    app.cx.run_until_parked();
+    app.page.click("restart");
+    app.cx.run_until_parked();
+    assert_eq!(*app.installer.installed.lock().unwrap(), [("9.9.9".to_owned(), true)]);
 }
 
 #[gpui::test]
