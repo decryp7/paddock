@@ -14,8 +14,6 @@ members = [
     "app/src-tauri",
 ]
 resolver = "2"
-# vendor/: patched copies of third-party crates (vendor/PATCHES.md), not members.
-exclude = ["vendor"]
 
 # Shared by every member: `edition.workspace = true` etc.
 [workspace.package]
@@ -57,7 +55,7 @@ debug = "line-tables-only"
 [profile.dev.package.dyno-app]
 opt-level = 1
 
-# Shipped builds (`cargo build --profile dist`, `tauri build -- --profile dist`).
+# Shipped builds (`cargo build --profile dist`).
 [profile.dist]
 inherits = "release"
 lto = "thin"
@@ -71,7 +69,3 @@ missing_docs = "warn"
 [workspace.lints.clippy]
 unwrap_used = "warn"
 expect_used = "warn"
-
-# tray-icon with a GUID provider (vendor/PATCHES.md, ADR 0028): Windows keeps each tray icon's place by GUID.
-[patch.crates-io]
-tray-icon = { path = "vendor/tray-icon" }

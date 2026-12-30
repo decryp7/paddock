@@ -36,14 +36,10 @@ allow = [
 ]
 
 [bans]
-# Duplicate versions are reported, not fatal: most come from the Tauri stack (wry, tao, gtk-rs on Linux), which pins
-# older releases. Look at a new duplicate in the change that introduces it.
+# Duplicate versions are reported, not fatal. Look at a new duplicate in the change that introduces it.
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
-# Exactly one tray-icon: the vendored, patched copy (vendor/PATCHES.md) replaces Tauri's through [patch.crates-io]; a second
-# version in the graph would mean the patch no longer applies and the tray GUIDs silently stop working.
-deny = [{ crate = "tray-icon", deny-multiple-versions = true }]
 
 [sources]
 unknown-registry = "deny"

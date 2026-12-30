@@ -23,12 +23,12 @@
   },
   {
    "file": "apps/debrief/app/src-tauri/src/lib.rs",
-   "line": 1266,
+   "line": 1308,
    "hash": "5e357144c042ec53"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/live.rs",
-   "line": 821,
+   "line": 826,
    "hash": "7013f0dc80f4f11f"
   },
   {
@@ -103,57 +103,57 @@
   },
   {
    "file": "apps/dyno/app/src-tauri/src/link/tests.rs",
-   "line": 1192,
+   "line": 1194,
    "hash": "3b1612fbbdd37813"
   },
   {
    "file": "apps/dyno/app/src-tauri/src/login.rs",
-   "line": 932,
+   "line": 1021,
    "hash": "639ad5f59fc6dc37"
   },
   {
    "file": "apps/dyno/app/src-tauri/src/login.rs",
-   "line": 968,
+   "line": 1057,
    "hash": "6c10e5ec03463c29"
   },
   {
    "file": "apps/dyno/app/src-tauri/src/login.rs",
-   "line": 980,
+   "line": 1069,
    "hash": "e002dc78fbb02d39"
   },
   {
    "file": "apps/dyno/app/src-tauri/src/login.rs",
-   "line": 992,
+   "line": 1081,
    "hash": "6c10e5ec03463c29"
   },
   {
    "file": "apps/dyno/app/src-tauri/src/login.rs",
-   "line": 1017,
+   "line": 1106,
    "hash": "6c10e5ec03463c29"
   },
   {
    "file": "apps/dyno/app/src-tauri/src/login.rs",
-   "line": 1042,
+   "line": 1131,
    "hash": "6c10e5ec03463c29"
   },
   {
    "file": "apps/dyno/app/src-tauri/src/login.rs",
-   "line": 1091,
+   "line": 1180,
    "hash": "d7f7492e0436472b"
   },
   {
    "file": "apps/dyno/app/src-tauri/src/login.rs",
-   "line": 1750,
+   "line": 1848,
    "hash": "9e7f282e8bebacb7"
   },
   {
    "file": "apps/dyno/app/src-tauri/src/login.rs",
-   "line": 2009,
+   "line": 2104,
    "hash": "3dadf225ff466825"
   },
   {
    "file": "apps/dyno/app/src-tauri/src/login.rs",
-   "line": 2028,
+   "line": 2123,
    "hash": "3dadf225ff466825"
   },
   {
@@ -165,21 +165,6 @@
    "file": "apps/dyno/app/src-tauri/src/service_ops.rs",
    "line": 174,
    "hash": "6c10e5ec03463c29"
-  },
-  {
-   "file": "apps/dyno/app/src-tauri/tests/shell.rs",
-   "line": 540,
-   "hash": "5d151640414272a4"
-  },
-  {
-   "file": "apps/dyno/app/src-tauri/tests/shell.rs",
-   "line": 547,
-   "hash": "b27201b7619c5bd4"
-  },
-  {
-   "file": "apps/dyno/app/src-tauri/tests/shell.rs",
-   "line": 624,
-   "hash": "94f4d2aafad68dfd"
   },
   {
    "file": "apps/dyno/app/src/app/features/settings/tool-card.spec.ts",
@@ -368,7 +353,7 @@
   },
   {
    "file": "apps/pitcrew/crates/pitcrew-service/tests/supervision.rs",
-   "line": 181,
+   "line": 184,
    "hash": "082ea6dc96b24c63"
   },
   {
@@ -388,7 +373,7 @@
   },
   {
    "file": "apps/spotter/crates/spotter-render/src/launch.rs",
-   "line": 821,
+   "line": 881,
    "hash": "96b36236ccb611ba"
   }
  ]

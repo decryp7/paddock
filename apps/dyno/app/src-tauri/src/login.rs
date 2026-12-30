@@ -666,7 +666,7 @@ pub use mac::{migrate_legacy_login_at_start, SmService};
 #[cfg(target_os = "macos")]
 mod mac {
     //! The bundled launch agent through the shared service manager: `Contents/Library/LaunchAgents/net.decryptology.dyno.agent.plist`
-    //! in the bundle (`bundle.macOS.files` in tauri.macos.conf.json) with `BundleProgram` pointing at the bundled agent, registered
+    //! in the bundle (the bundler puts it there) with `BundleProgram` pointing at the bundled agent, registered
     //! with `SMAppService` by `paddock_service::backend::LaunchdBundled`. Registration, the re-registration after an update,
     //! stop and resume are `paddock_service::Manager`'s; this file names Dyno's service and maps the results to Dyno's messages.
 

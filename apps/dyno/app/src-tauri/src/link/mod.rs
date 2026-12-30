@@ -1,5 +1,5 @@
 //! The link to the agent (ADR 0002, ADR 0025): finds the running agent, starts one when there is none, keeps one `paddock-ipc`
-//! connection, forwards the webview's requests and fans the agent's pushes out to a [`Sink`].
+//! connection, forwards the windows' requests and fans the agent's pushes out to a [`Sink`].
 //!
 //! The supervision is a pure state machine ([`machine::Supervisor`]) with one owner thread ([`driver`], the generic
 //! mechanism in [`crate::supervise`]): the phase says what the link waits for, every answer from the world carries the number

@@ -1,9 +1,9 @@
-// Builds dyno-agent, the dyno command (crate dyno-cli) and the benchmark runner dyno-bench (ADR 0030) and puts them where Tauri's `externalBin` expects them:
-// app/src-tauri/binaries/<name>-<target triple>[.exe]. Run by `beforeBuildCommand` / `beforeDevCommand`
-// (tauri.conf.json); `--dev` builds the debug profile. Honours CARGO_TARGET_DIR, a build.target-dir in the cargo configuration (CI's .cargo/ci.toml) and TAURI_ENV_TARGET_TRIPLE.
+// Builds dyno-agent, the dyno command (crate dyno-cli) and the benchmark runner dyno-bench (ADR 0030) and puts them where a bundler takes them:
+// app/src-tauri/binaries/<name>-<target triple>[.exe]. Nothing runs it since
+// the web window went; the bundler of the GPUI apps does (roadmap 1597). `--dev` builds the debug profile. Honours CARGO_TARGET_DIR, a build.target-dir in the cargo configuration (CI's .cargo/ci.toml) and TAURI_ENV_TARGET_TRIPLE.
 //
-// This hook never signs and never needs the updater key (ADR 0085 amendment 0085-2026-11-12, item 11: the key is stripped before npm and
-// this hook). On macOS the release's own step (sign-helper.mjs) built, sealed and signed the helper
+// This script never signs and never needs the updater key (ADR 0085 amendment 0085-2026-11-12, item 11: the key is stripped before npm and
+// this script). On macOS the release's own step (sign-helper.mjs) built, sealed and signed the helper
 // first: this script keeps those bytes. Without them it leaves empty signature files, and on a tag it fails naming that step.
 import { buildSidecars, context, helperSigned, isRelease, writeUnsigned } from './sidecar-lib.mjs';
 

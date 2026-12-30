@@ -1,6 +1,6 @@
 //! The tray popup's values (family ADR 0035 §5): what the app builds from the agent's live push, the agent's answers for
 //! the slow kinds and the connection, and when it sends them to the popup. Pure: time, visibility and the zone are
-//! arguments; [`crate::shell`] owns the threads and the Tauri event.
+//! arguments; [`crate::shell`] owns the threads and hands the values to the window.
 //!
 //! - The live kinds (CPU and memory, network, top apps) are built here from the live push.
 //! - The slow kinds (alarms, disk space, last issue, pinned counters) are the agent's `PopoverValues` answers,

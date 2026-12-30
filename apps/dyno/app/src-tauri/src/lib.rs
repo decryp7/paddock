@@ -104,7 +104,7 @@ mod tests {
     fn about_lists_the_third_party_notices_with_known_dependencies() {
         let (id, title, text) = LEGAL[0];
         assert_eq!((id, title), ("notices", "Third-party notices"));
-        for known in ["- tauri ", "- serde ", "- echarts ", "- rxjs "] {
+        for known in ["- objc2 ", "- serde ", "- echarts ", "- rxjs "] {
             assert!(text.contains(known), "the notices do not list `{}`", known.trim());
         }
         assert!(

@@ -8,7 +8,7 @@
 
 use sha2::{Digest, Sha256};
 
-/// The reverse-DNS prefix that makes the names unique to Dyno (the bundle identifier in `tauri.conf.json`).
+/// The reverse-DNS prefix that makes the names unique to Dyno (the bundle identifier, [`crate::IDENTIFIER`]).
 const NAMESPACE: &str = "net.decryptology.dyno";
 
 /// The macOS autosave name of an item, e.g. `net.decryptology.dyno.menubar.cpu-1`.

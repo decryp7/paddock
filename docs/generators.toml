@@ -272,18 +272,6 @@ cost = "heavy"
 drift_marker = ["test result: FAILED"]
 
 [[generator]]
-id = "ts-dyno-shell"
-what = "Dyno's command names and dialog contracts for the UI, generated from its command and dialog tables"
-check = ["cargo", "test", "--test", "shell"]
-build = ["cargo", "test", "--no-run", "--test", "shell"]
-regenerate = "PADDOCK_WRITE_TS=1 cargo nextest run --test shell   # in apps/dyno/app/src-tauri"
-cwd = "apps/dyno/app/src-tauri"
-paths = ["apps/dyno/app/src-tauri/**", "apps/dyno/crates/**/*.rs", "crates/paddock-commands/**", "crates/paddock-dialogs/**", "crates/paddock-shell/**"]
-outputs = ["apps/dyno/app/src/app/generated/*.ts"]
-cost = "heavy"
-drift_marker = ["test result: FAILED"]
-
-[[generator]]
 id = "ts-shared-crates"
 what = "the shared crates' TypeScript (ts-rs types, command names, dialog contracts, fixtures), command_names.rs and window-classes.toml, each written by its crate's `generated` test"
 check = ["cargo", "test", "--workspace", "--all-features", "--lib", "generated"]

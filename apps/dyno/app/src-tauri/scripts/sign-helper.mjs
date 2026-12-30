@@ -4,13 +4,13 @@
 //   node sign-helper.mjs build   builds the helper (the same build sidecar.mjs does) and seals it ad hoc; no key in the environment
 //   node sign-helper.mjs sign    signs those bytes with the key: the key is taken out of this process's environment at once and given to
 //                                the one child that needs it (`tauri signer sign`); rustc and every other child run without it
-// sidecar.mjs, in Tauri's beforeBuildCommand, never signs and never needs the key (ADR 0085 amendment 0085-2026-11-12, item 11): it uses
-// the helper this step left, or on a tag fails naming this step. Tauri re-signs every sidecar ad hoc (`codesign --force -s <identity>`; with the
+// sidecar.mjs, before the bundle, never signs and never needs the key (ADR 0085 amendment 0085-2026-11-12, item 11): it uses
+// the helper this step left, or on a tag fails naming this step. Tauri re-signed every sidecar ad hoc (`codesign --force -s <identity>`; with the
 // hardened runtime only for a real Apple identity), so the helper is sealed here the same way first. Measured 2026-11-04 and again in
 // conformance/test/dyno-helper-sign.test.mjs: an ad-hoc `codesign --force -s -` of an ad-hoc signed dyno-helper under another file name leaves the
-// bytes identical (the identifier comes from the embedded Info.plist), so Tauri ships the bytes signed here. With a Developer ID the bytes
+// bytes identical (the identifier comes from the embedded Info.plist), so Tauri shipped the bytes signed here, and a new bundler must too. With a Developer ID the bytes
 // would change: the release has to compare them (the check comes back with the bundler, roadmap 1597) and to sign after the bundle instead.
-// Outputs: binaries/dyno-helper.minisig (bundled into Contents/Resources by tauri.macos.conf.json) and binaries/dyno-helper.sha256, the
+// Outputs: binaries/dyno-helper.minisig (it belongs into the bundle's Contents/Resources) and binaries/dyno-helper.sha256, the
 // hash it covers, which the release has to compare with the helper inside the built .app. Without a key off a tag (forks, pull
 // requests, dev) both files are empty; on a tag a missing key is an error.
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
