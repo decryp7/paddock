@@ -40,8 +40,6 @@ impl Seen {
 fn program(cx: &TestAppContext, seen: &Seen, task: impl Fn(&mut App) -> Task<Result<()>> + 'static, must_end: bool) -> TestAppContext {
     let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
     let seen = seen.clone();
-    // Else a wait of the system's end is over after a random number of steps.
-    cx.executor().set_block_on_ticks(100_000..=100_000);
     cx.clone().update(|cx| {
         windows::before_end("the agent", cx, move |cx| {
             seen.note("work");

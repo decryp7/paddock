@@ -5,7 +5,7 @@ use crate::Page;
 use crate::app::{DARK, SPEC, begin};
 use gpui::test_support::start;
 use gpui::theme::{Accent, Look};
-use gpui::{AppContext, Context, IntoElement, Render, Task, TestAppContext, Window};
+use gpui::{AppContext, Context, IntoElement, Render, TestAppContext, Window};
 use paddock_desktop::about::{About, RecordStore};
 use paddock_desktop::menus::{self, Entry, Menu};
 use paddock_desktop::notices::{self, FakeToaster, SharedOsSettings, SystemClock};
@@ -371,22 +371,27 @@ fn choose_check(app: &App) {
     app.cx.run_until_parked();
 }
 
-/// The Dock's "Quit", or the end of the session: nobody goes through `windows::quit`. macOS waits for that, the others don't. And no update
-/// replaces the files of an agent that said it can't end.
+/// The Dock's "Quit", or the end of the session: nobody goes through `windows::quit`. macOS waits for that, the others don't. Work that takes
+/// longer than storing may, and ends within its own limit, keeps no update away. An agent that said it can't end does.
 #[gpui::test]
 fn an_update_for_the_next_quit_is_installed_when_the_system_quits(cx: &mut TestAppContext) {
-    for fails in [false, true] {
+    for (fails, takes) in [(false, 0), (false, 3), (false, 6), (true, 0)] {
         let app = App::new(cx, true);
         app.ready();
         app.page.click("updates-on-quit");
-        app.cx.executor().set_block_on_ticks(100_000..=100_000);
         app.cx.update(|cx| {
-            windows::before_end("the agent", cx, move |_| LastWork {
+            windows::before_end("the agent", cx, move |cx| LastWork {
                 limit: Duration::from_secs(5),
-                task: Task::ready(if fails {
-                    Err(std::io::Error::other("it is busy").into())
-                } else {
-                    Ok(())
+                task: cx.background_spawn({
+                    let time = cx.background_executor().timer(Duration::from_secs(takes));
+                    async move {
+                        time.await;
+                        if fails {
+                            Err(std::io::Error::other("it is busy").into())
+                        } else {
+                            Ok(())
+                        }
+                    }
                 }),
                 must_end: true,
                 if_stays: None,
@@ -394,7 +399,11 @@ fn an_update_for_the_next_quit_is_installed_when_the_system_quits(cx: &mut TestA
         });
         app.cx.quit();
         let installed = app.installer.installed.lock().unwrap().len();
-        assert_eq!(installed, usize::from(cfg!(target_os = "macos") && !fails), "fails: {fails}");
+        assert_eq!(
+            installed,
+            usize::from(cfg!(target_os = "macos") && !fails && takes < 5),
+            "fails: {fails}, takes {takes} s"
+        );
     }
 }
 

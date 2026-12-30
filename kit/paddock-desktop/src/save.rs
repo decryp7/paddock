@@ -340,7 +340,6 @@ mod tests {
         #[gpui::test]
         fn the_system_waits_for_a_file_that_is_being_written(cx: &mut gpui::TestAppContext) {
             let cx = gpui::test_support::start(cx, gpui::theme::Look::new(gpui::theme::Accent::GRAPHITE), |_| {});
-            cx.executor().set_block_on_ticks(100_000..=100_000);
             let there = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let ((writing, written), tell) = (oneshot::channel::<()>(), there.clone());
             let writes = cx.executor().spawn(async move {

@@ -14,7 +14,10 @@ use futures::future::Shared;
 use futures::{FutureExt, StreamExt};
 use gpui::text::t;
 use gpui::theme::{Contrast, Density, Look, Scheme, Theme, apply};
-use gpui::{AnyView, App, AppContext, Context, Entity, Global, Render, SharedString, Size, Task, Window, WindowBounds, px, size};
+use gpui::{
+    AnyView, AnyWindowHandle, App, AppContext, Context, Entity, Global, Render, SharedString, Size, Task, WeakEntity, Window, WindowBounds,
+    px, size,
+};
 use paddock_settings::shell::APPEARANCE;
 use paddock_settings::{ChangeSink, SetResult, Settings, SettingsChanged, SettingsError, SettingsOverview, SettingsSection};
 use serde_json::{Value, json};
@@ -135,10 +138,9 @@ pub fn change(section: &str, values: Value, cx: &mut App) -> Task<Result<SetResu
 /// The end of the changes that were made until now. What stands in a field and isn't taken over yet is one of them; a wrong value isn't
 /// stored, as when the person leaves the field.
 pub(crate) fn settled(cx: &mut App) -> Shared<Task<()>> {
-    if let Some(window) = crate::windows::get("settings", cx)
-        && let Err(e) = window.update(cx, window::View::take_over)
-    {
-        log::debug!("the settings closed just now, and have stored what was typed: {e}");
+    if let Some((window, view)) = cx.try_global::<Shown>().map(|s| (s.0, s.1.clone())) {
+        // A window that is closed has stored what was typed.
+        let _ = window.update(cx, |_, window, cx| view.update(cx, |view, cx| view.take_over(window, cx)));
     }
     let last = cx.try_global::<Started>().map(|s| s.last.borrow().clone());
     last.unwrap_or_else(|| Task::ready(()).shared())
@@ -169,10 +171,22 @@ pub trait Part: Render {
     fn finish(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<Task<bool>> {
         None
     }
+
+    /// Stores what is typed, and asks nobody. It is called whenever the program stores before its end, also after its last work, when
+    /// [`Part::finish`] isn't asked any more. What isn't valid, or was given up, isn't stored.
+    fn take_over(&mut self, _: &mut Window, _: &mut Context<Self>) {}
 }
 
-type Finish = Box<dyn Fn(&mut Window, &mut App) -> Option<Task<bool>>>;
-type Open = dyn Fn(&mut Window, &mut App) -> (AnyView, Finish);
+type Call<T> = Box<dyn Fn(&mut Window, &mut App) -> T>;
+
+/// A [`Part`] that the person has seen.
+struct OpenPart {
+    view: AnyView,
+    finish: Call<Option<Task<bool>>>,
+    take_over: Call<()>,
+}
+
+type Open = dyn Fn(&mut Window, &mut App) -> OpenPart;
 
 /// A [`Part`] of the program, of any type.
 struct AddedPart {
@@ -199,15 +213,21 @@ pub fn add_part<V: Part>(
         words: words.into(),
         open: Box::new(move |window, cx| {
             let part = open(window, cx);
-            let view = part.clone().into();
-            (
-                view,
-                Box::new(move |window, cx| part.update(cx, |part, cx| part.finish(window, cx))),
-            )
+            let typed = part.clone();
+            OpenPart {
+                view: part.clone().into(),
+                finish: Box::new(move |window, cx| part.update(cx, |part, cx| part.finish(window, cx))),
+                take_over: Box::new(move |window, cx| typed.update(cx, |part, cx| part.take_over(window, cx))),
+            }
         }),
     };
     cx.default_global::<Parts>().0.push(Rc::new(part));
 }
+
+/// The window with the settings, open or closed since.
+struct Shown(AnyWindowHandle, WeakEntity<window::View>);
+
+impl Global for Shown {}
 
 /// Shows the window with the settings.
 pub fn show(cx: &mut App) -> Showing {
@@ -218,7 +238,9 @@ pub fn show(cx: &mut App) -> Showing {
     };
     windows::show("settings", options, cx, |window, cx| {
         window.set_window_title(&t("settings-title"));
-        cx.new(|cx| window::View::new(window, cx))
+        let view = cx.new(|cx| window::View::new(window, cx));
+        cx.set_global(Shown(window.window_handle(), view.downgrade()));
+        view
     })
 }
 

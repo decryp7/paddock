@@ -13,7 +13,7 @@ use futures::{FutureExt, channel::oneshot};
 use gpui::{App, AsyncApp, QuitMode, Result, SharedString, Task};
 use paddock_updater::ExitAction;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// So long the system's end is held up for what is being stored. Windows ends a program after five seconds, whatever it is doing.
 const LITTLE: Duration = Duration::from_secs(2);
@@ -183,8 +183,9 @@ fn ending(cx: &mut App) -> &mut Ending {
 /// Work that must end before the program does. It runs with and without a window, after the last question that can keep the program open and
 /// before an update is installed or the program starts again. Ends that join run it once; after one that stayed it runs again. The program can
 /// still stay after the work, when something of the person's can't be stored: see [`LastWork::if_stays`]. The windows work meanwhile: a typed
-/// setting is stored after the work too, but [`crate::windows::before_close`] and [`crate::settings::Part::finish`] aren't asked again. A work of
-/// the same name takes the place of the one before.
+/// setting is stored after the work too, but a [`crate::settings::Part`] is told
+/// ([`crate::settings::Part::take_over`]). [`crate::windows::before_close`] isn't asked again. A work of the same name takes the place of the
+/// one before.
 pub fn before_end(name: impl Into<SharedString>, cx: &mut App, work: impl Fn(&mut App) -> LastWork + 'static) {
     let name = name.into();
     let all = &mut ending(cx).work;
@@ -407,15 +408,24 @@ fn may_take(step: Step, waits: bool, left: Duration, limits: impl Iterator<Item 
     }
 }
 
+/// Holds the program up until this has ended. False: the time was over first.
+fn wait(limit: Duration, ends: impl Future, cx: &App) -> bool {
+    // The timer is what a test's clock knows of. No timer is needed for a real end.
+    let over = cx.background_executor().timer(limit);
+    let first = select(Box::pin(ends), over);
+    let first = cx.foreground_executor().block_with_timeout(limit, first);
+    matches!(first, Ok(Either::Left(_)))
+}
+
 /// The Dock's "Quit", and the end of the session. GPUI calls this once, and the program ends when it returns; nobody can be asked.
 fn by_the_system(cx: &mut App) {
     // macOS waits for a program that is ending, and breaks off the log-out when it takes too long.
     let waits = cfg!(target_os = "macos");
     let way = Way::System { waits };
-    let until = Instant::now() + LITTLE;
+    let until = cx.background_executor().now() + LITTLE;
     let mut step = go(Event::SystemEnds, way, cx);
     loop {
-        let left = until.saturating_duration_since(Instant::now());
+        let left = until.saturating_duration_since(cx.background_executor().now());
         let event = match step {
             Step::Asks => {
                 crate::windows::finish_now(cx);
@@ -427,19 +437,15 @@ fn by_the_system(cx: &mut App) {
                     layout::settled(cx).boxed_local(),
                     save::written(cx).boxed_local(),
                 ];
-                let ended = cx
-                    .foreground_executor()
-                    .block_with_timeout(may_take(step, waits, left, [].into_iter()), join_all(all))
-                    .is_ok();
+                let ended = wait(may_take(step, waits, left, [].into_iter()), join_all(all), cx);
                 if ended { Event::Done } else { Event::NotAll }
             }
             Step::Works => {
                 let begun = begin(cx);
                 let limit = may_take(step, waits, left, begun.iter().map(|b| b.limit));
                 let ends: Vec<_> = begun.iter().map(|b| b.ends.clone()).collect();
-                let all = join_all(ends.clone());
                 // Each says for itself whether it ended.
-                let _ = cx.foreground_executor().block_with_timeout(limit, all);
+                wait(limit, join_all(ends.clone()), cx);
                 let ends = ends.into_iter().map(|e| e.now_or_never().unwrap_or(Worked::TooLate));
                 match worked(ends.collect(), cx) {
                     // Nobody can stay now.
@@ -573,7 +579,7 @@ mod tests {
     #[cfg(feature = "test-support")]
     #[gpui::test]
     fn a_late_work_leaves_the_others_their_end(cx: &mut gpui::TestAppContext) {
-        cx.executor().set_block_on_ticks(1000..=1000);
+        cx.executor().set_block_on_ticks(usize::MAX..=usize::MAX);
         cx.update(|cx| {
             for (name, late) in [("agent", false), ("service", true)] {
                 before_end(name, cx, move |cx| LastWork {

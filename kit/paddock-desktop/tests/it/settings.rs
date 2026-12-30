@@ -664,11 +664,8 @@ fn a_part_can_keep_the_window_open(cx: &mut TestAppContext) {
     assert!(app.cx.read(|cx| windows::get("settings", cx)).is_none());
 }
 
-/// The person changes a setting in the seconds in which the program ends what it has started.
-#[gpui::test]
-fn a_value_typed_during_the_last_work_is_stored(cx: &mut TestAppContext) {
-    let app = App::in_memory(cx);
-    let page = app.scan();
+/// The program is to end, and its last work takes a second. `restarted` says that it has ended.
+fn quit_with_a_second_of_work(app: &App) {
     let second = Duration::from_secs(1);
     let ended = app.restarted.clone();
     app.cx.update(|cx| {
@@ -687,11 +684,63 @@ fn a_value_typed_during_the_last_work_is_stored(cx: &mut TestAppContext) {
         windows::end(cx, move |_| ended.set(true));
     });
     app.cx.run_until_parked();
-    write(&page, "scan.every", "2");
+}
+
+/// The person changes a setting in the seconds in which the program ends what it has started.
+#[gpui::test]
+fn a_value_typed_during_the_last_work_is_stored(cx: &mut TestAppContext) {
+    let app = App::in_memory(cx);
+    let page = app.scan();
+    quit_with_a_second_of_work(&app);
     write(&page, "scan.threads", "99");
-    assert!(!app.restarted.get());
-    app.cx.executor().advance_clock(second);
+    // The person is in this field still.
+    write(&page, "scan.every", "2");
+    assert_eq!((app.value("every"), app.restarted.get()), (json!(3_600_000), false));
+    app.cx.executor().advance_clock(Duration::from_secs(1));
     // A wrong value isn't stored, and nobody is asked about it any more.
     assert_eq!((app.value("every"), app.value("threads")), (json!(7_200_000), json!(4)));
     assert!(app.restarted.get());
+}
+
+/// A page of the program's own with a field.
+struct Notes {
+    typed: bool,
+    stored: Rc<Cell<usize>>,
+}
+
+impl gpui::Render for Notes {
+    fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        Button::new("type-note", Kind::Ordinary, "Type").on_click(cx.listener(|notes, _, _, _| notes.typed = true))
+    }
+}
+
+impl Part for Notes {
+    fn take_over(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) {
+        if std::mem::take(&mut self.typed) {
+            self.stored.set(self.stored.get() + 1);
+        }
+    }
+}
+
+#[gpui::test]
+fn a_part_stores_what_was_typed_during_the_last_work(cx: &mut TestAppContext) {
+    let app = App::in_memory(cx);
+    let stored = Rc::<Cell<usize>>::default();
+    let tell = stored.clone();
+    let own = SettingsSection::new("notes", "Notes", SectionOwner::App);
+    app.settings.register(Arc::new(own)).unwrap();
+    app.cx.update(|cx| {
+        settings::add_part("notes", "Notes", cx, move |_, cx| {
+            let stored = tell.clone();
+            cx.new(|_| Notes { typed: false, stored })
+        });
+    });
+    let page = app.shown();
+    page.click("notes");
+    quit_with_a_second_of_work(&app);
+    page.click("type-note");
+    assert_eq!((stored.get(), app.restarted.get()), (0, false));
+    app.cx.executor().advance_clock(Duration::from_secs(1));
+    app.cx.run_until_parked();
+    assert_eq!((stored.get(), app.restarted.get()), (1, true));
 }

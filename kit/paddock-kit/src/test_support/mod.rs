@@ -16,6 +16,8 @@ use crate::{App, TestAppContext};
 /// Starts a program of its own in memory: the look, the region en-GB on every machine, then `start`. A second one in the same test shares nothing with the first.
 pub fn start(cx: &TestAppContext, look: Look, start: impl FnOnce(&mut App)) -> TestAppContext {
     let cx = cx.new_app();
+    // Else a wait that holds the program up is over after a random number of steps, and not when its time is.
+    cx.executor().set_block_on_ticks(usize::MAX..=usize::MAX);
     cx.update(|cx| {
         prepare(look, cx);
         start(cx);
