@@ -5,7 +5,7 @@ Ollama compatible tool): a Rust core (`crates/pitwall-core`), the server (`crate
 Tauri 2 tray app (`app/src-tauri`) and an Angular UI (`app/src`). See README.md for what it does and `docs/adr/` for why
 it is built this way.
 
-<!-- paddock:block rules rev=0edf7b04 -->
+<!-- paddock:block rules rev=9c0e102c -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -487,21 +487,17 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     inside it `tauri build` and the pre-sign `sign` process (Dyno's macOS helper) only, in their environment, never in a command line, `npm ci`, a prepare command or the app's
     `beforeBuildCommand`; a dispatch, nightly or branch run signs with a throw-away key made in the job, and a tag never
     does. Enforced today, and nothing more:
-    (a) `conformance/ci/updater-key.sh`: in CI it fails a private key on a run that is not a tag, and a tag that has the
-    public key but no private key; it hands the key to `tauri build` by `export` and `exec` only.
-    (b) `conformance/test/updater-key-tags.test.mjs`: a workflow step that names the key gates it with the release tag prefix (no step
-    names it while no app builds installers, roadmap 1706), and `conformance/ci/tag-node-caches.sh` takes the links to the kept npm
-    and Angular caches away on a tag.
-    (c) `conformance/ci/before-build.mjs`: the `beforeBuildCommand` runs before `tauri build` without the key, and `tauri build`
-    gets it emptied; a `beforeBundleCommand` is refused.
-    (d) `conformance/ci/tauri-tools.mjs`: every tool Tauri would download for an NSIS or AppImage bundle is pinned, a tag
-    reads no kept tool cache, and `check` fails a tag on any unpinned or changed file in `<build folder>/.tauri`.
-    (e) `conformance/release/updater-key-check.mjs` (every `.sig` verifies against the build's one public key).
+    (a) `conformance/test/updater-key-tags.test.mjs`: a workflow step that names the key gates it with the release tag prefix (no step
+    names it while no app builds installers, roadmap 1706).
+    (b) `./dev ci node-caches`: on a tag npm gets a new cache folder, and a kept Angular cache is taken away.
+    Not enforced while no app builds installers, because the scripts went with the web apps' releases: a private key on a run that is no
+    tag fails, a tag with the public key alone fails, the key reaches the signing command only, the bundler's tools are pinned, and every
+    `.sig` fits the build's one public key. The bundler and the release job of the GPUI apps have to bring each of them back (roadmap 1597).
     Not yet enforced: the build folder, `CARGO_HOME`, the compile cache, the kept clone of a host runner and cargo build
     scripts that still run with the key inside `tauri build`; they follow with release mode (ADR 0085 WP-1 to WP-3).
     *Why:* on 2026-11-10 synthetic experiments showed that a branch run can poison what a later tag run reads (an sccache
     entry, a kept build folder, the cargo registry), and every rule 54 dispatch had given the updater key to `npm ci`
-    (`tauri-bundle.sh:55`), so every install script of every branch could read the key that signs updates.
+    (`tauri-bundle.sh`, gone since roadmap 1706), so every install script of every branch could read the key that signs updates.
 
 ### Declared data (user, 2026-11-13; ADR 0098)
 79. **Tests read declared data through its accessor** (ER-42). A test, lint list or registry entry that needs data another part of the
