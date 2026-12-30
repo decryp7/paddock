@@ -342,6 +342,8 @@ pub struct AgentLink {
     inbox: Mutex<Option<Receiver<Event>>>,
     transitions: Transitions<Snapshot>,
     pace: Duration,
+    /// The first pause before a subscription that failed is tried again.
+    retry: Duration,
     tuning: machine::Tuning,
     /// `quit` was called (its answer is for the first call only).
     quit_called: AtomicBool,
@@ -394,6 +396,7 @@ impl AgentLink {
             inbox: Mutex::new(Some(inbox)),
             transitions: Transitions::new(Supervisor::new().snapshot_now()),
             pace,
+            retry: pace * machine::TICKS_PER_SECOND,
             tuning,
             quit_called: AtomicBool::new(false),
             wanted: Mutex::new(None),
@@ -688,7 +691,7 @@ impl AgentLink {
             let quits = || self.quit_called.load(Ordering::SeqCst);
             let mut work = lock(&self.detail);
             if self.connected() && !quits() {
-                let pause = self.pace * machine::TICKS_PER_SECOND * u32::try_from(backoff(work.failures).as_secs()).unwrap_or(u32::MAX);
+                let pause = self.retry * u32::try_from(backoff(work.failures).as_secs()).unwrap_or(u32::MAX);
                 work.failures += 1;
                 // A new wish, a new connection and Quit end the pause.
                 let waited = self.detail_due.wait_timeout_while(work, pause, |work| !work.due && !quits());

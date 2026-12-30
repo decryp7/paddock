@@ -605,6 +605,23 @@ fn a_subscription_that_failed_on_an_open_connection_is_tried_again() {
     handle.join().unwrap();
 }
 
+/// The pause is longer than any test, so only Quit can end it.
+#[test]
+fn quit_ends_the_pause_before_the_next_try() {
+    let mut r = rig(false);
+    Arc::get_mut(&mut r.link).expect("nobody else has the link yet").retry = Duration::from_secs(3600);
+    let handle = r.link.spawn().unwrap();
+    running(&r.link, &r.statuses);
+    assert!(until(HANG_GUARD, || *lock(&r.link.sent) == Some(LiveDetail::Tray)));
+    assert!(until(HANG_GUARD, || !lock(&r.link.detail).runs), "nothing is due");
+    lock(&r.link.peer).take();
+    r.link.wish("page", Some(LiveDetail::Processes));
+    assert!(until(HANG_GUARD, || lock(&r.link.detail).failures > 0), "the request failed");
+    r.link.quit();
+    assert!(until(HANG_GUARD, || !lock(&r.link.detail).runs), "the thread ended");
+    handle.join().unwrap();
+}
+
 #[test]
 fn a_request_made_before_the_first_connection_waits_for_it() {
     let r = rig(false);
