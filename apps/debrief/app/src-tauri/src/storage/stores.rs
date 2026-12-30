@@ -501,6 +501,25 @@ mod tests {
     }
 
     #[test]
+    fn a_needed_store_stays_whichever_name_a_window_or_a_session_has_for_it() {
+        let d = TempDir::new("stores-names");
+        let root = d.0.join("stores");
+        make(&root, "w-3-1", 10);
+        let names = crate::test_support::both_names(&d, &root);
+        for (root, name) in names.iter().flat_map(|a| names.iter().map(move |b| (a, b))) {
+            let needed = vec![name.join("w-3-1")];
+            for (n, state) in [
+                (needs(root, &needed, &Vec::new().into(), &no_one), StoreState::Open),
+                (needs(root, &[], &needed.clone().into(), &no_one), StoreState::Session),
+            ] {
+                let r = clear(&n, &["w-3-1".into()], &AtomicBool::new(false));
+                assert!(r.removed.is_empty() && needed[0].try_exists().unwrap(), "{root:?} {name:?}: {r:?}");
+                assert_eq!(list(&n, &mut Budget::standard()).unwrap().folders[0].state, state);
+            }
+        }
+    }
+
+    #[test]
     fn cancelling_stops_before_the_next_folder() {
         let d = TempDir::new("stores-cancel");
         make(&d.0, "w-3-1", 10);

@@ -6,7 +6,7 @@
 
 use crate::activity::{domain_event, privacy, OpId};
 use crate::lifecycle::NeededSources;
-use crate::paths::WindowGrants;
+use crate::paths::{plain, WindowGrants};
 use crate::windows::CurrentWindow;
 use crate::{err, CmdError, CmdResult, ErrorCode};
 use base64::Engine;
@@ -106,10 +106,15 @@ pub(crate) fn bundle_folder_of(root: &Path, path: &Path) -> Option<PathBuf> {
             .ok()
             .and_then(|rel| rel.components().next().map(|c| root.join(c)))
     };
-    // By name as well: a source that is gone, or an entry of an archive, has no real path. A source elsewhere that cannot be resolved,
-    // such as one on a disk that is not connected, is none of ours.
-    let real = || below(&std::fs::canonicalize(root).ok()?, &std::fs::canonicalize(path).ok()?);
-    below(root, path).or_else(real)
+    // By name first: a folder that nobody may look at has no real path. On Windows only one of the two may have `\\?\` in front.
+    let by_name = below(&plain(root.to_path_buf()), &plain(path.to_path_buf()));
+    // Else by the nearest folder that has a real path: a source that is gone, or an entry of an archive, has none itself. For a
+    // source on a disk that is not connected that folder lies elsewhere, if there is one: it is none of ours.
+    let real = || {
+        let nearest = path.ancestors().find_map(|p| std::fs::canonicalize(p).ok())?;
+        below(&std::fs::canonicalize(root).ok()?, &nearest)
+    };
+    by_name.or_else(real)
 }
 
 /// [`touch_bundle_folder`] for a given root and time; true when a folder was touched.
@@ -562,6 +567,27 @@ mod tests {
         assert_eq!(handle.join().unwrap(), 1);
         assert!(root.path().join("named").exists(), "named by a session: kept");
         assert!(!root.path().join("unnamed").exists());
+    }
+
+    /// A source of a saved session is named as it was opened. It may be gone, or a file in an archive, which has no path of its own.
+    #[test]
+    fn a_bundle_is_found_by_either_of_its_names() {
+        let t = crate::test_support::TempDir::new("bundle-names");
+        let root = t.0.join("bundles");
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        std::fs::write(root.join("b").join("there.log"), "x").unwrap();
+        std::fs::write(root.join("b").join("logs.zip"), "x").unwrap();
+        let names = crate::test_support::both_names(&t, &root);
+        let real = std::fs::canonicalize(root.join("b")).unwrap();
+        for (root, named) in names.iter().flat_map(|a| names.iter().map(move |b| (a, b))) {
+            for source in ["there.log", "gone.log", "gone/x.log", "logs.zip!/x.log"] {
+                let found = bundle_folder_of(root, &named.join("b").join(source));
+                let found = found.map(|folder| std::fs::canonicalize(folder).unwrap());
+                assert_eq!(found, Some(real.clone()), "{root:?} {named:?} {source}");
+            }
+            assert_eq!(bundle_folder_of(root, &t.0.join("elsewhere").join("x.log")), None);
+            assert_eq!(bundle_folder_of(root, named), None, "the folder of all bundles is none");
+        }
     }
 
     fn life_with_a_session_naming(data: &Path, source: &Path) -> crate::lifecycle::Lifecycle {

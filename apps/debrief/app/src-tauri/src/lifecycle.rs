@@ -1957,24 +1957,22 @@ mod tests {
     #[test]
     fn session_sources_come_from_every_saved_session_and_a_damaged_one_is_named() {
         let d = temp("session-sources");
+        // Whole paths on every system: one without a drive gets the session folder's on Windows.
+        let [old, more, new] = ["a/old.log", "b/more.log", "b/new.log"].map(|name| d.join("bundles").join(name));
         {
             let store = SessionStore::new(d.clone());
             store.rotate();
-            store.save("w-old", &project_naming(&["/bundles/a/old.log"])).unwrap();
+            store.save("w-old", &project_naming(&[old.to_str().unwrap()])).unwrap();
             std::fs::write(d.join(MARKER), r#"{"version":1,"pid":4000000000,"startedAt":1}"#).unwrap();
         }
         let life = Lifecycle::begin_in(Some(d.clone()), false, InstanceScope::Main);
         life.sessions
             .as_ref()
             .unwrap()
-            .save(MAIN, &project_naming(&["/bundles/b/new.log", "/bundles/b/more.log"]))
+            .save(MAIN, &project_naming(&[new.to_str().unwrap(), more.to_str().unwrap()]))
             .unwrap();
         let got = life.session_sources().unwrap();
-        let want: Vec<PathBuf> = ["/bundles/a/old.log", "/bundles/b/more.log", "/bundles/b/new.log"]
-            .iter()
-            .map(PathBuf::from)
-            .collect();
-        assert_eq!(*got, want);
+        assert_eq!(*got, [old, more, new]);
         let corrupt = d.join(SESSIONS_DIR).join("w-bad");
         std::fs::create_dir_all(&corrupt).unwrap();
         std::fs::write(corrupt.join(SESSION_FILE), "{ \"private words\" }").unwrap();

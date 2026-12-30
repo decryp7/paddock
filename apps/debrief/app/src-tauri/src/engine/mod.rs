@@ -404,7 +404,7 @@ impl Engine {
         // Else a store that is let go of below would still be held here.
         drop(store);
         if let Slot::Open(mut p) = previous {
-            if p.store.store_dir() == dir {
+            if matches!(&p.kind, StoreKind::Scratch(own) if may_be_same(own.dir(), &dir)) {
                 // The same store opened again (a session of this run): its folder belongs to the new one.
                 p.kind = StoreKind::Project;
             }
@@ -463,6 +463,17 @@ impl Engine {
             } else {
                 retire(c);
             }
+        }
+    }
+}
+
+/// Whether both name one folder, by whatever name each has for it. Yes as well when that cannot be found out: the folder stays then.
+fn may_be_same(a: &Path, b: &Path) -> bool {
+    match (resolved(a), resolved(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        (Err(e), _) | (_, Err(e)) => {
+            log::warn!("Whether a store's folder is still in use could not be found out ({e}): it stays until a later start");
+            true
         }
     }
 }
@@ -741,6 +752,24 @@ mod tests {
         assert!(!dir.try_exists().unwrap(), "it goes with the window");
     }
 
+    /// The store worker gives an opened `.debriefz` its resolved name, on Windows with `\\?\` in front.
+    #[test]
+    fn a_store_that_is_reopened_by_its_other_name_stays() {
+        let t = crate::test_support::TempDir::new("engine-reopen-name");
+        let root = t.0.join("stores");
+        std::fs::create_dir(&root).unwrap();
+        let [one, other] = crate::test_support::both_names(&t, &root);
+        let engine = Engine::new(local::host(), one, "main", Profile::default_profile());
+        let dir = engine.store().unwrap().store_dir();
+        let by_other_name = other.join(dir.file_name().unwrap());
+        for name in [&by_other_name, &dir] {
+            engine.reopen(name, StoreKind::Scratch(OwnStore::made_here(name).unwrap())).unwrap();
+            assert!(dir.try_exists().unwrap(), "the window has it open");
+        }
+        engine.shutdown(false);
+        assert!(!dir.try_exists().unwrap(), "it goes with the window");
+    }
+
     /// A job that outlives its window asks for the store once more: a new one would stay open, with its folder.
     #[test]
     fn a_closed_window_opens_no_new_store() {
@@ -915,6 +944,21 @@ mod tests {
         sweep_scratch_by(&root, &vec![unpacked.clone()].into(), &|_| Presence::Gone);
         assert!(unpacked.try_exists().unwrap(), "a session names it");
         assert!(!neighbour.try_exists().unwrap(), "nobody names it");
+    }
+
+    #[test]
+    fn a_needed_store_is_not_swept_whichever_name_the_session_has_for_it() {
+        let t = crate::test_support::TempDir::new("engine-sweep-names");
+        let root = t.0.join("stores");
+        let (needed, neighbour) = (root.join("w-7-4294967290-1"), root.join("w-7-4294967290-2"));
+        std::fs::create_dir_all(&needed).unwrap();
+        let names = crate::test_support::both_names(&t, &root);
+        for (swept, named) in names.iter().flat_map(|a| names.iter().map(move |b| (a, b))) {
+            std::fs::create_dir(&neighbour).unwrap();
+            sweep_scratch_by(swept, &vec![named.join("w-7-4294967290-1")].into(), &|_| Presence::Gone);
+            assert!(needed.try_exists().unwrap(), "{swept:?} {named:?}: a session names it");
+            assert!(!neighbour.try_exists().unwrap(), "{swept:?} {named:?}: nobody names it");
+        }
     }
 
     /// Rule 105 (3), rule 53: a scratch folder whose owner cannot be looked at (`Unknown`) stays; only a proven `Gone` removes it.
