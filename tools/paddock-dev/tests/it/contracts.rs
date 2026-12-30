@@ -961,6 +961,8 @@ fn the_live_weekly_workflow_tests_every_ci_leg_app_and_is_not_a_night() {
 
 /// The crates of the web shell and its generator of TypeScript. None of them comes back unseen, as somebody's dependency (roadmap 1706).
 /// Here and not in the `bans` of each `deny.toml`: that is one list per workspace, and CI runs none of them for an app that is not active.
+/// CI doesn't start this test either when only an app's `Cargo.lock` changes: the row `member-audits` of the push check runs it, and that row
+/// stands in the way of every path to main (a branch's push, and the push to main when CI planned no paddock-dev).
 const WEB_CRATES: [&str; 6] = ["tauri", "tauri-build", "wry", "tao", "webview2-com", "ts-rs"];
 
 /// The [`WEB_CRATES`] that a `Cargo.lock` names. A text that is no lock file is an error, never "none".
