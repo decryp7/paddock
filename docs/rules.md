@@ -489,7 +489,7 @@ every open origin branch), which replaces every citation and sets the rule field
     does. Enforced today, and nothing more:
     (a) `conformance/test/updater-key-tags.test.mjs`: a workflow step that names the key gates it with the release tag prefix (no step
     names it while no app builds installers, roadmap 1706).
-    (b) `./dev ci node-caches`: on a tag npm gets a new cache folder.
+    (b) `./dev ci node-caches`: on a tag npm gets a new cache folder, and a kept Angular cache is taken away.
     Not enforced while no app builds installers, because the scripts went with the web apps' releases: a private key on a run that is no
     tag fails, a tag with the public key alone fails, the key reaches the signing command only, the bundler's tools are pinned, and every
     `.sig` fits the build's one public key. The bundler and the release job of the GPUI apps have to bring each of them back (roadmap 1597).
