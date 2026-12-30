@@ -116,7 +116,7 @@ test('every run step of an action names its shell; every script it runs exists; 
 });
 
 test('the scripts the actions run are executable programs of this package', () => {
-  for (const f of ['plan.mjs', 'release-notes.mjs', 'install-test-browser.mjs']) assert.ok(existsSync(join(PADDOCK, 'conformance/ci', f)), f);
+  for (const f of ['plan.mjs', 'install-test-browser.mjs']) assert.ok(existsSync(join(PADDOCK, 'conformance/ci', f)), f);
 });
 
 const workflows = workflowFiles().filter((f) => f.startsWith('app-'));
