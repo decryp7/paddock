@@ -384,7 +384,10 @@ impl<R: Rows> Table<R> {
 
     /// Copies the selected rows with the columns that are shown, a tab between two cells.
     fn copy(&mut self, cx: &mut Context<Self>) {
-        let Some(range) = self.range() else { return };
+        // Nobody sees the rows while they load or after a failure.
+        let Some(range) = self.range().filter(|_| self.state == State::Ready) else {
+            return;
+        };
         let count = range.end() - range.start() + 1;
         if count > COPY_MOST {
             let number = |n: u64| Region::get(cx).number(n as f64, 0);
@@ -799,7 +802,11 @@ impl<R: Rows> Table<R> {
                         if phase.capture() {
                             table.update(cx, |table, cx| match e.pressed_button {
                                 Some(_) => table.drag_thumb(e.position.y, cx),
-                                None => table.thumb = None,
+                                // The button was let go outside the window.
+                                None => {
+                                    table.thumb = None;
+                                    cx.notify();
+                                }
                             });
                         }
                     });

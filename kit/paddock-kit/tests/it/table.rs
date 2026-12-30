@@ -3,8 +3,8 @@ use gpui::table::{Branch, COPY_MOST, Column, Event, Order, PAD, Rows, Scroll, So
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Density, Look, Theme, apply};
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, Modifiers, SharedString, Styled, TestAppContext, Window,
-    WindowHandle, WindowOptions, div, px,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, Modifiers, ParentElement, Render, SharedString, Styled,
+    TestAppContext, Window, WindowHandle, WindowOptions, div, px,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -246,6 +246,8 @@ fn the_keyboard_moves_the_selection_and_the_view_follows(cx: &mut TestAppContext
         ("pageup", 3),
         ("end", 99),
         ("down", 99),
+        ("up", 98),
+        ("pagedown", 99),
         ("home", 0),
         ("up", 0),
     ];
@@ -299,6 +301,68 @@ fn selected_rows_are_copied_as_they_show_and_not_too_many(cx: &mut TestAppContex
     s.page.press("home").press("secondary-a").press("secondary-c");
     assert_eq!(copied().unwrap().lines().count() as u64, COPY_MOST);
     assert!(!s.page.shows("table-said"));
+}
+
+/// What a later press on a row does must not move the view.
+#[gpui::test]
+fn the_thumb_is_let_go_also_outside_the_window(cx: &mut TestAppContext) {
+    let s = show(cx, MANY, |t| t);
+    let at = || s.page.bounds("table-thumb").unwrap().top();
+    let first = at();
+    for outside in [false, true] {
+        s.page.hold("table-thumb", 0.0, 40.0);
+        let there = at();
+        assert!(there > first);
+        if outside {
+            // The pointer comes back without its button.
+            s.page.point_at("title-name", 0.0, 0.0);
+        } else {
+            s.page.release();
+        }
+        s.page.hold("title-name", 0.0, 60.0);
+        assert_eq!(at(), there, "outside: {outside}");
+        s.page.release();
+        s.page.press("home");
+    }
+}
+
+/// A page that scrolls, with a table on it.
+struct Around(Entity<Table<Numbers>>, Rc<RefCell<usize>>);
+
+impl Render for Around {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let heard = self.1.clone();
+        div()
+            .size_full()
+            .on_scroll(move |_, _, _| *heard.borrow_mut() += 1)
+            .child(self.0.clone())
+    }
+}
+
+#[gpui::test]
+#[expect(clippy::disallowed_methods, reason = "a window in memory, below the crate that opens windows")]
+fn at_its_end_the_wheel_moves_the_page(cx: &mut TestAppContext) {
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+    let heard = Rc::<RefCell<usize>>::default();
+    let rows = Numbers {
+        count: 100,
+        down: false,
+        asked: RefCell::default(),
+        acted: Rc::default(),
+    };
+    let counts = heard.clone();
+    let build = move |cx: &mut App| {
+        let table = cx.new(|cx| Table::new(rows, columns(), cx));
+        cx.new(|_| Around(table, counts))
+    };
+    cx.update(|cx| cx.open_window(WindowOptions::default(), |_, cx| build(cx)).detach());
+    cx.run_until_parked();
+    let page = Page::new("page", cx.windows()[0], &cx);
+    page.scroll("table-rows", 0.0, -40.0);
+    assert_eq!(*heard.borrow(), 0);
+    page.scroll_here(0.0, 40.0, Modifiers::default())
+        .scroll_here(0.0, 40.0, Modifiers::default());
+    assert_eq!(*heard.borrow(), 1);
 }
 
 #[gpui::test]
@@ -428,15 +492,27 @@ fn kept_columns_are_used_again(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn without_rows_it_says_why(cx: &mut TestAppContext) {
-    let s = show(cx, 0, |t| t);
+    let s = show(cx, 10, |t| t);
+    s.page.click("row-3");
+    s.update(|t, cx| t.change(cx, |r| r.count = 0));
     assert!(s.page.shows("table-message") && !s.page.shows("table-retry"));
-    s.update(|t, cx| t.set_state(State::Loading, cx));
+    s.update(|t, cx| {
+        t.change(cx, |r| r.count = 10);
+        t.set_state(State::Loading, cx);
+    });
     assert!(s.page.shows("table-loading") && !s.page.shows("table-message"));
+    // Nobody sees a row now, so no key acts on one.
+    s.page.press("down secondary-c");
+    assert_eq!((s.selected(), s.cx.read_from_clipboard()), (Some(3), None));
     s.update(|t, cx| t.set_state(State::Failed("The service doesn't answer.".into()), cx));
     s.page.click("table-retry");
     assert_eq!(s.said.borrow().last(), Some(&Event::Retry));
     // A key does nothing, until there are rows.
-    s.update(|t, cx| t.set_state(State::Ready, cx));
+    s.update(|t, cx| {
+        t.change(cx, |r| r.count = 0);
+        t.select(None, cx);
+        t.set_state(State::Ready, cx);
+    });
     s.page.click("table-message").press("down");
     assert_eq!(s.selected(), None);
     s.update(|t, cx| t.change(cx, |r| r.count = 5));
@@ -545,6 +621,8 @@ fn a_heading_takes_the_whole_row_and_has_no_menu(cx: &mut TestAppContext) {
     assert!(page.shows("name-1") && page.shows("size-1") && page.shows("more-1"));
     assert!(page.shows("name-0") && !page.shows("size-0") && !page.shows("more-0"));
     assert!(page.bounds("name-0").unwrap().size.width > page.bounds("name-1").unwrap().size.width);
+    page.click("name-0").press("shift-f10").press("down");
+    assert_eq!(window.read_with(&cx, |t, _| t.selected().copied()).unwrap(), Some(1));
 }
 
 /// A heading and a row below it.
@@ -553,6 +631,9 @@ struct Heading;
 impl Rows for Heading {
     type Key = u64;
     const MENU: bool = true;
+    fn menu(&self, _: &u64, menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>) -> PopupMenu {
+        menu.item(PopupMenuItem::new("Open"))
+    }
     fn count(&self) -> u64 {
         2
     }
