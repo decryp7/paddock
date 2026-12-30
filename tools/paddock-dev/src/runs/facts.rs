@@ -208,7 +208,6 @@ pub(super) fn report(raw: &Raw) -> Report {
         beside: Err("it is not worked out yet".into()),
         advice: Err("it is not worked out yet".into()),
     };
-    report.beside = compare::of(&report, &raw.usual, &raw.secrets);
     let ended = report.ended();
     (report.chain, report.time) = match ended.and_then(|ended| f.chain(&report.jobs, ended)) {
         Ok(chain) => {
@@ -217,6 +216,8 @@ pub(super) fn report(raw: &Raw) -> Report {
         }
         Err(why) => (Err(why.clone()), Err(why)),
     };
+    // It takes the waits of the run from its time.
+    report.beside = compare::of(&report, &raw.usual, &raw.secrets);
     report.advice = Ok(f.advice(&report));
     report
 }

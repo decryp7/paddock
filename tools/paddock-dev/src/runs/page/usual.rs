@@ -45,6 +45,9 @@ fn drawn(c: &Comparison) -> Html {
         Ok(held) => paragraph([words("The whole run took "), held_to(held)]),
         Err(why) => sentence("The whole run is compared with none, because ", why),
     };
+    if let Ok(Held { unsure: Some(why), .. }) = &c.run {
+        out.push(sentence("Whether that is long or short for the same work nobody can say: ", why));
+    }
     let line = |p: &Pair| -> Html {
         // No job has more tests than this machine can count.
         let ran = p.tests.map(|n| usize::try_from(n).unwrap_or(usize::MAX));
@@ -56,7 +59,8 @@ fn drawn(c: &Comparison) -> Html {
         ]
         .into()
     };
-    let (odd, usual): (Vec<&Pair>, Vec<&Pair>) = c.jobs.iter().partition(|p| p.held.is_odd());
+    let (odd, rest): (Vec<&Pair>, Vec<&Pair>) = c.jobs.iter().partition(|p| p.held.is_odd());
+    let (unsure, usual): (Vec<&Pair>, Vec<&Pair>) = rest.into_iter().partition(|p| p.held.unsure.is_some());
     out.push(match odd.is_empty() {
         true => paragraph(words("No job that can be compared was clearly longer or shorter than usual.")),
         false => list(odd.into_iter().map(line)),
@@ -64,6 +68,11 @@ fn drawn(c: &Comparison) -> Html {
     if !usual.is_empty() {
         let head = format!("{} as long as usual", count(usual.len(), "job", "jobs"));
         out.push(folded(head, list(usual.into_iter().map(line))));
+    }
+    if !unsure.is_empty() {
+        let head = format!("{} whose work nothing counts", count(unsure.len(), "job", "jobs"));
+        let why = words("Nobody knows whether they did as much as before, so none is called longer or shorter.");
+        out.push(folded(head, [paragraph(why), list(unsure.into_iter().map(line))]));
     }
     if !c.not.is_empty() {
         let head = format!("{} compared with none", count(c.not.len(), "job", "jobs"));
@@ -75,7 +84,11 @@ fn drawn(c: &Comparison) -> Html {
 
 /// `22.0 min, 10.0 min longer than usual: … It waited …`
 fn held_to(held: &Held) -> Html {
-    let text = format!("{}, {}.", length(held.took.here), against(&held.took));
+    let beside = match held.said() {
+        Some(_) => against(&held.took),
+        None => range(&held.took),
+    };
+    let text = format!("{}, {beside}.", length(held.took.here));
     match &held.waited {
         // A wait of the usual length explains nothing.
         Ok(w) if w.said() == Said::AsUsual => words(text),
@@ -90,8 +103,12 @@ fn held_to(held: &Held) -> Html {
     }
 }
 
+fn range(a: &Against) -> String {
+    format!("{} to {} in {} earlier runs", length(a.least), length(a.most), a.of)
+}
+
 fn against(a: &Against) -> String {
-    let range = format!("{} to {} in {} earlier runs", length(a.least), length(a.most), a.of);
+    let range = range(a);
     match a.said() {
         Said::AsUsual => format!("as usual: {range}"),
         Said::Slower => format!("{} longer than usual: {range}", length(a.longer())),
@@ -120,6 +137,7 @@ mod tests {
     fn held(took: i64, waited: i64) -> Held {
         Held {
             took: against(took),
+            unsure: None,
             waited: Ok(against(waited)),
         }
     }
@@ -145,7 +163,7 @@ mod tests {
             run: Ok(held(22, 12)),
             jobs: vec![
                 pair("windows <x>", Some(1942), held(20, 30)),
-                pair("plan", None, held(5, 12)),
+                pair("mac", Some(7), held(5, 12)),
                 pair("linux", Some(1), held(13, 12)),
             ],
             not: vec![("ui".into(), "it did not pass".into())],
@@ -156,7 +174,7 @@ mod tests {
             "The whole run took 22.0 min, 10.0 min longer than usual: 10.0 min to 14.0 min in 5 earlier runs.",
             "(1,942 tests) took 20.0 min, 8.0 min longer than usual: 10.0 min to 14.0 min in 5 earlier runs. \
              It waited 30.0 min for a machine, 18.0 min longer than usual: 10.0 min to 14.0 min in 5 earlier runs.",
-            "plan took 5.0 min, 7.0 min shorter than usual: 10.0 min to 14.0 min in 5 earlier runs.",
+            "mac (7 tests) took 5.0 min, 7.0 min shorter than usual: 10.0 min to 14.0 min in 5 earlier runs.",
             "1 job as long as usual",
             "linux (1 test) took 13.0 min, as usual: 10.0 min to 14.0 min in 5 earlier runs.",
             "1 job compared with none",
@@ -164,6 +182,38 @@ mod tests {
         ] {
             assert!(page.contains(line), "{line}\n{page}");
         }
+    }
+
+    #[test]
+    fn a_time_of_work_that_nothing_counts_stands_beside_the_others_without_a_judgement() {
+        let unsure = |took, waited, why: &'static str| Held {
+            unsure: Some(why.into()),
+            ..held(took, waited)
+        };
+        let c = Comparison {
+            runs: vec![3, 2, 1],
+            run: Ok(unsure(5, 12, "build took another time than usual, and nothing counts its work")),
+            jobs: vec![
+                pair("build", None, unsure(2, 12, "nothing counts its work")),
+                pair("ui", None, unsure(2, 30, "nothing counts its work")),
+            ],
+            not: Vec::new(),
+        };
+        let page = shown(Ok(c));
+        for line in [
+            "The whole run took 5.0 min, 10.0 min to 14.0 min in 5 earlier runs.",
+            "Whether that is long or short for the same work nobody can say: \
+             build took another time than usual, and nothing counts its work.",
+            "ui took 2.0 min, 10.0 min to 14.0 min in 5 earlier runs. It waited 30.0 min for a machine, 18.0 min longer than usual",
+            "1 job whose work nothing counts",
+            "build took 2.0 min, 10.0 min to 14.0 min in 5 earlier runs.",
+        ] {
+            assert!(page.contains(line), "{line}\n{page}");
+        }
+        assert!(
+            !page.contains("shorter than usual:") && !page.contains("as long as usual"),
+            "{page}"
+        );
     }
 
     #[test]

@@ -192,6 +192,18 @@ impl Report {
         }
         last.ok_or_else(|| "none of its jobs ran".into())
     }
+
+    /// When a machine could have taken the job: it was made, and what it needs had ended.
+    pub fn ready(&self, job: &Job) -> Known<Micros> {
+        let mut at = job.created.clone()?;
+        for need in job.needs.as_ref().map_err(Clone::clone)? {
+            let Some(need) = self.jobs.get(need.0) else { continue };
+            if let Some(ended) = need.ended.clone()? {
+                at = at.max(ended);
+            }
+        }
+        Ok(at)
+    }
 }
 
 /// A job, by its place in [`Report::jobs`].

@@ -6,7 +6,7 @@ use super::compare::{Against, BACK, Comparison, LEAST, Said, of, read};
 use super::earlier_pages::EarlierPages;
 use super::page::sample;
 use super::read_tests::{PASSED, SERVER, server};
-use super::report::{Asked, Counted, Job, Kind, Outcome, Report, Time, TimePart};
+use super::report::{Asked, Counted, Job, JobAt, Kind, Outcome, Report, Time, TimePart};
 use super::report_file;
 use crate::ci_runs::client::{Client, RunInfo};
 use crate::ci_runs::testutil::Fake;
@@ -43,9 +43,9 @@ fn run(id: u64, jobs: Vec<Job>) -> Report {
     r
 }
 
-/// Earlier runs of one job without tests that took so many seconds.
+/// Earlier runs of one job of 100 tests that took so many seconds.
 fn took(all: &[i64]) -> Vec<Report> {
-    let one = |(n, took): (usize, &i64)| run(100 - n as u64, vec![job("a", 5, *took, None)]);
+    let one = |(n, took): (usize, &i64)| run(100 - n as u64, vec![job("a", 5, *took, Some(100))]);
     all.iter().enumerate().map(one).collect()
 }
 
@@ -67,9 +67,11 @@ fn not(c: &Comparison, name: &str) -> String {
 fn a_time_is_shorter_or_longer_only_clearly_outside_of_all_the_earlier_ones() {
     use Said::{AsUsual, Faster, Slower};
     let of = |here: i64, earlier: &[i64]| {
-        let c = beside(&run(200, vec![job("a", 5, here, None)]), &took(earlier)).unwrap();
+        let c = beside(&run(200, vec![job("a", 5, here, Some(100))]), &took(earlier)).unwrap();
         let a = c.jobs[0].held.took;
-        let whole = c.run.unwrap().took;
+        let whole = c.run.unwrap();
+        assert_eq!(whole.said(), Some(whole.took.said()), "every job is counted");
+        let whole = whole.took;
         assert_eq!(whole.here, (here + 5) * S, "the run has the wait too");
         assert_eq!(whole.of, a.of, "the run stands beside as many");
         (a.said(), a.longer() / S, a.of)
@@ -98,16 +100,19 @@ fn a_time_is_shorter_or_longer_only_clearly_outside_of_all_the_earlier_ones() {
 
 #[test]
 fn fewer_than_three_of_the_same_work_are_no_comparison() {
-    let own = run(200, vec![job("a", 5, 90, None)]);
+    let own = run(200, vec![job("a", 5, 90, Some(100))]);
     let says = |n| why(beside(&own, &took(&[60; 5][..n])));
-    assert_eq!(says(0), "no earlier run did the same work, and 3 are needed to say what is usual");
+    assert_eq!(
+        says(0),
+        "no earlier run of the whole work kept a page, and 3 are needed to say what is usual"
+    );
     assert_eq!(
         says(1),
-        "only 1 earlier run did the same work, and 3 are needed to say what is usual"
+        "only 1 earlier run of the whole work kept a page, and 3 are needed to say what is usual"
     );
     assert_eq!(
         says(LEAST - 1),
-        "only 2 earlier runs did the same work, and 3 are needed to say what is usual"
+        "only 2 earlier runs of the whole work kept a page, and 3 are needed to say what is usual"
     );
     assert_eq!(beside(&own, &took(&[60; LEAST])).unwrap().runs, [100, 99, 98]);
 }
@@ -173,6 +178,68 @@ fn a_job_is_compared_only_with_about_as_many_tests_and_only_when_it_passed() {
     let mut unread = own(None);
     unread.tests = Err("its log ends before the count".into());
     assert_eq!(not(&with(unread, [None; 3]), "a"), "its log ends before the count");
+}
+
+/// The page of an older version of the tool has no numbers of tests.
+#[test]
+fn earlier_runs_whose_tests_nobody_counted_are_no_runs_of_other_work() {
+    let own = run(200, vec![job("a", 5, 60, Some(100))]);
+    let mut all = took(&[60; LEAST]);
+    all[1].jobs[0].tests = Err("not in this report".into());
+    let c = beside(&own, &all).unwrap();
+    let says = "how many tests were run is not known of every run: not in this report";
+    assert_eq!((not(&c, "a").as_str(), why(c.run).as_str()), (says, says));
+    // Here they would not be enough with it either: one did other work.
+    all[0].jobs[0].tests = Ok(Some(counted(5)));
+    let c = beside(&own, &all).unwrap();
+    assert_eq!(not(&c, "a"), "it ran 100 tests here, and 5 to 100 before");
+    assert!(why(c.run).starts_with("only 1 earlier run did the same work"));
+    // With enough of them that are counted it doesn't matter.
+    let mut all = took(&[60; LEAST + 1]);
+    all[1].jobs[0].tests = Err("not in this report".into());
+    let c = beside(&own, &all).unwrap();
+    assert_eq!((c.jobs[0].held.took.of, c.run.unwrap().took.of), (LEAST, LEAST));
+}
+
+/// The build of the tool takes 7 minutes, or no time when it was built already: the job is the same, and no number tells the two apart.
+#[test]
+fn a_job_whose_work_nothing_counts_is_never_faster_and_leaves_open_why_its_run_was() {
+    let of = |id, build, tests| run(id, vec![job("build", 5, build, None), job("a", 5, tests, Some(100))]);
+    let all = [of(3, 420, 60), of(2, 430, 60), of(1, 440, 60)];
+    let c = beside(&of(200, 20, 60), &all).unwrap();
+    let build = c.jobs.iter().find(|p| p.job.as_str() == "build").unwrap();
+    assert_eq!(
+        (build.held.took.said(), build.held.said(), build.held.is_odd()),
+        (Said::Faster, None, false)
+    );
+    let whole = c.run.unwrap();
+    assert_eq!((whole.took.said(), whole.said()), (Said::Faster, None));
+    let says = "build took another time than usual, and nothing counts its work";
+    assert_eq!(whole.unsure.unwrap().as_str(), says);
+
+    // It took its usual time, so the counted one says why the run was longer.
+    let c = beside(&of(200, 430, 600), &all).unwrap();
+    assert_eq!(c.run.unwrap().said(), Some(Said::Slower));
+    assert_eq!(c.jobs.iter().filter(|p| p.held.is_odd()).count(), 1);
+}
+
+/// `ui` needs the plan, and while the plan works `ui` waits for no machine.
+#[test]
+fn a_job_waits_for_a_machine_only_from_the_moment_when_one_could_have_taken_it() {
+    let of = |id, plan: i64, waited: i64| {
+        let mut ui = job("ui", plan + waited, 60, None);
+        ui.needs = Ok(vec![JobAt(0)]);
+        run(id, vec![job("plan", 0, plan, None), ui])
+    };
+    let all = [of(3, 10, 2), of(2, 10, 3), of(1, 10, 4)];
+    let ui = |own: &Report| {
+        let c = beside(own, &all).unwrap();
+        let ui = c.jobs.iter().find(|p| p.job.as_str() == "ui").unwrap().held.clone();
+        ui.waited.unwrap()
+    };
+    let late = ui(&of(200, 600, 3));
+    assert_eq!((late.here, late.middle, late.said()), (3 * S, 3 * S, Said::AsUsual));
+    assert_eq!(ui(&of(200, 10, 600)).said(), Said::Slower);
 }
 
 #[test]
@@ -361,5 +428,6 @@ fn a_list_that_is_not_there_is_said_and_a_run_that_fits_nothing_asks_for_none() 
     assert_eq!(says(&report), "it was started for a part of the work");
     // The fake server would answer with an error.
     own.title = "ci.yml [dispatch 0123456789abcdef.since-13000]".into();
-    assert_eq!(read(&mut c, &own, &mut EarlierPages::of(&own)).map(|all| all.len()), Ok(0));
+    let says = "it was a trial or a part of the work, and only whole runs are compared";
+    assert_eq!(read(&mut c, &own, &mut EarlierPages::of(&own)), Err(says.into()));
 }

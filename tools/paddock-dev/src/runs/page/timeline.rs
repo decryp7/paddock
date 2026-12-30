@@ -214,18 +214,6 @@ fn inner_waits(job: &Job) -> Vec<(Micros, Micros)> {
     waits.iter().filter_map(|w| Some((w.from, *w.to.as_ref().ok()?))).collect()
 }
 
-/// When a machine could have taken the job: it was made, and what it needs had ended.
-fn ready(report: &Report, job: &Job) -> Known<Micros> {
-    let mut at = job.created.clone()?;
-    for need in job.needs.as_ref().map_err(Clone::clone)? {
-        let Some(need) = report.jobs.get(need.0) else { continue };
-        if let Some(ended) = need.ended.clone()? {
-            at = at.max(ended);
-        }
-    }
-    Ok(at)
-}
-
 /// A length in the columns: `6:30`, `1:02:09`.
 pub fn short(took: Micros) -> String {
     let seconds = took.max(0) / SECOND;
@@ -539,7 +527,7 @@ fn job_row(report: &Report, clock: Clock, at: usize, scale: Scale, form: Form) -
         (_, Some(_)) => "p",
         _ => "",
     };
-    let ready = ready(report, job);
+    let ready = report.ready(job);
     let (track, worked, waited) = match (&job.started, &job.ended) {
         (Err(why), _) | (_, Err(why)) => (not_known(why), Html::new(), Html::new()),
         (Ok(None), _) => (with("span", "txt", ending(job)), Html::new(), Html::new()),

@@ -425,8 +425,48 @@ fn a_log_that_was_cut_says_so() {
     f.log(94593, before);
     let found = cut(&mut f);
     assert_eq!(found.len(), 1, "{found:?}");
+    // The sums that stand before the cut are not all of its tests.
+    let r = ask(&mut f, PASSED);
+    let of_cut = r.jobs.iter().find(|j| j.id == 94593).unwrap();
+    assert_eq!(of_cut.tests.as_ref().unwrap_err().as_str(), found[0].1);
     assert_eq!(found[0].0, "paddock-dev (windows-latest)");
     assert!(!found[0].1.is_empty());
+}
+
+/// From the server to the page: the waits of the run and of its jobs stand beside those of earlier runs.
+#[test]
+fn a_run_stands_beside_the_pages_of_earlier_ones_with_its_waits() {
+    let mut f = server(PASSED, |_| {});
+    let own: Value = serde_json::from_str(&std::fs::read_to_string(folder(PASSED).join(format!("run-{PASSED}.json"))).unwrap()).unwrap();
+    let first = ask(&mut f, PASSED);
+    let before = [1, 2, 3].map(|n| {
+        let mut run = own.clone();
+        run["id"] = json!(PASSED - n);
+        run
+    });
+    f.json(
+        &format!("{API}/actions/workflows/ci.yml/runs?status=success&limit=50&page=1"),
+        json!({"total_count": 3, "workflow_runs": before}),
+    );
+    for n in 1..=3 {
+        let mut page = first.clone();
+        page.run.id = PASSED - n;
+        let at = format!("{SERVER}/example/paddock/actions/runs/{}/artifacts/run-page.json", PASSED - n);
+        f.zip(&at, super::report_file::write(&page).into_bytes());
+    }
+    let r = ask(&mut f, PASSED);
+    let c = r.beside.as_ref().unwrap();
+    let waits = r.time.as_ref().unwrap().parts.iter().filter(|p| p.kind == Kind::WaitedForMachine);
+    let waited = c.run.as_ref().unwrap().waited.as_ref().unwrap();
+    assert_eq!(waited.here, waits.map(|p| p.took).sum::<Micros>());
+    assert_eq!((waited.middle, waited.of), (waited.here, 3));
+
+    let ui = r.jobs.iter().find(|j| j.name.as_str().starts_with("ui")).unwrap();
+    let (made, ready) = (ui.created.clone().unwrap(), r.ready(ui).unwrap());
+    assert!(ready > made, "control: the plan had to end first");
+    let held = &c.jobs.iter().find(|p| p.job == ui.name).unwrap().held;
+    let began = ui.started.clone().unwrap().unwrap();
+    assert_eq!(held.waited.as_ref().unwrap().here, began - ready);
 }
 
 /// The tool that the last job waited for was built by a job of another run, which stands only in the server's list of all jobs.
@@ -996,7 +1036,7 @@ fn the_sign_of_a_landing_changes_only_with_its_tests() {
     // The sign asks for landings before it and stops at the first that tells; the comparison of the times asks for the others, for none twice.
     assert_eq!(asked, [2, 1, 3].map(|n| file(PASSED - n)).iter().collect::<Vec<_>>());
     let says = second.beside.as_ref().unwrap_err().as_str();
-    assert!(says.starts_with("only 1 earlier run did the same work"), "{says}");
+    assert!(says.starts_with("only 1 earlier run of the whole work kept a page"), "{says}");
 
     // The job of one of them did not run in the newest: the one before that is asked for it too.
     let mut without = first.clone();
