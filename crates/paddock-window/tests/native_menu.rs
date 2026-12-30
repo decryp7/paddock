@@ -3,7 +3,7 @@
 //! built.
 
 use paddock_window::tauri::NativeTray;
-use paddock_window::tray::{TrayEntry, TrayView, disabled, item, submenu};
+use paddock_window::tray::{TrayEntry, TrayView, check, disabled, item, submenu};
 
 fn main() {
     // cargo-nextest first asks every test binary for its tests (`--list --format terse`, then the same with `--ignored`)
@@ -21,6 +21,7 @@ fn main() {
         vec![
             item("pd.show", "Show"),
             TrayEntry::Separator,
+            check("awake", "Keep awake", true),
             submenu(
                 "Recent",
                 vec![item("r:0", "a"), TrayEntry::Separator, disabled("none")],

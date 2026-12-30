@@ -35,6 +35,8 @@ pub(super) struct State {
     /// Since when it is there; `None` while it isn't.
     shown: Option<Instant>,
     closed: Option<Instant>,
+    /// The item that it stands or stood at.
+    item: Option<String>,
     /// How long after opening a lost focus may come from the system and not from the person.
     grace: Duration,
     /// The class of the window that has the focus of the system, where the system says it.
@@ -46,25 +48,40 @@ impl Default for State {
         Self {
             shown: None,
             closed: None,
+            item: None,
             grace: blur_grace_for(std::env::consts::OS),
             foreground: super::native::foreground,
         }
     }
 }
 
-/// A click on the icon: opens it, or closes it.
-pub(super) fn toggle(cx: &mut App) {
+/// A click on the icon, or on this item: opens it, or closes it. From one item to another it goes along.
+pub(super) fn toggle(item: Option<&str>, cx: &mut App) {
     let at = now(cx);
-    let tray = cx.global::<Tray>();
-    if tray.popover.shown.is_some() {
-        return close_popover(cx);
+    let state = &cx.global::<Tray>().popover;
+    let (same, shown) = (state.item.as_deref() == item, state.shown.is_some());
+    // This click may have taken the focus from it, and then it closed already.
+    let closed = click_closes(state.closed.map(|c| at.saturating_duration_since(c)));
+    if shown {
+        close_popover(cx);
     }
-    // This click took the focus from it, and so it closed already.
-    if click_closes(tray.popover.closed.map(|c| at.saturating_duration_since(c))) {
+    if same && (shown || closed) {
         return;
     }
+    let item = item.map(String::from);
+    if shown {
+        // The old window has to be gone: whatever closes it would close the new one.
+        return cx.defer(move |cx| open(item, cx));
+    }
+    open(item, cx);
+}
+
+fn open(item: Option<String>, cx: &mut App) {
+    let at = now(cx);
+    let tray = cx.global_mut::<Tray>();
+    tray.popover.item = item;
     let program = tray.program.clone();
-    let place = tray.icon.place();
+    let place = tray.icon.place(tray.popover.item.as_deref());
     let width = program.popover.as_ref().map(|p| p.width);
     let Some((options, below)) = place.zip(width).and_then(|(icon, width)| options(icon, width, cx)) else {
         log::info!("the system doesn't say where the tray icon is: the main window opens instead of the popover");

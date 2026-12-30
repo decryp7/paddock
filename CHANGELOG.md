@@ -4,6 +4,10 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### A tray menu can hold entries with a tick (roadmap 1928)
+
+- `paddock-window`: `TrayEntry::Check` and the helper `check` are new, for something that is on or off. An exhaustive `match` over `TrayEntry` needs an arm for it.
+
 ### An update must be a package of its own app
 
 - `paddock-updater`: `UpdaterConfig::new` takes the app's `Product`, and `signature::verify_file` refuses a validly signed package whose signed file name belongs to another app. The apps of the family

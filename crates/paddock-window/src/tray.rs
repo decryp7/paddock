@@ -33,6 +33,13 @@ pub enum TrayEntry {
         text: String,
         enabled: bool,
     },
+    /// An item with a tick when `checked`, for something that is on or off.
+    Check {
+        id: String,
+        text: String,
+        enabled: bool,
+        checked: bool,
+    },
     Separator,
     /// One level deep: entries of a submenu are items and separators.
     Submenu {
@@ -61,6 +68,16 @@ pub fn item(id: impl Into<String>, text: &str) -> TrayEntry {
         id: id.into(),
         text: short(text),
         enabled: true,
+    }
+}
+
+/// An enabled item for something that is on or off.
+pub fn check(id: impl Into<String>, text: &str, checked: bool) -> TrayEntry {
+    TrayEntry::Check {
+        id: id.into(),
+        text: short(text),
+        enabled: true,
+        checked,
     }
 }
 
@@ -140,7 +157,9 @@ pub fn validate(menu: &[TrayEntry]) -> Result<(), MenuProblem> {
                 return Err(MenuProblem::TooMany);
             }
             match e {
-                TrayEntry::Item { id, enabled, .. } if *enabled || !id.is_empty() => {
+                TrayEntry::Item { id, enabled, .. } | TrayEntry::Check { id, enabled, .. }
+                    if *enabled || !id.is_empty() =>
+                {
                     if !valid_id(id) {
                         return Err(MenuProblem::BadId(id.clone()));
                     }
@@ -226,12 +245,17 @@ mod tests {
             item(SHOW_ID, "Show"),
             TrayEntry::Separator,
             submenu("Recent", vec![item("recent:0", "a"), disabled("none")]),
+            check("awake", "Keep awake", true),
             disabled("Idle"),
             item(QUIT_ID, "Quit"),
         ];
         assert_eq!(validate(&ok), Ok(()));
         assert_eq!(
             validate(&[item("a", "1"), item("a", "2")]),
+            Err(MenuProblem::DuplicateId("a".into()))
+        );
+        assert_eq!(
+            validate(&[item("a", "1"), check("a", "2", false)]),
             Err(MenuProblem::DuplicateId("a".into()))
         );
         assert_eq!(

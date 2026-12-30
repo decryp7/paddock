@@ -4,30 +4,47 @@
 //!
 //! `ksni` waits for the panel's answers, and a panel that hangs gives none. So a thread of its own talks to it, never the window's.
 
-use super::Pictures;
-use crate::tray::{Event, Events, Icon, Place, TrayEntry, TrayView};
+use super::{Face, Pictures, faces};
+use crate::tray::{Event, Events, Icon, Item, Place, TrayEntry, TrayView};
 use gpui::Result;
 use ksni::blocking::{Handle, TrayMethods};
-use ksni::menu::{MenuItem, StandardItem, SubMenu};
+use ksni::menu::{CheckmarkItem, MenuItem, StandardItem, SubMenu};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
-/// The icon of the desktop's panel.
+/// The icons of the desktop's panel.
 pub struct Native {
     pictures: Pictures,
     events: Events,
+    shown: RefCell<Vec<Talk>>,
+}
+
+/// One icon, and the thread that shows it.
+struct Talk {
+    item: Option<String>,
+    thread: JoinHandle<()>,
+    next: Next,
     seen: Arc<AtomicBool>,
-    talks: RefCell<Option<(JoinHandle<()>, Next)>>,
+    /// What it was told last.
+    face: Face,
+    menu: Vec<TrayEntry>,
 }
 
 /// What the thread does next. A newer order takes the place of one that it hasn't seen.
 type Next = Arc<Mutex<Option<Order>>>;
 
 enum Order {
-    Show(TrayView, ksni::Icon),
+    Show(Look),
     Remove,
+}
+
+/// What the panel is told of one icon.
+struct Look {
+    tooltip: String,
+    menu: Vec<TrayEntry>,
+    pictures: Vec<ksni::Icon>,
 }
 
 impl Native {
@@ -36,67 +53,155 @@ impl Native {
         Self {
             pictures,
             events,
-            seen: Arc::default(),
-            talks: RefCell::default(),
+            shown: RefCell::default(),
         }
     }
 
-    fn picture(&self, name: &str) -> Result<ksni::Icon> {
-        let picture = self.pictures.read(name)?;
-        let (width, height) = (i32::try_from(picture.width())?, i32::try_from(picture.height())?);
-        let mut data = picture.into_raw();
-        // From red, green, blue, alpha to alpha first.
-        data.chunks_exact_mut(4).for_each(|pixel| pixel.rotate_right(1));
-        Ok(ksni::Icon { width, height, data })
+    fn pictures(&self, look: &super::Look) -> Result<Vec<ksni::Icon>> {
+        match look {
+            super::Look::Named(name) => {
+                let picture = self.pictures.read(name)?;
+                let (width, height) = picture.dimensions();
+                Ok(vec![picture_of(width, height, picture.into_raw())?])
+            }
+            super::Look::Drawn(item) => {
+                let parts = item.pictures.iter();
+                parts.map(|p| picture_of(p.width, p.height, p.rgba.to_vec())).collect()
+            }
+        }
     }
+
+    fn change(&self, shown: &mut Vec<Talk>, face: Face, menu: &[TrayEntry]) -> Result<()> {
+        let at = shown.iter().position(|t| t.item == face.item);
+        // One that couldn't show its icon has ended; a new one tries again.
+        let there = at.filter(|at| !shown[*at].thread.is_finished());
+        if there.is_some_and(|at| shown[at].face == face && shown[at].menu == menu) {
+            return Ok(());
+        }
+        let order = Order::Show(Look {
+            tooltip: face.tooltip.clone(),
+            menu: menu.to_vec(),
+            pictures: self.pictures(&face.look)?,
+        });
+        if let Some(at) = there {
+            let talk = &mut shown[at];
+            talk.tell(order);
+            (talk.face, talk.menu) = (face, menu.to_vec());
+            return Ok(());
+        }
+        let next: Next = Arc::new(Mutex::new(Some(order)));
+        // Taken for shown until the panel says otherwise: its answer takes a while, and `Gone` leads back to a program without a window.
+        let seen = Arc::new(AtomicBool::new(true));
+        let teller = Teller {
+            id: self.pictures.name(face.item.as_deref()),
+            item: face.item.clone(),
+            events: self.events.clone(),
+            seen: seen.clone(),
+        };
+        let orders = next.clone();
+        let thread = std::thread::Builder::new()
+            .name("tray".into())
+            .spawn(move || talk(&teller, &orders))?;
+        let talk = Talk {
+            item: face.item.clone(),
+            thread,
+            next,
+            seen,
+            face,
+            menu: menu.to_vec(),
+        };
+        match at {
+            Some(at) => shown[at] = talk,
+            None => shown.push(talk),
+        }
+        Ok(())
+    }
+}
+
+/// Of red, green, blue and alpha. The panel wants alpha first.
+fn picture_of(width: u32, height: u32, mut data: Vec<u8>) -> Result<ksni::Icon> {
+    data.chunks_exact_mut(4).for_each(|pixel| pixel.rotate_right(1));
+    Ok(ksni::Icon {
+        width: width.try_into()?,
+        height: height.try_into()?,
+        data,
+    })
+}
+
+/// See [`crate::tray::heights`]. The panel takes the nearest.
+pub(in crate::tray) fn heights() -> Vec<u32> {
+    vec![24, 48]
 }
 
 impl Icon for Native {
     // The panel decides which click opens the menu.
-    fn show(&self, view: &TrayView, _: bool) -> Result<()> {
-        let order = Order::Show(view.clone(), self.picture(&view.icon)?);
-        let mut talks = self.talks.borrow_mut();
-        // One that couldn't show the icon has ended; a new one tries again.
-        if let Some(thread) = talks.as_ref().filter(|t| !t.0.is_finished()) {
-            tell(thread, order);
-            return Ok(());
+    fn show(&self, view: &TrayView, items: &[Item], _: bool) -> Result<()> {
+        let faces = faces(view, items);
+        let mut shown = self.shown.borrow_mut();
+        shown.retain(|t| {
+            let stays = faces.iter().any(|f| f.item == t.item);
+            if !stays {
+                t.tell(Order::Remove);
+            }
+            stays
+        });
+        let mut failed = None;
+        for face in faces {
+            // One that fails doesn't hold the others up.
+            if let Err(e) = self.change(&mut shown, face, &view.menu) {
+                failed = failed.or(Some(e));
+            }
         }
-        let next: Next = Arc::new(Mutex::new(Some(order)));
-        let (orders, id) = (next.clone(), self.pictures.id);
-        let (events, seen) = (self.events.clone(), self.seen.clone());
-        // Taken for shown until the panel says otherwise: its answer takes a while, and `Gone` leads back to a program without a window.
-        seen.store(true, Ordering::Relaxed);
-        let thread = std::thread::Builder::new()
-            .name("tray".into())
-            .spawn(move || talk(id, &orders, &events, &seen))
-            .inspect_err(|_| self.seen.store(false, Ordering::Relaxed))?;
-        *talks = Some((thread, next));
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
-    fn place(&self) -> Option<Place> {
+    fn place(&self, _: Option<&str>) -> Option<Place> {
         None
     }
 
     fn remove(&self) {
-        self.seen.store(false, Ordering::Relaxed);
-        if let Some(thread) = self.talks.borrow_mut().take() {
-            tell(&thread, Order::Remove);
+        for talk in self.shown.take() {
+            talk.tell(Order::Remove);
         }
     }
 
     fn is_shown(&self) -> bool {
-        self.seen.load(Ordering::Relaxed)
+        self.shown.borrow().iter().any(|t| t.seen.load(Ordering::Relaxed))
     }
 }
 
-fn tell((thread, next): &(JoinHandle<()>, Next), order: Order) {
-    *next.lock().unwrap_or_else(PoisonError::into_inner) = Some(order);
-    thread.thread().unpark();
+impl Talk {
+    fn tell(&self, order: Order) {
+        *self.next.lock().unwrap_or_else(PoisonError::into_inner) = Some(order);
+        self.thread.thread().unpark();
+    }
+}
+
+/// What one icon says to the program.
+#[derive(Clone)]
+struct Teller {
+    /// Its name on the desktop.
+    id: String,
+    item: Option<String>,
+    events: Events,
+    seen: Arc<AtomicBool>,
+}
+
+impl Teller {
+    fn tell(&self, event: Event) {
+        // A program that ends hears nothing more.
+        let _ = self.events.unbounded_send(event);
+    }
+
+    fn gone(&self, why: impl std::fmt::Display) {
+        log::warn!("there is no tray icon {:?}: {why}", self.id);
+        self.seen.store(false, Ordering::Relaxed);
+        self.tell(Event::Gone);
+    }
 }
 
 /// The thread: does one order after the other, until the icon is removed or can't be shown.
-fn talk(id: &'static str, next: &Next, events: &Events, seen: &Arc<AtomicBool>) {
+fn talk(teller: &Teller, next: &Next) {
     let mut handle: Option<Handle<Shown>> = None;
     loop {
         let order = next.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -108,87 +213,67 @@ fn talk(id: &'static str, next: &Next, events: &Events, seen: &Arc<AtomicBool>) 
                 }
                 return;
             }
-            (Some(Order::Show(view, picture)), Some(handle)) => {
-                let changed = handle.update(|shown| (shown.view, shown.picture) = (view, picture));
-                if changed.is_none() {
-                    return gone("the connection to the panel has ended", events, seen);
+            (Some(Order::Show(look)), Some(handle)) => {
+                if handle.update(|shown| shown.look = look).is_none() {
+                    return teller.gone("the connection to the panel has ended");
                 }
             }
-            (Some(Order::Show(view, picture)), None) => {
+            (Some(Order::Show(look)), None) => {
                 let shown = Shown {
-                    id,
-                    view,
-                    picture,
-                    events: events.clone(),
-                    seen: seen.clone(),
+                    teller: teller.clone(),
+                    look,
                 };
                 // A program that starts with the session is often there before the panel. Then `ksni` says that it is offline, and waits.
                 match shown.assume_sni_available(true).spawn() {
                     Ok(shown) => handle = Some(shown),
-                    Err(e) => return gone(e, events, seen),
+                    Err(e) => return teller.gone(e),
                 }
             }
         }
     }
 }
 
-fn gone(why: impl std::fmt::Display, events: &Events, seen: &AtomicBool) {
-    log::warn!("there is no tray icon: {why}");
-    seen.store(false, Ordering::Relaxed);
-    // A program that ends hears nothing more.
-    let _ = events.unbounded_send(Event::Gone);
-}
-
 struct Shown {
-    id: &'static str,
-    view: TrayView,
-    picture: ksni::Icon,
-    events: Events,
-    seen: Arc<AtomicBool>,
-}
-
-impl Shown {
-    fn tell(&self, event: Event) {
-        // A program that ends hears nothing more.
-        let _ = self.events.unbounded_send(event);
-    }
+    teller: Teller,
+    look: Look,
 }
 
 impl ksni::Tray for Shown {
     fn id(&self) -> String {
-        self.id.into()
+        self.teller.id.clone()
     }
 
     fn title(&self) -> String {
-        self.view.tooltip.clone()
+        self.look.tooltip.clone()
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        vec![self.picture.clone()]
+        self.look.pictures.clone()
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
-            title: self.view.tooltip.clone(),
+            title: self.look.tooltip.clone(),
             ..Default::default()
         }
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        self.view.menu.iter().map(item).collect()
+        self.look.menu.iter().map(item).collect()
     }
 
     fn activate(&mut self, _: i32, _: i32) {
-        self.tell(Event::Click);
+        let teller = &self.teller;
+        teller.tell(teller.item.clone().map_or(Event::Click, Event::ClickOn));
     }
 
     fn watcher_online(&self) {
-        self.seen.store(true, Ordering::Relaxed);
+        self.teller.seen.store(true, Ordering::Relaxed);
     }
 
     fn watcher_offline(&self, _: ksni::OfflineReason) -> bool {
-        self.seen.store(false, Ordering::Relaxed);
-        self.tell(Event::Gone);
+        self.teller.seen.store(false, Ordering::Relaxed);
+        self.teller.tell(Event::Gone);
         // The panel may only start again.
         true
     }
@@ -206,7 +291,23 @@ fn item(entry: &TrayEntry) -> MenuItem<Shown> {
             StandardItem {
                 label: label(text),
                 enabled: *enabled,
-                activate: Box::new(move |shown: &mut Shown| shown.tell(Event::Menu(id.clone()))),
+                activate: Box::new(move |shown: &mut Shown| shown.teller.tell(Event::Menu(id.clone()))),
+                ..Default::default()
+            }
+            .into()
+        }
+        TrayEntry::Check {
+            id,
+            text,
+            enabled,
+            checked,
+        } => {
+            let id = id.clone();
+            CheckmarkItem {
+                label: label(text),
+                enabled: *enabled,
+                checked: *checked,
+                activate: Box::new(move |shown: &mut Shown| shown.teller.tell(Event::Menu(id.clone()))),
                 ..Default::default()
             }
             .into()
@@ -245,11 +346,11 @@ mod tests {
         let picture = |_: &str| include_bytes!("../../../../sample/assets/tray.png").as_slice();
         let icon = Native::new(Pictures { id: "test", picture }, events);
         for _ in 0..2 {
-            icon.show(&TrayView::new("", vec![], ""), false).unwrap();
+            icon.show(&TrayView::new("", vec![], ""), &[], false).unwrap();
             assert_eq!(block_on(heard.next()), Some(Event::Gone));
             assert!(!icon.is_shown());
             // It ends after it said so.
-            while !icon.talks.borrow().as_ref().unwrap().0.is_finished() {
+            while !icon.shown.borrow()[0].thread.is_finished() {
                 std::thread::yield_now();
             }
         }

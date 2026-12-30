@@ -6,12 +6,14 @@
 //!
 //! On Linux nobody says where the icon is. So a click shows the main window there, and never the popover.
 
+mod items;
 mod native;
 mod popover;
 
+pub use items::{Drawn, Item, MAX_ITEMS, heights, set_items};
 pub use native::{Native, Pictures};
 pub use paddock_window::popover::Rect;
-pub use paddock_window::tray::{QUIT_ID, SHOW_ID, TrayEntry, TrayView, disabled, item, submenu};
+pub use paddock_window::tray::{QUIT_ID, SHOW_ID, TrayEntry, TrayView, check, disabled, item, submenu};
 #[cfg(feature = "test-support")]
 pub use popover::like;
 pub use popover::{Popover, close_popover};
@@ -22,6 +24,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{App, DisplayId, Global, QuitMode, Result};
 use paddock_window::close::{CloseDecision, OnClose, decide_close};
 use paddock_window::tray::{Click, TrayAction, action_of, left_click, validate};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -31,12 +34,24 @@ const COMES_BACK: Duration = Duration::from_secs(10);
 /// What the person or the system did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// A left click on the icon.
+    /// A left click on the program's own icon.
     Click,
+    /// A left click on the [`Item`] with this id.
+    ClickOn(String),
     /// The menu entry with this id was chosen.
     Menu(String),
     /// The system doesn't show the icon any more.
     Gone,
+}
+
+impl Event {
+    /// The item that was clicked, when it was one.
+    fn item(&self) -> Option<&str> {
+        match self {
+            Self::ClickOn(id) => Some(id),
+            _ => None,
+        }
+    }
 }
 
 /// Where an [`Icon`] says what happened. It may be called from any thread.
@@ -53,10 +68,11 @@ pub struct Place {
 
 /// The icon in the system.
 pub trait Icon {
-    /// Shows it, or changes what it shows. `menu_on_click`: a left click opens the menu, where the system leaves that to the program.
-    fn show(&self, view: &TrayView, menu_on_click: bool) -> Result<()>;
-    /// Where it is; `None` when the system doesn't say.
-    fn place(&self) -> Option<Place>;
+    /// Shows it, or changes what it shows: these items, or without any the program's own icon. `menu_on_click`: a left click opens the menu,
+    /// where the system leaves that to the program.
+    fn show(&self, view: &TrayView, items: &[Item], menu_on_click: bool) -> Result<()>;
+    /// Where it is, or the item with this id; `None` when the system doesn't say.
+    fn place(&self, item: Option<&str>) -> Option<Place>;
     /// Takes it away.
     fn remove(&self);
     /// Whether the person can see it, as far as is known. An icon that isn't there after all says so with [`Event::Gone`].
@@ -82,6 +98,9 @@ struct Tray {
     icon: Rc<dyn Icon>,
     program: Rc<Program>,
     popover: popover::State,
+    /// What it shows.
+    view: RefCell<TrayView>,
+    items: RefCell<Vec<Item>>,
 }
 
 impl Global for Tray {}
@@ -94,6 +113,8 @@ pub fn start(view: &TrayView, program: Program, cx: &mut App, make: impl FnOnce(
         icon: make(tell),
         program: Rc::new(program),
         popover: popover::State::default(),
+        view: RefCell::new(view.clone()),
+        items: RefCell::default(),
     });
     if let Err(e) = set(view, cx) {
         log::warn!("there is no tray icon: {e:#}");
@@ -123,12 +144,19 @@ async fn listen(mut told: UnboundedReceiver<Event>, cx: &mut gpui::AsyncApp) {
     }
 }
 
-/// Changes what the icon shows. On an error it stays as it was.
+/// Changes what the icon shows. A wrong menu is refused, and the icon stays as it was. What the system refuses is an error too; the next
+/// change tries it again.
 pub fn set(view: &TrayView, cx: &App) -> Result<()> {
     validate(&view.menu).map_err(|e| anyhow::anyhow!("{e}"))?;
+    cx.global::<Tray>().view.replace(view.clone());
+    now_shown(cx)
+}
+
+/// Gives the icon what it shows now.
+fn now_shown(cx: &App) -> Result<()> {
     let tray = cx.global::<Tray>();
     let click = left_click(tray.program.popover.is_some(), std::env::consts::OS);
-    tray.icon.show(view, click == Click::Menu)
+    tray.icon.show(&tray.view.borrow(), &tray.items.borrow(), click == Click::Menu)
 }
 
 /// The way back to a program without a window whose icon can't be seen: macOS calls it when the person clicks the program in the Dock.
@@ -146,22 +174,28 @@ pub fn is_shown(cx: &App) -> bool {
 fn happened(event: &Event, cx: &mut App) {
     let program = cx.global::<Tray>().program.clone();
     match event {
-        Event::Click => match left_click(program.popover.is_some(), std::env::consts::OS) {
-            Click::Popover => popover::toggle(cx),
+        Event::Click | Event::ClickOn(_) => match left_click(program.popover.is_some(), std::env::consts::OS) {
+            Click::Popover => popover::toggle(event.item(), cx),
             Click::Show => (program.show)(cx),
             // The icon opens it.
             Click::Menu => {}
         },
-        Event::Menu(id) => match action_of(id) {
-            TrayAction::Show => (program.show)(cx),
-            TrayAction::ShowWindow(name) => {
-                if !windows::to_front(&name, cx) {
-                    (program.show)(cx);
+        Event::Menu(id) => {
+            match action_of(id) {
+                TrayAction::Show => (program.show)(cx),
+                TrayAction::ShowWindow(name) => {
+                    if !windows::to_front(&name, cx) {
+                        (program.show)(cx);
+                    }
                 }
+                TrayAction::Quit => (program.quit)(cx),
+                TrayAction::NewWindow | TrayAction::App(_) => (program.act)(id, cx),
             }
-            TrayAction::Quit => (program.quit)(cx),
-            TrayAction::NewWindow | TrayAction::App(_) => (program.act)(id, cx),
-        },
+            // The system turns the tick of an entry by itself, whatever the program made of the click.
+            if let Err(e) = now_shown(cx) {
+                log::warn!("the tray's menu could not be renewed: {e:#}");
+            }
+        }
         Event::Gone => cx
             .spawn(async move |cx| {
                 cx.background_executor().timer(COMES_BACK).await;
@@ -185,12 +219,16 @@ fn now(cx: &App) -> Instant {
 #[derive(Default)]
 pub struct Memory {
     /// What it shows.
-    pub view: std::cell::RefCell<Option<TrayView>>,
+    pub view: RefCell<Option<TrayView>>,
+    /// The drawn icons that it shows.
+    pub items: RefCell<Vec<Item>>,
     /// Where it is.
     pub place: std::cell::Cell<Option<Place>>,
+    /// Where the items are, by their ids.
+    pub places: RefCell<std::collections::HashMap<String, Place>>,
     /// The system has no place for icons.
     pub refused: std::cell::Cell<bool>,
-    events: std::cell::RefCell<Option<Events>>,
+    events: RefCell<Option<Events>>,
 }
 
 #[cfg(feature = "test-support")]
@@ -219,7 +257,10 @@ impl Memory {
     pub fn choose(&self, text: &str) {
         fn find(entries: &[TrayEntry], wanted: &str) -> Option<String> {
             entries.iter().find_map(|e| match e {
-                TrayEntry::Item { id, text, enabled: true } if text == wanted => Some(id.clone()),
+                TrayEntry::Item { id, text, enabled: true }
+                | TrayEntry::Check {
+                    id, text, enabled: true, ..
+                } if text == wanted => Some(id.clone()),
                 TrayEntry::Submenu { items, .. } => find(items, wanted),
                 _ => None,
             })
@@ -231,14 +272,18 @@ impl Memory {
 
 #[cfg(feature = "test-support")]
 impl Icon for Memory {
-    fn show(&self, view: &TrayView, _: bool) -> Result<()> {
+    fn show(&self, view: &TrayView, items: &[Item], _: bool) -> Result<()> {
         anyhow::ensure!(!self.refused.get(), "this system shows no icons");
         *self.view.borrow_mut() = Some(view.clone());
+        *self.items.borrow_mut() = items.to_vec();
         Ok(())
     }
 
-    fn place(&self) -> Option<Place> {
-        self.place.get()
+    fn place(&self, item: Option<&str>) -> Option<Place> {
+        match item {
+            None => self.place.get(),
+            Some(id) => self.places.borrow().get(id).copied(),
+        }
     }
 
     fn remove(&self) {

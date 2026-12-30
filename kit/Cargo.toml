@@ -46,8 +46,8 @@ jiff = { version = "0.2", default-features = false, features = ["std"] }
 futures = "0.3"
 log = { version = "0.4", features = ["std"] }
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSLocale", "NSString"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSAnimation", "NSAppearance", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSScreen", "NSStatusItem", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSLocale", "NSString", "NSUserDefaults"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSAnimation", "NSAppearance", "NSApplication", "NSBitmapImageRep", "NSButton", "NSCell", "NSControl", "NSGraphics", "NSImage", "NSImageRep", "NSResponder", "NSScreen", "NSStatusItem", "NSView", "NSWindow", "NSWorkspace"] }
 raw-window-handle = "0.6"
 sys-locale = "0.3"
 # What a Linux desktop says about its look. The version is the one that GPUI uses.

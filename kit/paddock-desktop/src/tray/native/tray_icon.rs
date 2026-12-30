@@ -1,17 +1,26 @@
 //! macOS and Windows, with the crates `tray-icon` and `muda`.
 
-use super::Pictures;
-use crate::tray::{Event, Events, Icon, Place, TrayEntry, TrayView};
+use super::{Face, Look, Pictures, faces};
+use crate::tray::{Event, Events, Icon, Item, Place, TrayEntry, TrayView};
 use gpui::Result;
-use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-/// The system's icon. Make it on the main thread, when the program has started.
+/// The system's icons. Make it on the main thread, when the program has started.
 pub struct Native {
     pictures: Pictures,
-    shown: RefCell<Option<(TrayIcon, TrayView)>>,
+    shown: RefCell<Vec<Shown>>,
+    /// The person chose something in a menu, and the system turned the tick there by itself.
+    ticked: Arc<AtomicBool>,
+}
+
+struct Shown {
+    icon: TrayIcon,
+    face: Face,
+    menu: Vec<TrayEntry>,
 }
 
 impl Native {
@@ -21,84 +30,261 @@ impl Native {
         // A program that ends hears nothing more, in both.
         TrayIconEvent::set_event_handler(Some(move |event| {
             if let TrayIconEvent::Click {
+                id,
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 ..
             } = event
             {
-                let _ = clicks.unbounded_send(Event::Click);
+                let item = id.0.strip_prefix(pictures.id).and_then(|rest| rest.strip_prefix('/'));
+                let _ = clicks.unbounded_send(item.map_or(Event::Click, |item| Event::ClickOn(item.into())));
             }
         }));
+        let ticked = Arc::new(AtomicBool::new(false));
+        let tick = ticked.clone();
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
+            tick.store(true, Ordering::Relaxed);
             let _ = events.unbounded_send(Event::Menu(event.id.0));
         })));
         Self {
             pictures,
             shown: RefCell::default(),
+            ticked,
         }
     }
 
-    fn picture(&self, name: &str) -> Result<tray_icon::Icon> {
-        let picture = self.pictures.read(name)?;
-        let (width, height) = picture.dimensions();
-        Ok(tray_icon::Icon::from_rgba(picture.into_raw(), width, height)?)
+    /// One picture for the crate `tray-icon`.
+    fn picture(&self, look: &Look) -> Result<tray_icon::Icon> {
+        let (rgba, width, height) = match look {
+            Look::Named(name) => {
+                let picture = self.pictures.read(name)?;
+                let (width, height) = picture.dimensions();
+                (picture.into_raw(), width, height)
+            }
+            Look::Drawn(item) => {
+                let picture = item.pictures.first().ok_or_else(|| anyhow::anyhow!("no picture"))?;
+                (picture.rgba.to_vec(), picture.width, picture.height)
+            }
+        };
+        Ok(tray_icon::Icon::from_rgba(rgba, width, height)?)
     }
 
-    fn make(&self, view: &TrayView, menu_on_click: bool) -> Result<TrayIcon> {
-        anyhow::ensure!(has_taskbar(), "Windows shows no taskbar in this session");
-        let icon = TrayIconBuilder::new()
-            .with_id(self.pictures.id)
-            .with_tooltip(&view.tooltip)
-            .with_menu(Box::new(menu(&view.menu)?))
-            .with_menu_on_left_click(menu_on_click);
-        let picture = self.picture(&view.icon)?;
+    fn draw(&self, icon: &TrayIcon, look: &Look) -> Result<()> {
+        #[cfg(windows)]
+        icon.set_icon(Some(self.picture(look)?))?;
         // macOS colours it for its menu bar.
         #[cfg(target_os = "macos")]
-        let icon = icon.with_icon_templated(picture);
-        #[cfg(windows)]
-        let icon = icon.with_icon(picture);
-        Ok(icon.build()?)
-    }
-}
-
-impl Icon for Native {
-    fn show(&self, view: &TrayView, menu_on_click: bool) -> Result<()> {
-        let mut shown = self.shown.borrow_mut();
-        let Some((icon, before)) = shown.as_mut() else {
-            *shown = Some((self.make(view, menu_on_click)?, view.clone()));
-            return Ok(());
-        };
-        // A new menu closes the open one. So each part changes only when it has to, and is noted when it has.
-        if before.icon != view.icon {
-            let picture = self.picture(&view.icon)?;
-            #[cfg(target_os = "macos")]
-            icon.set_icon_templated(Some(picture))?;
-            #[cfg(windows)]
-            icon.set_icon(Some(picture))?;
-            before.icon.clone_from(&view.icon);
-        }
-        if before.menu != view.menu {
-            icon.set_menu(Some(Box::new(menu(&view.menu)?)));
-            before.menu.clone_from(&view.menu);
-        }
-        if before.tooltip != view.tooltip {
-            icon.set_tooltip(Some(&view.tooltip))?;
-            before.tooltip.clone_from(&view.tooltip);
+        match look {
+            Look::Named(_) => icon.set_icon_templated(Some(self.picture(look)?))?,
+            Look::Drawn(item) => draw_item(icon, item)?,
         }
         Ok(())
     }
 
-    fn place(&self) -> Option<Place> {
-        place(&self.shown.borrow().as_ref()?.0)
+    /// `in_place`: under the name by which the system keeps the place of an item.
+    fn make(&self, face: &Face, menu: &Menu, menu_on_click: bool, in_place: bool) -> Result<TrayIcon> {
+        anyhow::ensure!(has_taskbar(), "Windows shows no taskbar in this session");
+        let name = self.pictures.name(face.item.as_deref());
+        let mut icon = TrayIconBuilder::new()
+            .with_id(&name)
+            .with_tooltip(&face.tooltip)
+            .with_menu(Box::new(menu.clone()))
+            .with_menu_on_left_click(menu_on_click);
+        if let Some(item) = face.item.as_deref().filter(|_| in_place) {
+            icon = icon
+                .with_autosave_name(self.place_name(item))
+                .with_guid(crate::tray::items::number_of(self.pictures.id, item));
+        }
+        // macOS gets it below, because two sizes need another way.
+        #[cfg(windows)]
+        let icon = icon.with_icon(self.picture(&face.look)?);
+        let icon = icon.build()?;
+        #[cfg(target_os = "macos")]
+        self.draw(&icon, &face.look)?;
+        Ok(icon)
+    }
+
+    fn make_in_place(&self, face: &Face, menu: &Menu, menu_on_click: bool) -> Result<TrayIcon> {
+        let icon = self.make(face, menu, menu_on_click, true)?;
+        if has_place(&icon) || face.item.is_none() {
+            return Ok(icon);
+        }
+        // Windows keeps a number for the program at one path. A program that has moved gets no icon under it.
+        log::warn!(
+            "the tray icon {:?} doesn't get its old place",
+            self.pictures.name(face.item.as_deref())
+        );
+        drop(icon);
+        self.make(face, menu, menu_on_click, false)
+    }
+
+    /// The name by which macOS keeps the place of an item.
+    fn place_name(&self, item: &str) -> String {
+        format!("{}.menubar.{item}", self.pictures.id)
+    }
+
+    fn take_away(&self, gone: Shown) {
+        #[cfg(target_os = "macos")]
+        if let Some(item) = &gone.face.item {
+            let name = self.place_name(item);
+            return keep_place(&name, || drop(gone));
+        }
+        drop(gone);
+    }
+
+    /// Makes one icon look so. `menu` is a new one for all icons, when they need it.
+    fn change(&self, shown: &mut Shown, face: &Face, view: &TrayView, menu: Option<&Menu>) -> Result<()> {
+        // A new menu closes the open one. So each part changes only when it has to, and is noted when it has.
+        if shown.face.look != face.look {
+            self.draw(&shown.icon, &face.look)?;
+            shown.face.look = face.look.clone();
+        }
+        if let Some(menu) = menu {
+            shown.icon.set_menu(Some(Box::new(menu.clone())));
+            shown.menu.clone_from(&view.menu);
+        }
+        if shown.face.tooltip != face.tooltip {
+            shown.icon.set_tooltip(Some(&face.tooltip))?;
+            shown.face.tooltip.clone_from(&face.tooltip);
+        }
+        Ok(())
+    }
+}
+
+impl Icon for Native {
+    fn show(&self, view: &TrayView, items: &[Item], menu_on_click: bool) -> Result<()> {
+        let mut shown = self.shown.borrow_mut();
+        let faces = faces(view, items);
+        let (stay, go): (Vec<_>, Vec<_>) = shown.drain(..).partition(|s| faces.iter().any(|f| f.item == s.face.item));
+        *shown = stay;
+        for gone in go {
+            self.take_away(gone);
+        }
+        let all_there = faces.iter().all(|f| shown.iter().any(|s| s.face.item == f.item));
+        let ticked = self.ticked.swap(false, Ordering::Relaxed);
+        let stale = |s: &Shown| ticked || s.menu != view.menu;
+        // One menu for all of them.
+        let menu = (!all_there || shown.iter().any(stale)).then(|| menu(&view.menu)).transpose()?;
+        let mut failed = None;
+        for face in faces {
+            let done = match shown.iter_mut().find(|s| s.face.item == face.item) {
+                Some(there) => {
+                    let menu = menu.as_ref().filter(|_| stale(there));
+                    self.change(there, &face, view, menu)
+                }
+                None => match &menu {
+                    Some(menu) => self.make_in_place(&face, menu, menu_on_click).map(|icon| {
+                        let menu = view.menu.clone();
+                        shown.push(Shown { icon, face, menu });
+                    }),
+                    // It is there whenever an icon is missing.
+                    None => Ok(()),
+                },
+            };
+            // One that fails doesn't hold the others up.
+            if let Err(e) = done {
+                failed = failed.or(Some(e));
+            }
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
+    fn place(&self, item: Option<&str>) -> Option<Place> {
+        place(&self.shown.borrow().iter().find(|s| s.face.item.as_deref() == item)?.icon)
     }
 
     fn remove(&self) {
-        *self.shown.borrow_mut() = None;
+        // macOS takes the icons of a program that ends away by itself. When the program does it, AppKit forgets their places.
+        #[cfg(windows)]
+        self.shown.borrow_mut().clear();
     }
 
     fn is_shown(&self) -> bool {
-        self.shown.borrow().as_ref().is_some_and(|(icon, _)| has_place(icon))
+        self.shown.borrow().iter().any(|s| has_place(&s.icon))
     }
+}
+
+/// Takes an icon away, and leaves what macOS knows of its place: AppKit forgets that with the icon.
+#[cfg(target_os = "macos")]
+fn keep_place(name: &str, take_away: impl FnOnce()) {
+    let defaults = objc2_foundation::NSUserDefaults::standardUserDefaults();
+    let key = objc2_foundation::NSString::from_str(&format!("NSStatusItem Preferred Position {name}"));
+    let known = defaults.objectForKey(&key).is_some().then(|| defaults.doubleForKey(&key));
+    take_away();
+    if let Some(place) = known {
+        defaults.setDouble_forKey(place, &key);
+    }
+}
+
+/// Draws one picture for each kind of display. `tray-icon` takes only one.
+#[cfg(target_os = "macos")]
+fn draw_item(icon: &TrayIcon, item: &Item) -> Result<()> {
+    use objc2_app_kit::NSCellImagePosition;
+    let main = objc2::MainThreadMarker::new().ok_or_else(|| anyhow::anyhow!("not on the main thread"))?;
+    let button = icon.ns_status_item().and_then(|i| i.button(main));
+    let button = button.ok_or_else(|| anyhow::anyhow!("the icon has no button"))?;
+    // It is complete before it is shown: the button would draw a half one.
+    button.setImage(Some(&*image(item)?));
+    button.setImagePosition(NSCellImagePosition::ImageLeft);
+    // The part that hears the clicks takes the new width with this.
+    icon.set_tooltip(Some(&item.tooltip))?;
+    Ok(())
+}
+
+/// The pictures of an item as one: as many points wide as its first one has pixels.
+#[cfg(target_os = "macos")]
+#[expect(unsafe_code, reason = "AppKit makes the room for the pixels, and their number is checked")]
+fn image(item: &Item) -> Result<objc2::rc::Retained<objc2_app_kit::NSImage>> {
+    use objc2::AnyThread;
+    use objc2_app_kit::{NSBitmapFormat, NSBitmapImageRep, NSDeviceRGBColorSpace, NSImage};
+    use objc2_foundation::NSSize;
+    let first = item.pictures.first().ok_or_else(|| anyhow::anyhow!("no picture"))?;
+    let points = NSSize::new(first.width.into(), first.height.into());
+    let image = NSImage::initWithSize(NSImage::alloc(), points);
+    for picture in &item.pictures {
+        let (width, height) = (isize::try_from(picture.width)?, isize::try_from(picture.height)?);
+        let row = width.checked_mul(4).ok_or_else(|| anyhow::anyhow!("too wide"))?;
+        anyhow::ensure!(
+            row.checked_mul(height) == Some(isize::try_from(picture.rgba.len())?),
+            "not all pixels are there"
+        );
+        // Without room of ours it makes its own.
+        let part = unsafe {
+            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(), std::ptr::null_mut(), width, height, 8, 4, true, false, NSDeviceRGBColorSpace,
+                NSBitmapFormat::AlphaNonpremultiplied, row, 32,
+            )
+        };
+        let part = part.ok_or_else(|| anyhow::anyhow!("AppKit made no picture"))?;
+        let pixels = part.bitmapData();
+        anyhow::ensure!(!pixels.is_null(), "AppKit made no room for the pixels");
+        // The room is `row` times `height` bytes, and that many there are.
+        unsafe { std::ptr::copy_nonoverlapping(picture.rgba.as_ptr(), pixels, picture.rgba.len()) };
+        // Its pixels against these points say for which displays it is.
+        part.setSize(points);
+        image.addRepresentation(&part);
+    }
+    image.setTemplate(item.shape_only);
+    Ok(image)
+}
+
+/// See [`crate::tray::heights`].
+#[cfg(target_os = "macos")]
+pub(in crate::tray) fn heights() -> Vec<u32> {
+    vec![18, 36]
+}
+
+/// See [`crate::tray::heights`]. The taskbar says its scale; without one, 100 %.
+#[cfg(windows)]
+#[expect(unsafe_code, reason = "plain calls; a window that is gone gives 0")]
+pub(in crate::tray) fn heights() -> Vec<u32> {
+    use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+    let dpi = unsafe {
+        let bar = FindWindowW(windows_sys::w!("Shell_TrayWnd"), std::ptr::null());
+        if bar.is_null() { 0 } else { GetDpiForWindow(bar) }
+    };
+    vec![crate::tray::items::height_for(dpi)]
 }
 
 /// `&` marks a key in these menus; two of them are one that is seen.
@@ -117,6 +303,12 @@ fn menu(entries: &[TrayEntry]) -> Result<Menu> {
 fn item(entry: &TrayEntry) -> Result<Box<dyn muda::IsMenuItem>> {
     Ok(match entry {
         TrayEntry::Item { id, text, enabled } => Box::new(MenuItem::with_id(id.as_str(), label(text), *enabled, None)),
+        TrayEntry::Check {
+            id,
+            text,
+            enabled,
+            checked,
+        } => Box::new(CheckMenuItem::with_id(id.as_str(), label(text), *enabled, *checked, None)),
         TrayEntry::Separator => Box::new(PredefinedMenuItem::separator()),
         TrayEntry::Submenu { text, items } => {
             let menu = Submenu::new(label(text), true);
@@ -204,4 +396,37 @@ fn place(icon: &TrayIcon) -> Option<Place> {
         rect,
         display: gpui::DisplayId::new(monitor as u64),
     })
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[expect(clippy::unwrap_used, reason = "a test ends at its first fault")]
+mod tests {
+    use super::*;
+    use crate::tray::Drawn;
+
+    /// Only the picture is made here. It is shown nowhere.
+    #[test]
+    fn an_item_has_a_picture_for_each_kind_of_display() {
+        let drawn = |width: u32, height: u32| Drawn {
+            width,
+            height,
+            rgba: vec![0; (width * height * 4) as usize].into(),
+        };
+        let mut item = Item {
+            id: "cpu".into(),
+            tooltip: "CPU".into(),
+            pictures: vec![drawn(30, 18), drawn(60, 36)],
+            shape_only: true,
+        };
+        let made = image(&item).unwrap();
+        assert_eq!((made.size().width, made.size().height), (30.0, 18.0));
+        let parts = made.representations();
+        assert_eq!(
+            parts.iter().map(|p| (p.pixelsWide(), p.pixelsHigh())).collect::<Vec<_>>(),
+            [(30, 18), (60, 36)]
+        );
+        assert!(made.isTemplate());
+        item.pictures[1].width = 61;
+        assert!(image(&item).is_err());
+    }
 }

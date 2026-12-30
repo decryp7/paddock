@@ -2,7 +2,9 @@ use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
 use gpui::{AnyView, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, TestAppContext, Window, div, px};
 use paddock_desktop::frame::window_options;
-use paddock_desktop::tray::{self, Event, Memory, Place, Popover, Program, Rect, SHOW_ID, TrayEntry, TrayView, item};
+use paddock_desktop::tray::{
+    self, Drawn, Event, MAX_ITEMS, Memory, Place, Popover, Program, Rect, SHOW_ID, TrayEntry, TrayView, check, item,
+};
 use paddock_desktop::windows;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -250,6 +252,95 @@ fn a_wrong_menu_is_refused_and_the_old_one_stays(cx: &mut TestAppContext) {
         tray::set(&view("Busy"), cx).unwrap();
         assert_eq!(*app.icon.view.borrow(), Some(view("Busy")));
     });
+}
+
+#[gpui::test]
+fn an_entry_with_a_tick_acts_and_keeps_the_tick_of_the_program(cx: &mut TestAppContext) {
+    let app = App::new(cx, Rc::default(), false);
+    let with = |on| TrayView::new("Idle", vec![check("awake", "Keep awake", on), item("pd.quit", "Quit")], "idle");
+    app.cx.read(|cx| tray::set(&with(true), cx)).unwrap();
+    // The system turned it by itself.
+    *app.icon.view.borrow_mut() = Some(with(false));
+    app.icon.choose("Keep awake");
+    app.cx.run_until_parked();
+    assert_eq!(*app.acted.borrow(), ["awake"]);
+    assert_eq!(*app.icon.view.borrow(), Some(with(true)));
+}
+
+fn drawn(id: &str) -> tray::Item {
+    tray::Item {
+        id: id.into(),
+        tooltip: id.into(),
+        pictures: vec![Drawn {
+            width: 2,
+            height: 1,
+            rgba: [0; 8].into(),
+        }],
+        shape_only: true,
+    }
+}
+
+#[gpui::test]
+fn items_take_the_place_of_the_programs_icon_until_there_is_none(cx: &mut TestAppContext) {
+    let app = App::new(cx, Rc::default(), false);
+    app.cx.read(|cx| {
+        let two = vec![drawn("cpu"), drawn("memory")];
+        tray::set_items(two.clone(), cx).unwrap();
+        assert_eq!(*app.icon.items.borrow(), two);
+        // The menu is one for all.
+        tray::set(&view("Busy"), cx).unwrap();
+        assert_eq!(*app.icon.items.borrow(), two);
+        assert_eq!(*app.icon.view.borrow(), Some(view("Busy")));
+        tray::set_items(vec![], cx).unwrap();
+        assert!(app.icon.items.borrow().is_empty());
+        assert_eq!(*app.icon.view.borrow(), Some(view("Busy")));
+    });
+}
+
+#[gpui::test]
+fn wrong_items_are_refused_and_the_old_ones_stay(cx: &mut TestAppContext) {
+    let app = App::new(cx, Rc::default(), false);
+    let (mut torn, mut bare) = (drawn("torn"), drawn("bare"));
+    torn.pictures[0].height = 2;
+    bare.pictures.clear();
+    let many = (0..=MAX_ITEMS).map(|n| drawn(&format!("item-{n}"))).collect();
+    let wrong = [
+        vec![drawn("a"), drawn("a")],
+        vec![drawn("")],
+        vec![drawn("a b")],
+        vec![torn],
+        vec![bare],
+        many,
+    ];
+    app.cx.read(|cx| {
+        tray::set_items(vec![drawn("cpu")], cx).unwrap();
+        for (n, items) in wrong.into_iter().enumerate() {
+            assert!(tray::set_items(items, cx).is_err(), "{n}");
+            assert_eq!(*app.icon.items.borrow(), [drawn("cpu")]);
+        }
+    });
+}
+
+#[gpui::test]
+fn the_popover_goes_to_the_item_that_was_clicked(cx: &mut TestAppContext) {
+    let app = App::with_popover(cx, true);
+    let own = app.icon.place.get().unwrap();
+    for (id, x) in [("cpu", 400.0), ("memory", 700.0)] {
+        let rect = Rect { x, ..own.rect };
+        app.icon.places.borrow_mut().insert(id.into(), Place { rect, ..own });
+    }
+    let click = |id: &str| app.send(Event::ClickOn(id.into()));
+    let middle = || app.popover().map(|p| p.frame().center().x);
+    click("cpu");
+    assert_eq!(middle(), Some(px(415.0)));
+    // To the other one in one click, whether the click took the focus from it or not.
+    click("memory");
+    assert_eq!(middle(), Some(px(715.0)));
+    app.go_elsewhere();
+    click("cpu");
+    assert_eq!(middle(), Some(px(415.0)));
+    click("cpu");
+    assert_eq!(middle(), None);
 }
 
 #[gpui::test(iterations = 20)]

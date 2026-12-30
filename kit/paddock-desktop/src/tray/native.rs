@@ -12,6 +12,12 @@ pub use linux::Native;
 #[cfg(any(target_os = "macos", windows))]
 pub use tray_icon::Native;
 
+#[cfg(target_os = "linux")]
+pub(super) use linux::heights;
+#[cfg(any(target_os = "macos", windows))]
+pub(super) use tray_icon::heights;
+
+use super::{Item, TrayView};
 use gpui::Result;
 use image::RgbaImage;
 
@@ -25,9 +31,45 @@ pub struct Pictures {
 }
 
 impl Pictures {
+    /// What the system calls an icon: the program's own, or an item.
+    fn name(&self, item: Option<&str>) -> String {
+        item.map_or_else(|| self.id.into(), |item| format!("{}/{item}", self.id))
+    }
+
     fn read(&self, name: &str) -> Result<RgbaImage> {
         Ok(image::load_from_memory((self.picture)(name))?.into_rgba8())
     }
+}
+
+/// One icon as it should look.
+#[derive(Clone, PartialEq)]
+struct Face {
+    /// `None` for the program's own.
+    item: Option<String>,
+    tooltip: String,
+    look: Look,
+}
+
+#[derive(Clone, PartialEq)]
+enum Look {
+    /// One of the program's pictures.
+    Named(String),
+    Drawn(Item),
+}
+
+/// The icons to show.
+fn faces(view: &TrayView, items: &[Item]) -> Vec<Face> {
+    let own = Face {
+        item: None,
+        tooltip: view.tooltip.clone(),
+        look: Look::Named(view.icon.clone()),
+    };
+    let drawn = items.iter().map(|i| Face {
+        item: Some(i.id.clone()),
+        tooltip: i.tooltip.clone(),
+        look: Look::Drawn(i.clone()),
+    });
+    if items.is_empty() { vec![own] } else { drawn.collect() }
 }
 
 /// The class of the window that has the focus of the system. Only Windows says it, and only there it is needed.

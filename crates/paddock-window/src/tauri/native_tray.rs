@@ -6,7 +6,9 @@ use super::tray::{icon_clicked, menu_chosen};
 use crate::popover::Rect;
 use crate::tray::{TrayEntry, TrayView};
 use ::tauri::image::Image;
-use ::tauri::menu::{IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use ::tauri::menu::{
+    CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
+};
 use ::tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use ::tauri::{AppHandle, Runtime};
 
@@ -62,14 +64,26 @@ pub(super) fn to_menu<R: Runtime>(
     ) -> ::tauri::Result<()> {
         *n += 1;
         match entry {
-            TrayEntry::Item { id, text, enabled } => {
-                let id = if id.is_empty() {
-                    format!("pd.none-{n}")
-                } else {
-                    id.clone()
-                };
-                push(&MenuItem::with_id(app, id, text, *enabled, None::<&str>)?)
-            }
+            TrayEntry::Item { id, text, enabled } => push(&MenuItem::with_id(
+                app,
+                id_of(id, *n),
+                text,
+                *enabled,
+                None::<&str>,
+            )?),
+            TrayEntry::Check {
+                id,
+                text,
+                enabled,
+                checked,
+            } => push(&CheckMenuItem::with_id(
+                app,
+                id_of(id, *n),
+                text,
+                *enabled,
+                *checked,
+                None::<&str>,
+            )?),
             TrayEntry::Separator => push(&PredefinedMenuItem::separator(app)?),
             TrayEntry::Submenu { text, items } => {
                 let sub = Submenu::new(app, text, true)?;
@@ -78,6 +92,14 @@ pub(super) fn to_menu<R: Runtime>(
                 }
                 push(&sub)
             }
+        }
+    }
+    /// Its own id, or for a disabled line without one a name that nobody else has.
+    fn id_of(id: &str, n: usize) -> String {
+        if id.is_empty() {
+            format!("pd.none-{n}")
+        } else {
+            id.to_owned()
         }
     }
     let menu = Menu::new(app)?;
