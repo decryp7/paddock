@@ -1,21 +1,18 @@
-//! The commands for workflow insights, container engine hygiene, the Actions cache and the hand-off to Debrief. Each
-//! is a thin edge: parse the webview's arguments, ask the service (or read the Gitea API with the owner's read token,
-//! cached and bounded), off the UI thread.
+//! Workflow insights and the hand-off of a log to Debrief: work that asks the service, or the Gitea API with the owner's read token (kept and
+//! bounded). A window calls it off its own thread.
+//!
+//! Pruning the container engine and the Actions cache needs nothing here: the service checks a selection and its limits itself.
 
-use crate::commands::{ask, blocking, name, stored_token, unexpected, ReadToken, SharedClient};
+use crate::commands::{ask, name, ReadToken};
 use crate::dto::{CommandError, StatusReply};
-use crate::events::Latest;
 use crate::gitea;
-use crate::handoff::{self, DebriefStatus, Handoff};
+use crate::handoff::{self, Handoff};
 use crate::service_client::ServiceClient;
-use pitcrew_core::hygiene::{CacheLimits, EngineReport, PrunePreview, PruneResult, PruneSelection};
 use pitcrew_core::insights::{self, Insights};
-use pitcrew_core::protocol::{CacheInfo, CachePlan, Request, Response, RunnerSnapshot};
+use pitcrew_core::protocol::{CachePlan, Request, Response, RunnerSnapshot};
 use pitcrew_core::time::Timestamp;
 use serde::Serialize;
 use std::path::Path;
-use std::sync::Arc;
-use tauri::{AppHandle, Manager, Runtime, State};
 
 /// Most days of history an insights request covers.
 pub const MAX_INSIGHT_DAYS: u32 = 90;
@@ -116,88 +113,6 @@ pub fn hand_to_debrief(
     handoff::hand_off(&log, n.as_str(), &part.label, window, out_dir, program, start).map_err(CommandError::internal)
 }
 
-/// `fleet_insights`: the jobs of every runner over the last `days`, joined with what the Gitea API says (cached,
-/// bounded lookups), aggregated by the core.
-#[tauri::command]
-pub async fn fleet_insights<R: Runtime>(
-    app: AppHandle<R>,
-    client: State<'_, SharedClient>,
-    days: u32,
-    utc_offset_minutes: i32,
-) -> Result<InsightsReply, CommandError> {
-    let c = client.inner().clone();
-    let cache = app
-        .path()
-        .app_data_dir()
-        .map(|d| d.join("job-outcomes.json"))
-        .map_err(|e| CommandError::internal(e.to_string()))?;
-    let known = app.state::<Arc<Latest>>().status().map(|s| s.runners).unwrap_or_default();
-    blocking(move || insights_of(c.as_ref(), &stored_token, &cache, &known, days, utc_offset_minutes)).await
-}
-
-/// `engine_report`.
-#[tauri::command]
-pub async fn engine_report(client: State<'_, SharedClient>) -> Result<EngineReport, CommandError> {
-    let c = client.inner().clone();
-    blocking(move || match ask(c.as_ref(), Request::EngineReport)? {
-        Response::EngineReport { report } => Ok(report),
-        other => Err(unexpected(other)),
-    })
-    .await
-}
-
-/// `engine_prune_preview`: a dry run.
-#[tauri::command]
-pub async fn engine_prune_preview(client: State<'_, SharedClient>, selection: PruneSelection) -> Result<PrunePreview, CommandError> {
-    selection.validate().map_err(CommandError::bad)?;
-    let c = client.inner().clone();
-    blocking(move || match ask(c.as_ref(), Request::EnginePrunePreview { selection })? {
-        Response::EnginePreview { preview } => Ok(preview),
-        other => Err(unexpected(other)),
-    })
-    .await
-}
-
-/// `engine_prune`: removes what the selection names (the UI asks for confirmation after the preview).
-#[tauri::command]
-pub async fn engine_prune(client: State<'_, SharedClient>, selection: PruneSelection) -> Result<PruneResult, CommandError> {
-    selection.validate().map_err(CommandError::bad)?;
-    let c = client.inner().clone();
-    blocking(move || match ask(c.as_ref(), Request::EnginePrune { selection })? {
-        Response::EnginePruned { result } => Ok(result),
-        other => Err(unexpected(other)),
-    })
-    .await
-}
-
-/// `cache_report`.
-#[tauri::command]
-pub async fn cache_report(client: State<'_, SharedClient>, runner: String) -> Result<CacheInfo, CommandError> {
-    let req = Request::CacheReport { runner: name(&runner)? };
-    let c = client.inner().clone();
-    blocking(move || match ask(c.as_ref(), req)? {
-        Response::CacheReport { cache } => Ok(cache),
-        other => Err(unexpected(other)),
-    })
-    .await
-}
-
-/// `cache_preview`: a dry run of trimming the cache.
-#[tauri::command]
-pub async fn cache_preview(client: State<'_, SharedClient>, runner: String, limits: CacheLimits) -> Result<CachePlan, CommandError> {
-    limits.validate().map_err(CommandError::bad)?;
-    let req = Request::CachePreview {
-        runner: name(&runner)?,
-        limits,
-    };
-    let c = client.inner().clone();
-    blocking(move || match ask(c.as_ref(), req)? {
-        Response::CachePreview { plan } => Ok(plan),
-        other => Err(unexpected(other)),
-    })
-    .await
-}
-
 /// `CacheCleaned` for the UI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -206,99 +121,6 @@ pub struct CacheCleanedReply {
     pub plan: CachePlan,
     /// Entries that could not be deleted, with the reason.
     pub failures: Vec<(String, String)>,
-}
-
-/// `cache_clean`: trims the cache.
-#[tauri::command]
-pub async fn cache_clean(client: State<'_, SharedClient>, runner: String, limits: CacheLimits) -> Result<CacheCleanedReply, CommandError> {
-    limits.validate().map_err(CommandError::bad)?;
-    let req = Request::CacheClean {
-        runner: name(&runner)?,
-        limits,
-    };
-    let c = client.inner().clone();
-    blocking(move || match ask(c.as_ref(), req)? {
-        Response::CacheCleaned { plan, failures } => Ok(CacheCleanedReply { plan, failures }),
-        other => Err(unexpected(other)),
-    })
-    .await
-}
-
-/// `debrief_status`.
-#[tauri::command]
-pub async fn debrief_status() -> Result<DebriefStatus, CommandError> {
-    blocking(|| Ok(handoff::status())).await
-}
-
-/// `open_in_debrief`: the runner's log (or one job's part of it, when `started_at` and `finished_at` are given) goes to
-/// Debrief.
-#[tauri::command]
-pub async fn open_in_debrief<R: Runtime>(
-    app: AppHandle<R>,
-    runner: String,
-    label: String,
-    started_at: Option<u64>,
-    finished_at: Option<u64>,
-) -> Result<Handoff, CommandError> {
-    let latest = app.state::<Arc<Latest>>().status();
-    let out = data_dir(&app)?.join("debrief-handoff");
-    blocking(move || {
-        let part = LogPart {
-            runner,
-            label,
-            started_at,
-            finished_at,
-        };
-        let path = std::env::var("PATH").ok();
-        let env = |k: &str| std::env::var(k).ok();
-        let found = handoff::find(path.as_deref(), &env);
-        let program = handoff::lookup(found.as_deref(), path.as_deref(), &env);
-        hand_to_debrief(latest.as_ref(), &part, &out, program, &handoff::start)
-    })
-    .await
-}
-
-fn data_dir<R: Runtime>(app: &AppHandle<R>) -> Result<std::path::PathBuf, CommandError> {
-    app.path().app_data_dir().map_err(|e| CommandError::internal(e.to_string()))
-}
-
-/// `channels_get`: the notification channels (none by default).
-#[tauri::command]
-pub async fn channels_get<R: Runtime>(app: AppHandle<R>) -> Result<notify_channels::Settings, CommandError> {
-    let dir = data_dir(&app)?;
-    blocking(move || Ok(crate::channels::load(&dir))).await
-}
-
-/// `channels_save`: validates and saves the channels. Secrets are set separately and never travel in the settings.
-#[tauri::command]
-pub async fn channels_save<R: Runtime>(app: AppHandle<R>, settings: notify_channels::Settings) -> Result<(), CommandError> {
-    let dir = data_dir(&app)?;
-    blocking(move || crate::channels::save(&dir, &settings).map_err(CommandError::bad)).await
-}
-
-/// `channel_secret_set`: stores a channel's secret in the OS keychain.
-#[tauri::command]
-pub async fn channel_secret_set(key: String, value: String) -> Result<(), CommandError> {
-    blocking(move || crate::channels::set_secret(&key, &value).map_err(CommandError::bad)).await
-}
-
-/// `channel_secret_clear`.
-#[tauri::command]
-pub async fn channel_secret_clear(key: String) -> Result<(), CommandError> {
-    blocking(move || crate::channels::clear_secret(&key).map_err(CommandError::bad)).await
-}
-
-/// `channel_secret_present`: whether a secret is stored (never its value).
-#[tauri::command]
-pub async fn channel_secret_present(key: String) -> Result<bool, CommandError> {
-    blocking(move || Ok(crate::channels::has_secret(&key))).await
-}
-
-/// `channel_test`: sends a test message through one saved channel, whatever its event list says, and reports how it went.
-#[tauri::command]
-pub async fn channel_test<R: Runtime>(app: AppHandle<R>, id: String) -> Result<String, CommandError> {
-    let dir = data_dir(&app)?;
-    blocking(move || crate::channels::test(&dir, &id, &crate::channels::Keychain)).await
 }
 
 #[cfg(test)]
@@ -365,5 +187,27 @@ mod tests {
         assert!(!dir.join("out").exists(), "a refusal writes nothing");
         assert!(matches!(hand("a", None, None).unwrap(), Handoff::NotInstalled { .. }));
         assert!(matches!(hand("a", Some(1), Some(1)).unwrap(), Handoff::NoLines { .. }));
+
+        let part = LogPart {
+            runner: "a".into(),
+            label: "all".into(),
+            ..LogPart::default()
+        };
+        let started = std::cell::RefCell::new(vec![]);
+        let start = |program: &Path, file: &Path| {
+            started
+                .borrow_mut()
+                .push((program.to_path_buf(), std::fs::read_to_string(file).unwrap()));
+            Ok(())
+        };
+        let debrief = Path::new("debrief");
+        let found = handoff::Lookup::Found(debrief);
+        let opened = hand_to_debrief(Some(&latest), &part, &dir.join("out"), found, &start).unwrap();
+        assert!(matches!(opened, Handoff::Opened { .. }));
+        assert_eq!(*started.borrow(), [(debrief.to_path_buf(), "line\n".to_string())]);
+        let refused = |_: &Path, _: &Path| Err("it could not be started".to_string());
+        let found = handoff::Lookup::Found(debrief);
+        let e = hand_to_debrief(Some(&latest), &part, &dir.join("out"), found, &refused).unwrap_err();
+        assert_eq!(e.message, "it could not be started");
     }
 }

@@ -1,5 +1,8 @@
 # Pitcrew on Linux: build, install, register a runner, verify
 
+> **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to build, install or start from this
+> source; the service builds and runs. The rest of this page is about the released web version (1.0.x).
+
 Pitcrew on Linux is the app (window and tray icon) plus the Pitcrew service running as **your own systemd user service**
 (ADR 0009): it starts when you log in, needs no root, and runs the runners in your session, so jobs get your home
 folder and tools. Supported: x86-64 and ARM64 with systemd, a desktop with a status-notifier tray (GNOME needs the

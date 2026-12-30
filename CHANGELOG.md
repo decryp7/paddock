@@ -18,6 +18,13 @@ Conventional Commits; one semver tag for the whole repo.
 - `./dev packages publish` has the flags `--publish`, `--offline` and `--versions`. `--pack` and `--skip-build` are gone, and the table has no column `kind`. The publisher no longer asks that `paddock-shell` carries the tag's version.
 - `conformance/ci/check-tag.mjs` is gone: only the tag request used it, and compares the versions itself now.
 
+### Pitcrew's window is gone (roadmap 1706)
+
+- The program of the web version is deleted: `main.rs`, the Tauri commands, tray, updater plugin and configuration. `pitcrew-app` is a library with what the window didn't decide by itself: the feed
+  from the service (`events::start`), the tray's icon, texts, menu and clicks, the repair of the service's registration at start, activity and insights, the diagnostics and the hand-off to Debrief.
+  The GPUI version starts from it. The service is unchanged.
+- `Cargo.lock` of Pitcrew loses 267 packages.
+
 ### Spotter's window is gone (roadmap 1706)
 
 - The program of the web version is deleted: `main.rs`, the Tauri commands, tray, popup, updater plugin and configuration. `spotter-app` is a library with what the window didn't decide by itself:

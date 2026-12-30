@@ -93,3 +93,42 @@ pub fn history(to: Timestamp) -> Response {
     }];
     Response::History { summary, events: vec![] }
 }
+
+/// A web server on this computer only that gives every request the same answer and keeps what it was asked. It ends with the test.
+pub struct Server {
+    /// `http://127.0.0.1:<port>`.
+    pub url: String,
+    asked: std::sync::Arc<Mutex<Vec<String>>>,
+}
+
+impl Server {
+    pub fn start(status: u16, body: &'static str) -> Self {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let asked = std::sync::Arc::<Mutex<Vec<String>>>::default();
+        let keep = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let head: Vec<String> = BufReader::new(&stream)
+                    .lines()
+                    .map(|l| l.unwrap())
+                    .take_while(|l| !l.is_empty())
+                    .collect();
+                keep.lock().unwrap().push(head.join("\n"));
+                let answer = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        Server { url, asked }
+    }
+
+    /// The head of each request so far.
+    pub fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}

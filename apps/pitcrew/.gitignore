@@ -13,9 +13,6 @@ app/coverage/
 .npm
 .eslintcache
 
-# Tauri generated schemas
-app/src-tauri/gen/schemas/
-
 # Logs and local runtime data (never commit runner logs, tokens or .runner files)
 *.log
 /logs/
@@ -36,7 +33,7 @@ app/src-tauri/gen/schemas/
 .DS_Store
 ._*
 
-# Tauri sidecar built by scripts/sidecar.mjs
+# The service beside the app, put there by scripts/sidecar.mjs
 app/src-tauri/binaries/
 
 # Exported diagram PNGs (2x, for local review); the SVGs are the committed exports

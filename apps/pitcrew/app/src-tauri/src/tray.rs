@@ -7,13 +7,7 @@
 
 use pitcrew_core::health::RunnerStatus;
 use pitcrew_core::protocol::RunnerSnapshot;
-use tauri::image::Image;
-use tauri::menu::{Menu, MenuBuilder, MenuItem, SubmenuBuilder};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Runtime};
 
-/// The tray's id.
-pub const TRAY_ID: &str = "pitcrew";
 const OPEN: &str = "open";
 const QUIT: &str = "quit";
 
@@ -150,41 +144,6 @@ pub fn dark_taskbar() -> bool {
     }
 }
 
-/// Shows and focuses the main window, creating it again from the configuration when it was closed (closing the
-/// window destroys it: the app keeps running in the tray without a webview).
-pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
-    use tauri::Manager;
-    if let Some(w) = app.get_webview_window(MAIN) {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
-        return;
-    }
-    let Some(cfg) = app.config().app.windows.iter().find(|w| w.label == MAIN).cloned() else {
-        return;
-    };
-    match tauri::WebviewWindowBuilder::from_config(app, &cfg).and_then(|b| b.build()) {
-        Ok(w) => {
-            crate::native_feel::apply(&w);
-            let _ = w.set_focus();
-        }
-        Err(e) => eprintln!("Pitcrew could not open its window: {e}"),
-    }
-}
-
-/// The main window's label (`tauri.conf.json`).
-pub const MAIN: &str = "main";
-
-/// Marks an app whose tray icon could not be created (Linux without an appindicator): there is no way back to a
-/// closed window, so closing it must exit.
-pub struct NoTray;
-
-/// Whether the app has a tray icon.
-pub fn has_tray<R: Runtime>(app: &AppHandle<R>) -> bool {
-    use tauri::Manager;
-    app.try_state::<NoTray>().is_none()
-}
-
 /// Whether an exit request leaves the app running: closing the last window does when there is a tray to reopen it
 /// from; Quit (an explicit exit code) never does.
 pub fn keeps_running(exit_code: Option<i32>, tray: bool) -> bool {
@@ -314,81 +273,6 @@ pub fn menu_action(id: &str) -> Option<MenuAction> {
 
 /// Whether a left click on the icon opens the window; on macOS it opens the menu, as every menu bar icon does.
 pub const LEFT_CLICK_OPENS_THE_WINDOW: bool = !cfg!(target_os = "macos");
-
-/// Adds the entries of a model to a menu (Tauri's menu and submenu builders have the same methods and no common trait).
-macro_rules! add_entries {
-    ($app:expr, $menu:expr, $entries:expr) => {{
-        let mut menu = $menu;
-        for entry in $entries {
-            menu = match entry {
-                MenuEntry::Text(text) => menu.item(&MenuItem::new($app, text, false, None::<&str>)?),
-                MenuEntry::Separator => menu.separator(),
-                MenuEntry::Item { id, label, enabled } => menu.item(&MenuItem::with_id($app, id, label, enabled, None::<&str>)?),
-                MenuEntry::Runner { title, entries } => menu.item(&build_submenu($app, title, entries)?),
-            };
-        }
-        menu.build()
-    }};
-}
-
-fn build_submenu<R: Runtime>(app: &AppHandle<R>, title: String, entries: Vec<MenuEntry>) -> tauri::Result<tauri::menu::Submenu<R>> {
-    add_entries!(app, SubmenuBuilder::new(app, title), entries)
-}
-
-fn build_menu<R: Runtime>(app: &AppHandle<R>, runners: &[RunnerSnapshot], connected: bool) -> tauri::Result<Menu<R>> {
-    add_entries!(app, MenuBuilder::new(app), menu_model(runners, connected))
-}
-
-/// Creates the tray icon.
-pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    let menu = build_menu(app, &[], false)?;
-    let icon = Image::from_bytes(icon_bytes(icon_state(&[], false), dark_taskbar()))?;
-    TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip(tooltip(&[], false))
-        .icon(icon)
-        .icon_as_template(cfg!(target_os = "macos"))
-        .menu(&menu)
-        .show_menu_on_left_click(!LEFT_CLICK_OPENS_THE_WINDOW)
-        .on_menu_event(|app, event| match menu_action(event.id().as_ref()) {
-            Some(MenuAction::Open) => show_main(app),
-            Some(MenuAction::Quit) => app.exit(0),
-            Some(MenuAction::Runner { action, runner }) => {
-                if crate::events::page_route(&action, &runner).is_some() {
-                    show_main(app);
-                }
-                crate::events::run_tray_action(app, &action, &runner);
-            }
-            None => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                if LEFT_CLICK_OPENS_THE_WINDOW {
-                    show_main(tray.app_handle());
-                }
-            }
-        })
-        .build(app)?;
-    Ok(())
-}
-
-/// Updates icon, tooltip and menu.
-pub fn update<R: Runtime>(app: &AppHandle<R>, runners: &[RunnerSnapshot], connected: bool) {
-    let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
-    let state = icon_state(runners, connected);
-    if let Ok(icon) = Image::from_bytes(icon_bytes(state, dark_taskbar())) {
-        let _ = tray.set_icon(Some(icon));
-        let _ = tray.set_icon_as_template(cfg!(target_os = "macos"));
-    }
-    let _ = tray.set_tooltip(Some(tooltip(runners, connected)));
-    if let Ok(menu) = build_menu(app, runners, connected) {
-        let _ = tray.set_menu(Some(menu));
-    }
-}
 
 #[cfg(test)]
 mod tests {

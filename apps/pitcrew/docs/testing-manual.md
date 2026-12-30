@@ -1,5 +1,8 @@
 # Manual tests
 
+> **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to build, install or start from this
+> source; the steps below are for the released web version (1.0.x) and stay as the list of what the GPUI version has to show.
+
 Some behaviour depends on the operating system or a real server and cannot be tested in the browser build (Playwright and
 the mock backend), with Tauri's mock runtime or against the fake runner: installing the service, the tray, desktop
 notifications, runner sessions, a real registration and a real update. Run this checklist on each platform (Windows,

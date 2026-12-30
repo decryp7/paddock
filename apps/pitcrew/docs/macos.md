@@ -1,5 +1,8 @@
 # Pitcrew on macOS: build, install, register a runner, verify
 
+> **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to build, install or start from this
+> source; the service builds and runs. The rest of this page is about the released web version (1.0.x).
+
 Pitcrew on macOS is the app (menu-bar icon and window) plus the Pitcrew service running as **your own launch agent**
 (ADR 0003): it starts when you log in, needs no administrator rights, and runs the runners in your session, so jobs
 get your keychain, GUI session and tools (Xcode, simulators, WebKit).

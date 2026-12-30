@@ -150,15 +150,20 @@ pub fn message_for(n: &Notification) -> Message {
 
 /// Sends `n` to the channels that want it, on a background thread. Failures are logged without any content.
 pub fn dispatch_in_background(dir: std::path::PathBuf, n: &Notification) {
-    let settings = load(&dir);
+    dispatch_with(&dir, n, Keychain, crate::applog::write);
+}
+
+/// [`dispatch_in_background`] with the secrets from `secrets`; `log` gets a line for each channel that failed.
+fn dispatch_with(dir: &Path, n: &Notification, secrets: impl SecretStore + Send + 'static, log: impl Fn(&str) + Send + 'static) {
+    let settings = load(dir);
     if settings.channels.iter().all(|c| !c.enabled) {
         return;
     }
     let msg = message_for(n);
     std::thread::spawn(move || {
-        for (id, result) in Dispatcher::new(settings).dispatch(&msg, &Keychain) {
+        for (id, result) in Dispatcher::new(settings).dispatch(&msg, &secrets) {
             if let Err(e) = result {
-                crate::applog::write(&format!("notification channel {id}: {}", describe(&e)));
+                log(&format!("notification channel {id}: {}", describe(&e)));
             }
         }
     });
@@ -243,16 +248,42 @@ mod tests {
         );
     }
 
-    #[test]
-    fn notifications_become_messages_with_the_kind_id_the_ui_uses() {
-        let n = Notification {
+    fn disk_low() -> Notification {
+        Notification {
             kind: NotificationKind::DiskLow,
             severity: PcSeverity::Warning,
             runner: RunnerName::parse("mac").unwrap(),
             title: "t".into(),
             body: "b".into(),
             at: Timestamp(1),
+        }
+    }
+
+    #[test]
+    fn a_notification_goes_to_the_channels_that_are_on_and_a_failure_is_logged() {
+        let d = temp();
+        let lines = |enabled| {
+            let mut c = webhook();
+            c.enabled = enabled;
+            c.transport = Transport::Webhook {
+                url: "http://127.0.0.1:1".into(),
+                secret_key: Some("gone".into()),
+            };
+            save(&d, &Settings { channels: vec![c] }).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            // The missing secret stops it before a request.
+            let none = notify_channels::MemorySecrets::default();
+            dispatch_with(&d, &disk_low(), none, move |l| tx.send(l.to_string()).unwrap());
+            rx.iter().collect::<Vec<_>>()
         };
+        let on = lines(true);
+        assert!(on.len() == 1 && on[0].starts_with("notification channel hook1: "), "{on:?}");
+        assert!(lines(false).is_empty());
+    }
+
+    #[test]
+    fn notifications_become_messages_with_the_kind_id_the_ui_uses() {
+        let n = disk_low();
         let m = message_for(&n);
         assert_eq!(
             (m.kind.as_str(), m.severity, m.source.as_str()),

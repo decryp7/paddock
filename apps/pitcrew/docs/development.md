@@ -7,8 +7,7 @@ Machine setup shared by every Paddock app (tools, build cache, worktrees, test r
 ```
 crates/pitcrew-core      pure logic: rules, state machines, config, protocol (no I/O)
 crates/pitcrew-service   the background service: supervision, OS service integration, IPC server
-app/src-tauri            the Tauri 2 shell: tray, window, commands, updater
-app/src                  the Angular UI (standalone components, signals, SignalStores)
+app/src-tauri            the app without its window: feed from the service, tray, repair at start, hand-off (the web window is gone, roadmap 1706)
 scripts/                 sidecar.mjs, macos-bootstrap.sh, macos-verify.sh (commit lint, latest.json, publish, bundle verify and check-index are the shared kit in conformance/)
 docs/adr/                architecture decisions (0001-0012)
 docs/diagrams/           draw.io sources (.drawio) and exported SVGs; see design.md
@@ -18,9 +17,7 @@ docs/diagrams/           draw.io sources (.drawio) and exported SVGs; see design
 ## Prerequisites
 
 - Rust stable (1.88 or newer; `rustup` with `clippy` and `rustfmt`).
-- Node 24 (`app/.nvmrc`) and npm.
-- Tauri 2 prerequisites: on Windows the MSVC build tools and WebView2 (preinstalled on Windows 11); on macOS the Xcode
-  command line tools; on Linux `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev`.
+- On Windows the MSVC build tools; on macOS the Xcode command line tools.
 - Optional: `cargo-deny` (licences and advisories), `cargo-llvm-cov` (coverage), `lefthook` (git hooks:
   `npx lefthook install`).
 
@@ -30,39 +27,9 @@ Use a private build folder when several checkouts or agents build at once, e.g.
 ## Develop
 
 ```sh
-cd app && npm ci
-npm start                 # http://localhost:4200, mock backend (no Tauri, no service)
-npx tauri dev             # the desktop app with hot reload
 cargo run -p pitcrew-service -- --help
 cargo run -p pitcrew-service -- check-config     # reads pitcrew.toml from the data folder
 ```
-
-`npx tauri dev` and `tauri build` run `scripts/sidecar.mjs` first (`beforeDevCommand` / `beforeBuildCommand`): it builds
-`pitcrew-service` (debug with `--dev`, the `dist` profile otherwise; honours `CARGO_TARGET_DIR`) and copies it to
-`app/src-tauri/binaries/pitcrew-service-<target triple>` where Tauri's `externalBin` expects it. `tauri build` then
-runs the shared `conformance/ci/check-index.mjs`, which fails when the built `index.html` has inline `<style>`/`<script>` (they break
-component styles under Tauri's CSP; `inlineCritical` stays `false`, see [macos.md](macos.md)).
-
-### Screenshots and browser tests
-
-```sh
-cd app
-npx playwright test                                   # flows against `ng serve` with the mock backend (port 4310; PW_PORT overrides)
-SCREENSHOTS=1 npx playwright test --project=screenshots   # rewrites ../docs/screenshots/<theme>/ (every screen, 1440x900 at 2x, dark and light)
-```
-
-Review the images before committing them. Nothing may be cut mid-card: the capture covers the page below the last block that
-fits completely (`coverCutBlocks` in `e2e/screenshots.spec.ts`), and a shot of a long page can use a taller window or a clip.
-
-### On a Mac
-
-`bash scripts/macos-bootstrap.sh [--check]` checks the prerequisites and builds the `.app` and `.dmg` (nothing is
-installed system-wide); `bash scripts/macos-verify.sh` checks an installed Pitcrew (read-only). See [macos.md](macos.md).
-
-### On Linux
-
-`bash scripts/linux-bootstrap.sh [--check]` checks the prerequisites and builds the `.deb` and the AppImage;
-`bash scripts/linux-verify.sh` checks an installed Pitcrew (read-only). See [linux.md](linux.md).
 
 The data folder is `%ProgramData%\Pitcrew` on Windows, `~/Library/Application Support/Pitcrew` on macOS and
 `~/.local/share/Pitcrew` on Linux (`$XDG_DATA_HOME/Pitcrew`).
@@ -138,12 +105,11 @@ and by C23 in `ci.yml`'s conformance job. No installers are built until its GPUI
   and is edited directly. The export script is copied unchanged from Paddock's diagram kit (`diagrams/` in the paddock
   repo), which also has the shape library and templates. Open the exported SVGs and check them for overlaps and clipped
   text, in light and dark, before committing.
-- Screenshots: `SCREENSHOTS=1 npx playwright test --project=screenshots` (see above).
 
 ## Where to add things
 
 - **A protocol message:** `pitcrew_core::protocol` (`Request`/`Response`), the supervisor's `request` handler, the app's
-  DTOs (`app/src-tauri/src/dto.rs`) and `app/src/app/core/api.types.ts` in the same change; bump `PROTOCOL_VERSION` if the
+  DTOs (`app/src-tauri/src/dto.rs`) in the same change; bump `PROTOCOL_VERSION` if the
   meaning of an existing message changes. Queries must not mutate (`Request::mutates`).
 - **A rule** (stall, restart, update, cleanup, status): a pure function or state machine in `pitcrew-core` with a unit
   test first; the service only feeds it inputs and carries out its actions.
@@ -151,8 +117,6 @@ and by C23 in `ci.yml`'s conformance job. No installers are built until its GPUI
   needed), then the service adapter; update the diagrams that name the kinds.
 - **An OS:** a `platform` adapter (`dispatch`, `install`, `uninstall`), launcher behaviour, `service_paths` and
   `service_spec`; add the target to the type-check commands above and a guide like [linux.md](linux.md).
-- **A screen:** a standalone component, a SignalStore if it has state, and the backend method on both the Tauri backend
-  and the mock; component styles use the tokens ([ADR 0010](adr/0010-design-system.md)).
 
 ## Tests
 
@@ -161,9 +125,7 @@ and by C23 in `ci.yml`'s conformance job. No installers are built until its GPUI
 | Core unit tests (rules, state machines, parsing, migration) | `crates/pitcrew-core/src` | `cargo test -p pitcrew-core`; coverage target 99 % lines |
 | Service integration tests against a fake runner and a controllable clock | `crates/pitcrew-service/tests`, `examples/fake_runner.rs` | `cargo test -p pitcrew-service` (Windows, Linux, macOS CI) |
 | Transport tests (the real pipe or socket) | `crates/pitcrew-service/tests/transport.rs` | same |
-| App commands against a fake `ServiceClient` | `app/src-tauri/src` | `cargo test --workspace` |
-| UI unit and component tests | `app/src/**/*.spec.ts` | `npx ng test --watch=false` |
-| Browser flows with the mock backend | `app/e2e` | `npx playwright test` |
+| What the app decides, against a fake `ServiceClient` | `app/src-tauri/src` | `cargo test --workspace` |
 | Things that need a real desktop | [testing-manual.md](testing-manual.md) | by hand before a release |
 
 ## CI image and compile cache

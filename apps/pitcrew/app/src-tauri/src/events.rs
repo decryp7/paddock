@@ -1,6 +1,5 @@
-//! Pushed events from the service: one subscription thread forwards them to the UI (`pitcrew://event`), keeps the
-//! tray current and shows native notifications. It reconnects with backoff, and the UI and tray say when the
-//! service is unavailable. No polling.
+//! Pushed events from the service: one subscription thread hands them to a [`Shell`] (the window, the tray, the system's notifications). It
+//! connects again with a growing wait and says when the service is unavailable. No polling.
 
 use crate::commands::SharedClient;
 use crate::dto::{BackendEvent, ConnectionState, StatusReply};
@@ -10,13 +9,6 @@ use pitcrew_core::notify::Notification;
 use pitcrew_core::protocol::{Request, Response, RunnerSnapshot, ServiceEvent};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, Runtime};
-use tauri_plugin_notification::NotificationExt;
-
-/// The Tauri event the UI listens to.
-pub const EVENT: &str = "pitcrew://event";
-/// Asks the UI to show a page (payload: a route such as `/logs/build-pc`).
-pub const NAVIGATE: &str = "pitcrew://navigate";
 
 /// The latest status and connection, for commands and the tray.
 #[derive(Default)]
@@ -133,7 +125,8 @@ pub trait Shell: Send {
     fn channels(&self, n: &Notification);
 }
 
-/// The first wait after a connection ended, and the longest: it doubles in between.
+/// The first wait after a connection ended, and the longest: it doubles in between. A connection that stood in the meantime does not
+/// bring the first wait back.
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(15);
 
@@ -179,9 +172,6 @@ impl<S: Shell> Feed<S> {
         }
         let wait = self.wait;
         self.wait = (wait * 2).min(LONGEST_WAIT);
-        if matches!(self.latest.connection(), ConnectionState::Connected { .. }) {
-            self.wait = FIRST_WAIT;
-        }
         wait
     }
 }
@@ -244,55 +234,23 @@ fn menu_key(s: &StatusReply) -> String {
 
 /// Starts the subscription on a thread of its own; it runs until the program ends.
 pub fn start(latest: Arc<Latest>, shell: impl Shell + 'static) -> std::io::Result<()> {
-    let mut feed = Feed::new(latest, shell);
+    let wait = |d| {
+        std::thread::sleep(d);
+        true
+    };
+    follow(Feed::new(latest, shell), |connected, push| subscribe(connected, push), wait)
+}
+
+/// Connects over `subscribe` again and again on a thread of its own; `wait` sleeps between two connections and ends it with `false`.
+fn follow(
+    mut feed: Feed<impl Shell + 'static>,
+    mut subscribe: impl FnMut(OnConnected<'_>, OnPush<'_>) -> Result<(), ClientError> + Send + 'static,
+    mut wait: impl FnMut(Duration) -> bool + Send + 'static,
+) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("pitcrew-events".into())
-        .spawn(move || loop {
-            let wait = feed.connect_once(|connected, push| subscribe(connected, push));
-            std::thread::sleep(wait);
-        })
+        .spawn(move || while wait(feed.connect_once(&mut subscribe)) {})
         .map(|_| ())
-}
-
-/// The [`Shell`] of the web window.
-pub struct TauriShell<R: Runtime>(pub AppHandle<R>);
-
-impl<R: Runtime> Shell for TauriShell<R> {
-    fn tray(&self, runners: &[RunnerSnapshot], connected: bool) {
-        crate::tray::update(&self.0, runners, connected);
-    }
-
-    fn event(&self, event: BackendEvent) {
-        let _ = self.0.emit(EVENT, event);
-    }
-
-    fn notify(&self, title: &str, body: &str) {
-        let _ = self.0.notification().builder().title(title).body(body).show();
-    }
-
-    fn channels(&self, n: &Notification) {
-        if let Ok(dir) = self.0.path().app_data_dir() {
-            crate::channels::dispatch_in_background(dir, n);
-        }
-    }
-}
-
-/// Runs a tray action; the window is told which page to show, a failure becomes a notification.
-pub fn run_tray_action<R: Runtime>(app: &AppHandle<R>, action: &str, runner: &str) {
-    match tray_work(action, runner) {
-        Some(TrayWork::Page(route)) => {
-            // Kept until the window asks: a window the tray just created may not listen yet.
-            app.state::<PendingNav>().set(route.clone());
-            let _ = app.emit(NAVIGATE, route);
-        }
-        Some(TrayWork::Ask(request)) => {
-            let shell = TauriShell(app.clone());
-            run_tray_request(app.state::<SharedClient>().inner().clone(), *request, move |message| {
-                shell.notify("Pitcrew", &message);
-            });
-        }
-        None => {}
-    }
 }
 
 #[cfg(test)]
@@ -462,6 +420,27 @@ mod feed_tests {
         let waits: Vec<u64> = (0..6).map(|_| feed.connect_once(|_, _| gone()).as_secs()).collect();
         assert_eq!(waits, [1, 2, 4, 8, 15, 15]);
         assert_eq!(seen.take().iter().filter(|l| *l == "Unavailable").count(), 6);
+    }
+
+    #[test]
+    fn the_feed_connects_again_after_each_wait() {
+        let (feed, seen, latest) = feed();
+        let subscribe = |connected: OnConnected<'_>, push: OnPush<'_>| {
+            connected("1.0".into());
+            push(status(RunnerStatus::Idle));
+            gone()
+        };
+        let (tx, waits) = std::sync::mpsc::channel();
+        let mut left = 3;
+        let wait = move |d: Duration| {
+            left -= 1;
+            tx.send(d.as_secs()).unwrap();
+            left > 0
+        };
+        follow(feed, subscribe, wait).unwrap();
+        assert_eq!(waits.iter().collect::<Vec<_>>(), [1, 2, 4], "and it ends with the last wait");
+        assert_eq!(seen.take().iter().filter(|l| *l == "status 1").count(), 3);
+        assert_eq!(latest.status().unwrap().runners.len(), 1);
     }
 
     #[test]
