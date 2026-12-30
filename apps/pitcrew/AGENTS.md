@@ -5,7 +5,7 @@ Pitcrew is a runner manager for Gitea and Forgejo: a Rust core (`crates/pitcrew-
 start, credentials, hand-off to Debrief). The web window is gone (roadmap 1706): until the GPUI version there is no app to start, and
 `app/src` is deleted with the other web folders. See README.md for what it does and `docs/adr/` for why it is built this way.
 
-<!-- paddock:block rules rev=4cc235e9 -->
+<!-- paddock:block rules rev=50fde7a6 -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -212,7 +212,8 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     fail when none opens; (b) an optional chain never performs a
     test's action (no `stack().at(-1)?.ref.close()`): a missing thing must fail the test; (c) a patch on a prototype is
     a `vi.spyOn`, put back by `restoreMocks` and by a global `afterEach(vi.restoreAllMocks)`, never an assignment,
-    `Object.defineProperty` or `Object.assign` on it. C71 checks (a); the check that faked
+    `Object.defineProperty` or `Object.assign` on it. Of (a), C71 finds real sleeps and fixed
+    waits in Rust tests; the check that faked
     timers are put back went with the web part (roadmap 1706), and the lint that was to check (b) and (c) with the web tests
     (decision 938), so review does. *Why:* a fixed wait and a leaked patch each made a spec
     fail now and then, only in the full run
@@ -486,10 +487,10 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     does. Enforced today, and nothing more:
     (a) `conformance/test/updater-key-tags.test.mjs`: a workflow step that names the key gates it with the release tag prefix (no step
     names it while no app builds installers, roadmap 1706).
-    (b) `./dev ci node-caches`: on a tag npm gets a new cache folder.
+    (b) `./dev ci node-caches`: on a tag npm gets a new cache folder, and a kept Angular cache is taken away.
     Not enforced while no app builds installers, because the scripts went with the web apps' releases: a private key on a run that is no
-    tag fails, a tag with the public key alone fails, the key reaches the signing command only, the bundler's tools are pinned, and every
-    `.sig` fits the build's one public key. The bundler and the release job of the GPUI apps have to bring each of them back (roadmap 1597).
+    tag fails, a tag with the public key alone fails, the key reaches the signing command only, the bundler's tools are pinned and a tag
+    reads no kept copy of them, every `.sig` fits the build's one public key, and `paddock-setup.exe` carries that same key. The bundler and the release job of the GPUI apps have to bring each of them back (roadmap 1597).
     Not yet enforced: the build folder, `CARGO_HOME`, the compile cache, the kept clone of a host runner and cargo build
     scripts that still run with the key inside `tauri build`; they follow with release mode (ADR 0085 WP-1 to WP-3).
     *Why:* on 2026-11-10 synthetic experiments showed that a branch run can poison what a later tag run reads (an sccache
@@ -873,7 +874,7 @@ the time limits of about 100 program calls and answers a class that came back ag
 
 Pitcrew runs privileged (a Windows service as LocalSystem), downloads executables and runs them:
 
-- Never trust the app from the service: validate every IPC field in Rust, in the
+- Never trust the webview, and never trust the app from the service: validate every IPC field in Rust, in the
   service, even if the app validated it already. The protocol is local only (named pipe / Unix socket), bounded
   (`MAX_FRAME`) and versioned.
 - Never handle passwords. Elevation is the OS's own prompt (UAC, macOS authorization / `SMAppService` approval).
@@ -883,6 +884,8 @@ Pitcrew runs privileged (a Windows service as LocalSystem), downloads executable
 - Never install a binary that is not verified: HTTPS only, SHA-256 from the publisher (two hosts when the publisher
   offers no signature), signatures where they exist (ADR 0002).
 - Never kill a running job for an update or a stall. Updates wait for idle runners and postpone otherwise.
+- Tauri capabilities stay least-privilege: only the plugins and permissions the UI uses, no `fs`/`shell` wildcards, no
+  remote content. Keep the CSP free of `unsafe-eval` and remote origins. Never bind log text with `[innerHTML]`.
 - Parsers never panic on any input and enforce limits (`MAX_LINE_LEN`, `MAX_CONFIG_BYTES`, `MAX_CHECKSUM_FILE`,
   `MAX_RELEASE_BODY`, label and runner counts). Log search is plain text, never a user pattern.
 - No `unwrap()`/`expect()` on user data or I/O outside tests (clippy warns on both). Library errors are typed; the
@@ -966,7 +969,7 @@ Pitcrew runs privileged (a Windows service as LocalSystem), downloads executable
   cargo clippy --workspace --all-targets -- -D warnings
   cargo test --workspace
   cargo deny --workspace check
-  node --test conformance/test/*.test.mjs   # (repo root) the shared scripts: commit lint, latest.json, publish
+  node --test conformance/test/*.test.mjs   # (repo root) the shared scripts and checks
   ```
 
 ## Dependencies and releases

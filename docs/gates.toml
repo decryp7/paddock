@@ -370,7 +370,7 @@ moved_to = "the GPUI kit's lists and tables, which are the only ones to move the
 [[retired]]
 id = "C154"
 commit = "the commit that wrote this entry (roadmap 1706)"
-moved_to = "nothing for page specs, none is left; C201 holds the same for Rust tests"
+moved_to = "nothing: no page spec is left. Rule 49 stays; no check asks whether a Rust test puts back a clock that it faked"
 
 [[retired]]
 id = "C07"
@@ -475,7 +475,7 @@ moved_to = "nothing: the hermetic wrapper (`paddock-conformance run --`) was use
 [[retired]]
 id = "C29"
 commit = "2ff2d766f"
-moved_to = "nothing: no app configured window budgets; Debrief's frontend job keeps its own `window-weight.mjs` budget step"
+moved_to = "nothing: no app configured window budgets, and the last step that weighed a page went with Debrief's page (roadmap 1706)"
 
 [[retired]]
 id = "C118"

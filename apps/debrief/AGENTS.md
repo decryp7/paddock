@@ -16,8 +16,11 @@ when `./dev plan --ci --app debrief` says the change reaches Debrief.
 
 The app reads untrusted, possibly huge files and renders their content:
 
-- Never trust the window. Validate every argument where it enters; open only paths the user
+- Never trust the webview. Validate every IPC argument in Rust; open only paths the user
   chose (dialog, drag-and-drop, command line); canonicalize them.
+- Tauri capabilities stay least-privilege: only the plugins and permissions the UI uses,
+  no `fs`/`shell` wildcards, no remote content. Keep the CSP free of `unsafe-eval` and
+  remote origins. Never bind log text with `[innerHTML]`.
 - Parsers never panic on any input and enforce limits (`MAX_LINE_LEN`, user regexes via
   `user_regex::compile`, which caps pattern length and compiled size).
 - No `unwrap()`/`expect()` on user data or I/O outside tests. Library errors are typed; the
@@ -92,7 +95,8 @@ The app reads untrusted, possibly huge files and renders their content:
 
 ## Contracts
 
-- The types a window gets are the Rust DTOs (`crates/debrief-core/src/api.rs` and beside the services in `app/src-tauri`).
+- The types a window gets are the Rust DTOs (`crates/debrief-core/src/api.rs` and beside the services in `app/src-tauri`). Any change there
+  must be mirrored on the other side, and vice versa, in the same change.
 - The profile schema is `crates/debrief-core/src/default_profile.toml`, which also serves as its
   documentation. Keep new keys optional (merged over defaults) and documented there.
 
@@ -174,7 +178,7 @@ The app reads untrusted, possibly huge files and renders their content:
   starvable level only for work nobody waits on, with a `conformance: background-qos — <why>` comment (C54).
 <!-- /paddock:block working-practices -->
 
-<!-- paddock:block rules rev=4cc235e9 -->
+<!-- paddock:block rules rev=50fde7a6 -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -381,7 +385,8 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     fail when none opens; (b) an optional chain never performs a
     test's action (no `stack().at(-1)?.ref.close()`): a missing thing must fail the test; (c) a patch on a prototype is
     a `vi.spyOn`, put back by `restoreMocks` and by a global `afterEach(vi.restoreAllMocks)`, never an assignment,
-    `Object.defineProperty` or `Object.assign` on it. C71 checks (a); the check that faked
+    `Object.defineProperty` or `Object.assign` on it. Of (a), C71 finds real sleeps and fixed
+    waits in Rust tests; the check that faked
     timers are put back went with the web part (roadmap 1706), and the lint that was to check (b) and (c) with the web tests
     (decision 938), so review does. *Why:* a fixed wait and a leaked patch each made a spec
     fail now and then, only in the full run
@@ -655,10 +660,10 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     does. Enforced today, and nothing more:
     (a) `conformance/test/updater-key-tags.test.mjs`: a workflow step that names the key gates it with the release tag prefix (no step
     names it while no app builds installers, roadmap 1706).
-    (b) `./dev ci node-caches`: on a tag npm gets a new cache folder.
+    (b) `./dev ci node-caches`: on a tag npm gets a new cache folder, and a kept Angular cache is taken away.
     Not enforced while no app builds installers, because the scripts went with the web apps' releases: a private key on a run that is no
-    tag fails, a tag with the public key alone fails, the key reaches the signing command only, the bundler's tools are pinned, and every
-    `.sig` fits the build's one public key. The bundler and the release job of the GPUI apps have to bring each of them back (roadmap 1597).
+    tag fails, a tag with the public key alone fails, the key reaches the signing command only, the bundler's tools are pinned and a tag
+    reads no kept copy of them, every `.sig` fits the build's one public key, and `paddock-setup.exe` carries that same key. The bundler and the release job of the GPUI apps have to bring each of them back (roadmap 1597).
     Not yet enforced: the build folder, `CARGO_HOME`, the compile cache, the kept clone of a host runner and cargo build
     scripts that still run with the key inside `tauri build`; they follow with release mode (ADR 0085 WP-1 to WP-3).
     *Why:* on 2026-11-10 synthetic experiments showed that a branch run can poison what a later tag run reads (an sccache
