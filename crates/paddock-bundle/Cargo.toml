@@ -17,6 +17,13 @@ test-reads = []
 [lib]
 doctest = false # doctests are off (crates/README.md, "Doctests")
 
+# Builds an app and makes its packages. `./dev bundle make` starts it.
+[[bin]]
+name = "paddock-bundle"
+path = "src/main.rs"
+test = false
+doc = false
+
 # The program that the tests put into an app, as its main program and as its side program. No app ships it.
 [[bin]]
 name = "paddock-bundle-test-program"
@@ -35,6 +42,8 @@ plist = "1"
 png = "0.18"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
+# What `cargo metadata` says.
+serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
 thiserror = "2"

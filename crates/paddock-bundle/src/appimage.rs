@@ -113,6 +113,13 @@ impl Pinned {
     }
 }
 
+/// The names and hashes of the four files.
+#[cfg(test)]
+pub(crate) fn files() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let all = [&TOOL, &RUNTIME].into_iter().chain(&SOURCES);
+    all.map(|file| (file.name, file.sha256))
+}
+
 /// The four files of the AppImage project, each looked at.
 pub struct Tools {
     tool: PathBuf,
