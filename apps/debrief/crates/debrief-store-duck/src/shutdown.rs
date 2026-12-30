@@ -70,6 +70,11 @@ struct Registered {
 }
 
 static THREADS: std::sync::Mutex<Vec<Registered>> = std::sync::Mutex::new(Vec::new());
+/// MEASUREMENT 1922.
+pub(crate) fn since_start() -> Duration {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed()
+}
 static NEXT_THREAD: AtomicUsize = AtomicUsize::new(1);
 
 /// Proof that a store thread is running: it is on the process-wide list until this is dropped, which the thread does as
@@ -81,6 +86,7 @@ pub(crate) struct StoreThread(u64);
 /// Lists the calling thread as a store thread; `stop` asks it to end (flags and wake-ups only, it must not block).
 pub(crate) fn register_thread(name: &'static str, stop: std::sync::Arc<dyn Fn() + Send + Sync>) -> StoreThread {
     let id = NEXT_THREAD.fetch_add(1, Ordering::SeqCst) as u64;
+    eprintln!("measure: {name} listed at {:?}", since_start());
     crate::lock(&THREADS).push(Registered { id, name, stop });
     StoreThread(id)
 }
@@ -225,7 +231,13 @@ fn stop_at_thread_end(patience: Patience) {
     struct AtThreadEnd(u64, Patience);
     impl Drop for AtThreadEnd {
         fn drop(&mut self) {
+            eprintln!(
+                "measure: the test's body ended at {:?}, threads {:?}",
+                since_start(),
+                live_store_threads()
+            );
             let left = stop_store_threads_since(self.0, self.1);
+            eprintln!("measure: waited until {:?}, left {left:?}", since_start());
             if !left.is_empty() {
                 eprintln!("store threads outlived their test: {left:?}");
                 std::process::abort();

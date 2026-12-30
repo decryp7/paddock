@@ -837,6 +837,27 @@ fn step(s: &FtsShared, seg_dir: &Path, conn: &Connection, write_lock: &Mutex<()>
         drop_writer(s);
         return Ok(Turn::Idle);
     }
+    // MEASUREMENT 1922: the first commit takes long, and works all the time (12 s in even rounds, 3 s in odd ones).
+    static SLOW: std::sync::Once = std::sync::Once::new();
+    SLOW.call_once(|| {
+        let round = std::env::var("NEXTEST_STRESS_CURRENT").ok().and_then(|r| r.parse::<u32>().ok());
+        let secs = if round.is_some_and(|r| r % 2 == 1) { 3 } else { 12 };
+        let began = std::time::Instant::now();
+        eprintln!(
+            "measure: round {round:?}, a commit of {secs} s begins at {:?}",
+            crate::shutdown::since_start()
+        );
+        let (mut sum, mut said) = (0u64, 0);
+        while began.elapsed().as_secs() < secs {
+            for i in 0..1_000_000u64 {
+                sum = std::hint::black_box(sum.wrapping_mul(31).wrapping_add(i));
+            }
+            if began.elapsed().as_secs() > said {
+                said = began.elapsed().as_secs();
+                eprintln!("measure: the indexer works, {said} s, {:?}", crate::shutdown::since_start());
+            }
+        }
+    });
     s.fts.commit(w, epoch)?;
     // One statement (one commit, one write-ahead-log sync) for the step's segments, not one per segment.
     let marks = vec!["?"; batch.len()].join(", ");
