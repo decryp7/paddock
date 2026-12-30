@@ -589,6 +589,15 @@ pub fn matrix_gaps(outputs: &[(String, String)]) -> Result<(), String> {
     }
 }
 
+/// What a plan reaches of the web's shared folders and no job tests any more; `None` when it reaches neither. It goes with the folders.
+pub fn web_not_measured(plan: &Value) -> Option<String> {
+    let reached: Vec<&str> = ["ui", "icons"]
+        .into_iter()
+        .filter(|p| plan[*p].as_bool().unwrap_or(false))
+        .collect();
+    (!reached.is_empty()).then(|| format!("{}: NOT MEASURED, no job tests it since roadmap 1706", reached.join(" and ")))
+}
+
 /// A short Markdown summary of a plan for the job summary. `contracts` are the graph's, for who tests each inactive app.
 pub fn summary(plan: &Value, reason: &str, legs: &[Value], contracts: &std::collections::BTreeMap<String, Value>) -> String {
     let yes = |b: bool| if b { "yes" } else { "no" };
@@ -649,6 +658,10 @@ pub fn summary(plan: &Value, reason: &str, legs: &[Value], contracts: &std::coll
             crate::active_apps::FILE,
             crate::active_apps::tested_by_each(&names, contracts)
         ));
+    }
+    if let Some(l) = web_not_measured(plan) {
+        lines.push(String::new());
+        lines.push(l);
     }
     if plan["docs"].as_bool().unwrap_or(false)
         && legs.is_empty()
@@ -1453,6 +1466,18 @@ mod tests {
         }
         let docs = summary(&json!({"docs": true}), "r", &[], &Default::default());
         assert!(docs.ends_with("\nDocs only: nothing to build.\n"), "{docs}");
+    }
+
+    #[test]
+    fn a_change_of_the_webs_folders_is_named_as_not_measured() {
+        let said = |plan: Value| {
+            let md = summary(&plan, "r", &[], &Default::default());
+            (web_not_measured(&plan), md.contains("NOT MEASURED"))
+        };
+        let line = |what: &str| Some(format!("{what}: NOT MEASURED, no job tests it since roadmap 1706"));
+        assert_eq!(said(json!({"ui": true, "icons": false})), (line("ui"), true));
+        assert_eq!(said(json!({"ui": true, "icons": true})), (line("ui and icons"), true));
+        assert_eq!(said(json!({"ui": false, "crates": true})), (None, false));
     }
 
     fn args(a: &[&str]) -> Result<PlanArgs, String> {

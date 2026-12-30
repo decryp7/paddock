@@ -4,7 +4,7 @@ Sighter finds UI elements by sight: a recorder, a labelling and training studio,
 query. The stack follows the Paddock family: a Rust core, a Tauri 2 shell and an Angular UI. **No product code exists
 yet**; the design is `docs/proposal.md` (open questions pending). Read it and `docs/suite-lessons.md` before building.
 
-<!-- paddock:block rules rev=6168c4de -->
+<!-- paddock:block rules rev=fb36ca5a -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -363,6 +363,8 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     landing that touches it (user, 2026-11-12).** The release path is the release workflow,
     the shared app-release workflow, the bundle and prepare steps, the Tauri config and the app's imports of shared
     packages.
+    **Today no app has a release workflow:** they went with the web apps, and the GPUI versions bring their own (roadmap 1706). Until then
+    nothing below can be dispatched, no installer is built and no app can be tagged.
     (a0) Narrowed (user, 2026-11-23): a check a release job runs (a `run:` step: the release preflight, a conformance check or
     a check script) is not the release path. A change that reaches only such a step selects the app's smoke set and its
     `checks` phase, not the installers (ADR 0117's `gate` reach; `docs/repo-graph.toml` `[ci] release_gate_phases`). The
@@ -380,11 +382,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     `gates=true` until that run has finished, an active one too. `./dev ci landing-held` needs **both** on that exact commit (ER-49; the
     slow rows of this Mac are not read since decision 550): the complete green `ci.yml` run, whose declared scope shows the app's legs ran
     (`verdict::apps_tested_by`), and the green or accepted rule 54 record; either red refuses, either missing or unfinished is not held,
-    and a gates-off record of an app the counting run did not test is not held. Any other app gets `gates=true`. Checked 2026-11-16 in
-    the workflows: in `dyno-`, `pitwall-`, `pitcrew-` and `spotter-release.yml` the `installers` job does not need the `gates` job, and
-    calls `app-release.yml` with the same inputs either way, so the bundle check, the Windows bundle and installer checks and the macOS
-    verify (sidecars started with `--version`) run with `gates=false`. The version and notes checks of `app-release.yml` run only on a
-    tag, so a dispatch never ran them with `gates` on or off. *Why:* each release gate repeated the tests of the same commit's counting run.
+    and a gates-off record of an app the counting run did not test is not held. Any other app gets `gates=true`. *Why:* each release gate repeated the tests of the same commit's counting run.
     (a4) (user decision 382, 2026-12-11) The landing's counting full `ci.yml` run tests the apps the branch reaches, an inactive one
     included: the planner switches on, for a landing run (its dispatch token says so, and `PLAN_LANDING_BASE` is set), every inactive app the diff
     reaches, as a trial with `--activate` does (decision 306). A rule 54 record of such an app with `gates=false` (installers only)
@@ -490,9 +488,9 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     does. Enforced today, and nothing more:
     (a) `conformance/ci/updater-key.sh`: in CI it fails a private key on a run that is not a tag, and a tag that has the
     public key but no private key; it hands the key to `tauri build` by `export` and `exec` only.
-    (b) `conformance/test/updater-key-tags.test.mjs`: every workflow step gates the key with the release tag prefix, Debrief's
-    bundle step takes the key before any `npm ci`, and the bundle jobs of `app-release.yml` and `debrief.yml` skip the kept
-    npm and Angular caches and Debrief's kept Windows `node_modules` on a tag (`conformance/ci/tag-node-caches.sh`).
+    (b) `conformance/test/updater-key-tags.test.mjs`: a workflow step that names the key gates it with the release tag prefix (no step
+    names it while no app builds installers, roadmap 1706), and `conformance/ci/tag-node-caches.sh` takes the links to the kept npm
+    and Angular caches away on a tag.
     (c) `conformance/ci/before-build.mjs`: the `beforeBuildCommand` runs before `tauri build` without the key, and `tauri build`
     gets it emptied; a `beforeBundleCommand` is refused.
     (d) `conformance/ci/tauri-tools.mjs`: every tool Tauri would download for an NSIS or AppImage bundle is pinned, a tag
@@ -995,7 +993,7 @@ the time limits of about 100 program calls and answers a class that came back ag
 - Status colours always come with words; keep colours readable (contrast).
 <!-- /paddock:block style -->
 
-<!-- paddock:block working-practices rev=40a048bb -->
+<!-- paddock:block working-practices rev=ee5bf945 -->
 ## Working practices
 
 - Flaky or platform-dependent failures cite the vendor's documentation in the commit (ER-28; the bug-fix skill has the steps).
@@ -1011,9 +1009,8 @@ the time limits of about 100 program calls and answers a class that came back ag
   action, and patch a prototype only with `vi.spyOn` (restored after each test).
 - Spend CI only on what a change needs (rule 50): one run per branch head, none while review fixes are pending or for a
   branch already merged elsewhere, none for docs-only changes; branches run the affected plan, full gates once on main.
-- A change that touches an app's release path builds that app's installers before it lands on main (rule 54): the batch
-  dispatches `<app>-release.yml` with gates on and the bundle built, once per landing that touches the release path;
-  passing tests alone is not enough.
+- A change that touches an app's release path builds that app's installers before it lands on main (rule 54); passing tests
+  alone is not enough. Until an app's GPUI version there is no release workflow to run (roadmap 1706).
 - One implementation per mechanism: before you change a mechanism, look in `docs/known-copies.toml` and follow rule 55.
 - Slow means two questions (rule 13, merged with 14, 15 and 51): can more threads or workers run it (bounded by the kind of work), and can it be made
   cheaper (less work per item, no repeats, a cheaper algorithm or format, caching, batching, skipping)? Measure both;

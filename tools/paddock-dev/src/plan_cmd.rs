@@ -530,6 +530,11 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             crate::log_text::oline(&format!("::notice::{l}"))
         }
     }
+    if app.is_none()
+        && let Some(l) = crate::plan_ci::web_not_measured(&plan)
+    {
+        crate::log_text::oline(&format!("::notice::{l}"));
+    }
     // The tests of an inactive app that read the changed files as text (crate::text_audits): CI runs nothing of that app, so each is
     // NOT MEASURED here (ER-33); the push gate runs them (row `text-audits`).
     for hit in crate::text_audits::from_plan(&plan).iter().filter(|h| inactive.contains(&h.app)) {

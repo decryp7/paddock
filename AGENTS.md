@@ -228,7 +228,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, apps/*/
   after the nightly's start) instead of after each landing, still yielding to landings. A landing's full `ci.yml` run is already complete without WebKit
   (below); the nightly keeps WebKit, runs the product apps' installers (`installers-*`, Debrief's own `debrief.yml`) and every OS, and a red still stops the line (for the foundation and the active apps; an inactive app's red is a weekly fix item, decisions 892 and 907 of 2026-12-22)
   (decision 410). **A product tag needs a full rule 54 on its exact commit:** `ci rule54 --apps <app>` (an explicit list is built whatever the phase says) and
-  `conformance/ci/request-tag.mjs` refuses an app tag without a full green run of the app's release workflow on that commit.
+  `conformance/ci/request-tag.mjs` refuses an app tag without a full green run of the app's release workflow on that commit. Today no app has a release workflow until its GPUI version (roadmap 1706), so no app can be tagged.
   That a push also runs an inactive app's security tests when a shared input they read changes is decided (user decision 447, which widens
   decision 270's text audits), not built yet: roadmap 1899. Until then only the declared `textAudits` run on a push. The ADRs that assumed a product release build at each landing: [docs/adr/amendments/rule-54-foundation-phase-2026-12-16.md](docs/adr/amendments/rule-54-foundation-phase-2026-12-16.md).
 - **A run's role is read in one place (build decision 784(a), ER-21; 2026-12-19).** The role of a CI run (`landing`, `trial`, `main`,
@@ -313,10 +313,10 @@ package.json     the one npm workspace and package-lock.json (ui, icons, apps/*/
 - **Shared code (rules 39, 42, 43).** A shared change and its adoption by the apps land in one change; there is no
   publish-and-consume step. A breaking change to a shared crate or package updates every app in the same change.
 - **Workflows are named after their app** (ADR 0014's last amendment): an app with gates on several OS (Debrief, Dyno,
-  Pitcrew, Pitwall, Spotter) has `.gitea/workflows/<app>.yml`, its whole CI and its release from an `<app>-v*` tag, whose
+  Pitcrew, Pitwall, Spotter) has `.gitea/workflows/<app>.yml` or a leg of ci.yml per OS. The workflow is its whole CI, and its
   plan job asks `./dev plan --ci --app <app>`; extra jobs are `<app>-<what>.yml` (Debrief's fuzz, bench,
-  corpus, mutants). An app whose gates fit one Linux job is a leg of ci.yml and releases through
-  `<app>-release.yml`. Any of these files marks only its app in the plan.
+  corpus, mutants). An app whose gates fit one Linux job is a leg of ci.yml. The release workflows went with the web apps;
+  the GPUI versions bring their own (roadmap 1706). Any of these files marks only its app in the plan.
 - **A new conformance check** gets its id from `./dev check new-id --reserve <branch>` (the next free id across all branches and `conformance/reserved/`; it takes the id on origin at once by pushing a ref `refs/paddock/check-ids/C<n>`, which a second agent cannot create, so two agents never get one id; commit the reservation file as the record), never a hand-picked number. A Rust check is one file, `tools/paddock-dev/src/check/c<n>.rs`, that declares itself once in its `impl Check`, plus its `tests/it/check_c<n>.rs`: `build.rs` writes the registry and the test `mod` lines, and `./dev check lists` writes `conformance.rust` and the README table (`./dev gen check` flags a stale list; user, 2026-11-28); nothing names the check by hand but its `docs/gates.toml` entry.
   A live or fixture test of a check that compares a list with the merge base (a baseline, an allow list) judges `check::split_base_findings(&report).1` (`tools/paddock-dev/tests/it/check.rs`), never its own filter of the "shrink-only rule is not enforced here" note: a shallow checkout reports that note, typed as `Finding::base` (a note, or the list's growth) (C186 went red on nightlies 9578 and 9661 without it; user decision 225, 2026-12-03).
   No test picks findings by their message text (user decision 236, 2026-12-03, ER-22): a finding carries the fact in a typed field (`Finding::base`, `outcome`, `severity`, `unwaivable`; `ci_job_model::Part`; the gates' `register::ratchet_history_by_commit`), and the test selects on it. `tools/paddock-dev/tests/it/check_test_filters.rs` (a member audit) fails on a `filter`, `find`, `partition`, `position` or `retain` over a `message` in the tests of the checks, the job model and the gates; an assertion on wording is not a selection, and a selection that is about words carries `// message-filter: <why>`.
@@ -369,7 +369,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, apps/*/
   again. A spec stays only when a change in Rust or in shared data can break a frozen Angular app and nothing else would
   notice, or when the page alone protects the user's data. What was removed, what stays and how to bring it back:
   [docs/plans/web-tests-removed.md](docs/plans/web-tests-removed.md). Debrief's WebDriver smoke test (`e2e-tauri`) runs
-  for a tag or a manual run only. A fix release of an Angular app is not tested in a browser.
+  for a manual run only. A fix release of an Angular app is not tested in a browser.
 - **A test that starts a compiler or `cargo build` is in the build class.** Its function name starts with `build_`, and a call to
   `paddock_testkit::build_cost::charge` stands before the code that looks for or starts the build (a test of another name fails under
   nextest with the new name). Each workspace's `.config/nextest.toml` gives the class its budget from a measured cold build
@@ -474,7 +474,7 @@ Run these as well as the touched-file checks, on the merged tree when you hand b
   lockfile.
 - Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `ci:`, `chore:`). No Co-Authored-By or AI
   attribution.
-- Tags: `v*` for the shared packages (publish.yml), `<app>-vX.Y.Z` per app (its `<app>-release.yml`), never from a
+- Tags: `v*` for the shared packages (publish.yml), `<app>-vX.Y.Z` per app (none until its GPUI version has a release workflow, roadmap 1706), never from a
   workstation and never pushed by an agent: request a tag with the `tag` workflow (`.gitea/workflows/tag.yml`), whose release bot
   pushes it. It is a guard rail against mistakes, not a security boundary (any repo writer can dispatch from their own ref;
   single-user setup). ADRs: family ones in `docs/adr/`, an app's in `apps/<app>/docs/adr/` (numbered per app).
@@ -536,9 +536,8 @@ Run these as well as the touched-file checks, on the merged tree when you hand b
   action, and patch a prototype only with `vi.spyOn` (restored after each test).
 - Spend CI only on what a change needs (rule 50): one run per branch head, none while review fixes are pending or for a
   branch already merged elsewhere, none for docs-only changes; branches run the affected plan, full gates once on main.
-- A change that touches an app's release path builds that app's installers before it lands on main (rule 54): the batch
-  dispatches `<app>-release.yml` with gates on and the bundle built, once per landing that touches the release path;
-  passing tests alone is not enough.
+- A change that touches an app's release path builds that app's installers before it lands on main (rule 54); passing tests
+  alone is not enough. Until an app's GPUI version there is no release workflow to run (roadmap 1706).
 - One implementation per mechanism: before you change a mechanism, look in `docs/known-copies.toml` and follow rule 55.
 - Slow means two questions (rule 13, merged with 14, 15 and 51): can more threads or workers run it (bounded by the kind of work), and can it be made
   cheaper (less work per item, no repeats, a cheaper algorithm or format, caching, batching, skipping)? Measure both;
