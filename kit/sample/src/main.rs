@@ -4,9 +4,11 @@
 extern crate paddock_kit as gpui;
 
 use gpui::App;
+use paddock_desktop::tray::Native;
+use std::rc::Rc;
 
 fn start(cx: &mut App) {
-    match paddock_sample::start(cx) {
+    match paddock_sample::start(cx, |events| Rc::new(Native::new(paddock_sample::tray::PICTURES, events))) {
         Ok(showing) => cx
             .spawn(async move |cx| {
                 if let Err(e) = showing.await {

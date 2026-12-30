@@ -8,7 +8,9 @@ use gpui::number::Region;
 use gpui::test_support::Page as Window;
 use gpui::theme::{Density, Scheme, Theme};
 use gpui::{App, IntoElement, ParentElement, RenderOnce, TestAppContext, div};
+use paddock_desktop::tray::{Event, Memory, Place, Rect};
 use paddock_desktop::{dialogs, windows};
+use std::rc::Rc;
 
 /// A view made by GPUI's macro.
 #[derive(IntoElement)]
@@ -21,9 +23,19 @@ impl RenderOnce for Derived {
 }
 
 fn started(cx: &mut TestAppContext) -> Window {
-    cx.update(|cx| drop(paddock_sample::start(cx).unwrap()));
+    started_with(cx).0
+}
+
+fn started_with(cx: &mut TestAppContext) -> (Window, Rc<Memory>) {
+    let icon = Rc::<Memory>::default();
+    cx.update(|cx| drop(paddock_sample::start(cx, icon.give()).unwrap()));
+    (named("main", cx), icon)
+}
+
+fn named(name: &str, cx: &TestAppContext) -> Window {
     cx.run_until_parked();
-    Window::new("main window", cx.read(|cx| windows::get("main", cx)).unwrap(), cx)
+    let window = cx.read(|cx| windows::get(name, cx));
+    Window::new(name, window.expect("the window is open"), cx)
 }
 
 #[gpui::test(iterations = 20)]
@@ -69,9 +81,28 @@ fn the_sample_asks_and_says_what_came_of_it(cx: &mut TestAppContext) {
     assert!(main.shows("Deleted notes.md"));
 }
 
+#[gpui::test(iterations = 20)]
+fn the_popover_brings_the_main_window_back(cx: &mut TestAppContext) {
+    let (main, icon) = started_with(cx);
+    let display = cx.read(|cx| cx.primary_display()).unwrap().id();
+    let rect = Rect {
+        x: 500.0,
+        y: 0.0,
+        w: 30.0,
+        h: 24.0,
+    };
+    icon.place.set(Some(Place { rect, display }));
+    main.vanish();
+    assert_eq!(cx.windows().len(), 0);
+    icon.send(Event::Click);
+    named("tray", cx).click("show");
+    named("main", cx);
+    assert_eq!(cx.windows().len(), 1);
+}
+
 #[gpui::test]
 fn a_derived_view_is_an_element(cx: &mut TestAppContext) {
-    cx.update(|cx| drop(paddock_sample::start(cx).unwrap()));
+    started(cx);
     let _: gpui::AnyElement = Derived.into_any_element();
     // The system's region was taken, whatever it is.
     assert!(!cx.read(|cx| Region::get(cx).name().is_empty()));

@@ -49,6 +49,11 @@ pub fn of_window(window: &Window, cx: &App) -> Option<Screen> {
     window.display(cx).as_ref().map(Screen::new)
 }
 
+/// The display with this name; `None` when it is gone.
+pub fn of_display(id: DisplayId, cx: &App) -> Option<Screen> {
+    cx.displays().iter().find(|d| d.id() == id).map(Screen::new)
+}
+
 /// What to save to find a window's display again; `None` when the system doesn't say.
 pub fn uuid(window: &Window, cx: &App) -> Option<String> {
     Some(window.display(cx)?.uuid().ok()?.to_string())

@@ -1,6 +1,6 @@
 [package]
 name = "paddock-desktop"
-description = "What a desktop program made with paddock-kit needs around its content: windows, their frame, menus, dialogs and the displays they are on."
+description = "What a desktop program made with paddock-kit needs around its content: windows, their frame, menus, dialogs, the tray and the displays they are on."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,18 +16,28 @@ leak-detection = ["test-support", "paddock-kit/leak-detection"]
 [dependencies]
 anyhow.workspace = true
 futures.workspace = true
+image.workspace = true
 log.workspace = true
 paddock-dialogs.workspace = true
 paddock-kit.workspace = true
 paddock-menu.workspace = true
+paddock-window.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+muda.workspace = true
 objc2.workspace = true
 objc2-app-kit.workspace = true
+objc2-foundation.workspace = true
 raw-window-handle.workspace = true
+tray-icon.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+muda.workspace = true
 raw-window-handle.workspace = true
+tray-icon.workspace = true
 windows-sys.workspace = true
 
 [[test]]

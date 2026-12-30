@@ -7,4 +7,5 @@ pub mod dialogs;
 pub mod frame;
 pub mod menus;
 pub mod screens;
+pub mod tray;
 pub mod windows;

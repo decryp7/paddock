@@ -1,0 +1,307 @@
+use gpui::test_support::{Page, start};
+use gpui::theme::{Accent, Look};
+use gpui::{AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, TestAppContext, Window, div, px};
+use paddock_desktop::frame::window_options;
+use paddock_desktop::tray::{self, Event, Memory, Place, Popover, Program, Rect, SHOW_ID, TrayEntry, TrayView, item};
+use paddock_desktop::windows;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+struct Content;
+
+impl Render for Content {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().h(px(100.0)).debug_selector(|| "content".into()).child("content")
+    }
+}
+
+fn show(name: &'static str, cx: &mut gpui::App) {
+    drop(windows::show(name, window_options(), cx, |_, cx| cx.new(|_| Content)));
+}
+
+fn view(state: &str) -> TrayView {
+    let menu = vec![
+        item(SHOW_ID, "Show window"),
+        item("sync", "Sync now"),
+        TrayEntry::Separator,
+        item("pd.quit", "Quit"),
+    ];
+    TrayView::new(state, menu, "idle")
+}
+
+struct App {
+    cx: TestAppContext,
+    icon: Rc<Memory>,
+    acted: Rc<RefCell<Vec<String>>>,
+    ended: Rc<Cell<bool>>,
+}
+
+impl App {
+    fn new(cx: &TestAppContext, icon: Rc<Memory>, popover: bool) -> Self {
+        let (acted, ended) = (Rc::<RefCell<Vec<String>>>::default(), Rc::new(Cell::new(false)));
+        let (told, end) = (acted.clone(), ended.clone());
+        let make = icon.give();
+        let cx = start(cx, Look::new(Accent::GRAPHITE), |cx| {
+            let program = Program {
+                show: Box::new(|cx| show("main", cx)),
+                quit: Box::new(move |_| end.set(true)),
+                act: Box::new(move |id, _| told.borrow_mut().push(id.into())),
+                popover: popover.then(|| Popover {
+                    width: 300.0,
+                    build: Box::new(|_, cx| cx.new(|_| Content).into()),
+                }),
+            };
+            tray::start(&view("Idle"), program, cx, make);
+            show("main", cx);
+        });
+        Self { cx, icon, acted, ended }
+    }
+
+    /// With a popover, and the icon at the upper or lower edge of the display.
+    fn with_popover(cx: &TestAppContext, at_the_top: bool) -> Self {
+        let app = Self::new(cx, Rc::default(), true);
+        let display = app.cx.read(|cx| cx.primary_display()).unwrap();
+        let bottom = f64::from(f32::from(display.bounds().size.height));
+        app.icon.place.set(Some(Place {
+            rect: Rect {
+                x: 500.0,
+                y: if at_the_top { 0.0 } else { bottom - 30.0 },
+                w: 30.0,
+                h: 30.0,
+            },
+            display: display.id(),
+        }));
+        app
+    }
+
+    fn window(&self, name: &'static str) -> Option<Page> {
+        self.cx.run_until_parked();
+        let window = self.cx.read(|cx| windows::get(name, cx))?;
+        Some(Page::new(name, window, &self.cx))
+    }
+
+    fn close(&self, name: &'static str) {
+        self.window(name).unwrap().vanish();
+    }
+
+    fn send(&self, event: Event) {
+        self.icon.send(event);
+        self.cx.run_until_parked();
+    }
+
+    fn popover(&self) -> Option<Page> {
+        self.window("tray")
+    }
+
+    fn opened(&self) -> Page {
+        self.send(Event::Click);
+        let popover = self.popover().expect("the popover is open");
+        // The system gives a new window the focus. In memory nobody does.
+        let window = popover.window();
+        self.cx.update(|cx| window.update(cx, |_, w, _| w.activate_window())).unwrap();
+        self.cx.run_until_parked();
+        popover
+    }
+
+    /// The main window gets the focus.
+    fn go_elsewhere(&self) {
+        self.cx.update(|cx| windows::to_front("main", cx));
+        self.cx.run_until_parked();
+    }
+
+    /// Afterwards the popover's first moments are over, and so is the click that closed it.
+    fn wait(&self) {
+        self.cx.executor().advance_clock(Duration::from_secs(1));
+        self.cx.run_until_parked();
+    }
+}
+
+#[gpui::test(iterations = 20)]
+fn closing_keeps_the_app_in_the_tray(cx: &mut TestAppContext) {
+    let app = App::new(cx, Rc::default(), false);
+    app.close("main");
+    assert!(app.window("main").is_none() && !app.ended.get());
+    app.icon.choose("Show window");
+    assert!(app.window("main").unwrap().shows("content"));
+}
+
+#[gpui::test(iterations = 20)]
+fn a_main_window_that_vanished_opens_again(cx: &mut TestAppContext) {
+    let app = App::new(cx, Rc::default(), false);
+    app.close("main");
+    // The menu may still name a window that is gone.
+    app.send(Event::Menu("pd.window:second".into()));
+    assert!(app.window("main").is_some());
+    app.close("main");
+    app.cx.update(|cx| show("second", cx));
+    app.send(Event::Menu("pd.window:second".into()));
+    assert!(app.window("main").is_none());
+}
+
+#[gpui::test(iterations = 20)]
+fn without_a_tray_the_app_ends(cx: &mut TestAppContext) {
+    let icon = Rc::new(Memory::default());
+    icon.refused.set(true);
+    let app = App::new(cx, icon, false);
+    app.cx.update(|cx| show("second", cx));
+    app.close("second");
+    assert!(!app.ended.get());
+    app.close("main");
+    assert!(app.ended.get());
+}
+
+#[gpui::test]
+fn the_popover_doesnt_keep_an_app_without_an_icon(cx: &mut TestAppContext) {
+    let app = App::with_popover(cx, true);
+    app.opened();
+    *app.icon.view.borrow_mut() = None;
+    app.close("main");
+    assert!(app.ended.get());
+}
+
+#[gpui::test(iterations = 20)]
+fn an_app_without_a_window_shows_one_when_the_icon_goes(cx: &mut TestAppContext) {
+    let app = App::new(cx, Rc::default(), false);
+    app.send(Event::Gone);
+    assert_eq!(app.cx.windows().len(), 1);
+    app.close("main");
+    app.send(Event::Gone);
+    assert!(app.window("main").is_some());
+}
+
+#[gpui::test]
+fn the_menu_acts_and_quits_and_the_icon_goes(cx: &mut TestAppContext) {
+    let app = App::new(cx, Rc::default(), false);
+    app.icon.choose("Sync now");
+    app.cx.run_until_parked();
+    assert_eq!(*app.acted.borrow(), ["sync"]);
+    app.icon.choose("Quit");
+    app.cx.run_until_parked();
+    assert!(app.ended.get() && app.icon.view.borrow().is_some());
+    app.cx.update(|cx| cx.shutdown());
+    assert!(app.icon.view.borrow().is_none());
+}
+
+#[gpui::test]
+fn a_wrong_menu_is_refused_and_the_old_one_stays(cx: &mut TestAppContext) {
+    let app = App::new(cx, Rc::default(), false);
+    let twice = TrayView::new("Busy", vec![item("a", "One"), item("a", "Two")], "busy");
+    app.cx.read(|cx| {
+        assert!(tray::set(&twice, cx).is_err());
+        assert_eq!(*app.icon.view.borrow(), Some(view("Idle")));
+        tray::set(&view("Busy"), cx).unwrap();
+        assert_eq!(*app.icon.view.borrow(), Some(view("Busy")));
+    });
+}
+
+#[gpui::test(iterations = 20)]
+fn a_click_opens_the_popover_and_the_next_one_closes_it(cx: &mut TestAppContext) {
+    let app = App::with_popover(cx, true);
+    assert!(app.opened().shows("content"));
+    app.send(Event::Click);
+    assert!(app.popover().is_none());
+    // As when the click took the focus from it.
+    app.send(Event::Click);
+    assert!(app.popover().is_none());
+    app.wait();
+    assert!(app.opened().shows("content"));
+}
+
+#[gpui::test]
+fn a_popover_that_still_opens_is_closed_by_the_next_click(cx: &mut TestAppContext) {
+    for steps in 0..10 {
+        let app = App::with_popover(cx, true);
+        app.icon.send(Event::Click);
+        for _ in 0..steps {
+            app.cx.executor().tick();
+        }
+        app.icon.send(Event::Click);
+        assert!(app.popover().is_none(), "after {steps} steps");
+    }
+}
+
+#[gpui::test(iterations = 20)]
+fn the_popover_closes_when_the_person_leaves_it(cx: &mut TestAppContext) {
+    let app = App::with_popover(cx, true);
+    let ways: [fn(&App, Page); 5] = [
+        |app, _| app.go_elsewhere(),
+        |_, popover| {
+            popover.press("escape");
+        },
+        |_, popover| {
+            popover.click("free");
+        },
+        |app, _| app.cx.update(tray::close_popover),
+        |_, popover| popover.vanish(),
+    ];
+    for (i, way) in ways.into_iter().enumerate() {
+        way(&app, app.opened());
+        assert!(app.popover().is_none(), "way {i}");
+        app.wait();
+    }
+    // A click in it is no leaving.
+    app.opened().click("content");
+    assert!(app.popover().is_some());
+}
+
+#[gpui::test]
+fn the_popover_stands_at_the_icon(cx: &mut TestAppContext) {
+    for at_the_top in [true, false] {
+        let app = App::with_popover(cx, at_the_top);
+        let popover = app.opened();
+        let (window, card) = (popover.frame(), popover.bounds("popover").unwrap());
+        let icon = app.icon.place.get().unwrap().rect;
+        assert_eq!((window.size.width, card.size.width), (px(300.0), px(300.0)));
+        assert!(card.size.height < px(200.0), "{card:?}");
+        let at = |y| f64::from(f32::from(window.top() + y));
+        let gap = if at_the_top {
+            at(card.top()) - (icon.y + icon.h)
+        } else {
+            icon.y - at(card.bottom())
+        };
+        assert!((gap - 6.0).abs() < 0.5, "{gap}, at the top: {at_the_top}");
+        assert_eq!(window.center().x, px(515.0));
+    }
+}
+
+#[gpui::test]
+fn without_a_place_a_click_shows_the_main_window(cx: &mut TestAppContext) {
+    let app = App::new(cx, Rc::default(), true);
+    app.close("main");
+    app.send(Event::Click);
+    assert!(app.window("main").is_some() && app.popover().is_none());
+}
+
+/// Windows gives the focus back to the taskbar just after the click.
+#[gpui::test(iterations = 20)]
+fn the_taskbar_may_take_the_focus_of_a_new_popover(cx: &mut TestAppContext) {
+    let app = App::with_popover(cx, false);
+    let active = || app.cx.update(|cx| cx.active_window());
+    app.cx.update(|cx| tray::like_windows(|| Some("Shell_TrayWnd".into()), cx));
+    let popover = app.opened().window();
+    app.go_elsewhere();
+    assert!(app.popover().is_some() && active() != Some(popover));
+    app.wait();
+    assert_eq!(active(), Some(popover));
+    // Later it is the person.
+    app.go_elsewhere();
+    assert!(app.popover().is_none());
+    app.wait();
+    // And at once, when another program has it.
+    app.cx.update(|cx| tray::like_windows(|| Some("Notepad".into()), cx));
+    app.opened();
+    app.go_elsewhere();
+    app.wait();
+    assert!(app.popover().is_none());
+}
+
+#[cfg(feature = "leak-detection")]
+#[gpui::test]
+fn nothing_is_left_after_20_popovers(cx: &mut TestAppContext) {
+    let app = App::with_popover(cx, true);
+    gpui::test_support::leaks::assert_nothing_stays(&app.cx, 20, || {
+        app.opened().press("escape");
+        app.wait();
+    });
+}

@@ -9,9 +9,11 @@ use gpui::theme::{Accent, Density, Look, Scheme, Shade, Theme};
 use gpui::{AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div};
 use paddock_desktop::dialogs::{Choice, Question, ask, blocking};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
+use paddock_desktop::tray::{self, Event, Memory, Place, Rect};
 use paddock_desktop::windows;
 use paddock_sample::{Main, Page};
 use std::path::Path;
+use std::rc::Rc;
 
 fn main() {
     run(
@@ -23,6 +25,7 @@ fn main() {
                 the_main_window_and_its_dialogs_look_as_stored,
             ),
             ("the_menu_bar_in_a_window_looks_as_stored", the_menu_bar_in_a_window_looks_as_stored),
+            ("the_popover_looks_as_stored", the_popover_looks_as_stored),
             ("a_planted_colour_turns_the_picture_red", a_planted_colour_turns_the_picture_red),
         ],
     );
@@ -104,6 +107,34 @@ fn the_menu_bar_in_a_window_looks_as_stored() -> Result<(), NotMeasured> {
     studio.picture(window)?;
     studio.click(window, 20.0, 18.0);
     is_as_stored("menu", &studio.picture(window)?)
+}
+
+/// Around the card nothing is seen: the window is higher than its content.
+fn the_popover_looks_as_stored() -> Result<(), NotMeasured> {
+    let dark = Look::new(Accent::GRAPHITE);
+    let light = Look {
+        scheme: Scheme::Light,
+        ..dark
+    };
+    for (name, look) in [("popover", dark), ("popover-light", light)] {
+        let mut studio = Studio::new(look, gpui::assets::Assets);
+        let icon = Rc::<Memory>::default();
+        studio.update(|cx| paddock_sample::tray::start(cx, icon.give()));
+        let display = studio.update(|cx| cx.primary_display()).unwrap().id();
+        let rect = Rect {
+            x: 500.0,
+            y: 0.0,
+            w: 30.0,
+            h: 24.0,
+        };
+        icon.place.set(Some(Place { rect, display }));
+        icon.send(Event::Click);
+        studio.update(|_| {});
+        let popover = studio.update(|cx| windows::get("tray", cx)).unwrap();
+        is_as_stored(name, &studio.picture(popover)?)?;
+        studio.update(tray::close_popover);
+    }
+    Ok(())
 }
 
 fn main_and_dialogs(end: &str, look: Look) -> Result<(), NotMeasured> {

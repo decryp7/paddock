@@ -107,7 +107,7 @@ pub fn show<V: Render>(
         if let Some(window) = window
             && options.focus
         {
-            to_front(window, cx);
+            bring(window, cx);
         }
         return showing;
     }
@@ -142,6 +142,15 @@ pub fn show<V: Render>(
 pub fn get(name: &str, cx: &App) -> Option<AnyWindowHandle> {
     let window = cx.try_global::<Windows>()?.named.get(name)?.window?;
     cx.windows().contains(&window).then_some(window)
+}
+
+/// Brings the open window with this name to the front. False when there is none.
+pub fn to_front(name: &str, cx: &mut App) -> bool {
+    let window = get(name, cx);
+    if let Some(window) = window {
+        bring(window, cx);
+    }
+    window.is_some()
 }
 
 /// Closes the window with this name, also one that is still opening. Nothing happens when there is none.
@@ -187,7 +196,7 @@ fn forget_gone(cx: &mut App) {
     cx.default_global::<Windows>().named.retain(|_, n| !gone(n));
 }
 
-fn to_front(window: AnyWindowHandle, cx: &mut App) {
+fn bring(window: AnyWindowHandle, cx: &mut App) {
     cx.activate(true);
     cx.defer(move |cx| {
         // The only failure is that the window closed since.
