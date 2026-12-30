@@ -189,5 +189,13 @@ mod tests {
         assert!(matches!(no, SealError::Refused { said, .. } if said == "words"));
         let none = about(Outcome::TimedOut).unwrap_err();
         assert!(matches!(none, SealError::NoAnswer { .. }));
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            // Somebody ended it: signal 9.
+            let ended = Outcome::Exited(std::process::ExitStatus::from_raw(9));
+            let none = about(ended).unwrap_err();
+            assert!(matches!(none, SealError::NoAnswer { .. }));
+        }
     }
 }
