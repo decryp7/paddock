@@ -16,6 +16,7 @@
 
 pub mod artifact;
 pub mod artifact_upload;
+pub mod board;
 pub mod cache_audit;
 pub mod cancel;
 pub mod client;

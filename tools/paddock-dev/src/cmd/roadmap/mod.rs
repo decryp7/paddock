@@ -141,7 +141,7 @@ pub(super) fn may_write(file: &std::path::Path, mark: &str) -> Result<(), CliErr
 }
 
 /// Writes the page `html`, whose first line is `mark`, over an older one of its kind, never over another file.
-pub(super) fn write_page(file: &std::path::Path, mark: &str, html: &str) -> Result<(), CliError> {
+pub(crate) fn write_page(file: &std::path::Path, mark: &str, html: &str) -> Result<(), CliError> {
     may_write(file, mark)?;
     paddock_env::write_atomic(file, html.as_bytes(), false)
         .map_err(|e| CliError::failure(format!("The page cannot be written to {}: {e}.", file.display())).with_hint("Name another file."))
