@@ -7,6 +7,7 @@ use crate::stage::{BundleError, Source, files, unread, unwritten, write};
 use crate::windows::{self, SETUP, program};
 use paddock_proc::{Limits, Outcome, command, run_bounded};
 use paddock_setup::INSTALLER_INCLUDE;
+use paddock_setup::appfiles::{self, AppFiles};
 use paddock_updater::packaging::Packaging;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -60,7 +61,7 @@ pub fn make_with(
         Some(harness) => harness.setup_version.clone(),
         None => version_of(&setup)?,
     };
-    let mut texts = definitions(source, &folder, &setup_version)?;
+    let (mut texts, list) = definitions(source, &folder, &setup_version)?;
     if let Some(harness) = harness {
         define(&mut texts, "PADDOCK_TEST_HARNESS", "1");
         define(&mut texts, "PADDOCK_TEST_KEY", &harness.key);
@@ -71,6 +72,7 @@ pub fn make_with(
         // Without its first three bytes NSIS takes a file for one in the letters of the machine.
         ("app.nsh", &[b"\xef\xbb\xbf", texts.as_bytes()].concat()),
         ("app.ico", &source.read(&part.icon)?),
+        (appfiles::LIST, list.text().as_bytes()),
     ] {
         let path = work.join(name);
         std::fs::write(&path, bytes).map_err(unwritten(&path))?;
@@ -169,7 +171,11 @@ fn line(into: &mut String, line: std::fmt::Arguments<'_>) {
 }
 
 /// What `app.nsh` holds: the app's names, its files in `folder`, its file types and links.
-fn definitions(source: &Source, folder: &Path, setup: &str) -> Result<String, BundleError> {
+fn definitions(
+    source: &Source,
+    folder: &Path,
+    setup: &str,
+) -> Result<(String, AppFiles), BundleError> {
     let manifest = &source.manifest;
     let version = &source.version;
     let numbers = format!("{}.{}.{}.0", version.major, version.minor, version.patch);
@@ -194,6 +200,7 @@ fn definitions(source: &Source, folder: &Path, setup: &str) -> Result<String, Bu
         ("PACKAGE_FILE", &name(source)),
         ("PADDOCK_STOP_IMAGES", &images.join(",")),
         ("PADDOCK_SETUP_VERSION", setup),
+        ("APP_LIST", appfiles::LIST),
     ] {
         define(&mut text, key, value);
     }
@@ -202,20 +209,19 @@ fn definitions(source: &Source, folder: &Path, setup: &str) -> Result<String, Bu
     let setup = program(SETUP);
     let files: Vec<&String> = there.keys().filter(|name| **name != setup).collect();
     let mut folders = BTreeSet::new();
+    let list: String = files.iter().map(|file| format!("{file}\n")).collect();
+    let list = AppFiles::parse(&list).map_err(BundleError::Refused)?;
     text.push_str("!macro APP_FILES\n");
     for file in &files {
         let to = file.replace('/', "\\");
         let above = to.rsplit_once('\\').map_or("", |(above, _)| above);
         let above = format!("$INSTDIR\\{}", inner(above));
-        line(
-            &mut text,
-            format_args!("  SetOutPath \"{}\"", above.trim_end_matches('\\')),
-        );
         let name = to.rsplit('\\').next().unwrap_or(&to);
         line(
             &mut text,
             format_args!(
-                "  File \"/oname={}\" \"files/{}\"",
+                "  !insertmacro PUT \"{}\" \"{}\" \"files/{}\"",
+                above.trim_end_matches('\\'),
                 inner(name),
                 inner(file)
             ),
@@ -226,7 +232,10 @@ fn definitions(source: &Source, folder: &Path, setup: &str) -> Result<String, Bu
     text.push_str("!macroend\n!macro APP_FILES_GONE\n");
     for file in &files {
         let to = inner(&file.replace('/', "\\"));
-        line(&mut text, format_args!("  Delete \"$INSTDIR\\{to}\""));
+        line(
+            &mut text,
+            format_args!("  !insertmacro TAKE \"$INSTDIR\\{to}\""),
+        );
     }
     // A folder stands before what is in it, so backwards. One with a file of the user stays.
     for folder in folders.iter().rev() {
@@ -261,7 +270,7 @@ fn definitions(source: &Source, folder: &Path, setup: &str) -> Result<String, Bu
         line(&mut text, format_args!("  !insertmacro LINK_GONE {link}"));
     }
     text.push_str("!macroend\n");
-    Ok(text)
+    Ok((text, list))
 }
 
 /// `text` for the middle of a quoted one.

@@ -18,6 +18,7 @@ mod wide;
 
 pub use mutex::{installer_probe, wait_for_installer};
 
+use crate::appfiles::{self, Listed};
 use crate::args::{self, Command};
 use crate::checkdir::{self, CheckedDir};
 use crate::exit::Exit;
@@ -27,7 +28,7 @@ use crate::{BAKED, guard, runvalues, samefolder, selftest, staging, stop};
 use facts::Machine;
 pub use facts::RealDirs;
 use registry::{Root, View};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 
 type FileSetupLog = SetupLog<Option<FileLog>, SystemClock>;
@@ -220,6 +221,17 @@ fn run(command: Command) -> Exit {
                 }
             };
             let t = c.log.begin("stop-all");
+            // An older version may have programs that this one doesn't have.
+            let mut images = images;
+            let listed = appfiles::read(&PathBuf::from(c.proof.path()).join(appfiles::LIST));
+            match listed {
+                Ok(Listed::Files(files)) => images.extend(files.programs()),
+                Ok(Listed::Nothing) => {}
+                Ok(Listed::Damaged(why)) | Err(why) => c.log.line(
+                    "stop-all",
+                    &format!("the programs of the installed version are not known: {why}"),
+                ),
+            }
             let (exit, still_running) =
                 stop::run(&mut StopAdapter, c.proof.path(), &images, &mut c.log);
             c.log.end("stop-all", t, exit.sentence());
@@ -304,6 +316,33 @@ fn run(command: Command) -> Exit {
             };
             c.log.line("refused", &text);
             finish(&mut c, Exit::Ok)
+        }
+        Command::CleanFiles { dir, keep } => {
+            let mut c = match folder_of(&dir) {
+                Ok(c) => c,
+                Err(exit) => return exit,
+            };
+            let keep = keep.map(|list| match appfiles::read(Path::new(list.as_str())) {
+                Ok(Listed::Files(files)) => Ok(files),
+                Ok(Listed::Nothing) => Err("there is none".to_string()),
+                Ok(Listed::Damaged(why)) | Err(why) => Err(why),
+            });
+            let exit = match keep.transpose() {
+                Err(why) => {
+                    let text =
+                        format!("nothing is removed, the new version's list is not known: {why}");
+                    c.log.line("clean-files", &text);
+                    Exit::Failed
+                }
+                Ok(keep) => {
+                    let folder = PathBuf::from(c.proof.path());
+                    match appfiles::clean(&folder, keep.as_ref(), &mut c.log) {
+                        true => Exit::Ok,
+                        false => Exit::Failed,
+                    }
+                }
+            };
+            finish(&mut c, exit)
         }
         Command::CleanStaging { dir, keep } => {
             let mut c = match folder_of(&dir) {

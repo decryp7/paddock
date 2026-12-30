@@ -25,6 +25,9 @@ fn a_value_that_cannot_be_used_is_refused_with_its_field() {
     let long = "a".repeat(65);
     for (was, is, field) in [
         ("Try App", "Try/App", "name"),
+        ("Try App", "Try's App", "name"),
+        ("Try App", "Try $App", "name"),
+        ("Try App", "Try `App", "name"),
         ("Try App", "Try_App", "name"),
         ("Try App", " Try", "name"),
         ("Try App", "Try.", "name"),

@@ -44,6 +44,8 @@
 ;   same-folder --a <dir> --b <dir>                             0 = same, 1 = not the same, 5 = not known
 ;   clean-run --dir <dir> --scope <machine|all>
 ;   clean-staging --dir <dir> --keep <the installer's own folder, $EXEDIR>   (what runs from there is never touched)
+;   clean-files --dir <dir> [--keep <list>]                     removes the files of an older version, which the app's list in the folder
+;                                                               names and <list> doesn't; our own template calls it
 ;   hold-installing                                             stays running until the installer exits
 ;   not-older --installed <version> --version <version>         13 = the installed one is newer
 ;   start-as-user --program <exe>                               for our own template, instead of the plug-in of Tauri
@@ -60,7 +62,7 @@
 
 !ifndef PADDOCK_PER_MACHINE_INCLUDED
 !define PADDOCK_PER_MACHINE_INCLUDED
-!define PADDOCK_INCLUDE_VERSION "13"
+!define PADDOCK_INCLUDE_VERSION "14"
 ; Readable in the built installer's version resource: the artifact gate (ADR 0039) compares it with this file.
 ; A test build has none, so that it is never taken for a finished installer.
 !ifndef PADDOCK_TEST_HARNESS
@@ -118,6 +120,9 @@
 ; An uninstaller that runs from the folder it should remove, and an installer that is older than the installed app.
 !define PADDOCK_LEVEL_IN_PLACE 46
 !define PADDOCK_LEVEL_OLDER 47
+; A file is in use or can't be written, so the app is not whole (or not gone); the app is installed in another folder. Our own template.
+!define PADDOCK_LEVEL_NOT_WHOLE 48
+!define PADDOCK_LEVEL_ELSEWHERE 49
 
 !define PADDOCK_SETUP "$PLUGINSDIR\paddock-setup.exe"
 !define PADDOCK_REMOVED_INSTALLED_MSG "${PRODUCTNAME} is installed, but Windows Security removed paddock-setup.exe, a part of ${PRODUCTNAME}, as a false detection. Open Windows Security > Protection history, restore it or allow it, then run the installer again."
@@ -473,7 +478,10 @@ Var PaddockTrusted
 ; runs from the folder it should remove (started with `_?=`) can't remove itself and would leave half an app. Nobody of ours starts it so. A
 ; normal start copies it into the user's temporary folder first. Nothing is removed. The folder is a trusted one here, so its spelling is known.
 !macro PADDOCK_REFUSE_IN_PLACE
-  ${If} $EXEDIR == $INSTDIR
+  ; The tool knows the folder by its short name too. When it has no answer, the names decide.
+  !insertmacro _PADDOCK_RUN 'same-folder --a "$R4" --b "$R5"'
+  ${If} $0 == 0
+  ${OrIf} $EXEDIR == $INSTDIR
     !insertmacro PADDOCK_ABORT "${PRODUCTNAME} was not uninstalled. Use Settings > Apps to uninstall it." ${PADDOCK_LEVEL_IN_PLACE} ""
   ${EndIf}
 !macroend
@@ -556,13 +564,19 @@ Var PaddockTrusted
 
 ; Starts a program unelevated as the desktop user (the template's own call). The test harness has no Tauri plug-in.
 !macro _PADDOCK_START_AS_USER _EXE
-  !ifdef PADDOCK_TEST_HARNESS
-    !insertmacro _PADDOCK_TEST_LOG "RunAsUser ${_EXE}"
-  !else ifdef PADDOCK_BUNDLER
+  !ifdef PADDOCK_BUNDLER
     ; Our own program, because the plug-in belongs to Tauri.
-    nsExec::Exec '"${PADDOCK_SETUP}" start-as-user --program "${_EXE}"'
+    nsExec::ExecToLog '"${PADDOCK_SETUP}" start-as-user --program "${_EXE}"'
     Pop $R9
     DetailPrint "started ${_EXE} as the user: code $R9"
+    ${If} $R9 != 0
+      !insertmacro _PADDOCK_ARG $R5 "$INSTDIR"
+      StrCpy $R8 $R9
+      nsExec::ExecToLog '"${PADDOCK_SETUP}" note --dir "$R5" --text "the app was not started for the user (code $R8). Start it from the Start menu"'
+      Pop $R9
+    ${EndIf}
+  !else ifdef PADDOCK_TEST_HARNESS
+    !insertmacro _PADDOCK_TEST_LOG "RunAsUser ${_EXE}"
   !else
     nsis_tauri_utils::RunAsUser "${_EXE}" ""
   !endif
@@ -589,6 +603,11 @@ Var PaddockTrusted
         nsExec::ExecToLog '"${PADDOCK_SETUP}" note --dir "$R5" --text "refused (level ${_LEVEL}): the uninstaller was started in place"'
       !else if ${_LEVEL} == ${PADDOCK_LEVEL_OLDER}
         nsExec::ExecToLog '"${PADDOCK_SETUP}" note --dir "$R5" --text "refused (level ${_LEVEL}): a newer version is installed"'
+      !else if ${_LEVEL} == ${PADDOCK_LEVEL_NOT_WHOLE}
+        ; The template puts the file's path into $R0.
+        nsExec::ExecToLog '"${PADDOCK_SETUP}" note --dir "$R5" --text "stopped (level ${_LEVEL}): $R0 is in use or could not be written. Restart Windows and do it again"'
+      !else if ${_LEVEL} == ${PADDOCK_LEVEL_ELSEWHERE}
+        nsExec::ExecToLog '"${PADDOCK_SETUP}" note --dir "$R5" --text "refused (level ${_LEVEL}): the app is installed here, and another folder was asked for"'
       !else
         nsExec::ExecToLog '"${PADDOCK_SETUP}" note --dir "$R5" --text "refused (level ${_LEVEL}): the tool failed"'
       !endif

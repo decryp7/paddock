@@ -264,10 +264,13 @@ pub(crate) fn line(field: &str, text: &str) -> Result<(), String> {
 /// A name that a person reads and that stands in file names, on every system.
 fn file_name(field: &str, name: &str) -> Result<(), String> {
     line(field, name)?;
-    let strange = name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|', '_']);
+    let strange = name.contains([
+        '/', '\\', ':', '*', '?', '"', '<', '>', '|', '_', '\'', '`', '$',
+    ]);
     if strange || name.len() > MAX_NAME || name.starts_with('.') || name.ends_with('.') {
-        let how =
-            format!("use up to {MAX_NAME} characters that can stand in a file name, and no _");
+        let how = format!(
+            "use up to {MAX_NAME} characters that can stand in a file name, and no _ $ ` or '"
+        );
         return Err(wrong(field, name, &how));
     }
     Ok(())

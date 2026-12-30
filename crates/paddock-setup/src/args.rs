@@ -71,6 +71,14 @@ pub enum Command {
         /// A folder (or a path inside one) below `updates\` that stays.
         keep: Option<String>,
     },
+    /// `clean-files --dir <install folder> [--keep <list>]`: removes the files of an older version that the list `keep` doesn't name;
+    /// without it (an uninstall) all that are left.
+    CleanFiles {
+        /// `$INSTDIR`.
+        dir: String,
+        /// The list of the version that is being installed.
+        keep: Option<LocalPath>,
+    },
     /// `note --dir <install folder> --text <text>`: appends one line to `setup.log` (the installer include writes why it refused,
     /// through the same checked, protected log as every other step, never to a path the elevated installer could be steered to).
     Note {
@@ -200,16 +208,7 @@ impl Options {
     }
 
     fn local_path(&mut self, name: &'static str) -> Result<LocalPath, UsageError> {
-        use crate::localpath::PathError;
-        LocalPath::parse(&self.required(name)?).map_err(|e| UsageError::Invalid {
-            option: name,
-            reason: match e {
-                PathError::Namespace => "a network, device or namespace path is not accepted",
-                PathError::NotAbsolute => "an absolute drive-letter path is required",
-                PathError::Device => "a device name is not accepted",
-                _ => "not a plain local path",
-            },
-        })
+        local_path(name, &self.required(name)?)
     }
 
     pub(crate) fn required(&mut self, name: &'static str) -> Result<String, UsageError> {
@@ -267,6 +266,19 @@ impl Options {
             Some((name, _)) => Err(UsageError::Unexpected(name)),
         }
     }
+}
+
+fn local_path(option: &'static str, path: &str) -> Result<LocalPath, UsageError> {
+    use crate::localpath::PathError;
+    LocalPath::parse(path).map_err(|e| UsageError::Invalid {
+        option,
+        reason: match e {
+            PathError::Namespace => "a network, device or namespace path is not accepted",
+            PathError::NotAbsolute => "an absolute drive-letter path is required",
+            PathError::Device => "a device name is not accepted",
+            _ => "not a plain local path",
+        },
+    })
 }
 
 /// Parses `args` (without the program name).
@@ -336,6 +348,13 @@ pub fn parse(args: &[String]) -> Result<Command, UsageError> {
             dir: o.required("--dir")?,
             keep: o.optional("--keep")?,
         },
+        "clean-files" => Command::CleanFiles {
+            dir: o.required("--dir")?,
+            keep: o
+                .optional("--keep")?
+                .map(|path| local_path("--keep", &path))
+                .transpose()?,
+        },
         "apply-update" => {
             let file = o.local_path("--file")?;
             let (signature, version, size) = o.announced()?;
@@ -397,6 +416,17 @@ mod tests {
         assert!(p("not-older|--installed|1.0.0|--version|new").is_err());
         assert!(p("not-older|--version|1.2.0").is_err());
         let program = r"C:\Program Files\Dyno\dyno.exe";
+        let list = r"C:\t\installed-files.txt";
+        for (more, keep) in [
+            ("", None),
+            ("|--keep|", Some(LocalPath::parse(list).unwrap())),
+        ] {
+            let list = if keep.is_some() { list } else { "" };
+            let dir = "D".to_string();
+            let asked = p(&format!("clean-files|--dir|D{more}{list}"));
+            assert_eq!(asked, Ok(Command::CleanFiles { dir, keep }));
+        }
+        assert!(p("clean-files|--dir|D|--keep|list").is_err());
         assert_eq!(
             p(&format!("start-as-user|--program|{program}")),
             Ok(Command::StartAsUser {

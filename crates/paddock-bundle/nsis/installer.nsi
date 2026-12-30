@@ -34,18 +34,23 @@ ${StrLoc}
 !endif
 !define UNINSTKEY "${SOFTWARE}\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCTNAME}"
 !define CLASSES "${SOFTWARE}\Classes"
-; "$INSTDIR" is this until somebody chose a folder.
-!define NO_FOLDER "?"
 
 Var UpdateMode
 Var PassiveMode
 Var MenuFolder
 Var DesktopFolder
+Var ProgramFolder
+; Where the app is installed already, as the registry says.
+Var InstalledIn
+; How often this run waited 100 ms for a file that is in use, for all files together.
+Var Waited
 !include "paddock-per-machine.nsh"
 
 Name "${PRODUCTNAME}"
 OutFile "${PACKAGE_FILE}"
-InstallDir "${NO_FOLDER}"
+; Without InstallDir "$INSTDIR" is empty until .onInit, except for /D=. Any text there would lose the letters that no path has.
+; A file that can't be replaced sets the error flag, and PUT looks at that. Otherwise a window offers "Ignore", which /S takes by itself.
+SetOverwrite try
 BrandingText "${PUBLISHER}"
 ShowInstDetails nevershow
 ShowUninstDetails nevershow
@@ -99,9 +104,12 @@ VIAddVersionKey "LegalCopyright" "${PUBLISHER}"
   SetRegView 64
   StrCpy $MenuFolder "$SMPROGRAMS"
   StrCpy $DesktopFolder "$DESKTOP"
+  StrCpy $ProgramFolder "$PROGRAMFILES64"
+  StrCpy $Waited 0
   !ifdef PADDOCK_TEST_HARNESS
     ReadEnvStr $MenuFolder PADDOCK_STUB_MENU
     ReadEnvStr $DesktopFolder PADDOCK_STUB_DESKTOP
+    ReadEnvStr $ProgramFolder PADDOCK_STUB_ROOT
   !endif
   !insertmacro READ_OPTION "/P" $PassiveMode
 !macroend
@@ -109,10 +117,16 @@ VIAddVersionKey "LegalCopyright" "${PUBLISHER}"
 Function .onInit
   !insertmacro BEGIN
   !insertmacro READ_OPTION "/UPDATE" $UpdateMode
-  ${If} $INSTDIR == "${NO_FOLDER}"
-    ReadRegStr $INSTDIR ${PADDOCK_HIVE} "${UNINSTKEY}" "InstallLocation"
+  ReadRegStr $InstalledIn ${PADDOCK_HIVE} "${UNINSTKEY}" "InstallLocation"
+  ; Tauri's installers wrote it between quotes.
+  StrCpy $0 $InstalledIn 1
+  ${If} $0 == '"'
+    StrCpy $InstalledIn $InstalledIn -1 1
+  ${EndIf}
+  ${If} $INSTDIR == ""
+    StrCpy $INSTDIR $InstalledIn
     ${If} $INSTDIR == ""
-      StrCpy $INSTDIR "$PROGRAMFILES64\${PRODUCTNAME}"
+      StrCpy $INSTDIR "$ProgramFolder\${PRODUCTNAME}"
     ${EndIf}
   ${EndIf}
 FunctionEnd
@@ -132,6 +146,52 @@ FunctionEnd
 Function un.NotWhenPassive
   ${If} $PassiveMode = 1
     Abort
+  ${EndIf}
+FunctionEnd
+
+; ---- Files ----
+; Does a step until it works. A virus scanner, or Windows on Arm, may read a file for a moment.
+!macro UNTIL_DONE _STEP _FILE _OTHERWISE
+  ${Do}
+    ClearErrors
+    ${_STEP}
+    ${IfNot} ${Errors}
+      ${ExitDo}
+    ${EndIf}
+    ${If} $Waited >= 50
+      StrCpy $R0 "${_FILE}"
+      Call ${_OTHERWISE}
+    ${EndIf}
+    IntOp $Waited $Waited + 1
+    Sleep 100
+  ${Loop}
+!macroend
+
+!macro PUT _FOLDER _NAME _FROM
+  SetOutPath "${_FOLDER}"
+  !insertmacro UNTIL_DONE `File "/oname=${_NAME}" "${_FROM}"` "${_FOLDER}\${_NAME}" NotWhole
+!macroend
+
+!macro TAKE _FILE
+  !insertmacro UNTIL_DONE `Delete "${_FILE}"` "${_FILE}" un.NotGone
+!macroend
+
+; $R0: the file.
+Function NotWhole
+  !insertmacro PADDOCK_ABORT "${PRODUCTNAME} is not installed completely: $R0 is in use or could not be written. Restart Windows and run this installer again." ${PADDOCK_LEVEL_NOT_WHOLE} ""
+FunctionEnd
+
+; What is left can be uninstalled again: the entry in Settings > Apps and uninstall.exe go last.
+Function un.NotGone
+  !insertmacro PADDOCK_ABORT "${PRODUCTNAME} is not uninstalled completely: $R0 is in use. Restart Windows and uninstall ${PRODUCTNAME} again." ${PADDOCK_LEVEL_NOT_WHOLE} ""
+FunctionEnd
+
+; Everything else that stops an install: the user, or a disk that is full while a file is written.
+Function .onInstFailed
+  ${If} $PaddockHaveSetup == 1
+    !insertmacro _PADDOCK_ARG $R5 "$INSTDIR"
+    nsExec::ExecToLog '"${PADDOCK_SETUP}" note --dir "$R5" --text "the installer stopped before its end. Make room on the disk if it is full, and run the installer again"'
+    Pop $0
   ${EndIf}
 FunctionEnd
 
@@ -224,6 +284,13 @@ FunctionEnd
 ; ---- Install ----
 Section Install
   !insertmacro PADDOCK_INSTALLING
+  ; A second copy would take the place of the first one in Settings > Apps, and nobody could remove the first one.
+  ${If} $InstalledIn != ""
+  ${AndIf} $InstalledIn != $INSTDIR
+  ${AndIf} ${FileExists} "$InstalledIn\uninstall.exe"
+    StrCpy $INSTDIR $InstalledIn
+    !insertmacro PADDOCK_ABORT "${PRODUCTNAME} is already installed in $INSTDIR. Install it there, or uninstall it first." ${PADDOCK_LEVEL_ELSEWHERE} ""
+  ${EndIf}
   !insertmacro PADDOCK_CHECK_DIR
   !insertmacro PADDOCK_NOT_OLDER "${VERSION}"
   !insertmacro PADDOCK_GUARD_PER_USER
@@ -242,7 +309,8 @@ Section Install
     ${EndIf}
   ${EndIf}
 
-  WriteUninstaller "$INSTDIR\uninstall.exe"
+  !insertmacro UNTIL_DONE `WriteUninstaller "$INSTDIR\uninstall.exe"` "$INSTDIR\uninstall.exe" NotWhole
+  ClearErrors
   WriteRegStr ${PADDOCK_HIVE} "${UNINSTKEY}" "DisplayName" "${PRODUCTNAME}"
   WriteRegStr ${PADDOCK_HIVE} "${UNINSTKEY}" "DisplayIcon" "$INSTDIR\${MAINBINARYNAME}.exe"
   WriteRegStr ${PADDOCK_HIVE} "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
@@ -253,8 +321,19 @@ Section Install
   WriteRegDWORD ${PADDOCK_HIVE} "${UNINSTKEY}" "EstimatedSize" ${SIZE_KIB}
   WriteRegDWORD ${PADDOCK_HIVE} "${UNINSTKEY}" "NoModify" 1
   WriteRegDWORD ${PADDOCK_HIVE} "${UNINSTKEY}" "NoRepair" 1
+  ${If} ${Errors}
+    StrCpy $R0 "The entry in Settings > Apps"
+    Call NotWhole
+  ${EndIf}
 
   ; Behind the entry in Settings > Apps: when Windows Security takes the tool away, the app can still be uninstalled.
+  ; What an older version had and this one doesn't have goes.
+  File "/oname=$PLUGINSDIR\${APP_LIST}" "${APP_LIST}"
+  !insertmacro _PADDOCK_RUN 'clean-files --dir "$R5" --keep "$PLUGINSDIR\${APP_LIST}"'
+  ${If} $0 != 0
+    DetailPrint "NOTE files of an older version may be left (code $0). The next install tries again."
+  ${EndIf}
+  SetOutPath "$INSTDIR"
   !insertmacro PADDOCK_INSTALL_SETUP
   !insertmacro PADDOCK_CLEAN_RUN_VALUES
   !insertmacro PADDOCK_FINISH_INSTALL
@@ -275,15 +354,23 @@ FunctionEnd
 Section Uninstall
   !insertmacro PADDOCK_INSTALLING
   !insertmacro PADDOCK_REFUSE_IN_PLACE
+  ; For the steps of an app that start one of its programs.
+  !insertmacro PADDOCK_DIR_ACCEPTED
+  ${If} $0 != 0
+    DetailPrint "NOTE $INSTDIR is not protected (code $0): no program in it is started. The uninstall goes on."
+  ${EndIf}
   !insertmacro PADDOCK_STOP_ALL
 
+  !insertmacro APP_FILES_GONE
+  ; What stayed at an update, because a program held it.
+  !insertmacro _PADDOCK_RUN 'clean-files --dir "$R5"'
+  Delete "$INSTDIR\${APP_LIST}"
   !insertmacro APP_ENTRIES_GONE
   !insertmacro TYPES_CHANGED
   Delete "$MenuFolder\${PRODUCTNAME}.lnk"
   Delete "$DesktopFolder\${PRODUCTNAME}.lnk"
   !insertmacro PADDOCK_CLEAN_RUN_VALUES
   !insertmacro PADDOCK_REMOVE_PROGRAM_FILES
-  !insertmacro APP_FILES_GONE
   DeleteRegKey ${PADDOCK_HIVE} "${UNINSTKEY}"
   Delete "$INSTDIR\uninstall.exe"
   SetOutPath "$TEMP"

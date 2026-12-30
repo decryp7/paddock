@@ -3,6 +3,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_proc::self_test::{Check, handle};
+use paddock_setup::appfiles::{self, Listed};
 use std::io::Write as _;
 use std::path::Path;
 
@@ -28,6 +29,11 @@ fn main() -> std::io::Result<()> {
     Ok(())
 }
 
+struct Quiet;
+impl paddock_setup::log::Sink for Quiet {
+    fn line(&mut self, _: &str, _: &str) {}
+}
+
 /// Writes the call into the log and does what the test chose for it, by variables that begin with `PADDOCK_STUB_`:
 /// `EXIT_<COMMAND>` is its exit code and `SAY_<COMMAND>` what it prints; after the command `GONE_AFTER` its own file is away, and after
 /// `DROP_AFTER` the installed copy, as when Windows Security takes it.
@@ -45,17 +51,32 @@ fn stand_in(log: &Path) -> std::io::Result<i32> {
     if let Some(says) = chosen(&format!("SAY_{name}")) {
         println!("{says}");
     }
+    let value = |name: &str| {
+        let at = args.iter().position(|arg| arg == name)? + 1;
+        args.get(at).map(Path::new)
+    };
+    let folder = || value("--dir").ok_or_else(|| std::io::Error::other("the call has no --dir"));
+    if command == "clean-files" {
+        // The real work, without the question whether an administrator owns the folder.
+        let keep = match value("--keep").map(appfiles::read).transpose() {
+            Ok(Some(Listed::Files(keep))) => Some(keep),
+            Ok(None) => None,
+            strange => return Err(std::io::Error::other(format!("{strange:?}"))),
+        };
+        if !appfiles::clean(folder()?, keep.as_ref(), &mut Quiet) {
+            return Ok(5);
+        }
+    }
     if chosen("GONE_AFTER").as_ref() == Some(&command) {
         // Windows doesn't delete a program that runs, but it moves one.
         let me = std::env::current_exe()?;
         std::fs::rename(&me, me.with_extension("gone"))?;
     }
     if chosen("DROP_AFTER").as_ref() == Some(&command) {
-        let place = args.iter().position(|arg| arg == "--dir").map(|at| at + 1);
-        let folder = place.and_then(|at| args.get(at));
-        let folder = folder.ok_or_else(|| std::io::Error::other("the call has no --dir"))?;
-        std::fs::remove_file(Path::new(folder).join("paddock-setup.exe"))?;
+        std::fs::remove_file(folder()?.join("paddock-setup.exe"))?;
     }
-    let code = chosen(&format!("EXIT_{name}")).unwrap_or_default();
-    Ok(code.parse().unwrap_or(0))
+    if let Some(code) = chosen(&format!("EXIT_{name}")) {
+        return code.parse().map_err(std::io::Error::other);
+    }
+    Ok(0)
 }

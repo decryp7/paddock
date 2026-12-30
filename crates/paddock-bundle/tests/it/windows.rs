@@ -7,6 +7,7 @@ use crate::support::{Place, broken_in_every_way, without_self_test};
 use paddock_bundle::check::Fault;
 #[cfg(windows)]
 use paddock_bundle::check::Finding;
+use paddock_bundle::installer::{Harness, make_with};
 #[cfg(windows)]
 use paddock_bundle::windows::start;
 use paddock_bundle::windows::{build_lines, folder, items};
@@ -54,6 +55,34 @@ fn one_manifest_gives_the_folder_in_program_files() {
         "setup\n"
     );
     assert_eq!(folder(&to, &app.source()).unwrap(), []);
+}
+
+/// Before `makensis` starts, which would say something else about it.
+#[test]
+fn no_file_takes_a_name_of_the_installer() {
+    let none = Path::new("no makensis");
+    for to in [
+        "Uninstall.exe",
+        "updates/a.txt",
+        "installed-files.txt",
+        "data/a$b",
+    ] {
+        let (app, folder) = staged(|_| {});
+        let text = format!("{MANIFEST}{PART}").replace("legal/NOTICES.md", to);
+        app.put("bundle.toml", text);
+        let work = folder.with_file_name("work");
+        let harness = Harness {
+            key: String::new(),
+            setup_version: "1.0.0".into(),
+        };
+        let made = make_with(&app.source(), &app.programs(), none, &work, Some(&harness));
+        let error = made.unwrap_err();
+        let said = error.to_string();
+        assert!(
+            said.contains(&format!("{to:?} can't be a file of the app")),
+            "{said}"
+        );
+    }
 }
 
 #[test]

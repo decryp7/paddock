@@ -21,6 +21,7 @@
 //! method, outcome), exit codes. No user names, profile paths or command lines.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+pub mod appfiles;
 pub mod apply;
 pub mod args;
 pub mod checkdir;
