@@ -303,7 +303,10 @@ fn the_panel_stays_in_a_narrow_window(cx: &mut TestAppContext) {
     page.resize(300.0, 400.0);
     page.click("jobs-status");
     let panel = page.bounds("jobs-status-panel").unwrap();
-    assert!(panel.left() >= px(0.0) && panel.right() <= px(300.0), "{panel:?}");
+    assert!(
+        panel.left() > px(0.0) && panel.right() < px(300.0),
+        "not at the very edge: {panel:?}"
+    );
 }
 
 type Answer<T> = oneshot::Sender<Result<T, SharedString>>;
@@ -444,10 +447,10 @@ fn a_job_that_ended_before_the_list_came_is_no_news(cx: &mut TestAppContext) {
     let agent = Agent::default();
     let owner = agent.clone();
     let mut seen = Seen::new(cx, move |cx| Jobs::new(owner, [], cx));
-    let news = told("Copy recordings", |job| drop(job.run(|_| Ok(()))));
-    agent.lists(Ok(vec![news.last().unwrap().clone()]), &seen);
+    let end = told("Copy recordings", |job| drop(job.run(|_| Ok(())))).pop().unwrap();
+    agent.lists(Ok(vec![end.clone()]), &seen);
     assert!(!seen.page.shows("Copy recordings: done"));
     // The same news once more, and late.
-    seen.jobs(|jobs, cx| jobs.hear(news, cx));
+    seen.jobs(|jobs, cx| jobs.hear([end], cx));
     assert!(!seen.page.shows("Copy recordings: done"));
 }
