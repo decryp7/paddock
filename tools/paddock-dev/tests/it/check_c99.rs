@@ -259,7 +259,7 @@ fn c99_what_cannot_be_read_is_not_measured() {
         probe: Box::new(|_: &Path, _: bool| panic!("nothing may be probed")),
         sources: sources(ok_source, no_bins),
     };
-    for (contract, why) in [("{", "not valid JSON"), ("{\"cargo\": 3}", "is not the name of a folder")] {
+    for (contract, why) in [("{,}", "not valid JSON"), ("{\"cargo\": 3}", "is not the name of a folder")] {
         let found = run_with(files(contract).path(), never(), None);
         let of = found
             .iter()
