@@ -1183,7 +1183,7 @@ fn land_inner(
         return Ok(Ended::Landed {
             branch: branch.to_string(),
             sha: head,
-            onto: main,
+            onto: now,
             run,
             merged: merged_any,
             notes,
