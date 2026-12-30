@@ -140,6 +140,8 @@ pub struct Shell {
     status: Mutex<Option<AgentStatus>>,
     /// `notifications` as last read from the settings (desktop notifications for new alarms).
     notifications: std::sync::atomic::AtomicBool,
+    /// How often the settings want a reading, in milliseconds.
+    sampling_ms: std::sync::atomic::AtomicU32,
     /// The service health of the agent link (the status bar chip).
     hub: Hub,
     /// The tray popup's values (family ADR 0035 §5).
@@ -249,6 +251,7 @@ impl Shell {
             login_switch: login::SwitchWorker::default(),
             status: Mutex::new(None),
             notifications: std::sync::atomic::AtomicBool::new(true),
+            sampling_ms: std::sync::atomic::AtomicU32::new(Settings::default().sampling.interval_ms),
             hub,
             popover: Mutex::new(PopoverModel::default()),
             agent: Mutex::new(None),
@@ -430,6 +433,7 @@ impl Shell {
             .set_policy(crate::tray_look::AlertPolicy::from_settings(settings));
         lock(&self.popover).set_layout(settings.popover.layout().placements.clone());
         self.notifications.store(settings.notifications, Ordering::Relaxed);
+        self.sampling_ms.store(settings.sampling.interval_ms, Ordering::Relaxed);
         self.power_tray.store(
             settings.power.keep_awake.tray_item && settings.power.keep_awake.enabled,
             Ordering::Relaxed,
@@ -580,6 +584,11 @@ impl Shell {
     pub fn navigate(&self, to: Navigate) {
         *lock(&self.navigation) = Some(to);
         self.front.tell(Push::Navigate(to));
+    }
+
+    /// How often the settings want a reading. Before the agent has told them, it is the usual.
+    pub fn sampling_interval(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.sampling_ms.load(Ordering::Relaxed).into())
     }
 
     /// The navigation waiting for the main window, once.

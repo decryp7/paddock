@@ -3,6 +3,7 @@
 use crate::dto::{AgentState, AgentStatus};
 use crate::health::agent_problem;
 use dyno_core::disk::volume::{freshness_of, Freshness};
+use dyno_core::time::Timestamp;
 use std::time::{Duration, Instant};
 
 const NOTHING_YET: &str = "The Dyno agent is connected, but nothing has come from it yet.";
@@ -17,6 +18,10 @@ pub(crate) struct Pulse {
     interval: Duration,
     /// Whether a message came on this connection.
     heard: bool,
+    /// The moment of the newest reading. It is only compared for being the same: a clock can be set back.
+    newest: Option<Timestamp>,
+    /// The pages show the newest reading and no trouble.
+    current: bool,
     status: Option<AgentStatus>,
     /// What the pages were told last, until something comes.
     told: Option<String>,
@@ -30,6 +35,8 @@ impl Pulse {
             since: now,
             interval,
             heard: false,
+            newest: None,
+            current: false,
             status: None,
             told: None,
             trying: false,
@@ -50,16 +57,21 @@ impl Pulse {
         }
     }
 
-    /// Readings came.
-    pub(crate) fn came(&mut self, now: Instant, interval: Duration) {
+    /// The reading of the moment `at` came. `false`: it is the one from before the trouble, and nothing new. The agent sends its newest
+    /// reading again on each new connection and whenever a page asks for more detail.
+    pub(crate) fn came(&mut self, at: Timestamp, now: Instant, interval: Duration) -> bool {
+        if self.newest.replace(at) == Some(at) {
+            return self.current;
+        }
         (self.since, self.interval, self.heard) = (now, interval, true);
-        (self.told, self.trying) = (None, false);
+        (self.told, self.trying, self.current) = (None, false, true);
+        true
     }
 
     /// The person wants another try.
     pub(crate) fn tries_again(&mut self, now: Instant) {
         self.waits(now);
-        (self.told, self.trying) = (None, true);
+        (self.told, self.trying, self.current) = (None, true, false);
     }
 
     /// How the agent stands now. `Some`: the pages have to be told this trouble.
@@ -99,7 +111,7 @@ impl Pulse {
     }
 
     fn tell(&mut self) -> Option<&str> {
-        self.trying = false;
+        (self.trying, self.current) = (false, false);
         self.told = Some(self.why());
         self.told.as_deref()
     }
@@ -144,7 +156,7 @@ mod tests {
         assert_eq!(pulse.looks(at(5_000)), None);
         assert_eq!(told(pulse.looks(at(5_001))).as_deref(), Some(NOTHING_YET));
         assert_eq!(pulse.looks(at(6_000)), None, "not again each second");
-        pulse.came(at(7_000), EACH);
+        pulse.came(Timestamp(1), at(7_000), EACH);
         assert_eq!(pulse.trouble(), None);
         assert_eq!(pulse.looks(at(12_000)), None);
         assert_eq!(told(pulse.looks(at(12_001))).as_deref(), Some(NOTHING_NEW));
@@ -155,7 +167,7 @@ mod tests {
     fn a_slower_agent_is_not_taken_for_a_silent_one() {
         let start = Instant::now();
         let mut pulse = Pulse::new(start, EACH);
-        pulse.came(start, EACH * 10);
+        pulse.came(Timestamp(1), start, EACH * 10);
         assert_eq!(pulse.looks(start + EACH * 50), None);
         assert!(pulse.looks(start + EACH * 51).is_some());
     }
@@ -165,16 +177,13 @@ mod tests {
         let start = Instant::now();
         let mut pulse = Pulse::new(start, EACH);
         pulse.stands(status(AgentState::Running), start);
-        pulse.came(start, EACH);
+        pulse.came(Timestamp(1), start, EACH);
         assert!(pulse.looks(start + EACH * 9).is_some());
         // Nobody watched for an hour, and the agent sent nothing, as it should.
         let hour = start + Duration::from_secs(3_600);
         pulse.begins(hour, EACH * 2);
-        assert_eq!(
-            (pulse.trouble(), pulse.looks(hour + EACH * 10)),
-            (None, None),
-            "the interval of the settings"
-        );
+        assert_eq!(pulse.trouble(), None);
+        assert_eq!(pulse.looks(hour + EACH * 10), None, "the interval of the settings");
         assert!(pulse.looks(hour + EACH * 11).is_some());
     }
 

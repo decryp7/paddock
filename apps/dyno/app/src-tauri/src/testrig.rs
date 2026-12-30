@@ -32,14 +32,19 @@ pub(crate) struct InProcess {
     dirs: Dirs,
     running: Arc<Mutex<Option<Running>>>,
     pub log: Log,
+    /// The computer that it measures.
+    pub fake: Fake,
 }
 
 impl InProcess {
     pub(crate) fn new(dirs: Dirs, log: Log) -> InProcess {
+        let fake = Fake::new();
+        fake.add_process(process(100, "busy", 60.0));
         InProcess {
             dirs,
             running: Arc::default(),
             log,
+            fake,
         }
     }
 
@@ -54,9 +59,12 @@ impl Launcher for InProcess {
             return Ok(());
         }
         note(&self.log, "agent launched");
-        let fake = Fake::new();
-        fake.add_process(process(100, "busy", 60.0));
-        let running = Running::start(self.dirs.clone(), fake.platform(), Box::new(fake.clone()), Box::new(|_| Ok(())))?;
+        let running = Running::start(
+            self.dirs.clone(),
+            self.fake.platform(),
+            Box::new(self.fake.clone()),
+            Box::new(|_| Ok(())),
+        )?;
         *self.running.lock().unwrap() = Some(running);
         Ok(())
     }
@@ -292,5 +300,39 @@ impl crate::link::Agent for Scripted {
     }
     fn connected(&self) -> bool {
         self.connected
+    }
+}
+
+/// A reading whose agent used this much of the processor.
+pub(crate) fn live(agent_cpu: f32) -> LiveUpdate {
+    // Each is of a moment of its own, as real ones are.
+    static AT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
+    let at = AT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    LiveUpdate {
+        system: dyno_platform::fake::quiet_sample(dyno_core::time::Timestamp(at)),
+        pressure: dyno_core::metrics::MemoryPressure::Normal,
+        top_cpu: Vec::new(),
+        top_memory: Vec::new(),
+        overhead: dyno_core::protocol::Overhead {
+            agent_cpu,
+            sampling_interval_ms: 1_000,
+            ..Default::default()
+        },
+        processes: None,
+        groups: None,
+        other_users: None,
+        via: Default::default(),
+    }
+}
+
+/// An alert with this id.
+pub(crate) fn alert(id: &str) -> Alert {
+    Alert {
+        id: id.into(),
+        at: dyno_core::time::Timestamp(1),
+        kind: dyno_core::alerts::AlertKind::LowDisk,
+        severity: dyno_core::health::Severity::Warning,
+        title: String::new(),
+        detail: String::new(),
     }
 }

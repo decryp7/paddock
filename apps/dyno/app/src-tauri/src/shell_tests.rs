@@ -9,7 +9,7 @@ use crate::link::AgentLink;
 use crate::link::{LiveVotes, Sink};
 use crate::service_ops::ServiceOps;
 use crate::shell::*;
-use crate::testrig::{connected_to, note, noted, FakeLogin, Log, Scripted};
+use crate::testrig::{alert, connected_to, note, noted, FakeLogin, Log, Scripted};
 use crate::tray_model::{Frame, Glyph, ItemSpec};
 use dyno_core::alarms::{Alarm, AlarmChange, AlarmState, ChangeKind};
 use dyno_core::health::Severity;
@@ -635,17 +635,6 @@ fn lost_alerts_are_read_again() {
     wait_until("both alerts came", || s.front.told.lock().unwrap().len() == 2);
     assert!(matches!(&s.front.take()[..], [Push::Alert(a), Push::Alert(b)] if a.id == "old" && b.id == "new"));
     assert_eq!(agent.asked(), [Request::Alerts { limit: 100 }]);
-}
-
-fn alert(id: &str) -> dyno_core::alerts::Alert {
-    dyno_core::alerts::Alert {
-        id: id.into(),
-        at: Timestamp(1),
-        kind: dyno_core::alerts::AlertKind::LowDisk,
-        severity: Severity::Warning,
-        title: String::new(),
-        detail: String::new(),
-    }
 }
 
 /// An alarm, a job and a disk that came or went may change what the slow widgets show: they are asked for again.
