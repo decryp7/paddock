@@ -359,7 +359,7 @@ fn an_uninstaller_started_in_place_removes_nothing() {
 
     // By another name of the folder, which only the tool knows.
     pc.ends("same-folder", 0);
-    let short = pc.place("PROGRA~1").join("Try App");
+    let short = pc.place("Another spelling").join("Try App");
     copy_all(&pc.folder(), &short);
     pc.forget();
     let mut asked = pc.program(&short.join("uninstall.exe"));
@@ -389,6 +389,7 @@ fn install_update_and_uninstall() {
         "check-dir",
         "guard",
         "stop-all",
+        "add-files",
         "clean-files",
         "check-version",
         "clean-run",
@@ -438,6 +439,7 @@ fn install_update_and_uninstall() {
         "check-dir",
         "not-older",
         "stop-all",
+        "add-files",
         "clean-files",
         "check-version",
         "clean-run",
@@ -560,8 +562,16 @@ fn a_file_that_can_not_be_replaced_is_no_success() {
         &["/v", "DisplayVersion", "/d", "1.0.0", "/f"],
     )
     .unwrap();
+    let list = pc.folder().join("installed-files.txt");
+    std::fs::write(&list, "old.dll\n").unwrap();
     let program = held(&agent);
     assert_eq!(pc.install("/UPDATE /R"), 48);
+    // What it had written is known, and what the older version had too.
+    let names = std::fs::read_to_string(&list).unwrap();
+    assert!(
+        names.contains("try.exe\n") && names.contains("old.dll\n"),
+        "{names}"
+    );
     let what = format!("{} is in use", agent.display());
     assert!(
         pc.log()
@@ -789,7 +799,11 @@ fn an_uninstall_ends_well_without_an_answer() {
 #[test]
 fn the_data_goes_only_when_somebody_asks_for_it() {
     let Some(mut pc) = pc() else { return };
-    for (code, stays) in [(0, false), (5, true)] {
+    for (code, why) in [
+        (0, None),
+        (5, Some("not all of your data could be deleted")),
+        (14, Some("your data is still there: nobody could be asked")),
+    ] {
         pc.chosen = not_the_same();
         assert_eq!(pc.install(""), 0);
         pc.choose("DELETE_DATA", "1");
@@ -807,17 +821,20 @@ fn the_data_goes_only_when_somebody_asks_for_it() {
         assert_eq!(pc.calls(), calls);
         let folder = pc.folder().display().to_string();
         assert!(pc.said(&format!("remove-data --dir {folder} --folder Try App")));
-        assert_eq!(pc.said("NOTE the data stays"), stays, "{:?}", pc.log());
+        let stays = pc.said("NOTE the data stays");
+        assert_eq!(stays, why.is_some(), "{:?}", pc.log());
+        assert!(why.is_none_or(|why| pc.said(why)), "{:?}", pc.log());
         pc.is_gone();
     }
 }
 
-/// M1 to M3: Windows Security takes the tool away. That is never a success.
+/// M1 to M3: Windows Security takes the tool away. That is never a success. Before the first file is written nothing is changed.
 #[test]
 fn a_tool_that_disappears_is_no_success() {
     for (what, after, whole) in [
         ("GONE_AFTER", "check-dir", false),
-        ("GONE_AFTER", "stop-all", true),
+        ("GONE_AFTER", "stop-all", false),
+        ("GONE_AFTER", "add-files", true),
         ("DROP_AFTER", "clean-run", true),
     ] {
         let Some(mut pc) = pc() else { return };
@@ -837,13 +854,16 @@ fn a_tool_that_disappears_is_no_success() {
         );
         if after == "check-dir" {
             assert_eq!(calls, ["check-dir"]);
+        }
+        if !whole {
             assert_eq!(pc.files(), None);
         }
         assert_eq!(pc.value(UNINSTALL, "DisplayName").is_some(), whole);
     }
 }
 
-/// R: Windows knows the same folder by other names, and the uninstaller would later not trust them.
+/// R: Windows knows the same folder by other names, and the uninstaller would later not trust them. NSIS itself drops the first and the
+/// last of these without a word; the app must not go into the usual folder then.
 #[test]
 fn a_folder_in_another_spelling_is_refused() {
     let Some(pc) = pc() else { return };
@@ -853,11 +873,78 @@ fn a_folder_in_another_spelling_is_refused() {
         folder.replace('\\', "/"),
         below,
         pc.place("Try App").display().to_string(),
+        "Try App".into(),
     ] {
         assert_eq!(pc.install_into(&other), 41, "{other}");
         assert_eq!(pc.files(), None);
         assert_eq!(pc.value(UNINSTALL, "DisplayName"), None);
     }
+}
+
+/// A file that only an older version had and that a program holds, and the tool, which Windows may still read after it ran: the uninstall
+/// isn't done while one of them is there, and can be started again.
+#[test]
+fn an_uninstall_that_leaves_a_file_is_no_success() {
+    let Some(pc) = pc() else { return };
+    for file in ["old-agent.exe", "paddock-setup.exe"] {
+        assert_eq!(pc.install(""), 0);
+        let path = pc.folder().join(file);
+        if file == "old-agent.exe" {
+            pc.app_file(file);
+            let list = pc.folder().join("installed-files.txt");
+            let old = std::fs::read_to_string(&list).unwrap();
+            std::fs::write(&list, format!("{old}{file}\n")).unwrap();
+        }
+        let holds = held(&path);
+        pc.uninstall();
+        assert!(pc.said("ABORT level 48"), "{file}: {:?}", pc.log());
+        assert!(path.try_exists().unwrap());
+        assert!(pc.value(UNINSTALL, "UninstallString").is_some());
+        drop(holds);
+        pc.uninstall();
+        pc.is_gone();
+    }
+}
+
+/// The folder for updates and the log goes only while the tool says that nobody else can change it: NSIS follows a link in it.
+#[test]
+fn the_updates_folder_goes_only_when_it_is_safe() {
+    let Some(mut pc) = pc() else { return };
+    for (code, stays) in [(0, false), (6, true)] {
+        pc.chosen = not_the_same();
+        assert_eq!(pc.install(""), 0);
+        pc.app_file("updates/setup.log");
+        pc.ends("check-dir", code);
+        pc.uninstall();
+        assert_eq!(pc.calls().last().map(String::as_str), Some("check-dir"));
+        assert_eq!(pc.said("NOTE updates stays"), stays, "{:?}", pc.log());
+        if stays {
+            let left = BTreeSet::from(["updates/setup.log".into()]);
+            assert_eq!(pc.files(), Some(left));
+            assert_eq!(pc.value(UNINSTALL, "DisplayName"), None);
+        } else {
+            pc.is_gone();
+        }
+    }
+}
+
+/// The entry in Settings > Apps is gone, the files are there: a new install makes it whole.
+#[test]
+fn a_half_removed_app_is_repaired() {
+    let Some(pc) = pc() else { return };
+    assert_eq!(pc.install(""), 0);
+    pc.reg("delete", UNINSTALL, &["/f"]).unwrap();
+    std::fs::remove_file(pc.folder().join("try-agent.exe")).unwrap();
+    // As from a backup.
+    let app = pc.folder().join("try.exe");
+    let mut rights = std::fs::metadata(&app).unwrap().permissions();
+    rights.set_readonly(true);
+    std::fs::set_permissions(&app, rights).unwrap();
+    assert_eq!(pc.install(""), 0);
+    assert!(pc.calls().contains(&"guard".into()));
+    pc.is_installed();
+    pc.uninstall();
+    pc.is_gone();
 }
 
 /// U1: somebody reads the uninstaller for a moment, as Windows on Arm does after each start.

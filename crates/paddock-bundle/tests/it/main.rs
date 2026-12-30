@@ -10,5 +10,6 @@ mod linked;
 mod mac;
 mod manifest;
 mod support;
+mod template;
 mod tree;
 mod windows;

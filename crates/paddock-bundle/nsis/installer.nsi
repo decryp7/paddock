@@ -42,10 +42,13 @@ Var DesktopFolder
 Var ProgramFolder
 ; Where the app is installed already, as the registry says.
 Var InstalledIn
+; 1: NSIS took no folder from the /D= of the command line.
+Var FolderNotRead
 ; How often this run waited 100 ms for a file that is in use, for all files together.
 Var Waited
 ; 1: the folder with the app's settings and data goes too.
 Var DeleteData
+; Why it stays, in a sentence for the user.
 Var DataStays
 Var DataBox
 !include "paddock-per-machine.nsh"
@@ -126,7 +129,14 @@ Function .onInit
   ${If} $0 == '"'
     StrCpy $InstalledIn $InstalledIn -1 1
   ${EndIf}
+  StrCpy $FolderNotRead 0
   ${If} $INSTDIR == ""
+    ; NSIS takes only a folder like C:\one\two, and cuts any other off $CMDLINE without a word. Windows still has the whole line.
+    System::Call 'kernel32::GetCommandLineW() w.r0'
+    ${StrLoc} $1 $0 " /D=" ">"
+    ${If} $1 != ""
+      StrCpy $FolderNotRead 1
+    ${EndIf}
     StrCpy $INSTDIR $InstalledIn
     ${If} $INSTDIR == ""
       StrCpy $INSTDIR "$ProgramFolder\${PRODUCTNAME}"
@@ -140,7 +150,7 @@ Function un.onInit
   StrCpy $UpdateMode 0
   ; Only a person who sees the box can say so.
   StrCpy $DeleteData 0
-  StrCpy $DataStays 0
+  StrCpy $DataStays ""
   !ifdef PADDOCK_TEST_HARNESS
     ReadEnvStr $DeleteData PADDOCK_STUB_DELETE_DATA
   !endif
@@ -194,6 +204,8 @@ FunctionEnd
 
 !macro PUT _FOLDER _NAME _FROM
   SetOutPath "${_FOLDER}"
+  ; Otherwise a file with the read-only mark, for example from a backup, would count as in use for ever.
+  SetFileAttributes "${_FOLDER}\${_NAME}" NORMAL
   !insertmacro UNTIL_DONE `File "/oname=${_NAME}" "${_FROM}"` "${_FOLDER}\${_NAME}" NotWhole
 !macroend
 
@@ -214,9 +226,7 @@ FunctionEnd
 ; Everything else that stops an install: the user, or a disk that is full while a file is written.
 Function .onInstFailed
   ${If} $PaddockHaveSetup == 1
-    !insertmacro _PADDOCK_ARG $R5 "$INSTDIR"
-    nsExec::ExecToLog '"${PADDOCK_SETUP}" note --dir "$R5" --text "the installer stopped before its end. Make room on the disk if it is full, and run the installer again"'
-    Pop $0
+    !insertmacro _PADDOCK_NOTE "the installer stopped before its end. Make room on the disk if it is full, and run the installer again"
   ${EndIf}
 FunctionEnd
 
@@ -309,6 +319,9 @@ FunctionEnd
 ; ---- Install ----
 Section Install
   !insertmacro PADDOCK_INSTALLING
+  ${If} $FolderNotRead = 1
+    !insertmacro PADDOCK_ABORT "Install ${PRODUCTNAME} in Program Files. The folder behind /D= can't be used. Write it like $ProgramFolder\${PRODUCTNAME}, without quotes." ${PADDOCK_LEVEL_BAD_DIR} ""
+  ${EndIf}
   ; A second copy would take the place of the first one in Settings > Apps, and nobody could remove the first one.
   ${If} $InstalledIn != ""
   ${AndIf} $InstalledIn != $INSTDIR
@@ -321,6 +334,14 @@ Section Install
   !insertmacro PADDOCK_GUARD_PER_USER
   !insertmacro PADDOCK_STOP_ALL
 
+  ; First the names, then the files. When this install stops half way, the next one and the uninstall know what it had written.
+  File "/oname=$PLUGINSDIR\${APP_LIST}" "${APP_LIST}"
+  SetOutPath "$INSTDIR"
+  !insertmacro _PADDOCK_RUN 'add-files --dir "$R5" --list "$PLUGINSDIR\${APP_LIST}"' ANSWERED_BELOW
+  ${If} $0 != 0
+    StrCpy $R0 "$INSTDIR\${APP_LIST}"
+    Call NotWhole
+  ${EndIf}
   !insertmacro APP_FILES
   SetOutPath "$INSTDIR"
   !insertmacro APP_ENTRIES
@@ -334,6 +355,7 @@ Section Install
     ${EndIf}
   ${EndIf}
 
+  SetFileAttributes "$INSTDIR\uninstall.exe" NORMAL
   !insertmacro UNTIL_DONE `WriteUninstaller "$INSTDIR\uninstall.exe"` "$INSTDIR\uninstall.exe" NotWhole
   ClearErrors
   WriteRegStr ${PADDOCK_HIVE} "${UNINSTKEY}" "DisplayName" "${PRODUCTNAME}"
@@ -353,11 +375,7 @@ Section Install
 
   ; Behind the entry in Settings > Apps: when Windows Security takes the tool away, the app can still be uninstalled.
   ; What an older version had and this one doesn't have goes.
-  File "/oname=$PLUGINSDIR\${APP_LIST}" "${APP_LIST}"
-  !insertmacro _PADDOCK_RUN 'clean-files --dir "$R5" --keep "$PLUGINSDIR\${APP_LIST}"'
-  ${If} $0 != 0
-    DetailPrint "NOTE files of an older version may be left (code $0). The next install tries again."
-  ${EndIf}
+  !insertmacro _PADDOCK_RUN 'clean-files --dir "$R5" --keep "$PLUGINSDIR\${APP_LIST}"' "files of an older version may be left. The next install tries again"
   SetOutPath "$INSTDIR"
   !insertmacro PADDOCK_INSTALL_SETUP
   !insertmacro PADDOCK_CLEAN_RUN_VALUES
@@ -379,38 +397,44 @@ FunctionEnd
 Section Uninstall
   !insertmacro PADDOCK_INSTALLING
   !insertmacro PADDOCK_REFUSE_IN_PLACE
-  ; For the steps of an app that start one of its programs.
+  ; For the steps of an app that start one of its programs: they do so only after 0.
   !insertmacro PADDOCK_DIR_ACCEPTED
-  ${If} $0 != 0
-    DetailPrint "NOTE $INSTDIR is not protected (code $0): no program in it is started. The uninstall goes on."
-  ${EndIf}
   !insertmacro PADDOCK_STOP_ALL
 
   ; While the installed tool is there: the user at the desktop runs it.
   ${If} $DeleteData = 1
-    !insertmacro _PADDOCK_RUN 'remove-data --dir "$R5" --folder "${PRODUCTNAME}"'
-    ${If} $0 != 0
-      StrCpy $DataStays 1
+    !insertmacro _PADDOCK_RUN 'remove-data --dir "$R5" --folder "${PRODUCTNAME}"' ANSWERED_BELOW
+    ${If} $0 == 5
+      StrCpy $DataStays "but not all of your data could be deleted. Another program may have a file of it open."
+    ${ElseIf} $0 != 0
+      StrCpy $DataStays "but your data is still there: nobody could be asked to delete it in your name (code $0)."
     ${EndIf}
   ${EndIf}
 
   !insertmacro APP_FILES_GONE
-  ; What stayed at an update, because a program held it.
-  !insertmacro _PADDOCK_RUN 'clean-files --dir "$R5"'
-  Delete "$INSTDIR\${APP_LIST}"
+  ; What stayed at an update, because a program held it. Without an answer from the tool the uninstall goes on, as everywhere.
+  !insertmacro _PADDOCK_RUN 'clean-files --dir "$R5"' ANSWERED_BELOW
+  ${If} $0 == 5
+    StrCpy $R0 "a file of an older version"
+    Call un.NotGone
+  ${ElseIf} $0 != 0
+    DetailPrint "NOTE files of an older version may be left (code $0)"
+  ${EndIf}
   !insertmacro APP_ENTRIES_GONE
   !insertmacro TYPES_CHANGED
-  Delete "$MenuFolder\${PRODUCTNAME}.lnk"
-  Delete "$DesktopFolder\${PRODUCTNAME}.lnk"
+  !insertmacro TAKE "$MenuFolder\${PRODUCTNAME}.lnk"
+  !insertmacro TAKE "$DesktopFolder\${PRODUCTNAME}.lnk"
   !insertmacro PADDOCK_CLEAN_RUN_VALUES
+  ; The user at the desktop may have run it a moment ago, for the data.
+  !insertmacro TAKE "$INSTDIR\paddock-setup.exe"
+  !insertmacro TAKE "$INSTDIR\${APP_LIST}"
   !insertmacro PADDOCK_REMOVE_PROGRAM_FILES
   DeleteRegKey ${PADDOCK_HIVE} "${UNINSTKEY}"
-  Delete "$INSTDIR\uninstall.exe"
   SetOutPath "$TEMP"
-  RMDir "$INSTDIR"
+  ; It removes uninstall.exe and the folder, and says when they stay.
   !insertmacro PADDOCK_FINISH_UNINSTALL
-  ${If} $DataStays = 1
-    !insertmacro _PADDOCK_TEST_LOG "NOTE the data stays"
-    MessageBox MB_ICONEXCLAMATION|MB_OK "${PRODUCTNAME} is uninstalled, but not all of your data could be deleted. Another program may have a file of it open. To delete the rest, press Windows+R, enter %LOCALAPPDATA% and delete the folder ${PRODUCTNAME} there." /SD IDOK
+  ${If} $DataStays != ""
+    !insertmacro _PADDOCK_TEST_LOG "NOTE the data stays: $DataStays"
+    MessageBox MB_ICONEXCLAMATION|MB_OK "${PRODUCTNAME} is uninstalled, $DataStays To delete it, press Windows+R, enter %LOCALAPPDATA% and delete the folder ${PRODUCTNAME} there." /SD IDOK
   ${EndIf}
 SectionEnd
