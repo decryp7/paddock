@@ -879,6 +879,9 @@ fn a_folder_in_another_spelling_is_refused() {
         assert_eq!(pc.files(), None);
         assert_eq!(pc.value(UNINSTALL, "DisplayName"), None);
     }
+    // As a shell writes an option with a space in it.
+    assert_eq!(pc.installs(format!("/S \"/D={folder}\"")), 41);
+    assert_eq!(pc.files(), None);
 }
 
 /// A file that only an older version had and that a program holds, and the tool, which Windows may still read after it ran: the uninstall
@@ -936,15 +939,35 @@ fn a_half_removed_app_is_repaired() {
     pc.reg("delete", UNINSTALL, &["/f"]).unwrap();
     std::fs::remove_file(pc.folder().join("try-agent.exe")).unwrap();
     // As from a backup.
-    let app = pc.folder().join("try.exe");
-    let mut rights = std::fs::metadata(&app).unwrap().permissions();
-    rights.set_readonly(true);
-    std::fs::set_permissions(&app, rights).unwrap();
+    let marked = ["try.exe", "paddock-setup.exe"].map(|name| pc.folder().join(name));
+    let rights = |path: &PathBuf| std::fs::metadata(path).unwrap().permissions();
+    for path in &marked {
+        let mut only_read = rights(path);
+        only_read.set_readonly(true);
+        std::fs::set_permissions(path, only_read).unwrap();
+    }
     assert_eq!(pc.install(""), 0);
+    for path in &marked {
+        assert!(!rights(path).readonly(), "{}", path.display());
+    }
     assert!(pc.calls().contains(&"guard".into()));
     pc.is_installed();
     pc.uninstall();
     pc.is_gone();
+}
+
+/// The app is installed, and the user has to know where it is.
+#[test]
+fn a_shortcut_that_cannot_be_made_is_told() {
+    let Some(pc) = pc() else { return };
+    // A file stands where the Start menu's folder should be.
+    let menu = pc.place("menu");
+    std::fs::remove_dir(&menu).unwrap();
+    std::fs::write(&menu, "").unwrap();
+    assert_eq!(pc.install(""), 0);
+    let told = format!("NOTE no shortcut {}", menu.join("Try App.lnk").display());
+    assert!(pc.said(&told), "{:?}", pc.log());
+    assert!(pc.folder().join("try.exe").try_exists().unwrap());
 }
 
 /// U1: somebody reads the uninstaller for a moment, as Windows on Arm does after each start.

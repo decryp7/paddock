@@ -316,14 +316,14 @@ fn run(command: Command) -> Exit {
             // The installed copy: nobody but an administrator may read the installer's own folder.
             let program = format!(r"{}\paddock-setup.exe", c.proof.path());
             let asked = format!("remove-my-data --folder \"{}\"", folder.as_str());
-            let ended = start::as_desktop_user(&program, &asked).and_then(|p| p.ended());
-            let (exit, why) = match ended {
-                Ok(0) => (Exit::Ok, "deleted".to_string()),
-                Ok(code) if i32::try_from(code) == Ok(Exit::Failed.code()) => {
-                    (Exit::Failed, "a part of it could not be deleted".into())
-                }
-                Ok(code) => (Exit::NotAsked, format!("the program ended with {code}")),
+            // Once it has run, a part of the data may be gone, however it ended.
+            let (exit, why) = match start::as_desktop_user(&program, &asked) {
                 Err(why) => (Exit::NotAsked, why),
+                Ok(started) => match started.ended() {
+                    Ok(0) => (Exit::Ok, "deleted".to_string()),
+                    Ok(code) => (Exit::Failed, format!("the program ended with {code}")),
+                    Err(why) => (Exit::Failed, why),
+                },
             };
             c.log
                 .line("remove-data", &format!("the user's data: {why}"));
