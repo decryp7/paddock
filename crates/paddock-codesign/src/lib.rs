@@ -189,6 +189,13 @@ mod tests {
         assert!(matches!(no, SealError::Refused { said, .. } if said == "words"));
         let none = about(Outcome::TimedOut).unwrap_err();
         assert!(matches!(none, SealError::NoAnswer { .. }));
+        let mut part =
+            Output::fake(Outcome::TimedOut, "", "wor").ended_unknown("the rest is missing");
+        part.outcome = Outcome::fake_exit(0);
+        let cut = answer(Path::new("Try.app"), &part).unwrap_err();
+        assert!(
+            matches!(cut, SealError::NoAnswer { why, .. } if why.contains("the rest is missing"))
+        );
         #[cfg(unix)]
         {
             use std::os::unix::process::ExitStatusExt;
