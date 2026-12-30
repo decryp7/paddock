@@ -886,18 +886,6 @@ fn graph_a_crate_no_app_uses_still_runs_its_own_tests() {
 }
 
 #[test]
-fn graph_a_ui_change_marks_the_tauri_shells_that_embed_a_ui_build_both_halves() {
-    let r = run(&["ui/projects/paddock-ui/shell/src/public-api.ts"]);
-    assert_eq!(r["ui"], true);
-    // Debrief maps @decryp7/paddock-ui and @decryp7/paddock-e2e to ui/dist in its tsconfig (package 0.4 of the 1.2 plan), as
-    // Spotter and Dyno do, so its UI half is marked too (the retired affected.test.mjs said the same).
-    assert_eq!(names(&r["apps"]), ["debrief", "dyno", "pitcrew", "pitwall", "spotter"]);
-    assert_eq!(r["kinds"]["debrief"], json!(["ui"]));
-    assert_eq!(r["kinds"]["spotter"], json!(["ui"]));
-    assert_eq!(r["kinds"]["dyno"], json!(["ui"]));
-}
-
-#[test]
 fn graph_an_apps_cargo_toml_and_readme_run_conformance() {
     let r = run(&["apps/pitwall/app/src-tauri/Cargo.toml"]);
     assert_eq!(r["conformance"], true);

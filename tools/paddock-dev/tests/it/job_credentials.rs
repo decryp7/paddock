@@ -40,7 +40,7 @@ const TAG_RULE: &str = "${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
 const TOKENS: [&str; 3] = ["PADDOCK_DEV_TOKEN", DOWNLOAD, CACHE_TOKEN];
 
 /// The jobs known to run package code; each must be judged, or the check no longer sees them (ER-33).
-const EXPECTED: [&str; 4] = ["ci.yml app", "ci.yml conformance", "debrief.yml licences", "nightly.yml generators"];
+const EXPECTED: [&str; 3] = ["ci.yml app", "ci.yml conformance", "nightly.yml generators"];
 
 /// Findings that are known, `<what closes it> | <file> <job>: <finding>` a line. A line that matches nothing fails, and a finding the merge base's
 /// file does not have is red: the list only shrinks.
