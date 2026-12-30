@@ -8,12 +8,12 @@ PC health monitor, task manager with superpowers, cleanup and tuning (Windows + 
 - `crates/dyno-agent`: background process (child of the app): sampler, SQLite history (`store.rs`), JSON state files (`files.rs`), cleanup I/O, request handlers.
 - `crates/dyno-ipc`: framed postcard IPC with token handshake; `crates/dyno-plugin-api`, `crates/dyno-plugin-host`, `plugins/dyno-plugin-example`, `templates/plugin`.
 - `crates/dyno-helper`: the privileged helper; not shipped in 1.0 (ADR 0021/0022), planned for 1.1.
-- `app/src-tauri`: Tauri 2 shell (tray with live bars, windows, one `dyno` command proxying `protocol::Request`); `app/src`: Angular UI (prefix `dy`).
+- `app/src-tauri` (`dyno-app`): the app without its window (gate, agent_start, link, tray, login, quit, commands); ports for a window in `front.rs`. The web window is gone (roadmap 1706).
 - `docs/adr/`: decisions (planned, not written yet: 0001 architecture, 0002 sampling+storage, 0003 grouping, 0004 throttling, 0005 cleanup safety, 0006 helper, 0007 plugins, 0008 Pitwall integration point).
 
 ## Invariants
 - Never act without an enabled rule or an explicit click; protected list absolute; foreground app never throttled; every action logged + undoable; actions target `ProcessRef` (pid + start time).
-- UI ↔ backend contract: `app/src/app/core/api.types.ts` mirrored by dyno-core serde types (camelCase, externally tagged enums).
+- Wire types are dyno-core serde types (camelCase, externally tagged enums); their recorded JSON is in `contract/`.
 - Tests act only on processes/files/registry keys they create (the macOS CI runner is the user's real Mac).
 - Commits: Conventional Commits, never Co-Authored-By/AI attribution.
 

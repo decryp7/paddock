@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Removed
+
+- The web window (roadmap 1706). From this source there is no app to install or start until the GPUI version. The agent, the command line and the administrator helper are unchanged. Version 1.1.0 stays on the releases page.
+
 ### Fixed
 
 - Benchmarks: when the program of a disk test could not be ended, its test folder is no longer deleted while the program may still write to it. Dyno removes the folder at the agent's next start, or at a later one when it can't be removed yet. On Linux with a user session this does not hold yet.

@@ -1,6 +1,7 @@
 # 0025. The agent supervisor is a pure state machine with one owner
 
 - Status: Accepted (2026-10-30, by the user: "do it now, before the Dyno 1.0 tag"; the generic mechanism moves to `paddock-proc` after the tag, `CONNECT_GRACE` goes, the 3 s end grace stays)
+- Amended 2026-12-30 (roadmap 1706): the web window is gone, see the end.
 - Date: 2026-10-30
 - Related: ER-21 / Paddock rule 40 (recurring bugs mean a missing design rule), ER-11 (a failing test first), ER-12 (no
   sleeps), ER-19 (the UI never times out a running job), ER-20 / rule 51 (parallelism and cost), rule 42 (share first),
@@ -400,3 +401,13 @@ tag, with Spotter's browser start or Pitwall's agent start as its second adopter
    8 s. OK?
 4. The 3 s grace before ending the held child on Quit and hand-over stays a time limit (ADR 0031 §6, class S: quitting
    must end). OK?
+
+## Amendment: the web window is gone (2026-12-30, roadmap 1706)
+
+The supervisor stays as it is: `link/machine.rs` decides,
+`link/driver.rs` is its one owner thread and `link/ports.rs` names what it asks of the system. `link/` never knew the window.
+
+- **Changed:** the app hands in what the machine needs through `agent_start::Parts`; the state goes out through `front::Push`, no longer as a
+  Tauri event.
+- **For the GPUI version:** quitting goes through `Started`, so that a stop is still decided once and the marker of "Quit and stop measuring"
+  is written before anything is stopped.

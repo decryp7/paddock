@@ -2,8 +2,9 @@
 
 Dyno watches your PC and, when you ask, manages its power and nothing else ([ADR 0021](docs/adr/0021-monitoring-only.md), amended by [ADR 0032](docs/adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md)): a pure Rust core (`crates/dyno-core`), OS adapters
 (`crates/dyno-platform`), a background agent that samples, keeps history and raises alarms (`crates/dyno-agent`), one IPC (the family's `paddock-ipc`) shared with out-of-process plugins
-(`crates/dyno-plugin-api`, `crates/dyno-plugin-host`), a Tauri 2 shell (`app/src-tauri`) and an Angular UI
-(`app/src`). See README.md for what it does and `docs/adr/` for why it is built this way.
+(`crates/dyno-plugin-api`, `crates/dyno-plugin-host`), and the app without its window (`app/src-tauri`, crate `dyno-app`: the start, the link to
+the agent, tray, start at login, quit, commands). The web window is gone (roadmap 1706): until the GPUI version there is no app to start, and
+`app/src` is deleted with the other web folders. See README.md for what it does and `docs/adr/` for why it is built this way.
 
 <!-- paddock:block rules rev=569efc79 -->
 ## Paddock rules (binding)
@@ -900,12 +901,10 @@ Dyno only watches ([ADR 0021](docs/adr/0021-monitoring-only.md)), with these exc
 
 Dyno reads untrusted data (process names, command lines, file names, plugin output) and renders it:
 
-- Never trust the webview: every request is parsed into `dyno_core::protocol::Request` and validated in Rust (the
+- Never trust what comes from a window: every request is parsed into `dyno_core::protocol::Request` and validated (the
   agent re-validates). Never trust another process: frames are bounded (`MAX_FRAME`) and authenticated with a
   per-launch token.
-- Tauri capabilities stay least-privilege: only the plugins and permissions the UI uses, no `fs`/`shell` wildcards,
-  no remote content. Keep the CSP free of `unsafe-eval` and remote origins. Never bind process or file names with
-  `[innerHTML]`.
+- Process names, file names and plugin output are shown as text, never as markup, and never run.
 - Parsers never panic on any input and enforce limits (settings size, detail list
   caps, scan item caps, frame size).
 - No `unwrap()`/`expect()` on user data or I/O outside tests (clippy warns on both). Library errors are typed; the
@@ -921,7 +920,7 @@ Dyno reads untrusted data (process names, command lines, file names, plugin outp
 
 ## Languages
 
-- All code that ships inside Dyno is Rust (core, platform, agent, plugins, Tauri shell) plus the Angular UI.
+- All code that ships inside Dyno is Rust (core, platform, agent, plugins, app).
   Don't add C#, C++, Python, PowerShell or other runtimes to the product.
 - Plugins are Rust only and always run out of process: a plugin depends on `dyno-plugin-api` alone, is served by
   `dyno_plugin_api::serve`, and talks to Dyno over the one IPC (`paddock-ipc`: length-prefixed postcard frames on a
@@ -982,8 +981,8 @@ Dyno reads untrusted data (process names, command lines, file names, plugin outp
 
 ## Contracts
 
-- The UI ↔ app wire contract is `app/src/app/core/api.types.ts` (camelCase JSON), mirrored by `dyno_core`'s serde
-  types (`protocol.rs` and the types it names). The app ↔ agent contract is `dyno_core::protocol` (with
+- What a window gets are `dyno_core`'s own types (`protocol.rs` and the types it names); the recorded JSON of the wire types is in
+  `contract/`. The app ↔ agent contract is `dyno_core::protocol` (with
   `PROTOCOL_VERSION`). The plugin contract is `dyno_plugin_api` (with its API version). Change both sides of a
   contract in the same commit.
 - The settings schema is `dyno_core::settings` (with `SCHEMA_VERSION`). New keys are optional with defaults; a
@@ -992,28 +991,24 @@ Dyno reads untrusted data (process names, command lines, file names, plugin outp
 ## Testing and quality gates
 
 - Every change ships with tests. Every bug fix starts with a failing regression test.
-- Coverage targets: `dyno-core` ≥ 99% lines (`cargo llvm-cov -p dyno-core --summary-only`), Angular ≥ 80% lines
-  overall and near 100% for stores, services and pure utilities.
+- Coverage targets: `dyno-core` ≥ 99% lines (`cargo llvm-cov -p dyno-core --summary-only`).
 - Coverage is necessary, not sufficient: assert behaviour, include edge cases and error paths. Platform adapters are
   tested on their OS's CI runner against processes and files the tests create.
-- UI tests are layered: Vitest + TestBed for stores, services and components; Playwright flows and screenshots
-  against the browser build with the mock backend (Chromium and WebKit).
+- The window's port has a fake (`app/src-tauri/src/front.rs`): a test of the app says what a window was told, and opens none.
 - Before committing, all of these must pass:
 
   ```sh
   cargo fmt --all --check
   cargo clippy --workspace --all-targets -- -D warnings
-  cargo test --workspace
+  cargo nextest run --workspace
   cargo deny --workspace check
-  node --test scripts/check-capabilities.test.mjs
-  node scripts/check-capabilities.mjs
-  (cd app && npm audit --omit=dev --audit-level=high && npx ng build && npx ng test --watch=false)
+  node --test scripts/check-wording.test.mjs scripts/check-shipped.test.mjs
   ```
 
 ## Dependencies and releases
 
 - Prefer well-maintained, permissively licensed (MIT/Apache-2.0) dependencies (`deny.toml` lists the allowed
-  licences). Commit `Cargo.lock` and `package-lock.json`; install with `npm ci` in CI.
+  licences). Commit `Cargo.lock`.
 - Renovate updates dependencies and pins CI actions to commit digests. Gitea Actions needs the v3 artifact actions.
 - Use Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `ci:`, `chore:`) so changelogs can be
   generated (`cliff.toml`); `./dev conformance commit-lint` checks them (the push gate, and C23 in CI's conformance job). Never add Co-Authored-By or AI attribution
@@ -1075,5 +1070,5 @@ Dyno reads untrusted data (process names, command lines, file names, plugin outp
 ## Lessons from the suite
 
 Read [docs/suite-lessons.md](docs/suite-lessons.md) before changing build, bundle, window, service, test or CI code:
-it lists the pitfalls Debrief and Pitcrew already hit (CSP and inline styles, macOS signing and drag regions,
+it lists the pitfalls Debrief and Pitcrew already hit (macOS signing,
 launchd/systemd PATH, Remote Desktop sessions, conhost, Linux threads, test hygiene, release-build budgets).

@@ -1,9 +1,12 @@
 # Dyno architecture
 
-Dyno is built from a pure Rust core, thin OS adapters, a per-user agent that measures and keeps history, a Tauri app that
+Dyno is built from a pure Rust core, thin OS adapters, a per-user agent that measures and keeps history, and an app that
 shows it. Everything runs with the user's own rights; an optional administrator helper reads what needs administrator rights, sets Dyno's own scheduled wakes (macOS, Linux) and installs the pinned disk-health tool on request (Windows), with an audit log ([ADR 0027](adr/0027-helper-for-1-1-0.md)). Power actions (keep awake, Wake-on-LAN, scheduled wakes, and sleep, hibernate (Windows and Linux) or shut-down after idle or at a set time) run as the owner sets them up ([ADR 0032](adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md)). This page describes how the pieces fit and what is true today; the diagrams
 are in [design.md](design.md) and the reasoning is in the [ADRs](adr/README.md). Anything marked *planned* is not in the
 code.
+
+> **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to start. The agent, the command line and the helper build and run, and
+> the crate `dyno-app` holds what the app did besides showing pages. The diagrams still show the web version.
 
 ## Overview
 
@@ -18,8 +21,7 @@ code.
 | IPC | `crates/dyno-ipc` | library | The one local IPC: length-prefixed postcard frames, token handshake |
 | Agent | `crates/dyno-agent` (`dyno-agent`) | user process, started at login | Sampling, SQLite history, alarms, request handlers |
 | Plugin API and host | `crates/dyno-plugin-api`, `dyno-plugin-host`, `plugins/` | out-of-process | Vendor sensors; guarded (ADR 0007) |
-| Shell | `app/src-tauri` | user process | Window and tray, commands, the link to the agent, native feel |
-| UI | `app/src` | webview | Angular presentation: pages, SignalStores, charts |
+| App | `app/src-tauri` (`dyno-app`) | library, until the GPUI version gives it a program | The start, the link to the agent, tray icons and menus as data, start at login, quit, commands, AI access (MCP) |
 
 ## The pieces
 
@@ -76,16 +78,23 @@ block with a `// SAFETY:` comment.
 
 ### App
 
-The shell (`app/src-tauri`) owns the window and tray lifecycle, the settings that belong to the app (launch at login),
-and the **link** to the agent: it reads `agent.json`, starts an agent when none runs, keeps one `dyno-ipc` connection,
-forwards the webview's requests with a 15 s timeout, fans pushes out to the windows, reconnects with backoff and
+The app (`app/src-tauri`) knows no window. A window layer hands in its parts and implements three small ports: `Front` (is a window
+open, show this change), `Desk` (the system's dialogs, open an address, show the main window; both in `front.rs`) and `TrayPixels`
+(draw the tray, `shell.rs`). Two functions are the only way in:
+
+- `gate::start` checks the data folder first. For a folder that other accounts can write nothing else runs: no log is opened in it and
+  nothing is read from it (ADR 0092 of the family). The app says why and ends with code 78.
+- `agent_start::start` then starts the shell, the link and the work beside them. A service that was stopped by "Quit and stop measuring"
+  comes back and the start at login of a first run is registered **before** the link may start an agent of its own, so that never two run.
+
+The app owns the settings that belong to it (launch at login), "Quit" and "Quit and stop measuring" (`quit.rs`), and the **link** to the agent: it reads `agent.json`, starts an agent when none runs, keeps one `dyno-ipc` connection,
+forwards a window's requests with a 15 s timeout, fans pushes out to the windows, reconnects with backoff and
 replaces an agent of another build. It never starts a second agent while the one it started is running: it waits for a
 starting agent on its process (alive: still starting, however slow the disk; exited: the exit code says why), not on a
 clock (family ADR 0031), and Quit ends exactly the process it started, through the handle it holds (rule 53). While the
 login service supervises the agent (launchd, systemd) it starts none of its own, and it hands over to the service or
-takes the agent back when Launch at login is switched (ADR 0010 §11). The UI never calls `invoke` directly: it uses the `BACKEND` token, whose real
-implementation calls the shell's one `dyno` command and whose mock serves the browser build. State lives in SignalStores
-(`live`, `history`, `processes`, `alerts`, `diagnosis`, `health`, `settings`).
+takes the agent back when Launch at login is switched (ADR 0010 §11). What a window or the tray menu can ask for is in
+`commands.rs`, `tray.rs` and `tray_menu.rs`.
 
 ### Privileges and plugins
 
@@ -120,7 +129,7 @@ first use of the plugins page (`Request::Plugins`) and the host guards them (tim
 | [0020](adr/0020-extras-backup-checks-and-taming-proof.md) | Extras behind a ToolRunner (its backup checks were removed in 1.1.0; see the ADR) |
 | [0007](adr/0007-extensibility-three-tiers.md) | Core, TOML packs, out-of-process plugins |
 | [0008](adr/0008-storage-sqlite-and-retention.md) | SQLite, tiers, versioned schema |
-| [0009](adr/0009-native-feel.md) | Desktop feel in a webview |
+| [0009](adr/0009-native-feel.md) | Desktop feel in a webview (its object is gone) |
 | [0010](adr/0010-platforms-and-services.md) | Launch agent, systemd user unit, Windows Run entry |
 | [0011](adr/0011-design-system.md) | Tokens, themes, a colour-vision-checked palette |
 
@@ -142,7 +151,7 @@ covers the range and returns at most a few thousand points.
 
 ### Updates
 
-The app updates through the Tauri updater (signed, opt-in; docs/releasing.md). After an update the shell registers the
+The web version updates itself (signed, opt-in; docs/releasing.md); the GPUI version gets it back. After an update the app registers the
 agent service again when the OS refuses the old registration (macOS) and asks an agent of another build to exit; the
 service manager brings the new one back.
 
@@ -166,12 +175,11 @@ working in memory.
 
 ## Security and robustness
 
-- **Never trust the webview.** Every request is parsed into `Request` once at the edge and validated; the agent validates
+- **Never trust what comes from a window.** Every request is parsed into `Request` once at the edge and validated; the agent validates
   again. Open only what the user chose.
 - **Never trust another process.** Frames are bounded; the handshake needs the per-launch token (constant-time compare)
   and, where the OS tells, the peer pid. The discovery file is owner-only.
-- **Least privilege.** Nothing Dyno runs is elevated unless the user turns on the helper (ADR 0027); Dyno installs no service or helper by default. Tauri capabilities grant only events and window dragging; the CSP has no `unsafe-eval` and no remote
-  origin; `scripts/check-capabilities.mjs` enforces it in CI.
+- **Least privilege.** Nothing Dyno runs is elevated unless the user turns on the helper (ADR 0027); Dyno installs no service or helper by default.
 - **Contain failures.** Per-request and per-tick panics are caught, locks recover from poisoning, plugins are guarded and
   quarantined, a failing sensor is an unavailable reading, the app restarts a dead agent and an agent without an app keeps
   sampling.

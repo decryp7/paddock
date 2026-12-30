@@ -1,5 +1,8 @@
 # Manual tests
 
+> **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to build or install from this source. The steps
+> below are for the released version (1.1.0) and stay as the list of what the GPUI version has to show.
+
 What automated tests cannot cover: a real desktop, a real OS service manager, real hardware. Run these before a release on
 each OS you ship, with the release build. Use dummy
 programs (`yes > /dev/null`, `ping -t`, `sleep 1000`) as targets.

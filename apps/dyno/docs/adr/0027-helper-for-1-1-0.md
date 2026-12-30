@@ -3,6 +3,7 @@
 - Status: Accepted (2026-11-03; user decisions 2026-11-03; independent review approved, round 1 and a delta review).
   Decisions: D1 = L; D1a = the full plan ships in Dyno 1.1.0, and the slice list is the landing order only; D2 to D8 as
   recommended; D9 yes.
+- Amended 2026-12-30 (roadmap 1706): the web window is gone, see the end.
 - Revision 2 (2026-11-03): answers the independent review (P1: caller identity never from a pid; callers restricted per
   request; `SeDebugPrivilege` measured or dropped. P2: family ADR links, ADR 0042 landing plan, release order, R1 wording, tool
   pins, R3, systemd hardening, log levels, the DMG ownership argument, ADR 0041, the smallest first slice).
@@ -639,3 +640,12 @@ slices need no API change between them.
 - Measured in WP-0 (section "WP-0 results"): `sfltool` as root; Windows firewall reads as a standard user; `pfctl` needing
   root. Still not verified: `smartctl` on a real Apple silicon internal SSD (a VM has none); `nft` needing
   `CAP_NET_ADMIN` (common knowledge, not re-read); PackageKit's `InstallPackages` polkit flow on the Ubuntu VM.
+
+## Amendment: the web window is gone (2026-12-30, roadmap 1706)
+
+The helper, its service, its rights and its protected copy are
+unchanged. Two rows named parts of Tauri:
+
+- **Packaging:** `externalBin`, the installer hooks and the checks of the finished bundle went with Tauri's bundler. The bundler of the GPUI
+  apps has to carry `dyno-helper` again, on macOS with the identifier and signature that the helper check asks for.
+- **Update from 1.x:** the GPUI version is an app of its own beside the old one (roadmap 1679), not an update of it.

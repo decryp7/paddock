@@ -1,6 +1,6 @@
 # 14. The local API, the `dyno` CLI and integrations: one versioned, local-only, authenticated protocol
 
-- Status: accepted (2026-10-22); the CLI (item 4) is built: `crates/dyno-cli`, see docs/cli.md; the HTTP API and the integrations are not
+- Status: accepted (2026-10-22); the CLI (item 4) is built: `crates/dyno-cli`, see docs/cli.md; the HTTP API and the integrations are not; its web window is gone, see the amendment of 2026-12-30 at the end
 - Related: ADR 0001, 0002 (`agent.json` discovery, per-launch token), `dyno_core::protocol`, docs/plugins.md
 
 ## Context
@@ -31,3 +31,11 @@ planned. Three separate interfaces would triple the attack surface and the versi
 
 - One request needs one handler, one DTO and one test, and works for every client.
 - The CLI binary is tiny and shares `dyno_ipc` and `dyno_core::protocol` only; it never links the platform adapters.
+
+## Amendment: the web window is gone (2026-12-30, roadmap 1706)
+
+The command line and the protocol are unchanged and don't need the app.
+
+- **Changed since this record was written:** the transport is the family's `paddock-ipc`, not `dyno-ipc`.
+- **AI access (MCP, ADR 0032 D7)** is served by the app while it is open. Its tools and limits stay (`mcp.rs`, `mcp_readings.rs`), but until
+  the GPUI version no program serves them: `dyno mcp` says that Dyno isn't open.

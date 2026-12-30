@@ -4,6 +4,7 @@
   changes). Numbered 0030: 0029 is left for the parallel cached-views ADR (README: numbers are
   allocated at merge time; renumber on a clash). Revised 2026-11-03 after an independent review (verdict: changes; the
   six findings confirmed; two P1 and eight P2 taken into the text, marked "review").
+- Amended 2026-12-30 (roadmap 1706): the web window is gone, see the end.
 - Date: 2026-11-03
 - Related: amends ADR 0015 (benchmarks on click: the process model, the disk test's size and cleanup, "GPU reported
   unavailable"); ADR 0007 (tier 3 plugins; 0015 already chose a first-party child process over a plugin, kept here);
@@ -429,3 +430,13 @@ line says "review".
 - **D10 Shipping the runner.** WP-B0 lands in 1.1.0, bundled only together with the fixed disk test (B3) or with Disk
   turned off; the 1.0 disk test is never shipped. If a 1.0.x is cut, it only changes the missing-runner text from
   "reinstall Dyno" to "Benchmarks arrive in Dyno 1.1". *Recommended (review):* yes.
+
+## Amendment: the web window is gone (2026-12-30, roadmap 1706)
+
+Finding 1's rule stays: every program that the agent starts by name is shipped. Its source is
+another one, because there is no `tauri.conf.json` any more.
+
+- `scripts/check-shipped.mjs` takes the shipped programs from `cargo metadata`: every program of Dyno's workspace, except those it names with a
+  reason as not shipped, plus the app's crate. A new program counts as shipped until somebody says otherwise.
+- `scripts/check-shipped.test.mjs` still checks that the runners the agent starts are among them.
+- **Not checked today:** that a finished bundle holds the runners and that they start from it. That comes back with the bundler of the GPUI apps.
