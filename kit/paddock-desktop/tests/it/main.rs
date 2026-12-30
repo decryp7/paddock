@@ -8,6 +8,7 @@ mod dialogs;
 mod frame;
 mod menus;
 mod notices;
+mod past;
 mod screens;
 mod settings;
 mod tray;

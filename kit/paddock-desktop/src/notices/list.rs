@@ -1,0 +1,225 @@
+//! The list of past messages, for a place in the program's window.
+
+use super::{Notices, act, cross, face, settle, title};
+use gpui::button::{Button, Kind, own_focus};
+use gpui::component::Icon;
+use gpui::number::Region;
+use gpui::text::t;
+use gpui::theme::Theme;
+use gpui::{
+    Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Window, accesskit::Role, div, prelude::FluentBuilder, px,
+};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use paddock_health::notify::centre::{APP_CAP, Notice, NoticeId};
+use paddock_health::notify::os::DIGEST_CAUSE;
+
+/// All messages, the newest first, those that went from the corner too. Make it when the person comes to its place and drop it when they
+/// leave: what they saw then counts as read.
+///
+/// `paddock-health` keeps the newest [`APP_CAP`]. When a new one comes, the oldest that was read goes, then the oldest that is no error.
+pub struct List {
+    zone: TimeZone,
+    scroll: ScrollHandle,
+    /// What the person has seen here, and how often it had come by then.
+    seen: Vec<(NoticeId, u32)>,
+}
+
+impl List {
+    /// The list, with its times in the time zone of this computer.
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        cx.on_release(|list, cx| {
+            let Some(notices) = cx.try_global::<Notices>() else { return };
+            for (id, count) in &list.seen {
+                // One that came again meanwhile is news.
+                if notices.centre.find(*id).is_some_and(|n| n.count == *count) {
+                    notices.centre.mark_read("", *id);
+                }
+            }
+        })
+        .detach();
+        Self {
+            zone: TimeZone::system(),
+            scroll: ScrollHandle::new(),
+            seen: Vec::new(),
+        }
+    }
+
+    /// The same in another time zone.
+    pub fn in_zone(mut self, zone: TimeZone) -> Self {
+        self.zone = zone;
+        self
+    }
+
+    /// When a message came, in words.
+    fn when(&self, notice: &Notice, cx: &Context<Self>) -> SharedString {
+        let at = Timestamp::from_millisecond(notice.at);
+        at.map_or_else(
+            |_| t("notice-list-when"),
+            |at| Region::get(cx).date_time(at.to_zoned(self.zone.clone()).datetime()).into(),
+        )
+    }
+
+    fn row(&self, place: usize, notice: &Notice, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = *Theme::get(cx);
+        let (c, space, text) = (theme.colors, theme.space, theme.text);
+        let id = notice.id;
+        let name = |part: &str| SharedString::from(format!("list-{part}-{}", id.0));
+        let (icon, color, word) = face(notice.severity, &c);
+        let (title, when) = (title(notice), self.when(notice, cx));
+        let mut focuses: Vec<FocusHandle> = Vec::new();
+        let mut focus = |id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
+            let focus = own_focus(&id.into(), window, cx);
+            focuses.push(focus.clone());
+            focus
+        };
+        let mut buttons = Vec::new();
+        for (slot, label) in cx.global::<Notices>().program.clone().buttons(notice) {
+            let focus = focus(name(slot.id()), window, cx);
+            let act = move |_: &_, _: &mut Window, cx: &mut gpui::App| {
+                act(id, slot, cx);
+            };
+            buttons.push(Button::new(name(slot.id()), Kind::Quiet, label).track_focus(&focus).on_click(act));
+        }
+        let remove = focus(name("remove"), window, cx);
+        let remove = cross(name("remove"), t("notice-list-remove"), &remove, window, cx).on_click(move |_, _, cx| {
+            cx.global::<Notices>().centre.dismiss("", id);
+            settle(cx);
+        });
+        // The keyboard may have gone to a row that is out of sight.
+        if window.last_input_was_keyboard() && focuses.iter().any(|f| f.is_focused(window)) {
+            self.scroll.scroll_to_item(place);
+        }
+        let said = [Some(title.as_ref()), Some(notice.body.as_str()), Some(when.as_ref())];
+        let said: Vec<&str> = said.into_iter().flatten().filter(|s| !s.is_empty()).collect();
+        let new = if notice.read {
+            String::new()
+        } else {
+            format!("{}. ", t("notice-list-new"))
+        };
+        let mark = div().flex_none().size(space.s2).when(!notice.read, |d| {
+            d.debug_selector(|| name("new").to_string())
+                .rounded(theme.radius.pill)
+                .bg(theme.accent.text)
+        });
+        let words = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .child(
+                div()
+                    .debug_selector(|| title.to_string())
+                    .when(!notice.read, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .child(title.clone()),
+            )
+            .when(!notice.body.is_empty(), |d| {
+                d.child(div().text_color(c.text_muted).child(notice.body.clone()))
+            })
+            .child(
+                div()
+                    .debug_selector(|| when.to_string())
+                    .text_size(text.caption.size)
+                    .text_color(c.text_subtle)
+                    .child(when.clone()),
+            )
+            .when(!buttons.is_empty(), |d| {
+                // The words of the first button stand below the text.
+                d.child(div().flex().flex_wrap().gap(space.s1).pt(space.s1).ml(-space.s3).children(buttons))
+            });
+        div()
+            .id(name("row"))
+            .debug_selector(|| name("row").to_string())
+            .role(Role::ListItem)
+            .aria_label(format!("{new}{word}: {}", said.join(". ")))
+            .flex()
+            .flex_none()
+            .items_start()
+            .gap(space.s2)
+            .py(space.s2)
+            .border_b_1()
+            .border_color(c.hairline)
+            .child(div().flex().items_center().h(text.body.line).child(mark))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(text.body.line)
+                    .child(Icon::new(icon).size(theme.layout.widget_grip_clear).text_color(color)),
+            )
+            .child(words)
+            .child(remove)
+    }
+}
+
+impl Render for List {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = *Theme::get(cx);
+        let (c, space, text) = (theme.colors, theme.space, theme.text);
+        let all = cx
+            .try_global::<Notices>()
+            .map(|n| n.centre.snapshot("").notices)
+            .unwrap_or_default();
+        // How many were held says the system; here they stand themselves.
+        let all: Vec<Notice> = all.into_iter().filter(|n| n.cause != DIGEST_CAUSE).collect();
+        if window.is_window_active() {
+            self.seen = all.iter().map(|n| (n.id, n.count)).collect();
+        }
+        let rows: Vec<_> = all
+            .iter()
+            .enumerate()
+            .map(|(place, n)| self.row(place, n, window, cx).into_any_element())
+            .collect();
+        let newest = all.iter().map(|n| n.id).max();
+        let clear = newest.map(|newest| {
+            // One that came after this was drawn stays.
+            Button::new("list-clear", Kind::Ordinary, t("notice-list-clear")).on_click(move |_, _, cx| {
+                cx.global::<Notices>().centre.dismiss_all("", newest);
+                settle(cx);
+            })
+        });
+        let limit = t("notice-list-limit").replace("{count}", &APP_CAP.to_string());
+        let body = if rows.is_empty() {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(c.text_muted)
+                .child(div().debug_selector(|| "list-empty".into()).child(t("notice-list-empty")))
+                .into_any_element()
+        } else {
+            div()
+                .id("list")
+                .debug_selector(|| "list".into())
+                .role(Role::List)
+                .size_full()
+                .track_scroll(&self.scroll)
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .children(rows)
+                .into_any_element()
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(space.s2)
+            .text_size(text.body.size)
+            .line_height(text.body.line)
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_between()
+                    .min_h(theme.density.button_height)
+                    .child(div().text_size(text.label.size).text_color(c.text_muted).child(limit))
+                    .children(clear),
+            )
+            .child(div().flex_1().min_h(px(0.0)).child(body))
+    }
+}

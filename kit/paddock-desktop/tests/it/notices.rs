@@ -5,7 +5,9 @@ use gpui::{
 };
 use paddock_desktop::dialogs;
 use paddock_desktop::frame::{Frame, window_options};
-use paddock_desktop::notices::{self, Action, NewNotice, NoticeAction, NoticeScope, NoticeSeverity, Program, SharedOsSettings, Toaster};
+use paddock_desktop::notices::{
+    self, Action, NewNotice, NoticeAction, NoticeScope, NoticeSeverity, Program, SharedOsSettings, SystemClock, Toaster,
+};
 use paddock_desktop::windows;
 use paddock_health::notify::centre::NoticeId;
 use paddock_health::notify::os::{
@@ -58,6 +60,9 @@ impl App {
             show: Box::new(|cx| show("main", cx)),
             actions: vec![open, Action::new("later", "Remind me later", |_, _| Ok(()))],
             settings: settings.clone(),
+            list: None,
+            file: None,
+            clock: Arc::new(SystemClock),
         };
         let toaster = system.clone();
         let cx = start(cx, Look::new(Accent::GRAPHITE), |cx| {
@@ -344,7 +349,7 @@ fn a_click_on_a_notification_shows_its_message_or_does_what_the_button_says(cx: 
 }
 
 /// Twelve quiet hours that neither begin nor end within an hour of now.
-fn around_now() -> QuietHours {
+pub(crate) fn around_now() -> QuietHours {
     let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64;
     let hours = (0..24).map(|h| QuietHours {
         start: ClockTime::new(h, 0).unwrap(),
@@ -538,6 +543,9 @@ fn with_save_again(
         show: Box::new(|cx| show("main", cx)),
         actions: vec![again],
         settings: SharedOsSettings::default(),
+        list: None,
+        file: None,
+        clock: Arc::new(SystemClock),
     };
     start(cx, Look::new(Accent::GRAPHITE), |cx| {
         let toaster = toaster(cx);

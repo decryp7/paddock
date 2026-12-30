@@ -5501,6 +5501,7 @@ dependencies = [
  "anyhow",
  "futures",
  "image",
+ "jiff 0.2.46",
  "ksni",
  "log",
  "muda",
