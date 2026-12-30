@@ -1242,9 +1242,11 @@ mod tests {
         let (entered, running) = std::sync::mpsc::channel();
         let spec = crate::jobs::JobSpec::new(crate::jobs::JobKind::Export, "Never stops").window("main");
         let (stop, told) = std::sync::mpsc::channel();
+        // Nobody else comes to the barrier: the stop never returns.
+        let never = std::sync::Barrier::new(2);
         let controls = crate::jobs::Controls::cancel(move || {
             let _ = stop.send(());
-            std::thread::sleep(std::time::Duration::from_secs(30));
+            never.wait();
         });
         crate::jobs::spawn(
             app.handle(),

@@ -28,11 +28,6 @@
   },
   {
    "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
-   "line": 969,
-   "hash": "71828e6915248dfa"
-  },
-  {
-   "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
    "line": 976,
    "hash": "343b993c41d17c4d"
   },
