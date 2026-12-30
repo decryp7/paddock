@@ -4,10 +4,11 @@
 
 use crate::app::Program;
 use crate::frame::{Frame, window_options};
+use crate::jobs::JobRegistry;
 use crate::menus::Command;
+use crate::save::{self, OnTheWay};
 use crate::state::Instead;
 use crate::windows::{self, Showing};
-use crate::{jobs::JobRegistry, save};
 use gpui::button::{Button, Kind};
 use gpui::component::input::{InputEvent, TextareaState};
 use gpui::component::scroll::ScrollableElement;
@@ -218,11 +219,14 @@ impl View {
             // The label is only for a picker that opens a window.
             let begun = cx.background_spawn(async move { diag.start_save(&jobs, "report", &token, &typed) });
             // The program's end waits until the person knows how it went.
-            let _on_its_way = cx.update(save::on_its_way);
+            let mut on_its_way = None;
             let (ended, expired) = match begun.await {
-                Ok(pending) => (write(pending, &reports, &view, cx).await, false),
+                Ok(pending) => (write(pending, &reports, &view, &mut on_its_way, cx).await, false),
                 Err(e) => (SaveOutcome::Failed { message: e.message }, e.code == DiagErrorCode::Expired),
             };
+            if let (SaveOutcome::Failed { .. }, Some(way)) = (&ended, &on_its_way) {
+                way.failed(true);
+            }
             tell(ended, expired, over, &view, cx).await;
         })
         // The file is written also when the person closes the window meanwhile.
@@ -232,7 +236,13 @@ impl View {
 }
 
 /// Asks where, and writes the file there.
-async fn write(pending: PendingSave, reports: &Reports, view: &WeakEntity<View>, cx: &mut AsyncApp) -> SaveOutcome {
+async fn write(
+    pending: PendingSave,
+    reports: &Reports,
+    view: &WeakEntity<View>,
+    on_its_way: &mut Option<OnTheWay>,
+    cx: &mut AsyncApp,
+) -> SaveOutcome {
     let name = suggested_name(&reports.app, Timestamp::now());
     let place = match cx.update(|cx| save::ask_where(&name, cx)).await {
         Ok(place) => place,
@@ -240,7 +250,9 @@ async fn write(pending: PendingSave, reports: &Reports, view: &WeakEntity<View>,
             return SaveOutcome::Failed { message: format!("{e:#}") };
         }
     };
+    let mut there = None;
     if place.is_some() {
+        there = Some(on_its_way.insert(cx.update(OnTheWay::begin)).writes());
         // The window may be closed.
         let _ = view.update(cx, |view, cx| {
             view.saving = Some(Saving::Writes);
@@ -248,14 +260,18 @@ async fn write(pending: PendingSave, reports: &Reports, view: &WeakEntity<View>,
         });
     }
     *reports.place.get() = place;
-    cx.background_executor().spawn(async move { pending.run() }).await
+    let run = cx.background_executor().spawn(async move {
+        let _there = there;
+        pending.run()
+    });
+    run.await
 }
 
 /// Says how it ended, in the window. When that is closed, only a failure is said, in a dialog.
 async fn tell(ended: SaveOutcome, expired: bool, over: AnyWindowHandle, view: &WeakEntity<View>, cx: &mut AsyncApp) {
     match &ended {
         SaveOutcome::Saved(saved) => log::info!("a report of a problem is saved: {} files, {} bytes", saved.files, saved.bytes),
-        SaveOutcome::Failed { .. } => log::error!("a report of a problem was not saved; the window says why"),
+        SaveOutcome::Failed { message } => log::error!("a report of a problem was not saved: {message}"),
         SaveOutcome::Dismissed | SaveOutcome::Cancelled => log::info!("a report of a problem was not saved: the person chose so"),
     }
     let shown = view.update(cx, |view, cx| {

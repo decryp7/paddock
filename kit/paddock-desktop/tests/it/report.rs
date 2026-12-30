@@ -184,6 +184,11 @@ fn why_it_was_not_saved_is_said(cx: &mut TestAppContext) {
         let why = "Save the report as a file ending in .zip.";
         let dialog = app.cx.read(|cx| dialogs::blocking(app.main.window().window_id(), cx));
         assert_eq!(dialog.is_some(), closed);
+        // The person reads why it failed. Whoever wants to quit meanwhile isn't asked about a file that is being saved.
+        app.cx.update(|cx| windows::end(cx, |_| {}));
+        app.cx.executor().advance_clock(Duration::from_secs(60));
+        app.cx.run_until_parked();
+        assert!(dialog.is_none_or(|d| app.cx.read(|cx| dialogs::blocking(d.window_id(), cx)).is_none()));
         match dialog {
             Some(dialog) => Page::new("dialog", dialog, &app.cx).press("escape"),
             None => &app.page,
@@ -207,6 +212,19 @@ fn the_program_waits_for_it_at_the_end(cx: &mut TestAppContext) {
         .update(|cx| windows::end(cx, move |_| *tell.borrow_mut() = Some(place.exists())));
     app.cx.run_until_parked();
     assert_eq!(*there.borrow(), Some(true));
+}
+
+/// Nothing is being written while the person still chooses the place, so the system waits for nothing.
+#[gpui::test]
+fn the_system_does_not_wait_for_a_choice(cx: &mut TestAppContext) {
+    let folder = paddock_testkit::tempdir();
+    let app = App::new(cx, folder.path());
+    app.page.click("save-report");
+    app.cx.run_until_parked();
+    assert!(app.cx.did_prompt_for_new_path());
+    let before = app.cx.executor().now();
+    app.cx.quit();
+    assert_eq!(app.cx.executor().now(), before);
 }
 
 /// Text typed after the first look is counted in what is shown.

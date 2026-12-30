@@ -275,6 +275,9 @@ fn the_built_program_tests_itself_and_leaves_nothing() {
     let folder = program.private_dir().to_owned();
     let home = folder.join("sample");
     program.env("PADDOCK_SAMPLE_HOME", &home).arg(paddock_proc::self_test::FLAG);
+    // The name of a file as an old disk has it: Latin-1, and no text here.
+    #[cfg(unix)]
+    program.arg(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"caf\xe9.txt"));
     let runs = |home: &std::path::Path| {
         let id = AppId::new(paddock_sample::SPEC.id, paddock_sample::SPEC.name).unwrap();
         let vars = MapVars::new().with("PADDOCK_SAMPLE_HOME", home);
